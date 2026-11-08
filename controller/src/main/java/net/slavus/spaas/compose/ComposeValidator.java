@@ -14,16 +14,44 @@ public final class ComposeValidator {
 
     private ComposeValidator() {}
 
+    /** True ako izvorni dio bind mounta ({@code izvor:cilj}) ima segment {@code ..}. */
+    public static boolean hasDotDot(String volume) {
+        int colon = volume.indexOf(':');
+        String source = colon < 0 ? volume : volume.substring(0, colon);
+        for (String seg : source.split("/")) {
+            if (seg.equals("..")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static List<Violation> validate(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node) {
         List<Violation> out = new ArrayList<>();
+        if (f.root().containsKey("include")) {
+            out.add(new Violation("COMPOSE_INCLUDE", null,
+                    "include nije dopušten: servis mora biti potpuno opisan u svom compose.yml"));
+        }
+        if (hasMergeKey(f.root())) {
+            // Jackson ne primjenjuje '<<', a docker compose da: provjera bi gledala drugi compose od pokrenutog
+            out.add(new Violation("COMPOSE_MERGE_KEY", null, "YAML ključ za spajanje '<<' nije dopušten"));
+        }
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
 
         for (String name : f.containers()) {
             boolean isExposed = name.equals(exposed);
 
+            if (f.service(name).containsKey("extends")) {
+                out.add(new Violation("COMPOSE_EXTENDS", name,
+                        "extends nije dopušten: servis mora biti potpuno opisan u svom compose.yml"));
+            }
+
             for (String v : f.volumes(name)) {
-                if (!v.startsWith(DATA_PREFIX) || !v.contains(":")) {
+                if (v.startsWith(DATA_PREFIX) && hasDotDot(v)) {
+                    out.add(new Violation("VOLUME_TRAVERSAL", name,
+                            "Volumen ne smije sadržavati '..' (izlazak iz ./_data/): " + v));
+                } else if (!v.startsWith(DATA_PREFIX) || !v.contains(":")) {
                     out.add(new Violation("VOLUME_NOT_UNDER_DATA", name,
                             "Volumen mora biti bind mount pod ./_data/: " + v));
                 }
@@ -77,6 +105,19 @@ public final class ComposeValidator {
                     "Domena mora završavati na ." + c.baseDomain() + ": " + spec.domain()));
         }
         return out;
+    }
+
+    private static boolean hasMergeKey(Object node) {
+        if (node instanceof Map<?, ?> m) {
+            if (m.containsKey("<<")) {
+                return true;
+            }
+            return m.values().stream().anyMatch(ComposeValidator::hasMergeKey);
+        }
+        if (node instanceof List<?> l) {
+            return l.stream().anyMatch(ComposeValidator::hasMergeKey);
+        }
+        return false;
     }
 
     private static boolean isAllowedWgPort(String entry, ServiceSpec spec, ClusterConfig c, NodeConfig node,

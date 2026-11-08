@@ -123,6 +123,37 @@ class ComposeValidatorTest {
     }
 
     @Test
+    void volumeWithDotDotSegmentIsRejected() {
+        for (String bad : List.of("./_data/../../etc:", "./_data/..:", "./_data/x/../../y:", "./_data/./../z:")) {
+            assertEquals(List.of("VOLUME_TRAVERSAL"), codes(VALID.replace("./_data/db:", bad)), bad);
+        }
+        // ".." unutar imena dijela putanje nije prelazak
+        assertTrue(codes(VALID.replace("./_data/db:", "./_data/db..old:")).isEmpty());
+    }
+
+    @Test
+    void yamlMergeKeyIsRejected() {
+        String merged = """
+                x-base: &base
+                  restart: unless-stopped
+                services:
+                  app:
+                    <<: *base
+                    image: nginx:1
+                """;
+        List<String> codes = codes(merged);
+        assertTrue(codes.contains("COMPOSE_MERGE_KEY"), codes.toString());
+    }
+
+    @Test
+    void extendsAndIncludeAreRejected() {
+        String ext = VALID.replace("  db:\n", "  db:\n    extends: {file: ../../x.yml, service: s}\n");
+        assertEquals(List.of("COMPOSE_EXTENDS"), codes(ext));
+        String inc = "include:\n  - ../../other/compose.yml\n" + VALID;
+        assertEquals(List.of("COMPOSE_INCLUDE"), codes(inc));
+    }
+
+    @Test
     void restartPolicy() {
         assertEquals(List.of("RESTART_POLICY"), codes(VALID.replaceFirst("restart: unless-stopped", "restart: always")));
     }

@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -63,6 +64,15 @@ public final class ServiceDeployer {
         String cmd = ComposeCmd.of(basePath, svc);
         StringBuilder log = new StringBuilder();
         ComposeFile cf = ComposeFile.parse(compose);
+
+        // 0. obrana i bez validatora: mkdir -p ne smije izaći iz direktorija servisa
+        for (String c : cf.containers()) {
+            for (String v : cf.volumes(c)) {
+                if (ComposeValidator.hasDotDot(v)) {
+                    return new DeployResult(false, "", "Volumen ne smije sadržavati '..': " + v);
+                }
+            }
+        }
 
         // 1. direktoriji
         List<String> dirs = new ArrayList<>();

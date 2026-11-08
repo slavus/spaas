@@ -130,6 +130,18 @@ class ServiceDeployerTest {
     }
 
     @Test
+    void volumeWithDotDotIsRefusedBeforeAnyCommand() {
+        var ex = allRunning();
+        String evil = COMPOSE.replace("./_data/app:", "./_data/../../x:");
+        DeployResult r = deployer.deploy(ex, "/srv/spaas", spec(null), evil.getBytes(StandardCharsets.UTF_8),
+                new byte[0], new EnvFile(List.of()));
+
+        assertFalse(r.ok());
+        assertTrue(r.error().contains("./_data/../../x"), r.error());
+        assertTrue(ex.events().isEmpty(), ex.events().toString());
+    }
+
+    @Test
     void shellArgumentsAreQuoted() {
         var ex = allRunning();
         var odd = new ServiceSpec("shop", "n1", Map.of(), null, null, null, null, List.of());
