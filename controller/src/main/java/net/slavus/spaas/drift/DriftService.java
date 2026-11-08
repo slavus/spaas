@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,7 +30,9 @@ import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
+import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.GitStore;
@@ -50,6 +53,7 @@ public class DriftService {
     static final String AUDIT_ACCEPT = "drift prihvaćen";
     static final String AUDIT_OVERWRITE = "drift pregažen";
     private static final Logger LOG = Logger.getLogger(DriftService.class);
+    private static final Duration UP_TIMEOUT = Duration.ofMinutes(10);
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -156,6 +160,10 @@ public class DriftService {
             if (node == null) {
                 throw new IllegalStateException("Node ne postoji u nodes/: " + current.node());
             }
+            if (ComposeCmd.isAdopted(current)) {
+                acceptAdopted(state, svc, current, node, oldHead, user);
+                return;
+            }
             String dir = node.basePath() + "/" + svc + "/";
 
             byte[] compose;
@@ -200,6 +208,15 @@ public class DriftService {
             ClusterState state = ClusterState.load(git);
             ServiceSpec spec = requireService(state, svc);
             NodeConfig node = state.nodes().get(spec.node());
+            if (ComposeCmd.isAdopted(spec)) {
+                if (node == null) {
+                    throw new IllegalStateException("Node ne postoji u nodes/: " + spec.node());
+                }
+                overwriteAdopted(state, svc, spec, node);
+                delete(svc);
+                audit.record(user, AUDIT_OVERWRITE, svc);
+                return;
+            }
             byte[] compose = state.compose(svc);
             if (node == null || compose == null) {
                 throw new IllegalStateException("Servis " + svc + " nema node ili compose.yml u repou");
@@ -215,6 +232,59 @@ public class DriftService {
             delete(svc);
             audit.record(user, AUDIT_OVERWRITE, svc);
         });
+    }
+
+    /**
+     * Preuzeti servis: datoteke iz {@code sourceDir} na nodeu postaju {@code services/<svc>/source/}, a .env se
+     * ponovno šifrira. Pravila iz spec 7 ne vrijede, pa nema validacije. Bez .env-a na nodeu briše se .env.age.
+     */
+    private void acceptAdopted(ClusterState state, String svc, ServiceSpec spec, NodeConfig node, String oldHead,
+            String user) {
+        ServiceSpec.Adoption a = spec.adoption();
+        Map<String, byte[]> writes = new LinkedHashMap<>();
+        Optional<byte[]> env;
+        try (NodeExecutor ex = executors.forNode(spec.node())) {
+            for (String f : a.composeFiles()) {
+                writes.put(RepoPaths.adoptedFile(svc, f), require(ex, a.sourceDir() + "/" + f));
+            }
+            env = ex.read(a.sourceDir() + "/.env");
+        }
+        Set<String> deletes = Set.of();
+        if (env.isPresent()) {
+            byte[] plain = EnvFile.parseLenient(env.get()).env().serialize();
+            writes.put(RepoPaths.adoptedEnvAge(svc), crypto.encrypt(plain, Recipients.read(git)));
+        } else if (git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
+            deletes = Set.of(RepoPaths.adoptedEnvAge(svc));
+        }
+        CommitPush.run(git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+        delete(svc);
+        audit.record(user, AUDIT_ACCEPT, svc);
+    }
+
+    /**
+     * Preuzeti servis: izvorne datoteke iz gita se vraćaju u {@code sourceDir} (.env samo ako ga ima u gitu)
+     * pa se radi {@code up -d} s izvornim argumentima.
+     */
+    private void overwriteAdopted(ClusterState state, String svc, ServiceSpec spec, NodeConfig node) {
+        ServiceSpec.Adoption a = spec.adoption();
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        for (String f : a.composeFiles()) {
+            byte[] content = state.adoptedFile(svc, f);
+            if (content == null) {
+                throw new IllegalStateException("U repou nedostaje " + RepoPaths.adoptedFile(svc, f));
+            }
+            files.put(f, content);
+        }
+        Optional<EnvFile> env = state.adoptedEnv(svc, crypto, identity.get());
+        try (NodeExecutor ex = executors.forNode(spec.node())) {
+            files.forEach((f, content) -> ex.write(a.sourceDir() + "/" + f, content, "0644"));
+            env.ifPresent(e -> ex.write(a.sourceDir() + "/.env", e.serialize(), "0600"));
+            ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " up -d", UP_TIMEOUT);
+            if (!r.ok()) {
+                String err = r.stderr().isBlank() ? r.stdout() : r.stderr();
+                throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + err.strip());
+            }
+        }
     }
 
     private static ServiceSpec requireService(ClusterState state, String svc) {

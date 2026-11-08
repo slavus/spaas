@@ -17,8 +17,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.NodeConfig;
@@ -56,14 +58,16 @@ public final class DriftDetector {
             ServiceSpec spec = e.getValue();
             byte[] compose = s.compose(svc);
             NodeConfig node = s.nodes().get(spec.node());
-            if (compose == null || node == null) {
+            boolean adopted = ComposeCmd.isAdopted(spec);
+            if ((compose == null && !adopted) || node == null) {
                 continue;
             }
             try {
-                Expected expected = new Expected(compose, s.appYml(svc), s.env(svc, age, identity));
-                String dir = node.basePath() + "/" + svc + "/";
                 try (NodeExecutor nx = ex.forNode(spec.node())) {
-                    String diff = diff(nx, dir, expected);
+                    String diff = adopted
+                            ? adoptedDiff(nx, s, svc, spec.adoption(), age, identity)
+                            : diff(nx, node.basePath() + "/" + svc + "/",
+                                    new Expected(compose, s.appYml(svc), s.env(svc, age, identity)));
                     if (!diff.isEmpty()) {
                         out.add(new Drift(svc, spec.node(), Instant.now(), diff));
                     }
@@ -95,6 +99,42 @@ public final class DriftDetector {
         }
         if (differs(actual, env, expectedEnv)) {
             section(out, ".env", envDiff(nx, env, expected.env()));
+        }
+        return out.toString();
+    }
+
+    /**
+     * Preuzeti servis: {@code sourceDir/<svaka compose datoteka>} prema {@code services/<svc>/source/<ime>} i
+     * {@code sourceDir/.env} prema dešifriranom {@code source/.env.age}. .env se uspoređuje po ključevima i
+     * vrijednostima (oba tolerantno parsirana), pa sam oblik zapisa nije drift; nema ga ni kad .env nema nigdje.
+     */
+    private static String adoptedDiff(NodeExecutor nx, ClusterState s, String svc, ServiceSpec.Adoption a,
+            AgeCrypto age, String identity) {
+        String dir = a.sourceDir();
+        List<String> files = a.composeFiles() == null ? List.of() : a.composeFiles();
+        StringBuilder out = new StringBuilder();
+        if (!files.isEmpty()) {
+            String args = files.stream().map(f -> quote(dir + "/" + f)).collect(Collectors.joining(" "));
+            Map<String, String> actual = parseSums(nx.exec("sha256sum " + args, TIMEOUT).stdout());
+            for (String f : files) {
+                String path = dir + "/" + f;
+                byte[] expected = s.adoptedFile(svc, f);
+                if (differs(actual, path, expected)) {
+                    section(out, f, textDiff(nx, path, f, expected));
+                }
+            }
+        }
+        Optional<EnvFile> gitEnv = s.adoptedEnv(svc, age, identity);
+        Optional<byte[]> nodeEnv = nx.read(dir + "/.env");
+        if (nodeEnv.isEmpty()) {
+            if (gitEnv.isPresent()) {
+                section(out, ".env", MISSING + "\n");
+            }
+        } else {
+            String keys = keyLines(EnvFile.parseLenient(nodeEnv.get()).env(), gitEnv.orElse(new EnvFile(List.of())));
+            if (!keys.isEmpty()) {
+                section(out, ".env", keys);
+            }
         }
         return out.toString();
     }
@@ -155,6 +195,16 @@ public final class DriftDetector {
         } catch (RuntimeException e) {
             return ".env nije moguće parsirati\n";
         }
+        StringBuilder out = new StringBuilder(keyLines(node, expected));
+        skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
+        if (out.isEmpty()) {
+            out.append("~ (samo oblik zapisa, ključevi su isti)\n");
+        }
+        return out.toString();
+    }
+
+    /** Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti. */
+    private static String keyLines(EnvFile node, EnvFile expected) {
         Set<String> changed = node.changedKeys(expected);
         Map<String, String> mine = new HashMap<>();
         node.entries().forEach((EnvEntry e) -> mine.put(e.key(), e.value()));
@@ -165,10 +215,6 @@ public final class DriftDetector {
         for (String key : changed) {
             String mark = !git.containsKey(key) ? "+" : !mine.containsKey(key) ? "-" : "~";
             out.append(mark).append(' ').append(key).append('\n');
-        }
-        skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
-        if (out.isEmpty()) {
-            out.append("~ (samo oblik zapisa, ključevi su isti)\n");
         }
         return out.toString();
     }

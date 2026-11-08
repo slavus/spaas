@@ -383,6 +383,59 @@ class ServiceResourceTest {
         }
     }
 
+    @Inject
+    net.slavus.spaas.jobs.JobService jobs;
+
+    @Inject
+    javax.sql.DataSource ds;
+
+    @Test
+    void adoptedServiceActionsAndLogs() throws Exception {
+        git.commit(Map.of("services/akcije/app.yml", """
+                name: akcije
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/akcije, project: stari, composeFiles: [a.yml, b.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "akcije", "test");
+        git.push();
+        RecordingExecutor node = new RecordingExecutor()
+                .when(" logs ", new net.slavus.spaas.node.ExecResult(0, "zapis iz loga\n", ""));
+        Mockito.when(executors.forNode("edge")).thenReturn(node);
+        String prefix = "docker compose --project-directory /apps/akcije -p stari -f /apps/akcije/a.yml"
+                + " -f /apps/akcije/b.yml";
+
+        api().post("/api/services/akcije/actions/restart").then().statusCode(200)
+                .body("ok", equalTo(true)).body("output", equalTo(""));
+        api().get("/api/services/akcije/logs?tail=5").then().statusCode(200).body("text", equalTo("zapis iz loga\n"));
+        api().get("/api/services/akcije/logs").then().statusCode(200);
+        api().post("/api/services/akcije/actions/obrisi").then().statusCode(404);
+
+        assertEquals(List.of(prefix + " restart", prefix + " logs --no-color --tail 5",
+                prefix + " logs --no-color --tail 200"), node.commands());
+        try (var c = ds.getConnection(); var st = c.createStatement();
+                var rs = st.executeQuery("SELECT username, action, object FROM audit ORDER BY rowid DESC LIMIT 1")) {
+            assertTrue(rs.next());
+            assertEquals("admin|restart|akcije", rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3));
+        }
+    }
+
+    @Test
+    void jobIsReadableAndUnknownJobIs404() {
+        String id = jobs.start("Probni posao", "admin", job -> job.step("korak").ok("gotovo"));
+        jobs.get(id).orElseThrow().await(java.time.Duration.ofSeconds(10));
+
+        api().get("/api/jobs/" + id).then().statusCode(200)
+                .body("id", equalTo(id))
+                .body("title", equalTo("Probni posao"))
+                .body("status", equalTo("ok"))
+                .body("steps[0].name", equalTo("korak"))
+                .body("steps[0].status", equalTo("ok"))
+                .body("steps[0].detail", equalTo("gotovo"))
+                .body("log", containsString("korak"))
+                .body("startedAt", notNullValue())
+                .body("finishedAt", notNullValue());
+        api().get("/api/jobs/nepostojeci").then().statusCode(404);
+    }
+
     private String writeJson(Object o) {
         try {
             return json.writeValueAsString(o);

@@ -4,6 +4,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
@@ -28,15 +29,19 @@ public final class ClusterState {
     private final Map<String, byte[]> composes;
     private final Map<String, byte[]> appYmls;
     private final Map<String, byte[]> envs;
+    /** Ključ je repo putanja ({@link RepoPaths#adoptedFile}); samo za servise s {@code adoption} blokom. */
+    private final Map<String, byte[]> adoptedFiles;
 
     private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
-            Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs) {
+            Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs,
+            Map<String, byte[]> adoptedFiles) {
         this.cluster = cluster;
         this.nodes = Collections.unmodifiableMap(nodes);
         this.services = Collections.unmodifiableMap(services);
         this.composes = composes;
         this.appYmls = appYmls;
         this.envs = envs;
+        this.adoptedFiles = adoptedFiles;
     }
 
     public static ClusterState load(GitStore git) {
@@ -63,6 +68,7 @@ public final class ClusterState {
         Map<String, byte[]> composes = new LinkedHashMap<>();
         Map<String, byte[]> appYmls = new LinkedHashMap<>();
         Map<String, byte[]> envs = new LinkedHashMap<>();
+        Map<String, byte[]> adoptedFiles = new LinkedHashMap<>();
         for (String svc : git.list(SERVICES_DIR)) {
             try {
                 ServiceName.validate(svc);
@@ -82,8 +88,18 @@ public final class ClusterState {
             });
             git.read(RepoPaths.composeYml(svc)).ifPresent(b -> composes.put(svc, b));
             git.read(RepoPaths.envAge(svc)).ifPresent(b -> envs.put(svc, b));
+            ServiceSpec spec = services.get(svc);
+            if (spec != null && spec.adoption() != null) {
+                List<String> names = new java.util.ArrayList<>(
+                        spec.adoption().composeFiles() == null ? List.of() : spec.adoption().composeFiles());
+                names.add(".env.age");
+                for (String name : names) {
+                    String path = RepoPaths.adoptedFile(svc, name);
+                    git.read(path).ifPresent(b -> adoptedFiles.put(path, b));
+                }
+            }
         }
-        return new ClusterState(cluster, nodes, services, composes, appYmls, envs);
+        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles);
     }
 
     private static NodeConfig withDefaults(NodeConfig n, String fileName, ClusterConfig c) {
@@ -140,6 +156,19 @@ public final class ClusterState {
         byte[] cipher = envs.get(svc);
         if (cipher == null) return new EnvFile(List.of());
         return EnvFile.parse(crypto.decrypt(cipher, identity));
+    }
+
+    /** Kopija izvorne compose datoteke preuzetog servisa ({@code services/<svc>/source/<name>}) ili null. */
+    public byte[] adoptedFile(String svc, String name) {
+        byte[] b = adoptedFiles.get(RepoPaths.adoptedFile(svc, name));
+        return b == null ? null : b.clone();
+    }
+
+    /** Dešifrirani izvorni .env preuzetog servisa (tolerantno parsiran); prazno ako u repou nema .env.age. */
+    public Optional<EnvFile> adoptedEnv(String svc, AgeCrypto crypto, String identity) {
+        byte[] cipher = adoptedFiles.get(RepoPaths.adoptedEnvAge(svc));
+        if (cipher == null) return Optional.empty();
+        return Optional.of(EnvFile.parseLenient(crypto.decrypt(cipher, identity)).env());
     }
 
     /** Šifrirani .env.age ili null ako ga nema. */

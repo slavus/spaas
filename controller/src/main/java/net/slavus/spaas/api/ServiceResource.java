@@ -2,11 +2,14 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
@@ -22,7 +25,9 @@ import net.slavus.spaas.api.dto.SaveRequest;
 import net.slavus.spaas.api.dto.SaveResponse;
 import net.slavus.spaas.api.dto.ServiceDetail;
 import net.slavus.spaas.api.dto.ServiceSummary;
+import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.deploy.ServiceActions;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
@@ -60,6 +65,12 @@ public class ServiceResource {
 
     @Inject
     ApplyStatus applyStatus;
+
+    @Inject
+    ServiceActions actions;
+
+    @Inject
+    Audit audit;
 
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
@@ -139,6 +150,30 @@ public class ServiceResource {
             applyStatus.record(name, r.applied());
         }
         return new SaveResponse(r.commit(), r.applied(), r.applyError());
+    }
+
+    /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/actions/{action}")
+    public Map<String, Object> action(@PathParam("name") String name, @PathParam("action") String action,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        ServiceActions.Result r = switch (action) {
+            case "restart" -> actions.restart(name);
+            case "stop" -> actions.stop(name);
+            case "start" -> actions.start(name);
+            default -> throw new NotFoundException();
+        };
+        audit.record(String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY)), action, name);
+        return Map.of("ok", r.ok(), "output", r.output());
+    }
+
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/logs")
+    public Map<String, String> logs(@PathParam("name") String name,
+            @QueryParam("tail") @DefaultValue("" + ServiceActions.DEFAULT_TAIL) int tail) {
+        ServiceName.validate(name);
+        return Map.of("text", actions.logs(name, tail));
     }
 
     private static List<ContainerInfo> containers(byte[] compose) {

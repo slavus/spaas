@@ -1,0 +1,64 @@
+package net.slavus.spaas.jobs;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.function.Consumer;
+import net.slavus.spaas.auth.Audit;
+import org.jboss.logging.Logger;
+
+/** Pokreće poslove u virtualnim nitima i čuva zadnjih {@value #KEEP} u memoriji; početak i kraj idu u audit. */
+@ApplicationScoped
+public class JobService {
+
+    static final int KEEP = 100;
+    private static final Logger LOG = Logger.getLogger(JobService.class);
+
+    private final Audit audit;
+    private final Map<String, Job> jobs = new LinkedHashMap<>();
+
+    @Inject
+    public JobService(Audit audit) {
+        this.audit = audit;
+    }
+
+    /** Vraća id posla odmah; {@code work} se izvodi u novoj virtualnoj niti. */
+    public String start(String title, String user, Consumer<Job> work) {
+        Job job = new Job(UUID.randomUUID().toString(), title, user);
+        synchronized (jobs) {
+            jobs.put(job.id(), job);
+            while (jobs.size() > KEEP) {
+                jobs.remove(jobs.keySet().iterator().next());
+            }
+        }
+        audit.record(user, "posao pokrenut: " + title, job.id());
+        Thread.ofVirtual().name("job-" + job.id()).start(() -> run(job, work));
+        return job.id();
+    }
+
+    public Optional<Job> get(String id) {
+        synchronized (jobs) {
+            return Optional.ofNullable(jobs.get(id));
+        }
+    }
+
+    private void run(Job job, Consumer<Job> work) {
+        try {
+            try {
+                work.accept(job);
+                job.complete();
+            } catch (RuntimeException | Error e) {
+                LOG.warn("Posao " + job.title() + " nije uspio", e);
+                job.completeExceptionally(e);
+            }
+            audit.record(job.user(), "posao završen: " + job.title() + " (" + job.status() + ")", job.id());
+        } catch (RuntimeException e) {
+            LOG.error("Zapis kraja posla " + job.title() + " u audit nije uspio", e);
+        } finally {
+            job.markDone();
+        }
+    }
+}

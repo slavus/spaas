@@ -399,6 +399,24 @@ class RepoWatcherTest {
         assertEquals(java.util.Set.of(), applyState.pendingServices());
     }
 
+    @Test
+    void adoptedChangeIsNotApplied() throws Exception {
+        byte[] unmanaged = RepoYaml.write(new ServiceSpec("gama", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/srv/gama", "gama",
+                        List.of("docker-compose.yml"), List.of())));
+        remoteCommit(Map.of("services/gama/app.yml", unmanaged,
+                "services/gama/source/docker-compose.yml", utf8("services:\n  web:\n    image: nginx:1\n")));
+        RepoWatcher w = settledWatcher();
+
+        remoteCommit(Map.of("services/gama/source/docker-compose.yml", utf8("services:\n  web:\n    image: nginx:2\n"),
+                "services/gama/source/.env.age", crypto.encrypt(utf8("A=2\n"), List.of(age.recipient()))));
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.events().isEmpty(), "preuzeti servis se ne primjenjuje: " + edge.events());
+        assertEquals(java.util.Set.of(), applyState.pendingServices());
+    }
+
     private String caddyNew() {
         return edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).reduce((x, y) -> y)
                 .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();

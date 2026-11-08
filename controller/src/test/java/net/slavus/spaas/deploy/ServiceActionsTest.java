@@ -1,0 +1,116 @@
+package net.slavus.spaas.deploy;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+class ServiceActionsTest {
+
+    final Map<String, byte[]> files = new HashMap<>();
+    RecordingExecutor node;
+    ServiceActions actions;
+
+    @BeforeEach
+    void setUp() {
+        files.put("cluster.yml", utf8("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                edgeNode: edge
+                """));
+        files.put("nodes/edge.yml", utf8("""
+                name: edge
+                address: 127.0.0.1
+                hostKey: SHA256:x
+                """));
+        files.put("services/web/app.yml",
+                RepoYaml.write(new ServiceSpec("web", "edge", null, null, null, null, null, null)));
+        files.put("services/demo/app.yml", RepoYaml.write(new ServiceSpec("demo", "edge", null, null, null, null,
+                null, null, new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/demo", "demo",
+                        List.of("docker-compose.yml", "docker-compose.prod.yml"), List.of()))));
+        GitStore git = mock(GitStore.class);
+        when(git.read(anyString())).thenAnswer(i -> Optional.ofNullable(files.get(i.<String>getArgument(0))));
+        when(git.list(anyString())).thenAnswer(i -> {
+            String prefix = i.<String>getArgument(0) + "/";
+            return files.keySet().stream().filter(k -> k.startsWith(prefix))
+                    .map(k -> k.substring(prefix.length()).split("/")[0]).distinct().sorted().toList();
+        });
+        node = new RecordingExecutor().when(" logs ", new ExecResult(0, "redak 1\nredak 2\n", ""));
+        actions = new ServiceActions(git, n -> node);
+    }
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void adoptedRestartUsesOriginalProjectAndAllFiles() {
+        ServiceActions.Result r = actions.restart("demo");
+
+        assertTrue(r.ok());
+        assertEquals(List.of("docker compose --project-directory /opt/demo -p demo"
+                + " -f /opt/demo/docker-compose.yml -f /opt/demo/docker-compose.prod.yml restart"),
+                node.commands());
+    }
+
+    @Test
+    void adoptedArgumentsAreQuoted() {
+        String cmd = ComposeCmd.forAdopted(new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED,
+                "/srv/moj app", "it's", List.of("a b.yml"), List.of()));
+
+        assertEquals("docker compose --project-directory '/srv/moj app' -p 'it'\\''s' -f '/srv/moj app/a b.yml'",
+                cmd);
+    }
+
+    @Test
+    void managedActionsUseComposeCmd() {
+        actions.stop("web");
+        ServiceActions.Result r = actions.start("web");
+
+        assertTrue(r.ok());
+        assertEquals(List.of(ComposeCmd.of("/services", "web") + " stop", ComposeCmd.of("/services", "web") + " start"),
+                node.commands());
+    }
+
+    @Test
+    void failedActionReturnsOutputWithoutThrowing() {
+        node.when(" restart", new ExecResult(1, "", "no such service"));
+
+        ServiceActions.Result r = actions.restart("web");
+
+        assertFalse(r.ok());
+        assertTrue(r.output().contains("no such service"), r.output());
+    }
+
+    @Test
+    void logsTailClamped() {
+        String prefix = ComposeCmd.of("/services", "web") + " logs --no-color --tail ";
+
+        assertEquals("redak 1\nredak 2\n", actions.logs("web", 0));
+        actions.logs("web", 5000);
+        actions.logs("web", 50);
+
+        assertEquals(List.of(prefix + "1", prefix + "2000", prefix + "50"), node.commands());
+    }
+
+    @Test
+    void unknownServiceIsNotFound() {
+        assertThrows(ServiceNotFoundException.class, () -> actions.restart("nema"));
+        assertTrue(node.commands().isEmpty());
+    }
+}

@@ -300,6 +300,169 @@ class DriftDetectorTest {
         assertNull(svc.lastError());
     }
 
+    static final String SRC = "/opt/demo/";
+    static final String DEMO_BASE = """
+            services:
+              app:
+                image: demo:1
+                restart: always
+                ports: ["8080:80"]
+            """;
+    static final String DEMO_PROD = """
+            services:
+              app:
+                environment: [MODE=prod]
+            """;
+    static final byte[] DEMO_ENV_GIT = "A=1\nSECRET_KEY=stara-vrijednost\n".getBytes(StandardCharsets.UTF_8);
+    static final byte[] DEMO_ENV_NODE = "# komentar\nexport A=1\nSECRET_KEY=\"stara-vrijednost\"\n"
+            .getBytes(StandardCharsets.UTF_8);
+
+    /** Preuzeti servis demo (pravila ne vrijede, restart: always je dopušten) s dvije compose datoteke i .env. */
+    private void commitAdoptedDemo(boolean withEnv) throws Exception {
+        Map<String, byte[]> files = new java.util.HashMap<>(Map.of(
+                "services/demo/app.yml", RepoYaml.write(new ServiceSpec("demo", "edge", null, null, null, null,
+                        null, null, new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/demo",
+                                "demo", List.of("docker-compose.yml", "prod/override.yml"), List.of()))),
+                "services/demo/source/docker-compose.yml", utf8(DEMO_BASE),
+                "services/demo/source/prod/override.yml", utf8(DEMO_PROD)));
+        if (withEnv) {
+            files.put("services/demo/source/.env.age", crypto.encrypt(DEMO_ENV_GIT, List.of(age.recipient())));
+        }
+        remoteCommit(files);
+        store.fetchAndFastForward();
+    }
+
+    /**
+     * Node s neizmijenjenim datotekama servisa n8n i izvornim datotekama demo (null = nema datoteke);
+     * sha256sum radi za bilo koje putanje kao pravi alat.
+     */
+    private void adoptedNode(String base, String prod, byte[] env) {
+        RecordingExecutor ex = new RecordingExecutor();
+        ex.write(DIR + "compose.yml", composeBytes, "644");
+        ex.write(DIR + "app.yml", appBytes, "644");
+        ex.write(DIR + ".env", repoEnv.serialize(), "600");
+        if (base != null) ex.write(SRC + "docker-compose.yml", utf8(base), "644");
+        if (prod != null) ex.write(SRC + "prod/override.yml", utf8(prod), "644");
+        if (env != null) ex.write(SRC + ".env", env, "600");
+        ex.events().clear();
+        String[] last = new String[1];
+        ex.when(c -> {
+            last[0] = c;
+            return c.startsWith("sha256sum ");
+        }, () -> {
+            StringBuilder out = new StringBuilder();
+            for (String p : last[0].substring("sha256sum ".length()).split(" ")) {
+                var b = ex.read(p);
+                try {
+                    if (b.isPresent()) out.append(sha(b.get())).append("  ").append(p).append('\n');
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return new ExecResult(0, out.toString(), "");
+        });
+        node = ex;
+    }
+
+    private List<Drift> demoDrifts() {
+        return detect().stream().filter(d -> d.service().equals("demo")).toList();
+    }
+
+    @Test
+    void adoptedServiceComparesSourceFiles() throws Exception {
+        commitAdoptedDemo(true);
+        adoptedNode(DEMO_BASE, DEMO_PROD, DEMO_ENV_NODE);
+
+        assertEquals(List.of(), detect(), "isti sadržaj, .env samo drugačijeg oblika: nema drifta");
+        assertTrue(node.commands().stream().anyMatch(c -> c.startsWith("sha256sum ")
+                && c.contains("/opt/demo/docker-compose.yml") && c.contains("/opt/demo/prod/override.yml")),
+                node.commands().toString());
+
+        adoptedNode(DEMO_BASE, DEMO_PROD.replace("MODE=prod", "MODE=dev"),
+                "A=1\nSECRET_KEY=nova-vrijednost\nNEW=1\n".getBytes(StandardCharsets.UTF_8));
+        List<Drift> drifts = demoDrifts();
+
+        assertEquals(1, drifts.size(), detect().toString());
+        String diff = drifts.get(0).diff();
+        assertEquals("edge", drifts.get(0).node());
+        assertTrue(diff.contains("=== prod/override.yml ==="), diff);
+        assertFalse(diff.contains("=== docker-compose.yml ==="), diff);
+        assertTrue(diff.lines().anyMatch(l -> l.startsWith("+") && l.contains("MODE=dev")), diff);
+        assertTrue(diff.lines().anyMatch(l -> l.startsWith("-") && l.contains("MODE=prod")), diff);
+        assertTrue(diff.contains("=== .env ==="), diff);
+        assertTrue(diff.lines().anyMatch(l -> l.equals("~ SECRET_KEY")), diff);
+        assertTrue(diff.lines().anyMatch(l -> l.equals("+ NEW")), diff);
+        assertFalse(diff.contains("vrijednost"), diff);
+        assertFalse(diff.lines().anyMatch(l -> l.equals("~ A") || l.equals("+ A") || l.equals("- A")), diff);
+    }
+
+    @Test
+    void adoptedServiceWithoutEnvOnBothSidesHasNoDrift() throws Exception {
+        commitAdoptedDemo(false);
+        adoptedNode(DEMO_BASE, DEMO_PROD, null);
+
+        assertEquals(List.of(), demoDrifts());
+    }
+
+    @Test
+    void adoptedMissingSourceFileIsDrift() throws Exception {
+        commitAdoptedDemo(true);
+        adoptedNode(null, DEMO_PROD, null);
+
+        String diff = demoDrifts().get(0).diff();
+
+        assertTrue(diff.contains("=== docker-compose.yml ==="), diff);
+        assertTrue(diff.contains("=== .env ===\n" + DriftDetector.MISSING), diff);
+    }
+
+    @Test
+    void adoptedOverwriteRestoresSourceFilesAndRunsOriginalUp() throws Exception {
+        commitAdoptedDemo(true);
+        adoptedNode(DEMO_BASE, DEMO_PROD.replace("MODE=prod", "MODE=dev"), "A=2\n".getBytes(StandardCharsets.UTF_8));
+        DriftService svc = service();
+        svc.check();
+        node.events().clear();
+        String head = store.head();
+
+        svc.overwrite("demo", "ana");
+
+        assertEquals(head, store.head());
+        assertArrayEquals(utf8(DEMO_PROD), node.read(SRC + "prod/override.yml").orElseThrow());
+        assertArrayEquals(utf8(DEMO_BASE), node.read(SRC + "docker-compose.yml").orElseThrow());
+        var envWrite = node.writes().stream().filter(w -> w.path().equals(SRC + ".env")).findFirst().orElseThrow();
+        assertEquals("0600", envWrite.mode());
+        assertEquals(EnvFile.parse(DEMO_ENV_GIT), EnvFile.parse(envWrite.content()));
+        assertTrue(node.writes().stream().filter(w -> w.path().endsWith(".yml")).allMatch(w -> w.mode().equals("0644")));
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().startsWith("/services/demo")), node.writes()::toString);
+        assertEquals(List.of("docker compose --project-directory /opt/demo -p demo -f /opt/demo/docker-compose.yml"
+                + " -f /opt/demo/prod/override.yml up -d"), node.commands());
+        assertTrue(svc.list().stream().noneMatch(d -> d.service().equals("demo")));
+        assertEquals(List.of("ana|drift pregažen|demo"), audits);
+    }
+
+    @Test
+    void adoptedAcceptCommitsNodeFilesWithoutRuleValidation() throws Exception {
+        commitAdoptedDemo(true);
+        String changed = DEMO_BASE.replace("demo:1", "demo:2");
+        adoptedNode(changed, DEMO_PROD, "export A=3\nSECRET_KEY=\"nova\"\n".getBytes(StandardCharsets.UTF_8));
+        DriftService svc = service();
+        assertEquals(1, svc.check().size());
+
+        svc.accept("demo", "ana");
+
+        JGitStore remote = remote();
+        assertEquals("demo: prihvaćena ručna izmjena s edge", remote.log(1, null).get(0).message());
+        assertArrayEquals(utf8(changed), remote.read("services/demo/source/docker-compose.yml").orElseThrow());
+        assertArrayEquals(utf8(DEMO_PROD), remote.read("services/demo/source/prod/override.yml").orElseThrow());
+        assertTrue(remote.read("services/demo/compose.yml").isEmpty());
+        EnvFile env = EnvFile.parse(crypto.decrypt(remote.read("services/demo/source/.env.age").orElseThrow(),
+                age.identity()));
+        assertEquals(new EnvFile(List.of()).with("A", "3").with("SECRET_KEY", "nova"), env);
+        assertEquals(List.of(), svc.list());
+        assertEquals(List.of("ana|drift prihvaćen|demo"), audits);
+        assertEquals(List.of(), demoDrifts());
+    }
+
     @Test
     void acceptRejectsNodeFilesThatViolateRulesAndCommitsNothing() {
         String bad = COMPOSE.replace("restart: unless-stopped", "restart: always");
