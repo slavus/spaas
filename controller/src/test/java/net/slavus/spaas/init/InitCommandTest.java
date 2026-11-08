@@ -123,6 +123,28 @@ class InitCommandTest {
     }
 
     @Test
+    void initUsesGivenEdgePort() throws Exception {
+        int code = runInit("--edge-address", "10.0.0.5", "--edge-port", "2222");
+
+        assertEquals(0, code, output());
+        assertEquals(List.of("10.0.0.5:2222"), probed);
+        assertTrue(remoteFile("nodes/edge.yml").contains("sshPort: 2222"), remoteFile("nodes/edge.yml"));
+        assertTrue(output().contains("10.0.0.5:2222"), output());
+    }
+
+    @Test
+    void initRejectsInvalidEdgePort() {
+        for (String port : List.of("0", "65536", "ssh")) {
+            out.reset();
+            int code = runInit("--edge-port", port);
+
+            assertEquals(2, code, output());
+            assertTrue(output().contains("--edge-port"), output());
+        }
+        assertTrue(probed.isEmpty());
+    }
+
+    @Test
     void initRefusesExistingCluster() throws Exception {
         Path seed = tmp.resolve("seed");
         try (Git g = Git.cloneRepository().setURI(bare.toUri().toString()).setDirectory(seed.toFile()).call()) {

@@ -57,6 +57,7 @@ Opcije:
 
 - `--edge-address <host>`: adresa na kojoj kontroler SSH-om ulazi na edge node. Zadano je
   `host.docker.internal`, tj. host vlastitog kontejnera (`extra_hosts: host-gateway` u composeu).
+- `--edge-port <port>`: SSH port edge noda. Zadano je `22`.
 - `--tls internal`: Caddy izdaje certifikate iz vlastitog CA (za test bez DNS-a); tada `--dns-provider` nije
   obavezan.
 

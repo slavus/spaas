@@ -50,9 +50,9 @@ public class InitCommand implements QuarkusApplication {
     private static final String AUTHOR = "spaas";
     private static final int SSH_PORT = 22;
     private static final Set<String> FLAGS = Set.of(
-            "--base-domain", "--acme-email", "--dns-provider", "--repo", "--edge-address", "--tls");
+            "--base-domain", "--acme-email", "--dns-provider", "--repo", "--edge-address", "--edge-port", "--tls");
     private static final String USAGE = "Upotreba: spaas init --base-domain <domena> --acme-email <e-mail>"
-            + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--tls internal]";
+            + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--edge-port <port>] [--tls internal]";
 
     /** Dohvat host ključa SSH poslužitelja (u testu zamjenjiv). */
     @FunctionalInterface
@@ -121,7 +121,8 @@ public class InitCommand implements QuarkusApplication {
             }
 
             String edgeAddress = opts.getOrDefault("--edge-address", DEFAULT_EDGE_ADDRESS);
-            String edgeHostKey = SshNodeExecutor.fingerprint(probe.probe(edgeAddress, SSH_PORT));
+            int edgePort = opts.containsKey("--edge-port") ? Integer.parseInt(opts.get("--edge-port")) : SSH_PORT;
+            String edgeHostKey = SshNodeExecutor.fingerprint(probe.probe(edgeAddress, edgePort));
             AgeKeys.KeyPair age = createAgeKey(keysDir.resolve("age.key"), out);
 
             ClusterConfig cluster = new ClusterConfig(
@@ -131,7 +132,7 @@ public class InitCommand implements QuarkusApplication {
                     opts.get("--dns-provider"),
                     "internal".equals(opts.get("--tls")) ? ClusterConfig.TlsMode.INTERNAL : ClusterConfig.TlsMode.DNS,
                     null, EDGE, null, true, null, null, 0);
-            NodeConfig edge = new NodeConfig(EDGE, edgeAddress, SSH_PORT, "root", edgeHostKey, null, null, null,
+            NodeConfig edge = new NodeConfig(EDGE, edgeAddress, edgePort, "root", edgeHostKey, null, null, null,
                     NodeConfig.Mode.SSH, null);
 
             Map<String, byte[]> writes = new LinkedHashMap<>();
@@ -151,7 +152,7 @@ public class InitCommand implements QuarkusApplication {
 
             out.println("Klaster " + cluster.baseDomain() + " je inicijaliziran i pushan u " + repo + ".");
             printKeyInstructions(out, sshKey, edgeAddress);
-            out.println("Otisak host ključa edge noda (" + edgeAddress + ":" + SSH_PORT + "): " + edgeHostKey);
+            out.println("Otisak host ključa edge noda (" + edgeAddress + ":" + edgePort + "): " + edgeHostKey);
             return 0;
         } catch (IOException e) {
             out.println("Greška: " + e.getMessage());
@@ -177,6 +178,10 @@ public class InitCommand implements QuarkusApplication {
         for (String required : List.of("--base-domain", "--acme-email", "--repo")) {
             if (!opts.containsKey(required)) throw new IllegalArgumentException("nedostaje " + required);
         }
+        String edgePort = opts.get("--edge-port");
+        if (edgePort != null && !validPort(edgePort)) {
+            throw new IllegalArgumentException("--edge-port mora biti broj od 1 do 65535");
+        }
         String tls = opts.get("--tls");
         if (tls != null && !tls.equals("internal")) {
             throw new IllegalArgumentException("--tls podržava samo vrijednost internal");
@@ -185,6 +190,12 @@ public class InitCommand implements QuarkusApplication {
             throw new IllegalArgumentException("nedostaje --dns-provider (ili --tls internal)");
         }
         return opts;
+    }
+
+    private static boolean validPort(String s) {
+        if (!s.matches("^[0-9]{1,5}$")) return false;
+        int port = Integer.parseInt(s);
+        return port >= 1 && port <= 65535;
     }
 
     private static KeyPair loadOrCreateSshKey(Path file, PrintStream out) {
