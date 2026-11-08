@@ -1,0 +1,186 @@
+package net.slavus.spaas.sync;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class RepoWatcherTest {
+
+    static String compose(String name) {
+        return """
+                services:
+                  %s:
+                    image: nginx:1
+                    restart: unless-stopped
+                    env_file: [.env]
+                    networks: [internal]
+                networks:
+                  internal: {}
+                """.formatted(name);
+    }
+
+    static final String PS = """
+            {"Service":"alfa","State":"running","Health":""}
+            {"Service":"beta","State":"running","Health":""}
+            """;
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    AgeKeys.KeyPair age;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final AtomicInteger clones = new AtomicInteger();
+    RecordingExecutor edge;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        EnvFile env = new EnvFile(List.of()).with("A", "1");
+        byte[] envAge = crypto.encrypt(env.serialize(), List.of(age.recipient()));
+        remoteCommit(Map.ofEntries(
+                Map.entry("cluster.yml", utf8("""
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        """)),
+                Map.entry("nodes/edge.yml", utf8("""
+                        name: edge
+                        address: 127.0.0.1
+                        hostKey: SHA256:x
+                        """)),
+                Map.entry("caddy/Caddyfile", utf8("# caddy v1\n")),
+                Map.entry("services/alfa/compose.yml", utf8(compose("alfa"))),
+                Map.entry("services/alfa/app.yml", spec("alfa")),
+                Map.entry("services/alfa/.env.age", envAge),
+                Map.entry("services/beta/compose.yml", utf8(compose("beta"))),
+                Map.entry("services/beta/app.yml", spec("beta")),
+                Map.entry("services/beta/.env.age", envAge)));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+    }
+
+    private static byte[] spec(String name) {
+        return RepoYaml.write(new ServiceSpec(name, "edge", null, null, null, null, null, null));
+    }
+
+    private static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private RepoWatcher watcher() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new RepoWatcher(store, n -> edge, deployer, new CaddyApplier(), crypto, age::identity);
+    }
+
+    private String remoteCommit(Map<String, byte[]> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            String id = g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call().name();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+            return id;
+        }
+    }
+
+    @Test
+    void watcherAppliesOnlyChangedServices() throws Exception {
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+
+        watcher().sync();
+
+        List<String> paths = edge.writes().stream().map(RecordingExecutor.Event::path).toList();
+        assertTrue(paths.contains("/services/alfa/compose.yml"), paths.toString());
+        assertTrue(paths.stream().noneMatch(p -> p.contains("/services/beta/")), paths.toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
+                edge.commands().toString());
+        assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), "Caddy se ne mijenja");
+        assertNull(watcher().lastError());
+    }
+
+    @Test
+    void watcherAppliesCaddyWhenCaddyfileChanges() throws Exception {
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().endsWith("Caddyfile.new")
+                && new String(e.content(), StandardCharsets.UTF_8).equals("# caddy v2\n")));
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/alfa/") || e.path().contains("/beta/")));
+        assertNull(w.lastError());
+    }
+
+    @Test
+    void watcherDoesNothingWhenNothingChanged() {
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertTrue(edge.events().isEmpty());
+        assertNull(w.lastError());
+    }
+
+    @Test
+    void watcherDoesNothingWhenDiverged() throws Exception {
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertTrue(edge.events().isEmpty());
+        assertEquals("lokalna i udaljena grana su se razišle", w.lastError());
+    }
+
+    @Test
+    void applyErrorIsKeptNotThrown() throws Exception {
+        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("manifest unknown"), w.lastError());
+        assertTrue(w.lastError().contains("alfa"), w.lastError());
+    }
+}

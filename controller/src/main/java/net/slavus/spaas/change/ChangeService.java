@@ -2,7 +2,6 @@ package net.slavus.spaas.change;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -42,7 +41,6 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 @ApplicationScoped
 public class ChangeService {
 
-    static final String RECIPIENTS = "cluster/recipients.txt";
     static final String AUDIT_ACTION = "servis spremljen";
 
     private final GitStore git;
@@ -191,16 +189,7 @@ public class ChangeService {
     }
 
     private List<String> recipients() {
-        byte[] bytes = git.read(RECIPIENTS)
-                .orElseThrow(() -> new IllegalStateException("U repou nedostaje " + RECIPIENTS));
-        List<String> out = new String(bytes, StandardCharsets.UTF_8).lines()
-                .map(String::strip)
-                .filter(l -> !l.isEmpty() && !l.startsWith("#"))
-                .toList();
-        if (out.isEmpty()) {
-            throw new IllegalStateException("U " + RECIPIENTS + " nema nijednog primatelja");
-        }
-        return out;
+        return Recipients.read(git);
     }
 
     /** Nakon odbijenog pusha pokušava dohvatiti novi remote HEAD da ga klijent dobije u odgovoru. */

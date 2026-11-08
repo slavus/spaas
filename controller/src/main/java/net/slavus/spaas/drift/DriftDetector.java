@@ -1,0 +1,155 @@
+package net.slavus.spaas.drift;
+
+import static net.slavus.spaas.deploy.ComposeCmd.quote;
+
+import com.github.difflib.DiffUtils;
+import com.github.difflib.UnifiedDiffUtils;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeCrypto;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.EnvFile;
+
+/** Uspoređuje datoteke servisa na nodeovima s onima u gitu (jedan {@code sha256sum} po servisu). */
+public final class DriftDetector {
+
+    static final String MISSING = "datoteka nedostaje na nodeu";
+    private static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+    private DriftDetector() {}
+
+    /** Servisi bez compose.yml u repou se preskaču. Greška pri spajanju na node prekida provjeru. */
+    public static List<Drift> check(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity) {
+        List<Drift> out = new ArrayList<>();
+        for (Map.Entry<String, ServiceSpec> e : s.services().entrySet()) {
+            String svc = e.getKey();
+            ServiceSpec spec = e.getValue();
+            byte[] compose = s.compose(svc);
+            NodeConfig node = s.nodes().get(spec.node());
+            if (compose == null || node == null) {
+                continue;
+            }
+            Expected expected = new Expected(compose, s.appYml(svc), s.env(svc, age, identity));
+            String dir = node.basePath() + "/" + svc + "/";
+            try (NodeExecutor nx = ex.forNode(spec.node())) {
+                String diff = diff(nx, dir, expected);
+                if (!diff.isEmpty()) {
+                    out.add(new Drift(svc, spec.node(), Instant.now(), diff));
+                }
+            }
+        }
+        return out;
+    }
+
+    private record Expected(byte[] compose, byte[] app, EnvFile env) {}
+
+    private static String diff(NodeExecutor nx, String dir, Expected expected) {
+        String compose = dir + "compose.yml";
+        String app = dir + "app.yml";
+        String env = dir + ".env";
+        ExecResult r = nx.exec("sha256sum " + quote(compose) + " " + quote(app) + " " + quote(env), TIMEOUT);
+        Map<String, String> actual = parseSums(r.stdout());
+
+        byte[] expectedEnv = expected.env().serialize();
+        StringBuilder out = new StringBuilder();
+        if (differs(actual, compose, expected.compose())) {
+            section(out, "compose.yml", textDiff(nx, compose, "compose.yml", expected.compose()));
+        }
+        if (differs(actual, app, expected.app())) {
+            section(out, "app.yml", textDiff(nx, app, "app.yml", expected.app()));
+        }
+        if (differs(actual, env, expectedEnv)) {
+            section(out, ".env", envDiff(nx, env, expected.env()));
+        }
+        return out.toString();
+    }
+
+    private static void section(StringBuilder out, String name, String body) {
+        out.append("=== ").append(name).append(" ===\n").append(body);
+        if (!body.endsWith("\n")) {
+            out.append('\n');
+        }
+    }
+
+    private static boolean differs(Map<String, String> actual, String path, byte[] expected) {
+        if (expected == null) {
+            return actual.containsKey(path);
+        }
+        return !sha256(expected).equals(actual.get(path));
+    }
+
+    /** Redovi {@code <hex>  <putanja>}; ostalo (greške) se ignorira, jer nedostajuća datoteka nema redak. */
+    private static Map<String, String> parseSums(String stdout) {
+        Map<String, String> out = new HashMap<>();
+        for (String line : stdout.split("\n")) {
+            int sep = line.indexOf("  ");
+            if (sep > 0) {
+                out.put(line.substring(sep + 2).strip(), line.substring(0, sep).strip());
+            }
+        }
+        return out;
+    }
+
+    private static String textDiff(NodeExecutor nx, String path, String label, byte[] expected) {
+        Optional<byte[]> actual = nx.read(path);
+        if (actual.isEmpty()) {
+            return MISSING + "\n";
+        }
+        List<String> a = lines(expected == null ? new byte[0] : expected);
+        List<String> b = lines(actual.get());
+        List<String> unified = UnifiedDiffUtils.generateUnifiedDiff(label, label, a, DiffUtils.diff(a, b), 3);
+        return String.join("\n", unified) + "\n";
+    }
+
+    private static List<String> lines(byte[] bytes) {
+        return new String(bytes, StandardCharsets.UTF_8).lines().toList();
+    }
+
+    /** Samo ključevi, nikad vrijednosti: {@code ~} promijenjen, {@code +} samo na nodeu, {@code -} samo u gitu. */
+    private static String envDiff(NodeExecutor nx, String path, EnvFile expected) {
+        Optional<byte[]> actual = nx.read(path);
+        if (actual.isEmpty()) {
+            return MISSING + "\n";
+        }
+        EnvFile node = EnvFile.parse(actual.get());
+        Set<String> changed = node.changedKeys(expected);
+        Map<String, String> mine = new HashMap<>();
+        node.entries().forEach((EnvEntry e) -> mine.put(e.key(), e.value()));
+        Map<String, String> git = new HashMap<>();
+        expected.entries().forEach((EnvEntry e) -> git.put(e.key(), e.value()));
+
+        StringBuilder out = new StringBuilder();
+        for (String key : changed) {
+            String mark = !git.containsKey(key) ? "+" : !mine.containsKey(key) ? "-" : "~";
+            out.append(mark).append(' ').append(key).append('\n');
+        }
+        if (out.isEmpty()) {
+            out.append("~ (samo oblik zapisa, ključevi su isti)\n");
+        }
+        return out.toString();
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+}

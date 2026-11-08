@@ -26,14 +26,16 @@ public final class ClusterState {
     private final Map<String, NodeConfig> nodes;
     private final Map<String, ServiceSpec> services;
     private final Map<String, byte[]> composes;
+    private final Map<String, byte[]> appYmls;
     private final Map<String, byte[]> envs;
 
     private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
-            Map<String, byte[]> composes, Map<String, byte[]> envs) {
+            Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs) {
         this.cluster = cluster;
         this.nodes = Collections.unmodifiableMap(nodes);
         this.services = Collections.unmodifiableMap(services);
         this.composes = composes;
+        this.appYmls = appYmls;
         this.envs = envs;
     }
 
@@ -59,6 +61,7 @@ public final class ClusterState {
 
         Map<String, ServiceSpec> services = new TreeMap<>();
         Map<String, byte[]> composes = new LinkedHashMap<>();
+        Map<String, byte[]> appYmls = new LinkedHashMap<>();
         Map<String, byte[]> envs = new LinkedHashMap<>();
         for (String svc : git.list(SERVICES_DIR)) {
             try {
@@ -67,11 +70,14 @@ public final class ClusterState {
                 throw new IllegalStateException("Neispravno ime servisa u repou: " + SERVICES_DIR + "/" + svc, e);
             }
             String appPath = RepoPaths.appYml(svc);
-            git.read(appPath).ifPresent(b -> services.put(svc, parse(b, ServiceSpec.class, appPath)));
+            git.read(appPath).ifPresent(b -> {
+                services.put(svc, parse(b, ServiceSpec.class, appPath));
+                appYmls.put(svc, b);
+            });
             git.read(RepoPaths.composeYml(svc)).ifPresent(b -> composes.put(svc, b));
             git.read(RepoPaths.envAge(svc)).ifPresent(b -> envs.put(svc, b));
         }
-        return new ClusterState(cluster, nodes, services, composes, envs);
+        return new ClusterState(cluster, nodes, services, composes, appYmls, envs);
     }
 
     private static NodeConfig withDefaults(NodeConfig n, String fileName, ClusterConfig c) {
@@ -114,6 +120,12 @@ public final class ClusterState {
     /** Sadržaj compose.yml ili null ako ga nema. */
     public byte[] compose(String svc) {
         byte[] b = composes.get(svc);
+        return b == null ? null : b.clone();
+    }
+
+    /** Bajtovi app.yml iz repoa ili null ako ga nema. */
+    public byte[] appYml(String svc) {
+        byte[] b = appYmls.get(svc);
         return b == null ? null : b.clone();
     }
 
