@@ -71,7 +71,7 @@ public final class CaddyfileRenderer {
                 && nodes.get(s.node()) != null;
     }
 
-    /** Bajtovi iza prve linije koja je točno oznaka; bez oznake je cijeli existing ručni dio. */
+    /** Bajtovi iza prve linije koja je točno oznaka (uz LF ili CRLF); bez oznake je cijeli existing ručni dio. */
     private static byte[] manualPart(byte[] existing) {
         if (existing == null) return new byte[0];
         byte[] marker = MARKER.getBytes(StandardCharsets.UTF_8);
@@ -79,7 +79,9 @@ public final class CaddyfileRenderer {
         while (lineStart <= existing.length) {
             int end = lineStart;
             while (end < existing.length && existing[end] != '\n') end++;
-            if (matches(existing, lineStart, end, marker)) {
+            // oznaka s CRLF završetkom (datoteka uređena na Windowsima) vrijedi jednako
+            int contentEnd = end > lineStart && existing[end - 1] == '\r' ? end - 1 : end;
+            if (matches(existing, lineStart, contentEnd, marker)) {
                 int from = Math.min(end + 1, existing.length);
                 return java.util.Arrays.copyOfRange(existing, from, existing.length);
             }

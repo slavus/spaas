@@ -90,6 +90,21 @@ class CaddyfileRendererTest {
     }
 
     @Test
+    void crlfMarkerLineIsRecognisedAndRenderIsStable() {
+        String manual = "ruc.example.hr {\r\n\trespond hi\r\n}\r\n";
+        byte[] existing = ("# staro zaglavlje\r\n" + MARKER + "\r\n" + manual).getBytes(StandardCharsets.UTF_8);
+        var cfg = cluster(TlsMode.DNS, Network.WIREGUARD);
+
+        byte[] once = CaddyfileRenderer.render(cfg, List.of(), nodes, existing);
+        byte[] twice = CaddyfileRenderer.render(cfg, List.of(), nodes, once);
+
+        assertTrue(str(once).endsWith(MARKER + "\n" + manual), str(once));
+        assertFalse(str(once).contains("staro zaglavlje"), str(once));
+        assertArrayEquals(once, twice);
+        assertEquals(1, str(twice).split("# spaas: generirano", -1).length - 1, str(twice));
+    }
+
+    @Test
     void existingWithoutMarkerBecomesManual() {
         String old = "stari.example.hr {\n\trespond hi\n}\n";
         var out = str(CaddyfileRenderer.render(
