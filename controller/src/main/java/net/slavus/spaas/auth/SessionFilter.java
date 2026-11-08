@@ -17,7 +17,7 @@ import java.util.Optional;
 public class SessionFilter implements ContainerRequestFilter {
 
     public static final String COOKIE = "spaas_session";
-    static final String USER_PROPERTY = "spaas.username";
+    public static final String USER_PROPERTY = "spaas.username";
 
     @Inject
     SessionStore sessions;

@@ -1,0 +1,151 @@
+package net.slavus.spaas.api;
+
+import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import net.slavus.spaas.api.dto.ContainerInfo;
+import net.slavus.spaas.api.dto.SaveRequest;
+import net.slavus.spaas.api.dto.SaveResponse;
+import net.slavus.spaas.api.dto.ServiceDetail;
+import net.slavus.spaas.api.dto.ServiceSummary;
+import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.change.ChangeRequest;
+import net.slavus.spaas.change.ChangeResult;
+import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.compose.BackupKind;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.drift.Drift;
+import net.slavus.spaas.drift.DriftService;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.sync.RepoWatcher;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+@jakarta.ws.rs.Path("/api")
+@Produces(MediaType.APPLICATION_JSON)
+public class ServiceResource {
+
+    private static final String BACKUP_LABEL = "spaas.backup";
+
+    @Inject
+    GitStore git;
+
+    @Inject
+    ChangeService changes;
+
+    @Inject
+    DriftService drift;
+
+    @Inject
+    RepoWatcher watcher;
+
+    @Inject
+    ApplyStatus applyStatus;
+
+    @ConfigProperty(name = "spaas.keys-dir")
+    String keysDir;
+
+    @GET
+    @jakarta.ws.rs.Path("/head")
+    public Map<String, String> head() {
+        return Map.of("head", String.valueOf(git.head()));
+    }
+
+    @GET
+    @jakarta.ws.rs.Path("/status")
+    public Map<String, Object> status() {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("head", git.head());
+        out.put("repoError", watcher.lastError());
+        out.put("driftError", drift.lastError());
+        return out;
+    }
+
+    @GET
+    @jakarta.ws.rs.Path("/services")
+    public List<ServiceSummary> list() {
+        ClusterState state = ClusterState.load(git);
+        Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
+        Set<String> pending = watcher.pendingServices();
+        List<ServiceSummary> out = new ArrayList<>();
+        state.services().forEach((name, spec) -> {
+            String s = drifted.contains(name) ? "drift"
+                    : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
+            out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name))));
+        });
+        return out;
+    }
+
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}")
+    public ServiceDetail get(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec spec = state.services().get(name);
+        if (spec == null) {
+            throw new NotFoundException();
+        }
+        byte[] compose = state.compose(name);
+        List<EnvEntry> env = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")))
+                .entries().stream()
+                .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret()))
+                .toList();
+        return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
+                git.head());
+    }
+
+    @PUT
+    @jakarta.ws.rs.Path("/services/{name}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public SaveResponse save(@PathParam("name") String name, SaveRequest req, @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        if (req == null || req.spec() == null || req.compose() == null) {
+            throw new IllegalArgumentException("Nedostaje spec ili compose");
+        }
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
+                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author));
+        if (req.apply()) {
+            applyStatus.record(name, r.applied());
+        }
+        return new SaveResponse(r.commit(), r.applied(), r.applyError());
+    }
+
+    private static List<ContainerInfo> containers(byte[] compose) {
+        if (compose == null) {
+            return List.of();
+        }
+        try {
+            ComposeFile f = ComposeFile.parse(compose);
+            List<ContainerInfo> out = new ArrayList<>();
+            for (String c : f.containers()) {
+                String label = f.labels(c).get(BACKUP_LABEL);
+                String backup = label != null ? label
+                        : BackupKind.detect(f.image(c), !f.volumes(c).isEmpty()).label();
+                out.add(new ContainerInfo(c, f.image(c), backup));
+            }
+            return out;
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+}

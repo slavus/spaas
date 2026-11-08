@@ -44,7 +44,7 @@ public class RepoWatcher {
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
     private final boolean enabled;
-    private final Set<String> pendingServices = new TreeSet<>();
+    private final Set<String> pendingServices = new java.util.concurrent.ConcurrentSkipListSet<>();
     private boolean caddyPending;
     private volatile String lastError;
 
@@ -75,6 +75,11 @@ public class RepoWatcher {
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
     public String lastError() {
         return lastError;
+    }
+
+    /** Servisi čija primjena s remotea još nije uspjela (kopija). */
+    public Set<String> pendingServices() {
+        return Set.copyOf(pendingServices);
     }
 
     @Scheduled(every = "60s", delayed = "30s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)

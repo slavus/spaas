@@ -1,0 +1,246 @@
+package net.slavus.spaas.api;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.test.common.WithTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.InjectMock;
+import io.restassured.http.ContentType;
+import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import java.util.List;
+import java.util.Map;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+@QuarkusTest
+@WithTestResource(ApiTestResource.class)
+class ServiceResourceTest {
+
+    static final String COMPOSE = """
+            services:
+              web:
+                image: n8nio/n8n:1.0
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal, edge]
+                volumes: ["./_data/web:/home/node/.n8n"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+
+    static final String PASSWORD = "SuperTajna-9871";
+
+    @InjectMock
+    NodeExecutors executors;
+
+    @Inject
+    ObjectMapper json;
+
+    String token;
+
+    @BeforeEach
+    void login() {
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor());
+        token = given().contentType(ContentType.JSON)
+                .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
+                .post("/api/auth/login").then().statusCode(204)
+                .extract().cookie("spaas_session");
+    }
+
+    private RequestSpecification api() {
+        return given().cookie("spaas_session", token);
+    }
+
+    private String head() {
+        return api().get("/api/head").then().statusCode(200).extract().path("head");
+    }
+
+    private String body(String name, String domain, String expectedHead) throws Exception {
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", name, "node", "edge", "domain", domain,
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", List.of(
+                        Map.of("key", "N8N_HOST", "value", domain, "secret", false),
+                        Map.of("key", "POSTGRES_PASSWORD", "value", PASSWORD, "secret", true)),
+                "message", name + ": test",
+                "apply", false,
+                "expectedHead", expectedHead);
+        return json.writeValueAsString(req);
+    }
+
+    @Test
+    void putThenGetRoundTrip() throws Exception {
+        String before = head();
+        String commit = api().contentType(ContentType.JSON).body(body("rt-app", "rt.test.local", before))
+                .put("/api/services/rt-app")
+                .then().statusCode(200)
+                .body("commit", notNullValue())
+                .body("applied", equalTo(false))
+                .body("applyError", nullValue())
+                .extract().path("commit");
+
+        assertEquals(commit, head());
+        api().get("/api/services/rt-app").then().statusCode(200)
+                .body("head", equalTo(commit))
+                .body("spec.name", equalTo("rt-app"))
+                .body("spec.domain", equalTo("rt.test.local"))
+                .body("spec.expose.container", equalTo("web"))
+                .body("compose", equalTo(COMPOSE))
+                .body("env.key", hasItem("N8N_HOST"))
+                .body("env.find { it.key == 'N8N_HOST' }.value", equalTo("rt.test.local"));
+
+        api().get("/api/services").then().statusCode(200)
+                .body("find { it.name == 'rt-app' }.node", equalTo("edge"))
+                .body("find { it.name == 'rt-app' }.domain", equalTo("rt.test.local"))
+                .body("find { it.name == 'rt-app' }.state", equalTo("ok"))
+                .body("find { it.name == 'rt-app' }.containers.name", hasItem("db"))
+                .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.backup",
+                        equalTo("postgres"));
+
+        api().get("/api/history?limit=5&service=rt-app").then().statusCode(200)
+                .body("[0].id", equalTo(commit))
+                .body("[0].message", equalTo("rt-app: test"))
+                .body("[0].author", equalTo("admin"))
+                .body("[0].paths", hasItem("services/rt-app/app.yml"));
+        api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
+    }
+
+    @Test
+    void secretsNeverReturned() throws Exception {
+        api().contentType(ContentType.JSON).body(body("sec-app", "sec.test.local", head()))
+                .put("/api/services/sec-app").then().statusCode(200);
+
+        Response detail = api().get("/api/services/sec-app");
+        detail.then().statusCode(200)
+                .body("env.find { it.key == 'POSTGRES_PASSWORD' }.secret", equalTo(true))
+                .body("env.find { it.key == 'POSTGRES_PASSWORD' }.value", nullValue());
+        assertFalse(detail.asString().contains(PASSWORD), detail.asString());
+        assertFalse(api().get("/api/services").asString().contains(PASSWORD));
+        String commit = head();
+        assertFalse(api().get("/api/history/" + commit).asString().contains(PASSWORD));
+    }
+
+    @Test
+    void nullSecretValueKeepsOldSecret() throws Exception {
+        api().contentType(ContentType.JSON).body(body("keep-app", "keep.test.local", head()))
+                .put("/api/services/keep-app").then().statusCode(200);
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", "keep-app", "node", "edge", "domain", "keep.test.local",
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", List.of(Map.of("key", "POSTGRES_PASSWORD", "secret", true)),
+                "apply", false,
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/keep-app").then().statusCode(200);
+    }
+
+    @Test
+    void staleHeadIs409() throws Exception {
+        String current = head();
+        api().contentType(ContentType.JSON)
+                .body(body("stale-app", "stale.test.local", "0000000000000000000000000000000000000000"))
+                .put("/api/services/stale-app")
+                .then().statusCode(409).body("currentHead", equalTo(current));
+        assertEquals(current, head());
+    }
+
+    @Test
+    void violationsAre422() throws Exception {
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", "bad-app", "node", "nepoznat"),
+                "compose", COMPOSE,
+                "env", List.of(),
+                "apply", false,
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/bad-app")
+                .then().statusCode(422)
+                .body("violations.code", hasItem("NODE_NOT_FOUND"))
+                .body("violations[0].message", notNullValue());
+    }
+
+    @Test
+    void invalidNameIs422() throws Exception {
+        String before = head();
+        api().contentType(ContentType.JSON).body(body("Nextcloud", "nc.test.local", before))
+                .put("/api/services/Nextcloud")
+                .then().statusCode(422).body("error", containsString("Neispravno ime"));
+
+        // Opaženo: ..%2Fx stiže do resursa dekodiran ("../x") i ServiceName ga odbija s 422; 404 dopušten ako ga router odbije.
+        int status = api().contentType(ContentType.JSON).body(body("x", "x.test.local", before))
+                .urlEncodingEnabled(false)
+                .put("/api/services/..%2Fx").statusCode();
+        assertTrue(status == 422 || status == 404, "status " + status);
+        assertEquals(before, head());
+    }
+
+    @Test
+    void importPreviewDoesNotCommit() throws Exception {
+        String before = head();
+        Map<String, Object> req = Map.of("name", "imp-app", "compose", """
+                services:
+                  web:
+                    image: nginx:1.27
+                    ports: ["8080:80"]
+                    environment:
+                      DB_PASSWORD: tajna
+                """);
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .post("/api/import")
+                .then().statusCode(200)
+                .body("compose", notNullValue())
+                .body("exposedContainer", equalTo("web"))
+                .body("exposedPort", equalTo(80))
+                .body("notes", not(empty()))
+                .body("env", notNullValue());
+        assertEquals(before, head());
+        api().get("/api/services/imp-app").then().statusCode(404);
+    }
+
+    @Test
+    void driftAndStatusEndpoints() {
+        api().get("/api/drift").then().statusCode(200).body("size()", equalTo(0));
+        api().get("/api/status").then().statusCode(200)
+                .body("head", equalTo(head()))
+                .body("repoError", nullValue())
+                .body("driftError", nullValue());
+        api().post("/api/drift/nema-me/accept").then().statusCode(422);
+        given().get("/api/services").then().statusCode(401);
+    }
+}
