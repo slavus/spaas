@@ -1,0 +1,95 @@
+package net.slavus.spaas.compose;
+
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.EnvEntry;
+import org.junit.jupiter.api.Test;
+
+class ComposeImporterTest {
+
+    static final String PROTOTYPE = """
+            services:
+              web:
+                image: ghcr.io/me/web:1.0.0
+                ports: ["8080:8080"]
+                volumes: ["./uploads:/app/uploads"]
+              db:
+                image: postgres:16.6
+                volumes: ["pgdata:/var/lib/postgresql/data"]
+            volumes:
+              pgdata: {}
+            """;
+
+    @Test
+    void importsPrototypeCustomCompose() {
+        ImportResult r = ComposeImporter.importCompose(PROTOTYPE.getBytes(StandardCharsets.UTF_8), "proto");
+
+        assertEquals("web", r.exposedContainer());
+        assertEquals(8080, r.exposedPort());
+        assertFalse(r.notes().isEmpty());
+
+        ComposeFile f = ComposeFile.parse(r.compose());
+        assertTrue(f.ports("web").isEmpty());
+        assertEquals(List.of("./_data/web:/app/uploads"), f.volumes("web"));
+        assertTrue(f.volumes("db").contains("./_data/db:/var/lib/postgresql/data"));
+        assertEquals("postgres", f.labels("db").get("spaas.backup"));
+        assertEquals("files", f.labels("web").get("spaas.backup"));
+        assertFalse(new String(r.compose(), StandardCharsets.UTF_8).contains("pgdata: {}"));
+
+        ServiceSpec spec = new ServiceSpec("proto", "edge1", null, "proto.example.com",
+                new ServiceSpec.Expose(r.exposedContainer(), r.exposedPort()), null, null, null);
+        assertTrue(ComposeValidator.validate(f, spec, ComposeValidatorTest.CLUSTER, ComposeValidatorTest.EDGE).isEmpty());
+    }
+
+    @Test
+    void movesEnvironmentToEnvFileAndMarksSecrets() {
+        String yaml = """
+                services:
+                  db:
+                    image: postgres:16
+                    environment:
+                      POSTGRES_PASSWORD: s3cret
+                      TZ: Europe/Zagreb
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "db1");
+
+        assertEquals(List.of(
+                new EnvEntry("POSTGRES_PASSWORD", "s3cret", true),
+                new EnvEntry("TZ", "Europe/Zagreb", false)), r.env().entries());
+        assertFalse(new String(r.compose(), StandardCharsets.UTF_8).contains("s3cret"));
+        assertNull(r.exposedContainer());
+    }
+
+    @Test
+    void numbersSecondVolumeAndParsesHostBoundPort() {
+        String yaml = """
+                services:
+                  web:
+                    image: x/web
+                    ports: ["127.0.0.1:80:8080"]
+                    volumes: ["a:/a", "b:/b"]
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+        assertEquals(8080, r.exposedPort());
+        assertEquals(List.of("./_data/web:/a", "./_data/web-2:/b"), ComposeFile.parse(r.compose()).volumes("web"));
+    }
+
+    @Test
+    void rejectsInvalidServiceName() {
+        assertThrows(IllegalArgumentException.class, () -> ComposeImporter.importCompose(PROTOTYPE.getBytes(StandardCharsets.UTF_8), "../x"));
+    }
+
+    @Test
+    void detectsBackupKindByImageName() {
+        assertEquals(BackupKind.POSTGRES, BackupKind.detect("docker.io/library/postgres:16", false));
+        assertEquals(BackupKind.MARIADB, BackupKind.detect("ghcr.io/x/mariadb:11", false));
+        assertEquals(BackupKind.MARIADB, BackupKind.detect("mysql:8", true));
+        assertEquals(BackupKind.REDIS, BackupKind.detect("redis:7", true));
+        assertEquals(BackupKind.FILES, BackupKind.detect("nginx", true));
+        assertEquals(BackupKind.NONE, BackupKind.detect("nginx", false));
+    }
+}

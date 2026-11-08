@@ -1,0 +1,151 @@
+package net.slavus.spaas.compose;
+
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceSpec;
+import org.junit.jupiter.api.Test;
+
+class ComposeValidatorTest {
+
+    static final ClusterConfig CLUSTER = new ClusterConfig("c", "example.com", "a@example.com", "cloudflare",
+            null, ClusterConfig.Network.WIREGUARD, "edge1", null, false, null, null, 0);
+    static final NodeConfig EDGE = node("edge1", "10.10.0.1");
+    static final NodeConfig REMOTE = node("remote1", "10.10.0.2");
+
+    static NodeConfig node(String name, String wgIp) {
+        return new NodeConfig(name, "1.2.3.4", 22, "root", "SHA256:x", wgIp, null, null, null, null);
+    }
+
+    static ServiceSpec spec(String domain, Integer hostPort) {
+        return new ServiceSpec("n8n", "edge1", null, domain, new ServiceSpec.Expose("app", 5678), hostPort, null,
+                null);
+    }
+
+    static final String VALID = """
+            services:
+              app:
+                image: n8nio/n8n:1.70.0
+                env_file: .env
+                restart: unless-stopped
+                volumes: ["./_data/app:/home/node/.n8n"]
+                networks: [internal, edge]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1.0", memory: 512M}
+              db:
+                image: postgres:16.6
+                env_file: .env
+                restart: unless-stopped
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                networks: [internal]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "1.0", memory: 512M}
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+
+    static List<Violation> check(String yaml, ServiceSpec spec, NodeConfig node) {
+        return ComposeValidator.validate(
+                ComposeFile.parse(yaml.getBytes(StandardCharsets.UTF_8)), spec, CLUSTER, node);
+    }
+
+    static List<String> codes(String yaml) {
+        return check(yaml, spec("n8n.example.com", null), EDGE).stream().map(Violation::code).toList();
+    }
+
+    @Test
+    void validServicePassesAllRules() {
+        assertTrue(check(VALID, spec("n8n.example.com", null), EDGE).isEmpty());
+    }
+
+    @Test
+    void volumeNotUnderData() {
+        assertEquals(List.of("VOLUME_NOT_UNDER_DATA"), codes(VALID.replace("./_data/db:", "pgdata:")));
+    }
+
+    @Test
+    void publicPort() {
+        String withPort = VALID.replace("  db:\n", "  db:\n    ports: [\"5432:5432\"]\n");
+        assertEquals(List.of("PUBLIC_PORT"), codes(withPort));
+    }
+
+    @Test
+    void missingInternalNetwork() {
+        assertEquals(List.of("MISSING_INTERNAL_NETWORK"), codes(VALID.replace("networks: [internal]", "networks: [other]")));
+    }
+
+    @Test
+    void edgeOnNonExposed() {
+        assertEquals(List.of("EDGE_ON_NON_EXPOSED"), codes(VALID.replace("networks: [internal]", "networks: [internal, edge]")));
+    }
+
+    @Test
+    void exposedNotOnEdge() {
+        assertEquals(List.of("EXPOSED_NOT_ON_EDGE"), codes(VALID.replace("networks: [internal, edge]", "networks: [internal]")));
+        assertTrue(check(VALID.replace("networks: [internal, edge]", "networks: [internal]"), spec(null, null),
+                EDGE).isEmpty());
+    }
+
+    @Test
+    void missingEnvFile() {
+        assertEquals(List.of("MISSING_ENV_FILE"), codes(VALID.replaceFirst("(?m)^  db:\n    image: postgres:16.6\n    env_file: .env\n",
+                "  db:\n    image: postgres:16.6\n")));
+    }
+
+    @Test
+    void missingLimits() {
+        assertEquals(List.of("MISSING_LIMITS"), codes(VALID.replaceFirst("(?s)(  db:.*?)    deploy:\n      resources:\n        limits: \\{[^}]*\\}\n",
+                "$1")));
+    }
+
+    @Test
+    void missingBackupLabel() {
+        assertEquals(List.of("MISSING_BACKUP_LABEL"), codes(VALID.replace("spaas.backup: postgres", "other: x")));
+    }
+
+    @Test
+    void missingSqlitePath() {
+        assertEquals(List.of("MISSING_SQLITE_PATH"), codes(VALID.replace("spaas.backup: postgres", "spaas.backup: sqlite")));
+        assertTrue(codes(VALID.replace("spaas.backup: postgres",
+                "spaas.backup: sqlite\n      spaas.backup.sqlite: /data/db.sqlite")).isEmpty());
+    }
+
+    @Test
+    void restartPolicy() {
+        assertEquals(List.of("RESTART_POLICY"), codes(VALID.replaceFirst("restart: unless-stopped", "restart: always")));
+    }
+
+    @Test
+    void domainOutsideBase() {
+        assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), check(VALID, spec("n8n.other.org", null), EDGE).stream().map(Violation::code).toList());
+        assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), check(VALID, spec("example.com", null), EDGE).stream().map(Violation::code).toList());
+    }
+
+    @Test
+    void wireguardPortOnWgIpAllowedOnlyForExposedOnRemoteNode() {
+        String exposedPort = VALID.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        ServiceSpec s = spec("n8n.example.com", 18001);
+
+        assertTrue(check(exposedPort, s, REMOTE).isEmpty());
+        // na edge nodeu iznimka ne vrijedi
+        assertEquals(List.of("PUBLIC_PORT"), check(exposedPort, s, EDGE).stream().map(Violation::code).toList());
+        // krivi zapis
+        assertEquals(List.of("PUBLIC_PORT"), check(exposedPort.replace("10.10.0.2:18001:5678", "0.0.0.0:18001:5678"), s, REMOTE).stream()
+                .map(Violation::code).toList());
+        // neizloženi kontejner nikad ne smije imati port
+        String dbPort = VALID.replace("  db:\n", "  db:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        assertEquals(List.of("PUBLIC_PORT"), check(dbPort, s, REMOTE).stream().map(Violation::code).toList());
+    }
+}

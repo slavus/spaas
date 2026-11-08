@@ -1,0 +1,144 @@
+package net.slavus.spaas.compose;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Compose datoteka kao mapa (čuva redoslijed ključeva); samo čitanje je javno. */
+public final class ComposeFile {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper(
+            new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+                    .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
+                    .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS));
+
+    private final Map<String, Object> root;
+
+    private ComposeFile(Map<String, Object> root) {
+        this.root = root;
+    }
+
+    public static ComposeFile parse(byte[] yaml) {
+        try {
+            Map<String, Object> m = MAPPER.readValue(yaml, new TypeReference<LinkedHashMap<String, Object>>() {});
+            if (m == null) {
+                m = new LinkedHashMap<>();
+            }
+            return new ComposeFile(m);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public byte[] toYaml() {
+        try {
+            return MAPPER.writeValueAsBytes(root);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public List<String> containers() {
+        return new ArrayList<>(services().keySet());
+    }
+
+    public String image(String c) {
+        Object v = service(c).get("image");
+        return v == null ? null : v.toString();
+    }
+
+    public Map<String, String> labels(String c) {
+        Map<String, String> out = new LinkedHashMap<>();
+        Object v = service(c).get("labels");
+        if (v instanceof Map<?, ?> m) {
+            m.forEach((k, val) -> out.put(String.valueOf(k), val == null ? "" : String.valueOf(val)));
+        } else if (v instanceof List<?> l) {
+            for (Object o : l) {
+                String s = String.valueOf(o);
+                int eq = s.indexOf('=');
+                out.put(eq < 0 ? s : s.substring(0, eq), eq < 0 ? "" : s.substring(eq + 1));
+            }
+        }
+        return out;
+    }
+
+    public List<String> volumes(String c) {
+        return stringList(service(c).get("volumes"));
+    }
+
+    public List<String> ports(String c) {
+        return stringList(service(c).get("ports"));
+    }
+
+    public List<String> networks(String c) {
+        Object v = service(c).get("networks");
+        if (v instanceof Map<?, ?> m) {
+            return m.keySet().stream().map(String::valueOf).toList();
+        }
+        return stringList(v);
+    }
+
+    public List<String> envFiles(String c) {
+        return stringList(service(c).get("env_file"));
+    }
+
+    public String restart(String c) {
+        Object v = service(c).get("restart");
+        return v == null ? null : v.toString();
+    }
+
+    public boolean hasLimits(String c) {
+        Object limits = path(service(c), "deploy", "resources", "limits");
+        return limits instanceof Map<?, ?> m && m.get("cpus") != null && m.get("memory") != null;
+    }
+
+    Map<String, Object> root() {
+        return root;
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> services() {
+        Object s = root.get("services");
+        if (s instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        throw new IllegalArgumentException("Compose nema 'services'");
+    }
+
+    @SuppressWarnings("unchecked")
+    Map<String, Object> service(String c) {
+        Object s = services().get(c);
+        if (s instanceof Map<?, ?> m) {
+            return (Map<String, Object>) m;
+        }
+        throw new IllegalArgumentException("Nepoznat kontejner: " + c);
+    }
+
+    private static Object path(Map<?, ?> m, String... keys) {
+        Object cur = m;
+        for (String k : keys) {
+            if (!(cur instanceof Map<?, ?> mm)) {
+                return null;
+            }
+            cur = mm.get(k);
+        }
+        return cur;
+    }
+
+    private static List<String> stringList(Object v) {
+        if (v == null) {
+            return List.of();
+        }
+        if (v instanceof List<?> l) {
+            return l.stream().map(String::valueOf).toList();
+        }
+        return List.of(String.valueOf(v));
+    }
+}
