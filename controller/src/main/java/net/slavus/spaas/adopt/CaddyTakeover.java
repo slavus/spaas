@@ -1,0 +1,863 @@
+package net.slavus.spaas.adopt;
+
+import static net.slavus.spaas.deploy.ComposeCmd.quote;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.CommitPush;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.jobs.JobStep;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
+
+/**
+ * Preuzimanje postojećeg Caddyja na edge nodeu: stari Caddyfile postaje ručni dio spaas Caddyfilea, stari Caddy
+ * se zaustavlja, a spaas Caddy pokreće. U git se ništa ne zapisuje dok sve stare domene ne odgovore; svaki neuspjeh
+ * od zaustavljanja starog Caddyja nadalje vraća prethodno stanje (stari Caddy radi, git nepromijenjen).
+ */
+@ApplicationScoped
+public class CaddyTakeover {
+
+    static final String BACKUP_ROOT = "/etc/spaas/adopt-backup";
+    static final String GLOBAL_COMMENT = "# iz starog globalnog bloka:";
+    /** Ime compose projekta spaas Caddyja (deploy/edge/caddy/compose.yml). */
+    static final String SPAAS_PROJECT = "caddy";
+    /** Opcije koje spaas sam generira u globalnom bloku; stare vrijednosti se ne prenose ni kao komentar. */
+    private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
+    private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
+    private static final Duration TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration UP_TIMEOUT = Duration.ofMinutes(5);
+    private static final DateTimeFormatter STAMP =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+
+    /**
+     * Plan preuzimanja. {@code networks} su mreže starog Caddyja (bez {@code edge}, {@code bridge}, {@code host},
+     * {@code none}) na koje se spaja i spaas Caddy. {@code oldCompose} je null za samostalni kontejner, a
+     * {@code oldService} je tada null. {@code importFiles} su datoteke iz {@code import} linija unutar starog
+     * konfiguracijskog direktorija, po relativnom imenu.
+     */
+    public record TakeoverPlan(
+            ProxyInfo old,
+            byte[] oldCaddyfile,
+            String oldGlobalBlock,
+            String oldSites,
+            List<String> domains,
+            List<String> networks,
+            ComposeProjectInfo oldCompose,
+            String oldService,
+            Map<String, byte[]> importFiles,
+            List<String> warnings) {}
+
+    private final GitStore git;
+    private final NodeExecutors executors;
+    private final JobService jobs;
+    private final int domainAttempts;
+    private final Duration domainRetryDelay;
+
+    @Inject
+    public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs) {
+        // novi Caddy možda tek dohvaća certifikate; svaka domena dobiva do minute
+        this(git, executors, jobs, 12, Duration.ofSeconds(5));
+    }
+
+    public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs, int domainAttempts,
+            Duration domainRetryDelay) {
+        this.git = git;
+        this.executors = executors;
+        this.jobs = jobs;
+        this.domainAttempts = domainAttempts;
+        this.domainRetryDelay = domainRetryDelay;
+    }
+
+    // ---- plan ----
+
+    /** Otkrivanje na nodeu pa plan; node mora biti edge node klastera. */
+    public TakeoverPlan plan(String node) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        requireEdge(state, node);
+        DiscoveryReport report;
+        try (NodeExecutor ex = executors.forNode(node)) {
+            report = NodeDiscovery.discover(ex);
+        }
+        return plan(report);
+    }
+
+    /** Plan i pokretanje posla; greške plana bacaju se odmah ({@link ValidationException}). */
+    public String start(String node, String user) {
+        TakeoverPlan p = plan(node);
+        return jobs.start("Preuzimanje Caddyja", user, job -> run(p, user, job));
+    }
+
+    /** Čita stari Caddyfile s edge noda (preko {@code configHostPath}) i dijeli ga na globalni blok i stranice. */
+    public TakeoverPlan plan(DiscoveryReport r) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        ClusterConfig c = state.cluster();
+        if (c.caddy() != null && c.caddy().takenOver()) {
+            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na edge nodeu je već preuzet");
+        }
+        NodeConfig edge = edgeNode(state);
+        String spaasConf = edge.basePath() + "/caddy/";
+        List<ProxyInfo> candidates = r.proxies().stream()
+                .filter(p -> isCaddy(p.image()))
+                .filter(p -> p.configHostPath() == null || !(p.configHostPath() + "/").startsWith(spaasConf))
+                .toList();
+        if (candidates.isEmpty()) {
+            throw violation("CADDY_NOT_FOUND", "Na nodeu nije pronađen postojeći Caddy");
+        }
+        if (candidates.size() > 1) {
+            throw violation("CADDY_AMBIGUOUS", "Na nodeu je više Caddy kontejnera: "
+                    + String.join(", ", candidates.stream().map(ProxyInfo::container).toList()));
+        }
+        ProxyInfo old = candidates.get(0);
+        if (old.configHostPath() == null) {
+            throw violation("CADDY_CONFIG_UNKNOWN", "Za Caddy " + old.container()
+                    + " nije poznat Caddyfile: konfiguracija nije bind mount na /etc/caddy ili /etc/caddy/Caddyfile");
+        }
+
+        ComposeProjectInfo compose = null;
+        String service = null;
+        if (old.project() != null) {
+            compose = r.projects().stream().filter(p -> p.name().equals(old.project())).findFirst().orElse(null);
+            service = compose == null ? null : compose.containers().stream()
+                    .filter(ci -> ci.name().equals(old.container())).map(ContainerInfo::service)
+                    .findFirst().orElse(null);
+            if (service == null || service.isBlank()) {
+                throw violation("CADDY_SERVICE_UNKNOWN", "Nije poznat compose servis kontejnera " + old.container());
+            }
+        }
+
+        List<String> warnings = new ArrayList<>();
+        byte[] bytes;
+        String oldDir;
+        Map<String, byte[]> importFiles = new LinkedHashMap<>();
+        Caddyfile parsed;
+        try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
+            String path = trimSlash(old.configHostPath());
+            boolean dir = ex.exec("test -d " + quote(path), TIMEOUT).ok();
+            String file = dir ? path + "/Caddyfile" : path;
+            oldDir = dir ? path : parent(path);
+            bytes = ex.read(file).orElseThrow(() ->
+                    violation("CADDY_CONFIG_UNREADABLE", "Stari Caddyfile " + file + " nije čitljiv na nodeu"));
+            parsed = Caddyfile.parse(new String(bytes, StandardCharsets.UTF_8));
+            for (String arg : parsed.fileImports()) {
+                String rel = importRelative(arg, oldDir);
+                if (rel == null) {
+                    warnings.add("Uvoz " + arg + " je izvan starog direktorija konfiguracije i nije kopiran;"
+                            + " datoteka mora postojati i u novom Caddyju");
+                } else if (rel.contains("*")) {
+                    warnings.add("Uvoz s uzorkom " + arg + " nije kopiran; kopiraj datoteke u "
+                            + spaasConf + "conf/ ručno");
+                } else {
+                    Optional<byte[]> content = ex.read(oldDir + "/" + rel);
+                    if (content.isPresent()) {
+                        importFiles.put(rel, content.get());
+                    } else {
+                        warnings.add("Uvezena datoteka " + oldDir + "/" + rel + " ne postoji na nodeu");
+                    }
+                }
+            }
+        }
+        if (old.project() == null) {
+            warnings.add("Stari Caddy " + old.container() + " je samostalni kontejner (bez composea)");
+        } else if (old.project().equals(SPAAS_PROJECT)) {
+            warnings.add("Stari Caddy je compose projekt '" + SPAAS_PROJECT + "', kao i spaas Caddy; kod povratka"
+                    + " se ponovno podiže iz izvornih compose datoteka");
+        }
+        if (!parsed.globalOptions().isEmpty()) {
+            warnings.add("Opcije starog globalnog bloka bit će samo komentar u Caddyfileu: "
+                    + String.join(", ", parsed.globalOptions()));
+        }
+        List<String> networks = old.networks() == null ? List.of() : old.networks().stream()
+                .filter(n -> !SKIPPED_NETWORKS.contains(n)).distinct().toList();
+        return new TakeoverPlan(old, bytes, parsed.globalBlock(), parsed.sites(), parsed.domains(), networks,
+                compose, service, Map.copyOf(importFiles), List.copyOf(warnings));
+    }
+
+    // ---- izvođenje ----
+
+    /** Koraci preuzimanja kao koraci posla; neuspjeh od zaustavljanja starog Caddyja nadalje radi povratak. */
+    public void run(TakeoverPlan p, String user, Job job) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        NodeConfig edge = edgeNode(state);
+        try (NodeExecutor ex = executors.forNode(state.cluster().edgeNode())) {
+            new Run(p, user, job, ex, edge.basePath(), state).execute();
+        }
+    }
+
+    /** Stanje jednog izvođenja (prijašnji sadržaj zapisanih datoteka, HEAD prije preuzimanja). */
+    private final class Run {
+        private final TakeoverPlan p;
+        private final String user;
+        private final Job job;
+        private final NodeExecutor ex;
+        private final String base;
+        private final ClusterState state;
+        private final String composePath;
+        private final String composeCmd;
+        /** Datoteke koje je preuzimanje zapisalo na node i njihov prijašnji sadržaj (prazno: nije postojala). */
+        private final Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
+        private final String manual;
+        private String oldHead;
+        private byte[] caddyfile;
+
+        Run(TakeoverPlan p, String user, Job job, NodeExecutor ex, String base, ClusterState state) {
+            this.p = p;
+            this.user = user;
+            this.job = job;
+            this.ex = ex;
+            this.base = base;
+            this.state = state;
+            this.composePath = base + "/caddy/compose.yml";
+            this.composeCmd = "docker compose -f " + quote(composePath);
+            this.manual = manualPart(p);
+        }
+
+        void execute() {
+            if (!backup() || !prepareCaddyfile() || !writeFiles()) {
+                return;
+            }
+            if (!stopOld() || !startNew() || !checkDomains() || !commit()) {
+                rollback();
+            }
+        }
+
+        private boolean backup() {
+            JobStep s = job.step("Kopija starog Caddyfilea");
+            try {
+                String dir = BACKUP_ROOT + "/" + STAMP.format(Instant.now());
+                must(s, "mkdir -p " + quote(dir), TIMEOUT);
+                ex.write(dir + "/Caddyfile", p.oldCaddyfile(), "0600");
+                s.ok(dir + "/Caddyfile");
+                return true;
+            } catch (StepFailed e) {
+                return false;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage());
+                return false;
+            }
+        }
+
+        private boolean prepareCaddyfile() {
+            JobStep s = job.step("Priprema Caddyfilea");
+            try {
+                oldHead = git.head();
+                caddyfile = render(state);
+                p.warnings().forEach(w -> job.log("upozorenje: " + w));
+                s.ok(RepoPaths.caddyfile() + " (bez commita)");
+                return true;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage());
+                return false;
+            }
+        }
+
+        private boolean writeFiles() {
+            JobStep s = job.step("Zapis compose datoteke spaas Caddyja");
+            try {
+                String conf = base + "/caddy/conf";
+                Set<String> dirs = new LinkedHashSet<>(List.of(conf, base + "/caddy/_data/data",
+                        base + "/caddy/_data/config"));
+                p.importFiles().keySet().forEach(rel -> dirs.add(parent(conf + "/" + rel)));
+                must(s, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()), TIMEOUT);
+                must(s, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", TIMEOUT);
+
+                String env = base + "/caddy/.env";
+                Optional<byte[]> envBytes = ex.read(env);
+                if (envBytes.isEmpty()) {
+                    put(env, new byte[0], "0600");
+                }
+                if (envBytes.isEmpty() || !new String(envBytes.get(), StandardCharsets.UTF_8)
+                        .contains("DNS_API_TOKEN=")) {
+                    job.log("upozorenje: " + env + " nema DNS_API_TOKEN; wildcard certifikat preko DNS-01 neće"
+                            + " raditi dok se ne doda (tls internal radi i bez njega)");
+                }
+                for (var e : p.importFiles().entrySet()) {
+                    put(conf + "/" + e.getKey(), e.getValue(), "0644");
+                }
+                put(conf + "/Caddyfile", caddyfile, "0644");
+                put(composePath, caddyCompose(p.networks()), "0644");
+                s.ok(composePath + " (mreže: " + String.join(", ", networksOf(p)) + ")");
+                return true;
+            } catch (StepFailed e) {
+                restoreFiles();
+                return false;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage());
+                restoreFiles();
+                return false;
+            }
+        }
+
+        private boolean stopOld() {
+            JobStep s = job.step("Zaustavljanje starog Caddyja");
+            String cmd = p.oldCompose() == null
+                    ? "docker stop " + quote(p.old().container())
+                    : "docker compose -p " + quote(p.old().project()) + " stop " + quote(p.oldService());
+            return attempt(s, () -> {
+                must(s, cmd, TIMEOUT);
+                s.ok(cmd);
+            });
+        }
+
+        private boolean startNew() {
+            JobStep s = job.step("Pokretanje spaas Caddyja");
+            return attempt(s, () -> {
+                must(s, composeCmd + " up -d", UP_TIMEOUT);
+                must(s, composeCmd + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile"
+                        + " --adapter caddyfile", TIMEOUT);
+                s.ok("pokrenut i Caddyfile valjan");
+            });
+        }
+
+        private boolean checkDomains() {
+            JobStep s = job.step("Provjera domena");
+            return attempt(s, () -> {
+                List<String> results = new ArrayList<>();
+                boolean allOk = true;
+                for (String d : p.domains()) {
+                    String code = checkDomain(d);
+                    results.add(d + ": " + code);
+                    allOk &= accepted(code);
+                }
+                String detail = results.isEmpty() ? "nema domena za provjeru" : String.join(", ", results);
+                if (allOk) {
+                    s.ok(detail);
+                } else {
+                    s.fail(detail);
+                    throw new StepFailed();
+                }
+            });
+        }
+
+        private String checkDomain(String d) {
+            String cmd = "curl -sk -o /dev/null -w '%{http_code}' --resolve " + quote(d + ":443:127.0.0.1")
+                    + " " + quote("https://" + d + "/");
+            String code = "000";
+            for (int i = 0; i < domainAttempts; i++) {
+                if (i > 0) {
+                    sleep(domainRetryDelay);
+                }
+                ExecResult r = ex.exec(cmd, TIMEOUT);
+                code = r.stdout() == null || r.stdout().isBlank() ? "000" : r.stdout().strip();
+                if (accepted(code)) {
+                    break;
+                }
+            }
+            return code;
+        }
+
+        private boolean commit() {
+            JobStep s = job.step("Commit");
+            return attempt(s, () -> {
+                String oldName = p.old().project() == null ? p.old().container() : p.old().project();
+                ClusterConfig.CaddyState caddy = new ClusterConfig.CaddyState(true, p.old().project(),
+                        p.old().container(), p.networks());
+                String commit = RepoLock.run(() -> {
+                    git.fetchAndFastForward();
+                    ClusterState fresh = ClusterState.load(git);
+                    Map<String, byte[]> writes = new LinkedHashMap<>();
+                    writes.put(RepoPaths.caddyfile(), render(fresh));
+                    writes.put(RepoPaths.clusterYml(), withCaddyState(
+                            git.read(RepoPaths.clusterYml()).orElseThrow(), caddy));
+                    return CommitPush.run(git, git.head(), writes, Set.of(),
+                            "caddy: preuzet postojeći " + oldName, user);
+                });
+                s.ok(commit);
+            });
+        }
+
+        private void rollback() {
+            JobStep s = job.step("Povratak");
+            List<String> errors = new ArrayList<>();
+            run(composeCmd + " down", errors);
+            restoreFiles();
+            String start;
+            if (p.oldCompose() == null) {
+                start = "docker start " + quote(p.old().container());
+            } else if (p.old().project().equals(SPAAS_PROJECT)) {
+                // isti projekt kao spaas Caddy: "up/down" spaas Caddyja je uklonio stari kontejner
+                StringBuilder sb = new StringBuilder("docker compose --project-directory ")
+                        .append(quote(p.oldCompose().workingDir())).append(" -p ").append(quote(SPAAS_PROJECT));
+                p.oldCompose().configFiles().forEach(f -> sb.append(" -f ").append(quote(f)));
+                start = sb.append(" up -d ").append(quote(p.oldService())).toString();
+            } else {
+                start = "docker compose -p " + quote(p.old().project()) + " start " + quote(p.oldService());
+            }
+            boolean oldStarted = run(start, errors);
+            try {
+                if (oldHead != null) {
+                    RepoLock.run(() -> git.resetHard(oldHead));
+                }
+            } catch (RuntimeException e) {
+                errors.add("git: " + e.getMessage());
+            }
+            if (oldStarted) {
+                job.rolledBack();
+            }
+            if (errors.isEmpty()) {
+                s.ok("stari Caddy ponovno radi, git nepromijenjen");
+            } else {
+                s.fail(String.join("; ", errors));
+            }
+        }
+
+        // ---- pomoćne ----
+
+        private byte[] render(ClusterState st) {
+            byte[] existing = (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
+            return CaddyfileRenderer.render(st.cluster(), List.copyOf(st.services().values()), st.nodes(), existing);
+        }
+
+        private void put(String path, byte[] content, String mode) {
+            if (!previous.containsKey(path)) {
+                previous.put(path, ex.read(path));
+            }
+            ex.write(path, content, mode);
+        }
+
+        /** Vraća prijašnji sadržaj zapisanih datoteka; one koje nisu postojale briše. */
+        private void restoreFiles() {
+            List<String> paths = new ArrayList<>(previous.keySet());
+            java.util.Collections.reverse(paths);
+            for (String path : paths) {
+                try {
+                    Optional<byte[]> before = previous.get(path);
+                    if (before.isPresent()) {
+                        ex.write(path, before.get(), path.endsWith("/.env") ? "0600" : "0644");
+                    } else {
+                        run("rm -f " + quote(path), new ArrayList<>());
+                    }
+                } catch (RuntimeException e) {
+                    job.log("✗ vraćanje " + path + ": " + e.getMessage());
+                }
+            }
+            previous.clear();
+        }
+
+        private boolean attempt(JobStep s, Runnable body) {
+            try {
+                body.run();
+                return true;
+            } catch (StepFailed e) {
+                return false;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                return false;
+            }
+        }
+
+        /** Naredba mora uspjeti; inače korak pada s izlazom naredbe. */
+        private void must(JobStep s, String cmd, Duration timeout) {
+            ExecResult r = exec(cmd, timeout);
+            if (!r.ok()) {
+                s.fail(cmd + ": " + output(r));
+                throw new StepFailed();
+            }
+        }
+
+        private boolean run(String cmd, List<String> errors) {
+            try {
+                ExecResult r = exec(cmd, TIMEOUT);
+                if (!r.ok()) {
+                    errors.add(cmd + ": " + output(r));
+                }
+                return r.ok();
+            } catch (RuntimeException e) {
+                errors.add(cmd + ": " + e.getMessage());
+                return false;
+            }
+        }
+
+        private ExecResult exec(String cmd, Duration timeout) {
+            job.log("$ " + cmd);
+            ExecResult r = ex.exec(cmd, timeout);
+            String out = (r.stdout() + r.stderr()).strip();
+            if (!out.isEmpty()) {
+                job.log(out);
+            }
+            return r;
+        }
+    }
+
+    /** Korak je već označen kao neuspio. */
+    private static final class StepFailed extends RuntimeException {
+        StepFailed() {
+            super(null, null, false, false);
+        }
+    }
+
+    /** Ručni dio: stare globalne opcije kao komentar, pa stare stranice i snippeti doslovno. */
+    static String manualPart(TakeoverPlan p) {
+        StringBuilder sb = new StringBuilder();
+        String comment = Caddyfile.commentedOptions(p.oldGlobalBlock());
+        if (!comment.isEmpty()) {
+            sb.append(GLOBAL_COMMENT).append('\n').append(comment).append('\n');
+        }
+        sb.append(p.oldSites());
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') {
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** cluster.yml s novim blokom {@code caddy}; ostali ključi i njihov redoslijed ostaju. */
+    static byte[] withCaddyState(byte[] clusterYml, ClusterConfig.CaddyState caddy) {
+        ObjectNode root = RepoYaml.read(clusterYml, ObjectNode.class);
+        root.set("caddy", RepoYaml.read(RepoYaml.write(caddy), ObjectNode.class));
+        return RepoYaml.write(root);
+    }
+
+    /**
+     * Compose spaas Caddyja: isti raspored kao deploy/edge/caddy/compose.yml (conf → /etc/caddy, _data, .env),
+     * uz mrežu {@code edge} i dodatne vanjske mreže starog Caddyja.
+     */
+    static byte[] caddyCompose(List<String> extraNetworks) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
+        sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
+        sb.append("name: ").append(SPAAS_PROJECT).append("\n\n");
+        sb.append("services:\n  caddy:\n    image: spaas/caddy\n    restart: unless-stopped\n");
+        sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
+        sb.append("    env_file: .env # DNS_API_TOKEN=<API token DNS providera>\n");
+        sb.append("    volumes:\n      - ./conf:/etc/caddy\n      - ./_data/data:/data\n      - ./_data/config:/config\n");
+        sb.append("    networks:\n      - edge\n");
+        for (String n : extraNetworks) {
+            sb.append("      - \"").append(n).append("\"\n");
+        }
+        sb.append("\nnetworks:\n  edge:\n    external: true\n");
+        for (String n : extraNetworks) {
+            sb.append("  \"").append(n).append("\":\n    external: true\n");
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    // ---- statičke pomoćne ----
+
+    private static List<String> networksOf(TakeoverPlan p) {
+        List<String> all = new ArrayList<>(List.of("edge"));
+        all.addAll(p.networks());
+        return all;
+    }
+
+    static boolean accepted(String code) {
+        return code.matches("\\d{3}") && !code.equals("000") && !code.startsWith("5");
+    }
+
+    /**
+     * Relativno ime uvezene datoteke unutar starog direktorija konfiguracije, ili null ako je izvan njega.
+     * Putanje u kontejneru ({@code /etc/caddy/...}) i relativne putanje odgovaraju starom direktoriju.
+     */
+    static String importRelative(String arg, String oldDir) {
+        String rel;
+        if (arg.startsWith("/etc/caddy/")) {
+            rel = arg.substring("/etc/caddy/".length());
+        } else if (arg.startsWith(oldDir + "/")) {
+            rel = arg.substring(oldDir.length() + 1);
+        } else if (arg.startsWith("/")) {
+            return null;
+        } else {
+            rel = arg;
+        }
+        String norm = Path.of(rel).normalize().toString();
+        if (norm.isEmpty() || norm.startsWith("..") || norm.startsWith("/")) {
+            return null;
+        }
+        return norm;
+    }
+
+    private static boolean isCaddy(String image) {
+        String n = image == null ? "" : image.toLowerCase(Locale.ROOT);
+        int at = n.indexOf('@');
+        if (at >= 0) n = n.substring(0, at);
+        String last = n.substring(n.lastIndexOf('/') + 1);
+        return last.startsWith("caddy");
+    }
+
+    private static void requireEdge(ClusterState state, String node) {
+        if (!state.nodes().containsKey(node)) {
+            throw new jakarta.ws.rs.NotFoundException();
+        }
+        if (!node.equals(state.cluster().edgeNode())) {
+            throw violation("NOT_EDGE_NODE", "Caddy se preuzima samo na edge nodeu (" + state.cluster().edgeNode()
+                    + "), ne na " + node);
+        }
+    }
+
+    private static NodeConfig edgeNode(ClusterState state) {
+        NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+        if (edge == null) {
+            throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
+        }
+        return edge;
+    }
+
+    private static String trimSlash(String path) {
+        return path.length() > 1 && path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+    }
+
+    private static String parent(String path) {
+        int i = path.lastIndexOf('/');
+        return i <= 0 ? "/" : path.substring(0, i);
+    }
+
+    private static String output(ExecResult r) {
+        String err = r.stderr() == null ? "" : r.stderr().strip();
+        return err.isEmpty() ? (r.stdout() == null ? "" : r.stdout().strip()) : err;
+    }
+
+    private static void sleep(Duration d) {
+        if (d.isZero()) return;
+        try {
+            Thread.sleep(d.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Prekinuto", e);
+        }
+    }
+
+    private static ValidationException violation(String code, String message) {
+        return new ValidationException(List.of(new Violation(code, null, message)));
+    }
+
+    /**
+     * Raščlanjeni stari Caddyfile. Tokeni se odvajaju razmacima, navodnici i backtickovi se poštuju, a {@code #} na
+     * početku tokena započinje komentar; blok otvara token {@code {}, a zatvara token {@code }}.
+     */
+    record Caddyfile(String globalBlock, String sites, List<String> domains, List<String> fileImports,
+            List<String> globalOptions) {
+
+        static Caddyfile parse(String text) {
+            List<String> lines = splitLines(text);
+            int start = -1;
+            for (int i = 0; i < lines.size(); i++) {
+                List<String> t = tokens(lines.get(i));
+                if (t.isEmpty()) continue;
+                if (t.equals(List.of("{"))) start = i;
+                break;
+            }
+            String global = "";
+            StringBuilder sites = new StringBuilder();
+            if (start < 0) {
+                sites.append(text);
+            } else {
+                int end = blockEnd(lines, start);
+                StringBuilder g = new StringBuilder();
+                for (int i = start; i <= end; i++) g.append(lines.get(i));
+                global = g.toString();
+                for (int i = 0; i < start; i++) sites.append(lines.get(i));
+                int i = end + 1;
+                // prazne linije odmah iza globalnog bloka ne nose ništa
+                while (i < lines.size() && lines.get(i).isBlank()) i++;
+                for (; i < lines.size(); i++) sites.append(lines.get(i));
+            }
+            String s = sites.toString();
+            List<String> siteLines = splitLines(s);
+            Set<String> snippets = new LinkedHashSet<>();
+            List<String> headers = headers(siteLines);
+            for (String h : headers) {
+                String first = h.split("[\\s,]+")[0];
+                if (first.startsWith("(") && first.endsWith(")")) snippets.add(first.substring(1, first.length() - 1));
+            }
+            Set<String> domains = new LinkedHashSet<>();
+            for (String h : headers) {
+                String first = h.split("[\\s,]+")[0];
+                if (first.startsWith("(") || first.startsWith("&(")) continue;
+                for (String addr : h.split("[\\s,]+")) {
+                    String d = domain(addr);
+                    if (d != null) domains.add(d);
+                }
+            }
+            Set<String> imports = new LinkedHashSet<>();
+            for (String line : splitLines(text)) {
+                List<String> t = tokens(line);
+                if (t.size() >= 2 && t.get(0).equals("import")) {
+                    String arg = unquote(t.get(1));
+                    if (!snippets.contains(arg)) imports.add(arg);
+                }
+            }
+            return new Caddyfile(global, s, List.copyOf(domains), List.copyOf(imports), optionNames(global));
+        }
+
+        /** Imena opcija globalnog bloka koje spaas ne generira. */
+        private static List<String> optionNames(String global) {
+            List<String> names = new ArrayList<>();
+            forEachOption(global, (name, text) -> names.add(name));
+            return names;
+        }
+
+        /** Opcije globalnog bloka koje spaas ne generira, svaka linija kao komentar {@code # <linija>}. */
+        static String commentedOptions(String global) {
+            StringBuilder sb = new StringBuilder();
+            forEachOption(global, (name, text) -> {
+                for (String line : splitLines(text)) {
+                    sb.append("# ").append(stripEol(line)).append('\n');
+                }
+            });
+            return sb.length() == 0 ? "" : sb.substring(0, sb.length() - 1);
+        }
+
+        private static void forEachOption(String global, java.util.function.BiConsumer<String, String> action) {
+            List<String> lines = splitLines(global);
+            if (lines.size() < 2) return;
+            int depth = 0;
+            String name = null;
+            StringBuilder cur = new StringBuilder();
+            for (int i = 1; i < lines.size() - 1; i++) {
+                String line = lines.get(i);
+                List<String> t = tokens(line);
+                if (depth == 0) {
+                    if (t.isEmpty()) continue;
+                    name = t.get(0);
+                    cur.setLength(0);
+                }
+                cur.append(line);
+                for (String tok : t) {
+                    if (tok.equals("{")) depth++;
+                    else if (tok.equals("}")) depth--;
+                }
+                if (depth <= 0) {
+                    depth = 0;
+                    if (!GENERATED_OPTIONS.contains(name)) action.accept(name, cur.toString());
+                }
+            }
+        }
+
+        /** Zaglavlja (adrese) blokova na vrhu datoteke; adrese mogu ići kroz više linija s zarezom na kraju. */
+        private static List<String> headers(List<String> lines) {
+            List<String> result = new ArrayList<>();
+            int depth = 0;
+            List<String> pending = new ArrayList<>();
+            for (String line : lines) {
+                List<String> t = tokens(line);
+                if (depth == 0 && !t.isEmpty()) {
+                    int open = t.indexOf("{");
+                    if (open >= 0) {
+                        pending.addAll(t.subList(0, open));
+                        result.add(String.join(" ", pending));
+                        pending.clear();
+                    } else if (t.get(t.size() - 1).endsWith(",")) {
+                        pending.addAll(t);
+                    } else {
+                        pending.clear();
+                    }
+                }
+                for (String tok : t) {
+                    if (tok.equals("{")) depth++;
+                    else if (tok.equals("}")) depth = Math.max(0, depth - 1);
+                }
+            }
+            return result;
+        }
+
+        /** Domena iz adrese stranice: bez sheme, puta i porta; null za wildcard, goli port i placeholder. */
+        static String domain(String addr) {
+            String a = addr.strip();
+            int scheme = a.indexOf("://");
+            if (scheme >= 0) a = a.substring(scheme + 3);
+            int slash = a.indexOf('/');
+            if (slash >= 0) a = a.substring(0, slash);
+            if (a.startsWith("[")) return null;
+            int colon = a.lastIndexOf(':');
+            if (colon >= 0) a = a.substring(0, colon);
+            if (a.isEmpty() || a.contains("*") || a.contains("{") || a.contains("\"")) return null;
+            return a.toLowerCase(Locale.ROOT);
+        }
+
+        private static int blockEnd(List<String> lines, int start) {
+            int depth = 0;
+            for (int i = start; i < lines.size(); i++) {
+                for (String tok : tokens(lines.get(i))) {
+                    if (tok.equals("{")) depth++;
+                    else if (tok.equals("}")) depth--;
+                }
+                if (depth == 0) return i;
+            }
+            throw violation("CADDYFILE_UNBALANCED", "Globalni blok starog Caddyfilea nije zatvoren");
+        }
+
+        /** Linije sa završecima ({@code \n} ili {@code \r\n}), da se tekst može točno ponovno složiti. */
+        static List<String> splitLines(String text) {
+            List<String> lines = new ArrayList<>();
+            int from = 0;
+            while (from < text.length()) {
+                int nl = text.indexOf('\n', from);
+                int to = nl < 0 ? text.length() : nl + 1;
+                lines.add(text.substring(from, to));
+                from = to;
+            }
+            return lines;
+        }
+
+        static List<String> tokens(String line) {
+            List<String> out = new ArrayList<>();
+            StringBuilder cur = new StringBuilder();
+            boolean quote = false;
+            boolean backtick = false;
+            String l = stripEol(line);
+            for (int i = 0; i < l.length(); i++) {
+                char ch = l.charAt(i);
+                if (quote) {
+                    cur.append(ch);
+                    if (ch == '\\' && i + 1 < l.length()) cur.append(l.charAt(++i));
+                    else if (ch == '"') quote = false;
+                    continue;
+                }
+                if (backtick) {
+                    cur.append(ch);
+                    if (ch == '`') backtick = false;
+                    continue;
+                }
+                if (Character.isWhitespace(ch)) {
+                    if (!cur.isEmpty()) {
+                        out.add(cur.toString());
+                        cur.setLength(0);
+                    }
+                    continue;
+                }
+                if (ch == '#' && cur.isEmpty()) break;
+                if (ch == '"') quote = true;
+                else if (ch == '`') backtick = true;
+                cur.append(ch);
+            }
+            if (!cur.isEmpty()) out.add(cur.toString());
+            return out;
+        }
+
+        private static String stripEol(String line) {
+            String l = line.endsWith("\n") ? line.substring(0, line.length() - 1) : line;
+            return l.endsWith("\r") ? l.substring(0, l.length() - 1) : l;
+        }
+
+        private static String unquote(String s) {
+            return s.length() >= 2 && (s.startsWith("\"") && s.endsWith("\"") || s.startsWith("`") && s.endsWith("`"))
+                    ? s.substring(1, s.length() - 1) : s;
+        }
+    }
+}
