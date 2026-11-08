@@ -77,6 +77,17 @@ public class ServiceResource {
         out.put("head", git.head());
         out.put("repoError", watcher.lastError());
         out.put("driftError", drift.lastError());
+        // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
+        try {
+            ClusterState state = ClusterState.load(git);
+            out.put("cluster", state.cluster().name());
+            out.put("baseDomain", state.cluster().baseDomain());
+            out.put("nodes", state.nodes().keySet().stream().sorted().toList());
+        } catch (RuntimeException e) {
+            out.put("cluster", null);
+            out.put("baseDomain", null);
+            out.put("nodes", List.of());
+        }
         return out;
     }
 

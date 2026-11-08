@@ -1,0 +1,491 @@
+/* Vizualni jezik iz prototip-v2.html: svijetla paleta, 2px okviri, rasterska sjena. */
+:root {
+	--bg: #dde1e5;
+	--white: #fbfcfd;
+	--ink: #1b232d;
+	--mu: #66717e;
+	--soft: #c9cfd6;
+	--or: #ff5b1f;
+	--or2: #c9410f;
+	--ok: #1f9d6b;
+	--err: #d63c3c;
+	--hi: #e8a13a;
+	--scr: #16202b;
+	--scr2: #2c3b4c;
+	--scrtx: #d5dee7;
+	--scrmu: #7d8fa3;
+	--panel2: #e8ebee;
+	--mono: 'JetBrains Mono', ui-monospace, monospace;
+	--cond: 'Barlow Condensed', 'Arial Narrow', sans-serif;
+}
+
+* {
+	box-sizing: border-box;
+	margin: 0;
+	padding: 0;
+}
+
+html,
+body {
+	background: var(--bg);
+}
+
+body {
+	font: 14px/1.55 var(--mono);
+	color: var(--ink);
+}
+
+a {
+	color: inherit;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+}
+
+code {
+	font: inherit;
+	background: var(--panel2);
+	padding: 0 4px;
+}
+
+:focus-visible {
+	outline: 2px dashed var(--or);
+	outline-offset: 3px;
+}
+
+.big {
+	font-family: var(--cond);
+}
+
+.mu {
+	color: var(--mu);
+}
+
+.u {
+	text-decoration: underline dotted;
+	text-underline-offset: 4px;
+	cursor: pointer;
+}
+
+.u:hover {
+	color: var(--or2);
+}
+
+/* rasterska (dither) sjena ispod okvira i gumba */
+.sh {
+	position: relative;
+	isolation: isolate;
+}
+
+.sh::before {
+	content: '';
+	position: absolute;
+	inset: 7px -7px -7px 7px;
+	z-index: -1;
+	background-image: radial-gradient(var(--ink) 0.9px, transparent 1.1px);
+	background-size: 3px 3px;
+}
+
+.sh > * {
+	position: relative;
+}
+
+.sh.sm::before {
+	inset: 4px -4px -4px 4px;
+}
+
+/* naslov stranice */
+.ph {
+	display: flex;
+	align-items: flex-end;
+	gap: 20px;
+	margin-bottom: 24px;
+	flex-wrap: wrap;
+}
+
+.ph h1 {
+	font: 600 40px/1 var(--cond);
+}
+
+.ph .crumb {
+	font-size: 12.5px;
+	color: var(--mu);
+	margin-bottom: 6px;
+}
+
+.ph .meta {
+	color: var(--mu);
+	font-size: 13px;
+	padding-bottom: 3px;
+}
+
+.ph .meta b {
+	color: var(--ink);
+	font-weight: 500;
+}
+
+.ph .sp {
+	flex: 1;
+}
+
+.btns {
+	display: flex;
+	gap: 14px;
+	align-items: center;
+	flex-wrap: wrap;
+}
+
+.g2 {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 30px;
+	align-items: start;
+}
+
+.gm {
+	display: grid;
+	grid-template-columns: 1fr 380px;
+	gap: 30px;
+	align-items: start;
+}
+
+.gh {
+	display: grid;
+	grid-template-columns: 440px 1fr;
+	gap: 30px;
+	align-items: start;
+}
+
+.stack {
+	display: grid;
+	gap: 30px;
+}
+
+.g2 > *,
+.gm > *,
+.gh > *,
+.stack > * {
+	min-width: 0;
+}
+
+@media (max-width: 1000px) {
+	.g2,
+	.gm,
+	.gh {
+		grid-template-columns: 1fr;
+	}
+}
+
+.pad {
+	padding-bottom: 18px;
+}
+
+/* tablice s isprekidanim razdjelnicima */
+table {
+	width: 100%;
+	border-collapse: collapse;
+}
+
+th {
+	text-align: left;
+	padding: 10px 12px;
+	border-bottom: 2px solid var(--ink);
+	font-weight: 700;
+	font-size: 12.5px;
+	white-space: nowrap;
+}
+
+td {
+	padding: 9px 12px;
+	font-size: 13px;
+	border-bottom: 1px dashed var(--soft);
+	vertical-align: middle;
+}
+
+tbody tr:last-child td {
+	border-bottom: 0;
+}
+
+tr.click {
+	cursor: pointer;
+}
+
+tr.click:hover td {
+	background: #fff6f1;
+}
+
+.tight th:first-child,
+.tight td:first-child {
+	padding-left: 0;
+}
+
+.tight th:last-child,
+.tight td:last-child {
+	padding-right: 0;
+}
+
+/* polja forme */
+.field {
+	display: grid;
+	grid-template-columns: 170px 1fr;
+	gap: 18px;
+	align-items: center;
+	padding: 12px 0;
+	border-bottom: 1px dashed var(--soft);
+}
+
+.field:last-child {
+	border-bottom: 0;
+}
+
+.field > label {
+	font-weight: 500;
+}
+
+.field > label small {
+	display: block;
+	font-weight: 400;
+	color: var(--mu);
+	font-size: 12px;
+}
+
+input[type='text'],
+input[type='password'],
+select,
+textarea {
+	font: inherit;
+	border: 2px solid var(--ink);
+	background: #fff;
+	padding: 7px 10px;
+	width: 100%;
+	color: var(--ink);
+	border-radius: 0;
+}
+
+input[disabled],
+select[disabled],
+textarea[readonly] {
+	background: #eef0f3;
+	color: var(--mu);
+}
+
+select {
+	appearance: none;
+	background: #fff
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6' fill='%231b232d'/%3E%3C/svg%3E")
+		no-repeat right 10px center;
+	padding-right: 28px;
+}
+
+.inl {
+	display: flex;
+	align-items: stretch;
+}
+
+.inl input {
+	flex: 1;
+}
+
+.inl span {
+	border: 2px solid var(--ink);
+	border-left: 0;
+	padding: 7px 10px;
+	background: var(--panel2);
+	color: var(--mu);
+	white-space: nowrap;
+}
+
+/* tamni editor */
+textarea.ed {
+	background: var(--scr);
+	color: var(--scrtx);
+	border: 2px solid var(--ink);
+	font-size: 12.5px;
+	line-height: 1.7;
+	padding: 12px 14px;
+	min-height: 420px;
+	resize: vertical;
+	white-space: pre;
+	tab-size: 2;
+}
+
+/* upozorenje i informacija */
+.note {
+	border: 2px solid var(--ink);
+	padding: 10px 14px;
+	background: repeating-linear-gradient(135deg, #fff7e6 0 8px, #fff1d6 8px 16px);
+	font-size: 13px;
+}
+
+.note.info {
+	background: #eef3fb;
+}
+
+.note.bad {
+	background: repeating-linear-gradient(135deg, #fdecec 0 8px, #fadede 8px 16px);
+}
+
+.note b {
+	display: block;
+	margin-bottom: 4px;
+}
+
+.note ul {
+	margin: 4px 0 0 18px;
+}
+
+.note pre {
+	font: 12px/1.6 var(--mono);
+	white-space: pre-wrap;
+	margin-top: 6px;
+	background: var(--scr);
+	color: var(--scrtx);
+	padding: 8px 10px;
+	max-height: 260px;
+	overflow: auto;
+}
+
+.empty {
+	padding: 30px 0;
+	text-align: center;
+	color: var(--mu);
+}
+
+.err {
+	color: var(--err);
+	font-size: 12px;
+	margin-top: 4px;
+}
+
+.ok-t {
+	color: var(--ok);
+}
+
+.bad-t {
+	color: var(--err);
+}
+
+/* koraci čarobnjaka */
+.wz {
+	display: flex;
+	margin-bottom: 24px;
+	border: 2px solid var(--ink);
+	background: var(--white);
+}
+
+.wz div {
+	flex: 1;
+	padding: 10px 14px;
+	border-right: 2px solid var(--ink);
+	color: var(--mu);
+	font-size: 13px;
+}
+
+.wz div:last-child {
+	border-right: 0;
+}
+
+.wz div.on {
+	background: var(--ink);
+	color: #fff;
+}
+
+.wz div.done {
+	color: var(--ink);
+}
+
+.wz div b {
+	display: block;
+	font: 600 20px/1.1 var(--cond);
+}
+
+/* vremenska crta povijesti */
+.cmt {
+	display: grid;
+	grid-template-columns: 22px 1fr;
+	column-gap: 10px;
+	position: relative;
+	padding: 4px 0 14px;
+	cursor: pointer;
+	width: 100%;
+	text-align: left;
+	background: none;
+	border: 0;
+}
+
+.cmt::before {
+	content: '';
+	position: absolute;
+	left: 10px;
+	top: 18px;
+	bottom: 0;
+	width: 2px;
+	background: var(--soft);
+}
+
+.cmt:last-child::before {
+	display: none;
+}
+
+.cmt > i {
+	width: 12px;
+	height: 12px;
+	border: 2px solid var(--ok);
+	background: var(--white);
+	margin: 4px 0 0 5px;
+	z-index: 1;
+}
+
+.cmt.now > i {
+	border-color: var(--or);
+	background: var(--or);
+}
+
+.cmt.drift > i {
+	border-color: var(--hi);
+	background: var(--hi);
+}
+
+.cmt.sel {
+	background: linear-gradient(90deg, transparent 18px, #fff4ee 18px);
+}
+
+.cmt.sel p {
+	font-weight: 700;
+}
+
+.cmt p {
+	font-size: 13.5px;
+	line-height: 1.4;
+}
+
+.cmt small {
+	grid-column: 2;
+	color: var(--mu);
+	font-size: 11.5px;
+}
+
+.cmt.drift p {
+	background: repeating-linear-gradient(135deg, #fff1d6 0 6px, #ffe6b3 6px 12px);
+	margin: -2px -6px 0;
+	padding: 2px 6px;
+}
+
+/* stavke "treba pažnju" */
+.att {
+	display: grid;
+	grid-template-columns: 16px 1fr auto;
+	gap: 10px;
+	align-items: center;
+	padding: 9px 0;
+	border-bottom: 1px dashed var(--soft);
+	font-size: 13px;
+}
+
+.att:last-of-type {
+	border-bottom: 0;
+}

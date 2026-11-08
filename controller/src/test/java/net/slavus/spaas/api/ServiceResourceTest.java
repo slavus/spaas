@@ -264,6 +264,14 @@ class ServiceResourceTest {
     }
 
     @Test
+    void statusCarriesClusterForGuiHeader() {
+        api().get("/api/status").then().statusCode(200)
+                .body("cluster", equalTo("test"))
+                .body("baseDomain", equalTo("test.local"))
+                .body("nodes", equalTo(List.of("edge")));
+    }
+
+    @Test
     void importPreviewReturnsPastedSecretValues() {
         String before = head();
         Map<String, Object> req = Map.of("name", "imp2-app", "compose", """

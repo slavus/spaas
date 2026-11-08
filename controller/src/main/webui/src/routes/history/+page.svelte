@@ -1,0 +1,169 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { api, type CommitInfo, type Drift } from '#lib/api.ts';
+	import { short, when } from '#lib/format.ts';
+	import { t } from '#lib/i18n/t.ts';
+	import { refreshStatus } from '#lib/session.svelte.ts';
+	import Btn from '#lib/ui/Btn.svelte';
+	import Code from '#lib/ui/Code.svelte';
+	import Panel from '#lib/ui/Panel.svelte';
+
+	type Selection = { kind: 'commit'; commit: CommitInfo } | { kind: 'drift'; drift: Drift } | null;
+
+	let commits = $state<CommitInfo[]>([]);
+	let drifts = $state<Drift[]>([]);
+	let selected = $state<Selection>(null);
+	let diff = $state('');
+	let error = $state<string | null>(null);
+	let info = $state<string | null>(null);
+	let busy = $state(false);
+
+	onMount(() => {
+		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
+	});
+
+	async function reload(commitId: string | null, driftService: string | null) {
+		try {
+			[commits, drifts] = await Promise.all([api.history(100), api.drift()]);
+			const d = driftService ? drifts.find((x) => x.service === driftService) : undefined;
+			const c = commitId ? commits.find((x) => x.id.startsWith(commitId)) : undefined;
+			if (d) selectDrift(d);
+			else if (c) await selectCommit(c);
+			else if (drifts[0]) selectDrift(drifts[0]);
+			else if (commits[0]) await selectCommit(commits[0]);
+		} catch (e) {
+			error = message(e);
+		}
+	}
+
+	function message(e: unknown): string {
+		return t('greska.opcenito', { poruka: e instanceof Error ? e.message : String(e) });
+	}
+
+	function selectDrift(d: Drift) {
+		selected = { kind: 'drift', drift: d };
+		diff = d.diff;
+	}
+
+	async function selectCommit(c: CommitInfo) {
+		selected = { kind: 'commit', commit: c };
+		diff = '';
+		try {
+			diff = (await api.diff(c.id)).diff;
+		} catch (e) {
+			error = message(e);
+		}
+	}
+
+	async function act(d: Drift, action: 'accept' | 'overwrite') {
+		busy = true;
+		error = null;
+		info = null;
+		try {
+			if (action === 'accept') {
+				const r = await api.acceptDrift(d.service);
+				info = t('povijest.prihvaceno', { commit: short(r.commit) });
+				await reload(r.commit, null);
+			} else {
+				await api.overwriteDrift(d.service);
+				info = t('povijest.pregazeno', { servis: d.service });
+				await reload(null, null);
+			}
+			await refreshStatus();
+		} catch (e) {
+			error = message(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	const isSel = (s: Selection, key: string) =>
+		s !== null && (s.kind === 'drift' ? 'd:' + s.drift.service : 'c:' + s.commit.id) === key;
+</script>
+
+<div class="ph"><h1>{t('povijest.naslov')}</h1><div class="meta">{t('povijest.grana')} <b>main</b></div></div>
+
+{#if error}
+	<div class="note bad msg" role="alert">{error}</div>
+{/if}
+{#if info}
+	<div class="note info msg" role="status">{info}</div>
+{/if}
+
+<div class="gh">
+	<Panel legend={t('povijest.commiti')}>
+		{#if commits.length === 0 && drifts.length === 0}
+			<p class="mu">{t('povijest.prazno')}</p>
+		{/if}
+		{#each drifts as d (d.service)}
+			<button type="button" class="cmt drift" class:sel={isSel(selected, 'd:' + d.service)} onclick={() => selectDrift(d)}>
+				<i></i>
+				<p>{t('povijest.drift', { servis: d.service, node: d.node })}</p>
+				<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
+			</button>
+		{/each}
+		{#each commits as c, i (c.id)}
+			<button type="button" class="cmt" class:now={i === 0} class:sel={isSel(selected, 'c:' + c.id)} onclick={() => selectCommit(c)}>
+				<i></i>
+				<p>{c.message}</p>
+				<small>{c.shortId}, {when(c.time)}, {c.author}</small>
+			</button>
+		{/each}
+	</Panel>
+
+	<div class="sh">
+		<div class="detail">
+			{#if selected === null}
+				<p class="mu">{t('povijest.odaberi')}</p>
+			{:else if selected.kind === 'drift'}
+				{@const d = selected.drift}
+				<h2>{t('povijest.drift', { servis: d.service, node: d.node })}</h2>
+				<p class="mu sub">{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</p>
+				<Code title="services/{d.service}/" meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
+				<div class="btns acts">
+					<Btn variant="dark" disabled={busy} onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn>
+					<Btn disabled={busy} onclick={() => act(d, 'overwrite')}>{t('povijest.pregazi')}</Btn>
+				</div>
+				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
+			{:else}
+				{@const c = selected.commit}
+				<h2>{c.message}</h2>
+				<p class="mu sub">{c.shortId}, {when(c.time)}, {c.author}</p>
+				<Code title={c.paths.join(', ') || t('povijest.datoteke')} meta={c.shortId} text={diff} diff />
+			{/if}
+		</div>
+	</div>
+</div>
+
+<style>
+	.msg {
+		margin-bottom: 22px;
+	}
+
+	.detail {
+		border: 2px solid var(--ink);
+		background: var(--white);
+		padding: 22px 24px;
+		min-width: 0;
+	}
+
+	h2 {
+		font-size: 16px;
+		margin-bottom: 4px;
+	}
+
+	.sub {
+		font-size: 12.5px;
+		margin-bottom: 18px;
+	}
+
+	.acts {
+		margin-top: 18px;
+	}
+
+	.hint {
+		font-size: 12px;
+		margin-top: 12px;
+	}
+</style>

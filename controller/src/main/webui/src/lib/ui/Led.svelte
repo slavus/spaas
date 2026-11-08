@@ -1,0 +1,41 @@
+<script lang="ts">
+	interface Props {
+		state?: 'ok' | 'drift' | 'err' | 'warn' | 'off';
+		title?: string;
+	}
+
+	let { state = 'off', title }: Props = $props();
+</script>
+
+<span class="led {state}" {title} role="img" aria-label={title}></span>
+
+<style>
+	.led {
+		display: inline-block;
+		width: 9px;
+		height: 9px;
+		border-radius: 2px;
+		background: #bfc6cd;
+		vertical-align: 0;
+	}
+
+	.led.ok {
+		background: var(--ok);
+		box-shadow: 0 0 6px var(--ok);
+	}
+
+	.led.warn {
+		background: var(--or);
+		box-shadow: 0 0 6px var(--or);
+	}
+
+	.led.err {
+		background: var(--err);
+		box-shadow: 0 0 6px var(--err);
+	}
+
+	.led.drift {
+		background: var(--hi);
+		box-shadow: 0 0 6px var(--hi);
+	}
+</style>
