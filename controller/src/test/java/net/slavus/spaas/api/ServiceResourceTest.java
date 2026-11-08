@@ -341,6 +341,27 @@ class ServiceResourceTest {
         given().contentType(ContentType.JSON).body("{}").put("/api/services/x").then().statusCode(401);
     }
 
+    /**
+     * Opaženo (Quarkus REST, putanja poslana bajt po bajt preko java.net.http): sve varijante koje s
+     * prijavom dolaze do resursa (200) bez prijave dobivaju 401; nijedna ne zaobilazi provjeru sesije.
+     */
+    @Test
+    void pathVariantsCannotBypassSession() throws Exception {
+        var http = java.net.http.HttpClient.newHttpClient();
+        for (String p : List.of("//api/services", "/api/./services", "/api;x/services", "/%61pi/services",
+                "/api//services", "/api/%73ervices", "/api/services/", "/api/x/../services")) {
+            java.net.URI uri = java.net.URI.create("http://localhost:" + io.restassured.RestAssured.port + p);
+            int anon = http.send(java.net.http.HttpRequest.newBuilder(uri).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+            int authed = http.send(java.net.http.HttpRequest.newBuilder(uri)
+                    .header("Cookie", net.slavus.spaas.auth.SessionFilter.COOKIE + "=" + token).GET().build(),
+                    java.net.http.HttpResponse.BodyHandlers.discarding()).statusCode();
+            // varijanta stvarno dolazi do resursa, pa je 401 bez prijave dokaz da provjera vrijedi i za nju
+            assertEquals(200, authed, p + " s prijavom");
+            assertEquals(401, anon, p + " bez prijave");
+        }
+    }
+
     private String writeJson(Object o) {
         try {
             return json.writeValueAsString(o);
