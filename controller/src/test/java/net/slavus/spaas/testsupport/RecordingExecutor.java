@@ -1,0 +1,88 @@
+package net.slavus.spaas.testsupport;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+
+/**
+ * Testni {@link NodeExecutor}: ne izvršava ništa, nego redom bilježi svaki {@code exec} i {@code write}
+ * u jedan popis {@link #events()}. Rezultate naredbi skriptira se s {@link #when}; prvo pravilo koje
+ * odgovara pobjeđuje, a bez pravila vraća se exit 0 s praznim izlazom. {@link #read} služi iz memorije
+ * koju {@code write} također ažurira.
+ */
+public final class RecordingExecutor implements NodeExecutor {
+
+    /** Jedan događaj: naredba (content == null) ili zapis datoteke. */
+    public record Event(String command, String path, byte[] content, String mode) {
+        public boolean isWrite() {
+            return path != null;
+        }
+    }
+
+    private record Rule(Predicate<String> match, Supplier<ExecResult> result) {}
+
+    private final List<Event> events = new ArrayList<>();
+    private final List<Rule> rules = new ArrayList<>();
+    private final Map<String, byte[]> files = new HashMap<>();
+
+    /** Naredbe koje sadrže {@code substring} vraćaju {@code result}. */
+    public RecordingExecutor when(String substring, ExecResult result) {
+        return when(c -> c.contains(substring), () -> result);
+    }
+
+    /** Općenito pravilo; {@code Supplier} omogućuje različite odgovore pri ponovljenim pozivima. */
+    public RecordingExecutor when(Predicate<String> match, Supplier<ExecResult> result) {
+        rules.add(new Rule(match, result));
+        return this;
+    }
+
+    public List<Event> events() {
+        return events;
+    }
+
+    /** Samo naredbe, redoslijedom izvršavanja. */
+    public List<String> commands() {
+        return events.stream().filter(e -> !e.isWrite()).map(Event::command).toList();
+    }
+
+    public List<Event> writes() {
+        return events.stream().filter(Event::isWrite).toList();
+    }
+
+    @Override
+    public ExecResult exec(String command, Duration timeout) {
+        return exec(command, new byte[0], timeout);
+    }
+
+    @Override
+    public ExecResult exec(String command, byte[] stdin, Duration timeout) {
+        events.add(new Event(command, null, null, null));
+        for (Rule r : rules) {
+            if (r.match().test(command)) {
+                return r.result().get();
+            }
+        }
+        return new ExecResult(0, "", "");
+    }
+
+    @Override
+    public void write(String path, byte[] content, String mode) {
+        events.add(new Event(null, path, content, mode));
+        files.put(path, content);
+    }
+
+    @Override
+    public Optional<byte[]> read(String path) {
+        return Optional.ofNullable(files.get(path));
+    }
+
+    @Override
+    public void close() {}
+}
