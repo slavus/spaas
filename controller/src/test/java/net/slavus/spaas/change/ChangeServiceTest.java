@@ -194,6 +194,34 @@ class ChangeServiceTest {
     }
 
     @Test
+    void divergedLocalCommitIsDiscardedAuditedAndSaveContinues() throws Exception {
+        String stray = store.commit(Map.of("lokalno.txt", "x".getBytes(StandardCharsets.UTF_8)), java.util.Set.of(),
+                "nepushan", "ana");
+        String theirs = remoteCommit(Map.of("README", "drugi klon"));
+
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), false, theirs));
+
+        assertEquals(r.commit(), remote().head());
+        assertEquals(theirs, remote().log(2, null).get(1).id());
+        assertTrue(store.read("lokalno.txt").isEmpty(), "razišli lokalni commit je odbačen");
+        assertEquals(List.of("ana|lokalni commit odbačen|" + stray, "ana|servis spremljen|n8n"), audits);
+    }
+
+    @Test
+    void divergedWithStaleExpectedHeadIsConflictThenNextSaveSucceeds() throws Exception {
+        String stray = store.commit(Map.of("lokalno.txt", "x".getBytes(StandardCharsets.UTF_8)), java.util.Set.of(),
+                "nepushan", "ana");
+        String theirs = remoteCommit(Map.of("README", "drugi klon"));
+
+        ConflictException e = assertThrows(ConflictException.class,
+                () -> service(store).save(request(COMPOSE, env("x"), false, stray)));
+        assertEquals(theirs, e.currentHead());
+
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), false, e.currentHead()));
+        assertEquals(r.commit(), remote().head());
+    }
+
+    @Test
     void pushRejectedResetsLocalCommitAndConflicts() throws Exception {
         String[] theirs = new String[1];
         JGitStore racing = new JGitStore(tmp.resolve("racing"), remoteUrl, null) {

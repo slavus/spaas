@@ -9,7 +9,11 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.change.ChangeRequest;
+import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.repo.JGitStore;
@@ -35,6 +39,11 @@ class RepoWatcherTest {
                     restart: unless-stopped
                     env_file: [.env]
                     networks: [internal]
+                    labels:
+                      spaas.backup: none
+                    deploy:
+                      resources:
+                        limits: {cpus: "1", memory: 256M}
                 networks:
                   internal: {}
                 """.formatted(name);
@@ -200,6 +209,51 @@ class RepoWatcherTest {
         assertTrue(caddy.contains("novi.test.local"), caddy);
         assertEquals("# caddy v1\n", new String(store.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8),
                 "watcher ne commita rendereranu datoteku");
+    }
+
+    private ChangeService changeService() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        return new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer, new CaddyApplier());
+    }
+
+    private ChangeRequest saveAlfa(String expectedHead) {
+        return new ChangeRequest("alfa", utf8(compose("alfa").replace("nginx:1", "nginx:3")),
+                new ServiceSpec("alfa", "edge", null, null, null, null, null, null), null, "alfa: gui", false,
+                expectedHead, "ana");
+    }
+
+    @Test
+    void remotePushFetchedBySaveIsStillAppliedByWatcher() throws Exception {
+        String theirs = remoteCommit(Map.of("services/beta/compose.yml",
+                utf8(compose("beta").replace("nginx:1", "nginx:2"))));
+
+        changeService().save(saveAlfa(theirs)); // dohvat iz spremanja pomakne lokalnu granu na theirs
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().equals("/services/beta/compose.yml")
+                && new String(e.content(), StandardCharsets.UTF_8).contains("nginx:2")), edge.writes().toString());
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/services/alfa/")),
+                "vlastiti commit bez primjene ostaje neprimijenjen (samo commitaj)");
+    }
+
+    @Test
+    void remotePushFetchedByConflictingSaveIsStillAppliedByWatcher() throws Exception {
+        String loaded = store.head();
+        remoteCommit(Map.of("services/beta/compose.yml", utf8(compose("beta").replace("nginx:1", "nginx:2"))));
+
+        assertThrows(ConflictException.class, () -> changeService().save(saveAlfa(loaded)));
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name beta") && c.contains("up -d")),
+                edge.commands().toString());
     }
 
     @Test

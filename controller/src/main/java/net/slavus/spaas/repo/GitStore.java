@@ -18,7 +18,20 @@ public interface GitStore {
 
     void push() throws PushRejectedException;
 
+    /**
+     * Dohvaća remote i fast-forwarda lokalnu granu. Putanje promijenjene fast-forwardom dodaju se u skup
+     * neprimijenjenih promjena s remotea, bez obzira tko je dohvat pokrenuo.
+     */
     SyncResult fetchAndFastForward();
+
+    /**
+     * Odbacuje lokalne commitove koje remote nema i postavlja granu na {@code origin/main}. Putanje koje se
+     * time mijenjaju dodaju se u skup neprimijenjenih promjena s remotea. {@code oldHead} rezultata je odbačeni commit.
+     */
+    SyncResult resetToRemote();
+
+    /** Vraća i prazni skup neprimijenjenih promjena s remotea (preuzima ga samo watcher). */
+    List<String> drainRemoteChanges();
 
     void resetHard(String commit);
 

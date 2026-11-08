@@ -106,22 +106,22 @@ public class RepoWatcher {
         if (r.diverged()) {
             return DIVERGED;
         }
-        List<String> paths = r.changedPaths() == null ? List.of() : r.changedPaths();
-
-        Set<String> toApply = new TreeSet<>(pendingServices);
-        boolean caddyChanged = caddyPending;
-        for (String p : paths) {
+        // sve promjene s remotea, i one koje je dohvatio netko drugi (spremanje, drift), odmah postaju naše
+        for (String p : git.drainRemoteChanges()) {
             if (p.equals(RepoPaths.caddyfile())) {
-                caddyChanged = true;
+                caddyPending = true;
             } else if (p.startsWith(SERVICES)) {
                 String rest = p.substring(SERVICES.length());
                 int slash = rest.indexOf('/');
                 if (slash > 0) {
-                    toApply.add(rest.substring(0, slash));
-                    caddyChanged |= rest.substring(slash + 1).equals("app.yml");
+                    pendingServices.add(rest.substring(0, slash));
+                    caddyPending |= rest.substring(slash + 1).equals("app.yml");
                 }
             }
         }
+
+        Set<String> toApply = new TreeSet<>(pendingServices);
+        boolean caddyChanged = caddyPending;
         if (toApply.isEmpty() && !caddyChanged) {
             return null;
         }

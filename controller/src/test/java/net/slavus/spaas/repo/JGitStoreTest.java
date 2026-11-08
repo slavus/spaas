@@ -89,6 +89,41 @@ class JGitStoreTest {
     }
 
     @Test
+    void everyFastForwardAccumulatesRemoteChangesUntilDrained() throws Exception {
+        remoteCommit("seed", "services/a/app.yml", "a: 1");
+        store.fetchAndFastForward(); // npr. dohvat iz spremanja servisa, ne iz watchera
+        remoteCommit("seed", "services/b/app.yml", "b: 1");
+        store.fetchAndFastForward();
+
+        assertEquals(Set.of("services/a/app.yml", "services/b/app.yml"), Set.copyOf(store.drainRemoteChanges()));
+        assertTrue(store.drainRemoteChanges().isEmpty(), "drain prazni skup");
+    }
+
+    @Test
+    void ownCommitsNeverBecomeRemoteChanges() throws Exception {
+        store.commit(Map.of("services/x/app.yml", "x: 1".getBytes(StandardCharsets.UTF_8)), Set.of(), "own", "ana");
+        store.push();
+        store.fetchAndFastForward();
+
+        assertTrue(store.drainRemoteChanges().isEmpty());
+    }
+
+    @Test
+    void resetToRemoteDiscardsLocalCommitAndRecordsChanges() throws Exception {
+        String local = store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");
+        remoteCommit("seed", "r.txt", "r");
+        assertTrue(store.fetchAndFastForward().diverged());
+
+        SyncResult r = store.resetToRemote();
+
+        assertEquals(local, r.oldHead());
+        assertNotEquals(local, store.head());
+        assertTrue(store.read("l.txt").isEmpty());
+        assertTrue(store.read("r.txt").isPresent());
+        assertEquals(Set.of("l.txt", "r.txt"), Set.copyOf(store.drainRemoteChanges()));
+    }
+
+    @Test
     void divergedIsReportedNotForced() throws Exception {
         String local = store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");
         remoteCommit("seed", "r.txt", "r");

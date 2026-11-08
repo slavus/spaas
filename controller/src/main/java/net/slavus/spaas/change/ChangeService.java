@@ -29,7 +29,9 @@ import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.repo.SyncResult;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * Tok promjene servisa: provjera → commit → push → (primjena). Pozivi se serijaliziraju jer dijele radnu kopiju.
@@ -39,6 +41,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class ChangeService {
 
     static final String AUDIT_ACTION = "servis spremljen";
+    static final String AUDIT_DISCARDED = "lokalni commit odbačen";
+    private static final Logger LOG = Logger.getLogger(ChangeService.class);
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -77,7 +81,14 @@ public class ChangeService {
         if (r.spec() == null || r.compose() == null) {
             throw new IllegalArgumentException("Nedostaje app.yml ili compose.yml za servis " + svc);
         }
-        git.fetchAndFastForward();
+        SyncResult sync = git.fetchAndFastForward();
+        if (sync.diverged()) {
+            // lokalni commitovi koje remote nema (npr. push pukao nakon commita) blokirali bi svako spremanje
+            SyncResult reset = git.resetToRemote();
+            LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
+                    reset.oldHead(), reset.newHead());
+            audit.record(r.author(), AUDIT_DISCARDED, reset.oldHead());
+        }
 
         // 2. konflikt
         String oldHead = git.head();

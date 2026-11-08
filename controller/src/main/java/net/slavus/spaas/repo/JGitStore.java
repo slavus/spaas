@@ -49,6 +49,8 @@ public class JGitStore implements GitStore {
     private final Git git;
     private final Repository repo;
     private final SshdSessionFactory sshFactory;
+    /** Putanje koje su stigle s remotea (svaki fast-forward), a watcher ih još nije preuzeo. */
+    private final Set<String> remoteChanges = new java.util.LinkedHashSet<>();
 
     public JGitStore(Path workDir, String remoteUrl, Path sshKey) {
         this.sshFactory = sshKey == null ? null : sshFactory(sshKey.toAbsolutePath());
@@ -244,12 +246,40 @@ public class JGitStore implements GitStore {
                 git.merge().include(remote).setFastForward(MergeCommand.FastForwardMode.FF_ONLY).call();
             }
             String newHead = head();
-            return new SyncResult(oldHead, newHead, true, false, changedPaths(local, ObjectId.fromString(newHead)));
+            List<String> changed = changedPaths(local, ObjectId.fromString(newHead));
+            remoteChanges.addAll(changed);
+            return new SyncResult(oldHead, newHead, true, false, changed);
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git fetch failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Dohvat s remotea nije uspio: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    @Override
+    public synchronized SyncResult resetToRemote() {
+        try {
+            ObjectId remote = repo.resolve(REMOTE_REF);
+            if (remote == null) {
+                throw new IllegalStateException("Remote grana " + BRANCH + " ne postoji");
+            }
+            ObjectId local = repo.resolve(Constants.HEAD);
+            git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name()).call();
+            List<String> changed = changedPaths(local, remote);
+            remoteChanges.addAll(changed);
+            return new SyncResult(local == null ? null : local.name(), remote.name(), false, false, changed);
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Vraćanje na remote nije uspjelo: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized List<String> drainRemoteChanges() {
+        List<String> out = List.copyOf(remoteChanges);
+        remoteChanges.clear();
+        return out;
     }
 
     private boolean isAncestor(ObjectId ancestor, ObjectId descendant) throws IOException {
