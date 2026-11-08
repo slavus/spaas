@@ -158,7 +158,11 @@ public class ChangeService {
                             "Varijabla " + e.key() + " nema vrijednost ni staru vrijednost")));
                 }
             }
-            out = out.with(e.key(), value);
+            try {
+                out = out.with(e.key(), value);
+            } catch (EnvFile.InvalidEntryException ex) {
+                throw ValidationException.envInvalid(ex);
+            }
         }
         return out;
     }

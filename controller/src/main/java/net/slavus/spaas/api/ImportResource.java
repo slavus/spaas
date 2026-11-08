@@ -8,9 +8,11 @@ import jakarta.ws.rs.core.MediaType;
 import java.nio.charset.StandardCharsets;
 import net.slavus.spaas.api.dto.ImportRequest;
 import net.slavus.spaas.api.dto.ImportResponse;
+import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeImporter;
 import net.slavus.spaas.compose.ImportResult;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.secrets.EnvFile;
 
 /** Pregled uvoza zalijepljenog composea; ništa se ne zapisuje ni commita. */
 @Path("/api/import")
@@ -27,6 +29,8 @@ public class ImportResource {
         ImportResult r;
         try {
             r = ComposeImporter.importCompose(req.compose().getBytes(StandardCharsets.UTF_8), req.name());
+        } catch (EnvFile.InvalidEntryException e) {
+            throw ValidationException.envInvalid(e);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (RuntimeException e) {

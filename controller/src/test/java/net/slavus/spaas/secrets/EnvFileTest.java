@@ -38,9 +38,35 @@ class EnvFileTest {
 
     @Test
     void rejectsSingleQuote() {
-        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+        EnvFile.InvalidEntryException e = assertThrows(EnvFile.InvalidEntryException.class,
                 () -> new EnvFile(List.of()).with("K", "it's"));
-        assertEquals("vrijednost ne smije sadržavati jednostruki navodnik", e.getMessage());
+        assertEquals("Vrijednost varijable K ne smije sadržavati jednostruki navodnik", e.getMessage());
+        assertEquals("K", e.key());
+    }
+
+    @Test
+    void rejectsNewlinesInValues() {
+        for (String v : List.of("a\nB=injekcija", "a\rb", "\n")) {
+            EnvFile.InvalidEntryException e = assertThrows(EnvFile.InvalidEntryException.class,
+                    () -> new EnvFile(List.of(new EnvEntry("K", v, false))), v);
+            assertTrue(e.getMessage().contains("K") && e.getMessage().contains("novi red"), e.getMessage());
+        }
+    }
+
+    @Test
+    void rejectsInvalidKeys() {
+        for (String k : List.of("", "1A", "A B", "A=B", "A\nB", "A-B", " A", "Č")) {
+            EnvFile.InvalidEntryException e = assertThrows(EnvFile.InvalidEntryException.class,
+                    () -> new EnvFile(List.of()).with(k, "v"), "[" + k + "]");
+            assertTrue(e.getMessage().startsWith("Neispravan ključ varijable"), e.getMessage());
+        }
+        assertEquals("_a1", new EnvFile(List.of()).with("_a1", "v").entries().get(0).key());
+    }
+
+    @Test
+    void parseRejectsInvalidKeyInsteadOfSilentlyKeepingIt() {
+        assertThrows(EnvFile.InvalidEntryException.class,
+                () -> EnvFile.parse("export A=1\n".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

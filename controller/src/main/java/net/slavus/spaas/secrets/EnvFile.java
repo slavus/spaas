@@ -14,9 +14,45 @@ import java.util.regex.Pattern;
 public record EnvFile(List<EnvEntry> entries) {
 
     private static final Pattern RAW = Pattern.compile("^[A-Za-z0-9_./:@+-]*$");
+    private static final Pattern KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+
+    /** Neispravan ključ ili vrijednost; poruka (hrvatski) imenuje ključ. */
+    public static final class InvalidEntryException extends IllegalArgumentException {
+        private final String key;
+
+        InvalidEntryException(String key, String message) {
+            super(message);
+            this.key = key;
+        }
+
+        public String key() {
+            return key;
+        }
+    }
 
     public EnvFile {
         entries = List.copyOf(entries);
+        for (EnvEntry e : entries) {
+            check(e.key(), e.value());
+        }
+    }
+
+    /** Ključ je ime varijable okoline; vrijednost mora stati u jedan red unutar jednostrukih navodnika. */
+    private static void check(String key, String value) {
+        if (key == null || !KEY.matcher(key).matches()) {
+            throw new InvalidEntryException(key, "Neispravan ključ varijable: [" + key
+                    + "] (dopuštena su slova A-Z, brojke i _, bez brojke na početku)");
+        }
+        if (value == null) {
+            throw new InvalidEntryException(key, "Varijabla " + key + " nema vrijednost");
+        }
+        if (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0) {
+            throw new InvalidEntryException(key, "Vrijednost varijable " + key + " ne smije sadržavati novi red");
+        }
+        if (value.indexOf('\'') >= 0) {
+            throw new InvalidEntryException(key,
+                    "Vrijednost varijable " + key + " ne smije sadržavati jednostruki navodnik");
+        }
     }
 
     public static EnvFile parse(byte[] content) {
@@ -54,9 +90,7 @@ public record EnvFile(List<EnvEntry> entries) {
     }
 
     public EnvFile with(String key, String value) {
-        if (value.indexOf('\'') >= 0) {
-            throw new IllegalArgumentException("vrijednost ne smije sadržavati jednostruki navodnik");
-        }
+        check(key, value);
         List<EnvEntry> out = new ArrayList<>(entries);
         EnvEntry next = new EnvEntry(key, value, isSecretKey(key));
         for (int i = 0; i < out.size(); i++) {

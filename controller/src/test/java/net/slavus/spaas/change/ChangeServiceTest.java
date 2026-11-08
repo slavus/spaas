@@ -194,6 +194,20 @@ class ChangeServiceTest {
     }
 
     @Test
+    void invalidEnvEntriesAreViolationsNamingTheKey() {
+        String head = store.head();
+        record Case(String key, String value) {}
+        for (Case c : List.of(new Case("N8N_HOST", "a\nINJECT=1"), new Case("LOŠ KLJUČ", "x"),
+                new Case("N8N_HOST", "it's"))) {
+            ValidationException e = assertThrows(ValidationException.class, () -> service(store).save(request(COMPOSE,
+                    List.of(new EnvEntry(c.key(), c.value(), false)), false, head)));
+            assertEquals(List.of("ENV_INVALID"), e.violations().stream().map(Violation::code).toList());
+            assertTrue(e.violations().get(0).message().contains(c.key()), e.getMessage());
+        }
+        assertEquals(head, remote().head());
+    }
+
+    @Test
     void domainUsedByAnotherServiceIsRejected() {
         ChangeService svc = service(store);
         ChangeResult first = svc.save(request(COMPOSE, env("x"), false, store.head()));

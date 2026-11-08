@@ -218,6 +218,31 @@ class ServiceResourceTest {
     }
 
     @Test
+    void invalidEnvIs422ViolationNamingKey() throws Exception {
+        String before = head();
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("env-app", "env.test.local", before),
+                Map.class));
+        req.put("env", List.of(Map.of("key", "N8N_HOST", "value", "a\nINJECT=1", "secret", false)));
+        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/env-app")
+                .then().statusCode(422)
+                .body("violations.code", hasItem("ENV_INVALID"))
+                .body("violations[0].message", containsString("N8N_HOST"));
+
+        Map<String, Object> imp = Map.of("name", "env2-app", "compose", """
+                services:
+                  web:
+                    image: nginx:1.27
+                    environment:
+                      MULTI: "a\\nb"
+                """);
+        api().contentType(ContentType.JSON).body(writeJson(imp)).post("/api/import")
+                .then().statusCode(422)
+                .body("violations.code", hasItem("ENV_INVALID"))
+                .body("violations[0].message", containsString("MULTI"));
+        assertEquals(before, head());
+    }
+
+    @Test
     void violationsAre422() throws Exception {
         Map<String, Object> req = Map.of(
                 "spec", Map.of("name", "bad-app", "node", "nepoznat"),

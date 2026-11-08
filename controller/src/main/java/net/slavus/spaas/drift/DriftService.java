@@ -178,7 +178,13 @@ public class DriftService {
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.composeYml(svc), compose);
             writes.put(RepoPaths.appYml(svc), appYml);
-            writes.put(RepoPaths.envAge(svc), crypto.encrypt(EnvFile.parse(env).serialize(), Recipients.read(git)));
+            EnvFile nodeEnv;
+            try {
+                nodeEnv = EnvFile.parse(env);
+            } catch (EnvFile.InvalidEntryException e) {
+                throw ValidationException.envInvalid(e);
+            }
+            writes.put(RepoPaths.envAge(svc), crypto.encrypt(nodeEnv.serialize(), Recipients.read(git)));
 
             CommitPush.run(git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
             delete(svc);
