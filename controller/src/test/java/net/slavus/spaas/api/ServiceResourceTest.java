@@ -302,7 +302,10 @@ class ServiceResourceTest {
                 .body("head", equalTo(head()))
                 .body("repoError", nullValue())
                 .body("driftError", nullValue());
-        api().post("/api/drift/nema-me/accept").then().statusCode(422);
+        api().post("/api/drift/nema-me/accept").then().statusCode(404)
+                .body("error", containsString("Servis ne postoji u repou: nema-me"));
+        api().post("/api/drift/nema-me/overwrite").then().statusCode(404)
+                .body("error", containsString("nema-me"));
         given().get("/api/services").then().statusCode(401);
     }
 

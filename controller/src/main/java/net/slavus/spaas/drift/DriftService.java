@@ -25,6 +25,7 @@ import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.RepoYaml;
@@ -219,7 +220,7 @@ public class DriftService {
     private static ServiceSpec requireService(ClusterState state, String svc) {
         ServiceSpec spec = state.services().get(svc);
         if (spec == null) {
-            throw new IllegalArgumentException("Servis ne postoji u repou: " + svc);
+            throw new ServiceNotFoundException(svc);
         }
         return spec;
     }

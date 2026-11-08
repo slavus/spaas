@@ -72,7 +72,7 @@ public class JGitStore implements GitStore {
             cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_MERGE, LOCAL_REF);
             cfg.save();
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git clone/open failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Kloniranje ili otvaranje repoa nije uspjelo: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -196,7 +196,7 @@ public class JGitStore implements GitStore {
             PersonIdent who = new PersonIdent(author, author + "@spaas.local");
             return git.commit().setMessage(message).setAuthor(who).setCommitter(who).call().name();
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git commit failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Commit nije uspio: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -216,12 +216,12 @@ public class JGitStore implements GitStore {
                         case REJECTED_NONFASTFORWARD, REJECTED_REMOTE_CHANGED ->
                             throw new PushRejectedException("Push odbijen: remote je ispred (" + u.getStatus() + ")");
                         default -> throw new IllegalStateException(
-                                "Push failed: " + u.getStatus() + " " + u.getMessage());
+                                "Push nije uspio: " + u.getStatus() + " " + u.getMessage());
                     }
                 }
             }
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git push failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Push nije uspio: " + e.getMessage(), e);
         }
     }
 
@@ -313,7 +313,7 @@ public class JGitStore implements GitStore {
         try {
             git.reset().setMode(ResetCommand.ResetType.HARD).setRef(commit).call();
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git reset failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Vraćanje repoa na commit nije uspjelo: " + e.getMessage(), e);
         }
     }
 
@@ -333,7 +333,7 @@ public class JGitStore implements GitStore {
             }
             return out;
         } catch (GitAPIException e) {
-            throw new IllegalStateException("Git log failed: " + e.getMessage(), e);
+            throw new IllegalStateException("Čitanje povijesti nije uspjelo: " + e.getMessage(), e);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
