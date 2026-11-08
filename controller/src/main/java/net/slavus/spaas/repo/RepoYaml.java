@@ -1,0 +1,35 @@
+package net.slavus.spaas.repo;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+
+/** Čitanje i pisanje YAML datoteka repoa (camelCase ključevi, enumi malim slovima). */
+public final class RepoYaml {
+
+    private static final ObjectMapper MAPPER = new ObjectMapper(
+                    new YAMLFactory().disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+                            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES))
+            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+
+    private RepoYaml() {}
+
+    public static <T> T read(byte[] yaml, Class<T> type) {
+        try {
+            return MAPPER.readValue(yaml, type);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public static byte[] write(Object value) {
+        try {
+            return MAPPER.writeValueAsBytes(value);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}
