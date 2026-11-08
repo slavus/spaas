@@ -1,0 +1,100 @@
+package net.slavus.spaas.secrets;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+
+/** Nepromjenjiv .env sadržaj; čuva redoslijed unosa. */
+public record EnvFile(List<EnvEntry> entries) {
+
+    private static final Pattern RAW = Pattern.compile("^[A-Za-z0-9_./:@+-]*$");
+
+    public EnvFile {
+        entries = List.copyOf(entries);
+    }
+
+    public static EnvFile parse(byte[] content) {
+        List<EnvEntry> out = new ArrayList<>();
+        for (String line : new String(content, StandardCharsets.UTF_8).split("\n", -1)) {
+            if (line.endsWith("\r")) {
+                line = line.substring(0, line.length() - 1);
+            }
+            if (line.isBlank() || line.stripLeading().startsWith("#")) {
+                continue;
+            }
+            int eq = line.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = line.substring(0, eq).strip();
+            String value = line.substring(eq + 1);
+            if (value.length() >= 2 && value.startsWith("'") && value.endsWith("'")) {
+                value = value.substring(1, value.length() - 1);
+            }
+            out.add(new EnvEntry(key, value, isSecretKey(key)));
+        }
+        return new EnvFile(out);
+    }
+
+    public byte[] serialize() {
+        StringBuilder sb = new StringBuilder();
+        for (EnvEntry e : entries) {
+            String v = e.value();
+            sb.append(e.key()).append('=');
+            sb.append(RAW.matcher(v).matches() ? v : "'" + v + "'");
+            sb.append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    public EnvFile with(String key, String value) {
+        if (value.indexOf('\'') >= 0) {
+            throw new IllegalArgumentException("vrijednost ne smije sadržavati jednostruki navodnik");
+        }
+        List<EnvEntry> out = new ArrayList<>(entries);
+        EnvEntry next = new EnvEntry(key, value, isSecretKey(key));
+        for (int i = 0; i < out.size(); i++) {
+            if (out.get(i).key().equals(key)) {
+                out.set(i, next);
+                return new EnvFile(out);
+            }
+        }
+        out.add(next);
+        return new EnvFile(out);
+    }
+
+    public EnvFile without(String key) {
+        return new EnvFile(entries.stream().filter(e -> !e.key().equals(key)).toList());
+    }
+
+    public static boolean isSecretKey(String key) {
+        String k = key.toUpperCase(Locale.ROOT);
+        return k.contains("PASS") || k.contains("SECRET") || k.contains("KEY") || k.contains("TOKEN");
+    }
+
+    /** Ključevi koji su dodani, uklonjeni ili im se vrijednost razlikuje. */
+    public Set<String> changedKeys(EnvFile other) {
+        Map<String, String> mine = toMap();
+        Map<String, String> theirs = other.toMap();
+        Set<String> changed = new TreeSet<>();
+        mine.forEach((k, v) -> {
+            if (!v.equals(theirs.get(k))) {
+                changed.add(k);
+            }
+        });
+        theirs.keySet().stream().filter(k -> !mine.containsKey(k)).forEach(changed::add);
+        return changed;
+    }
+
+    private Map<String, String> toMap() {
+        Map<String, String> m = new LinkedHashMap<>();
+        entries.forEach(e -> m.put(e.key(), e.value()));
+        return m;
+    }
+}
