@@ -7,6 +7,7 @@
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
+	import Confirm from '#lib/ui/Confirm.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
 	type Selection = { kind: 'commit'; commit: CommitInfo } | { kind: 'drift'; drift: Drift } | null;
@@ -18,6 +19,8 @@
 	let error = $state<string | null>(null);
 	let info = $state<string | null>(null);
 	let busy = $state(false);
+	/** drift čije pregazivanje čeka potvrdu */
+	let confirmOverwrite = $state<Drift | null>(null);
 
 	onMount(() => {
 		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
@@ -123,7 +126,7 @@
 				<Code title="services/{d.service}/" meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
 				<div class="btns acts">
 					<Btn variant="dark" disabled={busy} onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn>
-					<Btn disabled={busy} onclick={() => act(d, 'overwrite')}>{t('povijest.pregazi')}</Btn>
+					<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
 				</div>
 				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
 			{:else}
@@ -135,6 +138,20 @@
 		</div>
 	</div>
 </div>
+
+<Confirm
+	open={confirmOverwrite !== null}
+	message={confirmOverwrite
+		? t('povijest.pregaziPotvrda', { servis: confirmOverwrite.service, node: confirmOverwrite.node })
+		: ''}
+	confirmLabel={t('povijest.pregaziDa')}
+	onconfirm={() => {
+		const d = confirmOverwrite;
+		confirmOverwrite = null;
+		if (d) act(d, 'overwrite');
+	}}
+	oncancel={() => (confirmOverwrite = null)}
+/>
 
 <style>
 	.msg {

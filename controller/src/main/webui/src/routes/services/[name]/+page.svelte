@@ -16,6 +16,7 @@
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
+	import Confirm from '#lib/ui/Confirm.svelte';
 	import Led from '#lib/ui/Led.svelte';
 	import Tabs from '#lib/ui/Tabs.svelte';
 	import {
@@ -38,6 +39,8 @@
 	let busy = $state(false);
 	let result = $state<SaveResponse | null>(null);
 	let saveError = $state<unknown>(null);
+	/** nakon 409: učitavanje nove verzije zamjenjuje nacrt, pa se prvo traži potvrda */
+	let confirmReload = $state(false);
 
 	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
 	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
@@ -120,7 +123,7 @@
 {#snippet feedback()}
 	<SaveFeedback {result} error={saveError} />
 	{#if saveError instanceof ConflictError}
-		<Btn onclick={reloadAfterConflict}>{t('servis.ucitajNovo')}</Btn>
+		<Btn onclick={() => (confirmReload = true)}>{t('servis.ucitajNovo')}</Btn>
 	{/if}
 {/snippet}
 
@@ -264,6 +267,17 @@
 		{/if}
 	</Tabs>
 {/if}
+
+<Confirm
+	open={confirmReload}
+	message={t('servis.ucitajNovoPotvrda')}
+	confirmLabel={t('servis.ucitajNovoDa')}
+	onconfirm={() => {
+		confirmReload = false;
+		reloadAfterConflict();
+	}}
+	oncancel={() => (confirmReload = false)}
+/>
 
 <style>
 	h1 :global(.led) {

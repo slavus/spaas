@@ -70,6 +70,8 @@
 		"spremi": "Spremi, commitaj i primijeni",
 		"spremam": "Spremam…",
 		"ucitajNovo": "Učitaj novu verziju",
+		"ucitajNovoPotvrda": "Učitavanje nove verzije iz gita zamijenit će tvoj nespremljeni nacrt. Nastaviti?",
+		"ucitajNovoDa": "Učitaj i odbaci nacrt",
 		"envOpis": "Tajne se ne prikazuju. Prazno polje tajne znači bez promjene.",
 		"envKljuc": "ključ",
 		"envVrijednost": "vrijednost",
@@ -98,6 +100,8 @@
 		"prihvati": "Prihvati u git",
 		"pregazi": "Pregazi",
 		"pregaziOpis": "Pregazi vraća stanje iz gita na node; ručne izmjene na nodeu se gube.",
+		"pregaziPotvrda": "Pregaziti {servis} na {node}? Ručne izmjene na nodeu bit će nepovratno izgubljene.",
+		"pregaziDa": "Da, pregazi",
 		"prihvaceno": "Stanje noda je commitano kao {commit}.",
 		"pregazeno": "Servis {servis} ponovno je primijenjen iz gita.",
 		"gitVsNode": "git vs {node}",
@@ -135,6 +139,9 @@
 		"primijeni": "Primijeni na nodeu odmah",
 		"stvori": "Stvori servis",
 		"otvori": "Otvori servis"
+	},
+	"potvrda": {
+		"odustani": "Odustani"
 	},
 	"greska": {
 		"konflikt": "Netko je u međuvremenu promijenio konfiguraciju. Osvježi i ponovi.",
