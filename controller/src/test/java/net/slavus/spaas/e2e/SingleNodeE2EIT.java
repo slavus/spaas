@@ -137,9 +137,10 @@ class SingleNodeE2EIT {
             @Override
             public void record(String user, String action, String object) {}
         };
+        var db = driftDb();
         changes = new ChangeService(git, executors, audit, crypto, identity, new ServiceDeployer(),
-                new CaddyApplier());
-        drift = new DriftService(git, executors, audit, driftDb(), crypto, identity, new ServiceDeployer());
+                new CaddyApplier(), new net.slavus.spaas.change.ApplyState(db));
+        drift = new DriftService(git, executors, audit, db, crypto, identity, new ServiceDeployer());
     }
 
     @AfterAll
@@ -151,19 +152,7 @@ class SingleNodeE2EIT {
 
     /** SQLite sa shemom iz Flyway migracije, kao u aplikaciji. */
     private static SQLiteDataSource driftDb() throws Exception {
-        SQLiteDataSource ds = new SQLiteDataSource();
-        ds.setUrl("jdbc:sqlite:" + tmp.resolve("spaas.db"));
-        String ddl;
-        try (InputStream in = SingleNodeE2EIT.class.getResourceAsStream("/db/migration/V1__init.sql")) {
-            ddl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
-        try (var c = ds.getConnection(); var st = c.createStatement()) {
-            for (String sql : ddl.split(";")) {
-                if (!sql.isBlank()) {
-                    st.execute(sql);
-                }
-            }
-        }
+        SQLiteDataSource ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("spaas.db"));
         return ds;
     }
 

@@ -53,6 +53,13 @@ public final class ComposeImporter {
                 notes.add("Uklonjeni objavljeni portovi kontejnera " + c + ".");
             }
 
+            if (svc.remove("container_name") != null) {
+                notes.add("Kontejner " + c + ": uklonjeno: container_name (ime određuje compose).");
+            }
+            if (svc.get("deploy") instanceof Map<?, ?> deploy && deploy.remove("replicas") != null) {
+                notes.add("Kontejner " + c + ": uklonjeno: deploy.replicas.");
+            }
+
             convertVolumes(c, svc, f.volumes(c), usedDirs, notes);
 
             Map<String, String> envVars = readEnvironment(svc.get("environment"));
@@ -164,13 +171,23 @@ public final class ComposeImporter {
         return dir;
     }
 
-    /** Bind mount putanje (ne imenovani volumen) čije zadnje ime ima nastavak, npr. {@code ./nginx.conf}. */
+    /**
+     * Bind mount putanje (ne imenovani volumen) za koju se pretpostavlja da je datoteka. Čvor se na uvozu ne može
+     * pogledati pa vrijedi pravilo po imenu: {@code .htpasswd} (točka samo na početku) je datoteka, {@code conf.d}
+     * je direktorij, a ostalo s nastavkom (npr. {@code nginx.conf}) je datoteka.
+     */
     private static boolean isFileSource(String source) {
         if (!source.startsWith(".") && !source.startsWith("/")) {
             return false;
         }
         String name = source.substring(source.lastIndexOf('/') + 1);
+        if (name.isEmpty() || name.equals(".") || name.equals("..") || name.endsWith(".d")) {
+            return false;
+        }
         int dot = name.lastIndexOf('.');
+        if (dot == 0) {
+            return name.indexOf('.', 1) < 0; // skrivena datoteka bez drugog nastavka
+        }
         return dot > 0 && dot < name.length() - 1;
     }
 

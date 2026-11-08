@@ -19,16 +19,55 @@ public final class ChangeChecks {
 
     /** Pravila koja ComposeValidator ne pokriva jer ovise o repou; vraća node servisa. */
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state) {
-        return preCheck(svc, spec, state, state.services(), Set.of(svc));
+        return preCheck(svc, spec, state, state.services(), new DomainOwnership(Map.of(), Set.of(svc)));
     }
 
     /**
-     * Kao {@link #preCheck(String, ServiceSpec, ClusterState)}, uz zadani popis servisa i skup {@code newer}
-     * (servisi čiji je app.yml noviji). Dvije strane iste domene: kršenje {@code DOMAIN_DUPLICATE} dobiva samo
-     * noviji servis; ako se ne može odrediti koji je noviji (oba ili nijedan u {@code newer}), dobiju ga oba.
+     * Vlasništvo domena kad dva servisa traže istu: {@code recorded} je domena (mala slova) → servis koji je zadnji
+     * uspješno primijenio njezinu rutu, a {@code changed} su servisi koji se upravo spremaju ili su u promijenjenim
+     * putanjama. Bez zabilježenog vlasnika domenu zadržava servis koji se ne mijenja; ako je i to neodređeno,
+     * vlasnik je abecedno prvi, a poruka imenuje oba.
      */
+    public record DomainOwnership(Map<String, String> recorded, Set<String> changed) {}
+
+    private record Owner(String service, boolean ambiguous) {}
+
+    private static Owner ownerOf(String domain, List<String> contenders, DomainOwnership o) {
+        String rec = o.recorded().get(domain.toLowerCase(java.util.Locale.ROOT));
+        if (rec != null && contenders.contains(rec)) {
+            return new Owner(rec, false);
+        }
+        List<String> stable = contenders.stream().filter(c -> !o.changed().contains(c)).toList();
+        List<String> pool = stable.isEmpty() ? contenders : stable;
+        if (pool.size() == 1) {
+            return new Owner(pool.get(0), false);
+        }
+        return new Owner(pool.stream().sorted().findFirst().orElseThrow(), true);
+    }
+
+    /** Domena nema dva vlasnika: poruka za servis koji je ne smije koristiti, ili null. */
+    private static String duplicateDomain(String svc, ServiceSpec spec, Map<String, ServiceSpec> services,
+            DomainOwnership ownership) {
+        List<String> contenders = new ArrayList<>(List.of(svc));
+        services.forEach((other, s) -> {
+            if (!other.equals(svc) && spec.domain().equalsIgnoreCase(String.valueOf(s.domain()))) {
+                contenders.add(other);
+            }
+        });
+        if (contenders.size() == 1) {
+            return null;
+        }
+        Owner owner = ownerOf(spec.domain(), contenders, ownership);
+        if (owner.service().equals(svc)) {
+            return null;
+        }
+        return "Domenu " + spec.domain() + " već koristi servis " + owner.service()
+                + (owner.ambiguous() ? " (vlasnik nije utvrđen: " + String.join(", ", contenders.stream().sorted().toList())
+                        + " traže istu domenu, ruta ide abecedno prvom)" : "");
+    }
+
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state,
-            Map<String, ServiceSpec> services, Set<String> newer) {
+            Map<String, ServiceSpec> services, DomainOwnership ownership) {
         List<Violation> v = new ArrayList<>();
         if (!svc.equals(spec.name())) {
             v.add(new Violation("NAME_MISMATCH", null,
@@ -49,17 +88,10 @@ public final class ChangeChecks {
             v.add(new Violation("EXPOSE_MISSING", null, "Servis s domenom mora imati expose (kontejner i port)"));
         }
         if (spec.domain() != null) {
-            services.forEach((other, s) -> {
-                if (other.equals(svc) || !spec.domain().equalsIgnoreCase(String.valueOf(s.domain()))) {
-                    return;
-                }
-                boolean olderThanOther = !newer.contains(svc) && newer.contains(other);
-                if (!olderThanOther) {
-                    boolean ambiguous = newer.contains(svc) == newer.contains(other);
-                    v.add(new Violation("DOMAIN_DUPLICATE", null, "Domenu " + spec.domain() + " već koristi servis "
-                            + other + (ambiguous ? " (nije moguće odrediti koji je noviji, oba su izostavljena)" : "")));
-                }
-            });
+            String dup = duplicateDomain(svc, spec, services, ownership);
+            if (dup != null) {
+                v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
+            }
         }
         if (!v.isEmpty()) {
             throw new ValidationException(v);
@@ -82,9 +114,9 @@ public final class ChangeChecks {
 
     /** Poruka kršenja pravila (preCheck i compose pravila) ili null kad je servis potpuno ispravan. */
     public static String violations(String svc, ServiceSpec spec, byte[] compose, ClusterState state,
-            Map<String, ServiceSpec> services, Set<String> newer) {
+            Map<String, ServiceSpec> services, DomainOwnership ownership) {
         try {
-            NodeConfig node = preCheck(svc, spec, state, services, newer);
+            NodeConfig node = preCheck(svc, spec, state, services, ownership);
             validateCompose(compose, spec, state, node);
             return null;
         } catch (ValidationException e) {
@@ -97,7 +129,7 @@ public final class ChangeChecks {
      * ruta ne treperi), a razlog se upisuje u {@code excluded}. {@code composeOf} daje compose servisa.
      */
     public static List<ServiceSpec> renderable(ClusterState state, Map<String, ServiceSpec> services,
-            Function<String, byte[]> composeOf, Set<String> newer, Map<String, String> excluded) {
+            Function<String, byte[]> composeOf, DomainOwnership ownership, Map<String, String> excluded) {
         List<ServiceSpec> valid = new ArrayList<>();
         new TreeMap<>(services).forEach((svc, spec) -> {
             if (!spec.isManaged()) {
@@ -105,7 +137,7 @@ public final class ChangeChecks {
             }
             byte[] compose = composeOf.apply(svc);
             String err = compose == null ? "nedostaje compose.yml"
-                    : violations(svc, spec, compose, state, services, newer);
+                    : violations(svc, spec, compose, state, services, ownership);
             if (err == null) {
                 valid.add(spec);
             } else {
@@ -113,5 +145,13 @@ public final class ChangeChecks {
             }
         });
         return valid;
+    }
+
+    /** Domena (mala slova) → servis, za rute koje ulaze u Caddyfile. */
+    public static Map<String, String> routeOwners(List<ServiceSpec> routable) {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        routable.stream().filter(s -> s.domain() != null)
+                .forEach(s -> out.put(s.domain().toLowerCase(java.util.Locale.ROOT), s.name()));
+        return out;
     }
 }

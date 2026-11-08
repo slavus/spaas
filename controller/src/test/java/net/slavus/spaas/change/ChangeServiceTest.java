@@ -71,6 +71,7 @@ class ChangeServiceTest {
     String remoteUrl;
     JGitStore store;
     RecordingExecutor edge;
+    ApplyState applyState;
     AgeKeys.KeyPair age;
     List<String> audits;
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
@@ -78,6 +79,7 @@ class ChangeServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         remoteUrl = bare.toUri().toString();
@@ -110,7 +112,7 @@ class ChangeServiceTest {
             }
         };
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
-        return new ChangeService(git, node -> edge, audit, crypto, age::identity, deployer, new CaddyApplier());
+        return new ChangeService(git, node -> edge, audit, crypto, age::identity, deployer, new CaddyApplier(), applyState);
     }
 
     private static ServiceSpec spec() {
@@ -241,6 +243,34 @@ class ChangeServiceTest {
         assertTrue(caddy.contains("n8n.test.local"), caddy);
         assertTrue(caddy.contains("dobar.test.local"), caddy);
         assertFalse(caddy.contains("los.test.local"), caddy);
+    }
+
+    @Test
+    void savingUnrelatedServiceKeepsDomainOwnerRouteInCommittedCaddyfile() throws Exception {
+        applyState.replaceDomainOwners(Map.of("x.test.local", "alfa"));
+        ServiceSpec alfa = new ServiceSpec("alfa", "edge", null, "x.test.local",
+                new ServiceSpec.Expose("n8n", 5678), null, null, null);
+        ServiceSpec beta = new ServiceSpec("beta", "edge", null, "x.test.local",
+                new ServiceSpec.Expose("n8n", 5678), null, null, null);
+        String head = remoteCommit(Map.of(
+                "services/alfa/app.yml", new String(RepoYaml.write(alfa), StandardCharsets.UTF_8),
+                "services/alfa/compose.yml", COMPOSE,
+                "services/beta/app.yml", new String(RepoYaml.write(beta), StandardCharsets.UTF_8),
+                "services/beta/compose.yml", COMPOSE));
+
+        service(store).save(request(COMPOSE, env("x"), false, head));
+
+        String caddy = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
+        assertFalse(caddy.contains("@beta"), caddy);
+        assertTrue(caddy.contains("n8n.test.local"), caddy);
+    }
+
+    @Test
+    void successfulCaddyApplyRecordsDomainOwners() {
+        service(store).save(request(COMPOSE, env("x"), true, store.head()));
+
+        assertEquals(Map.of("n8n.test.local", "n8n"), applyState.domainOwners());
     }
 
     @Test

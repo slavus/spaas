@@ -1,0 +1,34 @@
+package net.slavus.spaas.testsupport;
+
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import org.sqlite.SQLiteDataSource;
+
+/** SQLite baza sa shemom iz Flyway migracija, kao u aplikaciji. */
+public final class TestDb {
+
+    private TestDb() {}
+
+    public static SQLiteDataSource create(Path file) {
+        SQLiteDataSource ds = new SQLiteDataSource();
+        ds.setUrl("jdbc:sqlite:" + file);
+        try (var c = ds.getConnection(); var st = c.createStatement()) {
+            for (String m : List.of("V1__init.sql", "V2__apply_state.sql")) {
+                String ddl;
+                try (InputStream in = TestDb.class.getResourceAsStream("/db/migration/" + m)) {
+                    ddl = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                }
+                for (String sql : ddl.split(";")) {
+                    if (!sql.isBlank()) {
+                        st.execute(sql);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+        return ds;
+    }
+}

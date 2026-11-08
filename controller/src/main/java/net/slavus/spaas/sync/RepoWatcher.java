@@ -14,6 +14,7 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
@@ -47,28 +48,26 @@ public class RepoWatcher {
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
     private final boolean enabled;
-    private final Set<String> pendingServices = new java.util.concurrent.ConcurrentSkipListSet<>();
-    /** Servisi čiji je app.yml stigao s remotea i još nije uspješno primijenjen; noviji u sporu oko domene. */
-    private final Set<String> newerServices = new java.util.concurrent.ConcurrentSkipListSet<>();
-    private boolean caddyPending;
-    private boolean started;
+    private final ApplyState applyState;
     private volatile String lastError;
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            ApplyState applyState, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), repoUrl.filter(u -> !u.isBlank()).isPresent());
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState,
+                repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
-            AgeCrypto crypto, Supplier<String> identity) {
-        this(git, executors, deployer, caddy, crypto, identity, true);
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState) {
+        this(git, executors, deployer, caddy, crypto, identity, applyState, true);
     }
 
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
-            AgeCrypto crypto, Supplier<String> identity, boolean enabled) {
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, boolean enabled) {
+        this.applyState = applyState;
         this.git = git;
         this.executors = executors;
         this.deployer = deployer;
@@ -83,9 +82,9 @@ public class RepoWatcher {
         return lastError;
     }
 
-    /** Servisi čija primjena s remotea još nije uspjela (kopija). */
+    /** Servisi čija primjena s remotea još nije uspjela (trajno u bazi, preživljava restart). */
     public Set<String> pendingServices() {
-        return Set.copyOf(pendingServices);
+        return applyState.pendingServices();
     }
 
     @Scheduled(every = "60s", delayed = "30s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -112,35 +111,35 @@ public class RepoWatcher {
         if (r.diverged()) {
             return DIVERGED;
         }
-        if (!started) {
-            // set promjena živi samo u memoriji: nakon restarta se sve primjenjuje (deploy je idempotentan),
-            // da neprimijenjena promjena ne ostane prikazana kao drift
-            started = true;
-            pendingServices.addAll(git.list("services"));
-            caddyPending = true;
-        }
-        // sve promjene s remotea, i one koje je dohvatio netko drugi (spremanje, drift), odmah postaju naše
+        // promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu;
+        // nakon restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift
+        Set<String> drained = new TreeSet<>();
+        Set<String> appYmlChanged = new TreeSet<>();
+        boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
             if (p.equals(RepoPaths.caddyfile())) {
-                caddyPending = true;
+                caddyFile = true;
             } else if (p.startsWith(SERVICES)) {
                 String rest = p.substring(SERVICES.length());
                 int slash = rest.indexOf('/');
                 if (slash > 0) {
-                    pendingServices.add(rest.substring(0, slash));
+                    drained.add(rest.substring(0, slash));
                     if (rest.substring(slash + 1).equals("app.yml")) {
-                        newerServices.add(rest.substring(0, slash));
-                        caddyPending = true;
+                        appYmlChanged.add(rest.substring(0, slash));
+                        caddyFile = true;
                     }
                 }
             }
         }
+        applyState.addPending(drained, caddyFile);
 
-        Set<String> toApply = new TreeSet<>(pendingServices);
-        boolean caddyChanged = caddyPending;
+        Set<String> toApply = new TreeSet<>(applyState.pendingServices());
+        boolean caddyChanged = applyState.caddyPending();
         if (toApply.isEmpty() && !caddyChanged) {
             return null;
         }
+        ChangeChecks.DomainOwnership ownership = new ChangeChecks.DomainOwnership(applyState.domainOwners(),
+                appYmlChanged);
 
         ClusterState state = ClusterState.load(git);
         List<String> errors = new ArrayList<>();
@@ -148,26 +147,23 @@ public class RepoWatcher {
             ServiceSpec spec = state.services().get(svc);
             byte[] compose = state.compose(svc);
             if (spec == null || !spec.isManaged() || compose == null) {
-                pendingServices.remove(svc); // obrisan, preuzet ili nepotpun servis, nema što primijeniti
-                newerServices.remove(svc);
+                applyState.removePending(svc); // obrisan, preuzet ili nepotpun servis, nema što primijeniti
                 continue;
             }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
-            String err = ChangeChecks.violations(svc, spec, compose, state, state.services(), newerServices);
+            String err = ChangeChecks.violations(svc, spec, compose, state, state.services(), ownership);
             if (err == null) {
                 err = applyService(state, svc, spec, compose);
             }
             if (err != null) {
-                pendingServices.add(svc);
                 errors.add(svc + ": " + err);
             } else {
-                pendingServices.remove(svc);
-                newerServices.remove(svc);
+                applyState.removePending(svc);
             }
         }
         if (caddyChanged) {
-            String err = applyCaddy(state, toApply, errors);
-            caddyPending = err != null;
+            String err = applyCaddy(state, toApply, errors, ownership);
+            applyState.setCaddyPending(err != null);
             if (err != null) {
                 errors.add("Caddy: " + err);
             }
@@ -198,14 +194,15 @@ public class RepoWatcher {
      * Caddyfile se rendera samo od ispravnih servisa, da jedan neispravan app.yml ne sruši rute svih ostalih.
      * Izostavljeni servis koji nije u {@code reported} dodaje se u {@code errors}.
      */
-    private String applyCaddy(ClusterState state, Set<String> reported, List<String> errors) {
+    private String applyCaddy(ClusterState state, Set<String> reported, List<String> errors,
+            ChangeChecks.DomainOwnership ownership) {
         String edgeName = state.cluster().edgeNode();
         NodeConfig edge = state.nodes().get(edgeName);
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
         Map<String, String> excluded = new TreeMap<>();
-        List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, newerServices,
+        List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, ownership,
                 excluded);
         excluded.forEach((svc, err) -> {
             if (!reported.contains(svc)) {
@@ -217,7 +214,11 @@ public class RepoWatcher {
                 git.read(RepoPaths.caddyfile()).orElse(null));
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             DeployResult r = caddy.apply(ex, edge.basePath(), caddyfile);
-            return r.ok() ? null : r.error();
+            if (r.ok()) {
+                applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid));
+                return null;
+            }
+            return r.error();
         } catch (RuntimeException e) {
             return "primjena na " + edge.name() + " nije uspjela: " + e.getMessage();
         }

@@ -139,4 +139,40 @@ class ComposeImporterTest {
                 r.notes().toString());
         assertEquals(List.of(".env"), ComposeFile.parse(r.compose()).envFiles("web"));
     }
+
+    @Test
+    void dotfileIsFileMountAndDotDDirectoryIsDirectory() {
+        String yaml = """
+                services:
+                  web:
+                    image: nginx
+                    volumes: ["./.htpasswd:/etc/nginx/.htpasswd", "./conf.d:/etc/nginx/conf.d", "./.cache:/cache"]
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+
+        assertEquals(List.of("./_data/web/.htpasswd:/etc/nginx/.htpasswd", "./_data/web-2:/etc/nginx/conf.d",
+                "./_data/web-3/.cache:/cache"), ComposeFile.parse(r.compose()).volumes("web"));
+    }
+
+    @Test
+    void stripsContainerNameAndReplicasWithNotes() {
+        String yaml = """
+                services:
+                  web:
+                    image: x/web
+                    container_name: moj-web
+                    deploy:
+                      replicas: 3
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+
+        String out = new String(r.compose(), StandardCharsets.UTF_8);
+        assertFalse(out.contains("container_name"), out);
+        assertFalse(out.contains("replicas"), out);
+        assertTrue(out.contains("limits"), out);
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("uklonjeno") && n.contains("container_name")),
+                r.notes().toString());
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("uklonjeno") && n.contains("replicas")),
+                r.notes().toString());
+    }
 }

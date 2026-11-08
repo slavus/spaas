@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ConflictException;
@@ -67,9 +68,11 @@ class RepoWatcherTest {
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     final AtomicInteger clones = new AtomicInteger();
     RecordingExecutor edge;
+    ApplyState applyState;
 
     @BeforeEach
     void setUp() throws Exception {
+        applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         remoteUrl = bare.toUri().toString();
@@ -111,7 +114,7 @@ class RepoWatcherTest {
 
     private RepoWatcher watcher() {
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
-        return new RepoWatcher(store, n -> edge, deployer, new CaddyApplier(), crypto, age::identity);
+        return new RepoWatcher(store, n -> edge, deployer, new CaddyApplier(), crypto, age::identity, applyState);
     }
 
     /** Watcher koji je prošao prvi krug nakon starta (tada se sve primjenjuje), bez zaostalih događaja. */
@@ -239,7 +242,7 @@ class RepoWatcherTest {
             @Override
             public void record(String user, String action, String object) {}
         };
-        return new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer, new CaddyApplier());
+        return new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer, new CaddyApplier(), applyState);
     }
 
     private ChangeRequest saveAlfa(String expectedHead) {
@@ -352,23 +355,36 @@ class RepoWatcherTest {
     }
 
     @Test
-    void firstSyncAfterStartAppliesAllManagedServicesAndCaddy() {
-        RepoWatcher w = watcher();
-        w.sync();
+    void pendingSurvivesRestartAndIsApplied() throws Exception {
+        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+        RepoWatcher before = watcher();
+        before.sync();
+        assertNotNull(before.lastError());
+        assertEquals(java.util.Set.of("alfa"), applyState.pendingServices());
 
-        assertNull(w.lastError());
+        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+        RepoWatcher after = watcher(); // simulirani restart: nova instanca, ista baza
+        after.sync();
+
+        assertNull(after.lastError());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
                 edge.commands().toString());
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name beta") && c.contains("up -d")),
-                edge.commands().toString());
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
-        edge.events().clear();
-        w.sync();
-        assertTrue(edge.events().isEmpty(), "pending se troši samo u prvom krugu");
+        assertEquals(java.util.Set.of(), applyState.pendingServices());
+        assertFalse(applyState.caddyPending());
     }
 
     @Test
-    void firstSyncAfterStartSkipsUnmanagedServices() throws Exception {
+    void startupDoesNotRedeployServicesWithoutPendingRow() {
+        RepoWatcher w = watcher(); // nema pending redaka; stanje na nodeu (drift) se ne dira
+        w.sync();
+
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+        assertNull(w.lastError());
+    }
+
+    @Test
+    void pendingUnmanagedServiceIsSkippedAndCleared() throws Exception {
         byte[] unmanaged = RepoYaml.write(new ServiceSpec("gama", "edge", null, null, null, null, null, null,
                 new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/srv/gama", "gama",
                         List.of("docker-compose.yml"), List.of())));
@@ -380,38 +396,73 @@ class RepoWatcherTest {
         assertNull(w.lastError());
         assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--project-name gama")),
                 edge.commands().toString());
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa")), edge.commands().toString());
+        assertEquals(java.util.Set.of(), applyState.pendingServices());
     }
 
-    @Test
-    void duplicateDomainIsAttributedToNewerServiceAndExistingKeepsRoute() throws Exception {
+    private String caddyNew() {
+        return edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).reduce((x, y) -> y)
+                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
+    }
+
+    private RepoWatcher withOwnerAlfaAndPendingDuplicateBeta() throws Exception {
         remoteCommit(Map.of("services/alfa/app.yml", specWithDomain("alfa", "x.test.local"),
                 "services/alfa/compose.yml", utf8(edgeCompose("alfa"))));
         RepoWatcher w = settledWatcher();
-
+        assertEquals(java.util.Map.of("x.test.local", "alfa"), applyState.domainOwners());
         remoteCommit(Map.of("services/beta/app.yml", specWithDomain("beta", "x.test.local"),
                 "services/beta/compose.yml", utf8(edgeCompose("beta"))));
         w.sync();
+        return w;
+    }
 
-        String caddy = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).findFirst()
-                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
+    @Test
+    void duplicateDomainKeepsOwnerRouteAcrossRetries() throws Exception {
+        RepoWatcher w = withOwnerAlfaAndPendingDuplicateBeta();
+
+        String caddy = caddyNew();
         assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
         assertFalse(caddy.contains("@beta"), caddy);
         assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--project-name beta")), edge.commands().toString());
-        assertTrue(w.lastError().contains("beta") && w.lastError().contains("x.test.local"),
-                w.lastError());
+        assertTrue(w.lastError().contains("beta") && w.lastError().contains("alfa"), w.lastError());
 
-        // ponovni krug bez novih promjena ne smije maknuti rutu postojećeg servisa
         edge.events().clear();
         w.sync();
-        caddy = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).findFirst()
-                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElse(caddy);
+        assertEquals(java.util.Map.of("x.test.local", "alfa"), applyState.domainOwners());
+    }
+
+    @Test
+    void unrelatedAppYmlEditOfOwnerKeepsItRoutedWhileDuplicateIsPending() throws Exception {
+        RepoWatcher w = withOwnerAlfaAndPendingDuplicateBeta();
+        edge.events().clear();
+
+        byte[] edited = RepoYaml.write(new ServiceSpec("alfa", "edge", Map.of("a", "b"), "x.test.local",
+                new ServiceSpec.Expose("alfa", 80), null, null, null));
+        remoteCommit(Map.of("services/alfa/app.yml", edited));
+        w.sync();
+
+        String caddy = caddyNew();
         assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
         assertFalse(caddy.contains("@beta"), caddy);
     }
 
     @Test
-    void ambiguousDuplicateDomainSkipsBothAndNamesBoth() throws Exception {
+    void domainOwnerSurvivesRestart() throws Exception {
+        withOwnerAlfaAndPendingDuplicateBeta();
+        edge.events().clear();
+
+        RepoWatcher restarted = watcher();
+        byte[] edited = RepoYaml.write(new ServiceSpec("alfa", "edge", Map.of("a", "b"), "x.test.local",
+                new ServiceSpec.Expose("alfa", 80), null, null, null));
+        remoteCommit(Map.of("services/alfa/app.yml", edited));
+        restarted.sync();
+
+        String caddy = caddyNew();
+        assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
+        assertFalse(caddy.contains("@beta"), caddy);
+    }
+
+    @Test
+    void ambiguousDuplicateDomainWithoutOwnerGoesToAlphabeticallyFirstAndNamesBoth() throws Exception {
         remoteCommit(Map.of(
                 "services/alfa/app.yml", specWithDomain("alfa", "x.test.local"),
                 "services/alfa/compose.yml", utf8(edgeCompose("alfa")),
@@ -421,9 +472,9 @@ class RepoWatcherTest {
         RepoWatcher w = watcher();
         w.sync();
 
-        String caddy = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).findFirst()
-                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
-        assertFalse(caddy.contains("x.test.local"), caddy);
+        String caddy = caddyNew();
+        assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
+        assertFalse(caddy.contains("@beta"), caddy);
         assertTrue(w.lastError().contains("alfa") && w.lastError().contains("beta"), w.lastError());
     }
 }

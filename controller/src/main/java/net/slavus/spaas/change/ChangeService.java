@@ -50,16 +50,18 @@ public class ChangeService {
     private final Supplier<String> identity;
     private final ServiceDeployer deployer;
     private final CaddyApplier caddy;
+    private final ApplyState applyState;
 
     @Inject
-    public ChangeService(GitStore git, NodeExecutors executors, Audit audit,
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier());
+                new ServiceDeployer(), new CaddyApplier(), applyState);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
-            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy) {
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState) {
+        this.applyState = applyState;
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -127,9 +129,10 @@ public class ChangeService {
         }
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);
-        // spremljeni servis je noviji i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
+        // spremljeni servis je 'changed' i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(svc) ? r.compose() : state.compose(name), Set.of(svc), new HashMap<>());
+                name -> name.equals(svc) ? r.compose() : state.compose(name),
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), new HashMap<>());
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable,
                 state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
         writes.put(RepoPaths.caddyfile(), caddyfile);
@@ -143,6 +146,9 @@ public class ChangeService {
         String applyError = null;
         if (r.apply()) {
             applyError = apply(spec, node, state, r.compose(), appYml, env, caddyfile);
+            if (applyError == null) {
+                applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
+            }
             applied = applyError == null;
         }
 
