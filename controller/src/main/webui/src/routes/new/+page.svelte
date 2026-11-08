@@ -80,7 +80,8 @@
 				env: preview.env,
 				message,
 				apply,
-				expectedHead: session.status?.head ?? null
+				expectedHead: session.status?.head ?? null,
+				create: true
 			});
 			await refreshStatus();
 		} catch (e) {

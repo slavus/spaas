@@ -134,7 +134,7 @@ public class ServiceResource {
         }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
-                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author));
+                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, req.create()));
         if (req.apply()) {
             applyStatus.record(name, r.applied());
         }

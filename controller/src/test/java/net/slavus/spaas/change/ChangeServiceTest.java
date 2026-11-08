@@ -194,6 +194,23 @@ class ChangeServiceTest {
     }
 
     @Test
+    void createRejectsExistingServiceAndCommitsNothing() {
+        ChangeService svc = service(store);
+        ChangeRequest create = new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), spec(), env("x"),
+                "n8n: novi", false, store.head(), "ana", true);
+        ChangeResult first = svc.save(create);
+
+        ChangeRequest again = new ChangeRequest("n8n", COMPOSE.replace("1.0", "2.0").getBytes(StandardCharsets.UTF_8),
+                spec(), env("y"), "n8n: novi", false, first.commit(), "ana", true);
+        ValidationException e = assertThrows(ValidationException.class, () -> svc.save(again));
+
+        assertEquals(List.of("SERVICE_EXISTS"), e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.violations().get(0).message().contains("Servis već postoji"), e.getMessage());
+        assertEquals(first.commit(), remote().head());
+        assertEquals(first.commit(), store.head());
+    }
+
+    @Test
     void divergedLocalCommitIsDiscardedAuditedAndSaveContinues() throws Exception {
         String stray = store.commit(Map.of("lokalno.txt", "x".getBytes(StandardCharsets.UTF_8)), java.util.Set.of(),
                 "nepushan", "ana");

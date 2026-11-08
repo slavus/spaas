@@ -97,6 +97,10 @@ public class ChangeService {
         }
 
         ClusterState state = ClusterState.load(git);
+        if (r.create() && git.read(RepoPaths.appYml(svc)).isPresent()) {
+            throw new ValidationException(List.of(new Violation("SERVICE_EXISTS", null,
+                    "Servis već postoji: " + svc + ". Uredi ga na njegovoj stranici ili odaberi drugo ime.")));
+        }
         ServiceSpec spec = r.spec();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
 

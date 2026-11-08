@@ -200,6 +200,24 @@ class ServiceResourceTest {
     }
 
     @Test
+    void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app", "dup.test.local", head()),
+                Map.class));
+        req.put("create", true);
+        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+                .then().statusCode(200);
+        String after = head();
+
+        req.put("expectedHead", after);
+        req.put("compose", COMPOSE.replace("n8nio/n8n:1.0", "n8nio/n8n:2.0"));
+        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+                .then().statusCode(422)
+                .body("violations.code", hasItem("SERVICE_EXISTS"))
+                .body("violations[0].message", containsString("Servis već postoji"));
+        assertEquals(after, head());
+    }
+
+    @Test
     void violationsAre422() throws Exception {
         Map<String, Object> req = Map.of(
                 "spec", Map.of("name", "bad-app", "node", "nepoznat"),

@@ -57,6 +57,8 @@ export interface SaveRequest {
 	message: string;
 	apply: boolean;
 	expectedHead: string | null;
+	/** true za novi servis: kontroler odbija spremanje ako servis već postoji */
+	create?: boolean;
 }
 
 export interface SaveResponse {
