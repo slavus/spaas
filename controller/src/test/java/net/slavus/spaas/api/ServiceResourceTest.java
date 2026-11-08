@@ -22,7 +22,13 @@ import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import java.util.List;
 import java.util.Map;
+import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import net.slavus.spaas.testsupport.RecordingExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -69,6 +75,12 @@ class ServiceResourceTest {
 
     @Inject
     ObjectMapper json;
+
+    @Inject
+    GitStore git;
+
+    @ConfigProperty(name = "spaas.keys-dir")
+    String keysDir;
 
     String token;
 
@@ -168,6 +180,13 @@ class ServiceResourceTest {
                 "expectedHead", head());
         api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
                 .put("/api/services/keep-app").then().statusCode(200);
+
+        ClusterState state = ClusterState.load(git);
+        assertTrue(state.services().containsKey("keep-app"));
+        List<EnvEntry> env = state.env("keep-app", new JaggedAgeCrypto(),
+                AgeKeys.load(java.nio.file.Path.of(keysDir, "age.key"))).entries();
+        assertEquals(List.of("POSTGRES_PASSWORD"), env.stream().map(EnvEntry::key).toList());
+        assertEquals(PASSWORD, env.get(0).value());
     }
 
     @Test
@@ -242,5 +261,40 @@ class ServiceResourceTest {
                 .body("driftError", nullValue());
         api().post("/api/drift/nema-me/accept").then().statusCode(422);
         given().get("/api/services").then().statusCode(401);
+    }
+
+    @Test
+    void importPreviewReturnsPastedSecretValues() {
+        String before = head();
+        Map<String, Object> req = Map.of("name", "imp2-app", "compose", """
+                services:
+                  web:
+                    image: nginx:1.27
+                    environment:
+                      DB_PASSWORD: tajna-uvoz-1
+                """);
+        api().contentType(ContentType.JSON).body(writeJson(req))
+                .post("/api/import")
+                .then().statusCode(200)
+                .body("env.find { it.key == 'DB_PASSWORD' }.secret", equalTo(true))
+                .body("env.find { it.key == 'DB_PASSWORD' }.value", equalTo("tajna-uvoz-1"));
+        assertEquals(before, head());
+    }
+
+    @Test
+    void routesWithoutSessionAre401() {
+        given().contentType(ContentType.JSON).body("{}").post("/api/import").then().statusCode(401);
+        given().get("/api/drift").then().statusCode(401);
+        given().get("/api/history").then().statusCode(401);
+        given().get("/api/status").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").put("/api/services/x").then().statusCode(401);
+    }
+
+    private String writeJson(Object o) {
+        try {
+            return json.writeValueAsString(o);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
