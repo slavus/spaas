@@ -8,16 +8,20 @@ import java.security.KeyPair;
 import java.security.PublicKey;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import net.slavus.spaas.repo.NodeConfig;
 import org.apache.sshd.client.SshClient;
+import org.apache.sshd.client.auth.pubkey.UserAuthPublicKeyFactory;
+import org.apache.sshd.client.config.hosts.HostConfigEntryResolver;
 import org.apache.sshd.client.channel.ChannelExec;
 import org.apache.sshd.client.channel.ClientChannelEvent;
 import org.apache.sshd.client.session.ClientSession;
 import org.apache.sshd.common.config.keys.KeyUtils;
 import org.apache.sshd.common.digest.BuiltinDigests;
+import org.apache.sshd.common.keyprovider.KeyIdentityProvider;
 
 public class SshNodeExecutor implements NodeExecutor {
 
@@ -36,7 +40,7 @@ public class SshNodeExecutor implements NodeExecutor {
         var seen = new AtomicReference<String>();
         var rejected = new AtomicReference<Boolean>(false);
 
-        client = SshClient.setUpDefaultClient();
+        client = isolatedClient();
         client.setServerKeyVerifier((s, addr, serverKey) -> {
             String actual = fingerprint(serverKey);
             seen.set(actual);
@@ -63,12 +67,30 @@ public class SshNodeExecutor implements NodeExecutor {
         }
     }
 
+    /**
+     * Klijent koji nudi samo identitete dodane izravno sesiji: ne čita {@code ~/.ssh/config} ni
+     * {@code ~/.ssh/id_*}, ne koristi ssh-agent i pokušava samo prijavu javnim ključem.
+     */
+    private static SshClient isolatedClient() {
+        SshClient c = SshClient.setUpDefaultClient();
+        c.setHostConfigEntryResolver(HostConfigEntryResolver.EMPTY);
+        c.setKeyIdentityProvider(KeyIdentityProvider.EMPTY_KEYS_PROVIDER);
+        c.setAgentFactory(null);
+        c.setUserAuthFactories(List.of(UserAuthPublicKeyFactory.INSTANCE));
+        return c;
+    }
+
     /** Vraća otisak host ključa bez prijave (ne šalje nikakve vjerodajnice). */
     public static String probeHostKey(String address, int port) {
-        var seen = new AtomicReference<String>();
-        try (SshClient c = SshClient.setUpDefaultClient()) {
+        return fingerprint(probeHostPublicKey(address, port));
+    }
+
+    /** Vraća host ključ poslužitelja bez prijave (ne šalje nikakve vjerodajnice). */
+    public static PublicKey probeHostPublicKey(String address, int port) {
+        var seen = new AtomicReference<PublicKey>();
+        try (SshClient c = isolatedClient()) {
             c.setServerKeyVerifier((s, addr, serverKey) -> {
-                seen.set(fingerprint(serverKey));
+                seen.set(serverKey);
                 return true;
             });
             c.start();
@@ -95,7 +117,8 @@ public class SshNodeExecutor implements NodeExecutor {
         return seen.get();
     }
 
-    private static String fingerprint(PublicKey key) {
+    /** Otisak u formatu {@code SHA256:...}, kao u {@code nodes/<n>.yml}. */
+    public static String fingerprint(PublicKey key) {
         return KeyUtils.getFingerPrint(BuiltinDigests.sha256, key);
     }
 

@@ -1,0 +1,23 @@
+# Caddy na edge nodeu (/services/caddy). Caddyfile generira kontroler u ./conf/Caddyfile.
+# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.
+name: caddy
+
+services:
+  caddy:
+    image: spaas/caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    env_file: .env # DNS_API_TOKEN=<Hetzner Cloud API token>
+    volumes:
+      - ./conf:/etc/caddy
+      - ./_data/data:/data
+      - ./_data/config:/config
+    networks:
+      - edge
+
+networks:
+  edge:
+    external: true

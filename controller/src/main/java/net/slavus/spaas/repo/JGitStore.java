@@ -30,6 +30,7 @@ import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.util.io.DisabledOutputStream;
 import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RemoteRefUpdate;
+import org.eclipse.jgit.transport.SshConfigStore;
 import org.eclipse.jgit.transport.SshTransport;
 import org.eclipse.jgit.transport.sshd.SshdSessionFactory;
 import org.eclipse.jgit.transport.sshd.SshdSessionFactoryBuilder;
@@ -75,14 +76,40 @@ public class JGitStore implements GitStore {
         }
     }
 
-    private static SshdSessionFactory sshFactory(Path key) {
-        java.io.File sshDir = key.getParent().toFile();
+    /**
+     * SSH za git: jedini identitet je {@code key}, host ključ se provjerava isključivo prema
+     * {@code known_hosts} u istom direktoriju (nepoznat ili promijenjen ključ se odbija). Ne čita se
+     * {@code ~/.ssh} (ni ključevi ni {@code config}) i ne koristi se ssh-agent.
+     */
+    static SshdSessionFactory sshFactory(Path key) {
+        Path abs = key.toAbsolutePath();
+        java.io.File sshDir = abs.getParent().toFile();
+        Path knownHosts = abs.resolveSibling("known_hosts");
         return new SshdSessionFactoryBuilder()
                 .setPreferredAuthentications("publickey")
                 .setHomeDirectory(sshDir)
                 .setSshDirectory(sshDir)
-                .setDefaultIdentities(dir -> List.of(key))
+                .setConfigStoreFactory((home, configFile, localUser) -> EmptySshConfig.INSTANCE)
+                .setDefaultIdentities(dir -> List.of(abs))
+                .setDefaultKnownHostsFiles(dir -> List.of(knownHosts))
+                .setServerKeyDatabase((home, dir) -> KnownHosts.database(knownHosts))
+                .setConnectorFactory(null)
                 .build(null);
+    }
+
+    /** Prazna SSH konfiguracija: ništa iz {@code ssh_config} ne može dodati identitet, agenta ili proxy. */
+    private enum EmptySshConfig implements SshConfigStore {
+        INSTANCE;
+
+        @Override
+        public HostConfig lookup(String hostName, int port, String userName) {
+            return SshConfigStore.EMPTY_CONFIG;
+        }
+
+        @Override
+        public HostConfig lookupDefault(String hostName, int port, String userName) {
+            return SshConfigStore.EMPTY_CONFIG;
+        }
     }
 
     private <C extends TransportCommand<C, ?>> C transport(C cmd) {

@@ -1,0 +1,74 @@
+package net.slavus.spaas;
+
+import io.quarkus.runtime.annotations.RegisterForReflection;
+import net.slavus.spaas.api.dto.ContainerInfo;
+import net.slavus.spaas.api.dto.ImportRequest;
+import net.slavus.spaas.api.dto.ImportResponse;
+import net.slavus.spaas.api.dto.SaveRequest;
+import net.slavus.spaas.api.dto.SaveResponse;
+import net.slavus.spaas.api.dto.ServiceDetail;
+import net.slavus.spaas.api.dto.ServiceSummary;
+import net.slavus.spaas.auth.AuthResource;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.drift.Drift;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.EnvEntry;
+
+/**
+ * Tipovi koje Jackson čita i piše refleksijom izvan onoga što Quarkus REST sam registrira (YAML repoa kroz
+ * {@code RepoYaml}, ugniježđeni tipovi DTO-ova) i JCA provider za Ed25519. Bez ovoga ih native image ne vidi.
+ */
+@RegisterForReflection(targets = {
+    ClusterConfig.class,
+    ClusterConfig.TlsMode.class,
+    ClusterConfig.Network.class,
+    NodeConfig.class,
+    NodeConfig.Mode.class,
+    ServiceSpec.class,
+    ServiceSpec.Expose.class,
+    ServiceSpec.Backup.class,
+    ServiceSpec.Keep.class,
+    EnvEntry.class,
+    CommitInfo.class,
+    Drift.class,
+    Violation.class,
+    ContainerInfo.class,
+    ImportRequest.class,
+    ImportResponse.class,
+    SaveRequest.class,
+    SaveResponse.class,
+    ServiceDetail.class,
+    ServiceSummary.class,
+    AuthResource.LoginRequest.class,
+    // MINA SSHD (SecurityUtils) poziva getInstance(...) ovih JCA klasa refleksijom
+    java.security.AlgorithmParameters.class,
+    java.security.KeyFactory.class,
+    java.security.KeyPairGenerator.class,
+    java.security.MessageDigest.class,
+    java.security.Signature.class,
+    java.security.cert.CertificateFactory.class,
+    javax.crypto.Cipher.class,
+    javax.crypto.KeyAgreement.class,
+    javax.crypto.Mac.class
+}, classNames = {
+    // net.i2p EdDSA JCA provider (MINA SSHD ga registrira za Ed25519); JCA instancira servise refleksijom
+    "net.i2p.crypto.eddsa.EdDSASecurityProvider",
+    "net.i2p.crypto.eddsa.KeyFactory",
+    "net.i2p.crypto.eddsa.KeyPairGenerator",
+    "net.i2p.crypto.eddsa.EdDSAEngine",
+    // MINA SSHD instancira registrare providera i I/O tvornicu po imenu klase
+    "org.apache.sshd.common.util.security.SunJCESecurityProviderRegistrar",
+    "org.apache.sshd.common.util.security.eddsa.EdDSASecurityProviderRegistrar",
+    "org.apache.sshd.common.util.security.bouncycastle.BouncyCastleSecurityProviderRegistrar",
+    "org.apache.sshd.common.io.nio2.Nio2ServiceFactoryFactory",
+    // JGit poruke (TranslationBundle): instance po imenu; bundleovi su u META-INF/native-image/.../resource-config.json
+    "org.eclipse.jgit.internal.JGitText",
+    "org.eclipse.jgit.internal.transport.sshd.SshdText"
+})
+public final class NativeReflection {
+
+    private NativeReflection() {}
+}

@@ -1,0 +1,24 @@
+# spaas kontroler na edge nodeu (/services/spaas). Kontejner se zove spaas-controller-1, pod tim ga imenom
+# Caddy proxyja (spaas.<bazna domena>). Na nodeove, pa i na vlastiti host, ulazi SSH-om.
+name: spaas
+
+services:
+  controller:
+    image: spaas/controller
+    restart: unless-stopped
+    env_file: .env # SPAAS_REPO_URL, SPAAS_ADMIN_PASSWORD
+    volumes:
+      - ./_data/state:/data/state
+      - ./_data/keys:/data/keys
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # edge node = host ovog kontejnera
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+networks:
+  edge:
+    external: true

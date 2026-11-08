@@ -24,15 +24,14 @@ public class SessionStore {
 
     public static final Duration TTL = Duration.ofHours(12);
 
-    private static final SecureRandom RANDOM = new SecureRandom();
-
     @Inject
     DataSource ds;
 
     /** Stvara sesiju i vraća token za cookie. */
     public String create(String username) {
         byte[] raw = new byte[32];
-        RANDOM.nextBytes(raw);
+        // SecureRandom po pozivu, ne u polju: native image ne smije zapeći sjeme u image heap
+        new SecureRandom().nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         try (Connection c = ds.getConnection()) {

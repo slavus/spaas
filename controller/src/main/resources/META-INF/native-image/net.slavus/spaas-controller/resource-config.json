@@ -1,0 +1,6 @@
+{
+  "bundles": [
+    { "name": "org.eclipse.jgit.internal.JGitText" },
+    { "name": "org.eclipse.jgit.internal.transport.sshd.SshdText" }
+  ]
+}

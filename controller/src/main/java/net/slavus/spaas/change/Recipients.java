@@ -7,7 +7,7 @@ import net.slavus.spaas.repo.GitStore;
 /** Primatelji za šifriranje tajni, iz {@code cluster/recipients.txt} u repou. */
 public final class Recipients {
 
-    static final String PATH = "cluster/recipients.txt";
+    public static final String PATH = "cluster/recipients.txt";
 
     private Recipients() {}
 

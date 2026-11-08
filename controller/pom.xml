@@ -39,6 +39,14 @@
             <groupId>org.eclipse.jgit</groupId>
             <artifactId>org.eclipse.jgit.ssh.apache</artifactId>
             <version>7.8.0.202609011348-r</version>
+            <exclusions>
+                <!-- sshd-osgi pakira iste klase kao sshd-core + sshd-common; dvije kopije (i različite verzije)
+                     na classpathu lome native build, pa koristimo samo sshd-core iste verzije -->
+                <exclusion>
+                    <groupId>org.apache.sshd</groupId>
+                    <artifactId>sshd-osgi</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>com.exceptionfactory.jagged</groupId>
@@ -97,7 +105,7 @@
         <dependency>
             <groupId>org.apache.sshd</groupId>
             <artifactId>sshd-core</artifactId>
-            <version>2.17.1</version>
+            <version>2.19.0</version>
         </dependency>
         <dependency>
             <groupId>net.i2p.crypto</groupId>
@@ -165,6 +173,8 @@
                     <systemPropertyVariables>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                         <maven.home>${maven.home}</maven.home>
+                        <!-- isto kao u produkciji (InitCommand.main): MINA SSHD bez BouncyCastle providera -->
+                        <org.apache.sshd.security.provider.BC.enabled>false</org.apache.sshd.security.provider.BC.enabled>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
@@ -184,6 +194,8 @@
                         <native.image.path>${project.build.directory}/${project.build.finalName}-runner</native.image.path>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>
                         <maven.home>${maven.home}</maven.home>
+                        <!-- isto kao u produkciji (InitCommand.main): MINA SSHD bez BouncyCastle providera -->
+                        <org.apache.sshd.security.provider.BC.enabled>false</org.apache.sshd.security.provider.BC.enabled>
                     </systemPropertyVariables>
                 </configuration>
             </plugin>
