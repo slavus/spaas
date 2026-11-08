@@ -1,0 +1,330 @@
+package net.slavus.spaas.change;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.PushRejectedException;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ChangeServiceTest {
+
+    static final String COMPOSE = """
+            services:
+              n8n:
+                image: n8nio/n8n:1.0
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal, edge]
+                volumes: ["./_data/n8n:/home/node/.n8n"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+
+    static final String PS = """
+            {"Service":"n8n","State":"running","Health":""}
+            {"Service":"db","State":"running","Health":""}
+            """;
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    RecordingExecutor edge;
+    AgeKeys.KeyPair age;
+    List<String> audits;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final AtomicInteger clones = new AtomicInteger();
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        remoteCommit(Map.of(
+                "cluster.yml", """
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        """,
+                "nodes/edge.yml", """
+                        name: edge
+                        address: 127.0.0.1
+                        hostKey: SHA256:x
+                        """,
+                "cluster/recipients.txt", "# primatelji\n\n" + age.recipient() + "\n"));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        edge = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""));
+        audits = new ArrayList<>();
+    }
+
+    private ChangeService service(JGitStore git) {
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                audits.add(user + "|" + action + "|" + object);
+            }
+        };
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new ChangeService(git, node -> edge, audit, crypto, age::identity, deployer, new CaddyApplier());
+    }
+
+    private static ServiceSpec spec() {
+        return new ServiceSpec("n8n", "edge", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678), null,
+                null, null);
+    }
+
+    private static List<EnvEntry> env(String password) {
+        return List.of(new EnvEntry("N8N_HOST", "n8n.test.local", false),
+                new EnvEntry("POSTGRES_PASSWORD", password, true));
+    }
+
+    private ChangeRequest request(String compose, List<EnvEntry> env, boolean apply, String expectedHead) {
+        return new ChangeRequest("n8n", compose.getBytes(StandardCharsets.UTF_8), spec(), env, "n8n: test", apply,
+                expectedHead, "ana");
+    }
+
+    /** Commits and pushes files through an independent clone. */
+    private String remoteCommit(Map<String, String> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.writeString(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            String id = g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call().name();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+            return id;
+        }
+    }
+
+    /** Fresh clone of the remote for checking what was pushed. */
+    private JGitStore remote() {
+        return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+    }
+
+    @Test
+    void savesCommitsPushesAndApplies() {
+        ChangeResult r = service(store).save(request(COMPOSE, env("tajna-1"), true, store.head()));
+
+        assertTrue(r.applied(), r.applyError());
+        assertNull(r.applyError());
+        JGitStore remote = remote();
+        assertEquals(r.commit(), remote.head());
+        assertArrayEquals(COMPOSE.getBytes(StandardCharsets.UTF_8),
+                remote.read("services/n8n/compose.yml").orElseThrow());
+        assertTrue(remote.read("services/n8n/.env.age").isPresent());
+        assertTrue(remote.read("services/n8n/.env").isEmpty());
+        assertTrue(remote.read("services/n8n/app.yml").isPresent());
+        String caddy = new String(remote.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("n8n.test.local"), caddy);
+        assertEquals("ana", remote.log(1, null).get(0).author());
+        assertEquals("n8n: test", remote.log(1, null).get(0).message());
+
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("up -d")), edge.commands().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertEquals(List.of("ana|servis spremljen|n8n"), audits);
+    }
+
+    @Test
+    void conflictWhenRemoteMovedAndNothingOverwritten() throws Exception {
+        String expected = store.head();
+        String theirs = remoteCommit(Map.of("README", "drugi klon"));
+
+        ConflictException e = assertThrows(ConflictException.class,
+                () -> service(store).save(request(COMPOSE, env("x"), true, expected)));
+
+        assertEquals(theirs, e.currentHead());
+        JGitStore remote = remote();
+        assertEquals(theirs, remote.head());
+        assertTrue(remote.read("services/n8n/compose.yml").isEmpty());
+        assertTrue(edge.events().isEmpty());
+    }
+
+    @Test
+    void pushRejectedResetsLocalCommitAndConflicts() throws Exception {
+        String[] theirs = new String[1];
+        JGitStore racing = new JGitStore(tmp.resolve("racing"), remoteUrl, null) {
+            @Override
+            public synchronized void push() throws PushRejectedException {
+                try {
+                    theirs[0] = remoteCommit(Map.of("README", "utrka"));
+                } catch (Exception ex) {
+                    throw new IllegalStateException(ex);
+                }
+                super.push();
+            }
+        };
+        String before = racing.head();
+
+        assertThrows(ConflictException.class,
+                () -> service(racing).save(request(COMPOSE, env("x"), true, before)));
+
+        assertEquals(theirs[0], remote().head());
+        assertTrue(racing.read("services/n8n/compose.yml").isEmpty(), "lokalni commit mora biti poništen");
+        assertFalse(Files.exists(tmp.resolve("racing/services/n8n/compose.yml")));
+        assertTrue(edge.events().isEmpty());
+        assertTrue(audits.isEmpty());
+    }
+
+    @Test
+    void validationFailureMakesNoCommit() {
+        String head = store.head();
+        String bad = COMPOSE.replace("restart: unless-stopped\n    env_file: [.env]\n    networks: [internal, edge]",
+                "restart: always\n    env_file: [.env]\n    networks: [internal, edge]");
+        assertNotEquals(COMPOSE, bad);
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service(store).save(request(bad, env("x"), true, head)));
+
+        assertTrue(e.violations().stream().anyMatch(v -> v.code().equals("RESTART_POLICY")), e.violations()::toString);
+        assertEquals(head, store.head());
+        assertEquals(head, remote().head());
+        assertTrue(edge.events().isEmpty());
+    }
+
+    @Test
+    void preChecksRejectBeforeValidation() {
+        String head = store.head();
+        ChangeService svc = service(store);
+        byte[] compose = COMPOSE.getBytes(StandardCharsets.UTF_8);
+        ServiceSpec base = spec();
+
+        record Case(ServiceSpec spec, String code) {}
+        List<Case> cases = List.of(
+                new Case(new ServiceSpec("drugi", "edge", null, base.domain(), base.expose(), null, null, null),
+                        "NAME_MISMATCH"),
+                new Case(new ServiceSpec("n8n", "nema", null, base.domain(), base.expose(), null, null, null),
+                        "NODE_NOT_FOUND"),
+                new Case(new ServiceSpec("n8n", "edge", null, base.domain(), null, null, null, null),
+                        "EXPOSE_MISSING"));
+        for (Case c : cases) {
+            ValidationException e = assertThrows(ValidationException.class, () -> svc.save(
+                    new ChangeRequest("n8n", compose, c.spec(), env("x"), "", false, head, "ana")));
+            assertEquals(List.of(c.code()), e.violations().stream().map(Violation::code).toList());
+        }
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void edgeServicesDisabledIsRejected() throws Exception {
+        remoteCommit(Map.of("cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                edgeNode: edge
+                allowServicesOnEdge: false
+                """));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service(store).save(request(COMPOSE, env("x"), false, store.head())));
+
+        assertEquals(List.of("EDGE_SERVICES_DISABLED"), e.violations().stream().map(Violation::code).toList());
+    }
+
+    @Test
+    void nullSecretKeepsOldValue() {
+        ChangeService svc = service(store);
+        ChangeResult first = svc.save(request(COMPOSE, env("stara-lozinka"), false, store.head()));
+
+        ChangeResult second = svc.save(request(COMPOSE, List.of(
+                new EnvEntry("N8N_HOST", "novi.test.local", false),
+                new EnvEntry("POSTGRES_PASSWORD", null, true)), false, first.commit()));
+
+        assertNotEquals(first.commit(), second.commit());
+        JGitStore remote = remote();
+        assertEquals(second.commit(), remote.head());
+        byte[] cipher = remote.read("services/n8n/.env.age").orElseThrow();
+        EnvFile env = EnvFile.parse(crypto.decrypt(cipher, age.identity()));
+        assertEquals(List.of(new EnvEntry("N8N_HOST", "novi.test.local", false),
+                new EnvEntry("POSTGRES_PASSWORD", "stara-lozinka", true)), env.entries());
+        assertFalse(second.applied());
+        assertNull(second.applyError());
+        assertTrue(edge.events().isEmpty());
+    }
+
+    @Test
+    void applyFailureKeepsCommitAndReportsError() {
+        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), true, store.head()));
+
+        assertFalse(r.applied());
+        assertTrue(r.applyError().contains("manifest unknown"), r.applyError());
+        assertEquals(r.commit(), remote().head());
+        assertTrue(remote().read("services/n8n/compose.yml").isPresent());
+        assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), "Caddy se preskače");
+        assertEquals(List.of("ana|servis spremljen|n8n"), audits);
+    }
+
+    @Test
+    void rejectsPathTraversalName() throws Exception {
+        String head = store.head();
+        ChangeRequest bad = new ChangeRequest("../x", COMPOSE.getBytes(StandardCharsets.UTF_8), spec(), env("x"), "m",
+                true, head, "ana");
+
+        assertThrows(IllegalArgumentException.class, () -> service(store).save(bad));
+
+        assertEquals(head, store.head());
+        assertFalse(Files.exists(tmp.resolve("x")));
+        assertFalse(Files.exists(tmp.resolve("work/services")));
+        try (Git g = Git.open(tmp.resolve("work").toFile())) {
+            assertTrue(g.status().call().isClean());
+        }
+        assertTrue(edge.events().isEmpty());
+        assertTrue(audits.isEmpty());
+    }
+}

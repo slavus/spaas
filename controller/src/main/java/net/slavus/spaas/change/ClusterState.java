@@ -1,0 +1,131 @@
+package net.slavus.spaas.change;
+
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeCrypto;
+import net.slavus.spaas.secrets.EnvFile;
+
+/** Snimka stanja klastera iz trenutnog HEAD-a repoa (cluster.yml, nodes/*.yml, services/*). */
+public final class ClusterState {
+
+    private static final String NODES_DIR = "nodes";
+    private static final String SERVICES_DIR = "services";
+    private static final String YML = ".yml";
+
+    private final ClusterConfig cluster;
+    private final Map<String, NodeConfig> nodes;
+    private final Map<String, ServiceSpec> services;
+    private final Map<String, byte[]> composes;
+    private final Map<String, byte[]> envs;
+
+    private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
+            Map<String, byte[]> composes, Map<String, byte[]> envs) {
+        this.cluster = cluster;
+        this.nodes = Collections.unmodifiableMap(nodes);
+        this.services = Collections.unmodifiableMap(services);
+        this.composes = composes;
+        this.envs = envs;
+    }
+
+    public static ClusterState load(GitStore git) {
+        String clusterPath = RepoPaths.clusterYml();
+        byte[] clusterBytes = git.read(clusterPath)
+                .orElseThrow(() -> new IllegalStateException("U repou nedostaje " + clusterPath));
+        ClusterConfig cluster = parse(clusterBytes, ClusterConfig.class, clusterPath);
+
+        Map<String, NodeConfig> nodes = new TreeMap<>();
+        for (String file : git.list(NODES_DIR)) {
+            if (!file.endsWith(YML)) continue;
+            String name = file.substring(0, file.length() - YML.length());
+            String path = NODES_DIR + "/" + file;
+            try {
+                ServiceName.validate(name);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Neispravno ime noda u repou: " + path, e);
+            }
+            NodeConfig n = parse(git.read(path).orElseThrow(), NodeConfig.class, path);
+            nodes.put(name, withDefaults(n, name, cluster));
+        }
+
+        Map<String, ServiceSpec> services = new TreeMap<>();
+        Map<String, byte[]> composes = new LinkedHashMap<>();
+        Map<String, byte[]> envs = new LinkedHashMap<>();
+        for (String svc : git.list(SERVICES_DIR)) {
+            try {
+                ServiceName.validate(svc);
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Neispravno ime servisa u repou: " + SERVICES_DIR + "/" + svc, e);
+            }
+            String appPath = RepoPaths.appYml(svc);
+            git.read(appPath).ifPresent(b -> services.put(svc, parse(b, ServiceSpec.class, appPath)));
+            git.read(RepoPaths.composeYml(svc)).ifPresent(b -> composes.put(svc, b));
+            git.read(RepoPaths.envAge(svc)).ifPresent(b -> envs.put(svc, b));
+        }
+        return new ClusterState(cluster, nodes, services, composes, envs);
+    }
+
+    private static NodeConfig withDefaults(NodeConfig n, String fileName, ClusterConfig c) {
+        return new NodeConfig(
+                n.name() == null ? fileName : n.name(),
+                n.address(),
+                n.sshPort() == 0 ? 22 : n.sshPort(),
+                n.sshUser(),
+                n.hostKey(),
+                n.wgIp(),
+                n.labels(),
+                n.profiles(),
+                n.mode() == null ? NodeConfig.Mode.SSH : n.mode(),
+                n.basePath() == null ? c.basePath() : n.basePath());
+    }
+
+    private static <T> T parse(byte[] yaml, Class<T> type, String path) {
+        try {
+            return RepoYaml.read(yaml, type);
+        } catch (RuntimeException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            throw new IllegalStateException("Neispravan YAML u " + path + ": " + cause.getMessage(), e);
+        }
+    }
+
+    public ClusterConfig cluster() {
+        return cluster;
+    }
+
+    /** Nodeovi po imenu datoteke, sa zadanim vrijednostima (sshPort 22, mode ssh, basePath iz cluster.yml). */
+    public Map<String, NodeConfig> nodes() {
+        return nodes;
+    }
+
+    /** Servisi koji imaju app.yml, po imenu direktorija. */
+    public Map<String, ServiceSpec> services() {
+        return services;
+    }
+
+    /** Sadržaj compose.yml ili null ako ga nema. */
+    public byte[] compose(String svc) {
+        byte[] b = composes.get(svc);
+        return b == null ? null : b.clone();
+    }
+
+    /** Dešifrirani .env; prazan ako servis nema .env.age. */
+    public EnvFile env(String svc, AgeCrypto crypto, String identity) {
+        byte[] cipher = envs.get(svc);
+        if (cipher == null) return new EnvFile(List.of());
+        return EnvFile.parse(crypto.decrypt(cipher, identity));
+    }
+
+    /** Šifrirani .env.age ili null ako ga nema. */
+    byte[] envCipher(String svc) {
+        return envs.get(svc);
+    }
+}
