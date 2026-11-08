@@ -332,7 +332,7 @@ class ServiceResourceTest {
         api().get("/api/status").then().statusCode(200)
                 .body("cluster", equalTo("test"))
                 .body("baseDomain", equalTo("test.local"))
-                .body("nodes", equalTo(List.of("edge")));
+                .body("nodes", hasItem("edge"));
     }
 
     @Test

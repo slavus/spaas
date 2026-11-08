@@ -1,0 +1,123 @@
+package net.slavus.spaas.adopt;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import net.slavus.spaas.api.dto.AddNodeRequest;
+import net.slavus.spaas.api.dto.NodeSummary;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.CommitPush;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.HostKeyMismatchException;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+
+/** Dodavanje noda u repo i čitanje popisa nodeova. */
+@ApplicationScoped
+public class NodeService {
+
+    static final String AUDIT_ACTION = "node dodan";
+    private static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+    @Inject
+    GitStore git;
+
+    @Inject
+    NodeExecutors executors;
+
+    @Inject
+    Audit audit;
+
+    public List<NodeSummary> list() {
+        ClusterState state = ClusterState.load(git);
+        String edge = state.cluster().edgeNode();
+        return state.nodes().keySet().stream().map(name -> {
+            NodeConfig n = state.nodes().get(name);
+            List<String> services = state.services().entrySet().stream()
+                    .filter(e -> name.equals(e.getValue().node())).map(Map.Entry::getKey).sorted().toList();
+            return new NodeSummary(name, n.address(), name.equals(edge), n.basePath(), services);
+        }).toList();
+    }
+
+    public DiscoveryReport discover(String name) {
+        NodeConfig node = ClusterState.load(git).nodes().get(name);
+        if (node == null) {
+            throw new jakarta.ws.rs.NotFoundException();
+        }
+        try (NodeExecutor ex = executors.forNode(name)) {
+            return NodeDiscovery.discover(ex);
+        }
+    }
+
+    /** @return hash commita */
+    public String add(AddNodeRequest r, String author) {
+        if (r == null) {
+            throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
+        }
+        ServiceName.validate(r.name());
+        require(r.address(), "adresa");
+        require(r.hostKey(), "otisak host ključa");
+        String basePath = r.basePath();
+        if (basePath == null || basePath.isBlank() || !basePath.startsWith("/")
+                || List.of(basePath.split("/")).contains("..")) {
+            throw new IllegalArgumentException("Osnovna putanja mora biti apsolutna i ne smije sadržavati '..': "
+                    + basePath);
+        }
+        int port = r.port() == null ? 22 : r.port();
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Neispravan SSH port: " + port);
+        }
+        String user = r.user() == null || r.user().isBlank() ? "root" : r.user();
+        NodeConfig node = new NodeConfig(r.name(), r.address(), port, user, r.hostKey(), null,
+                r.labels() == null || r.labels().isEmpty() ? null : r.labels(), null, NodeConfig.Mode.SSH, basePath);
+
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            if (ClusterState.load(git).nodes().containsKey(r.name())) {
+                throw new IllegalArgumentException("Node već postoji: " + r.name());
+            }
+            checkConnection(node);
+            String oldHead = git.head();
+            String commit = CommitPush.run(git, oldHead, Map.of(RepoPaths.nodeYml(r.name()), RepoYaml.write(node)),
+                    Set.of(), "nodeovi: dodan " + r.name(), author);
+            audit.record(author, AUDIT_ACTION, r.name());
+            return commit;
+        });
+    }
+
+    private void checkConnection(NodeConfig node) {
+        ExecResult res;
+        try (NodeExecutor ex = executors.forConfig(node)) {
+            res = ex.exec("docker version --format '{{.Server.Version}}'", TIMEOUT);
+        } catch (HostKeyMismatchException e) {
+            throw new IllegalArgumentException("Otisak host ključa ne odgovara: očekivano " + e.expected()
+                    + ", dobiveno " + e.actual(), e);
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Povezivanje na node " + node.name() + " nije uspjelo: "
+                    + e.getMessage(), e);
+        }
+        if (!res.ok()) {
+            throw new IllegalArgumentException("Docker nije dostupan na nodeu " + node.name() + ": "
+                    + res.stderr().strip());
+        }
+    }
+
+    private static void require(String v, String what) {
+        if (v == null || v.isBlank()) {
+            throw new IllegalArgumentException("Nedostaje " + what);
+        }
+    }
+}

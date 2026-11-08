@@ -1,0 +1,166 @@
+package net.slavus.spaas.api;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.WithTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import net.slavus.spaas.adopt.HostKeyProber;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.HostKeyMismatchException;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
+
+@QuarkusTest
+@WithTestResource(ApiTestResource.class)
+class NodeResourceTest {
+
+    @InjectMock
+    NodeExecutors executors;
+
+    @InjectMock
+    HostKeyProber prober;
+
+    @Inject
+    GitStore git;
+
+    String token;
+
+    @BeforeEach
+    void login() {
+        token = given().contentType(ContentType.JSON)
+                .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
+                .post("/api/auth/login").then().statusCode(204)
+                .extract().cookie("spaas_session");
+    }
+
+    private RequestSpecification api() {
+        return given().cookie("spaas_session", token).contentType(ContentType.JSON);
+    }
+
+    private static Map<String, Object> node(String name) {
+        return Map.of("name", name, "address", "10.0.0.5", "hostKey", "SHA256:abc", "basePath", "/apps");
+    }
+
+    @Test
+    void probeReturnsFingerprint() {
+        Mockito.when(prober.probe("10.0.0.5", 2222)).thenReturn("SHA256:zzz");
+        api().body(Map.of("address", "10.0.0.5", "port", 2222)).post("/api/nodes/probe")
+                .then().statusCode(200).body("fingerprint", equalTo("SHA256:zzz"));
+    }
+
+    @Test
+    void probeConnectionErrorIs502() {
+        Mockito.when(prober.probe(Mockito.anyString(), Mockito.anyInt())).thenThrow(new IllegalStateException("odbijeno"));
+        api().body(Map.of("address", "10.0.0.6", "port", 22)).post("/api/nodes/probe")
+                .then().statusCode(502).body("error", containsString("odbijeno"));
+    }
+
+    @Test
+    void addNodeCommitsYml() {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+
+        String commit = api().body(node("worker-1")).post("/api/nodes")
+                .then().statusCode(200).extract().path("commit");
+
+        assertEquals(commit, git.head());
+        assertEquals(1, ex.commands().size());
+        assertTrue(ex.commands().get(0).startsWith("docker version"));
+        String yml = new String(git.read("nodes/worker-1.yml").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(yml.contains("address: 10.0.0.5"), yml);
+        assertTrue(yml.contains("sshPort: 22"), yml);
+        assertTrue(yml.contains("sshUser: root"), yml);
+        assertTrue(yml.contains("hostKey: SHA256:abc"), yml);
+        assertTrue(yml.contains("basePath: /apps"), yml);
+
+        ArgumentCaptor<net.slavus.spaas.repo.NodeConfig> cfg = ArgumentCaptor.forClass(net.slavus.spaas.repo.NodeConfig.class);
+        Mockito.verify(executors).forConfig(cfg.capture());
+        assertEquals("SHA256:abc", cfg.getValue().hostKey());
+
+        api().get("/api/nodes").then().statusCode(200)
+                .body("name", hasItem("worker-1"))
+                .body("find { it.name == 'worker-1' }.edge", equalTo(false))
+                .body("find { it.name == 'edge' }.edge", equalTo(true));
+    }
+
+    @Test
+    void addNodeRejectsWhenDockerMissing() {
+        String before = git.head();
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(127, "", "docker: not found"));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+
+        api().body(node("worker-2")).post("/api/nodes")
+                .then().statusCode(422).body("error", containsString("Docker"));
+        assertEquals(before, git.head());
+        assertTrue(git.read("nodes/worker-2.yml").isEmpty());
+    }
+
+    @Test
+    void addNodeRejectsHostKeyMismatch() {
+        Mockito.when(executors.forConfig(Mockito.any())).thenThrow(new HostKeyMismatchException("SHA256:abc", "SHA256:other"));
+        api().body(node("worker-3")).post("/api/nodes")
+                .then().statusCode(422).body("error", containsString("SHA256:other"));
+        assertTrue(git.read("nodes/worker-3.yml").isEmpty());
+    }
+
+    @Test
+    void invalidNodeName422() {
+        api().body(node("Loše Ime")).post("/api/nodes").then().statusCode(422);
+    }
+
+    @Test
+    void invalidBasePath422() {
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(new RecordingExecutor());
+        api().body(Map.of("name", "w-rel", "address", "10.0.0.5", "hostKey", "SHA256:abc", "basePath", "apps"))
+                .post("/api/nodes").then().statusCode(422);
+        api().body(Map.of("name", "w-dots", "address", "10.0.0.5", "hostKey", "SHA256:abc", "basePath", "/apps/../etc"))
+                .post("/api/nodes").then().statusCode(422);
+        api().body(Map.of("name", "w-none", "address", "10.0.0.5", "hostKey", "SHA256:abc"))
+                .post("/api/nodes").then().statusCode(422);
+    }
+
+    @Test
+    void duplicateNode422() {
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(new RecordingExecutor());
+        api().body(node("edge")).post("/api/nodes").then().statusCode(422);
+    }
+
+    @Test
+    void discoveryReturnsReport() {
+        RecordingExecutor ex = new RecordingExecutor()
+                .when("docker version", new ExecResult(0, "{\"Server\":{\"Version\":\"27.0.1\"}}", ""));
+        Mockito.when(executors.forNode("edge")).thenReturn(ex);
+        api().get("/api/nodes/edge/discovery").then().statusCode(200)
+                .body("dockerVersion", equalTo("27.0.1"))
+                .body("projects", org.hamcrest.Matchers.notNullValue());
+    }
+
+    @Test
+    void discoveryUnknownNode404() {
+        api().get("/api/nodes/nema/discovery").then().statusCode(404);
+    }
+
+    @Test
+    void unauthenticated401() {
+        given().get("/api/nodes").then().statusCode(401);
+        given().get("/api/nodes/edge/discovery").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").post("/api/nodes").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").post("/api/nodes/probe").then().statusCode(401);
+    }
+}

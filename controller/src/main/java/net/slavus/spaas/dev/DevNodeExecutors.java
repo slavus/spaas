@@ -38,6 +38,11 @@ public class DevNodeExecutors implements NodeExecutors {
         return new DevExecutor(node, files.computeIfAbsent(node, n -> new ConcurrentHashMap<>()));
     }
 
+    @Override
+    public NodeExecutor forConfig(net.slavus.spaas.repo.NodeConfig node) {
+        return forNode(node.name());
+    }
+
     private record DevExecutor(String node, Map<String, byte[]> files) implements NodeExecutor {
 
         @Override

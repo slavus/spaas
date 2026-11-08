@@ -1,0 +1,69 @@
+package net.slavus.spaas.api;
+
+import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import java.util.List;
+import java.util.Map;
+import net.slavus.spaas.adopt.DiscoveryReport;
+import net.slavus.spaas.adopt.HostKeyProber;
+import net.slavus.spaas.adopt.NodeService;
+import net.slavus.spaas.api.dto.AddNodeRequest;
+import net.slavus.spaas.api.dto.NodeSummary;
+import net.slavus.spaas.api.dto.ProbeRequest;
+import net.slavus.spaas.auth.SessionFilter;
+
+@Path("/api/nodes")
+@Produces(MediaType.APPLICATION_JSON)
+@Consumes(MediaType.APPLICATION_JSON)
+public class NodeResource {
+
+    @Inject
+    NodeService nodes;
+
+    @Inject
+    HostKeyProber prober;
+
+    @GET
+    public List<NodeSummary> list() {
+        return nodes.list();
+    }
+
+    @POST
+    @Path("/probe")
+    public Response probe(ProbeRequest req) {
+        if (req == null || req.address() == null || req.address().isBlank()) {
+            throw new IllegalArgumentException("Nedostaje adresa");
+        }
+        int port = req.port() == null ? 22 : req.port();
+        try {
+            return Response.ok(Map.of("fingerprint", prober.probe(req.address(), port))).build();
+        } catch (RuntimeException e) {
+            return Response.status(502)
+                    .entity(Map.of("error", "Povezivanje na " + req.address() + ":" + port + " nije uspjelo: "
+                            + e.getMessage()))
+                    .build();
+        }
+    }
+
+    @POST
+    public Response add(AddNodeRequest req, @Context ContainerRequestContext ctx) {
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        String commit = nodes.add(req, author);
+        return Response.ok(Map.of("commit", commit)).build();
+    }
+
+    @GET
+    @Path("/{name}/discovery")
+    public DiscoveryReport discovery(@PathParam("name") String name) {
+        return nodes.discover(name);
+    }
+}

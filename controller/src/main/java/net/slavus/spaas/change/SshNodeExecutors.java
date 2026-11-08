@@ -32,6 +32,11 @@ public class SshNodeExecutors implements NodeExecutors {
         if (node.mode() != NodeConfig.Mode.SSH) {
             throw new IllegalStateException("Način rada " + node.mode().yamlValue() + " nije podržan (node " + name + ")");
         }
+        return forConfig(node);
+    }
+
+    @Override
+    public NodeExecutor forConfig(NodeConfig node) {
         return new SshNodeExecutor(node, SshKeys.load(keyFile));
     }
 }
