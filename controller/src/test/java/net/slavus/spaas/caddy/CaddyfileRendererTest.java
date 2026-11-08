@@ -41,6 +41,24 @@ class CaddyfileRendererTest {
             Map.of("n1", node("n1", "10.10.0.1"), "n2", node("n2", "10.10.0.2"));
 
     @Test
+    void unrenderableServicesAreSkippedNotFatal() {
+        var noExpose = new ServiceSpec("bez", "n1", Map.of(), "bez.apps.example.hr", null, null, null, List.of());
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(svc("zlo", "n1", "x.apps.example.hr\n}\nevil.apps.example.hr {", null),
+                        svc("razmak", "n1", "a b.apps.example.hr", null),
+                        svc("nepoznat", "nema", "n.apps.example.hr", null),
+                        noExpose,
+                        svc("dobar", "n1", "dobar.apps.example.hr", null)),
+                nodes, null));
+        assertTrue(out.contains("@dobar host dobar.apps.example.hr"), out);
+        assertFalse(out.contains("evil"), out);
+        assertFalse(out.contains("razmak"), out);
+        assertFalse(out.contains("nepoznat"), out);
+        assertFalse(out.contains("@bez"), out);
+    }
+
+    @Test
     void rendersServicesSortedWithUpstreams() {
         var out = str(CaddyfileRenderer.render(
                 cluster(TlsMode.DNS, Network.WIREGUARD),

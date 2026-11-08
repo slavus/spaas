@@ -194,6 +194,21 @@ class ChangeServiceTest {
     }
 
     @Test
+    void domainUsedByAnotherServiceIsRejected() {
+        ChangeService svc = service(store);
+        ChangeResult first = svc.save(request(COMPOSE, env("x"), false, store.head()));
+
+        ServiceSpec other = new ServiceSpec("drugi", "edge", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
+                null, null, null);
+        ValidationException e = assertThrows(ValidationException.class, () -> svc.save(new ChangeRequest("drugi",
+                COMPOSE.getBytes(StandardCharsets.UTF_8), other, env("x"), "m", false, first.commit(), "ana")));
+
+        assertEquals(List.of("DOMAIN_DUPLICATE"), e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.violations().get(0).message().contains("n8n"), e.getMessage());
+        assertEquals(first.commit(), remote().head());
+    }
+
+    @Test
     void createRejectsExistingServiceAndCommitsNothing() {
         ChangeService svc = service(store);
         ChangeRequest create = new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), spec(), env("x"),

@@ -299,7 +299,8 @@ class RepoWatcherTest {
         byte[] bad = RepoYaml.write(new ServiceSpec("alfa", "edge", null, "x.test.local\n}\nevil.test.local",
                 new ServiceSpec.Expose("alfa", 80), null, null, null));
         remoteCommit(Map.of("services/alfa/app.yml", bad, "services/beta/app.yml", good,
-                "services/beta/compose.yml", utf8(edgeCompose("beta"))));
+                "services/beta/compose.yml", utf8(edgeCompose("beta")),
+                "services/alfa/compose.yml", utf8(edgeCompose("alfa"))));
 
         RepoWatcher w = watcher();
         w.sync();

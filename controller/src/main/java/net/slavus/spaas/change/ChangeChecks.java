@@ -30,6 +30,14 @@ public final class ChangeChecks {
         if (spec.domain() != null && spec.expose() == null) {
             v.add(new Violation("EXPOSE_MISSING", null, "Servis s domenom mora imati expose (kontejner i port)"));
         }
+        if (spec.domain() != null) {
+            state.services().forEach((other, s) -> {
+                if (!other.equals(svc) && spec.domain().equalsIgnoreCase(String.valueOf(s.domain()))) {
+                    v.add(new Violation("DOMAIN_DUPLICATE", null,
+                            "Domenu " + spec.domain() + " već koristi servis " + other));
+                }
+            });
+        }
         if (!v.isEmpty()) {
             throw new ValidationException(v);
         }

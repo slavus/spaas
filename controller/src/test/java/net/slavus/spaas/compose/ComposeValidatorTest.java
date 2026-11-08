@@ -164,6 +164,40 @@ class ComposeValidatorTest {
         assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), check(VALID, spec("example.com", null), EDGE).stream().map(Violation::code).toList());
     }
 
+    static List<String> domainCodes(String domain) {
+        return check(VALID, spec(domain, null), EDGE).stream().map(Violation::code).toList();
+    }
+
+    @Test
+    void domainMustBeValidHostname() {
+        for (String bad : List.of("x.example.com\n}\nevil.example.com", "a b.example.com", "N8N.example.com",
+                "-x.example.com", "x-.example.com", "x..example.com", "x_y.example.com", "x.example.com ",
+                "*.example.com", "x.example.com{")) {
+            assertTrue(domainCodes(bad).contains("DOMAIN_INVALID"), bad.replace("\n", "\\n") + " " + domainCodes(bad));
+        }
+        assertTrue(domainCodes("a-1.b2.example.com").isEmpty());
+    }
+
+    @Test
+    void controllerDomainIsReserved() {
+        assertEquals(List.of("DOMAIN_RESERVED"), domainCodes("spaas.example.com"));
+    }
+
+    @Test
+    void exposeContainerMustExistAndPortBeInRange() {
+        ServiceSpec missing = new ServiceSpec("n8n", "edge1", null, null, new ServiceSpec.Expose("nema", 80), null,
+                null, null);
+        assertEquals(List.of("EXPOSE_CONTAINER_MISSING"),
+                check(VALID.replace("networks: [internal, edge]", "networks: [internal]"), missing, EDGE).stream()
+                        .map(Violation::code).toList());
+        for (int port : new int[] {0, -1, 65536}) {
+            ServiceSpec s = new ServiceSpec("n8n", "edge1", null, "n8n.example.com", new ServiceSpec.Expose("app", port),
+                    null, null, null);
+            assertEquals(List.of("EXPOSE_PORT_INVALID"), check(VALID, s, EDGE).stream().map(Violation::code).toList(),
+                    "port " + port);
+        }
+    }
+
     @Test
     void wireguardPortOnWgIpAllowedOnlyForExposedOnRemoteNode() {
         String exposedPort = VALID.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");

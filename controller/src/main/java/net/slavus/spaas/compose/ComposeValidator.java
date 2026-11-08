@@ -3,6 +3,7 @@ package net.slavus.spaas.compose;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -11,8 +12,20 @@ import net.slavus.spaas.repo.ServiceSpec;
 public final class ComposeValidator {
 
     private static final String DATA_PREFIX = "./_data/";
+    private static final Pattern HOSTNAME = Pattern.compile("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$");
+    private static final Pattern CONTAINER = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$");
 
     private ComposeValidator() {}
+
+    /** Domena koja smije ući u Caddyfile: mala slova, brojke, crtice, bez razmaka i posebnih znakova. */
+    public static boolean isValidDomain(String domain) {
+        return domain != null && domain.length() <= 253 && HOSTNAME.matcher(domain).matches();
+    }
+
+    /** Ime kontejnera koje smije ući u Caddyfile (upstream). */
+    public static boolean isValidContainerName(String name) {
+        return name != null && CONTAINER.matcher(name).matches();
+    }
 
     /** True ako izvorni dio bind mounta ({@code izvor:cilj}) ima segment {@code ..}. */
     public static boolean hasDotDot(String volume) {
@@ -100,9 +113,27 @@ public final class ComposeValidator {
             }
         }
 
-        if (spec.domain() != null && !spec.domain().endsWith("." + c.baseDomain())) {
-            out.add(new Violation("DOMAIN_OUTSIDE_BASE", null,
-                    "Domena mora završavati na ." + c.baseDomain() + ": " + spec.domain()));
+        String domain = spec.domain();
+        if (domain != null) {
+            if (!isValidDomain(domain)) {
+                out.add(new Violation("DOMAIN_INVALID", null,
+                        "Domena nije ispravno ime hosta (mala slova, brojke, crtice i točke): " + domain));
+            } else if (!domain.endsWith("." + c.baseDomain())) {
+                out.add(new Violation("DOMAIN_OUTSIDE_BASE", null,
+                        "Domena mora završavati na ." + c.baseDomain() + ": " + domain));
+            } else if (domain.equals("spaas." + c.baseDomain())) {
+                out.add(new Violation("DOMAIN_RESERVED", null, "Domena " + domain + " rezervirana je za kontroler"));
+            }
+        }
+        if (spec.expose() != null) {
+            if (!isValidContainerName(exposed) || !f.containers().contains(exposed)) {
+                out.add(new Violation("EXPOSE_CONTAINER_MISSING", null,
+                        "Izloženi kontejner ne postoji u compose.yml: " + exposed));
+            }
+            int port = spec.expose().port();
+            if (port < 1 || port > 65535) {
+                out.add(new Violation("EXPOSE_PORT_INVALID", null, "Port mora biti između 1 i 65535: " + port));
+            }
         }
         return out;
     }

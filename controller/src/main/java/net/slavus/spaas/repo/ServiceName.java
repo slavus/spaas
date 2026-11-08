@@ -8,8 +8,12 @@ public final class ServiceName {
 
     private ServiceName() {}
 
+    public static boolean isValid(String name) {
+        return name != null && VALID.matcher(name).matches();
+    }
+
     public static void validate(String name) {
-        if (name == null || !VALID.matcher(name).matches()) {
+        if (!isValid(name)) {
             throw new IllegalArgumentException("Neispravno ime servisa: " + name);
         }
     }

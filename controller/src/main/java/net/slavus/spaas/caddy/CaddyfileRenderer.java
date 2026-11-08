@@ -5,8 +5,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 
 /**
@@ -41,6 +43,9 @@ public final class CaddyfileRenderer {
         sb.append("\thandle @spaas {\n\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
         services.stream()
                 .filter(s -> s.domain() != null)
+                // obrana od neispravnog app.yml (npr. push mimo kontrolera): takav servis ne ulazi u Caddyfile,
+                // umjesto da sruši generiranje za sve ili ubaci vlastite direktive
+                .filter(s -> renderable(s, nodes))
                 .sorted(Comparator.comparing(ServiceSpec::name))
                 .forEach(s -> {
                     String upstream = Upstreams.of(s, c, nodes.get(s.node()));
@@ -55,6 +60,15 @@ public final class CaddyfileRenderer {
         out.writeBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
         out.writeBytes(manualPart(existing));
         return out.toByteArray();
+    }
+
+    private static boolean renderable(ServiceSpec s, Map<String, NodeConfig> nodes) {
+        return ServiceName.isValid(s.name())
+                && ComposeValidator.isValidDomain(s.domain())
+                && s.expose() != null
+                && ComposeValidator.isValidContainerName(s.expose().container())
+                && s.expose().port() >= 1 && s.expose().port() <= 65535
+                && nodes.get(s.node()) != null;
     }
 
     /** Bajtovi iza prve linije koja je točno oznaka; bez oznake je cijeli existing ručni dio. */
