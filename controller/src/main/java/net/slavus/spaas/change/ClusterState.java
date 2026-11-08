@@ -71,7 +71,13 @@ public final class ClusterState {
             }
             String appPath = RepoPaths.appYml(svc);
             git.read(appPath).ifPresent(b -> {
-                services.put(svc, parse(b, ServiceSpec.class, appPath));
+                ServiceSpec spec = parse(b, ServiceSpec.class, appPath);
+                if (!svc.equals(spec.name())) {
+                    // ime određuje putanju i compose projekt na nodeu: mora biti ime direktorija
+                    throw new IllegalStateException("Ime u " + appPath + " (" + spec.name()
+                            + ") ne odgovara direktoriju servisa " + svc);
+                }
+                services.put(svc, spec);
                 appYmls.put(svc, b);
             });
             git.read(RepoPaths.composeYml(svc)).ifPresent(b -> composes.put(svc, b));

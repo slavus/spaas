@@ -49,6 +49,12 @@ class RepoWatcherTest {
                 """.formatted(name);
     }
 
+    /** Compose za servis s domenom: izloženi kontejner je i na mreži edge. */
+    static String edgeCompose(String name) {
+        return compose(name).replace("networks: [internal]", "networks: [internal, edge]")
+                .replace("  internal: {}\n", "  internal: {}\n  edge:\n    external: true\n");
+    }
+
     static final String PS = """
             {"Service":"alfa","State":"running","Health":""}
             {"Service":"beta","State":"running","Health":""}
@@ -197,7 +203,7 @@ class RepoWatcherTest {
     void appYmlChangeRerendersAndAppliesCaddyWithNewRoute() throws Exception {
         byte[] withDomain = RepoYaml.write(new ServiceSpec("alfa", "edge", null, "novi.test.local",
                 new ServiceSpec.Expose("alfa", 80), null, null, null));
-        remoteCommit(Map.of("services/alfa/app.yml", withDomain));
+        remoteCommit(Map.of("services/alfa/app.yml", withDomain, "services/alfa/compose.yml", utf8(edgeCompose("alfa"))));
 
         RepoWatcher w = watcher();
         w.sync();
@@ -254,6 +260,55 @@ class RepoWatcherTest {
         assertNull(w.lastError());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name beta") && c.contains("up -d")),
                 edge.commands().toString());
+    }
+
+    @Test
+    void remotePushViolatingRulesIsNotAppliedButOtherServicesAre() throws Exception {
+        remoteCommit(Map.of(
+                "services/alfa/compose.yml", utf8(compose("alfa").replace("unless-stopped", "always")),
+                "services/beta/compose.yml", utf8(compose("beta").replace("nginx:1", "nginx:2"))));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/services/alfa/")), edge.writes().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--project-name alfa")), edge.commands().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name beta") && c.contains("up -d")),
+                edge.commands().toString());
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("alfa") && w.lastError().contains("unless-stopped"), w.lastError());
+        assertEquals(java.util.Set.of("alfa"), w.pendingServices());
+    }
+
+    @Test
+    void remoteAppYmlNameMustMatchDirectory() throws Exception {
+        remoteCommit(Map.of("services/alfa/app.yml", spec("beta")));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("services/alfa/app.yml"), w.lastError());
+    }
+
+    @Test
+    void invalidRemoteServiceIsLeftOutOfCaddyfile() throws Exception {
+        byte[] good = RepoYaml.write(new ServiceSpec("beta", "edge", null, "beta.test.local",
+                new ServiceSpec.Expose("beta", 80), null, null, null));
+        byte[] bad = RepoYaml.write(new ServiceSpec("alfa", "edge", null, "x.test.local\n}\nevil.test.local",
+                new ServiceSpec.Expose("alfa", 80), null, null, null));
+        remoteCommit(Map.of("services/alfa/app.yml", bad, "services/beta/app.yml", good,
+                "services/beta/compose.yml", utf8(edgeCompose("beta"))));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        String caddy = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).findFirst()
+                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
+        assertTrue(caddy.contains("beta.test.local"), caddy);
+        assertFalse(caddy.contains("evil"), caddy);
+        assertTrue(w.lastError().contains("alfa"), w.lastError());
     }
 
     @Test

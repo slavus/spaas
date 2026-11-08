@@ -12,9 +12,11 @@ import java.util.TreeSet;
 import java.util.function.Supplier;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
@@ -135,7 +137,11 @@ public class RepoWatcher {
                 pendingServices.remove(svc); // servis je obrisan ili nepotpun, nema što primijeniti
                 continue;
             }
-            String err = applyService(state, svc, spec, compose);
+            // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
+            String err = violations(state, svc, spec, compose);
+            if (err == null) {
+                err = applyService(state, svc, spec, compose);
+            }
             if (err != null) {
                 pendingServices.add(svc);
                 errors.add(svc + ": " + err);
@@ -144,7 +150,7 @@ public class RepoWatcher {
             }
         }
         if (caddyChanged) {
-            String err = applyCaddy(state);
+            String err = applyCaddy(state, toApply, errors);
             caddyPending = err != null;
             if (err != null) {
                 errors.add("Caddy: " + err);
@@ -172,15 +178,40 @@ public class RepoWatcher {
         }
     }
 
-    private String applyCaddy(ClusterState state) {
+    /** Poruka kršenja pravila (preCheck i compose pravila) ili null kad je servis ispravan. */
+    private static String violations(ClusterState state, String svc, ServiceSpec spec, byte[] compose) {
+        try {
+            NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
+            ChangeChecks.validateCompose(compose, spec, state, node);
+            return null;
+        } catch (ValidationException e) {
+            return e.getMessage();
+        }
+    }
+
+    /**
+     * Caddyfile se rendera samo od ispravnih servisa, da jedan neispravan app.yml ne sruši rute svih ostalih.
+     * Izostavljeni servis koji nije u {@code reported} dodaje se u {@code errors}.
+     */
+    private String applyCaddy(ClusterState state, Set<String> reported, List<String> errors) {
         String edgeName = state.cluster().edgeNode();
         NodeConfig edge = state.nodes().get(edgeName);
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
+        List<ServiceSpec> valid = new ArrayList<>();
+        state.services().forEach((svc, spec) -> {
+            byte[] compose = state.compose(svc);
+            String err = compose == null ? "nedostaje compose.yml" : violations(state, svc, spec, compose);
+            if (err == null) {
+                valid.add(spec);
+            } else if (!reported.contains(svc)) {
+                errors.add(svc + ": izostavljen iz Caddyfilea: " + err);
+            }
+        });
         // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), new ArrayList<>(state.services().values()),
-                state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, state.nodes(),
+                git.read(RepoPaths.caddyfile()).orElse(null));
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             DeployResult r = caddy.apply(ex, edge.basePath(), caddyfile);
             return r.ok() ? null : r.error();
