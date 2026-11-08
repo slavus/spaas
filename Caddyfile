@@ -1,0 +1,14 @@
+{
+    admin :2019
+}
+
+:80 {
+    root * /usr/share/caddy
+    file_server
+}
+
+:443 {
+    root * /usr/share/caddy
+    file_server
+    tls internal
+}
