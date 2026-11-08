@@ -201,6 +201,9 @@ public class RepoWatcher {
         }
         List<ServiceSpec> valid = new ArrayList<>();
         state.services().forEach((svc, spec) -> {
+            if (!spec.isManaged()) {
+                return; // preuzeti servis nema compose.yml i ne ulazi u Caddyfile
+            }
             byte[] compose = state.compose(svc);
             String err = compose == null ? "nedostaje compose.yml" : violations(state, svc, spec, compose);
             if (err == null) {

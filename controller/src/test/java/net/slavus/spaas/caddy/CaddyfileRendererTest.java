@@ -41,6 +41,18 @@ class CaddyfileRendererTest {
             Map.of("n1", node("n1", "10.10.0.1"), "n2", node("n2", "10.10.0.2"));
 
     @Test
+    void skipsUnmanagedServices() {
+        var adopted = new ServiceSpec("stari", "n1", Map.of(), "stari.apps.example.hr",
+                new ServiceSpec.Expose("web", 3000), null, null, List.of(),
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/apps/stari", "stari",
+                        List.of("compose.yml"), List.of()));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(adopted, svc("dobar", "n1", "dobar.apps.example.hr", null)), nodes, null));
+        assertTrue(out.contains("@dobar host dobar.apps.example.hr"), out);
+        assertFalse(out.contains("stari"), out);
+    }
+
+    @Test
     void unrenderableServicesAreSkippedNotFatal() {
         var noExpose = new ServiceSpec("bez", "n1", Map.of(), "bez.apps.example.hr", null, null, null, List.of());
         var out = str(CaddyfileRenderer.render(

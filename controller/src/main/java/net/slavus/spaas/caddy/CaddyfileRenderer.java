@@ -42,6 +42,7 @@ public final class CaddyfileRenderer {
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
         sb.append("\thandle @spaas {\n\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
         services.stream()
+                .filter(ServiceSpec::isManaged)
                 .filter(s -> s.domain() != null)
                 // obrana od neispravnog app.yml (npr. push mimo kontrolera): takav servis ne ulazi u Caddyfile,
                 // umjesto da sruši generiranje za sve ili ubaci vlastite direktive

@@ -27,6 +27,10 @@ public final class ChangeChecks {
             v.add(new Violation("EDGE_SERVICES_DISABLED", null,
                     "Servisi na edge nodeu nisu dopušteni (allowServicesOnEdge: false)"));
         }
+        if (node != null && spec.isManaged() && !node.name().equals(state.cluster().edgeNode())) {
+            v.add(new Violation("NODE_NOT_EDGE", null,
+                    "Usklađeni servisi u ovoj verziji rade samo na edge nodeu."));
+        }
         if (spec.domain() != null && spec.expose() == null) {
             v.add(new Violation("EXPOSE_MISSING", null, "Servis s domenom mora imati expose (kontejner i port)"));
         }

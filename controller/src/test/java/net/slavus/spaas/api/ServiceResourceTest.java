@@ -153,6 +153,24 @@ class ServiceResourceTest {
     }
 
     @Test
+    void unmanagedServiceWithoutComposeIsListedAndReadable() throws Exception {
+        git.commit(Map.of("services/preuzet/app.yml", """
+                name: preuzet
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/preuzet, project: preuzet, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+        git.push();
+
+        assertTrue(ClusterState.load(git).services().containsKey("preuzet"));
+        api().get("/api/services").then().statusCode(200)
+                .body("find { it.name == 'preuzet' }.node", equalTo("edge"))
+                .body("find { it.name == 'preuzet' }.containers", empty());
+        api().get("/api/services/preuzet").then().statusCode(200)
+                .body("spec.adoption.state", equalTo("unmanaged"))
+                .body("compose", equalTo(""));
+    }
+
+    @Test
     void secretsNeverReturned() throws Exception {
         api().contentType(ContentType.JSON).body(body("sec-app", "sec.test.local", head()))
                 .put("/api/services/sec-app").then().statusCode(200);

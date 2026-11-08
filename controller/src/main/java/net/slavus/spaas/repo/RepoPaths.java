@@ -31,6 +31,15 @@ public final class RepoPaths {
         return serviceDir(svc) + "/.env.age";
     }
 
+    /** Doslovna kopija izvorne compose datoteke preuzetog servisa. */
+    public static String adoptedFile(String svc, String fileName) {
+        return serviceDir(svc) + "/source/" + fileName;
+    }
+
+    public static String adoptedEnvAge(String svc) {
+        return adoptedFile(svc, ".env.age");
+    }
+
     public static String caddyfile() {
         return "caddy/Caddyfile";
     }

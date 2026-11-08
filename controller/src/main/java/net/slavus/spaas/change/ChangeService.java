@@ -102,6 +102,11 @@ public class ChangeService {
                     "Servis već postoji: " + svc + ". Uredi ga na njegovoj stranici ili odaberi drugo ime.")));
         }
         ServiceSpec spec = r.spec();
+        ServiceSpec existing = state.services().get(svc);
+        if (!spec.isManaged() || (existing != null && !existing.isManaged())) {
+            throw new ValidationException(List.of(new Violation("SERVICE_UNMANAGED", null,
+                    "Servis je preuzet i nije usklađen. Najprije ga uskladi.")));
+        }
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
 
         // 3. env

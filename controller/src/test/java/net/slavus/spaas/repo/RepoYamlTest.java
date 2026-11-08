@@ -40,6 +40,38 @@ class RepoYamlTest {
     }
 
     @Test
+    void readsAdoptionBlock() {
+        String yaml = """
+                name: demo
+                node: edge
+                adoption:
+                  state: unmanaged
+                  sourceDir: /apps/demo
+                  project: demo
+                  composeFiles: [compose.yml, compose.override.yml]
+                  originalPorts: ["8080:80"]
+                """;
+        ServiceSpec s = RepoYaml.read(b(yaml), ServiceSpec.class);
+        ServiceSpec.Adoption a = s.adoption();
+        assertEquals(ServiceSpec.Adoption.State.UNMANAGED, a.state());
+        assertEquals("/apps/demo", a.sourceDir());
+        assertEquals("demo", a.project());
+        assertEquals(java.util.List.of("compose.yml", "compose.override.yml"), a.composeFiles());
+        assertEquals(java.util.List.of("8080:80"), a.originalPorts());
+        assertFalse(s.isManaged());
+        String out = new String(RepoYaml.write(s), StandardCharsets.UTF_8);
+        assertTrue(out.contains("state: unmanaged"), out);
+        assertFalse(out.contains("managed: "), out);
+        assertEquals(s, RepoYaml.read(out.getBytes(StandardCharsets.UTF_8), ServiceSpec.class));
+
+        assertTrue(RepoYaml.read(b("name: x\nnode: edge\n"), ServiceSpec.class).isManaged());
+        assertTrue(RepoYaml.read(b("name: x\nadoption: {state: managed}\n"), ServiceSpec.class).isManaged());
+        assertFalse(RepoYaml.read(b("name: x\nadoption: {state: converting}\n"), ServiceSpec.class).isManaged());
+        assertEquals("services/demo/source/compose.yml", RepoPaths.adoptedFile("demo", "compose.yml"));
+        assertEquals("services/demo/source/.env.age", RepoPaths.adoptedEnvAge("demo"));
+    }
+
+    @Test
     void roundTripsClusterConfigWithDefaults() {
         ClusterConfig c = RepoYaml.read(b("""
                 name: demo

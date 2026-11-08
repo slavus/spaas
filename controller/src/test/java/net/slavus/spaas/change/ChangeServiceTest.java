@@ -333,6 +333,40 @@ class ChangeServiceTest {
     }
 
     @Test
+    void saveRejectsUnmanagedService() throws Exception {
+        remoteCommit(Map.of("services/n8n/app.yml", """
+                name: n8n
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/n8n, project: n8n, composeFiles: [compose.yml]}
+                """));
+        store.fetchAndFastForward();
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service(store).save(request(COMPOSE, env("x"), false, head)));
+        assertEquals(List.of("SERVICE_UNMANAGED"), e.violations().stream().map(Violation::code).toList());
+        assertEquals("Servis je preuzet i nije usklađen. Najprije ga uskladi.", e.violations().get(0).message());
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void managedServiceOnNonEdgeNodeRejected() throws Exception {
+        remoteCommit(Map.of("nodes/n2.yml", """
+                name: n2
+                address: 127.0.0.2
+                hostKey: SHA256:y
+                """));
+        store.fetchAndFastForward();
+        String head = store.head();
+        ServiceSpec base = spec();
+        ServiceSpec onN2 = new ServiceSpec("n8n", "n2", null, base.domain(), base.expose(), null, null, null);
+        ValidationException e = assertThrows(ValidationException.class, () -> service(store).save(
+                new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), onN2, env("x"), "", false, head,
+                        "ana")));
+        assertEquals(List.of("NODE_NOT_EDGE"), e.violations().stream().map(Violation::code).toList());
+        assertEquals("Usklađeni servisi u ovoj verziji rade samo na edge nodeu.", e.violations().get(0).message());
+    }
+
+    @Test
     void edgeServicesDisabledIsRejected() throws Exception {
         remoteCommit(Map.of("cluster.yml", """
                 name: test
