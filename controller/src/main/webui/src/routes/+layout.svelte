@@ -3,7 +3,7 @@
 	import favicon from '#lib/assets/favicon.svg';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api } from '#lib/api.ts';
+	import { api, describe, UnauthorizedError } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -19,18 +19,26 @@
 		{ href: '/history', label: 'nav.povijest', match: (p: string) => p.startsWith('/history') }
 	];
 
+	/** Greška pri učitavanju sesije ili stanja; 401 nije greška nego preusmjerenje na prijavu (api.ts). */
+	let bootError = $state<string | null>(null);
+
 	$effect(() => {
 		if (bare || session.user) return;
-		api
-			.me()
-			.then((me) => {
-				session.user = me.username;
-				return refreshStatus();
-			})
-			.catch(() => {
-				// 401 već preusmjerava na prijavu u api.ts
-			});
+		boot();
 	});
+
+	async function boot() {
+		bootError = null;
+		try {
+			const me = await api.me();
+			session.user = me.username;
+			await refreshStatus();
+		} catch (e) {
+			if (!(e instanceof UnauthorizedError)) {
+				bootError = describe(e);
+			}
+		}
+	}
 
 	async function logout() {
 		try {
@@ -49,6 +57,11 @@
 
 {#if bare}
 	{@render children()}
+{:else if bootError && !session.user}
+	<div class="wrap">
+		<div class="note bad" role="alert">{bootError}</div>
+		<div class="btns retry"><Btn onclick={boot}>{t('greska.ponovi')}</Btn></div>
+	</div>
 {:else if session.user}
 	<div class="wrap">
 		<header class="hdr">
@@ -70,6 +83,9 @@
 			</div>
 			<Btn variant="primary" href="/new">{t('nav.noviServis')}</Btn>
 		</header>
+		{#if bootError}
+			<div class="note bad banner" role="alert">{bootError}</div>
+		{/if}
 		{#if session.status?.repoError}
 			<div class="note bad banner"><b>{t('git.greskaRepoa')}</b>{session.status.repoError}</div>
 		{/if}
@@ -159,5 +175,9 @@
 
 	.banner {
 		margin: -10px 0 22px;
+	}
+
+	.retry {
+		margin-top: 16px;
 	}
 </style>

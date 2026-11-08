@@ -1,4 +1,5 @@
 import { goto } from '$app/navigation';
+import { t } from './i18n/t';
 
 export interface Status {
 	head: string | null;
@@ -124,6 +125,14 @@ export class ValidationError extends ApiError {
 	) {
 		super(422, message);
 	}
+}
+
+/** Hrvatska poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. */
+export function describe(e: unknown): string {
+	if (e instanceof ApiError) {
+		return t('greska.opcenito', { poruka: e.message });
+	}
+	return t('greska.mreza');
 }
 
 interface Options {

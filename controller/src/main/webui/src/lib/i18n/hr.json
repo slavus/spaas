@@ -140,6 +140,7 @@
 		"konflikt": "Netko je u međuvremenu promijenio konfiguraciju. Osvježi i ponovi.",
 		"opcenito": "Greška: {poruka}",
 		"mreza": "Kontroler nije dostupan.",
-		"prijava": "Neispravno korisničko ime ili lozinka"
+		"prijava": "Neispravno korisničko ime ili lozinka",
+		"ponovi": "Pokušaj ponovno"
 	}
 }

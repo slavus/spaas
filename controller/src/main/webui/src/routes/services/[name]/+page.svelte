@@ -18,16 +18,13 @@
 	import Code from '#lib/ui/Code.svelte';
 	import Led from '#lib/ui/Led.svelte';
 	import Tabs from '#lib/ui/Tabs.svelte';
-
-	/** Redak .env forme; za postojeću tajnu prazna vrijednost znači "bez promjene". */
-	interface EnvRow {
-		key: string;
-		value: string;
-		secret: boolean;
-		existing: boolean;
-	}
-
-	const SECRET_KEY = /PASS|SECRET|KEY|TOKEN/i;
+	import {
+		afterSave,
+		envForSave,
+		initialDrafts,
+		type DraftKind,
+		type Drafts
+	} from '#lib/serviceDrafts.ts';
 
 	const name = $derived(page.params.name ?? '');
 
@@ -36,16 +33,13 @@
 	let loadError = $state<string | null>(null);
 	let tab = $state('pregled');
 
-	let draft = $state('');
-	let composeMessage = $state('');
-	let envRows = $state<EnvRow[]>([]);
-	let envMessage = $state('');
+	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
 
 	let busy = $state(false);
 	let result = $state<SaveResponse | null>(null);
 	let saveError = $state<unknown>(null);
 
-	const dirty = $derived(detail !== null && draft !== detail.compose);
+	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
 	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
 
 	$effect(() => {
@@ -65,7 +59,7 @@
 			const [d, all] = await Promise.all([api.service(n), api.services()]);
 			detail = d;
 			summary = all.find((s) => s.name === n) ?? null;
-			resetDrafts(d);
+			drafts = initialDrafts(d);
 		} catch (e) {
 			detail = null;
 			loadError =
@@ -75,43 +69,24 @@
 		}
 	}
 
-	function resetDrafts(d: ServiceDetail) {
-		draft = d.compose;
-		composeMessage = t('servis.porukaZadana', { ime: d.spec.name });
-		envMessage = t('servis.porukaEnv', { ime: d.spec.name });
-		envRows = d.env.map((e) => ({ key: e.key, value: e.value ?? '', secret: e.secret, existing: true }));
-	}
-
-	function envForSave(): EnvEntry[] {
-		return envRows
-			.filter((r) => r.key.trim() !== '')
-			.map((r) => {
-				const secret = r.existing ? r.secret : SECRET_KEY.test(r.key);
-				const keep = secret && r.existing && r.value === '';
-				return { key: r.key.trim(), value: keep ? null : r.value, secret };
-			});
-	}
-
-	/** Uneseni tekst ostaje u formi i kad spremanje ne uspije (409, 422). */
-	async function save(compose: string, env: EnvEntry[] | null, message: string) {
+	/**
+	 * Compose kartica šalje svoj nacrt i `env: null` (stari .env); .env kartica šalje compose iz gita i svoje retke.
+	 * Uneseni tekst ostaje i kad spremanje ne uspije (409, 422); nakon uspjeha osvježava se samo spremljena kartica.
+	 */
+	async function save(kind: DraftKind) {
 		if (!detail) return;
+		const req: { compose: string; env: EnvEntry[] | null; message: string } =
+			kind === 'compose'
+				? { compose: drafts.compose, env: null, message: drafts.composeMessage }
+				: { compose: detail.compose, env: envForSave(drafts.envRows), message: drafts.envMessage };
 		busy = true;
 		result = null;
 		saveError = null;
 		try {
-			result = await api.save(name, {
-				spec: detail.spec,
-				compose,
-				env,
-				message,
-				apply: true,
-				expectedHead: detail.head
-			});
+			result = await api.save(name, { spec: detail.spec, ...req, apply: true, expectedHead: detail.head });
 			const fresh = await api.service(name);
 			detail = fresh;
-			if (env !== null) {
-				resetDrafts(fresh);
-			}
+			drafts = afterSave(drafts, fresh, kind);
 			await refreshStatus();
 		} catch (e) {
 			saveError = e;
@@ -128,11 +103,11 @@
 	}
 
 	function addEnvRow() {
-		envRows.push({ key: '', value: '', secret: false, existing: false });
+		drafts.envRows.push({ key: '', value: '', secret: false, existing: false });
 	}
 
 	function removeEnvRow(i: number) {
-		envRows.splice(i, 1);
+		drafts.envRows.splice(i, 1);
 	}
 
 	const tabs = [
@@ -214,14 +189,14 @@
 					title="services/{name}/compose.yml"
 					meta={dirty ? t('servis.izmijenjeno') : t('servis.bezIzmjena')}
 				>
-					<textarea class="ed" spellcheck="false" aria-label="compose.yml" bind:value={draft}></textarea>
+					<textarea class="ed" spellcheck="false" aria-label="compose.yml" bind:value={drafts.compose}></textarea>
 				</Code>
 				<div class="side">
 					<div class="note info">{t('servis.composeOpis')}</div>
 					<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
-					<input id="cmsg" type="text" bind:value={composeMessage} />
+					<input id="cmsg" type="text" bind:value={drafts.composeMessage} />
 					<div class="btns">
-						<Btn variant="primary" disabled={busy || !composeMessage.trim()} onclick={() => save(draft, null, composeMessage)}
+						<Btn variant="primary" disabled={busy || !drafts.composeMessage.trim()} onclick={() => save('compose')}
 							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
 						>
 					</div>
@@ -232,7 +207,7 @@
 			<div class="gm">
 				<div>
 					<p class="mu desc">{t('servis.envOpis')}</p>
-					{#if envRows.length === 0}
+					{#if drafts.envRows.length === 0}
 						<p class="empty">{t('servis.envPrazno')}</p>
 					{:else}
 						<table class="tight env">
@@ -244,7 +219,7 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each envRows as row, i (i)}
+								{#each drafts.envRows as row, i (i)}
 									<tr>
 										<td>
 											{#if row.existing}
@@ -277,9 +252,9 @@
 				</div>
 				<div class="side">
 					<label class="lbl" for="emsg">{t('servis.porukaCommita')}</label>
-					<input id="emsg" type="text" bind:value={envMessage} />
+					<input id="emsg" type="text" bind:value={drafts.envMessage} />
 					<div class="btns">
-						<Btn variant="primary" disabled={busy || !envMessage.trim()} onclick={() => detail && save(detail.compose, envForSave(), envMessage)}
+						<Btn variant="primary" disabled={busy || !drafts.envMessage.trim()} onclick={() => save('env')}
 							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
 						>
 					</div>
