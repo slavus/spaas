@@ -178,7 +178,7 @@ public final class NodeDiscovery {
             for (String id : batch) {
                 cmd.append(' ').append(ComposeCmd.quote(id));
             }
-            JsonNode arr = parse(exec(cmd.toString(), "docker inspect").orElse(""), "docker inspect");
+            JsonNode arr = inspectBatch(cmd.toString(), batch);
             if (arr == null || !arr.isArray()) {
                 continue;
             }
@@ -193,6 +193,41 @@ public final class NodeDiscovery {
                         ports(c), mounts.stream().map(Mount::describe).toList(), networks(c)));
             }
         }
+    }
+
+    /**
+     * Jedna serija inspecta. Ako naredba padne (npr. kontejner je u međuvremenu obrisan) ali je izlaz ipak
+     * valjan JSON, zadržava se što je pročitano, a upozorenje imenuje ID-ove koji nedostaju.
+     */
+    private JsonNode inspectBatch(String cmd, List<String> batch) {
+        ExecResult r;
+        try {
+            r = ex.exec(cmd, TIMEOUT);
+        } catch (RuntimeException e) {
+            warnings.add("docker inspect: " + e.getMessage());
+            return null;
+        }
+        String out = r.stdout() == null ? "" : r.stdout();
+        if (r.ok()) {
+            return parse(out, "docker inspect");
+        }
+        String err = r.stderr() == null ? "" : r.stderr().strip();
+        JsonNode arr = null;
+        try {
+            arr = out.isBlank() ? null : JSON.readTree(out);
+        } catch (Exception e) {
+            // nije JSON: cijela serija je izgubljena
+        }
+        if (arr == null || !arr.isArray()) {
+            warnings.add("docker inspect: izlazni kod " + r.exitCode() + (err.isEmpty() ? "" : " (" + err + ")"));
+            return null;
+        }
+        Set<String> seen = new LinkedHashSet<>();
+        arr.forEach(c -> seen.add(c.path("Id").asText("")));
+        List<String> missing = batch.stream().filter(id -> !seen.contains(id)).toList();
+        warnings.add("docker inspect: izlazni kod " + r.exitCode() + ", nedostaju kontejneri " + String.join(", ", missing)
+                + (err.isEmpty() ? "" : " (" + err + ")"));
+        return arr;
     }
 
     private List<String> volumes() {
@@ -261,10 +296,46 @@ public final class NodeDiscovery {
                 return "firewalld";
             }
         }
-        if (out.contains("hook input") && out.contains("drop")) {
-            return "nftables";
+        return nftInputFilters(out) ? "nftables" : "none";
+    }
+
+    /**
+     * Je li u izlazu {@code nft list ruleset} pravi filter na ulazu: lanac s {@code hook input} koji ima
+     * {@code policy drop} ili pravilo s {@code drop}/{@code reject}. Dockerovi lanci se ne računaju (tablica ili
+     * lanac čije ime počinje s "docker"); iptables-nft Dockera inače ostavlja samo prazan INPUT s policy accept,
+     * a {@code drop} pravila su mu u lancima DOCKER*, koji nemaju input hook.
+     */
+    static boolean nftInputFilters(String ruleset) {
+        String table = "";
+        String chain = null;
+        boolean inputHook = false;
+        for (String raw : ruleset.split("\n")) {
+            String line = raw.strip();
+            if (line.startsWith("table ") && line.endsWith("{")) {
+                String[] t = line.split("\\s+");
+                table = t.length > 2 ? t[2] : "";
+            } else if (line.startsWith("chain ") && line.endsWith("{")) {
+                chain = line.split("\\s+")[1];
+                inputHook = false;
+            } else if (chain != null && !dockerOwned(table, chain)) {
+                if (line.contains("hook input")) {
+                    inputHook = true;
+                    if (line.contains("policy drop")) {
+                        return true;
+                    }
+                } else if (inputHook && line.matches(".*\\b(drop|reject)\\b.*")) {
+                    return true;
+                }
+            }
+            if (line.equals("}") && chain != null) {
+                chain = null;
+            }
         }
-        return "none";
+        return false;
+    }
+
+    private static boolean dockerOwned(String table, String chain) {
+        return table.toLowerCase().startsWith("docker") || chain.toLowerCase().startsWith("docker");
     }
 
     // ---- rizici ----

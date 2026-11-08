@@ -37,7 +37,7 @@ class NodeDiscoveryTest {
     private static final String DF_OK = "Mounted on        Avail          1B-blocks\n/           50000000000       100000000000\n";
 
     private static String fixture(String dir, String name) {
-        try (var in = NodeDiscoveryTest.class.getResourceAsStream("/discovery/" + dir + "/" + name)) {
+        try (var in = NodeDiscoveryTest.class.getResourceAsStream("/discovery/" + (dir.isEmpty() ? "" : dir + "/") + name)) {
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -227,6 +227,64 @@ class NodeDiscoveryTest {
 
         assertEquals(List.of("127.0.0.1:5432->5432/tcp"), r.standalone().get(0).ports());
         assertFalse(r.risks().stream().anyMatch(x -> x.level().equals("danger")), r.risks().toString());
+    }
+
+    @Test
+    void dockerOnlyNftablesRulesetIsNotAFirewall() {
+        RecordingExecutor ex = new RecordingExecutor().when("ufw status", ok(fixture("", "nft-docker-only.txt")));
+        withFixtures(ex, "docker29");
+
+        DiscoveryReport r = NodeDiscovery.discover(ex);
+
+        assertEquals("none", r.firewall());
+        assertTrue(r.risks().contains(new Risk("warn", "Vatrozid nije aktivan.")), r.risks().toString());
+    }
+
+    @Test
+    void nftablesInputChainWithPolicyDropIsAFirewall() {
+        String nft = fixture("", "nft-docker-only.txt") + """
+                table inet filter {
+                	chain input {
+                		type filter hook input priority filter; policy drop;
+                		ct state established,related accept
+                		tcp dport 22 accept
+                	}
+                }
+                """;
+        RecordingExecutor ex = new RecordingExecutor().when("ufw status", ok(nft));
+        withFixtures(ex, "docker29");
+
+        DiscoveryReport r = NodeDiscovery.discover(ex);
+
+        assertEquals("nftables", r.firewall());
+        assertFalse(r.risks().contains(new Risk("warn", "Vatrozid nije aktivan.")), r.risks().toString());
+    }
+
+    @Test
+    void nftablesInputChainWithDropRuleIsAFirewall() {
+        String nft = "table inet f {\n\tchain in {\n\t\ttype filter hook input priority 0; policy accept;\n"
+                + "\t\ttcp dport 23 drop\n\t}\n}\n";
+        RecordingExecutor ex = new RecordingExecutor().when("ufw status", ok(nft));
+        withFixtures(ex, "docker29");
+
+        assertEquals("nftables", NodeDiscovery.discover(ex).firewall());
+    }
+
+    @Test
+    void partialInspectFailureKeepsParsedContainersAndNamesMissingIds() {
+        String ps = "{\"ID\":\"aaa\"}\n{\"ID\":\"bbb\"}";
+        String inspect = "[{\"Id\":\"aaa\",\"Name\":\"/one\",\"Config\":{\"Image\":\"alpine\",\"Labels\":{}},"
+                + "\"State\":{\"Status\":\"running\"},\"Mounts\":[],\"NetworkSettings\":{\"Networks\":{}},"
+                + "\"HostConfig\":{}}]";
+        RecordingExecutor ex = new RecordingExecutor()
+                .when("docker ps -a", ok(ps))
+                .when("docker inspect", new ExecResult(1, inspect, "Error: No such object: bbb"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex);
+
+        assertEquals(1, r.standalone().size());
+        assertEquals("one", r.standalone().get(0).name());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("bbb") && !w.contains("aaa,")), r.warnings().toString());
     }
 
     @Test
