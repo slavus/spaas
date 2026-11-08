@@ -311,6 +311,48 @@ class ChangeServiceTest {
     }
 
     @Test
+    void failedCommitLeavesCleanWorkingCopyAndNextSaveSucceeds() throws Exception {
+        Path work = tmp.resolve("failing");
+        boolean[] fail = {true};
+        JGitStore failing = new JGitStore(work, remoteUrl, null) {
+            @Override
+            public synchronized String commit(Map<String, byte[]> writes, java.util.Set<String> deletes,
+                    String message, String author) {
+                if (!fail[0]) return super.commit(writes, deletes, message, author);
+                // zapiše i stagea prvu datoteku, pa pukne kao da je disk pun
+                var first = writes.entrySet().iterator().next();
+                try (Git g = Git.open(work.toFile())) {
+                    Path f = work.resolve(first.getKey());
+                    Files.createDirectories(f.getParent());
+                    Files.write(f, first.getValue());
+                    g.add().addFilepattern(first.getKey()).call();
+                } catch (Exception ex) {
+                    throw new IllegalStateException(ex);
+                }
+                throw new IllegalStateException("disk pun");
+            }
+        };
+        String head = failing.head();
+
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> service(failing).save(request(COMPOSE, env("x"), true, head)));
+        assertEquals("disk pun", e.getMessage());
+
+        assertEquals(head, failing.head());
+        try (Git g = Git.open(work.toFile())) {
+            assertTrue(g.status().call().isClean(), "radna kopija mora biti čista");
+        }
+        assertFalse(Files.exists(work.resolve("services/n8n/compose.yml")));
+        assertTrue(edge.events().isEmpty());
+        assertTrue(audits.isEmpty());
+
+        fail[0] = false;
+        ChangeResult r = service(failing).save(request(COMPOSE, env("x"), false, head));
+        assertEquals(r.commit(), remote().head());
+        assertEquals("n8n: test", remote().log(1, null).get(0).message());
+    }
+
+    @Test
     void rejectsPathTraversalName() throws Exception {
         String head = store.head();
         ChangeRequest bad = new ChangeRequest("../x", COMPOSE.getBytes(StandardCharsets.UTF_8), spec(), env("x"), "m",

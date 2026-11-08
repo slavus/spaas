@@ -123,8 +123,9 @@ public class ChangeService {
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
-        String commit = git.commit(writes, Set.of(), message, r.author());
+        String commit;
         try {
+            commit = git.commit(writes, Set.of(), message, r.author());
             git.push();
         } catch (PushRejectedException e) {
             git.resetHard(oldHead);
