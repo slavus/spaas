@@ -92,4 +92,51 @@ class ComposeImporterTest {
         assertEquals(BackupKind.FILES, BackupKind.detect("nginx", true));
         assertEquals(BackupKind.NONE, BackupKind.detect("nginx", false));
     }
+
+    @Test
+    void singleFileBindMountStaysFileMountWithCopyNote() {
+        String yaml = """
+                services:
+                  web:
+                    image: nginx
+                    volumes: ["./nginx.conf:/etc/nginx/nginx.conf:ro", "./html:/usr/share/nginx/html"]
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+
+        assertEquals(List.of("./_data/web/nginx.conf:/etc/nginx/nginx.conf:ro", "./_data/web-2:/usr/share/nginx/html"),
+                ComposeFile.parse(r.compose()).volumes("web"));
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("nginx.conf") && n.contains("kopirati")),
+                r.notes().toString());
+    }
+
+    @Test
+    void convertedVolumeAvoidsCollisionWithExistingDataDir() {
+        String yaml = """
+                services:
+                  web:
+                    image: x/web
+                    volumes: ["./_data/web:/keep", "uploads:/up"]
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+
+        assertEquals(List.of("./_data/web:/keep", "./_data/web-2:/up"), ComposeFile.parse(r.compose()).volumes("web"));
+    }
+
+    @Test
+    void notesDroppedNetworksAndExtraEnvFiles() {
+        String yaml = """
+                services:
+                  web:
+                    image: x/web
+                    networks: [proxy, internal]
+                    env_file: [.env, extra.env]
+                """;
+        ImportResult r = ComposeImporter.importCompose(yaml.getBytes(StandardCharsets.UTF_8), "web1");
+
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("uklonjeno") && n.contains("proxy")),
+                r.notes().toString());
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("uklonjeno") && n.contains("extra.env")),
+                r.notes().toString());
+        assertEquals(List.of(".env"), ComposeFile.parse(r.compose()).envFiles("web"));
+    }
 }

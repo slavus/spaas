@@ -1,9 +1,11 @@
 package net.slavus.spaas.compose;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.secrets.EnvFile;
 
@@ -30,6 +32,18 @@ public final class ComposeImporter {
             }
         }
 
+        // _data/<ime> koje compose već koristi ne smije se dodijeliti drugom volumenu
+        Set<String> usedDirs = new HashSet<>();
+        for (String c : containers) {
+            for (String v : f.volumes(c)) {
+                if (v.startsWith(DATA_PREFIX) && v.contains(":")) {
+                    String source = v.substring(DATA_PREFIX.length(), v.indexOf(':'));
+                    int slash = source.indexOf('/');
+                    usedDirs.add(slash < 0 ? source : source.substring(0, slash));
+                }
+            }
+        }
+
         EnvFile env = new EnvFile(List.of());
         for (String c : containers) {
             Map<String, Object> svc = f.service(c);
@@ -39,7 +53,7 @@ public final class ComposeImporter {
                 notes.add("Uklonjeni objavljeni portovi kontejnera " + c + ".");
             }
 
-            convertVolumes(c, svc, f.volumes(c), notes);
+            convertVolumes(c, svc, f.volumes(c), usedDirs, notes);
 
             Map<String, String> envVars = readEnvironment(svc.get("environment"));
             if (svc.remove("environment") != null) {
@@ -54,13 +68,26 @@ public final class ComposeImporter {
                 nets.add("edge");
             }
             if (!nets.equals(f.networks(c))) {
+                List<String> dropped = f.networks(c).stream()
+                        .filter(n -> !n.equals("internal") && !n.equals("edge")).toList();
+                if (!dropped.isEmpty()) {
+                    notes.add("Kontejner " + c + ": uklonjeno: vlastite mreže " + String.join(", ", dropped) + ".");
+                }
                 svc.put("networks", nets);
                 notes.add("Kontejner " + c + " postavljen je na mreže " + String.join(", ", nets) + ".");
             }
 
-            if (!f.envFiles(c).contains(".env")) {
+            List<String> envFiles = f.envFiles(c);
+            if (!envFiles.equals(List.of(".env"))) {
                 svc.put("env_file", ".env");
-                notes.add("Dodan env_file .env kontejneru " + c + ".");
+                List<String> extra = envFiles.stream().filter(e -> !e.equals(".env")).toList();
+                if (!extra.isEmpty()) {
+                    notes.add("Kontejner " + c + ": uklonjeno: dodatni env_file zapisi " + String.join(", ", extra)
+                            + ".");
+                }
+                if (!envFiles.contains(".env")) {
+                    notes.add("Dodan env_file .env kontejneru " + c + ".");
+                }
             }
             if (!"unless-stopped".equals(f.restart(c))) {
                 svc.put("restart", "unless-stopped");
@@ -94,30 +121,57 @@ public final class ComposeImporter {
         return new ImportResult(f.toYaml(), env, exposed, exposedPort, List.copyOf(notes));
     }
 
-    private static void convertVolumes(String c, Map<String, Object> svc, List<String> volumes, List<String> notes) {
+    private static void convertVolumes(String c, Map<String, Object> svc, List<String> volumes,
+            Set<String> usedDirs, List<String> notes) {
         if (volumes.isEmpty()) {
             return;
         }
         List<String> out = new ArrayList<>();
-        int n = 0;
         boolean changed = false;
         for (String v : volumes) {
             if (v.startsWith(DATA_PREFIX) && v.contains(":")) {
                 out.add(v);
                 continue;
             }
-            n++;
-            String dir = n == 1 ? c : c + "-" + n;
+            String dir = freeDir(c, usedDirs);
             int colon = v.indexOf(':');
+            String source = colon < 0 ? v : v.substring(0, colon);
             String rest = colon < 0 ? v : v.substring(colon + 1);
-            String converted = DATA_PREFIX + dir + ":" + rest;
+            String converted;
+            if (isFileSource(source)) {
+                String file = source.substring(source.lastIndexOf('/') + 1);
+                converted = DATA_PREFIX + dir + "/" + file + ":" + rest;
+                notes.add("Volumen " + v + " kontejnera " + c + " je datoteka i prepisan je u " + converted
+                        + "; datoteku treba kopirati u taj put na nodeu.");
+            } else {
+                converted = DATA_PREFIX + dir + ":" + rest;
+                notes.add("Volumen " + v + " kontejnera " + c + " prepisan je u " + converted + ".");
+            }
             out.add(converted);
             changed = true;
-            notes.add("Volumen " + v + " kontejnera " + c + " prepisan je u " + converted + ".");
         }
         if (changed) {
             svc.put("volumes", out);
         }
+    }
+
+    /** Prvo slobodno ime {@code c}, {@code c-2}, {@code c-3}, ... pod ./_data/. */
+    private static String freeDir(String c, Set<String> usedDirs) {
+        String dir = c;
+        for (int n = 2; !usedDirs.add(dir); n++) {
+            dir = c + "-" + n;
+        }
+        return dir;
+    }
+
+    /** Bind mount putanje (ne imenovani volumen) čije zadnje ime ima nastavak, npr. {@code ./nginx.conf}. */
+    private static boolean isFileSource(String source) {
+        if (!source.startsWith(".") && !source.startsWith("/")) {
+            return false;
+        }
+        String name = source.substring(source.lastIndexOf('/') + 1);
+        int dot = name.lastIndexOf('.');
+        return dot > 0 && dot < name.length() - 1;
     }
 
     @SuppressWarnings("unchecked")

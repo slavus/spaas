@@ -17,6 +17,7 @@ import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.repo.JGitStore;
 import net.slavus.spaas.repo.PushRejectedException;
+import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvEntry;
@@ -220,6 +221,26 @@ class ChangeServiceTest {
         assertEquals(List.of("DOMAIN_DUPLICATE"), e.violations().stream().map(Violation::code).toList());
         assertTrue(e.violations().get(0).message().contains("n8n"), e.getMessage());
         assertEquals(first.commit(), remote().head());
+    }
+
+    @Test
+    void caddyfileIsRenderedOnlyFromFullyValidServices() throws Exception {
+        ServiceSpec good = new ServiceSpec("dobar", "edge", null, "dobar.test.local",
+                new ServiceSpec.Expose("n8n", 5678), null, null, null);
+        ServiceSpec bad = new ServiceSpec("los", "edge", null, "los.test.local",
+                new ServiceSpec.Expose("n8n", 5678), null, null, null);
+        String head = remoteCommit(Map.of(
+                "services/dobar/app.yml", new String(RepoYaml.write(good), StandardCharsets.UTF_8),
+                "services/dobar/compose.yml", COMPOSE,
+                "services/los/app.yml", new String(RepoYaml.write(bad), StandardCharsets.UTF_8),
+                "services/los/compose.yml", COMPOSE.replace("unless-stopped", "always")));
+
+        service(store).save(request(COMPOSE, env("x"), false, head));
+
+        String caddy = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("n8n.test.local"), caddy);
+        assertTrue(caddy.contains("dobar.test.local"), caddy);
+        assertFalse(caddy.contains("los.test.local"), caddy);
     }
 
     @Test

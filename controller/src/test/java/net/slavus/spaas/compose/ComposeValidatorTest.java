@@ -213,4 +213,25 @@ class ComposeValidatorTest {
         String dbPort = VALID.replace("  db:\n", "  db:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
         assertEquals(List.of("PUBLIC_PORT"), check(dbPort, s, REMOTE).stream().map(Violation::code).toList());
     }
+
+    @Test
+    void containerNameForbidden() {
+        assertEquals(List.of("CONTAINER_NAME_FORBIDDEN"),
+                codes(VALID.replace("  db:\n", "  db:\n    container_name: moj-db\n")));
+    }
+
+    @Test
+    void replicasAboveOneForbidden() {
+        String replicated = VALID.replace("    limits: {cpus: \"1.0\", memory: 512M}\n  db:",
+                "    limits: {cpus: \"1.0\", memory: 512M}\n      replicas: 3\n  db:");
+        assertEquals(List.of("REPLICAS_FORBIDDEN"), codes(replicated));
+        assertTrue(codes(replicated.replace("replicas: 3", "replicas: 1")).isEmpty());
+    }
+
+    @Test
+    void edgeNetworkMustBeExternal() {
+        assertEquals(List.of("EDGE_NOT_EXTERNAL"), codes(VALID.replace("  edge:\n    external: true\n", "  edge: {}\n")));
+        assertEquals(List.of("EDGE_NOT_EXTERNAL"),
+                codes(VALID.replace("  edge:\n    external: true\n", "  edge:\n    driver: bridge\n")));
+    }
 }

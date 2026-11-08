@@ -96,4 +96,28 @@ class EnvFileTest {
         EnvFile b = new EnvFile(List.of()).with("A", "1").with("B", "x").with("D", "4");
         assertEquals(Set.of("B", "C", "D"), a.changedKeys(b));
     }
+
+    @Test
+    void lenientAcceptsExportAndDoubleQuotes() {
+        String src = "export A=1\nB=\"dvostruki # x\"\nexport C='jednostruki'\n";
+        EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(List.of(), r.skipped());
+        assertEquals(List.of("A", "B", "C"), r.env().entries().stream().map(EnvEntry::key).toList());
+        assertEquals("dvostruki # x", r.env().entries().get(1).value());
+        assertEquals("jednostruki", r.env().entries().get(2).value());
+    }
+
+    @Test
+    void lenientSkipsApostropheInDoubleQuotesNamingKeyOnly() {
+        String src = "A=1\nSECRET_B=\"it's\"\nsmece bez jednako\n1BAD=x\nD=4\n";
+        EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(List.of("A", "D"), r.env().entries().stream().map(EnvEntry::key).toList());
+        assertEquals(3, r.skipped().size(), r.skipped().toString());
+        assertTrue(r.skipped().stream().anyMatch(m -> m.contains("SECRET_B")), r.skipped().toString());
+        assertTrue(r.skipped().stream().noneMatch(m -> m.contains("it's")), r.skipped().toString());
+        assertThrows(EnvFile.InvalidEntryException.class,
+                () -> EnvFile.parse("SECRET_B=\"it's\"\n".getBytes(StandardCharsets.UTF_8)));
+    }
 }

@@ -215,6 +215,22 @@ class DriftDetectorTest {
     }
 
     @Test
+    void nodeEnvWithExportAndApostropheDoesNotHideComposeDiff() {
+        String changed = COMPOSE.replace("memory: 512M", "memory: 6144M");
+        byte[] env = "export A=1\nPHP_SECRET=\"it's\"\n".getBytes(StandardCharsets.UTF_8);
+        node = nodeWith(utf8(changed), appBytes, env);
+
+        List<Drift> drifts = detect();
+
+        assertEquals(1, drifts.size());
+        String diff = drifts.get(0).diff();
+        assertTrue(diff.lines().anyMatch(l -> l.startsWith("+") && l.contains("memory: 6144M")), diff);
+        assertTrue(diff.contains("=== .env ==="), diff);
+        assertTrue(diff.lines().anyMatch(l -> l.startsWith("! ") && l.contains("PHP_SECRET")), diff);
+        assertFalse(diff.contains("it's"), diff);
+    }
+
+    @Test
     void missingFileOnNodeIsDrift() {
         node = nodeWith(composeBytes, null, repoEnv.serialize());
 

@@ -49,6 +49,11 @@ public final class ComposeValidator {
             // Jackson ne primjenjuje '<<', a docker compose da: provjera bi gledala drugi compose od pokrenutog
             out.add(new Violation("COMPOSE_MERGE_KEY", null, "YAML ključ za spajanje '<<' nije dopušten"));
         }
+        if (f.root().get("networks") instanceof Map<?, ?> nets && nets.containsKey("edge")
+                && !(nets.get("edge") instanceof Map<?, ?> edge && isTrue(edge.get("external")))) {
+            out.add(new Violation("EDGE_NOT_EXTERNAL", null,
+                    "Mreža edge mora biti vanjska (external: true), inače compose stvara vlastitu mrežu"));
+        }
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
 
@@ -58,6 +63,15 @@ public final class ComposeValidator {
             if (f.service(name).containsKey("extends")) {
                 out.add(new Violation("COMPOSE_EXTENDS", name,
                         "extends nije dopušten: servis mora biti potpuno opisan u svom compose.yml"));
+            }
+
+            if (f.service(name).containsKey("container_name")) {
+                out.add(new Violation("CONTAINER_NAME_FORBIDDEN", name,
+                        "container_name nije dopušten: ime kontejnera određuje compose (sudar među servisima)"));
+            }
+            if (replicas(f.service(name)) > 1) {
+                out.add(new Violation("REPLICAS_FORBIDDEN", name,
+                        "deploy.replicas veći od 1 nije dopušten"));
             }
 
             for (String v : f.volumes(name)) {
@@ -136,6 +150,21 @@ public final class ComposeValidator {
             }
         }
         return out;
+    }
+
+    private static boolean isTrue(Object v) {
+        return v instanceof Boolean b ? b : v != null && "true".equalsIgnoreCase(v.toString());
+    }
+
+    private static long replicas(Map<String, Object> service) {
+        if (service.get("deploy") instanceof Map<?, ?> d && d.get("replicas") != null) {
+            try {
+                return Long.parseLong(d.get("replicas").toString().trim());
+            } catch (NumberFormatException e) {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     private static boolean hasMergeKey(Object node) {

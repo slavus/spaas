@@ -78,6 +78,52 @@ public record EnvFile(List<EnvEntry> entries) {
         return new EnvFile(out);
     }
 
+    /** Rezultat tolerantnog parsiranja: ono što se moglo prenijeti i poruke o preskočenim redovima. */
+    public record LenientResult(EnvFile env, List<String> skipped) {}
+
+    /**
+     * Tolerantno čitanje tuđeg .env-a: prihvaća {@code export KEY=...} i vrijednosti u dvostrukim navodnicima
+     * (bez obrade escapeova). Što se ne može prenijeti (neispravan red, jednostruki navodnik u vrijednosti)
+     * ide u {@code skipped}; poruke imenuju ključ, nikad vrijednost.
+     */
+    public static LenientResult parseLenient(byte[] content) {
+        List<EnvEntry> out = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        int lineNo = 0;
+        for (String line : new String(content, StandardCharsets.UTF_8).split("\n", -1)) {
+            lineNo++;
+            if (line.endsWith("\r")) {
+                line = line.substring(0, line.length() - 1);
+            }
+            String t = line.strip();
+            if (t.isEmpty() || t.startsWith("#")) {
+                continue;
+            }
+            if (t.startsWith("export ") || t.startsWith("export\t")) {
+                t = t.substring("export".length()).stripLeading();
+            }
+            int eq = t.indexOf('=');
+            String key = eq <= 0 ? null : t.substring(0, eq).strip();
+            if (key == null || !KEY.matcher(key).matches()) {
+                skipped.add("Red " + lineNo + " preskočen: nije oblika KLJUČ=vrijednost");
+                continue;
+            }
+            String value = t.substring(eq + 1);
+            if (value.length() >= 2 && value.startsWith("'") && value.endsWith("'")) {
+                value = value.substring(1, value.length() - 1);
+            } else if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+                value = value.substring(1, value.length() - 1);
+            }
+            if (value.indexOf('\'') >= 0) {
+                skipped.add("Varijabla " + key + " preskočena: vrijednost sadrži jednostruki navodnik"
+                        + " i ne može se prenijeti");
+                continue;
+            }
+            out.add(new EnvEntry(key, value, isSecretKey(key)));
+        }
+        return new LenientResult(new EnvFile(out), List.copyOf(skipped));
+    }
+
     public byte[] serialize() {
         StringBuilder sb = new StringBuilder();
         for (EnvEntry e : entries) {

@@ -3,7 +3,6 @@ package net.slavus.spaas.change;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -128,7 +127,10 @@ public class ChangeService {
         }
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), new ArrayList<>(services.values()),
+        // spremljeni servis je noviji i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                name -> name.equals(svc) ? r.compose() : state.compose(name), Set.of(svc), new HashMap<>());
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable,
                 state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
         writes.put(RepoPaths.caddyfile(), caddyfile);
 

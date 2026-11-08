@@ -6,8 +6,10 @@ import jakarta.inject.Inject;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 import net.slavus.spaas.caddy.CaddyApplier;
@@ -16,7 +18,6 @@ import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
-import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
@@ -47,7 +48,10 @@ public class RepoWatcher {
     private final Supplier<String> identity;
     private final boolean enabled;
     private final Set<String> pendingServices = new java.util.concurrent.ConcurrentSkipListSet<>();
+    /** Servisi čiji je app.yml stigao s remotea i još nije uspješno primijenjen; noviji u sporu oko domene. */
+    private final Set<String> newerServices = new java.util.concurrent.ConcurrentSkipListSet<>();
     private boolean caddyPending;
+    private boolean started;
     private volatile String lastError;
 
     @Inject
@@ -108,6 +112,13 @@ public class RepoWatcher {
         if (r.diverged()) {
             return DIVERGED;
         }
+        if (!started) {
+            // set promjena živi samo u memoriji: nakon restarta se sve primjenjuje (deploy je idempotentan),
+            // da neprimijenjena promjena ne ostane prikazana kao drift
+            started = true;
+            pendingServices.addAll(git.list("services"));
+            caddyPending = true;
+        }
         // sve promjene s remotea, i one koje je dohvatio netko drugi (spremanje, drift), odmah postaju naše
         for (String p : git.drainRemoteChanges()) {
             if (p.equals(RepoPaths.caddyfile())) {
@@ -117,7 +128,10 @@ public class RepoWatcher {
                 int slash = rest.indexOf('/');
                 if (slash > 0) {
                     pendingServices.add(rest.substring(0, slash));
-                    caddyPending |= rest.substring(slash + 1).equals("app.yml");
+                    if (rest.substring(slash + 1).equals("app.yml")) {
+                        newerServices.add(rest.substring(0, slash));
+                        caddyPending = true;
+                    }
                 }
             }
         }
@@ -133,12 +147,13 @@ public class RepoWatcher {
         for (String svc : toApply) {
             ServiceSpec spec = state.services().get(svc);
             byte[] compose = state.compose(svc);
-            if (spec == null || compose == null) {
-                pendingServices.remove(svc); // servis je obrisan ili nepotpun, nema što primijeniti
+            if (spec == null || !spec.isManaged() || compose == null) {
+                pendingServices.remove(svc); // obrisan, preuzet ili nepotpun servis, nema što primijeniti
+                newerServices.remove(svc);
                 continue;
             }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
-            String err = violations(state, svc, spec, compose);
+            String err = ChangeChecks.violations(svc, spec, compose, state, state.services(), newerServices);
             if (err == null) {
                 err = applyService(state, svc, spec, compose);
             }
@@ -147,6 +162,7 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 pendingServices.remove(svc);
+                newerServices.remove(svc);
             }
         }
         if (caddyChanged) {
@@ -178,17 +194,6 @@ public class RepoWatcher {
         }
     }
 
-    /** Poruka kršenja pravila (preCheck i compose pravila) ili null kad je servis ispravan. */
-    private static String violations(ClusterState state, String svc, ServiceSpec spec, byte[] compose) {
-        try {
-            NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
-            ChangeChecks.validateCompose(compose, spec, state, node);
-            return null;
-        } catch (ValidationException e) {
-            return e.getMessage();
-        }
-    }
-
     /**
      * Caddyfile se rendera samo od ispravnih servisa, da jedan neispravan app.yml ne sruši rute svih ostalih.
      * Izostavljeni servis koji nije u {@code reported} dodaje se u {@code errors}.
@@ -199,16 +204,11 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
-        List<ServiceSpec> valid = new ArrayList<>();
-        state.services().forEach((svc, spec) -> {
-            if (!spec.isManaged()) {
-                return; // preuzeti servis nema compose.yml i ne ulazi u Caddyfile
-            }
-            byte[] compose = state.compose(svc);
-            String err = compose == null ? "nedostaje compose.yml" : violations(state, svc, spec, compose);
-            if (err == null) {
-                valid.add(spec);
-            } else if (!reported.contains(svc)) {
+        Map<String, String> excluded = new TreeMap<>();
+        List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, newerServices,
+                excluded);
+        excluded.forEach((svc, err) -> {
+            if (!reported.contains(svc)) {
                 errors.add(svc + ": izostavljen iz Caddyfilea: " + err);
             }
         });

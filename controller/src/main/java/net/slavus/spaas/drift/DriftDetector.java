@@ -146,7 +146,15 @@ public final class DriftDetector {
         if (actual.isEmpty()) {
             return MISSING + "\n";
         }
-        EnvFile node = EnvFile.parse(actual.get());
+        EnvFile node;
+        List<String> skipped;
+        try {
+            EnvFile.LenientResult parsed = EnvFile.parseLenient(actual.get());
+            node = parsed.env();
+            skipped = parsed.skipped();
+        } catch (RuntimeException e) {
+            return ".env nije moguće parsirati\n";
+        }
         Set<String> changed = node.changedKeys(expected);
         Map<String, String> mine = new HashMap<>();
         node.entries().forEach((EnvEntry e) -> mine.put(e.key(), e.value()));
@@ -158,6 +166,7 @@ public final class DriftDetector {
             String mark = !git.containsKey(key) ? "+" : !mine.containsKey(key) ? "-" : "~";
             out.append(mark).append(' ').append(key).append('\n');
         }
+        skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
         if (out.isEmpty()) {
             out.append("~ (samo oblik zapisa, ključevi su isti)\n");
         }
