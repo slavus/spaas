@@ -1,0 +1,300 @@
+package net.slavus.spaas.repo;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.MergeCommand;
+import org.eclipse.jgit.api.ResetCommand;
+import org.eclipse.jgit.api.TransportCommand;
+import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.diff.DiffEntry;
+import org.eclipse.jgit.diff.DiffFormatter;
+import org.eclipse.jgit.lib.ConfigConstants;
+import org.eclipse.jgit.lib.Constants;
+import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectReader;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.lib.StoredConfig;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.revwalk.RevWalk;
+import org.eclipse.jgit.util.io.DisabledOutputStream;
+import org.eclipse.jgit.transport.PushResult;
+import org.eclipse.jgit.transport.RemoteRefUpdate;
+import org.eclipse.jgit.transport.SshTransport;
+import org.eclipse.jgit.transport.sshd.SshdSessionFactory;
+import org.eclipse.jgit.transport.sshd.SshdSessionFactoryBuilder;
+import org.eclipse.jgit.treewalk.CanonicalTreeParser;
+import org.eclipse.jgit.treewalk.EmptyTreeIterator;
+import org.eclipse.jgit.treewalk.AbstractTreeIterator;
+import org.eclipse.jgit.treewalk.TreeWalk;
+
+/** GitStore backed by a JGit working copy of the {@code main} branch of a remote. */
+public class JGitStore implements GitStore {
+
+    private static final String BRANCH = "main";
+    private static final String LOCAL_REF = Constants.R_HEADS + BRANCH;
+    private static final String REMOTE_REF = Constants.R_REMOTES + Constants.DEFAULT_REMOTE_NAME + "/" + BRANCH;
+
+    private final Git git;
+    private final Repository repo;
+    private final SshdSessionFactory sshFactory;
+
+    public JGitStore(Path workDir, String remoteUrl, Path sshKey) {
+        this.sshFactory = sshKey == null ? null : sshFactory(sshKey.toAbsolutePath());
+        try {
+            if (Files.exists(workDir.resolve(".git"))) {
+                git = Git.open(workDir.toFile());
+            } else {
+                git = transport(Git.cloneRepository().setURI(remoteUrl).setDirectory(workDir.toFile()))
+                        .call();
+                // an empty remote has no branches yet: make sure the local unborn branch is main
+                var head = git.getRepository().updateRef(Constants.HEAD);
+                head.disableRefLog();
+                head.link(LOCAL_REF);
+            }
+            repo = git.getRepository();
+            StoredConfig cfg = repo.getConfig();
+            cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_REMOTE,
+                    Constants.DEFAULT_REMOTE_NAME);
+            cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_MERGE, LOCAL_REF);
+            cfg.save();
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git clone/open failed: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static SshdSessionFactory sshFactory(Path key) {
+        java.io.File sshDir = key.getParent().toFile();
+        return new SshdSessionFactoryBuilder()
+                .setPreferredAuthentications("publickey")
+                .setHomeDirectory(sshDir)
+                .setSshDirectory(sshDir)
+                .setDefaultIdentities(dir -> List.of(key))
+                .build(null);
+    }
+
+    private <C extends TransportCommand<C, ?>> C transport(C cmd) {
+        if (sshFactory != null) {
+            cmd.setTransportConfigCallback(t -> {
+                if (t instanceof SshTransport ssh) {
+                    ssh.setSshSessionFactory(sshFactory);
+                }
+            });
+        }
+        return cmd;
+    }
+
+    @Override
+    public synchronized String head() {
+        try {
+            ObjectId id = repo.resolve(Constants.HEAD);
+            return id == null ? null : id.name();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized Optional<byte[]> read(String path) {
+        try {
+            ObjectId head = repo.resolve(Constants.HEAD);
+            if (head == null) return Optional.empty();
+            try (RevWalk rw = new RevWalk(repo);
+                    TreeWalk tw = TreeWalk.forPath(repo, path, rw.parseCommit(head).getTree())) {
+                if (tw == null || tw.isSubtree()) return Optional.empty();
+                return Optional.of(repo.open(tw.getObjectId(0)).getBytes());
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized List<String> list(String dir) {
+        try {
+            ObjectId head = repo.resolve(Constants.HEAD);
+            if (head == null) return List.of();
+            try (RevWalk rw = new RevWalk(repo)) {
+                var tree = rw.parseCommit(head).getTree();
+                boolean root = dir == null || dir.isEmpty() || dir.equals("/");
+                try (TreeWalk tw = root ? new TreeWalk(repo) : TreeWalk.forPath(repo, dir, tree)) {
+                    if (tw == null) return List.of();
+                    if (root) {
+                        tw.addTree(tree);
+                    } else {
+                        if (!tw.isSubtree()) return List.of();
+                        tw.enterSubtree();
+                    }
+                    tw.setRecursive(false);
+                    List<String> names = new ArrayList<>();
+                    while (tw.next()) names.add(tw.getNameString());
+                    return names;
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
+        try {
+            for (var e : writes.entrySet()) {
+                Path f = repo.getWorkTree().toPath().resolve(e.getKey());
+                Files.createDirectories(f.getParent());
+                Files.write(f, e.getValue());
+                git.add().addFilepattern(e.getKey()).call();
+            }
+            for (String d : deletes) {
+                if (!writes.containsKey(d)) git.rm().addFilepattern(d).call();
+            }
+            var status = git.status().call();
+            boolean changed = !status.getAdded().isEmpty() || !status.getChanged().isEmpty()
+                    || !status.getRemoved().isEmpty();
+            if (!changed) return head();
+            PersonIdent who = new PersonIdent(author, author + "@spaas.local");
+            return git.commit().setMessage(message).setAuthor(who).setCommitter(who).call().name();
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git commit failed: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized void push() throws PushRejectedException {
+        try {
+            Iterable<PushResult> results = transport(git.push())
+                    .setRemote(Constants.DEFAULT_REMOTE_NAME)
+                    .setRefSpecs(new org.eclipse.jgit.transport.RefSpec(LOCAL_REF + ":" + LOCAL_REF))
+                    .call();
+            for (PushResult r : results) {
+                for (RemoteRefUpdate u : r.getRemoteUpdates()) {
+                    switch (u.getStatus()) {
+                        case OK, UP_TO_DATE -> {}
+                        case REJECTED_NONFASTFORWARD, REJECTED_REMOTE_CHANGED ->
+                            throw new PushRejectedException("Push odbijen: remote je ispred (" + u.getStatus() + ")");
+                        default -> throw new IllegalStateException(
+                                "Push failed: " + u.getStatus() + " " + u.getMessage());
+                    }
+                }
+            }
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git push failed: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public synchronized SyncResult fetchAndFastForward() {
+        try {
+            transport(git.fetch()).setRemote(Constants.DEFAULT_REMOTE_NAME).call();
+            String oldHead = head();
+            ObjectId remote = repo.resolve(REMOTE_REF);
+            if (remote == null) return new SyncResult(oldHead, oldHead, false, false, List.of());
+            ObjectId local = repo.resolve(Constants.HEAD);
+            if (local != null && (local.equals(remote) || isAncestor(remote, local))) {
+                return new SyncResult(oldHead, oldHead, false, false, List.of());
+            }
+            if (local != null && !isAncestor(local, remote)) {
+                return new SyncResult(oldHead, oldHead, false, true, List.of());
+            }
+            if (local == null) {
+                git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name()).call();
+                // unborn branch: reset moves HEAD's target ref
+            } else {
+                git.merge().include(remote).setFastForward(MergeCommand.FastForwardMode.FF_ONLY).call();
+            }
+            String newHead = head();
+            return new SyncResult(oldHead, newHead, true, false, changedPaths(local, ObjectId.fromString(newHead)));
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git fetch failed: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private boolean isAncestor(ObjectId ancestor, ObjectId descendant) throws IOException {
+        try (RevWalk rw = new RevWalk(repo)) {
+            return rw.isMergedInto(rw.parseCommit(ancestor), rw.parseCommit(descendant));
+        }
+    }
+
+    private List<String> changedPaths(ObjectId from, ObjectId to) throws IOException {
+        try (RevWalk rw = new RevWalk(repo); DiffFormatter df = new DiffFormatter(DisabledOutputStream.INSTANCE)) {
+            df.setRepository(repo);
+            List<String> paths = new ArrayList<>();
+            AbstractTreeIterator a = from == null ? new EmptyTreeIterator() : treeOf(rw, from);
+            for (DiffEntry e : df.scan(a, treeOf(rw, to))) {
+                paths.add(e.getChangeType() == DiffEntry.ChangeType.DELETE ? e.getOldPath() : e.getNewPath());
+            }
+            return paths;
+        }
+    }
+
+    private AbstractTreeIterator treeOf(RevWalk rw, ObjectId commit) throws IOException {
+        CanonicalTreeParser p = new CanonicalTreeParser();
+        try (ObjectReader reader = repo.newObjectReader()) {
+            p.reset(reader, rw.parseCommit(commit).getTree());
+        }
+        return p;
+    }
+
+    @Override
+    public synchronized void resetHard(String commit) {
+        try {
+            git.reset().setMode(ResetCommand.ResetType.HARD).setRef(commit).call();
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git reset failed: " + e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public synchronized List<CommitInfo> log(int limit, String pathPrefix) {
+        try {
+            ObjectId head = repo.resolve(Constants.HEAD);
+            if (head == null) return List.of();
+            var cmd = git.log().setMaxCount(limit);
+            if (pathPrefix != null && !pathPrefix.isEmpty()) cmd.addPath(pathPrefix);
+            List<CommitInfo> out = new ArrayList<>();
+            for (RevCommit c : cmd.call()) {
+                ObjectId parent = c.getParentCount() > 0 ? c.getParent(0) : null;
+                out.add(new CommitInfo(c.name(), c.name().substring(0, 7), c.getFullMessage().strip(),
+                        c.getAuthorIdent().getName(), Instant.ofEpochSecond(c.getCommitTime()),
+                        changedPaths(parent, c)));
+            }
+            return out;
+        } catch (GitAPIException e) {
+            throw new IllegalStateException("Git log failed: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized String diff(String commit) {
+        try (RevWalk rw = new RevWalk(repo)) {
+            RevCommit c = rw.parseCommit(repo.resolve(commit));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (DiffFormatter df = new DiffFormatter(out)) {
+                df.setRepository(repo);
+                AbstractTreeIterator a = c.getParentCount() > 0 ? treeOf(rw, c.getParent(0)) : new EmptyTreeIterator();
+                df.format(df.scan(a, treeOf(rw, c)));
+            }
+            return out.toString(java.nio.charset.StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+}

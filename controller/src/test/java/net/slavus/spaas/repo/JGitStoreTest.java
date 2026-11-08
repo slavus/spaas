@@ -1,0 +1,131 @@
+package net.slavus.spaas.repo;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.Set;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class JGitStoreTest {
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        // seed remote with one commit through a second clone
+        remoteCommit("seed", "README", "hi");
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+    }
+
+    /** Commits and pushes a file through an independent clone. */
+    private void remoteCommit(String clone, String path, String content) throws Exception {
+        Path dir = tmp.resolve("other-" + clone);
+        boolean existed = Files.exists(dir);
+        try (Git g = existed
+                ? Git.open(dir.toFile())
+                : Git.cloneRepository().setURI(remoteUrl).setDirectory(dir.toFile()).call()) {
+            if (existed) {
+                g.pull().setRemote("origin").setRemoteBranchName("main").call();
+            }
+            Path f = dir.resolve(path);
+            Files.createDirectories(f.getParent());
+            Files.writeString(f, content);
+            g.add().addFilepattern(path).call();
+            g.commit().setMessage("remote " + path).setAuthor(new PersonIdent("r", "r@x")).setCommitter(new PersonIdent("r", "r@x")).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+    }
+
+    @Test
+    void commitWritesFilesAndAuthor() {
+        byte[] bytes = "x".getBytes(StandardCharsets.UTF_8);
+        String id = store.commit(Map.of("a/b.txt", bytes), Set.of(), "msg", "ana");
+        assertEquals(id, store.head());
+        assertArrayEquals(bytes, store.read("a/b.txt").orElseThrow());
+        CommitInfo c = store.log(1, null).get(0);
+        assertEquals("ana", c.author());
+        assertEquals("msg", c.message());
+        assertTrue(c.paths().contains("a/b.txt"));
+        assertTrue(store.list("a").contains("b.txt"));
+        assertTrue(store.diff(id).contains("+x"));
+    }
+
+    @Test
+    void noChangeCommitReturnsHead() {
+        String head = store.head();
+        assertEquals(head, store.commit(Map.of("README", "hi".getBytes(StandardCharsets.UTF_8)), Set.of(), "m", "ana"));
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void deletesRemoveFiles() {
+        store.commit(Map.of(), Set.of("README"), "rm", "ana");
+        assertTrue(store.read("README").isEmpty());
+    }
+
+    @Test
+    void fastForwardReportsChangedPaths() throws Exception {
+        String old = store.head();
+        remoteCommit("seed", "services/x/app.yml", "a: 1");
+        SyncResult r = store.fetchAndFastForward();
+        assertTrue(r.fastForwarded());
+        assertFalse(r.diverged());
+        assertEquals(old, r.oldHead());
+        assertEquals(store.head(), r.newHead());
+        assertTrue(r.changedPaths().contains("services/x/app.yml"));
+        assertTrue(store.read("services/x/app.yml").isPresent());
+    }
+
+    @Test
+    void divergedIsReportedNotForced() throws Exception {
+        String local = store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");
+        remoteCommit("seed", "r.txt", "r");
+        SyncResult r = store.fetchAndFastForward();
+        assertTrue(r.diverged());
+        assertFalse(r.fastForwarded());
+        assertEquals(local, store.head());
+    }
+
+    @Test
+    void pushRejectedWhenRemoteAhead() throws Exception {
+        store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");
+        remoteCommit("seed", "r.txt", "r");
+        assertThrows(PushRejectedException.class, store::push);
+    }
+
+    @Test
+    void pushSucceedsAndResetHardRestores() throws Exception {
+        String old = store.head();
+        store.commit(Map.of("l.txt", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "local", "ana");
+        store.push();
+        store.commit(Map.of("m.txt", "m".getBytes(StandardCharsets.UTF_8)), Set.of(), "second", "ana");
+        store.resetHard(old);
+        assertEquals(old, store.head());
+        assertTrue(store.read("l.txt").isEmpty());
+        assertTrue(store.read("m.txt").isEmpty());
+    }
+
+    @Test
+    void clonesEmptyRemoteAndFirstCommitCreatesMain() throws Exception {
+        Path bare = tmp.resolve("empty.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        JGitStore s = new JGitStore(tmp.resolve("work2"), bare.toUri().toString(), null);
+        assertNull(s.head());
+        s.commit(Map.of("a.txt", "a".getBytes(StandardCharsets.UTF_8)), Set.of(), "first", "ana");
+        s.push();
+        assertNotNull(s.head());
+        assertEquals(1, s.log(10, null).size());
+    }
+}
