@@ -1,0 +1,98 @@
+package net.slavus.spaas.caddy;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.ClusterConfig.Network;
+import net.slavus.spaas.repo.ClusterConfig.TlsMode;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceSpec;
+import org.junit.jupiter.api.Test;
+
+class CaddyfileRendererTest {
+
+    private static final String MARKER = "# --- ručno ---";
+
+    private static ClusterConfig cluster(TlsMode tls, Network net) {
+        return new ClusterConfig(
+                "c1", "apps.example.hr", "ops@example.hr", "cloudflare", tls, net,
+                "n1", null, false, null, null, 0);
+    }
+
+    private static NodeConfig node(String name, String wgIp) {
+        return new NodeConfig(name, "1.2.3.4", 22, "root", "SHA256:x", wgIp, Map.of(), List.of(),
+                NodeConfig.Mode.SSH, null);
+    }
+
+    private static ServiceSpec svc(String name, String node, String domain, Integer hostPort) {
+        return new ServiceSpec(name, node, Map.of(), domain,
+                domain == null ? null : new ServiceSpec.Expose("web", 3000),
+                hostPort, null, List.of());
+    }
+
+    private static String str(byte[] b) {
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    private final Map<String, NodeConfig> nodes =
+            Map.of("n1", node("n1", "10.10.0.1"), "n2", node("n2", "10.10.0.2"));
+
+    @Test
+    void rendersServicesSortedWithUpstreams() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("zeta", "n1", "z.apps.example.hr", 18001),
+                        svc("interni", "n1", null, 18002),
+                        svc("gitea", "n1", "git.apps.example.hr", 18000)),
+                nodes, null));
+        assertTrue(out.contains("@gitea host git.apps.example.hr"), out);
+        assertTrue(out.contains("reverse_proxy gitea-web-1:3000"), out);
+        assertFalse(out.contains("interni"), out);
+        assertTrue(out.indexOf("@gitea") < out.indexOf("@zeta"));
+        assertTrue(out.contains("@spaas host spaas.apps.example.hr"), out);
+        assertTrue(out.contains("reverse_proxy spaas-controller-1:8080"), out);
+        assertTrue(out.contains("email ops@example.hr"), out);
+        assertTrue(out.contains("dns cloudflare {env.DNS_API_TOKEN}"), out);
+        assertTrue(out.endsWith(MARKER + "\n"), out);
+    }
+
+    @Test
+    void preservesManualSectionByteForByte() {
+        String manual = "\tstari.example.hr {\r\n\t\trespond \"čćžšđ ✓\"\r\n\t}\r\n\n  bez-novog-retka";
+        byte[] existing = ("# generirano\nnesto\n" + MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
+        byte[] out = CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, existing);
+        byte[] expectedTail = (MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
+        byte[] tail = java.util.Arrays.copyOfRange(out, out.length - expectedTail.length, out.length);
+        assertArrayEquals(expectedTail, tail);
+        assertFalse(str(out).contains("nesto"));
+    }
+
+    @Test
+    void existingWithoutMarkerBecomesManual() {
+        String old = "stari.example.hr {\n\trespond hi\n}\n";
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, old.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(out.endsWith(MARKER + "\n" + old), out);
+    }
+
+    @Test
+    void internalTlsMode() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(svc("gitea", "n1", "git.apps.example.hr", 18000)), nodes, null));
+        assertTrue(out.contains("tls internal"), out);
+        assertFalse(out.contains("dns"), out);
+    }
+
+    @Test
+    void wireguardRemoteUpstream() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("remote", "n2", "r.apps.example.hr", 18007)), nodes, null));
+        assertTrue(out.contains("reverse_proxy 10.10.0.2:18007"), out);
+    }
+}

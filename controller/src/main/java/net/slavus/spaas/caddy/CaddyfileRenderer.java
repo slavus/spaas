@@ -1,0 +1,83 @@
+package net.slavus.spaas.caddy;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceSpec;
+
+/**
+ * Generira Caddyfile; dio iza oznake {@value #MARKER} kopira se bajt po bajt iz postojeće datoteke.
+ *
+ * <p>Sintaksa provjerena prema Caddy dokumentaciji (globalne opcije, {@code metrics { per_host }}):
+ * https://caddyserver.com/docs/caddyfile/options ; {@code tls { dns <provider> {env.X} }} prema
+ * https://caddyserver.com/docs/caddyfile/directives/tls
+ */
+public final class CaddyfileRenderer {
+
+    public static final String MARKER = "# --- ručno ---";
+
+    private CaddyfileRenderer() {}
+
+    public static byte[] render(
+            ClusterConfig c,
+            List<ServiceSpec> services,
+            Map<String, NodeConfig> nodes,
+            byte[] existing) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("# spaas: generirano iz gita. Ne uređuj iznad linije \"").append(MARKER).append("\".\n");
+        sb.append("{\n\temail ").append(c.acmeEmail()).append("\n");
+        sb.append("\tadmin localhost:2019\n\tmetrics {\n\t\tper_host\n\t}\n}\n\n");
+        sb.append("*.").append(c.baseDomain()).append(" {\n");
+        if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+            sb.append("\ttls internal\n");
+        } else {
+            sb.append("\ttls {\n\t\tdns ").append(c.dnsProvider()).append(" {env.DNS_API_TOKEN}\n\t}\n");
+        }
+        sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
+        sb.append("\thandle @spaas {\n\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
+        services.stream()
+                .filter(s -> s.domain() != null)
+                .sorted(Comparator.comparing(ServiceSpec::name))
+                .forEach(s -> {
+                    String upstream = Upstreams.of(s, c, nodes.get(s.node()));
+                    sb.append("\t@").append(s.name()).append(" host ").append(s.domain()).append("\n");
+                    sb.append("\thandle @").append(s.name()).append(" {\n");
+                    sb.append("\t\treverse_proxy ").append(upstream).append("\n\t}\n");
+                });
+        sb.append("\thandle {\n\t\tabort\n\t}\n}\n\n");
+        sb.append(MARKER).append("\n");
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.writeBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
+        out.writeBytes(manualPart(existing));
+        return out.toByteArray();
+    }
+
+    /** Bajtovi iza prve linije koja je točno oznaka; bez oznake je cijeli existing ručni dio. */
+    private static byte[] manualPart(byte[] existing) {
+        if (existing == null) return new byte[0];
+        byte[] marker = MARKER.getBytes(StandardCharsets.UTF_8);
+        int lineStart = 0;
+        while (lineStart <= existing.length) {
+            int end = lineStart;
+            while (end < existing.length && existing[end] != '\n') end++;
+            if (matches(existing, lineStart, end, marker)) {
+                int from = Math.min(end + 1, existing.length);
+                return java.util.Arrays.copyOfRange(existing, from, existing.length);
+            }
+            if (end >= existing.length) break;
+            lineStart = end + 1;
+        }
+        return existing;
+    }
+
+    private static boolean matches(byte[] data, int from, int to, byte[] marker) {
+        if (to - from != marker.length) return false;
+        for (int i = 0; i < marker.length; i++) if (data[from + i] != marker[i]) return false;
+        return true;
+    }
+}
