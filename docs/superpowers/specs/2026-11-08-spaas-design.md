@@ -540,7 +540,7 @@ Prva stvarna upotreba je na Hetzneru **(odluka korisnika)**. U v1 to znači:
 
 | Dio | Izbor |
 |---|---|
-| Kontroler i agent | Java 21, **Quarkus**, native build (GraalVM/Mandrel), jedan image, distroless baza **(odluka korisnika: Quarkus; image moja odluka)** |
+| Kontroler i agent | Java 25, **Quarkus**, native build (GraalVM/Mandrel), jedan image, distroless baza **(odluka korisnika: Quarkus; image moja odluka)** |
 | GUI | **Svelte** (SvelteKit, statički adapter), ugrađen u binary **(odluka korisnika)** |
 | Baza kontrolera | SQLite **(moja odluka)** |
 | Git | JGit **(moja odluka)** |
