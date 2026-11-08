@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,9 +35,22 @@ public final class DriftDetector {
 
     private DriftDetector() {}
 
-    /** Servisi bez compose.yml u repou se preskaču. Greška pri spajanju na node prekida provjeru. */
+    /** Rezultat provjere: pronađeni driftovi i greške po servisu (hrvatski tekst) za servise koji se nisu mogli provjeriti. */
+    public record Result(List<Drift> drifts, Map<String, String> errors) {}
+
+    /** Kao {@link #checkAll}, ali baca prvu grešku umjesto da je vrati. */
     public static List<Drift> check(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity) {
+        Result r = checkAll(s, ex, age, identity);
+        if (!r.errors().isEmpty()) {
+            throw new IllegalStateException(String.join("; ", r.errors().values()));
+        }
+        return r.drifts();
+    }
+
+    /** Servisi bez compose.yml se preskaču. Greška na jednom servisu/nodeu ne prekida provjeru ostalih. */
+    public static Result checkAll(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity) {
         List<Drift> out = new ArrayList<>();
+        Map<String, String> errors = new LinkedHashMap<>();
         for (Map.Entry<String, ServiceSpec> e : s.services().entrySet()) {
             String svc = e.getKey();
             ServiceSpec spec = e.getValue();
@@ -45,16 +59,21 @@ public final class DriftDetector {
             if (compose == null || node == null) {
                 continue;
             }
-            Expected expected = new Expected(compose, s.appYml(svc), s.env(svc, age, identity));
-            String dir = node.basePath() + "/" + svc + "/";
-            try (NodeExecutor nx = ex.forNode(spec.node())) {
-                String diff = diff(nx, dir, expected);
-                if (!diff.isEmpty()) {
-                    out.add(new Drift(svc, spec.node(), Instant.now(), diff));
+            try {
+                Expected expected = new Expected(compose, s.appYml(svc), s.env(svc, age, identity));
+                String dir = node.basePath() + "/" + svc + "/";
+                try (NodeExecutor nx = ex.forNode(spec.node())) {
+                    String diff = diff(nx, dir, expected);
+                    if (!diff.isEmpty()) {
+                        out.add(new Drift(svc, spec.node(), Instant.now(), diff));
+                    }
                 }
+            } catch (RuntimeException ex2) {
+                errors.put(svc, "Provjera servisa " + svc + " na nodeu " + spec.node() + " nije uspjela: "
+                        + ex2.getMessage());
             }
         }
-        return out;
+        return new Result(out, errors);
     }
 
     private record Expected(byte[] compose, byte[] app, EnvFile env) {}

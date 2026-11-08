@@ -13,8 +13,6 @@ import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
-import net.slavus.spaas.compose.ComposeFile;
-import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
@@ -22,7 +20,6 @@ import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
-import net.slavus.spaas.repo.PushRejectedException;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
@@ -69,7 +66,11 @@ public class ChangeService {
         this.caddy = caddy;
     }
 
-    public synchronized ChangeResult save(ChangeRequest r) {
+    public ChangeResult save(ChangeRequest r) {
+        return RepoLock.run(() -> doSave(r));
+    }
+
+    private ChangeResult doSave(ChangeRequest r) {
         // 1. ime prije ičega što dira disk, pa sinkronizacija s remoteom
         String svc = r.service();
         ServiceName.validate(svc);
@@ -86,7 +87,7 @@ public class ChangeService {
 
         ClusterState state = ClusterState.load(git);
         ServiceSpec spec = r.spec();
-        NodeConfig node = preCheck(svc, spec, state);
+        NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null
@@ -95,15 +96,7 @@ public class ChangeService {
         EnvFile env = mergeEnv(oldEnv, r.env());
 
         // 4. pravila
-        List<Violation> violations;
-        try {
-            violations = ComposeValidator.validate(ComposeFile.parse(r.compose()), spec, state.cluster(), node);
-        } catch (RuntimeException e) {
-            violations = List.of(new Violation("COMPOSE_INVALID", null, "Compose nije ispravan: " + e.getMessage()));
-        }
-        if (!violations.isEmpty()) {
-            throw new ValidationException(violations);
-        }
+        ChangeChecks.validateCompose(r.compose(), spec, state, node);
 
         // 5. datoteke
         byte[] appYml = RepoYaml.write(spec);
@@ -121,17 +114,7 @@ public class ChangeService {
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
-        String commit;
-        try {
-            commit = git.commit(writes, Set.of(), message, r.author());
-            git.push();
-        } catch (PushRejectedException e) {
-            git.resetHard(oldHead);
-            throw new ConflictException(remoteHeadAfterReset(oldHead));
-        } catch (RuntimeException e) {
-            git.resetHard(oldHead);
-            throw e;
-        }
+        String commit = CommitPush.run(git, oldHead, writes, Set.of(), message, r.author());
 
         // 7. primjena
         boolean applied = false;
@@ -144,29 +127,6 @@ public class ChangeService {
         // 8. audit
         audit.record(r.author(), AUDIT_ACTION, svc);
         return new ChangeResult(commit, applied, applyError);
-    }
-
-    /** Pravila koja ComposeValidator ne pokriva jer ovise o repou; vraća node servisa. */
-    private static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state) {
-        List<Violation> v = new ArrayList<>();
-        if (!svc.equals(spec.name())) {
-            v.add(new Violation("NAME_MISMATCH", null,
-                    "Ime u app.yml (" + spec.name() + ") ne odgovara servisu " + svc));
-        }
-        NodeConfig node = spec.node() == null ? null : state.nodes().get(spec.node());
-        if (node == null) {
-            v.add(new Violation("NODE_NOT_FOUND", null, "Node ne postoji u nodes/: " + spec.node()));
-        } else if (node.name().equals(state.cluster().edgeNode()) && !state.cluster().allowServicesOnEdge()) {
-            v.add(new Violation("EDGE_SERVICES_DISABLED", null,
-                    "Servisi na edge nodeu nisu dopušteni (allowServicesOnEdge: false)"));
-        }
-        if (spec.domain() != null && spec.expose() == null) {
-            v.add(new Violation("EXPOSE_MISSING", null, "Servis s domenom mora imati expose (kontejner i port)"));
-        }
-        if (!v.isEmpty()) {
-            throw new ValidationException(v);
-        }
-        return node;
     }
 
     private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested) {
@@ -190,16 +150,6 @@ public class ChangeService {
 
     private List<String> recipients() {
         return Recipients.read(git);
-    }
-
-    /** Nakon odbijenog pusha pokušava dohvatiti novi remote HEAD da ga klijent dobije u odgovoru. */
-    private String remoteHeadAfterReset(String oldHead) {
-        try {
-            git.fetchAndFastForward();
-            return git.head();
-        } catch (RuntimeException e) {
-            return oldHead;
-        }
     }
 
     /** Vraća null kad je sve primijenjeno, inače poruku greške. */

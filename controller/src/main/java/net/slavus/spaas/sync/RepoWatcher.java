@@ -11,8 +11,10 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Supplier;
 import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
@@ -42,6 +44,8 @@ public class RepoWatcher {
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
     private final boolean enabled;
+    private final Set<String> pendingServices = new TreeSet<>();
+    private boolean caddyPending;
     private volatile String lastError;
 
     @Inject
@@ -80,14 +84,16 @@ public class RepoWatcher {
         }
     }
 
-    /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}. */
-    public synchronized void sync() {
-        try {
-            lastError = doSync();
-        } catch (RuntimeException e) {
-            lastError = "Praćenje remotea nije uspjelo: " + e.getMessage();
-            LOG.warn(lastError, e);
-        }
+    /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
+    public void sync() {
+        RepoLock.run(() -> {
+            try {
+                lastError = doSync();
+            } catch (RuntimeException e) {
+                lastError = "Praćenje remotea nije uspjelo: " + e.getMessage();
+                LOG.warn(lastError, e);
+            }
+        });
     }
 
     private String doSync() {
@@ -95,13 +101,10 @@ public class RepoWatcher {
         if (r.diverged()) {
             return DIVERGED;
         }
-        List<String> paths = r.changedPaths();
-        if (paths == null || paths.isEmpty()) {
-            return null;
-        }
+        List<String> paths = r.changedPaths() == null ? List.of() : r.changedPaths();
 
-        Set<String> changedServices = new TreeSet<>();
-        boolean caddyChanged = false;
+        Set<String> toApply = new TreeSet<>(pendingServices);
+        boolean caddyChanged = caddyPending;
         for (String p : paths) {
             if (p.equals(RepoPaths.caddyfile())) {
                 caddyChanged = true;
@@ -109,27 +112,35 @@ public class RepoWatcher {
                 String rest = p.substring(SERVICES.length());
                 int slash = rest.indexOf('/');
                 if (slash > 0) {
-                    changedServices.add(rest.substring(0, slash));
+                    toApply.add(rest.substring(0, slash));
                     caddyChanged |= rest.substring(slash + 1).equals("app.yml");
                 }
             }
         }
+        if (toApply.isEmpty() && !caddyChanged) {
+            return null;
+        }
 
         ClusterState state = ClusterState.load(git);
         List<String> errors = new ArrayList<>();
-        for (String svc : changedServices) {
+        for (String svc : toApply) {
             ServiceSpec spec = state.services().get(svc);
             byte[] compose = state.compose(svc);
             if (spec == null || compose == null) {
-                continue; // servis je obrisan ili nepotpun, nema što primijeniti
+                pendingServices.remove(svc); // servis je obrisan ili nepotpun, nema što primijeniti
+                continue;
             }
             String err = applyService(state, svc, spec, compose);
             if (err != null) {
+                pendingServices.add(svc);
                 errors.add(svc + ": " + err);
+            } else {
+                pendingServices.remove(svc);
             }
         }
         if (caddyChanged) {
             String err = applyCaddy(state);
+            caddyPending = err != null;
             if (err != null) {
                 errors.add("Caddy: " + err);
             }
@@ -162,10 +173,9 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
-        byte[] caddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
-        if (caddyfile == null) {
-            return "u repou nedostaje " + RepoPaths.caddyfile();
-        }
+        // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), new ArrayList<>(state.services().values()),
+                state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             DeployResult r = caddy.apply(ex, edge.basePath(), caddyfile);
             return r.ok() ? null : r.error();

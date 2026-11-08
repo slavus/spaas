@@ -20,15 +20,19 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ClusterState;
-import net.slavus.spaas.change.ConflictException;
+import net.slavus.spaas.change.ChangeChecks;
+import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.Recipients;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
-import net.slavus.spaas.repo.PushRejectedException;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
@@ -88,31 +92,38 @@ public class DriftService {
         }
         try {
             check();
-            lastError = null;
         } catch (RuntimeException e) {
             lastError = "Provjera drifta nije uspjela: " + e.getMessage();
             LOG.warn(lastError, e);
         }
     }
 
-    /** Greška zadnje zakazane provjere ili null. */
+    /** Greške zadnje provjere (hrvatski tekst) ili null. */
     public String lastError() {
         return lastError;
     }
 
-    /** Provjerava sve servise i zamjenjuje sadržaj tablice {@code drift} rezultatom. */
-    public synchronized List<Drift> check() {
-        ClusterState state = ClusterState.load(git);
-        List<Drift> found = DriftDetector.check(state, executors, crypto, identity.get());
-        Map<String, Instant> previous = new HashMap<>();
-        list().forEach(d -> previous.put(d.service() + "/" + d.node(), d.detectedAt()));
-        List<Drift> out = new ArrayList<>();
-        for (Drift d : found) {
-            Instant at = previous.getOrDefault(d.service() + "/" + d.node(), d.detectedAt());
-            out.add(new Drift(d.service(), d.node(), at, d.diff()));
-        }
-        replaceAll(out);
-        return out;
+    /**
+     * Provjerava sve servise i zamjenjuje sadržaj tablice {@code drift} rezultatom. Za servise koji se nisu
+     * mogli provjeriti ostaju stari redovi, a greška ide u {@link #lastError()}.
+     */
+    public List<Drift> check() {
+        return RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            DriftDetector.Result r = DriftDetector.checkAll(state, executors, crypto, identity.get());
+            List<Drift> previous = list();
+            Map<String, Instant> since = new HashMap<>();
+            previous.forEach(d -> since.put(d.service() + "/" + d.node(), d.detectedAt()));
+            List<Drift> out = new ArrayList<>();
+            for (Drift d : r.drifts()) {
+                out.add(new Drift(d.service(), d.node(),
+                        since.getOrDefault(d.service() + "/" + d.node(), d.detectedAt()), d.diff()));
+            }
+            previous.stream().filter(d -> r.errors().containsKey(d.service())).forEach(out::add);
+            replaceAll(out);
+            lastError = r.errors().isEmpty() ? null : String.join("; ", r.errors().values());
+            return out;
+        });
     }
 
     public List<Drift> list() {
@@ -130,61 +141,73 @@ public class DriftService {
         return out;
     }
 
-    /** Datoteke s noda postaju commit u gitu; .env se ponovno šifrira. */
-    public synchronized void accept(String svc, String user) {
-        git.fetchAndFastForward();
-        String oldHead = git.head();
-        ClusterState state = ClusterState.load(git);
-        ServiceSpec spec = requireService(state, svc);
-        NodeConfig node = state.nodes().get(spec.node());
-        if (node == null) {
-            throw new IllegalStateException("Node ne postoji u nodes/: " + spec.node());
-        }
-        String dir = node.basePath() + "/" + svc + "/";
+    /**
+     * Datoteke s noda postaju commit u gitu; .env se ponovno šifrira. Prije commita vrijede ista pravila kao
+     * za spremanje servisa (ValidationException, ništa se ne commita).
+     */
+    public void accept(String svc, String user) {
+        RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            String oldHead = git.head();
+            ClusterState state = ClusterState.load(git);
+            ServiceSpec current = requireService(state, svc);
+            NodeConfig node = state.nodes().get(current.node());
+            if (node == null) {
+                throw new IllegalStateException("Node ne postoji u nodes/: " + current.node());
+            }
+            String dir = node.basePath() + "/" + svc + "/";
 
-        Map<String, byte[]> writes = new LinkedHashMap<>();
-        try (NodeExecutor ex = executors.forNode(spec.node())) {
-            writes.put(RepoPaths.composeYml(svc), require(ex, dir + "compose.yml"));
-            writes.put(RepoPaths.appYml(svc), require(ex, dir + "app.yml"));
-            byte[] env = ex.read(dir + ".env").orElse(new byte[0]);
+            byte[] compose;
+            byte[] appYml;
+            byte[] env;
+            try (NodeExecutor ex = executors.forNode(current.node())) {
+                compose = require(ex, dir + "compose.yml");
+                appYml = require(ex, dir + "app.yml");
+                env = ex.read(dir + ".env").orElse(new byte[0]);
+            }
+            ServiceSpec spec;
+            try {
+                spec = RepoYaml.read(appYml, ServiceSpec.class);
+            } catch (RuntimeException e) {
+                throw new ValidationException(List.of(new Violation("APP_YML_INVALID", null,
+                        "app.yml na nodeu nije ispravan: " + e.getMessage())));
+            }
+            NodeConfig target = ChangeChecks.preCheck(svc, spec, state);
+            ChangeChecks.validateCompose(compose, spec, state, target);
+
+            Map<String, byte[]> writes = new LinkedHashMap<>();
+            writes.put(RepoPaths.composeYml(svc), compose);
+            writes.put(RepoPaths.appYml(svc), appYml);
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(EnvFile.parse(env).serialize(), Recipients.read(git)));
-        }
 
-        String message = svc + ": prihvaćena ručna izmjena s " + node.name();
-        try {
-            git.commit(writes, Set.of(), message, user);
-            git.push();
-        } catch (PushRejectedException e) {
-            git.resetHard(oldHead);
-            throw new ConflictException(remoteHeadAfterReset(oldHead));
-        } catch (RuntimeException e) {
-            git.resetHard(oldHead);
-            throw e;
-        }
-        delete(svc);
-        audit.record(user, AUDIT_ACCEPT, svc);
+            CommitPush.run(git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+            delete(svc);
+            audit.record(user, AUDIT_ACCEPT, svc);
+        });
     }
 
     /** Servis se ponovno primjenjuje iz gita. */
-    public synchronized void overwrite(String svc, String user) {
-        git.fetchAndFastForward();
-        ClusterState state = ClusterState.load(git);
-        ServiceSpec spec = requireService(state, svc);
-        NodeConfig node = state.nodes().get(spec.node());
-        byte[] compose = state.compose(svc);
-        if (node == null || compose == null) {
-            throw new IllegalStateException("Servis " + svc + " nema node ili compose.yml u repou");
-        }
-        DeployResult r;
-        try (NodeExecutor ex = executors.forNode(spec.node())) {
-            r = deployer.deploy(ex, node.basePath(), spec, compose, state.appYml(svc),
-                    state.env(svc, crypto, identity.get()));
-        }
-        if (!r.ok()) {
-            throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + r.error());
-        }
-        delete(svc);
-        audit.record(user, AUDIT_OVERWRITE, svc);
+    public void overwrite(String svc, String user) {
+        RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ClusterState state = ClusterState.load(git);
+            ServiceSpec spec = requireService(state, svc);
+            NodeConfig node = state.nodes().get(spec.node());
+            byte[] compose = state.compose(svc);
+            if (node == null || compose == null) {
+                throw new IllegalStateException("Servis " + svc + " nema node ili compose.yml u repou");
+            }
+            DeployResult r;
+            try (NodeExecutor ex = executors.forNode(spec.node())) {
+                r = deployer.deploy(ex, node.basePath(), spec, compose, state.appYml(svc),
+                        state.env(svc, crypto, identity.get()));
+            }
+            if (!r.ok()) {
+                throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + r.error());
+            }
+            delete(svc);
+            audit.record(user, AUDIT_OVERWRITE, svc);
+        });
     }
 
     private static ServiceSpec requireService(ClusterState state, String svc) {
@@ -197,15 +220,6 @@ public class DriftService {
 
     private static byte[] require(NodeExecutor ex, String path) {
         return ex.read(path).orElseThrow(() -> new IllegalStateException("Na nodeu nedostaje " + path));
-    }
-
-    private String remoteHeadAfterReset(String oldHead) {
-        try {
-            git.fetchAndFastForward();
-            return git.head();
-        } catch (RuntimeException e) {
-            return oldHead;
-        }
     }
 
     private void replaceAll(List<Drift> drifts) {

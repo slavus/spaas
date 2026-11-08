@@ -38,14 +38,14 @@ class DriftDetectorTest {
                 image: n8nio/n8n:1.0
                 restart: unless-stopped
                 env_file: [.env]
-                networks: [internal, edge]
+                networks: [internal]
+                labels:
+                  spaas.backup: none
                 deploy:
                   resources:
                     limits: {cpus: "1", memory: 512M}
             networks:
               internal: {}
-              edge:
-                external: true
             """;
 
     static final String PS = "{\"Service\":\"n8n\",\"State\":\"running\",\"Health\":\"\"}\n";
@@ -138,6 +138,10 @@ class DriftDetectorTest {
     }
 
     private DriftService service() {
+        return service(n -> node);
+    }
+
+    private DriftService service(net.slavus.spaas.change.NodeExecutors executors) {
         Audit audit = new Audit() {
             @Override
             public void record(String user, String action, String object) {
@@ -145,7 +149,7 @@ class DriftDetectorTest {
             }
         };
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
-        return new DriftService(store, n -> node, audit, ds, crypto, age::identity, deployer);
+        return new DriftService(store, executors, audit, ds, crypto, age::identity, deployer);
     }
 
     private List<Drift> detect() {
@@ -258,5 +262,42 @@ class DriftDetectorTest {
         assertArrayEquals(repoEnv.serialize(), node.read(DIR + ".env").orElseThrow());
         assertEquals(List.of(), svc.list());
         assertEquals(List.of("ana|drift pregažen|n8n"), audits);
+    }
+
+    @Test
+    void unreachableNodeKeepsOldRowsAndRecordsError() {
+        driftNode();
+        DriftService svc = service();
+        assertEquals(1, svc.check().size());
+
+        DriftService broken = service(n -> {
+            throw new IllegalStateException("veza odbijena");
+        });
+        List<Drift> after = broken.check();
+
+        assertEquals(1, after.size());
+        assertEquals(1, broken.list().size());
+        assertTrue(broken.lastError().contains("veza odbijena"), broken.lastError());
+        assertTrue(broken.lastError().contains("n8n"), broken.lastError());
+
+        assertEquals(1, svc.check().size());
+        assertNull(svc.lastError());
+    }
+
+    @Test
+    void acceptRejectsNodeFilesThatViolateRulesAndCommitsNothing() {
+        String bad = COMPOSE.replace("restart: unless-stopped", "restart: always");
+        node = nodeWith(utf8(bad), appBytes, repoEnv.serialize());
+        DriftService svc = service();
+        assertEquals(1, svc.check().size());
+        String head = store.head();
+
+        var e = assertThrows(net.slavus.spaas.change.ValidationException.class, () -> svc.accept("n8n", "ana"));
+
+        assertTrue(e.violations().stream().anyMatch(v -> v.code().equals("RESTART_POLICY")), e.violations()::toString);
+        assertEquals(head, store.head());
+        assertEquals(head, remote().head());
+        assertEquals(1, svc.list().size());
+        assertEquals(List.of(), audits);
     }
 }

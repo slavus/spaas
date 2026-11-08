@@ -125,7 +125,8 @@ class RepoWatcherTest {
     void watcherAppliesOnlyChangedServices() throws Exception {
         remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
 
-        watcher().sync();
+        RepoWatcher w = watcher();
+        w.sync();
 
         List<String> paths = edge.writes().stream().map(RecordingExecutor.Event::path).toList();
         assertTrue(paths.contains("/services/alfa/compose.yml"), paths.toString());
@@ -133,7 +134,7 @@ class RepoWatcherTest {
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
                 edge.commands().toString());
         assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), "Caddy se ne mijenja");
-        assertNull(watcher().lastError());
+        assertNull(w.lastError());
     }
 
     @Test
@@ -144,8 +145,7 @@ class RepoWatcherTest {
         w.sync();
 
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
-        assertTrue(edge.writes().stream().anyMatch(e -> e.path().endsWith("Caddyfile.new")
-                && new String(e.content(), StandardCharsets.UTF_8).equals("# caddy v2\n")));
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().endsWith("Caddyfile.new")));
         assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/alfa/") || e.path().contains("/beta/")));
         assertNull(w.lastError());
     }
@@ -182,5 +182,45 @@ class RepoWatcherTest {
         assertNotNull(w.lastError());
         assertTrue(w.lastError().contains("manifest unknown"), w.lastError());
         assertTrue(w.lastError().contains("alfa"), w.lastError());
+    }
+
+    @Test
+    void appYmlChangeRerendersAndAppliesCaddyWithNewRoute() throws Exception {
+        byte[] withDomain = RepoYaml.write(new ServiceSpec("alfa", "edge", null, "novi.test.local",
+                new ServiceSpec.Expose("alfa", 80), null, null, null));
+        remoteCommit(Map.of("services/alfa/app.yml", withDomain));
+
+        RepoWatcher w = watcher();
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        String caddy = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).findFirst()
+                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
+        assertTrue(caddy.contains("novi.test.local"), caddy);
+        assertEquals("# caddy v1\n", new String(store.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8),
+                "watcher ne commita rendereranu datoteku");
+    }
+
+    @Test
+    void failedServiceIsRetriedOnNextCycleUntilItSucceeds() throws Exception {
+        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+        RepoWatcher w = watcher();
+        w.sync();
+        assertNotNull(w.lastError());
+
+        w.sync(); // nema novih promjena, ali se ponovno pokušava
+        assertNotNull(w.lastError());
+
+        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
+                edge.commands().toString());
+        edge.events().clear();
+        w.sync();
+        assertTrue(edge.events().isEmpty(), "nakon uspjeha više se ne ponavlja");
     }
 }
