@@ -12,6 +12,8 @@ services:
       - ./_data/keys:/data/keys
     extra_hosts:
       - "host.docker.internal:host-gateway" # edge node = host ovog kontejnera
+    # Postojeći server, prije preuzimanja Caddyja: GUI samo na localhostu hosta (SSH tunel), vidi deploy/README.md
+    # ports: ["127.0.0.1:8080:8080"]
     networks:
       - edge
     deploy:

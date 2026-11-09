@@ -60,6 +60,8 @@ Opcije:
 - `--edge-port <port>`: SSH port edge noda. Zadano je `22`.
 - `--tls internal`: Caddy izdaje certifikate iz vlastitog CA (za test bez DNS-a); tada `--dns-provider` nije
   obavezan.
+- `--base-path <putanja>`: direktorij servisa na edge nodeu (apsolutna putanja bez `..`). Zadano je
+  `/services`; za postojeći server vidi „Postojeći server“ dolje.
 
 Init radi ovo:
 
@@ -95,6 +97,55 @@ cd /services/spaas && docker compose up -d
 ```
 
 GUI je na `https://spaas.<bazna domena>`.
+
+## Postojeći server
+
+Server koji već ima servise, npr. `/apps/<ime>/compose.yml` s podacima u `/apps/<ime>/_data`, i vlastiti Caddy
+(npr. `/apps/caddy`), preuzima se bez prekida rada: spaas najprije samo čita, a stari Caddy radi dok ga ne
+preuzme iz GUI-ja.
+
+1. Imageovi kao u koraku 1.
+2. Samo kontroler, u istoj osnovnoj putanji kao servisi:
+
+   ```sh
+   docker network inspect edge >/dev/null 2>&1 || docker network create edge
+   cp -r deploy/edge/spaas /apps/
+   mkdir -p /apps/spaas/_data/state /apps/spaas/_data/keys
+   chown -R 1001 /apps/spaas/_data
+   chmod 700 /apps/spaas/_data/keys
+   ```
+
+   **Ne kopiraj `deploy/edge/caddy`.** Postojeći Caddy ostaje netaknut: kontroler ne dira
+   `<osnovna putanja>/<dir>` dok tamo nije compose s imageom `spaas/caddy`, a do tada primjena Caddyja čeka
+   (greška „Caddy nije preuzet“; spremanja servisa se i dalje commitaju). `/apps/spaas/.env` kao u koraku 2.
+3. Init s osnovnom putanjom servisa (ostale opcije kao u koraku 3):
+
+   ```sh
+   cd /apps/spaas && docker compose run --rm controller init \
+     --base-domain apps.example.hr --acme-email admin@example.hr --dns-provider hetzner \
+     --repo git@git.example.hr:infra/klaster.git --base-path /apps
+   ```
+
+   Osnovna putanja noda može se poslije promijeniti (`PATCH /api/nodes/<node>` s `{"basePath": "/apps"}`) samo
+   dok na nodeu nema upravljanih servisa ni servisa u usklađivanju i dok Caddy nije preuzet.
+4. `cd /apps/spaas && docker compose up -d`.
+5. Privremeni pristup GUI-ju: stari Caddy ne zna za `spaas.<bazna domena>`, a kontroler je samo na mreži `edge`.
+   - SSH tunel do kontejnera:
+     `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' spaas-controller-1` daje
+     njegovu adresu; s vlastitog računala `ssh -L 8080:<adresa kontejnera>:8080 root@<server>`, pa
+     `http://localhost:8080`.
+   - ili u `/apps/spaas/compose.yml` otkomentiraj `ports: ["127.0.0.1:8080:8080"]`, ponovi
+     `docker compose up -d` i otvori tunel `ssh -L 8080:127.0.0.1:8080 root@<server>`.
+6. U GUI-ju: Nodeovi → edge → otkrivanje → **Preuzmi Caddy**. Stari Caddyfile postaje ručni dio spaas
+   Caddyfilea; spaas Caddy ide u `/apps/spaas-caddy` (jer `/apps/caddy` drži postojeći), dobiva sve objavljene
+   portove i ostale mountove starog Caddyja, a varijable `{env.X}` iz starog Caddyfilea kopiraju se iz okoline
+   starog kontejnera u `/apps/spaas-caddy/.env`. Caddyfile s doslovnom tajnom (npr. `dns cloudflare <token>`)
+   se odbija: zamijeni je s `{env.IME}` i vrijednost stavi u okolinu starog Caddyja ili u
+   `/apps/spaas-caddy/.env`. Stari Caddy se zaustavlja s isključenim restartom; kod neuspjeha se vraća.
+7. Nakon preuzimanja GUI je na `https://spaas.<bazna domena>`; privremeni port iz koraka 5 ukloni.
+8. Servisi: otkrivanje → **Preuzmi** (zadano ime servisa je ime projekta), pa **Uskladi**. Projekt u
+   `/apps/<ime>` preuzet kao `<ime>` usklađuje se na mjestu: podaci u `/apps/<ime>/_data` ostaju, imena
+   kontejnera ostaju, pa i stara ručna ruta radi; povratak vraća direktorij iz sigurnosne kopije.
 
 ## Napomene
 
