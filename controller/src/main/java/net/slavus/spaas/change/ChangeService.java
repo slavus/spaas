@@ -153,7 +153,7 @@ public class ChangeService {
         // hostPort i compose za ciljni node prije provjera, da provjere vide ono što se commita
         NodeConfig target = requested.node() == null ? null : state.nodes().get(requested.node());
         Placed placed = target == null ? new Placed(requested, r.compose())
-                : placeOnNode(requested, r.compose(), existing, state, target);
+                : placeOnNode(requested, r.compose(), existing, state, target, r.create() && r.publishWithoutDomain());
         ServiceSpec spec = placed.spec();
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
@@ -219,18 +219,16 @@ public class ChangeService {
      * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
      */
     private static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
-            NodeConfig node) {
+            NodeConfig node, boolean publishWithoutDomain) {
         if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
             return new Placed(withHostPort(spec, null), compose);
         }
         Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
-        // novi servis bez domene s izričito dodijeljenim portom (kopija vraćanja na ne-edge nodeu) također se objavljuje
-        // na wg IP-u; duplikat odbija ChangeChecks (HOST_PORT_DUPLICATE)
-        Integer requested = existing == null && spec.domain() == null ? spec.hostPort() : null;
-        boolean publish = (spec.domain() != null || requested != null) && spec.expose() != null && node.wgIp() != null;
-        Integer hostPort = publish && kept == null
-                ? (requested != null ? requested : Integer.valueOf(HostPorts.allocate(state, node.name())))
-                : kept;
+        // hostPort iz zahtjeva se nikad ne uzima (dodjeljuje ga HostPorts pod RepoLockom); bez domene se objavljuje
+        // samo na izričit interni zahtjev (kopija vraćanja na ne-edge nodeu, ChangeRequest#publishWithoutDomain)
+        boolean publish = (spec.domain() != null || publishWithoutDomain) && spec.expose() != null
+                && node.wgIp() != null;
+        Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
         ServiceSpec placed = withHostPort(spec, hostPort);
         ComposeFile parsed;
         ComposeFile normalized;

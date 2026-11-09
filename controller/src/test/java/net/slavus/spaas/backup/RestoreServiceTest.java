@@ -338,6 +338,69 @@ class RestoreServiceTest {
         nodeOps.release("n2");
     }
 
+    static final String SFTP = "sftp:u123456@u123456.your-storagebox.de:/spaas";
+
+    private void sftpTarget(boolean n2HasKey) throws Exception {
+        remoteCommit(Map.of(
+                "cluster.yml", bytes("""
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        backup:
+                          url: %s
+                          sftpHostKey: %s
+                        """.formatted(SFTP, BackupTargetServiceTest.HOST_KEY)),
+                "nodes/n2.yml", bytes("name: n2\naddress: 10.0.0.2\nhostKey: SHA256:y\nwgIp: 10.10.0.2\n"
+                        + "basePath: /srv\n" + (n2HasKey ? "backupSshKey: \"ssh-ed25519 AAAA spaas-backup@n2\"\n"
+                                : ""))));
+        store.fetchAndFastForward();
+    }
+
+    /**
+     * SFTP: ciljni node čita repozitorij servisa svojim ključem (montiran samo za čitanje), bez administratorskih
+     * vjerodajnica (prazna env datoteka), s istim sftp.command kao svugdje.
+     */
+    @Test
+    void crossNodeSftpCopyUsesTargetNodeKeyWithEmptyEnv() throws Exception {
+        crossNodeSetup(0);
+        sftpTarget(true);
+
+        Job.Snapshot job = crossNodeCopy();
+
+        assertEquals(Job.OK, job.status(), job.log());
+        String f = n2.commands().get(n2Index(c -> c.contains(" restore ")));
+        assertTrue(f.contains(" -v /backups:/backups -v /etc/spaas/ssh:/etc/spaas/ssh:ro "
+                + net.slavus.spaas.SpaasImages.NODE + " bash -c "), f);
+        String repo = SFTP + "/spaas/alfa";
+        // skripta je citirana za bash -c: navodnici opcije su u njoj escapani
+        assertTrue(f.contains("restic -o '\\''sftp.command=" + SftpTarget.parse(repo).sshCommand() + "'\\'' -r "
+                + repo + " restore "), f);
+        Map<String, String> writes = new java.util.HashMap<>();
+        n2.writes().stream().filter(w -> w.path().startsWith(TMP + "/"))
+                .forEach(w -> writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8)));
+        assertEquals("", writes.get(TMP + "/env"), "SFTP: bez vjerodajnica");
+        assertEquals(ALFA_PASSWORD, writes.get(TMP + "/pass"));
+        assertTrue(n2Index(c -> c.equals("rm -rf -- " + TMP + " /tmp/" + TMP_NAME)) > n2Index(c -> c.contains(" restore ")));
+    }
+
+    /** SFTP kopija na nodeu bez ključa backupa (backup nije instaliran) odbija se u planu, prije posla. */
+    @Test
+    void crossNodeSftpCopyRefusedWithoutTargetNodeKey() throws Exception {
+        crossNodeSetup(0);
+        sftpTarget(false);
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service().plan("alfa", TS, "all", "copy", "n2"));
+        assertTrue(e.getMessage().contains("n2") && e.getMessage().contains("ključa backupa"), e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> service().start("alfa", TS, "all", "copy", "n2", null,
+                "ana"));
+        assertTrue(n2.commands().isEmpty(), n2.commands().toString());
+        assertTrue(nodeOps.busy("n2").isEmpty());
+    }
+
     /** Kopija na ne-edge nodeu dobiva vlastiti host port tamo (objava samo na wg IP-u), bez domene. */
     @Test
     void crossNodeCopyGetsHostPortOnTarget() throws Exception {

@@ -298,13 +298,32 @@ public class BackupInstaller {
 
     /**
      * {@code nodes/<n>.yml backupSshKey} (zaseban commit, samo kad se promijenio). Unutar tuđeg RepoLocka se ne
-     * commita (pomaknulo bi radnu kopiju usred tuđeg toka); zapisuje ga sljedeća instalacija. Nikad ne baca.
+     * commita odmah (pomaknulo bi radnu kopiju usred tuđeg toka): zapis čeka u zasebnoj niti dok pozivatelj ne otpusti
+     * RepoLock. Nikad ne baca.
      */
     private void recordBackupKey(String nodeName, String pub) {
         if (RepoLock.heldByCurrentThread()) {
-            LOG.infof("Javni ključ backupa noda %s zapisat će sljedeća instalacija backupa", nodeName);
+            // jedna nit po nodeu; novija javna polovica zamjenjuje onu koja još čeka
+            if (pendingKeys.put(nodeName, pub) == null) {
+                Thread.ofVirtual().name("backup-key-" + nodeName).start(() -> {
+                    RepoLock.run(() -> {
+                        String latest = pendingKeys.remove(nodeName);
+                        if (latest != null) {
+                            commitBackupKey(nodeName, latest);
+                        }
+                    });
+                });
+            }
             return;
         }
+        RepoLock.run(() -> commitBackupKey(nodeName, pub));
+    }
+
+    /** Javni ključ backupa koji čeka da pozivatelj otpusti RepoLock (zapis nakon brave), po nodeu. */
+    private final Map<String, String> pendingKeys = new ConcurrentHashMap<>();
+
+    /** Zovi pod RepoLockom. Nikad ne baca. */
+    private void commitBackupKey(String nodeName, String pub) {
         try {
             RepoLock.run(() -> {
                 git.fetchAndFastForward();
@@ -359,6 +378,8 @@ public class BackupInstaller {
                 + ETC_RESTIC);
         byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
         ex.write(NODE_ENV, creds, "600");
+        // spaas-node (novi image) prije SFTP koraka: neuspjeh ključa ili host ključa ne smije ostaviti stari kontejner
+        ensureSpaasNode(ex, in.node().basePath());
         ClusterConfig.BackupTarget target = in.cluster().backup();
         boolean sftp = target != null && SftpTarget.isSftp(target.url());
         String pub;
@@ -379,7 +400,6 @@ public class BackupInstaller {
             ex.write(SftpTarget.KNOWN_HOSTS, SftpTarget.parse(target.url()).knownHostsLine(target.sftpHostKey())
                     .getBytes(StandardCharsets.UTF_8), "644");
         }
-        ensureSpaasNode(ex, in.node().basePath());
         return pub;
     }
 

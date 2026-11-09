@@ -121,6 +121,22 @@ class BackupTargetServiceTest {
         assertEquals(SftpTarget.parse(STORAGE_BOX), SftpTarget.parse(STORAGE_BOX + "/spaas/alfa"));
     }
 
+    /**
+     * {@code sftp:u@host:23:/p} restic bi shvatio kao put {@code 23:/p} na portu 22: odbija se s uputom na oblik
+     * {@code sftp://u@host:23/p}. IPv6 literal nije podržan.
+     */
+    @Test
+    void portInScpFormRejectedWithHint() {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> SftpTarget.parse("sftp:u1@backup.example.hr:23:/spaas"));
+        assertTrue(e.getMessage().contains("sftp://u1@backup.example.hr:<port>/put"), e.getMessage());
+        ValidationException v = assertThrows(ValidationException.class, () -> BackupTargetService.validate(
+                new BackupTarget(null, "sftp:u1@backup.example.hr:2222:/spaas", null, false, HOST_KEY)));
+        assertEquals("BACKUP_TARGET_INVALID", v.violations().getFirst().code());
+        assertTrue(v.violations().getFirst().message().contains("sftp://"), v.violations().getFirst().message());
+        assertThrows(IllegalArgumentException.class, () -> SftpTarget.parse("sftp://u1@[::1]:22/spaas"));
+    }
+
     /** Proba vraća otisak (za potvrdu) i sam ključ (za known_hosts); host i port su iz adrese. */
     @Test
     void probeReturnsFingerprintAndKeyOnPortFromUrl() throws Exception {

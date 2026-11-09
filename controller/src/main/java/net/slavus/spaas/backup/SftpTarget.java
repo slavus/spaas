@@ -9,7 +9,9 @@ import java.util.regex.Pattern;
 /**
  * SFTP cilj backupa (npr. Hetzner Storage Box): korisnik, host i port iz resticove adrese
  * {@code sftp:korisnik@host:/put} ili {@code sftp://korisnik@host[:port]/put}. Bez porta u adresi port je
- * {@value #STORAGE_BOX_PORT} za {@code *}{@value #STORAGE_BOX_SUFFIX}, inače 22.
+ * {@value #STORAGE_BOX_PORT} za {@code *}{@value #STORAGE_BOX_SUFFIX}, inače 22. Port se zadaje samo u obliku
+ * {@code sftp://} ({@code sftp:u@host:23:/put} se odbija s uputom). Host je ime ili IPv4 adresa; IPv6 literal
+ * ({@code [::1]}) nije podržan (v1).
  *
  * <p>Restic se spaja kroz {@link #sshCommand()}: ključ noda {@value #KEY} (generira se na nodeu i ne napušta ga),
  * {@value #KNOWN_HOSTS} samo s potvrđenim host ključem cilja i stroga provjera host ključa. Korisnik i host prolaze
@@ -33,6 +35,8 @@ public record SftpTarget(String user, String host, int port) {
     /** {@code sftp://korisnik@host[:port]/put}. */
     private static final Pattern URL_FORM = Pattern.compile("^sftp://([^@/]*)@([^:/]*)(?::([0-9]{1,5}))?(/.+)$");
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
+    /** Put u scp obliku koji počinje portom ({@code 23:/put}). */
+    private static final Pattern SCP_PORT = Pattern.compile("^[0-9]{1,5}:");
 
     public SftpTarget {
         if (user == null || !USER.matcher(user).matches()) {
@@ -67,6 +71,12 @@ public record SftpTarget(String user, String host, int port) {
             return new SftpTarget(m.group(1), m.group(2), port);
         }
         m = SCP_FORM.matcher(url);
+        if (m.matches() && SCP_PORT.matcher(m.group(3)).find()) {
+            // sftp:u@host:23:/put bi restic shvatio kao put "23:/put" na portu 22
+            throw new IllegalArgumentException("Port se ne može zadati u obliku sftp:korisnik@host:put; piše se"
+                    + " sftp://" + m.group(1) + "@" + m.group(2) + ":<port>/put (npr. sftp://u123456@"
+                    + "u123456.your-storagebox.de:23/spaas)");
+        }
         if (m.matches()) {
             return new SftpTarget(m.group(1), m.group(2), defaultPort(m.group(2)));
         }

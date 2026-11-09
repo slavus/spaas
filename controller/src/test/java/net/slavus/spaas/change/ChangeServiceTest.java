@@ -641,6 +641,50 @@ class ChangeServiceTest {
                         .ports("n8n"));
     }
 
+    /**
+     * hostPort iz zahtjeva (API) se nikad ne uzima: servis bez domene ga ne dobiva, a servis s domenom dobiva
+     * dodijeljeni iz HostPorts, ne traženi.
+     */
+    @Test
+    void clientSuppliedHostPortIsIgnored() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec noDomain = new ServiceSpec("n8n", "n2", null, null, new ServiceSpec.Expose("n8n", 5678), 18005,
+                null, null);
+        serviceWithN2().save(new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), noDomain, env("x"),
+                "n8n", false, store.head(), "ana", true));
+        JGitStore r = remote();
+        assertNull(RepoYaml.read(r.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of(), net.slavus.spaas.compose.ComposeFile
+                .parse(r.read("services/n8n/compose.yml").orElseThrow()).ports("n8n"));
+
+        ServiceSpec withDomain = new ServiceSpec("svc-y", "n2", null, "y.test.local",
+                new ServiceSpec.Expose("n8n", 5678), 9999, null, null);
+        serviceWithN2().save(new ChangeRequest("svc-y", COMPOSE.getBytes(StandardCharsets.UTF_8), withDomain,
+                env("x"), "y", false, store.head(), "ana", true));
+        assertEquals(18000, RepoYaml.read(remote().read("services/svc-y/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort(), "dodijeljen iz hostPortStart, ne traženi 9999");
+    }
+
+    /**
+     * Interni kanal (kopija vraćanja): novi servis bez domene dobiva hostPort iz HostPorts pod RepoLockom, u istom
+     * koraku kao commit, i objavu samo na wg IP-u; traženi hostPort se i dalje ne uzima.
+     */
+    @Test
+    void internalPublishWithoutDomainAllocatesUnderLock() throws Exception {
+        addN2("10.10.0.2");
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+        ServiceSpec copy = new ServiceSpec("copy", "n2", null, null, new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+
+        serviceWithN2().save(new ChangeRequest("copy", COMPOSE.getBytes(StandardCharsets.UTF_8), copy, env("x"),
+                "copy", false, store.head(), "ana", true, true));
+
+        JGitStore r = remote();
+        assertEquals(18001, RepoYaml.read(r.read("services/copy/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.2:18001:5678"), net.slavus.spaas.compose.ComposeFile
+                .parse(r.read("services/copy/compose.yml").orElseThrow()).ports("n8n"));
+    }
+
     @Test
     void longSyntaxPortsOfExposedContainerAreReplaced() throws Exception {
         addN2("10.10.0.2");

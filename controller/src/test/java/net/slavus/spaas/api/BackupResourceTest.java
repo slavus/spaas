@@ -121,13 +121,16 @@ class BackupResourceTest {
                 .then().statusCode(200);
         assertNotEquals(head, git.head());
         // SFTP s potvrđenim host ključem (bez komentara u gitu)
-        api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas", "sftpHostKey", SFTP_HOST_KEY + " gh"))
-                .put("/api/backup/target").then().statusCode(200);
-        api().get("/api/backup/target").then().statusCode(200).body("type", equalTo("sftp"))
-                .body("sftpHostKey", equalTo(SFTP_HOST_KEY));
-        // drugi testovi dijele repo: cilj ostaje rest (SFTP traži ključ backupa na svakom nodeu)
-        api().body(Map.of("url", "rest:https://user@backup.example.hr/")).put("/api/backup/target")
-                .then().statusCode(200);
+        try {
+            api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas", "sftpHostKey",
+                    SFTP_HOST_KEY + " gh")).put("/api/backup/target").then().statusCode(200);
+            api().get("/api/backup/target").then().statusCode(200).body("type", equalTo("sftp"))
+                    .body("sftpHostKey", equalTo(SFTP_HOST_KEY));
+        } finally {
+            // drugi testovi dijele repo: cilj ostaje rest (SFTP traži ključ backupa na svakom nodeu), i kad
+            // provjera iznad pukne
+            api().body(Map.of("url", "rest:https://user@backup.example.hr/")).put("/api/backup/target");
+        }
     }
 
     @Test

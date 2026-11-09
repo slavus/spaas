@@ -26,7 +26,6 @@ import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
-import net.slavus.spaas.change.HostPorts;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceBusy;
@@ -216,23 +215,26 @@ public class RestoreService {
                 throw new IllegalArgumentException("Kopija na drugom nodeu čita repozitorij servisa " + svc
                         + " administratorskim vjerodajnicama backupa, a one nisu postavljene");
             }
+            NodeConfig tn = state.nodes().get(targetNode);
+            if (crossNode && SftpTarget.isSftp(t.url()) && (tn.backupSshKey() == null || tn.backupSshKey().isBlank())) {
+                throw new IllegalArgumentException("Na nodeu " + targetNode + " backup još nije instaliran (nema SSH"
+                        + " ključa backupa): pokreni instalaciju backupa na nodeu i dodaj njegov ključ na SFTP"
+                        + " poslužitelj, pa ponovi vraćanje");
+            }
         }
-        NodeConfig targetConfig = state.nodes().get(targetNode);
-        boolean hostPort = copy && spec.expose() != null && copyHostPort(state, targetConfig) != null;
+        boolean hostPort = copy && copyPublishesOnWg(state, state.nodes().get(targetNode));
         return new RestorePlan(svc, dirTs, scope, target, targetNode, spec.node(), targetSvc, repository,
                 steps(svc, dirTs, scope, copy, targetSvc, targetNode, repository),
                 warnings(svc, scope, copy, targetSvc, targetNode, hostPort, repository, extra));
     }
 
     /**
-     * Host port kopije na ne-edge nodeu u WireGuard načinu (prvi slobodni od {@code hostPortStart} na tom nodeu,
-     * objava samo na wg IP-u) ili null: kopija bez izloženog kontejnera, edge node ili node bez wg IP-a.
+     * Kopija na ne-edge nodeu u WireGuard načinu (s wg IP-om): izloženi kontejner iz snimke dobiva vlastiti host port
+     * na tom nodeu, objavljen samo na wg IP-u. Port dodjeljuje {@link ChangeService} pod RepoLockom, u istom koraku
+     * kao commit ({@link ChangeRequest#publishWithoutDomain}).
      */
-    static Integer copyHostPort(ClusterState state, NodeConfig node) {
-        if (node == null || node.wgIp() == null || !ComposeValidator.isRemoteWg(state.cluster(), node)) {
-            return null;
-        }
-        return HostPorts.allocate(state, node.name());
+    static boolean copyPublishesOnWg(ClusterState state, NodeConfig node) {
+        return node != null && node.wgIp() != null && ComposeValidator.isRemoteWg(state.cluster(), node);
     }
 
     private static ComposeFile parseOrNull(byte[] yaml) {
@@ -299,8 +301,9 @@ public class RestoreService {
         List<String> w = new ArrayList<>();
         if (copy) {
             w.add(hostPort
-                    ? "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu ni mrežu edge; izloženi"
-                            + " kontejner dobiva vlastiti host port na nodeu " + node + ", objavljen samo na wg IP-u."
+                    ? "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu ni mrežu edge; ako snimka"
+                            + " ima izloženi kontejner, on dobiva vlastiti host port na nodeu " + node
+                            + ", objavljen samo na wg IP-u."
                     : "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu, objavljene portove ni"
                             + " mrežu edge.");
             w.add("Kopija radi s produkcijskim .env iz snimke: e-pošta, webhookovi, plaćanja i druge vanjske"
@@ -614,8 +617,9 @@ public class RestoreService {
 
     /**
      * Što se commita: kopija dobiva konfiguraciju snimke (ime {@code <svc>-restore}, node cilja, bez domene i
-     * preuzimanja; compose bez portova, container_name i mreže edge; na ne-edge nodeu izloženi kontejner dobiva
-     * vlastiti {@code hostPort} tamo, objavljen samo na wg IP-u) i {@code .env} snimke (ili
+     * preuzimanja; compose bez portova, container_name i mreže edge; na ne-edge nodeu izloženi kontejner iz snimke
+     * dobiva vlastiti {@code hostPort} tamo, objavljen samo na wg IP-u: dodjeljuje ga {@link ChangeService} pod
+     * RepoLockom pri commitu, {@link ChangeRequest#publishWithoutDomain}) i {@code .env} snimke (ili
      * trenutni ako ga snimka nema). Inplace s opsegom {@code all} vraća compose.yml, app.yml (node ostaje trenutni)
      * i {@code .env} iz snimke ({@code .env} ostaje trenutni ako ga snimka nema).
      */
@@ -623,8 +627,7 @@ public class RestoreService {
         String svc = p.service();
         if (!p.inplace()) {
             ServiceSpec s = snap.spec();
-            Integer hostPort = s.expose() == null ? null : copyHostPort(state, state.nodes().get(p.node()));
-            ServiceSpec spec = new ServiceSpec(p.targetService(), p.node(), s.labels(), null, s.expose(), hostPort,
+            ServiceSpec spec = new ServiceSpec(p.targetService(), p.node(), s.labels(), null, s.expose(), null,
                     s.backup(), s.admins(), null);
             EnvFile env = snap.env() != null ? snap.env() : state.env(svc, crypto, identity.get());
             return new Config(p.targetService(), snap.compose().isolatedCopy().toYaml(), spec, env.entries(),
@@ -665,9 +668,10 @@ public class RestoreService {
         });
         ChangeResult r;
         try {
-            // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti
+            // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti. Kopija (create): host port na
+            // ne-edge nodeu dodjeljuje ChangeService pod istim RepoLockom kao commit (nema kasnog duplikata)
             r = busy.asOwner(c.service(), () -> changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(),
-                    c.env(), c.message(), true, head, user, c.create())));
+                    c.env(), c.message(), true, head, user, c.create(), c.create())));
         } catch (RuntimeException e) {
             fail(s, "Commit nije uspio: " + e.getMessage());
             throw e;
