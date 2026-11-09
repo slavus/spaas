@@ -1,5 +1,6 @@
 package net.slavus.spaas.provision;
 
+import java.net.ConnectException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -18,7 +19,8 @@ import net.slavus.spaas.node.NodeExecutor;
  *   <li>korak SSHD skripte pripreme (drop-in {@value #DROPIN} i {@code sshd -t}; skripta nikad ne radi reload)</li>
  *   <li>{@code systemctl reload} jedinice {@code sshd} (RHEL) ili {@code ssh} (Debian/Ubuntu); postojeće sesije
  *       prežive</li>
- *   <li>kontroler otvara <b>novu</b> SSH sesiju ključem</li>
+ *   <li>kontroler otvara <b>novu</b> SSH sesiju ključem (odbijena TCP veza se kratko ponavlja: na RHEL-u se sshd
+ *       nakon reloada ponovno pokreće)</li>
  *   <li>ako korak, reload ili nova sesija ne uspiju, kroz staru se drop-inovi vraćaju na izvorno stanje zapamćeno
  *       prije prvog pokušaja ({@value #SAVED}; drop-in se briše ako ga prije nije bilo, a stari 50-spaas.conf se
  *       vraća), ponovno se radi reload, a ojačavanje završava greškom</li>
@@ -40,6 +42,8 @@ public final class SshdHardening {
     static final String EFFECTIVE = "sshd -T";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Duration STEP_TIMEOUT = Duration.ofMinutes(10);
+    private static final Duration RECONNECT_WINDOW = Duration.ofSeconds(15);
+    private static final Duration RECONNECT_POLL = Duration.ofMillis(500);
 
     private SshdHardening() {}
 
@@ -53,6 +57,12 @@ public final class SshdHardening {
      */
     public static void apply(NodeExecutor old, Supplier<NodeExecutor> newSession, String stepCommand,
             Map<String, String> expected, Consumer<String> log) {
+        apply(old, newSession, stepCommand, expected, log, RECONNECT_WINDOW, RECONNECT_POLL);
+    }
+
+    /** Kao {@link #apply(NodeExecutor, Supplier, String, Map, Consumer)}, s rokom ponavljanja odbijene veze. */
+    static void apply(NodeExecutor old, Supplier<NodeExecutor> newSession, String stepCommand,
+            Map<String, String> expected, Consumer<String> log, Duration reconnectWindow, Duration reconnectPoll) {
         capture(old);
         ExecResult step = old.exec(stepCommand, STEP_TIMEOUT);
         if (!step.ok()) {
@@ -69,7 +79,7 @@ public final class SshdHardening {
         log.accept("sshd ponovno učitan; provjera nove SSH sesije");
         NodeExecutor fresh;
         try {
-            fresh = newSession.get();
+            fresh = connect(newSession, reconnectWindow, reconnectPoll);
             ExecResult t = fresh.exec("true", TIMEOUT);
             if (!t.ok()) {
                 fresh.close();
@@ -94,6 +104,36 @@ public final class SshdHardening {
         // ojačano stanje radi: sljedeće ojačavanje pamti njega kao izvorno
         must(old, "rm -rf " + SAVED);
         log.accept("nova SSH sesija radi; sshd -T pokazuje vrijednosti iz profila");
+    }
+
+    /**
+     * Nova sesija; odbijena TCP veza ({@link ConnectException}) ponavlja se do {@code window}. Na RHEL-u je reload
+     * sshd-a SIGHUP nakon kojeg se sshd ponovno pokreće (re-exec), pa port nakratko odbija veze iako je konfiguracija
+     * ispravna. Ostale greške (host ključ, prijava) se ne ponavljaju: ponovljena neuspjela prijava bi se brojala u
+     * fail2banu.
+     */
+    private static NodeExecutor connect(Supplier<NodeExecutor> newSession, Duration window, Duration poll) {
+        long deadline = System.nanoTime() + window.toNanos();
+        while (true) {
+            try {
+                return newSession.get();
+            } catch (RuntimeException e) {
+                if (!refused(e) || System.nanoTime() >= deadline) throw e;
+            }
+            try {
+                Thread.sleep(poll.toMillis());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Čekanje sshd-a nakon reloada prekinuto", e);
+            }
+        }
+    }
+
+    private static boolean refused(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof ConnectException) return true;
+        }
+        return false;
     }
 
     /**

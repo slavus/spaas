@@ -121,6 +121,44 @@ class SshdHardeningTest {
         assertEquals(List.of("true", "sshd -T"), fresh.commands(), "nova sesija i sshd -T kroz nju");
     }
 
+    /**
+     * RHEL: reload sshd-a je SIGHUP i sshd se ponovno pokreće (re-exec), pa port nakratko odbija veze. Nova sesija
+     * odmah nakon reloada dobije "Connection refused" iako je konfiguracija ispravna (ProvisionE2EIT na Rocky 9).
+     * Odbijena TCP veza se kratko ponavlja; svaka druga greška (prijava, naredba) i dalje odmah vraća drop-in.
+     */
+    @Test
+    void newSessionRetriedWhileSshdRestartsAfterReload() {
+        RecordingExecutor old = new RecordingExecutor();
+        RecordingExecutor fresh = new RecordingExecutor().when("sshd -T", new ExecResult(0, HARDENED, ""));
+        int[] attempts = {0};
+        SshdHardening.apply(old, () -> {
+            if (++attempts[0] < 3) {
+                throw new IllegalStateException("SSH povezivanje nije uspjelo",
+                        new java.net.ConnectException("Connection refused"));
+            }
+            return fresh;
+        }, STEP, base(), s -> {}, java.time.Duration.ofSeconds(5), java.time.Duration.ofMillis(1));
+        assertEquals(3, attempts[0]);
+        assertEquals(List.of(CAPTURE, STEP, SshdHardening.RELOAD, DROP_CAPTURE), old.commands(), "bez povratka");
+
+        // sshd ne prihvaća veze ni nakon roka: povratak kroz staru sesiju
+        RecordingExecutor never = new RecordingExecutor();
+        var e = assertThrows(IllegalStateException.class, () -> SshdHardening.apply(never, () -> {
+            throw new IllegalStateException("x", new java.net.ConnectException("Connection refused"));
+        }, STEP, base(), s -> {}, java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(1)));
+        assertTrue(e.getMessage().contains("vraćen"), e.getMessage());
+        assertTrue(never.commands().contains("rm -f " + DROPIN));
+
+        // greška prijave se ne ponavlja
+        RecordingExecutor auth = new RecordingExecutor();
+        int[] tries = {0};
+        assertThrows(IllegalStateException.class, () -> SshdHardening.apply(auth, () -> {
+            tries[0]++;
+            throw new IllegalStateException("prijava ključem nije uspjela");
+        }, STEP, base(), s -> {}, java.time.Duration.ofSeconds(5), java.time.Duration.ofMillis(1)));
+        assertEquals(1, tries[0]);
+    }
+
     @Test
     void effectiveValuesMustMatchProfileButNoRevert() {
         RecordingExecutor old = new RecordingExecutor();
