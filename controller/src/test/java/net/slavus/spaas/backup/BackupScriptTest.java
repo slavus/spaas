@@ -44,6 +44,12 @@ class BackupScriptTest {
             if [[ "$*" == *" stop"* ]] && [ -f "$SPAAS_BACKUPS/web/.stopped" ]; then
               sed 's/^/stopped-file: /' "$SPAAS_BACKUPS/web/.stopped" >> "$SHIM_LOG"
             fi
+            # izmjena pri zaustavljanju uz istu veličinu i isti mtime (granularnost vremena datoteka)
+            if [[ "$*" == *" stop"* ]] && [ -n "${MUTATE_FILE:-}" ]; then
+              m="$(stat -c %Y "$MUTATE_FILE")"
+              printf 'B\\n' > "$MUTATE_FILE"
+              touch -d "@$m" "$MUTATE_FILE"
+            fi
             case "$*" in
               *"pg_database"*) printf 'app\\nbad;name\\n' ;;
               *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
@@ -64,6 +70,23 @@ class BackupScriptTest {
               *"inspect"*) echo sha256:img ;;
             esac
             exit 0
+            """;
+
+    /** Pravi rsync, uz zapis poziva (redoslijed prema docker stop/start). */
+    private static final String RSYNC_SHIM = """
+            #!/usr/bin/env bash
+            echo "rsync $*" >> "$SHIM_LOG"
+            PATH="${PATH#*:}" exec rsync "$@"
+            """;
+
+    /** Pravi df, osim kad je zadan $FAKE_AVAIL_KB (slobodno mjesto u KiB). */
+    private static final String DF_SHIM = """
+            #!/usr/bin/env bash
+            if [ -n "${FAKE_AVAIL_KB:-}" ]; then
+              printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfake 1 1 %s 1%% /\\n' "$FAKE_AVAIL_KB"
+              exit 0
+            fi
+            PATH="${PATH#*:}" exec df "$@"
             """;
 
     private static final String RESTIC_SHIM = """
@@ -114,6 +137,8 @@ class BackupScriptTest {
         Path bin = Files.createDirectories(tmp.resolve("bin"));
         shim(bin.resolve("docker"), DOCKER_SHIM);
         shim(bin.resolve("restic"), RESTIC_SHIM);
+        shim(bin.resolve("rsync"), RSYNC_SHIM);
+        shim(bin.resolve("df"), DF_SHIM);
         Path script = tmp.resolve("web.sh");
         Files.writeString(script, BackupScript.render(p, base.toString()));
         return script;
@@ -441,6 +466,139 @@ class BackupScriptTest {
         assertTrue(last().get("error").asText().contains("app"), last().toString());
         assertFalse(Files.readString(log).contains("pg_dump"));
         assertTrue(snapshots().isEmpty());
+    }
+
+    /**
+     * Nepromijenjene datoteke su tvrde poveznice na prethodnu potpunu snimku ({@code --link-dest}); izmijenjena
+     * datoteka u novoj snimci ne mijenja staru (rsync piše novu datoteku i preimenuje je, nikad {@code --inplace}).
+     * Obje snimke i dalje prolaze provjeru manifesta i {@code cp -al} pripremu vraćanja, a retencija briše staru bez
+     * diranja nove.
+     */
+    @Test
+    void unchangedFilesAreHardlinkedToPreviousSnapshot() throws Exception {
+        assumeTools();
+        BackupPlan p = plan("online", null, List.of(), List.of());
+        Path script = prepare(p);
+        assertFalse(BackupScript.render(p, base.toString()).contains("--inplace"));
+        assertEquals(0, run(script, Map.of()));
+        Path a = base.resolve("web/_data/files/a.txt");
+        Files.writeString(a, "a izmijenjen\n");
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of()));
+
+        List<Path> snaps = snapshots();
+        assertEquals(2, snaps.size(), snaps.toString());
+        Path older = snaps.get(0);
+        Path newer = snaps.get(1);
+        assertEquals("a\n", Files.readString(older.resolve("data/files/a.txt")));
+        assertEquals("a izmijenjen\n", Files.readString(newer.resolve("data/files/a.txt")));
+        Object oldB = Files.getAttribute(older.resolve("data/files/sub/b.txt"), "unix:ino");
+        assertEquals(oldB, Files.getAttribute(newer.resolve("data/files/sub/b.txt"), "unix:ino"), "tvrda poveznica");
+        assertEquals(2, Files.getAttribute(newer.resolve("data/files/sub/b.txt"), "unix:nlink"));
+        assertTrue(Files.readString(log).contains("--link-dest=" + older + "/data/files/"), Files.readString(log));
+
+        for (Path s : snaps) {
+            assertEquals(0, bash(RestoreSteps.verifyManifest(s.toString())), s.toString());
+        }
+        Path work = tmp.resolve("work");
+        assertEquals(0, bash(RestoreSteps.prepareLocal(older.toString(), work.toString())
+                + RestoreSteps.verifyManifest(work.toString())));
+
+        // retencija (KEEP_LOCAL 2): najstarija snimka se briše, a dijeljene datoteke ostaju u novijima
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of()));
+        snaps = snapshots();
+        assertEquals(List.of(newer), snaps.subList(0, 1));
+        assertEquals("b\n", Files.readString(newer.resolve("data/files/sub/b.txt")));
+        assertEquals(0, bash(RestoreSteps.verifyManifest(newer.toString())));
+    }
+
+    private int bash(String script) throws Exception {
+        Process proc = new ProcessBuilder("bash", "-c", script).redirectErrorStream(true).start();
+        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(proc.waitFor(60, TimeUnit.SECONDS));
+        assertTrue(proc.exitValue() == 0 || out.contains("MANIFEST_MISMATCH"), out);
+        return proc.exitValue();
+    }
+
+    /**
+     * Premalo slobodnog mjesta: backup ne počinje (nijedan kontejner se ne zaustavlja, hookovi se ne izvode), a
+     * {@code last.json} kaže zašto. Prva snimka treba cijelu veličinu podataka, sljedeće (uz tvrde poveznice) 10 %.
+     */
+    @Test
+    void notEnoughDiskSpaceFailsBeforeTouchingTheService() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of("echo pre >> \"$SHIM_LOG\""),
+                List.of("echo post >> \"$SHIM_LOG\"")));
+        Files.write(base.resolve("web/_data/files/big.bin"), new byte[2 * 1024 * 1024]);
+        String tight = String.valueOf(1024 * 1024 + 1024); // 1 GiB + 1 MiB
+        assertEquals(1, run(script, Map.of("FAKE_AVAIL_KB", tight)));
+        JsonNode last = last();
+        assertEquals("failed", last.get("status").asText());
+        assertTrue(last.get("error").asText().startsWith("nema dovoljno mjesta na disku"), last.toString());
+        String calls = Files.exists(log) ? Files.readString(log) : "";
+        assertFalse(calls.contains(" stop") || calls.contains("pre\n") || calls.contains("post\n")
+                || calls.contains("rsync "), calls);
+        assertTrue(snapshots().isEmpty());
+
+        assertEquals(0, run(script, Map.of()));
+        Thread.sleep(1100);
+        Files.deleteIfExists(log);
+        assertEquals(0, run(script, Map.of("FAKE_AVAIL_KB", tight)), "uz prethodnu snimku treba 10 %");
+        assertEquals("ok", last().get("status").asText());
+    }
+
+    /**
+     * full-stop u dva prolaza: vruća predkopija dok servis radi, pa zaustavljanje, kopija razlika i pokretanje.
+     * Datoteka izmijenjena nakon predkopije s istom veličinom i istim mtimeom (gruba granularnost vremena) ipak
+     * završi u snimci s novim sadržajem.
+     */
+    @Test
+    void fullStopPresyncsHotThenCopiesDeltaWhileStopped() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("full-stop", null, List.of(), List.of()));
+        Path db = base.resolve("web/_data/db/PG_VERSION");
+        Files.writeString(db, "A\n");
+        Files.setLastModifiedTime(db, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().plusSeconds(5).truncatedTo(java.time.temporal.ChronoUnit.SECONDS)));
+        assertEquals(0, run(script, Map.of("MUTATE_FILE", db.toString())));
+        String calls = Files.readString(log);
+        List<String> lines = calls.lines().toList();
+        int presync = indexOf(lines, l -> l.startsWith("rsync ") && l.contains("/_data/ "));
+        int stop = indexOf(lines, l -> l.endsWith("--project-name web stop"));
+        int delta = indexOf(lines.subList(stop + 1, lines.size()), l -> l.startsWith("rsync ")) + stop + 1;
+        int start = indexOf(lines, l -> l.contains("--project-name web start "));
+        assertTrue(presync >= 0 && presync < stop && stop < delta && delta < start, calls);
+        assertTrue(lines.get(delta).contains("--delete"), lines.get(delta));
+        Path snap = snapshots().getFirst();
+        assertEquals("B\n", Files.readString(snap.resolve("data/db/PG_VERSION")));
+        assertEquals("ok", last().get("status").asText());
+    }
+
+    /** app-stop: predkopija datoteka dok aplikacija radi; dumpovi i kopija razlika dok je zaustavljena. */
+    @Test
+    void appStopPresyncsFilesBeforeStoppingApps() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of()));
+        List<String> lines = Files.readString(log).lines().toList();
+        int presync = indexOf(lines, l -> l.startsWith("rsync ") && l.contains("/_data/files/ "));
+        int stop = indexOf(lines, l -> l.endsWith("stop app worker"));
+        int dump = indexOf(lines, l -> l.contains("pg_dump -Fc"));
+        int delta = indexOf(lines.subList(stop + 1, lines.size()), l -> l.startsWith("rsync ")) + stop + 1;
+        int start = indexOf(lines, l -> l.endsWith("start app worker"));
+        assertTrue(presync >= 0 && presync < stop && stop < dump && dump < delta && delta < start, lines.toString());
+        assertTrue(lines.get(delta).contains("/_data/files/ ") && lines.get(delta).contains("--delete"),
+                lines.get(delta));
+    }
+
+    private static int indexOf(List<String> lines, java.util.function.Predicate<String> p) {
+        for (int i = 0; i < lines.size(); i++) {
+            if (p.test(lines.get(i))) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** Komentar na kraju hooka ne smije progutati zagradu koja ga zatvara (skripta se inače ne može ni parsirati). */

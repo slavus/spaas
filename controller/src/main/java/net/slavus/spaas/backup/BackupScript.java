@@ -63,6 +63,7 @@ public final class BackupScript {
                         FAIL_REASON=""
                         STOPPED=()
                         RECOVERED=""
+                        PREV=""
                         POST_DONE=0
                         SNAP_CREATED=0
                         COMPLETE=0
@@ -93,6 +94,32 @@ public final class BackupScript {
                           fi
                           printf '%s\\n' "${STOPPED[@]}" > "$SVC_DIR/.stopped.tmp"
                           mv -f "$SVC_DIR/.stopped.tmp" "$STOPPED_FILE"
+                        }
+
+                        # snap_rsync <izvor/> <putanja u data/, '' za cijeli data/> [rsync opcije...]
+                        # Nepromijenjene datoteke postaju tvrde poveznice na prethodnu potpunu snimku ($PREV).
+                        # rsync izmijenjenu datoteku piše kao novu i preimenuje je, pa se starija
+                        # snimka ne mijenja (zato ovdje nikad opcija za pisanje na mjestu).
+                        snap_rsync() {
+                          local src="$1" rel="$2" link=()
+                          shift 2
+                          if [ -n "$PREV" ] && [ -d "$PREV/data/$rel" ]; then
+                            link=("--link-dest=$PREV/data/$rel")
+                          fi
+                          mkdir -p "$SNAP/data/$rel"
+                          rsync -a --delete "${link[@]}" "$@" "$src" "$SNAP/data/$rel"
+                        }
+
+                        # dir_kb <direktorij>...: zbroj du -sk postojećih direktorija u KiB
+                        dir_kb() {
+                          local total=0 d kb
+                          for d in "$@"; do
+                            if [ -d "$d" ]; then
+                              kb="$(du -sk -- "$d" 2>/dev/null | cut -f1)" || true
+                              total=$(( total + ${kb:-0} ))
+                            fi
+                          done
+                          echo "$total"
                         }
 
                         """);
@@ -186,6 +213,13 @@ public final class BackupScript {
                 .append("  rm -f -- \"$STOPPED_FILE\"\n")
                 .append("fi\n");
         sb.append("""
+                # najnovija potpuna snimka (s manifestom): izvor tvrdih poveznica za nepromijenjene datoteke
+                for d in "$SVC_DIR"/*/; do
+                  d="${d%/}"
+                  if [[ "${d##*/}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [ -f "$d/manifest.json" ]; then
+                    PREV="$d"
+                  fi
+                done
                 trap on_exit EXIT
                 trap 'exit 130' INT
                 trap 'exit 143' TERM

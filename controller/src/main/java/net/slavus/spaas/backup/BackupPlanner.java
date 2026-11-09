@@ -76,10 +76,20 @@ public final class BackupPlanner {
         return b.mode();
     }
 
+    /**
+     * Koraci načina. Najprije provjera slobodnog mjesta (prije hookova i zaustavljanja). Kad se kontejneri
+     * zaustavljaju, datoteke se kopiraju u dva prolaza: vruća predkopija dok servis radi, a nakon zaustavljanja
+     * samo razlike ({@code rsync --delete}), pa je servis zaustavljen kraće. Dumpovi baza su nepromijenjeni.
+     */
     private static List<BackupStep> steps(String mode, Ctx x) {
-        List<BackupStep> s = new ArrayList<>(x.preHooks());
+        List<BackupStep> s = new ArrayList<>();
+        s.add(spaceStep(mode, x));
+        s.addAll(x.preHooks());
         s.add(configStep(x));
         if (mode.equals(FULL_STOP)) {
+            String data = x.svcDir + "/_data/";
+            s.add(new BackupStep("presync", "Vruća predkopija cijelog _data (servis još radi)",
+                    presyncShell(Map.of(data, new Copy("", List.of())))));
             s.add(new BackupStep("stop", "Zaustavljanje cijelog servisa",
                     runningPrefix(x)
                             + "while IFS= read -r c; do\n"
@@ -89,15 +99,20 @@ public final class BackupPlanner {
                             + "done <<<\"$running\"\n"
                             + "remember_stopped\n"
                             + x.cmd + " stop"));
-            String data = x.svcDir + "/_data/";
-            s.add(new BackupStep("copy", "Hladna kopija cijelog _data",
-                    "if [ -d " + quote(data) + " ]; then\n  rsync -a " + quote(data) + " \"$SNAP\"/data/\nfi"));
+            s.add(new BackupStep("copy", "Hladna kopija cijelog _data (razlike od predkopije)",
+                    "if [ -d " + quote(data) + " ]; then\n  snap_rsync " + quote(data) + " ''\nfi"));
             s.add(new BackupStep("start", "Pokretanje kontejnera koji su radili", startShell(x)));
         } else {
             List<String> apps = mode.equals(APP_STOP)
                     ? x.containers.stream().filter(k -> !x.strategy(k).isDatabase()).toList()
                     : List.of();
             String quoted = apps.stream().map(ComposeCmd::quote).collect(Collectors.joining(" "));
+            if (!apps.isEmpty() && !x.fileDirs().isEmpty()) {
+                Map<String, Copy> copies = new LinkedHashMap<>();
+                x.fileDirs().forEach((d, ex) -> copies.put(x.svcDir + "/_data/" + d + "/", new Copy(d + "/", ex)));
+                s.add(new BackupStep("presync", "Vruća predkopija datoteka (aplikacija još radi)",
+                        presyncShell(copies)));
+            }
             if (!apps.isEmpty()) {
                 s.add(new BackupStep("stop", "Zaustavljanje aplikacijskih kontejnera: " + String.join(", ", apps),
                         runningPrefix(x)
@@ -252,13 +267,78 @@ public final class BackupPlanner {
     }
 
     private static BackupStep copyStep(String dir, List<String> excludes, Ctx x) {
-        StringBuilder sb = new StringBuilder("rsync -a --delete");
-        for (String e : excludes) {
+        return new BackupStep("copy", "Kopija _data/" + dir,
+                snapRsync(x.svcDir + "/_data/" + dir + "/", new Copy(dir + "/", excludes)));
+    }
+
+    /** Odredište {@code rel} u {@code $SNAP/data/} ({@code ""} je cijeli {@code data/}) i rsync isključenja. */
+    private record Copy(String rel, List<String> excludes) {}
+
+    /** {@code snap_rsync} iz skripte ({@link BackupScript}): rsync s tvrdim poveznicama na prethodnu snimku. */
+    private static String snapRsync(String src, Copy c) {
+        StringBuilder sb = new StringBuilder("snap_rsync ").append(quote(src)).append(' ')
+                .append(c.rel().isEmpty() ? "''" : quote(c.rel()));
+        for (String e : c.excludes()) {
             sb.append(' ').append(quote("--exclude=" + e));
         }
-        sb.append(' ').append(quote(x.svcDir + "/_data/" + dir + "/")).append(" \"$SNAP\"/data/")
-                .append(quote(dir + "/"));
-        return new BackupStep("copy", "Kopija _data/" + dir, sb.toString());
+        return sb.toString();
+    }
+
+    /**
+     * Vruća predkopija u novu snimku. Datoteke čiji je mtime od (približno) početka predkopije se iz nje brišu, pa ih
+     * prolaz nakon zaustavljanja kopira ponovno: izmjena nakon predkopije uz istu veličinu i mtime unutar grube
+     * granularnosti vremena datoteka bila bi inače skrivena od rsyncove brze provjere (veličina + mtime).
+     */
+    private static String presyncShell(Map<String, Copy> copies) {
+        StringBuilder sb = new StringBuilder("PRESYNC_START=\"$(date +%s)\"\n");
+        copies.forEach((src, c) -> sb.append("if [ -d ").append(quote(src)).append(" ]; then\n  ")
+                .append(snapRsync(src, c)).append("\nfi\n"));
+        sb.append("find \"$SNAP\"/data -type f -newermt \"@$(( PRESYNC_START - 2 ))\" -delete");
+        return sb.toString();
+    }
+
+    /** Rezerva povrh procjene: 1 GiB (u KiB). */
+    static final long SPACE_MARGIN_KB = 1024L * 1024;
+
+    /**
+     * Provjera slobodnog mjesta prije ičega (hookovi, zaustavljanje). Procjena je namjerno jednostavna: datoteke koje
+     * se kopiraju ({@code du}) cijele za prvu snimku, a 10 % uz prethodnu potpunu snimku (nepromijenjene datoteke su
+     * tvrde poveznice); dumpovi baza najviše koliko su veliki njihovi direktoriji podataka; plus 1 GiB. Premalo mjesta:
+     * {@code last.json} s {@code failed} i razlogom, bez zaustavljanja ičega i bez hookova.
+     */
+    private static BackupStep spaceStep(String mode, Ctx x) {
+        Set<String> copied = new LinkedHashSet<>();
+        Set<String> dumped = new LinkedHashSet<>();
+        if (mode.equals(FULL_STOP)) {
+            copied.add(x.svcDir + "/_data");
+        } else {
+            x.fileDirs().keySet().forEach(d -> copied.add(x.svcDir + "/_data/" + d));
+            for (String k : x.containers) {
+                Strategy st = x.strategy(k);
+                if (st == Strategy.POSTGRES || st == Strategy.MARIADB || st == Strategy.REDIS) {
+                    x.dataDirs(k).forEach(d -> dumped.add(x.svcDir + "/_data/" + d));
+                }
+            }
+            dumped.removeAll(copied);
+        }
+        String shell = "copy_kb=\"$(dir_kb" + args(copied) + ")\"\n"
+                + "if [ -n \"$PREV\" ]; then\n"
+                + "  copy_kb=$(( copy_kb / 10 ))\n"
+                + "fi\n"
+                + "dump_kb=\"$(dir_kb" + args(dumped) + ")\"\n"
+                + "need_kb=$(( copy_kb + dump_kb + " + SPACE_MARGIN_KB + " ))\n"
+                + "avail_kb=\"$(df -Pk -- \"$SVC_DIR\" | awk 'NR == 2 {print $4}')\"\n"
+                + "if [ \"$avail_kb\" -lt \"$need_kb\" ]; then\n"
+                + "  FAIL_REASON=\"nema dovoljno mjesta na disku za snimku: slobodno $(( avail_kb / 1024 )) MiB u"
+                + " $SVC_DIR, potrebno barem $(( need_kb / 1024 )) MiB\"\n"
+                + "  POST_DONE=1 # pre hookovi se još nisu izveli, pa ni post hookovi\n"
+                + "  exit 1\n"
+                + "fi";
+        return new BackupStep("space", "Provjera slobodnog mjesta za snimku", shell);
+    }
+
+    private static String args(Set<String> dirs) {
+        return dirs.stream().map(d -> " " + quote(d)).collect(Collectors.joining());
     }
 
     private static BackupStep manifestStep(Ctx x) {

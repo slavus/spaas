@@ -103,14 +103,20 @@ class BackupPlannerTest {
         assertEquals(C + " exec -T db sh -c 'pg_dumpall --globals-only -U \"$POSTGRES_USER\"' > \"$SNAP\"/db/db-globals.sql",
                 dumps.get(1));
         List<String> copies = ofKind(p, "copy").stream().map(BackupStep::shell).toList();
-        assertEquals(List.of("rsync -a --delete /services/web/_data/files/ \"$SNAP\"/data/files/"), copies);
+        assertEquals(List.of("snap_rsync /services/web/_data/files/ files/"), copies);
         assertTrue(ofKind(p, "stop").isEmpty());
         assertTrue(ofKind(p, "start").isEmpty());
+        assertTrue(ofKind(p, "presync").isEmpty(), "online: jedan prolaz dok servis radi");
         assertTrue(p.snapshotTree().containsAll(List.of("manifest.json", "config/compose.yml", "config/app.yml",
                 "config/env.age", "db/db-*.dump", "db/db-globals.sql", "data/files/")));
         assertFalse(p.snapshotTree().contains("data/db/"));
-        assertEquals(List.of("config", "dump", "copy", "manifest", "prune", "offsite"),
+        assertEquals(List.of("space", "config", "dump", "copy", "manifest", "prune", "offsite"),
                 p.steps().stream().map(BackupStep::kind).distinct().toList());
+        // procjena mjesta: kopirani direktoriji datoteka i direktoriji baza (za dumpove), plus 1 GiB
+        String space = ofKind(p, "space").getFirst().shell();
+        assertTrue(space.contains("copy_kb=\"$(dir_kb /services/web/_data/files)\""), space);
+        assertTrue(space.contains("dump_kb=\"$(dir_kb /services/web/_data/db)\""), space);
+        assertTrue(space.contains("need_kb=$(( copy_kb + dump_kb + 1048576 ))"), space);
         assertEquals(1, ofKind(p, "manifest").size());
         assertTrue(ofKind(p, "manifest").getFirst().shell().contains("\"db\":\"postgres\""));
     }
@@ -125,11 +131,14 @@ class BackupPlannerTest {
         assertTrue(stop.contains("for c in app worker; do"), stop);
         assertTrue(stop.contains(C + " stop \"${STOPPED[@]}\""), stop);
         assertFalse(stop.contains(" db"), stop);
+        int presync = indexOfKind(p, "presync");
         int stopI = indexOfKind(p, "stop");
         int dump = indexOfKind(p, "dump");
         int copy = indexOfKind(p, "copy");
         int start = indexOfKind(p, "start");
-        assertTrue(stopI < dump && dump < copy && copy < start, p.steps().toString());
+        assertTrue(presync >= 0 && presync < stopI && stopI < dump && dump < copy && copy < start,
+                p.steps().toString());
+        assertTrue(ofKind(p, "presync").getFirst().shell().contains("snap_rsync /services/web/_data/files/ files/"));
         assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start \"${STOPPED[@]}\""));
     }
 
@@ -142,8 +151,16 @@ class BackupPlannerTest {
         assertTrue(ofKind(p, "dump").isEmpty());
         List<BackupStep> copies = ofKind(p, "copy");
         assertEquals(1, copies.size());
-        assertTrue(copies.getFirst().shell().contains("rsync -a /services/web/_data/ \"$SNAP\"/data/"));
+        assertTrue(copies.getFirst().shell().contains("snap_rsync /services/web/_data/ ''"));
+        String presync = ofKind(p, "presync").getFirst().shell();
+        assertTrue(presync.contains("snap_rsync /services/web/_data/ ''"), presync);
+        assertTrue(presync.endsWith("find \"$SNAP\"/data -type f -newermt \"@$(( PRESYNC_START - 2 ))\" -delete"),
+                presync);
+        assertTrue(indexOfKind(p, "presync") < indexOfKind(p, "stop"));
         assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start \"${STOPPED[@]}\""));
+        String space = ofKind(p, "space").getFirst().shell();
+        assertTrue(space.contains("copy_kb=\"$(dir_kb /services/web/_data)\""), space);
+        assertTrue(space.contains("dump_kb=\"$(dir_kb)\""), space);
         assertTrue(p.snapshotTree().containsAll(List.of("data/db/", "data/files/")));
     }
 
@@ -160,8 +177,9 @@ class BackupPlannerTest {
                 "(cd /services/web && docker compose exec -T app php occ maintenance:mode --off\n)"), hooks);
         assertEquals(List.of("(cd /services/web && docker compose exec -T app php occ maintenance:mode --off\n)"),
                 p.postHooks().stream().map(BackupStep::shell).toList());
-        // pre hookovi idu prije svega, post nakon starta, a prije manifesta
-        assertEquals(0, indexOfKind(p, "hook"));
+        // pre hookovi idu prije svega osim provjere mjesta, post nakon starta, a prije manifesta
+        assertEquals(0, indexOfKind(p, "space"));
+        assertEquals(1, indexOfKind(p, "hook"));
         assertTrue(p.steps().indexOf(p.postHooks().getFirst()) < indexOfKind(p, "manifest"));
     }
 
@@ -296,7 +314,7 @@ class BackupPlannerTest {
                 + " sqlite3 /d/kuma.db \".backup '/d/.spaas-backup.sqlite3'\""), dump);
         assertTrue(dump.contains("mv /srv/web/_data/kuma/.spaas-backup.sqlite3 \"$SNAP\"/db/kuma.sqlite3"), dump);
         String copy = ofKind(p, "copy").getFirst().shell();
-        assertTrue(copy.startsWith("rsync -a --delete --exclude=/kuma.db"), copy);
+        assertTrue(copy.startsWith("snap_rsync /srv/web/_data/kuma/ kuma/ --exclude=/kuma.db"), copy);
         assertTrue(p.snapshotTree().contains("db/kuma.sqlite3"));
     }
 
