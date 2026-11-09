@@ -623,6 +623,8 @@ export interface CatalogEntry {
 	updateAvailable: boolean;
 	/** datoteke u repou izmijenjene nakon vendoranja */
 	modified: boolean;
+	/** vendoran iz istog url/ref, ali iz drugog commita (tag je ponovno pinan) */
+	commitMismatch: boolean;
 	/** u repou je istoimeni vlastiti predložak (ne prepisuje se) */
 	localTemplate: boolean;
 	/** zašto se unos ne može koristiti */
@@ -633,11 +635,14 @@ export interface CatalogSourceView {
 	name: string;
 	url: string;
 	ref: string;
-	/** null dok katalog nije dohvaćen za ovaj url/ref */
+	/** sidro povjerenja iz cluster.yml; null dok tag nije prvi put dohvaćen */
+	pinnedCommit: string | null;
+	/** dohvaćeni commit; null dok katalog nije dohvaćen za ovaj url/ref/pin */
 	commit: string | null;
 	fetchedAt: string | null;
 	error: string | null;
-	warning: string | null;
+	/** tag se pomaknuo na ovaj commit; prihvaća se izričito (pinCatalog) */
+	movedTo: string | null;
 	entries: CatalogEntry[];
 }
 
@@ -649,7 +654,20 @@ export interface CatalogDiff {
 	status: string;
 	/** HEAD repoa za potvrdu (expectedHead) */
 	head: string;
+	/** commit kataloga za potvrdu (expectedCatalogCommit) */
+	catalogCommit: string;
+	/** sha256 datoteka kataloga koje će biti vendorane */
+	sha256: Record<string, string>;
+	/** predložak je sada iz ovog drugog kataloga: zamjena traži izričitu potvrdu */
+	replacesCatalog: string | null;
 	diff: string;
+}
+
+export interface VendorRequest {
+	allowDraft: boolean;
+	expectedHead: string;
+	expectedCatalogCommit: string;
+	replaceCatalog: boolean;
 }
 
 export interface Violation {
@@ -906,12 +924,15 @@ export const api = {
 	putCatalogSource: (name: string, url: string, ref: string) =>
 		request<{ commit: string }>('PUT', `/api/templates/catalogs/${enc(name)}`, { url, ref }),
 	removeCatalogSource: (name: string) => request<{ commit: string }>('DELETE', `/api/templates/catalogs/${enc(name)}`),
-	/** dohvat s interneta; greška je uz izvor u odgovoru */
-	refreshCatalogs: () => request<CatalogSourceView[]>('POST', '/api/templates/catalogs/refresh'),
-	refreshCatalog: (name: string) => request<CatalogSourceView>('POST', `/api/templates/catalogs/${enc(name)}/refresh`),
+	/** dohvat s interneta kao posao; greška je uz izvor u popisu; 409 CATALOG_BUSY dok dohvat traje */
+	refreshCatalogs: () => request<JobRef>('POST', '/api/templates/catalogs/refresh'),
+	refreshCatalog: (name: string) => request<JobRef>('POST', `/api/templates/catalogs/${enc(name)}/refresh`),
+	/** izričito prihvaća novi commit pomaknutog taga (commit cluster.yml) */
+	pinCatalog: (name: string, commit: string) =>
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/pin`, { commit }),
 	catalogDiff: (name: string, id: string) =>
 		request<CatalogDiff>('GET', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/diff`),
-	/** vendoranje u templates/<id>/ (i nadogradnja); expectedHead je potvrda iz diffa */
-	vendorCatalogTemplate: (name: string, id: string, req: { allowDraft: boolean; expectedHead: string }) =>
+	/** vendoranje u templates/<id>/ (i nadogradnja); HEAD i commit kataloga iz diffa su potvrda */
+	vendorCatalogTemplate: (name: string, id: string, req: VendorRequest) =>
 		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req)
 };

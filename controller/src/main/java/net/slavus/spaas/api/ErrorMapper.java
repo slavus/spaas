@@ -10,6 +10,7 @@ import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.node.NodeBusyException;
+import net.slavus.spaas.templates.CatalogConflictException;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
@@ -35,6 +36,12 @@ public class ErrorMapper {
     public Response nodeBusy(NodeBusyException e) {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "NODE_BUSY", "error", e.getMessage(),
                 "node", e.node(), "holder", e.holder()));
+    }
+
+    /** Katalog predložaka: osvježavanje u tijeku ili promijenjen od pregleda; 409 {@code {code, error}}. */
+    @ServerExceptionMapper
+    public Response catalogConflict(CatalogConflictException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", e.code(), "error", e.getMessage()));
     }
 
     @ServerExceptionMapper

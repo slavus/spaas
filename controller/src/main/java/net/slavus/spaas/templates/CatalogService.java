@@ -1,6 +1,7 @@
 package net.slavus.spaas.templates;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -14,12 +15,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +32,11 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.CommitPush;
@@ -38,11 +46,13 @@ import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceName;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.TransportCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
@@ -55,6 +65,7 @@ import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectLoader;
+import org.eclipse.jgit.lib.ProgressMonitor;
 import org.eclipse.jgit.lib.Ref;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
@@ -77,9 +88,13 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  *
  * <p>Dohvat: zaseban read-only bare klon po katalogu u {@code <state>/catalogs/<ime>}, plitko ({@code depth 1}) i
  * samo pinani ref ({@code refs/tags/<ref>} ili commit) u {@code refs/spaas/pinned}, bez vjerodajnica i samo preko
- * HTTPS-a. Dohvat ide u privremeni direktorij; tek kad prođe provjere (veličina, {@code index.yml}) zamjenjuje
- * prethodni, pa neuspjeh ostavlja zadnji ispravan katalog. Datoteke se čitaju izravno iz git objekata (nema radne
- * kopije, symlinkova ni submodula na disku).
+ * HTTPS-a. Prijenos prekida {@link FetchGuard} (rok i veličina). Dohvat ide u privremeni direktorij; tek kad prođe
+ * provjere (pin, veličina, {@code index.yml}) zamjenjuje prethodni, pa neuspjeh ostavlja zadnji ispravan katalog.
+ * Datoteke se čitaju izravno iz git objekata (nema radne kopije, symlinkova ni submodula na disku).
+ *
+ * <p>Sidro povjerenja je pinani commit u {@code cluster.yml} ({@code catalogs[].commit}): prvi uspješan dohvat taga
+ * ga zapisuje (commit uz audit), a tag koji se poslije pomakne je greška dok admin izričito ne prihvati novi commit
+ * ({@link #repin}).
  *
  * <p>Katalog sam ne daje predloške čarobnjaku: predložak se mora vendorati u repo klastera
  * ({@code templates/<id>/} + {@code .source.yml}) izričitim pozivom {@link #vendor}, commitom uz audit. Servis tako
@@ -90,10 +105,18 @@ public class CatalogService {
 
     static final String AUDIT_SOURCE = "katalog izvor promijenjen";
     static final String AUDIT_SOURCE_REMOVED = "katalog izvor uklonjen";
+    static final String AUDIT_PIN = "katalog pinan";
+    static final String AUDIT_REPIN = "katalog ponovno pinan";
     static final String AUDIT_VENDOR = "predložak iz kataloga";
     static final String PINNED_REF = "refs/spaas/pinned";
     static final int MAX_SOURCES = 10;
+    /** Rok za pojedinu mrežnu operaciju JGit-a (spajanje, čitanje). */
     static final int TIMEOUT_SECONDS = 60;
+    /** Ukupni rok prijenosa (sat), neovisno o tome koliko sporo poslužitelj šalje. */
+    static final Duration FETCH_DEADLINE = Duration.ofSeconds(120);
+    /** Koliko zahtjev čeka da drugi dohvat završi prije 409. */
+    static final long BUSY_WAIT_MS = 500;
+    static final String FETCH_PREFIX = ".fetch-";
     private static final String CFG = "spaas";
 
     /** Granice protiv zloupotrebe: veličina dohvaćenog repoa, pojedine datoteke predloška i broj unosa. */
@@ -103,26 +126,35 @@ public class CatalogService {
 
     /**
      * Unos kataloga za GUI. {@code installedVersion}/{@code installedFrom} iz {@code .source.yml} u repou;
-     * {@code updateAvailable}: predložak je vendoran iz ovog kataloga, a datoteke u repou razlikuju se od kataloga;
-     * {@code modified}: datoteke u repou izmijenjene su nakon vendoranja; {@code localTemplate}: u repou je istoimeni
+     * {@code updateAvailable}: vendoran iz ovog kataloga, a katalog ima drugu verziju ili druge datoteke od
+     * vendoranih; {@code modified}: datoteke u repou izmijenjene su nakon vendoranja; {@code commitMismatch}: vendoran
+     * iz istog url/ref, ali iz drugog commita (tag je ponovno pinan); {@code localTemplate}: u repou je istoimeni
      * predložak koji nije iz kataloga (ne prepisuje se); {@code error}: zašto se unos ne može koristiti.
      */
     public record EntryView(String id, String version, String status, String name, String description,
             boolean builtin, String installedVersion, String installedFrom, boolean updateAvailable, boolean modified,
-            boolean localTemplate, String error) {}
+            boolean commitMismatch, boolean localTemplate, String error) {}
 
-    /** Izvor i stanje lokalne kopije; {@code commit} je null dok katalog nije uspješno dohvaćen za ovaj url/ref. */
-    public record SourceView(String name, String url, String ref, String commit, String fetchedAt, String error,
-            String warning, List<EntryView> entries) {}
+    /**
+     * Izvor i stanje lokalne kopije. {@code pinnedCommit} je sidro iz {@code cluster.yml} (null dok tag nije prvi put
+     * dohvaćen); {@code commit} je dohvaćeni commit (null dok katalog nije dohvaćen za ovaj url/ref/pin);
+     * {@code movedTo} je commit na koji tag sada pokazuje kad se pomaknuo (prihvaća se s {@link #repin}).
+     */
+    public record SourceView(String name, String url, String ref, String pinnedCommit, String commit,
+            String fetchedAt, String error, String movedTo, List<EntryView> entries) {}
 
-    /** Diff predloška u repou prema katalogu; {@code head} se šalje natrag kao potvrda ({@code expectedHead}). */
+    /**
+     * Diff predloška u repou prema katalogu. Potvrda vendoranja šalje natrag {@code head} ({@code expectedHead}) i
+     * {@code catalogCommit}; {@code sha256} su datoteke kataloga koje će biti vendorane; {@code replacesCatalog} je
+     * katalog iz kojeg je predložak sada (traži izričitu zamjenu).
+     */
     public record Diff(String catalog, String id, String installedVersion, String version, String status,
-            String head, String diff) {}
+            String head, String catalogCommit, Map<String, String> sha256, String replacesCatalog, String diff) {}
 
     /** Učitan unos: datoteke iz kataloga i predložak, ili greška. */
     private record Loaded(CatalogIndex.Entry entry, Map<String, byte[]> files, Template template, String error) {}
 
-    private record Snapshot(String commit, String fetchedAt, String warning, List<Loaded> entries, String error) {}
+    private record Snapshot(String commit, String fetchedAt, List<Loaded> entries, String error) {}
 
     private static final class FetchException extends Exception {
         FetchException(String message) {
@@ -148,105 +180,274 @@ public class CatalogService {
         }
     };
 
+    /**
+     * Prekida prijenos (JGit pita {@link #isCancelled} tijekom primanja paketa) kad prođe ukupni rok ili kad
+     * privremeni direktorij dohvata (uključujući paket koji upravo stiže) premaši najveću veličinu kataloga.
+     */
+    static final class FetchGuard implements ProgressMonitor {
+        private final Path dir;
+        private final long maxBytes;
+        private final Duration deadline;
+        private final LongSupplier nanoClock;
+        private final long start;
+        private volatile String reason;
+
+        FetchGuard(Path dir, long maxBytes, Duration deadline, LongSupplier nanoClock) {
+            this.dir = dir;
+            this.maxBytes = maxBytes;
+            this.deadline = deadline;
+            this.nanoClock = nanoClock;
+            this.start = nanoClock.getAsLong();
+        }
+
+        String reason() {
+            return reason;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            if (reason != null) {
+                return true;
+            }
+            if (nanoClock.getAsLong() - start > deadline.toNanos()) {
+                reason = "dohvat traje predugo (više od " + deadline.toSeconds() + " s)";
+            } else {
+                long size = dirSizeQuiet(dir);
+                if (size > maxBytes) {
+                    reason = "katalog je prevelik (više od " + maxBytes + " B)";
+                }
+            }
+            return reason != null;
+        }
+
+        @Override
+        public void start(int totalTasks) {}
+
+        @Override
+        public void beginTask(String title, int totalWork) {}
+
+        @Override
+        public void update(int completed) {}
+
+        @Override
+        public void endTask() {}
+
+        @Override
+        public void showDuration(boolean enabled) {}
+    }
+
     private final GitStore git;
     private final Audit audit;
+    private final JobService jobs;
     private final Path root;
     private final Limits limits;
     private final boolean allowFileUrlsForTests;
     private final Map<String, String> refreshErrors = new ConcurrentHashMap<>();
+    private final Map<String, String> movedTo = new ConcurrentHashMap<>();
     /** Zamjena i čitanje lokalnih kopija. */
     private final Object dirLock = new Object();
-    /** Jedan dohvat odjednom (mrežni dio je izvan {@link #dirLock}, da čitanje ne čeka mrežu). */
-    private final Object fetchLock = new Object();
+    /** Jedan dohvat (ili uklanjanje izvora) odjednom; drugi zahtjev dobiva 409 umjesto da čeka mrežu. */
+    private final ReentrantLock fetchLock = new ReentrantLock();
 
     @Inject
-    public CatalogService(GitStore git, Audit audit, @ConfigProperty(name = "spaas.state-dir") String stateDir) {
-        this(git, audit, Path.of(stateDir), Limits.DEFAULT, false);
+    public CatalogService(GitStore git, Audit audit, JobService jobs,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
+        this(git, audit, jobs, Path.of(stateDir), Limits.DEFAULT, false);
     }
 
     /**
      * @param allowFileUrlsForTests testna kuka: dopušta {@code file:} izvore (lokalni git repo, bez mreže). Bean iz
      *                              CDI-ja je uvijek nema.
      */
-    CatalogService(GitStore git, Audit audit, Path stateDir, Limits limits, boolean allowFileUrlsForTests) {
+    CatalogService(GitStore git, Audit audit, JobService jobs, Path stateDir, Limits limits,
+            boolean allowFileUrlsForTests) {
         this.git = git;
         this.audit = audit;
+        this.jobs = jobs;
         this.root = stateDir.resolve("catalogs");
         this.limits = limits;
         this.allowFileUrlsForTests = allowFileUrlsForTests;
+        removeLeftovers();
+    }
+
+    /** Privremeni direktoriji dohvata prekinutog gašenjem kontrolera. */
+    private void removeLeftovers() {
+        if (!Files.isDirectory(root)) {
+            return;
+        }
+        try (Stream<Path> s = Files.list(root)) {
+            for (Path p : s.filter(p -> p.getFileName().toString().startsWith(FETCH_PREFIX)).toList()) {
+                deleteTree(p);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     // --- izvori ---
 
     public List<SourceView> list() {
         ClusterConfig cluster = cluster();
+        List<CatalogSource> sources = cluster.catalogs();
+        Map<String, Integer> names = new HashMap<>();
+        for (CatalogSource s : sources) {
+            if (s.name() != null) names.merge(s.name(), 1, Integer::sum);
+        }
         List<SourceView> out = new ArrayList<>();
-        for (CatalogSource s : cluster.catalogs()) {
-            out.add(view(s, cluster));
+        for (int i = 0; i < sources.size(); i++) {
+            CatalogSource s = sources.get(i);
+            String name = s.name() == null ? "#" + (i + 1) : s.name();
+            if (names.getOrDefault(s.name(), 0) > 1) {
+                out.add(new SourceView(name, s.url(), s.ref(), s.commit(), null, null,
+                        "Ime kataloga " + name + " je u cluster.yml dvaput", null, List.of()));
+            } else {
+                out.add(view(s, name, cluster));
+            }
         }
         return out;
     }
 
-    /** Dodaje ili mijenja izvor (po imenu); commit {@code cluster.yml} uz audit. @return hash commita */
+    /**
+     * Dodaje ili mijenja izvor (po imenu); commit {@code cluster.yml} uz audit. Promjena url-a ili refa briše pin
+     * (za commit ref pin je sam ref). Ostali unosi u {@code catalogs} ostaju doslovno kakvi jesu.
+     *
+     * @return hash commita
+     */
     public String putSource(CatalogSource requested, String author) {
-        CatalogSource s = CatalogSource.validate(requested, allowFileUrlsForTests);
-        return RepoLock.run(() -> {
-            git.fetchAndFastForward();
-            ClusterConfig cluster = cluster();
-            List<CatalogSource> sources = new ArrayList<>();
-            boolean replaced = false;
-            for (CatalogSource c : cluster.catalogs()) {
-                if (Objects.equals(c.name(), s.name())) {
-                    sources.add(s);
-                    replaced = true;
-                } else {
-                    if (c.url() != null && sameUrl(c.url(), s.url())) {
-                        throw CatalogSource.invalid("Katalog s adresom " + s.url() + " već postoji: " + c.name());
-                    }
-                    sources.add(c);
-                }
-            }
-            if (!replaced) {
-                if (sources.size() >= MAX_SOURCES) {
-                    throw CatalogSource.invalid("Najviše " + MAX_SOURCES + " kataloga");
-                }
-                sources.add(s);
-            }
-            String commit = writeSources(sources, "katalog: izvor " + s.name() + " (" + s.url() + "@" + s.ref() + ")",
-                    author);
-            audit.record(author, AUDIT_SOURCE, s.name() + " " + s.url() + "@" + s.ref());
-            return commit;
-        });
-    }
-
-    /** Uklanja izvor i njegovu lokalnu kopiju; vendorani predlošci ostaju u repou. @return hash commita */
-    public String removeSource(String name, String author) {
+        CatalogSource v = CatalogSource.validate(requested, allowFileUrlsForTests);
         String commit = RepoLock.run(() -> {
             git.fetchAndFastForward();
-            List<CatalogSource> sources = new ArrayList<>(cluster().catalogs());
-            if (!sources.removeIf(c -> Objects.equals(c.name(), name))) {
-                throw new NotFoundException("Nema kataloga " + name);
+            ObjectNode doc = clusterDoc();
+            ArrayNode arr = catalogsNode(doc);
+            int replace = -1;
+            CatalogSource s = v.withCommit(v.isCommit() ? v.ref() : null);
+            for (int i = 0; i < arr.size(); i++) {
+                CatalogSource c = CatalogSource.fromNode(arr.get(i));
+                if (Objects.equals(c.name(), v.name())) {
+                    if (replace < 0) {
+                        replace = i;
+                        if (Objects.equals(c.url(), v.url()) && Objects.equals(c.ref(), v.ref()) && c.commit() != null
+                                && !v.isCommit()) {
+                            s = v.withCommit(c.commit()); // isti izvor: pin ostaje
+                        }
+                    }
+                } else if (c.url() != null && sameUrl(c.url(), v.url())) {
+                    throw CatalogSource.invalid("Katalog s adresom " + v.url() + " već postoji: " + c.name());
+                }
             }
-            String c = writeSources(sources, "katalog: uklonjen izvor " + name, author);
-            audit.record(author, AUDIT_SOURCE_REMOVED, name);
+            if (replace >= 0) {
+                arr.set(replace, s.toNode());
+            } else {
+                if (arr.size() >= MAX_SOURCES) {
+                    throw CatalogSource.invalid("Najviše " + MAX_SOURCES + " kataloga");
+                }
+                arr.add(s.toNode());
+            }
+            doc.set("catalogs", arr);
+            String c = commitDoc(doc, "katalog: izvor " + v.name() + " (" + v.url() + "@" + v.ref() + ")", author);
+            audit.record(author, AUDIT_SOURCE, v.name() + " " + v.url() + "@" + v.ref());
             return c;
         });
-        refreshErrors.remove(name);
-        if (net.slavus.spaas.repo.ServiceName.isValid(name)) {
-            synchronized (dirLock) {
-                deleteTree(root.resolve(name));
-            }
-        }
+        refreshErrors.remove(v.name());
+        movedTo.remove(v.name());
         return commit;
     }
 
-    private String writeSources(List<CatalogSource> sources, String message, String author) {
-        ObjectNode doc = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
-        if (sources.isEmpty()) {
-            doc.remove("catalogs");
-        } else {
-            doc.set("catalogs", RepoYaml.read(RepoYaml.write(sources), JsonNode.class));
+    /** Uklanja izvor (sve unose tog imena) i njegovu lokalnu kopiju; vendorani predlošci ostaju. @return commit */
+    public String removeSource(String name, String author) {
+        lockFetch();
+        try {
+            String commit = RepoLock.run(() -> {
+                git.fetchAndFastForward();
+                ObjectNode doc = clusterDoc();
+                ArrayNode arr = catalogsNode(doc);
+                boolean removed = false;
+                for (int i = arr.size() - 1; i >= 0; i--) {
+                    if (Objects.equals(CatalogSource.fromNode(arr.get(i)).name(), name)) {
+                        arr.remove(i);
+                        removed = true;
+                    }
+                }
+                if (!removed) {
+                    throw new NotFoundException("Nema kataloga " + name);
+                }
+                if (arr.isEmpty()) {
+                    doc.remove("catalogs");
+                } else {
+                    doc.set("catalogs", arr);
+                }
+                String c = commitDoc(doc, "katalog: uklonjen izvor " + name, author);
+                audit.record(author, AUDIT_SOURCE_REMOVED, name);
+                return c;
+            });
+            refreshErrors.remove(name);
+            movedTo.remove(name);
+            if (ServiceName.isValid(name)) {
+                synchronized (dirLock) {
+                    deleteTree(root.resolve(name));
+                }
+            }
+            return commit;
+        } finally {
+            fetchLock.unlock();
         }
+    }
+
+    /**
+     * Izričito prihvaća novi commit taga (npr. nakon greške da se tag pomaknuo): zapisuje ga kao pin u
+     * {@code cluster.yml} commitom uz audit. Sadržaj se dohvaća sljedećim osvježavanjem.
+     *
+     * @return hash commita
+     */
+    public String repin(String name, String commit, String author) {
+        if (!CatalogSource.isCommitId(commit)) {
+            throw CatalogSource.invalid("Pin mora biti puni commit (40 heks znakova): " + commit);
+        }
+        CatalogSource s = validSource(name);
+        if (s.isCommit() && !s.ref().equals(commit)) {
+            throw CatalogSource.invalid("Izvor " + name + " je pinan na commit " + s.ref() + "; promijeni ref");
+        }
+        String c = RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            String r = writePin(name, s, commit, "katalog: ponovno pinan " + name + " " + s.ref() + " → "
+                    + commit.substring(0, 12), author);
+            if (r == null) {
+                throw new NotFoundException("Nema kataloga " + name);
+            }
+            audit.record(author, AUDIT_REPIN, name + " " + s.url() + "@" + s.ref() + " " + commit);
+            return r;
+        });
+        refreshErrors.remove(name);
+        movedTo.remove(name);
+        return c;
+    }
+
+    /** Postavlja pin unosa (ime, isti url i ref); null ako takvog unosa više nema. */
+    private String writePin(String name, CatalogSource s, String commit, String message, String author) {
+        ObjectNode doc = clusterDoc();
+        ArrayNode arr = catalogsNode(doc);
+        for (int i = 0; i < arr.size(); i++) {
+            CatalogSource c = CatalogSource.fromNode(arr.get(i));
+            if (Objects.equals(c.name(), name) && s.url().equals(c.url() == null ? null : c.url().strip())
+                    && s.ref().equals(c.ref() == null ? null : c.ref().strip()) && arr.get(i) instanceof ObjectNode o) {
+                o.put("commit", commit);
+                doc.set("catalogs", arr);
+                return commitDoc(doc, message, author);
+            }
+        }
+        return null;
+    }
+
+    private ObjectNode clusterDoc() {
+        return RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+    }
+
+    private static ArrayNode catalogsNode(ObjectNode doc) {
+        JsonNode n = doc.get("catalogs");
+        return n instanceof ArrayNode a ? a.deepCopy() : doc.arrayNode();
+    }
+
+    private String commitDoc(ObjectNode doc, String message, String author) {
         return CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), RepoYaml.write(doc)), Set.of(), message,
                 author);
     }
@@ -263,28 +464,104 @@ public class CatalogService {
 
     // --- dohvat ---
 
-    /** Dohvaća sve izvore redom; neuspjeh jednog ne zaustavlja ostale. */
-    public List<SourceView> refreshAll() {
-        for (CatalogSource s : cluster().catalogs()) {
-            refreshQuietly(s);
+    /**
+     * Osvježava jedan izvor ({@code name}) ili sve ({@code null}) kao posao, da zahtjev ne čeka mrežu. Posao ne uspije
+     * ako ijedan izvor ne uspije; greška je i uz izvor u {@link #list}.
+     *
+     * @throws CatalogConflictException CATALOG_BUSY kad dohvat već traje
+     */
+    public String refreshJob(String name, String user) {
+        List<String> names = name == null
+                ? cluster().catalogs().stream().map(CatalogSource::name).filter(Objects::nonNull).distinct().toList()
+                : List.of(source(name).name());
+        if (fetchLock.isLocked()) {
+            throw busy();
         }
-        return list();
+        return jobs.start("Osvježavanje kataloga " + (name == null ? "(svi)" : name), user, job -> {
+            List<String> failed = new ArrayList<>();
+            for (String n : names) {
+                SourceView v = refresh(n, user);
+                if (v.error() != null) {
+                    failed.add(n + ": " + v.error());
+                    job.log(n + ": " + v.error());
+                } else {
+                    job.log(n + ": dohvaćen " + v.commit());
+                }
+            }
+            if (!failed.isEmpty()) {
+                throw new IllegalStateException(String.join("; ", failed));
+            }
+        });
     }
 
     /** Dohvaća izvor (mreža); greška se ne baca nego prikazuje u {@link SourceView#error()}. */
-    public SourceView refresh(String name) {
-        CatalogSource s = source(name);
-        refreshQuietly(s);
-        return view(s, cluster());
+    public SourceView refresh(String name, String user) {
+        CatalogSource raw = source(name);
+        lockFetch();
+        try {
+            refreshQuietly(raw, user);
+        } finally {
+            fetchLock.unlock();
+        }
+        CatalogSource now = source(name); // s pinom koji je dohvat možda upravo zapisao
+        return view(now, now.name(), cluster());
     }
 
-    private void refreshQuietly(CatalogSource raw) {
+    private void lockFetch() {
+        try {
+            if (!fetchLock.tryLock(BUSY_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                throw busy();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw busy();
+        }
+    }
+
+    private static CatalogConflictException busy() {
+        return new CatalogConflictException("CATALOG_BUSY", "Osvježavanje kataloga je u tijeku; pokušaj kad završi");
+    }
+
+    /** Samo za testove: izvodi {@code body} dok druga nit drži bravu dohvata. */
+    <T> T whileFetching(Supplier<T> body) {
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            fetchLock.lock();
+            try {
+                locked.countDown();
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                fetchLock.unlock();
+            }
+        });
+        try {
+            locked.await();
+            return body.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        } finally {
+            release.countDown();
+            try {
+                holder.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private void refreshQuietly(CatalogSource raw, String user) {
         try {
             CatalogSource s = CatalogSource.validate(raw, allowFileUrlsForTests);
-            synchronized (fetchLock) {
-                fetch(s);
-            }
+            String commit = fetch(s);
             refreshErrors.remove(s.name());
+            movedTo.remove(s.name());
+            if (s.commit() == null) {
+                recordPin(s, commit, user);
+            }
         } catch (ValidationException e) {
             refreshErrors.put(raw.name(), message(e));
         } catch (FetchException e) {
@@ -295,41 +572,76 @@ public class CatalogService {
         }
     }
 
-    private void fetch(CatalogSource s) throws FetchException, GitAPIException, IOException {
+    /** Prvi uspješan dohvat taga: commit postaje pin u cluster.yml (commit uz audit). */
+    private void recordPin(CatalogSource s, String commit, String user) {
+        try {
+            RepoLock.run(() -> {
+                git.fetchAndFastForward();
+                String c = writePin(s.name(), s, commit, "katalog: pin " + s.name() + " " + s.ref() + " → "
+                        + commit.substring(0, 12), user);
+                if (c != null) {
+                    audit.record(user, AUDIT_PIN, s.name() + " " + s.url() + "@" + s.ref() + " " + commit);
+                }
+            });
+        } catch (RuntimeException e) {
+            refreshErrors.put(s.name(), "Katalog je dohvaćen, ali pin nije zapisan u cluster.yml: " + e.getMessage());
+        }
+    }
+
+    /** @return dohvaćeni commit */
+    private String fetch(CatalogSource s) throws FetchException, GitAPIException, IOException {
         Files.createDirectories(root);
-        Path tmp = Files.createTempDirectory(root, ".fetch-" + s.name() + "-");
+        Path tmp = Files.createTempDirectory(root, FETCH_PREFIX + s.name() + "-");
         try {
             String commit;
-            String warning = null;
             try (Repository r = new FileRepositoryBuilder().setGitDir(tmp.toFile()).setBare().build();
                     Git g = Git.wrap(r)) {
                 r.create(true);
                 StoredConfig cfg = r.getConfig();
-                // preusmjerenje bi moglo odvesti na drugi host ili s https na http
+                // lokalna konfiguracija nadjačava korisničku: bez preusmjeravanja (drugi host ili http), uvijek
+                // provjera certifikata, bez proxyja, kolačića i dodatnih zaglavlja
                 cfg.setString("http", null, "followRedirects", "false");
+                cfg.setBoolean("http", null, "sslVerify", true);
+                cfg.setString("http", null, "proxy", "");
+                cfg.setString("http", null, "cookieFile", "");
+                cfg.setStringList("http", null, "extraHeader", List.of(""));
                 cfg.save();
 
                 RefSpec spec;
+                ObjectId advertised = null;
                 if (s.isCommit()) {
                     spec = new RefSpec(s.ref() + ":" + PINNED_REF);
                 } else {
                     Collection<Ref> refs = transport(g.lsRemote().setRemote(s.url()).setHeads(true).setTags(true))
                             .call();
-                    boolean tag = refs.stream().anyMatch(x -> x.getName().equals("refs/tags/" + s.ref()));
+                    Optional<Ref> tag = refs.stream().filter(x -> x.getName().equals("refs/tags/" + s.ref()))
+                            .findFirst();
                     boolean branch = refs.stream().anyMatch(x -> x.getName().equals("refs/heads/" + s.ref()));
-                    if (!tag && branch) {
+                    if (tag.isEmpty() && branch) {
                         throw new FetchException("Ref " + s.ref() + " je grana, a ne tag: katalog se pina na tag ili"
                                 + " na commit, da se ne mijenja bez izmjene u cluster.yml");
                     }
-                    if (!tag) {
+                    if (tag.isEmpty()) {
                         throw new FetchException("Tag " + s.ref() + " ne postoji u katalogu " + s.url());
                     }
+                    advertised = tag.get().getObjectId();
                     spec = new RefSpec("+refs/tags/" + s.ref() + ":" + PINNED_REF);
                 }
-                // bez setCheckFetchedObjects: JGit-ova provjera povezanosti ne poznaje plitku granicu i odbija svaki
-                // plitki dohvat; datoteke se ionako čitaju kroz TreeWalk uz provjeru vrste, veličine i sha256
-                transport(g.fetch().setRemote(s.url()).setRefSpecs(spec).setDepth(1).setTagOpt(TagOpt.NO_TAGS)
-                        .setRemoveDeletedRefs(false)).call();
+                FetchGuard guard = new FetchGuard(tmp, limits.maxRepoBytes(), FETCH_DEADLINE, System::nanoTime);
+                try {
+                    // bez setCheckFetchedObjects: JGit-ova provjera povezanosti ne poznaje plitku granicu i odbija
+                    // svaki plitki dohvat
+                    transport(g.fetch().setRemote(s.url()).setRefSpecs(spec).setDepth(1).setTagOpt(TagOpt.NO_TAGS)
+                            .setRemoveDeletedRefs(false).setProgressMonitor(guard)).call();
+                } catch (GitAPIException | JGitInternalException e) {
+                    if (guard.reason() != null) {
+                        throw new FetchException("Dohvat kataloga je prekinut: " + guard.reason());
+                    }
+                    throw e;
+                }
+                if (guard.reason() != null) {
+                    throw new FetchException("Dohvat kataloga je prekinut: " + guard.reason());
+                }
 
                 if (s.isCommit() && r.exactRef(PINNED_REF) == null) {
                     // JGit dohvaća objekt traženog commita, ali odredišni ref ne postavlja sam
@@ -343,6 +655,10 @@ public class CatalogService {
                     u.disableRefLog();
                     u.forceUpdate();
                 }
+                Ref pinnedRef = r.exactRef(PINNED_REF);
+                if (advertised != null && (pinnedRef == null || !advertised.equals(pinnedRef.getObjectId()))) {
+                    throw new FetchException("Tag " + s.ref() + ": dohvaćeni objekt nije onaj koji katalog oglašava");
+                }
                 ObjectId pinned = r.resolve(PINNED_REF + "^{commit}");
                 if (pinned == null) {
                     throw new FetchException("Ref " + s.ref() + " ne pokazuje na commit");
@@ -350,6 +666,12 @@ public class CatalogService {
                 commit = pinned.name();
                 if (s.isCommit() && !commit.equals(s.ref())) {
                     throw new FetchException("Dohvaćen je commit " + commit + " umjesto " + s.ref());
+                }
+                if (s.commit() != null && !commit.equals(s.commit())) {
+                    movedTo.put(s.name(), commit);
+                    throw new FetchException("Tag " + s.ref() + " se pomaknuo: pinan je " + s.commit().substring(0, 12)
+                            + ", a sada pokazuje na " + commit.substring(0, 12) + ". Sadržaj nije zamijenjen; ako je"
+                            + " promjena očekivana, provjeri katalog i prihvati novi commit.");
                 }
                 long size = dirSize(tmp);
                 if (size > limits.maxRepoBytes()) {
@@ -362,19 +684,10 @@ public class CatalogService {
                 } catch (IllegalArgumentException e) {
                     throw new FetchException(e.getMessage());
                 }
-
-                Optional<String> previous = previousCommit(s);
-                if (previous.isPresent() && !previous.get().equals(commit)) {
-                    warning = "Tag " + s.ref() + " se pomaknuo: prije " + previous.get().substring(0, 12)
-                            + ", sada " + commit.substring(0, 12) + ". Provjeri izvor kataloga.";
-                }
                 cfg.setString(CFG, null, "url", s.url());
                 cfg.setString(CFG, null, "ref", s.ref());
                 cfg.setString(CFG, null, "commit", commit);
                 cfg.setString(CFG, null, "fetchedAt", Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());
-                if (warning != null) {
-                    cfg.setString(CFG, null, "warning", warning);
-                }
                 cfg.save();
             }
             synchronized (dirLock) {
@@ -382,36 +695,15 @@ public class CatalogService {
                 deleteTree(dir);
                 Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE);
             }
+            return commit;
         } finally {
             deleteTree(tmp);
         }
     }
 
-    /** Commit prethodnog dohvata istog url-a i taga (za upozorenje da se tag pomaknuo). */
-    private Optional<String> previousCommit(CatalogSource s) {
-        if (s.isCommit()) {
-            return Optional.empty();
-        }
-        synchronized (dirLock) {
-            Path dir = root.resolve(s.name());
-            if (!Files.isDirectory(dir)) {
-                return Optional.empty();
-            }
-            try (Repository r = open(dir)) {
-                StoredConfig c = r.getConfig();
-                if (s.url().equals(c.getString(CFG, null, "url")) && s.ref().equals(c.getString(CFG, null, "ref"))) {
-                    return Optional.ofNullable(c.getString(CFG, null, "commit"));
-                }
-            } catch (IOException e) {
-                return Optional.empty();
-            }
-            return Optional.empty();
-        }
-    }
-
     /**
-     * Bez vjerodajnica, s rokom; u produkciji samo HTTPS transport (i nakon JGit-ova tumačenja adrese, ne samo prema
-     * provjeri u {@link CatalogSource}).
+     * Bez vjerodajnica, s rokom i provjerom objekata; u produkciji samo HTTPS transport (i nakon JGit-ova tumačenja
+     * adrese, ne samo prema provjeri u {@link CatalogSource}).
      */
     private <C extends TransportCommand<C, ?>> C transport(C cmd) {
         return cmd.setCredentialsProvider(NO_CREDENTIALS).setTimeout(TIMEOUT_SECONDS).setTransportConfigCallback(t -> {
@@ -419,6 +711,8 @@ public class CatalogService {
                     && "https".equalsIgnoreCase(t.getURI().getScheme()))) {
                 throw new IllegalArgumentException("Katalog se dohvaća samo preko https: " + t.getURI());
             }
+            // bez setObjectChecker: s njim JGit uključuje i provjeru povezanosti, koja odbija svaki plitki dohvat
+            // ("peer did not supply a complete object graph"); datoteke se čitaju uz provjeru vrste, veličine i sha256
             t.setCredentialsProvider(NO_CREDENTIALS);
         });
     }
@@ -437,27 +731,25 @@ public class CatalogService {
                     return null; // izvor je promijenjen nakon dohvata: lokalna kopija ne vrijedi
                 }
                 ObjectId pinned = r.resolve(PINNED_REF + "^{commit}");
-                if (pinned == null) {
-                    return null;
+                if (pinned == null || s.commit() != null && !s.commit().equals(pinned.name())) {
+                    return null; // pin u cluster.yml je drugi commit: lokalna kopija ne vrijedi
                 }
                 RevCommit commit = w.parseCommit(pinned);
                 String fetchedAt = c.getString(CFG, null, "fetchedAt");
-                String warning = c.getString(CFG, null, "warning");
                 CatalogIndex index;
                 try {
                     index = CatalogIndex.parse(readIndex(r, commit.getTree()), limits.maxEntries());
                 } catch (IllegalArgumentException | FetchException e) {
-                    return new Snapshot(commit.name(), fetchedAt, warning, List.of(), e.getMessage());
+                    return new Snapshot(commit.name(), fetchedAt, List.of(), e.getMessage());
                 }
                 List<Loaded> entries = new ArrayList<>();
                 long[] budget = {limits.maxRepoBytes()};
                 for (CatalogIndex.Entry e : index.entries()) {
                     entries.add(load(r, commit.getTree(), e, cluster, budget));
                 }
-                return new Snapshot(commit.name(), fetchedAt, warning, entries, null);
+                return new Snapshot(commit.name(), fetchedAt, entries, null);
             } catch (IOException e) {
-                return new Snapshot(null, null, null, List.of(), "Lokalna kopija kataloga nije čitljiva: "
-                        + e.getMessage());
+                return new Snapshot(null, null, List.of(), "Lokalna kopija kataloga nije čitljiva: " + e.getMessage());
             }
         }
     }
@@ -566,25 +858,26 @@ public class CatalogService {
 
     // --- prikaz ---
 
-    private SourceView view(CatalogSource raw, ClusterConfig cluster) {
+    private SourceView view(CatalogSource raw, String name, ClusterConfig cluster) {
         CatalogSource s;
         try {
             s = CatalogSource.validate(raw, allowFileUrlsForTests);
         } catch (ValidationException e) {
-            return new SourceView(raw.name(), raw.url(), raw.ref(), null, null, message(e), null, List.of());
+            return new SourceView(name, raw.url(), raw.ref(), raw.commit(), null, null, message(e), null, List.of());
         }
         Snapshot snap = snapshot(s, cluster);
         String error = refreshErrors.get(s.name());
+        String moved = movedTo.get(s.name());
         if (snap == null) {
-            return new SourceView(s.name(), s.url(), s.ref(), null, null, error, null, List.of());
+            return new SourceView(s.name(), s.url(), s.ref(), s.commit(), null, null, error, moved, List.of());
         }
         List<EntryView> entries = new ArrayList<>();
         Map<String, RepoTemplate> repo = repoTemplates(snap.entries().stream().map(l -> l.entry().id()).toList());
         for (Loaded l : snap.entries()) {
-            entries.add(entryView(s, l, repo.get(l.entry().id())));
+            entries.add(entryView(s, snap.commit(), l, repo.get(l.entry().id())));
         }
-        return new SourceView(s.name(), s.url(), s.ref(), snap.commit(), snap.fetchedAt(),
-                error != null ? error : snap.error(), snap.warning(), entries);
+        return new SourceView(s.name(), s.url(), s.ref(), s.commit(), snap.commit(), snap.fetchedAt(),
+                error != null ? error : snap.error(), moved, entries);
     }
 
     /** Predložak u repou klastera: datoteke i pin (ako je iz kataloga). */
@@ -599,7 +892,7 @@ public class CatalogService {
         return RepoLock.run(() -> {
             Map<String, RepoTemplate> out = new LinkedHashMap<>();
             for (String id : ids) {
-                if (net.slavus.spaas.repo.ServiceName.isValid(id)) {
+                if (ServiceName.isValid(id)) {
                     out.put(id, repoTemplate(id));
                 }
             }
@@ -625,38 +918,39 @@ public class CatalogService {
         return new RepoTemplate(files, pin);
     }
 
-    private static EntryView entryView(CatalogSource s, Loaded l, RepoTemplate repo) {
+    private static EntryView entryView(CatalogSource s, String snapshotCommit, Loaded l, RepoTemplate repo) {
         CatalogIndex.Entry e = l.entry();
         String installedVersion = null;
         String installedFrom = null;
         boolean update = false;
         boolean modified = false;
+        boolean commitMismatch = false;
         boolean local = false;
         if (repo != null && repo.exists()) {
-            if (repo.pin() == null) {
+            CatalogIndex.Pin pin = repo.pin();
+            if (pin == null) {
                 local = true;
             } else {
-                installedVersion = repo.pin().version();
-                installedFrom = repo.pin().catalog();
+                installedVersion = pin.version();
+                installedFrom = pin.catalog();
                 for (String f : CatalogIndex.FILES) {
                     byte[] b = repo.files().get(f);
-                    if (b == null || !sha256(b).equals(repo.pin().sha256().get(f))) {
+                    if (b == null || !sha256(b).equals(pin.sha256().get(f))) {
                         modified = true;
                     }
                 }
-                if (l.error() == null && s.name().equals(installedFrom)) {
-                    for (String f : CatalogIndex.FILES) {
-                        if (!Arrays.equals(repo.files().get(f), l.files().get(f))) {
-                            update = true;
-                        }
-                    }
+                if (s.name().equals(installedFrom)) {
+                    commitMismatch = s.url().equals(pin.url()) && s.ref().equals(pin.ref())
+                            && !Objects.equals(snapshotCommit, pin.commit());
+                    update = l.error() == null && (!Objects.equals(e.version(), pin.version())
+                            || !e.sha256().equals(pin.sha256()));
                 }
             }
         }
         Template t = l.template();
         return new EntryView(e.id(), e.version(), e.status(), t == null ? null : t.name(),
                 t == null ? null : t.description(), TemplateStore.BUILTIN.contains(e.id()), installedVersion,
-                installedFrom, update, modified, local, l.error());
+                installedFrom, update, modified, commitMismatch, local, l.error());
     }
 
     // --- vendoranje ---
@@ -664,7 +958,8 @@ public class CatalogService {
     /** Diff datoteka predloška u repou prema katalogu (prazno ako predložak u repou ne postoji). */
     public Diff diff(String catalog, String id) {
         CatalogSource s = validSource(catalog);
-        Loaded l = usable(s, id).loaded();
+        Usable u = usable(s, id);
+        Loaded l = u.loaded();
         return RepoLock.run(() -> {
             RepoTemplate repo = repoTemplate(id);
             StringBuilder out = new StringBuilder();
@@ -677,8 +972,10 @@ public class CatalogService {
                     out.append(unifiedDiff(before, after));
                 }
             }
-            return new Diff(s.name(), id, repo.pin() == null ? null : repo.pin().version(), l.entry().version(),
-                    l.entry().status(), git.head(), out.toString());
+            CatalogIndex.Pin pin = repo.pin();
+            return new Diff(s.name(), id, pin == null ? null : pin.version(), l.entry().version(),
+                    l.entry().status(), git.head(), u.commit(), l.entry().sha256(),
+                    pin != null && !pin.catalog().equals(s.name()) ? pin.catalog() : null, out.toString());
         });
     }
 
@@ -686,12 +983,17 @@ public class CatalogService {
      * Kopira predložak iz kataloga u repo klastera ({@code templates/<id>/} i {@code .source.yml}) commitom
      * {@code katalog <ime>@<ref>: <id> <verzija>} uz audit. Isti poziv primjenjuje nadogradnju.
      *
-     * @param allowDraft   izričito „koristi nacrt“ za predložak sa statusom draft
-     * @param expectedHead potvrda: HEAD repoa koji je korisnik vidio (npr. iz {@link #diff}); inače 409
-     * @throws ValidationException CATALOG_DRAFT, CATALOG_ENTRY_INVALID, CATALOG_NOT_FETCHED, CATALOG_LOCAL_TEMPLATE
-     * @throws ConflictException  kad se HEAD pomaknuo od {@code expectedHead}
+     * @param allowDraft            izričito „koristi nacrt“ za predložak sa statusom draft
+     * @param expectedHead          potvrda: HEAD repoa iz {@link #diff}; inače 409
+     * @param expectedCatalogCommit potvrda: commit kataloga iz {@link #diff}; inače 409 CATALOG_CHANGED
+     * @param replaceCatalog        izričito zamjenjuje predložak vendoran iz drugog kataloga
+     * @throws ValidationException      CATALOG_DRAFT, CATALOG_ENTRY_INVALID, CATALOG_NOT_FETCHED,
+     *                                  CATALOG_LOCAL_TEMPLATE, CATALOG_OTHER_SOURCE
+     * @throws ConflictException        kad se HEAD pomaknuo od {@code expectedHead}
+     * @throws CatalogConflictException CATALOG_CHANGED kad je katalog dohvaćen ponovno nakon pregleda
      */
-    public String vendor(String catalog, String id, boolean allowDraft, String expectedHead, String author) {
+    public String vendor(String catalog, String id, boolean allowDraft, String expectedHead,
+            String expectedCatalogCommit, boolean replaceCatalog, String author) {
         CatalogSource s = validSource(catalog);
         Usable u = usable(s, id);
         Loaded l = u.loaded();
@@ -699,6 +1001,10 @@ public class CatalogService {
         if (e.draft() && !allowDraft) {
             throw violation("CATALOG_DRAFT", "Predložak " + id + " je u pripremi (draft): instalira se samo uz izričito"
                     + " „koristi nacrt“");
+        }
+        if (!Objects.equals(u.commit(), expectedCatalogCommit)) {
+            throw new CatalogConflictException("CATALOG_CHANGED", "Katalog " + s.name() + " je u međuvremenu dohvaćen"
+                    + " ponovno (sada commit " + u.commit() + "): pogledaj diff ponovno");
         }
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
@@ -710,6 +1016,10 @@ public class CatalogService {
             if (repo.exists() && repo.pin() == null) {
                 throw violation("CATALOG_LOCAL_TEMPLATE", "U repou je vlastiti predložak " + TemplateStore.DIR + "/"
                         + id + "/ koji nije iz kataloga; ne prepisuje se");
+            }
+            if (repo.pin() != null && !repo.pin().catalog().equals(s.name()) && !replaceCatalog) {
+                throw violation("CATALOG_OTHER_SOURCE", "Predložak " + id + " je instaliran iz kataloga "
+                        + repo.pin().catalog() + "; zamjena drugim katalogom traži izričitu potvrdu");
             }
             String dir = TemplateStore.DIR + "/" + id + "/";
             Map<String, String> sha = new LinkedHashMap<>();
@@ -752,9 +1062,17 @@ public class CatalogService {
                 .orElseThrow(() -> new IllegalStateException("U repou nedostaje cluster.yml")), ClusterConfig.class));
     }
 
+    /** @throws ValidationException kad je ime u cluster.yml dvaput */
     private CatalogSource source(String name) {
-        return cluster().catalogs().stream().filter(c -> Objects.equals(c.name(), name)).findFirst()
-                .orElseThrow(() -> new NotFoundException("Nema kataloga " + name));
+        List<CatalogSource> found = cluster().catalogs().stream().filter(c -> Objects.equals(c.name(), name))
+                .toList();
+        if (found.isEmpty()) {
+            throw new NotFoundException("Nema kataloga " + name);
+        }
+        if (found.size() > 1) {
+            throw CatalogSource.invalid("Ime kataloga " + name + " je u cluster.yml dvaput");
+        }
+        return found.getFirst();
     }
 
     private CatalogSource validSource(String name) {
@@ -793,9 +1111,18 @@ public class CatalogService {
                 try {
                     return Files.size(p);
                 } catch (IOException e) {
-                    throw new UncheckedIOException(e);
+                    return 0; // datoteka je nestala tijekom obilaska (npr. JGit preimenuje paket)
                 }
             }).sum();
+        }
+    }
+
+    /** Veličina bez iznimke (za {@link FetchGuard}, koji se zove tijekom prijenosa). */
+    static long dirSizeQuiet(Path dir) {
+        try {
+            return dirSize(dir);
+        } catch (IOException | UncheckedIOException e) {
+            return 0;
         }
     }
 

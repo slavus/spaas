@@ -70,6 +70,10 @@ class TemplateResourceTest {
                 .body(java.util.Map.of("expectedHead", "x"))
                 .post("/api/templates/catalogs/glavni/entries/demo/vendor").then().statusCode(422)
                 .body("violations[0].code", equalTo("CATALOG_NOT_FETCHED"));
+        given().cookie("spaas_session", s).contentType(ContentType.JSON).body(java.util.Map.of("commit", "abc"))
+                .post("/api/templates/catalogs/glavni/pin").then().statusCode(422)
+                .body("violations[0].code", equalTo("CATALOG_SOURCE_INVALID"));
+        given().cookie("spaas_session", s).post("/api/templates/catalogs/nema/refresh").then().statusCode(404);
         given().cookie("spaas_session", s).delete("/api/templates/catalogs/glavni").then().statusCode(200);
         given().cookie("spaas_session", s).delete("/api/templates/catalogs/glavni").then().statusCode(404);
         given().get("/api/templates/catalogs").then().statusCode(401);

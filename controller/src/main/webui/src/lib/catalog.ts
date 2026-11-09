@@ -1,4 +1,4 @@
-import type { CatalogEntry } from './api';
+import { api, type CatalogEntry, type JobStatus } from './api';
 
 /**
  * Pravila kataloga predložaka u GUI-ju; ista pravila (i stroža) provjerava kontroler (CatalogSource, CatalogService).
@@ -30,7 +30,7 @@ function httpsUrl(url: string): boolean {
 	return u.protocol === 'https:' && !!u.hostname && !u.username && !u.password && !u.search && !u.hash;
 }
 
-export type EntryState = 'invalid' | 'local' | 'update' | 'installed' | 'otherCatalog' | 'available';
+export type EntryState = 'invalid' | 'local' | 'update' | 'modified' | 'installed' | 'otherCatalog' | 'available';
 
 /** Stanje unosa prema repou klastera (za oznaku i gumb). */
 export function entryState(e: CatalogEntry, catalog: string): EntryState {
@@ -38,9 +38,19 @@ export function entryState(e: CatalogEntry, catalog: string): EntryState {
 	if (e.localTemplate) return 'local';
 	if (e.installedVersion !== null) {
 		if (e.installedFrom !== catalog) return 'otherCatalog';
-		return e.updateAvailable ? 'update' : 'installed';
+		if (e.updateAvailable) return 'update';
+		return e.modified ? 'modified' : 'installed';
 	}
 	return 'available';
+}
+
+/** Čeka da posao završi (osvježavanje kataloga); vraća završni status. */
+export async function waitForJob(id: string, intervalMs = 1000): Promise<JobStatus> {
+	for (;;) {
+		const job = await api.job(id);
+		if (job.status !== 'running') return job.status;
+		await new Promise((r) => setTimeout(r, intervalMs));
+	}
 }
 
 /** Ključ poruke zašto se unos ne može vendorati ili null. */

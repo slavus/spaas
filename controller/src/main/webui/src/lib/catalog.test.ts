@@ -41,6 +41,7 @@ const base: CatalogEntry = {
 	installedFrom: null,
 	updateAvailable: false,
 	modified: false,
+	commitMismatch: false,
 	localTemplate: false,
 	error: null
 };
@@ -76,6 +77,10 @@ describe('pravila kataloga', () => {
 		);
 		expect(entryState({ ...base, installedVersion: '1.1.0', installedFrom: 'glavni' }, 'glavni')).toBe('installed');
 		expect(entryState({ ...base, installedVersion: '1.0.0', installedFrom: 'drugi' }, 'glavni')).toBe('otherCatalog');
+		// lokalna izmjena iste verzije nije nova verzija, nego zasebno stanje
+		expect(
+			entryState({ ...base, installedVersion: '1.1.0', installedFrom: 'glavni', modified: true }, 'glavni')
+		).toBe('modified');
 	});
 
 	it('nacrt se ne vendora bez izričitog „koristi nacrt“', () => {
@@ -91,52 +96,72 @@ describe('pravila kataloga', () => {
 		const calls = stub(() => json({ commit: 'c1' }));
 		await api.putCatalogSource('glavni', 'https://example.com/k.git', 'v1');
 		await api.removeCatalogSource('glavni');
-		await api.vendorCatalogTemplate('glavni', 'demo', { allowDraft: true, expectedHead: 'h1' });
+		const req = { allowDraft: true, expectedHead: 'h1', expectedCatalogCommit: 'c'.repeat(40), replaceCatalog: false };
+		await api.vendorCatalogTemplate('glavni', 'demo', req);
+		await api.pinCatalog('glavni', 'd'.repeat(40));
 		expect(calls).toEqual([
 			{ method: 'PUT', url: '/api/templates/catalogs/glavni', body: { url: 'https://example.com/k.git', ref: 'v1' } },
 			{ method: 'DELETE', url: '/api/templates/catalogs/glavni', body: undefined },
-			{
-				method: 'POST',
-				url: '/api/templates/catalogs/glavni/entries/demo/vendor',
-				body: { allowDraft: true, expectedHead: 'h1' }
-			}
+			{ method: 'POST', url: '/api/templates/catalogs/glavni/entries/demo/vendor', body: req },
+			{ method: 'POST', url: '/api/templates/catalogs/glavni/pin', body: { commit: 'd'.repeat(40) } }
 		]);
 	});
 });
+
+const CATALOG_COMMIT = '0123456789abcdef0123456789abcdef01234567';
 
 describe('Postavke → Katalog', () => {
 	const source = {
 		name: 'glavni',
 		url: 'https://example.com/k.git',
 		ref: 'v2',
-		commit: '0123456789abcdef0123456789abcdef01234567',
+		pinnedCommit: CATALOG_COMMIT,
+		commit: CATALOG_COMMIT,
 		fetchedAt: '2026-11-09T10:00:00Z',
 		error: null,
-		warning: null,
+		movedTo: null,
 		entries: [
 			{ ...base, installedVersion: '1.0.0', installedFrom: 'glavni', updateAvailable: true },
 			{ ...base, id: 'nacrt', name: 'Nacrt', status: 'draft', version: '0.1.0' },
-			{ ...base, id: 'krivi', name: null, description: null, error: 'sha256 se ne podudara za compose.yml' }
+			{ ...base, id: 'krivi', name: null, description: null, error: 'sha256 se ne podudara za compose.yml' },
+			{ ...base, id: 'tudi', name: 'Tuđi', installedVersion: '0.9.0', installedFrom: 'drugi' }
 		]
+	};
+	const moved = {
+		...source,
+		name: 'pomaknut',
+		url: 'https://example.com/p.git',
+		error: 'Tag v2 se pomaknuo: pinan je 0123456789ab, a sada pokazuje na 9999999999ab.',
+		movedTo: '9'.repeat(40),
+		entries: []
 	};
 
 	function route(method: string, url: string): Response | undefined {
-		if (method === 'GET' && url === '/api/templates/catalogs') return json([source]);
-		if (method === 'GET' && url.endsWith('/diff'))
+		if (method === 'GET' && url === '/api/templates/catalogs') return json([source, moved]);
+		if (method === 'GET' && url.endsWith('/diff')) {
+			const id = url.split('/').at(-2);
 			return json({
 				catalog: 'glavni',
-				id: 'demo',
+				id,
 				installedVersion: '1.0.0',
 				version: '1.1.0',
-				status: 'stable',
+				status: id === 'nacrt' ? 'draft' : 'stable',
 				head: 'h-diff',
+				catalogCommit: CATALOG_COMMIT,
+				sha256: { 'template.yml': 'a'.repeat(64), 'compose.yml': 'b'.repeat(64) },
+				replacesCatalog: id === 'tudi' ? 'drugi' : null,
 				diff: '--- a/templates/demo/compose.yml\n+++ b/templates/demo/compose.yml\n-    image: nginx:1.27.0\n+    image: nginx:1.27.1\n'
 			});
-		if (method === 'GET' && url === '/api/status')
-			return json({ head: 'h-status', repoError: null, driftError: null, cluster: 'c', baseDomain: 'x', nodes: [] });
+		}
+		if (method === 'POST' && url.endsWith('/refresh')) return json({ jobId: 'job-1' });
+		if (method === 'GET' && url === '/api/jobs/job-1')
+			return json({ id: 'job-1', title: 't', status: 'ok', steps: [], log: '', startedAt: 'x', finishedAt: 'y' });
+		if (method === 'POST' && url.endsWith('/pin')) return json({ commit: 'c3' });
 		if (method === 'POST' && url.endsWith('/vendor')) return json({ commit: 'c2' });
 		return undefined;
 	}
+
+	const vendorBody = (calls: Call[]) => calls.find((c) => c.url.endsWith('/vendor'))?.body;
 
 	it('prikazuje nacrte kao „u pripremi“ i neispravne unose s razlogom', async () => {
 		stub(route);
@@ -158,11 +183,52 @@ describe('Postavke → Katalog', () => {
 		expect(dialog).toHaveTextContent('- image: nginx:1.27.0');
 		expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(false);
 
+		expect(dialog).toHaveTextContent(CATALOG_COMMIT.slice(0, 12));
+
 		await fireEvent.click(within(dialog).getByRole('button', { name: t('katalog.primijeni') }));
 		await waitFor(() => expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(true));
 		const vendor = calls.find((c) => c.url.endsWith('/vendor'))!;
 		expect(vendor.url).toBe('/api/templates/catalogs/glavni/entries/demo/vendor');
-		expect(vendor.body).toEqual({ allowDraft: false, expectedHead: 'h-diff' });
+		expect(vendor.body).toEqual({
+			allowDraft: false,
+			expectedHead: 'h-diff',
+			expectedCatalogCommit: CATALOG_COMMIT,
+			replaceCatalog: false
+		});
+	});
+
+	it('zamjena predloška iz drugog kataloga traži izričitu potvrdu', async () => {
+		const calls = stub(route);
+		render(Page);
+		const tudi = await screen.findByTestId('entry-tudi');
+		await fireEvent.click(within(tudi).getByRole('button', { name: t('katalog.nadogradi') }));
+		const dialog = await screen.findByRole('dialog');
+		const apply = within(dialog).getByRole('button', { name: t('katalog.primijeni') });
+		await waitFor(() => expect(apply).toBeDisabled());
+		await fireEvent.click(within(dialog).getByLabelText(t('katalog.zamijeniKatalog', { katalog: 'drugi' })));
+		expect(apply).not.toBeDisabled();
+		await fireEvent.click(apply);
+		await waitFor(() => expect(vendorBody(calls)).toBeDefined());
+		expect(vendorBody(calls)).toMatchObject({ replaceCatalog: true });
+	});
+
+	it('osvježavanje je posao; pomaknuti tag se prihvaća izričito', async () => {
+		const calls = stub(route);
+		render(Page);
+		const panel = (await screen.findByText(moved.error)).closest('fieldset') as HTMLElement;
+		await fireEvent.click(within(panel).getByRole('button', { name: t('katalog.prihvatiCommit') }));
+		const confirm = await screen.findByRole('alertdialog');
+		expect(confirm).toHaveTextContent('9'.repeat(40));
+		expect(calls.some((c) => c.url.endsWith('/pin'))).toBe(false);
+		await fireEvent.click(within(confirm).getByRole('button', { name: t('katalog.prihvatiCommitDa') }));
+		await waitFor(() => expect(calls.some((c) => c.url.endsWith('/pin'))).toBe(true));
+		expect(calls.find((c) => c.url.endsWith('/pin'))!).toMatchObject({
+			url: '/api/templates/catalogs/pomaknut/pin',
+			body: { commit: '9'.repeat(40) }
+		});
+		// nakon pinanja slijedi osvježavanje kao posao, pa ponovno učitavanje
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/templates/catalogs/pomaknut/refresh')).toBe(true));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/jobs/job-1')).toBe(true));
 	});
 
 	it('nacrt se instalira tek uz izričito „koristi nacrt“', async () => {
@@ -177,6 +243,6 @@ describe('Postavke → Katalog', () => {
 		expect(apply).not.toBeDisabled();
 		await fireEvent.click(apply);
 		await waitFor(() => expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(true));
-		expect(calls.find((c) => c.url.endsWith('/vendor'))!.body).toEqual({ allowDraft: true, expectedHead: 'h-diff' });
+		expect(vendorBody(calls)).toMatchObject({ allowDraft: true, expectedCatalogCommit: CATALOG_COMMIT });
 	});
 });

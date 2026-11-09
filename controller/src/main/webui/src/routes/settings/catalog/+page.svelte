@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { api, describe, type CatalogDiff, type CatalogEntry, type CatalogSourceView } from '#lib/api.ts';
-	import { entryState, sourceProblem, vendorBlocked } from '#lib/catalog.ts';
+	import { entryState, sourceProblem, vendorBlocked, waitForJob } from '#lib/catalog.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -26,14 +26,18 @@
 	let ref = $state('');
 	const problem = $derived(name || url || ref ? sourceProblem(name, url, ref) : null);
 	let removing = $state<string | null>(null);
+	/** pomaknuti tag: izvor i novi commit koji admin izričito prihvaća */
+	let repinning = $state<{ name: string; commit: string } | null>(null);
 
 	// dijalog vendoranja
 	let target = $state<{ catalog: string; entry: CatalogEntry } | null>(null);
 	let diff = $state<CatalogDiff | null>(null);
 	let allowDraft = $state(false);
+	let replaceCatalog = $state(false);
 	let dialogError = $state<string | null>(null);
 	let dialogBusy = $state(false);
 	const blocked = $derived(target ? vendorBlocked(target.entry, allowDraft) : null);
+	const needsReplace = $derived(!!diff?.replacesCatalog && !replaceCatalog);
 
 	$effect(() => {
 		load();
@@ -88,20 +92,34 @@
 		if (n) await run(() => api.removeCatalogSource(n), t('katalog.izvorUklonjen', { ime: n }));
 	}
 
+	/** osvježavanje je posao na kontroleru: čeka se kraj, a greške su uz izvore u popisu */
 	async function refreshAll() {
 		await run(async () => {
-			sources = await api.refreshCatalogs();
+			await waitForJob((await api.refreshCatalogs()).jobId);
 		});
 	}
 
 	async function refreshOne(n: string) {
-		await run(() => api.refreshCatalog(n));
+		await run(async () => {
+			await waitForJob((await api.refreshCatalog(n)).jobId);
+		});
+	}
+
+	async function repin() {
+		const r = repinning;
+		repinning = null;
+		if (!r) return;
+		await run(async () => {
+			await api.pinCatalog(r.name, r.commit);
+			await waitForJob((await api.refreshCatalog(r.name)).jobId);
+		}, t('katalog.pinPrihvacen', { ime: r.name, commit: short(r.commit) }));
 	}
 
 	async function openVendor(catalog: string, entry: CatalogEntry) {
 		target = { catalog, entry };
 		diff = null;
 		allowDraft = false;
+		replaceCatalog = false;
 		dialogError = null;
 		try {
 			diff = await api.catalogDiff(catalog, entry.id);
@@ -122,7 +140,9 @@
 		try {
 			const r = await api.vendorCatalogTemplate(target.catalog, target.entry.id, {
 				allowDraft,
-				expectedHead: diff.head
+				expectedHead: diff.head,
+				expectedCatalogCommit: diff.catalogCommit,
+				replaceCatalog
 			});
 			message = t('katalog.vendorano', { id: target.entry.id, verzija: diff.version, commit: short(r.commit) });
 			close();
@@ -150,14 +170,17 @@
 {#if message}<div class="note info msg" role="status">{message}</div>{/if}
 
 {#if sources}
-	{#each sources as s (s.name)}
+	{#each sources as s, si (si)}
 		<Panel legend={s.name} sub={`${s.url} @ ${s.ref}`}>
 			<div class="meta">
-				{#if s.commit}
-					<span class="mu">{t('katalog.dohvaceno', { commit: short(s.commit), vrijeme: when(s.fetchedAt) })}</span>
-				{:else}
-					<span class="mu">{t('katalog.nijeDohvaceno')}</span>
-				{/if}
+				<span class="mu">
+					{#if s.pinnedCommit}{t('katalog.pinan', { commit: s.pinnedCommit.slice(0, 12) })} · {:else}{t('katalog.nijePinan')} · {/if}
+					{#if s.commit}
+						{t('katalog.dohvaceno', { commit: short(s.commit), vrijeme: when(s.fetchedAt) })}
+					{:else}
+						{t('katalog.nijeDohvaceno')}
+					{/if}
+				</span>
 				<span class="tools">
 					<button type="button" class="link" disabled={busy} onclick={() => refreshOne(s.name)}>{t('katalog.osvjezi')}</button>
 					<button type="button" class="link" disabled={busy} onclick={() => edit(s)}>{t('katalog.uredi')}</button>
@@ -165,7 +188,15 @@
 				</span>
 			</div>
 			{#if s.error}<div class="note bad msg" role="alert">{s.error}</div>{/if}
-			{#if s.warning}<div class="note msg">{s.warning}</div>{/if}
+			{#if s.movedTo}
+				{@const to = s.movedTo}
+				<div class="note msg">
+					{t('katalog.pomaknutOpis', { commit: to })}
+					<div class="btns">
+						<Btn disabled={busy} onclick={() => (repinning = { name: s.name, commit: to })}>{t('katalog.prihvatiCommit')}</Btn>
+					</div>
+				</div>
+			{/if}
 			{#if s.entries.length}
 				<table class="tight">
 					<thead>
@@ -193,6 +224,7 @@
 								<td>
 									{e.installedVersion ?? '–'}
 									{#if e.modified}<span class="mu">· {t('katalog.izmijenjen')}</span>{/if}
+									{#if e.commitMismatch}<span class="mu">· {t('katalog.drugiCommit')}</span>{/if}
 								</td>
 								<td>{t(`katalog.stanja.${st}`, { katalog: e.installedFrom ?? '' })}</td>
 								<td class="act">
@@ -200,6 +232,8 @@
 										<Btn disabled={busy} onclick={() => openVendor(s.name, e)}>{t('katalog.instaliraj')}</Btn>
 									{:else if st === 'update' || st === 'otherCatalog'}
 										<Btn variant="dark" disabled={busy} onclick={() => openVendor(s.name, e)}>{t('katalog.nadogradi')}</Btn>
+									{:else if st === 'modified'}
+										<Btn disabled={busy} onclick={() => openVendor(s.name, e)}>{t('katalog.vrati')}</Btn>
 									{/if}
 								</td>
 							</tr>
@@ -237,6 +271,13 @@
 </div>
 
 <Confirm
+	open={repinning !== null}
+	message={t('katalog.prihvatiCommitPotvrda', { ime: repinning?.name ?? '', commit: repinning?.commit ?? '' })}
+	confirmLabel={t('katalog.prihvatiCommitDa')}
+	onconfirm={repin}
+	oncancel={() => (repinning = null)}
+/>
+<Confirm
 	open={removing !== null}
 	message={t('katalog.potvrdaUklanjanja', { ime: removing ?? '' })}
 	confirmLabel={t('katalog.ukloni')}
@@ -261,7 +302,14 @@
 					})}
 				</p>
 				{#if diff}
+					<p class="mu">{t('katalog.dijalogCommit', { commit: diff.catalogCommit.slice(0, 12) })}</p>
 					<Code title={`templates/${target.entry.id}/`} meta={short(diff.head)} text={diff.diff || t('katalog.bezRazlike')} diff />
+					{#if diff.replacesCatalog}
+						<label class="check">
+							<input type="checkbox" bind:checked={replaceCatalog} />
+							<span>{t('katalog.zamijeniKatalog', { katalog: diff.replacesCatalog })}</span>
+						</label>
+					{/if}
 				{/if}
 				{#if target.entry.status === 'draft'}
 					<label class="check">
@@ -272,7 +320,7 @@
 				{#if blocked && blocked !== 'katalog.trebaNacrt'}<div class="note bad err">{t(blocked)}</div>{/if}
 				{#if dialogError}<div class="note bad err" role="alert">{dialogError}</div>{/if}
 				<div class="btns">
-					<Btn variant="dark" disabled={!diff || blocked !== null || dialogBusy} onclick={apply}>{t('katalog.primijeni')}</Btn>
+					<Btn variant="dark" disabled={!diff || blocked !== null || needsReplace || dialogBusy} onclick={apply}>{t('katalog.primijeni')}</Btn>
 					<Btn onclick={close}>{t('potvrda.odustani')}</Btn>
 				</div>
 			</div>

@@ -21,6 +21,7 @@ import java.util.Set;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.JGitStore;
@@ -73,9 +74,11 @@ class CatalogServiceTest {
     CatalogService service;
     TemplateStore store;
     final List<String> audit = new ArrayList<>();
+    JobService jobs;
 
     @BeforeEach
     void setUp() throws Exception {
+        jobs = new JobService(recordingAudit());
         Path bare = tmp.resolve("cluster.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         git = new JGitStore(tmp.resolve("work"), bare.toUri().toString(), null);
@@ -83,7 +86,7 @@ class CatalogServiceTest {
                 "init", "test");
         git.push();
         catalog = new CatalogRepo(tmp.resolve("catalog"));
-        service = new CatalogService(git, recordingAudit(), tmp.resolve("state"), CatalogService.Limits.DEFAULT,
+        service = new CatalogService(git, recordingAudit(), jobs,tmp.resolve("state"), CatalogService.Limits.DEFAULT,
                 true);
         store = new TemplateStore(git);
     }
@@ -200,6 +203,15 @@ class CatalogServiceTest {
         return e.violations().getFirst().code();
     }
 
+    /** Vendoranje iz kataloga glavni uz potvrdu commita kataloga koji je trenutno dohvaćen. */
+    private String vendor(String id, boolean allowDraft, String head, String author) {
+        return service.vendor("glavni", id, allowDraft, head, source("glavni").commit(), false, author);
+    }
+
+    private List<String> auditActions() {
+        return audit.stream().map(a -> a.split("\\|")[1]).toList();
+    }
+
     // --- sigurnost izvora ---
 
     @Test
@@ -231,7 +243,7 @@ class CatalogServiceTest {
                 () -> CatalogSource.validate(new CatalogSource("Ne Valja", "https://example.com/k.git", "v1"), false));
 
         // file: samo kroz testnu kuku; servis iz CDI-ja je nema
-        CatalogService production = new CatalogService(git, recordingAudit(), tmp.resolve("prod"),
+        CatalogService production = new CatalogService(git, recordingAudit(), jobs,tmp.resolve("prod"),
                 CatalogService.Limits.DEFAULT, false);
         ValidationException file = assertThrows(ValidationException.class,
                 () -> production.putSource(new CatalogSource("lokalni", catalog.url(), "v1"), "admin"));
@@ -242,16 +254,19 @@ class CatalogServiceTest {
         catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "main"), "admin");
-        CatalogService.SourceView v = service.refresh("glavni");
+        CatalogService.SourceView v = service.refresh("glavni", "admin");
         assertNotNull(v.error());
         assertTrue(v.error().contains("grana"), v.error());
         assertNull(v.commit());
         assertTrue(v.entries().isEmpty());
+        // izmjena izvora briše staru grešku dohvata
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+        assertNull(source("glavni").error());
 
         // izvor u cluster.yml koji je netko ručno pokvario ne dohvaća se, nego se prikazuje greška
         git.commit(Map.of("cluster.yml", utf8("name: t\nbaseDomain: example.com\nedgeNode: edge1\ncatalogs:\n"
                 + "  - {name: los, url: 'http://example.com/k.git', ref: v1}\n")), Set.of(), "ručno", "test");
-        CatalogService.SourceView los = service.refresh("los");
+        CatalogService.SourceView los = service.refresh("los", "admin");
         assertTrue(los.error().contains("https"), los.error());
     }
 
@@ -262,7 +277,8 @@ class CatalogServiceTest {
         assertEquals(commit, last.id());
         assertTrue(last.message().startsWith("katalog: izvor glavni"), last.message());
         ClusterConfig c = RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class);
-        assertEquals(List.of(new CatalogSource("glavni", "https://example.com/k.git", "v1")), c.catalogs());
+        assertEquals(List.of(new CatalogSource("glavni", "https://example.com/k.git", "v1", null, null)),
+                c.catalogs());
         assertEquals("example.com", c.baseDomain(), "ostatak cluster.yml ostaje");
 
         service.putSource(new CatalogSource("glavni", "https://example.com/k.git", "v2"), "admin");
@@ -289,7 +305,7 @@ class CatalogServiceTest {
         catalog.template("krivi", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), "0".repeat(64));
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        CatalogService.SourceView v = service.refresh("glavni");
+        CatalogService.SourceView v = service.refresh("glavni", "admin");
         assertNull(v.error(), v.error());
 
         CatalogService.EntryView bad = entry("glavni", "krivi");
@@ -299,7 +315,7 @@ class CatalogServiceTest {
 
         String head = git.head();
         ValidationException e = assertThrows(ValidationException.class,
-                () -> service.vendor("glavni", "krivi", false, head, "admin"));
+                () -> vendor("krivi", false, head, "admin"));
         assertEquals("CATALOG_ENTRY_INVALID", violationCode(e));
         assertEquals(head, git.head());
 
@@ -307,7 +323,7 @@ class CatalogServiceTest {
         catalog.writeIndex(2);
         catalog.commit("v2");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
-        CatalogService.SourceView v2 = service.refresh("glavni");
+        CatalogService.SourceView v2 = service.refresh("glavni", "admin");
         assertTrue(v2.error().contains("verzija formata"), v2.error());
     }
 
@@ -344,7 +360,7 @@ class CatalogServiceTest {
         catalog.writeIndex(1);
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        service.refresh("glavni");
+        service.refresh("glavni", "admin");
 
         List<CatalogService.EntryView> entries = source("glavni").entries();
         assertEquals(List.of("demo", "nepoznat-kljuc", "privilegiran", "izlaz", "dodatno", "demo"),
@@ -356,20 +372,20 @@ class CatalogServiceTest {
         assertTrue(entries.get(4).error().contains("skripta"), entries.get(4).error());
         assertTrue(entries.get(5).error().contains("dvaput"), entries.get(5).error());
         for (String id : List.of("nepoznat-kljuc", "privilegiran")) {
-            assertThrows(ValidationException.class, () -> service.vendor("glavni", id, false, git.head(), "admin"));
+            assertThrows(ValidationException.class, () -> vendor(id, false, git.head(), "admin"));
         }
     }
 
     @Test
     void sizeLimitsAndSymlinksEnforced() throws Exception {
-        CatalogService small = new CatalogService(git, recordingAudit(), tmp.resolve("state-small"),
+        CatalogService small = new CatalogService(git, recordingAudit(), jobs,tmp.resolve("state-small"),
                 new CatalogService.Limits(1024 * 1024, 2048, 2), true);
         catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         String big = DEMO_TPL + "notes: " + "x".repeat(4000) + "\n";
         catalog.template("velik", "1.0.0", "stable", big, demoCompose("1.27.0"), null);
         catalog.commit("v1");
         small.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        small.refresh("glavni");
+        small.refresh("glavni", "admin");
         CatalogService.EntryView velik = small.list().getFirst().entries().get(1);
         assertTrue(velik.error().contains("prevelik"), velik.error());
 
@@ -378,14 +394,14 @@ class CatalogServiceTest {
         catalog.writeIndex(1);
         catalog.commit("v2");
         small.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
-        String err = small.refresh("glavni").error();
+        String err = small.refresh("glavni", "admin").error();
         assertTrue(err.contains("unosa"), err);
 
         // ukupna veličina repoa
-        CatalogService tiny = new CatalogService(git, recordingAudit(), tmp.resolve("state-tiny"),
+        CatalogService tiny = new CatalogService(git, recordingAudit(), jobs,tmp.resolve("state-tiny"),
                 new CatalogService.Limits(200, 2048, 10), true);
         tiny.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        assertTrue(tiny.refresh("glavni").error().contains("prevelik"));
+        assertTrue(tiny.refresh("glavni", "admin").error().contains("prevelik"));
         assertTrue(tiny.list().getFirst().entries().isEmpty());
 
         // symlink umjesto datoteke predloška
@@ -394,7 +410,7 @@ class CatalogServiceTest {
         catalog.g.rm().addFilepattern("templates/demo/compose.yml").setCached(true).call();
         catalog.commit("v3");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v3"), "admin");
-        service.refresh("glavni");
+        service.refresh("glavni", "admin");
         assertTrue(entry("glavni", "demo").error().contains("obična datoteka"), entry("glavni", "demo").error());
     }
 
@@ -405,7 +421,7 @@ class CatalogServiceTest {
         catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         String catalogCommit = catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        CatalogService.SourceView v = service.refresh("glavni");
+        CatalogService.SourceView v = service.refresh("glavni", "admin");
         assertEquals(catalogCommit, v.commit());
         assertTrue(Files.isDirectory(tmp.resolve("state").resolve("catalogs").resolve("glavni")));
 
@@ -414,7 +430,7 @@ class CatalogServiceTest {
         CatalogService.EntryView before = entry("glavni", "demo");
         assertNull(before.installedVersion());
 
-        String commit = service.vendor("glavni", "demo", false, git.head(), "admin");
+        String commit = vendor("demo", false, git.head(), "admin");
         CommitInfo last = git.log(1, null).getFirst();
         assertEquals(commit, last.id());
         assertEquals("katalog glavni@v1: demo 1.0.0", last.message());
@@ -458,22 +474,233 @@ class CatalogServiceTest {
         catalog.commit(null);
 
         service.putSource(new CatalogSource("glavni", catalog.url(), first), "admin");
-        CatalogService.SourceView byCommit = service.refresh("glavni");
+        CatalogService.SourceView byCommit = service.refresh("glavni", "admin");
         assertEquals(first, byCommit.commit(), byCommit.error());
         assertEquals("1.0.0", entry("glavni", "demo").version());
 
-        service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        assertNull(service.refresh("glavni").warning());
-        // netko je pomaknuo tag v1 na noviji commit
-        catalog.g.tag().setName("v1").setAnnotated(true).setMessage("v1").setSigned(false).setForceUpdate(true).call();
-        CatalogService.SourceView moved = service.refresh("glavni");
-        assertNotNull(moved.warning());
-        assertTrue(moved.warning().contains("v1"), moved.warning());
-        assertEquals("1.0.1", entry("glavni", "demo").version());
+        ClusterConfig c = RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class);
+        assertEquals(first, c.catalogs().getFirst().commit(), "commit ref je ujedno i pin");
 
         // tag koji ne postoji
         service.putSource(new CatalogSource("glavni", catalog.url(), "v9"), "admin");
-        assertTrue(service.refresh("glavni").error().contains("v9"));
+        assertTrue(service.refresh("glavni", "admin").error().contains("v9"));
+    }
+
+    /**
+     * Sidro povjerenja je pinani commit: prvi uspješan dohvat taga zapisuje commit u cluster.yml (commit uz audit).
+     * Tag koji se poslije pomakne je greška, sadržaj se ne zamjenjuje dok admin izričito ne prihvati novi commit.
+     */
+    @Test
+    void movedTagIsAnErrorUntilRepinned() throws Exception {
+        catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
+        String first = catalog.commit("v1");
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+        assertNull(RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class).catalogs().getFirst()
+                .commit(), "tag još nije pinan");
+
+        CatalogService.SourceView v = service.refresh("glavni", "admin");
+        assertNull(v.error(), v.error());
+        assertEquals(first, v.commit());
+        assertEquals(first, v.pinnedCommit());
+        assertEquals(first, RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class).catalogs()
+                .getFirst().commit());
+        assertTrue(git.log(1, null).getFirst().message().startsWith("katalog: pin glavni"),
+                git.log(1, null).getFirst().message());
+        assertTrue(auditActions().contains("katalog pinan"), audit.toString());
+        vendor("demo", false, git.head(), "admin");
+
+        // netko je pomaknuo tag v1 na noviji commit
+        catalog.template("demo", "1.0.1", "stable", DEMO_TPL, demoCompose("1.27.1"), null);
+        catalog.writeIndex(1);
+        String second = catalog.commit(null);
+        catalog.g.tag().setName("v1").setAnnotated(true).setMessage("v1").setSigned(false).setForceUpdate(true).call();
+        String head = git.head();
+        CatalogService.SourceView moved = service.refresh("glavni", "admin");
+        assertNotNull(moved.error());
+        assertTrue(moved.error().contains("pomaknuo") && moved.error().contains("v1"), moved.error());
+        assertEquals(second, moved.movedTo());
+        assertEquals(first, moved.commit(), "sadržaj nije zamijenjen");
+        assertEquals("1.0.0", entry("glavni", "demo").version());
+        assertEquals(head, git.head(), "pin u cluster.yml se ne mijenja sam");
+
+        // izričito ponovno pinanje (commit uz audit), zatim dohvat novog sadržaja
+        service.repin("glavni", second, "admin");
+        assertEquals(second, RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class).catalogs()
+                .getFirst().commit());
+        assertTrue(auditActions().contains("katalog ponovno pinan"), audit.toString());
+        CatalogService.SourceView repinned = service.refresh("glavni", "admin");
+        assertNull(repinned.error(), repinned.error());
+        assertNull(repinned.movedTo());
+        assertEquals(second, repinned.commit());
+        CatalogService.EntryView demo = entry("glavni", "demo");
+        assertEquals("1.0.1", demo.version());
+        assertTrue(demo.commitMismatch(), "vendoran iz istog url/ref, ali drugog commita");
+        assertTrue(demo.updateAvailable());
+
+        assertThrows(ValidationException.class, () -> service.repin("glavni", "abc", "admin"));
+    }
+
+    /** Potvrda vendoranja vezana je i uz commit kataloga iz diffa, ne samo uz HEAD repoa klastera. */
+    @Test
+    void vendorConfirmationIsBoundToCatalogCommit() throws Exception {
+        catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
+        String v1 = catalog.commit("v1");
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+        service.refresh("glavni", "admin");
+        CatalogService.Diff d = service.diff("glavni", "demo");
+        assertEquals(v1, d.catalogCommit());
+        assertEquals(Map.of("template.yml", sha256(DEMO_TPL), "compose.yml", sha256(demoCompose("1.27.0"))),
+                d.sha256());
+
+        catalog.template("demo", "1.0.1", "stable", DEMO_TPL, demoCompose("1.27.1"), null);
+        catalog.writeIndex(1);
+        catalog.commit("v2");
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
+        service.refresh("glavni", "admin");
+
+        String head = git.head();
+        CatalogConflictException e = assertThrows(CatalogConflictException.class,
+                () -> service.vendor("glavni", "demo", false, head, d.catalogCommit(), false, "admin"));
+        assertEquals("CATALOG_CHANGED", e.code());
+        assertThrows(CatalogConflictException.class,
+                () -> service.vendor("glavni", "demo", false, head, null, false, "admin"));
+        assertEquals(head, git.head());
+        assertTrue(git.read("templates/demo/compose.yml").isEmpty());
+    }
+
+    @Test
+    void crossCatalogReplaceMustBeExplicit() throws Exception {
+        catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
+        catalog.commit("v1");
+        try (CatalogRepo other = new CatalogRepo(tmp.resolve("drugi-katalog"))) {
+            other.template("demo", "2.0.0", "stable", DEMO_TPL, demoCompose("1.28.0"), null);
+            other.commit("v1");
+            service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+            service.putSource(new CatalogSource("drugi", other.url(), "v1"), "admin");
+            service.refresh("glavni", "admin");
+            service.refresh("drugi", "admin");
+            vendor("demo", false, git.head(), "admin");
+
+            CatalogService.Diff d = service.diff("drugi", "demo");
+            assertEquals("glavni", d.replacesCatalog());
+            String head = git.head();
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> service.vendor("drugi", "demo", false, head, d.catalogCommit(), false, "admin"));
+            assertEquals("CATALOG_OTHER_SOURCE", violationCode(e));
+            assertEquals(head, git.head());
+            service.vendor("drugi", "demo", false, head, d.catalogCommit(), true, "admin");
+            assertEquals("drugi", CatalogIndex.Pin.parse(git.read("templates/demo/.source.yml").orElseThrow())
+                    .catalog());
+        }
+    }
+
+    // --- dohvat: granice, posao, zauzetost ---
+
+    @Test
+    void fetchGuardStopsSlowOrLargeDownloads() throws Exception {
+        Path dir = Files.createDirectories(tmp.resolve("guard"));
+        long[] now = {0};
+        CatalogService.FetchGuard guard = new CatalogService.FetchGuard(dir, 1000, java.time.Duration.ofSeconds(120),
+                () -> now[0]);
+        assertFalse(guard.isCancelled());
+        Files.write(dir.resolve("incoming.pack"), new byte[1500]);
+        assertTrue(guard.isCancelled());
+        assertTrue(guard.reason().contains("prevelik"), guard.reason());
+
+        Path dir2 = Files.createDirectories(tmp.resolve("guard2"));
+        CatalogService.FetchGuard slow = new CatalogService.FetchGuard(dir2, 1000, java.time.Duration.ofSeconds(120),
+                () -> now[0]);
+        now[0] = java.time.Duration.ofSeconds(121).toNanos();
+        assertTrue(slow.isCancelled());
+        assertTrue(slow.reason().contains("predugo"), slow.reason());
+
+        // pravi dohvat: veliki nekompresibilni objekti prekidaju se tijekom prijenosa, ne tek nakon njega
+        java.util.Random random = new java.util.Random(1);
+        for (int i = 0; i < 6; i++) {
+            byte[] b = new byte[100_000];
+            random.nextBytes(b);
+            Files.write(catalog.dir.resolve("blob" + i + ".bin"), b);
+        }
+        catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
+        catalog.commit("v1");
+        CatalogService small = new CatalogService(git, recordingAudit(), jobs, tmp.resolve("state-guard"),
+                new CatalogService.Limits(250_000, 256 * 1024, 10), true);
+        small.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+        String err = small.refresh("glavni", "admin").error();
+        assertNotNull(err);
+        assertTrue(err.contains("prekinut") && err.contains("prevelik"), err);
+        try (var s = Files.list(tmp.resolve("state-guard").resolve("catalogs"))) {
+            assertEquals(List.of(), s.toList(), "privremeni direktorij je obrisan, katalog nije zamijenjen");
+        }
+    }
+
+    @Test
+    void refreshRunsAsJobAndBusyRefreshIsRejected() throws Exception {
+        catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
+        catalog.commit("v1");
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
+
+        String jobId = service.refreshJob("glavni", "admin");
+        var job = jobs.get(jobId).orElseThrow();
+        assertTrue(job.await(java.time.Duration.ofSeconds(30)));
+        assertEquals("ok", job.status(), job.snapshot().log());
+        assertNotNull(source("glavni").commit());
+
+        // dok traje drugi dohvat, novi se odbija (409), a izvor se ne može ukloniti
+        CatalogConflictException busy = service.whileFetching(() -> assertThrows(CatalogConflictException.class,
+                () -> service.refreshJob(null, "admin")));
+        assertEquals("CATALOG_BUSY", busy.code());
+        CatalogConflictException removeBusy = service.whileFetching(() -> assertThrows(
+                CatalogConflictException.class, () -> service.removeSource("glavni", "admin")));
+        assertEquals("CATALOG_BUSY", removeBusy.code());
+
+        // neuspio dohvat je neuspio posao s porukom izvora
+        service.putSource(new CatalogSource("glavni", catalog.url(), "v9"), "admin");
+        var failed = jobs.get(service.refreshJob("glavni", "admin")).orElseThrow();
+        assertTrue(failed.await(java.time.Duration.ofSeconds(30)));
+        assertEquals("failed", failed.status());
+        assertTrue(failed.snapshot().log().contains("v9"), failed.snapshot().log());
+    }
+
+    @Test
+    void leftoverFetchDirsAreRemovedOnStartup() throws Exception {
+        Path catalogs = Files.createDirectories(tmp.resolve("state-left").resolve("catalogs"));
+        Path leftover = Files.createDirectories(catalogs.resolve(".fetch-glavni-123").resolve("objects"));
+        Files.writeString(leftover.resolve("x"), "x");
+        Path kept = Files.createDirectories(catalogs.resolve("glavni"));
+        new CatalogService(git, recordingAudit(), jobs, tmp.resolve("state-left"), CatalogService.Limits.DEFAULT,
+                true);
+        assertFalse(Files.exists(catalogs.resolve(".fetch-glavni-123")));
+        assertTrue(Files.exists(kept));
+    }
+
+    /** Pokvaren ili dvostruki unos u cluster.yml prikazuje se uz izvor, a klaster se i dalje učitava. */
+    @Test
+    void catalogEntriesInClusterYmlAreParsedTolerantly() throws Exception {
+        git.commit(Map.of("cluster.yml", utf8("name: t\nbaseDomain: example.com\nedgeNode: edge1\ncatalogs:\n"
+                + "  - {name: ka, url: 'https://example.com/a.git', ref: v1, skripta: x}\n"
+                + "  - {name: kb, url: [nije, tekst], ref: v1}\n"
+                + "  - nije-mapa\n"
+                + "  - {name: kd, url: 'https://example.com/d.git', ref: v1}\n"
+                + "  - {name: kd, url: 'https://example.com/d2.git', ref: v1}\n"
+                + "  - {name: ke, url: 'https://example.com/e.git', ref: v1}\n")), Set.of(), "ručno", "test");
+        git.push();
+        ClusterConfig c = RepoYaml.read(git.read("cluster.yml").orElseThrow(), ClusterConfig.class);
+        assertEquals(6, c.catalogs().size());
+        List<CatalogService.SourceView> views = service.list();
+        assertEquals(6, views.size());
+        assertTrue(views.get(0).error().contains("skripta"), views.get(0).error());
+        assertTrue(views.get(1).error().contains("url"), views.get(1).error());
+        assertNotNull(views.get(2).error());
+        assertTrue(views.get(3).error().contains("dvaput"), views.get(3).error());
+        assertTrue(views.get(4).error().contains("dvaput"), views.get(4).error());
+        assertNull(views.get(5).error());
+
+        // izmjena drugog izvora ne dira pokvarene unose
+        service.putSource(new CatalogSource("ke", "https://example.com/e.git", "v2"), "admin");
+        String yml = new String(git.read("cluster.yml").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(yml.contains("skripta") && yml.contains("nije-mapa"), yml);
+        assertThrows(ValidationException.class, () -> service.refreshJob("kd", "admin"));
     }
 
     @Test
@@ -481,17 +708,17 @@ class CatalogServiceTest {
         catalog.template("nacrt", "0.1.0", "draft", DEMO_TPL, demoCompose("1.27.0"), null);
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        service.refresh("glavni");
+        service.refresh("glavni", "admin");
         assertEquals("draft", entry("glavni", "nacrt").status());
 
         String head = git.head();
         ValidationException e = assertThrows(ValidationException.class,
-                () -> service.vendor("glavni", "nacrt", false, head, "admin"));
+                () -> vendor("nacrt", false, head, "admin"));
         assertEquals("CATALOG_DRAFT", violationCode(e));
         assertEquals(head, git.head());
         assertTrue(git.read("templates/nacrt/template.yml").isEmpty());
 
-        service.vendor("glavni", "nacrt", true, head, "admin");
+        vendor("nacrt", true, head, "admin");
         assertEquals("draft", CatalogIndex.Pin.parse(git.read("templates/nacrt/.source.yml").orElseThrow()).status());
         assertEquals("draft",
                 store.list().stream().filter(i -> i.id().equals("nacrt")).findFirst().orElseThrow().status());
@@ -502,14 +729,14 @@ class CatalogServiceTest {
         catalog.template("demo", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        service.refresh("glavni");
-        service.vendor("glavni", "demo", false, git.head(), "admin");
+        service.refresh("glavni", "admin");
+        vendor("demo", false, git.head(), "admin");
 
         catalog.template("demo", "1.1.0", "stable", DEMO_TPL, demoCompose("1.27.1"), null);
         catalog.writeIndex(1);
         catalog.commit("v2");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v2"), "admin");
-        service.refresh("glavni");
+        service.refresh("glavni", "admin");
 
         CatalogService.EntryView e = entry("glavni", "demo");
         assertEquals("1.1.0", e.version());
@@ -528,12 +755,12 @@ class CatalogServiceTest {
 
         // primjena bez potvrde (ili sa zastarjelim HEAD-om) ne mijenja ništa
         String head = git.head();
-        assertThrows(ConflictException.class, () -> service.vendor("glavni", "demo", false, null, "admin"));
+        assertThrows(ConflictException.class, () -> vendor("demo", false, null, "admin"));
         assertThrows(ConflictException.class,
-                () -> service.vendor("glavni", "demo", false, "0".repeat(40), "admin"));
+                () -> vendor("demo", false, "0".repeat(40), "admin"));
         assertEquals(head, git.head());
 
-        service.vendor("glavni", "demo", false, d.head(), "admin");
+        vendor("demo", false, d.head(), "admin");
         assertEquals("katalog glavni@v2: demo 1.1.0", git.log(1, null).getFirst().message());
         assertEquals("1.1.0", CatalogIndex.Pin.parse(git.read("templates/demo/.source.yml").orElseThrow()).version());
         assertFalse(entry("glavni", "demo").updateAvailable());
@@ -545,22 +772,22 @@ class CatalogServiceTest {
         catalog.template("vlastiti", "1.0.0", "stable", DEMO_TPL, demoCompose("1.27.0"), null);
         catalog.commit("v1");
         service.putSource(new CatalogSource("glavni", catalog.url(), "v1"), "admin");
-        service.refresh("glavni");
+        service.refresh("glavni", "admin");
         git.commit(Map.of("templates/vlastiti/template.yml", utf8(DEMO_TPL), "templates/vlastiti/compose.yml",
                 utf8(demoCompose("1.25.0"))), Set.of(), "vlastiti predložak", "test");
         git.push();
 
         assertTrue(entry("glavni", "vlastiti").localTemplate());
         ValidationException e = assertThrows(ValidationException.class,
-                () -> service.vendor("glavni", "vlastiti", false, git.head(), "admin"));
+                () -> vendor("vlastiti", false, git.head(), "admin"));
         assertEquals("CATALOG_LOCAL_TEMPLATE", violationCode(e));
 
-        service.vendor("glavni", "demo", false, git.head(), "admin");
+        vendor("demo", false, git.head(), "admin");
         git.commit(Map.of("templates/demo/compose.yml", utf8(demoCompose("1.27.9"))), Set.of(), "ručno", "test");
         git.push();
         CatalogService.EntryView demo = entry("glavni", "demo");
         assertTrue(demo.modified());
-        assertTrue(demo.updateAvailable(), "lokalno promijenjen predložak razlikuje se od kataloga");
+        assertFalse(demo.updateAvailable(), "ista verzija u katalogu: lokalna izmjena nije nova verzija");
         assertTrue(service.diff("glavni", "demo").diff().contains("-    image: nginx:1.27.9"));
     }
 }

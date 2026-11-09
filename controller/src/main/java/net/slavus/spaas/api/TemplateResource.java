@@ -71,17 +71,29 @@ public class TemplateResource {
         return Map.of("commit", catalogs.removeSource(name, user(ctx)));
     }
 
-    /** Dohvaća sve izvore (mreža); greške su uz izvor u odgovoru. */
+    /** Dohvaća sve izvore kao posao: {@code {jobId}}; 409 CATALOG_BUSY kad dohvat već traje. */
     @POST
     @Path("/catalogs/refresh")
-    public List<CatalogService.SourceView> refreshAll() {
-        return catalogs.refreshAll();
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
+    public Map<String, String> refreshAll(@Context ContainerRequestContext ctx) {
+        return Map.of("jobId", catalogs.refreshJob(null, user(ctx)));
     }
 
     @POST
     @Path("/catalogs/{name}/refresh")
-    public CatalogService.SourceView refresh(@PathParam("name") String name) {
-        return catalogs.refresh(name);
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> refresh(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", catalogs.refreshJob(name, user(ctx)));
+    }
+
+    public record PinRequest(String commit) {}
+
+    /** Izričito prihvaća novi commit taga kao pin (commit cluster.yml uz audit): {@code {commit}}. */
+    @POST
+    @Path("/catalogs/{name}/pin")
+    public Map<String, String> repin(@PathParam("name") String name, PinRequest req,
+            @Context ContainerRequestContext ctx) {
+        return Map.of("commit", catalogs.repin(name, req == null ? null : req.commit(), user(ctx)));
     }
 
     @GET
@@ -90,16 +102,21 @@ public class TemplateResource {
         return catalogs.diff(name, id);
     }
 
-    /** {@code allowDraft}: izričito „koristi nacrt“; {@code expectedHead}: potvrda (HEAD iz diffa). */
-    public record VendorRequest(boolean allowDraft, String expectedHead) {}
+    /**
+     * {@code allowDraft}: izričito „koristi nacrt“; {@code expectedHead} i {@code expectedCatalogCommit}: potvrda
+     * (HEAD i commit kataloga iz diffa); {@code replaceCatalog}: izričita zamjena predloška iz drugog kataloga.
+     */
+    public record VendorRequest(boolean allowDraft, String expectedHead, String expectedCatalogCommit,
+            boolean replaceCatalog) {}
 
     /** Vendora predložak u {@code templates/<id>/} (prvi put ili nadogradnja): {@code {commit}}; 409 bez potvrde. */
     @POST
     @Path("/catalogs/{name}/entries/{id}/vendor")
     public Map<String, String> vendor(@PathParam("name") String name, @PathParam("id") String id,
             VendorRequest req, @Context ContainerRequestContext ctx) {
-        return Map.of("commit", catalogs.vendor(name, id, req != null && req.allowDraft(),
-                req == null ? null : req.expectedHead(), user(ctx)));
+        VendorRequest r = req == null ? new VendorRequest(false, null, null, false) : req;
+        return Map.of("commit", catalogs.vendor(name, id, r.allowDraft(), r.expectedHead(),
+                r.expectedCatalogCommit(), r.replaceCatalog(), user(ctx)));
     }
 
     private static String user(ContainerRequestContext ctx) {

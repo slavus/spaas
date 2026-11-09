@@ -65,6 +65,9 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.templates.CatalogService.Diff.class,
     net.slavus.spaas.api.TemplateResource.SourceRequest.class,
     net.slavus.spaas.api.TemplateResource.VendorRequest.class,
+    net.slavus.spaas.api.TemplateResource.PinRequest.class,
+    // tolerantno čitanje unosa catalogs u cluster.yml (Jackson instancira deserializer)
+    net.slavus.spaas.templates.CatalogSource.Lenient.class,
     CommitInfo.class,
     Drift.class,
     Violation.class,
