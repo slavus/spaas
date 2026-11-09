@@ -47,7 +47,9 @@ public class NodeService {
 
     static final String AUDIT_ACTION = "node dodan";
     static final String AUDIT_BASE_PATH = "osnovna putanja noda promijenjena";
-    static final String AUDIT_REMOVE = "node uklonjen";
+    static final String AUDIT_SCHEDULABLE_OFF = "node: smještaj novih servisa isključen";
+    static final String AUDIT_SCHEDULABLE_ON = "node: smještaj novih servisa uključen";
+    static final String AUDIT_REMOVE ="node uklonjen";
     static final String AUDIT_EDGE_SYNC_FAILED = "WireGuard edge nije sinkroniziran";
     private static final Logger LOG = Logger.getLogger(NodeService.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
@@ -280,6 +282,32 @@ public class NodeService {
             String commit = CommitPush.run(git, oldHead, Map.of(RepoPaths.nodeYml(r.name()), RepoYaml.write(node)),
                     Set.of(), "nodeovi: dodan " + r.name(), author);
             audit.record(author, AUDIT_ACTION, r.name());
+            return commit;
+        });
+    }
+
+    /**
+     * Cordon: {@code value=false} isključuje node iz preporuke smještaja novih servisa ({@code schedulable: false} u
+     * {@code nodes/<n>.yml}), {@code true} vraća zadano (ključ se briše). Postojeći servisi ostaju gdje jesu.
+     *
+     * @return hash commita
+     */
+    public String setSchedulable(String name, boolean value, String author) {
+        ServiceName.validate(name);
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            if (!ClusterState.load(git).nodes().containsKey(name)) {
+                throw new NotFoundException();
+            }
+            ObjectNode yml = RepoYaml.read(git.read(RepoPaths.nodeYml(name)).orElseThrow(), ObjectNode.class);
+            if (value) {
+                yml.remove("schedulable");
+            } else {
+                yml.put("schedulable", false);
+            }
+            String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.nodeYml(name), RepoYaml.write(yml)),
+                    Set.of(), "nodeovi: " + name + (value ? " prima nove servise" : " ne prima nove servise"), author);
+            audit.record(author, value ? AUDIT_SCHEDULABLE_ON : AUDIT_SCHEDULABLE_OFF, name);
             return commit;
         });
     }

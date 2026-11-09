@@ -147,6 +147,7 @@
 								<td class="nm">
 									<a href="/nodes/{n.name}"><b>{n.name}</b></a>
 									{#if n.edge}<Chip variant="ghost">edge</Chip>{/if}
+									{#if n.schedulable === false}<Chip variant="drift">{t('smjestaj.iskljucen')}</Chip>{/if}
 									{#if n.provisioning}<Chip variant={n.provisioning === 'failed' ? 'dark' : 'primary'}
 											>{t(`nodeovi.priprema.${n.provisioning}`)}</Chip
 										>{/if}

@@ -27,7 +27,13 @@
 	"pregled": {
 		"naslov": "Pregled",
 		"pazi": "treba pažnju",
-		"paziPrazno": "Sve je u redu: nema drifta ni neuspjelih primjena.",
+		"paziPrazno": "Sve je u redu: nema drifta, neuspjelih primjena ni upozorenja.",
+		"klaster": "klaster",
+		"klasterNodeoviServisi": "nodeova / servisa",
+		"klasterKontejneri": "kontejnera",
+		"klasterRam": "RAM",
+		"klasterRamVrijednost": "{used} / {total} G iskorišteno",
+		"klasterRamDio": "zbroj za {k} od {n} nodeova (ostali nisu dostupni)",
 		"drift": "drift na {node}: stanje na nodeu razlikuje se od gita",
 		"neuspjelo": "zadnja primjena nije uspjela",
 		"servisi": "servisi",
@@ -1036,6 +1042,15 @@
 		"ramNepoznat": "RAM nepoznat",
 		"edgeUpozorenje": "Edge node nosi Caddy i sav ulazni promet; servis na njemu dijeli resurse s ulazom u klaster.",
 		"edgeIskljucen": "Edge node ({edge}) nije ponuđen: novi servisi idu na ostale nodeove (cluster.yml allowServicesOnEdge).",
-		"pripremaTraje": "u pripremi"
+		"pripremaTraje": "u pripremi",
+		"iskljucen": "ne smješta nove",
+		"iskljucenOznaka": "ne smješta nove servise",
+		"iskljucenUpozorenje": "Node {node} je isključen iz smještaja novih servisa (cordon). Servis će ipak biti smješten na njega ako nastaviš.",
+		"iskljucenaPreporuka": "Isključeni nodeovi se ne preporučuju, ali se mogu odabrati ručno.",
+		"iskljuci": "Ne smještaj nove",
+		"ukljuci": "Smještaj novih uključi",
+		"iskljuciOpis": "Čarobnjak za novi servis neće preporučivati ovaj node. Postojeći servisi ostaju gdje jesu.",
+		"stanjeIskljucen": "Node ne prima nove servise (preporuka ga preskače).",
+		"spremljeno": "Spremljeno: {commit}"
 	}
 }

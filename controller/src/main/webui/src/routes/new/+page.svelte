@@ -33,13 +33,16 @@
 	const place = $derived(summaries ? placement(summaries, session.status?.allowServicesOnEdge ?? false) : null);
 	const nodes = $derived(place ? place.choices.map((c) => c.name) : (session.status?.nodes ?? []));
 	const selectedEdge = $derived(place?.choices.find((c) => c.name === node)?.edge ?? false);
+	const selectedCordoned = $derived(place?.choices.find((c) => c.name === node)?.cordoned ?? false);
+	const anyCordoned = $derived(place?.choices.some((c) => c.cordoned) ?? false);
 
 	function choiceLabel(name: string): string {
 		const c = place?.choices.find((x) => x.name === name);
 		if (!c) return name;
 		const ram = c.freeMb === null ? t('smjestaj.ramNepoznat') : t('smjestaj.slobodno', { n: gb(c.freeMb) });
 		const rec = name === place?.recommended ? ` · ${t('smjestaj.preporuka')}` : '';
-		return `${name}${c.edge ? ' (edge)' : ''} · ${ram}${rec}`;
+		const off = c.cordoned ? ` · ${t('smjestaj.iskljucen')}` : '';
+		return `${name}${c.edge ? ' (edge)' : ''} · ${ram}${rec}${off}`;
 	}
 	const steps = [
 		{ n: 1, title: 'novi.korak1', desc: 'novi.korak1Opis' },
@@ -216,6 +219,11 @@
 				<select id="nd" bind:value={node}>
 					{#each nodes as n (n)}<option value={n}>{choiceLabel(n)}</option>{/each}
 				</select>
+				{#if selectedCordoned}
+					<div class="note place">{t('smjestaj.iskljucenUpozorenje', { node })}</div>
+				{:else if anyCordoned}
+					<p class="mu hint">{t('smjestaj.iskljucenaPreporuka')}</p>
+				{/if}
 				{#if selectedEdge}
 					<div class="note place">{t('smjestaj.edgeUpozorenje')}</div>
 				{:else if place?.edgeExcluded}

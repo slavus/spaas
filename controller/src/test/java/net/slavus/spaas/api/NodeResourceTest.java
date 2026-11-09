@@ -431,6 +431,44 @@ class NodeResourceTest {
     }
 
     @Test
+    void cordonedNodeNotRecommended() throws Exception {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-cordon")).post("/api/nodes").then().statusCode(200);
+        try {
+            // zadano: node prima nove servise, a yml ne nosi ključ
+            api().get("/api/nodes").then().body("find { it.name == 'w-cordon' }.schedulable", equalTo(true));
+            assertFalse(new String(git.read("nodes/w-cordon.yml").orElseThrow(), StandardCharsets.UTF_8)
+                    .contains("schedulable"));
+
+            String commit = api().body(Map.of("value", false)).put("/api/nodes/w-cordon/schedulable").then()
+                    .statusCode(200).extract().path("commit");
+            assertEquals(commit, git.head());
+            assertTrue(new String(git.read("nodes/w-cordon.yml").orElseThrow(), StandardCharsets.UTF_8)
+                    .contains("schedulable: false\n"));
+            api().get("/api/nodes").then().body("find { it.name == 'w-cordon' }.schedulable", equalTo(false));
+            try (var c = ds.getConnection(); var st = c.createStatement();
+                    var rs = st.executeQuery("SELECT action, object FROM audit ORDER BY rowid DESC LIMIT 1")) {
+                assertTrue(rs.next());
+                assertEquals("node: smještaj novih servisa isključen", rs.getString(1));
+                assertEquals("w-cordon", rs.getString(2));
+            }
+
+            // povratak na zadano: ključ nestaje iz yml-a
+            api().body(Map.of("value", true)).put("/api/nodes/w-cordon/schedulable").then().statusCode(200);
+            assertFalse(new String(git.read("nodes/w-cordon.yml").orElseThrow(), StandardCharsets.UTF_8)
+                    .contains("schedulable"));
+            api().get("/api/nodes").then().body("find { it.name == 'w-cordon' }.schedulable", equalTo(true));
+
+            api().body(Map.of("value", false)).put("/api/nodes/nema/schedulable").then().statusCode(404);
+            api().body(Map.of()).put("/api/nodes/w-cordon/schedulable").then().statusCode(422);
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
+                    java.util.Set.of("nodes/w-cordon.yml"), "test: čišćenje", "test"));
+        }
+    }
+
+    @Test
     void updatesSummaryFromOsStatus() {
         var s = new net.slavus.spaas.osupdate.OsUpdateStatus("n", 12, 3, true, "6.1", java.time.Instant.EPOCH,
                 java.util.List.of(), java.time.Instant.parse("2026-11-09T10:00:00Z"), java.util.List.of(), false);

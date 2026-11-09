@@ -108,6 +108,8 @@ export interface NodeSummary {
 	/** in-sync | drift | script-pending | unknown */
 	profileState?: string | null;
 	updates?: NodeUpdates | null;
+	/** false: node ne prima nove servise (cordon); nepoznato znači da prima */
+	schedulable?: boolean;
 }
 
 export interface AddNodeRequest {
@@ -706,6 +708,9 @@ export const api = {
 	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
 	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
 	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
+	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
+	setSchedulable: (node: string, value: boolean) =>
+		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),
 	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
 	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
 	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),

@@ -169,6 +169,19 @@ public class NodeResource {
         return Map.of("jobId", provision.resume(name, String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY))));
     }
 
+    public record SchedulableRequest(Boolean value) {}
+
+    /** Cordon: node (ne) prima nove servise; {@code {commit}}. Postojeći servisi se ne diraju. */
+    @PUT
+    @Path("/{name}/schedulable")
+    public Map<String, String> setSchedulable(@PathParam("name") String name, SchedulableRequest req,
+            @Context ContainerRequestContext ctx) {
+        if (req == null || req.value() == null) {
+            throw new IllegalArgumentException("Nedostaje vrijednost (true ili false)");
+        }
+        return Map.of("commit", nodes.setSchedulable(name, req.value(), user(ctx)));
+    }
+
     public record BasePathRequest(String basePath) {}
 
     /** Promjena osnovne putanje noda; 422 dok na nodeu ima upravljanih servisa. */

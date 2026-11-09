@@ -148,6 +148,24 @@ describe('naredbe i smještaj', () => {
 		expect(withEdge.edgeExcluded).toBeNull();
 	});
 
+	it('cordonedNodeNotRecommended', () => {
+		const ns = [
+			node('n1', { memAvailableMb: 4000 }),
+			node('n2', { memAvailableMb: 12000, schedulable: false }),
+			node('n3', { memAvailableMb: null })
+		];
+		const p = placement(ns, false);
+		// najviše slobodnog RAM-a ima n2, ali je cordoniran: preporuka je n1, a n2 ostaje ponuđen (ručni odabir)
+		expect(p.recommended).toBe('n1');
+		expect(p.choices.map((c) => c.name)).toEqual(['n2', 'n1', 'n3']);
+		expect(p.choices.find((c) => c.name === 'n2')?.cordoned).toBe(true);
+		expect(p.choices.find((c) => c.name === 'n1')?.cordoned).toBe(false);
+		// nepoznato polje (stariji kontroler) znači da node prima servise
+		expect(placement([node('n4', { memAvailableMb: 1 })], false).choices[0].cordoned).toBe(false);
+		// svi cordonirani: nema preporuke
+		expect(placement([node('n5', { schedulable: false })], false).recommended).toBeNull();
+	});
+
 	it('rollingOrder: prvo bez servisa, pa sa servisima, edge zadnji', () => {
 		const ns = [
 			node('edge', { edge: true, services: ['caddy-app'] }),

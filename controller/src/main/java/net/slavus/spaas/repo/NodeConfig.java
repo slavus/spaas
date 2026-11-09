@@ -24,6 +24,9 @@ import java.util.Map;
  *
  * <p>{@code backupSshKey} je javni SSH ključ backupa noda ({@code /etc/spaas/ssh/backup_ed25519.pub}) za SFTP cilj;
  * privatni ključ generira se na nodeu i ne napušta ga. Admin ga dodaje na SFTP poslužitelj (npr. Storage Box).
+ *
+ * <p>{@code schedulable} (zadano {@code true}, u yml se piše samo kao {@code false}) isključuje node iz preporuke
+ * smještaja novih servisa (cordon, Task 14); postojeći servisi ostaju, a ručni odabir u čarobnjaku je i dalje moguć.
  */
 public record NodeConfig(
         String name,
@@ -47,7 +50,8 @@ public record NodeConfig(
         String provisioningStep,
         String firewallPolicy,
         Updates updates,
-        String backupSshKey) {
+        String backupSshKey,
+        Boolean schedulable) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
@@ -78,10 +82,25 @@ public record NodeConfig(
             Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
             List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
             String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates, String backupSshKey) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                backupSshKey, null);
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
             Updates updates) {
         this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
                 os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
                 null);
+    }
+
+    /** Prima li node nove servise (zadano da); {@code schedulable} se u yml piše samo kad je {@code false}. */
+    public boolean acceptsNewServices() {
+        return !Boolean.FALSE.equals(schedulable);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,

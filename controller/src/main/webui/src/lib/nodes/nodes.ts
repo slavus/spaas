@@ -135,11 +135,13 @@ export interface PlacementChoice {
 	name: string;
 	freeMb: number | null;
 	edge: boolean;
+	/** node ne prima nove servise: ponuđen za ručni odabir (uz upozorenje), ali nikad preporučen */
+	cordoned: boolean;
 }
 
 /**
  * Nodeovi za novi servis, od najviše slobodnog RAM-a; edge samo uz `allowServicesOnEdge`, a node u pripremi nikad.
- * Preporuka je prvi s poznatim RAM-om (inače prvi ponuđeni).
+ * Preporuka je prvi s poznatim RAM-om (inače prvi ponuđeni), uz preskakanje cordoniranih nodeova (`schedulable: false`).
  */
 export function placement(
 	nodes: NodeSummary[],
@@ -148,11 +150,12 @@ export function placement(
 	const edge = nodes.find((n) => n.edge);
 	const choices = nodes
 		.filter((n) => !n.provisioning && (allowEdge || !n.edge))
-		.map((n) => ({ name: n.name, freeMb: n.memAvailableMb ?? null, edge: n.edge }))
+		.map((n) => ({ name: n.name, freeMb: n.memAvailableMb ?? null, edge: n.edge, cordoned: n.schedulable === false }))
 		.sort((a, b) => (b.freeMb ?? -1) - (a.freeMb ?? -1) || a.name.localeCompare(b.name));
-	const known = choices.find((c) => c.freeMb !== null);
+	const open = choices.filter((c) => !c.cordoned);
+	const known = open.find((c) => c.freeMb !== null);
 	return {
-		recommended: (known ?? choices[0])?.name ?? null,
+		recommended: (known ?? open[0])?.name ?? null,
 		choices,
 		edgeExcluded: edge && !allowEdge ? edge.name : null
 	};

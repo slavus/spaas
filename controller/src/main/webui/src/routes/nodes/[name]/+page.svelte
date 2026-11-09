@@ -94,6 +94,23 @@
 		);
 	}
 
+	let cordonBusy = $state(false);
+
+	/** Cordon je povratan, pa bez potvrde; stanje je odmah vidljivo u zaglavlju (čip i tekst gumba). */
+	async function toggleSchedulable() {
+		if (!node) return;
+		cordonBusy = true;
+		error = null;
+		try {
+			await api.setSchedulable(node.name, node.schedulable === false);
+			await load(name, true);
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			cordonBusy = false;
+		}
+	}
+
 	async function copySsh() {
 		if (!node) return;
 		const cmd = sshCommand(node);
@@ -108,6 +125,7 @@
 			{name}
 			{#if node?.edge}<Chip variant="dark">edge</Chip>{/if}
 			{#if adopted}<Chip variant="ghost">{t('nodeovi.preuzet')}</Chip>{/if}
+			{#if node?.schedulable === false}<Chip variant="drift">{t('smjestaj.iskljucen')}</Chip>{/if}
 		</h1>
 	</div>
 	{#if node}
@@ -119,11 +137,15 @@
 	<span class="sp"></span>
 	{#if node}
 		<div class="btns">
+			<Btn onclick={toggleSchedulable} disabled={cordonBusy}
+				>{node.schedulable === false ? t('smjestaj.ukljuci') : t('smjestaj.iskljuci')}</Btn
+			>
 			<Btn onclick={copySsh}>{t('node.kopirajSsh')}</Btn>
 		</div>
 	{/if}
 </div>
 {#if copied}<p class="copied mu" role="status"><code>{copied}</code></p>{/if}
+{#if node?.schedulable === false}<p class="note place" role="status">{t('smjestaj.stanjeIskljucen')} {t('smjestaj.iskljuciOpis')}</p>{/if}
 
 {#if error}
 	<div class="note bad" role="alert">{error}</div>
