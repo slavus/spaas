@@ -20,8 +20,10 @@ import java.util.regex.Pattern;
  *       {@code /var/run/reboot-required} na Debianu)</li>
  *   <li>{@code never}: nikad; ako restart treba, posao to javlja (pažnja "treba restart" ostaje)</li>
  *   <li>{@code window}: kao {@code if-needed}, ali samo u prozoru noda ({@code nodes/<n>.yml updates.window}, npr.
- *       {@code "Sun 03:00-05:00"}, UTC). Prozor se odabire pri pokretanju posla (prvi koji još nije završio); posao
- *       čeka njegov početak, a ako je prozor istekao kad dođe red na restart, restart se preskače i javlja.</li>
+ *       {@code "Sun 03:00-05:00"}, UTC). Prozor se odabire pri pokretanju posla (prvi koji još nije završio).
+ *       Nadogradnja ide odmah, a restart je plan u SQLiteu ({@code NodeUpdateJob}) koji zakazivač pokreće na
+ *       početku prozora (i nakon restarta kontrolera); ako je prozor istekao prije restarta, restart se preskače i
+ *       javlja (pažnja noda i audit).</li>
  * </ul>
  */
 public enum RebootPolicy {

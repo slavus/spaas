@@ -93,6 +93,9 @@ public class NodeAttention {
                 if (hint.rebootRequired()) {
                     out.add(new Issue("reboot-required", "warn", "treba restart (npr. novi kernel)"));
                 }
+                if (hint.notes() != null) {
+                    hint.notes().forEach(n -> out.add(new Issue(n.kind(), n.severity(), n.message())));
+                }
             });
         }
         return out;

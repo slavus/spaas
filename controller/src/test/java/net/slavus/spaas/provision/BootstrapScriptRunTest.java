@@ -348,6 +348,31 @@ class BootstrapScriptRunTest {
         assertFalse(calls().matches("(?s).*systemctl \\S+ sshd?\\b.*"), calls());
     }
 
+    /**
+     * rootShell (fish) se pokreće samo za interaktivnu prijavu iz {@code /root/.bashrc}; login shell ostaje bash
+     * (kontroler i alati očekuju POSIX shell). Node na kojem je stari profil postavio fish kao login shell vraća se
+     * na {@code /bin/bash}; tuđi retci u {@code .bashrc} ostaju.
+     */
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void rootShellStartsFromBashrcAndLoginShellStaysBash(Family f) throws Exception {
+        Path script = prepare(f);
+        Files.writeString(state.resolve("shell"), tmp.resolve("bin/fish") + "\n");
+        write("root/.bashrc", "# vlastito\nalias ll='ls -l'\n");
+        assertEquals(0, run(script), output());
+        assertEquals("/bin/bash", Files.readString(state.resolve("shell")).strip());
+        String rc = read("root/.bashrc");
+        assertTrue(rc.startsWith("# vlastito\nalias ll='ls -l'\n"), rc);
+        assertTrue(rc.contains("[ -t 0 ] && case $- in *i*) command -v fish >/dev/null && exec fish;; esac"), rc);
+        assertFalse(calls().contains("usermod -s " + tmp.resolve("bin/fish")), calls());
+
+        Map<String, String> before = snapshot();
+        Thread.sleep(20);
+        assertEquals(0, run(script), output());
+        assertEquals(before, snapshot(), "drugo pokretanje mijenja datoteke");
+        assertFalse(calls().contains("usermod"), calls());
+    }
+
     @ParameterizedTest
     @EnumSource(Family.class)
     void checkModeReportsDiffAndExits3(Family f) throws Exception {

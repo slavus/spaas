@@ -13,11 +13,12 @@ import java.util.regex.Pattern;
 
 /**
  * Stanje ažuriranja OS-a noda (spec 13): broj dostupnih i sigurnosnih ažuriranja, treba li restart, kernel, zadnji
- * restart, repozitoriji i popis paketa za tablicu u GUI-ju. Statičke metode čitaju izlaz naredbi s noda (vidi
+ * restart, repozitoriji i popis paketa za tablicu u GUI-ju. {@code dockerHeld}: paketi Dockera su još zadržani
+ * ({@code apt-mark hold}) nakon prekinutog ažuriranja ({@code /var/lib/spaas/os-update-held} postoji). Statičke metode čitaju izlaz naredbi s noda (vidi
  * {@link OsUpdateService}); ne pokreću ništa.
  */
 public record OsUpdateStatus(String node, int available, int security, boolean rebootRequired, String kernel,
-        Instant lastBoot, List<String> repos, Instant checkedAt, List<PackageUpdate> packages) {
+        Instant lastBoot, List<String> repos, Instant checkedAt, List<PackageUpdate> packages, boolean dockerHeld) {
 
     /**
      * Paket koji čeka ažuriranje. {@code name} je na RHEL obitelji {@code ime.arh} (kako ga ispisuje dnf), na Debianu
@@ -94,6 +95,23 @@ public record OsUpdateStatus(String node, int available, int security, boolean r
         if (exit == 1 && output.contains("Reboot is required")) return true;
         if (exit == 0 && output.contains("Reboot should not be necessary")) return false;
         return null;
+    }
+
+    private static final Pattern KERNEL_VERSION = Pattern.compile("^\\d+\\.\\d+[0-9A-Za-z._+~-]*$");
+
+    /**
+     * Rezerva kad {@code needs-restarting} nije dostupan: {@code kernels} je izlaz
+     * {@code rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\\n' | sort -V} (uz pipefail), {@code running}
+     * {@code uname -r}. Restart treba ako noviji kernel paketa {@code kernel} nije pokrenut. Null (nepoznato) ako
+     * naredba nije uspjela, izlaz ne izgleda kao popis inačica kernela ili pokrenuti kernel nije iz paketa
+     * {@code kernel} (npr. kernel-ml ili kernel-rt): tada se ne zna, i restarta nema.
+     */
+    static Boolean kernelReboot(int exit, String kernels, String running) {
+        if (exit != 0 || running == null || running.isBlank()) return null;
+        List<String> list = kernels.lines().map(String::strip).filter(l -> !l.isEmpty()).toList();
+        if (list.isEmpty() || !list.stream().allMatch(l -> KERNEL_VERSION.matcher(l).matches())) return null;
+        if (!list.contains(running.strip())) return null;
+        return !list.get(list.size() - 1).equals(running.strip());
     }
 
     /** {@code dnf -q repolist --enabled}: id repozitorija iz prvog stupca, bez zaglavlja. */

@@ -32,7 +32,7 @@ public final class RollingUpdate {
             return new NodeOutcome(node, false, service, message);
         }
 
-        String describe() {
+        public String describe() {
             return "node " + node + (service == null ? "" : ", servis " + service) + ": " + message;
         }
     }
@@ -85,7 +85,7 @@ public final class RollingUpdate {
         return done;
     }
 
-    private static List<NodeOutcome> runBatch(List<String> batch, Function<String, NodeOutcome> update) {
+    static List<NodeOutcome> runBatch(List<String> batch, Function<String, NodeOutcome> update) {
         if (batch.size() == 1) return List.of(safe(batch.get(0), update));
         var results = new ConcurrentHashMap<String, NodeOutcome>();
         List<Thread> threads = new ArrayList<>();

@@ -22,6 +22,7 @@ import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.node.SshNodeExecutor;
 import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.testsupport.ShellCommands;
 import org.apache.sshd.common.keyprovider.KeyPairProvider;
 import org.apache.sshd.server.Environment;
 import org.apache.sshd.server.ExitCallback;
@@ -67,7 +68,7 @@ class PasswordBootstrapTest {
                 return false;
             });
             server.setKeyboardInteractiveAuthenticator(null);
-            server.setCommandFactory((channel, command) -> new Scripted(command));
+            server.setCommandFactory((channel, command) -> new Scripted(ShellCommands.unwrap(command)));
             server.start();
         }
 

@@ -6,13 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.slavus.spaas.jobs.Job;
-import net.slavus.spaas.osupdate.OsUpdateService.RollingRequest;
+import net.slavus.spaas.osupdate.NodeUpdateJob.RollingRequest;
 import net.slavus.spaas.osupdate.RollingUpdate.NodeOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -74,7 +75,7 @@ class RollingUpdateTest {
         f.node("n3").rebootRequiredAfterUpgrade = true;
         f.node("n3").afterReboot.put("shop", List.of());
         f.node("n2").rebootRequiredAfterUpgrade = true;
-        OsUpdateService svc = f.service();
+        NodeUpdateJob svc = f.job();
         Job.Snapshot s = f.await(svc.startRolling(new RollingRequest(List.of("edge", "n1", "n2", "n3", "n4"), false,
                 "if-needed", 1, null), "admin"));
 
@@ -97,7 +98,7 @@ class RollingUpdateTest {
         OsUpdateFixture f = new OsUpdateFixture(tmp);
         f.node("n2").rebootRequiredAfterUpgrade = true;
         f.node("n2").afterReboot.put("app", List.of("db"));
-        OsUpdateService svc = f.service();
+        NodeUpdateJob svc = f.job();
         Job.Snapshot s = f.await(svc.startRolling(new RollingRequest(List.of("edge", "n2", "n3"), false, "if-needed", 2,
                 null), "admin"));
         assertEquals(Job.FAILED, s.status());
@@ -111,20 +112,66 @@ class RollingUpdateTest {
     @Test
     void rollingValidatesBeforeStart() throws Exception {
         OsUpdateFixture f = new OsUpdateFixture(tmp);
-        OsUpdateService svc = f.service();
+        NodeUpdateJob svc = f.job();
         assertThrows(IllegalArgumentException.class, () -> svc.startRolling(new RollingRequest(List.of(), null, null,
                 null, null), "admin"));
         assertThrows(IllegalArgumentException.class, () -> svc.startRolling(new RollingRequest(List.of("n1"), null,
                 null, 3, null), "admin"));
         assertThrows(jakarta.ws.rs.NotFoundException.class, () -> svc.startRolling(new RollingRequest(
                 List.of("n1", "nema"), null, null, null, null), "admin"));
-        // n1 nema prozor ažuriranja
-        assertThrows(IllegalArgumentException.class, () -> svc.startRolling(new RollingRequest(List.of("n1", "n3"),
+        // n2 nema prozor ažuriranja
+        assertThrows(IllegalArgumentException.class, () -> svc.startRolling(new RollingRequest(List.of("n2", "n3"),
                 null, "window", null, null), "admin"));
+        // različiti prozori
+        f.commit(java.util.Map.of("nodes/n4.yml", "name: n4\naddress: 203.0.113.5\nhostKey: SHA256:d\n"
+                + "origin: spaas\nupdates: {window: \"Sat 03:00-05:00\"}\n"
+                + "os: {id: ubuntu, version: \"24.04\", family: debian}\n"));
+        IllegalArgumentException w = assertThrows(IllegalArgumentException.class, () -> svc.startRolling(
+                new RollingRequest(List.of("n3", "n4"), null, "window", null, null), "admin"));
+        assertTrue(w.getMessage().contains("isti prozor"), w.getMessage());
         f.ops.claim("n4", "restart noda");
         IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> svc.startRolling(
                 new RollingRequest(List.of("n1", "n4"), null, null, null, null), "admin"));
         assertTrue(e.getMessage().contains("n4"));
         assertTrue(f.upgradeOrder.isEmpty());
+    }
+
+    /**
+     * Postupno ažuriranje s politikom window: nadogradnja svih odmah, a restarti su jedan plan na početku prozora, istim
+     * redoslijedom i sa stajanjem na prvom neuspjehu.
+     */
+    @Test
+    void rollingWithWindowRebootsInOrderAtWindowStartAndStops() throws Exception {
+        OsUpdateFixture f = new OsUpdateFixture(tmp);
+        for (String n : List.of("n1", "n3", "n4")) f.node(n).rebootRequiredAfterUpgrade = true;
+        // n1 se nakon restarta ne vrati: n4 i n3 se ne restartaju
+        f.node("n1").downAfterReboot.set(Integer.MAX_VALUE);
+        NodeUpdateJob svc = f.job();
+        Job.Snapshot s = f.await(svc.startRolling(new RollingRequest(List.of("n3", "n4", "n1"), false, "window", 1,
+                null), "admin"));
+        assertEquals(Job.OK, s.status(), s.log());
+        assertEquals(List.of("n1", "n4", "n3"), f.upgradeOrder);
+        for (String n : List.of("n1", "n3", "n4")) {
+            assertFalse(f.node(n).commands().contains(NodeUpdateJob.REBOOT), n);
+            assertTrue(f.ops.busy(n).isEmpty(), n);
+        }
+        assertTrue(s.steps().stream().anyMatch(v -> v.name().equals("Restart u prozoru")
+                && v.detail().contains("n1, n4, n3")), s.steps().toString());
+
+        f.now.set(Instant.parse("2026-11-08T03:00:00Z"));
+        int before = f.jobIds.size();
+        svc.tick();
+        List<Job> started = f.startedJobs(before);
+        assertEquals(1, started.size());
+        Job.Snapshot r = f.await(started.get(0).id());
+        assertEquals(Job.FAILED, r.status());
+        assertTrue(f.node("n1").commands().contains(NodeUpdateJob.REBOOT));
+        assertFalse(f.node("n4").commands().contains(NodeUpdateJob.REBOOT));
+        assertFalse(f.node("n3").commands().contains(NodeUpdateJob.REBOOT));
+        Job.StepView summary = r.steps().stream().filter(v -> v.name().equals("Restart u prozoru")).findFirst()
+                .orElseThrow();
+        assertTrue(summary.detail().contains("node n1") && summary.detail().contains("Nisu dirani: n4, n3"),
+                summary.detail());
+        assertEquals("failed", f.status().status("n4").plannedReboot().state());
     }
 }

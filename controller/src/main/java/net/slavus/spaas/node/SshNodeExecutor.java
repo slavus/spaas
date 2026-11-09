@@ -168,7 +168,7 @@ public class SshNodeExecutor implements NodeExecutor {
     public ExecResult exec(String command, byte[] stdin, Duration timeout) {
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
-        try (ChannelExec ch = session.createExecChannel(command)) {
+        try (ChannelExec ch = session.createExecChannel(wrap(command))) {
             ch.setOut(out);
             ch.setErr(err);
             ch.setIn(new ByteArrayInputStream(stdin == null ? new byte[0] : stdin));
@@ -208,7 +208,8 @@ public class SshNodeExecutor implements NodeExecutor {
         String p = quote(path);
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
-        try (ChannelExec ch = session.createExecChannel("if [ -e " + p + " ]; then cat " + p + "; else exit " + MISSING + "; fi")) {
+        try (ChannelExec ch = session.createExecChannel(wrap("if [ -e " + p + " ]; then cat " + p + "; else exit "
+                + MISSING + "; fi"))) {
             ch.setOut(out);
             ch.setErr(err);
             ch.setIn(new ByteArrayInputStream(new byte[0]));
@@ -229,6 +230,35 @@ public class SshNodeExecutor implements NodeExecutor {
         } catch (IOException e) {
             throw new IllegalStateException("Čitanje datoteke " + path + " nije uspjelo", e);
         }
+    }
+
+    /**
+     * Naredba za kanal exec: sshd je predaje login shellu korisnika ({@code <shell> -c <niz>}), a to može biti i
+     * fish (ne POSIX). Zato se svaka naredba izvodi kao {@code /bin/sh -c '<naredba>'}, s navodnicima koji vrijede u
+     * sh, bashu i fishu ({@link #portableQuote}).
+     */
+    static String wrap(String command) {
+        return "/bin/sh -c " + portableQuote(command);
+    }
+
+    /**
+     * Jednostruki navodnici koji su jednaki u sh, bashu i fishu: {@code '} postaje {@code '"'"'}, a {@code \} postaje
+     * {@code '"\\"'} (fish u jednostrukim navodnicima tumači {@code \'} i {@code \\}; izvan njih, u dvostrukim
+     * navodnicima, {@code "\\"} je u svima jedna obrnuta kosa crta).
+     */
+    static String portableQuote(String s) {
+        StringBuilder b = new StringBuilder("'");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\'') {
+                b.append("'\"'\"'");
+            } else if (c == '\\') {
+                b.append("'\"\\\\\"'");
+            } else {
+                b.append(c);
+            }
+        }
+        return b.append('\'').toString();
     }
 
     static String quote(String s) {

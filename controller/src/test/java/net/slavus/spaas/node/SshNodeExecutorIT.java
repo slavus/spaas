@@ -65,6 +65,17 @@ class SshNodeExecutorIT {
         }
     }
 
+    /** Naredba ide kroz /bin/sh -c s prenosivim navodnicima: navodnici, obrnute kose crte, blokovi i if/fi. */
+    @Test
+    void execRunsCommandThroughShWithQuotesIntact() throws Exception {
+        try (var ex = new SshNodeExecutor(node(fingerprint), key)) {
+            ExecResult r = ex.exec("x=it\\'s; { printf '%s|%s\\n' \"$x\" 'a\\b'; }; "
+                    + "if [ -e /nema ]; then echo da; else echo ne; fi", T);
+            assertTrue(r.ok(), r.stderr());
+            assertEquals("it's|a\\b\nne\n", r.stdout());
+        }
+    }
+
     @Test
     void execPassesStdin() throws Exception {
         try (var ex = new SshNodeExecutor(node(fingerprint), key)) {

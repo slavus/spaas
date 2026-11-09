@@ -37,7 +37,8 @@ import java.util.Map;
  * timezone: UTC
  * timeSync: chrony            # usluga za sinkronizaciju vremena (chronyd na RHEL-u, chrony na Debianu)
  * selinux: enforcing          # enforcing | permissive (samo RHEL obitelj)
- * rootShell: fish             # login shell korisnika root (paket mora biti u packages)
+ * rootShell: fish             # shell interaktivne prijave roota, pokreće ga /root/.bashrc; login shell ostaje
+ *                             # /bin/bash (naredbe kontrolera); paket mora biti u packages
  * transparentHugepages: never # always | madvise | never
  * basePathMountOptions: [noatime]  # opcije mounta basePath noda, ako je basePath zaseban mount
  * files:                      # datoteke koje skripta piše; putanja apsolutna ispod /etc, /usr/local ili /root

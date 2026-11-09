@@ -26,7 +26,8 @@ import net.slavus.spaas.api.dto.ProbeRequest;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupInstallJobs;
 import net.slavus.spaas.backup.BackupTargetService;
-import net.slavus.spaas.osupdate.OsUpdateService;
+import net.slavus.spaas.osupdate.NodeUpdateJob;
+import net.slavus.spaas.osupdate.OsUpdateStatusService;
 import net.slavus.spaas.provision.DistroProbe;
 import net.slavus.spaas.provision.NodeSecurity;
 import net.slavus.spaas.provision.ProfileDriftService;
@@ -63,7 +64,10 @@ public class NodeResource {
     NodeSecurity security;
 
     @Inject
-    OsUpdateService osUpdates;
+    OsUpdateStatusService osStatus;
+
+    @Inject
+    NodeUpdateJob osUpdates;
 
     @GET
     public List<NodeSummary> list() {
@@ -265,19 +269,21 @@ public class NodeResource {
 
     // ---- ažuriranja OS-a (Task 9) ----
 
-    /** Zadnje stanje ažuriranja: {@code {status, error, errorAt}}; status null dok provjere nije bilo. */
+    /**
+     * Zadnje stanje ažuriranja: {@code {status, error, errorAt, plannedReboot}}; status null dok provjere nije bilo.
+     */
     @GET
     @Path("/{name}/os-updates")
-    public OsUpdateService.View osUpdates(@PathParam("name") String name) {
-        osUpdates.requireNode(name);
-        return osUpdates.status(name);
+    public OsUpdateStatusService.View osUpdates(@PathParam("name") String name) {
+        osStatus.requireNode(name);
+        return osStatus.status(name);
     }
 
-    /** Nova provjera ažuriranja (samo čitanje na nodeu): {@code {jobId}}. */
+    /** Nova provjera ažuriranja (samo čitanje na nodeu; 422 dok na nodeu radi druga operacija): {@code {jobId}}. */
     @POST
     @Path("/{name}/os-updates/check")
     public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
-        return Map.of("jobId", osUpdates.startCheck(name, user(ctx)));
+        return Map.of("jobId", osStatus.startCheck(name, user(ctx)));
     }
 
     /**
@@ -286,7 +292,7 @@ public class NodeResource {
      */
     @POST
     @Path("/{name}/update")
-    public Map<String, String> update(@PathParam("name") String name, OsUpdateService.UpdateRequest req,
+    public Map<String, String> update(@PathParam("name") String name, NodeUpdateJob.UpdateRequest req,
             @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osUpdates.startUpdate(name, req, user(ctx)));
     }
@@ -304,7 +310,7 @@ public class NodeResource {
      */
     @POST
     @Path("/update")
-    public Map<String, String> rollingUpdate(OsUpdateService.RollingRequest req, @Context ContainerRequestContext ctx) {
+    public Map<String, String> rollingUpdate(NodeUpdateJob.RollingRequest req, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osUpdates.startRolling(req, user(ctx)));
     }
 }

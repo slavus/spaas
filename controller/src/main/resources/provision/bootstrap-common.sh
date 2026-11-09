@@ -655,20 +655,31 @@ system_zram() {
   fi
 }
 
+# ROOT_SHELL (npr. fish) je shell za interaktivnu prijavu korisnika root: pokreće ga /root/.bashrc (blok između
+# oznaka spaas), a login shell ostaje /bin/bash, jer kontroler i alati izvode naredbe kroz POSIX shell. Ako je stari
+# profil postavio ROOT_SHELL kao login shell (usermod), vraća se na /bin/bash.
 system_root_shell() {
-  local want have
+  local have bashrc=/root/.bashrc
   if [ -z "$ROOT_SHELL" ]; then return 0; fi
-  want="$(command -v "$ROOT_SHELL" 2>/dev/null)" || true
   have="$(getent passwd root 2>/dev/null | cut -d: -f7)" || true
-  if [ -z "$want" ]; then
-    if [ "$CHECK" = 1 ]; then
-      need system "shell korisnika root" "$ROOT_SHELL" "${have:-nepoznat}" || true
-    else
-      warn "$ROOT_SHELL nije instaliran; shell korisnika root se ne mijenja"
+  if [ -n "$have" ] && [ "${have##*/}" = "$ROOT_SHELL" ]; then
+    if need system "login shell korisnika root" /bin/bash "$have"; then
+      run usermod -s /bin/bash root
     fi
-  elif need system "shell korisnika root" "$want" "${have:-nepoznat}"; then
-    run usermod -s "$want" root
   fi
+  if [ -f "$R$bashrc" ]; then
+    awk '/^# >>> spaas root-shell$/{skip=1} !skip{print} /^# <<< spaas root-shell$/{skip=0}' "$R$bashrc" \
+      > "$TMPD/bashrc"
+  else
+    : > "$TMPD/bashrc"
+  fi
+  {
+    echo '# >>> spaas root-shell'
+    echo "[ -t 0 ] && case \$- in *i*) command -v $ROOT_SHELL >/dev/null && exec $ROOT_SHELL;; esac"
+    echo '# <<< spaas root-shell'
+  } >> "$TMPD/bashrc"
+  ensure_file system "$bashrc" "$(if [ -f "$R$bashrc" ]; then stat -c %a "$R$bashrc"; else echo 0644; fi)" \
+    "$TMPD/bashrc"
 }
 
 # Opcije mounta basePath (npr. noatime) samo kad je basePath zaseban mount: odmah (remount) i trajno (fstab).
