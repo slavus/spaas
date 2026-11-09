@@ -38,7 +38,7 @@
 
 ## Postupak (odluka korisnika)
 
-Lakši postupak: implementacija s testovima (TDD) za svaki zadatak. Zaseban review dobivaju samo rizični zadaci: brisanje (2), katalog s interneta (3b), webhook (10), vanjske rute i WG (11) i Caddyfile (12). Ostali zadaci (1, 3, 4–9) idu na jedan zajednički review po skupini, s jednim krugom ispravaka. E2E (13) i završni review cijelog plana ostaju.
+Lakši postupak: implementacija s testovima (TDD) za svaki zadatak. Zaseban review dobivaju samo rizični zadaci: brisanje (2), katalog s interneta (3b), webhook (10), vanjske rute i WG (11), L4 rute (11b) i Caddyfile (12). Ostali zadaci (1, 3, 4–9) idu na jedan zajednički review po skupini, s jednim krugom ispravaka. E2E (13) i završni review cijelog plana ostaju.
 
 ## Global Constraints
 
@@ -400,6 +400,52 @@ Odluka korisnika: kroz Caddy treba moći propustiti promet i do servisa koji nis
 - [ ] **Step 2–4:** RED, implementacija, GREEN.
 - [ ] **Step 5:** Commit: `feat: vanjske rute i WireGuard peerovi izvan klastera`.
 
+### Task 11b: L4 rute (TCP/UDP) kroz Caddy
+
+Odluka korisnika: Caddy treba propuštati i ne-HTTP protokole (npr. LDAP/LDAPS za OpenLDAP, SSH za Git, baze, MQTT, igre). Za to treba vlastiti build Caddyja s L4 modulom.
+
+**Files:**
+- Modify:
+  - `images/caddy/Dockerfile`: `xcaddy build` dodaje `--with github.com/mholt/caddy-l4@<pinana verzija>`. Verzija se provjerava u dokumentaciji ili repou (ctx7 / GitHub) i bilježi u komentaru kao DNS plugin.
+  - `SpaasImages` (tag `spaas/caddy:<verzija>`), `deploy/edge/caddy/compose.yml`, `adopt/CaddyTakeover` (isti image)
+  - `caddy/CaddyfileRenderer.java`: globalni blok `layer4 { … }` u generiranom dijelu
+  - `routes/ExternalRoute*` (Task 11): vrsta rute `http|tcp|udp`
+  - `app.yml` servisa: `l4: [{port, protocol, container, containerPort, tls: passthrough|terminate|none, sni?}]`
+- Create: `caddy/L4Ports.java` (dodjela i provjera portova na edgeu)
+- Test: `CaddyfileRendererTest` (L4), `L4PortsTest`, `NodeImageIT`-ekvivalent za Caddy (`caddy list-modules` sadrži `layer4`)
+
+**Interfaces:**
+- **L4 ruta:** `{listen: <port>/<tcp|udp>, upstream, tls}`.
+  - **`upstream`:**
+    - servis na edgeu: `<kontejner>:<port>` preko mreže `edge`
+    - servis na drugom nodeu: `<wgIp>:<hostPort>`; L4 port kontejnera objavljuje se na wg IP-u kao HTTP expose (HostPorts)
+    - vanjska ruta: `host:port`, po želji preko WireGuarda (Task 11)
+  - **`tls`:**
+    - `none`: čisti TCP/UDP
+    - `terminate`: Caddy drži certifikat za `sni` domenu i prosljeđuje čisti TCP, npr. LDAPS 636 → LDAP 389
+    - `passthrough`: SNI usmjeravanje bez dešifriranja, više servisa na istom portu po `sni`
+- **Portovi na edgeu:**
+  - spaas Caddy compose objavljuje svaki L4 port (`ports`), uz 80/443
+  - vatrozid edgea dobiva te portove (`firewallAllow` edgea, commit u istom potezu)
+  - za preuzeti edge s `firewallPolicy: deferred` nema promjene vatrozida; GUI to napominje
+- **Validacija:**
+  - port 1–65535 i nije 22, sshd port, 80, 443, 2019 ni 51820
+  - jedinstven po protokolu na edgeu, osim `passthrough` s različitim `sni` na istom portu
+  - sudar s portom koji na edgeu već sluša drugi proces (audit iz plana 4) → upozorenje
+- **Primjena:**
+  - promjena L4 portova mijenja compose Caddyja; `up -d` rekreira Caddy kontejner, pa je kratak prekid i za HTTP
+  - GUI to kaže prije spremanja; reload bez rekreacije ide kad se mijenja samo ruta, a ne skup portova
+- **Nadogradnja imagea:** novi tag `spaas/caddy`, gradi se na edgeu kao `spaas/node` (posao, ne u HTTP zahtjevu).
+- [ ] **Step 1: Testovi:**
+  - `layer4BlockRenderedForTcpAndUdp`
+  - `ldapsTerminateRoutesToLdap389`
+  - `passthroughSharesPortBySni`
+  - `reservedPortsRejected`
+  - `l4PortPublishedOnCaddyAndAllowedInEdgeFirewall`
+  - `caddyImageHasLayer4Module` (IT)
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: L4 rute (TCP/UDP) kroz Caddy`.
+
 ### Task 12: Upravljanje postojećom Caddy konfiguracijom
 
 Odluka korisnika: Caddy koji već ima svoju konfiguraciju (preuzeti server; ručni dio Caddyfilea ispod `# --- ručno ---`) treba se moći uređivati i postupno preuzeti iz GUI-ja.
@@ -457,6 +503,7 @@ Odluka korisnika: Caddy koji već ima svoju konfiguraciju (preuzeti server; ruč
   6. vanjska ruta prema kontejneru izvan spaasa (običan `docker run` na drugoj mreži), pa preko vanjskog WG peera (drugi dind kontejner s `wg-quick` i konfiguracijom koju je generirao GUI tok); HTTPS kroz Caddy radi
   7. ručni dio Caddyfilea: neispravna izmjena se odbija s porukom Caddyja; jednostavan `reverse_proxy` blok se pretvara u vanjsku rutu i i dalje radi
   8. vlastita domena izvan bazne: prihvaćena uz upozorenje
+  9. L4: OpenLDAP (ugrađeni predložak) dostupan izvana kao LDAPS na edgeu (`tls terminate`, `ldapsearch -H ldaps://…` prolazi); TCP ruta prema vanjskom kontejneru radi
 - [ ] **Step 2:** Pokreni `controller/mvnw -f controller/pom.xml verify -DskipITs=false -Dit.test=ServiceLifecycleE2EIT`. Očekivano: PASS.
 - [ ] **Step 3:** Commit: `test(e2e): životni ciklus servisa`.
 
