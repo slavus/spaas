@@ -1,22 +1,31 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type CommitInfo, type Drift, type ServiceSummary } from '#lib/api.ts';
+	import { api, type CommitInfo, type Drift, type NodeSummary, type ServiceSummary } from '#lib/api.ts';
 	import { when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import ServicesTable from '#lib/ServicesTable.svelte';
+	import { session } from '#lib/session.svelte.ts';
+	import Topology from '#lib/Topology.svelte';
 	import Led from '#lib/ui/Led.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
 	let services = $state<ServiceSummary[]>([]);
+	let nodes = $state<NodeSummary[]>([]);
 	let drifts = $state<Drift[]>([]);
 	let history = $state<CommitInfo[]>([]);
 	let error = $state<string | null>(null);
 
 	const failed = $derived(services.filter((s) => s.state === 'apply-failed'));
+	const containers = $derived(services.reduce((a, s) => a + s.containers.length, 0));
 
 	onMount(async () => {
 		try {
-			[services, drifts, history] = await Promise.all([api.services(), api.drift(), api.history(8)]);
+			[services, drifts, history, nodes] = await Promise.all([
+				api.services(),
+				api.drift(),
+				api.history(8),
+				api.nodes()
+			]);
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
 		}
@@ -28,6 +37,15 @@
 {#if error}
 	<div class="note bad" role="alert">{t('greska.opcenito', { poruka: error })}</div>
 {/if}
+
+<div class="mb">
+	<Panel
+		legend={t('pregled.topologija')}
+		sub={t('pregled.topologijaBroj', { n: nodes.length, s: services.length, k: containers })}
+	>
+		<Topology {nodes} {services} baseDomain={session.status?.baseDomain ?? null} />
+	</Panel>
+</div>
 
 <div class="gm">
 	<Panel legend={t('pregled.servisi')} sub={t('pregled.servisiBroj', { n: services.length })}>
@@ -70,6 +88,9 @@
 </div>
 
 <style>
+	.mb {
+		margin-bottom: 22px;
+	}
 	.ok-line {
 		padding: 6px 0;
 		font-size: 13px;

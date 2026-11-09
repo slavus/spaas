@@ -26,6 +26,9 @@ export interface ServiceSummary {
 	state: 'ok' | 'drift' | 'apply-failed';
 	containers: ContainerInfo[];
 	attention?: string[];
+	/** kontejner izložen preko Caddyja; null za interni servis */
+	exposed?: string | null;
+	adoption?: 'managed' | 'unmanaged' | 'converting';
 }
 
 export interface ServiceSpec {

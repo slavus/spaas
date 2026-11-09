@@ -117,7 +117,9 @@ public class ServiceResource {
             String s = drifted.contains(name) ? "drift"
                     : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
-                    spec.isManaged() ? backupStatus.attention(name) : List.of()));
+                    spec.isManaged() ? backupStatus.attention(name) : List.of(),
+                    spec.expose() == null ? null : spec.expose().container(),
+                    spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue()));
         });
         return out;
     }
