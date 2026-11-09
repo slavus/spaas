@@ -3,7 +3,9 @@ package net.slavus.spaas.change;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -182,7 +184,7 @@ public class ChangeService {
         EnvFile oldEnv = state.envCipher(svc) == null
                 ? new EnvFile(List.of())
                 : state.env(svc, crypto, identity.get());
-        EnvFile env = mergeEnv(oldEnv, r.env());
+        EnvFile env = mergeEnv(oldEnv, r.env(), r.envFooter());
 
         // 4. pravila
         ChangeChecks.validateCompose(compose, spec, state, node);
@@ -192,7 +194,8 @@ public class ChangeService {
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.composeYml(svc), compose);
         writes.put(RepoPaths.appYml(svc), appYml);
-        if (state.envCipher(svc) == null || !env.changedKeys(oldEnv).isEmpty()) {
+        // i promjena samo komentara ili oznake tajne mijenja .env.age
+        if (state.envCipher(svc) == null || !java.util.Arrays.equals(env.serialize(), oldEnv.serialize())) {
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(env.serialize(), recipients()));
         }
         if (r.create()) {
@@ -269,12 +272,22 @@ public class ChangeService {
                 s.adoption());
     }
 
-    private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested) {
+    /**
+     * Novi .env iz zahtjeva: {@code value == null} zadržava staru vrijednost, oznaka tajne je ručna (iz zahtjeva), a
+     * komentari se vraćaju iz maske ({@link EnvFile#unmaskComment}). Postojeća tajna postaje obična varijabla samo uz
+     * novu vrijednost, inače bi skidanje oznake otkrilo staru vrijednost. Dupli ključ se odbija, ne spaja tiho.
+     */
+    private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested, String footer) {
         if (requested == null) return old;
         Map<String, String> oldValues = new HashMap<>();
         old.entries().forEach(e -> oldValues.put(e.key(), e.value()));
-        EnvFile out = new EnvFile(List.of());
+        List<EnvEntry> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
         for (EnvEntry e : requested) {
+            if (!seen.add(e.key())) {
+                throw new ValidationException(List.of(new Violation("ENV_DUPLICATE_KEY", null,
+                        "Varijabla " + e.key() + " navedena je više puta")));
+            }
             String value = e.value();
             if (value == null) {
                 value = oldValues.get(e.key());
@@ -282,14 +295,18 @@ public class ChangeService {
                     throw new ValidationException(List.of(new Violation("ENV_VALUE_MISSING", null,
                             "Varijabla " + e.key() + " nema vrijednost ni staru vrijednost")));
                 }
+                if (!e.secret() && old.isSecret(e.key())) {
+                    throw new ValidationException(List.of(new Violation("ENV_SECRET_NEEDS_VALUE", null,
+                            "Tajna " + e.key() + " može postati obična varijabla samo s novom vrijednošću")));
+                }
             }
-            try {
-                out = out.with(e.key(), value);
-            } catch (EnvFile.InvalidEntryException ex) {
-                throw ValidationException.envInvalid(ex);
-            }
+            out.add(new EnvEntry(e.key(), value, e.secret(), EnvFile.unmaskComment(e.comment(), old)));
         }
-        return out;
+        try {
+            return new EnvFile(out, EnvFile.unmaskComment(footer, old));
+        } catch (EnvFile.InvalidEntryException ex) {
+            throw ValidationException.envInvalid(ex);
+        }
     }
 
     private List<String> recipients() {

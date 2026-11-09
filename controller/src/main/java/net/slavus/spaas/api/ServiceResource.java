@@ -49,6 +49,8 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.EnvHistory;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.sync.RepoWatcher;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -60,6 +62,11 @@ public class ServiceResource {
     private static final String BACKUP_LABEL = "spaas.backup";
     /** izvor bind mounta {@code ./_data/<dir>[/...]:...}; prva razina je direktorij u stablu */
     private static final Pattern DATA_MOUNT = Pattern.compile("^\\./_data/([^/:]+)");
+    /** koliko se zadnjih commitova .env.age čita za stupac „Promijenjeno“ */
+    static final int ENV_HISTORY_DEPTH = 200;
+
+    /** povijest .env-a s pamćenjem po HEAD-u; zajednička za sve instance resursa (git i ključ su isti) */
+    private static EnvHistory envHistory;
 
     @Inject
     GitStore git;
@@ -157,9 +164,11 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         byte[] compose = state.compose(name);
-        List<EnvEntry> env = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")))
-                .entries().stream()
-                .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret()))
+        EnvFile envFile = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+        // vrijednosti tajni ne izlaze ni iz varijabli ni iz komentara
+        List<EnvEntry> env = envFile.entries().stream()
+                .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret(),
+                        EnvFile.maskComment(e.comment(), envFile)))
                 .toList();
         Map<String, String> sources = new java.util.LinkedHashMap<>();
         if (spec.adoption() != null && spec.adoption().composeFiles() != null) {
@@ -180,7 +189,34 @@ public class ServiceResource {
                 managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
                 drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
                         .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
-                state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8));
+                state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
+                EnvFile.maskComment(envFile.footer(), envFile));
+    }
+
+    /**
+     * Kartica .env, stupac „Promijenjeno“: {@code {KLJUČ: {time, author}}} zadnje promjene vrijednosti, iz povijesti
+     * gita (dešifrira se na kontroleru). Nikad vrijednosti ni njihovi sažeci; ključ bez promjene u zadnjih
+     * {@value #ENV_HISTORY_DEPTH} commitova .env.age nema unos.
+     */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/env-history")
+    public Map<String, EnvHistory.KeyChange> envHistory(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        if (!ClusterState.load(git).services().containsKey(name)) {
+            throw new NotFoundException();
+        }
+        return envHistory().forService(name);
+    }
+
+    private EnvHistory envHistory() {
+        synchronized (ServiceResource.class) {
+            if (envHistory == null) {
+            JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+            String identity = AgeKeys.load(Path.of(keysDir, "age.key"));
+                envHistory = new EnvHistory(git, cipher -> crypto.decrypt(cipher, identity), ENV_HISTORY_DEPTH);
+            }
+            return envHistory;
+        }
     }
 
     /** Putanje u direktoriju servisa: datoteke u gitu i podaci ({@code _data/<dir>}) iz bind mountova composea. */
@@ -215,7 +251,8 @@ public class ServiceResource {
         }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
-                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, req.create()));
+                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, req.create(), false,
+                req.envFooter()));
         if (req.apply()) {
             applyStatus.record(name, r.applied());
         }

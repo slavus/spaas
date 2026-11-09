@@ -21,44 +21,50 @@ describe('serviceDrafts', () => {
 
 		expect(after.compose).toBe('image: nginx:1.29\n');
 		expect(after.composeMessage).toBe('moja poruka');
-		expect(after.envRows).toEqual([{ key: 'A', value: '2', secret: false, existing: true }]);
+		expect(after.envRows).toEqual([
+			{ key: 'A', value: '2', secret: false, existing: true, hidden: false, comment: null }
+		]);
 	});
 
 	it('spremanje compose kartice čuva nespremljene .env retke', () => {
 		const loaded = detail('a: 1\n', [{ key: 'A', value: '1', secret: false }]);
 		const drafts = initialDrafts(loaded);
 		drafts.compose = 'a: 2\n';
-		drafts.envRows.push({ key: 'NOVI', value: 'x', secret: false, existing: false });
+		drafts.envRows.push({ key: 'NOVI', value: 'x', secret: false, existing: false, hidden: false, comment: null });
 		drafts.envMessage = 'env poruka';
+		drafts.envFooter = '# moj kraj';
 
 		const after = afterSave(drafts, { ...loaded, compose: 'a: 2\n' }, 'compose');
 
 		expect(after.compose).toBe('a: 2\n');
 		expect(after.envRows).toHaveLength(2);
 		expect(after.envMessage).toBe('env poruka');
+		expect(after.envFooter).toBe('# moj kraj');
 	});
 
-	it('envForSave: prazna postojeća tajna je null, nov ključ s PASS/SECRET/KEY/TOKEN je tajna', () => {
+	it('initialDrafts uzima komentare na kraju .env-a', () => {
+		expect(initialDrafts({ ...detail('', []), envFooter: '# kraj' }).envFooter).toBe('# kraj');
+		expect(initialDrafts(detail('', [])).envFooter).toBeNull();
+	});
+
+	it('envForSave: prazna skrivena tajna je null, oznaka tajne je ručna, komentar ide uz varijablu', () => {
+		const base = { existing: true, hidden: false, comment: null };
 		const rows: EnvRow[] = [
-			{ key: 'DB_PASSWORD', value: '', secret: true, existing: true },
-			{ key: 'API_TOKEN', value: 'nova', secret: true, existing: true },
-			{ key: 'HOST', value: '', secret: false, existing: true },
-			{ key: 'my_secret', value: 's', secret: false, existing: false },
-			{ key: 'PASSPHRASE', value: 'p', secret: false, existing: false },
-			{ key: 'SSH_KEY', value: 'k', secret: false, existing: false },
-			{ key: 'GH_TOKEN', value: 't', secret: false, existing: false },
-			{ key: ' PORT ', value: '80', secret: false, existing: false },
-			{ key: '  ', value: 'ignoriran', secret: false, existing: false }
+			{ ...base, key: 'DB_PASSWORD', value: '', secret: true, hidden: true },
+			{ ...base, key: 'API_TOKEN', value: 'nova', secret: true, hidden: true },
+			{ ...base, key: 'HOST', value: '', secret: false, comment: '# domaćin' },
+			{ ...base, key: 'KEYCLOAK_HOSTNAME', value: 'auth', secret: false, existing: false },
+			{ ...base, key: 'SMTP_LOGIN', value: 'ana', secret: true, existing: false },
+			{ ...base, key: ' PORT ', value: '80', secret: false, existing: false },
+			{ ...base, key: '  ', value: 'ignoriran', secret: false, existing: false }
 		];
 		expect(envForSave(rows)).toEqual([
-			{ key: 'DB_PASSWORD', value: null, secret: true },
-			{ key: 'API_TOKEN', value: 'nova', secret: true },
-			{ key: 'HOST', value: '', secret: false },
-			{ key: 'my_secret', value: 's', secret: true },
-			{ key: 'PASSPHRASE', value: 'p', secret: true },
-			{ key: 'SSH_KEY', value: 'k', secret: true },
-			{ key: 'GH_TOKEN', value: 't', secret: true },
-			{ key: 'PORT', value: '80', secret: false }
+			{ key: 'DB_PASSWORD', value: null, secret: true, comment: null },
+			{ key: 'API_TOKEN', value: 'nova', secret: true, comment: null },
+			{ key: 'HOST', value: '', secret: false, comment: '# domaćin' },
+			{ key: 'KEYCLOAK_HOSTNAME', value: 'auth', secret: false, comment: null },
+			{ key: 'SMTP_LOGIN', value: 'ana', secret: true, comment: null },
+			{ key: 'PORT', value: '80', secret: false, comment: null }
 		]);
 	});
 });

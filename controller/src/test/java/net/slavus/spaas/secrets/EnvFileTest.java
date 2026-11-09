@@ -103,6 +103,83 @@ class EnvFileTest {
     }
 
     @Test
+    void commentsAndSecretOverridesSurviveRoundTrip() {
+        String src = """
+                # baza
+                DB_HOST=db
+
+                # spaas:plain KEYCLOAK_HOSTNAME
+                KEYCLOAK_HOSTNAME=auth.example.org
+                # spaas:secret SMTP_LOGIN
+                SMTP_LOGIN=ana
+                DB_PASSWORD=x
+                # kraj
+                """;
+        EnvFile f = EnvFile.parse(src.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(List.of("DB_HOST", "KEYCLOAK_HOSTNAME", "SMTP_LOGIN", "DB_PASSWORD"),
+                f.entries().stream().map(EnvEntry::key).toList());
+        assertEquals("# baza", f.entries().get(0).comment());
+        assertEquals("", f.entries().get(1).comment(), "prazan red prije ključa ostaje, direktiva nije komentar");
+        assertFalse(f.entries().get(1).secret(), "ručno: nije tajna iako ime sadrži KEY");
+        assertTrue(f.entries().get(2).secret(), "ručno: tajna iako ime to ne kaže");
+        assertTrue(f.entries().get(3).secret());
+        assertEquals("# kraj", f.footer());
+        assertEquals(src, new String(f.serialize(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void secretFlagEqualToNameDefaultWritesNoDirective() {
+        EnvFile f = new EnvFile(List.of(new EnvEntry("DB_PASSWORD", "x", true), new EnvEntry("TZ", "UTC", false)));
+        assertEquals("DB_PASSWORD=x\nTZ=UTC\n", new String(f.serialize(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void staleDirectiveForMissingKeyIsDropped() {
+        EnvFile f = EnvFile.parse("# spaas:secret NEMA\nA=1\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals("A=1\n", new String(f.serialize(), StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void commentMustNotSmuggleAssignments() {
+        assertThrows(EnvFile.InvalidEntryException.class,
+                () -> new EnvFile(List.of(new EnvEntry("A", "1", false, "# ok\nB=injekcija"))));
+        assertThrows(EnvFile.InvalidEntryException.class,
+                () -> new EnvFile(List.of(new EnvEntry("A", "1", false)), "# ok\rB=x"));
+        assertThrows(EnvFile.InvalidEntryException.class,
+                () -> new EnvFile(List.of(new EnvEntry("A", "1", false, "# spaas:plain A"))),
+                "direktiva se ne može podmetnuti kroz komentar");
+    }
+
+    @Test
+    void withKeepsCommentAndManualFlag() {
+        EnvFile f = new EnvFile(List.of(new EnvEntry("SMTP_LOGIN", "a", true, "# prijava")));
+        EnvEntry e = f.with("SMTP_LOGIN", "b").entries().get(0);
+        assertEquals(new EnvEntry("SMTP_LOGIN", "b", true, "# prijava"), e);
+    }
+
+    @Test
+    void commentedOutSecretAssignmentsAreMaskedAndRestored() {
+        EnvFile old = EnvFile.parse("""
+                # stara: DB_PASSWORD=tajna1
+                #DB_PASSWORD=tajna1
+                # export API_TOKEN = tok
+                #TZ=Europe/Zagreb
+                DB_PASSWORD=tajna2
+                """.getBytes(StandardCharsets.UTF_8));
+        String masked = EnvFile.maskComment(old.entries().get(0).comment(), old);
+
+        assertEquals("""
+                # stara: DB_PASSWORD=••••
+                #DB_PASSWORD=••••
+                # export API_TOKEN = ••••
+                #TZ=Europe/Zagreb""", masked);
+        assertFalse(masked.contains("tajna1") || masked.contains("tok"), masked);
+        assertEquals(old.entries().get(0).comment(), EnvFile.unmaskComment(masked, old));
+        assertEquals("#DB_PASSWORD=nova", EnvFile.unmaskComment("#DB_PASSWORD=nova", old));
+    }
+
+    @Test
     void lenientAcceptsExportAndDoubleQuotes() {
         String src = "export A=1\nB=\"dvostruki # x\"\nexport C='jednostruki'\n";
         EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8));

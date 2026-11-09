@@ -137,11 +137,16 @@ public class JGitStore implements GitStore {
 
     @Override
     public synchronized Optional<byte[]> read(String path) {
+        return readAt(Constants.HEAD, path);
+    }
+
+    @Override
+    public synchronized Optional<byte[]> readAt(String commit, String path) {
         try {
-            ObjectId head = repo.resolve(Constants.HEAD);
-            if (head == null) return Optional.empty();
+            ObjectId id = repo.resolve(commit);
+            if (id == null) return Optional.empty();
             try (RevWalk rw = new RevWalk(repo);
-                    TreeWalk tw = TreeWalk.forPath(repo, path, rw.parseCommit(head).getTree())) {
+                    TreeWalk tw = TreeWalk.forPath(repo, path, rw.parseCommit(id).getTree())) {
                 if (tw == null || tw.isSubtree()) return Optional.empty();
                 return Optional.of(repo.open(tw.getObjectId(0)).getBytes());
             }

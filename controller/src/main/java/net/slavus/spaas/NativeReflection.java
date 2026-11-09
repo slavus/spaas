@@ -50,6 +50,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     Profile.FileSpec.class,
     ProfileStore.Violation.class,
     EnvEntry.class,
+    // vrijednost mape u odgovoru GET /api/services/{n}/env-history
+    net.slavus.spaas.secrets.EnvHistory.KeyChange.class,
     // predlošci servisa: template.yml se čita Jacksonom, a Template i popis idu u odgovor
     net.slavus.spaas.templates.Template.class,
     net.slavus.spaas.templates.Template.Expose.class,

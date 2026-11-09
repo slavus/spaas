@@ -14,10 +14,13 @@ import net.slavus.spaas.secrets.EnvEntry;
  * unutar direktorija servisa (nikad sadržaj ni veličine, {@code .env} je samo putanja); {@code lastBackup} je zadnji
  * pokušaj backupa (null dok ga nije bilo); {@code drift} je razlika gita i noda (null kad je usklađeno);
  * {@code appYml} je app.yml kakav je u gitu (bez tajni), za prikaz samo za čitanje.
+ *
+ * <p>{@code env[].comment} i {@code envFooter} (komentari na kraju .env-a) dolaze s maskiranim vrijednostima tajni
+ * ({@code #KLJUČ=••••}).
  */
 public record ServiceDetail(ServiceSpec spec, String compose, List<EnvEntry> env, String head,
         Map<String, String> sources, String caddySnippet, List<String> diskTree, BackupStatusService.LastBackup lastBackup,
-        DriftInfo drift, String appYml) {
+        DriftInfo drift, String appYml, String envFooter) {
 
     public record DriftInfo(String diff) {}
 }

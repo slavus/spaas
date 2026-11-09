@@ -307,6 +307,117 @@ class ServiceResourceTest {
         assertEquals(PASSWORD, env.get(0).value());
     }
 
+    private String envSave(String name, String domain, List<Map<String, Object>> env, String footer)
+            throws Exception {
+        Map<String, Object> req = new java.util.HashMap<>(Map.of(
+                "spec", Map.of("name", name, "node", "edge", "domain", domain,
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", env,
+                "message", name + ": env",
+                "apply", false,
+                "expectedHead", head()));
+        if (footer != null) {
+            req.put("envFooter", footer);
+        }
+        return json.writeValueAsString(req);
+    }
+
+    private static Map<String, Object> entry(String key, String value, boolean secret, String comment) {
+        Map<String, Object> m = new java.util.HashMap<>();
+        m.put("key", key);
+        m.put("value", value);
+        m.put("secret", secret);
+        m.put("comment", comment);
+        return m;
+    }
+
+    @Test
+    void envKeepsCommentsManualFlagsAndMasksCommentedSecrets() throws Exception {
+        api().contentType(ContentType.JSON).body(body("cm-app", "cm.test.local", head()))
+                .put("/api/services/cm-app").then().statusCode(200);
+        List<Map<String, Object>> env = List.of(
+                entry("N8N_HOST", "cm.test.local", false, "# domena\n#POSTGRES_PASSWORD=" + PASSWORD),
+                entry("POSTGRES_PASSWORD", null, true, null),
+                entry("KEYCLOAK_HOSTNAME", "auth.test.local", false, null),
+                entry("SMTP_LOGIN", "ana-tajna-prijava", true, ""));
+        api().contentType(ContentType.JSON).body(envSave("cm-app", "cm.test.local", env, "# kraj"))
+                .put("/api/services/cm-app").then().statusCode(200);
+
+        Response detail = api().get("/api/services/cm-app");
+        detail.then().statusCode(200)
+                .body("env.key", equalTo(List.of("N8N_HOST", "POSTGRES_PASSWORD", "KEYCLOAK_HOSTNAME", "SMTP_LOGIN")))
+                .body("env[0].comment", equalTo("# domena\n#POSTGRES_PASSWORD=••••"))
+                .body("env[2].secret", equalTo(false))
+                .body("env[2].value", equalTo("auth.test.local"))
+                .body("env[3].secret", equalTo(true))
+                .body("env[3].value", nullValue())
+                .body("env[3].comment", equalTo(""))
+                .body("envFooter", equalTo("# kraj"));
+        assertFalse(detail.asString().contains(PASSWORD), detail.asString());
+        assertFalse(detail.asString().contains("ana-tajna-prijava"), detail.asString());
+
+        // ponovno spremanje maskiranog komentara ne briše zakomentiranu tajnu u .env.age
+        List<Map<String, Object>> again = List.of(
+                entry("N8N_HOST", "cm.test.local", false, "# domena\n#POSTGRES_PASSWORD=••••"),
+                entry("POSTGRES_PASSWORD", null, true, null),
+                entry("KEYCLOAK_HOSTNAME", "auth.test.local", false, null),
+                entry("SMTP_LOGIN", null, true, ""));
+        api().contentType(ContentType.JSON).body(envSave("cm-app", "cm.test.local", again, "# kraj"))
+                .put("/api/services/cm-app").then().statusCode(200);
+        List<EnvEntry> stored = ClusterState.load(git).env("cm-app", new JaggedAgeCrypto(),
+                AgeKeys.load(java.nio.file.Path.of(keysDir, "age.key"))).entries();
+        assertEquals("# domena\n#POSTGRES_PASSWORD=" + PASSWORD, stored.get(0).comment());
+        assertEquals("ana-tajna-prijava", stored.get(3).value());
+        assertTrue(stored.get(3).secret());
+    }
+
+    @Test
+    void secretTurnedPlainNeedsNewValueAndDuplicatesAreRejected() throws Exception {
+        api().contentType(ContentType.JSON).body(body("dg-app", "dg.test.local", head()))
+                .put("/api/services/dg-app").then().statusCode(200);
+
+        // stara vrijednost tajne ne smije postati čitljiva samo skidanjem oznake
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(entry("POSTGRES_PASSWORD", null, false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(422)
+                .body("violations[0].code", equalTo("ENV_SECRET_NEEDS_VALUE"));
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(
+                        entry("A", "1", false, null), entry("A", "2", false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(422)
+                .body("violations[0].code", equalTo("ENV_DUPLICATE_KEY"));
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(entry("POSTGRES_PASSWORD", "nova", false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(200);
+        api().get("/api/services/dg-app").then().statusCode(200)
+                .body("env[0].secret", equalTo(false))
+                .body("env[0].value", equalTo("nova"));
+    }
+
+    @Test
+    void envHistoryReturnsTimesNeverValues() throws Exception {
+        api().contentType(ContentType.JSON).body(body("eh-app", "eh.test.local", head()))
+                .put("/api/services/eh-app").then().statusCode(200);
+        api().contentType(ContentType.JSON).body(envSave("eh-app", "eh.test.local", List.of(
+                entry("N8N_HOST", "eh2.test.local", false, null),
+                entry("POSTGRES_PASSWORD", null, true, null)), null))
+                .put("/api/services/eh-app").then().statusCode(200);
+        String second = head();
+
+        Response h = api().get("/api/services/eh-app/env-history");
+        h.then().statusCode(200)
+                .body("N8N_HOST.author", equalTo("admin"))
+                .body("N8N_HOST.time", notNullValue())
+                .body("POSTGRES_PASSWORD.time", notNullValue());
+        assertEquals(api().get("/api/history?limit=1&service=eh-app").then().extract().path("[0].time").toString(),
+                h.then().extract().path("N8N_HOST.time").toString());
+        assertEquals(second, head());
+        assertFalse(h.asString().contains(PASSWORD), h.asString());
+        assertFalse(h.asString().contains("eh2.test.local"), h.asString());
+        api().get("/api/services/nema-ga/env-history").then().statusCode(404);
+    }
+
     @Test
     void settingsPutChangesDomainAndListShowsLimits() throws Exception {
         // postavke se uvijek primjenjuju: deploy čeka da kontejneri rade

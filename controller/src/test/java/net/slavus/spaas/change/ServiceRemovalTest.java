@@ -169,6 +169,7 @@ class ServiceRemovalTest {
         return new GitStore() {
             public String head() { return store.head(); }
             public Optional<byte[]> read(String path) { return store.read(path); }
+            public Optional<byte[]> readAt(String commit, String path) { return store.readAt(commit, path); }
             public List<String> list(String dir) { return store.list(dir); }
             public String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
                 return store.commit(writes, deletes, message, author);

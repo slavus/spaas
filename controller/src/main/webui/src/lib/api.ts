@@ -528,11 +528,21 @@ export interface ActionResult {
 	output: string;
 }
 
-/** Za tajne je `value` u odgovoru uvijek null; u zahtjevu null znači "zadrži staru vrijednost". */
+/**
+ * Za tajne je `value` u odgovoru uvijek null; u zahtjevu null znači "zadrži staru vrijednost". `secret` je ručna
+ * oznaka. `comment`: redovi komentara prije varijable; vrijednosti tajni u njima dolaze maskirane (`#KLJUČ=••••`).
+ */
 export interface EnvEntry {
 	key: string;
 	value: string | null;
 	secret: boolean;
+	comment?: string | null;
+}
+
+/** Zadnja promjena vrijednosti ključa .env-a (nikad vrijednost). */
+export interface EnvKeyChange {
+	time: string;
+	author: string;
 }
 
 export interface ServiceDetail {
@@ -552,6 +562,8 @@ export interface ServiceDetail {
 	drift?: { diff: string } | null;
 	/** app.yml iz gita, za prikaz samo za čitanje */
 	appYml?: string | null;
+	/** komentari iza zadnje varijable .env-a (maskirani kao `comment`) */
+	envFooter?: string | null;
 }
 
 export interface LastBackup {
@@ -566,6 +578,8 @@ export interface SaveRequest {
 	compose: string;
 	/** null zadržava cijeli stari .env */
 	env: EnvEntry[] | null;
+	/** komentari na kraju .env-a; vrijedi samo uz `env` */
+	envFooter?: string | null;
 	message: string;
 	apply: boolean;
 	expectedHead: string | null;
@@ -892,6 +906,9 @@ export const api = {
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),
 	save: (name: string, req: SaveRequest) => request<SaveResponse>('PUT', `/api/services/${enc(name)}`, req),
+	/** stupac „Promijenjeno“ kartice .env: ključ → zadnja promjena (samo vrijeme i autor) */
+	envHistory: (name: string) =>
+		request<Record<string, EnvKeyChange>>('GET', `/api/services/${enc(name)}/env-history`),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */

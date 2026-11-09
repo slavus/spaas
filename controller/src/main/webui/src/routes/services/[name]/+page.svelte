@@ -23,6 +23,8 @@
 	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
 	import DiskTree from '#lib/services/DiskTree.svelte';
 	import DriftBanner from '#lib/services/DriftBanner.svelte';
+	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
+	import EnvEditor from '#lib/services/EnvEditor.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
@@ -57,7 +59,7 @@
 		if (q) tab = q;
 	});
 
-	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
+	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envFooter: null, envMessage: '' });
 
 	let busy = $state(false);
 	/** Compose kartica: commit i push bez primjene na nodeu */
@@ -122,10 +124,15 @@
 		if (!detail) return;
 		// „Samo commitaj“ vrijedi samo za Compose karticu; .env se uvijek primjenjuje
 		const apply = !(kind === 'compose' && commitOnly);
-		const req: { compose: string; env: EnvEntry[] | null; message: string } =
+		const req: { compose: string; env: EnvEntry[] | null; envFooter?: string | null; message: string } =
 			kind === 'compose'
 				? { compose: drafts.compose, env: null, message: drafts.composeMessage }
-				: { compose: detail.compose, env: envForSave(drafts.envRows), message: drafts.envMessage };
+				: {
+						compose: detail.compose,
+						env: envForSave(drafts.envRows),
+						envFooter: drafts.envFooter,
+						message: drafts.envMessage
+					};
 		busy = true;
 		result = null;
 		saveError = null;
@@ -198,14 +205,6 @@
 		if (c.cpus != null) parts.push(t('servisPostavke.cpuOznaka', { n: String(Math.round(c.cpus * 100) / 100).replace('.', ',') }));
 		if (c.memoryMb != null) parts.push(t('servisPostavke.memorijaOznaka', { n: c.memoryMb }));
 		return parts.length ? parts.join(', ') : t('servis.bezLimita');
-	}
-
-	function addEnvRow() {
-		drafts.envRows.push({ key: '', value: '', secret: false, existing: false });
-	}
-
-	function removeEnvRow(i: number) {
-		drafts.envRows.splice(i, 1);
 	}
 
 	const tabs = $derived(
@@ -388,38 +387,17 @@
 				</div>
 			</div>
 		{:else if tab === 'compose'}
-			<div class="gm">
-				<Code
-					title="services/{name}/compose.yml"
-					meta={dirty ? t('servis.izmijenjeno') : t('servis.bezIzmjena')}
-				>
-					<textarea class="ed" spellcheck="false" aria-label="compose.yml" bind:value={drafts.compose}></textarea>
-				</Code>
-				<div class="side">
-					<div class="note info">{t('servis.composeOpis')}</div>
-					<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
-					<input id="cmsg" type="text" bind:value={drafts.composeMessage} />
-					<label class="chk">
-						<input type="checkbox" bind:checked={commitOnly} />
-						{t('servis.samoCommitaj')}
-					</label>
-					{#if commitOnly}<p class="mu desc">{t('servis.samoCommitajOpis')}</p>{/if}
-					<div class="btns">
-						<Btn variant="primary" disabled={busy || !drafts.composeMessage.trim()} onclick={() => save('compose')}
-							>{busy ? t('servis.spremam') : commitOnly ? t('servis.spremiSamoCommit') : t('servis.spremi')}</Btn
-						>
-					</div>
-					{@render feedback()}
-					{#if detail.appYml}
-						<div>
-							<p class="mu desc">{t('servis.appYmlOpis')}</p>
-							<Code title="services/{name}/app.yml" meta={t('preuzet.samoCitanje')}>
-								<textarea class="ed ro" spellcheck="false" readonly aria-label="app.yml" value={detail.appYml}></textarea>
-							</Code>
-						</div>
-					{/if}
-				</div>
-			</div>
+			<ComposeEditor
+				service={name}
+				bind:compose={drafts.compose}
+				bind:message={drafts.composeMessage}
+				bind:commitOnly
+				{dirty}
+				{busy}
+				appYml={detail.appYml}
+				onsave={() => save('compose')}
+				{feedback}
+			/>
 		{:else if tab === 'backup'}
 			{#key name}
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
@@ -437,63 +415,18 @@
 				/>
 			{/key}
 		{:else}
-			<div class="gm">
-				<div>
-					<p class="mu desc">{t('servis.envOpis')}</p>
-					{#if drafts.envRows.length === 0}
-						<p class="empty">{t('servis.envPrazno')}</p>
-					{:else}
-						<table class="tight env">
-							<thead>
-								<tr>
-									<th>{t('servis.envKljuc')}</th>
-									<th>{t('servis.envVrijednost')}</th>
-									<th></th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each drafts.envRows as row, i (i)}
-									<tr>
-										<td>
-											{#if row.existing}
-												<code>{row.key}</code>
-											{:else}
-												<input type="text" aria-label={t('servis.envKljuc')} bind:value={row.key} />
-											{/if}
-											{#if row.secret}<Chip variant="ghost">{t('servis.envTajna')}</Chip>{/if}
-										</td>
-										<td>
-											{#if row.secret && row.existing}
-												<input
-													type="password"
-													autocomplete="new-password"
-													placeholder={t('servis.tajnaSkrivena')}
-													aria-label={row.key}
-													bind:value={row.value}
-												/>
-											{:else}
-												<input type="text" aria-label={row.key || t('servis.envVrijednost')} bind:value={row.value} />
-											{/if}
-										</td>
-										<td><button type="button" class="u rm" onclick={() => removeEnvRow(i)}>{t('servis.envUkloni')}</button></td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					{/if}
-					<div class="btns add"><Btn onclick={addEnvRow}>{t('servis.envDodaj')}</Btn></div>
-				</div>
-				<div class="side">
-					<label class="lbl" for="emsg">{t('servis.porukaCommita')}</label>
-					<input id="emsg" type="text" bind:value={drafts.envMessage} />
-					<div class="btns">
-						<Btn variant="primary" disabled={busy || !drafts.envMessage.trim()} onclick={() => save('env')}
-							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
-						>
-					</div>
-					{@render feedback()}
-				</div>
-			</div>
+			<EnvEditor
+				service={name}
+				node={detail.spec.node}
+				head={detail.head}
+				loaded={detail.env}
+				bind:rows={drafts.envRows}
+				bind:footer={drafts.envFooter}
+				bind:message={drafts.envMessage}
+				{busy}
+				onsave={() => save('env')}
+				{feedback}
+			/>
 		{/if}
 	</Tabs>
 {/if}
@@ -528,19 +461,6 @@
 
 	.below {
 		margin-top: 24px;
-	}
-
-	.chk {
-		display: flex;
-		gap: 8px;
-		align-items: center;
-		font-weight: 700;
-	}
-
-	textarea.ro {
-		min-height: 120px;
-		background: transparent;
-		color: var(--mu);
 	}
 
 	h1 :global(.led) {
@@ -588,44 +508,8 @@
 		align-content: start;
 	}
 
-	.lbl {
-		font-weight: 700;
-		margin-bottom: -6px;
-	}
-
-	textarea.ed {
-		display: block;
-		width: 100%;
-		border: 0;
-		min-height: 520px;
-	}
-
 	.desc {
 		font-size: 12.5px;
 		margin-bottom: 10px;
-	}
-
-	.env td {
-		vertical-align: middle;
-	}
-
-	.env td:first-child {
-		white-space: nowrap;
-		width: 34%;
-	}
-
-	.env td :global(.chip) {
-		margin-left: 6px;
-	}
-
-	.rm {
-		background: none;
-		border: 0;
-		font-size: 12px;
-		color: var(--mu);
-	}
-
-	.add {
-		margin-top: 14px;
 	}
 </style>
