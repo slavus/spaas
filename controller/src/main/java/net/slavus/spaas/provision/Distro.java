@@ -1,8 +1,10 @@
 package net.slavus.spaas.provision;
 
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
+import net.slavus.spaas.repo.NodeConfig;
 
 /**
  * Distribucija noda prepoznata iz {@code /etc/os-release}. {@code id} je vrijednost {@code ID}, a {@code version}
@@ -53,6 +55,21 @@ public record Distro(String id, String version, Family family) {
                     + SUPPORTED + ".");
         }
         return new Distro(id, version, family);
+    }
+
+    /** Zapis za {@code nodes/<n>.yml} ({@code os: {id, version, family}}). */
+    public NodeConfig.Os toOs() {
+        return new NodeConfig.Os(id, version, family.name().toLowerCase(Locale.ROOT));
+    }
+
+    /** Obitelj iz {@code os} noda; baca {@link IllegalStateException} ako distribucija nije zapisana. */
+    public static Family family(NodeConfig node) {
+        NodeConfig.Os os = node.os();
+        if (os == null || os.family() == null) {
+            throw new IllegalStateException("Node " + node.name() + " nema zapisanu distribuciju (os.family u nodes/"
+                    + node.name() + ".yml)");
+        }
+        return Family.valueOf(os.family().toUpperCase(Locale.ROOT));
     }
 
     /** Vrijednost iz os-release noda za poruku: samo sigurni znakovi, skraćeno. */

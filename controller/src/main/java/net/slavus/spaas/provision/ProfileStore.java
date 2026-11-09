@@ -46,20 +46,20 @@ public final class ProfileStore {
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
-    private static final Pattern PACKAGE = Pattern.compile("^[a-z0-9][a-z0-9.+_-]*$");
-    private static final Pattern PORT_PROTO = Pattern.compile("^([0-9]{1,5})/(tcp|udp)$");
-    private static final Pattern CONF_KEY = Pattern.compile("^[A-Za-z][A-Za-z0-9]*$");
-    private static final Pattern SYSCTL_KEY = Pattern.compile("^[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+$");
-    private static final Pattern SAFE_VALUE = Pattern.compile("^[A-Za-z0-9 ._:/,@+=-]+$");
-    private static final Pattern F2B_TIME = Pattern.compile("^-?[0-9]+[smhdw]?$");
-    private static final Pattern MODE = Pattern.compile("^[0-7]{3,4}$");
-    private static final Pattern WORD = Pattern.compile("^[A-Za-z0-9_+/-]+$");
-    private static final Pattern MOUNT_OPTION = Pattern.compile("^[a-z][a-z0-9_]*(=[A-Za-z0-9_]+)?$");
+    static final Pattern PACKAGE = Pattern.compile("^[a-z0-9][a-z0-9.+_-]*$");
+    static final Pattern PORT_PROTO = Pattern.compile("^([0-9]{1,5})/(tcp|udp)$");
+    static final Pattern CONF_KEY = Pattern.compile("^[A-Za-z][A-Za-z0-9]*$");
+    static final Pattern SYSCTL_KEY = Pattern.compile("^[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+$");
+    static final Pattern SAFE_VALUE = Pattern.compile("^[A-Za-z0-9 ._:/,@+=-]+$");
+    static final Pattern F2B_TIME = Pattern.compile("^-?[0-9]+[smhdw]?$");
+    static final Pattern MODE = Pattern.compile("^[0-7]{3,4}$");
+    static final Pattern WORD = Pattern.compile("^[A-Za-z0-9_+/-]+$");
+    static final Pattern MOUNT_OPTION = Pattern.compile("^[a-z][a-z0-9_]*(=[A-Za-z0-9_]+)?$");
     private static final Pattern HOOK = Pattern.compile("^" + HOOKS_PREFIX + "[A-Za-z0-9_-][A-Za-z0-9._-]*$");
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^}]*)}}");
+    static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^}]*)}}");
     private static final Set<String> PLACEHOLDERS = Set.of(Profile.NODE, Profile.BASE_PATH, Profile.WG_SUBNET);
     /** sshd direktive koje profil ne smije postaviti (mijenjaju opseg drop-ina ili način prijave), malim slovima. */
-    private static final Set<String> FORBIDDEN_SSHD = Set.of("match", "include", "authorizedkeyscommand",
+    static final Set<String> FORBIDDEN_SSHD = Set.of("match", "include", "authorizedkeyscommand",
             "authorizedkeyscommanduser", "forcecommand");
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final List<String> FILE_ROOTS = List.of("/etc/", "/usr/local/", "/root/");
@@ -191,7 +191,12 @@ public final class ProfileStore {
         return out;
     }
 
-    private static boolean validHook(String path) {
+    /** Putanja datoteke profila ({@code files[].path}): apsolutna, ispod /etc, /usr/local ili /root, bez '..'. */
+    static boolean validFilePath(String path) {
+        return path != null && Validator.validFilePath(path);
+    }
+
+    static boolean validHook(String path) {
         return path != null && HOOK.matcher(path).matches();
     }
 
@@ -353,7 +358,7 @@ public final class ProfileStore {
             }
         }
 
-        private static boolean validFilePath(String s) {
+        static boolean validFilePath(String s) {
             if (FILE_ROOTS.stream().noneMatch(s::startsWith)) return false;
             if (!s.matches("^[A-Za-z0-9._/@+-]+$") || s.endsWith("/")) return false;
             for (String part : s.substring(1).split("/")) {

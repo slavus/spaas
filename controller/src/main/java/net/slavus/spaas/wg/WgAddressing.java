@@ -55,6 +55,16 @@ public final class WgAddressing {
         throw new IllegalStateException("WireGuard podmreža je puna: " + subnet);
     }
 
+    /** Ispravna WireGuard podmreža ({@link #parseSubnet}): IPv4 mrežna adresa, prefiks 8 do 30. */
+    public static boolean isValidSubnet(String cidr) {
+        try {
+            parseSubnet(cidr);
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
     /** Strogi parser CIDR-a: mrežna adresa, prefiks 8 do 30. */
     static Subnet parseSubnet(String cidr) {
         Matcher m = cidr == null ? null : CIDR.matcher(cidr);

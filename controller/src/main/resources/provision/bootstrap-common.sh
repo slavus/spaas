@@ -1,0 +1,588 @@
+# ---------------------------------------------------------------------------------------------------------------
+# Zajednički dio skripte pripreme (resurs provision/bootstrap-common.sh, BootstrapRenderer).
+#
+# Svaki korak uspoređuje željeno i postojeće stanje prije bilo kakve promjene, pa drugo pokretanje ne mijenja ništa
+# i ne restartira nijednu uslugu. S --check se ništa ne mijenja (ni paketi ni repozitoriji): za svaku razliku
+# ispisuje se JSON linija {"step","item","want","have"} na stdout, a izlaz je 0 (nema razlika) ili 3 (ima ih).
+# Ostali izlazni kodovi su greške.
+#
+# Varijable okoline:
+#   SPAAS_IN_CONTAINER=1  node je kontejner sa systemd-om (e2e test): zram, timedatectl i SELinux se preskaču i
+#                         bilježe kao preskočeni ("skipped": true u --check).
+#   SPAAS_ROOT            prefiks svih putanja na disku. Postoji SAMO zbog testova (BootstrapScriptRunTest, lažni
+#                         alati u PATH-u); u produkciji je prazan i kontroler ga nikad ne postavlja. Naredbe
+#                         sustava (systemctl, dnf, nft...) ga ne poznaju, pa izvan testova nema smisla.
+# ---------------------------------------------------------------------------------------------------------------
+
+umask 022
+PATH="$PATH:/usr/local/sbin:/usr/sbin:/sbin"
+
+R="${SPAAS_ROOT:-}"
+IN_CONTAINER="${SPAAS_IN_CONTAINER:-0}"
+
+CHECK=0
+ONLY=""
+SKIP_UPGRADE=0
+DIFF=0
+FILE_CHANGED=0
+TMPD=""
+
+SSHD_DROPIN=/etc/ssh/sshd_config.d/50-spaas.conf
+NFT_FILE=/etc/nftables.d/spaas.nft
+UPGRADE_DONE=/etc/spaas/first-upgrade.done
+SHA_FILE=/etc/spaas/bootstrap.sha256
+DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
+
+# --- ispis ------------------------------------------------------------------------------------------------------
+
+# U --check je stdout rezerviran za JSON linije, pa poruke idu na stderr.
+log() {
+  if [ "$CHECK" = 1 ]; then printf 'spaas: %s\n' "$*" >&2; else printf 'spaas: %s\n' "$*"; fi
+}
+
+warn() {
+  printf 'spaas: UPOZORENJE: %s\n' "$*" >&2
+}
+
+die() {
+  printf 'spaas: GREŠKA: %s\n' "$*" >&2
+  exit 1
+}
+
+run() {
+  log "+ $*"
+  "$@"
+}
+
+json_str() {
+  local s=${1//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '"%s"' "$(printf '%s' "$s" | tr -d '\000-\037')"
+}
+
+# need <korak> <stavka> <želi> <ima>: 0 ako stanje treba promijeniti (samo bez --check). U --check razliku ispisuje
+# kao JSON liniju i vraća 1, pa pozivatelj nikad ne mijenja stanje.
+need() {
+  [ "$3" = "$4" ] && return 1
+  if [ "$CHECK" = 1 ]; then
+    DIFF=1
+    printf '{"step":%s,"item":%s,"want":%s,"have":%s}\n' "$(json_str "$1")" "$(json_str "$2")" \
+      "$(json_str "$3")" "$(json_str "$4")"
+    return 1
+  fi
+  log "$1: $2: $4 -> $3"
+  return 0
+}
+
+# skipped <korak> <stavka> <želi>: stavka koja se u kontejneru (SPAAS_IN_CONTAINER=1) ne može primijeniti.
+skipped() {
+  if [ "$CHECK" = 1 ]; then
+    printf '{"step":%s,"item":%s,"want":%s,"have":%s,"skipped":true}\n' "$(json_str "$1")" "$(json_str "$2")" \
+      "$(json_str "$3")" "$(json_str "preskočeno (SPAAS_IN_CONTAINER=1)")"
+  else
+    log "$1: $2: preskočeno (SPAAS_IN_CONTAINER=1)"
+  fi
+}
+
+# --- datoteke ---------------------------------------------------------------------------------------------------
+
+# b64file <ime> <base64>: sadržaj iz skripte u privremenu datoteku $TMPD/<ime> (bez heredoca i bez interpolacije).
+b64file() {
+  printf '%s' "$2" | base64 -d > "$TMPD/$1"
+}
+
+octal() {
+  printf '%o' "$((8#$1))"
+}
+
+file_sig() {
+  if [ -f "$1" ]; then
+    printf 'sha256:%s mode:%s' "$(sha256sum < "$1" | cut -c1-16)" "$(stat -c %a "$1")"
+  elif [ -e "$1" ]; then
+    printf 'nije obična datoteka'
+  else
+    printf 'missing'
+  fi
+}
+
+# ensure_file <korak> <putanja> <mode> <izvor>: datoteka mora imati sadržaj izvora i mode; FILE_CHANGED=1 ako je
+# upisana.
+ensure_file() {
+  local step=$1 path=$2 mode=$3 src=$4
+  FILE_CHANGED=0
+  if need "$step" "$path" "sha256:$(sha256sum < "$src" | cut -c1-16) mode:$(octal "$mode")" "$(file_sig "$R$path")"
+  then
+    install -D -m "$mode" "$src" "$R$path"
+    FILE_CHANGED=1
+  fi
+}
+
+# ensure_file_validated <korak> <putanja> <mode> <izvor> <naredba...>: kao ensure_file, ali nakon upisa pokreće
+# provjeru; ako ne prođe, vraća prethodnu datoteku (ili je briše) i prekida.
+ensure_file_validated() {
+  local step=$1 path=$2 mode=$3 src=$4 had=0 old
+  shift 4
+  old="$TMPD/old.$(printf '%s' "$path" | tr '/' '_')"
+  if [ -f "$R$path" ]; then
+    cp -p "$R$path" "$old"
+    had=1
+  fi
+  ensure_file "$step" "$path" "$mode" "$src"
+  if [ "$FILE_CHANGED" = 1 ] && ! run "$@"; then
+    if [ "$had" = 1 ]; then cp -p "$old" "$R$path"; else rm -f "$R$path"; fi
+    die "$path nije prošao provjeru ($*); vraćeno je prethodno stanje"
+  fi
+}
+
+# dir_mode <korak> <putanja> <mode>
+dir_mode() {
+  local step=$1 path=$2 mode=$3 have=missing
+  if [ -d "$R$path" ]; then
+    have="dir mode:$(stat -c %a "$R$path")"
+  elif [ -e "$R$path" ]; then
+    have="nije direktorij"
+  fi
+  if need "$step" "$path" "dir mode:$(octal "$mode")" "$have"; then
+    if [ "$have" = "nije direktorij" ]; then die "$path postoji, ali nije direktorij"; fi
+    mkdir -p "$R$path"
+    chmod "$mode" "$R$path"
+  fi
+}
+
+# Vrijednost KLJUČ=vrijednost iz datoteke (os-release, selinux/config, firewalld.conf), bez navodnika.
+conf_value() {
+  local v=""
+  if [ -f "$1" ]; then v="$(sed -n "s/^$2=//p" "$1" | head -n 1 | tr -d "\"'")"; fi
+  printf '%s' "$v"
+}
+
+os_field() {
+  conf_value "$R/etc/os-release" "$1"
+}
+
+# --- usluge i paketi --------------------------------------------------------------------------------------------
+
+svc_state() {
+  local s=""
+  s="$(systemctl "$1" "$2" 2>/dev/null | head -n 1)" || true
+  printf '%s' "${s:-unknown}"
+}
+
+svc_active() {
+  systemctl is-active --quiet "$1" 2>/dev/null
+}
+
+# svc_ensure <korak> <jedinica>: omogućena i pokrenuta (bez restarta ako već radi).
+svc_ensure() {
+  if need "$1" "$2 enabled" enabled "$(svc_state is-enabled "$2")"; then run systemctl enable "$2"; fi
+  if need "$1" "$2 active" active "$(svc_state is-active "$2")"; then run systemctl start "$2"; fi
+}
+
+# ensure_packages <korak> <paket...>: instalira samo pakete koji nedostaju, jednom naredbom.
+ensure_packages() {
+  local step=$1 p
+  local missing=()
+  shift
+  for p in "$@"; do
+    if need "$step" "paket $p" installed "$(pkg_state "$p")"; then missing+=("$p"); fi
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then pkg_install "${missing[@]}"; fi
+}
+
+# --- koraci -----------------------------------------------------------------------------------------------------
+
+# Blok spaas ključeva u authorized_keys: tuđe linije ostaju gdje jesu; blok se zamjenjuje na mjestu ili dodaje na
+# kraj. Neispravan blok (nezatvoren, ponovljen) zaustavlja skriptu, jer bi zamjena mogla obrisati tuđe linije.
+ak_merge() {
+  local cur=$1 block=$2 starts ends
+  if [ ! -s "$cur" ]; then
+    cat "$block"
+    return 0
+  fi
+  starts="$(grep -c -x -F '# >>> spaas' "$cur")" || true
+  ends="$(grep -c -x -F '# <<< spaas' "$cur")" || true
+  if [ "$starts" = 0 ] && [ "$ends" = 0 ]; then
+    cat "$cur"
+    if [ -n "$(tail -c 1 "$cur")" ]; then echo; fi
+    cat "$block"
+  elif [ "$starts" = 1 ] && [ "$ends" = 1 ] \
+    && [ "$(grep -n -x -F '# >>> spaas' "$cur" | cut -d: -f1)" -lt "$(grep -n -x -F '# <<< spaas' "$cur" | cut -d: -f1)" ]
+  then
+    awk -v bf="$block" '
+      $0 == "# >>> spaas" { while ((getline l < bf) > 0) print l; skip = 1; next }
+      $0 == "# <<< spaas" { skip = 0; next }
+      !skip { print }' "$cur"
+  else
+    die "/root/.ssh/authorized_keys ima neispravan spaas blok (oznake '# >>> spaas' i '# <<< spaas'); popravi ga ručno"
+  fi
+}
+
+step_keys() {
+  dir_mode keys /root/.ssh 700
+  b64file keys.block "$AUTHORIZED_KEYS_B64"
+  ak_merge "$R/root/.ssh/authorized_keys" "$TMPD/keys.block" > "$TMPD/keys.want"
+  ensure_file keys /root/.ssh/authorized_keys 0600 "$TMPD/keys.want"
+}
+
+# Prvo ažuriranje sustava (spec 13, korak 3) radi se jednom; kasnija ažuriranja idu kroz ažuriranja OS-a
+# (kontroler) i automatska sigurnosna ažuriranja. Nije stanje koje --check provjerava.
+step_upgrade() {
+  if [ "$CHECK" = 1 ]; then return 0; fi
+  if [ "$SKIP_UPGRADE" = 1 ]; then
+    log "upgrade: preskočeno (--skip-upgrade)"
+    return 0
+  fi
+  if [ -f "$R$UPGRADE_DONE" ]; then
+    log "upgrade: prvo ažuriranje je već napravljeno ($UPGRADE_DONE)"
+    return 0
+  fi
+  upgrade_system
+  mkdir -p "$R/etc/spaas"
+  chmod 700 "$R/etc/spaas"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$R$UPGRADE_DONE"
+}
+
+step_packages() {
+  ensure_packages packages "${PACKAGES[@]}"
+}
+
+# Docker CE samo ako na nodeu nema Dockera; postojeći Docker iz drugog izvora (docker.io, moby) se ne dira.
+docker_install() {
+  if command -v dockerd >/dev/null 2>&1 && [ "$(pkg_state docker-ce)" != installed ]; then
+    log "docker: Docker je instaliran izvan paketa docker-ce; paketi se ne mijenjaju"
+    return 0
+  fi
+  ensure_packages docker "${DOCKER_PACKAGES[@]}"
+}
+
+# daemon.json: restart Dockera samo kad se datoteka promijenila i Docker radi (live-restore čuva kontejnere).
+step_docker() {
+  docker_install
+  b64file daemon.json "$DAEMON_JSON_B64"
+  if [ "$CHECK" = 0 ] && command -v dockerd >/dev/null 2>&1 \
+    && dockerd --help 2>/dev/null | grep -- '--validate' >/dev/null; then
+    dockerd --validate --config-file "$TMPD/daemon.json" >/dev/null || die "daemon.json iz profila nije ispravan"
+  fi
+  ensure_file docker /etc/docker/daemon.json 0644 "$TMPD/daemon.json"
+  if [ "$FILE_CHANGED" = 1 ] && svc_active docker; then run systemctl restart docker; fi
+  svc_ensure docker docker
+}
+
+# Učinkovite vrijednosti (sshd -T): sshd uzima prvu vrijednost, pa drop-in koji se čita prije 50-spaas.conf (npr.
+# 50-cloud-init.conf) može nadjačati profil. Vremena (1m...) sshd -T ispisuje u sekundama, pa se ne uspoređuju.
+sshd_effective() {
+  local i key want have
+  if ! command -v sshd >/dev/null 2>&1; then return 0; fi
+  if ! sshd -T > "$TMPD/sshd.effective" 2>/dev/null; then
+    log "sshd: sshd -T nije uspio; učinkovite vrijednosti se ne provjeravaju"
+    return 0
+  fi
+  for ((i = 0; i < ${#SSHD_CONF[@]}; i += 2)); do
+    key="${SSHD_CONF[i],,}"
+    want="${SSHD_CONF[i + 1],,}"
+    case "$want" in *[0-9][smhdw]) continue ;; esac
+    have="$(awk -v k="$key" '$1 == k { $1 = ""; sub(/^ /, ""); print tolower($0); exit }' "$TMPD/sshd.effective")"
+    if [ "$have" = without-password ]; then have=prohibit-password; fi
+    if need sshd "sshd -T $key" "$want" "${have:-nije postavljeno}"; then
+      warn "sshd: $key je '${have:-nije postavljeno}', a profil traži '$want'; vrijednost postavlja datoteka koju sshd čita prije $SSHD_DROPIN"
+    fi
+  done
+}
+
+# Drop-in i sshd -t; reload (i provjeru novom sesijom) radi kontroler, nikad ova skripta.
+step_sshd() {
+  local i
+  printf '# spaas: ojačavanje sshd-a iz profila (generirano; ne mijenjaj ručno)\n' > "$TMPD/sshd.conf"
+  for ((i = 0; i < ${#SSHD_CONF[@]}; i += 2)); do
+    printf '%s %s\n' "${SSHD_CONF[i]}" "${SSHD_CONF[i + 1]}" >> "$TMPD/sshd.conf"
+  done
+  ensure_file_validated sshd "$SSHD_DROPIN" 0600 "$TMPD/sshd.conf" sshd -t
+  sshd_effective
+}
+
+step_fail2ban() {
+  b64file jail.local "$FAIL2BAN_B64"
+  if [ "$CHECK" = 0 ] && command -v fail2ban-client >/dev/null 2>&1; then
+    ensure_file_validated fail2ban /etc/fail2ban/jail.d/spaas.local 0644 "$TMPD/jail.local" fail2ban-client -t
+  else
+    ensure_file fail2ban /etc/fail2ban/jail.d/spaas.local 0644 "$TMPD/jail.local"
+  fi
+  if [ "$FILE_CHANGED" = 1 ] && svc_active fail2ban; then run systemctl reload fail2ban; fi
+  svc_ensure fail2ban fail2ban
+}
+
+# Tablica inet spaas (nftables) postoji na obje obitelji: na Debianu filtrira ulaz, a na obje ograničava objavljene
+# portove kontejnera (Docker ih DNAT-om šalje mimo ulaznog lanca). Učitava je vlastita jedinica spaas-firewall
+# (nikad "flush ruleset" ni restart nftables.service, koji bi obrisali pravila Dockera).
+nft_unit() {
+  printf '%s\n' \
+    '# spaas: vatrozid noda (tablica inet spaas); generirano, ne mijenjaj ručno' \
+    '[Unit]' \
+    'Description=spaas vatrozid (nftables tablica inet spaas)' \
+    'DefaultDependencies=no' \
+    'After=local-fs.target nftables.service firewalld.service' \
+    'Before=network-pre.target docker.service shutdown.target' \
+    'Wants=network-pre.target' \
+    'Conflicts=shutdown.target' \
+    '' \
+    '[Service]' \
+    'Type=oneshot' \
+    'RemainAfterExit=yes' \
+    "ExecStart=/usr/sbin/nft -f $NFT_FILE" \
+    '' \
+    '[Install]' \
+    'WantedBy=multi-user.target' > "$TMPD/spaas-firewall.service"
+}
+
+step_firewall() {
+  local nft_changed loaded
+  firewall_family
+  b64file spaas.nft "$NFT_B64"
+  if [ "$CHECK" = 0 ] && ! cmp -s "$TMPD/spaas.nft" "$R$NFT_FILE"; then
+    run nft -c -f "$TMPD/spaas.nft" || die "pravila vatrozida nisu ispravna (nft -c)"
+  fi
+  ensure_file firewall "$NFT_FILE" 0600 "$TMPD/spaas.nft"
+  nft_changed=$FILE_CHANGED
+  nft_unit
+  ensure_file firewall /etc/systemd/system/spaas-firewall.service 0644 "$TMPD/spaas-firewall.service"
+  if [ "$FILE_CHANGED" = 1 ]; then run systemctl daemon-reload; fi
+  if need firewall "spaas-firewall.service enabled" enabled "$(svc_state is-enabled spaas-firewall.service)"; then
+    run systemctl enable spaas-firewall.service
+  fi
+  loaded=missing
+  if nft list table inet spaas >/dev/null 2>&1; then loaded=loaded; fi
+  if need firewall "nft tablica inet spaas" loaded "$loaded" || [ "$nft_changed" = 1 ]; then
+    run nft -f "$R$NFT_FILE"
+  fi
+}
+
+# Ključ i wg0.conf piše kontroler (WireguardService); ovdje samo alat i direktorij.
+step_wireguard() {
+  if need wireguard "wg" installed "$(if command -v wg >/dev/null 2>&1; then echo installed; else echo missing; fi)"
+  then
+    pkg_install wireguard-tools
+  fi
+  dir_mode wireguard /etc/wireguard 700
+}
+
+system_zram() {
+  if [ -z "$ZRAM_PERCENT" ]; then return 0; fi
+  if [ "$IN_CONTAINER" = 1 ]; then
+    skipped system /etc/systemd/zram-generator.conf "zram ${ZRAM_PERCENT}%"
+    return 0
+  fi
+  printf '# spaas: zram swap iz profila (generirano)\n[zram0]\nzram-size = ram * %s / 100\n' "$ZRAM_PERCENT" \
+    > "$TMPD/zram-generator.conf"
+  ensure_file system /etc/systemd/zram-generator.conf 0644 "$TMPD/zram-generator.conf"
+  if [ "$FILE_CHANGED" = 1 ]; then
+    run systemctl daemon-reload
+    if svc_active systemd-zram-setup@zram0.service; then
+      log "system: zram već radi; nova veličina vrijedi nakon ponovnog pokretanja"
+    elif ! run systemctl start systemd-zram-setup@zram0.service; then
+      warn "zram se nije pokrenuo; vrijedi nakon ponovnog pokretanja"
+    fi
+  fi
+}
+
+system_root_shell() {
+  local want have
+  if [ -z "$ROOT_SHELL" ]; then return 0; fi
+  want="$(command -v "$ROOT_SHELL" 2>/dev/null)" || true
+  have="$(getent passwd root 2>/dev/null | cut -d: -f7)" || true
+  if [ -z "$want" ]; then
+    if [ "$CHECK" = 1 ]; then
+      need system "shell korisnika root" "$ROOT_SHELL" "${have:-nepoznat}" || true
+    else
+      warn "$ROOT_SHELL nije instaliran; shell korisnika root se ne mijenja"
+    fi
+  elif need system "shell korisnika root" "$want" "${have:-nepoznat}"; then
+    run usermod -s "$want" root
+  fi
+}
+
+# Opcije mounta basePath (npr. noatime) samo kad je basePath zaseban mount: odmah (remount) i trajno (fstab).
+system_mount_options() {
+  local opts fopts o fstab="$R/etc/fstab"
+  if [ "${#MOUNT_OPTIONS[@]}" -eq 0 ]; then return 0; fi
+  opts="$(findmnt -n -o OPTIONS "$BASE_PATH" 2>/dev/null)" || opts=""
+  if [ -z "$opts" ]; then
+    log "system: $BASE_PATH nije zaseban mount; opcije mounta (${MOUNT_OPTIONS[*]}) se preskaču"
+    return 0
+  fi
+  fopts="$(findmnt -s -n -o OPTIONS --tab-file "$fstab" "$BASE_PATH" 2>/dev/null)" || fopts=""
+  for o in "${MOUNT_OPTIONS[@]}"; do
+    if need system "mount $BASE_PATH $o" yes "$(if [[ ",$opts," == *",$o,"* ]]; then echo yes; else echo no; fi)"
+    then
+      run mount -o "remount,$o" "$BASE_PATH"
+    fi
+    if [ -z "$fopts" ]; then
+      log "system: $BASE_PATH nije u /etc/fstab; opcija $o vrijedi do ponovnog pokretanja"
+    elif need system "fstab $BASE_PATH $o" yes "$(if [[ ",$fopts," == *",$o,"* ]]; then echo yes; else echo no; fi)"
+    then
+      cp -p "$fstab" "$fstab.spaas-$(date -u +%Y%m%d%H%M%S)"
+      awk -v mp="$BASE_PATH" -v opt="$o" '
+        $1 !~ /^#/ && $2 == mp { $4 = $4 "," opt }
+        { print }' "$fstab" > "$TMPD/fstab"
+      cat "$TMPD/fstab" > "$fstab"
+      fopts="$fopts,$o"
+    fi
+  done
+}
+
+system_files() {
+  local i
+  for ((i = 0; i < ${#FILES[@]}; i += 3)); do
+    b64file "file$i" "${FILES[i + 2]}"
+    ensure_file system "${FILES[i]}" "${FILES[i + 1]}" "$TMPD/file$i"
+  done
+}
+
+# Hookovi iz profiles/hooks/ izvode se zasebnim bashom (nikad source), pa ne mogu mijenjati stanje ove skripte.
+# Moraju biti idempotentni; --check ih ne pokreće.
+system_hooks() {
+  local i
+  for ((i = 0; i < ${#HOOKS[@]}; i += 2)); do
+    if [ "$CHECK" = 1 ]; then
+      log "system: hook ${HOOKS[i]} se u provjeri ne pokreće"
+      continue
+    fi
+    b64file "hook$i" "${HOOKS[i + 1]}"
+    log "system: hook ${HOOKS[i]}"
+    SPAAS_NODE="$NODE" SPAAS_BASE_PATH="$BASE_PATH" bash "$TMPD/hook$i" || die "hook ${HOOKS[i]} nije uspio"
+  done
+}
+
+step_system() {
+  local tz
+  if [ -n "$SYSCTL_B64" ]; then
+    b64file sysctl.conf "$SYSCTL_B64"
+    ensure_file system /etc/sysctl.d/90-spaas.conf 0644 "$TMPD/sysctl.conf"
+    if [ "$FILE_CHANGED" = 1 ] && ! run sysctl -p "$R/etc/sysctl.d/90-spaas.conf"; then
+      warn "sysctl -p nije uspio; vrijednosti vrijede nakon ponovnog pokretanja"
+    fi
+  fi
+  if [ -n "$THP" ]; then
+    printf '# spaas: transparent hugepages iz profila (generirano)\nw /sys/kernel/mm/transparent_hugepage/enabled - - - - %s\n' \
+      "$THP" > "$TMPD/spaas-thp.conf"
+    ensure_file system /etc/tmpfiles.d/spaas-thp.conf 0644 "$TMPD/spaas-thp.conf"
+    if [ "$FILE_CHANGED" = 1 ] && ! run systemd-tmpfiles --create "$R/etc/tmpfiles.d/spaas-thp.conf"; then
+      warn "transparent hugepages se nisu postavili; vrijedi nakon ponovnog pokretanja"
+    fi
+  fi
+  if [ -n "$JOURNALD_B64" ]; then
+    b64file journald.conf "$JOURNALD_B64"
+    ensure_file system /etc/systemd/journald.conf.d/50-spaas.conf 0644 "$TMPD/journald.conf"
+    if [ "$FILE_CHANGED" = 1 ]; then run systemctl restart systemd-journald; fi
+  fi
+  if [ -n "$TIMEZONE" ]; then
+    if [ "$IN_CONTAINER" = 1 ]; then
+      skipped system timezone "$TIMEZONE"
+    else
+      tz="$(timedatectl show -p Timezone --value 2>/dev/null)" || tz=""
+      if need system timezone "$TIMEZONE" "${tz:-nepoznata}"; then run timedatectl set-timezone "$TIMEZONE"; fi
+    fi
+  fi
+  if [ "$TIME_SYNC" = chrony ]; then svc_ensure system "$CHRONY_UNIT"; fi
+  system_family
+  if [ "$AUTO_UPDATES" = security ]; then auto_updates; fi
+  system_zram
+  system_root_shell
+  system_mount_options
+  system_files
+  system_hooks
+}
+
+step_spaas_dirs() {
+  local created=0
+  if [ ! -d "$R$BASE_PATH" ]; then created=1; fi
+  dir_mode spaas_dirs "$BASE_PATH" 755
+  dir_mode spaas_dirs /backups 700
+  dir_mode spaas_dirs /etc/spaas 700
+  if [ "$CHECK" = 0 ] && [ "$created" = 1 ]; then base_path_created; fi
+}
+
+# Sažetak primijenjene skripte; kontroler ga uspoređuje sa skriptom u gitu (odstupanje od profila).
+record_sha() {
+  local self="${BASH_SOURCE[0]}"
+  if [ ! -f "$self" ]; then
+    log "skripta nije pokrenuta iz datoteke; $SHA_FILE se ne zapisuje"
+    return 0
+  fi
+  sha256sum < "$self" | cut -d' ' -f1 > "$TMPD/bootstrap.sha256"
+  if [ "$CHECK" = 0 ] && [ ! -d "$R/etc/spaas" ]; then
+    mkdir -p "$R/etc/spaas"
+    chmod 700 "$R/etc/spaas"
+  fi
+  ensure_file bootstrap "$SHA_FILE" 0600 "$TMPD/bootstrap.sha256"
+}
+
+usage() {
+  printf '%s\n' \
+    "Priprema noda $NODE (spaas; generirano iz profila, ne mijenjaj ručno)." \
+    "Upotreba: bash bootstrap.sh [--check] [--step <korak>] [--skip-upgrade]" \
+    "  --check           samo provjera: JSON linije razlika, izlaz 0 (u skladu) ili 3 (ima razlika)" \
+    "  --step <korak>    samo jedan korak: ${STEPS[*]}" \
+    "  --skip-upgrade    bez prvog ažuriranja sustava (preuzeti server)"
+}
+
+check_root() {
+  if [ -n "$R" ]; then
+    case "$R" in
+      /*) ;;
+      *) die "SPAAS_ROOT mora biti apsolutna putanja (služi samo testovima)" ;;
+    esac
+    if [ "$R" = / ] || [ ! -d "$R" ]; then die "SPAAS_ROOT mora biti postojeći direktorij (služi samo testovima)"; fi
+    warn "SPAAS_ROOT=$R: putanje su preusmjerene (samo za testove)"
+  elif [ "$(id -u)" != 0 ]; then
+    die "skriptu pokreni kao root"
+  fi
+}
+
+main() {
+  local step found
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --check) CHECK=1 ;;
+      --skip-upgrade) SKIP_UPGRADE=1 ;;
+      --step)
+        if [ "$#" -lt 2 ]; then die "--step traži ime koraka (${STEPS[*]})"; fi
+        ONLY="$2"
+        shift
+        ;;
+      -h | --help)
+        usage
+        exit 0
+        ;;
+      *) die "nepoznat argument: $1 (vidi --help)" ;;
+    esac
+    shift
+  done
+  if [ -n "$ONLY" ]; then
+    ONLY="${ONLY,,}"
+    ONLY="${ONLY//-/_}"
+    found=0
+    for step in "${STEPS[@]}"; do
+      if [ "$step" = "$ONLY" ]; then found=1; fi
+    done
+    if [ "$found" = 0 ]; then die "nepoznat korak: $ONLY (koraci: ${STEPS[*]})"; fi
+  fi
+  check_root
+  TMPD="$(mktemp -d)"
+  trap 'rm -rf "$TMPD"' EXIT
+  log "node $NODE ($FAMILY)$(if [ "$CHECK" = 1 ]; then echo ', provjera'; fi)"
+  for step in "${STEPS[@]}"; do
+    if [ -z "$ONLY" ] || [ "$ONLY" = "$step" ]; then
+      log "korak $step"
+      "step_$step"
+    fi
+  done
+  if [ "$CHECK" = 0 ] || [ -z "$ONLY" ]; then record_sha; fi
+  if [ "$CHECK" = 1 ]; then
+    if [ "$DIFF" = 1 ]; then exit 3; fi
+    exit 0
+  fi
+  log "gotovo"
+}

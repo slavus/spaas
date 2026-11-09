@@ -142,7 +142,8 @@ public final class ClusterState {
                 n.mode() == null ? NodeConfig.Mode.SSH : n.mode(),
                 n.basePath() == null ? c.basePath() : n.basePath(),
                 n.extraPackages(),
-                n.hook());
+                n.hook(),
+                n.os());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {
@@ -224,6 +225,15 @@ public final class ClusterState {
     /** Sadržaj {@code profiles/<name>.yml} iz repoa ili null ako ga nema (tada vrijedi ugrađeni profil). */
     public byte[] profileYaml(String name) {
         byte[] b = profiles.get(name + YML);
+        return b == null ? null : b.clone();
+    }
+
+    /**
+     * Datoteka ispod {@code profiles/} po putanji relativnoj na taj direktorij (npr. {@code hooks/x.sh}) ili null ako
+     * je nema.
+     */
+    public byte[] profileFile(String relativePath) {
+        byte[] b = profiles.get(relativePath);
         return b == null ? null : b.clone();
     }
 
