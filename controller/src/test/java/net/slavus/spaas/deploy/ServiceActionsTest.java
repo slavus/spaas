@@ -85,6 +85,41 @@ class ServiceActionsTest {
     }
 
     @Test
+    void actionsRefusedWhileNodeBusyAndHoldNodeWhileRunning() {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = java.time.Duration.ofMillis(100);
+        GitStore git = mock(GitStore.class);
+        when(git.read(anyString())).thenAnswer(i -> Optional.ofNullable(files.get(i.<String>getArgument(0))));
+        when(git.list(anyString())).thenAnswer(i -> {
+            String prefix = i.<String>getArgument(0) + "/";
+            return files.keySet().stream().filter(k -> k.startsWith(prefix))
+                    .map(k -> k.substring(prefix.length()).split("/")[0]).distinct().sorted().toList();
+        });
+        List<String> seen = new java.util.ArrayList<>();
+        node.when(c -> c.endsWith(" restart"), () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            return new ExecResult(0, "", "");
+        });
+        ServiceActions guarded = new ServiceActions(git, n -> node, ops);
+
+        ops.claim("edge", "ažuriranje OS-a");
+        for (Runnable action : List.<Runnable>of(() -> guarded.restart("web"), () -> guarded.stop("web"),
+                () -> guarded.start("web"))) {
+            net.slavus.spaas.node.NodeBusyException e =
+                    assertThrows(net.slavus.spaas.node.NodeBusyException.class, action::run);
+            assertEquals("ažuriranje OS-a", e.holder());
+        }
+        assertTrue(node.commands().isEmpty(), node.commands().toString());
+        // logovi i stanje samo čitaju
+        guarded.logs("web", 10);
+        ops.release("edge");
+
+        assertTrue(guarded.restart("web").ok());
+        assertEquals(List.of("servis web: restart"), seen);
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
     void adoptedArgumentsAreQuoted() {
         String cmd = ComposeCmd.forAdopted(new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED,
                 "/srv/moj app", "it's", List.of("a b.yml"), List.of()));

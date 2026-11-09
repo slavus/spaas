@@ -468,6 +468,28 @@ class NodeResourceTest {
         }
     }
 
+    @Inject
+    net.slavus.spaas.node.NodeOps nodeOps;
+
+    @Test
+    void busyNodeShowsHolderInListAndActionsAre409() {
+        nodeOps.claim("edge", "restart noda");
+        try {
+            api().get("/api/nodes").then().statusCode(200)
+                    .body("find { it.name == 'edge' }.busy", equalTo("restart noda"));
+            nodeOps.requestWait = java.time.Duration.ofMillis(50);
+            api().post("/api/nodes/edge/reboot").then().statusCode(409)
+                    .body("code", equalTo("NODE_BUSY"))
+                    .body("holder", equalTo("restart noda"))
+                    .body("error", containsString("restart noda"));
+        } finally {
+            nodeOps.requestWait = net.slavus.spaas.node.NodeOps.REQUEST_WAIT;
+            nodeOps.release("edge");
+        }
+        api().get("/api/nodes").then().statusCode(200)
+                .body("find { it.name == 'edge' }.busy", org.hamcrest.Matchers.nullValue());
+    }
+
     @Test
     void updatesSummaryFromOsStatus() {
         var s = new net.slavus.spaas.osupdate.OsUpdateStatus("n", 12, 3, true, "6.1", java.time.Instant.EPOCH,

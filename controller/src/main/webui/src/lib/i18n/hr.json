@@ -152,6 +152,7 @@
 		"otvori": "Otvori servis"
 	},
 	"nodeovi": {
+		"zauzet": "radi: {op}",
 		"naslov": "Nodeovi",
 		"mrvice": "klaster {ime}",
 		"meta": "{n} nodeova",

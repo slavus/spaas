@@ -343,21 +343,7 @@ public class ClusterKeys {
 
     /** Brava noda; na zauzeti node čeka do {@link #claimWait}. */
     private void claim(String node) {
-        long deadline = System.nanoTime() + claimWait.toNanos();
-        while (true) {
-            try {
-                ops.claim(node, "ključevi klastera");
-                return;
-            } catch (IllegalArgumentException e) {
-                if (System.nanoTime() >= deadline) throw e;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IllegalArgumentException("Čekanje noda " + node + " prekinuto");
-            }
-        }
+        ops.claim(node, "ključevi klastera", claimWait);
     }
 
     /** Blok spaas na nodeu = trenutni ključevi iz repoa (čitaju se sada, pod bravom noda). */

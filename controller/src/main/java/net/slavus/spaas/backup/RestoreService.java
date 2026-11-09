@@ -351,11 +351,11 @@ public class RestoreService {
         String claimedNode = null;
         try {
             RestorePlan p = plan(svc, ts, scope, target, copyNode);
-            if (!p.inplace()) {
-                // kopija stvara servis na ciljnom nodeu: priprema, ojačavanje i ažuriranja ga u međuvremenu ne diraju
-                nodeOps.claim(p.node(), "vraćanje kopije " + p.targetService());
-                claimedNode = p.node();
-            }
+            // node je zauzet cijelo vrijeme posla (i preko postojećeg: servis je zaustavljen): restart, ažuriranje,
+            // ojačavanje, akcije i primjena drugih servisa na tom nodeu čekaju (NodeOps → RepoLock)
+            nodeOps.claimWaiting(p.node(), (p.inplace() ? "vraćanje backupa " : "vraćanje kopije ")
+                    + p.targetService());
+            claimedNode = p.node();
             // cilj je zauzet do kraja posla: spremanje i primjena s remotea se odbijaju ili odgađaju
             if (!busy.claim(p.targetService(), "vraćanje backupa u tijeku")) {
                 throw new ValidationException(List.of(new Violation("RESTORE_RUNNING", null,
@@ -366,7 +366,7 @@ public class RestoreService {
             return jobs.start("Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", " + p.scope() + ", " + p.target()
                     + ")", user, job -> {
                         try {
-                            run(p, user, job);
+                            nodeOps.asOwner(p.node(), () -> run(p, user, job));
                         } finally {
                             busy.release(p.targetService());
                             if (nodeToRelease != null) {

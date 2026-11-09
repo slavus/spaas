@@ -126,6 +126,7 @@
 			{#if node?.edge}<Chip variant="dark">edge</Chip>{/if}
 			{#if adopted}<Chip variant="ghost">{t('nodeovi.preuzet')}</Chip>{/if}
 			{#if node?.schedulable === false}<Chip variant="drift">{t('smjestaj.iskljucen')}</Chip>{/if}
+			{#if node?.busy}<Chip variant="primary">{t('nodeovi.zauzet', { op: node.busy })}</Chip>{/if}
 		</h1>
 	</div>
 	{#if node}

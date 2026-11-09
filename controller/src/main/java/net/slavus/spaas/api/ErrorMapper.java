@@ -9,6 +9,7 @@ import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.node.NodeBusyException;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
@@ -27,6 +28,13 @@ public class ErrorMapper {
     @ServerExceptionMapper
     public Response serviceBusy(ServiceBusyException e) {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "SERVICE_BUSY", "error", e.getMessage()));
+    }
+
+    /** Na nodeu radi druga operacija: 409 {@code {code: NODE_BUSY, error, node, holder}}. */
+    @ServerExceptionMapper
+    public Response nodeBusy(NodeBusyException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "NODE_BUSY", "error", e.getMessage(),
+                "node", e.node(), "holder", e.holder()));
     }
 
     @ServerExceptionMapper

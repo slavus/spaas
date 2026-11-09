@@ -20,6 +20,7 @@ import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
@@ -60,12 +61,14 @@ public class ChangeService {
     private final BackupSecrets backupSecrets;
     private final BackupInstaller backupInstaller;
     private final ServiceBusy busy;
+    private final NodeOps nodeOps;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            BackupInstaller backupInstaller, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy, nodeOps);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
@@ -84,6 +87,15 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
             BackupInstaller backupInstaller, ServiceBusy busy) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, backupInstaller, busy,
+                new NodeOps());
+    }
+
+    /** {@code nodeOps}: brava noda; spremanje s primjenom drži node servisa (vidi {@link #save}). */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps) {
+        this.nodeOps = nodeOps;
         this.busy = busy;
         this.applyState = applyState;
         this.backupInstaller = backupInstaller;
@@ -97,10 +109,18 @@ public class ChangeService {
         this.caddy = caddy;
     }
 
-    /** @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo */
+    /**
+     * Spremanje s primjenom drži node servisa ({@link NodeOps}, prije RepoLocka) cijelo vrijeme, pa se ne preklapa s
+     * restartom, ažuriranjem ili ojačavanjem noda; posao koji node već drži (npr. vraćanje backupa) ga ne čeka.
+     *
+     * @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija (409 NODE_BUSY)
+     */
     public ChangeResult save(ChangeRequest r) {
         busy.checkFree(r.service());
-        ChangeResult result = RepoLock.run(() -> doSave(r));
+        String node = r.apply() && r.spec() != null ? r.spec().node() : null;
+        ChangeResult result = node == null ? RepoLock.run(() -> doSave(r))
+                : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r)));
         if (result.applied() && backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
             // greška ne ruši spremanje

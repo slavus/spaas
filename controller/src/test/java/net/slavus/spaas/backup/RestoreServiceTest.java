@@ -180,7 +180,7 @@ class RestoreServiceTest {
         };
         net.slavus.spaas.change.NodeExecutors executors = n -> n.equals("n2") ? n2 : edge;
         changes = new ChangeService(store, executors, audit, crypto, age::identity, deployer,
-                new CaddyApplier(), applyState, null, busy);
+                new CaddyApplier(), applyState, null, busy, nodeOps);
         BackupStatusService status = new BackupStatusService(store, executors, ds, new BackupInstallErrors(ds), jobs);
         RestoreService s = new RestoreService(store, executors, jobs, changes, status, busy, nodeOps, crypto,
                 age::identity, deployer);
@@ -551,6 +551,84 @@ class RestoreServiceTest {
         assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
         assertEquals(Job.OK, jobs.get(id).orElseThrow().status());
         assertTrue(busy.reason("alfa").isEmpty());
+    }
+
+    @Test
+    void osUpdateRefusedDuringInplaceRestore() throws Exception {
+        java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        edge.when(c -> c.equals(CMD + " stop"), () -> {
+            stopped.countDown();
+            try {
+                go.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        nodeOps.requestWait = Duration.ofMillis(100);
+        net.slavus.spaas.change.NodeExecutors executors = n -> edge;
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        net.slavus.spaas.osupdate.OsUpdateStatusService osStatus = new net.slavus.spaas.osupdate.OsUpdateStatusService(
+                store, executors, jobs, ds, nodeOps, java.time.Instant::now, false);
+        net.slavus.spaas.osupdate.NodeUpdateJob updates = new net.slavus.spaas.osupdate.NodeUpdateJob(store,
+                executors, jobs, audit, ds, nodeOps, osStatus, (svc, user) -> "nema",
+                new net.slavus.spaas.osupdate.NodeUpdateJob.Handshakes() {
+                    @Override
+                    public java.util.Optional<Duration> age(String node) {
+                        return java.util.Optional.empty();
+                    }
+
+                    @Override
+                    public Map<String, java.util.Optional<Duration>> all() {
+                        return Map.of();
+                    }
+                }, new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), java.time.Instant::now,
+                d -> {}, false);
+        String id = service().start("alfa", TS, "files", "inplace", null, "alfa", "ana");
+        assertTrue(stopped.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                    () -> updates.startUpdate("edge", null, "ivo"));
+            assertTrue(e.holder().contains("vraćanje"), e.holder());
+            assertThrows(net.slavus.spaas.node.NodeBusyException.class, () -> updates.startReboot("edge", "ivo"));
+        } finally {
+            go.countDown();
+        }
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, jobs.get(id).orElseThrow().status());
+        assertTrue(nodeOps.busy("edge").isEmpty(), "node otpušten nakon vraćanja");
+    }
+
+    @Test
+    void restoreRefusedDuringReboot() {
+        nodeOps.requestWait = Duration.ofMillis(100);
+        nodeOps.claim("edge", "restart noda");
+
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> service().start("alfa", TS, "files", "inplace", null, "alfa", "ana"));
+
+        assertEquals("restart noda", e.holder());
+        assertTrue(busy.reason("alfa").isEmpty());
+        // plan samo čita (postoji li snimka); ništa se ne zaustavlja ni ne piše
+        assertTrue(commands().stream().allMatch(c -> c.startsWith("test -f ")), commands().toString());
+        assertTrue(edge.writes().isEmpty());
+        // vraćanje kopije na isti node isto čeka
+        assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> service().start("alfa", TS, "all", "copy", "edge", null, "ana"));
+    }
+
+    @Test
+    void inplaceAllRestoreAppliesConfigWhileHoldingNode() {
+        // vraćanje drži node, a primjena konfiguracije kroz ChangeService (isti NodeOps) ne smije se zaključati
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(any(" up -d"), commands().toString());
+        assertTrue(nodeOps.busy("edge").isEmpty());
     }
 
     @Test

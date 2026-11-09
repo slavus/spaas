@@ -28,6 +28,15 @@ describe('api', () => {
 		expect(err).toBeInstanceOf(ConflictError);
 		expect(err.status).toBe(409);
 		expect(err.currentHead).toBe('abc1234');
+		expect(err.busy).toBe(false);
+	});
+
+	it('409 NODE_BUSY je zauzeće (ne pomaknuti HEAD) s porukom kontrolera', async () => {
+		respond(409, { code: 'NODE_BUSY', error: 'Na nodeu edge već radi: restart noda', holder: 'restart noda' });
+		const err = await api.save('demo', saveReq).catch((e) => e);
+		expect(err).toBeInstanceOf(ConflictError);
+		expect(err.busy).toBe(true);
+		expect(describeError(err)).toContain('restart noda');
 	});
 
 	it('422 postaje ValidationError s popisom kršenja', async () => {

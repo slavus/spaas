@@ -1243,6 +1243,33 @@ class ConversionServiceTest {
     }
 
     @Test
+    void conversionHoldsNodeAndIsRefusedWhileNodeBusy() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(100);
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        ConversionService s = new ConversionService(store, n -> node, jobs, applyState, crypto, age::identity,
+                deployer, new CaddyApplier(), 2, Duration.ZERO, null, ops);
+        ops.claim("edge", "ažuriranje OS-a");
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> s.start("app", "app.test.local", "web", 80, "ana"));
+        assertEquals("ažuriranje OS-a", e.holder());
+        assertTrue(node.commands().stream().noneMatch(c -> c.endsWith(" stop")), node.commands().toString());
+        ops.release("edge");
+
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        node.when(c -> c.endsWith(" stop"), () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            return new ExecResult(0, "", "");
+        });
+        Job job = jobs.get(s.start("app", "app.test.local", "web", 80, "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertFalse(seen.isEmpty());
+        assertTrue(seen.stream().allMatch(h -> h.equals("usklađivanje servisa app")), seen.toString());
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
     void abortRevertsServiceLeftConverting() throws Exception {
         String convertingCompose = """
                 services:

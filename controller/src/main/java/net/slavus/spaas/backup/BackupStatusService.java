@@ -33,6 +33,7 @@ import net.slavus.spaas.jobs.Job;
 import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceName;
@@ -98,6 +99,7 @@ public class BackupStatusService {
     private final BackupInstallErrors installErrors;
     private final JobService jobs;
     private final Supplier<Instant> now;
+    private final NodeOps nodeOps;
     private final ReentrantLock syncLock = new ReentrantLock();
     private final Map<String, LastRun> last = new ConcurrentHashMap<>();
     private final Map<String, Duration> intervals = new ConcurrentHashMap<>();
@@ -105,12 +107,24 @@ public class BackupStatusService {
 
     @Inject
     public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
+            BackupInstallErrors installErrors, JobService jobs, NodeOps nodeOps) {
+        this(git, executors, ds, installErrors, jobs, Instant::now, nodeOps);
+    }
+
+    public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
             BackupInstallErrors installErrors, JobService jobs) {
-        this(git, executors, ds, installErrors, jobs, Instant::now);
+        this(git, executors, ds, installErrors, jobs, Instant::now, new NodeOps());
     }
 
     public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
             BackupInstallErrors installErrors, JobService jobs, Supplier<Instant> now) {
+        this(git, executors, ds, installErrors, jobs, now, new NodeOps());
+    }
+
+    /** {@code nodeOps}: ručni backup drži node servisa dok radi ({@link #run}). */
+    public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
+            BackupInstallErrors installErrors, JobService jobs, Supplier<Instant> now, NodeOps nodeOps) {
+        this.nodeOps = nodeOps;
         this.git = git;
         this.executors = executors;
         this.ds = ds;
@@ -264,7 +278,22 @@ public class BackupStatusService {
             throw new IllegalArgumentException("Servis " + svc + " nije usklađen, backup se ne može pokrenuti");
         }
         String node = spec.node();
-        return jobs.start("Backup " + svc, user, job -> runJob(job, svc, node));
+        // backup može zaustaviti kontejnere (način stop): drži node cijelo vrijeme posla; pozivatelj koji node već
+        // drži (ažuriranje OS-a prije restarta) ga ne zauzima ponovno
+        boolean claim = !nodeOps.owns(node);
+        if (claim) nodeOps.claimWaiting(node, "ručni backup " + svc);
+        try {
+            return jobs.start("Backup " + svc, user, job -> {
+                try {
+                    runJob(job, svc, node);
+                } finally {
+                    if (claim) nodeOps.release(node);
+                }
+            });
+        } catch (RuntimeException e) {
+            if (claim) nodeOps.release(node);
+            throw e;
+        }
     }
 
     private void runJob(Job job, String svc, String node) {

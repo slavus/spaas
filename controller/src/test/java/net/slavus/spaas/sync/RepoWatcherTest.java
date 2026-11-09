@@ -197,6 +197,31 @@ class RepoWatcherTest {
     }
 
     @Test
+    void applyOnBusyNodeIsDeferredUntilNodeIsFree() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        RepoWatcher w = new RepoWatcher(store, n -> edge, deployer, new CaddyApplier(), crypto, age::identity,
+                applyState, null, new net.slavus.spaas.change.ServiceBusy(), ops);
+        w.sync();
+        edge.events().clear();
+        ops.claim("edge", "restart noda");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+
+        w.sync();
+
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/services/alfa/")),
+                edge.writes().toString());
+        assertTrue(applyState.pendingServices().contains("alfa"), "primjena je odgođena, ne izgubljena");
+        assertEquals(java.util.Optional.of("restart noda"), ops.busy("edge"));
+
+        ops.release("edge");
+        w.sync();
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().equals("/services/alfa/compose.yml")));
+        assertFalse(applyState.pendingServices().contains("alfa"));
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
     void watcherAppliesCaddyWhenCaddyfileChanges() throws Exception {
         RepoWatcher w = settledWatcher();
         remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));

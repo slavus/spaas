@@ -175,6 +175,53 @@ class ChangeServiceTest {
         assertArrayEquals(cipher, remote().read("secrets/restic/n8n.age").orElseThrow());
     }
 
+    private ChangeService service(JGitStore git, net.slavus.spaas.node.NodeOps ops) {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                audits.add(user + "|" + action + "|" + object);
+            }
+        };
+        return new ChangeService(git, node -> edge, audit, crypto, age::identity, deployer, new CaddyApplier(),
+                applyState, null, new ServiceBusy(), ops);
+    }
+
+    @Test
+    void deployRefusedWhileNodeIsBeingHardened() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(100);
+        ops.claim("edge", "ojačavanje noda (firewall-deny)");
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> service(store, ops).save(request(COMPOSE, env("tajna-1"), true, head)));
+
+        assertEquals("ojačavanje noda (firewall-deny)", e.holder());
+        assertEquals("edge", e.node());
+        assertEquals(head, remote().head(), "ništa nije commitano");
+        assertTrue(edge.commands().isEmpty(), edge.commands().toString());
+        assertEquals(java.util.Optional.of("ojačavanje noda (firewall-deny)"), ops.busy("edge"));
+    }
+
+    @Test
+    void applyHoldsNodeOnlyWhileDeploying() {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        edge.when(c -> c.contains("up -d"), () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            return new ExecResult(0, "", "");
+        });
+
+        ChangeResult r = service(store, ops).save(request(COMPOSE, env("tajna-1"), true, store.head()));
+
+        assertTrue(r.applied(), r.applyError());
+        assertFalse(seen.isEmpty());
+        assertTrue(seen.stream().allMatch("primjena servisa n8n"::equals), seen.toString());
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
     @Test
     void savesCommitsPushesAndApplies() {
         ChangeResult r = service(store).save(request(COMPOSE, env("tajna-1"), true, store.head()));

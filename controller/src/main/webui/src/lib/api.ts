@@ -118,6 +118,8 @@ export interface NodeSummary {
 	updates?: NodeUpdates | null;
 	/** false: node ne prima nove servise (cordon); nepoznato znači da prima */
 	schedulable?: boolean;
+	/** operacija koja trenutno drži node (npr. "restart noda"); null kad je slobodan */
+	busy?: string | null;
 }
 
 export interface AddNodeRequest {
@@ -591,7 +593,10 @@ export class ApiError extends Error {
 /** 401: sesija ne postoji ili je istekla. */
 export class UnauthorizedError extends ApiError {}
 
-/** 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje). */
+/**
+ * 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje) ili node
+ * (`code` NODE_BUSY, npr. restart ili ažuriranje noda).
+ */
 export class ConflictError extends ApiError {
 	constructor(
 		message: string,
@@ -602,7 +607,7 @@ export class ConflictError extends ApiError {
 	}
 
 	get busy(): boolean {
-		return this.code === 'SERVICE_BUSY';
+		return this.code === 'SERVICE_BUSY' || this.code === 'NODE_BUSY';
 	}
 }
 

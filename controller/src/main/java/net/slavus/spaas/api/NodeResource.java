@@ -69,10 +69,15 @@ public class NodeResource {
     @Inject
     NodeUpdateJob osUpdates;
 
+    @Inject
+    net.slavus.spaas.node.NodeOps nodeOps;
+
     /** Nodeovi iz gita uz stanje profila i ažuriranja iz baze kontrolera (bez SSH-a). */
     @GET
     public List<NodeSummary> list() {
-        return nodes.list().stream().map(n -> n.withStatus(profileState(n.name()), updates(n.name()))).toList();
+        Map<String, String> busy = nodeOps.all();
+        return nodes.list().stream().map(n -> n.withStatus(profileState(n.name()), updates(n.name()),
+                busy.get(n.name()))).toList();
     }
 
     /** Neispravan zapis u bazi ne ruši popis: stanje je tada nepoznato. */

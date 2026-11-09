@@ -11,18 +11,19 @@ import net.slavus.spaas.repo.NodeConfig;
  * {@code dockerVersion} zapisuju probe i priprema; {@code updateWindow} je {@code updates.window}) i iz baze
  * kontrolera: {@code profileState} je stanje zadnje provjere profila ({@code in-sync|drift|script-pending|unknown}),
  * {@code updates} zadnja provjera ažuriranja OS-a (null dok je nije bilo). {@code schedulable} je false za node koji
- * ne prima nove servise (cordon). Popis nikad ne čeka SSH.
+ * ne prima nove servise (cordon). {@code busy} je opis operacije koja trenutno drži node ({@code node.NodeOps}, npr.
+ * "restart noda"), null kad je node slobodan. Popis nikad ne čeka SSH.
  */
 public record NodeSummary(String name, String address, boolean edge, String basePath, List<String> services,
         Long memTotalMb, Long memAvailableMb, int sshPort, String sshUser, String wgIp, Map<String, String> labels,
         List<String> profiles, List<String> extraPackages, String hook, NodeConfig.Os os, NodeConfig.Hw hw,
         String dockerVersion, String origin, String provisioning, String provisioningStep, String updateWindow,
-        String backupSshKey, String profileState, Updates updates, boolean schedulable) {
+        String backupSshKey, String profileState, Updates updates, boolean schedulable, String busy) {
 
     public NodeSummary(String name, String address, boolean edge, String basePath, List<String> services,
             Long memTotalMb, Long memAvailableMb) {
         this(name, address, edge, basePath, services, memTotalMb, memAvailableMb, 22, "root", null, null, null, null,
-                null, null, null, null, null, null, null, null, null, null, null, true);
+                null, null, null, null, null, null, null, null, null, null, null, true, null);
     }
 
     /** Polja iz {@code nodes/<n>.yml}; stanje iz baze dodaje {@link #withStatus}. */
@@ -32,7 +33,7 @@ public record NodeSummary(String name, String address, boolean edge, String base
                 n.sshPort(), n.sshUser(), n.wgIp(), n.labels(), n.profiles(), n.extraPackages(), n.hook(), n.os(),
                 n.hw(), n.dockerVersion(), n.origin(), n.provisioning(), n.provisioningStep(),
                 n.updates() == null ? null : n.updates().window(), n.backupSshKey(), null, null,
-                n.acceptsNewServices());
+                n.acceptsNewServices(), null);
     }
 
     /** Sažetak zadnje provjere ažuriranja OS-a za popis nodeova. */
@@ -45,10 +46,10 @@ public record NodeSummary(String name, String address, boolean edge, String base
         }
     }
 
-    /** Isti node uz stanje iz baze kontrolera (profil, ažuriranja). */
-    public NodeSummary withStatus(String profileState, Updates updates) {
+    /** Isti node uz stanje kontrolera (profil, ažuriranja, operacija koja drži node). */
+    public NodeSummary withStatus(String profileState, Updates updates, String busy) {
         return new NodeSummary(name, address, edge, basePath, services, memTotalMb, memAvailableMb, sshPort, sshUser,
                 wgIp, labels, profiles, extraPackages, hook, os, hw, dockerVersion, origin, provisioning,
-                provisioningStep, updateWindow, backupSshKey, profileState, updates, schedulable);
+                provisioningStep, updateWindow, backupSshKey, profileState, updates, schedulable, busy);
     }
 }

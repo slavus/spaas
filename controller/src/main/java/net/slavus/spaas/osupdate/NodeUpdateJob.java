@@ -235,7 +235,8 @@ public class NodeUpdateJob {
                 Set<String> pending = ConcurrentHashMap.newKeySet();
                 NodeOutcome out;
                 try {
-                    out = update(job, node, o, "", user, pending);
+                    // vlasnik noda: backup prije ažuriranja (ručni backup drži node) ga ne čeka
+                    out = ops.asOwner(node, () -> update(job, node, o, "", user, pending));
                 } finally {
                     ops.release(node);
                 }
@@ -322,7 +323,7 @@ public class NodeUpdateJob {
                     return NodeOutcome.failed(n, null, e.getMessage());
                 }
                 try {
-                    return update(job, n, p.options().get(n), n + ": ", user, pending);
+                    return ops.asOwner(n, () -> update(job, n, p.options().get(n), n + ": ", user, pending));
                 } finally {
                     ops.release(n);
                 }

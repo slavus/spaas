@@ -51,6 +51,7 @@ import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
@@ -108,16 +109,17 @@ public class ConversionService {
     private final CaddyApplier caddy;
     private final int domainAttempts;
     private final Duration domainRetryDelay;
+    private final NodeOps nodeOps;
     /** Servisi za koje upravo radi usklađivanje ili prekid. */
     private final Set<String> inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @Inject
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
-            BackupInstaller backupInstaller, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, NodeOps nodeOps, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
         this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(), 12,
-                Duration.ofSeconds(5), backupInstaller);
+                Duration.ofSeconds(5), backupInstaller, nodeOps);
     }
 
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
@@ -131,6 +133,15 @@ public class ConversionService {
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
             AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy,
             int domainAttempts, Duration domainRetryDelay, BackupInstaller backupInstaller) {
+        this(git, executors, jobs, applyState, crypto, identity, deployer, caddy, domainAttempts, domainRetryDelay,
+                backupInstaller, new NodeOps());
+    }
+
+    /** {@code nodeOps}: usklađivanje i njegov prekid drže node servisa cijelo vrijeme posla. */
+    public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
+            AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy,
+            int domainAttempts, Duration domainRetryDelay, BackupInstaller backupInstaller, NodeOps nodeOps) {
+        this.nodeOps = nodeOps;
         this.backupInstaller = backupInstaller;
         this.git = git;
         this.executors = executors;
@@ -359,19 +370,38 @@ public class ConversionService {
     /** Plan i pokretanje posla; greške plana bacaju se odmah. Isti servis ne može imati dva posla odjednom. */
     public String start(String svc, String domain, String exposeContainer, Integer exposePort, String user) {
         claim(svc);
+        String node = null;
         try {
+            node = claimNode(svc, "usklađivanje servisa " + svc);
             ConversionPlan p = plan(svc, domain, exposeContainer, exposePort);
+            String held = node;
             return jobs.start("Usklađivanje servisa " + svc, user, job -> {
                 try {
-                    run(p, user, job);
+                    nodeOps.asOwner(held, () -> run(p, user, job));
                 } finally {
+                    nodeOps.release(held);
                     inFlight.remove(svc);
                 }
             });
         } catch (RuntimeException e) {
+            if (node != null) nodeOps.release(node);
             inFlight.remove(svc);
             throw e;
         }
+    }
+
+    /**
+     * Zauzima node servisa (NodeOps, prije RepoLocka): usklađivanje seli podatke i zaustavlja izvorni projekt, pa se ne
+     * preklapa s restartom, ažuriranjem ni ojačavanjem noda.
+     *
+     * @throws jakarta.ws.rs.NotFoundException ako servisa nema
+     * @throws net.slavus.spaas.node.NodeBusyException ako je node zauzet
+     */
+    private String claimNode(String svc, String what) {
+        ServiceSpec spec = RepoLock.run(() -> ClusterState.load(git)).services().get(svc);
+        if (spec == null || spec.node() == null) throw new jakarta.ws.rs.NotFoundException();
+        nodeOps.claimWaiting(spec.node(), what);
+        return spec.node();
     }
 
     /**
@@ -386,18 +416,23 @@ public class ConversionService {
             throw new jakarta.ws.rs.NotFoundException();
         }
         claim(svc);
+        String node = null;
         try {
             if (spec.adoption() == null || spec.adoption().state() != ServiceSpec.Adoption.State.CONVERTING) {
                 throw violation("NOT_CONVERTING", "Servis " + svc + " nije u usklađivanju");
             }
+            node = claimNode(svc, "prekid usklađivanja servisa " + svc);
+            String held = node;
             return jobs.start("Prekid usklađivanja servisa " + svc, user, job -> {
                 try {
-                    runAbort(svc, user, job);
+                    nodeOps.asOwner(held, () -> runAbort(svc, user, job));
                 } finally {
+                    nodeOps.release(held);
                     inFlight.remove(svc);
                 }
             });
         } catch (RuntimeException e) {
+            if (node != null) nodeOps.release(node);
             inFlight.remove(svc);
             throw e;
         }
