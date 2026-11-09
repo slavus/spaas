@@ -1,0 +1,353 @@
+# spaas plan 5: Servisi u GUI-ju do kraja — implementacijski plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Sve što odobreni mockup pokazuje na ekranima servisa radi s pravim podacima, osim nadogradnji i premještanja (plan 6). Plan pokriva:
+- postavke servisa (domena, izloženi kontejner, limiti) i brisanje servisa
+- predloške servisa i čarobnjak za novi servis do kraja (korak Pregled, redoslijed instalacije iz spec 7)
+- detalj servisa: bannere za drift i backup, uloge, limite, isječak Caddy rute, stablo na disku, `app.yml`, „Samo commitaj“
+- `.env` karticu do kraja
+- popis servisa s filterima i stanjima
+- povijest s izvorom commita i poslovima u tijeku
+- sitnice na stranici Backupi
+- webhook za push u repo
+
+**Architecture:**
+- Sve promjene servisa idu kroz postojeći `ChangeService` (commit, push, primjena). Nema novih putova pisanja.
+- Sve operacije koje zaustavljaju kontejnere uzimaju `NodeOps` (plan 4), uz redoslijed brava NodeOps → RepoLock.
+- Predlošci su YAML datoteke ugrađene u kontroler. Admin ih može nadjačati u repou, u `templates/<ime>/`.
+
+**Tech Stack:** kao u planovima 1–4 (Java 25, Quarkus, SvelteKit, JGit, SQLite).
+
+**Spec:** `docs/superpowers/specs/2026-11-08-spaas-design.md`:
+- odjeljak 7 (model servisa, predlošci, instalacija)
+- odjeljak 10 (tok promjena, webhook, „samo commitaj“)
+- odjeljak 14 (GUI za `.env`)
+- odjeljak 17 (Servisi, Detalj servisa, Novi servis)
+
+**Ulaz:**
+- `docs/superpowers/plans/2026-11-11-spaas-plan-5-9-roadmap.md`, odjeljak „Plan 5“ (stavke #N iz usporedbe s mockupom)
+- `docs/superpowers/plans/2026-11-11-spaas-04-nodeovi-ostaci.md`
+- mockup `.superpowers/brainstorm/430703-1794145662/content/prototip-v2.html`, funkcije:
+  - `vServices`/`drawSvcs`
+  - `vSvc`, `svcOverview`, `svcCompose`, `svcEnv`, `svcSettings`
+  - `vNew` i `TPL`
+  - `vHistory`/`histList`
+  - `vBackups`
+
+## Global Constraints
+
+- **Ograničenja iz planova 1–4 vrijede i dalje:**
+  - Java 25
+  - tekst na hrvatskom kroz `hr.json`
+  - nema tajni u gitu u čistom tekstu
+  - Edit/Write umjesto heredoca i skripti za izmjene
+  - TDD sa zabilježenim RED
+  - strogi host ključevi
+  - nikad ne srušiti postojeće servise na preuzetom serveru
+- **Brave:** svaka operacija koja zaustavlja ili briše kontejnere uzima `NodeOps` noda servisa (`claimWaiting` izvan RepoLocka; `409 NODE_BUSY` kad je zauzet).
+- **Klizači** samo za vrijednosti koje se stvarno mogu mijenjati. Limiti CPU-a idu od 0,1 do broja jezgri noda, memorije od 64 MB do RAM-a noda.
+- **Preuzeti servisi koji nisu usklađeni** (`adoption.state = unmanaged`) nemaju Postavke ni brisanje. Imaju samo „otpusti“, koji miče servis iz gita, a izvorni projekt ostavlja da radi.
+- **Brisanje:**
+  - prije brisanja uvijek ide završni backup, koji se čuva 30 dana
+  - podaci u `_data` se ne brišu dok taj backup ne uspije
+  - potvrda upisom imena servisa
+- **Predlošci:**
+  - tajne se generiraju na kontroleru (32 znaka, `SecureRandom`, abeceda `[A-Za-z0-9]`) i idu u `.env.age`
+  - nijedna tajna nije u YAML-u predloška
+- **Webhook:** tajna u `secrets/webhook.age`, provjera HMAC-SHA256 (GitHub, Gitea i GitLab formati). Bez tajne webhook je isključen.
+
+## Review Focus
+
+1. **Brisanje servisa kojem završni backup ne uspije:** ništa se ne briše, a GUI kaže zašto. Test je u Tasku 2, `deleteKeepsEverythingWhenFinalBackupFails`.
+2. **Promjena domene ili izloženog kontejnera:** stara ruta nestaje iz Caddyfilea u istom commitu, a `domain_owner` se ažurira. Domena koju drži drugi servis odbija se s 422 `DOMAIN_DUPLICATE`. Test je u Tasku 1.
+3. **Uvoz zalijepljenog `.env`** s duplim ključevima, praznim linijama, navodnicima, `export` prefiksom ili `\r\n`: ništa se ne gubi tiho, a duplikati i linije koje se ne mogu parsirati prikazuju se prije spremanja. Test je u Tasku 6.
+4. **Predložak instaliran na node koji nema dovoljno RAM-a za limite predloška:** upozorenje u čarobnjaku. Na edge node ide samo uz `allowServicesOnEdge`. Test je u Tasku 4.
+5. **Webhook:** poziv s krivim potpisom ili bez potpisa ne pokreće ništa i vraća 401. Ispravan poziv pokreće isti tok kao polling i ne pokreće drugi sync paralelno. Test je u Tasku 10.
+
+---
+
+### Task 1: Postavke servisa
+
+**Files:**
+- Create: `controller/src/main/webui/src/lib/services/ServiceSettings.svelte`
+- Modify:
+  - `api/ServiceResource.java`
+  - `change/ChangeService.java` (ako je potrebno)
+  - `routes/services/[name]/+page.svelte` (kartica Postavke)
+  - `src/lib/api.ts`, `hr.json`
+- Test: `ServiceSettingsTest` (Java), `src/lib/services/settings.test.ts`
+
+**Interfaces:**
+- `PUT /api/services/{n}/settings {domain, expose: {container, port}, limits: {<container>: {cpus, memoryMb}}, expectedHead}` vraća `SaveResponse`.
+  - Na kontroleru se mijenjaju `app.yml` i `deploy.resources.limits` u `compose.yml`. Komentari i redoslijed se čuvaju (isti alat kao labele backupa u planu 3).
+  - Primjena ide kroz `ChangeService.save`.
+- Validacija:
+  - domena ispod bazne domene ili vlastita
+  - kontejner postoji
+  - port 1–65535
+  - limiti u rasponu
+- [ ] **Step 1: Testovi:**
+  - `changingDomainMovesCaddyRouteInOneCommit`
+  - `domainOwnedByOtherServiceRejected`
+  - `limitsWrittenToComposePreservingComments`
+  - `unmanagedServiceHasNoSettings`
+  - `slidersBoundedByNodeResources` (vitest)
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: postavke servisa (domena, izloženi kontejner, limiti)`.
+
+### Task 2: Brisanje i otpuštanje servisa
+
+**Files:**
+- Create: `controller/src/main/java/net/slavus/spaas/change/ServiceRemoval.java`
+- Modify: `api/ServiceResource.java`, `backup/BackupStatusService.java` (oznaka završnog backupa), GUI postavke
+- Test: `ServiceRemovalTest`
+
+**Interfaces:**
+- `DELETE /api/services/{n} {confirmName}` vraća `{jobId}`. Posao drži NodeOps i ima korake:
+  1. završni backup (snimka s povodom `final`, oznaka `keepUntil = now + 30 d`, izuzeta iz lokalne retencije i iz resticovog `forget` do tog datuma)
+  2. `compose down` (bez `-v`)
+  3. commit koji briše `services/<n>/` iz gita, rutu iz Caddyfilea i `domain_owner`
+  4. Caddy reload
+  5. `_data` se premješta u `/backups/<n>/final-<ts>-data/` i ne briše se
+- Ako završni backup ne uspije, posao staje prije koraka 2.
+- `POST /api/services/{n}/release` vrijedi samo za `unmanaged`: miče servis iz gita, a izvorni projekt ostaje netaknut.
+- [ ] **Step 1: Testovi:**
+  - `deleteKeepsEverythingWhenFinalBackupFails`
+  - `deleteRemovesRouteAndGitButKeepsData`
+  - `finalSnapshotSurvivesRetention`
+  - `confirmNameRequired`
+  - `releaseLeavesOriginalProjectRunning`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: brisanje servisa sa završnim backupom i otpuštanje preuzetog`.
+
+### Task 3: Predlošci servisa
+
+**Files:**
+- Create:
+  - `controller/src/main/java/net/slavus/spaas/templates/{Template,TemplateStore,TemplateRenderer}.java`
+  - `controller/src/main/resources/templates/{gitea,n8n,nextcloud,wordpress,uptime-kuma,garage,postgres}/{template.yml,compose.yml}`
+- Test: `TemplateStoreTest`, `TemplateRendererTest`
+
+**Interfaces:**
+- `template.yml` sadrži:
+  - `name`, `description`
+  - `expose {container, port}`
+  - `backup {mode, pre, post}`
+  - `secrets: [KEY…]` (generiraju se)
+  - `env: {KEY: value}` (s `${secret:KEY}` referencama)
+  - `minMemoryMb`
+- `compose.yml` je po pravilima iz spec 7: labele `spaas.backup`, `_data`, mreže `internal` i `edge`, limiti.
+- `TemplateRenderer.render(Template, name, domain) -> {compose, env, appSpec}`
+- `GET /api/templates`, `GET /api/templates/{id}`
+- Predložak iz `templates/<id>/` u repou nadjačava ugrađeni.
+- Imageovi su na fiksnim tagovima (ne `latest`).
+- [ ] **Step 1: Testovi:**
+  - `everyBuiltinTemplatePassesComposeValidator`
+  - `secretsGeneratedNeverInTemplateFiles`
+  - `repoTemplateOverridesBuiltin`
+  - `noLatestTags`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: predlošci servisa`.
+
+### Task 4: Čarobnjak za novi servis do kraja
+
+**Files:**
+- Modify:
+  - `routes/new/+page.svelte` (galerija predložaka, kvačica „Izloži“, provjera duplog imena, korak Pregled)
+  - `api/ServiceResource.java` (preview)
+  - `deploy/ServiceDeployer.java` (redoslijed instalacije)
+- Test: `ServiceDeployerTest` (proširenje), `routes/new/page.test.ts`
+
+**Interfaces:**
+- `POST /api/services/preview {template|compose, name, node, domain, expose}` vraća `{compose, envKeys, caddyDiff, backupSteps, installSteps, warnings}`. Ništa se ne commita.
+- **Instalacija po spec 7:**
+  1. `mkdir` `_data/<dir>` s vlasnikom iz labele `spaas.owner` (npr. `999` za postgres)
+  2. `compose pull`
+  3. prvo kontejneri baza (strategija postgres, mariadb ili redis), uz čekanje healthy do 180 s
+  4. zatim ostali kontejneri
+  5. health check
+  6. Caddy reload
+  7. provjera HTTPS-a (`curl -sk --resolve` s edgea)
+  8. prvi backup (posao, ne blokira odgovor)
+- Upozorenja: nedovoljno RAM-a na nodeu (`minMemoryMb` i zbroj limita), edge bez `allowServicesOnEdge`, node u pripremi ili s „ne smještaj nove“.
+- [ ] **Step 1: Testovi:**
+  - `databasesStartFirstAndMustBeHealthy`
+  - `firstBackupStartedAfterInstall`
+  - `previewDoesNotCommit`
+  - `lowRamWarning`
+  - `duplicateNameCheckedBeforeSubmit` (vitest)
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Snimke zaslona spremi u direktorij izvještaja.
+- [ ] **Step 6:** Commit: `feat(gui): čarobnjak za novi servis s predlošcima i pregledom`.
+
+### Task 5: Detalj servisa: Pregled i Compose
+
+**Files:**
+- Modify: `routes/services/[name]/+page.svelte`, `api/ServiceResource.java` (`ServiceDetail` proširenje), `src/lib/api.ts`, `hr.json`
+- Create: `src/lib/services/{DriftBanner,BackupBanner,CaddySnippet,DiskTree}.svelte`
+- Test: `ServiceResourceTest` (proširenje), `src/lib/services/detail.test.ts`
+
+**Interfaces:**
+- `ServiceDetail` dobiva:
+  - `caddySnippet`: blok servisa iz Caddyfilea
+  - `diskTree`: popis putanja `compose.yml`, `app.yml`, `.env`, `_data/<dir>` iz composea, bez veličina
+  - `lastBackup {status, error, ts}`
+  - `drift {diff}`
+- **Banner za drift:** diff i akcije „Prihvati u git“ i „Pregazi“, kroz postojeći DriftResource.
+- **Banner za neuspjeli backup:** poruka greške i poveznica na karticu Backup.
+- **Tablica kontejnera:** uloga (ista funkcija kao topologija), limiti iz composea i strategija.
+- **Zaglavlje:** gumb „Backup sada“ i poveznica na node.
+- **Kartica Compose:** `app.yml` desno, samo za čitanje, i kvačica „Samo commitaj (bez primjene)“, koja šalje `apply: false`.
+- [ ] **Step 1: Testovi:**
+  - `detailContainsCaddySnippetAndDiskTree`
+  - `driftBannerActionsCallDriftApi`
+  - `commitOnlySendsApplyFalse`
+  - `backupNowInHeader`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat(gui): pregled servisa (banneri, Caddy ruta, disk, app.yml, samo commitaj)`.
+
+### Task 6: Kartica .env do kraja
+
+**Files:**
+- Modify: `routes/services/[name]/+page.svelte` (`.env` dio), `src/lib/serviceDrafts.ts`, `api/ServiceResource.java`, `secrets/EnvFile.java`
+- Create: `src/lib/services/EnvEditor.svelte`
+- Test: `EnvFileTest` (proširenje), `src/lib/services/env.test.ts`
+
+**Interfaces:**
+- **Tablica:**
+  - kvačica „tajna“ po retku: ručno, zadana vrijednost iz imena ključa
+  - gumb „generiraj“: 32 znaka, `crypto.getRandomValues`
+  - zasebno „dodaj tajnu“ i „dodaj varijablu“
+  - stupac „Promijenjeno“
+- **Promijenjeno:** `GET /api/services/{n}/env-history` vraća `{key: lastChangedCommitTime}`. Računa se iz povijesti gita usporedbom dešifriranih verzija na kontroleru. U odgovoru su samo ključevi i vremena, nikad vrijednosti.
+- **Tekstni način:** uređivanje kao `.env` tekst, s prijelazom tablica ↔ tekst bez gubitka.
+- **Uvoz zalijepljenog `.env`:** pregled prije spremanja pokazuje nove, promijenjene i duple ključeve te linije koje se ne mogu parsirati.
+- Tajne se nikad ne prikazuju. Prikaz tajne uz pravo dolazi u planu 7.
+- [ ] **Step 1: Testovi:**
+  - `importHandlesExportQuotesCrlfAndDuplicates`
+  - `textModeRoundTripPreservesComments`
+  - `envHistoryReturnsTimesNeverValues`
+  - `generatedSecretIs32AlphaNum`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat(gui): .env kartica — tajne, generiranje, tekstni način, uvoz`.
+
+### Task 7: Popis servisa
+
+**Files:**
+- Modify: `routes/services/+page.svelte`, `src/lib/ServicesTable.svelte`, `api/dto/ServiceSummary.java`, `api/ServiceResource.java`
+- Test: `src/lib/services/list.test.ts`, `ServiceResourceTest`
+
+**Interfaces:**
+- `ServiceSummary` dobiva:
+  - `backupMode`
+  - `backupState` (`ok | running | failed | none`, i postotak dok backup traje ako je poznat)
+  - `running {up, total}`, iz keša statusa kontejnera; bez SSH-a u zahtjevu, osvježava se u pozadini svakih 60 s uz NodeOps-neutralno čitanje
+- **Filteri:** node, stanje (treba pažnju, interni, zaustavljen, backup nije uspio), pretraga po imenu, imageu i domeni, „očisti filter“.
+- **Stupac kontejnera:** vrsta baze, npr. `db (postgres)`.
+- **Zaglavlje:** meta (n servisa, n kontejnera) i gumb „Novi servis“.
+- [ ] **Step 1: Testovi:**
+  - `filtersCombine`
+  - `stoppedStateShown`
+  - `listMakesNoPerServiceRequests`
+  - `searchMatchesImageAndDomain`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat(gui): popis servisa s filterima i stanjima`.
+
+### Task 8: Povijest
+
+**Files:**
+- Modify: `api/HistoryResource.java`, `repo/CommitInfo.java`, `change/CommitPush.java` (trailer izvora), `routes/history/+page.svelte`, `routes/+page.svelte` (sažeta povijest)
+- Test: `HistoryResourceTest`, `src/lib/history.test.ts`
+
+**Interfaces:**
+- **Izvor commita** dolazi iz traileru `Spaas-Source: gui|drift|job`. Commit bez traileru je `git push`.
+- **`CommitInfo` dobiva** `source` i `service` (izveden iz putanja).
+- **Poslovi u tijeku:** `GET /api/history` vraća i `running: [{jobId, title, startedAt}]` iz `JobService`.
+- **GUI:**
+  - oznaka izvora
+  - gumb „Otvori servis“
+  - poslovi u tijeku na vrhu vremenske crte
+  - akcije za drift u sažetom popisu na Pregledu
+- [ ] **Step 1: Testovi:**
+  - `guiCommitHasSourceTrailer`
+  - `pushedCommitIsGitPush`
+  - `runningJobsListed`
+  - `compactHistoryDriftActions`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: povijest s izvorom commita i poslovima u tijeku`.
+
+### Task 9: Backupi: sitnice
+
+**Files:**
+- Modify: `backup/BackupPlanner.java` (povod u manifestu), `backup/BackupStatusService.java`, `routes/backups/+page.svelte`, `lib/backup/BackupTab.svelte`, `routes/settings/backup/+page.svelte`
+- Test: proširenja postojećih backup testova
+
+**Interfaces:**
+- `manifest.json` dobiva `reason: schedule|manual|final|safety|verify`. Skripta ga prima kroz varijablu `SPAAS_REASON`, a zadana vrijednost je `schedule`.
+- **Kartica Backup:** tablica snimki dobiva stupce „Povod“ i „Način“.
+- **Stranica Backupi:**
+  - meta „zadnja 24 h: N uspješnih, M neuspješnih“
+  - postotak backupa u tijeku, ako ga skripta javlja kroz `progress.json`; inače samo „u tijeku“
+  - redak „generički“ u tablici strategija
+- **Postavke cilja:** opcija „isključeno“, koja miče `backup` iz `cluster.yml`. Lokalni backupi i dalje rade, bez offsitea.
+- [ ] **Step 1: Testovi:**
+  - `manifestCarriesReason`
+  - `last24hCounts`
+  - `targetOffKeepsLocalBackups`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat(backup): povod snimke, sažetak 24 h, isključen cilj`.
+
+### Task 10: Webhook za push u repo
+
+**Files:**
+- Create: `controller/src/main/java/net/slavus/spaas/sync/WebhookResource.java`
+- Modify: `sync/RepoWatcher.java` (pokretanje sinkronizacije izvan rasporeda), Postavke (tajna i URL)
+- Test: `WebhookResourceTest`
+
+**Interfaces:**
+- `POST /api/webhook/git` ne prolazi kroz `SessionFilter`. Provjera potpisa ovisi o pošiljatelju:
+  - `X-Hub-Signature-256` (GitHub, Gitea): HMAC-SHA256 tijela
+  - `X-Gitlab-Token`: usporedba u konstantnom vremenu
+- **Tajna:** u `secrets/webhook.age`, postavlja se iz GUI-ja i prikazuje samo jednom.
+- **Ispravan poziv** pokreće `RepoWatcher.syncNow()`. Ako sinkronizacija već radi, označi se da treba još jednom, bez paralelnog pokretanja.
+- **Ograničenje:** najviše 1 poziv u sekundi, ostali dobivaju 429.
+- [ ] **Step 1: Testovi:**
+  - `invalidSignatureRejected`
+  - `missingSecretDisablesWebhook`
+  - `validCallTriggersSingleSync`
+  - `rateLimited`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat(sync): webhook za push u repo`.
+
+### Task 11: E2E servisi u GUI-ju
+
+**Files:** `controller/src/test/java/net/slavus/spaas/e2e/ServiceLifecycleE2EIT.java`
+
+- [ ] **Step 1: Test** na jednom dind edge nodeu (kao `SingleNodeE2EIT`):
+  1. predložak `uptime-kuma`: čarobnjak, instalacija po redu, HTTPS radi, prvi backup postoji
+  2. postavke: nova domena (stara ruta nestaje, nova radi) i limit memorije (u `docker inspect`)
+  3. `.env` uvoz s duplikatom: pregled ga prikazuje
+  4. brisanje uz namjerno srušen restic cilj: ništa nije obrisano; nakon popravka cilja brisanje uspije, `_data` je premješten, a završna snimka postoji
+  5. webhook s ispravnim potpisom nakon ručnog pusha: servis primijenjen
+- [ ] **Step 2:** Pokreni `controller/mvnw -f controller/pom.xml verify -DskipITs=false -Dit.test=ServiceLifecycleE2EIT`. Očekivano: PASS.
+- [ ] **Step 3:** Commit: `test(e2e): životni ciklus servisa`.
+
+---
+
+## Samoprovjera
+
+- **Roadmap plan 5, stavke 1–11:** Taskovi 1–10 (stavka 11, webhook, je Task 10).
+- **Mockup:**
+  - `svcSettings`: Taskovi 1 i 2
+  - `vNew`, `TPL`: Taskovi 3 i 4
+  - `svcOverview`, `svcCompose`: Task 5
+  - `svcEnv`: Task 6
+  - `vServices`: Task 7
+  - `vHistory`: Task 8
+  - `vBackups`: Task 9
+- **Spec 7** (predlošci, redoslijed instalacije): Taskovi 3 i 4. **Spec 10** (webhook, samo commitaj): Taskovi 5 i 10. **Spec 14** (GUI za `.env`, bez prikaza vrijednosti): Task 6.
+- **Nije u planu 5:**
+  - nadogradnje, premještanje i drift za `.env`, Caddyfile i nodeove (plan 6)
+  - prikaz tajne uz pravo, timovi i RBAC (plan 7)
+  - metrike, veličine na disku i logovi uživo (plan 8)
