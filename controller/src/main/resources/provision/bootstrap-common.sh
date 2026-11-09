@@ -335,15 +335,39 @@ for k in sorted(set(old) | set(new)):
             print("restart " + k)
 '
 
-# Ima li Docker kontejnera (i zaustavljenih); bez pokrenutog Dockera gleda se direktorij kontejnera.
-has_containers() {
-  local ids=""
-  if svc_active docker && command -v docker >/dev/null 2>&1; then
-    ids="$(docker ps -aq 2>/dev/null)" || ids=""
-  elif [ -d "$R/var/lib/docker/containers" ]; then
-    ids="$(ls -A "$R/var/lib/docker/containers")" || ids=""
+PY=""
+ROLLBACK=""
+
+# data-root iz daemon.json (zadano /var/lib/docker), za provjeru kontejnera dok Docker ne radi.
+docker_data_root() {
+  local d="" py="${PY:-$(python_bin)}"
+  if [ -n "$py" ] && [ -f "$1" ]; then
+    d="$("$py" -I -c '
+import json, sys
+try:
+    v = json.load(open(sys.argv[1])).get("data-root")
+    print(v if isinstance(v, str) and v.startswith("/") else "")
+except Exception:
+    print("")
+' "$1" 2>/dev/null)" || d=""
   fi
-  [ -n "$ids" ]
+  printf '%s' "${d:-/var/lib/docker}"
+}
+
+# Ima li Docker kontejnera (i zaustavljenih). Ako se to ne može utvrditi (Docker radi, a docker ps ne), smatra
+# se da ih ima (fail closed): Docker se tada ne restarta i opasni ključevi daemon.json se ne mijenjaju. Uz to se
+# gleda direktorij kontejnera ispod data-root iz daemon.json ($1, zadano trenutni /etc/docker/daemon.json).
+has_containers() {
+  local ids="" dir
+  if svc_active docker; then
+    if ! command -v docker >/dev/null 2>&1 || ! ids="$(docker ps -aq 2>/dev/null)"; then
+      warn "popis kontejnera (docker ps) nije dostupan; smatra se da kontejneri postoje"
+      return 0
+    fi
+    if [ -n "$ids" ]; then return 0; fi
+  fi
+  dir="$(docker_data_root "${1:-$R/etc/docker/daemon.json}")/containers"
+  [ -d "$R$dir" ] && [ -n "$(ls -A "$R$dir" 2>/dev/null)" ]
 }
 
 docker_live_restore() {
@@ -352,11 +376,23 @@ docker_live_restore() {
   printf '%s' "${v:-unknown}"
 }
 
+# Povratak na stari daemon.json; ako je reload već uključio live-restore, stari dobiva i live-restore: true
+# (ROLLBACK), da sljedeći restart ne zaustavi kontejnere.
 docker_restore_config() {
-  if [ -f "$TMPD/daemon.json.old" ]; then
+  if [ -n "$ROLLBACK" ]; then
+    cp "$ROLLBACK" "$R/etc/docker/daemon.json"
+  elif [ -f "$TMPD/daemon.json.old" ]; then
     cp -p "$TMPD/daemon.json.old" "$R/etc/docker/daemon.json"
   else
     rm -f "$R/etc/docker/daemon.json"
+  fi
+}
+
+docker_rollback_with_live_restore() {
+  printf '{"live-restore": true}\n' > "$TMPD/live-restore.json"
+  if "$PY" -I -c "$DOCKER_MERGE_PY" "$TMPD/daemon.json.old" "$TMPD/live-restore.json" "$TMPD/daemon.json.rollback" \
+    > /dev/null; then
+    ROLLBACK="$TMPD/daemon.json.rollback"
   fi
 }
 
@@ -364,15 +400,21 @@ docker_restore_config() {
 # treba restart: ako ima kontejnera, live-restore se najprije uključuje reloadom i provjerava (docker info), da
 # restart ne zaustavi kontejnere. Neuspjeli restart vraća stari daemon.json i ponovno pokreće Docker.
 docker_apply_config() {
-  local restart=0 containers=0
+  local restart=0 containers=0 lr
   if grep -q '^restart ' "$TMPD/daemon.changes"; then restart=1; fi
-  if has_containers; then containers=1; fi
-  if [ "$restart" = 0 ] || [ "$(docker_live_restore)" != true ]; then
+  if has_containers "$TMPD/daemon.json.old"; then containers=1; fi
+  lr="$(docker_live_restore)"
+  if [ "$lr" = unknown ]; then
+    warn "stanje Dockera (docker info) nije dostupno; smatra se da kontejneri postoje"
+    containers=1
+  fi
+  if [ "$restart" = 0 ] || [ "$lr" != true ]; then
     if ! run systemctl reload docker; then
       docker_restore_config
       run systemctl reload docker || true
       die "systemctl reload docker nije uspio; vraćen je stari /etc/docker/daemon.json"
     fi
+    if [ "$lr" != true ] && [ "$(docker_live_restore)" = true ]; then docker_rollback_with_live_restore; fi
   fi
   if [ "$restart" = 0 ]; then return 0; fi
   if [ "$containers" = 1 ] && [ "$(docker_live_restore)" != true ]; then
@@ -389,29 +431,41 @@ docker_apply_config() {
 
 # daemon.json: spojen s postojećim; Docker se dira samo kad se datoteka promijenila i Docker radi.
 step_docker() {
-  local py danger dockerd
+  local danger dockerd k
   docker_install
   b64file daemon.profile.json "$DAEMON_JSON_B64"
-  py="$(python_bin)"
-  if [ -z "$py" ]; then
+  rm -f "$TMPD/daemon.json.old"
+  ROLLBACK=""
+  if [ -f "$R/etc/docker/daemon.json" ]; then cp -p "$R/etc/docker/daemon.json" "$TMPD/daemon.json.old"; fi
+  PY="$(python_bin)"
+  if [ -z "$PY" ]; then
     if [ "$CHECK" = 0 ]; then die "python3 nije dostupan za spajanje /etc/docker/daemon.json"; fi
     log "docker: python3 nije dostupan; daemon.json se uspoređuje sa samim profilom"
     cp "$TMPD/daemon.profile.json" "$TMPD/daemon.json"
     : > "$TMPD/daemon.changes"
-  elif ! "$py" -c "$DOCKER_MERGE_PY" "$R/etc/docker/daemon.json" "$TMPD/daemon.profile.json" "$TMPD/daemon.json" \
-    > "$TMPD/daemon.changes"; then
-    die "daemon.json se ne može spojiti s postojećim; ništa nije promijenjeno"
+  elif ! "$PY" -I -c "$DOCKER_MERGE_PY" "$R/etc/docker/daemon.json" "$TMPD/daemon.profile.json" "$TMPD/daemon.json" \
+    > "$TMPD/daemon.changes" 2> "$TMPD/daemon.err"; then
+    if [ "$CHECK" = 1 ]; then
+      need docker /etc/docker/daemon.json "ispravan JSON spojen s profilom" \
+        "neispravan: $(head -n 1 "$TMPD/daemon.err")" || true
+      svc_ensure docker docker
+      return 0
+    fi
+    die "$(head -n 1 "$TMPD/daemon.err"); daemon.json se ne može spojiti s profilom, ništa nije promijenjeno"
   fi
   danger="$(sed -n 's/^danger //p' "$TMPD/daemon.changes" | tr '\n' ' ')"
-  if [ "$CHECK" = 0 ] && [ -n "$danger" ] && has_containers; then
-    die "profil mijenja ${danger% } u /etc/docker/daemon.json, a Docker već ima kontejnere (podaci ili mreže bi se izgubili); ništa nije promijenjeno"
+  if [ -n "$danger" ] && has_containers "$TMPD/daemon.json.old"; then
+    if [ "$CHECK" = 0 ]; then
+      die "profil mijenja ${danger% } u /etc/docker/daemon.json, a Docker već ima kontejnere (ili se to ne može provjeriti); podaci ili mreže kontejnera bi se izgubili, ništa nije promijenjeno"
+    fi
+    for k in $danger; do
+      need docker "daemon.json $k" "nepromijenjen (Docker ima kontejnere)" "profil ga mijenja" || true
+    done
   fi
   dockerd="$(dockerd_bin)"
   if [ "$CHECK" = 0 ] && [ -n "$dockerd" ] && "$dockerd" --help 2>/dev/null | grep -- '--validate' >/dev/null; then
     "$dockerd" --validate --config-file "$TMPD/daemon.json" >/dev/null || die "spojeni daemon.json nije ispravan"
   fi
-  rm -f "$TMPD/daemon.json.old"
-  if [ -f "$R/etc/docker/daemon.json" ]; then cp -p "$R/etc/docker/daemon.json" "$TMPD/daemon.json.old"; fi
   ensure_file docker /etc/docker/daemon.json 0644 "$TMPD/daemon.json"
   if [ "$FILE_CHANGED" = 1 ] && svc_active docker; then docker_apply_config; fi
   svc_ensure docker docker
@@ -497,16 +551,28 @@ nft_unit() {
 
 # Portovi na kojima sshd stvarno sluša (sshd -T) moraju biti među dopuštenima, inače bi deny zaključao kontroler
 # (npr. sshPort noda nije port sshd-a, ili je sshd iza NAT-a na drugom portu). Provjerava se prije svake promjene.
+# Portovi SSH-a: uz aktivan ssh.socket (Ubuntu 24.04, socket activation) sluša socket (ListenStream), a Port iz
+# sshd_config se ne koristi; inače sshd -T (port i listenaddress host:port ili [v6]:port).
+ssh_listen_ports() {
+  if svc_active ssh.socket; then
+    systemctl show ssh.socket -p Listen --value 2>/dev/null | grep -oE ':[0-9]+ \(Stream' | grep -oE '[0-9]+' || true
+    return 0
+  fi
+  sshd -T 2>/dev/null | awk '
+    $1 == "port" { print $2 }
+    $1 == "listenaddress" && match($2, /:[0-9]+$/) { print substr($2, RSTART + 1) }' || true
+}
+
 ssh_ports_guard() {
   local ports p a ok
   if [ "$FIREWALL_POLICY" != deny ]; then return 0; fi
-  ports="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')" || ports=""
+  ports="$(ssh_listen_ports | sort -u)" || ports=""
   if [ -z "$ports" ]; then
     if [ "$CHECK" = 1 ]; then
-      need firewall "sshd port" poznat "sshd -T nije uspio" || true
+      need firewall "sshd port" poznat "nije utvrđen (sshd -T / ssh.socket)" || true
       return 0
     fi
-    die "sshd -T ne daje port na kojem sshd sluša; vatrozid se ne mijenja da se ne zaključa pristup"
+    die "port na kojem sshd sluša nije utvrđen (sshd -T / ssh.socket); vatrozid se ne mijenja da se ne zaključa pristup"
   fi
   for p in $ports; do
     ok=no
@@ -603,7 +669,7 @@ system_root_shell() {
 
 # Opcije mounta basePath (npr. noatime) samo kad je basePath zaseban mount: odmah (remount) i trajno (fstab).
 system_mount_options() {
-  local opts fopts o fstab="$R/etc/fstab"
+  local opts fopts o tmpf fstab="$R/etc/fstab"
   if [ "${#MOUNT_OPTIONS[@]}" -eq 0 ]; then return 0; fi
   opts="$(findmnt -n -o OPTIONS "$BASE_PATH" 2>/dev/null)" || opts=""
   if [ -z "$opts" ]; then
@@ -621,10 +687,13 @@ system_mount_options() {
     elif need system "fstab $BASE_PATH $o" yes "$(if [[ ",$fopts," == *",$o,"* ]]; then echo yes; else echo no; fi)"
     then
       cp -p "$fstab" "$fstab.spaas-$(date -u +%Y%m%d%H%M%S)"
+      # privremena datoteka u istom direktoriju pa mv: fstab je u svakom trenutku stari ili novi, nikad napola
+      tmpf="$(mktemp "$R/etc/.fstab.spaas.XXXXXX")"
       awk -v mp="$BASE_PATH" -v opt="$o" '
         $1 !~ /^#/ && $2 == mp { $4 = $4 "," opt }
-        { print }' "$fstab" > "$TMPD/fstab"
-      install -m "$(stat -c %a "$fstab")" "$TMPD/fstab" "$fstab"
+        { print }' "$fstab" > "$tmpf"
+      chmod "$(stat -c %a "$fstab")" "$tmpf"
+      mv -f "$tmpf" "$fstab"
       fopts="$fopts,$o"
     fi
   done

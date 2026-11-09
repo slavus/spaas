@@ -241,6 +241,8 @@ class BootstrapRendererTest {
                         List.of(), null), Family.RHEL),
                 () -> render(with(base, List.of(new FileSpec("/etc/spaas/x", null, "x")), List.of(), null),
                         Family.RHEL),
+                () -> render(with(base, List.of(new FileSpec("/etc/ssh/sshd_config.d/10-x.conf", null, "Port 2")),
+                        List.of(), null), Family.RHEL),
                 () -> render(with(base, List.of(new FileSpec("/etc/wireguard/wg0.conf", null, "x")), List.of(),
                         null), Family.RHEL),
                 // port i adresu SSH-a profil ne smije mijenjati (zaključavanje kroz vatrozid)

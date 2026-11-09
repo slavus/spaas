@@ -70,8 +70,12 @@ class BootstrapScriptRunTest {
                 grep -qxF -- "$last" "$S/pkgs" 2>/dev/null; exit ;;
               docker)
                 case "$1" in
-                  ps) if [ -n "${FAKE_CONTAINERS:-}" ]; then echo "$FAKE_CONTAINERS"; fi ;;
-                  info) cat "$S/live-restore" 2>/dev/null || echo false ;;
+                  ps)
+                    if [ -n "${FAKE_DOCKER_PS_FAIL:-}" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+                    if [ -n "${FAKE_CONTAINERS:-}" ]; then echo "$FAKE_CONTAINERS"; fi ;;
+                  info)
+                    if [ -n "${FAKE_DOCKER_INFO_FAIL:-}" ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi
+                    cat "$S/live-restore" 2>/dev/null || echo false ;;
                 esac ;;
               gpg)
                 fp=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
@@ -119,11 +123,13 @@ class BootstrapScriptRunTest {
                   reload|reload-or-restart)
                     touch "$S/active.$unit"
                     if [ "$unit" = docker ] && [ -z "${FAKE_LR_STUCK:-}" ]; then lr_from_file; fi ;;
+                  show) if [ "$unit" = ssh.socket ]; then echo "${FAKE_SOCKET_LISTEN:-}"; fi ;;
                 esac ;;
               sshd)
                 case "$1" in
                   -t) exit "${SSHD_T_EXIT:-0}" ;;
                   -T) echo "port ${FAKE_SSHD_PORT:-22}"
+                      if [ -n "${FAKE_SSHD_EXTRA:-}" ]; then echo "$FAKE_SSHD_EXTRA"; fi
                       cat "$R"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -v '^#' \\
                         | awk 'NF { k = tolower($1); $1 = ""; sub(/^ /, ""); print k, tolower($0) }' ;;
                 esac ;;
@@ -613,11 +619,91 @@ class BootstrapScriptRunTest {
         assertEquals("20m", d.get("log-opts").get("max-size").asText());
         assertEquals(0, run(script, "--check", "--step", "docker"), output());
 
-        // neispravan postojeći daemon.json: ništa se ne mijenja
+        // neispravan postojeći daemon.json: ništa se ne mijenja; --check ga javlja kao odstupanje (ne kao grešku)
         write("etc/docker/daemon.json", "{ne json");
         assertNotEquals(0, run(script, "--step", "docker"));
         assertEquals("{ne json", read("etc/docker/daemon.json"));
         assertTrue(output().contains("daemon.json"), output());
+        assertEquals(3, run(script, "--check", "--step", "docker"), output());
+        assertTrue(jsonLines().stream().anyMatch(j -> j.get("item").asText().equals("/etc/docker/daemon.json")
+                && j.get("have").asText().contains("neispravan")), jsonLines().toString());
+    }
+
+    @Test
+    void dockerFailsClosedWhenContainerListFails() throws Exception {
+        Path script = prepare(Family.DEBIAN, withDocker(Map.of("data-root", "/data/docker")), 22, Map.of());
+        String old = "{\"log-driver\": \"json-file\"}\n";
+        write("etc/docker/daemon.json", old);
+        dockerRunning(true);
+        assertNotEquals(0, run(script, Map.of("FAKE_DOCKER_PS_FAIL", "1"), "--step", "docker"));
+        assertEquals(old, read("etc/docker/daemon.json"));
+        assertTrue(output().contains("kontejner"), output());
+        assertFalse(calls().contains("reload docker") || calls().contains("restart docker"), calls());
+        // --check javlja promjenu opasnog ključa
+        assertEquals(3, run(script, Map.of("FAKE_CONTAINERS", "c1"), "--check", "--step", "docker"), output());
+        assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText().equals("daemon.json data-root")),
+                jsonLines().toString());
+    }
+
+    @Test
+    void dockerContainersFoundInOldDataRootWhenStopped() throws Exception {
+        Path script = prepare(Family.DEBIAN, withDocker(Map.of("data-root", "/data/docker")), 22, Map.of());
+        String old = "{\"data-root\": \"/srv/docker\"}\n";
+        write("etc/docker/daemon.json", old);
+        Files.createDirectories(root.resolve("srv/docker/containers/abc123"));
+        assertNotEquals(0, run(script, "--step", "docker"));
+        assertEquals(old, read("etc/docker/daemon.json"));
+        assertTrue(output().contains("data-root"), output());
+    }
+
+    @Test
+    void dockerNotRestartedWhenDockerInfoFails() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        String old = "{\"log-driver\": \"json-file\"}\n";
+        write("etc/docker/daemon.json", old);
+        dockerRunning(true);
+        assertNotEquals(0, run(script, Map.of("FAKE_DOCKER_INFO_FAIL", "1"), "--step", "docker"));
+        assertFalse(calls().contains("systemctl restart docker"), calls());
+        assertEquals(old, read("etc/docker/daemon.json"));
+    }
+
+    @Test
+    void rollbackKeepsLiveRestoreAppliedByReload() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        write("etc/docker/daemon.json", "{\"log-driver\": \"json-file\"}\n");
+        dockerRunning(false);
+        assertNotEquals(0, run(script, Map.of("FAKE_CONTAINERS", "c1", "FAKE_DOCKER_RESTART_FAIL", "1"),
+                "--step", "docker"));
+        assertEquals(JSON.readTree("{\"live-restore\": true, \"log-driver\": \"json-file\"}"),
+                readJson("etc/docker/daemon.json"));
+        assertEquals(2, callLines().stream().filter(l -> l.equals("systemctl restart docker")).count(), calls());
+    }
+
+    @Test
+    void firewalldFirstStartDoesNotRestartDockerWhenStateUnknown() throws Exception {
+        Path script = prepare(Family.RHEL);
+        Map<String, String> env = Map.of("FAKE_DOCKER_PS_FAIL", "1", "FAKE_DOCKER_INFO_FAIL", "1");
+        assertEquals(0, run(script, env), output());
+        assertTrue(callLines().contains("systemctl start firewalld"), calls());
+        assertFalse(calls().contains("systemctl restart docker"), calls());
+        assertTrue(output().contains("live-restore"), output());
+    }
+
+    @Test
+    void sshPortGuardReadsListenAddressAndSshSocket() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        Map<String, String> listen = Map.of("FAKE_SSHD_EXTRA", "listenaddress [::]:2200");
+        assertNotEquals(0, run(script, listen, "--step", "firewall"));
+        assertTrue(output().contains("2200"), output());
+        assertFalse(Files.exists(root.resolve("etc/nftables.d/spaas.nft")));
+
+        // Ubuntu: ssh.socket određuje port (Port iz sshd_config se ne koristi)
+        Files.writeString(state.resolve("active.ssh.socket"), "");
+        assertNotEquals(0, run(script, Map.of("FAKE_SOCKET_LISTEN", "[::]:2200 (Stream)"), "--step", "firewall"));
+        assertTrue(output().contains("2200"), output());
+        assertFalse(Files.exists(root.resolve("etc/nftables.d/spaas.nft")));
+        assertEquals(0, run(script, Map.of("FAKE_SOCKET_LISTEN", "0.0.0.0:22 (Stream)"), "--step", "firewall"),
+                output());
     }
 
     @Test
@@ -736,6 +822,9 @@ class BootstrapScriptRunTest {
         assertTrue(fstab.contains("UUID=def /services ext4 defaults,nofail,noatime 0 2\n"), fstab);
         assertEquals("rw-r--r--", PosixFilePermissions.toString(
                 Files.getPosixFilePermissions(root.resolve("etc/fstab"))));
+        try (Stream<Path> etc = Files.list(root.resolve("etc"))) {
+            assertFalse(etc.anyMatch(p -> p.getFileName().toString().startsWith(".fstab")), "privremena datoteka");
+        }
         assertEquals(0, run(script, env, "--step", "system"), output());
         assertEquals(List.of(), mutating(), calls());
     }

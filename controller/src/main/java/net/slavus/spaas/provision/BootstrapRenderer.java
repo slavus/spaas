@@ -80,7 +80,9 @@ public final class BootstrapRenderer {
             "/etc/systemd/zram-generator.conf", "/etc/apt/sources.list.d/docker.list", "/etc/apt/keyrings/docker.asc",
             "/etc/yum.repos.d/docker-ce.repo", "/etc/fstab", "/etc/selinux/config", "/etc/os-release",
             "/etc/passwd", "/etc/shadow", "/etc/sudoers");
-    private static final List<String> MANAGED_DIRS = List.of("/root/.ssh/", "/etc/spaas/", "/etc/wireguard/");
+    /** Cijeli sshd_config.d: drop-in profila bi mogao nadjačati 00-spaas.conf ili postaviti Port mimo provjere. */
+    private static final List<String> MANAGED_DIRS = List.of("/root/.ssh/", "/etc/spaas/", "/etc/wireguard/",
+            "/etc/ssh/sshd_config.d/");
 
     private BootstrapRenderer() {}
 
