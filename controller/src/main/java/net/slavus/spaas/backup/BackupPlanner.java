@@ -53,6 +53,7 @@ public final class BackupPlanner {
         String base = node.basePath() != null && !node.basePath().isBlank() ? node.basePath() : c.basePath();
         Ctx x = new Ctx(spec, compose, base, targetUrl);
         String mode = mode(spec.backup());
+        VerifyService.verifySetting(spec.backup()); // nepoznata vrijednost backup.verify je greška instalacije
 
         Map<String, List<BackupStep>> byMode = new LinkedHashMap<>();
         for (String m : MODES) {

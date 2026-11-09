@@ -23,6 +23,7 @@ import net.slavus.spaas.backup.BackupTargetService;
 import net.slavus.spaas.backup.ResticMaintenance;
 import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
+import net.slavus.spaas.backup.VerifyService;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.compose.ComposeFile;
@@ -57,6 +58,9 @@ public class BackupResource {
 
     @Inject
     ResticMaintenance maintenance;
+
+    @Inject
+    VerifyService verify;
 
     @Inject
     GitStore git;
@@ -113,6 +117,18 @@ public class BackupResource {
     public Map<String, String> run(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
         return Map.of("jobId", status.run(name, author(ctx)));
+    }
+
+    /**
+     * Provjera vraćanja odmah: zadnja lokalna snimka vraća se u privremenu kopiju {@code <svc>-verify} izvan gita,
+     * provjeri se zdravlje i kopija se briše; 200 {@code {jobId}}, 409 dok traje vraćanje servisa.
+     */
+    @POST
+    @Path("/services/{name}/backups/verify")
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> verify(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        return Map.of("jobId", verify.start(name, author(ctx)));
     }
 
     /** Održavanje restic repozitorija svih servisa odmah ({@code check} ili {@code prune}); 200 {@code {jobId}}. */

@@ -146,8 +146,8 @@ public class BackupStatusService {
 
     /**
      * Upozorenja za servis: zadnji backup nije uspio, zadnji uspješan je stariji od 2 x interval rasporeda
-     * (iz instaliranog crontaba), instalacija backupa nije uspjela ili zadnji restic check / prune nije uspio
-     * ({@link ResticMaintenance}).
+     * (iz instaliranog crontaba), instalacija backupa nije uspjela, zadnji restic check / prune nije uspio
+     * ({@link ResticMaintenance}) ili zadnja provjera vraćanja nije uspjela ({@link VerifyService}).
      */
     public List<String> attention(String svc) {
         List<String> out = new ArrayList<>();
@@ -169,7 +169,31 @@ public class BackupStatusService {
             out.add("instalacija backupa nije uspjela: " + installError);
         }
         out.addAll(ResticMaintenance.attention(ds, svc));
+        out.addAll(VerifyService.attention(ds, svc));
         return out;
+    }
+
+    /**
+     * Označava snimku ({@code ts} ISO) provjerenom vraćanjem ({@code verified = 1}). Ako snimka još nije
+     * sinkronizirana, upisuje se lokalni redak; sljedeća sinkronizacija ga dopuni i zadrži oznaku.
+     */
+    public void markVerified(String svc, String ts) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement up = c.prepareStatement("UPDATE backup_snapshot SET verified = 1 WHERE service = ?"
+                        + " AND ts = ?");
+                PreparedStatement ins = c.prepareStatement("INSERT OR IGNORE INTO backup_snapshot(service, ts,"
+                        + " status, location, verified) VALUES (?, ?, ?, 'local', 1)")) {
+            up.setString(1, svc);
+            up.setString(2, ts);
+            if (up.executeUpdate() == 0) {
+                ins.setString(1, svc);
+                ins.setString(2, ts);
+                ins.setString(3, OK);
+                ins.executeUpdate();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Oznaka provjerene snimke nije zapisana", e);
+        }
     }
 
     /**

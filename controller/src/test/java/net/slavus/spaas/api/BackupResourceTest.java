@@ -269,6 +269,34 @@ class BackupResourceTest {
     }
 
     @Test
+    void verifyStartsJob() throws Exception {
+        createService("bk-ver");
+        var edge = new net.slavus.spaas.testsupport.RecordingExecutor();
+        org.mockito.Mockito.when(executors.forNode(org.mockito.Mockito.anyString())).thenReturn(edge);
+
+        api().post("/api/services/nema-ga/backups/verify").then().statusCode(404);
+        api().post("/api/services/Krivo_Ime/backups/verify").then().statusCode(422);
+        // POST bez tijela vraća id posla; lažni node nema snimku, pa se provjera preskače bez kopije
+        String jobId = api().post("/api/services/bk-ver/backups/verify").then().statusCode(200)
+                .body("jobId", org.hamcrest.Matchers.notNullValue()).extract().path("jobId");
+        String jobStatus = "running";
+        for (int i = 0; i < 200 && jobStatus.equals("running"); i++) {
+            jobStatus = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+            Thread.sleep(50);
+        }
+        assertEquals("failed", jobStatus);
+        api().get("/api/jobs/" + jobId).then().statusCode(200)
+                .body("title", equalTo("Provjera vraćanja servisa bk-ver"))
+                .body("log", containsString("nema potpunu lokalnu snimku"));
+        assertFalse(edge.commands().stream().anyMatch(c -> c.contains(" up -d")), edge.commands().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("rm -rf -- /services/.verify/bk-ver")),
+                edge.commands().toString());
+        // preskakanje (nema snimke) nije neuspjeh provjere
+        api().get("/api/backups").then().statusCode(200)
+                .body("find { it.service == 'bk-ver' }.attention.size()", equalTo(0));
+    }
+
+    @Test
     void requiresLogin() {
         given().contentType(ContentType.JSON).body("{}").post("/api/services/x/restore/plan").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").post("/api/services/x/restore").then().statusCode(401);
@@ -276,6 +304,7 @@ class BackupResourceTest {
         given().get("/api/backups").then().statusCode(401);
         given().get("/api/services/x/backups").then().statusCode(401);
         given().post("/api/services/x/backups/run").then().statusCode(401);
+        given().post("/api/services/x/backups/verify").then().statusCode(401);
         given().get("/api/services/x/backup-plan").then().statusCode(401);
         given().get("/api/backup/target").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").put("/api/backup/target").then().statusCode(401);

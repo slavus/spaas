@@ -122,6 +122,30 @@ public final class ComposeFile {
         return stringList(service(c).get("env_file"));
     }
 
+    /** Polje kontejnera kao tekst (npr. {@code network_mode}; popis kao {@code [a, b]}) ili null ako ga nema. */
+    public String field(String c, String key) {
+        Object v = service(c).get(key);
+        return v == null ? null : v.toString();
+    }
+
+    /**
+     * Definicije najviše razine ({@code volumes}, {@code networks}, {@code configs}, {@code secrets}): ime →
+     * postavke; definicija bez postavki (npr. {@code internal: {}} ili {@code internal:}) je prazna mapa.
+     */
+    public Map<String, Map<String, Object>> definitions(String section) {
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        if (root.get(section) instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> {
+                Map<String, Object> settings = new LinkedHashMap<>();
+                if (v instanceof Map<?, ?> vm) {
+                    vm.forEach((sk, sv) -> settings.put(String.valueOf(sk), sv));
+                }
+                out.put(String.valueOf(k), settings);
+            });
+        }
+        return out;
+    }
+
     public String restart(String c) {
         Object v = service(c).get("restart");
         return v == null ? null : v.toString();

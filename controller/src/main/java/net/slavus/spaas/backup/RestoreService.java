@@ -331,7 +331,7 @@ public class RestoreService {
     // ---- posao ----
 
     /** Sadržaj snimke potreban za vraćanje, pročitan nakon provjere manifesta. */
-    private record Snapshot(ComposeFile compose, byte[] composeBytes, ServiceSpec spec, EnvFile env,
+    record Snapshot(ComposeFile compose, byte[] composeBytes, ServiceSpec spec, EnvFile env,
             Map<String, String> strategies, Set<String> files) {}
 
     /** Konfiguracija koja se commita (kopija ili inplace s opsegom all), ili null. */
@@ -384,7 +384,7 @@ public class RestoreService {
 
                 // 3. sadržaj snimke i provjere prije promjena
                 s = job.step("Provjera sadržaja snimke");
-                Snapshot snap = readSnapshot(ex, work);
+                Snapshot snap = readSnapshot(ex, work, crypto, identity);
                 boolean copy = !p.inplace();
                 Config config = config(p, state, current, snap);
                 // compose u kojem kontejneri cilja rade tijekom vraćanja (kopija: compose snimke)
@@ -507,8 +507,11 @@ public class RestoreService {
         }
     }
 
-    /** Manifest i config/ iz radnog direktorija; datoteke iz config/ koriste se samo ako su u manifestu. */
-    private Snapshot readSnapshot(NodeExecutor ex, String work) {
+    /**
+     * Manifest i config/ iz radnog direktorija; datoteke iz config/ koriste se samo ako su u manifestu. Dijeli ga
+     * provjera vraćanja ({@link VerifyService}).
+     */
+    static Snapshot readSnapshot(NodeExecutor ex, String work, AgeCrypto crypto, Supplier<String> identity) {
         JsonNode manifest;
         try {
             manifest = JSON.readTree(ex.read(work + "/manifest.json")
@@ -682,31 +685,31 @@ public class RestoreService {
         return ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " bash -c " + quote(script), timeout);
     }
 
-    private static void mustInNode(NodeExecutor ex, Job job, JobStep s, String script, Duration timeout,
+    static void mustInNode(NodeExecutor ex, Job job, JobStep s, String script, Duration timeout,
             String what) {
         must(job, s, inNode(ex, script, timeout), what);
     }
 
-    private static void must(Job job, JobStep s, ExecResult r, String what) {
+    static void must(Job job, JobStep s, ExecResult r, String what) {
         log(job, r);
         if (!r.ok()) {
             fail(s, what + ": " + tail(r));
         }
     }
 
-    private static void fail(JobStep s, String msg) {
+    static void fail(JobStep s, String msg) {
         s.fail(msg);
         throw new IllegalStateException(msg);
     }
 
-    private static void log(Job job, ExecResult r) {
+    static void log(Job job, ExecResult r) {
         String out = (r.stdout().strip() + "\n" + r.stderr().strip()).strip();
         if (!out.isEmpty()) {
             job.log(out.length() <= MAX_OUTPUT ? out : "…" + out.substring(out.length() - MAX_OUTPUT));
         }
     }
 
-    private static String tail(ExecResult r) {
+    static String tail(ExecResult r) {
         String err = r.stderr().strip();
         String out = err.isEmpty() ? r.stdout().strip() : err;
         if (out.isEmpty()) {

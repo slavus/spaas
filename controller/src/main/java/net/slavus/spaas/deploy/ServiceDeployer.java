@@ -65,6 +65,65 @@ public final class ServiceDeployer {
         StringBuilder log = new StringBuilder();
         ComposeFile cf = ComposeFile.parse(compose);
 
+        DeployResult files = writeFiles(ex, dir, compose, appYml, env, log);
+        if (!files.ok()) {
+            return files;
+        }
+
+        // 3. edge mreža
+        ExecResult r;
+        if (spec.domain() != null) {
+            r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
+            if (!r.ok()) {
+                return fail(log, r);
+            }
+        }
+
+        // 4. pull
+        r = run(ex, cmd + " pull", log);
+        if (!r.ok()) {
+            return fail(log, r);
+        }
+
+        // 5. baze prve
+        List<String> dbs = cf.containers().stream()
+                .filter(c -> cf.labels(c).containsKey("spaas.backup")
+                        && DB_KINDS.contains(cf.labels(c).get("spaas.backup")))
+                .toList();
+        if (!dbs.isEmpty()) {
+            List<String> quoted = dbs.stream().map(ComposeCmd::quote).toList();
+            r = run(ex, cmd + " up -d " + String.join(" ", quoted), log);
+            if (!r.ok()) {
+                return fail(log, r);
+            }
+            DeployResult w = waitReady(ex, cmd, dbs, log);
+            if (!w.ok()) {
+                return w;
+            }
+        }
+
+        // 6. ostalo
+        r = run(ex, cmd + " up -d --remove-orphans", log);
+        if (!r.ok()) {
+            return fail(log, r);
+        }
+
+        // 7. čekanje
+        return waitReady(ex, cmd, cf.containers(), log);
+    }
+
+    /**
+     * Direktorij servisa {@code dir} s direktorijima {@code ./_data/...} iz composea, {@code compose.yml},
+     * {@code app.yml} i {@code .env} (0600), bez pokretanja. Koristi ga i provjera vraćanja, koja kopiju podiže u
+     * vlastitom direktoriju i projektu.
+     */
+    public DeployResult writeFiles(NodeExecutor ex, String dir, byte[] compose, byte[] appYml, EnvFile env) {
+        return writeFiles(ex, dir, compose, appYml, env, new StringBuilder());
+    }
+
+    private DeployResult writeFiles(NodeExecutor ex, String dir, byte[] compose, byte[] appYml, EnvFile env,
+            StringBuilder log) {
+        ComposeFile cf = ComposeFile.parse(compose);
         // 0. obrana i bez validatora: mkdir -p ne smije izaći iz direktorija servisa
         for (String c : cf.containers()) {
             for (String v : cf.volumes(c)) {
@@ -109,46 +168,7 @@ public final class ServiceDeployer {
         } catch (RuntimeException e) {
             return new DeployResult(false, log.toString(), e.getMessage());
         }
-
-        // 3. edge mreža
-        if (spec.domain() != null) {
-            r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
-            if (!r.ok()) {
-                return fail(log, r);
-            }
-        }
-
-        // 4. pull
-        r = run(ex, cmd + " pull", log);
-        if (!r.ok()) {
-            return fail(log, r);
-        }
-
-        // 5. baze prve
-        List<String> dbs = cf.containers().stream()
-                .filter(c -> cf.labels(c).containsKey("spaas.backup")
-                        && DB_KINDS.contains(cf.labels(c).get("spaas.backup")))
-                .toList();
-        if (!dbs.isEmpty()) {
-            List<String> quoted = dbs.stream().map(ComposeCmd::quote).toList();
-            r = run(ex, cmd + " up -d " + String.join(" ", quoted), log);
-            if (!r.ok()) {
-                return fail(log, r);
-            }
-            DeployResult w = waitReady(ex, cmd, dbs, log);
-            if (!w.ok()) {
-                return w;
-            }
-        }
-
-        // 6. ostalo
-        r = run(ex, cmd + " up -d --remove-orphans", log);
-        if (!r.ok()) {
-            return fail(log, r);
-        }
-
-        // 7. čekanje
-        return waitReady(ex, cmd, cf.containers(), log);
+        return new DeployResult(true, log.toString(), "");
     }
 
     /**
