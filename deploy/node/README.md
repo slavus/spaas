@@ -19,11 +19,15 @@ Verzije su pinane u `images/node/Dockerfile` (alpine po digestu, supercronic sa 
 ## 2. Instalacija
 
 ```sh
-mkdir -p /services/spaas-node /backups /etc/spaas/backup
-cp deploy/node/compose.yml /services/spaas-node/
-echo 'SPAAS_BASE=/apps' > /services/spaas-node/.env
-cd /services/spaas-node && docker compose up -d
+BASE=/services   # bazna putanja servisa na nodeu (npr. /apps na postojećem serveru)
+mkdir -p "$BASE/spaas-node" /backups /etc/spaas/backup
+cp deploy/node/compose.yml "$BASE/spaas-node/"
+echo "SPAAS_BASE=$BASE" > "$BASE/spaas-node/.env"
+cd "$BASE/spaas-node" && docker compose up -d
 ```
+
+Kontroler ga inače sam postavlja u `<bazna putanja>/spaas-node` pri dodavanju noda; ovaj postupak je za ručnu
+instalaciju. (Kontroler spaas nije u baznoj putanji nego u `/opt/spaas`, vidi `deploy/README.md`.)
 
 `SPAAS_BASE` je bazna putanja servisa na nodeu i montira se na istu putanju unutra i vani, pa putanje u
 `docker compose` naredbama skripti (`--project-directory`, relativni bind mountovi) vrijede i na hostu.

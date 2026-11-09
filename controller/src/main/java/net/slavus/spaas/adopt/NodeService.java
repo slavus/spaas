@@ -58,13 +58,22 @@ public class NodeService {
     }
 
     public DiscoveryReport discover(String name) {
-        NodeConfig node = ClusterState.load(git).nodes().get(name);
+        ClusterState state = ClusterState.load(git);
+        NodeConfig node = state.nodes().get(name);
         if (node == null) {
             throw new jakarta.ws.rs.NotFoundException();
         }
         try (NodeExecutor ex = executors.forNode(name)) {
-            return NodeDiscovery.discover(ex);
+            return NodeDiscovery.discover(ex, exclusionsFor(state, name, node));
         }
+    }
+
+    /** Spaasovi projekti na nodeu: kontroler (HOSTNAME je ID njegova kontejnera), provjere vraćanja, spaas-*. */
+    static DiscoveryExclusions exclusionsFor(ClusterState state, String name, NodeConfig node) {
+        Set<String> managed = state.services().entrySet().stream()
+                .filter(e -> name.equals(e.getValue().node())).map(Map.Entry::getKey)
+                .collect(java.util.stream.Collectors.toSet());
+        return new DiscoveryExclusions(managed, node.basePath(), System.getenv("HOSTNAME"));
     }
 
     /** @return hash commita */

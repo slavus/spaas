@@ -523,6 +523,9 @@ public class ConversionService {
             if (up) {
                 restorePolicies(policies, errors);
             }
+            if (started && svc.equals(unmanaged.adoption().project())) {
+                removeManagedNetwork();
+            }
             Rendered withoutRoute = null;
             try {
                 withoutRoute = RepoLock.run(() -> {
@@ -559,6 +562,18 @@ public class ConversionService {
                         : "ništa nije trebalo vraćati na nodeu");
             } else {
                 s.fail(String.join("; ", errors));
+            }
+        }
+
+        /**
+         * Isti projekt: upravljano pokretanje je stvorilo mrežu {@code <svc>_internal} koju izvorni projekt ne treba.
+         * Najbolji pokušaj: mreža koju još nešto koristi se ne dira (docker to odbija), greška se samo zapisuje.
+         */
+        private void removeManagedNetwork() {
+            String network = svc + "_internal";
+            ExecResult r = exec("docker network rm " + quote(network), TIMEOUT);
+            if (!r.ok()) {
+                job.log("mreža " + network + " nije uklonjena: " + output(r));
             }
         }
 
@@ -685,6 +700,8 @@ public class ConversionService {
         private final Map<String, String> policies = new LinkedHashMap<>();
         /** Na mjestu: izvorni direktorij je u {@code source.tgz}. */
         private boolean sourceArchived;
+        /** Direktoriji pod {@code _data/} u koje je ovaj posao počeo kopirati (za povratak na mjestu). */
+        private final Set<String> copiedDirs = new java.util.LinkedHashSet<>();
         /** {@code <basePath>/<svc>/.env} je postojao prije prvog pokretanja upravljanog servisa. */
         private boolean envExisted = true;
 
@@ -723,13 +740,31 @@ public class ConversionService {
                 String dir = base + "/" + svc;
                 java.util.function.Consumer<List<String>> files = null;
                 if (p.inPlace() && sourceArchived) {
-                    files = errors -> restoreSource(bkp + "/" + SOURCE_ARCHIVE, dir, errors);
+                    files = errors -> {
+                        restoreSource(bkp + "/" + SOURCE_ARCHIVE, dir, errors);
+                        setCopiesAside(dir, errors);
+                    };
                 } else if (!p.inPlace() && deployed && !envExisted) {
                     // .env s tajnama u direktoriju neusklađenog servisa ne treba nikome
                     files = errors -> run("rm -f " + quote(dir + "/.env"), errors);
                 }
                 revert(s, deployed, stopped, original, committed ? originalAppYml : null,
                         committed || routeApplied, policies, files);
+            }
+        }
+
+        /**
+         * Na mjestu: kopije ovog pokušaja ostaju u {@code _data/}, pa bi ih ponovni pokušaj smatrao zauzetim imenima
+         * ({@code c-2}). Premještaju se u {@code <bkp>/stale-<dir>}, kao i ostatak prethodnog pokušaja u
+         * {@code copyData}; nikad se ne brišu.
+         */
+        private void setCopiesAside(String dir, List<String> errors) {
+            for (String d : copiedDirs) {
+                String from = dir + "/_data/" + d;
+                String to = bkp + "/stale-" + d;
+                if (run("if [ -e " + quote(from) + " ]; then mv " + quote(from) + " " + quote(to) + "; fi", errors)) {
+                    job.log("kopija " + from + " premještena u " + to);
+                }
             }
         }
 
@@ -818,6 +853,7 @@ public class ConversionService {
                             job.log(to + " nije bio prazan; premješten u " + bkp + "/stale-" + m.destDir());
                         }
                     }
+                    copiedDirs.add(m.destDir());
                     must(s, "mkdir -p " + quote(to), TIMEOUT);
                     String cmd;
                     if (m.isFile()) {

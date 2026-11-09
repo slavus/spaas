@@ -429,6 +429,7 @@ class ConversionServiceTest {
         int up = indexOf(cmds, ORIGINAL + " up -d");
         assertTrue(curl >= 0 && curl < down && down < up, cmds.toString());
         assertFalse(cmds.get(down).contains("-v"), "povratak ne briše volumene");
+        assertEquals(-1, indexOf(cmds, "docker network rm"), "projekt myapp != servis app: mreža app_internal ne postoji");
         // .env s tajnama koji je zapisao ovaj posao ne ostaje na nodeu
         assertTrue(indexOf(cmds, "rm -f /services/app/.env") > down, cmds.toString());
         // nakon povratka Caddy dobiva Caddyfile bez rute
@@ -822,6 +823,49 @@ class ConversionServiceTest {
         for (String c : cmds) {
             assertFalse(c.startsWith("rm ") && c.contains("_data"), "podaci se nikad ne brišu: " + c);
         }
+        // mreža demo_internal koju je stvorilo upravljano pokretanje uklanja se tek nakon izvornog up -d
+        int netRm = indexOf(cmds, "docker network rm demo_internal");
+        assertTrue(netRm > up, cmds.toString());
+    }
+
+    @Test
+    void inPlaceRollbackMovesCopiedDataToStaleSoRetryKeepsNames() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
+        int up = indexOf(cmds, DEMO_ORIGINAL + " up -d");
+        // kopije ove pokušaja (web, web-3) odlaze u <bkp>/stale-<dir> prije izvornog up -d; korisnikovi i izvorni
+        // direktoriji (db, html, web-2) se ne dira
+        int web = indexOf(cmds, "[ -e /services/demo/_data/web ]");
+        int web3 = indexOf(cmds, "[ -e /services/demo/_data/web-3 ]");
+        assertTrue(web > extract && web3 > extract && web < up && web3 < up, cmds.toString());
+        assertTrue(cmds.get(web).contains("mv /services/demo/_data/web /backups/adopt/demo/")
+                && cmds.get(web).endsWith("/stale-web; fi"), cmds.get(web));
+        assertTrue(cmds.get(web3).endsWith("/stale-web-3; fi"), cmds.get(web3));
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/db"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/html"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/web-2"), cmds.toString());
+    }
+
+    @Test
+    void failedNetworkRemovalOnlyLogsAndRollbackStillSucceeds() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+        node.when("docker network rm", new ExecResult(1, "", "network demo_internal has active endpoints"));
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(snap.log().contains("demo_internal"), snap.log());
     }
 
     @Test

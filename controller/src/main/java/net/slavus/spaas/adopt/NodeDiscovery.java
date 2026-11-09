@@ -34,14 +34,22 @@ public final class NodeDiscovery {
     private static final String L_WORKING_DIR = "com.docker.compose.project.working_dir";
 
     private final NodeExecutor ex;
+    private final DiscoveryExclusions exclusions;
     private final List<String> warnings = new ArrayList<>();
 
-    private NodeDiscovery(NodeExecutor ex) {
+    private NodeDiscovery(NodeExecutor ex, DiscoveryExclusions exclusions) {
         this.ex = ex;
+        this.exclusions = exclusions;
     }
 
+    /** Otkrivanje bez izostavljanja projekata. */
     public static DiscoveryReport discover(NodeExecutor ex) {
-        return new NodeDiscovery(ex).run();
+        return new NodeDiscovery(ex, null).run();
+    }
+
+    /** Otkrivanje koje izostavlja spaasove projekte (vidi {@link DiscoveryExclusions}). */
+    public static DiscoveryReport discover(NodeExecutor ex, DiscoveryExclusions exclusions) {
+        return new NodeDiscovery(ex, exclusions).run();
     }
 
     private DiscoveryReport run() {
@@ -70,6 +78,7 @@ public final class NodeDiscovery {
                 projectLabels.putIfAbsent(project, l);
             }
         }
+        String controllerDir = exclusions == null ? null : controllerDir(containers, labelsById);
         List<ComposeProjectInfo> projects = new ArrayList<>();
         for (var e : byProject.entrySet()) {
             Labels l = projectLabels.get(e.getKey());
@@ -80,6 +89,9 @@ public final class NodeDiscovery {
             String workingDir = l == null ? null : l.get(L_WORKING_DIR);
             if ((workingDir == null || workingDir.isEmpty()) && !files.isEmpty()) {
                 workingDir = parent(files.get(0));
+            }
+            if (exclusions != null && exclusions.excludes(e.getKey(), workingDir, controllerDir)) {
+                continue;
             }
             projects.add(new ComposeProjectInfo(e.getKey(), workingDir, List.copyOf(files), List.copyOf(e.getValue())));
         }
@@ -103,6 +115,17 @@ public final class NodeDiscovery {
         return new DiscoveryReport(os, dockerVersion, List.copyOf(projects), List.copyOf(standalone),
                 List.copyOf(volumes), List.copyOf(proxies), Map.copyOf(sshd), authorizedKeys,
                 disk == null ? -1 : disk[0], firewall, List.copyOf(risks), List.copyOf(warnings));
+    }
+
+    /** Radni direktorij compose projekta kontejnera kontrolera (ako je na ovom nodeu), inače null. */
+    private String controllerDir(List<ContainerInfo> containers, Map<String, Labels> labelsById) {
+        for (ContainerInfo c : containers) {
+            if (exclusions.isSelf(c.id())) {
+                String dir = labelsById.get(c.id()).get(L_WORKING_DIR);
+                return dir == null || dir.isEmpty() ? null : dir;
+            }
+        }
+        return null;
     }
 
     // ---- naredbe ----
