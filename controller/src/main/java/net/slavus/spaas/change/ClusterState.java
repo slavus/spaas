@@ -33,10 +33,12 @@ public final class ClusterState {
     private final Map<String, byte[]> adoptedFiles;
     /** Datoteke ispod {@code caddy/conf/} po relativnom imenu. */
     private final Map<String, byte[]> caddyConf;
+    /** Datoteke ispod {@code profiles/} po relativnom imenu (npr. {@code base.yml}, {@code hooks/x.sh}). */
+    private final Map<String, byte[]> profiles;
 
     private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
             Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs,
-            Map<String, byte[]> adoptedFiles, Map<String, byte[]> caddyConf) {
+            Map<String, byte[]> adoptedFiles, Map<String, byte[]> caddyConf, Map<String, byte[]> profiles) {
         this.cluster = cluster;
         this.nodes = Collections.unmodifiableMap(nodes);
         this.services = Collections.unmodifiableMap(services);
@@ -45,6 +47,7 @@ public final class ClusterState {
         this.envs = envs;
         this.adoptedFiles = adoptedFiles;
         this.caddyConf = caddyConf;
+        this.profiles = profiles;
     }
 
     public static ClusterState load(GitStore git) {
@@ -108,7 +111,9 @@ public final class ClusterState {
         }
         Map<String, byte[]> caddyConf = new TreeMap<>();
         collect(git, RepoPaths.caddyConfDir(), "", caddyConf);
-        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf);
+        Map<String, byte[]> profiles = new TreeMap<>();
+        collect(git, RepoPaths.profilesDir(), "", profiles);
+        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf, profiles);
     }
 
     /** Rekurzivno skuplja datoteke direktorija repoa po imenu relativnom na početni direktorij. */
@@ -135,7 +140,9 @@ public final class ClusterState {
                 n.labels(),
                 n.profiles(),
                 n.mode() == null ? NodeConfig.Mode.SSH : n.mode(),
-                n.basePath() == null ? c.basePath() : n.basePath());
+                n.basePath() == null ? c.basePath() : n.basePath(),
+                n.extraPackages(),
+                n.hook());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {
@@ -212,6 +219,12 @@ public final class ClusterState {
         Map<String, byte[]> copy = new TreeMap<>();
         caddyConf.forEach((k, v) -> copy.put(k, v.clone()));
         return copy;
+    }
+
+    /** Sadržaj {@code profiles/<name>.yml} iz repoa ili null ako ga nema (tada vrijedi ugrađeni profil). */
+    public byte[] profileYaml(String name) {
+        byte[] b = profiles.get(name + YML);
+        return b == null ? null : b.clone();
     }
 
     /** Šifrirani .env.age ili null ako ga nema. */

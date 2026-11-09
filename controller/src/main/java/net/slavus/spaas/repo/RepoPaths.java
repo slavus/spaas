@@ -54,6 +54,11 @@ public final class RepoPaths {
         return "caddy/conf";
     }
 
+    /** Profili nodeova ({@code profiles/<ime>.yml}) i hookovi ({@code profiles/hooks/}). */
+    public static String profilesDir() {
+        return "profiles";
+    }
+
     /** Javni WireGuard ključ noda (privatni ne napušta node). */
     public static String wgPeer(String node) {
         ServiceName.validate(node);

@@ -1,0 +1,59 @@
+package net.slavus.spaas.provision;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Distribucija noda prepoznata iz {@code /etc/os-release}. {@code id} je vrijednost {@code ID}, a {@code version}
+ * vrijednost {@code VERSION_ID} (npr. {@code 24.04}, {@code 12}, {@code 9.4}).
+ */
+public record Distro(String id, String version, Family family) {
+
+    /** Obitelj distribucije određuje upravitelja paketa, imena paketa i vatrozid. */
+    public enum Family {
+        RHEL,
+        DEBIAN
+    }
+
+    static final String SUPPORTED = "Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, AlmaLinux 9, RHEL 9";
+
+    /** Distribucija izvan popisa podržanih (spec 13). */
+    public static final class UnsupportedDistroException extends IllegalArgumentException {
+
+        public UnsupportedDistroException(String message) {
+            super(message);
+        }
+    }
+
+    /** Parsira sadržaj {@code /etc/os-release}; baca {@link UnsupportedDistroException} za nepodržanu distribuciju. */
+    public static Distro parse(String osRelease) {
+        Map<String, String> v = new HashMap<>();
+        for (String line : osRelease.split("\n")) {
+            String l = line.strip();
+            int eq = l.indexOf('=');
+            if (l.isEmpty() || l.startsWith("#") || eq <= 0) continue;
+            v.put(l.substring(0, eq), unquote(l.substring(eq + 1).strip()));
+        }
+        String id = v.getOrDefault("ID", "");
+        String version = v.getOrDefault("VERSION_ID", "");
+        Family family = switch (id) {
+            case "ubuntu" -> version.equals("22.04") || version.equals("24.04") ? Family.DEBIAN : null;
+            case "debian" -> version.equals("12") ? Family.DEBIAN : null;
+            case "rocky", "almalinux", "rhel" -> version.equals("9") || version.startsWith("9.") ? Family.RHEL : null;
+            default -> null;
+        };
+        if (family == null) {
+            String what = id.isEmpty() ? "nepoznata" : id + (version.isEmpty() ? "" : " " + version);
+            throw new UnsupportedDistroException("Distribucija nije podržana: " + what + ". Podržane su "
+                    + SUPPORTED + ".");
+        }
+        return new Distro(id, version, family);
+    }
+
+    private static String unquote(String s) {
+        if (s.length() >= 2 && (s.startsWith("\"") && s.endsWith("\"") || s.startsWith("'") && s.endsWith("'"))) {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+}

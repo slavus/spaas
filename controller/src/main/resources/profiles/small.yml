@@ -1,0 +1,8 @@
+# Mali node (16 G RAM-a ili manje).
+description: Mali node, 16 G RAM-a ili manje (zram 50%, journald 200M, manje paralelnih preuzimanja)
+zram:
+  percent: 50
+journald:
+  SystemMaxUse: 200M
+dockerDaemon:
+  max-concurrent-downloads: 2

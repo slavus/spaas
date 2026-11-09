@@ -1,0 +1,7 @@
+# Edge node (Caddy): HTTP, HTTPS i HTTP/3. Dodaje se automatski nodeu iz cluster.yml edgeNode.
+description: Edge node s Caddyjem (80/tcp, 443/tcp, 443/udp i međuspremnici za HTTP/3)
+firewall:
+  allow: [80/tcp, 443/tcp, 443/udp]
+sysctl:
+  net.core.rmem_max: "7500000"
+  net.core.wmem_max: "7500000"

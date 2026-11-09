@@ -14,9 +14,11 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.StreamSupport;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.node.SshNodeExecutor;
+import net.slavus.spaas.provision.ProfileStore;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -109,6 +111,20 @@ class InitCommandTest {
         String publicKey = SshKeys.publicOpenSsh(SshKeys.load(ssh));
         assertTrue(output().contains(publicKey), output());
         assertTrue(output().contains("authorized_keys"), output());
+    }
+
+    @Test
+    void initWritesBuiltinProfilesInInitCommit() throws Exception {
+        int code = runInit();
+
+        assertEquals(0, code, output());
+        for (String name : List.of("base", "tools", "edge", "db", "small")) {
+            assertEquals(new String(ProfileStore.builtinYaml(name), StandardCharsets.UTF_8),
+                    remoteFile("profiles/" + name + ".yml"), name);
+        }
+        try (Git g = Git.open(bare.toFile())) {
+            assertEquals(1, StreamSupport.stream(g.log().call().spliterator(), false).count());
+        }
     }
 
     @Test

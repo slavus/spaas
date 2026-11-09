@@ -11,6 +11,8 @@ import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.AuthResource;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.drift.Drift;
+import net.slavus.spaas.provision.Profile;
+import net.slavus.spaas.provision.ProfileStore;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.NodeConfig;
@@ -32,6 +34,14 @@ import net.slavus.spaas.secrets.EnvEntry;
     ServiceSpec.Expose.class,
     ServiceSpec.Backup.class,
     ServiceSpec.Keep.class,
+    Profile.class,
+    Profile.Packages.class,
+    Profile.Firewall.class,
+    Profile.Fail2ban.class,
+    Profile.Jail.class,
+    Profile.Zram.class,
+    Profile.FileSpec.class,
+    ProfileStore.Violation.class,
     EnvEntry.class,
     CommitInfo.class,
     Drift.class,

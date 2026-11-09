@@ -1,0 +1,28 @@
+# Alati za rad na nodeu: fish kao shell za root, MOTD s nodeom i servisima, fish skraćenice dc i sv.
+description: Alati za administratora (fish, htop, btop, ncdu, tmux, ripgrep...), MOTD i fish skraćenice
+packages:
+  common: [fish, htop, btop, ncdu, nmon, tmux, iotop, sysstat, tcpdump, lsof, strace, ripgrep, tree, unzip, git,
+    smartmontools, fd-find]
+  # vim i mtr se na obiteljima različito zovu; mtr-tiny na Debianu je inačica bez GTK-a
+  rhel: [vim-enhanced, mtr, bind-utils]
+  debian: [vim, mtr-tiny, dnsutils]
+rootShell: fish
+files:
+  - path: /usr/local/bin/spaas-motd
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      # MOTD spaas noda: ime noda i servisi (compose projekti)
+      echo "spaas node {{node}}"
+      echo "Servisi u {{basePath}}:"
+      docker compose ls --all 2>/dev/null || echo "  (Docker ne odgovara)"
+  - path: /root/.config/fish/conf.d/spaas.fish
+    mode: "0644"
+    content: |
+      if status is-interactive
+          abbr -a dc 'docker compose'
+          abbr -a sv 'cd {{basePath}}'
+      end
+      function fish_greeting
+          /usr/local/bin/spaas-motd
+      end
