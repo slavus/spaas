@@ -71,6 +71,8 @@ public class ConversionService {
     static final String HELPER_IMAGE = "alpine:3.20";
     private static final String DATA_PREFIX = "./_data/";
     private static final String MOVE_ARROW = " -> _data/";
+    /** Datoteka u sigurnosnoj kopiji s restart politikama izvornih kontejnera ({@code <ime> <politika>}). */
+    static final String POLICIES = "restart-policies";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     /** Kopiranje i arhiviranje podataka, zaustavljanje i pokretanje projekata. */
     private static final Duration LONG = Duration.ofMinutes(30);
@@ -306,8 +308,20 @@ public class ConversionService {
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
             boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
-            ops.revert(s, hasContainers, true, unmanaged, RepoYaml.write(unmanaged), true);
+            ops.revert(s, hasContainers, true, unmanaged, RepoYaml.write(unmanaged), true,
+                    savedPolicies(ops, node.basePath(), svc));
         }
+    }
+
+    /** Restart politike zabilježene pri zaustavljanju izvornog projekta (najnovija sigurnosna kopija). */
+    private static Map<String, String> savedPolicies(Ops ops, String base, String svc) {
+        ExecResult ls = ops.exec("ls -1 " + quote(backupRoot(base, svc)) + "/*/" + POLICIES
+                + " 2>/dev/null | sort | tail -n 1", TIMEOUT);
+        String path = ls.ok() ? ls.stdout().strip() : "";
+        if (path.isEmpty()) {
+            return Map.of();
+        }
+        return ops.ex.read(path).map(b -> parsePolicies(new String(b, StandardCharsets.UTF_8))).orElse(Map.of());
     }
 
     // ---- izvođenje ----
@@ -378,12 +392,16 @@ public class ConversionService {
          * {@code app.yml} (null: bez commita) i Caddy bez rute. Posao završava kao {@code rolled-back} ako je
          * izvorni projekt ponovno pokrenut.
          */
-        void revert(JobStep s, boolean down, boolean up, ServiceSpec unmanaged, byte[] appYml, boolean applyCaddy) {
+        void revert(JobStep s, boolean down, boolean up, ServiceSpec unmanaged, byte[] appYml, boolean applyCaddy,
+                Map<String, String> policies) {
             List<String> errors = new ArrayList<>();
             if (down) {
                 run("docker compose -p " + quote(svc) + " down", errors);
             }
             boolean started = up && run(ComposeCmd.forAdopted(unmanaged.adoption()) + " up -d", errors);
+            if (up) {
+                restorePolicies(policies, errors);
+            }
             Rendered withoutRoute = null;
             try {
                 withoutRoute = RepoLock.run(() -> {
@@ -421,6 +439,18 @@ public class ConversionService {
             } else {
                 s.fail(String.join("; ", errors));
             }
+        }
+
+        /** Restart politike izvornih kontejnera kakve su bile prije zaustavljanja ({@code no} se ne dira). */
+        void restorePolicies(Map<String, String> policies, List<String> errors) {
+            Map<String, List<String>> byPolicy = new TreeMap<>();
+            policies.forEach((name, policy) -> {
+                if (!policy.equals("no") && CaddyTakeover.POLICY.matcher(policy).matches()) {
+                    byPolicy.computeIfAbsent(policy, k -> new ArrayList<>()).add(quote(name));
+                }
+            });
+            byPolicy.forEach((policy, names) ->
+                    run("docker update " + quote("--restart=" + policy) + " " + String.join(" ", names), errors));
         }
 
         /**
@@ -508,6 +538,10 @@ public class ConversionService {
         private boolean committed;
         private boolean routeApplied;
         private byte[] originalAppYml;
+        /** Sigurnosna kopija ovog izvođenja. */
+        private final String bkp;
+        /** Restart politike izvornih kontejnera prije zaustavljanja, po imenu kontejnera. */
+        private final Map<String, String> policies = new LinkedHashMap<>();
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
                 String caddyDir) {
@@ -522,14 +556,14 @@ public class ConversionService {
                     p.originalPorts());
             this.convertingCompose = withPorts(p.newCompose(),
                     p.expose() == null ? null : p.expose().container(), p.originalPorts());
+            this.bkp = backupDir(base, p.service());
         }
 
         void execute() {
             p.notes().forEach(note -> job.log("napomena: " + note));
-            if (!backup()) {
-                return; // ništa još nije promijenjeno
-            }
+            // kopija nakon zaustavljanja: baze i datoteke su u dosljednom stanju
             boolean ok = stopOriginal()
+                    && backup()
                     && copyData()
                     && commitConverting()
                     && deploy("Pokretanje servisa s izvornim portovima", convertingCompose, convertingSpec)
@@ -542,16 +576,15 @@ public class ConversionService {
             if (!ok) {
                 JobStep s = job.step("Povratak");
                 revert(s, deployed, stopped, original, committed ? originalAppYml : null,
-                        committed || routeApplied);
+                        committed || routeApplied, policies);
             }
         }
 
-        // 1.
+        // 2.
         private boolean backup() {
             JobStep s = job.step("Sigurnosna kopija podataka");
             return attempt(s, () -> {
-                String dir = backupDir(base, svc);
-                must(s, "mkdir -p " + quote(dir), TIMEOUT);
+                String dir = bkp;
                 StringBuilder manifest = new StringBuilder();
                 for (Move m : moves) {
                     String archive = m.archive();
@@ -577,12 +610,33 @@ public class ConversionService {
             });
         }
 
-        // 2.
+        // 1.
         private boolean stopOriginal() {
             JobStep s = job.step("Zaustavljanje izvornog projekta");
-            stopped = true; // i djelomično zaustavljen projekt povratak ponovno pokreće
             return attempt(s, () -> {
+                must(s, "mkdir -p " + quote(bkp), TIMEOUT);
+                // zaustavljeni kontejneri s restart politikom vratili bi se nakon restarta dockera ili noda
+                ExecResult ps = exec(originalCmd + " ps -a -q", TIMEOUT);
+                List<String> ids = ps.ok() ? ps.stdout().lines().map(String::strip).filter(l -> !l.isEmpty())
+                        .map(ComposeCmd::quote).toList() : List.of();
+                if (!ids.isEmpty()) {
+                    ExecResult inspect = exec("docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' "
+                            + String.join(" ", ids), TIMEOUT);
+                    if (!inspect.ok()) {
+                        s.fail("restart politike izvornih kontejnera nisu pročitane: " + output(inspect));
+                        throw new StepFailed();
+                    }
+                    policies.putAll(parsePolicies(inspect.stdout()));
+                    StringBuilder saved = new StringBuilder();
+                    policies.forEach((name, policy) -> saved.append(name).append(' ').append(policy).append('\n'));
+                    ex.write(bkp + "/" + POLICIES, saved.toString().getBytes(StandardCharsets.UTF_8), "0600");
+                }
+                stopped = true; // i djelomično zaustavljen projekt povratak ponovno pokreće
                 must(s, originalCmd + " stop", LONG);
+                if (!policies.isEmpty()) {
+                    must(s, "docker update --restart=no " + String.join(" ",
+                            policies.keySet().stream().map(ComposeCmd::quote).toList()), TIMEOUT);
+                }
                 s.ok(original.adoption().project());
             });
         }
@@ -1095,9 +1149,26 @@ public class ConversionService {
 
     /** {@code <roditelj basePath>/backups/adopt/<svc>/<UTC vrijeme>}. */
     static String backupDir(String basePath, String svc) {
+        return backupRoot(basePath, svc) + "/" + STAMP.format(Instant.now());
+    }
+
+    /** {@code <roditelj basePath>/backups/adopt/<svc>}: sve sigurnosne kopije usklađivanja servisa. */
+    static String backupRoot(String basePath, String svc) {
         Path parent = Path.of(basePath).getParent();
         String root = parent == null || parent.toString().equals("/") ? "" : parent.toString();
-        return root + "/backups/adopt/" + svc + "/" + STAMP.format(Instant.now());
+        return root + "/backups/adopt/" + svc;
+    }
+
+    /** Redovi {@code <ime> <politika>} (ime može početi s {@code /}, kao u {@code docker inspect}). */
+    static Map<String, String> parsePolicies(String text) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String line : text.split("\n")) {
+            String[] parts = line.strip().split("\\s+");
+            if (parts.length == 2 && !parts[0].isEmpty()) {
+                out.put(parts[0].startsWith("/") ? parts[0].substring(1) : parts[0], parts[1]);
+            }
+        }
+        return out;
     }
 
     private static Map<String, Object> readYaml(byte[] yaml) {

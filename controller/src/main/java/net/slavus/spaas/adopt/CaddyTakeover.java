@@ -46,6 +46,9 @@ import net.slavus.spaas.repo.RepoYaml;
 public class CaddyTakeover {
 
     static final String BACKUP_ROOT = "/etc/spaas/adopt-backup";
+    /** {@code <kontejner> <politika>} starog Caddyja, za prekid preuzimanja nakon pada kontrolera. */
+    static final String RESTART_POLICY_FILE = BACKUP_ROOT + "/restart-policy";
+    static final java.util.regex.Pattern POLICY = java.util.regex.Pattern.compile("^[a-z-]+(:[0-9]+)?$");
     static final String GLOBAL_COMMENT = "# iz starog globalnog bloka:";
     /** Direktorij spaas Caddyja kad je zadani {@code <base>/caddy} zauzet tuđim Caddyjem. */
     static final String FALLBACK_DIR = "spaas-caddy";
@@ -261,6 +264,8 @@ public class CaddyTakeover {
         private final String manual;
         private String oldHead;
         private byte[] caddyfile;
+        /** Restart politika starog Caddyja prije zaustavljanja (null: još nije zaustavljen). */
+        private String restartPolicy;
 
         Run(TakeoverPlan p, String user, Job job, NodeExecutor ex, String base, ClusterState state) {
             this.p = p;
@@ -358,8 +363,19 @@ public class CaddyTakeover {
                     ? "docker stop " + quote(p.old().container())
                     : "docker compose -p " + quote(p.old().project()) + " stop " + quote(p.oldService());
             return attempt(s, () -> {
+                // zaustavljeni kontejner s restart politikom bi se vratio nakon restarta dockera ili noda
+                String container = p.old().container();
+                ExecResult policy = exec("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "
+                        + quote(container), TIMEOUT);
+                restartPolicy = policy.ok() ? policy.stdout().strip() : "";
+                if (!restartPolicy.isEmpty()) {
+                    ex.write(RESTART_POLICY_FILE, (container + " " + restartPolicy + "\n")
+                            .getBytes(StandardCharsets.UTF_8), "0600");
+                }
                 must(s, cmd, TIMEOUT);
-                s.ok(cmd);
+                must(s, "docker update --restart=no " + quote(container), TIMEOUT);
+                s.ok(cmd + (restartPolicy.isEmpty() || restartPolicy.equals("no") ? ""
+                        : "; restart politika " + restartPolicy + " privremeno isključena"));
             });
         }
 
@@ -445,6 +461,7 @@ public class CaddyTakeover {
             if (!oldStarted) {
                 errors.addAll(startErrors);
             }
+            restoreRestartPolicy(p.old().container(), restartPolicy, errors);
             try {
                 if (oldHead != null) {
                     RepoLock.run(() -> git.resetHard(oldHead));
@@ -463,6 +480,13 @@ public class CaddyTakeover {
         }
 
         // ---- pomoćne ----
+
+        /** Vraća zabilježenu restart politiku starog Caddyja ({@code no} ili nepoznata: ništa). */
+        private void restoreRestartPolicy(String container, String policy, List<String> errors) {
+            if (policy != null && POLICY.matcher(policy).matches() && !policy.equals("no")) {
+                run("docker update " + quote("--restart=" + policy) + " " + quote(container), errors);
+            }
+        }
 
         /** Kopija starog /data (samo za čitanje) u prazan {@code _data/data}; stari podaci ostaju netaknuti. */
         private void copyOldData(JobStep s, String target) {

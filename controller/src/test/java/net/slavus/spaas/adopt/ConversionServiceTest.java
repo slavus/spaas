@@ -356,8 +356,9 @@ class ConversionServiceTest {
         int validate = indexOf(cmds, "exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter");
         int curl2 = lastIndexOf(cmds, "curl ");
         assertTrue(backup >= 0 && bindBackup >= 0, cmds.toString());
-        assertTrue(backup < stop && bindBackup < stop, cmds.toString());
-        assertTrue(stop < copy && stop < bindCopy, cmds.toString());
+        // kopija nakon zaustavljanja (dosljedni podaci), prije kopiranja
+        assertTrue(stop < backup && stop < bindBackup, cmds.toString());
+        assertTrue(backup < copy && bindBackup < bindCopy, cmds.toString());
         assertTrue(copy < up && up < reload && reload < curl, cmds.toString());
         assertTrue(curl < up2 && up2 < validate && validate < curl2, cmds.toString());
         assertTrue(cmds.get(curl).contains("--resolve app.test.local:443:127.0.0.1"), cmds.get(curl));
@@ -431,6 +432,53 @@ class ConversionServiceTest {
         assertTrue(applyState.domainOwners().isEmpty(), applyState.domainOwners().toString());
     }
 
+    private void originalContainers() {
+        node.when(c -> c.startsWith(ORIGINAL + " ps -a -q"), () -> new ExecResult(0, "aaa\nbbb\n", ""));
+        node.when(c -> c.startsWith("docker inspect -f") && c.contains("RestartPolicy"),
+                () -> new ExecResult(0, "/myapp-web always\n/myapp-db-1 unless-stopped\n", ""));
+    }
+
+    @Test
+    void stoppedOriginalDoesNotRestartAfterRebootAndRollbackRestoresPolicy() throws Exception {
+        originalContainers();
+        ConversionPlan p = plan();
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int inspect = indexOf(cmds, "docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' aaa bbb");
+        int stop = indexOf(cmds, ORIGINAL + " stop");
+        int disable = indexOf(cmds, "docker update --restart=no myapp-web myapp-db-1");
+        int up = indexOf(cmds, ORIGINAL + " up -d");
+        int always = indexOf(cmds, "docker update --restart=always myapp-web");
+        int unless = indexOf(cmds, "docker update --restart=unless-stopped myapp-db-1");
+        assertTrue(inspect >= 0 && inspect < stop && stop < disable, cmds.toString());
+        assertTrue(up > disable && always > up && unless > up, cmds.toString());
+        // zapis za prekid nakon pada kontrolera
+        RecordingExecutor.Event saved = node.writes().stream()
+                .filter(w -> w.path().endsWith("/restart-policies")).findFirst().orElseThrow();
+        assertTrue(saved.path().startsWith("/backups/adopt/app/"), saved.path());
+        assertEquals("myapp-web always\nmyapp-db-1 unless-stopped\n", str(saved.content()));
+    }
+
+    @Test
+    void successKeepsOriginalRestartDisabled() {
+        originalContainers();
+        ConversionPlan p = plan();
+        node.events().clear();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, "docker update --restart=no myapp-web myapp-db-1") > indexOf(cmds, " stop"),
+                cmds.toString());
+        assertEquals(-1, indexOf(cmds, "--restart=always"), cmds.toString());
+    }
+
     @Test
     void failureBeforeCommitRestartsOriginalWithoutGitChanges() throws Exception {
         ConversionPlan p = plan();
@@ -449,7 +497,7 @@ class ConversionServiceTest {
     }
 
     @Test
-    void backupFailureChangesNothing() throws Exception {
+    void backupFailureRestartsOriginalAndChangesNothingElse() throws Exception {
         ConversionPlan p = plan();
         node.events().clear();
         node.when(c -> c.contains("tar -C"), () -> new ExecResult(1, "", "nema mjesta"));
@@ -457,11 +505,14 @@ class ConversionServiceTest {
 
         Job.Snapshot snap = runJob(p);
 
-        assertEquals(Job.FAILED, snap.status(), snap.log());
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
         List<String> cmds = node.commands();
-        assertEquals(-1, indexOf(cmds, ORIGINAL + " stop"), cmds.toString());
-        assertEquals(-1, indexOf(cmds, ORIGINAL + " up -d"), "izvorni projekt nije zaustavljen: " + cmds);
+        int stop = indexOf(cmds, ORIGINAL + " stop");
+        int tar = indexOf(cmds, "tar -C");
+        assertTrue(stop >= 0 && tar > stop && indexOf(cmds, ORIGINAL + " up -d") > tar, cmds.toString());
+        assertEquals(-1, indexOf(cmds, "cp -a"), "bez kopije nema kopiranja: " + cmds);
         assertEquals(-1, indexOf(cmds, "docker compose -p app down"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "caddy reload"), cmds.toString());
         assertEquals(head, remote().head());
     }
 
@@ -560,6 +611,10 @@ class ConversionServiceTest {
                 "services/app/.env.age", crypto.encrypt(bytes("A=1\n"), List.of(age.recipient()))));
         store.fetchAndFastForward();
         node.when(c -> c.startsWith("docker compose -p app ps"), () -> new ExecResult(0, "c0ffee\n", ""));
+        String saved = "/backups/adopt/app/20261109T080000/restart-policies";
+        node.write(saved, bytes("myapp-web always\n"), "0600");
+        node.when(c -> c.startsWith("ls -1 ") && c.contains("restart-policies"),
+                () -> new ExecResult(0, saved + "\n", ""));
 
         ConversionService s = service();
         String id = s.abort("app", "ana");
@@ -571,6 +626,7 @@ class ConversionServiceTest {
         int down = indexOf(cmds, "docker compose -p app down");
         int up = indexOf(cmds, ORIGINAL + " up -d");
         assertTrue(down >= 0 && down < up, cmds.toString());
+        assertTrue(indexOf(cmds, "docker update --restart=always myapp-web") > up, cmds.toString());
         assertTrue(indexOf(cmds, "caddy reload") > up, cmds.toString());
         JGitStore r = remote();
         ServiceSpec spec = RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class);

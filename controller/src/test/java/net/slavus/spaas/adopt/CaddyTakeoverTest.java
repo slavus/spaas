@@ -338,6 +338,42 @@ class CaddyTakeoverTest {
     }
 
     @Test
+    void stoppedOldCaddyDoesNotRestartAfterRebootAndRollbackRestoresPolicy() {
+        node.when("--resolve b.example.com", new ExecResult(0, "000", ""));
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.when("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' old-proxy-1",
+                new ExecResult(0, "unless-stopped\n", ""));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("rolled-back", s.status(), s.log());
+        List<String> cmds = node.commands();
+        int inspect = indexOf(cmds, "docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' old-proxy-1");
+        int stop = indexOf(cmds, "docker compose -p old stop proxy");
+        int disable = indexOf(cmds, "docker update --restart=no old-proxy-1");
+        int start = indexOf(cmds, "docker compose -p old start proxy");
+        int restore = indexOf(cmds, "docker update --restart=unless-stopped old-proxy-1");
+        assertTrue(inspect >= 0 && inspect < stop && stop < disable, cmds.toString());
+        assertTrue(start > disable && restore > start, cmds.toString());
+        assertArrayEquals("old-proxy-1 unless-stopped\n".getBytes(StandardCharsets.UTF_8),
+                node.read(CaddyTakeover.BACKUP_ROOT + "/restart-policy").orElseThrow());
+    }
+
+    @Test
+    void successKeepsOldCaddyRestartDisabled() {
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.when("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}'", new ExecResult(0, "always\n", ""));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        assertTrue(indexOf(node.commands(), "docker update --restart=no old-proxy-1") >= 0, node.commands().toString());
+        assertEquals(-1, indexOf(node.commands(), "--restart=always"), node.commands().toString());
+    }
+
+    @Test
     void foreignCaddyInBaseCaddyDirUsesSpaasCaddyDir() {
         node.when("curl ", new ExecResult(0, "200", ""));
         node.write(BASE + "/caddy/conf/Caddyfile", OLD_CADDYFILE.getBytes(StandardCharsets.UTF_8), "0644");
