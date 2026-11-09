@@ -72,6 +72,31 @@ class ServiceDeployerTest {
                 .filter(e -> !e.isWrite() && e.command().startsWith("docker network")).findFirst().get()));
     }
 
+    /**
+     * Bind datoteka ({@code ./_data/<dir>/<datoteka>}, kako je piše uvoz i usklađivanje) već postoji na nodeu;
+     * {@code mkdir -p} na njoj pada ("File exists"), pa se stvara samo njezin roditelj.
+     */
+    @Test
+    void fileBindCreatesOnlyParentDirectory() {
+        var ex = new RecordingExecutor().when("ps --format json",
+                new ExecResult(0, "{\"Service\":\"web\",\"State\":\"running\",\"Health\":\"\"}\n", ""));
+        String compose = """
+                services:
+                  web:
+                    image: traefik/whoami
+                    volumes:
+                      - ./_data/web:/data
+                      - ./_data/web-2/whoami.conf:/etc/whoami.conf:ro
+                      - ./_data/web-3/Caddyfile:/etc/caddy/Caddyfile
+                """;
+        DeployResult r = deployer.deploy(ex, "/srv/spaas", spec(null), compose.getBytes(StandardCharsets.UTF_8),
+                "name: shop\n".getBytes(StandardCharsets.UTF_8), new EnvFile(List.of()));
+
+        assertTrue(r.ok(), r.error());
+        assertEquals("mkdir -p /srv/spaas/shop /srv/spaas/shop/_data/web /srv/spaas/shop/_data/web-2"
+                + " /srv/spaas/shop/_data/web-3", ex.commands().get(0));
+    }
+
     @Test
     void notExposedSkipsEdgeNetwork() {
         var ex = allRunning();

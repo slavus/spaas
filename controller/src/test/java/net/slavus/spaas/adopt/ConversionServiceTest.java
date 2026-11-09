@@ -246,8 +246,9 @@ class ConversionServiceTest {
     void planUsesMergedConfigAndListsVolumeMoves() {
         ConversionPlan p = plan();
 
-        assertEquals(List.of(ORIGINAL + " config --no-interpolate"), node.commands(),
-                "plan samo čita spojeni compose");
+        assertEquals(List.of(ORIGINAL + " config --no-interpolate",
+                "for p in /opt/app/html; do [ -f \"$p\" ] && echo \"$p\"; done; true"), node.commands(),
+                "plan samo čita spojeni compose i vrstu bind izvora");
         assertTrue(node.writes().isEmpty());
         assertEquals("app", p.service());
         assertEquals("app.test.local", p.domain());
@@ -277,6 +278,41 @@ class ConversionServiceTest {
 
     private static String value(EnvFile env, String key) {
         return env.entries().stream().filter(e -> key.equals(e.key())).map(e -> e.value()).findFirst().orElse(null);
+    }
+
+    /**
+     * Stvarni izlaz {@code docker compose config} za {@code ./Caddyfile:/etc/caddy/Caddyfile:ro} i direktorij s
+     * točkom u imenu: izvor je apsolutan, a datoteka bez nastavka ili direktorij s "nastavkom" ne može se
+     * prepoznati po imenu, pa plan pita node koji su izvori datoteke.
+     */
+    @Test
+    void bindSourceKindComesFromNodeNotFromName() {
+        merged = MERGED.replace("        bind: {}\nnetworks:", """
+                        bind: {}
+                      - bind:
+                          create_host_path: true
+                        read_only: true
+                        source: /opt/app/Caddyfile
+                        target: /etc/caddy/Caddyfile
+                        type: bind
+                      - bind:
+                          create_host_path: true
+                        source: /opt/app/conf.v2
+                        target: /etc/app
+                        type: bind
+                networks:""");
+        node.when(c -> c.contains("[ -f "), () -> new ExecResult(0, "/opt/app/Caddyfile\n", ""));
+
+        ConversionPlan p = plan();
+
+        assertTrue(p.volumeMoves().contains("bind:/opt/app/Caddyfile -> _data/web-3/Caddyfile"),
+                p.volumeMoves().toString());
+        assertTrue(p.volumeMoves().contains("bind:/opt/app/conf.v2 -> _data/web-4"), p.volumeMoves().toString());
+        assertTrue(p.volumeMoves().contains("bind:/opt/app/html -> _data/web-2"), p.volumeMoves().toString());
+        assertEquals(List.of("./_data/web:/var/lib/web", "./_data/web-2:/usr/share/nginx/html:ro",
+                "./_data/web-3/Caddyfile:/etc/caddy/Caddyfile:ro", "./_data/web-4:/etc/app"),
+                ComposeFile.parse(p.newCompose()).volumes("web"));
+        assertTrue(node.writes().isEmpty(), "plan samo čita");
     }
 
     @Test

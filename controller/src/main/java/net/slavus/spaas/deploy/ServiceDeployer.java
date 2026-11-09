@@ -74,15 +74,22 @@ public final class ServiceDeployer {
             }
         }
 
-        // 1. direktoriji
+        // 1. direktoriji: ./_data/<dir>; dublja putanja može biti bind datoteka (./_data/<dir>/<datoteka>), pa se
+        // stvara samo njezin roditelj, a ostatak po potrebi stvara docker
         List<String> dirs = new ArrayList<>();
         dirs.add(quote(dir));
         for (String c : cf.containers()) {
             for (String v : cf.volumes(c)) {
                 if (v.startsWith(DATA_PREFIX)) {
                     int colon = v.indexOf(':');
-                    String rel = colon < 0 ? v : v.substring(0, colon);
-                    String q = quote(dir + "/" + rel.substring(2));
+                    String rel = (colon < 0 ? v : v.substring(0, colon)).substring(2);
+                    while (rel.endsWith("/")) {
+                        rel = rel.substring(0, rel.length() - 1);
+                    }
+                    if (rel.indexOf('/', "_data/".length()) > 0) {
+                        rel = rel.substring(0, rel.lastIndexOf('/'));
+                    }
+                    String q = quote(dir + "/" + rel);
                     if (!dirs.contains(q)) {
                         dirs.add(q);
                     }

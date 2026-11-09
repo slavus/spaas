@@ -169,17 +169,17 @@ public class ConversionService {
                     + " najprije je ukloni odande");
         }
 
-        byte[] merged;
+        List<String> notes = new ArrayList<>();
+        Normalized n;
+        Set<String> fileSources;
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " config --no-interpolate", TIMEOUT);
             if (!r.ok()) {
                 throw violation("COMPOSE_CONFIG_FAILED", "docker compose config nije uspio: " + output(r));
             }
-            merged = r.stdout().getBytes(StandardCharsets.UTF_8);
+            n = normalize(r.stdout().getBytes(StandardCharsets.UTF_8), notes);
+            fileSources = fileSources(ex, n);
         }
-
-        List<String> notes = new ArrayList<>();
-        Normalized n = normalize(merged, notes);
         ImportResult imp;
         try {
             imp = ComposeImporter.importCompose(n.compose(), svc);
@@ -199,7 +199,7 @@ public class ConversionService {
         String exposedName = expose == null ? null : expose.container();
 
         Map<String, Object> root = readYaml(imp.compose());
-        List<String> moves = volumeMoves(root, n, notes);
+        List<String> moves = volumeMoves(root, n, fileSources, notes);
         setNetworks(root, exposedName);
         byte[] managed = writeYaml(root);
         List<String> originalPorts = exposedName == null ? List.of()
@@ -984,11 +984,33 @@ public class ConversionService {
     }
 
     /**
+     * Izvori bind mountova koji su na nodeu obične datoteke (samo čita). Uvoz to pogađa po imenu, što ne radi za
+     * datoteke bez nastavka ({@code ./Caddyfile}) ni za direktorije s točkom u imenu.
+     */
+    private static Set<String> fileSources(NodeExecutor ex, Normalized n) {
+        List<String> binds = n.sources().values().stream().flatMap(List::stream)
+                .filter(s -> s != null && s.startsWith("bind:")).map(s -> s.substring("bind:".length()))
+                .distinct().toList();
+        if (binds.isEmpty()) {
+            return Set.of();
+        }
+        String cmd = "for p in " + String.join(" ", binds.stream().map(b -> quote(b)).toList())
+                + "; do [ -f \"$p\" ] && echo \"$p\"; done; true";
+        ExecResult r = ex.exec(cmd, TIMEOUT);
+        if (!r.ok()) {
+            throw violation("BIND_CHECK_FAILED", "Provjera bind mountova na nodeu nije uspjela: " + output(r));
+        }
+        return Set.copyOf(r.stdout().lines().filter(binds::contains).toList());
+    }
+
+    /**
      * Premještanja podataka: kratki zapisi predani uvozu uspoređuju se s onima koje je uvoz prepisao (isti
-     * redoslijed). Isti izvor u više kontejnera dijeli jedan direktorij, kao i prije.
+     * redoslijed). Bind izvor je datoteka ili direktorij prema stanju na nodeu ({@code fileSources}). Isti izvor u
+     * više kontejnera dijeli jedan direktorij, kao i prije.
      */
     @SuppressWarnings("unchecked")
-    private static List<String> volumeMoves(Map<String, Object> root, Normalized n, List<String> notes) {
+    private static List<String> volumeMoves(Map<String, Object> root, Normalized n, Set<String> fileSources,
+            List<String> notes) {
         List<String> moves = new ArrayList<>();
         Map<String, String> dirBySource = new HashMap<>();
         Map<String, Object> services = (Map<String, Object>) root.get("services");
@@ -1004,11 +1026,25 @@ public class ConversionService {
                 if (converted.equals(before.get(i)) || src.get(i) == null || !converted.startsWith(DATA_PREFIX)) {
                     continue;
                 }
+                String rest = converted.substring(converted.indexOf(':'));
                 String dest = converted.substring(DATA_PREFIX.length(), converted.indexOf(':'));
+                if (src.get(i).startsWith("bind:")) {
+                    String path = src.get(i).substring("bind:".length());
+                    boolean file = fileSources.contains(path);
+                    String dir = dest.contains("/") ? dest.substring(0, dest.indexOf('/')) : dest;
+                    String actual = file ? dir + "/" + path.substring(path.lastIndexOf('/') + 1) : dir;
+                    if (!actual.equals(dest)) {
+                        dest = actual;
+                        after.set(i, DATA_PREFIX + dest + rest);
+                        changed = true;
+                        notes.add("Izvor " + path + " kontejnera " + c + " je na nodeu "
+                                + (file ? "datoteka" : "direktorij") + "; montira se " + DATA_PREFIX + dest + ".");
+                    }
+                }
                 if (!dest.contains("/")) {
                     String shared = dirBySource.putIfAbsent(src.get(i), dest);
                     if (shared != null) {
-                        after.set(i, DATA_PREFIX + shared + converted.substring(converted.indexOf(':')));
+                        after.set(i, DATA_PREFIX + shared + rest);
                         changed = true;
                         notes.add("Kontejner " + c + " dijeli " + src.get(i) + " s drugim kontejnerom: ./_data/"
                                 + shared + ".");
