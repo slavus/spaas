@@ -1,6 +1,7 @@
 package net.slavus.spaas.api;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -15,7 +16,28 @@ class ErrorMapperTest {
 
         assertEquals(500, r.getStatus());
         assertEquals(MediaType.APPLICATION_JSON_TYPE, r.getMediaType());
-        assertEquals(Map.of("error", "Greška na kontroleru: U repou nedostaje cluster.yml"), r.getEntity());
+        @SuppressWarnings("unchecked")
+        Map<String, String> body = (Map<String, String>) r.getEntity();
+        assertEquals("Greška na kontroleru: U repou nedostaje cluster.yml", body.get("error"));
+        assertTrue(body.get("errorId").matches("[0-9a-f]{1,10}"), body.toString());
+    }
+
+    @Test
+    void unexpectedExceptionIs500WithTypeMessageAndErrorId() {
+        Response r = new ErrorMapper().unexpected(new NullPointerException("spec.node() je null"));
+
+        assertEquals(500, r.getStatus());
+        @SuppressWarnings("unchecked")
+        Map<String, String> body = (Map<String, String>) r.getEntity();
+        assertEquals("Neočekivana greška na kontroleru (NullPointerException): spec.node() je null", body.get("error"));
+        assertTrue(body.get("errorId").matches("[0-9a-f]{1,10}"), body.toString());
+    }
+
+    @Test
+    void webApplicationExceptionKeepsItsOwnResponse() {
+        Response r = new ErrorMapper().unexpected(new jakarta.ws.rs.NotFoundException());
+
+        assertEquals(404, r.getStatus());
     }
 
     @Test

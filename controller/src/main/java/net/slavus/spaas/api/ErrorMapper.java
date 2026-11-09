@@ -1,8 +1,10 @@
 package net.slavus.spaas.api;
 
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
 import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
@@ -42,11 +44,29 @@ public class ErrorMapper {
         return json(Response.Status.NOT_FOUND.getStatusCode(), Map.of("error", e.getMessage()));
     }
 
-    /** Neočekivano stanje (repo, node, git): 500 s porukom umjesto generičke stranice greške. */
+    /** Neočekivano stanje (repo, node, git): 500 s porukom i oznakom u logu umjesto generičke stranice greške. */
     @ServerExceptionMapper
     public Response illegalState(IllegalStateException e) {
-        LOG.error("Greška na kontroleru", e);
-        return json(500, Map.of("error", "Greška na kontroleru: " + e.getMessage()));
+        return internal("Greška na kontroleru: " + e.getMessage(), e);
+    }
+
+    /**
+     * Sve ostalo što nije namjerni HTTP odgovor: 500 s vrstom i porukom iznimke te oznakom {@code errorId} koja je i
+     * u logu uz cijeli stack trace, da se greška iz GUI-ja može naći u logu.
+     */
+    @ServerExceptionMapper
+    public Response unexpected(Exception e) {
+        if (e instanceof WebApplicationException w) {
+            return w.getResponse();
+        }
+        return internal("Neočekivana greška na kontroleru (" + e.getClass().getSimpleName() + "): "
+                + String.valueOf(e.getMessage()), e);
+    }
+
+    private static Response internal(String message, Throwable e) {
+        String id = Long.toHexString(ThreadLocalRandom.current().nextLong() & 0xffffffffffL);
+        LOG.errorf(e, "[%s] %s", id, message);
+        return json(500, Map.of("error", message, "errorId", id));
     }
 
     private static Response json(int status, Object body) {
