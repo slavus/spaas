@@ -4,7 +4,8 @@
 
 **Goal:** Sve što odobreni mockup pokazuje na ekranima servisa radi s pravim podacima, osim nadogradnji i premještanja (plan 6). Plan pokriva:
 - postavke servisa (domena, izloženi kontejner, limiti) i brisanje servisa
-- predloške servisa i čarobnjak za novi servis do kraja (korak Pregled, redoslijed instalacije iz spec 7)
+- predloške servisa: ugrađeni su samo Garage (S3) i OpenLDAP, a ostali dolaze iz kataloga s interneta (Git repozitorij koji se s vremenom proširuje i nadograđuje). Nextcloud, OpenCloud i Gitea pripremljeni su kao nacrti kataloga i dovršavaju se na kraju (odluka korisnika)
+- čarobnjak za novi servis do kraja (korak Pregled, redoslijed instalacije iz spec 7)
 - detalj servisa: bannere za drift i backup, uloge, limite, isječak Caddy rute, stablo na disku, `app.yml`, „Samo commitaj“
 - `.env` karticu do kraja
 - popis servisa s filterima i stanjima
@@ -34,6 +35,10 @@
   - `vNew` i `TPL`
   - `vHistory`/`histList`
   - `vBackups`
+
+## Postupak (odluka korisnika)
+
+Lakši postupak: implementacija s testovima (TDD) za svaki zadatak. Zaseban review dobivaju samo rizični zadaci: brisanje (2), katalog s interneta (3b), webhook (10), vanjske rute i WG (11) i Caddyfile (12). Ostali zadaci (1, 3, 4–9) idu na jedan zajednički review po skupini, s jednim krugom ispravaka. E2E (13) i završni review cijelog plana ostaju.
 
 ## Global Constraints
 
@@ -149,6 +154,43 @@
   - `noLatestTags`
 - [ ] **Step 2–4:** RED, implementacija, GREEN.
 - [ ] **Step 5:** Commit: `feat: predlošci servisa`.
+
+### Task 3b: Katalog predložaka s interneta
+
+Odluka korisnika: predlošci dolaze iz kataloga koji se učitava s interneta i s vremenom proširuje i nadograđuje. Sjeme kataloga je `catalog/` u ovom repou; kasnije postaje zaseban javni Git repozitorij.
+
+**Files:**
+- Create:
+  - `controller/src/main/java/net/slavus/spaas/templates/{CatalogSource,CatalogService,CatalogIndex}.java`
+  - `src/routes/settings/catalog/+page.svelte`
+- Modify: `repo/ClusterConfig.java` (`catalogs`), `templates/TemplateStore.java` (izvori: ugrađeni → katalozi → `templates/` u repou klastera), `api/TemplateResource.java`
+- Test: `CatalogServiceTest`, `src/lib/catalog.test.ts`
+
+**Interfaces:**
+- **Izvori** su u `cluster.yml`: `catalogs: [{name, url, ref}]`.
+  - `url` je HTTPS Git repozitorij. `ref` je tag ili commit, nikad grana bez pina.
+  - Zadani izvor je javni spaas katalog. Dok se ne objavi, nema zadanog izvora.
+- **Dohvat:** JGit read-only clone ili fetch u stanje kontrolera (`<state>/catalogs/<name>`), samo HTTPS. Provjerava se `index.yml`:
+  - verzija formata
+  - unosi `{id, version, status: stable|draft, path, sha256}`
+  - sha256 svake datoteke predloška
+- **Instalacija predloška iz kataloga:** predložak se kopira (vendora) u repo klastera kao `templates/<id>/` u commitu s porukom `katalog <name>@<ref>: <id> <version>`. Git klastera ostaje izvor istine, a servis nikad ne ovisi o dostupnosti kataloga.
+- **Nadogradnja predloška:** „Osvježi katalog“ pokazuje nove verzije i diff `template.yml`/`compose.yml` prema verziji u repou. Primjena je novi commit uz potvrdu. Postojeće servise to ne dira; njih mijenja tok nadogradnje iz plana 6.
+- **`draft` predlošci** prikazuju se kao „u pripremi“ i ne mogu se instalirati bez izričitog „koristi nacrt“.
+- **Sigurnost:**
+  - svaki predložak iz kataloga prolazi istu strogu validaciju i `ComposeValidator` kao ugrađeni
+  - neispravan unos se odbija i prikazuje, ne preskače se tiho
+  - promjena `url`/`ref` je commit uz audit
+- **GUI, Postavke → Katalog:** izvori, „osvježi“, popis predložaka sa statusom i verzijom, diff nadogradnje.
+- [ ] **Step 1: Testovi:**
+  - `indexChecksumMismatchRejected`
+  - `vendoredTemplateIsCommittedAndPinned`
+  - `draftNotInstallableWithoutExplicitFlag`
+  - `updateShowsDiffAndRequiresConfirm`
+  - `invalidCatalogTemplateReportedNotSkipped`
+  - `onlyHttpsSources`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: katalog predložaka s interneta`.
 
 ### Task 4: Čarobnjak za novi servis do kraja
 
@@ -407,7 +449,7 @@ Odluka korisnika: Caddy koji već ima svoju konfiguraciju (preuzeti server; ruč
 **Files:** `controller/src/test/java/net/slavus/spaas/e2e/ServiceLifecycleE2EIT.java`
 
 - [ ] **Step 1: Test** na jednom dind edge nodeu (kao `SingleNodeE2EIT`):
-  1. predložak `uptime-kuma`: čarobnjak, instalacija po redu, HTTPS radi, prvi backup postoji
+  1. predložak `garage` (ugrađeni): čarobnjak, instalacija po redu, S3 endpoint radi kroz HTTPS, prvi backup postoji; predložak iz lokalnog test-kataloga (Git repo u testu) se vendora i instalira
   2. postavke: nova domena (stara ruta nestaje, nova radi) i limit memorije (u `docker inspect`)
   3. `.env` uvoz s duplikatom: pregled ga prikazuje
   4. brisanje uz namjerno srušen restic cilj: ništa nije obrisano; nakon popravka cilja brisanje uspije, `_data` je premješten, a završna snimka postoji
