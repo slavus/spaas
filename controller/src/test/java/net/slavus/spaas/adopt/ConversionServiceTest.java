@@ -336,6 +336,19 @@ class ConversionServiceTest {
     }
 
     @Test
+    void conversionFinishGeneratesResticPasswordOnlyIfMissing() throws Exception {
+        Job.Snapshot snap = runJob(plan());
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        JGitStore r = remote();
+        byte[] cipher = r.read("secrets/restic/app.age").orElseThrow();
+        assertEquals(43, crypto.decrypt(cipher, age.identity()).length);
+        assertTrue(r.log(1, null).get(0).paths().contains("secrets/restic/app.age"));
+        assertEquals("app: usklađen", r.log(1, null).get(0).message());
+        assertFalse(r.log(2, null).get(1).paths().contains("secrets/restic/app.age"));
+    }
+
+    @Test
     void successEndsManagedWithoutPorts() throws Exception {
         ConversionPlan p = plan();
         node.events().clear();

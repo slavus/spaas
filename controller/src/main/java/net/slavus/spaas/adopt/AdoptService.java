@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
@@ -41,6 +42,7 @@ public class AdoptService {
     private final NodeExecutors executors;
     private final Audit audit;
     private final AgeCrypto crypto;
+    private final BackupSecrets backupSecrets;
 
     @Inject
     public AdoptService(GitStore git, NodeExecutors executors, Audit audit) {
@@ -52,6 +54,7 @@ public class AdoptService {
         this.executors = executors;
         this.audit = audit;
         this.crypto = crypto;
+        this.backupSecrets = new BackupSecrets(git, crypto);
     }
 
     /**
@@ -135,6 +138,7 @@ public class AdoptService {
             if (ClusterState.load(git).services().containsKey(svc) || git.read(RepoPaths.appYml(svc)).isPresent()) {
                 throw violation("SERVICE_EXISTS", "Servis već postoji: " + svc + ". Odaberi drugo ime.");
             }
+            writes.putAll(backupSecrets.passwordWrites(svc));
             String c = CommitPush.run(git, git.head(), writes, Set.of(),
                     svc + ": preuzet s " + node + " (nije usklađen)", user);
             audit.record(user, AUDIT_ACTION, svc);

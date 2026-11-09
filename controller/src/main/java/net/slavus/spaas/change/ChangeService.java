@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.compose.Violation;
@@ -51,6 +52,7 @@ public class ChangeService {
     private final ServiceDeployer deployer;
     private final CaddyApplier caddy;
     private final ApplyState applyState;
+    private final BackupSecrets backupSecrets;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
@@ -62,6 +64,7 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState) {
         this.applyState = applyState;
+        this.backupSecrets = new BackupSecrets(git, crypto);
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -126,6 +129,9 @@ public class ChangeService {
         writes.put(RepoPaths.appYml(svc), appYml);
         if (state.envCipher(svc) == null || !env.changedKeys(oldEnv).isEmpty()) {
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(env.serialize(), recipients()));
+        }
+        if (r.create()) {
+            writes.putAll(backupSecrets.passwordWrites(svc));
         }
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);

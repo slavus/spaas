@@ -17,13 +17,21 @@ public record ClusterConfig(
         String defaultLanguage,
         String wgSubnet,
         int hostPortStart,
-        CaddyState caddy) {
+        CaddyState caddy,
+        BackupTarget backup) {
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
             String wgSubnet, int hostPortStart) {
         this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
-                defaultLanguage, wgSubnet, hostPortStart, null);
+                defaultLanguage, wgSubnet, hostPortStart, null, null);
+    }
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, null);
     }
 
     public ClusterConfig {
@@ -51,6 +59,29 @@ public record ClusterConfig(
             if (!ServiceName.isValid(dir)) {
                 throw new IllegalArgumentException("Neispravan direktorij spaas Caddyja: " + dir);
             }
+        }
+    }
+
+    /**
+     * Cilj backupa klastera ({@code backup} u cluster.yml). {@code type} je {@code s3}, {@code sftp} ili
+     * {@code rest} i mora odgovarati prefiksu {@code url}; {@code defaults} su zadana pravila čuvanja;
+     * {@code offsiteInCluster} je true kad je cilj u istom klasteru (GUI tada upozorava da nije offsite).
+     */
+    public record BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster) {
+
+        public static final ServiceSpec.Keep DEFAULT_KEEP = new ServiceSpec.Keep(3, 7, 4, 6);
+
+        public BackupTarget {
+            if (type == null && url != null) type = typeOf(url);
+            if (defaults == null) defaults = DEFAULT_KEEP;
+        }
+
+        /** Tip izveden iz prefiksa adrese ({@code s3:}, {@code sftp:}, {@code rest:}); null ako je nepoznat. */
+        public static String typeOf(String url) {
+            for (String t : List.of("s3", "sftp", "rest")) {
+                if (url.startsWith(t + ":")) return t;
+            }
+            return null;
         }
     }
 

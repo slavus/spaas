@@ -53,4 +53,21 @@ public final class RepoPaths {
     public static String caddyConfDir() {
         return "caddy/conf";
     }
+
+    /** Šifrirana lozinka restic repozitorija servisa. */
+    public static String resticPassword(String svc) {
+        ServiceName.validate(svc);
+        return "secrets/restic/" + svc + ".age";
+    }
+
+    /** Šifrirane vjerodajnice backup cilja koje se šalju na node. */
+    public static String nodeBackupCreds(String node) {
+        ServiceName.validate(node);
+        return "secrets/backup/" + node + ".age";
+    }
+
+    /** Šifrirane administratorske vjerodajnice backup cilja; nikad ne idu na node. */
+    public static String backupAdmin() {
+        return "secrets/backup-admin.age";
+    }
 }

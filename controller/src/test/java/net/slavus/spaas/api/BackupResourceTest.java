@@ -1,0 +1,159 @@
+package net.slavus.spaas.api;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.containsString;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import io.quarkus.test.common.WithTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+@QuarkusTest
+@WithTestResource(ApiTestResource.class)
+class BackupResourceTest {
+
+    static final String S3 = "s3:https://fsn1.your-objectstorage.com/bucket";
+
+    @Inject
+    GitStore git;
+
+    String token;
+
+    @BeforeEach
+    void login() {
+        token = given().contentType(ContentType.JSON)
+                .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
+                .post("/api/auth/login").then().statusCode(204)
+                .extract().cookie("spaas_session");
+    }
+
+    private RequestSpecification api() {
+        return given().cookie("spaas_session", token).contentType(ContentType.JSON);
+    }
+
+    @Test
+    void targetRoundTrip() {
+        Map<String, Object> body = Map.of("type", "s3", "url", S3, "offsiteInCluster", true,
+                "defaults", Map.of("local", 2, "daily", 5, "weekly", 3, "monthly", 1));
+        String commit = api().body(body).put("/api/backup/target").then().statusCode(200).extract().path("commit");
+
+        assertEquals(commit, git.head());
+        assertEquals("backup: cilj", git.log(1, null).get(0).message());
+        api().get("/api/backup/target").then().statusCode(200)
+                .body("type", equalTo("s3"))
+                .body("url", equalTo(S3))
+                .body("offsiteInCluster", equalTo(true))
+                .body("defaults.local", equalTo(2))
+                .body("defaults.monthly", equalTo(1));
+        // ostali ključevi cluster.yml ostaju
+        ClusterConfig c = ClusterState.load(git).cluster();
+        assertEquals("test", c.name());
+        assertEquals("edge", c.edgeNode());
+        assertEquals(S3, c.backup().url());
+
+        // tip se izvodi iz prefiksa, zadana pravila čuvanja se dopunjuju
+        api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas")).put("/api/backup/target")
+                .then().statusCode(200);
+        api().get("/api/backup/target").then().statusCode(200)
+                .body("type", equalTo("sftp"))
+                .body("offsiteInCluster", equalTo(false))
+                .body("defaults.local", equalTo(3))
+                .body("defaults.daily", equalTo(7))
+                .body("defaults.weekly", equalTo(4))
+                .body("defaults.monthly", equalTo(6));
+        api().body(Map.of("type", "rest", "url", "rest:https://backup.example.hr/")).put("/api/backup/target")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void invalidTargetIs422AndNothingCommitted() {
+        String head = git.head();
+        api().body(Map.of("url", "https://example.com/bucket")).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
+        api().body(Map.of("type", "rest", "url", S3)).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
+        api().body(Map.of("url", "")).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
+        for (String url : new String[] {"rest:https://user:pw@backup.example.hr/", "sftp:u123:pw@host:/spaas",
+                "s3:https://AKIA:secret@host/bucket"}) {
+            api().body(Map.of("url", url)).put("/api/backup/target")
+                    .then().statusCode(422)
+                    .body("violations[0].code", equalTo("BACKUP_TARGET_CREDENTIALS_IN_URL"));
+        }
+        assertEquals(head, git.head());
+        // korisnik bez lozinke je dopušten
+        api().body(Map.of("url", "rest:https://user@backup.example.hr/")).put("/api/backup/target")
+                .then().statusCode(200);
+        assertNotEquals(head, git.head());
+    }
+
+    @Test
+    void credentialsNeverReturned() {
+        String nodeSecret = "tajna-vrijednost-node-123";
+        String adminSecret = "tajna-vrijednost-admin-456";
+
+        String nodeBody = api().body(Map.of("env", Map.of("AWS_ACCESS_KEY_ID", "AKIAEXAMPLE",
+                        "AWS_SECRET_ACCESS_KEY", nodeSecret)))
+                .put("/api/nodes/edge/backup-credentials")
+                .then().statusCode(200)
+                .body("keys", containsInAnyOrder("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"))
+                .extract().asString();
+        String adminBody = api().body(Map.of("env", Map.of("RESTIC_ADMIN_TOKEN", adminSecret)))
+                .put("/api/backup/admin-credentials")
+                .then().statusCode(200).body("keys", containsInAnyOrder("RESTIC_ADMIN_TOKEN"))
+                .extract().asString();
+        String nodeGet = api().get("/api/nodes/edge/backup-credentials").then().statusCode(200)
+                .body("keys", containsInAnyOrder("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"))
+                .extract().asString();
+        String adminGet = api().get("/api/backup/admin-credentials").then().statusCode(200)
+                .extract().asString();
+
+        for (String s : new String[] {nodeBody, adminBody, nodeGet, adminGet}) {
+            assertFalse(s.contains(nodeSecret) || s.contains(adminSecret) || s.contains("AKIAEXAMPLE"), s);
+        }
+        // u gitu su samo šifrirane datoteke
+        for (String path : new String[] {"secrets/backup/edge.age", "secrets/backup-admin.age"}) {
+            String raw = new String(git.read(path).orElseThrow(), StandardCharsets.ISO_8859_1);
+            assertTrue(raw.startsWith("age-encryption.org"), path);
+            assertFalse(raw.contains(nodeSecret) || raw.contains(adminSecret) || raw.contains("AKIAEXAMPLE"), path);
+        }
+        assertEquals("backup: administratorske vjerodajnice", git.log(1, null).get(0).message());
+        // admin vjerodajnice nisu zapisane u datoteku noda
+        assertTrue(git.read("secrets/backup/admin.age").isEmpty());
+    }
+
+    @Test
+    void invalidCredentialsAre422AndUnknownNodeIs404() {
+        api().body(Map.of("env", Map.of("lower_case", "x"))).put("/api/nodes/edge/backup-credentials")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_CREDENTIALS_INVALID"))
+                .body("violations[0].message", not(containsString("x\n")));
+        api().body(Map.of("env", Map.of("KEY_A", "a\nb"))).put("/api/backup/admin-credentials")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_CREDENTIALS_INVALID"));
+        api().body(Map.of("env", Map.of("KEY_A", "x"))).put("/api/nodes/nema/backup-credentials")
+                .then().statusCode(404);
+    }
+
+    @Test
+    void requiresLogin() {
+        given().get("/api/backup/target").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").put("/api/backup/target").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").put("/api/nodes/edge/backup-credentials").then()
+                .statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").put("/api/backup/admin-credentials").then().statusCode(401);
+    }
+}

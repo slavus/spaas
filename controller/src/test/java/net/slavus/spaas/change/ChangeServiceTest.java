@@ -159,6 +159,23 @@ class ChangeServiceTest {
     }
 
     @Test
+    void newServiceGetsResticPasswordInSameCommitAndEditKeepsIt() {
+        ChangeRequest create = new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), spec(), env("a"),
+                "n8n: nov", false, store.head(), "ana", true);
+        ChangeResult r = service(store).save(create);
+
+        JGitStore remote = remote();
+        assertEquals(r.commit(), remote.head());
+        byte[] cipher = remote.read("secrets/restic/n8n.age").orElseThrow();
+        assertEquals(43, crypto.decrypt(cipher, age.identity()).length);
+        assertTrue(remote.log(1, null).get(0).paths().contains("secrets/restic/n8n.age"));
+
+        // izmjena (create=false) ne dira lozinku
+        service(store).save(request(COMPOSE, env("b"), false, store.head()));
+        assertArrayEquals(cipher, remote().read("secrets/restic/n8n.age").orElseThrow());
+    }
+
+    @Test
     void savesCommitsPushesAndApplies() {
         ChangeResult r = service(store).save(request(COMPOSE, env("tajna-1"), true, store.head()));
 

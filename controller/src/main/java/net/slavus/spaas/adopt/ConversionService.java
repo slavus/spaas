@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
+import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ApplyState;
@@ -94,6 +95,7 @@ public class ConversionService {
     private final JobService jobs;
     private final ApplyState applyState;
     private final AgeCrypto crypto;
+    private final BackupSecrets backupSecrets;
     private final Supplier<String> identity;
     private final ServiceDeployer deployer;
     private final CaddyApplier caddy;
@@ -119,6 +121,7 @@ public class ConversionService {
         this.jobs = jobs;
         this.applyState = applyState;
         this.crypto = crypto;
+        this.backupSecrets = new BackupSecrets(git, crypto);
         this.identity = identity;
         this.deployer = deployer;
         this.caddy = caddy;
@@ -938,6 +941,7 @@ public class ConversionService {
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(managedSpec));
                     writes.put(RepoPaths.composeYml(svc), p.newCompose());
                     writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                    writes.putAll(backupSecrets.passwordWrites(svc));
                     return CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
                 });
                 s.ok(commit);

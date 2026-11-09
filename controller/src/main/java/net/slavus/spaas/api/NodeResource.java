@@ -4,6 +4,7 @@ import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -21,6 +22,7 @@ import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.api.dto.ProbeRequest;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.backup.BackupTargetService;
 
 @Path("/api/nodes")
 @Produces(MediaType.APPLICATION_JSON)
@@ -32,6 +34,9 @@ public class NodeResource {
 
     @Inject
     HostKeyProber prober;
+
+    @Inject
+    BackupTargetService backup;
 
     @GET
     public List<NodeSummary> list() {
@@ -79,5 +84,21 @@ public class NodeResource {
     @Path("/{name}/discovery")
     public DiscoveryReport discovery(@PathParam("name") String name) {
         return nodes.discover(name);
+    }
+
+    /** Samo imena ključeva vjerodajnica backup cilja za node; vrijednosti se nikad ne vraćaju. */
+    @GET
+    @Path("/{name}/backup-credentials")
+    public Map<String, List<String>> nodeCredentials(@PathParam("name") String name) {
+        return Map.of("keys", backup.nodeCredentialKeys(name));
+    }
+
+    @PUT
+    @Path("/{name}/backup-credentials")
+    public Map<String, Object> putNodeCredentials(@PathParam("name") String name, BackupResource.CredentialsRequest req,
+            @Context ContainerRequestContext ctx) {
+        String commit = backup.putNodeCredentials(name, req == null ? null : req.env(),
+                String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY)));
+        return Map.of("commit", commit, "keys", backup.nodeCredentialKeys(name));
     }
 }

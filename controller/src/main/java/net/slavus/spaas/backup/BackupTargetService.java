@@ -1,0 +1,147 @@
+package net.slavus.spaas.backup;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.CommitPush;
+import net.slavus.spaas.change.Recipients;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+/** Cilj backupa u {@code cluster.yml} i šifrirane vjerodajnice cilja (po nodeu i administratorske). */
+@ApplicationScoped
+public class BackupTargetService {
+
+    static final String AUDIT_TARGET = "backup cilj promijenjen";
+    static final String AUDIT_CREDENTIALS = "backup vjerodajnice promijenjene";
+    /** {@code user:lozinka@} u adresi, uz neobavezni {@code scheme://}. */
+    private static final Pattern CREDENTIALS_IN_URL = Pattern.compile("^(?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/@]*:[^/@]*@");
+
+    private final GitStore git;
+    private final Audit audit;
+    private final BackupSecrets secrets;
+    private final Supplier<String> identity;
+
+    @Inject
+    public BackupTargetService(GitStore git, Audit audit, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, audit, new BackupSecrets(git, new JaggedAgeCrypto()),
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")));
+    }
+
+    public BackupTargetService(GitStore git, Audit audit, BackupSecrets secrets, Supplier<String> identity) {
+        this.git = git;
+        this.audit = audit;
+        this.secrets = secrets;
+        this.identity = identity;
+    }
+
+    /** Postavljeni cilj ili null. */
+    public BackupTarget target() {
+        return ClusterState.load(git).cluster().backup();
+    }
+
+    /** @return hash commita */
+    public String putTarget(BackupTarget requested, String author) {
+        BackupTarget t = validate(requested);
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+            root.set("backup", RepoYaml.read(RepoYaml.write(t), ObjectNode.class));
+            String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), RepoYaml.write(root)),
+                    Set.of(), "backup: cilj", author);
+            audit.record(author, AUDIT_TARGET, t.type());
+            return commit;
+        });
+    }
+
+    /** @return hash commita */
+    public String putNodeCredentials(String node, Map<String, String> env, String author) {
+        ServiceName.validate(node);
+        return putCredentials(RepoPaths.nodeBackupCreds(node), env, "backup: vjerodajnice noda " + node, author, node,
+                true);
+    }
+
+    /** @return hash commita */
+    public String putAdminCredentials(Map<String, String> env, String author) {
+        return putCredentials(RepoPaths.backupAdmin(), env, "backup: administratorske vjerodajnice", author,
+                "admin", false);
+    }
+
+    public List<String> nodeCredentialKeys(String node) {
+        ServiceName.validate(node);
+        return keys(RepoPaths.nodeBackupCreds(node));
+    }
+
+    public List<String> adminCredentialKeys() {
+        return keys(RepoPaths.backupAdmin());
+    }
+
+    private List<String> keys(String path) {
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            return secrets.keyNames(path, identity.get());
+        });
+    }
+
+    private String putCredentials(String path, Map<String, String> env, String message, String author, String object,
+            boolean mustBeNode) {
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            if (mustBeNode && !ClusterState.load(git).nodes().containsKey(object)) {
+                throw new jakarta.ws.rs.NotFoundException();
+            }
+            byte[] cipher = secrets.encryptEnv(env, Recipients.read(git));
+            String commit = CommitPush.run(git, git.head(), Map.of(path, cipher), Set.of(), message, author);
+            audit.record(author, AUDIT_CREDENTIALS, object);
+            return commit;
+        });
+    }
+
+    /** Normalizirani cilj: tip iz prefiksa adrese, zadana pravila čuvanja. */
+    static BackupTarget validate(BackupTarget t) {
+        if (t == null || t.url() == null || t.url().isBlank()) {
+            throw violation("BACKUP_TARGET_INVALID", "Nedostaje adresa cilja backupa");
+        }
+        String url = t.url().strip();
+        String type = BackupTarget.typeOf(url);
+        if (type == null) {
+            throw violation("BACKUP_TARGET_INVALID",
+                    "Adresa cilja mora počinjati sa s3:, sftp: ili rest: (npr. s3:https://host/bucket)");
+        }
+        if (t.type() != null && !t.type().equals(type)) {
+            throw violation("BACKUP_TARGET_INVALID",
+                    "Tip cilja (" + t.type() + ") ne odgovara prefiksu adrese (" + type + ":)");
+        }
+        if (CREDENTIALS_IN_URL.matcher(url.substring(type.length() + 1)).find()) {
+            throw violation("BACKUP_TARGET_CREDENTIALS_IN_URL",
+                    "Adresa cilja ne smije sadržavati lozinku (korisnik:lozinka@). Vjerodajnice se spremaju zasebno.");
+        }
+        ServiceSpec.Keep k = t.defaults();
+        if (k != null && (k.local() < 1 || k.daily() < 0 || k.weekly() < 0 || k.monthly() < 0)) {
+            throw violation("BACKUP_TARGET_INVALID", "Pravila čuvanja moraju biti nenegativna, a lokalnih najmanje 1");
+        }
+        return new BackupTarget(type, url, k, t.offsiteInCluster());
+    }
+
+    private static ValidationException violation(String code, String message) {
+        return new ValidationException(List.of(new Violation(code, null, message)));
+    }
+}
