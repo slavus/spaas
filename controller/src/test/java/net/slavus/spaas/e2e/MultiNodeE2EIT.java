@@ -356,7 +356,8 @@ class MultiNodeE2EIT {
     /** NodeService ima injekciju kroz polja (CDI); ovdje se polja postavljaju izravno. */
     private static NodeService nodeService(Audit audit) throws ReflectiveOperationException {
         NodeService s = new NodeService();
-        Map<String, Object> fields = Map.of("git", git, "executors", executors, "audit", audit, "wireguard", wg);
+        Map<String, Object> fields = Map.of("git", git, "executors", executors, "audit", audit, "wireguard", wg,
+                "nodeOps", new net.slavus.spaas.node.NodeOps(), "removedListeners", java.util.List.of());
         for (var e : fields.entrySet()) {
             var f = NodeService.class.getDeclaredField(e.getKey());
             f.setAccessible(true);

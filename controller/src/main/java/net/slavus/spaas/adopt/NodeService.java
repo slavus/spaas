@@ -73,7 +73,8 @@ public class NodeService {
 
     /** Stanje kontrolera po nodeu koje uklanjanje briše (ojačavanje, profil, ažuriranja OS-a, keševi). */
     @Inject
-    jakarta.enterprise.inject.Instance<NodeRemoved> removedListeners;
+    @io.quarkus.arc.All
+    List<NodeRemoved> removedListeners;
 
     private volatile MemoryCache memory;
 
