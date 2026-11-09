@@ -28,6 +28,14 @@ public final class ComposeValidator {
     }
 
     /** True ako izvorni dio bind mounta ({@code izvor:cilj}) ima segment {@code ..}. */
+    /**
+     * Jedina dopuštena putanja hosta: vremenska zona samo za čitanje ({@code /etc/localtime} ili
+     * {@code /etc/timezone}, {@code <izvor>:<odredište>:ro}).
+     */
+    public static boolean isAllowedHostBind(String volume) {
+        return volume.matches("^/etc/(localtime|timezone):/[^:]+:ro$");
+    }
+
     public static boolean hasDotDot(String volume) {
         int colon = volume.indexOf(':');
         String source = colon < 0 ? volume : volume.substring(0, colon);
@@ -78,7 +86,7 @@ public final class ComposeValidator {
                 if (v.startsWith(DATA_PREFIX) && hasDotDot(v)) {
                     out.add(new Violation("VOLUME_TRAVERSAL", name,
                             "Volumen ne smije sadržavati '..' (izlazak iz ./_data/): " + v));
-                } else if (!v.startsWith(DATA_PREFIX) || !v.contains(":")) {
+                } else if ((!v.startsWith(DATA_PREFIX) || !v.contains(":")) && !isAllowedHostBind(v)) {
                     out.add(new Violation("VOLUME_NOT_UNDER_DATA", name,
                             "Volumen mora biti bind mount pod ./_data/: " + v));
                 }

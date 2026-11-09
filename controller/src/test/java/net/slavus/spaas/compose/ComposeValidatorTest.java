@@ -76,6 +76,19 @@ class ComposeValidatorTest {
     }
 
     @Test
+    void readOnlyTimezoneBindsAreAllowed() {
+        String base = VALID.replace("./_data/db:", "/etc/localtime:");
+        assertEquals(List.of("VOLUME_NOT_UNDER_DATA"), codes(base), "bez :ro nije dopušteno");
+        String ro = VALID.replace("\"./_data/db:/var/lib/postgresql/data\"",
+                "\"./_data/db:/var/lib/postgresql/data\", \"/etc/localtime:/etc/localtime:ro\","
+                        + " \"/etc/timezone:/etc/timezone:ro\"");
+        assertTrue(ro.contains("/etc/timezone"), "VALID se promijenio: " + ro);
+        assertEquals(List.of(), codes(ro));
+        assertEquals(List.of("VOLUME_NOT_UNDER_DATA"), codes(ro.replace("/etc/timezone:/etc/timezone:ro",
+                "/etc/passwd:/etc/passwd:ro")));
+    }
+
+    @Test
     void publicPort() {
         String withPort = VALID.replace("  db:\n", "  db:\n    ports: [\"5432:5432\"]\n");
         assertEquals(List.of("PUBLIC_PORT"), codes(withPort));

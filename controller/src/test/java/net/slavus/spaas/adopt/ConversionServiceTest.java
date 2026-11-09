@@ -593,6 +593,48 @@ class ConversionServiceTest {
     }
 
     @Test
+    void readOnlyTimezoneBindsStayUnchangedWithoutCopy() {
+        merged = MERGED.replace("        bind: {}\nnetworks:", """
+                        bind: {}
+                      - type: bind
+                        source: /etc/localtime
+                        target: /etc/localtime
+                        read_only: true
+                      - type: bind
+                        source: /etc/timezone
+                        target: /etc/timezone
+                        read_only: true
+                networks:""");
+
+        ConversionPlan p = plan();
+
+        List<String> vols = ComposeFile.parse(p.newCompose()).volumes("web");
+        assertTrue(vols.contains("/etc/localtime:/etc/localtime:ro") && vols.contains("/etc/timezone:/etc/timezone:ro"),
+                vols.toString());
+        assertTrue(p.volumeMoves().stream().noneMatch(m -> m.contains("/etc/")), p.volumeMoves().toString());
+        node.events().clear();
+
+        assertEquals(Job.OK, runJob(p).status());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("/etc/localtime") || c.contains("/etc/timezone")),
+                "bez kopije i sigurnosne kopije: " + node.commands());
+    }
+
+    @Test
+    void writableTimezoneBindIsStillRefused() {
+        merged = MERGED.replace("        bind: {}\nnetworks:", """
+                        bind: {}
+                      - type: bind
+                        source: /etc/localtime
+                        target: /etc/localtime
+                networks:""");
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals("HOST_PATH_MOUNT", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("/etc/localtime"), e.getMessage());
+    }
+
+    @Test
     void ordinaryBindsAreNotHostSystemPaths() {
         for (String ok : List.of("/opt/etc/x", "/srv/proc", "/etcetera", "/home/u/sys")) {
             assertFalse(ConversionService.isHostSystemPath(ok), ok);

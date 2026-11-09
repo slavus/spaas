@@ -37,6 +37,7 @@ import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeImporter;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.ImportResult;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ComposeCmd;
@@ -196,7 +197,10 @@ public class ConversionService {
         } catch (RuntimeException e) {
             throw violation("COMPOSE_INVALID", "Spojeni compose nije moguće uvesti: " + e.getMessage());
         }
-        notes.addAll(imp.notes());
+        // vremenska zona samo za čitanje ostaje nepromijenjena (volumeMoves), pa uvozna napomena o prepisivanju ne vrijedi
+        notes.addAll(imp.notes().stream()
+                .filter(note -> !note.matches("^Volumen /etc/(localtime|timezone):/[^: ]+:ro kontejnera .*"))
+                .toList());
 
         String exposed = exposeContainer == null || exposeContainer.isBlank() ? imp.exposedContainer()
                 : exposeContainer.strip();
@@ -1199,11 +1203,22 @@ public class ConversionService {
      */
     private static void refuseHostSystemMounts(Normalized n) {
         List<Violation> found = new ArrayList<>();
-        n.sources().forEach((c, list) -> list.stream()
-                .filter(s -> s != null && s.startsWith("bind:") && isHostSystemPath(s.substring("bind:".length())))
-                .distinct()
-                .forEach(s -> found.add(new Violation("HOST_PATH_MOUNT", c, "Kontejner " + c + " montira sistemsku"
-                        + " putanju noda " + s.substring("bind:".length()) + "; takav servis se ne usklađuje"))));
+        n.sources().forEach((c, list) -> {
+            List<String> shortVols = n.volumes().getOrDefault(c, List.of());
+            Set<String> reported = new HashSet<>();
+            for (int i = 0; i < list.size(); i++) {
+                String s = list.get(i);
+                if (s == null || !s.startsWith("bind:")) continue;
+                String path = s.substring("bind:".length());
+                // vremenska zona samo za čitanje ostaje kakva jest (bez kopije)
+                if (i < shortVols.size() && ComposeValidator.isAllowedHostBind(shortVols.get(i))) continue;
+                if (isHostSystemPath(path) && reported.add(path)) {
+                    found.add(new Violation("HOST_PATH_MOUNT", c, "Kontejner " + c + " montira sistemsku putanju"
+                            + " noda " + path + "; takav servis se ne usklađuje (dopušteni su samo /etc/localtime i"
+                            + " /etc/timezone samo za čitanje, :ro)"));
+                }
+            }
+        });
         if (!found.isEmpty()) {
             throw new ValidationException(found);
         }
@@ -1337,6 +1352,14 @@ public class ConversionService {
             boolean changed = false;
             for (int i = 0; i < before.size() && i < after.size(); i++) {
                 String converted = after.get(i);
+                if (ComposeValidator.isAllowedHostBind(before.get(i))) {
+                    // vremenska zona samo za čitanje: isti zapis, bez kopije i sigurnosne kopije
+                    if (!converted.equals(before.get(i))) {
+                        after.set(i, before.get(i));
+                        changed = true;
+                    }
+                    continue;
+                }
                 if (converted.equals(before.get(i)) || src.get(i) == null || !converted.startsWith(DATA_PREFIX)) {
                     continue;
                 }
