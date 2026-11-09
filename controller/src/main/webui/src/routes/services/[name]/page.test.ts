@@ -62,6 +62,46 @@ describe('servis nakon 409', () => {
 	});
 });
 
+describe('preuzet servis', () => {
+	it('restart traži potvrdu prije naredbe', async () => {
+		const calls: Call[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init: RequestInit) => {
+				const method = init?.method ?? 'GET';
+				calls.push({ method, url });
+				let body: unknown = {};
+				if (url === '/api/services/demo') {
+					body = {
+						...DETAIL,
+						spec: {
+							name: 'demo',
+							node: 'edge',
+							adoption: {
+								state: 'unmanaged',
+								sourceDir: '/opt/demo',
+								project: 'demo_src',
+								composeFiles: ['compose.yml'],
+								originalPorts: []
+							}
+						},
+						sources: {}
+					};
+				} else if (url === '/api/services') body = [];
+				else if (url.endsWith('/actions/restart')) body = { ok: true, output: '' };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('preuzet.restart') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('preuzet.restartPotvrda', { ime: 'demo' }));
+		const restarts = () => calls.filter((c) => c.url.endsWith('/actions/restart'));
+		expect(restarts()).toHaveLength(0);
+		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.restartDa') }));
+		await waitFor(() => expect(restarts()).toHaveLength(1));
+	});
+});
+
 describe('preuzet servis u usklađivanju', () => {
 	it('bez posla nudi vraćanje tek nakon potvrde', async () => {
 		const calls: Call[] = [];
@@ -96,6 +136,9 @@ describe('preuzet servis u usklađivanju', () => {
 		expect(await screen.findByText(t('preuzet.uTijeku'))).toBeInTheDocument();
 		expect(screen.getByRole('tab', { name: t('preuzet.karticaIzvorne') })).toBeInTheDocument();
 		expect(screen.queryByRole('tab', { name: t('servis.karticaCompose') })).toBeNull();
+		for (const label of ['preuzet.restart', 'preuzet.zaustavi', 'preuzet.pokreni', 'preuzet.uskladi']) {
+			expect(screen.queryByRole('button', { name: t(label) })).toBeNull();
+		}
 
 		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.vrati') }));
 		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('preuzet.vratiPotvrda', { ime: 'demo' }));

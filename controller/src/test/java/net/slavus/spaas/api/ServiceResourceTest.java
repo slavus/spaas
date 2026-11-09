@@ -175,6 +175,22 @@ class ServiceResourceTest {
     }
 
     @Test
+    void actionOnConvertingServiceIs422WithoutNodeCommand() throws Exception {
+        RecordingExecutor node = new RecordingExecutor();
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(node);
+        git.commit(Map.of("services/usklad/app.yml", """
+                name: usklad
+                node: edge
+                adoption: {state: converting, sourceDir: /apps/usklad, project: usklad_src, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "usklad", "test");
+        git.push();
+
+        api().post("/api/services/usklad/actions/start").then().statusCode(422)
+                .body("violations[0].code", equalTo("SERVICE_CONVERTING"));
+        assertEquals(List.of(), node.commands());
+    }
+
+    @Test
     void secretsNeverReturned() throws Exception {
         api().contentType(ContentType.JSON).body(body("sec-app", "sec.test.local", head()))
                 .put("/api/services/sec-app").then().statusCode(200);

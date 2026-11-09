@@ -3,7 +3,10 @@ package net.slavus.spaas.deploy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Duration;
+import java.util.List;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.node.ExecResult;
@@ -61,15 +64,23 @@ public class ServiceActions {
         }
     }
 
+    /**
+     * @throws ValidationException SERVICE_CONVERTING: usklađivanje seli podatke i mijenja projekt, pa restart,
+     *     stop ili start izvornog projekta u tom trenutku nije dopušten
+     */
     private Result action(String svc, String verb) {
         Target t = target(svc);
+        if (t.converting()) {
+            throw new ValidationException(List.of(new Violation("SERVICE_CONVERTING", null,
+                    "Servis se upravo usklađuje; akcije nisu dostupne.")));
+        }
         try (NodeExecutor ex = executors.forNode(t.node())) {
             ExecResult r = ex.exec(t.prefix() + " " + verb, ACTION_TIMEOUT);
             return new Result(r.ok(), output(r));
         }
     }
 
-    private record Target(String node, String prefix) {}
+    private record Target(String node, String prefix, boolean converting) {}
 
     private Target target(String svc) {
         ClusterState state = ClusterState.load(git);
@@ -81,7 +92,9 @@ public class ServiceActions {
         if (node == null) {
             throw new IllegalStateException("Node ne postoji u nodes/: " + spec.node());
         }
-        return new Target(spec.node(), ComposeCmd.forService(node.basePath(), spec));
+        boolean converting = spec.adoption() != null
+                && spec.adoption().state() == ServiceSpec.Adoption.State.CONVERTING;
+        return new Target(spec.node(), ComposeCmd.forService(node.basePath(), spec), converting);
     }
 
     private static String output(ExecResult r) {

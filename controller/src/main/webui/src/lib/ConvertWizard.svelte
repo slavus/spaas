@@ -84,24 +84,24 @@
 		<div class="field">
 			<label for="cv-sub">{t('preuzet.poddomena')}<small>{t('preuzet.poddomenaOpis')}</small></label>
 			<div class="inl">
-				<input id="cv-sub" type="text" autocomplete="off" bind:value={subdomain} />
+				<input id="cv-sub" type="text" autocomplete="off" disabled={busy} bind:value={subdomain} />
 				<span>.{baseDomain}</span>
 			</div>
 		</div>
 		<div class="field">
 			<label for="cv-ctr">{t('preuzet.kontejner')}<small>{t('preuzet.kontejnerOpis')}</small></label>
 			{#if containers.length > 0}
-				<select id="cv-ctr" bind:value={container}>
+				<select id="cv-ctr" disabled={busy} bind:value={container}>
 					<option value="">{t('preuzet.kontejnerAuto')}</option>
 					{#each containers as c (c)}<option value={c}>{c}</option>{/each}
 				</select>
 			{:else}
-				<input id="cv-ctr" type="text" autocomplete="off" bind:value={container} />
+				<input id="cv-ctr" type="text" autocomplete="off" disabled={busy} bind:value={container} />
 			{/if}
 		</div>
 		<div class="field">
 			<label for="cv-port">{t('preuzet.port')}</label>
-			<input id="cv-port" type="number" min="1" max="65535" bind:value={port} />
+			<input id="cv-port" type="number" min="1" max="65535" disabled={busy} bind:value={port} />
 		</div>
 	</div>
 	<div class="btns">

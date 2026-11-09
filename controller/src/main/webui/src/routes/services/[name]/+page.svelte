@@ -58,6 +58,7 @@
 	let actionResult = $state<ActionResult | null>(null);
 	let actionError = $state<string | null>(null);
 	let confirmStop = $state(false);
+	let confirmRestart = $state(false);
 	let wizard = $state(false);
 	/** posao usklađivanja koji još radi (poznat samo ako je pokrenut iz ove kartice preglednika) */
 	let convertJob = $state<string | null>(null);
@@ -237,20 +238,19 @@
 					</dl>
 					<div class="side">
 						<p class="mu desc">{t('preuzet.opis')}</p>
-						<div class="btns">
-							<Btn disabled={actionBusy} onclick={() => runAction('restart', t('preuzet.restart'))}
-								>{t('preuzet.restart')}</Btn
-							>
-							<Btn variant="danger" disabled={actionBusy} onclick={() => (confirmStop = true)}
-								>{t('preuzet.zaustavi')}</Btn
-							>
-							<Btn disabled={actionBusy} onclick={() => runAction('start', t('preuzet.pokreni'))}
-								>{t('preuzet.pokreni')}</Btn
-							>
-							{#if adoption.state === 'unmanaged'}
+						<!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; i kontroler ih odbija -->
+						{#if adoption.state === 'unmanaged'}
+							<div class="btns">
+								<Btn disabled={actionBusy} onclick={() => (confirmRestart = true)}>{t('preuzet.restart')}</Btn>
+								<Btn variant="danger" disabled={actionBusy} onclick={() => (confirmStop = true)}
+									>{t('preuzet.zaustavi')}</Btn
+								>
+								<Btn disabled={actionBusy} onclick={() => runAction('start', t('preuzet.pokreni'))}
+									>{t('preuzet.pokreni')}</Btn
+								>
 								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
-							{/if}
-						</div>
+							</div>
+						{/if}
 						{#if actionBusy}
 							<p class="mu">{t('preuzet.radim')}</p>
 						{:else if actionError}
@@ -420,6 +420,17 @@
 		{/if}
 	</Tabs>
 {/if}
+
+<Confirm
+	open={confirmRestart}
+	message={t('preuzet.restartPotvrda', { ime: name })}
+	confirmLabel={t('preuzet.restartDa')}
+	onconfirm={() => {
+		confirmRestart = false;
+		runAction('restart', t('preuzet.restart'));
+	}}
+	oncancel={() => (confirmRestart = false)}
+/>
 
 <Confirm
 	open={confirmStop}

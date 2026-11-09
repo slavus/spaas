@@ -69,6 +69,22 @@ class ServiceActionsTest {
     }
 
     @Test
+    void actionsOnConvertingServiceAreRejectedWithoutNodeCommand() {
+        files.put("services/conv/app.yml", RepoYaml.write(new ServiceSpec("conv", "edge", null, null, null, null,
+                null, null, new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/opt/conv", "conv_src",
+                        List.of("compose.yml"), List.of()))));
+
+        for (Runnable action : List.<Runnable>of(() -> actions.restart("conv"), () -> actions.stop("conv"),
+                () -> actions.start("conv"))) {
+            net.slavus.spaas.change.ValidationException e =
+                    assertThrows(net.slavus.spaas.change.ValidationException.class, action::run);
+            assertEquals("SERVICE_CONVERTING", e.violations().get(0).code());
+            assertEquals("Servis se upravo usklađuje; akcije nisu dostupne.", e.violations().get(0).message());
+        }
+        assertEquals(List.of(), node.commands());
+    }
+
+    @Test
     void adoptedArgumentsAreQuoted() {
         String cmd = ComposeCmd.forAdopted(new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED,
                 "/srv/moj app", "it's", List.of("a b.yml"), List.of()));
