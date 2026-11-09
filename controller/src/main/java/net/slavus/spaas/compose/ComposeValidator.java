@@ -85,7 +85,7 @@ public final class ComposeValidator {
             }
 
             for (String p : f.ports(name)) {
-                if (!(isExposed && isAllowedWgPort(p, spec, c, node, isEdge))) {
+                if (!(isExposed && (isAllowedWgPort(p, spec, c, node, isEdge) || isOriginalPort(p, spec)))) {
                     out.add(new Violation("PUBLIC_PORT", name, "Objavljeni port nije dopušten: " + p));
                 }
             }
@@ -178,6 +178,13 @@ public final class ComposeValidator {
             return l.stream().anyMatch(ComposeValidator::hasMergeKey);
         }
         return false;
+    }
+
+    /** Tijekom usklađivanja ({@code converting}) izloženi kontejner smije zadržati točno izvorne portove. */
+    private static boolean isOriginalPort(String entry, ServiceSpec spec) {
+        ServiceSpec.Adoption a = spec.adoption();
+        return a != null && a.state() == ServiceSpec.Adoption.State.CONVERTING && a.originalPorts() != null
+                && a.originalPorts().contains(entry);
     }
 
     private static boolean isAllowedWgPort(String entry, ServiceSpec spec, ClusterConfig c, NodeConfig node,

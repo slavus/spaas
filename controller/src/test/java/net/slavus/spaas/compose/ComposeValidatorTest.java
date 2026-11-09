@@ -215,6 +215,29 @@ class ComposeValidatorTest {
     }
 
     @Test
+    void convertingAllowsOnlyOriginalPortsOnExposedContainer() {
+        String withPorts = VALID.replace("  app:\n", "  app:\n    ports: [\"8080:5678\"]\n");
+        ServiceSpec converting = new ServiceSpec("n8n", "edge1", null, "n8n.example.com",
+                new ServiceSpec.Expose("app", 5678), null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/opt/n8n", "n8n",
+                        List.of("compose.yml"), List.of("8080:5678")));
+
+        assertTrue(check(withPorts, converting, EDGE).isEmpty());
+        // port koji nije u originalPorts
+        assertEquals(List.of("PUBLIC_PORT"), check(withPorts.replace("8080:5678", "9090:5678"), converting, EDGE)
+                .stream().map(Violation::code).toList());
+        // isti port na neizloženom kontejneru
+        String dbPort = VALID.replace("  db:\n", "  db:\n    ports: [\"8080:5678\"]\n");
+        assertEquals(List.of("PUBLIC_PORT"), check(dbPort, converting, EDGE).stream().map(Violation::code).toList());
+        // nakon usklađivanja (managed) iznimka više ne vrijedi
+        ServiceSpec managed = new ServiceSpec("n8n", "edge1", null, "n8n.example.com",
+                new ServiceSpec.Expose("app", 5678), null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.MANAGED, "/opt/n8n", "n8n",
+                        List.of("compose.yml"), List.of("8080:5678")));
+        assertEquals(List.of("PUBLIC_PORT"), check(withPorts, managed, EDGE).stream().map(Violation::code).toList());
+    }
+
+    @Test
     void containerNameForbidden() {
         assertEquals(List.of("CONTAINER_NAME_FORBIDDEN"),
                 codes(VALID.replace("  db:\n", "  db:\n    container_name: moj-db\n")));

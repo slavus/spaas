@@ -1,0 +1,418 @@
+package net.slavus.spaas.adopt;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.change.ApplyState;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.TestDb;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ConversionServiceTest {
+
+    static final String ORIGINAL = "docker compose --project-directory /opt/app -p myapp"
+            + " -f /opt/app/compose.yml -f /opt/app/compose.override.yml";
+
+    /** Izlaz {@code docker compose config} (Docker 29): duga sintaksa volumena i portova. */
+    static final String MERGED = """
+            name: myapp
+            services:
+              db:
+                environment:
+                  POSTGRES_PASSWORD: tajna
+                image: postgres:16.6
+                networks:
+                  default: null
+                volumes:
+                  - type: volume
+                    source: pg
+                    target: /var/lib/postgresql/data
+                    volume: {}
+              web:
+                container_name: myapp-web
+                image: nginx:1.27
+                networks:
+                  default: null
+                ports:
+                  - mode: ingress
+                    target: 80
+                    published: "8080"
+                    protocol: tcp
+                volumes:
+                  - type: volume
+                    source: data
+                    target: /var/lib/web
+                    volume: {}
+                  - type: bind
+                    source: /opt/app/html
+                    target: /usr/share/nginx/html
+                    read_only: true
+                    bind: {}
+            networks:
+              default:
+                name: myapp_default
+            volumes:
+              data:
+                name: myapp_data
+              pg:
+                name: realpg
+            """;
+
+    static final String PS = """
+            {"Service":"web","State":"running","Health":""}
+            {"Service":"db","State":"running","Health":""}
+            """;
+
+    static final String BASE = "/services";
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    RecordingExecutor node;
+    JobService jobs;
+    ApplyState applyState;
+    AgeKeys.KeyPair age;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    String curlCode = "200";
+
+    @BeforeEach
+    void setUp() throws Exception {
+        applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        ServiceSpec app = new ServiceSpec("app", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "myapp",
+                        List.of("compose.yml", "compose.override.yml"), List.of()));
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("cluster.yml", bytes(cluster(true)));
+        files.put("nodes/edge.yml", bytes("""
+                name: edge
+                address: 127.0.0.1
+                hostKey: SHA256:x
+                """));
+        files.put("cluster/recipients.txt", bytes(age.recipient() + "\n"));
+        files.put("caddy/Caddyfile", bytes("# spaas\n# --- ručno ---\nold.example.com {\n\trespond ok\n}\n"));
+        files.put("services/app/app.yml", RepoYaml.write(app));
+        files.put("services/app/source/compose.yml", bytes("services:\n  web:\n    image: nginx:1.27\n"));
+        files.put("services/app/source/compose.override.yml", bytes("services: {}\n"));
+        files.put("services/app/source/.env.age",
+                crypto.encrypt(bytes("APP_KEY=abc\n"), List.of(age.recipient())));
+        remoteCommit(files);
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        node = new RecordingExecutor()
+                .when(c -> c.startsWith(ORIGINAL) && c.endsWith(" config"), () -> new ExecResult(0, MERGED, ""))
+                .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, PS, ""))
+                .when(c -> c.startsWith("stat -c %s"), () -> new ExecResult(0, "1234\n", ""))
+                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, curlCode, ""));
+        jobs = new JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+    }
+
+    static String cluster(boolean takenOver) {
+        return """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """ + (takenOver ? "caddy:\n  takenOver: true\n  dir: caddy\n" : "");
+    }
+
+    private ConversionService service() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new ConversionService(store, n -> node, jobs, applyState, crypto, age::identity, deployer,
+                new CaddyApplier(), 2, Duration.ZERO);
+    }
+
+    private ConversionPlan plan() {
+        return service().plan("app", "app.test.local", "web", 80);
+    }
+
+    private Job.Snapshot runJob(ConversionPlan p) {
+        ConversionService s = service();
+        String id = jobs.start("Usklađivanje", "ana", job -> s.run(p, "ana", job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        return job.snapshot();
+    }
+
+    private void remoteCommit(Map<String, byte[]> files) throws Exception {
+        Path dir = tmp.resolve("other");
+        boolean fresh = !Files.exists(dir);
+        if (fresh) {
+            Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        }
+        try (Git g = Git.open(dir.toFile())) {
+            if (fresh) {
+                g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+    }
+
+    private JGitStore remote() {
+        return new JGitStore(tmp.resolve("check" + System.nanoTime()), remoteUrl, null);
+    }
+
+    private List<String> remoteMessages() throws Exception {
+        Path dir = tmp.resolve("log" + System.nanoTime());
+        List<String> out = new ArrayList<>();
+        try (Git g = Git.cloneRepository().setURI(remoteUrl).setDirectory(dir.toFile()).call()) {
+            for (RevCommit c : g.log().call()) {
+                out.add(c.getShortMessage());
+            }
+        }
+        return out;
+    }
+
+    private static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String str(byte[] b) {
+        return new String(b, StandardCharsets.UTF_8);
+    }
+
+    private static int indexOf(List<String> cmds, String fragment) {
+        for (int i = 0; i < cmds.size(); i++) {
+            if (cmds.get(i).contains(fragment)) return i;
+        }
+        return -1;
+    }
+
+    private static int lastIndexOf(List<String> cmds, String fragment) {
+        for (int i = cmds.size() - 1; i >= 0; i--) {
+            if (cmds.get(i).contains(fragment)) return i;
+        }
+        return -1;
+    }
+
+    private List<RecordingExecutor.Event> composeWrites() {
+        return node.writes().stream().filter(w -> w.path().equals(BASE + "/app/compose.yml")).toList();
+    }
+
+    @Test
+    void planUsesMergedConfigAndListsVolumeMoves() {
+        ConversionPlan p = plan();
+
+        assertEquals(List.of(ORIGINAL + " config"), node.commands(), "plan samo čita spojeni compose");
+        assertTrue(node.writes().isEmpty());
+        assertEquals("app", p.service());
+        assertEquals("app.test.local", p.domain());
+        assertEquals(List.of("vol:realpg -> _data/db", "vol:myapp_data -> _data/web",
+                "bind:/opt/app/html -> _data/web-2"), p.volumeMoves());
+        assertEquals(List.of("8080:80"), p.originalPorts());
+        assertEquals(new ServiceSpec.Expose("web", 80), p.expose());
+
+        ComposeFile f = ComposeFile.parse(p.newCompose());
+        assertEquals(List.of(), f.ports("web"));
+        assertEquals(List.of("./_data/web:/var/lib/web", "./_data/web-2:/usr/share/nginx/html:ro"), f.volumes("web"));
+        assertEquals(List.of("./_data/db:/var/lib/postgresql/data"), f.volumes("db"));
+        assertEquals(List.of("internal", "edge"), f.networks("web"));
+        assertEquals(List.of("internal"), f.networks("db"));
+        assertFalse(str(p.newCompose()).contains("tajna"), "tajne idu u .env");
+        assertFalse(str(p.newCompose()).contains("name: myapp"), str(p.newCompose()));
+        // .env: izvorni .env uz varijable iz environment blokova
+        assertEquals("abc", value(p.env(), "APP_KEY"));
+        assertEquals("tajna", value(p.env(), "POSTGRES_PASSWORD"));
+    }
+
+    private static String value(EnvFile env, String key) {
+        return env.entries().stream().filter(e -> key.equals(e.key())).map(e -> e.value()).findFirst().orElse(null);
+    }
+
+    @Test
+    void requiresCaddyTakenOver() throws Exception {
+        remoteCommit(Map.of("cluster.yml", bytes(cluster(false))));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+        assertEquals("CADDY_NOT_TAKEN_OVER", e.violations().get(0).code());
+        assertTrue(node.commands().isEmpty(), "bez preuzetog Caddyja ništa se ne izvodi na nodeu");
+    }
+
+    @Test
+    void requiresUnmanagedService() throws Exception {
+        ServiceSpec managed = new ServiceSpec("app", "edge", null, null, null, null, null, null);
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(managed)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+        assertEquals("SERVICE_NOT_UNMANAGED", e.violations().get(0).code());
+    }
+
+    @Test
+    void successEndsManagedWithoutPorts() throws Exception {
+        ConversionPlan p = plan();
+        node.events().clear();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int backup = indexOf(cmds, "tar -C /v -czf /b/realpg.tgz");
+        int bindBackup = indexOf(cmds, "tar -C /opt/app/html -czf /backups/adopt/app/");
+        int stop = indexOf(cmds, ORIGINAL + " stop");
+        int copy = indexOf(cmds, "-v realpg:/from:ro -v /services/app/_data/db:/to alpine:3.20 cp -a /from/. /to/");
+        int bindCopy = indexOf(cmds, "-v /opt/app/html:/from:ro -v /services/app/_data/web-2:/to alpine:3.20 cp -a");
+        int up = indexOf(cmds, "--project-name app up -d --remove-orphans");
+        int reload = indexOf(cmds, "caddy reload");
+        int curl = indexOf(cmds, "curl ");
+        int up2 = lastIndexOf(cmds, "--project-name app up -d --remove-orphans");
+        int validate = indexOf(cmds, "exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter");
+        int curl2 = lastIndexOf(cmds, "curl ");
+        assertTrue(backup >= 0 && bindBackup >= 0, cmds.toString());
+        assertTrue(backup < stop && bindBackup < stop, cmds.toString());
+        assertTrue(stop < copy && stop < bindCopy, cmds.toString());
+        assertTrue(copy < up && up < reload && reload < curl, cmds.toString());
+        assertTrue(curl < up2 && up2 < validate && validate < curl2, cmds.toString());
+        assertTrue(cmds.get(curl).contains("--resolve app.test.local:443:127.0.0.1"), cmds.get(curl));
+
+        // manifest sigurnosne kopije
+        RecordingExecutor.Event manifest = node.writes().stream()
+                .filter(w -> w.path().startsWith("/backups/adopt/app/") && w.path().endsWith("/manifest.txt"))
+                .findFirst().orElseThrow();
+        assertTrue(str(manifest.content()).contains("realpg.tgz vol:realpg 1234"), str(manifest.content()));
+
+        // prvi compose ima izvorne portove, zadnji nema
+        List<RecordingExecutor.Event> composes = composeWrites();
+        assertEquals(2, composes.size());
+        assertEquals(List.of("8080:80"), ComposeFile.parse(composes.get(0).content()).ports("web"));
+        assertEquals(List.of(), ComposeFile.parse(composes.get(1).content()).ports("web"));
+        assertFalse(str(composes.get(1).content()).contains("ports"));
+
+        JGitStore r = remote();
+        ServiceSpec spec = RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(ServiceSpec.Adoption.State.MANAGED, spec.adoption().state());
+        assertEquals("/opt/app", spec.adoption().sourceDir());
+        assertEquals(List.of("8080:80"), spec.adoption().originalPorts());
+        assertEquals("app.test.local", spec.domain());
+        assertEquals(new ServiceSpec.Expose("web", 80), spec.expose());
+        assertFalse(str(r.read("services/app/compose.yml").orElseThrow()).contains("ports"));
+        String caddyfile = str(r.read("caddy/Caddyfile").orElseThrow());
+        assertTrue(caddyfile.contains("@app host app.test.local"), caddyfile);
+        assertTrue(caddyfile.contains("reverse_proxy app-web-1:80"), caddyfile);
+        assertTrue(caddyfile.contains("old.example.com {"), "ručni dio ostaje");
+        EnvFile env = EnvFile.parse(crypto.decrypt(r.read("services/app/.env.age").orElseThrow(), age.identity()));
+        assertEquals("abc", value(env, "APP_KEY"));
+        assertEquals(Map.of("app.test.local", "app"), applyState.domainOwners());
+        List<String> messages = remoteMessages();
+        assertEquals("app: usklađen", messages.get(0));
+        assertEquals("app: usklađivanje u tijeku", messages.get(1));
+    }
+
+    @Test
+    void failureAfterMoveRollsBackToOriginalProject() throws Exception {
+        ConversionPlan p = plan();
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int curl = indexOf(cmds, "curl ");
+        int down = indexOf(cmds, "docker compose -p app down");
+        int up = indexOf(cmds, ORIGINAL + " up -d");
+        assertTrue(curl >= 0 && curl < down && down < up, cmds.toString());
+        assertFalse(cmds.get(down).contains("-v"), "povratak ne briše volumene");
+        // nakon povratka Caddy dobiva Caddyfile bez rute
+        int lastReload = lastIndexOf(cmds, "caddy reload");
+        assertTrue(lastReload > down, cmds.toString());
+        RecordingExecutor.Event lastCaddyfile = node.writes().stream()
+                .filter(w -> w.path().equals(BASE + "/caddy/conf/Caddyfile.new")).reduce((a, b) -> b).orElseThrow();
+        assertFalse(str(lastCaddyfile.content()).contains("app.test.local"), str(lastCaddyfile.content()));
+
+        JGitStore r = remote();
+        ServiceSpec spec = RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(ServiceSpec.Adoption.State.UNMANAGED, spec.adoption().state());
+        assertEquals("myapp", spec.adoption().project());
+        assertTrue(r.read("services/app/compose.yml").isEmpty(), "compose.yml upravljanog servisa uklonjen");
+        assertFalse(str(r.read("caddy/Caddyfile").orElseThrow()).contains("app.test.local"));
+        assertEquals("app: usklađivanje vraćeno", remoteMessages().get(0));
+        assertTrue(applyState.domainOwners().isEmpty(), applyState.domainOwners().toString());
+    }
+
+    @Test
+    void failureBeforeCommitRestartsOriginalWithoutGitChanges() throws Exception {
+        ConversionPlan p = plan();
+        node.events().clear();
+        node.when(c -> c.contains("cp -a /from/. /to/"), () -> new ExecResult(1, "", "disk pun"));
+        String head = remote().head();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, ORIGINAL + " up -d") > indexOf(cmds, "cp -a"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "caddy reload"), "Caddy se ne dira prije koraka 6");
+        assertEquals(head, remote().head(), "git nepromijenjen");
+    }
+
+    @Test
+    void sourceDataNeverDeleted() {
+        // prvi pokušaj ne uspije i vraća se, drugi uspije
+        curlCode = "000";
+        assertEquals(Job.ROLLED_BACK, runJob(plan()).status());
+        List<String> all = new ArrayList<>(node.commands());
+        node.events().clear();
+        curlCode = "200";
+        assertEquals(Job.OK, runJob(plan()).status());
+        all.addAll(node.commands());
+
+        for (String c : all) {
+            assertFalse(c.contains("docker volume rm"), c);
+            assertFalse(c.matches(".*\\bdown\\b.*\\s-v\\b.*") || c.contains("--volumes"), c);
+            for (String token : c.split("[\\s;&|]+")) {
+                if (token.equals("rm")) {
+                    assertFalse(c.contains("/opt/app") || c.contains("realpg") || c.contains("myapp_data"), c);
+                }
+            }
+            if (c.contains("/from")) {
+                assertTrue(c.matches(".*:/from(/[^: ]+)?:ro .*"), "izvor je samo za čitanje: " + c);
+            }
+        }
+    }
+}

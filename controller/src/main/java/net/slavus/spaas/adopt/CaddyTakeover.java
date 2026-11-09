@@ -372,7 +372,7 @@ public class CaddyTakeover {
                 for (DomainCheck d : p.checks()) {
                     String code = checkDomain(d);
                     results.add(d.domain() + (d.port() == 443 ? "" : ":" + d.port()) + ": " + code);
-                    allOk &= accepted(code);
+                    allOk &= DomainProbe.accepted(code);
                 }
                 String detail = results.isEmpty() ? "nema domena za provjeru" : String.join(", ", results);
                 if (allOk) {
@@ -385,21 +385,7 @@ public class CaddyTakeover {
         }
 
         private String checkDomain(DomainCheck d) {
-            String hostPort = d.port() == 443 ? d.domain() : d.domain() + ":" + d.port();
-            String cmd = "curl -sk -o /dev/null -w '%{http_code}' --resolve "
-                    + quote(d.domain() + ":" + d.port() + ":127.0.0.1") + " " + quote("https://" + hostPort + "/");
-            String code = "000";
-            for (int i = 0; i < domainAttempts; i++) {
-                if (i > 0) {
-                    sleep(domainRetryDelay);
-                }
-                ExecResult r = ex.exec(cmd, TIMEOUT);
-                code = r.stdout() == null || r.stdout().isBlank() ? "000" : r.stdout().strip();
-                if (accepted(code)) {
-                    break;
-                }
-            }
-            return code;
+            return DomainProbe.probe(ex, d.domain(), d.port(), domainAttempts, domainRetryDelay);
         }
 
         private boolean commit() {
@@ -621,10 +607,6 @@ public class CaddyTakeover {
         return all;
     }
 
-    static boolean accepted(String code) {
-        return code.matches("\\d{3}") && !code.equals("000") && !code.startsWith("5");
-    }
-
     /**
      * Relativno ime uvezene datoteke unutar starog direktorija konfiguracije, ili null ako je izvan njega.
      * Putanje u kontejneru ({@code /etc/caddy/...}) i relativne putanje odgovaraju starom direktoriju.
@@ -740,16 +722,6 @@ public class CaddyTakeover {
     private static String output(ExecResult r) {
         String err = r.stderr() == null ? "" : r.stderr().strip();
         return err.isEmpty() ? (r.stdout() == null ? "" : r.stdout().strip()) : err;
-    }
-
-    private static void sleep(Duration d) {
-        if (d.isZero()) return;
-        try {
-            Thread.sleep(d.toMillis());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Prekinuto", e);
-        }
     }
 
     private static ValidationException violation(String code, String message) {
