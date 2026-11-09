@@ -40,7 +40,6 @@ public final class BackupScript {
                         STARTED="$(date +%s)"
                         CURRENT_STEP="priprema"
                         STOPPED=()
-                        STOP_ALL=0
                         POST_DONE=0
                         SNAP_CREATED=0
                         COMPLETE=0
@@ -63,24 +62,26 @@ public final class BackupScript {
 
                         """);
 
-        sb.append("run_post_hooks() {\n  POST_DONE=1\n");
+        // svi post hookovi se izvode i kad neki ne uspije; neuspjeh se vraća tek na kraju
+        sb.append("run_post_hooks() {\n  local failed=0\n");
         for (BackupStep h : p.postHooks()) {
             sb.append("  log ").append(quote(h.description())).append('\n');
-            sb.append(indent(h.shell(), "  ")).append('\n');
+            sb.append("  if ! ").append(h.shell().strip()).append("; then\n");
+            sb.append("    log ").append(quote("Post hook nije uspio: " + h.description())).append('\n');
+            sb.append("    failed=1\n");
+            sb.append("  fi\n");
         }
-        sb.append("}\n\n");
+        sb.append("  POST_DONE=1\n  return \"$failed\"\n}\n\n");
 
         sb.append("on_exit() {\n")
                 .append("  local rc=$?\n")
                 .append("  set +e\n")
-                .append("  if [ \"$STOP_ALL\" -eq 1 ]; then\n")
-                .append("    ").append(cmd).append(" start || log \"Pokretanje servisa nije uspjelo\"\n")
-                .append("  elif [ \"${#STOPPED[@]}\" -gt 0 ]; then\n")
+                .append("  if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n")
                 .append("    ").append(cmd)
                 .append(" start \"${STOPPED[@]}\" || log \"Pokretanje kontejnera nije uspjelo\"\n")
                 .append("  fi\n")
                 .append("  if [ \"$POST_DONE\" -eq 0 ]; then\n")
-                .append("    run_post_hooks || log \"Post hook nije uspio\"\n")
+                .append("    run_post_hooks || log \"Post hookovi nisu uspjeli\"\n")
                 .append("  fi\n")
                 .append("""
                           if [ "$rc" -ne 0 ]; then
@@ -97,11 +98,17 @@ public final class BackupScript {
 
         for (Map.Entry<String, List<BackupStep>> e : p.stepsByMode().entrySet()) {
             sb.append(function(e.getKey())).append("() {\n");
-            boolean postMarked = false;
+            boolean postEmitted = false;
             for (BackupStep s : e.getValue()) {
-                if (!postMarked && p.postHooks().contains(s)) {
-                    sb.append("  POST_DONE=1\n");
-                    postMarked = true;
+                if (p.postHooks().contains(s)) {
+                    // post hookovi (uzastopni u koracima) izvode se zajedno kroz run_post_hooks
+                    if (!postEmitted) {
+                        sb.append("  CURRENT_STEP='Post hookovi'\n");
+                        sb.append("  log \"$CURRENT_STEP\"\n");
+                        sb.append("  run_post_hooks\n");
+                        postEmitted = true;
+                    }
+                    continue;
                 }
                 sb.append("  CURRENT_STEP=").append(quote(s.description())).append('\n');
                 sb.append("  log \"$CURRENT_STEP\"\n");

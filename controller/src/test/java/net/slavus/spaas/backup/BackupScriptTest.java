@@ -35,9 +35,22 @@ class BackupScriptTest {
               exit 1
             fi
             case "$*" in
-              *"pg_dump -Fc"*) echo DUMP ;;
+              *"pg_database"*) printf 'app\\nbad;name\\n' ;;
+              *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
               *"pg_dumpall"*) echo GLOBALS ;;
+              *"ps --services --status running"*) printf '%b' "${RUNNING:-db\\napp\\nworker\\n}" ;;
               *" ps -q "*) echo cid123 ;;
+              *"redis-cli BGSAVE"*) echo "${REDIS_BGSAVE-Background saving started}" ;;
+              *"redis-cli LASTSAVE"*)
+                if [ -n "${REDIS_LASTSAVE+x}" ]; then
+                  echo "$REDIS_LASTSAVE"
+                else
+                  n=$(( $(cat "$SHIM_LOG.ls" 2>/dev/null || echo 1000) + 1 ))
+                  echo "$n" > "$SHIM_LOG.ls"
+                  echo "$n"
+                fi ;;
+              "cp "*) echo RDB > "${!#}" ;;
+              *"image inspect"*) echo "gitea/gitea@sha256:dig" ;;
               *"inspect"*) echo sha256:img ;;
             esac
             exit 0
@@ -58,12 +71,16 @@ class BackupScriptTest {
     private Path log;
 
     private BackupPlan plan(String mode, String target, List<String> pre, List<String> post) {
+        return plan(BackupPlannerTest.COMPOSE, mode, target, pre, post);
+    }
+
+    private BackupPlan plan(String compose, String mode, String target, List<String> pre, List<String> post) {
         base = tmp.resolve("services");
         return BackupPlanner.plan(
                 new ServiceSpec("web", "n1", Map.of(), null, new ServiceSpec.Expose("app", 3000), null,
                         new ServiceSpec.Backup(mode, null, new ServiceSpec.Keep(2, 7, 4, 6), null, pre, post),
                         List.of()),
-                BackupPlannerTest.compose(BackupPlannerTest.COMPOSE), BackupPlannerTest.CLUSTER,
+                BackupPlannerTest.compose(compose), BackupPlannerTest.CLUSTER,
                 BackupPlannerTest.node(base.toString()), "abc123", target);
     }
 
@@ -165,16 +182,16 @@ class BackupScriptTest {
     @Test
     void trapRestartsStoppedAndRunsPostHooks() throws Exception {
         assumeTools();
-        Path script = prepare(plan("app-stop", null, List.of("host:echo pre >> \"$SHIM_LOG\""),
-                List.of("php occ maintenance:mode --off")));
+        Path script = prepare(plan("app-stop", null, List.of("echo \"pre $PWD\" >> \"$SHIM_LOG\""),
+                List.of("docker compose exec -T app php occ maintenance:mode --off")));
         int rc = run(script, Map.of("FAIL_ON", "pg_dumpall"));
         assertTrue(rc != 0);
         String calls = Files.readString(log);
-        assertTrue(calls.contains("pre\n"), calls);
+        assertTrue(calls.contains("pre " + base.resolve("web") + "\n"), calls);
         assertTrue(calls.contains("stop app worker"), calls);
         assertTrue(calls.contains("pg_dump -Fc"), calls);
         assertTrue(calls.contains("start app worker"), calls);
-        assertTrue(calls.contains("exec -T app sh -c php occ maintenance:mode --off"), calls);
+        assertTrue(calls.contains("docker compose exec -T app php occ maintenance:mode --off"), calls);
         assertTrue(calls.indexOf("start app worker") > calls.indexOf("pg_dumpall"), calls);
         assertFalse(calls.contains("restic"), calls);
         JsonNode last = last();
@@ -200,6 +217,8 @@ class BackupScriptTest {
     void successfulRunWritesManifestPrunesAndUploads() throws Exception {
         assumeTools();
         Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        String weird = "we\\ird\nname.txt";
+        Files.writeString(base.resolve("web/_data/files").resolve(weird), "w\n");
         Path svcDir = backups.resolve("web");
         for (String ts : List.of("20200101T000000Z", "20200102T000000Z")) {
             Files.createDirectories(svcDir.resolve(ts));
@@ -218,9 +237,13 @@ class BackupScriptTest {
         assertEquals("abc123", m.get("commit").asText());
         assertEquals("online", m.get("mode").asText());
         assertEquals("postgres", m.get("strategies").get("db").asText());
-        assertEquals("sha256:img", m.get("images").get("app").asText());
+        assertEquals("sha256:img", m.get("images").get("app").get("id").asText());
+        assertEquals("gitea/gitea@sha256:dig", m.get("images").get("app").get("repoDigest").asText());
         JsonNode files = m.get("files");
-        assertEquals(sha256("DUMP\n"), files.get("db/db.dump").asText());
+        assertEquals(sha256("DUMP app\n"), files.get("db/db-app.dump").asText());
+        assertFalse(Files.exists(snap.resolve("db/db-bad;name.dump")));
+        assertEquals(sha256("w\n"), files.get("data/files/" + weird).asText(), files.toString());
+        assertEquals(8, files.size(), files.toString());
         assertEquals(sha256("GLOBALS\n"), files.get("db/db-globals.sql").asText());
         assertEquals(sha256("b\n"), files.get("data/files/sub/b.txt").asText());
         assertEquals(sha256("name: web\n"), files.get("config/app.yml").asText());
@@ -244,13 +267,83 @@ class BackupScriptTest {
         assertEquals(0, rc);
         String calls = Files.readString(log);
         assertTrue(calls.contains("--project-name web stop\n"), calls);
-        assertTrue(calls.contains("--project-name web start\n"), calls);
+        assertTrue(calls.contains("--project-name web start db app worker\n"), calls);
         assertFalse(calls.contains("pg_dump"), calls);
         assertFalse(calls.contains("restic"), calls);
         Path snap = snapshots().getFirst();
         assertTrue(Files.exists(snap.resolve("data/db/PG_VERSION")));
         assertEquals("full-stop", JSON.readTree(snap.resolve("manifest.json").toFile()).get("mode").asText());
         assertEquals("ok", last().get("status").asText());
+    }
+
+    @Test
+    void onlyPreviouslyRunningContainersAreRestarted() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("RUNNING", "db\\napp\\n")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop app\n"), calls);
+        assertTrue(calls.contains("--project-name web start app\n"), calls);
+        assertFalse(calls.lines().anyMatch(l -> l.matches(".*web (stop|start) .*worker.*")), calls);
+
+        Files.delete(log);
+        Thread.sleep(1100); // nova snimka mora imati drugi timestamp (isti se odbija)
+        assertEquals(0, run(script, Map.of("RUNNING", "db\\nworker\\n", "SPAAS_MODE", "full-stop")));
+        calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertTrue(calls.contains("--project-name web start db worker\n"), calls);
+    }
+
+    @Test
+    void failingPostHookDoesNotSkipTheOthers() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(),
+                List.of("false", "echo post2 >> \"$SHIM_LOG\"")));
+        int rc = run(script, Map.of());
+        assertTrue(rc != 0);
+        String calls = Files.readString(log);
+        assertEquals(1, calls.split("post2\n", -1).length - 1, calls); // izveden jednom, trap ga ne ponavlja
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("Post hook"), last().toString());
+    }
+
+    static final String REDIS_COMPOSE = """
+            services:
+              cache:
+                image: redis:7
+                labels:
+                  spaas.backup: redis
+            """;
+
+    @Test
+    void redisWaitsForLastsaveChange() throws Exception {
+        assumeTools();
+        Path script = prepare(plan(REDIS_COMPOSE, "online", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of()));
+        Path snap = snapshots().getFirst();
+        assertEquals("RDB\n", Files.readString(snap.resolve("db/cache.rdb")));
+        assertTrue(Files.readString(log).contains("cp cid123:/data/dump.rdb"));
+    }
+
+    @Test
+    void redisBgsaveErrorReplyFails() throws Exception {
+        assumeTools();
+        Path script = prepare(plan(REDIS_COMPOSE, "online", null, List.of(), List.of()));
+        assertTrue(run(script, Map.of("REDIS_BGSAVE", "ERR NOPERM no permission")) != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertFalse(Files.readString(log).contains("cp cid123"));
+        assertTrue(snapshots().isEmpty());
+    }
+
+    @Test
+    void redisNonNumericLastsaveFails() throws Exception {
+        assumeTools();
+        Path script = prepare(plan(REDIS_COMPOSE, "online", null, List.of(), List.of()));
+        for (String reply : List.of("", "NOAUTH Authentication required.")) {
+            assertTrue(run(script, Map.of("REDIS_LASTSAVE", reply)) != 0, reply);
+            assertEquals("failed", last().get("status").asText());
+            assertFalse(Files.readString(log).contains("BGSAVE"), reply);
+        }
     }
 
     @Test
@@ -282,7 +375,7 @@ class BackupScriptTest {
     private void shellcheck(String target) throws Exception {
         BackupPlan p = BackupPlanner.plan(
                 new ServiceSpec("web", "n1", Map.of(), null, new ServiceSpec.Expose("app", 3000), null,
-                        new ServiceSpec.Backup("app-stop", null, null, null, List.of("host:echo pre", "db: true"),
+                        new ServiceSpec.Backup("app-stop", null, null, null, List.of("echo pre", "docker compose exec -T db true"),
                                 List.of("echo post")),
                         List.of()),
                 BackupPlannerTest.compose(BackupPlannerTest.COMPOSE + """

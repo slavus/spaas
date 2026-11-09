@@ -6,13 +6,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class BackupPlannerTest {
 
@@ -77,22 +83,31 @@ class BackupPlannerTest {
 
     static final String C = "docker compose -f /services/web/compose.yml --project-name web";
 
+    @TempDir
+    Path tmp;
+
     @Test
     void onlinePostgresAndFiles() {
         BackupPlan p = plan("online");
         assertEquals("online", p.mode());
         assertEquals("web", p.service());
         List<String> dumps = ofKind(p, "dump").stream().map(BackupStep::shell).toList();
-        assertEquals(List.of(
-                C + " exec -T db sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"' > \"$SNAP\"/db/db.dump",
-                C + " exec -T db sh -c 'pg_dumpall --globals-only -U \"$POSTGRES_USER\"' > \"$SNAP\"/db/db-globals.sql"),
-                dumps);
+        assertEquals(2, dumps.size());
+        // svaka baza koja nije predložak: popis i pg_dump unutar kontejnera, ime kao pozicijski argument
+        String each = dumps.get(0);
+        assertTrue(each.contains(C + " exec -T db sh -c 'psql -U \"$POSTGRES_USER\" -d postgres -Atc"
+                + " \"select datname from pg_database where not datistemplate\"'"), each);
+        assertTrue(each.contains(C + " exec -T db sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$1\"' sh \"$dbname\" </dev/null"
+                + " > \"$SNAP\"/db/db-\"$dbname\".dump"), each);
+        assertTrue(each.contains("^[A-Za-z0-9_.-]+$"), each);
+        assertEquals(C + " exec -T db sh -c 'pg_dumpall --globals-only -U \"$POSTGRES_USER\"' > \"$SNAP\"/db/db-globals.sql",
+                dumps.get(1));
         List<String> copies = ofKind(p, "copy").stream().map(BackupStep::shell).toList();
         assertEquals(List.of("rsync -a --delete /services/web/_data/files/ \"$SNAP\"/data/files/"), copies);
         assertTrue(ofKind(p, "stop").isEmpty());
         assertTrue(ofKind(p, "start").isEmpty());
         assertTrue(p.snapshotTree().containsAll(List.of("manifest.json", "config/compose.yml", "config/app.yml",
-                "config/env.age", "db/db.dump", "db/db-globals.sql", "data/files/")));
+                "config/env.age", "db/db-*.dump", "db/db-globals.sql", "data/files/")));
         assertFalse(p.snapshotTree().contains("data/db/"));
         assertEquals(List.of("config", "dump", "copy", "manifest", "prune", "offsite"),
                 p.steps().stream().map(BackupStep::kind).distinct().toList());
@@ -105,42 +120,45 @@ class BackupPlannerTest {
         BackupPlan p = plan("app-stop");
         List<BackupStep> stops = ofKind(p, "stop");
         assertEquals(1, stops.size());
-        assertTrue(stops.getFirst().shell().contains(C + " stop app worker"), stops.getFirst().shell());
-        assertFalse(stops.getFirst().shell().contains(" db"));
-        int stop = indexOfKind(p, "stop");
+        String stop = stops.getFirst().shell();
+        assertTrue(stop.contains("running=\"$(" + C + " ps --services --status running)\""), stop);
+        assertTrue(stop.contains("for c in app worker; do"), stop);
+        assertTrue(stop.contains(C + " stop \"${STOPPED[@]}\""), stop);
+        assertFalse(stop.contains(" db"), stop);
+        int stopI = indexOfKind(p, "stop");
         int dump = indexOfKind(p, "dump");
         int copy = indexOfKind(p, "copy");
         int start = indexOfKind(p, "start");
-        assertTrue(stop < dump && dump < copy && copy < start, p.steps().toString());
-        assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start app worker"));
+        assertTrue(stopI < dump && dump < copy && copy < start, p.steps().toString());
+        assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start \"${STOPPED[@]}\""));
     }
 
     @Test
     void fullStopColdCopiesWholeData() {
         BackupPlan p = plan("full-stop");
-        assertTrue(ofKind(p, "stop").getFirst().shell().contains(C + " stop\n")
-                || ofKind(p, "stop").getFirst().shell().endsWith(C + " stop"));
+        String stop = ofKind(p, "stop").getFirst().shell();
+        assertTrue(stop.contains("running=\"$(" + C + " ps --services --status running)\""), stop);
+        assertTrue(stop.endsWith(C + " stop"), stop);
         assertTrue(ofKind(p, "dump").isEmpty());
         List<BackupStep> copies = ofKind(p, "copy");
         assertEquals(1, copies.size());
         assertTrue(copies.getFirst().shell().contains("rsync -a /services/web/_data/ \"$SNAP\"/data/"));
-        assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start"));
+        assertTrue(ofKind(p, "start").getFirst().shell().contains(C + " start \"${STOPPED[@]}\""));
         assertTrue(p.snapshotTree().containsAll(List.of("data/db/", "data/files/")));
     }
 
     @Test
-    void hooksRunInContainerUnlessHostPrefixed() {
+    void hooksRunAsCommandsInServiceDirectory() {
         BackupPlan p = BackupPlanner.plan(
-                spec("online", List.of("php occ maintenance:mode --on", "host:touch /tmp/x",
-                        "db: psql -c 'select 1'"), List.of("php occ maintenance:mode --off")),
+                spec("online", List.of("docker compose exec -T app php occ maintenance:mode --on", "touch /tmp/x"),
+                        List.of("docker compose exec -T app php occ maintenance:mode --off")),
                 compose(COMPOSE), CLUSTER, node(null), "abc123");
         List<String> hooks = ofKind(p, "hook").stream().map(BackupStep::shell).toList();
         assertEquals(List.of(
-                C + " exec -T app sh -c 'php occ maintenance:mode --on'",
+                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --on)",
                 "(cd /services/web && touch /tmp/x)",
-                C + " exec -T db sh -c 'psql -c '\\''select 1'\\'''",
-                C + " exec -T app sh -c 'php occ maintenance:mode --off'"), hooks);
-        assertEquals(List.of(C + " exec -T app sh -c 'php occ maintenance:mode --off'"),
+                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --off)"), hooks);
+        assertEquals(List.of("(cd /services/web && docker compose exec -T app php occ maintenance:mode --off)"),
                 p.postHooks().stream().map(BackupStep::shell).toList());
         // pre hookovi idu prije svega, post nakon starta, a prije manifesta
         assertEquals(0, indexOfKind(p, "hook"));
@@ -213,13 +231,53 @@ class BackupPlannerTest {
         }
         String maria = ofKind(p, "dump").stream().map(BackupStep::shell).filter(x -> x.contains("maria"))
                 .findFirst().orElseThrow();
-        assertTrue(maria.contains("exec -T maria sh -c 'MYSQL_PWD=\"$MARIADB_ROOT_PASSWORD\" mariadb-dump"
-                + " --single-transaction --routines --triggers --all-databases -uroot' | zstd -q >"
-                + " \"$SNAP\"/db/maria.sql.zst"), maria);
+        assertTrue(maria.contains("MYSQL_PWD=\"$pw\""), maria);
+        assertTrue(maria.endsWith("' | zstd -q > \"$SNAP\"/db/maria.sql.zst"), maria);
     }
 
     @Test
-    void sqliteUsesHelperContainerOverHostDir() {
+    void mysqlImageUsesMysqldumpAndPasswordFile() throws Exception {
+        String mysql = """
+                services:
+                  db:
+                    image: mysql:8
+                    volumes:
+                      - ./_data/db:/var/lib/mysql
+                """;
+        BackupPlan p = BackupPlanner.plan(spec("online", List.of(), List.of()), compose(mysql), CLUSTER, node(null),
+                "abc123");
+        String dump = ofKind(p, "dump").getFirst().shell();
+        String prefix = C + " exec -T db sh -c '";
+        assertTrue(dump.startsWith(prefix), dump);
+        String inner = dump.substring(prefix.length(), dump.indexOf("' | zstd"));
+        assertTrue(inner.contains("command -v mariadb-dump || command -v mysqldump"), inner);
+
+        // ponašanje unutarnje naredbe u sh: mysql image nema mariadb-dump, lozinka iz *_FILE ide u MYSQL_PWD
+        Path bin = Files.createDirectories(tmp.resolve("bin"));
+        Path fake = bin.resolve("mysqldump");
+        Files.writeString(fake, "#!/bin/sh\necho \"pwd=$MYSQL_PWD args=$*\"\n");
+        Files.setPosixFilePermissions(fake, PosixFilePermissions.fromString("rwxr-xr-x"));
+        // PATH sadrži samo bin (lokalni mariadb-dump ne smije se naći); cat treba za *_FILE
+        Path cat = Files.exists(Path.of("/usr/bin/cat")) ? Path.of("/usr/bin/cat") : Path.of("/bin/cat");
+        Files.createSymbolicLink(bin.resolve("cat"), cat);
+        Path pwFile = tmp.resolve("pw");
+        Files.writeString(pwFile, "s3cr3t");
+        for (Map<String, String> env : List.of(Map.of("MYSQL_ROOT_PASSWORD_FILE", pwFile.toString()),
+                Map.of("MYSQL_ROOT_PASSWORD", "s3cr3t"), Map.of("MARIADB_ROOT_PASSWORD_FILE", pwFile.toString()))) {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", inner).redirectErrorStream(true);
+            pb.environment().put("PATH", bin.toString());
+            pb.environment().keySet().removeIf(k -> k.contains("ROOT_PASSWORD"));
+            pb.environment().putAll(env);
+            Process proc = pb.start();
+            String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(proc.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, proc.exitValue(), out);
+            assertEquals("pwd=s3cr3t args=--single-transaction --routines --triggers --all-databases -uroot\n", out);
+        }
+    }
+
+    @Test
+    void sqliteUsesPinnedHelperImageOverHostDir() {
         String sq = """
                 services:
                   kuma:
@@ -232,9 +290,10 @@ class BackupPlannerTest {
                 """;
         BackupPlan p = BackupPlanner.plan(spec("online", List.of(), List.of()), compose(sq), CLUSTER,
                 node("/srv"), "abc123");
+        assertTrue(SpaasImages.NODE.matches("spaas/node:[0-9][0-9A-Za-z.-]*"), SpaasImages.NODE);
         String dump = ofKind(p, "dump").getFirst().shell();
-        assertTrue(dump.contains("docker run --rm -v /srv/web/_data/kuma:/d spaas/node sqlite3 /d/kuma.db"
-                + " \".backup '/d/.spaas-backup.sqlite3'\""), dump);
+        assertTrue(dump.contains("docker run --rm --pull never -v /srv/web/_data/kuma:/d " + SpaasImages.NODE
+                + " sqlite3 /d/kuma.db \".backup '/d/.spaas-backup.sqlite3'\""), dump);
         assertTrue(dump.contains("mv /srv/web/_data/kuma/.spaas-backup.sqlite3 \"$SNAP\"/db/kuma.sqlite3"), dump);
         String copy = ofKind(p, "copy").getFirst().shell();
         assertTrue(copy.startsWith("rsync -a --delete --exclude=/kuma.db"), copy);

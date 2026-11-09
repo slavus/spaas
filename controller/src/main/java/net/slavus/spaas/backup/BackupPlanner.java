@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
+import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -33,9 +34,6 @@ public final class BackupPlanner {
     public static final List<String> MODES = List.of(ONLINE, APP_STOP, FULL_STOP);
     public static final int DEFAULT_KEEP_LOCAL = 3;
     public static final int REDIS_WAIT_SECONDS = 300;
-    /** Pomoćni image za sqlite3 (isti image u kojem se skripta izvodi). */
-    public static final String NODE_IMAGE = "spaas/node";
-    static final String HOST_HOOK_PREFIX = "host:";
     static final String SQLITE_TMP = ".spaas-backup.sqlite3";
 
     private static final String DATA_PREFIX = "./_data/";
@@ -81,11 +79,18 @@ public final class BackupPlanner {
         List<BackupStep> s = new ArrayList<>(x.preHooks());
         s.add(configStep(x));
         if (mode.equals(FULL_STOP)) {
-            s.add(new BackupStep("stop", "Zaustavljanje cijelog servisa", "STOP_ALL=1\n" + x.cmd + " stop"));
+            s.add(new BackupStep("stop", "Zaustavljanje cijelog servisa",
+                    runningPrefix(x)
+                            + "while IFS= read -r c; do\n"
+                            + "  if [ -n \"$c\" ]; then\n"
+                            + "    STOPPED+=(\"$c\")\n"
+                            + "  fi\n"
+                            + "done <<<\"$running\"\n"
+                            + x.cmd + " stop"));
             String data = x.svcDir + "/_data/";
             s.add(new BackupStep("copy", "Hladna kopija cijelog _data",
                     "if [ -d " + quote(data) + " ]; then\n  rsync -a " + quote(data) + " \"$SNAP\"/data/\nfi"));
-            s.add(new BackupStep("start", "Pokretanje servisa", x.cmd + " start\nSTOP_ALL=0"));
+            s.add(new BackupStep("start", "Pokretanje kontejnera koji su radili", startShell(x)));
         } else {
             List<String> apps = mode.equals(APP_STOP)
                     ? x.containers.stream().filter(k -> !x.strategy(k).isDatabase()).toList()
@@ -93,7 +98,15 @@ public final class BackupPlanner {
             String quoted = apps.stream().map(ComposeCmd::quote).collect(Collectors.joining(" "));
             if (!apps.isEmpty()) {
                 s.add(new BackupStep("stop", "Zaustavljanje aplikacijskih kontejnera: " + String.join(", ", apps),
-                        "STOPPED=(" + quoted + ")\n" + x.cmd + " stop " + quoted));
+                        runningPrefix(x)
+                                + "for c in " + quoted + "; do\n"
+                                + "  if grep -qxF -- \"$c\" <<<\"$running\"; then\n"
+                                + "    STOPPED+=(\"$c\")\n"
+                                + "  fi\n"
+                                + "done\n"
+                                + "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
+                                + "  " + x.cmd + " stop \"${STOPPED[@]}\"\n"
+                                + "fi"));
             }
             for (String k : x.containers) {
                 s.addAll(dumpSteps(k, x));
@@ -102,8 +115,7 @@ public final class BackupPlanner {
                 s.add(copyStep(e.getKey(), e.getValue(), x));
             }
             if (!apps.isEmpty()) {
-                s.add(new BackupStep("start", "Pokretanje aplikacijskih kontejnera: " + String.join(", ", apps),
-                        x.cmd + " start " + quoted + "\nSTOPPED=()"));
+                s.add(new BackupStep("start", "Pokretanje aplikacijskih kontejnera koji su radili", startShell(x)));
             }
         }
         s.addAll(x.postHooks());
@@ -111,6 +123,18 @@ public final class BackupPlanner {
         s.add(pruneStep());
         s.add(offsiteStep(x));
         return s;
+    }
+
+    /** Kontejneri koji rade prije zaustavljanja; samo se oni kasnije pokreću (i u trapu). */
+    private static String runningPrefix(Ctx x) {
+        return "running=\"$(" + x.cmd + " ps --services --status running)\"\nSTOPPED=()\n";
+    }
+
+    private static String startShell(Ctx x) {
+        return "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
+                + "  " + x.cmd + " start \"${STOPPED[@]}\"\n"
+                + "fi\n"
+                + "STOPPED=()";
     }
 
     private static BackupStep configStep(Ctx x) {
@@ -129,28 +153,73 @@ public final class BackupPlanner {
         String db = "\"$SNAP\"/db/";
         return switch (x.strategy(k)) {
             case POSTGRES -> List.of(
-                    new BackupStep("dump", "pg_dump baze u kontejneru " + k,
-                            exec + "'pg_dump -Fc -U \"$POSTGRES_USER\" \"$POSTGRES_DB\"' > " + db + quote(k + ".dump")),
+                    postgresStep(k, exec, db),
                     new BackupStep("dump", "pg_dumpall --globals-only u kontejneru " + k,
                             exec + "'pg_dumpall --globals-only -U \"$POSTGRES_USER\"' > " + db
                                     + quote(k + "-globals.sql")));
-            // MYSQL_PWD umjesto -p: lozinka nije ni u argumentima procesa unutar kontejnera (vidljivi su u ps na hostu)
-            case MARIADB -> List.of(new BackupStep("dump", "mariadb-dump svih baza u kontejneru " + k,
-                    exec + "'MYSQL_PWD=\"$MARIADB_ROOT_PASSWORD\" mariadb-dump --single-transaction --routines"
-                            + " --triggers --all-databases -uroot' | zstd -q > " + db + quote(k + ".sql.zst")));
+            // MYSQL_PWD umjesto -p: lozinka nije ni u argumentima procesa unutar kontejnera (vidljivi su u ps na
+            // hostu). Isti korak radi i za mysql image (mysqldump, MYSQL_ROOT_PASSWORD) i za *_FILE varijante.
+            case MARIADB -> List.of(new BackupStep("dump", "mariadb-dump/mysqldump svih baza u kontejneru " + k,
+                    exec + "'pw=\"${MARIADB_ROOT_PASSWORD:-${MYSQL_ROOT_PASSWORD:-}}\";"
+                            + " f=\"${MARIADB_ROOT_PASSWORD_FILE:-${MYSQL_ROOT_PASSWORD_FILE:-}}\";"
+                            + " if [ -n \"$f\" ]; then pw=\"$(cat \"$f\")\"; fi;"
+                            + " bin=\"$(command -v mariadb-dump || command -v mysqldump)\";"
+                            + " MYSQL_PWD=\"$pw\" exec \"$bin\" --single-transaction --routines --triggers"
+                            + " --all-databases -uroot' | zstd -q > " + db + quote(k + ".sql.zst")));
             case REDIS -> List.of(redisStep(k, exec, x));
             case SQLITE -> List.of(sqliteStep(k, x));
             case FILES, NONE -> List.of();
         };
     }
 
+    /**
+     * Svaka baza koja nije predložak u svoj {@code <c>-<baza>.dump}. Imena se provjeravaju na hostu, a u kontejner
+     * idu kao pozicijski argument ({@code sh -c '... "$1"' sh <ime>}), pa ime ne može ubaciti naredbu.
+     */
+    private static BackupStep postgresStep(String k, String exec, String db) {
+        String shell = "dbs=\"$(" + exec + "'psql -U \"$POSTGRES_USER\" -d postgres -Atc"
+                + " \"select datname from pg_database where not datistemplate\"')\"\n"
+                + "while IFS= read -r dbname; do\n"
+                + "  if [ -z \"$dbname\" ]; then\n"
+                + "    continue\n"
+                + "  fi\n"
+                + "  if [[ ! \"$dbname\" =~ ^[A-Za-z0-9_.-]+$ ]]; then\n"
+                + "    log " + quote("Preskačem bazu neispravnog imena u kontejneru " + k + ":") + " \"$dbname\"\n"
+                + "    continue\n"
+                + "  fi\n"
+                + "  " + exec + "'pg_dump -Fc -U \"$POSTGRES_USER\" \"$1\"' sh \"$dbname\" </dev/null > " + db
+                + quote(k + "-") + "\"$dbname\".dump\n"
+                + "done <<<\"$dbs\"";
+        return new BackupStep("dump", "pg_dump svake baze u kontejneru " + k, shell);
+    }
+
     private static BackupStep redisStep(String k, String exec, Ctx x) {
         String auth = "if [ -n \"${REDIS_PASSWORD:-}\" ]; then export REDISCLI_AUTH=\"$REDIS_PASSWORD\"; fi; ";
         String lastsave = exec + "'" + auth + "redis-cli LASTSAVE'";
+        String notNumber = "  echo " + quote("Redis " + k + ": LASTSAVE nije broj:");
         String shell = "before=\"$(" + lastsave + ")\"\n"
-                + exec + "'" + auth + "redis-cli BGSAVE' >/dev/null\n"
+                + "if [[ ! \"$before\" =~ ^[0-9]+$ ]]; then\n"
+                + notNumber + " \"$before\" >&2\n"
+                + "  exit 1\n"
+                + "fi\n"
+                + "reply=\"$(" + exec + "'" + auth + "redis-cli BGSAVE')\"\n"
+                + "case \"$reply\" in\n"
+                + "  *\"Background saving started\"* | *\"already in progress\"*) ;;\n"
+                + "  *)\n"
+                + "    echo " + quote("Redis " + k + ": BGSAVE nije pokrenut:") + " \"$reply\" >&2\n"
+                + "    exit 1\n"
+                + "    ;;\n"
+                + "esac\n"
                 + "waited=0\n"
-                + "while [ \"$(" + lastsave + ")\" = \"$before\" ]; do\n"
+                + "while true; do\n"
+                + "  now=\"$(" + lastsave + ")\"\n"
+                + "  if [[ ! \"$now\" =~ ^[0-9]+$ ]]; then\n"
+                + "  " + notNumber + " \"$now\" >&2\n"
+                + "    exit 1\n"
+                + "  fi\n"
+                + "  if [ \"$now\" != \"$before\" ]; then\n"
+                + "    break\n"
+                + "  fi\n"
                 + "  if [ \"$waited\" -ge " + REDIS_WAIT_SECONDS + " ]; then\n"
                 + "    echo " + quote("Redis " + k + ": BGSAVE nije završio u " + REDIS_WAIT_SECONDS + " s") + " >&2\n"
                 + "    exit 1\n"
@@ -171,7 +240,7 @@ public final class BackupPlanner {
         SqliteFile f = x.sqlite(k);
         String tmp = f.hostDir + "/" + SQLITE_TMP;
         String shell = "rm -f " + quote(tmp) + "\n"
-                + "docker run --rm -v " + quote(f.hostDir + ":/d") + " " + NODE_IMAGE + " sqlite3 "
+                + "docker run --rm --pull never -v " + quote(f.hostDir + ":/d") + " " + SpaasImages.NODE + " sqlite3 "
                 + quote("/d/" + f.fileName) + " \".backup '/d/" + SQLITE_TMP + "'\"\n"
                 + "mv " + quote(tmp) + " \"$SNAP\"/db/" + quote(k + ".sqlite3");
         return new BackupStep("dump", "sqlite .backup baze " + f.containerPath + " iz kontejnera " + k, shell);
@@ -197,24 +266,39 @@ public final class BackupPlanner {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
+        // Zapisi "<sha256>\t<putanja>\0": putanja smije sadržavati bilo što osim NUL-a; zapis koji ne odgovara
+        // obliku ruši jq (i backup), pa nijedna datoteka ne može tiho ispasti iz manifesta.
         String shell = "IMAGES='{}'\n"
                 + "for c in " + containers + "; do\n"
                 + "  cid=\"$(" + x.cmd + " ps -q \"$c\" 2>/dev/null || true)\"\n"
-                + "  img=\"\"\n"
+                + "  id=\"\"\n"
+                + "  digest=\"\"\n"
                 + "  if [ -n \"$cid\" ]; then\n"
-                + "    img=\"$(docker inspect --format '{{.Image}}' \"$cid\" 2>/dev/null || true)\"\n"
+                + "    id=\"$(docker inspect --format '{{.Image}}' \"$cid\" 2>/dev/null || true)\"\n"
                 + "  fi\n"
-                + "  IMAGES=\"$(jq -c --arg k \"$c\" --arg v \"$img\" '. + {($k): $v}' <<<\"$IMAGES\")\"\n"
+                + "  if [ -n \"$id\" ]; then\n"
+                + "    digest=\"$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}'"
+                + " \"$id\" 2>/dev/null || true)\"\n"
+                + "  fi\n"
+                + "  IMAGES=\"$(jq -c --arg k \"$c\" --arg id \"$id\" --arg d \"$digest\" \\\n"
+                + "      '. + {($k): {id: (if $id == \"\" then null else $id end),"
+                + " repoDigest: (if $d == \"\" then null else $d end)}}' <<<\"$IMAGES\")\"\n"
                 + "done\n"
                 + "SIZE_BYTES=$(( $(du -sk \"$SNAP\" | cut -f1) * 1024 ))\n"
-                + "(cd \"$SNAP\" && find . -type f -exec sha256sum {} +) \\\n"
-                + "  | jq -Rn --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\" \\\n"
+                + "(\n"
+                + "  cd \"$SNAP\"\n"
+                + "  find . -type f -print0 | while IFS= read -r -d '' f; do\n"
+                + "    h=\"$(sha256sum < \"$f\")\"\n"
+                + "    printf '%s\\t%s\\0' \"${h%% *}\" \"${f#./}\"\n"
+                + "  done\n"
+                + ") | jq -Rs --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\" \\\n"
                 + "      --argjson images \"$IMAGES\" --argjson strategies " + quote(strategiesJson)
                 + " --argjson sizeBytes \"$SIZE_BYTES\" \\\n"
                 + "      '{service: $service, ts: $ts, commit: $commit, mode: $mode, images: $images,"
                 + " strategies: $strategies,\n"
-                + "        files: (reduce (inputs | capture(\"^(?<h>[0-9a-f]{64}) [ *]\\\\./(?<p>.*)$\")) as $f"
-                + " ({}; . + {($f.p): $f.h})),\n"
+                + "        files: (split(\"\\u0000\") | map(select(. != \"\")) | map(\n"
+                + "          if test(\"^[0-9a-f]{64}\\t.\"; \"s\") then {key: .[65:], value: .[0:64]}\n"
+                + "          else error(\"neispravan zapis kontrolnog zbroja: \" + .) end) | from_entries),\n"
                 + "        sizeBytes: $sizeBytes}' > \"$SVC_DIR\"/.manifest.tmp\n"
                 + "mv \"$SVC_DIR\"/.manifest.tmp \"$SNAP\"/manifest.json\n"
                 + "COMPLETE=1";
@@ -266,7 +350,7 @@ public final class BackupPlanner {
         }
         for (String k : x.containers) {
             switch (x.strategy(k)) {
-                case POSTGRES -> t.addAll(List.of("db/" + k + ".dump", "db/" + k + "-globals.sql"));
+                case POSTGRES -> t.addAll(List.of("db/" + k + "-*.dump", "db/" + k + "-globals.sql"));
                 case MARIADB -> t.add("db/" + k + ".sql.zst");
                 case REDIS -> t.add("db/" + k + ".rdb");
                 case SQLITE -> t.add("db/" + k + ".sqlite3");
@@ -363,34 +447,17 @@ public final class BackupPlanner {
         }
 
         /**
-         * Hook {@code host:<naredba>} izvodi se u direktoriju servisa; {@code <kontejner>: <naredba>} u tom
-         * kontejneru; ostali u izloženom kontejneru (ili prvom ako servis nije izložen).
+         * Hook je shell naredba koja se izvodi u direktoriju servisa (unutar {@code spaas/node}), pa
+         * {@code docker compose ...} u hooku nalazi {@code compose.yml} servisa (spec 5, primjer {@code app.yml}).
          */
         private List<BackupStep> hooks(List<String> hooks, String which) {
             if (hooks == null) {
                 return List.of();
             }
-            List<BackupStep> out = new ArrayList<>();
-            for (String h : hooks) {
-                if (h.startsWith(HOST_HOOK_PREFIX)) {
-                    String c = h.substring(HOST_HOOK_PREFIX.length()).trim();
-                    out.add(new BackupStep("hook", which + " hook na nodeu: " + c,
-                            "(cd " + quote(svcDir) + " && " + c + ")"));
-                    continue;
-                }
-                String target = spec.expose() != null && containers.contains(spec.expose().container())
-                        ? spec.expose().container()
-                        : containers.getFirst();
-                String c = h.trim();
-                int colon = h.indexOf(':');
-                if (colon > 0 && containers.contains(h.substring(0, colon).trim())) {
-                    target = h.substring(0, colon).trim();
-                    c = h.substring(colon + 1).trim();
-                }
-                out.add(new BackupStep("hook", which + " hook u kontejneru " + target + ": " + c,
-                        cmd + " exec -T " + quote(target) + " sh -c " + quote(c)));
-            }
-            return out;
+            return hooks.stream()
+                    .map(String::trim)
+                    .map(h -> new BackupStep("hook", which + " hook: " + h, "(cd " + quote(svcDir) + " && " + h + ")"))
+                    .toList();
         }
     }
 
