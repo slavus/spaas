@@ -203,6 +203,37 @@ class NodeResourceTest {
         api().delete("/api/nodes/w-del").then().statusCode(404);
     }
 
+    @Inject
+    javax.sql.DataSource ds;
+
+    @Test
+    void removeNodeReportsFailedEdgeSync() throws Exception {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-warn")).post("/api/nodes").then().statusCode(200);
+        // edge ima WireGuard (ključ u gitu), ali sinkronizacija na edgeu ne uspije
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "wireguard/peers/edge.pub", ("E".repeat(43) + "=\n").getBytes(StandardCharsets.UTF_8)),
+                java.util.Set.of(), "test", "test"));
+        RecordingExecutor edge = new RecordingExecutor().when("mkdir", new ExecResult(1, "", "disk pun"));
+        Mockito.when(executors.forNode("edge")).thenReturn(edge);
+        try {
+            String commit = api().delete("/api/nodes/w-warn").then().statusCode(200)
+                    .body("warning", containsString("disk pun")).extract().path("commit");
+            assertEquals(commit, git.head());
+            assertTrue(git.read("nodes/w-warn.yml").isEmpty());
+            try (var c = ds.getConnection(); var st = c.createStatement();
+                    var rs = st.executeQuery("SELECT action, object FROM audit ORDER BY rowid DESC LIMIT 1")) {
+                assertTrue(rs.next());
+                assertEquals("WireGuard edge nije sinkroniziran", rs.getString(1));
+                assertTrue(rs.getString(2).startsWith("w-warn: "), rs.getString(2));
+            }
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
+                    java.util.Set.of("wireguard/peers/edge.pub"), "test: čišćenje", "test"));
+        }
+    }
+
     @Test
     void removeNodeRefusedWithServices() {
         RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));

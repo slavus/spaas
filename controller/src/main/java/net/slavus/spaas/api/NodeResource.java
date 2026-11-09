@@ -85,12 +85,14 @@ public class NodeResource {
         return Response.ok(Map.of("commit", nodes.updateBasePath(name, req.basePath(), author))).build();
     }
 
-    /** Uklanjanje noda; 422 za edge i dok na nodeu ima servisa. */
+    /** Uklanjanje noda: {@code {commit}}, uz {@code warning} ako peer nije maknut s edgea; 422 za edge i servise. */
     @DELETE
     @Path("/{name}")
     public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
-        return Map.of("commit", nodes.remove(name, author));
+        NodeService.RemoveResult r = nodes.remove(name, author);
+        return r.warning() == null ? Map.of("commit", r.commit())
+                : Map.of("commit", r.commit(), "warning", r.warning());
     }
 
     @GET

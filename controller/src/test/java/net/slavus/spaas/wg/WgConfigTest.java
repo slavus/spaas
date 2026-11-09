@@ -42,7 +42,8 @@ class WgConfigTest {
         assertTrue(c.contains("AllowedIPs = 10.10.0.1/32"));
         assertTrue(c.contains("Endpoint = edge.example.com:51820"));
         assertTrue(c.contains("PersistentKeepalive = 25"));
-        assertFalse(c.contains("ListenPort"));
+        // stalan port i na nodeu (syncconf ga inače ne bi zadržao)
+        assertTrue(c.contains("ListenPort = 51820"));
     }
 
     @Test

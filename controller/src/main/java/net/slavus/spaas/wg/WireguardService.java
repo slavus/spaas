@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ClusterState;
@@ -42,18 +43,34 @@ public class WireguardService {
     static final String DIR = "/etc/wireguard";
     static final String KEY = DIR + "/wg0.key";
     static final String CONF = DIR + "/wg0.conf";
-    static final String ENSURE_KEY = "umask 077 && mkdir -p -m 700 " + DIR + " && { [ -s " + KEY + " ] || wg genkey > "
+    static final String ENSURE_KEY = "umask 077 && mkdir -p -m 700 " + DIR + " && chmod 700 " + DIR + " && { [ -s " + KEY + " ] || wg genkey > "
             + KEY + "; } && chmod 600 " + KEY + " && wg pubkey < " + KEY;
     static final String INTERFACE_EXISTS = "ip link show dev wg0";
-    static final String SYNC = "bash -c 'wg syncconf wg0 <(wg-quick strip wg0)'";
+    static final String SYNC = syncCommand(DIR, "wg-quick");
     static final String ENABLE = "systemctl enable --now wg-quick@wg0";
+    /** Idempotentno: jedinica se pokreće pri bootu; ne dira sučelje koje radi. */
+    static final String ENABLE_BOOT = "systemctl enable wg-quick@wg0";
     static final String HANDSHAKES = "wg show wg0 latest-handshakes";
+    /**
+     * Naredba za {@code wg syncconf}. {@code wg-quick strip} izbacuje {@code PostUp} koji učitava ključ, a syncconf
+     * bez {@code PrivateKey} briše ključ sučelja; zato awk na nodeu odmah iza {@code [Interface]} umeće
+     * {@code PrivateKey = } pročitan iz datoteke ključa. Ključ ide samo cjevovodom u {@code wg} na nodeu: nije u
+     * argv-u, a izlaz naredbe se ne koristi. {@code ListenPort} ostaje iz strip izlaza. {@code dir} i {@code wgQuick}
+     * su parametri samo zbog testa sa stvarnim wg.
+     */
+    static String syncCommand(String dir, String wgQuick) {
+        return "bash -c 'wg syncconf wg0 <(" + wgQuick + " strip " + dir + "/wg0.conf | awk -v f=" + dir
+                + "/wg0.key \"{print} /^\\[Interface\\]\\$/{getline k < f; print \\\"PrivateKey = \\\" k}\")'";
+    }
+
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Logger LOG = Logger.getLogger(WireguardService.class);
 
     private final GitStore git;
     private final NodeExecutors executors;
     private final Audit audit;
+    /** Izračun, zapis i syncconf konfiguracije edgea jedan za drugim, da zastarjela ne prepiše noviju. */
+    private final ReentrantLock edgeLock = new ReentrantLock();
     Supplier<Instant> now = Instant::now;
 
     @Inject
@@ -124,7 +141,7 @@ public class WireguardService {
                 throw new IllegalArgumentException("Node ne postoji u nodes/: " + node);
             }
             String subnet = state.cluster().wgSubnet();
-            String edgeName = state.cluster().edgeNode();
+            String edgeName = edgeName(state);
             boolean isEdge = node.equals(edgeName);
             String ip;
             String config = null;
@@ -173,10 +190,26 @@ public class WireguardService {
      * Ne radi ništa dok edge nema WireGuard (nema javnog ključa u gitu).
      */
     public void syncEdge() {
+        if (RepoLock.heldByCurrentThread()) {
+            // redoslijed brava je edgeLock pa RepoLock
+            throw new IllegalStateException("syncEdge se ne smije zvati unutar RepoLocka");
+        }
+        edgeLock.lock();
+        try {
+            syncEdgeLocked();
+        } finally {
+            edgeLock.unlock();
+        }
+    }
+
+    private void syncEdgeLocked() {
         Optional<EdgeConfig> target = RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
-            String edgeName = state.cluster().edgeNode();
-            if (edgeName == null || !state.nodes().containsKey(edgeName) || peerKey(edgeName).isEmpty()) {
+            String edgeName = edgeName(state);
+            if (!state.nodes().containsKey(edgeName)) {
+                throw new IllegalStateException("Edge node " + edgeName + " iz cluster.yml ne postoji u nodes/");
+            }
+            if (peerKey(edgeName).isEmpty()) {
                 return Optional.<EdgeConfig>empty();
             }
             String subnet = state.cluster().wgSubnet();
@@ -205,7 +238,7 @@ public class WireguardService {
     public Optional<Duration> handshakeAge(String node) {
         ServiceName.validate(node);
         PeerLookup lookup = RepoLock.run(() -> {
-            String edgeName = ClusterState.load(git).cluster().edgeNode();
+            String edgeName = edgeName(ClusterState.load(git));
             if (node.equals(edgeName)) {
                 throw new IllegalArgumentException("Edge nema handshake sa samim sobom");
             }
@@ -227,7 +260,7 @@ public class WireguardService {
             try {
                 ts = Long.parseLong(parts[1]);
             } catch (NumberFormatException e) {
-                return Optional.empty();
+                throw new IllegalStateException("Neispravan izlaz wg show latest-handshakes: " + parts[1]);
             }
             if (ts == 0) return Optional.empty();
             Duration age = Duration.between(Instant.ofEpochSecond(ts), now.get());
@@ -253,14 +286,21 @@ public class WireguardService {
      * {@link RepoLock}.
      */
     private String requireEdgeReady(ClusterState state, String node) {
-        String edgeName = state.cluster().edgeNode();
+        String edgeName = edgeName(state);
         if (node.equals(edgeName)) return null;
-        String edgePub = edgeName == null || !state.nodes().containsKey(edgeName) ? null
-                : peerKey(edgeName).orElse(null);
+        String edgePub = !state.nodes().containsKey(edgeName) ? null : peerKey(edgeName).orElse(null);
         if (edgePub == null) {
             throw new IllegalStateException("Edge node " + edgeName + " još nema WireGuard; prvo postavi edge");
         }
         return edgePub;
+    }
+
+    private static String edgeName(ClusterState state) {
+        String edge = state.cluster().edgeNode();
+        if (edge == null || edge.isBlank()) {
+            throw new IllegalStateException("cluster.yml nema edgeNode; WireGuard zvijezda treba edge");
+        }
+        return edge;
     }
 
     /** Javni ključ noda iz gita. Zovi unutar {@link RepoLock}. */
@@ -271,9 +311,14 @@ public class WireguardService {
 
     /** Zapis konfiguracije (0600); postojeće sučelje dobiva samo {@code syncconf}, nepostojeće se podiže. */
     private static void apply(NodeExecutor ex, String config) {
-        must(ex, "mkdir -p -m 700 " + DIR);
+        must(ex, "mkdir -p -m 700 " + DIR + " && chmod 700 " + DIR);
         ex.write(CONF, config.getBytes(StandardCharsets.UTF_8), "600");
-        must(ex, ex.exec(INTERFACE_EXISTS, TIMEOUT).ok() ? SYNC : ENABLE);
+        if (ex.exec(INTERFACE_EXISTS, TIMEOUT).ok()) {
+            must(ex, SYNC);
+            must(ex, ENABLE_BOOT);
+        } else {
+            must(ex, ENABLE);
+        }
     }
 
     private static void must(NodeExecutor ex, String command) {

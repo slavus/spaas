@@ -35,8 +35,9 @@ class WireguardServiceTest {
     static final String PRIVATE = "P".repeat(43) + "=";
     static final String KEY = "/etc/wireguard/wg0.key";
     static final String CONF = "/etc/wireguard/wg0.conf";
-    static final String SYNC = "bash -c 'wg syncconf wg0 <(wg-quick strip wg0)'";
+    static final String SYNC = WireguardService.SYNC;
     static final String ENABLE = "systemctl enable --now wg-quick@wg0";
+    static final String ENABLE_BOOT = "systemctl enable wg-quick@wg0";
     static final Instant NOW = Instant.parse("2026-11-15T04:00:00Z");
 
     @TempDir Path tmp;
@@ -158,9 +159,11 @@ class WireguardServiceTest {
             assertTrue(ex.reads().isEmpty(), ex.reads().toString());
             for (String c : ex.commands()) {
                 assertFalse(c.contains("showconf") || c.contains("private-key") || c.contains("cat "), c);
+                assertFalse(c.contains(PRIVATE), c);
                 if (c.contains("wg0.key")) {
-                    // jedina naredba s ključem vraća samo izlaz "wg pubkey"
-                    assertTrue(c.endsWith("wg pubkey < " + KEY), c);
+                    // ključ čitaju samo: naredba koja vraća izlaz "wg pubkey" i syncconf (ključ ide cjevovodom
+                    // ravno u wg na nodeu; izlaz syncconfa se ne koristi)
+                    assertTrue(c.endsWith("wg pubkey < " + KEY) || c.equals(SYNC), c);
                 }
             }
             String conf = nodes.get(n).conf();
@@ -329,5 +332,96 @@ class WireguardServiceTest {
     void handshakeAgeEmptyWithoutPeer() {
         wg.setupNode("edge", null, "admin");
         assertEquals(Optional.empty(), wg.handshakeAge("n2"));
+    }
+    @Test
+    void syncCommandFeedsPrivateKeyFromFileOnNode() {
+        // ključ se ubacuje u ulaz syncconfa na nodeu (iz datoteke, ne kroz argv); ListenPort ostaje iz strip izlaza
+        assertTrue(SYNC.startsWith("bash -c 'wg syncconf wg0 <("), SYNC);
+        assertTrue(SYNC.contains("strip /etc/wireguard/wg0.conf"), SYNC);
+        assertTrue(SYNC.contains(KEY), SYNC);
+        assertTrue(SYNC.contains("PrivateKey = "), SYNC);
+    }
+
+    @Test
+    void wireguardDirIsPrivateAndUnitEnabledForBoot() {
+        setupEdgeAndN2();
+        wg.syncEdge();
+        for (String n : List.of("edge", "n2")) {
+            List<String> c = ex(n).commands();
+            assertTrue(c.stream().anyMatch(x -> x.contains("mkdir -p -m 700 /etc/wireguard && chmod 700 /etc/wireguard")),
+                    c.toString());
+        }
+        // nakon svakog syncconfa (sučelje već postoji) jedinica je omogućena za boot, bez --now
+        List<String> edge = ex("edge").commands();
+        for (int i = 0; i < edge.size(); i++) {
+            if (edge.get(i).equals(SYNC)) {
+                assertEquals(ENABLE_BOOT, edge.get(i + 1), edge.toString());
+            }
+        }
+        assertTrue(edge.contains(SYNC), edge.toString());
+    }
+
+    @Test
+    void interleavedSetupsNeverLeaveStaleEdgeConfig() throws Exception {
+        wg.setupNode("edge", null, "admin");
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        // prva sinkronizacija edgea (od n2) zastane nakon izračuna konfiguracije, prije zapisa
+        ex("edge").when(c -> c.startsWith("mkdir -p -m 700") && first.getAndSet(false), () -> {
+            entered.countDown();
+            try {
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        List<Throwable> errors = java.util.Collections.synchronizedList(new ArrayList<>());
+        Thread a = Thread.ofVirtual().start(() -> {
+            try {
+                wg.setupNode("n2", null, "admin");
+            } catch (Throwable t) {
+                errors.add(t);
+            }
+        });
+        assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        Thread b = Thread.ofVirtual().start(() -> {
+            try {
+                wg.setupNode("n3", null, "admin");
+            } catch (Throwable t) {
+                errors.add(t);
+            }
+        });
+        // bez brave edgea b bi ovdje završio, a a bi zatim zapisao zastarjelu konfiguraciju (bez n3)
+        b.join(Duration.ofSeconds(1));
+        release.countDown();
+        a.join(Duration.ofSeconds(10));
+        b.join(Duration.ofSeconds(10));
+        assertTrue(errors.isEmpty(), errors.toString());
+        String edgeConf = nodes.get("edge").conf();
+        assertTrue(edgeConf.contains(N2_PUB) && edgeConf.contains(N3_PUB), edgeConf);
+    }
+
+    @Test
+    void handshakeAgeRejectsUnparsableTimestamp() {
+        setupEdgeAndN2();
+        ex("edge").when("wg show wg0 latest-handshakes", new ExecResult(0, N2_PUB + "\tnije-broj\n", ""));
+        assertThrows(IllegalStateException.class, () -> wg.handshakeAge("n2"));
+    }
+
+    @Test
+    void missingEdgeNodeIsExplicitError() {
+        RepoLock.run(() -> CommitPush.run(store, store.head(), Map.of(RepoPaths.clusterYml(), """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                """.getBytes(StandardCharsets.UTF_8)), Set.of(), "test", "test"));
+        for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                () -> wg.syncEdge(), () -> wg.setupNode("n2", null, "admin"), () -> wg.handshakeAge("n2"))) {
+            IllegalStateException e = assertThrows(IllegalStateException.class, call);
+            assertTrue(e.getMessage().contains("edgeNode"), e.getMessage());
+        }
     }
 }

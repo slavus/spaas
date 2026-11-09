@@ -65,6 +65,8 @@ public final class WgConfig {
         return "# Generirao spaas. Ne uređivati ručno.\n"
                 + "[Interface]\n"
                 + "Address = " + nodeIp + "/" + s.prefix() + "\n"
+                // stalan port: syncconf bez ListenPort bi ga promijenio
+                + "ListenPort = " + PORT + "\n"
                 + POST_UP + "\n"
                 + "\n[Peer]\n"
                 + "PublicKey = " + edgePublicKey + "\n"

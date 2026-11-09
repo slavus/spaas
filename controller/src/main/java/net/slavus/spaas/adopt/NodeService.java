@@ -1,8 +1,11 @@
 package net.slavus.spaas.adopt;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.NotFoundException;
 import java.time.Duration;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,6 +19,7 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.init.InitCommand;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.NodeExecutor;
@@ -26,6 +30,7 @@ import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.wg.WireguardService;
+import org.jboss.logging.Logger;
 
 /** Dodavanje noda u repo i čitanje popisa nodeova. */
 @ApplicationScoped
@@ -34,7 +39,8 @@ public class NodeService {
     static final String AUDIT_ACTION = "node dodan";
     static final String AUDIT_BASE_PATH = "osnovna putanja noda promijenjena";
     static final String AUDIT_REMOVE = "node uklonjen";
-    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(NodeService.class);
+    static final String AUDIT_EDGE_SYNC_FAILED = "WireGuard edge nije sinkroniziran";
+    private static final Logger LOG = Logger.getLogger(NodeService.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @Inject
@@ -67,7 +73,7 @@ public class NodeService {
         ClusterState state = ClusterState.load(git);
         NodeConfig node = state.nodes().get(name);
         if (node == null) {
-            throw new jakarta.ws.rs.NotFoundException();
+            throw new NotFoundException();
         }
         try (NodeExecutor ex = executors.forNode(name)) {
             return NodeDiscovery.discover(ex, exclusionsFor(state, name, node));
@@ -131,7 +137,7 @@ public class NodeService {
      */
     public String updateBasePath(String name, String basePath, String author) {
         ServiceName.validate(name);
-        if (!net.slavus.spaas.init.InitCommand.isValidBasePath(basePath)) {
+        if (!InitCommand.isValidBasePath(basePath)) {
             throw new IllegalArgumentException("Osnovna putanja mora biti apsolutna, bez '..' i ne smije biti '/': "
                     + basePath);
         }
@@ -141,7 +147,7 @@ public class NodeService {
             ClusterState state = ClusterState.load(git);
             NodeConfig n = state.nodes().get(name);
             if (n == null) {
-                throw new jakarta.ws.rs.NotFoundException();
+                throw new NotFoundException();
             }
             List<String> blocking = state.services().values().stream()
                     .filter(s -> name.equals(s.node()) && s.isRouted()).map(ServiceSpec::name).sorted().toList();
@@ -156,8 +162,7 @@ public class NodeService {
                         "Osnovna putanja edge noda se ne može mijenjati nakon preuzimanja Caddyja")));
             }
             byte[] raw = git.read(RepoPaths.nodeYml(name)).orElseThrow();
-            com.fasterxml.jackson.databind.node.ObjectNode yml =
-                    RepoYaml.read(raw, com.fasterxml.jackson.databind.node.ObjectNode.class);
+            ObjectNode yml = RepoYaml.read(raw, ObjectNode.class);
             yml.put("basePath", path);
             String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.nodeYml(name), RepoYaml.write(yml)),
                     Set.of(), "nodeovi: " + name + " osnovna putanja " + path, author);
@@ -169,21 +174,23 @@ public class NodeService {
         return changed;
     }
 
+    /** Rezultat uklanjanja; {@code warning} nije null kad peer nije maknut s edgea. */
+    public record RemoveResult(String commit, String warning) {}
+
     /**
      * Uklanja node iz repoa jednim commitom: {@code nodes/<n>.yml}, javni WireGuard ključ i vjerodajnice backup cilja
-     * noda. Nakon commita peer se miče s edgea ({@code syncconf}); greška te sinkronizacije ne poništava uklanjanje
-     * (bilježi se, a sljedeća sinkronizacija edgea je ispravlja).
+     * noda. Nakon commita peer se miče s edgea ({@code syncconf}); greška te sinkronizacije ne poništava uklanjanje,
+     * nego se vraća kao upozorenje i bilježi u audit (sljedeća sinkronizacija edgea je ispravlja).
      *
-     * @return hash commita
      * @throws ValidationException NODE_IS_EDGE, NODE_HAS_SERVICES (bilo koji servis s {@code node: <n>}, i nepreuzet)
      */
-    public String remove(String name, String author) {
+    public RemoveResult remove(String name, String author) {
         ServiceName.validate(name);
         String removed = RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
             if (!state.nodes().containsKey(name)) {
-                throw new jakarta.ws.rs.NotFoundException();
+                throw new NotFoundException();
             }
             if (name.equals(state.cluster().edgeNode())) {
                 throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
@@ -196,7 +203,7 @@ public class NodeService {
                         "Node " + name + " se ne može ukloniti dok na njemu ima servisa: "
                                 + String.join(", ", services))));
             }
-            Set<String> deletes = new java.util.LinkedHashSet<>();
+            Set<String> deletes = new LinkedHashSet<>();
             deletes.add(RepoPaths.nodeYml(name));
             for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name))) {
                 if (git.read(path).isPresent()) deletes.add(path);
@@ -207,10 +214,13 @@ public class NodeService {
         });
         try {
             wireguard.removeNode(name);
+            return new RemoveResult(removed, null);
         } catch (RuntimeException e) {
             LOG.warnf(e, "Uklanjanje peera %s s edgea nije uspjelo", name);
+            String warning = "Node je uklonjen, ali peer nije maknut s edgea: " + e.getMessage();
+            audit.record(author, AUDIT_EDGE_SYNC_FAILED, name + ": " + e.getMessage());
+            return new RemoveResult(removed, warning);
         }
-        return removed;
     }
 
     private void checkConnection(NodeConfig node) {
