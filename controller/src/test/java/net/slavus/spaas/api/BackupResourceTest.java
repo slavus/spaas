@@ -71,10 +71,10 @@ class BackupResourceTest {
         assertEquals(S3, c.backup().url());
 
         // tip se izvodi iz prefiksa, zadana pravila čuvanja se dopunjuju
-        api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas")).put("/api/backup/target")
+        api().body(Map.of("url", "rest:https://backup.example.hr:8000/")).put("/api/backup/target")
                 .then().statusCode(200);
         api().get("/api/backup/target").then().statusCode(200)
-                .body("type", equalTo("sftp"))
+                .body("type", equalTo("rest"))
                 .body("offsiteInCluster", equalTo(false))
                 .body("defaults.local", equalTo(3))
                 .body("defaults.daily", equalTo(7))
@@ -93,7 +93,16 @@ class BackupResourceTest {
                 .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
         api().body(Map.of("url", "")).put("/api/backup/target")
                 .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
-        for (String url : new String[] {"rest:https://user:pw@backup.example.hr/", "sftp:u123:pw@host:/spaas",
+        // SFTP treba SSH ključ i known_hosts noda, kojih u spaas/node još nema (plan 4)
+        for (String url : new String[] {"sftp:u123@u123.your-storagebox.de:/spaas", "sftp:u123:pw@host:/spaas"}) {
+            api().body(Map.of("url", url)).put("/api/backup/target")
+                    .then().statusCode(422)
+                    .body("violations[0].code", equalTo("BACKUP_TARGET_UNSUPPORTED"))
+                    .body("violations[0].message", equalTo("SFTP još nije podržan; koristi S3 ili rest-server"));
+        }
+        api().body(Map.of("type", "sftp", "url", "sftp:u@h:/x")).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_UNSUPPORTED"));
+        for (String url : new String[] {"rest:https://user:pw@backup.example.hr/",
                 "s3:https://AKIA:secret@host/bucket"}) {
             api().body(Map.of("url", url)).put("/api/backup/target")
                     .then().statusCode(422)

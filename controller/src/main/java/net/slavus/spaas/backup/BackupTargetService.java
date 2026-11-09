@@ -124,11 +124,15 @@ public class BackupTargetService {
         String type = BackupTarget.typeOf(url);
         if (type == null) {
             throw violation("BACKUP_TARGET_INVALID",
-                    "Adresa cilja mora počinjati sa s3:, sftp: ili rest: (npr. s3:https://host/bucket)");
+                    "Adresa cilja mora počinjati sa s3: ili rest: (npr. s3:https://host/bucket)");
         }
         if (t.type() != null && !t.type().equals(type)) {
             throw violation("BACKUP_TARGET_INVALID",
                     "Tip cilja (" + t.type() + ") ne odgovara prefiksu adrese (" + type + ":)");
+        }
+        if (type.equals("sftp")) {
+            // spaas/node nema ssh klijent, ključ noda ni known_hosts: restic bi na svakom nodeu pao (plan 4)
+            throw violation("BACKUP_TARGET_UNSUPPORTED", "SFTP još nije podržan; koristi S3 ili rest-server");
         }
         if (CREDENTIALS_IN_URL.matcher(url.substring(type.length() + 1)).find()) {
             throw violation("BACKUP_TARGET_CREDENTIALS_IN_URL",

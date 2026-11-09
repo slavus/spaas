@@ -11,14 +11,18 @@
 	import Slider from '#lib/ui/Slider.svelte';
 	import Tabs from '#lib/ui/Tabs.svelte';
 
-	type TargetType = 's3' | 'sftp' | 'rest';
-	const TYPES: TargetType[] = ['s3', 'sftp', 'rest'];
-	/** ključevi koje restic čita za tip cilja; SFTP koristi SSH ključ, ne env */
+	/** SFTP (sftp:) kontroler odbija dok spaas/node nema SSH ključ i known_hosts noda */
+	type TargetType = 's3' | 'rest';
+	const TYPES: TargetType[] = ['s3', 'rest'];
+	/** ključevi koje restic čita za tip cilja */
 	const SUGGESTED: Record<TargetType, string[]> = {
 		s3: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'],
-		sftp: [],
 		rest: ['RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD']
 	};
+
+	function known(ty: string | undefined): TargetType | null {
+		return TYPES.includes(ty as TargetType) ? (ty as TargetType) : null;
+	}
 
 	let loaded = $state(false);
 	let loadError = $state<string | null>(null);
@@ -47,7 +51,7 @@
 
 	function adopt(tgt: BackupTarget | null) {
 		saved = tgt;
-		type = (tgt?.type as TargetType) ?? 's3';
+		type = known(tgt?.type) ?? 's3';
 		url = tgt?.url ?? '';
 		inCluster = tgt?.offsiteInCluster ?? false;
 		keep = { ...(tgt?.defaults ?? DEFAULT_KEEP) };
@@ -126,7 +130,7 @@
 		}
 	}
 
-	const savedType = $derived(((saved?.type as TargetType) ?? type) as TargetType);
+	const savedType = $derived(known(saved?.type) ?? type);
 
 	const retention: { key: keyof Keep; label: string }[] = [
 		{ key: 'local', label: 'backup.zadrziLokalno' },
@@ -220,7 +224,6 @@
 			<div class="stack col">
 				<Panel legend={t('postavke.vjerodajniceNodeova')} sub={t('postavke.samoUpis')}>
 					<p class="mu small">{t('postavke.vjerodajniceOpis')}</p>
-					{#if savedType === 'sftp'}<p class="mu small">{t('postavke.sftpNapomena')}</p>{/if}
 					{#each nodes as n (n.name)}
 						<div class="node">
 							<h4>{n.name} <span class="mu">{n.address}</span></h4>

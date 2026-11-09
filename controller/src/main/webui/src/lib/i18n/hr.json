@@ -551,14 +551,12 @@
 		"tip": "Tip",
 		"tipovi": {
 			"s3": "S3",
-			"sftp": "SFTP",
 			"rest": "rest-server"
 		},
 		"adresa": "Adresa",
 		"adresaPod": "bez lozinke u adresi",
 		"primjer": {
 			"s3": "s3:https://fsn1.your-objectstorage.com/bucket",
-			"sftp": "sftp:u12345@u12345.your-storagebox.de:/spaas",
 			"rest": "rest:https://backup.example.hr:8000/"
 		},
 		"krivPrefiks": "Adresa za ovaj tip počinje s {tip}:",
@@ -577,7 +575,6 @@
 		"vjerodajniceNoda": "vjerodajnice noda {node}",
 		"samoUpis": "samo upis",
 		"vjerodajniceOpis": "Ključ po nodeu, ograničen na prefikse njegovih servisa. Vrijednosti se ne prikazuju; spremanje zamjenjuje sve ključeve noda.",
-		"sftpNapomena": "SFTP koristi SSH ključ noda; env ključevi obično nisu potrebni.",
 		"adminVjerodajnice": "admin vjerodajnice",
 		"adminOpis": "Ključ s pravom brisanja za check i prune. Ostaje na kontroleru i nikad ne ide na nodeove.",
 		"spremljeniKljucevi": "spremljeno:",

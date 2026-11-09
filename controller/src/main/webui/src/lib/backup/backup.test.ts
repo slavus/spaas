@@ -327,6 +327,15 @@ describe('postavke backupa', () => {
 		});
 	});
 
+	it('nudi samo S3 i rest-server: SFTP još nije podržan', async () => {
+		settingsApi();
+		render(SettingsPage);
+		const group = await screen.findByRole('radiogroup', { name: t('postavke.tip') });
+		const values = within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value);
+		expect(values).toEqual(['s3', 'rest']);
+		expect(document.body.innerHTML.toLowerCase()).not.toContain('sftp');
+	});
+
 	it('cilj u istom klasteru upozorava da nije offsite', async () => {
 		settingsApi();
 		render(SettingsPage);
