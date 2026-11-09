@@ -578,6 +578,10 @@ ssh_ports_guard() {
     ok=no
     for a in "${FW_TCP[@]}"; do
       if [ "$a" = "$p" ]; then ok=yes; fi
+      # raspon od-do (portovi preuzetog servera iz revizije)
+      case "$a" in
+        *-*) if [ "$p" -ge "${a%-*}" ] && [ "$p" -le "${a#*-}" ]; then ok=yes; fi ;;
+      esac
     done
     if [ "$ok" = yes ]; then continue; fi
     if [ "$CHECK" = 1 ]; then

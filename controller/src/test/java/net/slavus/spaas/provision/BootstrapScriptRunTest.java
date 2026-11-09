@@ -538,7 +538,7 @@ class BootstrapScriptRunTest {
         Path script = prepare(f);
         Files.writeString(script, BootstrapRenderer.render(BootstrapRendererTest.all(), f,
                 BootstrapRendererTest.node("n1", 22, "/services"), BootstrapRendererTest.cluster(List.of()),
-                BootstrapRendererTest.KEYS, Map.of(), List.of(BootstrapStep.FAIL2BAN)));
+                BootstrapRendererTest.KEYS, Map.of(), List.of(BootstrapStep.FAIL2BAN), true));
         Map<String, String> before = snapshot();
         assertNotEquals(0, run(script, "--step", "firewall"));
         assertTrue(output().contains("nepoznat korak"), output());
@@ -813,6 +813,14 @@ class BootstrapScriptRunTest {
         assertEquals(0, run(ok, env, "--step", "firewall"), output());
     }
 
+    @Test
+    void firewallGuardAcceptsSshdPortInsideAllowedRange() throws Exception {
+        Path script = prepare(Family.DEBIAN, BootstrapRendererTest.all(),
+                BootstrapRendererTest.adopted(List.of("2000-2300/tcp"), "deny"), Map.of());
+        assertEquals(0, run(script, Map.of("FAKE_SSHD_PORT", "2200"), "--step", "firewall"), output());
+        assertTrue(read("etc/nftables.d/spaas.nft").contains("2000-2300"), read("etc/nftables.d/spaas.nft"));
+    }
+
     @ParameterizedTest
     @EnumSource(Family.class)
     void checkDetectsLiveFirewallDrift(Family f) throws Exception {
@@ -894,14 +902,26 @@ class BootstrapScriptRunTest {
     @Test
     void scriptPassesShellcheck() throws Exception {
         assumeTrue(dockerAvailable(), "Docker nije dostupan");
+        List<Path> scripts = new ArrayList<>();
         for (Family f : Family.values()) {
             Path script = prepare(f);
+            Path copy = tmp.resolve("full-" + f + ".sh");
+            Files.copy(script, copy);
+            scripts.add(copy);
+        }
+        // i skripta s dijelom koraka (preuzeti server prije revizije vatrozida)
+        Path partial = tmp.resolve("partial.sh");
+        Files.writeString(partial, BootstrapRenderer.render(BootstrapRendererTest.all(), Family.DEBIAN,
+                BootstrapRendererTest.node("n1", 22, "/services"), BootstrapRendererTest.cluster(List.of()),
+                BootstrapRendererTest.KEYS, Map.of(), List.of(BootstrapStep.FAIL2BAN, BootstrapStep.SSHD), true));
+        scripts.add(partial);
+        for (Path script : scripts) {
             Process proc = new ProcessBuilder("docker", "run", "--rm", "-i", "koalaman/shellcheck-alpine:v0.10.0",
                     "shellcheck", "-S", "warning", "-").redirectInput(script.toFile()).redirectErrorStream(true)
                     .start();
             String o = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(proc.waitFor(300, TimeUnit.SECONDS));
-            assertEquals(0, proc.exitValue(), f + ":\n" + o);
+            assertEquals(0, proc.exitValue(), script.getFileName() + ":\n" + o);
         }
     }
 

@@ -142,6 +142,17 @@ public final class AdoptBackup {
         return m;
     }
 
+    /** Sadržaj kopije datoteke {@code path} iz kopije {@code dir}; prazno ako datoteke izvorno nije bilo. */
+    public static Optional<byte[]> copy(NodeExecutor ex, String dir, String path) {
+        for (Entry e : read(ex, dir).entries()) {
+            if (!e.path().equals(path)) continue;
+            if (e.copy() == null) return Optional.empty();
+            return Optional.of(ex.read(dir + "/" + e.copy()).orElseThrow(() -> new IllegalStateException(
+                    "Kopija " + dir + "/" + e.copy() + " (" + path + ") ne postoji")));
+        }
+        throw new IllegalStateException("Kopija " + dir + " nema " + path);
+    }
+
     /** Obične datoteke u direktoriju (bez poddirektorija); imena s neobičnim znakovima se preskaču. */
     private static List<String> list(NodeExecutor ex, String dir) {
         ExecResult r = ex.exec("if [ -d " + q(dir) + " ]; then find " + q(dir)

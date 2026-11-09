@@ -355,7 +355,7 @@
 **Files:**
 - Create:
   - `controller/src/main/java/net/slavus/spaas/provision/{ProfileDriftService,NodeSecurity,ClusterKeys}.java`
-  - `db/migration/V6__nodes.sql`
+  - `db/migration/V7__nodes.sql` (V6 je `V6__node_hardening.sql` iz Taska 7)
 - Modify: `api/NodeResource.java`
 - Test: `ProfileDriftServiceTest`, `NodeSecurityTest`, `ClusterKeysTest`
 
@@ -421,7 +421,7 @@
 **Files:**
 - Create:
   - `controller/src/main/java/net/slavus/spaas/osupdate/{OsUpdateStatus,OsUpdateService,RollingUpdate,RebootPolicy}.java`
-  - migracija `V7__os_updates.sql`
+  - migracija `V8__os_updates.sql`
 - Modify: `api/NodeResource.java`
 - Test: `OsUpdateServiceTest`, `RollingUpdateTest`
 

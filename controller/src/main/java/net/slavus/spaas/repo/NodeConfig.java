@@ -13,8 +13,9 @@ import java.util.Map;
  *
  * <p>{@code origin} je {@value #ORIGIN_SPAAS} za node koji je pripremio spaas (čarobnjak, Task 6), a
  * {@value #ORIGIN_ADOPTED} ili null za preuzeti server (null: zapis iz vremena prije plana 4). {@code firewallAllow}
- * su dodatni dopušteni portovi ({@code port/tcp|udp}) noda, npr. portovi postojećih servisa iz revizije vatrozida
- * preuzetog servera (Task 7).
+ * su dodatni dopušteni portovi ({@code port/tcp|udp} ili raspon {@code od-do/tcp|udp}) noda, npr. portovi postojećih
+ * servisa iz revizije vatrozida preuzetog servera (Task 7). {@code firewallPolicy} ({@code deny|allow|deferred}, vidi
+ * {@link #effectiveFirewallPolicy()}) kaže primjenjuje li skripta pripreme vatrozid.
  *
  * <p>{@code hw} ({@code cores, memMb, diskGb}) i {@code dockerVersion} zapisuju probe i priprema (zaglavlje i
  * kućište noda u GUI-ju). {@code provisioning} je stanje pripreme čarobnjakom: {@value #PROVISIONING_RUNNING} dok
@@ -40,12 +41,19 @@ public record NodeConfig(
         Hw hw,
         String dockerVersion,
         String provisioning,
-        String provisioningStep) {
+        String provisioningStep,
+        String firewallPolicy) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
     public static final String PROVISIONING_RUNNING = "running";
     public static final String PROVISIONING_FAILED = "failed";
+    /** Vatrozid iz profila (deny); za node iz čarobnjaka zadano. */
+    public static final String FIREWALL_DENY = "deny";
+    /** Vatrozid bez odbijanja (politika allow). */
+    public static final String FIREWALL_ALLOW = "allow";
+    /** Vatrozid se još ne primjenjuje (preuzeti server prije potvrđene revizije); zadano za preuzeti server. */
+    public static final String FIREWALL_DEFERRED = "deferred";
 
     public NodeConfig {
         if (origin != null && !origin.equals(ORIGIN_SPAAS) && !origin.equals(ORIGIN_ADOPTED)) {
@@ -55,13 +63,34 @@ public record NodeConfig(
                 && !provisioning.equals(PROVISIONING_FAILED)) {
             throw new IllegalArgumentException("provisioning mora biti running ili failed: " + provisioning);
         }
+        if (firewallPolicy != null && !firewallPolicy.equals(FIREWALL_DENY) && !firewallPolicy.equals(FIREWALL_ALLOW)
+                && !firewallPolicy.equals(FIREWALL_DEFERRED)) {
+            throw new IllegalArgumentException("firewallPolicy mora biti deny, allow ili deferred: " + firewallPolicy);
+        }
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, null);
+    }
+
+    /**
+     * Politika vatrozida noda: zapisana {@code firewallPolicy}, inače {@value #FIREWALL_DENY} za node iz čarobnjaka i
+     * {@value #FIREWALL_DEFERRED} za preuzeti server (vatrozid tek nakon revizije i potvrde portova, Task 7).
+     */
+    public String effectiveFirewallPolicy() {
+        if (firewallPolicy != null) return firewallPolicy;
+        return provisionedBySpaas() ? FIREWALL_DENY : FIREWALL_DEFERRED;
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
             Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
             List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow) {
         this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
-                os, origin, firewallAllow, null, null, null, null);
+                os, origin, firewallAllow, null, null, null, null, null);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,

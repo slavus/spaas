@@ -9,8 +9,6 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.auth.Audit;
@@ -24,6 +22,7 @@ import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
@@ -124,21 +123,32 @@ public class ProvisionService {
     private final JobService jobs;
     private final BackupInstaller backup;
     private final Supplier<String> controlKey;
-    private final Set<String> running = ConcurrentHashMap.newKeySet();
+    private final NodeOps ops;
     final ProvisionSteps steps;
 
     @Inject
     public ProvisionService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit,
-            WireguardService wireguard, BackupInstaller backup, PasswordBootstrap passwords,
+            WireguardService wireguard, BackupInstaller backup, PasswordBootstrap passwords, NodeOps ops,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, jobs, audit, wireguard, backup, passwords,
+        this(git, executors, jobs, audit, wireguard, backup, passwords, ops,
                 () -> SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " spaas-control");
     }
 
-    /** {@code controlKey}: redak javnog ključa kontrolera za authorized_keys. */
+    /** Kao glavni konstruktor, s vlastitom bravom nodeova (testovi). */
     public ProvisionService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit,
             WireguardService wireguard, BackupInstaller backup, PasswordBootstrap passwords,
             Supplier<String> controlKey) {
+        this(git, executors, jobs, audit, wireguard, backup, passwords, new NodeOps(), controlKey);
+    }
+
+    /**
+     * {@code ops}: zajednička brava nodeova (priprema, ojačavanje); {@code controlKey}: redak javnog ključa
+     * kontrolera za authorized_keys.
+     */
+    public ProvisionService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit,
+            WireguardService wireguard, BackupInstaller backup, PasswordBootstrap passwords, NodeOps ops,
+            Supplier<String> controlKey) {
+        this.ops = ops;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -157,11 +167,10 @@ public class ProvisionService {
         if (r == null) throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
         boolean claimed = false;
         try {
-            NodeConfig candidate = validate(r);
-            if (!running.add(candidate.name())) {
-                throw new IllegalArgumentException("Priprema noda " + candidate.name() + " već radi");
-            }
+            ServiceName.validate(r.name());
+            ops.claim(r.name(), "priprema noda");
             claimed = true;
+            NodeConfig candidate = validate(r);
             char[] password = r.password();
             String id = jobs.start("Priprema noda " + candidate.name(), user,
                     job -> runJob(job, candidate, password, null, user));
@@ -169,7 +178,7 @@ public class ProvisionService {
             return id;
         } catch (RuntimeException e) {
             r.clearPassword();
-            if (claimed) running.remove(r.name());
+            if (claimed) ops.release(r.name());
             throw e;
         }
     }
@@ -177,24 +186,22 @@ public class ProvisionService {
     /** Nastavak neuspjele pripreme ({@code POST /api/nodes/<n>/provision}) od zapisane faze. */
     public String resume(String name, String user) {
         ServiceName.validate(name);
-        NodeConfig node = RepoLock.run(() -> {
-            git.fetchAndFastForward();
-            return ClusterState.load(git).nodes().get(name);
-        });
-        if (node == null) throw new NotFoundException();
-        if (!node.provisionedBySpaas() || node.provisioning() == null) {
-            throw new IllegalArgumentException("Node " + name + " nije u pripremi (nema provisioning: failed); "
-                    + "nastavak pripreme je samo za node iz čarobnjaka čija priprema nije uspjela");
-        }
-        if (!running.add(name)) {
-            throw new IllegalArgumentException("Priprema noda " + name + " već radi");
-        }
-        Phase from = Phase.fromId(node.provisioningStep()).orElse(Phase.KEYS);
+        ops.claim(name, "priprema noda");
         try {
+            NodeConfig node = RepoLock.run(() -> {
+                git.fetchAndFastForward();
+                return ClusterState.load(git).nodes().get(name);
+            });
+            if (node == null) throw new NotFoundException();
+            if (!node.provisionedBySpaas() || node.provisioning() == null) {
+                throw new IllegalArgumentException("Node " + name + " nije u pripremi (nema provisioning: failed); "
+                        + "nastavak pripreme je samo za node iz čarobnjaka čija priprema nije uspjela");
+            }
+            Phase from = Phase.fromId(node.provisioningStep()).orElse(Phase.KEYS);
             return jobs.start("Nastavak pripreme noda " + name + " (od koraka " + from.title() + ")", user,
                     job -> runJob(job, node, null, from, user));
         } catch (RuntimeException e) {
-            running.remove(name);
+            ops.release(name);
             throw e;
         }
     }
@@ -322,7 +329,7 @@ public class ProvisionService {
             steps.recordFailure(run, run.current);
             throw e;
         } finally {
-            running.remove(run.name);
+            ops.release(run.name);
         }
     }
 

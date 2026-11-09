@@ -47,9 +47,18 @@ class BootstrapRendererTest {
                 adminIps);
     }
 
+    /** Node koji je pripremio spaas (vatrozid: deny iz profila). */
     static NodeConfig node(String name, int sshPort, String basePath) {
         return new NodeConfig(name, "203.0.113.5", sshPort, "root", "SHA256:hostkeyhostkey", "10.10.0.2", Map.of(),
-                List.of(), null, basePath);
+                List.of(), null, basePath, null, null, null, NodeConfig.ORIGIN_SPAAS, null);
+    }
+
+    /** Preuzeti node s izričitom politikom vatrozida (deny|allow|deferred). */
+    static NodeConfig adopted(List<String> firewallAllow, String policy) {
+        NodeConfig n = adopted(firewallAllow);
+        return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(), n.labels(),
+                n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), n.os(), n.origin(),
+                n.firewallAllow(), n.hw(), n.dockerVersion(), n.provisioning(), n.provisioningStep(), policy);
     }
 
     /** Preuzeti node s portovima koje koriste postojeći servisi (revizija vatrozida, Task 7). */
@@ -317,6 +326,47 @@ class BootstrapRendererTest {
     }
 
     @Test
+    void nodePortRangesMergedWithoutOverlap() {
+        for (Family f : Family.values()) {
+            String s = BootstrapRenderer.render(all(), f, adopted(List.of("8000-9000/tcp", "8080/tcp", "20-30/tcp",
+                    "10000-10100/udp"), "deny"), cluster(List.of()), KEYS);
+            String nft = b64var(s, "NFT_B64");
+            // 22 je u 20-30, 8080 u 8000-9000: nft ne prima preklapanja u skupu
+            assertTrue(nft.contains("ct original proto-dst { 20-30, 80, 443, 8000-9000 } return"), nft);
+            assertTrue(nft.contains("ct original proto-dst { 443, 10000-10100, 51820 } return"), nft);
+            assertTrue(s.contains("FW_TCP=('20-30' '80' '443' '8000-9000')"), s);
+            if (f == Family.RHEL) {
+                assertTrue(b64var(s, "FIREWALLD_ZONE_B64").contains("<port port=\"8000-9000\" protocol=\"tcp\"/>"));
+            }
+        }
+        for (String bad : List.of("9000-8000/tcp", "0-10/tcp", "1-70000/udp", "80-/tcp")) {
+            assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.render(all(), Family.DEBIAN,
+                    adopted(List.of(bad), "deny"), cluster(List.of()), KEYS), bad);
+        }
+    }
+
+    @Test
+    void nodeFirewallPolicy() {
+        // novi node (spaas): deny iz profila; preuzeti bez politike: odgođeno, korak vatrozida se ne izvodi
+        assertTrue(BootstrapRenderer.render(all(), Family.DEBIAN, node("n1", 22, "/s"), cluster(List.of()), KEYS)
+                .contains("\nSTEPS=(keys repos upgrade packages docker sshd fail2ban firewall wireguard system "
+                        + "selinux spaas_dirs)\n"));
+        String deferred = BootstrapRenderer.render(all(), Family.DEBIAN, adopted(List.of("8080/tcp")),
+                cluster(List.of()), KEYS);
+        assertFalse(deferred.lines().filter(l -> l.startsWith("STEPS=(")).findFirst().orElseThrow()
+                .contains("firewall"), deferred);
+        assertTrue(deferred.contains("RECORD_SHA='1'"), "cijela skripta noda i bez vatrozida");
+        String allow = BootstrapRenderer.render(all(), Family.DEBIAN, adopted(List.of(), "allow"),
+                cluster(List.of()), KEYS);
+        assertTrue(allow.contains("FIREWALL_POLICY='allow'"));
+        assertTrue(BootstrapRenderer.render(all(), Family.DEBIAN, adopted(List.of(), "deny"), cluster(List.of()),
+                KEYS).contains("FIREWALL_POLICY='deny'"));
+        assertThrows(IllegalArgumentException.class, () -> adopted(List.of(), "drop"));
+        assertEquals("deferred", adopted(List.of()).effectiveFirewallPolicy());
+        assertEquals("deny", node("n1", 22, "/s").effectiveFirewallPolicy());
+    }
+
+    @Test
     void publishedPortsOnlyFromWgEstablishedAndAllowedPorts() {
         String deb = b64var(render(all(), Family.DEBIAN), "NFT_B64");
         assertTrue(deb.startsWith("#!/usr/sbin/nft -f\n"), deb);
@@ -496,8 +546,9 @@ class BootstrapRendererTest {
                 Family.DEBIAN, KEYS, Set.of(BootstrapStep.FAIL2BAN, BootstrapStep.FIREWALL)));
         assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.forAdoptedSteps(state, old,
                 Family.DEBIAN, KEYS, Set.of()));
-        assertTrue(o.contains("\nSTEPS=(keys repos upgrade packages docker sshd fail2ban firewall wireguard system "
-                + "selinux spaas_dirs)\n"), "puna skripta ima sve korake");
+        assertTrue(o.contains("\nSTEPS=(keys repos upgrade packages docker sshd fail2ban wireguard system "
+                + "selinux spaas_dirs)\n"), "preuzeti node bez politike (odgođeno): bez koraka vatrozida");
+        assertTrue(early.contains("RECORD_SHA='0'"), "skripta s dijelom koraka ne zapisuje sažetak");
 
         NodeConfig w1 = state.nodes().get("w1");
         var e = assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, w1, KEYS));

@@ -149,7 +149,8 @@ public final class ClusterState {
                 n.hw(),
                 n.dockerVersion(),
                 n.provisioning(),
-                n.provisioningStep());
+                n.provisioningStep(),
+                n.firewallPolicy());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {

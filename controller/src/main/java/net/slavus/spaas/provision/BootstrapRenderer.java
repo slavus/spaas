@@ -16,7 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -63,6 +63,8 @@ public final class BootstrapRenderer {
     private static final ObjectMapper JSON = new ObjectMapper()
             .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
             .enable(SerializationFeature.INDENT_OUTPUT);
+    /** Port ili raspon s protokolom: {@code 443/tcp}, {@code 8000-9000/udp}. */
+    private static final Pattern PORT_RANGE = Pattern.compile("^([0-9]{1,5})(?:-([0-9]{1,5}))?/(tcp|udp)$");
     private static final Pattern SAFE_PATH = Pattern.compile("^/[A-Za-z0-9._/-]+$");
     private static final Pattern AUTHORIZED_KEY = Pattern.compile("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)"
             + "|sk-ssh-ed25519@openssh\\.com|sk-ecdsa-sha2-nistp256@openssh\\.com)"
@@ -101,23 +103,31 @@ public final class BootstrapRenderer {
      */
     public static String render(Profile p, Distro.Family family, NodeConfig node, ClusterConfig cluster,
             List<String> authorizedKeys, Map<String, byte[]> hookFiles) {
-        return render(p, family, node, cluster, authorizedKeys, hookFiles, List.of(BootstrapStep.values()));
+        return render(p, family, node, cluster, authorizedKeys, hookFiles, List.of(BootstrapStep.values()), false);
     }
 
-    /** Skripta s podskupom koraka ({@link #forAdoptedSteps}); ne zapisuje sažetak primijenjene skripte. */
+    /**
+     * Skripta s koracima {@code steps}. Za node s politikom vatrozida {@code deferred} korak FIREWALL se izostavlja.
+     * {@code partial}: skripta s dijelom koraka ({@link #forAdoptedSteps}), koja ne zapisuje sažetak primijenjene
+     * skripte ({@code bootstrap.sha256}).
+     */
     static String render(Profile p, Distro.Family family, NodeConfig node, ClusterConfig cluster,
-            List<String> authorizedKeys, Map<String, byte[]> hookFiles, List<BootstrapStep> steps) {
+            List<String> authorizedKeys, Map<String, byte[]> hookFiles, List<BootstrapStep> steps, boolean partial) {
         Objects.requireNonNull(p, "profil");
         Objects.requireNonNull(family, "obitelj distribucije");
         Objects.requireNonNull(node, "node");
         Objects.requireNonNull(cluster, "cluster");
-        Ctx ctx = new Ctx(p, family, node, cluster, authorizedKeys, hookFiles == null ? Map.of() : hookFiles, steps);
+        if (NodeConfig.FIREWALL_DEFERRED.equals(node.effectiveFirewallPolicy())) {
+            steps = steps.stream().filter(st -> st != BootstrapStep.FIREWALL).toList();
+        }
+        Ctx ctx = new Ctx(p, family, node, cluster, authorizedKeys, hookFiles == null ? Map.of() : hookFiles, steps,
+                partial);
         StringBuilder s = new StringBuilder();
         s.append("#!/usr/bin/env bash\n");
         s.append("# spaas: skripta pripreme noda ").append(ctx.node).append(" (generirano iz profila ")
                 .append(p.name() == null || p.name().isEmpty() ? "-" : safeName(p.name()))
                 .append("; ne mijenjaj ručno, promjene idu kroz profile)\n");
-        if (steps.size() < BootstrapStep.values().length) {
+        if (partial) {
             s.append("# Samo koraci: ").append(steps.stream().map(BootstrapStep::scriptName)
                     .collect(Collectors.joining(" "))).append(" (preuzeti server, postupno ojačavanje)\n");
         }
@@ -175,7 +185,7 @@ public final class BootstrapRenderer {
         }
         Profile p = ProfileStore.forNode(state, node);
         List<BootstrapStep> ordered = Stream.of(BootstrapStep.values()).filter(steps::contains).toList();
-        return render(p, family, node, state.cluster(), authorizedKeys, hooks(state, p), ordered);
+        return render(p, family, node, state.cluster(), authorizedKeys, hooks(state, p), ordered, true);
     }
 
     private static Map<String, byte[]> hooks(ClusterState state, Profile p) {
@@ -195,6 +205,23 @@ public final class BootstrapRenderer {
                     + NodeConfig.ORIGIN_SPAAS + "); skripta pripreme za njega ide tek kroz postupno ojačavanje, "
                     + "nakon revizije vatrozida");
         }
+    }
+
+    /**
+     * Naredba koja ispisuje portove na kojima sshd stvarno sluša, istom logikom kao vatrozid skripte
+     * ({@code ssh_listen_ports}: ssh.socket na Ubuntuu 24.04, inače {@code sshd -T} port i listenaddress); funkcije
+     * se uzimaju iz {@code bootstrap-common.sh}, pa revizija i skripta ne mogu razići.
+     */
+    public static String sshListenPortsCommand() {
+        String common = resource("bootstrap-common.sh");
+        StringBuilder s = new StringBuilder();
+        for (String fn : List.of("svc_active", "ssh_listen_ports")) {
+            Matcher m = Pattern.compile("(?ms)^" + fn + "\\(\\) \\{\n.*?^\\}\n").matcher(common);
+            if (!m.find()) throw new IllegalStateException("bootstrap-common.sh nema funkcije " + fn);
+            s.append(m.group());
+        }
+        s.append("ssh_listen_ports\n");
+        return "bash -c " + sq(s.toString());
     }
 
     /** Početna i završna oznaka spaas bloka u {@code /root/.ssh/authorized_keys}. */
@@ -264,14 +291,17 @@ public final class BootstrapRenderer {
         final List<String> keys;
         final Map<String, byte[]> hookFiles;
         final List<BootstrapStep> steps;
+        final boolean partial;
         final boolean deny;
-        final TreeSet<Integer> tcp = new TreeSet<>();
-        final TreeSet<Integer> udp = new TreeSet<>();
+        /** Dopušteni portovi: početak → kraj raspona (jedan port: početak = kraj). */
+        final TreeMap<Integer, Integer> tcp = new TreeMap<>();
+        final TreeMap<Integer, Integer> udp = new TreeMap<>();
 
         Ctx(Profile p, Distro.Family family, NodeConfig n, ClusterConfig c, List<String> keys,
-                Map<String, byte[]> hookFiles, List<BootstrapStep> steps) {
+                Map<String, byte[]> hookFiles, List<BootstrapStep> steps, boolean partial) {
             this.p = p;
             this.steps = List.copyOf(steps);
+            this.partial = partial;
             this.family = family;
             this.familyName = family.name().toLowerCase(Locale.ROOT);
             if (!ServiceName.isValid(n.name())) throw bad("Neispravno ime noda: " + n.name());
@@ -293,21 +323,44 @@ public final class BootstrapRenderer {
             if (!policy.equals("deny") && !policy.equals("allow")) {
                 throw bad("firewall.policy mora biti deny ili allow: " + policy);
             }
-            this.deny = policy.equals("deny");
+            // politika noda allow nadjačava profil; deferred izostavlja korak FIREWALL (render)
+            this.deny = policy.equals("deny") && !NodeConfig.FIREWALL_ALLOW.equals(n.effectiveFirewallPolicy());
             for (String a : p.firewall() == null ? List.<String>of() : list(p.firewall().allow())) {
-                allow("firewall.allow", a);
+                allow("firewall.allow", a, false);
             }
-            // portovi postojećih servisa preuzetog servera (revizija vatrozida, Task 7)
-            for (String a : list(n.firewallAllow())) allow("firewallAllow noda " + node, a);
-            tcp.add(sshPort);
-            udp.add(WG_PORT);
+            // portovi postojećih servisa preuzetog servera (revizija vatrozida, Task 7), i rasponi
+            for (String a : list(n.firewallAllow())) allow("firewallAllow noda " + node, a, true);
+            add(tcp, sshPort, sshPort);
+            add(udp, WG_PORT, WG_PORT);
         }
 
-        private void allow(String field, String a) {
-            Matcher m = a == null ? null : ProfileStore.PORT_PROTO.matcher(a);
-            int port = m != null && m.matches() ? Integer.parseInt(m.group(1)) : 0;
-            if (port < 1 || port > 65535) throw bad(field + ": mora biti port/protokol (tcp ili udp): " + a);
-            (m.group(2).equals("tcp") ? tcp : udp).add(port);
+        private void allow(String field, String a, boolean ranges) {
+            Matcher m = a == null ? null : PORT_RANGE.matcher(a);
+            int from = m != null && m.matches() ? Integer.parseInt(m.group(1)) : 0;
+            int to = from == 0 ? 0 : m.group(2) == null ? from : ranges ? Integer.parseInt(m.group(2)) : 0;
+            if (from < 1 || to < from || to > 65535) {
+                throw bad(field + ": mora biti port/protokol" + (ranges ? " ili raspon od-do/protokol" : "")
+                        + " (tcp ili udp): " + a);
+            }
+            add(m.group(3).equals("tcp") ? tcp : udp, from, to);
+        }
+
+        private static void add(TreeMap<Integer, Integer> set, int from, int to) {
+            set.merge(from, to, Math::max);
+        }
+
+        /** Rasponi bez preklapanja (nft ne prima preklopljene elemente skupa): {@code 22}, {@code 8000-9000}. */
+        private static List<String> merged(TreeMap<Integer, Integer> set) {
+            List<int[]> out = new ArrayList<>();
+            for (var e : set.entrySet()) {
+                int[] last = out.isEmpty() ? null : out.get(out.size() - 1);
+                if (last != null && e.getKey() <= last[1]) {
+                    last[1] = Math.max(last[1], e.getValue());
+                } else {
+                    out.add(new int[] {e.getKey(), e.getValue()});
+                }
+            }
+            return out.stream().map(r -> r[0] == r[1] ? String.valueOf(r[0]) : r[0] + "-" + r[1]).toList();
         }
 
         private static String basePath(String raw) {
@@ -337,12 +390,12 @@ public final class BootstrapRenderer {
             var(s, "FAMILY", familyName);
             var(s, "BASE_PATH", basePath);
             var(s, "FIREWALL_POLICY", deny ? "deny" : "allow");
-            array(s, "FW_TCP", tcp.stream().map(String::valueOf).toList());
+            array(s, "FW_TCP", merged(tcp));
             s.append("STEPS=(").append(steps.stream().map(BootstrapStep::scriptName)
                     .collect(Collectors.joining(" "))).append(")\n");
             // sažetak (bootstrap.sha256) znači "primijenjena je cijela skripta iz gita", pa ga skripta s dijelom
             // koraka nikad ne zapisuje
-            var(s, "RECORD_SHA", steps.size() == BootstrapStep.values().length ? "1" : "0");
+            var(s, "RECORD_SHA", partial ? "0" : "1");
             array(s, "PACKAGES", packages());
             var(s, "AUTHORIZED_KEYS_B64", b64(authorizedKeysBlock()));
             var(s, "DAEMON_JSON_B64", b64(daemonJson()));
@@ -493,8 +546,8 @@ public final class BootstrapRenderer {
             s.append(key).append(" = ").append(value).append('\n');
         }
 
-        private static String ports(TreeSet<Integer> ports) {
-            return "{ " + ports.stream().map(String::valueOf).collect(Collectors.joining(", ")) + " }";
+        private static String ports(TreeMap<Integer, Integer> ports) {
+            return "{ " + String.join(", ", merged(ports)) + " }";
         }
 
         private String nft() {
@@ -546,8 +599,8 @@ public final class BootstrapRenderer {
             s.append("  <short>spaas</short>\n");
             s.append("  <description>Ulaz noda iz profila spaas</description>\n");
             s.append("  <service name=\"dhcpv6-client\"/>\n");
-            for (int port : tcp) s.append("  <port port=\"").append(port).append("\" protocol=\"tcp\"/>\n");
-            for (int port : udp) s.append("  <port port=\"").append(port).append("\" protocol=\"udp\"/>\n");
+            for (String port : merged(tcp)) s.append("  <port port=\"").append(port).append("\" protocol=\"tcp\"/>\n");
+            for (String port : merged(udp)) s.append("  <port port=\"").append(port).append("\" protocol=\"udp\"/>\n");
             s.append("  <forward/>\n");
             s.append("</zone>\n");
             return s.toString();

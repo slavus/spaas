@@ -361,7 +361,7 @@ final class ProvisionSteps {
             String provisioning, String provisioningStep) {
         return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(), n.labels(),
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), os, n.origin(), n.firewallAllow(), hw,
-                dockerVersion, provisioning, provisioningStep);
+                dockerVersion, provisioning, provisioningStep, n.firewallPolicy());
     }
 
     private static void must(NodeExecutor ex, String command, Duration timeout) {

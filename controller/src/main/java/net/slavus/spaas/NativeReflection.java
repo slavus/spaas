@@ -58,6 +58,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     AuthResource.LoginRequest.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
     FirewallAudit.Port.class,
+    FirewallAudit.Result.class,
     NodeHardening.StepRequest.class,
     NodeHardening.StepView.class,
     NodeHardening.HardeningView.class,
