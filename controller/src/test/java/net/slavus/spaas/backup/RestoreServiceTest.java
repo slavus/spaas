@@ -78,7 +78,10 @@ class RestoreServiceTest {
     static final String WORK = "/backups/alfa/.restore-" + TS;
     static final String CMD = "docker compose -f /services/alfa/compose.yml --project-name alfa";
     static final String COPY_CMD = "docker compose -f /services/alfa-restore/compose.yml --project-name alfa-restore";
-    static final String SAFETY = "docker exec -e SPAAS_MODE=full-stop spaas-node /etc/spaas/backup/alfa.sh";
+    static final String SAFETY = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1 spaas-node"
+            + " /etc/spaas/backup/alfa.sh";
+    static final String SAFETY_WITHOUT_BYPASS = "docker exec -e SPAAS_MODE=full-stop spaas-node"
+            + " /etc/spaas/backup/alfa.sh";
 
     @TempDir Path tmp;
     String remoteUrl;
@@ -125,6 +128,12 @@ class RestoreServiceTest {
         edge = new RecordingExecutor().spaasCaddy("/services/caddy")
                 .when(c -> c.startsWith("test -f "), () -> new ExecResult(localExit, "", ""))
                 .when(c -> c.contains("jq -e"), () -> new ExecResult(verifyExit, verifyOut, ""))
+                // skripta bez zaobilaženja oznake vidi .restore-running i preskače backup (kao BackupScript)
+                .when(c -> c.equals(SAFETY_WITHOUT_BYPASS), () -> {
+                    edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"2026-11-10T12:09:00Z\",\"status\":"
+                            + "\"skipped\",\"durationSec\":0,\"sizeBytes\":0,\"error\":\"preskočeno: vraćanje u tijeku\"}"));
+                    return new ExecResult(0, "", "");
+                })
                 .when(c -> c.equals(SAFETY), () -> {
                     edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"2026-11-10T12:0" + safetyRuns.incrementAndGet()
                             + ":00Z\",\"status\":\"" + (safetyFails ? "failed" : "ok")
@@ -185,13 +194,66 @@ class RestoreServiceTest {
         Job.Snapshot job = restore("files", "inplace");
 
         assertEquals(Job.OK, job.status(), job.log());
+        String touch = "touch -- /backups/alfa/.restore-running";
         int safety = indexOf(c -> c.equals(SAFETY));
-        int marker = indexOf(c -> c.contains("touch -- /backups/alfa/.restore-running"));
+        int marker = indexOf(c -> c.contains(touch));
         int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int rsync = indexOf(c -> c.contains("rsync -a --delete"));
         int up = indexOf(c -> c.equals(CMD + " up -d"));
         int removed = indexOf(c -> c.contains("rm -f -- /backups/alfa/.restore-running"));
-        assertTrue(safety >= 0 && safety < marker && marker < stop, "oznaka nakon sigurnosne snimke: " + commands());
+        assertTrue(marker >= 0 && marker < safety && safety < stop,
+                "oznaka prije sigurnosne snimke (zatvara utrku s flockom): " + commands());
+        // oznaka se osvježava prije svakog dugog koraka, pa vraćanje dulje od roka oznake ostaje zaštićeno
+        for (int i : new int[] {stop, rsync, up}) {
+            assertTrue(commands().get(i - 1).contains(touch), "osvježavanje prije " + commands().get(i));
+        }
         assertTrue(removed > up, commands().toString());
+    }
+
+    @Test
+    void leftoverMarkerDoesNotBlockSafetyBackup() {
+        // oznaka ostala nakon pada kontrolera usred prošlog vraćanja
+        edge.seed("/backups/alfa/.restore-running", new byte[0]);
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(any(SAFETY), "sigurnosna snimka zaobilazi oznaku");
+        assertFalse(commands().contains(SAFETY_WITHOUT_BYPASS));
+        assertTrue(job.log().contains("Sigurnosna snimka: 2026-11-10T12:01:00Z"), job.log());
+    }
+
+    @Test
+    void saveWaitingForRepoLockIsRejectedOnceRestoreClaimsService() throws Exception {
+        RestoreService ignored = service();
+        java.util.concurrent.CountDownLatch locked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> net.slavus.spaas.change.RepoLock.run(() -> {
+            locked.countDown();
+            try {
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        assertTrue(locked.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        java.util.concurrent.atomic.AtomicReference<Throwable> result = new java.util.concurrent.atomic.AtomicReference<>();
+        String head = store.head();
+        Thread saver = Thread.ofVirtual().start(() -> {
+            try {
+                changes.save(new net.slavus.spaas.change.ChangeRequest("alfa", bytes(COMPOSE), spec(), null,
+                        "alfa: izmjena", false, head, "ivo"));
+            } catch (Throwable t) {
+                result.set(t);
+            }
+        });
+        Thread.sleep(300); // spremanje je prošlo prvu provjeru i čeka RepoLock
+        assertTrue(busy.claim("alfa", "vraćanje backupa u tijeku"));
+        release.countDown();
+        holder.join(20_000);
+        saver.join(20_000);
+        assertInstanceOf(net.slavus.spaas.change.ServiceBusyException.class, result.get());
+        busy.release("alfa");
     }
 
     @Test
@@ -216,7 +278,8 @@ class RestoreServiceTest {
         assertTrue(job.log().contains("Backup nije uspio"), job.log());
         assertTrue(any(SAFETY));
         assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
-        assertFalse(any("rsync") || any("pg_restore") || any(".restore-running"), commands().toString());
+        assertFalse(any("rsync") || any("pg_restore"), commands().toString());
+        assertTrue(any("rm -f -- /backups/alfa/.restore-running"), "oznaka se briše i nakon neuspjeha");
         assertEquals(head, remote().head(), "nema commita");
     }
 

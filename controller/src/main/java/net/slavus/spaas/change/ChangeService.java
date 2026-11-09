@@ -109,6 +109,8 @@ public class ChangeService {
         // 1. ime prije ičega što dira disk, pa sinkronizacija s remoteom
         String svc = r.service();
         ServiceName.validate(svc);
+        // ponovno pod RepoLockom: servis je mogao biti zauzet dok je ovo spremanje čekalo bravu
+        busy.checkFree(svc);
         if (r.spec() == null || r.compose() == null) {
             throw new IllegalArgumentException("Nedostaje app.yml ili compose.yml za servis " + svc);
         }

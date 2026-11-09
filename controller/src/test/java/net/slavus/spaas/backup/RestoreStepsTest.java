@@ -271,6 +271,34 @@ class RestoreStepsTest {
     }
 
     @Test
+    void redisAppendonlyDetectedInShellFormAndInLiveCompose() {
+        String snapshot = """
+                services:
+                  cache:
+                    image: redis:7
+                    volumes: ["./_data/redis:/data"]
+                    labels: {spaas.backup: redis}
+                """;
+        String shForm = snapshot.replace("    image: redis:7\n",
+                "    image: redis:7\n    command: [\"sh\", \"-c\", \"exec redis-server --appendonly 'yes'\"]\n");
+        String live = snapshot.replace("    image: redis:7\n",
+                "    image: redis:7\n    command: sh -c \"redis-server --appendonly yes\"\n");
+        RestoreSteps fromSh = new RestoreSteps("/w", "/services/alfa", "c",
+                ComposeFile.parse(shForm.getBytes(StandardCharsets.UTF_8)), Map.of(), Set.of("db/cache.rdb"), true,
+                false, false);
+        assertTrue(fromSh.appendOnly("cache"));
+
+        // snimka bez AOF-a, ali trenutni compose (u kojem redis kreće nakon vraćanja) ga ima
+        RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "c",
+                ComposeFile.parse(snapshot.getBytes(StandardCharsets.UTF_8)), Map.of(), Set.of("db/cache.rdb"), true,
+                false, false);
+        assertTrue(steps.problems(List.of("cache")).isEmpty());
+        List<String> problems = steps.problems(ComposeFile.parse(live.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(1, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("appendonly"), problems.toString());
+    }
+
+    @Test
     void mariadbIsRestartedAfterRestoreSoGrantsApply() {
         RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "docker compose -f c",
                 ComposeFile.parse(COMPOSE.getBytes(StandardCharsets.UTF_8)), Map.of("maria", "mariadb"),

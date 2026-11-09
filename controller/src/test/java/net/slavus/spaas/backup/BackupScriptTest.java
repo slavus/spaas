@@ -294,6 +294,13 @@ class BackupScriptTest {
         assertEquals(3, snapshots().size(), "nema nove snimke ni lokalne retencije");
         assertFalse(Files.exists(log) && Files.readString(log).contains("compose"), "servis se ne dira");
 
+        // sigurnosna snimka samog vraćanja zaobilazi oznaku
+        Thread.sleep(1100); // nova snimka mora imati drugi timestamp
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_IGNORE_RESTORE_MARKER", "1")));
+        assertEquals("ok", last().get("status").asText());
+        assertEquals(2, snapshots().size(), "snimka napravljena, retencija na 2");
+        Thread.sleep(1100);
+
         // zastarjela oznaka (kontroler pao usred vraćanja) ne blokira backup zauvijek
         Files.setLastModifiedTime(marker, java.nio.file.attribute.FileTime.from(
                 java.time.Instant.now().minus(java.time.Duration.ofHours(13))));

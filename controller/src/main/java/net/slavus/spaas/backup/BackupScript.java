@@ -11,8 +11,9 @@ import net.slavus.spaas.deploy.ComposeCmd;
  * flock, trap (post hookovi, pokretanje zaustavljenog, {@code last.json} s {@code failed}, brisanje nepotpune
  * snimke), koraci načina, manifest, lokalna retencija, restic i {@code last.json} s {@code ok}.
  *
- * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način; {@code SPAAS_BACKUPS} i
- * {@code SPAAS_ETC} (zadano {@code /backups} i {@code /etc/spaas}) postoje zbog testova.
+ * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način;
+ * {@code SPAAS_IGNORE_RESTORE_MARKER} (neprazno) zaobilazi oznaku vraćanja (sigurnosna snimka samog vraćanja);
+ * {@code SPAAS_BACKUPS} i {@code SPAAS_ETC} (zadano {@code /backups} i {@code /etc/spaas}) postoje zbog testova.
  */
 public final class BackupScript {
 
@@ -56,7 +57,7 @@ public final class BackupScript {
                           printf '%s [%s] %s\\n' "$(date -u +%H:%M:%S)" "$SVC" "$*"
                         }
 
-                        # write_last <ok|failed> [greška] [veličina u bajtovima]
+                        # write_last <ok|failed|skipped> [greška] [veličina u bajtovima]
                         write_last() {
                           local status="$1" error="${2:-}" size="${3:-0}" dur
                           dur=$(( $(date +%s) - STARTED ))
@@ -133,7 +134,8 @@ public final class BackupScript {
                   write_last failed "backup već radi"
                   exit 1
                 fi
-                if [ -n "$(find "$SVC_DIR/%s" -maxdepth 0 -mmin -%d 2>/dev/null)" ]; then
+                if [ -z "${SPAAS_IGNORE_RESTORE_MARKER:-}" ] \\
+                    && [ -n "$(find "$SVC_DIR/%s" -maxdepth 0 -mmin -%d 2>/dev/null)" ]; then
                   log "Backup servisa $SVC preskočen: vraćanje u tijeku"
                   write_last skipped "preskočeno: vraćanje u tijeku"
                   exit 0

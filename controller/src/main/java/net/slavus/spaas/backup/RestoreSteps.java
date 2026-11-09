@@ -183,6 +183,26 @@ public final class RestoreSteps {
      * {@code docker compose exec} ne postoji u composeu cilja ({@code targetContainers}), redis bez volumena na
      * {@code /data}, sqlite bez ispravne putanje.
      */
+    /**
+     * Kao {@link #problems(List)} s kontejnerima iz composea cilja (u kojem servis radi nakon vraćanja; za
+     * inplace trenutni compose), uz provjeru appendonly i u njemu: redis koji se pokreće s AOF-om zanemario bi
+     * vraćeni {@code dump.rdb} i kad ga snimka nema.
+     */
+    public List<String> problems(ComposeFile targetCompose) {
+        List<String> out = problems(targetCompose.containers());
+        if (!out.isEmpty() || !restoreDb) {
+            return out;
+        }
+        strategies.forEach((k, s) -> {
+            if (s == Strategy.REDIS && files.contains("db/" + k + ".rdb") && !appendOnly(k)
+                    && targetCompose.containers().contains(k) && appendOnly(targetCompose.command(k))) {
+                out.add("Redis " + k + " u trenutnom compose.yml ima uključen appendonly: redis bi pri pokretanju"
+                        + " učitao AOF i zanemario vraćeni dump.rdb. Isključi appendonly ili vrati samo datoteke.");
+            }
+        });
+        return out;
+    }
+
     public List<String> problems(List<String> targetContainers) {
         List<String> out = new ArrayList<>(pathProblems());
         if (!out.isEmpty()) {
@@ -339,9 +359,25 @@ public final class RestoreSteps {
         }
     }
 
-    /** {@code redis-server ... --appendonly yes} u {@code command} kontejnera. */
+    /** {@code redis-server ... --appendonly yes} u {@code command} kontejnera snimke. */
     boolean appendOnly(String k) {
-        List<String> cmd = snapshotCompose.command(k);
+        return appendOnly(snapshotCompose.command(k));
+    }
+
+    /**
+     * {@code --appendonly yes} u naredbi, i unutar {@code sh -c "..."}: svaka riječ se još dijeli po razmacima i
+     * skidaju joj se navodnici.
+     */
+    static boolean appendOnly(List<String> command) {
+        List<String> cmd = new ArrayList<>();
+        for (String word : command) {
+            for (String t : word.strip().split("\\s+")) {
+                String bare = t.replaceAll("^[\"']+|[\"';]+$", "");
+                if (!bare.isEmpty()) {
+                    cmd.add(bare);
+                }
+            }
+        }
         for (int i = 0; i < cmd.size(); i++) {
             String t = cmd.get(i).toLowerCase(java.util.Locale.ROOT);
             if (t.equals("--appendonly=yes") || (t.equals("--appendonly") && i + 1 < cmd.size()

@@ -340,6 +340,9 @@ public class RestoreService {
 
     public void run(RestorePlan p, String user, Job job) {
         String svc = p.service();
+        // cilj je već zauzet (start); RepoLock je i barijera: spremanje ili primjena s remotea koja je u tijeku
+        // završava prije ovoga, a ona koja čeka bravu nakon nje vidi zauzeće (ChangeService i watcher provjeravaju
+        // pod RepoLockom) i odbija se ili odgađa
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
         ServiceSpec current = state.services().get(svc);
         NodeConfig node = state.nodes().get(p.node());
@@ -384,12 +387,13 @@ public class RestoreService {
                 Snapshot snap = readSnapshot(ex, work);
                 boolean copy = !p.inplace();
                 Config config = config(p, state, current, snap);
-                List<String> targetContainers = copy ? snap.compose().containers()
-                        : ComposeFile.parse(state.compose(svc)).containers();
+                // compose u kojem kontejneri cilja rade tijekom vraćanja (kopija: compose snimke)
+                ComposeFile targetCompose = copy ? snap.compose() : ComposeFile.parse(state.compose(svc));
+                List<String> targetContainers = targetCompose.containers();
                 boolean globals = snap.env() != null && (copy || RestorePlan.ALL.equals(p.scope()));
                 RestoreSteps steps = new RestoreSteps(work, targetDir, cmd, snap.compose(), snap.strategies(),
                         snap.files(), p.includesDb(), p.includesFiles(), globals);
-                List<String> problems = new ArrayList<>(steps.problems(targetContainers));
+                List<String> problems = new ArrayList<>(steps.problems(targetCompose));
                 if (config != null) {
                     problems.addAll(configProblems(config, state));
                 }
@@ -404,7 +408,16 @@ public class RestoreService {
                             .forEach(w -> job.log("Upozorenje: " + w));
                 }
 
-                // 4. sigurnosna snimka ili kopija
+                // oznaka za skriptu backupa cilja, prije sigurnosne snimke: raspored nakon nje ne radi snimku (nema
+                // utrke između flocka skripte i oznake). Zaostala oznaka (pad kontrolera) se samo osvježava: ovaj
+                // kontroler jamči jedno vraćanje po servisu (inFlight i ServiceBusy).
+                s = job.step("Oznaka vraćanja za raspored backupa");
+                markerWritten = true;
+                mustInNode(ex, job, s, "mkdir -p -- " + quote(markerDir) + " && touch -- " + quote(marker),
+                        SHORT_TIMEOUT, "Oznaka vraćanja nije zapisana");
+                s.ok(marker);
+
+                // 4. sigurnosna snimka (zaobilazi oznaku) ili kopija
                 if (copy) {
                     s = job.step("Kreiranje kopije " + p.targetService());
                     save(job, s, config, user);
@@ -412,19 +425,13 @@ public class RestoreService {
                 } else {
                     safetyAttempted = true;
                     job.log("Sigurnosna snimka trenutnog stanja (full-stop)");
-                    safetyTs = status.runScript(ex, job, svc, BackupPlanner.FULL_STOP);
+                    safetyTs = status.runScript(ex, job, svc, BackupPlanner.FULL_STOP, true);
                     job.log("Sigurnosna snimka: " + safetyTs);
                 }
 
-                // oznaka za skriptu backupa cilja: od ovdje do pokretanja raspored ne radi snimku
-                s = job.step("Oznaka vraćanja za raspored backupa");
-                markerWritten = true;
-                mustInNode(ex, job, s, "mkdir -p -- " + quote(markerDir) + " && touch -- " + quote(marker),
-                        SHORT_TIMEOUT, "Oznaka vraćanja nije zapisana");
-                s.ok(marker);
-
                 // 5. zaustavljanje
                 s = job.step("Zaustavljanje servisa " + p.targetService());
+                refreshMarker(ex, job, marker);
                 stopped = true;
                 must(job, s, ex.exec(cmd + " stop", TIMEOUT), "docker compose stop nije uspio");
                 s.ok("");
@@ -433,6 +440,7 @@ public class RestoreService {
                 String filesShell = steps.filesShell();
                 if (filesShell != null) {
                     s = job.step("Vraćanje datoteka");
+                    refreshMarker(ex, job, marker);
                     mustInNode(ex, job, s, filesShell, TIMEOUT, "Vraćanje datoteka nije uspjelo");
                     s.ok("");
                 }
@@ -443,9 +451,11 @@ public class RestoreService {
                 if (stoppedDb != null || !live.isEmpty()) {
                     s = job.step("Vraćanje baza");
                     if (stoppedDb != null) {
+                        refreshMarker(ex, job, marker);
                         mustInNode(ex, job, s, stoppedDb, TIMEOUT, "Vraćanje baza (zaustavljenih) nije uspjelo");
                     }
                     if (!live.isEmpty()) {
+                        refreshMarker(ex, job, marker);
                         String quoted = String.join(" ", live.stream().map(ComposeCmd::quote).toList());
                         must(job, s, ex.exec(cmd + " up -d " + quoted, TIMEOUT), "Pokretanje baza nije uspjelo");
                         DeployResult ready = deployer.waitReady(ex, cmd, live);
@@ -460,10 +470,12 @@ public class RestoreService {
                 // 8. konfiguracija (inplace, all) ili pokretanje
                 if (!copy && config != null) {
                     s = job.step("Vraćanje konfiguracije");
+                    refreshMarker(ex, job, marker);
                     String commit = save(job, s, config, user);
                     s.ok("commit " + commit);
                 } else {
                     s = job.step("Pokretanje i provjera zdravlja");
+                    refreshMarker(ex, job, marker);
                     must(job, s, ex.exec(cmd + " up -d", TIMEOUT), "docker compose up -d nije uspio");
                     DeployResult ready = deployer.waitReady(ex, cmd, targetContainers);
                     if (!ready.ok()) {
@@ -623,6 +635,21 @@ public class RestoreService {
                 : "Vraćanje nije uspjelo nakon zaustavljanja servisa " + p.service() + ". Sigurnosna snimka "
                         + safetyTs + " je sačuvana: vrati je (preko postojećeg, opseg all) ako servis ne radi"
                         + " ispravno.");
+    }
+
+    /**
+     * Osvježava oznaku vraćanja prije dugog koraka, da vraćanje dulje od roka oznake
+     * ({@value BackupScript#RESTORE_MARKER_MAX_AGE_MINUTES} min) ostane zaštićeno. Neuspjeh se samo bilježi.
+     */
+    private static void refreshMarker(NodeExecutor ex, Job job, String marker) {
+        try {
+            ExecResult r = inNode(ex, "touch -- " + quote(marker), SHORT_TIMEOUT);
+            if (!r.ok()) {
+                job.log("Osvježavanje oznake vraćanja " + marker + " nije uspjelo: " + tail(r));
+            }
+        } catch (RuntimeException e) {
+            job.log("Osvježavanje oznake vraćanja " + marker + " nije uspjelo: " + e.getMessage());
+        }
     }
 
     private static void removeMarker(NodeExecutor ex, Job job, String marker) {
