@@ -133,7 +133,7 @@ public class ConversionService {
      * @param exposeContainer null: kontejner koji je uvoz izabrao (prvi s objavljenim portom)
      * @param exposePort null: prvi ciljni port izloženog kontejnera
      * @throws ValidationException SERVICE_NOT_UNMANAGED, NOT_EDGE_NODE, CADDY_NOT_TAKEN_OVER, SOURCE_DIR_CONFLICT,
-     *     PROJECT_NAME_CLASH, DOMAIN_IN_MANUAL, COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
+     *     MANUAL_ROUTE_TO_INTERNAL, COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
      *     pravila composea
      */
     public ConversionPlan plan(String svc, String domain, String exposeContainer, Integer exposePort) {
@@ -167,10 +167,6 @@ public class ConversionService {
                     + " je unutar direktorija upravljanog servisa " + target + "; usklađivanje bi ga prepisalo");
         }
         String dom = domain == null || domain.isBlank() ? null : domain.strip().toLowerCase(java.util.Locale.ROOT);
-        if (dom != null && manualDomains(loaded.caddyfile()).contains(dom)) {
-            throw violation("DOMAIN_IN_MANUAL", "Domenu " + dom + " već poslužuje ručni dio Caddyfilea;"
-                    + " najprije je ukloni odande");
-        }
 
         List<String> notes = new ArrayList<>();
         Normalized n;
@@ -207,6 +203,8 @@ public class ConversionService {
         }
         ServiceSpec.Expose expose = exposed == null || port == null ? null : new ServiceSpec.Expose(exposed, port);
         String exposedName = expose == null ? null : expose.container();
+        Map<String, String> renames = manualRoutes(ManualCaddyfile.manualPart(loaded.caddyfile()), dom, svc,
+                a.project(), n, exposedName, notes);
 
         Map<String, Object> root = readYaml(imp.compose());
         List<String> moves = volumeMoves(root, n, fileSources, notes, inPlace ? source : null, reserved);
@@ -254,7 +252,59 @@ public class ConversionService {
         }
         refuseLiteralSecrets(env, managed, converting);
         return new ConversionPlan(svc, managed, List.copyOf(moves), originalPorts, dom, List.copyOf(notes), expose,
-                env, inPlace);
+                env, inPlace, Map.copyOf(renames));
+    }
+
+    /**
+     * Ručni dio Caddyfilea nakon usklađivanja: ručna stranica domene nestaje (generirana ruta je zamjenjuje), a
+     * upstreamovi prema kontejnerima projekta koji mijenjaju ime prepisuju se na novo ime
+     * ({@code <svc>-<servis>-1}). Ruta prema kontejneru koji ostaje samo na mreži {@code internal} se odbija.
+     *
+     * @return staro → novo ime kontejnera za prepisivanje upstreamova
+     * @throws ValidationException MANUAL_ROUTE_TO_INTERNAL
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> manualRoutes(String manual, String dom, String svc, String project,
+            Normalized n, String exposed, List<String> notes) {
+        String remaining = manual;
+        if (dom != null) {
+            remaining = ManualCaddyfile.removeSite(manual, dom);
+            if (!remaining.equals(manual)) {
+                notes.add("Ručna stranica za domenu " + dom + " uklanja se iz ručnog dijela Caddyfilea u istoj"
+                        + " primjeni koja dodaje generiranu rutu; povratak je vraća.");
+            }
+        }
+        // izvorna imena kontejnera: container_name ili <projekt>-<servis>-1 (i stari oblik <projekt>_<servis>_1)
+        Map<String, String> oldNames = new HashMap<>();
+        Map<String, Object> services = (Map<String, Object>) readYaml(n.compose()).get("services");
+        services.forEach((c, v) -> {
+            Object cn = v instanceof Map<?, ?> m ? m.get("container_name") : null;
+            if (cn != null) oldNames.put(cn.toString(), c);
+            if (project != null) {
+                oldNames.put(project + "-" + c + "-1", c);
+                oldNames.put(project + "_" + c + "_1", c);
+            }
+        });
+        Map<String, String> renames = new TreeMap<>();
+        Map<String, Violation> internal = new LinkedHashMap<>();
+        for (ManualCaddyfile.Upstream u : ManualCaddyfile.upstreams(remaining)) {
+            String c = oldNames.get(u.host());
+            if (c == null) continue;
+            if (!c.equals(exposed)) {
+                internal.putIfAbsent(u.site() + "|" + u.host(), new Violation("MANUAL_ROUTE_TO_INTERNAL", null,
+                        "Ručna ruta " + u.site() + " vodi na kontejner " + u.host() + ", koji nakon usklađivanja"
+                                + " nije na mreži edge (samo internal); izloži taj kontejner ili ukloni rutu"));
+            } else {
+                String fresh = svc + "-" + c + "-1";
+                if (!u.host().equals(fresh)) renames.put(u.host(), fresh);
+            }
+        }
+        if (!internal.isEmpty()) {
+            throw new ValidationException(List.copyOf(internal.values()));
+        }
+        renames.forEach((from, to) -> notes.add("Ručna ruta prema kontejneru " + from + " prepisuje se na " + to
+                + " (novo ime kontejnera); povratak vraća staro ime."));
+        return renames;
     }
 
     /** Plan i pokretanje posla; greške plana bacaju se odmah. Isti servis ne može imati dva posla odjednom. */
@@ -792,16 +842,24 @@ public class ConversionService {
         // 6.
         private boolean applyRoute() {
             JobStep s = job.step("Primjena Caddyja s novom rutom");
-            if (p.domain() == null) {
+            if (p.domain() == null && p.upstreamRenames().isEmpty()) {
                 s.ok("servis nema domenu");
                 return true;
             }
             routeApplied = true;
             return attempt(s, () -> {
-                Rendered r = RepoLock.run(() -> render(ClusterState.load(git), managedSpec, p.newCompose()));
+                Rendered r = RepoLock.run(() -> render(ClusterState.load(git), managedSpec, p.newCompose(),
+                        this::convertedManual));
                 applyCaddy(s, r);
-                s.ok(p.domain());
+                s.ok(p.domain() == null ? "ručne rute: " + String.join(", ", p.upstreamRenames().values())
+                        : p.domain());
             });
+        }
+
+        /** Ručni dio nakon usklađivanja: bez ručne stranice domene, upstreamovi na nova imena kontejnera. */
+        private String convertedManual(String manual) {
+            String m = p.domain() == null ? manual : ManualCaddyfile.removeSite(manual, p.domain());
+            return ManualCaddyfile.rewriteUpstreams(m, p.upstreamRenames());
         }
 
         // 7.
@@ -839,7 +897,7 @@ public class ConversionService {
             return attempt(s, () -> {
                 Rendered applied = RepoLock.run(() -> {
                     git.fetchAndFastForward();
-                    return render(ClusterState.load(git), managedSpec, p.newCompose());
+                    return render(ClusterState.load(git), managedSpec, p.newCompose(), this::convertedManual);
                 });
                 applyCaddy(s, applied);
                 String commit = RepoLock.run(() -> {
@@ -850,7 +908,7 @@ public class ConversionService {
                             || cur.adoption().state() != ServiceSpec.Adoption.State.CONVERTING) {
                         throw new IllegalStateException("Servis " + svc + " se u međuvremenu promijenio u repou");
                     }
-                    Rendered r = render(fresh, managedSpec, p.newCompose());
+                    Rendered r = render(fresh, managedSpec, p.newCompose(), this::convertedManual);
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(managedSpec));
                     writes.put(RepoPaths.composeYml(svc), p.newCompose());
@@ -870,13 +928,22 @@ public class ConversionService {
      * (null: iz repoa). Zovi unutar {@link RepoLock}.
      */
     private Rendered render(ClusterState state, ServiceSpec spec, byte[] compose) {
+        return render(state, spec, compose, null);
+    }
+
+    /** Kao {@link #render(ClusterState, ServiceSpec, byte[])}, s ručnim dijelom iz gita promijenjenim kroz {@code manual}. */
+    private Rendered render(ClusterState state, ServiceSpec spec, byte[] compose,
+            java.util.function.UnaryOperator<String> manual) {
         Map<String, ServiceSpec> services = new TreeMap<>(state.services());
         services.put(spec.name(), spec);
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                 name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>());
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(),
-                git.read(RepoPaths.caddyfile()).orElse(null));
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        if (manual != null) {
+            existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
+        }
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(), existing);
         return new Rendered(caddyfile, routable, state.caddyConfFiles());
     }
 
@@ -985,25 +1052,6 @@ public class ConversionService {
             ports.put(c, shortPorts);
         }
         return new Normalized(writeYaml(root), volumes, sources, ports);
-    }
-
-    /** Domene stranica u ručnom dijelu Caddyfilea (iza oznake), istim raščlanjivanjem kao kod preuzimanja Caddyja. */
-    static Set<String> manualDomains(byte[] caddyfile) {
-        if (caddyfile == null) {
-            return Set.of();
-        }
-        String text = new String(caddyfile, StandardCharsets.UTF_8);
-        StringBuilder manual = new StringBuilder();
-        boolean afterMarker = false;
-        for (String line : CaddyTakeover.Caddyfile.splitLines(text)) {
-            if (afterMarker) {
-                manual.append(line);
-            } else if (line.strip().equals(CaddyfileRenderer.MARKER)) {
-                afterMarker = true;
-            }
-        }
-        // bez oznake je cijela datoteka ručni dio (kao u CaddyfileRenderer)
-        return new HashSet<>(CaddyTakeover.Caddyfile.parse(afterMarker ? manual.toString() : text).domains());
     }
 
     /**

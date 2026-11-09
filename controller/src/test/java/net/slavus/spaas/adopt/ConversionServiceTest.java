@@ -734,11 +734,93 @@ class ConversionServiceTest {
         assertEquals(-1, indexOf(cmds, "mv /services/app/_data/web "), "prazni ciljevi ostaju: " + cmds);
     }
 
+    private void manualCaddyfile(String manual) throws Exception {
+        remoteCommit(Map.of("caddy/Caddyfile", bytes("# spaas\n# --- ručno ---\n" + manual)));
+        store.fetchAndFastForward();
+    }
+
+    private List<String> appliedCaddyfiles() {
+        return node.writes().stream().filter(w -> w.path().equals(BASE + "/caddy/conf/Caddyfile.new"))
+                .map(w -> str(w.content())).toList();
+    }
+
     @Test
-    void domainServedByManualCaddyfilePartIsRefused() {
-        ValidationException e = assertThrows(ValidationException.class,
-                () -> service().plan("app", "old.example.com", "web", 80));
-        assertEquals("DOMAIN_IN_MANUAL", e.violations().get(0).code());
+    void manualSiteOfDomainIsReplacedByGeneratedRoute() throws Exception {
+        manualCaddyfile("app.test.local {\n\treverse_proxy 127.0.0.1:8080\n}\n\nold.example.com {\n\trespond ok\n}\n");
+        ConversionPlan p = plan();
+        assertTrue(p.notes().stream().anyMatch(n -> n.contains("app.test.local") && n.contains("ručn")),
+                p.notes().toString());
+        node.events().clear();
+
+        assertEquals(Job.OK, runJob(p).status());
+
+        String first = appliedCaddyfiles().get(0);
+        String manual = first.substring(first.lastIndexOf("# --- ručno ---"));
+        assertTrue(first.contains("@app host app.test.local"), first);
+        assertFalse(manual.contains("app.test.local {"), "ručna stranica uklonjena u istoj primjeni: " + first);
+        assertTrue(manual.contains("old.example.com {"), first);
+        String committed = str(remote().read("caddy/Caddyfile").orElseThrow());
+        assertFalse(committed.substring(committed.lastIndexOf("# --- ručno ---")).contains("app.test.local"),
+                committed);
+    }
+
+    @Test
+    void rollbackRestoresManualSiteOfDomain() throws Exception {
+        manualCaddyfile("app.test.local {\n\treverse_proxy 127.0.0.1:8080\n}\n");
+        ConversionPlan p = plan();
+        node.events().clear();
+        curlCode = "000";
+
+        assertEquals(Job.ROLLED_BACK, runJob(p).status());
+
+        List<String> applied = appliedCaddyfiles();
+        assertFalse(applied.get(0).contains("app.test.local {"), applied.get(0));
+        String last = applied.get(applied.size() - 1);
+        assertTrue(last.contains("app.test.local {\n\treverse_proxy 127.0.0.1:8080\n}"), last);
+        assertFalse(last.contains("@app host"), last);
+        assertTrue(str(remote().read("caddy/Caddyfile").orElseThrow()).contains("app.test.local {\n"));
+    }
+
+    @Test
+    void manualRouteToRenamedContainerIsRewrittenAndRestoredOnRollback() throws Exception {
+        // web ima container_name myapp-web, koji upravljani servis ne zadržava (postaje app-web-1)
+        manualCaddyfile("old.example.com {\n\treverse_proxy myapp-web:80\n}\n");
+        ConversionPlan p = plan();
+        assertTrue(p.notes().stream().anyMatch(n -> n.contains("myapp-web") && n.contains("app-web-1")),
+                p.notes().toString());
+        node.events().clear();
+
+        assertEquals(Job.OK, runJob(p).status());
+
+        assertTrue(appliedCaddyfiles().get(0).contains("reverse_proxy app-web-1:80"), appliedCaddyfiles().get(0));
+        assertTrue(str(remote().read("caddy/Caddyfile").orElseThrow()).contains("old.example.com {\n\treverse_proxy"
+                + " app-web-1:80"));
+    }
+
+    @Test
+    void rollbackRestoresOldUpstreamName() throws Exception {
+        manualCaddyfile("old.example.com {\n\treverse_proxy myapp-web:80\n}\n");
+        ConversionPlan p = plan();
+        node.events().clear();
+        curlCode = "000";
+
+        assertEquals(Job.ROLLED_BACK, runJob(p).status());
+
+        List<String> applied = appliedCaddyfiles();
+        assertTrue(applied.get(0).contains("reverse_proxy app-web-1:80"), applied.get(0));
+        assertTrue(applied.get(applied.size() - 1).contains("reverse_proxy myapp-web:80"),
+                applied.get(applied.size() - 1));
+    }
+
+    @Test
+    void manualRouteToInternalContainerIsRefused() throws Exception {
+        manualCaddyfile("db.example.com {\n\treverse_proxy myapp-db-1:5432\n}\n");
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals("MANUAL_ROUTE_TO_INTERNAL", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("db.example.com") && e.getMessage().contains("myapp-db-1"),
+                e.getMessage());
     }
 
     @Test

@@ -1,6 +1,7 @@
 package net.slavus.spaas.adopt;
 
 import java.util.List;
+import java.util.Map;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.EnvFile;
 
@@ -19,6 +20,7 @@ import net.slavus.spaas.secrets.EnvFile;
  * @param inPlace izvorni direktorij je ujedno direktorij servisa ({@code <basePath>/<svc>}): podaci pod
  *     {@code _data/} ostaju na mjestu, a upravljane datoteke se pišu u isti direktorij (povratak ga vraća iz
  *     {@code source.tgz})
+ * @param upstreamRenames staro → novo ime kontejnera za upstreamove u ručnom dijelu Caddyfilea
  */
 public record ConversionPlan(
         String service,
@@ -29,4 +31,5 @@ public record ConversionPlan(
         List<String> notes,
         ServiceSpec.Expose expose,
         EnvFile env,
-        boolean inPlace) {}
+        boolean inPlace,
+        Map<String, String> upstreamRenames) {}
