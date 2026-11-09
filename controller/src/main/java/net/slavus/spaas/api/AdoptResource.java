@@ -69,6 +69,14 @@ public class AdoptResource {
         return Map.of("jobId", caddy.start(requireNode(req), user));
     }
 
+    /** Prekid preuzimanja Caddyja koje je prekinuo pad kontrolera; vraća {@code {jobId}}. */
+    @POST
+    @Path("/caddy/abort")
+    public Map<String, String> caddyAbort(NodeRequest req, @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", caddy.abort(requireNode(req), user));
+    }
+
     @POST
     @Path("/convert/plan")
     public ConversionPlanView convertPlan(ConvertRequest req) {

@@ -361,6 +361,38 @@ class CaddyTakeoverTest {
     }
 
     @Test
+    void abortAfterCrashStartsOldCaddyAndStopsSpaasCaddy() {
+        node.write(CaddyTakeover.RESTART_POLICY_FILE, "old-proxy-1 unless-stopped\n".getBytes(StandardCharsets.UTF_8),
+                "0600");
+        node.spaasCaddy(BASE + "/spaas-caddy");
+        node.seed(BASE + "/caddy/compose.yml", "services:\n  caddy:\n    image: caddy:2.8\n"
+                .getBytes(StandardCharsets.UTF_8));
+        node.events().clear();
+        CaddyTakeover t = takeover();
+
+        Job job = jobs.get(t.abort("edge", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals("rolled-back", job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        int down = indexOf(cmds, "docker compose -f /services/spaas-caddy/compose.yml down");
+        int start = indexOf(cmds, "docker start old-proxy-1");
+        int policy = indexOf(cmds, "docker update --restart=unless-stopped old-proxy-1");
+        assertTrue(down >= 0 && start > down && policy > start, cmds.toString());
+        assertEquals(-1, indexOf(cmds, "/services/caddy/compose.yml down"), "korisnikov Caddy se ne dira: " + cmds);
+        assertFalse(cmds.stream().anyMatch(c -> c.contains(" down -v") || c.contains("--volumes")), cmds.toString());
+        assertTrue(indexOf(cmds, "rm -f " + CaddyTakeover.RESTART_POLICY_FILE) > policy, cmds.toString());
+    }
+
+    @Test
+    void abortWithoutInterruptedTakeoverIsRefused() {
+        ValidationException e = assertThrows(ValidationException.class, () -> takeover().abort("edge", "ana"));
+
+        assertEquals("NO_TAKEOVER_TO_ABORT", e.violations().get(0).code());
+        assertTrue(node.commands().isEmpty(), node.commands().toString());
+    }
+
+    @Test
     void successKeepsOldCaddyRestartDisabled() {
         node.when("curl ", new ExecResult(0, "200", ""));
         node.when("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}'", new ExecResult(0, "always\n", ""));

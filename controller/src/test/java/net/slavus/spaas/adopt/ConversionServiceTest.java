@@ -542,6 +542,89 @@ class ConversionServiceTest {
         assertTrue(str(p.newCompose()).contains("image: postgres:16"), str(p.newCompose()));
     }
 
+    /**
+     * Stvarni {@code docker compose config --no-interpolate} (Compose 5.6) ne ubacuje sadržaj {@code env_file} u
+     * {@code environment}, nego ostavlja putanje; uvoz ih uklanja, pa se varijable spajaju u upravljani .env.
+     */
+    @Test
+    void envFileContentsAreMergedIntoManagedEnv() {
+        merged = MERGED.replace("    command: redis-server --requirepass ${REDIS_PASSWORD}\n", """
+                    command: redis-server --requirepass ${REDIS_PASSWORD}
+                    env_file:
+                      - path: /opt/app/app.env
+                        required: true
+                      - path: /opt/app/optional.env
+                        required: false
+                """);
+        node.seed("/opt/app/app.env", bytes("# app\nFOO=bar\nexport API_TOKEN=tok123456\nPG_PASS=iz-env-filea\n"));
+
+        ConversionPlan p = plan();
+
+        assertEquals("bar", value(p.env(), "FOO"));
+        assertEquals("tok123456", value(p.env(), "API_TOKEN"));
+        // environment blok ima prednost pred env_file (kao u composeu)
+        assertEquals("tajna123", value(p.env(), "POSTGRES_PASSWORD"));
+        String notes = String.join("\n", p.notes());
+        assertTrue(notes.contains("/opt/app/app.env") && notes.contains("FOO") && notes.contains("API_TOKEN"), notes);
+        assertFalse(notes.contains("tok123456"), notes);
+        assertEquals(List.of(".env"), ComposeFile.parse(p.newCompose()).envFiles("web"));
+    }
+
+    @Test
+    void hostSystemPathMountsAreRefused() {
+        merged = MERGED.replace("        bind: {}\nnetworks:", """
+                        bind: {}
+                      - type: bind
+                        source: /var/run/docker.sock
+                        target: /var/run/docker.sock
+                      - type: bind
+                        source: /etc/ssl/certs
+                        target: /certs
+                        read_only: true
+                networks:""");
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals(List.of("HOST_PATH_MOUNT", "HOST_PATH_MOUNT"),
+                e.violations().stream().map(v -> v.code()).toList());
+        assertTrue(e.getMessage().contains("/var/run/docker.sock") && e.getMessage().contains("/etc/ssl/certs"),
+                e.getMessage());
+        assertTrue(node.writes().isEmpty());
+    }
+
+    @Test
+    void ordinaryBindsAreNotHostSystemPaths() {
+        for (String ok : List.of("/opt/etc/x", "/srv/proc", "/etcetera", "/home/u/sys")) {
+            assertFalse(ConversionService.isHostSystemPath(ok), ok);
+        }
+        for (String bad : List.of("/", "/etc", "/etc/localtime", "/proc/1", "/sys", "/var/run/docker.sock",
+                "/run/docker.sock", "/etc/")) {
+            assertTrue(ConversionService.isHostSystemPath(bad), bad);
+        }
+    }
+
+    @Test
+    void interpolationFollowsComposeRules() {
+        EnvFile src = new EnvFile(List.of()).with("SET", "v").with("EMPTY", "");
+        List<String> notes = new ArrayList<>();
+
+        assertEquals("alt", ConversionService.interpolate("${SET:+alt}", src, "K", notes));
+        assertEquals("", ConversionService.interpolate("${EMPTY:+alt}", src, "K", notes));
+        assertEquals("alt", ConversionService.interpolate("${EMPTY+alt}", src, "K", notes));
+        assertEquals("", ConversionService.interpolate("${NONE+alt}", src, "K", notes));
+        assertEquals("v", ConversionService.interpolate("${SET:?mora}", src, "K", notes));
+        assertEquals("", ConversionService.interpolate("${EMPTY?mora}", src, "K", notes));
+        assertEquals("x-v-y", ConversionService.interpolate("x-${NONE:-${SET}}-y", src, "K", notes));
+        assertEquals("$SET", ConversionService.interpolate("$$SET", src, "K", notes));
+        assertTrue(notes.isEmpty(), notes.toString());
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> ConversionService.interpolate("${EMPTY:?treba lozinka}", src, "DB_PASS", notes));
+        assertEquals("ENV_REQUIRED_MISSING", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("EMPTY") && e.getMessage().contains("DB_PASS"), e.getMessage());
+        assertThrows(ValidationException.class, () -> ConversionService.interpolate("${NONE?x}", src, "K", notes));
+    }
+
     @Test
     void projectNamedLikeServiceIsAllowed() throws Exception {
         ServiceSpec same = new ServiceSpec("app", "edge", null, null, null, null, null, null,

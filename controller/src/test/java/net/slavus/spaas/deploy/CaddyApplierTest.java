@@ -78,6 +78,23 @@ class CaddyApplierTest {
     }
 
     @Test
+    void invalidConfigRestoresConfFiles() {
+        byte[] old = "header X old\n".getBytes(StandardCharsets.UTF_8);
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy")
+                .seed("/srv/spaas/caddy/conf/sites/a.caddy", old)
+                .when("caddy validate", new ExecResult(1, "", "unknown directive"));
+
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of("sites/a.caddy", "header X new\n".getBytes(StandardCharsets.UTF_8),
+                        "b.caddy", "header Y 1\n".getBytes(StandardCharsets.UTF_8)));
+
+        assertFalse(r.ok());
+        assertArrayEquals(old, ex.read("/srv/spaas/caddy/conf/sites/a.caddy").orElseThrow(),
+                "Caddy i dalje radi sa starim datotekama");
+        assertTrue(ex.commands().contains("rm -f /srv/spaas/caddy/conf/b.caddy"), ex.commands().toString());
+    }
+
+    @Test
     void spaasCaddyImageWithRegistryAndTagIsAccepted() {
         var ex = new RecordingExecutor().seed("/apps/caddy/compose.yml",
                 "services:\n  caddy:\n    image: \"ghcr.io/x/spaas/caddy:2.8\" # spaas\n".getBytes(StandardCharsets.UTF_8));

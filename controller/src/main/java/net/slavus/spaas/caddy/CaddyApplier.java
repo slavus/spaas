@@ -6,7 +6,9 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.regex.Pattern;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Optional;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -55,6 +57,8 @@ public final class CaddyApplier {
                     + e.getMessage());
         }
 
+        // prijašnji sadržaj conf datoteka (prazno: nije postojala), da neispravna konfiguracija ne ostane na nodeu
+        Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
         try {
             Set<String> dirs = new LinkedHashSet<>();
             for (String rel : confFiles.keySet()) {
@@ -72,10 +76,15 @@ public final class CaddyApplier {
                 }
             }
             for (var e : confFiles.entrySet()) {
-                edge.write(conf + "/" + e.getKey(), e.getValue(), "0644");
+                String path = conf + "/" + e.getKey();
+                Optional<byte[]> before = edge.read(path);
+                if (before.isPresent() && java.util.Arrays.equals(before.get(), e.getValue())) continue;
+                previous.put(path, before);
+                edge.write(path, e.getValue(), "0644");
             }
             edge.write(next, caddyfile, "0644");
         } catch (RuntimeException e) {
+            restore(edge, previous, log);
             return new DeployResult(false, log.toString(), e.getMessage());
         }
 
@@ -83,6 +92,7 @@ public final class CaddyApplier {
         ExecResult v = run(edge, validate, log);
         if (!v.ok()) {
             run(edge, "rm -f " + quote(next), log);
+            restore(edge, previous, log);
             return new DeployResult(false, log.toString(), "Caddyfile nije valjan: " + output(v));
         }
 
@@ -95,6 +105,21 @@ public final class CaddyApplier {
             return new DeployResult(false, log.toString(), "Caddy reload nije uspio: " + output(reload));
         }
         return new DeployResult(true, log.toString(), "");
+    }
+
+    /** Vraća conf datoteke na sadržaj prije ove primjene; nove se brišu. */
+    private static void restore(NodeExecutor edge, Map<String, Optional<byte[]>> previous, StringBuilder log) {
+        previous.forEach((path, before) -> {
+            try {
+                if (before.isPresent()) {
+                    edge.write(path, before.get(), "0644");
+                } else {
+                    run(edge, "rm -f " + quote(path), log);
+                }
+            } catch (RuntimeException e) {
+                log.append("vraćanje ").append(path).append(" nije uspjelo: ").append(e.getMessage()).append('\n');
+            }
+        });
     }
 
     /** Relativno ime bez {@code ..}, koje ne smije zamijeniti sam Caddyfile. */

@@ -22,6 +22,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
@@ -172,13 +173,16 @@ public class ConversionService {
         Normalized n;
         Set<String> fileSources;
         Set<String> reserved = Set.of();
+        EnvFile envFileVars;
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " config --no-interpolate", TIMEOUT);
             if (!r.ok()) {
                 throw violation("COMPOSE_CONFIG_FAILED", "docker compose config nije uspio: " + output(r));
             }
             n = normalize(r.stdout().getBytes(StandardCharsets.UTF_8), notes);
+            refuseHostSystemMounts(n);
             fileSources = fileSources(ex, n);
+            envFileVars = envFileVars(ex, r.stdout().getBytes(StandardCharsets.UTF_8), source + "/.env", notes);
             if (inPlace) {
                 // postojeći sadržaj _data/ (i korisnikovi direktoriji koje compose ne koristi) se ne smije pogoditi
                 ExecResult ls = ex.exec("ls -A " + quote(source + "/_data") + " 2>/dev/null; true", TIMEOUT);
@@ -244,6 +248,10 @@ public class ConversionService {
         EnvFile adopted = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
         EnvFile env = adopted;
         try {
+            // env_file datoteke (osim izvornog .env) pa environment blokovi, kojima compose daje prednost
+            for (EnvEntry e : envFileVars.entries()) {
+                env = env.with(e.key(), e.value());
+            }
             for (EnvEntry e : imp.env().entries()) {
                 env = env.with(e.key(), interpolate(e.value(), adopted, e.key(), notes));
             }
@@ -1056,12 +1064,20 @@ public class ConversionService {
 
     /**
      * Vrijednost iz {@code environment} bloka (bez interpolacije) razriješena kao što bi compose: {@code $$} je
-     * {@code $}, a {@code ${X}}, {@code ${X:-z}}, {@code ${X-z}}, {@code ${X:?..}} i {@code $X} uzimaju se iz
-     * izvornog .env. Nepoznata varijabla postaje prazna, uz napomenu.
+     * {@code $}, {@code ${X}} i {@code $X} uzimaju se iz izvornog .env, {@code ${X:-z}}/{@code ${X-z}} daju zamjenu
+     * za praznu/nepostavljenu, {@code ${X:+z}}/{@code ${X+z}} daju {@code z} samo za nepraznu/postavljenu, a
+     * {@code ${X:?e}}/{@code ${X?e}} zahtijevaju vrijednost. Zamjene mogu sadržavati varijable. Nepoznata varijabla
+     * bez operatora postaje prazna, uz napomenu.
+     *
+     * @throws ValidationException ENV_REQUIRED_MISSING za {@code ?} bez vrijednosti
      */
     static String interpolate(String value, EnvFile source, String key, List<String> notes) {
         Map<String, String> vars = new HashMap<>();
         source.entries().forEach(e -> vars.put(e.key(), e.value()));
+        return interpolate(value, vars, key, notes);
+    }
+
+    private static String interpolate(String value, Map<String, String> vars, String key, List<String> notes) {
         StringBuilder out = new StringBuilder();
         int i = 0;
         while (i < value.length()) {
@@ -1076,7 +1092,7 @@ public class ConversionService {
                 out.append('$');
                 i += 2;
             } else if (next == '{') {
-                int end = value.indexOf('}', i + 2);
+                int end = closingBrace(value, i + 2);
                 if (end < 0) {
                     out.append(value.substring(i));
                     break;
@@ -1086,12 +1102,23 @@ public class ConversionService {
                 String name = op < 0 ? expr : expr.substring(0, op);
                 String rest = op < 0 ? "" : expr.substring(op);
                 String v = vars.get(name);
-                if (rest.startsWith(":-")) {
-                    out.append(v == null || v.isEmpty() ? rest.substring(2) : v);
-                } else if (rest.startsWith("-")) {
-                    out.append(v == null ? rest.substring(1) : v);
-                } else {
-                    out.append(resolve(name, v, key, notes));
+                boolean colon = rest.startsWith(":");
+                String operator = colon ? rest.substring(1, Math.min(2, rest.length())) : rest.isEmpty() ? ""
+                        : rest.substring(0, 1);
+                String arg = rest.substring(Math.min(rest.length(), colon ? 2 : 1));
+                // ':' znači "prazno vrijedi kao nepostavljeno"
+                boolean set = v != null && (!colon || !v.isEmpty());
+                switch (operator) {
+                    case "-" -> out.append(set ? v : interpolate(arg, vars, key, notes));
+                    case "+" -> out.append(set ? interpolate(arg, vars, key, notes) : "");
+                    case "?" -> {
+                        if (!set) {
+                            throw violation("ENV_REQUIRED_MISSING", "Varijabla " + name + " (u " + key + ") je"
+                                    + " obavezna (" + "${" + expr + "}) a nema vrijednost u izvornom .env");
+                        }
+                        out.append(v);
+                    }
+                    default -> out.append(resolve(name, v, key, notes));
                 }
                 i = end + 1;
             } else if (next == '_' || Character.isLetter(next)) {
@@ -1109,6 +1136,85 @@ public class ConversionService {
             }
         }
         return out.toString();
+    }
+
+    /**
+     * Varijable iz {@code env_file} datoteka spojenog composea (osim izvornog .env, koji je već u gitu). Compose
+     * {@code config --no-interpolate} ostavlja samo putanje, a uvoz ih uklanja; zato se sadržaj čita s noda
+     * (tolerantno) i ide u upravljani .env. Kasnija datoteka ima prednost, kao u composeu.
+     */
+    @SuppressWarnings("unchecked")
+    private static EnvFile envFileVars(NodeExecutor ex, byte[] merged, String sourceEnv, List<String> notes) {
+        EnvFile out = new EnvFile(List.of());
+        Set<String> seen = new HashSet<>();
+        Object services = readYaml(merged).get("services");
+        if (!(services instanceof Map<?, ?> map)) {
+            return out;
+        }
+        for (var e : ((Map<String, Object>) map).entrySet()) {
+            if (!(e.getValue() instanceof Map<?, ?> svc)) continue;
+            for (Object f : list(svc.get("env_file"))) {
+                String path = f instanceof Map<?, ?> m ? String.valueOf(m.get("path")) : String.valueOf(f);
+                boolean required = !(f instanceof Map<?, ?> m) || !"false".equals(String.valueOf(m.get("required")));
+                if (path.equals(sourceEnv) || !seen.add(path)) continue;
+                Optional<byte[]> content = ex.read(path);
+                if (content.isEmpty()) {
+                    if (required) {
+                        notes.add("env_file " + path + " (kontejner " + e.getKey() + ") nije čitljiv na nodeu;"
+                                + " njegove varijable nisu prenesene.");
+                    }
+                    continue;
+                }
+                EnvFile.LenientResult parsed = EnvFile.parseLenient(content.get());
+                notes.addAll(parsed.skipped().stream().map(s -> path + ": " + s).toList());
+                for (EnvEntry v : parsed.env().entries()) {
+                    out = out.with(v.key(), v.value());
+                }
+                if (!parsed.env().entries().isEmpty()) {
+                    notes.add("Varijable iz env_file " + path + " (kontejner " + e.getKey() + ") premještene su u"
+                            + " .env: " + String.join(", ", parsed.env().entries().stream().map(EnvEntry::key)
+                                    .toList()) + ".");
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Bind sistemske putanje noda (docker socket, {@code /proc}, {@code /sys}, {@code /etc/*}, {@code /}) se ne
+     * kopira u {@code _data/} niti smije ostati: takav servis se ne usklađuje.
+     */
+    private static void refuseHostSystemMounts(Normalized n) {
+        List<Violation> found = new ArrayList<>();
+        n.sources().forEach((c, list) -> list.stream()
+                .filter(s -> s != null && s.startsWith("bind:") && isHostSystemPath(s.substring("bind:".length())))
+                .distinct()
+                .forEach(s -> found.add(new Violation("HOST_PATH_MOUNT", c, "Kontejner " + c + " montira sistemsku"
+                        + " putanju noda " + s.substring("bind:".length()) + "; takav servis se ne usklađuje"))));
+        if (!found.isEmpty()) {
+            throw new ValidationException(found);
+        }
+    }
+
+    static boolean isHostSystemPath(String path) {
+        String p = trimSlash(path);
+        return p.equals("/") || p.equals("/var/run/docker.sock") || p.equals("/run/docker.sock")
+                || p.equals("/proc") || p.startsWith("/proc/") || p.equals("/sys") || p.startsWith("/sys/")
+                || p.equals("/etc") || p.startsWith("/etc/");
+    }
+
+    /** Zatvarajuća zagrada za izraz koji počinje na {@code from}, uz ugniježđene {@code ${...}}; -1 ako je nema. */
+    private static int closingBrace(String value, int from) {
+        int depth = 0;
+        for (int i = from; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '{') depth++;
+            else if (c == '}') {
+                if (depth == 0) return i;
+                depth--;
+            }
+        }
+        return -1;
     }
 
     private static int indexOfOperator(String expr) {

@@ -111,6 +111,8 @@ public class CaddyTakeover {
     private final JobService jobs;
     private final int domainAttempts;
     private final Duration domainRetryDelay;
+    /** Preuzimanje ili prekid upravo radi. */
+    private final java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean();
 
     @Inject
     public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs) {
@@ -142,8 +144,98 @@ public class CaddyTakeover {
 
     /** Plan i pokretanje posla; greške plana bacaju se odmah ({@link ValidationException}). */
     public String start(String node, String user) {
-        TakeoverPlan p = plan(node);
-        return jobs.start("Preuzimanje Caddyja", user, job -> run(p, user, job));
+        claim();
+        try {
+            TakeoverPlan p = plan(node);
+            return jobs.start("Preuzimanje Caddyja", user, job -> {
+                try {
+                    run(p, user, job);
+                } finally {
+                    running.set(false);
+                }
+            });
+        } catch (RuntimeException e) {
+            running.set(false);
+            throw e;
+        }
+    }
+
+    /**
+     * Prekid preuzimanja koje je prekinuo pad kontrolera (stari Caddy zaustavljen, Caddy nije preuzet): spaas Caddy
+     * {@code down} (bez {@code -v}), stari Caddy {@code docker start} i njegova restart politika natrag.
+     *
+     * @throws ValidationException CADDY_ALREADY_TAKEN_OVER, NO_TAKEOVER_TO_ABORT, CADDY_TAKEOVER_RUNNING
+     */
+    public String abort(String node, String user) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        requireEdge(state, node);
+        if (state.cluster().caddy() != null && state.cluster().caddy().takenOver()) {
+            throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na edge nodeu je već preuzet; nema što prekinuti");
+        }
+        String base = edgeNode(state).basePath();
+        String[] saved;
+        try (NodeExecutor ex = executors.forNode(node)) {
+            saved = ex.read(RESTART_POLICY_FILE).map(b -> new String(b, StandardCharsets.UTF_8).strip().split("\\s+"))
+                    .orElse(new String[0]);
+        }
+        if (saved.length != 2 || saved[0].isBlank()) {
+            throw violation("NO_TAKEOVER_TO_ABORT", "Nema prekinutog preuzimanja Caddyja (" + RESTART_POLICY_FILE
+                    + " ne postoji)");
+        }
+        claim();
+        try {
+            return jobs.start("Prekid preuzimanja Caddyja", user, job -> {
+                try (NodeExecutor ex = executors.forNode(node)) {
+                    runAbort(ex, job, base, saved[0], saved[1]);
+                } finally {
+                    running.set(false);
+                }
+            });
+        } catch (RuntimeException e) {
+            running.set(false);
+            throw e;
+        }
+    }
+
+    private void runAbort(NodeExecutor ex, Job job, String base, String container, String policy) {
+        JobStep s = job.step("Povratak na stari Caddy");
+        List<String> errors = new ArrayList<>();
+        for (String dir : List.of(ClusterConfig.CaddyState.DEFAULT_DIR, FALLBACK_DIR)) {
+            String compose = base + "/" + dir + "/compose.yml";
+            boolean spaas = ex.read(compose).map(b -> new String(b, StandardCharsets.UTF_8).contains(SPAAS_IMAGE))
+                    .orElse(false);
+            if (spaas) {
+                abortCmd(ex, job, "docker compose -f " + quote(compose) + " down", errors);
+            }
+        }
+        boolean started = abortCmd(ex, job, "docker start " + quote(container), errors);
+        if (POLICY.matcher(policy).matches() && !policy.equals("no")) {
+            abortCmd(ex, job, "docker update " + quote("--restart=" + policy) + " " + quote(container), errors);
+        }
+        if (started) {
+            abortCmd(ex, job, "rm -f " + quote(RESTART_POLICY_FILE), errors);
+            job.rolledBack();
+        }
+        if (errors.isEmpty()) {
+            s.ok("stari Caddy " + container + " ponovno radi");
+        } else {
+            s.fail(String.join("; ", errors));
+        }
+    }
+
+    private static boolean abortCmd(NodeExecutor ex, Job job, String cmd, List<String> errors) {
+        job.log("$ " + cmd);
+        ExecResult r = ex.exec(cmd, TIMEOUT);
+        String out = (r.stdout() + r.stderr()).strip();
+        if (!out.isEmpty()) job.log(out);
+        if (!r.ok()) errors.add(cmd + ": " + output(r));
+        return r.ok();
+    }
+
+    private void claim() {
+        if (!running.compareAndSet(false, true)) {
+            throw violation("CADDY_TAKEOVER_RUNNING", "Preuzimanje Caddyja ili njegov prekid već radi");
+        }
     }
 
     /** Čita stari Caddyfile s edge noda (preko {@code configHostPath}) i dijeli ga na globalni blok i stranice. */
@@ -378,6 +470,9 @@ public class CaddyTakeover {
             }
             if (!stopOld() || !startNew() || !checkDomains() || !commit()) {
                 rollback();
+            } else {
+                // Caddy je preuzet; zapis za prekid nakon pada više ne treba
+                run("rm -f " + quote(RESTART_POLICY_FILE), new ArrayList<>());
             }
         }
 
@@ -545,6 +640,9 @@ public class CaddyTakeover {
                 errors.addAll(startErrors);
             }
             restoreRestartPolicy(p.old().container(), restartPolicy, errors);
+            if (oldStarted) {
+                run("rm -f " + quote(RESTART_POLICY_FILE), errors); // ništa više za prekid
+            }
             try {
                 if (oldHead != null) {
                     RepoLock.run(() -> git.resetHard(oldHead));
