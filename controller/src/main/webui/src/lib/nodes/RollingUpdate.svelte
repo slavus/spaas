@@ -22,9 +22,12 @@
 
 	let { nodes, selected, mode, onclose }: Props = $props();
 
+	/** node u pripremi (ili s neuspjelom pripremom) nije spreman za ažuriranje */
+	const ready = (n: NodeSummary) => !n.provisioning;
+
 	// svjesno samo početni odabir: korisnik ga dalje mijenja sam
 	// svelte-ignore state_referenced_locally
-	let chosen = $state<string[]>([...selected]);
+	let chosen = $state<string[]>(selected.filter((s) => nodes.find((n) => n.name === s && ready(n))));
 	let parallel = $state<1 | 2 | 4>(1);
 	let reboot = $state<RebootPolicy | 'default'>('default');
 	let backup = $state(true);
@@ -56,7 +59,9 @@
 
 	function pick(which: 'updates' | 'all' | 'none') {
 		chosen =
-			which === 'none' ? [] : nodes.filter((n) => which === 'all' || (n.updates?.available ?? 0) > 0).map((n) => n.name);
+			which === 'none'
+				? []
+				: nodes.filter((n) => ready(n) && (which === 'all' || (n.updates?.available ?? 0) > 0)).map((n) => n.name);
 	}
 
 	async function run() {
@@ -114,11 +119,16 @@
 						</div>
 						<div class="list">
 							{#each visible as n (n.name)}
-								<label class="row">
-									<input type="checkbox" checked={chosen.includes(n.name)} onchange={(e) => toggle(n.name, e.currentTarget.checked)} />
+								<label class="row" class:off={!ready(n)}>
+									<input
+										type="checkbox"
+										checked={chosen.includes(n.name)}
+										disabled={!ready(n)}
+										onchange={(e) => toggle(n.name, e.currentTarget.checked)}
+									/>
 									<span>{n.name}{#if n.edge} <Chip variant="ghost">edge</Chip>{/if}</span>
 									<span class="mu">
-										{#if n.updates}{n.updates.available}{#if n.updates.security}{' '}<span class="sec">{t('nodeovi.sig', { n: n.updates.security })}</span>{/if}{:else}{t('nodeovi.nijeProvjereno')}{/if}
+										{#if !ready(n)}{t(`nodeovi.priprema.${n.provisioning}`)}{:else if n.updates}{n.updates.available}{#if n.updates.security}{' '}<span class="sec">{t('nodeovi.sig', { n: n.updates.security })}</span>{/if}{:else}{t('nodeovi.nijeProvjereno')}{/if}
 									</span>
 								</label>
 							{/each}
@@ -286,6 +296,11 @@
 		font-size: 12.5px;
 		border-bottom: 1px dashed var(--soft);
 		cursor: pointer;
+	}
+
+	.row.off {
+		cursor: default;
+		color: var(--mu);
 	}
 
 	.row:last-child {

@@ -450,11 +450,13 @@ class NodeResourceTest {
     }
 
     @Test
-    void handshakesEndpointNeverFailsTheList() {
-        // edge nedostupan (mock executor): greška u tijelu, ne 500
-        Mockito.when(executors.forNode("edge")).thenThrow(new IllegalStateException("edge nedostupan"));
+    void handshakesEndpointWithoutPeersDoesNotTouchEdge() {
+        // testni repo nema wireguard/peers/*.pub: prazan odgovor bez SSH-a na edge
+        // (greška edgea u tijelu odgovora pokrivena je u NodeAttentionTest)
         api().get("/api/attention/handshakes").then().statusCode(200)
-                .body("ages", org.hamcrest.Matchers.notNullValue());
+                .body("ages.size()", equalTo(0))
+                .body("error", org.hamcrest.Matchers.nullValue());
+        Mockito.verify(executors, Mockito.never()).forNode("edge");
     }
 
     @Test

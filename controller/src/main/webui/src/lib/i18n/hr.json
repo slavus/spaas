@@ -272,7 +272,9 @@
 		"pristupInfo": "Nakon pripreme prijava lozinkom se isključuje; pristup ostaje samo ključem kontrolera i ključevima klastera. Otisak host ključa ide u git i provjerava se pri svakom spajanju.",
 		"postojeciInfo": "Kontroler se spaja svojim SSH ključem, koji mora već biti u authorized_keys. Na nodeu se instalira samo spaas-node; ojačavanje ide postupno, s potvrdom svakog koraka (Detalj noda → Ojačavanje).",
 		"lozinkaObrisana": "Lozinka je poslana i obrisana iz preglednika.",
-		"profilNovi": "profili se biraju samo za novi server"
+		"profilNovi": "profili se biraju samo za novi server",
+		"ponovnoPotvrdi": "Promijenio si način dodavanja ili pristupa: ponovno potvrdi otisak (uz pristup ključem prijava se ponavlja).",
+		"obiteljNepoznata": "Distribucija još nije poznata (pristup lozinkom): pregled je za debian, a skripta se na nodeu iscrtava za stvarnu distribuciju nakon prvog koraka."
 	},
 	"otkrivanje": {
 		"mrvice": "nodeovi / {ime}",
@@ -697,14 +699,14 @@
 		"karticaKljucevi": "SSH ključevi",
 		"tipSftpUpozorenje": "SFTP",
 		"sftpOtisakPrije": "Otisak treba dohvatiti i potvrditi prije spremanja.",
-		"sftpPotvrdeno": "potvrđen: {otisak}",
 		"sftpKljuceviNodeova": "SSH ključevi backupa",
 		"sftpKljuceviPod": "javni, po nodeu",
 		"sftpBezVjerodajnica": "SFTP ne koristi vjerodajnice: svaki node se prijavljuje svojim ključem, a check i prune idu ključem edge noda.",
 		"kopiraj": "kopiraj",
 		"kopirano": "kopirano",
 		"posaoInstalacije": "Instalacija skripti ide u posao:",
-		"sftpOtisakProvjeri": "Provjeri otisak kod providera (npr. Hetzner konzola Storage Boxa) prije potvrde."
+		"sftpOtisakProvjeri": "Provjeri otisak kod providera (npr. Hetzner konzola Storage Boxa) prije potvrde.",
+		"sftpOtisakSpremljen": "potvrđen otisak: {otisak}"
 	},
 	"stranicaGreske": {
 		"zasto": "Zašto",
@@ -942,7 +944,12 @@
 		"suhaProba": "Suha proba",
 		"potvrdaPrimjene": "Primijeniti profil na {node}? Skripta je idempotentna i mijenja samo ono što odstupa; sshd se mijenja uz provjeru nove sesije.",
 		"potvrdaPrimjeneDa": "Da, primijeni",
-		"info": "Profil je YAML u gitu (profiles/*.yml). Iz njega se generira idempotentna skripta bootstrap/{node}.sh koju možeš pokrenuti i ručno. Svakih 6 h provjerava se odstupa li node od profila."
+		"info": "Profil je YAML u gitu (profiles/*.yml). Iz njega se generira idempotentna skripta bootstrap/{node}.sh koju možeš pokrenuti i ručno. Svakih 6 h provjerava se odstupa li node od profila.",
+		"redoslijed": "Redoslijed spajanja",
+		"kasnijiNadjacava": "kasniji profil nadjačava istu postavku ranijeg (npr. sysctl, journald), a paketi se zbrajaju",
+		"uvijekPrvi": "uvijek prvi",
+		"gore": "{p} gore",
+		"dolje": "{p} dolje"
 	},
 	"ojacavanje": {
 		"naslov": "postupno ojačavanje",
@@ -976,7 +983,9 @@
 		"potvrdaPreskociDa": "Da, preskoči",
 		"potvrdaVrati": "Vratiti korak „{korak}“ na {node} iz kopije na nodeu?",
 		"potvrdaVratiDa": "Da, vrati",
-		"odustani": "Odustani"
+		"odustani": "Odustani",
+		"zatvaraUpotrebu": "Zatvaraš port koji koristi pokrenut servis ili proces: {portovi}. Taj servis više neće biti dostupan izvana.",
+		"potvrdaZatvaranja": "da, zatvori i portove u upotrebi"
 	},
 	"profili": {
 		"opis": "Profili su YAML u gitu (profiles/*.yml); ugrađeni vrijede dok ih ne spremiš u repo. Spremanje iscrtava iznova skripte svih nodeova koji koriste profil, ali ništa ne mijenja na nodeovima.",
@@ -998,7 +1007,9 @@
 		"suhaProbaOpis": "--check na svakom nodeu, bez promjena",
 		"greske": "Profil nije ispravan:",
 		"ucitavam": "Učitavam profil…",
-		"neispravnoIme": "Samo mala slova, brojke i '-'."
+		"neispravnoIme": "Samo mala slova, brojke i '-'.",
+		"potvrdaOdbacivanja": "Profil {ime} ima nespremljene promjene. Odbaciti ih i otvoriti {novi}?",
+		"potvrdaOdbacivanjaDa": "Da, odbaci"
 	},
 	"kljucevi": {
 		"opis": "Ključevi iz cluster/ssh-keys/ upisuju se u blok spaas u authorized_keys roota na svim nodeovima. Tuđe linije se ne diraju; uklonjeni ključ nestaje sa svih nodeova.",
@@ -1015,6 +1026,8 @@
 		"upozorenja": "Skripta nije iscrtana za:",
 		"potvrdaUklanjanja": "Ukloniti ključ {ime} sa svih nodeova?",
 		"potvrdaUklanjanjaDa": "Da, ukloni",
+		"potvrdaZamjene": "Ključ {ime} već postoji. Zamjena opoziva stari ključ: posao ga uklanja sa svih nodeova i upisuje novi, pa se stari ključ više ne može prijaviti. Zamijeniti?",
+		"potvrdaZamjeneDa": "Da, zamijeni",
 		"nema": "Nema ključeva."
 	},
 	"smjestaj": {

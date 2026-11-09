@@ -5,7 +5,7 @@
 	import CredentialsForm from '#lib/backup/CredentialsForm.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { copyText } from '#lib/nodes/nodes.ts';
+	import { copyText, sshFingerprint } from '#lib/nodes/nodes.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
@@ -49,6 +49,8 @@
 	let keepError = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
 	let copied = $state<string | null>(null);
+	/** SHA256 otisak potvrđenog host ključa (računa se u pregledniku, kao ssh-keygen -lf) */
+	let hostKeyFp = $state<string | null>(null);
 	/** prune briše snimke izvan retencije: traži se potvrda u stranici */
 	let confirmPrune = $state(false);
 
@@ -107,6 +109,12 @@
 		saved !== null && (Object.keys(RETENTION) as (keyof Keep)[]).some((k) => keep[k] !== saved!.defaults[k])
 	);
 	const savedType = $derived(known(saved?.type) ?? type);
+
+	$effect(() => {
+		const key = hostKey;
+		hostKeyFp = null;
+		if (key) sshFingerprint(key).then((fp) => (hostKeyFp = key === hostKey ? fp : hostKeyFp));
+	});
 
 	async function put(next: BackupTarget): Promise<{ commit: string; jobId: string }> {
 		const r = await api.putBackupTarget(next);
@@ -232,7 +240,7 @@
 									<span>{t('postavke.sftpPotvrdi')}</span>
 								</label>
 							{:else if hostKey}
-								<p class="small ok-t">{t('postavke.sftpPotvrdeno', { otisak: hostKey.split(' ')[0] })}</p>
+								<p class="small ok-t">{t('postavke.sftpOtisakSpremljen', { otisak: hostKeyFp ?? hostKey.split(' ')[0] })}</p>
 							{:else}
 								<p class="small mu">{t('postavke.sftpOtisakPrije')}</p>
 							{/if}

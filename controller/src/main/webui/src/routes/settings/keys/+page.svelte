@@ -43,7 +43,16 @@
 		}
 	}
 
+	/** postojeće ime: zamjena opoziva stari ključ na svim nodeovima, pa traži potvrdu */
+	let replacing = $state(false);
+
+	function requestSave() {
+		if (keys?.some((k) => k.name === name.trim())) replacing = true;
+		else save();
+	}
+
 	async function save() {
+		replacing = false;
 		const n = name.trim();
 		const k = key.trim();
 		await run(() => api.putClusterKey(n, k));
@@ -116,11 +125,18 @@
 			<textarea id="ck-key" rows="4" spellcheck="false" bind:value={key}></textarea>
 		</div>
 		<div class="btns">
-			<Btn variant="dark" disabled={busy || !NAME.test(name.trim()) || !key.trim()} onclick={save}>{t('kljucevi.spremi')}</Btn>
+			<Btn variant="dark" disabled={busy || !NAME.test(name.trim()) || !key.trim()} onclick={requestSave}>{t('kljucevi.spremi')}</Btn>
 		</div>
 	</div>
 </div>
 
+<Confirm
+	open={replacing}
+	message={t('kljucevi.potvrdaZamjene', { ime: name.trim() })}
+	confirmLabel={t('kljucevi.potvrdaZamjeneDa')}
+	onconfirm={save}
+	oncancel={() => (replacing = false)}
+/>
 <Confirm
 	open={removing !== null}
 	message={t('kljucevi.potvrdaUklanjanja', { ime: removing ?? '' })}

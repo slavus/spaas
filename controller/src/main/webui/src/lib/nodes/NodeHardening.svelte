@@ -33,6 +33,22 @@
 
 	const audit = $derived(view?.steps.find((s) => s.id === 'firewall-audit') ?? null);
 	const auditPorts = $derived(audit?.audit ?? []);
+	/** odznačeni portovi koje koristi pokrenut proces ili kontejner: zatvaranje traži dodatnu potvrdu */
+	const closingLive = $derived(
+		running?.id === 'firewall-deny'
+			? auditPorts.filter((p) => !p.ssh && !p.stopped && !ports.includes(portKey(p))).map(portKey)
+			: []
+	);
+	let confirmClose = $state(false);
+	const canStart = $derived(closingLive.length === 0 || confirmClose);
+
+	/**
+	 * Povratak (kontroler dopušta za svaki korak koji nije `todo`): napravljen, preskočen, ili prekinut usred promjene
+	 * uz kopiju na nodeu; korak u tijeku bez kopije još radi i ne vraća se.
+	 */
+	function canRevert(s: HardeningStep): boolean {
+		return s.state === 'done' || s.state === 'skipped' || (s.state === 'running' && s.backup !== null);
+	}
 	const marks: Record<string, { m: string; cls: string }> = {
 		done: { m: '[x]', cls: 'ok-t' },
 		skipped: { m: '[-]', cls: 'mu' },
@@ -59,6 +75,7 @@
 		confirmSelinux = false;
 		confirmDockerRestart = false;
 		confirmRuntimeToPermanent = false;
+		confirmClose = false;
 	}
 
 	function togglePort(key: string, on: boolean) {
@@ -70,7 +87,7 @@
 
 	async function start() {
 		const s = running;
-		if (!s) return;
+		if (!s || !canStart) return;
 		const req: HardeningRequest = { confirm: true };
 		if (s.id === 'firewall-deny') req.ports = ports;
 		if (s.id === 'firewall-deny' && confirmDockerRestart) req.confirmDockerRestart = true;
@@ -181,7 +198,7 @@
 					{#if s.state === 'todo' && s.skippable}
 						<button type="button" class="link" disabled={busy} onclick={() => (skipping = s)}>{t('ojacavanje.preskoci')}</button>
 					{/if}
-					{#if s.state === 'done' && s.backup}
+					{#if canRevert(s)}
 						<button type="button" class="link" disabled={busy} onclick={() => (reverting = s)}>{t('ojacavanje.vrati')}</button>
 					{/if}
 				</div>
@@ -205,7 +222,7 @@
 					<div class="plist">
 						{#each auditPorts as p (portKey(p))}
 							{@const key = portKey(p)}
-							<label class="prow">
+							<label class="prow" class:closing={closingLive.includes(key)}>
 								<input
 									type="checkbox"
 									checked={p.ssh || ports.includes(key)}
@@ -221,6 +238,20 @@
 							<p class="mu small">{t('ojacavanje.revizijaPrazna')}</p>
 						{/each}
 					</div>
+					{#if (audit?.auditWarnings ?? []).length > 0}
+						<div class="note small">
+							<b>{t('ojacavanje.revizijaUpozorenja')}</b>
+							<ul>{#each audit?.auditWarnings ?? [] as w, k (k)}<li>{w}</li>{/each}</ul>
+						</div>
+					{/if}
+					{#if closingLive.length > 0}
+						<div class="note bad small" role="alert">
+							<b>{t('ojacavanje.zatvaraUpotrebu', { portovi: closingLive.join(', ') })}</b>
+							<label class="check"
+								><input type="checkbox" bind:checked={confirmClose} /> {t('ojacavanje.potvrdaZatvaranja')}</label
+							>
+						</div>
+					{/if}
 					<label class="check"><input type="checkbox" bind:checked={confirmDockerRestart} /> {t('ojacavanje.potvrdaDocker')}</label>
 				{:else if running.id === 'profile'}
 					<label class="check"><input type="checkbox" bind:checked={confirmSelinux} /> {t('ojacavanje.potvrdaSelinux')}</label>
@@ -230,7 +261,7 @@
 					>
 				{/if}
 				<div class="btns">
-					<Btn variant="danger" onclick={start}>{t('ojacavanje.potvrdaDa')}</Btn>
+					<Btn variant="danger" disabled={!canStart} onclick={start}>{t('ojacavanje.potvrdaDa')}</Btn>
 					<Btn onclick={() => (running = null)}>{t('ojacavanje.odustani')}</Btn>
 				</div>
 			</div>
@@ -397,6 +428,11 @@
 		border-bottom: 1px dashed var(--soft);
 		font-size: 12.5px;
 		cursor: pointer;
+	}
+
+	.prow.closing {
+		background: repeating-linear-gradient(135deg, #fdecec 0 8px, #fadede 8px 16px);
+		color: var(--err);
 	}
 
 	.prow:last-child {

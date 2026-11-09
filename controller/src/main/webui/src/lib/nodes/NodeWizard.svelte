@@ -16,6 +16,7 @@
 	import Code from '../ui/Code.svelte';
 	import JobSteps from '../ui/JobSteps.svelte';
 	import { AUTO_PROFILES, labelChips, parseLabels, profileBody } from './nodes';
+	import ProfileOrder from './ProfileOrder.svelte';
 
 	/**
 	 * Čarobnjak „Dodaj node“ (spec 13): 1. pristup i otisak host ključa, 2. profili uz pregled generirane skripte (samo
@@ -115,6 +116,7 @@
 	/** Uz potvrđen otisak: prijava ključem kontrolera (strogo prema otisku) za distribuciju i hardver. */
 	async function onConfirm() {
 		probe = null;
+		reconfirm = false;
 		if (!confirmed || !identifies) return;
 		busy = true;
 		error = null;
@@ -137,12 +139,18 @@
 		step = step === 3 && mode === 'existing' ? 1 : step - 1;
 	}
 
+	/** redoslijed spajanja je redoslijed odabira (mijenja se strelicama); kasniji nadjačava */
 	function toggle(p: string, on: boolean) {
-		const set = new Set(selected);
-		if (on) set.add(p);
-		else set.delete(p);
-		// redoslijed spajanja: kako su profili navedeni
-		selected = profiles.map((x) => x.name).filter((x) => set.has(x));
+		selected = on ? [...selected.filter((x) => x !== p), p] : selected.filter((x) => x !== p);
+	}
+
+	/** Promjena načina ili pristupa mijenja i provjeru: otisak treba ponovno potvrditi (i ponoviti prijavu ključem). */
+	let reconfirm = $state(false);
+	function accessChanged() {
+		if (confirmed) reconfirm = true;
+		confirmed = false;
+		probe = null;
+		error = null;
 	}
 
 	const previewReq = $derived({
@@ -242,8 +250,8 @@
 					<div class="field">
 						<span class="flabel">{t('noviNode.nacin')}</span>
 						<div class="radio" role="radiogroup" aria-label={t('noviNode.nacin')}>
-							<label><input type="radio" name="nw-mode" value="provision" bind:group={mode} />{t('noviNode.nacinNovi')}</label>
-							<label><input type="radio" name="nw-mode" value="existing" bind:group={mode} />{t('noviNode.nacinPostojeci')}</label>
+							<label><input type="radio" name="nw-mode" value="provision" bind:group={mode} onchange={accessChanged} />{t('noviNode.nacinNovi')}</label>
+							<label><input type="radio" name="nw-mode" value="existing" bind:group={mode} onchange={accessChanged} />{t('noviNode.nacinPostojeci')}</label>
 						</div>
 					</div>
 					<div class="field">
@@ -280,8 +288,8 @@
 						<div class="field">
 							<span class="flabel">{t('noviNode.pristup')}</span>
 							<div class="radio" role="radiogroup" aria-label={t('noviNode.pristup')}>
-								<label><input type="radio" name="nw-access" value="password" bind:group={access} />{t('noviNode.pristupLozinka')}</label>
-								<label><input type="radio" name="nw-access" value="key" bind:group={access} />{t('noviNode.pristupKljuc')}</label>
+								<label><input type="radio" name="nw-access" value="password" bind:group={access} onchange={accessChanged} />{t('noviNode.pristupLozinka')}</label>
+								<label><input type="radio" name="nw-access" value="key" bind:group={access} onchange={accessChanged} />{t('noviNode.pristupKljuc')}</label>
 							</div>
 						</div>
 						{#if access === 'password'}
@@ -348,6 +356,7 @@
 							{:else if confirmed}
 								<p class="mu small">{t('noviNode.lozinkomKasnije')}</p>
 							{/if}
+							{#if !confirmed && reconfirm}<div class="note" role="status">{t('noviNode.ponovnoPotvrdi')}</div>{/if}
 							{#if !confirmed}<div class="note">{t('noviNode.otisakUpozorenje')}</div>{/if}
 						</div>
 					{/if}
@@ -377,6 +386,7 @@
 							>
 						</label>
 					{/each}
+					<ProfileOrder {selected} onchange={(l) => (selected = l)} />
 					<div class="field top">
 						<label for="nw-extra">{t('noviNode.dodatniPaketi')}<small>{t('noviNode.dodatniPaketiOpis')}</small></label>
 						<input id="nw-extra" type="text" spellcheck="false" placeholder={t('noviNode.dodatniPaketiPrimjer')} bind:value={extra} />
@@ -387,9 +397,12 @@
 					</div>
 					<SaveFeedback result={null} error={scriptError} />
 				</div>
-				<Code title={t('noviNode.skripta', { ime: name.trim() })} meta={family ?? 'debian'}>
-					<pre class="script">{script ?? t('noviNode.skriptaRacunam')}</pre>
-				</Code>
+				<div>
+					<Code title={t('noviNode.skripta', { ime: name.trim() })} meta={family ?? '?'}>
+						<pre class="script">{script ?? t('noviNode.skriptaRacunam')}</pre>
+					</Code>
+					{#if !family}<p class="mu small fam">{t('noviNode.obiteljNepoznata')}</p>{/if}
+				</div>
 			</div>
 			<div class="btns between">
 				<Btn onclick={back}>{t('noviNode.natrag')}</Btn>
@@ -665,6 +678,10 @@
 
 	.dl2 dt {
 		color: var(--mu);
+	}
+
+	.fam {
+		margin-top: 8px;
 	}
 
 	.pwgone {

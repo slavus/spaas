@@ -17,6 +17,7 @@ const {
 	rollingOrder,
 	sortNodes,
 	sshCommand,
+	sshFingerprint,
 	visibleRange
 } = await import('./nodes');
 const { default: NodeWizard } = await import('./NodeWizard.svelte');
@@ -25,6 +26,7 @@ const { default: NodeSecurity } = await import('./NodeSecurity.svelte');
 const { default: NodeProfile } = await import('./NodeProfile.svelte');
 const { default: NodeHardening } = await import('./NodeHardening.svelte');
 const { default: ProfilesPage } = await import('../../routes/settings/profiles/+page.svelte');
+const { default: KeysPage } = await import('../../routes/settings/keys/+page.svelte');
 
 function node(name: string, over: Partial<NodeSummary> = {}): NodeSummary {
 	return { name, address: `198.51.100.${name.length}`, edge: false, basePath: '/services', services: [], ...over };
@@ -243,9 +245,48 @@ describe('čarobnjak za node', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('noviNode.pripremi') }));
 		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/nodes')).toBe(true));
 		const post = calls.find((c) => c.method === 'POST' && c.url === '/api/nodes')!;
-		expect(post.body).toMatchObject({ profiles: ['db', 'tools'], labels: { zone: 'fsn', general: '' } });
+		// redoslijed odabira (tools pa db): kasniji nadjačava
+		expect(post.body).toMatchObject({ profiles: ['tools', 'db'], labels: { zone: 'fsn', general: '' } });
 		const preview = calls.filter((c) => c.url === '/api/nodes/preview').at(-1)!;
-		expect(preview.body).toMatchObject({ name: 'fsn25', profiles: ['db', 'tools'] });
+		expect(preview.body).toMatchObject({ name: 'fsn25', profiles: ['tools', 'db'] });
+	});
+
+	it('redoslijed profila je redoslijed korisnika i može se mijenjati (kasniji nadjačava)', async () => {
+		const calls = wizardRoutes();
+		render(NodeWizard);
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('noviNode.ime'))), { target: { value: 'fsn25' } });
+		await fireEvent.input(screen.getByLabelText(t('noviNode.adresa')), { target: { value: '203.0.113.25' } });
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('noviNode.lozinka'))), { target: { value: 'x' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('noviNode.provjeri') }));
+		await fireEvent.click(await screen.findByLabelText(t('noviNode.otisakOdgovara')));
+		await fireEvent.click(screen.getByRole('button', { name: t('noviNode.dalje') }));
+		await fireEvent.click(await screen.findByRole('checkbox', { name: /^tools/ }));
+		await fireEvent.click(screen.getByRole('checkbox', { name: /^db/ }));
+		expect(screen.getByText(t('profil.kasnijiNadjacava'), { exact: false })).toBeInTheDocument();
+		// klik redom: tools pa db; db ide gore
+		await fireEvent.click(screen.getByRole('button', { name: t('profil.gore', { p: 'db' }) }));
+		const next = screen.getByRole('button', { name: t('noviNode.dalje') });
+		await waitFor(() => expect(next).toBeEnabled());
+		await fireEvent.click(next);
+		await fireEvent.click(await screen.findByRole('button', { name: t('noviNode.pripremi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/nodes')).toBe(true));
+		expect(calls.find((c) => c.method === 'POST' && c.url === '/api/nodes')!.body).toMatchObject({ profiles: ['db', 'tools'] });
+	});
+
+	it('promjena načina pristupa poništava potvrdu otiska', async () => {
+		wizardRoutes();
+		render(NodeWizard);
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('noviNode.ime'))), { target: { value: 'fsn25' } });
+		await fireEvent.input(screen.getByLabelText(t('noviNode.adresa')), { target: { value: '203.0.113.25' } });
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('noviNode.lozinka'))), { target: { value: 'x' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('noviNode.provjeri') }));
+		const confirm = (await screen.findByLabelText(t('noviNode.otisakOdgovara'))) as HTMLInputElement;
+		await fireEvent.click(confirm);
+		expect(screen.getByRole('button', { name: t('noviNode.dalje') })).toBeEnabled();
+		await fireEvent.click(screen.getByRole('radio', { name: t('noviNode.pristupKljuc') }));
+		expect((screen.getByLabelText(t('noviNode.otisakOdgovara')) as HTMLInputElement).checked).toBe(false);
+		expect(screen.getByText(t('noviNode.ponovnoPotvrdi'))).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: t('noviNode.dalje') })).toBeDisabled();
 	});
 
 	it('otisak host ključa mora biti potvrđen prije nastavka', async () => {
@@ -338,6 +379,30 @@ describe('postupno ažuriranje', () => {
 	});
 });
 
+describe('postupno ažuriranje: nodeovi u pripremi', () => {
+	it('node u pripremi (ili s neuspjelom pripremom) nije ponuđen', async () => {
+		const upd = { available: 3, security: 0, rebootRequired: false, checkedAt: null };
+		const ns = [node('n1', { updates: upd }), node('n2', { updates: upd, provisioning: 'failed' })];
+		render(RollingUpdate, { nodes: ns, selected: ['n1', 'n2'], mode: 'rolling', onclose: () => {} });
+		const n2 = screen.getByRole('checkbox', { name: /^n2/ }) as HTMLInputElement;
+		expect(n2.disabled).toBe(true);
+		expect(n2.checked).toBe(false);
+		expect(screen.getByText(t('nodeovi.priprema.failed'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('azuriranje.svi') }));
+		expect(n2.checked).toBe(false);
+		expect(screen.getByText(t('azuriranje.odabrano', { n: 1, ukupno: 2 }))).toBeInTheDocument();
+	});
+});
+
+describe('otisak SSH ključa', () => {
+	it('SHA256 otisak kao ssh-keygen -lf', async () => {
+		expect(
+			await sshFingerprint('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHAdmwirgr/SokIrqi1GakbgKU4Nz+2l89YjW0Vc9Pgf test')
+		).toBe('SHA256:BqOVJpICXTDDkQdbgJN03FWvqZQtI2dcC8QWNha/U5M');
+		expect(await sshFingerprint('nije ključ')).toBeNull();
+	});
+});
+
 describe('sigurnost noda', () => {
 	it('unbanSendsJailAndIp', async () => {
 		const calls = stub({
@@ -378,6 +443,20 @@ describe('profil noda', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('profil.spremi') }));
 		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
 		expect(calls.find((c) => c.method === 'PUT')!.body).toEqual({ profiles: ['db'], extraPackages: ['nvtop'], hook: null });
+	});
+
+	it('redoslijed profila noda mijenja se gumbima i šalje se tim redom', async () => {
+		const calls = stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/n1/profile': () =>
+				json({ state: 'in-sync', inSync: true, scriptPending: false, checkedAt: null, items: [], error: null }),
+			'PUT /api/nodes/n1/profiles': () => json({ commit: 'abc1234def' })
+		});
+		render(NodeProfile, { node: node('n1', { profiles: ['tools', 'db'], extraPackages: [], hook: null }) });
+		await fireEvent.click(await screen.findByRole('button', { name: t('profil.gore', { p: 'db' }) }));
+		await fireEvent.click(screen.getByRole('button', { name: t('profil.spremi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect(calls.find((c) => c.method === 'PUT')!.body).toMatchObject({ profiles: ['db', 'tools'] });
 	});
 
 	it('primjena profila traži potvrdu i vodi na posao', async () => {
@@ -448,6 +527,59 @@ describe('ojačavanje preuzetog servera', () => {
 		expect(calls.find((c) => c.url.endsWith('/firewall-deny'))!.body).toEqual({ confirm: true, ports: ['22/tcp', '80/tcp'] });
 	});
 
+	it('deny ponavlja upozorenja revizije i traži izričitu potvrdu za zatvaranje porta u upotrebi', async () => {
+		const warned = {
+			...view,
+			steps: view.steps.map((s) => (s.id === 'firewall-audit' ? { ...s, auditWarnings: ['UDP portovi nisu utvrđeni'] } : s))
+		};
+		const calls = stub({
+			'GET /api/adopt/old1/hardening': () => json(warned),
+			'POST /api/adopt/old1/hardening/firewall-deny': () => json({ jobId: 'h3' })
+		});
+		render(NodeHardening, { node: 'old1' });
+		const run = await screen.findAllByRole('button', { name: t('ojacavanje.pokreni') });
+		await fireEvent.click(run[1]);
+		const dlg = screen.getByRole('alertdialog');
+		expect(within(dlg).getByText('UDP portovi nisu utvrđeni')).toBeInTheDocument();
+		const go = within(dlg).getByRole('button', { name: t('ojacavanje.potvrdaDa') });
+		// zaustavljeni kontejner: zatvaranje bez dodatne potvrde
+		await fireEvent.click(within(dlg).getByRole('checkbox', { name: /8000-8010\/tcp/ }));
+		expect(go).toBeEnabled();
+		// port koji koristi pokrenuti servis: upozorenje i dodatna kvačica
+		await fireEvent.click(within(dlg).getByRole('checkbox', { name: /^80\/tcp/ }));
+		expect(within(dlg).getByText(t('ojacavanje.zatvaraUpotrebu', { portovi: '80/tcp' }))).toBeInTheDocument();
+		expect(go).toBeDisabled();
+		await fireEvent.click(within(dlg).getByRole('checkbox', { name: t('ojacavanje.potvrdaZatvaranja') }));
+		expect(go).toBeEnabled();
+		await fireEvent.click(go);
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/h3'));
+		expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ confirm: true, ports: ['22/tcp'] });
+	});
+
+	it('povratak preskočenog i prekinutog koraka', async () => {
+		const v = {
+			node: 'old1',
+			steps: [
+				{ ...view.steps[0], state: 'running', ready: false, backup: '/var/lib/spaas/hardening/keys-1' },
+				{ ...view.steps[0], id: 'fail2ban', title: 'fail2ban', state: 'skipped', ready: false, backup: null },
+				{ ...view.steps[0], id: 'password-off', title: 'Lozinka', state: 'running', ready: false, backup: null }
+			]
+		};
+		const calls = stub({
+			'GET /api/adopt/old1/hardening': () => json(v),
+			'POST /api/adopt/old1/hardening/fail2ban/revert': () => json({ jobId: 'r9' })
+		});
+		render(NodeHardening, { node: 'old1' });
+		// prekinut s kopijom i preskočen: vrati; u tijeku bez kopije: ne
+		const back = await screen.findAllByRole('button', { name: t('ojacavanje.vrati') });
+		expect(back).toHaveLength(2);
+		await fireEvent.click(back[1]);
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('ojacavanje.potvrdaVratiDa') }));
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/r9'));
+		expect(calls.find((c) => c.method === 'POST')!.body).toEqual({ confirm: true });
+	});
+
 	it('korak koji čeka prethodne nema gumb za pokretanje', async () => {
 		stub({ 'GET /api/adopt/old1/hardening': () => json(view) });
 		render(NodeHardening, { node: 'old1' });
@@ -458,7 +590,47 @@ describe('ojačavanje preuzetog servera', () => {
 	});
 });
 
+describe('Postavke → SSH ključevi', () => {
+	it('zamjena postojećeg ključa traži potvrdu s objašnjenjem opoziva', async () => {
+		const calls = stub({
+			'GET /api/cluster/ssh-keys': () =>
+				json([{ name: 'hrvoje', key: 'ssh-ed25519 AAAAold hrvoje', type: 'ssh-ed25519', bits: null, control: false }]),
+			'PUT /api/cluster/ssh-keys/hrvoje': () => json({ commit: 'c9', jobId: 'k1' })
+		});
+		render(KeysPage);
+		await screen.findByText('hrvoje');
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('kljucevi.ime'))), { target: { value: 'hrvoje' } });
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('kljucevi.kljuc'))), { target: { value: 'ssh-ed25519 AAAAnew hrvoje' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('kljucevi.spremi') }));
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+		expect(screen.getByText(t('kljucevi.potvrdaZamjene', { ime: 'hrvoje' }))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('kljucevi.potvrdaZamjeneDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect(await screen.findByRole('link', { name: t('posao.otvori') })).toHaveAttribute('href', '/jobs/k1');
+	});
+});
+
 describe('Postavke → Profili', () => {
+	it('nespremljeni YAML se ne odbacuje bez potvrde', async () => {
+		const calls = stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/profiles/base': () => new Response('name: base\n', { status: 200 }),
+			'GET /api/profiles/db': () => new Response('description: baze\n', { status: 200 })
+		});
+		render(ProfilesPage);
+		const editor = (await screen.findByRole('textbox', { name: 'profiles/base.yml' })) as HTMLTextAreaElement;
+		await waitFor(() => expect(editor.value).toBe('name: base\n'));
+		await fireEvent.input(editor, { target: { value: 'name: base\n# izmjena\n' } });
+		await fireEvent.click(screen.getByRole('button', { name: /^db/ }));
+		expect(screen.getByText(t('profili.potvrdaOdbacivanja', { ime: 'base', novi: 'db' }))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('potvrda.odustani') }));
+		expect(editor.value).toBe('name: base\n# izmjena\n');
+		expect(calls.some((c) => c.url === '/api/profiles/db')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: /^db/ }));
+		await fireEvent.click(screen.getByRole('button', { name: t('profili.potvrdaOdbacivanjaDa') }));
+		expect(await screen.findByRole('textbox', { name: 'profiles/db.yml' })).toBeInTheDocument();
+	});
+
 	it('profileEditorShowsValidationErrors', async () => {
 		const calls = stub({
 			'GET /api/profiles': () => json(PROFILES),

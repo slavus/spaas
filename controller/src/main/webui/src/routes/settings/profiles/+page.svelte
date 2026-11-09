@@ -27,7 +27,9 @@
 	let confirmDelete = $state(false);
 
 	const info = $derived(profiles.find((p) => p.name === current) ?? null);
-	const dirty = $derived(original === null ? yaml.trim() !== '' : yaml !== original);
+	/** početni YAML novog profila (još ga nema ni u repou ni ugrađenog) */
+	const TEMPLATE = 'description: \npackages:\n  common: []\n';
+	const dirty = $derived(yaml !== (original ?? TEMPLATE));
 
 	$effect(() => {
 		loadList();
@@ -57,8 +59,9 @@
 			original = null;
 			if (e instanceof ApiError && e.status === 404) {
 				// novi profil: još ne postoji ni u repou ni ugrađen
-				yaml = `description: \npackages:\n  common: []\n`;
+				yaml = TEMPLATE;
 			} else {
+				original = '';
 				yaml = '';
 				error = describe(e);
 			}
@@ -67,11 +70,20 @@
 		}
 	}
 
+	/** profil koji čeka potvrdu odbacivanja nespremljenih promjena trenutnog */
+	let pending = $state<string | null>(null);
+
+	function select(n: string) {
+		if (n === current) return;
+		if (dirty && !loading) pending = n;
+		else current = n;
+	}
+
 	function openNew() {
 		const n = newName.trim();
 		if (!NAME.test(n)) return;
-		current = n;
 		newName = '';
+		select(n);
 	}
 
 	async function save() {
@@ -127,7 +139,7 @@
 		<ul class="plist">
 			{#each profiles as p (p.name)}
 				<li>
-					<button type="button" class:on={p.name === current} onclick={() => (current = p.name)}>
+					<button type="button" class:on={p.name === current} onclick={() => select(p.name)}>
 						<span class="arrow">{p.name === current ? '▸' : ''}</span>
 						<span>
 							<b>{p.name}</b>
@@ -193,6 +205,16 @@
 	</div>
 </div>
 
+<Confirm
+	open={pending !== null}
+	message={t('profili.potvrdaOdbacivanja', { ime: current, novi: pending ?? '' })}
+	confirmLabel={t('profili.potvrdaOdbacivanjaDa')}
+	onconfirm={() => {
+		current = pending ?? current;
+		pending = null;
+	}}
+	oncancel={() => (pending = null)}
+/>
 <Confirm
 	open={confirmDelete}
 	message={t('profili.potvrdaBrisanja', { ime: current })}

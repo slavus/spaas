@@ -68,9 +68,7 @@
 	}
 
 	function onscroll(e: Event) {
-		const el = e.currentTarget as HTMLElement;
-		scrollTop = el.scrollTop;
-		viewport = el.clientHeight;
+		scrollTop = (e.currentTarget as HTMLElement).scrollTop;
 	}
 
 	function hs(n: NodeSummary): { text: string; bad: boolean } | null {
@@ -123,7 +121,7 @@
 		{:else if shown.length === 0}
 			<p class="empty">{t('nodeovi.nemaRezultata')}</p>
 		{:else}
-			<div class="vwrap" class:virtual onscroll={virtual ? onscroll : undefined}>
+			<div class="vwrap" class:virtual bind:clientHeight={viewport} onscroll={virtual ? onscroll : undefined}>
 				<table>
 					<thead>
 						<tr>

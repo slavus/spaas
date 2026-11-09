@@ -68,9 +68,10 @@
 		load(name);
 	});
 
-	async function load(n: string) {
+	/** `quiet`: osvježavanje nakon spremanja u kartici; kartica ostaje na zaslonu (i njena poruka) */
+	async function load(n: string, quiet = false) {
 		error = null;
-		loaded = false;
+		if (!quiet) loaded = false;
 		try {
 			// jedan popis za sve nodeove (bez zahtjeva po nodeu); pažnja i handshake ne smiju srušiti stranicu
 			const [ns, svcs, iss, hs] = await Promise.all([
@@ -138,7 +139,7 @@
 			{:else if tab === 'security'}
 				<NodeSecurity {node} />
 			{:else if tab === 'profile'}
-				<NodeProfile {node} onsaved={() => load(name)} />
+				<NodeProfile {node} onsaved={() => load(name, true)} />
 			{:else if tab === 'hardening' && adopted}
 				<NodeHardening node={node.name} />
 			{:else if tab === 'discovery' && adopted}

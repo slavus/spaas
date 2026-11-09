@@ -389,7 +389,7 @@ describe('postavke backupa', () => {
 					url: 'sftp:u1@u1.your-storagebox.de:/spaas',
 					defaults: { local: 3, daily: 7, weekly: 4, monthly: 6 },
 					offsiteInCluster: false,
-					sftpHostKey: 'ssh-ed25519 AAAAsbx'
+					sftpHostKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHAdmwirgr/SokIrqi1GakbgKU4Nz+2l89YjW0Vc9Pgf'
 				});
 			if (url === '/api/nodes')
 				return json([
@@ -403,6 +403,10 @@ describe('postavke backupa', () => {
 		render(SettingsPage);
 		expect(await screen.findByText('ssh-ed25519 AAAAnode spaas-backup@edge')).toBeInTheDocument();
 		expect(screen.getByText(t('postavke.sftpKljucaNema'))).toBeInTheDocument();
+		// potvrđeni host ključ cilja prikazan je kao SHA256 otisak (isti kao pri potvrdi)
+		expect(
+			await screen.findByText(t('postavke.sftpOtisakSpremljen', { otisak: 'SHA256:BqOVJpICXTDDkQdbgJN03FWvqZQtI2dcC8QWNha/U5M' }))
+		).toBeInTheDocument();
 		expect(screen.queryByRole('group', { name: t('postavke.vjerodajniceNoda', { node: 'edge' }) })).toBeNull();
 	});
 

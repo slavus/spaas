@@ -180,6 +180,30 @@ export function profileBody(selected: string[], extra: string, hook: string): No
 	};
 }
 
+/** Profil `name` pomaknut za jedno mjesto gore (-1) ili dolje (+1); redoslijed je redoslijed spajanja. */
+export function moveProfile(list: string[], name: string, dir: -1 | 1): string[] {
+	const i = list.indexOf(name);
+	const j = i + dir;
+	if (i < 0 || j < 0 || j >= list.length) return list;
+	const out = [...list];
+	[out[i], out[j]] = [out[j], out[i]];
+	return out;
+}
+
+/** Otisak javnog SSH ključa (`tip base64 [komentar]`) kao `ssh-keygen -lf`: SHA256 bloba, base64 bez `=`. */
+export async function sshFingerprint(key: string): Promise<string | null> {
+	const blob = key.trim().split(/\s+/)[1];
+	if (!blob) return null;
+	let bytes: Uint8Array<ArrayBuffer>;
+	try {
+		bytes = Uint8Array.from(atob(blob), (c) => c.charCodeAt(0));
+	} catch {
+		return null;
+	}
+	const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+	return `SHA256:${btoa(String.fromCharCode(...digest)).replace(/=+$/, '')}`;
+}
+
 /** Ključ porta iz revizije vatrozida, isti kao FirewallAudit.Port.key na kontroleru. */
 export function portKey(p: FirewallPort): string {
 	return `${p.port === p.portEnd ? p.port : `${p.port}-${p.portEnd}`}/${p.proto}`;

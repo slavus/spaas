@@ -6,6 +6,7 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import { AUTO_PROFILES, profileBody } from './nodes';
+	import ProfileOrder from './ProfileOrder.svelte';
 
 	/**
 	 * Profil noda: stanje zadnje provjere (odstupanje), profili noda (base i edge zaključani), dodatni paketi i hook.
@@ -51,11 +52,9 @@
 		return p === 'base' || (p === 'edge' && node.edge) || selected.includes(p);
 	}
 
+	/** novi profil ide na kraj (nadjačava ranije); redoslijed se mijenja strelicama */
 	function toggle(p: string, on: boolean) {
-		const set = new Set(selected);
-		if (on) set.add(p);
-		else set.delete(p);
-		selected = profiles.map((x) => x.name).filter((x) => set.has(x));
+		selected = on ? [...selected.filter((x) => x !== p), p] : selected.filter((x) => x !== p);
 	}
 
 	async function save() {
@@ -131,6 +130,7 @@
 				<a class="u ed" href="/settings/profiles?p={p.name}">{t('profil.uredi')}</a>
 			</div>
 		{/each}
+		<ProfileOrder {selected} edge={node.edge} onchange={(l) => (selected = l)} />
 		<div class="field top">
 			<label for="np-extra">{t('noviNode.dodatniPaketi')}<small>{t('noviNode.dodatniPaketiOpis')}</small></label>
 			<input id="np-extra" type="text" spellcheck="false" placeholder={t('noviNode.dodatniPaketiPrimjer')} bind:value={extra} />
