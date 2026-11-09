@@ -114,6 +114,42 @@ class ProfileMergerTest {
     }
 
     @Test
+    void jailMergedFieldByField() {
+        Profile a = p("a", """
+                fail2ban:
+                  sshd: {maxretry: 5, findtime: 10m, bantime: 1h, bantimeIncrement: true, maxtime: 1w}
+                """);
+        Profile b = p("b", "fail2ban: {sshd: {maxretry: 3}}\n");
+        Profile c = p("c", "fail2ban: {sshd: {bantimeIncrement: false}}\n");
+
+        Profile m = ProfileMerger.merge(List.of(a, b, c));
+
+        assertEquals(new Jail(3, "10m", "1h", false, "1w"), m.fail2ban().sshd());
+    }
+
+    @Test
+    void recidiveFalseOverridesTrue() {
+        Profile a = p("a", "fail2ban: {recidive: true}\n");
+        Profile b = p("b", "fail2ban: {recidive: false}\n");
+        Profile c = p("c", "fail2ban: {ignoreip: [192.0.2.1]}\n");
+
+        assertEquals(false, ProfileMerger.merge(List.of(a, b, c)).fail2ban().recidive());
+        assertEquals(true, ProfileMerger.merge(List.of(a, c)).fail2ban().recidive());
+    }
+
+    @Test
+    void sshdKeysMergedCaseInsensitively() {
+        Profile a = p("a", "sshd: {PermitRootLogin: prohibit-password, MaxAuthTries: \"3\"}\n");
+        Profile b = p("b", "sshd: {permitrootlogin: \"no\"}\n");
+
+        Profile m = ProfileMerger.merge(List.of(a, b));
+
+        assertEquals(2, m.sshd().size(), m.sshd().toString());
+        assertEquals("no", m.sshd().get("PermitRootLogin"));
+        assertEquals("3", m.sshd().get("MaxAuthTries"));
+    }
+
+    @Test
     void filesReplacedByPathAndHooksUnion() {
         Profile a = p("a", """
                 files:

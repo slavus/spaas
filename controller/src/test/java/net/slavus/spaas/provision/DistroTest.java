@@ -1,9 +1,11 @@
 package net.slavus.spaas.provision;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import net.slavus.spaas.provision.Distro.Family;
 import org.junit.jupiter.api.Test;
 
@@ -62,5 +64,20 @@ class DistroTest {
         assertThrows(Distro.UnsupportedDistroException.class, () -> Distro.parse("ID=rocky\nVERSION_ID=\"10.0\"\n"));
         assertThrows(Distro.UnsupportedDistroException.class, () -> Distro.parse("ID=rhel\nVERSION_ID=\"90\"\n"));
         assertThrows(Distro.UnsupportedDistroException.class, () -> Distro.parse(""));
+        assertThrows(Distro.UnsupportedDistroException.class, () -> Distro.parse("ID=rocky\nVERSION_ID=\"9.\"\n"));
+        assertThrows(Distro.UnsupportedDistroException.class,
+                () -> Distro.parse("ID=rocky\nVERSION_ID=\"9.4; reboot\"\n"));
+        assertThrows(Distro.UnsupportedDistroException.class, () -> Distro.parse("ID=rhel\nVERSION_ID=\"9.x\"\n"));
+    }
+
+    @Test
+    void rejectionMessageDoesNotEchoRawValues() {
+        String evil = "arch$(reboot)`id`<script>" + "x".repeat(200);
+        var e = assertThrows(Distro.UnsupportedDistroException.class,
+                () -> Distro.parse("ID=\"" + evil + "\"\nVERSION_ID=\"1\\n2\"\n"));
+        String m = e.getMessage();
+        for (String bad : List.of("$(", "`", "<", "\\")) assertFalse(m.contains(bad), m);
+        assertTrue(m.length() < 300, m);
+        assertTrue(m.contains("arch"), m);
     }
 }

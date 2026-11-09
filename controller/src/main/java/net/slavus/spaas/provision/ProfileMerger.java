@@ -61,7 +61,7 @@ public final class ProfileMerger {
                 union(debian, p.packages().debian());
             }
             if (p.dockerDaemon() != null) deepMerge(docker, p.dockerDaemon());
-            putAll(sshd, p.sshd());
+            putAllIgnoreCase(sshd, p.sshd());
             putAll(sysctl, p.sysctl());
             putAll(journald, p.journald());
             if (p.firewall() != null) {
@@ -69,7 +69,7 @@ public final class ProfileMerger {
                 policy = or(p.firewall().policy(), policy);
             }
             if (p.fail2ban() != null) {
-                jail = or(p.fail2ban().sshd(), jail);
+                jail = mergeJail(jail, p.fail2ban().sshd());
                 recidive = or(p.fail2ban().recidive(), recidive);
                 backend = or(p.fail2ban().backend(), backend);
                 union(ignoreip, p.fail2ban().ignoreip());
@@ -108,6 +108,24 @@ public final class ProfileMerger {
         var seen = new LinkedHashSet<>(into);
         for (String s : more) {
             if (seen.add(s)) into.add(s);
+        }
+    }
+
+    private static Jail mergeJail(Jail earlier, Jail later) {
+        if (later == null) return earlier;
+        if (earlier == null) return later;
+        return new Jail(or(later.maxretry(), earlier.maxretry()), or(later.findtime(), earlier.findtime()),
+                or(later.bantime(), earlier.bantime()), or(later.bantimeIncrement(), earlier.bantimeIncrement()),
+                or(later.maxtime(), earlier.maxtime()));
+    }
+
+    /** sshd ključevi ne razlikuju velika i mala slova: kasnija vrijednost zamjenjuje raniju pod ranijim ključem. */
+    private static void putAllIgnoreCase(Map<String, String> into, Map<String, String> more) {
+        if (more == null) return;
+        for (var e : more.entrySet()) {
+            String key = into.keySet().stream().filter(k -> k.equalsIgnoreCase(e.getKey())).findFirst()
+                    .orElse(e.getKey());
+            into.put(key, e.getValue());
         }
     }
 

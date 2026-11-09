@@ -9,15 +9,19 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.repo.IpCidr;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceName;
@@ -48,13 +52,16 @@ public final class ProfileStore {
     private static final Pattern SYSCTL_KEY = Pattern.compile("^[a-z0-9_]+(\\.[A-Za-z0-9_-]+)+$");
     private static final Pattern SAFE_VALUE = Pattern.compile("^[A-Za-z0-9 ._:/,@+=-]+$");
     private static final Pattern F2B_TIME = Pattern.compile("^-?[0-9]+[smhdw]?$");
-    private static final Pattern IP_OR_CIDR = Pattern.compile("^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$");
     private static final Pattern MODE = Pattern.compile("^[0-7]{3,4}$");
     private static final Pattern WORD = Pattern.compile("^[A-Za-z0-9_+/-]+$");
     private static final Pattern MOUNT_OPTION = Pattern.compile("^[a-z][a-z0-9_]*(=[A-Za-z0-9_]+)?$");
     private static final Pattern HOOK = Pattern.compile("^" + HOOKS_PREFIX + "[A-Za-z0-9_-][A-Za-z0-9._-]*$");
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^}]*)}}");
     private static final Set<String> PLACEHOLDERS = Set.of(Profile.NODE, Profile.BASE_PATH, Profile.WG_SUBNET);
+    /** sshd direktive koje profil ne smije postaviti (mijenjaju opseg drop-ina ili način prijave), malim slovima. */
+    private static final Set<String> FORBIDDEN_SSHD = Set.of("match", "include", "authorizedkeyscommand",
+            "authorizedkeyscommanduser", "forcecommand");
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final List<String> FILE_ROOTS = List.of("/etc/", "/usr/local/", "/root/");
 
     private ProfileStore() {}
@@ -212,20 +219,25 @@ public final class ProfileStore {
             keys.put("name", (p, n) -> {
                 if (text(p, n) && !ServiceName.isValid(n.asText())) add(p, "Neispravno ime profila");
             });
-            keys.put("description", this::text);
+            keys.put("description", (p, n) -> {
+                if (text(p, n) && CONTROL.matcher(n.asText()).find()) {
+                    add(p, "Mora biti jedan redak bez kontrolnih znakova");
+                }
+            });
             keys.put("packages", (p, n) -> object(p, n, Map.of(
                     "common", this::packages, "rhel", this::packages, "debian", this::packages)));
             keys.put("dockerDaemon", (p, n) -> {
                 if (!n.isObject()) add(p, "Mora biti mapa (sadržaj daemon.json)");
             });
-            keys.put("sshd", (p, n) -> flatMap(p, n, CONF_KEY));
+            keys.put("sshd", this::sshd);
             keys.put("fail2ban", (p, n) -> object(p, n, Map.of(
                     "backend", (p2, n2) -> oneOf(p2, n2, "systemd", "auto"),
                     "sshd", this::jail,
                     "recidive", this::bool,
                     "ignoreip", (p2, n2) -> eachText(p2, n2, (p3, s) -> {
-                        if (!s.equals(Profile.WG_SUBNET) && !IP_OR_CIDR.matcher(s).matches()) {
-                            add(p3, "Mora biti IP adresa, CIDR ili " + Profile.WG_SUBNET + ": " + s);
+                        if (!s.equals(Profile.WG_SUBNET) && !s.equals(Profile.ADMIN_IPS) && !IpCidr.isValid(s)) {
+                            add(p3, "Mora biti IP adresa, CIDR, " + Profile.WG_SUBNET + " ili " + Profile.ADMIN_IPS
+                                    + ": " + s);
                         }
                     }))));
             keys.put("firewall", (p, n) -> object(p, n, Map.of(
@@ -262,7 +274,7 @@ public final class ProfileStore {
                 String p = path.isEmpty() ? e.getKey() : path + "." + e.getKey();
                 var check = keys.get(e.getKey());
                 if (check == null) {
-                    add(p, "Nepoznat ključ (dopušteni: " + String.join(", ", keys.keySet()) + ")");
+                    add(p, "Nepoznat ključ (dopušteni: " + String.join(", ", new TreeSet<>(keys.keySet())) + ")");
                 } else if (!e.getValue().isNull()) {
                     check.accept(p, e.getValue());
                 }
@@ -287,6 +299,22 @@ public final class ProfileStore {
             }
         }
 
+        /** sshd: ključevi bez obzira na velika slova (kao sshd), bez opasnih direktiva i bez ponavljanja. */
+        private void sshd(String path, JsonNode n) {
+            flatMap(path, n, CONF_KEY);
+            if (!n.isObject()) return;
+            Set<String> seen = new HashSet<>();
+            for (var e : n.properties()) {
+                String lower = e.getKey().toLowerCase(Locale.ROOT);
+                String p = path + "." + e.getKey();
+                if (FORBIDDEN_SSHD.contains(lower)) {
+                    add(p, "Direktiva nije dopuštena u profilu");
+                } else if (!seen.add(lower)) {
+                    add(p, "Ponovljena direktiva (sshd ne razlikuje velika i mala slova)");
+                }
+            }
+        }
+
         private void jail(String path, JsonNode n) {
             object(path, n, Map.of(
                     "maxretry", (p, v) -> {
@@ -296,11 +324,6 @@ public final class ProfileStore {
                     "bantime", (p, v) -> pattern(p, v, F2B_TIME),
                     "bantimeIncrement", this::bool,
                     "maxtime", (p, v) -> pattern(p, v, F2B_TIME)));
-            if (n.isObject()) {
-                for (String required : List.of("maxretry", "findtime", "bantime")) {
-                    if (!n.has(required)) add(path + "." + required, "Obavezno");
-                }
-            }
         }
 
         private void files(String path, JsonNode n) {

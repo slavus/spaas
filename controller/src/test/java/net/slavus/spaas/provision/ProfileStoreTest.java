@@ -128,7 +128,9 @@ class ProfileStoreTest {
         assertEquals(List.of("ca-certificates", "curl", "wireguard-tools", "fail2ban", "chrony"),
                 b.packages().common());
         assertEquals(List.of("dnf-automatic", "firewalld", "policycoreutils-python-utils"), b.packages().rhel());
-        assertEquals(List.of("unattended-upgrades", "nftables", "needrestart"), b.packages().debian());
+        // python3-systemd: fail2ban backend systemd na Debianu
+        assertEquals(List.of("unattended-upgrades", "nftables", "needrestart", "python3-systemd"),
+                b.packages().debian());
 
         assertEquals("local", b.dockerDaemon().get("log-driver"));
         assertEquals(Map.of("max-size", "20m", "max-file", "3"), b.dockerDaemon().get("log-opts"));
@@ -146,6 +148,7 @@ class ProfileStoreTest {
         assertTrue(b.fail2ban().recidive());
         assertEquals("systemd", b.fail2ban().backend());
         assertTrue(b.fail2ban().ignoreip().contains(Profile.WG_SUBNET), b.fail2ban().ignoreip().toString());
+        assertTrue(b.fail2ban().ignoreip().contains("{{adminIps}}"), b.fail2ban().ignoreip().toString());
 
         assertEquals("deny", b.firewall().policy());
         assertEquals(List.of("22/tcp", "51820/udp"), b.firewall().allow());
@@ -191,6 +194,8 @@ class ProfileStoreTest {
         assertEquals(50, small.zram().percent());
         assertEquals(Map.of("SystemMaxUse", "200M"), small.journald());
         assertEquals(Map.of("max-concurrent-downloads", 2), small.dockerDaemon());
+        assertEquals(List.of("zram-generator"), small.packages().rhel());
+        assertEquals(List.of("systemd-zram-generator"), small.packages().debian());
 
         for (String name : ProfileStore.BUILTIN) {
             assertEquals(List.of(), ProfileStore.validate(ProfileStore.builtinYaml(name)), name);
@@ -260,6 +265,87 @@ class ProfileStoreTest {
         assertFalse(ProfileStore.validate(utf8("packages: {common: [\"curl; rm -rf /\"]}\n")).isEmpty());
         assertFalse(ProfileStore.validate(utf8("hooks: [/etc/x.sh]\n")).isEmpty());
         assertFalse(ProfileStore.validate(utf8("files: [{path: /etc/x, content: \"{{tajna}}\"}]\n")).isEmpty());
+    }
+
+    @Test
+    void invalidNodeExtraPackagesOrHookRejected() {
+        git.commit(Map.of(
+                "nodes/w3.yml", utf8("address: 10.0.0.5\nextraPackages: [\"curl; rm -rf /\"]\n"),
+                "nodes/w4.yml", utf8("address: 10.0.0.6\nhook: /etc/x.sh\n"),
+                "nodes/w5.yml", utf8("address: 10.0.0.7\nhook: profiles/hooks/../../x.sh\n")), Set.of(), "w", "test");
+
+        for (String node : List.of("w3", "w4", "w5")) {
+            var e = assertThrows(IllegalStateException.class, () -> forNode(node), node);
+            assertTrue(e.getMessage().contains(node), e.getMessage());
+        }
+    }
+
+    @Test
+    void duplicateKeyRejected() {
+        List<ProfileStore.Violation> v = ProfileStore.validate(utf8("""
+                autoUpdates: security
+                autoUpdates: "off"
+                """));
+        assertEquals(1, v.size(), v.toString());
+        assertTrue(v.get(0).message().contains("autoUpdates"), v.toString());
+    }
+
+    @Test
+    void dangerousOrCaseVariantSshdKeysRejected() {
+        for (String key : List.of("Match", "match", "Include", "AuthorizedKeysCommand", "authorizedkeyscommanduser",
+                "ForceCommand")) {
+            List<ProfileStore.Violation> v = ProfileStore.validate(utf8("sshd: {" + key + ": x}\n"));
+            assertEquals(List.of("sshd." + key), v.stream().map(ProfileStore.Violation::path).toList(), key);
+        }
+        List<ProfileStore.Violation> v = ProfileStore.validate(utf8(
+                "sshd: {PermitRootLogin: prohibit-password, permitrootlogin: \"yes\"}\n"));
+        assertEquals(List.of("sshd.permitrootlogin"), v.stream().map(ProfileStore.Violation::path).toList());
+        assertEquals(List.of(), ProfileStore.validate(utf8("sshd: {maxauthtries: \"3\"}\n")));
+    }
+
+    @Test
+    void descriptionMustBeSingleLine() {
+        assertEquals(List.of("description"), ProfileStore.validate(utf8("description: \"a\\nb\"\n")).stream()
+                .map(ProfileStore.Violation::path).toList());
+        assertEquals(List.of("description"), ProfileStore.validate(utf8("description: \"a\\tb\"\n")).stream()
+                .map(ProfileStore.Violation::path).toList());
+        assertEquals(List.of(), ProfileStore.validate(utf8("description: Mali node, 16 G\n")));
+    }
+
+    @Test
+    void ignoreipParsedStrictly() {
+        List<ProfileStore.Violation> v = ProfileStore.validate(utf8("""
+                fail2ban:
+                  ignoreip:
+                    - 192.0.2.10
+                    - 10.0.0.0/8
+                    - 2001:db8::/32
+                    - "::1"
+                    - "::ffff:192.0.2.1"
+                    - "{{wgSubnet}}"
+                    - "{{adminIps}}"
+                    - 999.1.1.1
+                    - 10.0.0.0/33
+                    - fe80::1/129
+                    - 1:2:3:4:5:6:7:8:9
+                    - 1::2::3
+                    - 01.2.3.4
+                    - example.com
+                    - "{{node}}"
+                """));
+        assertEquals(List.of("fail2ban.ignoreip[7]", "fail2ban.ignoreip[8]", "fail2ban.ignoreip[9]",
+                "fail2ban.ignoreip[10]", "fail2ban.ignoreip[11]", "fail2ban.ignoreip[12]", "fail2ban.ignoreip[13]",
+                "fail2ban.ignoreip[14]"), v.stream().map(ProfileStore.Violation::path).toList());
+        // {{adminIps}} je samo za ignoreip
+        assertEquals(List.of("files[0].content"), ProfileStore.validate(utf8(
+                "files: [{path: /etc/x, content: \"{{adminIps}}\"}]\n")).stream()
+                .map(ProfileStore.Violation::path).toList());
+    }
+
+    @Test
+    void allowedKeysListedInSortedOrder() {
+        String msg = ProfileStore.validate(utf8("fail2ban: {x: 1}\n")).get(0).message();
+        assertTrue(msg.contains("dopušteni: backend, ignoreip, recidive, sshd)"), msg);
     }
 
     @Test

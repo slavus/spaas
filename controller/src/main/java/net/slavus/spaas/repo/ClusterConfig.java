@@ -1,9 +1,11 @@
 package net.slavus.spaas.repo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Locale;
 
+/** {@code adminIps}: IP adrese ili CIDR-ovi admina (npr. fail2ban ih ne blokira); prazno ako nisu navedeni. */
 public record ClusterConfig(
         String name,
         String baseDomain,
@@ -18,7 +20,8 @@ public record ClusterConfig(
         String wgSubnet,
         int hostPortStart,
         CaddyState caddy,
-        BackupTarget backup) {
+        BackupTarget backup,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps) {
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
@@ -34,6 +37,13 @@ public record ClusterConfig(
                 defaultLanguage, wgSubnet, hostPortStart, caddy, null);
     }
 
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, null);
+    }
+
     public ClusterConfig {
         if (tlsMode == null) tlsMode = TlsMode.DNS;
         if (network == null) network = Network.WIREGUARD;
@@ -41,6 +51,13 @@ public record ClusterConfig(
         if (defaultLanguage == null) defaultLanguage = "hr";
         if (wgSubnet == null) wgSubnet = "10.10.0.0/24";
         if (hostPortStart == 0) hostPortStart = 18000;
+        if (adminIps == null) adminIps = List.of();
+        for (String ip : adminIps) {
+            if (!IpCidr.isValid(ip)) {
+                throw new IllegalArgumentException("adminIps: neispravna IP adresa ili CIDR: " + ip);
+            }
+        }
+        adminIps = List.copyOf(adminIps);
     }
 
     /**

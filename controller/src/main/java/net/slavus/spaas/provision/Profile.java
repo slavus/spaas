@@ -13,18 +13,19 @@ import java.util.Map;
  * <p>Shema (svi ključevi su neobavezni; nepoznat ključ je greška, vidi {@link ProfileStore#validate}):
  * <pre>
  * name: base                  # ako je naveden, mora biti jednak imenu datoteke
- * description: tekst za GUI
+ * description: tekst za GUI  # jedan redak
  * packages:                   # paketi na hostu; skupovi se spajaju bez duplikata
  *   common: [curl]            # isto ime na obje obitelji
  *   rhel: [firewalld]         # samo RHEL obitelj (Rocky, Alma, RHEL)
  *   debian: [nftables]        # samo Debian obitelj (Debian, Ubuntu)
  * dockerDaemon: {...}         # /etc/docker/daemon.json; mape se spajaju duboko
- * sshd: {MaxAuthTries: "3"}   # drop-in /etc/ssh/sshd_config.d/50-spaas.conf
+ * sshd: {MaxAuthTries: "3"}   # drop-in /etc/ssh/sshd_config.d/50-spaas.conf; ključevi bez obzira na velika slova,
+ *                             # Match, Include, AuthorizedKeysCommand(User) i ForceCommand nisu dopušteni
  * fail2ban:
  *   backend: systemd
  *   sshd: {maxretry: 5, findtime: 10m, bantime: 1h, bantimeIncrement: true, maxtime: 1w}
  *   recidive: true
- *   ignoreip: [127.0.0.1/8, "{{wgSubnet}}"]   # IP ili CIDR; spajaju se bez duplikata
+ *   ignoreip: [127.0.0.1/8, "{{wgSubnet}}", "{{adminIps}}"]   # IP ili CIDR; spajaju se bez duplikata
  * firewall:
  *   policy: deny              # deny | allow (ulazni promet koji nije u allow)
  *   allow: [22/tcp]           # port/protokol (tcp|udp); spajaju se bez duplikata
@@ -45,10 +46,13 @@ import java.util.Map;
  *
  * <p>Vrijednosti u {@code files[].content} i {@code fail2ban.ignoreip} mogu sadržavati zamjenske oznake koje
  * generator skripte zamjenjuje vrijednostima noda: {@value #NODE} (ime noda), {@value #BASE_PATH} (basePath noda) i
- * {@value #WG_SUBNET} (WireGuard podmreža iz {@code cluster.yml}). Druge oznake {@code {{...}}} nisu dopuštene.
+ * {@value #WG_SUBNET} (WireGuard podmreža iz {@code cluster.yml}). Samo u {@code fail2ban.ignoreip} dopuštena je i
+ * {@value #ADMIN_IPS} (cijeli popis {@code adminIps} iz {@code cluster.yml}, može biti prazan). Druge oznake
+ * {@code {{...}}} nisu dopuštene.
  *
- * <p>Skalari ({@code autoUpdates}, {@code timezone}...) i {@code zram} kasnijeg profila nadjačavaju ranije; null znači
- * "nije navedeno". Mape se spajaju po ključu, a popisi bez duplikata ({@code files} po putanji).
+ * <p>Skalari ({@code autoUpdates}, {@code timezone}...), {@code zram} i polja {@code fail2ban.sshd} kasnijeg profila
+ * nadjačavaju ranije; null znači "nije navedeno". Mape se spajaju po ključu ({@code sshd} bez obzira na velika
+ * slova), a popisi bez duplikata ({@code files} po putanji).
  */
 public record Profile(
         String name,
@@ -74,6 +78,7 @@ public record Profile(
     public static final String NODE = "{{node}}";
     public static final String BASE_PATH = "{{basePath}}";
     public static final String WG_SUBNET = "{{wgSubnet}}";
+    public static final String ADMIN_IPS = "{{adminIps}}";
 
     /** Isti profil s drugim imenom (ime je ime datoteke). */
     public Profile withName(String newName) {
@@ -100,8 +105,11 @@ public record Profile(
     /** {@code recidive} je null kad profil ne navodi vrijednost (ne nadjačava raniji profil). */
     public record Fail2ban(Jail sshd, Boolean recidive, List<String> ignoreip, String backend) {}
 
-    /** Jail {@code sshd}; vremena su u fail2ban zapisu ({@code 10m}, {@code 1h}, {@code 1w}). */
-    public record Jail(int maxretry, String findtime, String bantime, boolean bantimeIncrement, String maxtime) {}
+    /**
+     * Jail {@code sshd}; vremena su u fail2ban zapisu ({@code 10m}, {@code 1h}, {@code 1w}). Polje null znači "nije
+     * navedeno" (spaja se polje po polje).
+     */
+    public record Jail(Integer maxretry, String findtime, String bantime, Boolean bantimeIncrement, String maxtime) {}
 
     public record Zram(int percent) {}
 

@@ -3,7 +3,8 @@ description: Obavezna osnova svakog noda (Docker, ojačani sshd, fail2ban, vatro
 packages:
   common: [ca-certificates, curl, wireguard-tools, fail2ban, chrony]
   rhel: [dnf-automatic, firewalld, policycoreutils-python-utils]
-  debian: [unattended-upgrades, nftables, needrestart]
+  # python3-systemd: fail2ban s backendom systemd na Debianu
+  debian: [unattended-upgrades, nftables, needrestart, python3-systemd]
 dockerDaemon:
   log-driver: local
   log-opts:
@@ -25,8 +26,8 @@ fail2ban:
     bantimeIncrement: true
     maxtime: 1w
   recidive: true
-  # {{wgSubnet}} je WireGuard podmreža iz cluster.yml; ovdje dodaj IP-jeve admina
-  ignoreip: [127.0.0.1/8, "::1", "{{wgSubnet}}"]
+  # {{wgSubnet}} je WireGuard podmreža, a {{adminIps}} popis adminIps iz cluster.yml
+  ignoreip: [127.0.0.1/8, "::1", "{{wgSubnet}}", "{{adminIps}}"]
 firewall:
   policy: deny
   allow: [22/tcp, 51820/udp]

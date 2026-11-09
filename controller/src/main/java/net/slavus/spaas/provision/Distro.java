@@ -2,6 +2,7 @@ package net.slavus.spaas.provision;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
  * Distribucija noda prepoznata iz {@code /etc/os-release}. {@code id} je vrijednost {@code ID}, a {@code version}
@@ -14,6 +15,9 @@ public record Distro(String id, String version, Family family) {
         RHEL,
         DEBIAN
     }
+
+    private static final Pattern RHEL_9 = Pattern.compile("^9(\\.[0-9]+)?$");
+    private static final int MAX_ECHO = 32;
 
     static final String SUPPORTED = "Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, AlmaLinux 9, RHEL 9";
 
@@ -39,15 +43,22 @@ public record Distro(String id, String version, Family family) {
         Family family = switch (id) {
             case "ubuntu" -> version.equals("22.04") || version.equals("24.04") ? Family.DEBIAN : null;
             case "debian" -> version.equals("12") ? Family.DEBIAN : null;
-            case "rocky", "almalinux", "rhel" -> version.equals("9") || version.startsWith("9.") ? Family.RHEL : null;
+            case "rocky", "almalinux", "rhel" -> RHEL_9.matcher(version).matches() ? Family.RHEL : null;
             default -> null;
         };
         if (family == null) {
-            String what = id.isEmpty() ? "nepoznata" : id + (version.isEmpty() ? "" : " " + version);
+            String what = id.isEmpty() ? "nepoznata"
+                    : sanitize(id) + (version.isEmpty() ? "" : " " + sanitize(version));
             throw new UnsupportedDistroException("Distribucija nije podržana: " + what + ". Podržane su "
                     + SUPPORTED + ".");
         }
         return new Distro(id, version, family);
+    }
+
+    /** Vrijednost iz os-release noda za poruku: samo sigurni znakovi, skraćeno. */
+    private static String sanitize(String s) {
+        String clean = s.replaceAll("[^A-Za-z0-9._-]", "");
+        return clean.length() > MAX_ECHO ? clean.substring(0, MAX_ECHO) + "..." : clean;
     }
 
     private static String unquote(String s) {
