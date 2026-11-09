@@ -89,8 +89,38 @@ public final class RestoreSteps {
                 + "export RESTIC_REPOSITORY=" + quote(repository) + "\n"
                 + "export RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass") + "\n"
                 + "rm -rf -- " + quote(work) + "\n"
-                + "restic restore " + quote("latest:" + snapDir) + " --tag " + quote(svc) + " --path "
-                + quote(snapDir) + " --target " + quote(work) + " --retry-lock 30m\n";
+                + "restic" + SftpTarget.resticOption(repository) + " restore " + restoreArgs(svc, snapDir, work);
+    }
+
+    private static String restoreArgs(String svc, String snapDir, String work) {
+        return quote("latest:" + snapDir) + " --tag " + quote(svc) + " --path " + quote(snapDir) + " --target "
+                + quote(work) + " --retry-lock 30m\n";
+    }
+
+    /**
+     * Snimka servisa {@code svc} iz njegova restic repozitorija na drugom nodeu (kopija na drugi node), na hostu tog
+     * noda u jednokratnom kontejneru {@link net.slavus.spaas.SpaasImages#NODE}: vjerodajnice za čitanje iz
+     * {@code <tmpDir>/env} ({@code --env-file}; za SFTP prazno, vrijedi ključ ciljnog noda montiran samo za čitanje)
+     * i lozinka repozitorija iz {@code <tmpDir>/pass}. Ništa tajno nije u naredbi.
+     */
+    public static String fetchResticWithTempCreds(String repository, String svc, String snapDir, String work,
+            String tmpDir) {
+        String parent = work.substring(0, work.lastIndexOf('/'));
+        String script = "set -euo pipefail\n"
+                + "rm -rf -- " + quote(work) + "\n"
+                + "mkdir -p -- " + quote(parent) + "\n"
+                + "restic" + SftpTarget.resticOption(repository) + " -r " + quote(repository) + " restore "
+                + restoreArgs(svc, snapDir, work);
+        return "docker run --rm --pull never --env-file " + quote(tmpDir + "/env") + " -v "
+                + quote(tmpDir + "/pass:/p:ro") + " -e RESTIC_PASSWORD_FILE=/p -v " + BackupInstaller.BACKUPS + ":"
+                + BackupInstaller.BACKUPS + sshMount(repository) + " " + net.slavus.spaas.SpaasImages.NODE
+                + " bash -c " + quote(script);
+    }
+
+    /** Ključ noda i known_hosts za SFTP, samo za čitanje; inače ništa. */
+    static String sshMount(String repository) {
+        return SftpTarget.isSftp(repository)
+                ? " -v " + SftpTarget.SSH_DIR + ":" + SftpTarget.SSH_DIR + ":ro" : "";
     }
 
     public static String cleanup(String work) {

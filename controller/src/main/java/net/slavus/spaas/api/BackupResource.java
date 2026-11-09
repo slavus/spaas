@@ -81,6 +81,29 @@ public class BackupResource {
         return Map.of("commit", commit, "jobId", installJobs.all(author(ctx)));
     }
 
+    public record ProbeRequest(String url) {}
+
+    /**
+     * Host ključ SFTP cilja (bez prijave) za potvrdu: {@code {fingerprint, hostKey}}. Korisnik provjeri otisak i
+     * šalje {@code hostKey} kao {@code sftpHostKey} u {@code PUT /api/backup/target}; ništa se ne sprema ovdje.
+     * 422 za neispravnu adresu, 502 kad se poslužitelj ne može dosegnuti.
+     */
+    @POST
+    @Path("/backup/target/probe")
+    public Response probe(ProbeRequest req) {
+        String url = req == null ? null : req.url();
+        BackupTargetService.SftpProbe p;
+        try {
+            p = backup.probeSftp(url);
+        } catch (net.slavus.spaas.change.ValidationException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            return Response.status(502).entity(Map.of("error", "Dohvat host ključa SFTP cilja nije uspio: "
+                    + e.getMessage())).build();
+        }
+        return Response.ok(Map.of("fingerprint", p.fingerprint(), "hostKey", p.hostKey())).build();
+    }
+
     @GET
     @Path("/backup/admin-credentials")
     public Map<String, List<String>> adminCredentials() {

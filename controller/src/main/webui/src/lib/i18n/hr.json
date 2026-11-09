@@ -555,17 +555,27 @@
 		"tip": "Tip",
 		"tipovi": {
 			"s3": "S3",
-			"rest": "rest-server"
+			"rest": "rest-server",
+			"sftp": "SFTP (Storage Box)"
 		},
 		"adresa": "Adresa",
 		"adresaPod": "bez lozinke u adresi",
 		"primjer": {
 			"s3": "s3:https://fsn1.your-objectstorage.com/bucket",
-			"rest": "rest:https://backup.example.hr:8000/"
+			"rest": "rest:https://backup.example.hr:8000/",
+			"sftp": "sftp:u123456@u123456.your-storagebox.de:/spaas"
 		},
 		"krivPrefiks": "Adresa za ovaj tip počinje s {tip}:",
 		"offsite": "Offsite",
 		"uKlasteru": "cilj je u istom klasteru (npr. Garage kao servis)",
+		"sftpBezRazdvajanja": "SFTP nema odvojena prava za nodeove i admina: svaki node svojim ključem smije i brisati, a check i prune idu ključem edge noda. Za zaštitu od ransomwarea treba rest-server --append-only ili S3 s object lockom.",
+		"sftpHostKljuc": "host ključ cilja",
+		"sftpProba": "Dohvati host ključ",
+		"sftpOtisak": "Otisak host ključa: {otisak}. Provjeri ga kod providera (npr. Hetzner konzola Storage Boxa) prije potvrde.",
+		"sftpPotvrdi": "Otisak je ispravan",
+		"sftpKljucNoda": "SSH ključ backupa noda {node}",
+		"sftpKljucNodaOpis": "Dodaj ga u authorized_keys na SFTP poslužitelju (Storage Box). Privatni ključ je samo na nodeu.",
+		"sftpKljucaNema": "Ključ još nije napravljen: pokreće se instalacijom backupa na nodeu.",
 		"nijeOffsite": "Backup u istom klasteru nije offsite: ako klaster nestane, nestaju i backupi. Za stvarnu zaštitu treba cilj izvan klastera.",
 		"ciljFoot": "promjena cilja ponovno instalira skripte svih servisa",
 		"spremiCilj": "Spremi cilj",

@@ -599,7 +599,7 @@ final class HardeningSteps {
         return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(), n.labels(),
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(),
                 n.os() != null ? n.os() : discoveredOs, n.origin(), allow == null ? null : List.copyOf(allow), n.hw(),
-                n.dockerVersion(), n.provisioning(), n.provisioningStep(), policy, n.updates());
+                n.dockerVersion(), n.provisioning(), n.provisioningStep(), policy, n.updates(), n.backupSshKey());
     }
 
     // ---- pomoćno ----

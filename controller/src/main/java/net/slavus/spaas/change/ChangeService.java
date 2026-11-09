@@ -224,8 +224,13 @@ public class ChangeService {
             return new Placed(withHostPort(spec, null), compose);
         }
         Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
-        boolean publish = spec.domain() != null && spec.expose() != null && node.wgIp() != null;
-        Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
+        // novi servis bez domene s izričito dodijeljenim portom (kopija vraćanja na ne-edge nodeu) također se objavljuje
+        // na wg IP-u; duplikat odbija ChangeChecks (HOST_PORT_DUPLICATE)
+        Integer requested = existing == null && spec.domain() == null ? spec.hostPort() : null;
+        boolean publish = (spec.domain() != null || requested != null) && spec.expose() != null && node.wgIp() != null;
+        Integer hostPort = publish && kept == null
+                ? (requested != null ? requested : Integer.valueOf(HostPorts.allocate(state, node.name())))
+                : kept;
         ServiceSpec placed = withHostPort(spec, hostPort);
         ComposeFile parsed;
         ComposeFile normalized;

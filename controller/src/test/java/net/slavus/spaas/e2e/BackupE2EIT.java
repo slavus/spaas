@@ -245,7 +245,7 @@ class BackupE2EIT {
         changes = new ChangeService(git, executors, audit, crypto, identity, new ServiceDeployer(),
                 new CaddyApplier(), new ApplyState(db), installer, busy);
         status = new BackupStatusService(git, executors, db, installErrors, jobs);
-        restore = new RestoreService(git, executors, jobs, changes, status, busy, crypto, identity,
+        restore = new RestoreService(git, executors, jobs, changes, status, busy, new net.slavus.spaas.node.NodeOps(), crypto, identity,
                 new ServiceDeployer());
         verify = new VerifyService(git, executors, jobs, status, busy, db, crypto, identity, new ServiceDeployer(),
                 Instant::now);

@@ -6,7 +6,7 @@ name: spaas-node
 
 services:
   node:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.3.2}
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.4.0}
     container_name: spaas-node
     restart: unless-stopped
     # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke

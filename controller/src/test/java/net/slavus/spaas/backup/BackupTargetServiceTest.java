@@ -5,9 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
 import org.junit.jupiter.api.Test;
 
 class BackupTargetServiceTest {
@@ -53,5 +55,84 @@ class BackupTargetServiceTest {
             assertFalse(BackupTargetService.credentialsInUrl(url), url);
             assertEquals(url, BackupTargetService.validate(new BackupTarget(null, url, null, false)).url(), url);
         }
+    }
+
+    /** Javni host ključ github.com (objavljen), otisak SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU. */
+    static final String HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    static final String HOST_KEY_FINGERPRINT = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU";
+    static final String STORAGE_BOX = "sftp:u123456@u123456.your-storagebox.de:/spaas";
+
+    /**
+     * SFTP cilj prihvaća se samo s potvrđenim host ključem (dohvaćen probom i potvrđen u GUI-ju, kao kod dodavanja
+     * noda): bez ključa nema auto-prihvaćanja. Korisnik i host ne smiju ubaciti opcije ni naredbe u ssh.
+     */
+    @Test
+    void sftpAcceptedOnlyWithPinnedHostKey() {
+        ValidationException missing = assertThrows(ValidationException.class,
+                () -> BackupTargetService.validate(new BackupTarget(null, STORAGE_BOX, null, false, null)));
+        assertEquals("BACKUP_TARGET_HOST_KEY_MISSING", missing.violations().getFirst().code());
+        for (String bad : List.of(HOST_KEY_FINGERPRINT, "ssh-ed25519 nije-base64!", HOST_KEY + "\nssh-rsa AAAA",
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMq", "ssh-ed25519")) {
+            ValidationException e = assertThrows(ValidationException.class, () -> BackupTargetService.validate(
+                    new BackupTarget(null, STORAGE_BOX, null, false, bad)), bad);
+            assertEquals("BACKUP_TARGET_HOST_KEY_INVALID", e.violations().getFirst().code(), bad);
+        }
+
+        BackupTarget ok = BackupTargetService.validate(
+                new BackupTarget(null, STORAGE_BOX, null, false, "  " + HOST_KEY + " komentar\n"));
+        assertEquals("sftp", ok.type());
+        assertEquals(STORAGE_BOX, ok.url());
+        assertEquals(HOST_KEY, ok.sftpHostKey(), "ključ bez komentara i razmaka");
+
+        List<String> injected = new ArrayList<>(List.of(
+                "sftp:-oProxyCommand=sh@host.example:/p",
+                "sftp:u;id@host.example:/p",
+                "sftp:u@-oProxyCommand=x:/p",
+                "sftp:u@h$(id):/p",
+                "sftp:u@h`id`:/p",
+                "sftp:u 'x@host.example:/p",
+                "sftp:host.example:/p",
+                "sftp://u@host.example:99999/p",
+                "sftp://u@host.example:0/p",
+                "sftp:u@host.example:/p\nx",
+                "sftp:u@host.example:"));
+        for (String url : injected) {
+            ValidationException e = assertThrows(ValidationException.class, () -> BackupTargetService.validate(
+                    new BackupTarget(null, url, null, false, HOST_KEY)), url);
+            assertEquals("BACKUP_TARGET_INVALID", e.violations().getFirst().code(), url);
+        }
+
+        // ključ uz ne-sftp cilj nema značenja i ne sprema se
+        assertEquals(null, BackupTargetService.validate(
+                new BackupTarget(null, "s3:https://s3.example.hr/b", null, false, HOST_KEY)).sftpHostKey());
+    }
+
+    @Test
+    void sftpPortFromUrlStorageBoxDefaultsTo23() {
+        assertEquals(new SftpTarget("u1", "u1.your-storagebox.de", 23),
+                SftpTarget.parse("sftp:u1@u1.your-storagebox.de:/spaas"));
+        assertEquals(new SftpTarget("u1", "u1.your-storagebox.de", 23),
+                SftpTarget.parse("sftp://u1@u1.your-storagebox.de/spaas"));
+        assertEquals(new SftpTarget("backup", "backup.example.hr", 22),
+                SftpTarget.parse("sftp:backup@backup.example.hr:/srv/restic"));
+        assertEquals(new SftpTarget("backup", "10.0.0.5", 2222),
+                SftpTarget.parse("sftp://backup@10.0.0.5:2222//srv/restic"));
+        // repozitorij servisa ima isti host i port kao cilj
+        assertEquals(SftpTarget.parse(STORAGE_BOX), SftpTarget.parse(STORAGE_BOX + "/spaas/alfa"));
+    }
+
+    /** Proba vraća otisak (za potvrdu) i sam ključ (za known_hosts); host i port su iz adrese. */
+    @Test
+    void probeReturnsFingerprintAndKeyOnPortFromUrl() throws Exception {
+        var key = PublicKeyEntry.parsePublicKeyEntry(HOST_KEY).resolvePublicKey(null, java.util.Map.of(), null);
+        List<String> asked = new ArrayList<>();
+        BackupTargetService.SftpProbe p = BackupTargetService.probeSftp(STORAGE_BOX, (host, port) -> {
+            asked.add(host + ":" + port);
+            return key;
+        });
+        assertEquals(List.of("u123456.your-storagebox.de:23"), asked);
+        assertEquals(HOST_KEY_FINGERPRINT, p.fingerprint());
+        assertEquals(HOST_KEY, p.hostKey());
+        assertThrows(ValidationException.class, () -> BackupTargetService.probeSftp("s3:https://x/b", (h, port) -> key));
     }
 }

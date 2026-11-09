@@ -151,7 +151,8 @@ public final class ClusterState {
                 n.provisioning(),
                 n.provisioningStep(),
                 n.firewallPolicy(),
-                n.updates());
+                n.updates(),
+                n.backupSshKey());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {

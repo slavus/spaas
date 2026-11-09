@@ -83,14 +83,21 @@ public record ClusterConfig(
      * Cilj backupa klastera ({@code backup} u cluster.yml). {@code type} je {@code s3}, {@code sftp} ili
      * {@code rest} i mora odgovarati prefiksu {@code url}; {@code defaults} su zadana pravila čuvanja;
      * {@code offsiteInCluster} je true kad je cilj u istom klasteru (GUI tada upozorava da nije offsite).
+     * {@code sftpHostKey} je potvrđeni javni host ključ SFTP cilja ({@code ssh-ed25519 AAAA...}, iz
+     * {@code POST /api/backup/target/probe}); iz njega nastaje {@code /etc/spaas/ssh/known_hosts} na nodeovima.
      */
-    public record BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster) {
+    public record BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sftpHostKey) {
 
         public static final ServiceSpec.Keep DEFAULT_KEEP = new ServiceSpec.Keep(3, 7, 4, 6);
 
         public BackupTarget {
             if (type == null && url != null) type = typeOf(url);
             if (defaults == null) defaults = DEFAULT_KEEP;
+        }
+
+        public BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster) {
+            this(type, url, defaults, offsiteInCluster, null);
         }
 
         /** Tip izveden iz prefiksa adrese ({@code s3:}, {@code sftp:}, {@code rest:}); null ako je nepoznat. */

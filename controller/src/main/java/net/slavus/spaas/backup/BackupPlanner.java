@@ -432,6 +432,8 @@ public final class BackupPlanner {
                     "log \"Offsite cilj nije postavljen, restic se preskače\"");
         }
         String repo = x.targetUrl.replaceAll("/+$", "") + "/spaas/" + x.svc;
+        // sftp: ključ noda i pinani known_hosts (SftpTarget), isti kao kod vraćanja, stanja i održavanja
+        String restic = "restic" + SftpTarget.resticOption(repo);
         String shell = "(\n"
                 + "  export RESTIC_REPOSITORY=" + quote(repo) + "\n"
                 + "  export RESTIC_PASSWORD_FILE=\"$ETC\"/restic/" + quote(x.svc + ".pass") + "\n"
@@ -441,12 +443,12 @@ public final class BackupPlanner {
                 + "  set +a\n"
                 // prvi backup servisa: repozitorij još ne postoji (spec 7, korak 4). init sam odbija postojeći
                 // repozitorij, pa ga neuspjeli cat config (mreža, kriva lozinka) ne može prepisati.
-                + "  if ! restic cat config >/dev/null 2>&1; then\n"
+                + "  if ! " + restic + " cat config >/dev/null 2>&1; then\n"
                 + "    log \"Inicijalizacija restic repozitorija $RESTIC_REPOSITORY\"\n"
-                + "    restic init\n"
+                + "    " + restic + " init\n"
                 + "  fi\n"
                 // čeka tuđi zaključan repozitorij (check/prune iz kontrolera) umjesto da odmah padne
-                + "  restic backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\" --retry-lock 30m\n"
+                + "  " + restic + " backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\" --retry-lock 30m\n"
                 + ")";
         return new BackupStep("offsite", "restic backup u " + repo, shell);
     }

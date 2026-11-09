@@ -21,6 +21,9 @@ import java.util.Map;
  * kućište noda u GUI-ju). {@code updates} su postavke ažuriranja OS-a noda ({@link Updates}). {@code provisioning} je stanje pripreme čarobnjakom: {@value #PROVISIONING_RUNNING} dok
  * posao radi, {@value #PROVISIONING_FAILED} nakon greške (uz {@code provisioningStep}, korak od kojega
  * {@code POST /api/nodes/<n>/provision} nastavlja); null kad je node pripremljen ili nije pripreman čarobnjakom.
+ *
+ * <p>{@code backupSshKey} je javni SSH ključ backupa noda ({@code /etc/spaas/ssh/backup_ed25519.pub}) za SFTP cilj;
+ * privatni ključ generira se na nodeu i ne napušta ga. Admin ga dodaje na SFTP poslužitelj (npr. Storage Box).
  */
 public record NodeConfig(
         String name,
@@ -43,7 +46,8 @@ public record NodeConfig(
         String provisioning,
         String provisioningStep,
         String firewallPolicy,
-        Updates updates) {
+        Updates updates,
+        String backupSshKey) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
@@ -68,6 +72,16 @@ public record NodeConfig(
                 && !firewallPolicy.equals(FIREWALL_DEFERRED)) {
             throw new IllegalArgumentException("firewallPolicy mora biti deny, allow ili deferred: " + firewallPolicy);
         }
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                null);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,

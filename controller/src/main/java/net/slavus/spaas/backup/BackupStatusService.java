@@ -494,13 +494,9 @@ public class BackupStatusService {
         }
         offsiteChecked.put(svc, now.get());
         String repo = target.url().replaceAll("/+$", "") + "/spaas/" + svc;
-        String inner = "set -a; . " + BackupInstaller.NODE_ENV + "; set +a; RESTIC_REPOSITORY=" + quote(repo)
-                + " RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass")
-                // samo čitanje: kratko čekanje na tuđi isključivi lock (prune), inače vrijedi stanje iz tablice
-                + " restic snapshots --json --tag " + quote(svc) + " --retry-lock 1m";
         try {
-            ExecResult r = ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " sh -c " + quote(inner),
-                    RESTIC_TIMEOUT);
+            ExecResult r = ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " sh -c "
+                    + quote(snapshotsCommand(repo, svc)), RESTIC_TIMEOUT);
             if (!r.ok()) {
                 LOG.warnf("restic snapshots za %s nije uspio: %s", svc, r.stderr().strip());
                 return null;
@@ -520,6 +516,15 @@ public class BackupStatusService {
             LOG.warnf("restic snapshots za %s nije uspio: %s", svc, e.getMessage());
             return null;
         }
+    }
+
+    /** {@code restic snapshots} servisa u {@code spaas-node} (vjerodajnice noda, lozinka servisa; sftp: ključ noda). */
+    static String snapshotsCommand(String repo, String svc) {
+        return "set -a; . " + BackupInstaller.NODE_ENV + "; set +a; RESTIC_REPOSITORY=" + quote(repo)
+                + " RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass")
+                // samo čitanje: kratko čekanje na tuđi isključivi lock (prune), inače vrijedi stanje iz tablice
+                + " restic" + SftpTarget.resticOption(repo) + " snapshots --json --tag " + quote(svc)
+                + " --retry-lock 1m";
     }
 
     /** Zamjenjuje retke servisa: lokalno s noda, offsite novo ili prethodno stanje; {@code verified} se čuva. */

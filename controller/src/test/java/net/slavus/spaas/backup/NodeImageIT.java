@@ -46,7 +46,7 @@ class NodeImageIT {
 
     @Test
     void tagJeIsprAvan() throws Exception {
-        assertEquals("spaas/node:0.3.2", SpaasImages.NODE);
+        assertEquals("spaas/node:0.4.0", SpaasImages.NODE);
         assertEquals(0, docker(30, "image", "inspect", SpaasImages.NODE).code);
     }
 
@@ -73,6 +73,10 @@ class NodeImageIT {
                 "du --version | grep -q GNU",
                 "date --version | grep -q GNU",
                 "printf x | sha256sum -z >/dev/null",
+                // restic sftp.command (SFTP cilj): OpenSSH klijent s opcijama iz SftpTarget.sshCommand
+                "ssh -V 2>&1 | grep -q OpenSSH",
+                SftpTarget.parse("sftp:u1@u1.your-storagebox.de:/spaas").sshCommand().replaceFirst("^ssh ", "ssh -G ")
+                        + " | grep -qx 'stricthostkeychecking true'",
                 "echo tools-ok");
         Out o = run(script);
         assertEquals(0, o.code, o.text);
