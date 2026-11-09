@@ -896,6 +896,18 @@ class ConversionServiceTest {
     }
 
     @Test
+    void planWithoutDomainExplainsThatManualRouteKeepsServing() throws Exception {
+        manualCaddyfile("www.drugi.hr {\n\treverse_proxy myapp-web:80\n}\n");
+
+        ConversionPlan p = service().plan("app", null, "web", 80);
+
+        String notes = String.join("\n", p.notes());
+        assertTrue(notes.contains("DOMAIN_OUTSIDE_BASE") && notes.contains("test.local"), notes);
+        assertTrue(notes.contains("www.drugi.hr") && notes.contains("app-web-1") && notes.contains("poslužuje"), notes);
+        assertEquals(Map.of("myapp-web", "app-web-1"), p.upstreamRenames());
+    }
+
+    @Test
     void manualRouteToInternalContainerIsRefused() throws Exception {
         manualCaddyfile("db.example.com {\n\treverse_proxy myapp-db-1:5432\n}\n");
 

@@ -33,7 +33,7 @@ public class AdoptResource {
 
     /** Plan usklađivanja bez bajtova i bez .env vrijednosti; compose je tekst. */
     public record ConversionPlanView(String service, String compose, List<String> volumeMoves,
-            List<String> originalPorts, String domain, List<String> notes) {}
+            List<String> originalPorts, String domain, List<String> notes, boolean inPlace) {}
 
     @Inject
     AdoptService adopt;
@@ -83,7 +83,7 @@ public class AdoptResource {
         ConversionPlan p = conversion.plan(requireService(req), req.domain(), req.exposeContainer(),
                 req.exposePort());
         return new ConversionPlanView(p.service(), new String(p.newCompose(), StandardCharsets.UTF_8),
-                p.volumeMoves(), p.originalPorts(), p.domain(), p.notes());
+                p.volumeMoves(), p.originalPorts(), p.domain(), p.notes(), p.inPlace());
     }
 
     /** Pokreće usklađivanje kao posao; stanje se prati na {@code /api/jobs/{jobId}}. */

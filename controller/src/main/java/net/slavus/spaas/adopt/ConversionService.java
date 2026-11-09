@@ -208,7 +208,7 @@ public class ConversionService {
         ServiceSpec.Expose expose = exposed == null || port == null ? null : new ServiceSpec.Expose(exposed, port);
         String exposedName = expose == null ? null : expose.container();
         Map<String, String> renames = manualRoutes(ManualCaddyfile.manualPart(loaded.caddyfile()), dom, svc,
-                a.project(), n, exposedName, notes);
+                a.project(), n, exposedName, c.baseDomain(), notes);
 
         Map<String, Object> root = readYaml(imp.compose());
         List<String> moves = volumeMoves(root, n, fileSources, notes, inPlace ? source : null, reserved);
@@ -273,7 +273,7 @@ public class ConversionService {
      */
     @SuppressWarnings("unchecked")
     private static Map<String, String> manualRoutes(String manual, String dom, String svc, String project,
-            Normalized n, String exposed, List<String> notes) {
+            Normalized n, String exposed, String baseDomain, List<String> notes) {
         String remaining = manual;
         if (dom != null) {
             remaining = ManualCaddyfile.removeSite(manual, dom);
@@ -295,6 +295,7 @@ public class ConversionService {
         });
         Map<String, String> renames = new TreeMap<>();
         Map<String, Violation> internal = new LinkedHashMap<>();
+        Map<String, String> served = new LinkedHashMap<>();
         for (ManualCaddyfile.Upstream u : ManualCaddyfile.upstreams(remaining)) {
             String c = oldNames.get(u.host());
             if (c == null) continue;
@@ -305,7 +306,15 @@ public class ConversionService {
             } else {
                 String fresh = svc + "-" + c + "-1";
                 if (!u.host().equals(fresh)) renames.put(u.host(), fresh);
+                served.putIfAbsent(u.site(), fresh);
             }
+        }
+        if (dom == null) {
+            notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu. Domena izvan *." + baseDomain
+                    + " ne može biti generirana ruta (DOMAIN_OUTSIDE_BASE): takav servis se usklađuje bez domene,"
+                    + " a njegova ručna ruta u Caddyfileu ga i dalje poslužuje.");
+            served.forEach((site, container) -> notes.add("Ručna ruta " + site + " i nakon usklađivanja poslužuje"
+                    + " servis (kontejner " + container + " na mreži edge)."));
         }
         if (!internal.isEmpty()) {
             throw new ValidationException(List.copyOf(internal.values()));

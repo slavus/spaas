@@ -37,4 +37,31 @@ describe('ConvertWizard', () => {
 		await waitFor(() => expect(sub).not.toBeDisabled());
 		expect(screen.getByRole('button', { name: t('preuzet.pokreniUskladivanje') })).toBeInTheDocument();
 	});
+
+	it('objašnjava domene izvan osnovne domene i usklađivanje na mjestu', async () => {
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () =>
+				new Response(
+					JSON.stringify({
+						service: 'demo',
+						compose: 'services: {}\n',
+						volumeMoves: [],
+						originalPorts: [],
+						domain: null,
+						notes: [],
+						inPlace: true
+					}),
+					{ status: 200 }
+				)
+			)
+		);
+		render(ConvertWizard, { service: 'demo', baseDomain: 'dev.local', sources: {}, oncancel: () => {} });
+		expect(screen.getByText(t('preuzet.izvanBaze', { baza: 'dev.local' }))).toBeInTheDocument();
+		expect(screen.queryByText(t('preuzet.naMjestu'))).not.toBeInTheDocument();
+
+		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.plan') }));
+
+		await waitFor(() => expect(screen.getByText(t('preuzet.naMjestu'))).toBeInTheDocument());
+	});
 });

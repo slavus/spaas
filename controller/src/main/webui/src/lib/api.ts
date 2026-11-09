@@ -134,6 +134,8 @@ export interface ConversionPlan {
 	originalPorts: string[];
 	domain: string | null;
 	notes: string[];
+	/** izvorni direktorij je ujedno direktorij servisa (<basePath>/<servis>) */
+	inPlace?: boolean;
 }
 
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';

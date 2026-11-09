@@ -294,6 +294,8 @@
 		"uskladiNaslov": "Usklađivanje servisa {ime}",
 		"poddomena": "Domena",
 		"poddomenaOpis": "prazno: bez domene i bez Caddy rute",
+		"izvanBaze": "Servis na domeni izvan {baza} usklađuje se bez domene (polje ostaje prazno): generirana ruta mora biti pod {baza} (DOMAIN_OUTSIDE_BASE), a njegova ručna ruta u Caddyfileu ga i dalje poslužuje.",
+		"naMjestu": "Usklađivanje na mjestu: izvorni direktorij je ujedno direktorij servisa. Podaci pod _data/ ostaju gdje jesu, a povratak vraća direktorij iz sigurnosne kopije.",
 		"kontejner": "Izloženi kontejner",
 		"kontejnerOpis": "kontejner koji Caddy poslužuje",
 		"kontejnerAuto": "(prepoznaj iz composea)",

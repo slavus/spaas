@@ -104,6 +104,7 @@
 			<input id="cv-port" type="number" min="1" max="65535" disabled={busy} bind:value={port} />
 		</div>
 	</div>
+	<p class="mu hint">{t('preuzet.izvanBaze', { baza: baseDomain })}</p>
 	<div class="btns">
 		<Btn variant="dark" disabled={busy} onclick={showPlan}>{busy && !plan ? t('preuzet.planiram') : t('preuzet.plan')}</Btn>
 		<Btn onclick={oncancel}>{t('potvrda.odustani')}</Btn>
@@ -114,6 +115,9 @@
 		<div class="gm plan">
 			<Code title={t('preuzet.planCompose')} meta={plan.domain ?? ''} text={plan.compose} />
 			<div class="side">
+				{#if plan.inPlace}
+					<div class="note">{t('preuzet.naMjestu')}</div>
+				{/if}
 				<div>
 					<h3>{t('preuzet.planVolumeni')}</h3>
 					{#each plan.volumeMoves as m, i (i)}<div class="li"><code>{m}</code></div>{:else}<p class="mu">
@@ -159,6 +163,12 @@
 
 	.btns {
 		margin: 4px 0 12px;
+	}
+
+	.hint {
+		max-width: 760px;
+		font-size: 12.5px;
+		margin: 0 0 10px;
 	}
 
 	.plan {
