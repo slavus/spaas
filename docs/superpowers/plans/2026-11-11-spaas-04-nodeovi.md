@@ -295,6 +295,11 @@
     10. provjera WG handshakea, najviše 3 min
   - Lozinka se nikad ne zapisuje: ni u log posla, ni u audit, ni u SQLite, ni u iznimke. Polje se briše odmah nakon koraka 1.
   - Kod greške posao staje. Node ostaje u gitu sa stanjem `provisioning: failed` u `nodes/<n>.yml`, pa se može nastaviti s `POST /api/nodes/{n}/provision`.
+**Dopuna iz usporedbe s mockupom:**
+- Čarobnjak prima i **oznake noda** (`labels`, već postoje u `NodeConfig`) i zapisuje ih u `nodes/<n>.yml`.
+- Probe i priprema zapisuju **hardver i verziju Dockera** u `nodes/<n>.yml` (`hw: {cores, memMb, diskGb}`, `dockerVersion`, `os: {id, version, family}`) za zaglavlje i kućište noda u GUI-ju.
+- Test `wizardStoresLabelsHardwareAndDockerVersion`.
+
 - [ ] **Step 1: Testovi:**
   - `passwordUsedOnceAndNeverLogged` (job log, audit, iznimke, SQLite dump)
   - `nonRootUserRejected`
@@ -378,6 +383,25 @@
     - `GET/PUT/DELETE /api/cluster/ssh-keys/{ime}`
     - promjena regenerira skripte i pokreće korak KEYS na svim nodeovima (posao)
     - ključ `spaas-control` se ne može ukloniti
+**Dopuna iz usporedbe s mockupom:**
+- **Dodatne sigurnosne provjere** u `NodeSecurity.status`:
+  - objavljeni Docker portovi su samo na wg IP-u (ne na `0.0.0.0`), osim 80/443 na edgeu
+  - pokrenut je zadnji instalirani kernel
+  - AppArmor aktivan na Debian obitelji
+  - chrony offset manji od 100 ms
+- `GET /api/nodes/{n}/fail2ban/config`: sadržaj `jail.d/spaas.local`, samo za čitanje.
+- **Profili noda:** `PUT /api/nodes/{n}/profiles {profiles, extraPackages, hook}` mijenja popis profila noda i u istom commitu regenerira `bootstrap/<n>.sh`.
+- `POST /api/profiles/check-all` vraća `{jobId}`: suha proba na svim nodeovima.
+- **Pažnja** (popis „treba pažnju“), osim odstupanja od profila:
+  - WG handshake stariji od 3 min
+  - ima sigurnosnih ažuriranja
+  - treba restart
+- Testovi:
+  - `dockerPortsOnlyOnWgCheck`
+  - `setNodeProfilesRegeneratesScript`
+  - `checkAllRunsOnEveryNode`
+  - `attentionForStaleHandshakeUpdatesAndReboot`
+
 - [ ] **Step 1: Testovi:**
   - `driftRecordedAndRaisesAttention`
   - `inSyncClearsAttention`
@@ -422,6 +446,15 @@
     5. WG handshake (do 3 min)
     6. health check svih servisa na nodeu (`ServiceDeployer.waitReady`)
   - `POST /api/nodes/update {nodes:[...], backup, reboot}` vraća `{jobId}`: postupno ažuriranje. Redoslijed je nodeovi bez servisa, pa oni sa servisima, a edge zadnji. Staje na prvom neuspjehu, a poruka navodi node i servis.
+**Dopuna iz usporedbe s mockupom:**
+- `OsUpdateStatus.packages: List<PackageUpdate(name, current, available, security)>`, popis paketa za tablicu u GUI-ju.
+- `POST /api/nodes/{n}/reboot` vraća `{jobId}`: samo restart, s istim čekanjem SSH-a, WG-a i health checkom.
+- Postupno ažuriranje prima `parallel: 1|2|4` (zadano 1). Edge je i dalje zadnji i sam, a stajanje na prvom neuspjehu i dalje vrijedi.
+- Testovi:
+  - `packageListParsed`
+  - `rebootOnlyJob`
+  - `parallelTwoKeepsEdgeLastAndAlone`
+
 - [ ] **Step 1: Testovi:**
   - `parsesDnfAndAptOutput` (fiksture iz Rocky 9 i Ubuntu 24.04)
   - `rebootOnlyIfNeeded`
@@ -496,6 +529,34 @@
   3. pokretanje (stranica posla s koracima)
 - **Lozinka:** input `type=password`, `autocomplete=off`. Briše se iz stanja čim se pošalje zahtjev i nikad se ne prikazuje.
 - **Prototip:** izgled prema `.superpowers/brainstorm/430703-1794145662/content/prototip-v2.html` (ekrani Nodeovi i Detalj noda). Klizači i inputi samo za stvari koje se stvarno mogu mijenjati.
+**Dopuna iz usporedbe s mockupom:**
+- **Popis nodeova:**
+  - stupci: LED stanja, IP ispod imena, oznake, OS, starost WG handshakea
+  - filter po oznaci, pretraga po imenu ili IP-u
+  - u zaglavlju ukupno jezgri i RAM-a
+  - gumb „Ažuriraj OS“ za postupno ažuriranje
+- **Detalj noda, zaglavlje:**
+  - IP, OS, kernel, verzija Dockera, uptime
+  - gumb „Kopiraj SSH“ (`ssh -p <port> <user>@<adresa>`)
+  - gumb „Ne smještaj nove“ (Task 14)
+  - značke na karticama: broj ažuriranja, `(!)` za odstupanje od profila
+- **Detalj noda, kartica Pregled** (bez metrika, koje dolaze s nadzorom):
+  - upozorenje za WG handshake s uputom (`wg show`, UDP 51820)
+  - kućište s jezgrama, RAM-om i diskom
+  - tablica servisa na nodeu sa stanjem
+- **Sustav i ažuriranja:** tablica paketa, gumbi „Provjeri sada“, „Ažuriraj OS“ i „Samo restart“.
+- **Modal ažuriranja OS-a:** istovremeno 1/2/4.
+- **Sigurnost:** dodatne provjere i pregled `jail.d/spaas.local`.
+- **Profil:** kvačice profila noda (`PUT …/profiles`).
+- **Postavke → Profili:** gumb „Suha proba na svim nodeovima“.
+- **Preuzeti server:** ekran postupnog ojačavanja iz Taska 7, s koracima, potvrdom, povratkom i popisom portova iz revizije vatrozida.
+- **Čarobnjak:** polje Oznake.
+- Testovi:
+  - `nodesListFiltersByLabel`
+  - `copySshCommand`
+  - `hardeningStepsNeedConfirmation`
+  - `profileCheckboxesSendList`
+
 - [ ] **Step 1: Testovi:**
   - `passwordNeverRendered`
   - `wizardSendsSelectedProfiles`
@@ -539,6 +600,33 @@
 - [ ] **Step 2:** Pokreni `controller/mvnw -f controller/pom.xml verify -DskipITs=false -Dit.test=ProvisionE2EIT -Dspaas.it.provision=true`. Očekivano: PASS.
 - [ ] **Step 3:** Commit: `test(e2e): priprema noda na Ubuntu 24.04 i Rocky 9`.
 
+### Task 14: Smještaj i Pregled klastera
+
+**Files:**
+- Modify: `repo/NodeConfig.java` (`schedulable`, zadano true), `api/NodeResource.java`, `routes/+page.svelte`, `routes/new/+page.svelte`
+- Test: `NodeResourceTest`, `src/lib/home.test.ts`
+
+**Interfaces:**
+- **„Ne smještaj nove“ (cordon):**
+  - `PUT /api/nodes/{n}/schedulable {value}` uz commit u `nodes/<n>.yml`
+  - preporuka smještaja u čarobnjaku za novi servis preskače takve nodeove
+  - ručni odabir uz upozorenje i dalje je moguć
+- **Pregled, panel „Klaster“:**
+  - nodeova/servisa, kontejnera, treba pažnju
+  - RAM iskorišten i ukupno, iz `/proc/meminfo` (Task 3)
+- **Pregled, „treba pažnju“** prikazuje sve izvore:
+  - drift i neuspjela primjena (već postoji)
+  - upozorenja backupa iz `ServiceSummary.attention`
+  - stavke nodeova iz Taska 8
+- [ ] **Step 1: Testovi:**
+  - `cordonedNodeNotRecommended`
+  - `homeShowsBackupAttention`
+  - `clusterPanelSumsRam`
+- [ ] **Step 2:** Pokreni testove. Očekivano: FAIL.
+- [ ] **Step 3:** Implementiraj.
+- [ ] **Step 4:** Pokreni testove. Očekivano: PASS.
+- [ ] **Step 5:** Commit: `feat: smještaj (cordon) i panel klastera na Pregledu`.
+
 ---
 
 ## Samoprovjera
@@ -558,4 +646,5 @@
 - **Spec 17:** Nodeovi, Detalj noda, Postavke → Profili, smještaj u čarobnjaku za novi servis: Task 11.
 - **Spec 17a:** Hetzner slike: Task 13. Storage Box (SFTP): Task 10.
 - **Ostaci plana 3 za plan 4:** Task 10 (SFTP, kopija na drugi node) i Task 6 (build imagea kao posao).
-- **Ostaci plana 2 (ojačavanje preuzetog servera):** Task 7.
+- **Ostaci plana 2 (ojačavanje preuzetog servera):** Task 7, a GUI za njega u Tasku 11.
+- **Usporedba s mockupom (`prototip-v2.html`):** stavke koje prirodno pripadaju nodeovima dodane su u Taskove 6, 8, 9 i 11 te u novi Task 14. Ostalo je raspoređeno u `2026-11-11-spaas-plan-5-9-roadmap.md`.
