@@ -31,6 +31,7 @@ public final class RecordingExecutor implements NodeExecutor {
     private final List<Event> events = new ArrayList<>();
     private final List<Rule> rules = new ArrayList<>();
     private final Map<String, byte[]> files = new HashMap<>();
+    private final List<String> reads = new ArrayList<>();
 
     /** Naredbe koje sadrže {@code substring} vraćaju {@code result}. */
     public RecordingExecutor when(String substring, ExecResult result) {
@@ -67,6 +68,11 @@ public final class RecordingExecutor implements NodeExecutor {
         return events.stream().filter(e -> !e.isWrite()).map(Event::command).toList();
     }
 
+    /** Putanje svih {@link #read} poziva, redom. */
+    public List<String> reads() {
+        return reads;
+    }
+
     public List<Event> writes() {
         return events.stream().filter(Event::isWrite).toList();
     }
@@ -95,6 +101,7 @@ public final class RecordingExecutor implements NodeExecutor {
 
     @Override
     public Optional<byte[]> read(String path) {
+        reads.add(path);
         return Optional.ofNullable(files.get(path));
     }
 

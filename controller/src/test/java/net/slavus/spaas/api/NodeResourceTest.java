@@ -181,6 +181,65 @@ class NodeResourceTest {
     }
 
     @Test
+    void removeNodeDeletesYmlPeerAndBackupCredentials() {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-del")).post("/api/nodes").then().statusCode(200);
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "wireguard/peers/w-del.pub", ("B".repeat(43) + "=\n").getBytes(StandardCharsets.UTF_8),
+                "secrets/backup/w-del.age", new byte[] {1, 2, 3}), java.util.Set.of(), "test", "test"));
+        String before = git.head();
+
+        String commit = api().delete("/api/nodes/w-del").then().statusCode(200).extract().path("commit");
+
+        assertEquals(commit, git.head());
+        assertTrue(git.read("nodes/w-del.yml").isEmpty());
+        assertTrue(git.read("wireguard/peers/w-del.pub").isEmpty());
+        assertTrue(git.read("secrets/backup/w-del.age").isEmpty());
+        // jedan commit
+        var log = git.log(2, null);
+        assertEquals("nodeovi: uklonjen w-del", log.get(0).message());
+        assertEquals(before, log.get(1).id());
+        api().delete("/api/nodes/w-del").then().statusCode(404);
+    }
+
+    @Test
+    void removeNodeRefusedWithServices() {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-svc")).post("/api/nodes").then().statusCode(200);
+        var spec = new net.slavus.spaas.repo.ServiceSpec("legacy-svc", "w-svc", null, null, null, null, null, null,
+                new net.slavus.spaas.repo.ServiceSpec.Adoption(
+                        net.slavus.spaas.repo.ServiceSpec.Adoption.State.UNMANAGED, "/opt/x", "x",
+                        java.util.List.of("compose.yml"), java.util.List.of()));
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                Map.of("services/legacy-svc/app.yml", net.slavus.spaas.repo.RepoYaml.write(spec)),
+                java.util.Set.of(), "test", "test"));
+        try {
+            String before = git.head();
+            // i nepreuzet servis blokira uklanjanje
+            api().delete("/api/nodes/w-svc").then().statusCode(422)
+                    .body("violations[0].code", equalTo("NODE_HAS_SERVICES"))
+                    .body("violations[0].message", containsString("legacy-svc"));
+            assertEquals(before, git.head());
+            assertTrue(git.read("nodes/w-svc.yml").isPresent());
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
+                    java.util.Set.of("services/legacy-svc/app.yml"), "test: čišćenje", "test"));
+        }
+        api().delete("/api/nodes/w-svc").then().statusCode(200);
+    }
+
+    @Test
+    void removeEdgeRefused() {
+        String before = git.head();
+        api().delete("/api/nodes/edge").then().statusCode(422)
+                .body("violations[0].code", equalTo("NODE_IS_EDGE"));
+        assertEquals(before, git.head());
+        assertTrue(git.read("nodes/edge.yml").isPresent());
+    }
+
+    @Test
     void discoveryReturnsReport() {
         RecordingExecutor ex = new RecordingExecutor()
                 .when("docker version", new ExecResult(0, "{\"Server\":{\"Version\":\"27.0.1\"}}", ""));
@@ -201,5 +260,6 @@ class NodeResourceTest {
         given().get("/api/nodes/edge/discovery").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").post("/api/nodes").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").post("/api/nodes/probe").then().statusCode(401);
+        given().delete("/api/nodes/edge").then().statusCode(401);
     }
 }

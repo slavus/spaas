@@ -54,6 +54,12 @@ public final class RepoPaths {
         return "caddy/conf";
     }
 
+    /** Javni WireGuard ključ noda (privatni ne napušta node). */
+    public static String wgPeer(String node) {
+        ServiceName.validate(node);
+        return "wireguard/peers/" + node + ".pub";
+    }
+
     /** Šifrirana lozinka restic repozitorija servisa. */
     public static String resticPassword(String svc) {
         ServiceName.validate(svc);

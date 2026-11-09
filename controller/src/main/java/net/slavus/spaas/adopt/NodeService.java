@@ -25,6 +25,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.wg.WireguardService;
 
 /** Dodavanje noda u repo i čitanje popisa nodeova. */
 @ApplicationScoped
@@ -32,6 +33,8 @@ public class NodeService {
 
     static final String AUDIT_ACTION = "node dodan";
     static final String AUDIT_BASE_PATH = "osnovna putanja noda promijenjena";
+    static final String AUDIT_REMOVE = "node uklonjen";
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(NodeService.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @Inject
@@ -45,6 +48,9 @@ public class NodeService {
 
     @Inject
     BackupInstaller backupInstaller;
+
+    @Inject
+    WireguardService wireguard;
 
     public List<NodeSummary> list() {
         ClusterState state = ClusterState.load(git);
@@ -161,6 +167,50 @@ public class NodeService {
         // SPAAS_BASE u .env spaas-nodea prati novu osnovnu putanju
         backupInstaller.installNode(name);
         return changed;
+    }
+
+    /**
+     * Uklanja node iz repoa jednim commitom: {@code nodes/<n>.yml}, javni WireGuard ključ i vjerodajnice backup cilja
+     * noda. Nakon commita peer se miče s edgea ({@code syncconf}); greška te sinkronizacije ne poništava uklanjanje
+     * (bilježi se, a sljedeća sinkronizacija edgea je ispravlja).
+     *
+     * @return hash commita
+     * @throws ValidationException NODE_IS_EDGE, NODE_HAS_SERVICES (bilo koji servis s {@code node: <n>}, i nepreuzet)
+     */
+    public String remove(String name, String author) {
+        ServiceName.validate(name);
+        String removed = RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ClusterState state = ClusterState.load(git);
+            if (!state.nodes().containsKey(name)) {
+                throw new jakarta.ws.rs.NotFoundException();
+            }
+            if (name.equals(state.cluster().edgeNode())) {
+                throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
+                        "Edge node " + name + " se ne može ukloniti")));
+            }
+            List<String> services = state.services().values().stream()
+                    .filter(s -> name.equals(s.node())).map(ServiceSpec::name).sorted().toList();
+            if (!services.isEmpty()) {
+                throw new ValidationException(List.of(new Violation("NODE_HAS_SERVICES", null,
+                        "Node " + name + " se ne može ukloniti dok na njemu ima servisa: "
+                                + String.join(", ", services))));
+            }
+            Set<String> deletes = new java.util.LinkedHashSet<>();
+            deletes.add(RepoPaths.nodeYml(name));
+            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name))) {
+                if (git.read(path).isPresent()) deletes.add(path);
+            }
+            String commit = CommitPush.run(git, git.head(), Map.of(), deletes, "nodeovi: uklonjen " + name, author);
+            audit.record(author, AUDIT_REMOVE, name);
+            return commit;
+        });
+        try {
+            wireguard.removeNode(name);
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "Uklanjanje peera %s s edgea nije uspjelo", name);
+        }
+        return removed;
     }
 
     private void checkConnection(NodeConfig node) {

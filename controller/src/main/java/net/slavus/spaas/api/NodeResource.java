@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.PUT;
@@ -82,6 +83,14 @@ public class NodeResource {
         }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Response.ok(Map.of("commit", nodes.updateBasePath(name, req.basePath(), author))).build();
+    }
+
+    /** Uklanjanje noda; 422 za edge i dok na nodeu ima servisa. */
+    @DELETE
+    @Path("/{name}")
+    public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("commit", nodes.remove(name, author));
     }
 
     @GET

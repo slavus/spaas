@@ -79,8 +79,13 @@ public final class WgConfig {
         }
     }
 
+    /** Ispravan WireGuard javni ključ (base64 od 32 bajta). */
+    public static boolean isPublicKey(String key) {
+        return key != null && PUBLIC_KEY.matcher(key).matches();
+    }
+
     private static void requireKey(String key) {
-        if (key == null || !PUBLIC_KEY.matcher(key).matches()) {
+        if (!isPublicKey(key)) {
             throw new IllegalArgumentException("Neispravan WireGuard javni ključ");
         }
     }
