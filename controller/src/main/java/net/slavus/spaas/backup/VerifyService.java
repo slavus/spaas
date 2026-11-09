@@ -8,8 +8,12 @@ import static net.slavus.spaas.backup.RestoreService.mustInNode;
 import static net.slavus.spaas.backup.RestoreService.tail;
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -31,6 +35,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
@@ -43,7 +49,6 @@ import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
-import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
@@ -76,9 +81,10 @@ import org.jboss.logging.Logger;
  *       ni direktorij originala</li>
  *   <li>compose snimke kroz {@link ComposeFile#isolatedCopy()}: bez objavljenih portova, {@code container_name} i
  *       mreže {@code edge}; mreže i (nepostojeći) imenovani volumeni dobivaju prefiks projekta</li>
- *   <li>odbija se snimka čiji se compose ne može izolirati ({@link #isolationProblems}): bind mount izvan
- *       {@code ./_data/} (osim vremenske zone), imenovani ili vanjski volumen, mreža ili tajna sa stalnim imenom,
- *       {@code network_mode: host|container:}, {@code volumes_from}, {@code env_file} izvan direktorija</li>
+ *   <li>svaki kontejner kopije ima {@code restart: "no"}: nakon restarta noda ili dockera kopija se ne diže
+ *       sama</li>
+ *   <li>odbija se snimka čiji se compose ne može izolirati ({@link VerifyIsolation}) i provjera za koju na baznoj
+ *       putanji nema dovoljno slobodnog prostora (veličina snimke × 1,2 + 1 GiB)</li>
  *   <li>vraćanje datoteka i baza kao u {@link RestoreService} ({@link RestoreSteps}), opseg {@code all}, prije
  *       prvog pokretanja aplikacije (aplikacija nikad ne radi s praznom bazom)</li>
  *   <li>kopija radi s produkcijskim {@code .env} iz snimke, pa posao bilježi upozorenje: e-pošta, webhookovi i
@@ -89,6 +95,9 @@ import org.jboss.logging.Logger;
  * {@code docker compose ... down -v --remove-orphans} pa {@code rm -rf} direktorija kopije (putanja se strogo
  * provjerava, {@link #verifyDir}) i radnog direktorija snimke {@code /backups/<svc>/.verify-<ts>} (skriven, pa ga
  * retencija i stanje backupa ne broje kao snimku).
+ *
+ * <p>Zaostale kopije (pad kontrolera ili noda usred provjere) briše i {@link #sweepLeftovers()}, pri pokretanju
+ * kontrolera i na svakom ticku rasporeda.
  *
  * <p>Ne radi dok traje vraćanje istog servisa ({@link ServiceBusy} ili svježa oznaka
  * {@value BackupScript#RESTORE_MARKER} na nodeu). Uspjeh postavlja {@code backup_snapshot.verified = 1}, a
@@ -102,6 +111,7 @@ import org.jboss.logging.Logger;
 public class VerifyService {
 
     static final String PROJECT_SUFFIX = "-verify";
+    static final String COMPOSE_LS = "docker compose ls --all --format json";
     static final String VERIFY_DIR = ".verify";
     static final String WORK_PREFIX = ".verify-";
     static final Duration HEALTH_TIMEOUT = Duration.ofSeconds(180);
@@ -113,13 +123,14 @@ public class VerifyService {
     static final String SKIPPED = "skipped";
     static final int KEEP_ROWS = 20;
     static final Duration JOB_WAIT = Duration.ofHours(8);
+    static final long DISK_MARGIN = 1024L * 1024 * 1024;
     private static final String RESTORE_RUNNING = "RESTORE_RUNNING";
     private static final Pattern TS_DIR = Pattern.compile("^\\d{8}T\\d{6}Z$");
     private static final Pattern SAFE_BASE = Pattern.compile("^(/[A-Za-z0-9._-]+)+\\z");
-    private static final Pattern SAFE_RELATIVE = Pattern.compile("^[A-Za-z0-9._/-]+\\z");
     private static final Set<Strategy> DATABASES = Set.of(Strategy.POSTGRES, Strategy.MARIADB, Strategy.REDIS,
             Strategy.SQLITE);
     private static final Logger LOG = Logger.getLogger(VerifyService.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -132,13 +143,18 @@ public class VerifyService {
     private final ServiceDeployer deployer;
     private final Supplier<Instant> now;
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    /** Pokušaji čiji ishod nije zapisan u bazu (greška SQLite): raspored ih ne ponavlja iste subote. */
+    private final Map<String, Instant> unrecorded = new ConcurrentHashMap<>();
+    private boolean sweepOnStart;
 
     @Inject
     public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
-            ServiceBusy busy, DataSource ds, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            ServiceBusy busy, DataSource ds, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            @ConfigProperty(name = "spaas.verify.sweep-on-start", defaultValue = "true") boolean sweepOnStart) {
         this(git, executors, jobs, status, busy, ds, new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")),
                 new ServiceDeployer(VerifyService::sleep, Duration.ofSeconds(2), HEALTH_TIMEOUT), Instant::now);
+        this.sweepOnStart = sweepOnStart;
     }
 
     /** {@code deployer} određuje rok provjere zdravlja (u produkciji {@link #HEALTH_TIMEOUT}). */
@@ -166,6 +182,84 @@ public class VerifyService {
         }
     }
 
+    // ---- zaostale kopije ----
+
+    /**
+     * Pri pokretanju kontrolera, u pozadini (ne blokira i ne ruši pokretanje kad nodeovi nisu dostupni): kopije za
+     * provjeru koje je ostavio pad kontrolera ili noda ne smiju raditi s produkcijskim .env do sljedeće provjere.
+     */
+    void onStart(@Observes StartupEvent ev) {
+        if (!sweepOnStart) {
+            return;
+        }
+        Thread.ofVirtual().name("verify-sweep").start(() -> {
+            for (int attempt = 1; attempt <= 3; attempt++) {
+                try {
+                    sweepLeftovers();
+                    return;
+                } catch (RuntimeException e) {
+                    LOG.warnf("Čišćenje zaostalih kopija za provjeru vraćanja nije uspjelo (pokušaj %d): %s", attempt,
+                            e.getMessage());
+                }
+                try {
+                    Thread.sleep(Duration.ofMinutes(1));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        });
+    }
+
+    /**
+     * Na svakom nodeu briše zaostale kopije za provjeru: compose projekte {@code <svc>-verify} gdje je {@code <svc>}
+     * servis iz repoa, {@code <svc>-verify} nije servis iz repoa, a provjera servisa ne radi u ovom kontroleru
+     * ({@code down -v --remove-orphans} i isti provjereni {@code rm -rf} kao čišćenje provjere). Nedostupan node se
+     * preskače.
+     *
+     * @return obrisani projekti
+     * @throws RuntimeException ako se stanje repoa ne može učitati
+     */
+    public List<String> sweepLeftovers() {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        Set<String> services = state.services().keySet();
+        List<String> swept = new ArrayList<>();
+        for (NodeConfig node : new TreeMap<>(state.nodes()).values()) {
+            try (NodeExecutor ex = executors.forNode(node.name())) {
+                ExecResult r = ex.exec(COMPOSE_LS, RestoreService.SHORT_TIMEOUT);
+                if (!r.ok()) {
+                    LOG.warnf("Popis compose projekata na nodeu %s nije uspio: %s", node.name(), tail(r));
+                    continue;
+                }
+                String base = RestoreService.basePath(node, state.cluster());
+                for (JsonNode p : JSON.readTree(r.stdout().isBlank() ? "[]" : r.stdout())) {
+                    String project = p.path("Name").asText("");
+                    if (!project.endsWith(PROJECT_SUFFIX) || services.contains(project)) {
+                        continue;
+                    }
+                    String svc = project.substring(0, project.length() - PROJECT_SUFFIX.length());
+                    // zauzimanje kao provjera: ručna provjera tog servisa za to vrijeme dobije VERIFY_RUNNING
+                    if (!services.contains(svc) || !inFlight.add(svc)) {
+                        continue;
+                    }
+                    try {
+                        if (cleanup(ex, m -> LOG.warn(m), base, svc, project, null)) {
+                            LOG.infof("Obrisana zaostala kopija za provjeru vraćanja %s na nodeu %s", project,
+                                    node.name());
+                            swept.add(project);
+                        }
+                    } finally {
+                        inFlight.remove(svc);
+                    }
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                LOG.warnf("Čišćenje zaostalih kopija za provjeru na nodeu %s nije uspjelo: %s", node.name(),
+                        e.getMessage());
+            }
+        }
+        return swept;
+    }
+
     // ---- raspored ----
 
     @Scheduled(cron = "0 0/5 * ? * SAT", timeZone = "UTC", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -186,6 +280,11 @@ public class VerifyService {
      */
     public List<String> runDue() {
         Instant t = now.get();
+        try {
+            sweepLeftovers();
+        } catch (RuntimeException e) {
+            LOG.warnf("Čišćenje zaostalih kopija za provjeru vraćanja nije uspjelo: %s", e.getMessage());
+        }
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
         List<String> ran = new ArrayList<>();
         for (ServiceSpec spec : new TreeMap<>(state.services()).values()) {
@@ -312,11 +411,11 @@ public class VerifyService {
             verify(svc, job, snapshotTs);
             record(svc, started, snapshotTs[0], OK, "snimka " + snapshotTs[0] + " vraćena, kopija zdrava");
         } catch (SkippedException e) {
-            job.log(e.getMessage());
+            // preskakanje nije neuspjeh: posao završava bez greške, s porukom zašto
+            job.log("Preskočeno: " + e.getMessage());
             if (e.recorded) {
                 record(svc, started, null, SKIPPED, e.getMessage());
             }
-            throw e;
         } catch (RuntimeException e) {
             String msg = e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName()
                     : e.getMessage();
@@ -356,14 +455,14 @@ public class VerifyService {
             boolean cleaned;
             try {
                 s = job.step("Čišćenje ostataka prethodne provjere");
-                if (!cleanup(ex, job, base, svc, project, null)) {
+                if (!cleanup(ex, job::log, base, svc, project, null)) {
                     RestoreService.fail(s, "Ostaci prethodne provjere nisu obrisani");
                 }
                 s.ok(dir);
-                work = restoreIntoCopy(ex, job, state, svc, dir, project, cmd, snapshotTs);
+                work = restoreIntoCopy(ex, job, state, base, svc, dir, project, cmd, snapshotTs);
             } finally {
                 JobStep c = job.step("Brisanje kopije za provjeru");
-                cleaned = cleanup(ex, job, base, svc, project, work);
+                cleaned = cleanup(ex, job::log, base, svc, project, work);
                 if (cleaned) {
                     c.ok("docker compose down -v, rm -rf " + dir);
                 } else {
@@ -380,13 +479,13 @@ public class VerifyService {
     }
 
     /** Koraci od snimke do zdrave kopije; vraća radni direktorij snimke (za čišćenje). */
-    private String restoreIntoCopy(NodeExecutor ex, Job job, ClusterState state, String svc, String dir,
+    private String restoreIntoCopy(NodeExecutor ex, Job job, ClusterState state, String base, String svc, String dir,
             String project, String cmd, String[] snapshotTs) {
         // 1. zadnja potpuna lokalna snimka (manifest.json se zapisuje zadnji), tvrda kopija u skriveni direktorij
         JobStep s = job.step("Zadnja lokalna snimka");
         String ts = latestLocal(ex, svc);
         if (ts == null) {
-            s.fail("nema lokalne snimke");
+            s.ok("nema lokalne snimke, provjera se preskače");
             throw new SkippedException("Servis " + svc + " nema potpunu lokalnu snimku na nodeu, provjera vraćanja"
                     + " je preskočena", true);
         }
@@ -410,10 +509,11 @@ public class VerifyService {
         // 3. sadržaj snimke i izolacija kopije
         s = job.step("Provjera sadržaja snimke i izolacije kopije");
         RestoreService.Snapshot snap = RestoreService.readSnapshot(ex, work, crypto, identity);
-        ComposeFile copy = snap.compose().isolatedCopy();
+        // restart "no": kopija koju ostavi pad kontrolera ne diže se sama nakon restarta noda ili dockera
+        ComposeFile copy = snap.compose().isolatedCopy().withRestart("no");
         RestoreSteps steps = new RestoreSteps(work, dir, cmd, snap.compose(), snap.strategies(), snap.files(), true,
                 true, snap.env() != null);
-        List<String> problems = new ArrayList<>(isolationProblems(copy));
+        List<String> problems = new ArrayList<>(VerifyIsolation.problems(copy));
         problems.addAll(steps.problems(copy));
         if (!problems.isEmpty()) {
             RestoreService.fail(s, "Provjera vraćanja odbijena: " + String.join("; ", problems));
@@ -423,7 +523,17 @@ public class VerifyService {
         job.log("Upozorenje: kopija " + project + " radi s produkcijskim .env iz snimke: e-pošta, webhookovi,"
                 + " plaćanja i druge vanjske integracije mogu djelovati stvarno dok kopija radi.");
 
-        // 4. kopija bez gita: samo datoteke u <base>/.verify/<svc>; ništa se još ne pokreće
+        // 4. slobodan prostor za datoteke i baze kopije
+        s = job.step("Slobodan prostor");
+        long free = freeBytes(ex, base);
+        long need = neededBytes(ex, work);
+        if (free < need) {
+            RestoreService.fail(s, "Premalo slobodnog prostora na " + base + " za kopiju: treba oko " + gib(need)
+                    + " GiB (snimka × 1,2 + 1 GiB), slobodno " + gib(free) + " GiB");
+        }
+        s.ok(gib(free) + " GiB slobodno, treba oko " + gib(need) + " GiB");
+
+        // 5. kopija bez gita: samo datoteke u <base>/.verify/<svc>; ništa se još ne pokreće
         s = job.step("Kopija " + project);
         ServiceSpec copySpec = new ServiceSpec(project, snap.spec().node(), snap.spec().labels(), null, null, null,
                 null, null, null);
@@ -433,7 +543,7 @@ public class VerifyService {
         }
         s.ok(dir + ", bez domene, objavljenih portova i mreže edge");
 
-        // 5. datoteke i baze kao u vraćanju (Task 7), prije prvog pokretanja aplikacije
+        // 6. datoteke i baze kao u vraćanju (Task 7), prije prvog pokretanja aplikacije
         String filesShell = steps.filesShell();
         if (filesShell != null) {
             s = job.step("Vraćanje datoteka");
@@ -459,7 +569,7 @@ public class VerifyService {
             s.ok("");
         }
 
-        // 6. pokretanje i zdravlje: svi kontejneri running (i healthy ako imaju health check)
+        // 7. pokretanje i zdravlje: svi kontejneri running (i healthy ako imaju health check)
         s = job.step("Pokretanje i provjera zdravlja");
         must(job, s, ex.exec(cmd + " up -d", RestoreService.TIMEOUT), "docker compose up -d nije uspio");
         DeployResult ready = deployer.waitReady(ex, cmd, copy.containers());
@@ -470,87 +580,37 @@ public class VerifyService {
         return work;
     }
 
-    // ---- izolacija ----
-
-    /**
-     * Zašto se kopija (compose nakon {@link ComposeFile#isolatedCopy()}) ne može sigurno podići uz original na
-     * istom nodeu: sve što bi dijelila s originalom ili hostom, a projekt {@code <svc>-verify} to ne mijenja.
-     */
-    static List<String> isolationProblems(ComposeFile c) {
-        List<String> out = new ArrayList<>();
-        for (String section : List.of("volumes", "networks", "configs", "secrets")) {
-            for (Map.Entry<String, Map<String, Object>> e : c.definitions(section).entrySet()) {
-                Map<String, Object> set = e.getValue();
-                String what = section + " " + e.getKey();
-                if (isTrue(set.get("external"))) {
-                    out.add(what + " je vanjski (external): kopija bi ga dijelila s originalom");
-                } else if (set.get("name") != null) {
-                    out.add(what + " ima stalno ime (name: " + set.get("name") + "): kopija bi ga dijelila s"
-                            + " originalom");
-                }
-                Object file = set.get("file");
-                if (file != null && !safeRelative(file.toString())) {
-                    out.add(what + " čita datoteku izvan direktorija servisa: " + file);
-                }
-            }
-        }
-        for (String k : c.containers()) {
-            for (String v : c.volumes(k)) {
-                if (!ComposeValidator.isAllowedHostBind(v) && !underData(v)) {
-                    out.add("Volumen " + v + " (kontejner " + k + ") nije bind mount pod ./_data/: kopija bi dijelila"
-                            + " podatke s originalom ili hostom");
-                }
-            }
-            String nm = c.field(k, "network_mode");
-            if (nm != null && (nm.equals("host") || nm.startsWith("container:"))) {
-                out.add("network_mode: " + nm + " (kontejner " + k + ") nije izoliran od originala");
-            }
-            for (String key : List.of("ipc", "pid")) {
-                String v = c.field(k, key);
-                if (v != null && v.startsWith("container:")) {
-                    out.add(key + ": " + v + " (kontejner " + k + ") nije izoliran od originala");
-                }
-            }
-            if (c.field(k, "volumes_from") != null) {
-                out.add("volumes_from (kontejner " + k + ") bi kopiji dao tuđe volumene");
-            }
-            for (String f : c.envFiles(k)) {
-                if (!safeRelative(f)) {
-                    out.add("env_file " + f + " (kontejner " + k + ") je izvan direktorija servisa");
-                }
-            }
-        }
-        return out;
-    }
-
-    private static boolean underData(String v) {
-        int colon = v.indexOf(':');
-        if (!v.startsWith("./_data/") || colon < 0) {
-            return false;
-        }
-        String source = v.substring("./_data/".length(), colon).replaceAll("/+$", "");
-        return !source.isEmpty() && safeRelative(source);
-    }
-
-    /** Relativna putanja bez {@code .}, {@code ..} i praznih segmenata, samo sigurni znakovi. */
-    private static boolean safeRelative(String p) {
-        if (!SAFE_RELATIVE.matcher(p).matches() || p.startsWith("/")) {
-            return false;
-        }
-        String rel = p.startsWith("./") ? p.substring(2) : p;
-        for (String seg : rel.split("/", -1)) {
-            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static boolean isTrue(Object v) {
-        return v instanceof Boolean b ? b : v != null && "true".equalsIgnoreCase(v.toString());
-    }
-
     // ---- na nodeu ----
+
+    /** Slobodni bajtovi na baznoj putanji ({@code df} u spaas-node, gdje je bazna putanja montirana). */
+    private static long freeBytes(NodeExecutor ex, String base) {
+        ExecResult r = inNode(ex, "df -PB1 -- " + quote(base) + " | awk 'NR == 2 { print $4 }'",
+                RestoreService.SHORT_TIMEOUT);
+        try {
+            if (r.ok()) {
+                return Long.parseLong(r.stdout().strip());
+            }
+        } catch (NumberFormatException e) {
+            // ispod
+        }
+        throw new IllegalStateException("Slobodan prostor na " + base + " nije pročitan: " + tail(r));
+    }
+
+    /** Veličina snimke iz manifesta × 1,2 + 1 GiB; bez veličine samo 1 GiB. */
+    private static long neededBytes(NodeExecutor ex, String work) {
+        long size = 0;
+        try {
+            JsonNode m = JSON.readTree(ex.read(work + "/manifest.json").orElse(new byte[0]));
+            size = m == null ? 0 : Math.max(0, m.path("sizeBytes").asLong(0));
+        } catch (java.io.IOException e) {
+            LOG.debugf("sizeBytes iz manifesta nije pročitan: %s", e.getMessage());
+        }
+        return size + size / 5 + DISK_MARGIN;
+    }
+
+    private static String gib(long bytes) {
+        return String.format(Locale.ROOT, "%.1f", bytes / (double) DISK_MARGIN);
+    }
 
     /**
      * {@code <base>/.verify/<svc>}; baza mora biti apsolutna, normalizirana putanja (bez {@code .}, {@code ..},
@@ -633,48 +693,52 @@ public class VerifyService {
      * je pad ostavio kontejnere bez direktorija) i {@code rm -rf} direktorija kopije i radnih direktorija snimke.
      * Ne baca; vraća je li sve uspjelo.
      */
-    private static boolean cleanup(NodeExecutor ex, Job job, String base, String svc, String project, String work) {
+    private static boolean cleanup(NodeExecutor ex, Consumer<String> log, String base, String svc, String project,
+            String work) {
         String dir = verifyDir(base, svc);
         String byProject = "docker compose --project-name " + quote(project) + " down -v --remove-orphans";
         String down = "if [ -f " + quote(dir + "/compose.yml") + " ]; then " + composeCmd(dir, project)
                 + " down -v --remove-orphans || " + byProject + "; else " + byProject + "; fi";
-        boolean ok = run(ex, job, down, false, "docker compose down -v kopije " + project);
+        boolean ok = run(ex, log, down, false, "docker compose down -v kopije " + project);
         // putanje su provjerene (verifyDir, ServiceName, ts); glob hvata ostatke ranijih provjera
         String rm = "rm -rf -- " + quote(dir) + "\n"
                 + (work == null ? "" : "rm -rf -- " + quote(work) + "\n")
                 + "rm -rf -- " + quote(BackupInstaller.BACKUPS + "/" + svc) + "/" + WORK_PREFIX + "*\n";
-        return run(ex, job, rm, true, "Brisanje " + dir) && ok;
+        return run(ex, log, rm, true, "Brisanje " + dir) && ok;
     }
 
-    private static boolean run(NodeExecutor ex, Job job, String command, boolean inNode, String what) {
+    private static boolean run(NodeExecutor ex, Consumer<String> log, String command, boolean inNode, String what) {
         try {
             ExecResult r = inNode ? inNode(ex, command, RestoreService.SHORT_TIMEOUT)
                     : ex.exec(command, RestoreService.TIMEOUT);
             if (!r.ok()) {
-                job.log(what + " nije uspjelo: " + tail(r));
+                log.accept(what + " nije uspjelo: " + tail(r));
             }
             return r.ok();
         } catch (RuntimeException e) {
-            job.log(what + " nije uspjelo: " + e.getMessage());
+            log.accept(what + " nije uspjelo: " + e.getMessage());
             return false;
         }
     }
 
     // ---- tablica ----
 
-    /** Upozorenje servisa: zadnji pokušaj provjere nije uspio. */
+    /** Upozorenje servisa: zadnja provjera (ne računajući preskočene) nije uspjela, a provjera je uključena. */
     public List<String> attention(String svc) {
-        return attention(ds, svc);
+        return attention(ds, svc, s -> enabledInRepo(git, s));
     }
 
-    /** Isto kao {@link #attention(String)}, za {@link BackupStatusService} (ista baza). Ne baca. */
-    static List<String> attention(DataSource ds, String svc) {
+    /**
+     * Isto kao {@link #attention(String)}, za {@link BackupStatusService} (ista baza). {@code enabled} se pita samo
+     * kad postoji neuspjeh. Ne baca.
+     */
+    static List<String> attention(DataSource ds, String svc, Predicate<String> enabled) {
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT status, output FROM backup_verify WHERE service = ?"
-                        + " ORDER BY ts DESC LIMIT 1")) {
+                        + " AND status <> '" + SKIPPED + "' ORDER BY ts DESC LIMIT 1")) {
             ps.setString(1, svc);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next() && FAILED.equals(rs.getString(1))) {
+                if (rs.next() && FAILED.equals(rs.getString(1)) && enabled.test(svc)) {
                     String s = ResticMaintenance.summary(rs.getString(2));
                     return List.of("provjera vraćanja nije uspjela" + (s.isEmpty() ? "" : ": " + s));
                 }
@@ -685,7 +749,22 @@ public class VerifyService {
         return List.of();
     }
 
+    /** Je li provjera servisa uključena prema trenutnom repou; greška čitanja znači uključena (pažnja ostaje). */
+    static boolean enabledInRepo(GitStore git, String svc) {
+        try {
+            ClusterState state = ClusterState.load(git);
+            ServiceSpec spec = state.services().get(svc);
+            return spec != null && enabled(spec, ComposeFile.parse(state.compose(svc)));
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
     private boolean attemptedSince(String svc, Instant since) {
+        Instant mem = unrecorded.get(svc);
+        if (mem != null && !mem.isBefore(since)) {
+            return true;
+        }
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT 1 FROM backup_verify WHERE service = ? AND ts >= ?"
                         + " LIMIT 1")) {
@@ -695,7 +774,8 @@ public class VerifyService {
                 return rs.next();
             }
         } catch (SQLException e) {
-            throw new IllegalStateException("Čitanje provjera vraćanja nije uspjelo", e);
+            LOG.warn("Čitanje provjera vraćanja nije uspjelo", e);
+            return false;
         }
     }
 
@@ -716,6 +796,7 @@ public class VerifyService {
             trim.setString(2, svc);
             trim.executeUpdate();
         } catch (SQLException e) {
+            unrecorded.put(svc, ts);
             LOG.warn("Zapis provjere vraćanja nije uspio", e);
         }
     }

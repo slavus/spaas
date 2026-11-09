@@ -69,6 +69,20 @@ public final class ComposeFile {
         return c;
     }
 
+    /** Kopija u kojoj svaki kontejner ima {@code restart: <policy>} (npr. {@code "no"} za privremenu kopiju). */
+    public ComposeFile withRestart(String policy) {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            c.service(name).put("restart", policy);
+        }
+        return c;
+    }
+
+    /** Ključ najviše razine postoji (npr. {@code include}). */
+    public boolean hasTopLevel(String key) {
+        return root.containsKey(key);
+    }
+
     public List<String> containers() {
         return new ArrayList<>(services().keySet());
     }

@@ -81,6 +81,8 @@ class VerifyServiceTest {
     int verifyExit = 0;
     String listing = OLDER_TS + "\n" + TS + "\nnije-snimka\n";
     String markerOut = "";
+    String composeLs = "[]";
+    String diskFree = "999999999999";
     String ps = PS;
     Instant now = Instant.parse("2026-11-07T06:00:00Z");
 
@@ -111,7 +113,9 @@ class VerifyServiceTest {
                 .when(c -> c.contains(BackupScript.RESTORE_MARKER), () -> new ExecResult(0, markerOut, ""))
                 .when(c -> c.contains("/backups/alfa/*/"), () -> new ExecResult(0, listing, ""))
                 .when(c -> c.contains("jq -e"), () -> new ExecResult(verifyExit, verifyOut, ""))
-                .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, ps, ""));
+                .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, ps, ""))
+                .when(c -> c.equals(VerifyService.COMPOSE_LS), () -> new ExecResult(0, composeLs, ""))
+                .when(c -> c.contains("df -PB1"), () -> new ExecResult(0, diskFree + "\n", ""));
         seedSnapshot(COMPOSE);
         jobs = new JobService(new Audit() {
             @Override
@@ -254,6 +258,9 @@ class VerifyServiceTest {
         assertNull(spec.hostPort());
         assertNull(spec.expose());
         assertFalse(commands().stream().anyMatch(c -> c.contains("docker network create edge")));
+        for (String c : cf.containers()) {
+            assertEquals("no", cf.restart(c), "kopija se ne pokreće sama nakon restarta noda: " + c);
+        }
     }
 
     // ---- dodatno ----
@@ -309,16 +316,16 @@ class VerifyServiceTest {
         assertTrue(commands().isEmpty(), commands().toString());
         now = SATURDAY_0300.plus(Duration.ofHours(4));
         assertTrue(s.runDue().isEmpty(), "raspored preskače zauzeti servis");
-        assertTrue(commands().isEmpty(), commands().toString());
+        assertTrue(work().isEmpty(), commands().toString());
         busy.release("alfa");
 
         // oznaka vraćanja na nodeu (vraćanje iz drugog procesa ili prije pada kontrolera, mlađa od 12 h)
         markerOut = "RESTORE_RUNNING";
         Job.Snapshot job = verify();
 
-        assertEquals(Job.FAILED, job.status());
+        assertEquals(Job.OK, job.status(), "preskočena provjera nije neuspjeli posao");
         assertTrue(job.log().contains("vraćanje"), job.log());
-        assertFalse(commands().stream().anyMatch(c -> c.contains("docker compose") || c.contains("rm -rf")
+        assertFalse(work().stream().anyMatch(c -> c.contains("docker compose") || c.contains("rm -rf")
                 || c.contains("cp -al")), commands().toString());
         assertTrue(service().attention("alfa").isEmpty(), "preskakanje nije neuspjeh");
         assertEquals(0, verifyRows(), "nije zapisan pokušaj, raspored ponavlja kasnije");
@@ -343,28 +350,8 @@ class VerifyServiceTest {
 
     @Test
     void snapshotComposeThatCannotBeIsolatedIsRefused() {
-        Map<String, String> bad = Map.of(
-                "named volume", COMPOSE.replace("\"./_data/db:/var/lib/postgresql/data\"", "\"pgdata:/var/lib/x\""),
-                "absolute bind", COMPOSE.replace("./_data/web:", "/srv/shared:"),
-                "external network", COMPOSE.replace("  internal: {}", "  internal:\n    external: true"),
-                "named network", COMPOSE.replace("  internal: {}", "  internal:\n    name: prod_internal"),
-                "external volume", COMPOSE + "volumes:\n  v:\n    external: true\n",
-                "host network", COMPOSE.replace("image: postgres:16", "image: postgres:16\n    network_mode: host"),
-                "volumes_from", COMPOSE.replace("image: postgres:16", "image: postgres:16\n    volumes_from: [x]"),
-                "env_file outside", COMPOSE.replace("env_file: [.env]\n    networks: [internal]",
-                        "env_file: [.env, /etc/prod.env]\n    networks: [internal]"));
-        for (var e : bad.entrySet()) {
-            List<String> problems = VerifyService.isolationProblems(ComposeFile.parse(bytes(e.getValue()))
-                    .isolatedCopy());
-            assertFalse(problems.isEmpty(), e.getKey());
-        }
-        assertEquals(List.of(), VerifyService.isolationProblems(ComposeFile.parse(bytes(COMPOSE)).isolatedCopy()));
-        assertEquals(List.of(), VerifyService.isolationProblems(ComposeFile.parse(bytes(COMPOSE.replace(
-                "volumes: [\"./_data/web:/usr/share/nginx/html\"]",
-                "volumes: [\"./_data/web:/usr/share/nginx/html\", \"/etc/localtime:/etc/localtime:ro\"]")))
-                .isolatedCopy()));
-
-        seedSnapshot(bad.get("absolute bind"));
+        // pravila izolacije: VerifyIsolationTest; ovdje da odbijanje dolazi prije podizanja kopije
+        seedSnapshot(COMPOSE.replace("./_data/web:", "/srv/shared:"));
         Job.Snapshot job = verify();
 
         assertEquals(Job.FAILED, job.status());
@@ -385,6 +372,109 @@ class VerifyServiceTest {
         assertEquals(Job.FAILED, job.status());
         assertTrue(job.log().contains("alfa-verify"), job.log());
         assertFalse(commands().stream().anyMatch(c -> c.contains("docker compose")), commands().toString());
+    }
+
+    // ---- fix round 1 ----
+
+    @Test
+    void sweepRemovesLeftoverVerifyCopiesOfRepoServicesOnly() throws Exception {
+        remoteCommit(Map.of(
+                "services/gama-verify/compose.yml", bytes(FILES_ONLY),
+                "services/gama-verify/app.yml", RepoYaml.write(new ServiceSpec("gama-verify", "edge", null, null,
+                        null, null, null, null)),
+                "services/gama/compose.yml", bytes(FILES_ONLY),
+                "services/gama/app.yml", RepoYaml.write(new ServiceSpec("gama", "edge", null, null, null, null, null,
+                        null))));
+        store.fetchAndFastForward();
+        composeLs = "[{\"Name\":\"alfa-verify\",\"Status\":\"running(2)\"},{\"Name\":\"alfa\"},"
+                + "{\"Name\":\"nema-verify\"},{\"Name\":\"gama-verify\"},{\"Name\":\"caddy\"}]";
+
+        assertEquals(List.of("alfa-verify"), service().sweepLeftovers());
+
+        int down = indexOf(c -> c.contains("down -v --remove-orphans") && c.contains("alfa-verify"));
+        int rm = indexOf(c -> c.contains("rm -rf -- " + DIR) && c.contains("rm -rf -- /backups/alfa/.verify-*"));
+        assertTrue(down >= 0 && rm > down, commands().toString());
+        // ni servis iz repoa koji se zove <x>-verify, ni projekt bez servisa u repou, ni original
+        assertFalse(commands().stream().anyMatch(c -> c.contains("gama-verify") || c.contains("nema-verify")
+                || c.contains("--project-name alfa ") || c.contains("/services/gama")), commands().toString());
+    }
+
+    @Test
+    void sweepSkipsVerifyThatIsRunning() throws Exception {
+        java.util.concurrent.CountDownLatch up = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        edge.when(c -> c.equals(VCMD + " up -d"), () -> {
+            up.countDown();
+            try {
+                go.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        composeLs = "[{\"Name\":\"alfa-verify\"}]";
+        VerifyService s = service();
+        String id = s.start("alfa", "ana");
+        assertTrue(up.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            assertEquals(List.of(), s.sweepLeftovers(), "kopija koja se upravo provjerava se ne dira");
+        } finally {
+            go.countDown();
+        }
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, jobs.get(id).orElseThrow().status());
+    }
+
+    @Test
+    void sweepToleratesUnreachableNode() throws Exception {
+        VerifyService s = new VerifyService(store, n -> {
+            throw new IllegalStateException("node nedostupan");
+        }, jobs, null, busy, ds, crypto, age::identity, null, () -> now);
+        assertEquals(List.of(), s.sweepLeftovers());
+    }
+
+    @Test
+    void notEnoughDiskSpaceRefusesBeforeCopy() {
+        diskFree = "1000";
+
+        Job.Snapshot job = verify();
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("slobodnog prostora"), job.log());
+        assertTrue(edge.writes().isEmpty(), "kopija se ne podiže");
+        assertTrue(any("df -PB1"), commands().toString());
+        assertTrue(lastIndexOf(c -> c.contains("rm -rf -- " + DIR)) > indexOf(c -> c.contains("df -PB1")));
+    }
+
+    @Test
+    void attentionIgnoresSkippedRunsAndDisabledVerify() throws Exception {
+        insertVerifyRow("alfa", "2026-11-07T03:40:00Z", "failed");
+        insertVerifyRow("alfa", "2026-11-07T04:00:00Z", "skipped");
+        BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds), jobs,
+                () -> now);
+        assertTrue(status.attention("alfa").stream().anyMatch(a -> a.startsWith("provjera vraćanja")),
+                "preskakanje ne skriva neuspjeh");
+
+        remoteCommit(Map.of("services/alfa/app.yml", RepoYaml.write(new ServiceSpec("alfa", "edge", null,
+                "alfa.test.local", new ServiceSpec.Expose("web", 80), null, backup("off"), null))));
+        store.fetchAndFastForward();
+        assertFalse(status.attention("alfa").stream().anyMatch(a -> a.startsWith("provjera vraćanja")),
+                "isključena provjera nije pažnja");
+    }
+
+    @Test
+    void failedOutcomeRecordDoesNotRepeatVerifyAllSaturday() throws Exception {
+        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
+            st.execute("DROP TABLE backup_verify");
+        }
+        VerifyService s = service();
+        now = VerifyService.dueAt("alfa", SATURDAY_0300).plusSeconds(60);
+
+        assertEquals(List.of("alfa"), s.runDue());
+        int after = work().size();
+        now = now.plus(Duration.ofMinutes(5));
+        assertEquals(List.of(), s.runDue(), "pokušaj zapamćen u memoriji");
+        assertEquals(after, work().size());
     }
 
     // ---- raspored ----
@@ -439,15 +529,16 @@ class VerifyServiceTest {
 
         now = SATURDAY_0300; // prije 03:30
         assertEquals(List.of(), s.runDue());
-        assertTrue(commands().isEmpty());
+        assertTrue(work().isEmpty(), commands().toString());
+        assertTrue(any("docker compose ls --all --format json"), "svaki tick čisti zaostale kopije");
 
         now = VerifyService.dueAt("alfa", SATURDAY_0300).plusSeconds(60);
         assertEquals(List.of("alfa"), s.runDue(), "samo servis s bazom; beta nema bazu, gama je isključen");
         assertTrue(any(VCMD + " up -d"));
-        int after = commands().size();
+        int after = work().size();
         now = now.plus(Duration.ofMinutes(5));
         assertEquals(List.of(), s.runDue(), "jednom po suboti");
-        assertEquals(after, commands().size());
+        assertEquals(after, work().size());
     }
 
     // ---- pomoćno ----
@@ -465,6 +556,17 @@ class VerifyServiceTest {
                 PreparedStatement ps = c.prepareStatement("INSERT INTO backup_snapshot(service, ts, status,"
                         + " location, verified) VALUES ('alfa', ?, 'ok', 'local', 0)")) {
             ps.setString(1, ts);
+            ps.executeUpdate();
+        }
+    }
+
+    private void insertVerifyRow(String svc, String ts, String status) throws Exception {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("INSERT INTO backup_verify(service, ts, status, output)"
+                        + " VALUES (?, ?, ?, 'zdravlje nije prošlo')")) {
+            ps.setString(1, svc);
+            ps.setString(2, ts);
+            ps.setString(3, status);
             ps.executeUpdate();
         }
     }
@@ -490,6 +592,11 @@ class VerifyServiceTest {
 
     private List<String> commands() {
         return edge.commands();
+    }
+
+    /** Naredbe bez popisa compose projekata (čišćenje zaostalih kopija na svakom ticku rasporeda). */
+    private List<String> work() {
+        return commands().stream().filter(c -> !c.equals(VerifyService.COMPOSE_LS)).toList();
     }
 
     private int indexOf(Predicate<String> p) {

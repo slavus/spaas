@@ -43,6 +43,8 @@ public class ChangeService {
 
     static final String AUDIT_ACTION = "servis spremljen";
     static final String AUDIT_DISCARDED = "lokalni commit odbačen";
+    /** Sufiks projekta kopije tjedne provjere vraćanja ({@code backup.VerifyService}): {@code <svc>-verify}. */
+    static final String VERIFY_SUFFIX = "-verify";
     private static final Logger LOG = Logger.getLogger(ChangeService.class);
 
     private final GitStore git;
@@ -133,6 +135,12 @@ public class ChangeService {
         if (r.create() && git.read(RepoPaths.appYml(svc)).isPresent()) {
             throw new ValidationException(List.of(new Violation("SERVICE_EXISTS", null,
                     "Servis već postoji: " + svc + ". Uredi ga na njegovoj stranici ili odaberi drugo ime.")));
+        }
+        if (r.create() && svc.endsWith(VERIFY_SUFFIX)
+                && state.services().containsKey(svc.substring(0, svc.length() - VERIFY_SUFFIX.length()))) {
+            throw new ValidationException(List.of(new Violation("SERVICE_NAME_RESERVED", null,
+                    "Ime " + svc + " rezervirano je za kopiju tjedne provjere vraćanja servisa "
+                            + svc.substring(0, svc.length() - VERIFY_SUFFIX.length()) + ". Odaberi drugo ime.")));
         }
         ServiceSpec spec = r.spec();
         ServiceSpec existing = state.services().get(svc);

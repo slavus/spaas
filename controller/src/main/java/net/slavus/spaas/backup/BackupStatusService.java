@@ -169,7 +169,7 @@ public class BackupStatusService {
             out.add("instalacija backupa nije uspjela: " + installError);
         }
         out.addAll(ResticMaintenance.attention(ds, svc));
-        out.addAll(VerifyService.attention(ds, svc));
+        out.addAll(VerifyService.attention(ds, svc, s -> VerifyService.enabledInRepo(git, s)));
         return out;
     }
 

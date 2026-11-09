@@ -284,7 +284,7 @@ class BackupResourceTest {
             jobStatus = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
             Thread.sleep(50);
         }
-        assertEquals("failed", jobStatus);
+        assertEquals("ok", jobStatus, "preskočena provjera (nema snimke) nije neuspjeli posao");
         api().get("/api/jobs/" + jobId).then().statusCode(200)
                 .body("title", equalTo("Provjera vraćanja servisa bk-ver"))
                 .body("log", containsString("nema potpunu lokalnu snimku"));
