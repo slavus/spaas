@@ -41,6 +41,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
 import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.ComposeSecrets;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -242,19 +243,26 @@ public class DriftService {
             String user) {
         ServiceSpec.Adoption a = spec.adoption();
         Map<String, byte[]> writes = new LinkedHashMap<>();
+        Set<String> deletes = new java.util.HashSet<>();
+        List<String> recipients = Recipients.read(git);
         Optional<byte[]> env;
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             for (String f : a.composeFiles()) {
-                writes.put(RepoPaths.adoptedFile(svc, f), require(ex, a.sourceDir() + "/" + f));
+                byte[] content = require(ex, a.sourceDir() + "/" + f);
+                // doslovne tajne nikad u git kao tekst: takva datoteka ide šifrirana, a druga inačica nestaje
+                boolean secret = !ComposeSecrets.literalSecretKeys(content).isEmpty();
+                String keep = secret ? RepoPaths.adoptedFileAge(svc, f) : RepoPaths.adoptedFile(svc, f);
+                String drop = secret ? RepoPaths.adoptedFile(svc, f) : RepoPaths.adoptedFileAge(svc, f);
+                writes.put(keep, secret ? crypto.encrypt(content, recipients) : content);
+                if (git.read(drop).isPresent()) deletes.add(drop);
             }
             env = ex.read(a.sourceDir() + "/.env");
         }
-        Set<String> deletes = Set.of();
         if (env.isPresent()) {
             byte[] plain = EnvFile.parseLenient(env.get()).env().serialize();
-            writes.put(RepoPaths.adoptedEnvAge(svc), crypto.encrypt(plain, Recipients.read(git)));
+            writes.put(RepoPaths.adoptedEnvAge(svc), crypto.encrypt(plain, recipients));
         } else if (git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
-            deletes = Set.of(RepoPaths.adoptedEnvAge(svc));
+            deletes.add(RepoPaths.adoptedEnvAge(svc));
         }
         CommitPush.run(git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
         delete(svc);
@@ -269,7 +277,7 @@ public class DriftService {
         ServiceSpec.Adoption a = spec.adoption();
         Map<String, byte[]> files = new LinkedHashMap<>();
         for (String f : a.composeFiles()) {
-            byte[] content = state.adoptedFile(svc, f);
+            byte[] content = state.adoptedSource(svc, f, crypto, identity.get());
             if (content == null) {
                 throw new IllegalStateException("U repou nedostaje " + RepoPaths.adoptedFile(svc, f));
             }

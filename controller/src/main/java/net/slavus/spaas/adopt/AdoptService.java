@@ -24,6 +24,7 @@ import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
+import net.slavus.spaas.secrets.ComposeSecrets;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 
@@ -53,7 +54,10 @@ public class AdoptService {
         this.crypto = crypto;
     }
 
-    /** @param notes ključevi iz .env-a koji se nisu mogli prenijeti (samo imena, nikad vrijednosti) */
+    /**
+     * @param notes ključevi iz .env-a koji se nisu mogli prenijeti i izvorne datoteke spremljene šifrirano zbog
+     *     doslovnih tajni (samo imena, nikad vrijednosti)
+     */
     public record ImportResult(String commit, List<String> notes) {}
 
     /**
@@ -112,7 +116,16 @@ public class AdoptService {
                         List.copyOf(relNames), List.of()));
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.appYml(svc), RepoYaml.write(spec));
-        sources.forEach((rel, content) -> writes.put(RepoPaths.adoptedFile(svc, rel), content));
+        List<String> recipients = Recipients.read(git);
+        sources.forEach((rel, content) -> {
+            Set<String> secrets = ComposeSecrets.literalSecretKeys(content);
+            if (secrets.isEmpty()) {
+                writes.put(RepoPaths.adoptedFile(svc, rel), content);
+            } else {
+                writes.put(RepoPaths.adoptedFileAge(svc, rel), crypto.encrypt(content, recipients));
+                notes.add(secretNote(rel, secrets));
+            }
+        });
         if (envCipher != null) {
             writes.put(RepoPaths.adoptedEnvAge(svc), envCipher);
         }
@@ -128,6 +141,12 @@ public class AdoptService {
             return c;
         });
         return new ImportResult(commit, List.copyOf(notes));
+    }
+
+    /** Napomena o šifriranoj izvornoj datoteci; samo imena ključeva, nikad vrijednosti. */
+    public static String secretNote(String rel, Set<String> keys) {
+        return "Datoteka " + rel + " sadrži doslovne tajne (" + String.join(", ", keys) + ") pa je u gitu"
+                + " šifrirana (source/" + rel + ".age).";
     }
 
     /** Malim slovima, '_' i '.' u '-', izbaci nedopuštene znakove i obreži '-' s rubova. */

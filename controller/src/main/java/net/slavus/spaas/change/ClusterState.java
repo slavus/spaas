@@ -95,9 +95,13 @@ public final class ClusterState {
             if (spec != null && spec.adoption() != null) {
                 List<String> names = new java.util.ArrayList<>(
                         spec.adoption().composeFiles() == null ? List.of() : spec.adoption().composeFiles());
-                names.add(".env.age");
+                List<String> paths = new java.util.ArrayList<>();
                 for (String name : names) {
-                    String path = RepoPaths.adoptedFile(svc, name);
+                    paths.add(RepoPaths.adoptedFile(svc, name));
+                    paths.add(RepoPaths.adoptedFileAge(svc, name));
+                }
+                paths.add(RepoPaths.adoptedEnvAge(svc));
+                for (String path : paths) {
                     git.read(path).ifPresent(b -> adoptedFiles.put(path, b));
                 }
             }
@@ -176,10 +180,24 @@ public final class ClusterState {
         return EnvFile.parse(crypto.decrypt(cipher, identity));
     }
 
-    /** Kopija izvorne compose datoteke preuzetog servisa ({@code services/<svc>/source/<name>}) ili null. */
+    /**
+     * Kopija izvorne compose datoteke preuzetog servisa kao tekst u gitu ({@code services/<svc>/source/<name>}) ili
+     * null (nema je ili je šifrirana, vidi {@link #adoptedSource}).
+     */
     public byte[] adoptedFile(String svc, String name) {
         byte[] b = adoptedFiles.get(RepoPaths.adoptedFile(svc, name));
         return b == null ? null : b.clone();
+    }
+
+    /** Izvorna compose datoteka sadrži doslovne tajne pa je u gitu samo šifrirana ({@code <name>.age}). */
+    public boolean adoptedSourceEncrypted(String svc, String name) {
+        return adoptedFiles.containsKey(RepoPaths.adoptedFileAge(svc, name));
+    }
+
+    /** Sadržaj izvorne compose datoteke, dešifriran ako je u gitu šifriran; null ako je nema. */
+    public byte[] adoptedSource(String svc, String name, AgeCrypto crypto, String identity) {
+        byte[] cipher = adoptedFiles.get(RepoPaths.adoptedFileAge(svc, name));
+        return cipher != null ? crypto.decrypt(cipher, identity) : adoptedFile(svc, name);
     }
 
     /** Dešifrirani izvorni .env preuzetog servisa (tolerantno parsiran); prazno ako u repou nema .env.age. */

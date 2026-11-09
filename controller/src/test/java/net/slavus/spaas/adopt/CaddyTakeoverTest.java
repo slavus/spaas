@@ -190,6 +190,48 @@ class CaddyTakeoverTest {
     }
 
     @Test
+    void literalSecretInOldCaddyfileIsRefused() {
+        String withToken = OLD_CADDYFILE.replace("https://b.example.com:8443 {\n",
+                "https://b.example.com:8443 {\n\ttls {\n\t\tdns cloudflare abcdef123456\n\t}\n");
+        node.write("/opt/old/conf/Caddyfile", withToken.getBytes(StandardCharsets.UTF_8), "0644");
+        node.events().clear();
+        int line = withToken.lines().toList().indexOf("\t\tdns cloudflare abcdef123456") + 1;
+
+        ValidationException e = assertThrows(ValidationException.class, () -> takeover().plan(report()));
+
+        assertEquals("SECRET_IN_CADDYFILE", e.violations().get(0).code());
+        String msg = e.violations().get(0).message();
+        assertTrue(msg.contains("/opt/old/conf/Caddyfile:" + line), msg);
+        assertTrue(msg.contains("{env.") && msg.contains(".env"), msg);
+        assertFalse(msg.contains("abcdef123456"), "poruka ne smije sadržavati vrijednost: " + msg);
+        assertTrue(node.writes().isEmpty(), "plan ništa ne zapisuje");
+    }
+
+    @Test
+    void literalSecretInImportedFileIsRefused() {
+        node.write("/opt/old/conf/extra.caddy", "header X-Extra 1\napi_token supersecret1\n"
+                .getBytes(StandardCharsets.UTF_8), "0644");
+
+        ValidationException e = assertThrows(ValidationException.class, () -> takeover().plan(report()));
+
+        assertEquals("SECRET_IN_CADDYFILE", e.violations().get(0).code());
+        assertTrue(e.violations().get(0).message().contains("/opt/old/conf/extra.caddy:2"),
+                e.violations().get(0).message());
+        assertFalse(e.violations().get(0).message().contains("supersecret1"));
+    }
+
+    @Test
+    void envPlaceholdersAndKeyTypeAreNotSecrets() {
+        String ok = OLD_CADDYFILE.replace("\temail old@example.com\n",
+                "\temail old@example.com\n\tkey_type ed25519\n\tacme_dns cloudflare {env.CF_API_TOKEN}\n");
+        node.write("/opt/old/conf/Caddyfile", ok.getBytes(StandardCharsets.UTF_8), "0644");
+
+        CaddyTakeover.TakeoverPlan p = takeover().plan(report());
+
+        assertEquals("old-proxy-1", p.old().container());
+    }
+
+    @Test
     void planRequiresOldCaddyWithKnownConfig() {
         DiscoveryReport r = report();
         DiscoveryReport none = new DiscoveryReport(r.os(), r.dockerVersion(), r.projects(), r.standalone(),

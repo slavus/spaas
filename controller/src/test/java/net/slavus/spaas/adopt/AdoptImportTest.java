@@ -180,6 +180,43 @@ class AdoptImportTest {
     }
 
     @Test
+    void composeWithLiteralSecretsIsStoredEncrypted() {
+        byte[] secret = """
+                x-common: &common
+                  environment:
+                    API_TOKEN: abcdef123
+                services:
+                  web:
+                    <<: *common
+                    image: alpine
+                    environment:
+                      - DB_PASSWORD=hunter22
+                      - SHORT_KEY=abc
+                      - PG_PASSWORD=${PG_PASS}
+                """.getBytes(StandardCharsets.UTF_8);
+        node.files.put("/apps/my_app/compose.yml", secret);
+
+        AdoptService.ImportResult r = service().importProject("edge", "My_App", null, "ana");
+
+        JGitStore remote = remote();
+        assertTrue(remote.read("services/my-app/source/compose.yml").isEmpty(), "bez tajni u gitu kao tekst");
+        byte[] cipher = remote.read("services/my-app/source/compose.yml.age").orElseThrow();
+        assertFalse(new String(cipher, StandardCharsets.ISO_8859_1).contains("hunter22"));
+        assertArrayEquals(secret, new JaggedAgeCrypto().decrypt(cipher, age.identity()));
+        // datoteka bez tajni ostaje čitljiva
+        assertArrayEquals(OVERRIDE, remote.read("services/my-app/source/compose.override.yml").orElseThrow());
+        assertTrue(remote.read("services/my-app/source/compose.override.yml.age").isEmpty());
+        String notes = String.join("\n", r.notes());
+        assertTrue(notes.contains("compose.yml") && notes.contains("API_TOKEN") && notes.contains("DB_PASSWORD"),
+                notes);
+        assertFalse(notes.contains("SHORT_KEY") || notes.contains("PG_PASSWORD"), notes);
+        assertFalse(notes.contains("hunter22") || notes.contains("abcdef123"), notes);
+        // stanje iz repoa vraća dešifrirani sadržaj
+        assertArrayEquals(secret, net.slavus.spaas.change.ClusterState.load(remote)
+                .adoptedSource("my-app", "compose.yml", new JaggedAgeCrypto(), age.identity()));
+    }
+
+    @Test
     void missingEnvIsFine() {
         AdoptService.ImportResult r = service().importProject("edge", "My_App", null, "ana");
 

@@ -33,6 +33,7 @@ import net.slavus.spaas.secrets.EnvFile;
 public final class DriftDetector {
 
     static final String MISSING = "datoteka nedostaje na nodeu";
+    static final String ENCRYPTED_DIFFERS = "datoteka se razlikuje; sadrži tajne pa se razlika ne prikazuje";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     private DriftDetector() {}
@@ -118,9 +119,11 @@ public final class DriftDetector {
             Map<String, String> actual = parseSums(nx.exec("sha256sum " + args, TIMEOUT).stdout());
             for (String f : files) {
                 String path = dir + "/" + f;
-                byte[] expected = s.adoptedFile(svc, f);
+                byte[] expected = s.adoptedSource(svc, f, age, identity);
                 if (differs(actual, path, expected)) {
-                    section(out, f, textDiff(nx, path, f, expected));
+                    // datoteka s tajnama: razlika bi otkrila vrijednosti (drift se sprema i prikazuje)
+                    section(out, f, !s.adoptedSourceEncrypted(svc, f) ? textDiff(nx, path, f, expected)
+                            : (actual.containsKey(path) ? ENCRYPTED_DIFFERS : MISSING) + "\n");
                 }
             }
         }

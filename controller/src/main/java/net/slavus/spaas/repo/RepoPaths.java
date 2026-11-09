@@ -36,6 +36,11 @@ public final class RepoPaths {
         return serviceDir(svc) + "/source/" + fileName;
     }
 
+    /** Šifrirana kopija izvorne compose datoteke koja sadrži doslovne tajne. */
+    public static String adoptedFileAge(String svc, String fileName) {
+        return adoptedFile(svc, fileName + ".age");
+    }
+
     public static String adoptedEnvAge(String svc) {
         return adoptedFile(svc, ".env.age");
     }

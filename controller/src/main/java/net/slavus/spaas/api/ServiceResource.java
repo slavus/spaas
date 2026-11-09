@@ -135,7 +135,11 @@ public class ServiceResource {
         if (spec.adoption() != null && spec.adoption().composeFiles() != null) {
             for (String f : spec.adoption().composeFiles()) {
                 byte[] b = state.adoptedFile(name, f);
-                if (b != null) {
+                if (state.adoptedSourceEncrypted(name, f)) {
+                    // tajne se ne vraćaju kroz API, kao ni vrijednosti tajni iz .env-a
+                    sources.put(f, "# Datoteka sadrži doslovne tajne i u gitu je šifrirana (source/" + f
+                            + ".age); sadržaj se ne prikazuje.\n");
+                } else if (b != null) {
                     sources.put(f, new String(b, StandardCharsets.UTF_8));
                 }
             }

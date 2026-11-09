@@ -463,6 +463,70 @@ class DriftDetectorTest {
         assertEquals(List.of(), demoDrifts());
     }
 
+    static final String DEMO_SECRET = DEMO_BASE.replace("restart: always",
+            "restart: always\n    environment: [DB_PASSWORD=hunter22]");
+
+    /** Kao {@link #commitAdoptedDemo}, ali docker-compose.yml ima doslovnu tajnu i u gitu je šifriran. */
+    private void commitEncryptedDemo() throws Exception {
+        remoteCommit(Map.of(
+                "services/demo/app.yml", RepoYaml.write(new ServiceSpec("demo", "edge", null, null, null, null,
+                        null, null, new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/demo",
+                                "demo", List.of("docker-compose.yml", "prod/override.yml"), List.of()))),
+                "services/demo/source/docker-compose.yml.age",
+                crypto.encrypt(utf8(DEMO_SECRET), List.of(age.recipient())),
+                "services/demo/source/prod/override.yml", utf8(DEMO_PROD)));
+        store.fetchAndFastForward();
+    }
+
+    @Test
+    void encryptedSourceIsComparedDecryptedAndDiffHidesContent() throws Exception {
+        commitEncryptedDemo();
+        adoptedNode(DEMO_SECRET, DEMO_PROD, null);
+
+        assertEquals(List.of(), demoDrifts(), "isti dešifrirani sadržaj: nema drifta");
+
+        adoptedNode(DEMO_SECRET.replace("demo:1", "demo:2"), DEMO_PROD, null);
+        String diff = demoDrifts().get(0).diff();
+
+        assertTrue(diff.contains("=== docker-compose.yml ==="), diff);
+        assertFalse(diff.contains("hunter22") || diff.contains("demo:2"), "sadržaj s tajnama se ne prikazuje: " + diff);
+    }
+
+    @Test
+    void encryptedSourceOverwriteWritesDecryptedFile() throws Exception {
+        commitEncryptedDemo();
+        adoptedNode(DEMO_BASE, DEMO_PROD, null);
+
+        service().overwrite("demo", "ana");
+
+        assertArrayEquals(utf8(DEMO_SECRET), node.read(SRC + "docker-compose.yml").orElseThrow());
+    }
+
+    @Test
+    void acceptEncryptsSourceWithSecretAndDropsPlainCopy() throws Exception {
+        commitAdoptedDemo(false);
+        adoptedNode(DEMO_SECRET, DEMO_PROD, null);
+        DriftService svc = service();
+        assertEquals(1, svc.check().size());
+
+        svc.accept("demo", "ana");
+
+        JGitStore remote = remote();
+        assertTrue(remote.read("services/demo/source/docker-compose.yml").isEmpty());
+        assertArrayEquals(utf8(DEMO_SECRET), crypto.decrypt(
+                remote.read("services/demo/source/docker-compose.yml.age").orElseThrow(), age.identity()));
+        assertArrayEquals(utf8(DEMO_PROD), remote.read("services/demo/source/prod/override.yml").orElseThrow());
+        assertEquals(List.of(), demoDrifts());
+
+        // tajna uklonjena na nodeu: datoteka se vraća kao tekst, šifrirana kopija nestaje
+        adoptedNode(DEMO_BASE, DEMO_PROD, null);
+        svc.check();
+        svc.accept("demo", "ana");
+        remote = remote();
+        assertArrayEquals(utf8(DEMO_BASE), remote.read("services/demo/source/docker-compose.yml").orElseThrow());
+        assertTrue(remote.read("services/demo/source/docker-compose.yml.age").isEmpty());
+    }
+
     @Test
     void acceptRejectsNodeFilesThatViolateRulesAndCommitsNothing() {
         String bad = COMPOSE.replace("restart: unless-stopped", "restart: always");

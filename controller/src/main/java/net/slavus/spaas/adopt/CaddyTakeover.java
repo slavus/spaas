@@ -53,6 +53,8 @@ public class CaddyTakeover {
     /** Opcije koje spaas sam generira u globalnom bloku; stare vrijednosti se ne prenose ni kao komentar. */
     private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
     private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
+    private static final Set<String> SECRET_DIRECTIVES = Set.of("token", "password", "secret", "key");
+    private static final List<String> SECRET_SUFFIXES = List.of("_token", "_password", "_secret", "_key");
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Duration UP_TIMEOUT = Duration.ofMinutes(5);
     private static final DateTimeFormatter STAMP =
@@ -203,6 +205,13 @@ public class CaddyTakeover {
                         warnings.add("Uvezena datoteka " + oldDir + "/" + rel + " ne postoji na nodeu");
                     }
                 }
+            }
+            // stari Caddyfile i uvezene datoteke idu u git: doslovne tajne se odbijaju prije bilo čega
+            List<Violation> secrets = new ArrayList<>(literalSecrets(file, new String(bytes, StandardCharsets.UTF_8)));
+            importFiles.forEach((rel, content) -> secrets.addAll(
+                    literalSecrets(oldDir + "/" + rel, new String(content, StandardCharsets.UTF_8))));
+            if (!secrets.isEmpty()) {
+                throw new ValidationException(secrets);
             }
         }
         if (old.project() == null) {
@@ -655,6 +664,41 @@ public class CaddyTakeover {
             }
         }
         return null;
+    }
+
+    /**
+     * Doslovne tajne u Caddy konfiguraciji: argumenti {@code dns}/{@code acme_dns} iza imena providera i argumenti
+     * direktiva {@code token}, {@code password}, {@code secret}, {@code key} (i {@code *_token}, {@code *_key}, ...)
+     * koji nisu placeholder ({@code {env.X}}, {@code {$X}}), barem 6 znakova. Poruka imenuje datoteku i liniju,
+     * nikad vrijednost.
+     */
+    static List<Violation> literalSecrets(String file, String text) {
+        List<Violation> out = new ArrayList<>();
+        List<String> lines = Caddyfile.splitLines(text);
+        for (int i = 0; i < lines.size(); i++) {
+            List<String> t = Caddyfile.tokens(lines.get(i));
+            if (t.isEmpty()) continue;
+            String name = t.get(0).toLowerCase(Locale.ROOT);
+            int from;
+            if (name.equals("dns") || name.equals("acme_dns")) {
+                from = 2;
+            } else if (SECRET_DIRECTIVES.contains(name) || SECRET_SUFFIXES.stream().anyMatch(name::endsWith)) {
+                from = 1;
+            } else {
+                continue;
+            }
+            for (int j = from; j < t.size(); j++) {
+                String arg = Caddyfile.unquote(t.get(j));
+                if (arg.equals("{") || (arg.startsWith("{") && arg.endsWith("}"))) continue;
+                if (arg.length() >= 6) {
+                    out.add(new Violation("SECRET_IN_CADDYFILE", null, "Doslovna tajna u " + file + ":" + (i + 1)
+                            + " (" + t.get(0) + "); zamijeni je placeholderom {env.IME} i upiši vrijednost u .env"
+                            + " spaas Caddyja, pa ponovno pokreni preuzimanje"));
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /** Import linije s apsolutnom putanjom unutar starog direktorija postaju relativne (datoteke idu u conf/). */
