@@ -1,0 +1,78 @@
+package net.slavus.spaas.provision;
+
+import static net.slavus.spaas.provision.NodesFixture.exit;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import net.slavus.spaas.wg.WireguardService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class NodeAttentionTest {
+
+    @TempDir Path tmp;
+    NodesFixture f;
+    ProfileDriftService drift;
+    NodeAttention attention;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        f = new NodesFixture(tmp);
+        f.commitScripts("n1", "n2");
+        drift = new ProfileDriftService(f.store, f.executors, f.jobs, f.audit, f.ds, f.ops, () -> NodesFixture.KEY);
+        WireguardService wg = new WireguardService(f.store, f.executors, f.audit);
+        long now = Instant.now().getEpochSecond();
+        // n1: zadnji handshake prije 10 min; n2: prije 20 s
+        f.node("edge").when("wg show wg0 latest-handshakes", NodesFixture.ok(NodesFixture.N1_PUB + "\t" + (now - 600)
+                + "\n" + NodesFixture.N2_PUB + "\t" + (now - 20) + "\n"));
+        // Task 9 daje stanje ažuriranja OS-a kroz OsUpdateHints
+        OsUpdateHints hints = node -> node.equals("n2") ? Optional.of(new OsUpdateHints.Hint(3, true))
+                : node.equals("n1") ? Optional.of(new OsUpdateHints.Hint(0, false)) : Optional.empty();
+        attention = new NodeAttention(f.store, drift, wg, List.of(hints));
+    }
+
+    static List<String> kinds(List<NodeAttention.Issue> issues) {
+        return issues.stream().map(NodeAttention.Issue::kind).toList();
+    }
+
+    @Test
+    void attentionForStaleHandshakeUpdatesAndReboot() {
+        Map<String, List<NodeAttention.Issue>> all = attention.all();
+
+        assertEquals(List.of("wg-handshake"), kinds(all.get("n1")));
+        assertTrue(all.get("n1").get(0).message().contains("10 min"), all.get("n1").get(0).message());
+        assertEquals(List.of("security-updates", "reboot-required"), kinds(all.get("n2")));
+        assertTrue(all.get("n2").get(0).message().contains("3"), all.get("n2").get(0).message());
+        // edge nema handshake sam sa sobom
+        assertEquals(List.of(), all.get("edge"));
+        assertEquals(kinds(all.get("n2")), kinds(attention.issues("n2")));
+    }
+
+    @Test
+    void profileDriftIsAttention() {
+        f.node("n1").seed(ProfileDriftService.SHA_FILE, (NodesFixture.sha256(f.repo("bootstrap/n1.sh")) + "\n")
+                .getBytes(StandardCharsets.UTF_8));
+        f.node("n1").when("--check", exit(3, "{\"step\":\"sysctl\",\"item\":\"vm.swappiness\",\"want\":\"10\","
+                + "\"have\":\"60\"}\n"));
+        drift.check("n1");
+
+        List<String> n1 = kinds(attention.issues("n1"));
+
+        assertTrue(n1.contains("profile-drift"), n1.toString());
+    }
+
+    @Test
+    void unreachableEdgeReportedNotThrown() {
+        f.unreachable.add("edge");
+        List<NodeAttention.Issue> n1 = attention.issues("n1");
+        assertEquals(List.of("wg-handshake"), kinds(n1));
+        assertTrue(n1.get(0).message().contains("nije provjeren"), n1.get(0).message());
+    }
+}

@@ -1,19 +1,22 @@
 package net.slavus.spaas.adopt;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 import net.slavus.spaas.provision.BootstrapRenderer;
 
 /**
  * Blok spaas u {@code /root/.ssh/authorized_keys} preuzetog servera, u istom obliku kao korak KEYS skripte
  * ({@link BootstrapRenderer#authorizedKeysBlock}). Tuđe linije se nikad ne brišu: ni pri dodavanju ni pri povratku.
  */
-final class AuthorizedKeysBlock {
+public final class AuthorizedKeysBlock {
 
-    static final String PATH = "/root/.ssh/authorized_keys";
+    public static final String PATH = "/root/.ssh/authorized_keys";
 
     /** Novi sadržaj; {@code kept}: retci starog bloka spaas koji nisu ključevi klastera (premješteni ispred bloka). */
-    record Merge(String content, List<String> kept) {}
+    public record Merge(String content, List<String> kept) {}
 
     private AuthorizedKeysBlock() {}
 
@@ -21,7 +24,17 @@ final class AuthorizedKeysBlock {
      * Bez bloka se blok dodaje na kraj, a postojeći se zamjenjuje na mjestu. Retci starog bloka koji nisu među
      * {@code keys} premještaju se odmah ispred bloka. Neispravan blok (nezatvoren, ponovljen, obrnut) baca iznimku.
      */
-    static Merge merge(String current, List<String> keys) {
+    public static Merge merge(String current, List<String> keys) {
+        return merge(current, keys, List.of());
+    }
+
+    /**
+     * Kao {@link #merge(String, List)}, ali retci starog bloka koji su ključevi iz {@code dropped} (uklonjeni ili
+     * zamijenjeni ključevi klastera; uspoređuje se tip i ključ, bez komentara) se brišu umjesto da se premjeste. Retci
+     * izvan bloka se nikad ne diraju, ni kad su jednaki uklonjenom ključu.
+     */
+    public static Merge merge(String current, List<String> keys, Collection<String> dropped) {
+        Set<String> gone = dropped.stream().map(AuthorizedKeysBlock::identity).collect(Collectors.toSet());
         String block = BootstrapRenderer.authorizedKeysBlock(keys);
         if (current == null || current.isEmpty()) return new Merge(block, List.of());
         List<String> lines = current.lines().toList();
@@ -31,7 +44,9 @@ final class AuthorizedKeysBlock {
         }
         List<String> kept = new ArrayList<>();
         for (String l : lines.subList(b[0] + 1, b[1])) {
-            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip())) kept.add(l);
+            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip()) && !gone.contains(identity(l))) {
+                kept.add(l);
+            }
         }
         StringBuilder s = new StringBuilder();
         for (String l : lines.subList(0, b[0])) s.append(l).append('\n');
@@ -46,7 +61,7 @@ final class AuthorizedKeysBlock {
      * izvorno nije bilo), a retci {@code kept} koje je {@link #merge} premjestio ispred bloka vraćaju se u njega.
      * Sve ostale linije (i ključevi dodani nakon koraka) ostaju. Bez bloka u {@code current} ne mijenja ništa.
      */
-    static String revert(String current, String original, List<String> kept) {
+    public static String revert(String current, String original, List<String> kept) {
         List<String> lines = current.lines().toList();
         int[] b = bounds(lines);
         if (b == null) return current;
@@ -67,6 +82,12 @@ final class AuthorizedKeysBlock {
         for (String l : originalBlock) s.append(l).append('\n');
         for (String l : lines.subList(b[1] + 1, lines.size())) s.append(l).append('\n');
         return s.toString();
+    }
+
+    /** Tip i ključ retka, bez komentara. */
+    private static String identity(String line) {
+        String[] t = line.strip().split("\\s+");
+        return t.length < 2 ? line.strip() : t[0] + " " + t[1];
     }
 
     /** Retci početne i završne oznake; null bez bloka; neispravan blok baca iznimku. */

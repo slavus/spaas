@@ -84,6 +84,7 @@ Cilj: sve što mockup pokazuje na ekranima servisa, osim nadogradnji i premješt
 1. **RBAC jezgra** (spec 15):
    - prava, uloge, opsezi i `cluster/rbac.yml`
    - provjera na svakom endpointu, uključujući backup i vraćanje (ostatak plana 3)
+   - samo admin (ostatak plana 4, Task 8; profil je root kod na svakom nodeu): `PUT/DELETE /api/profiles/{ime}`, `PUT /api/nodes/{n}/profiles`, `POST /api/nodes/{n}/profile/apply`, `PUT/DELETE /api/cluster/ssh-keys/{ime}` i `POST /api/nodes/{n}/fail2ban/unban`; zasad svaki prijavljeni korisnik uz zapis u audit
 2. **GUI prema pravima** (#6, #32, #40, #99): skrivena navigacija i gumbi, polja samo za čitanje, napomene „nemaš pravo“, filtrirana povijest i topologija.
 3. **Postavke → Korisnici** (#111):
    - tablica: izvor, LDAP grupe, efektivne uloge, MFA, zadnja prijava

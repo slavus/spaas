@@ -14,7 +14,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.Consumer;
@@ -31,6 +30,7 @@ import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.provision.BootstrapRenderer;
 import net.slavus.spaas.provision.BootstrapStep;
+import net.slavus.spaas.provision.ClusterKeys;
 import net.slavus.spaas.provision.Distro;
 import net.slavus.spaas.provision.Profile;
 import net.slavus.spaas.provision.ProfileStore;
@@ -56,7 +56,6 @@ final class HardeningSteps {
     static final String JAIL_D = "/etc/fail2ban/jail.d";
     static final String DAEMON_JSON = "/etc/docker/daemon.json";
     static final String FIREWALLD_CONF = "/etc/firewalld/firewalld.conf";
-    static final String CLUSTER_KEYS_DIR = "cluster/ssh-keys";
     static final List<String> FIREWALL_FILES = List.of("/etc/nftables.d/spaas.nft",
             "/etc/systemd/system/spaas-firewall.service", "/etc/spaas/firewall.sha256");
     static final List<String> FIREWALLD_FILES = List.of(FIREWALLD_CONF, "/etc/firewalld/zones/spaas.xml",
@@ -193,24 +192,9 @@ final class HardeningSteps {
                         + "bloka"), data);
     }
 
-    /** Ključ spaas-control i ispravni ključevi iz {@code cluster/ssh-keys/*.pub} (Task 8 ih održava). */
+    /** Ključ spaas-control i ispravni ključevi iz {@code cluster/ssh-keys/*.pub} ({@link ClusterKeys}). */
     List<String> clusterKeys() {
-        List<String> keys = new ArrayList<>();
-        keys.add(controlKey.get());
-        RepoLock.run(() -> {
-            for (String f : git.list(CLUSTER_KEYS_DIR)) {
-                if (!f.endsWith(".pub")) continue;
-                Optional<byte[]> b = git.read(CLUSTER_KEYS_DIR + "/" + f);
-                if (b.isEmpty()) continue;
-                String k = new String(b.get(), StandardCharsets.UTF_8).strip();
-                if (!BootstrapRenderer.isAuthorizedKey(k)) {
-                    LOG.warnf("Neispravan javni ključ u %s/%s; preskače se", CLUSTER_KEYS_DIR, f);
-                } else if (!keys.contains(k)) {
-                    keys.add(k);
-                }
-            }
-        });
-        return keys;
+        return ClusterKeys.authorizedKeys(git, controlKey.get());
     }
 
     Outcome fail2ban(Run run, NodeExecutor ex) {

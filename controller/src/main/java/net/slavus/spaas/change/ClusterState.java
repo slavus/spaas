@@ -244,6 +244,26 @@ public final class ClusterState {
         return b == null ? null : b.clone();
     }
 
+    /**
+     * Ista snimka s profilom {@code profiles/<name>.yml} zamijenjenim sa {@code yaml} (null: profila nema u repou).
+     * Za iscrtavanje skripti prije commita koji profil mijenja.
+     */
+    public ClusterState withProfile(String name, byte[] yaml) {
+        Map<String, byte[]> p = new TreeMap<>(profiles);
+        if (yaml == null) p.remove(name + YML);
+        else p.put(name + YML, yaml.clone());
+        return new ClusterState(cluster, new TreeMap<>(nodes), new TreeMap<>(services), composes, appYmls, envs,
+                adoptedFiles, caddyConf, p);
+    }
+
+    /** Ista snimka s nodeom {@code node} (novi ili zamijenjen), za iscrtavanje skripte prije commita. */
+    public ClusterState withNode(NodeConfig node) {
+        Map<String, NodeConfig> n = new TreeMap<>(nodes);
+        n.put(node.name(), node);
+        return new ClusterState(cluster, n, new TreeMap<>(services), composes, appYmls, envs, adoptedFiles, caddyConf,
+                profiles);
+    }
+
     /** Šifrirani .env.age ili null ako ga nema. */
     byte[] envCipher(String svc) {
         return envs.get(svc);

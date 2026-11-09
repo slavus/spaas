@@ -226,7 +226,7 @@ public class ProvisionService {
         } catch (IllegalStateException e) {
             throw new IllegalArgumentException(e.getMessage(), e);
         }
-        return BootstrapRenderer.forNode(state, node, family, List.of(controlKey.get()));
+        return BootstrapRenderer.forNode(state, node, family, ClusterKeys.authorizedKeys(git, controlKey.get()));
     }
 
     /**

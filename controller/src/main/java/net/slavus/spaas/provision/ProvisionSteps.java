@@ -185,7 +185,7 @@ final class ProvisionSteps {
                 yml.remove("provisioningStep");
                 writes.put(RepoPaths.nodeYml(run.name), RepoYaml.write(yml));
             }
-            byte[] script = BootstrapRenderer.forNode(state, node, List.of(controlKey.get()))
+            byte[] script = BootstrapRenderer.forNode(state, node, ClusterKeys.authorizedKeys(git, controlKey.get()))
                     .getBytes(StandardCharsets.UTF_8);
             if (!git.read(RepoPaths.bootstrapScript(run.name)).map(b -> Arrays.equals(b, script)).orElse(false)) {
                 writes.put(RepoPaths.bootstrapScript(run.name), script);

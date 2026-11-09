@@ -45,8 +45,8 @@ class NodeHardeningTest {
 
     static final String KEY =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBW5I581370J6j72P9Xbkt4E/wyCszJjPehbJYEye2hT spaas-control";
-    static final String ADMIN_KEY =
-            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk1c2VyLWtleS1mb3ItdGVzdGluZy1vbmx5LWFhYWFhYWE admin@laptop";
+    /** Ispravan ed25519 ključ (ClusterKeys preskače ključ koji nije ispravan). */
+    static final String ADMIN_KEY = net.slavus.spaas.testsupport.TestKeys.PUBLIC + " admin@laptop";
     static final String FOREIGN_1 = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDstari1 hrvoje@stari";
     static final String FOREIGN_2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGRlcGxveS1rZXktZm9yLWNpLXN5c3RlbQ deploy@ci";
     static final String UBUNTU = "PRETTY_NAME=\"Ubuntu 24.04 LTS\"\nID=ubuntu\nVERSION_ID=\"24.04\"\n";
