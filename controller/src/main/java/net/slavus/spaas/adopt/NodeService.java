@@ -13,6 +13,8 @@ import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.NodeExecutor;
@@ -28,6 +30,7 @@ import net.slavus.spaas.repo.ServiceSpec;
 public class NodeService {
 
     static final String AUDIT_ACTION = "node dodan";
+    static final String AUDIT_BASE_PATH = "osnovna putanja noda promijenjena";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @Inject
@@ -92,6 +95,51 @@ public class NodeService {
             String commit = CommitPush.run(git, oldHead, Map.of(RepoPaths.nodeYml(r.name()), RepoYaml.write(node)),
                     Set.of(), "nodeovi: dodan " + r.name(), author);
             audit.record(author, AUDIT_ACTION, r.name());
+            return commit;
+        });
+    }
+
+    /**
+     * Nova osnovna putanja noda (npr. {@code /apps} za postojeći server). Dopuštena samo dok na nodeu nema
+     * upravljanih servisa ni servisa u usklađivanju (njihovi direktoriji su ispod stare putanje), a na edge nodeu i
+     * dok Caddy nije preuzet.
+     *
+     * @return hash commita
+     * @throws ValidationException NODE_HAS_SERVICES, CADDY_TAKEN_OVER
+     */
+    public String updateBasePath(String name, String basePath, String author) {
+        ServiceName.validate(name);
+        if (!net.slavus.spaas.init.InitCommand.isValidBasePath(basePath)) {
+            throw new IllegalArgumentException("Osnovna putanja mora biti apsolutna, bez '..' i ne smije biti '/': "
+                    + basePath);
+        }
+        String path = basePath.replaceAll("/+$", "");
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ClusterState state = ClusterState.load(git);
+            NodeConfig n = state.nodes().get(name);
+            if (n == null) {
+                throw new jakarta.ws.rs.NotFoundException();
+            }
+            List<String> blocking = state.services().values().stream()
+                    .filter(s -> name.equals(s.node()) && s.isRouted()).map(ServiceSpec::name).sorted().toList();
+            if (!blocking.isEmpty()) {
+                throw new ValidationException(List.of(new Violation("NODE_HAS_SERVICES", null,
+                        "Osnovna putanja se ne može mijenjati dok na nodeu " + name + " ima upravljanih servisa: "
+                                + String.join(", ", blocking))));
+            }
+            if (name.equals(state.cluster().edgeNode()) && state.cluster().caddy() != null
+                    && state.cluster().caddy().takenOver()) {
+                throw new ValidationException(List.of(new Violation("CADDY_TAKEN_OVER", null,
+                        "Osnovna putanja edge noda se ne može mijenjati nakon preuzimanja Caddyja")));
+            }
+            byte[] raw = git.read(RepoPaths.nodeYml(name)).orElseThrow();
+            com.fasterxml.jackson.databind.node.ObjectNode yml =
+                    RepoYaml.read(raw, com.fasterxml.jackson.databind.node.ObjectNode.class);
+            yml.put("basePath", path);
+            String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.nodeYml(name), RepoYaml.write(yml)),
+                    Set.of(), "nodeovi: " + name + " osnovna putanja " + path, author);
+            audit.record(author, AUDIT_BASE_PATH, name + " " + path);
             return commit;
         });
     }

@@ -86,7 +86,7 @@ class ServiceResourceTest {
 
     @BeforeEach
     void login() {
-        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor());
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor().spaasCaddy("/services/caddy"));
         token = given().contentType(ContentType.JSON)
                 .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
                 .post("/api/auth/login").then().statusCode(204)
@@ -176,7 +176,7 @@ class ServiceResourceTest {
 
     @Test
     void actionOnConvertingServiceIs422WithoutNodeCommand() throws Exception {
-        RecordingExecutor node = new RecordingExecutor();
+        RecordingExecutor node = new RecordingExecutor().spaasCaddy("/services/caddy");
         Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(node);
         git.commit(Map.of("services/usklad/app.yml", """
                 name: usklad
@@ -417,7 +417,7 @@ class ServiceResourceTest {
                 adoption: {state: unmanaged, sourceDir: /apps/akcije, project: stari, composeFiles: [a.yml, b.yml]}
                 """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "akcije", "test");
         git.push();
-        RecordingExecutor node = new RecordingExecutor()
+        RecordingExecutor node = new RecordingExecutor().spaasCaddy("/services/caddy")
                 .when(" logs ", new net.slavus.spaas.node.ExecResult(0, "zapis iz loga\n", ""));
         Mockito.when(executors.forNode("edge")).thenReturn(node);
         String prefix = "docker compose --project-directory /apps/akcije -p stari -f /apps/akcije/a.yml"

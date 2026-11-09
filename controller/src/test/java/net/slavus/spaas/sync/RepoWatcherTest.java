@@ -101,7 +101,7 @@ class RepoWatcherTest {
                 Map.entry("services/beta/app.yml", spec("beta")),
                 Map.entry("services/beta/.env.age", envAge)));
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
-        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" ps --format json", new ExecResult(0, PS, ""));
     }
 
     private static byte[] spec(String name) {
@@ -185,6 +185,39 @@ class RepoWatcherTest {
     }
 
     @Test
+    void caddyStaysPendingUntilTakenOver() throws Exception {
+        RepoWatcher w = settledWatcher();
+        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""))
+                .seed("/services/caddy/compose.yml", utf8("services:\n  caddy:\n    image: caddy:2.8\n"));
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));
+
+        w.sync();
+
+        assertTrue(w.lastError().contains("Caddy nije preuzet"), w.lastError());
+        assertTrue(applyState.caddyPending());
+        assertTrue(edge.writes().isEmpty(), "tuđi Caddy se ne dira: " + edge.writes());
+
+        edge.spaasCaddy("/services/caddy");
+        w.sync();
+        assertNull(w.lastError());
+        assertFalse(applyState.caddyPending());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+    }
+
+    @Test
+    void caddyConfChangeMarksCaddyPending() throws Exception {
+        RepoWatcher w = settledWatcher();
+        remoteCommit(Map.of("caddy/conf/sites/extra.caddy", utf8("header X 1\n")));
+
+        w.sync();
+
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().equals("/services/caddy/conf/sites/extra.caddy")),
+                edge.writes().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertNull(w.lastError());
+    }
+
+    @Test
     void watcherDoesNothingWhenNothingChangedAfterStartup() {
         RepoWatcher w = settledWatcher();
         w.sync();
@@ -207,7 +240,7 @@ class RepoWatcherTest {
 
     @Test
     void applyErrorIsKeptNotThrown() throws Exception {
-        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));
         remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
 
         RepoWatcher w = watcher();
@@ -334,7 +367,7 @@ class RepoWatcherTest {
 
     @Test
     void failedServiceIsRetriedOnNextCycleUntilItSucceeds() throws Exception {
-        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));
         remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
         RepoWatcher w = watcher();
         w.sync();
@@ -343,7 +376,7 @@ class RepoWatcherTest {
         w.sync(); // nema novih promjena, ali se ponovno pokušava
         assertNotNull(w.lastError());
 
-        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" ps --format json", new ExecResult(0, PS, ""));
         w.sync();
 
         assertNull(w.lastError());
@@ -356,14 +389,14 @@ class RepoWatcherTest {
 
     @Test
     void pendingSurvivesRestartAndIsApplied() throws Exception {
-        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));
         remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
         RepoWatcher before = watcher();
         before.sync();
         assertNotNull(before.lastError());
         assertEquals(java.util.Set.of("alfa"), applyState.pendingServices());
 
-        edge = new RecordingExecutor().when(" ps --format json", new ExecResult(0, PS, ""));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" ps --format json", new ExecResult(0, PS, ""));
         RepoWatcher after = watcher(); // simulirani restart: nova instanca, ista baza
         after.sync();
 

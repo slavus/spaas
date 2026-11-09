@@ -3,6 +3,7 @@ package net.slavus.spaas.api;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -59,6 +60,19 @@ public class NodeResource {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         String commit = nodes.add(req, author);
         return Response.ok(Map.of("commit", commit)).build();
+    }
+
+    public record BasePathRequest(String basePath) {}
+
+    /** Promjena osnovne putanje noda; 422 dok na nodeu ima upravljanih servisa. */
+    @PATCH
+    @Path("/{name}")
+    public Response update(@PathParam("name") String name, BasePathRequest req, @Context ContainerRequestContext ctx) {
+        if (req == null || req.basePath() == null) {
+            throw new IllegalArgumentException("Nedostaje osnovna putanja");
+        }
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Response.ok(Map.of("commit", nodes.updateBasePath(name, req.basePath(), author))).build();
     }
 
     @GET

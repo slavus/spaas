@@ -117,7 +117,7 @@ public class RepoWatcher {
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
-            if (p.equals(RepoPaths.caddyfile())) {
+            if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")) {
                 caddyFile = true;
             } else if (p.startsWith(SERVICES)) {
                 String rest = p.substring(SERVICES.length());

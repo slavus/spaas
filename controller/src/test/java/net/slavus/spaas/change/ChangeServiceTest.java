@@ -100,7 +100,7 @@ class ChangeServiceTest {
                         """,
                 "cluster/recipients.txt", "# primatelji\n\n" + age.recipient() + "\n"));
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
-        edge = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when("ps --format json", new ExecResult(0, PS, ""));
         audits = new ArrayList<>();
     }
 
@@ -491,7 +491,7 @@ class ChangeServiceTest {
 
     @Test
     void applyFailureKeepsCommitAndReportsError() {
-        edge = new RecordingExecutor().when(" pull", new ExecResult(1, "", "manifest unknown"));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));
 
         ChangeResult r = service(store).save(request(COMPOSE, env("x"), true, store.head()));
 
@@ -501,6 +501,19 @@ class ChangeServiceTest {
         assertTrue(remote().read("services/n8n/compose.yml").isPresent());
         assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), "Caddy se preskače");
         assertEquals(List.of("ana|servis spremljen|n8n"), audits);
+    }
+
+    @Test
+    void saveBeforeCaddyTakeoverCommitsAndLeavesCaddyPending() {
+        edge = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""));
+
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), true, store.head()));
+
+        assertFalse(r.applied());
+        assertTrue(r.applyError().contains("Caddy nije preuzet"), r.applyError());
+        assertEquals(r.commit(), remote().head(), "spremanje i dalje commita");
+        assertTrue(applyState.caddyPending(), "watcher primjenjuje Caddy kad bude preuzet");
+        assertFalse(edge.writes().stream().anyMatch(w -> w.path().contains("/caddy/")), edge.writes().toString());
     }
 
     @Test

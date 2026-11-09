@@ -2,7 +2,9 @@ package net.slavus.spaas.caddy;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -14,11 +16,17 @@ import net.slavus.spaas.node.NodeExecutor;
 
 /**
  * Primjenjuje Caddyfile na edge nodeu: prvo zapisuje dodatne datoteke iz {@code caddy/conf/} repoa, validira novu
- * datoteku, pa tek onda zamjenjuje staru i reloada. Sve je ispod {@code <basePath>/<dir>/}.
+ * datoteku, pa tek onda zamjenjuje staru i reloada. Sve je ispod {@code <basePath>/<dir>/}, a ništa se ne dira dok
+ * {@code <basePath>/<dir>/compose.yml} ne pokreće image {@code spaas/caddy} (greška {@value #NOT_TAKEN_OVER}).
  */
 public final class CaddyApplier {
 
+    /** Početak greške kad {@code <basePath>/<dir>} ne drži spaas Caddy (npr. korisnikov Caddy prije preuzimanja). */
+    public static final String NOT_TAKEN_OVER = "Caddy nije preuzet";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
+    /** {@code image: [registry/...]spaas/caddy[:tag]} u compose datoteci. */
+    private static final Pattern SPAAS_IMAGE = Pattern.compile(
+            "(?m)^\\s*image:\\s*[\"']?([^\\s\"'#]*/)?spaas/caddy([:@][^\\s\"'#]*)?[\"']?\\s*(#.*)?$");
 
     /**
      * @param dir direktorij spaas Caddyja ({@code ClusterConfig#caddyDir()})
@@ -32,6 +40,20 @@ public final class CaddyApplier {
         String current = conf + "/Caddyfile";
         String compose = "docker compose -f " + quote(root + "/compose.yml") + " exec -T caddy caddy ";
         StringBuilder log = new StringBuilder();
+
+        // korisnikov Caddy (npr. /apps/caddy prije preuzimanja) se nikad ne dira
+        String composeFile = root + "/compose.yml";
+        try {
+            boolean spaas = edge.read(composeFile)
+                    .map(b -> SPAAS_IMAGE.matcher(new String(b, StandardCharsets.UTF_8)).find()).orElse(false);
+            if (!spaas) {
+                return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile
+                        + " ne pokreće spaas/caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
+            }
+        } catch (RuntimeException e) {
+            return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: "
+                    + e.getMessage());
+        }
 
         try {
             Set<String> dirs = new LinkedHashSet<>();

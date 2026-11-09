@@ -208,16 +208,19 @@ class SingleNodeE2EIT {
         assertTrue(httpsOnNode(DOMAIN, "/").contains("Name: e2e-2"));
     }
 
-    /** 2. Caddy na edge nodeu iz deploy/edge/caddy, s imageom caddy:2.10 (tls internal ne treba DNS plugin). */
+    /**
+     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas/caddy, koji CaddyApplier traži); za tls internal ne
+     * treba DNS plugin, pa je spaas/caddy ovdje samo tag za caddy:2.10.
+     */
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
-        String testCompose = compose.replace("image: spaas/caddy", "image: caddy:2.10");
-        assertNotEquals(compose, testCompose, "deploy/edge/caddy/compose.yml više nema image: spaas/caddy");
+        assertTrue(compose.contains("image: spaas/caddy"), "deploy/edge/caddy/compose.yml više nema image: spaas/caddy");
 
         String dir = BASE + "/caddy";
         try (NodeExecutor edge = executors.forNode("edge")) {
+            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 spaas/caddy");
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
-            edge.write(dir + "/compose.yml", testCompose.getBytes(StandardCharsets.UTF_8), "0644");
+            edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");
             edge.write(dir + "/conf/Caddyfile", git.read(RepoPaths.caddyfile()).orElseThrow(), "0644");
             exec(edge, "docker network create edge");

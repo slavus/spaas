@@ -206,8 +206,14 @@ public class ChangeService {
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
             reloaded = caddy.apply(ex, edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles());
         } catch (RuntimeException e) {
+            applyState.setCaddyPending(true);
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
         }
-        return reloaded.ok() ? null : reloaded.error();
+        if (!reloaded.ok()) {
+            // commit je već pushan; watcher ponavlja primjenu Caddyja (npr. kad Caddy bude preuzet)
+            applyState.setCaddyPending(true);
+            return reloaded.error();
+        }
+        return null;
     }
 }

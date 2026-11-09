@@ -3,6 +3,7 @@ package net.slavus.spaas.deploy;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.node.ExecResult;
@@ -15,7 +16,7 @@ class CaddyApplierTest {
 
     @Test
     void validConfigIsMovedAndReloaded() {
-        var ex = new RecordingExecutor();
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy");
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE, Map.of());
 
         assertTrue(r.ok());
@@ -32,7 +33,7 @@ class CaddyApplierTest {
 
     @Test
     void caddyInvalidConfigKeepsOld() {
-        var ex = new RecordingExecutor().when("caddy validate", new ExecResult(1, "", "syntax error at line 3"));
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy").when("caddy validate", new ExecResult(1, "", "syntax error at line 3"));
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE, Map.of());
 
         assertFalse(r.ok());
@@ -45,7 +46,7 @@ class CaddyApplierTest {
 
     @Test
     void confFilesSyncedIntoCaddyDirBeforeValidate() {
-        var ex = new RecordingExecutor();
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/spaas-caddy");
         byte[] extra = "header X 1\n".getBytes(StandardCharsets.UTF_8);
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "spaas-caddy", CADDYFILE,
                 Map.of("sites/extra.caddy", extra));
@@ -60,8 +61,33 @@ class CaddyApplierTest {
     }
 
     @Test
+    void foreignOrMissingCaddyIsNeverTouched() {
+        for (byte[] compose : List.of(new byte[0],
+                "services:\n  caddy:\n    image: caddy:2.8\n    volumes: [./conf:/etc/caddy]\n"
+                        .getBytes(StandardCharsets.UTF_8))) {
+            var ex = new RecordingExecutor();
+            if (compose.length > 0) ex.seed("/apps/caddy/compose.yml", compose);
+
+            DeployResult r = new CaddyApplier().apply(ex, "/apps", "caddy", CADDYFILE, Map.of("x.caddy", new byte[1]));
+
+            assertFalse(r.ok());
+            assertTrue(r.error().startsWith(CaddyApplier.NOT_TAKEN_OVER), r.error());
+            assertTrue(ex.writes().isEmpty(), "tuđi Caddy se ne dira: " + ex.writes());
+            assertTrue(ex.commands().isEmpty(), ex.commands().toString());
+        }
+    }
+
+    @Test
+    void spaasCaddyImageWithRegistryAndTagIsAccepted() {
+        var ex = new RecordingExecutor().seed("/apps/caddy/compose.yml",
+                "services:\n  caddy:\n    image: \"ghcr.io/x/spaas/caddy:2.8\" # spaas\n".getBytes(StandardCharsets.UTF_8));
+
+        assertTrue(new CaddyApplier().apply(ex, "/apps", "caddy", CADDYFILE, Map.of()).ok());
+    }
+
+    @Test
     void confFileOutsideConfDirIsRejected() {
-        var ex = new RecordingExecutor();
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy");
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE,
                 Map.of("../compose.yml", new byte[0]));
 

@@ -141,6 +141,45 @@ class NodeResourceTest {
         api().body(node("edge")).post("/api/nodes").then().statusCode(422);
     }
 
+    private void commitService(String name, net.slavus.spaas.repo.ServiceSpec.Adoption adoption) {
+        var spec = new net.slavus.spaas.repo.ServiceSpec(name, "w-base", null, null, null, null, null, null, adoption);
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                Map.of("services/" + name + "/app.yml", net.slavus.spaas.repo.RepoYaml.write(spec)),
+                java.util.Set.of(), "test", "test"));
+    }
+
+    @Test
+    void basePathChangesOnlyWithoutManagedServices() {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-base")).post("/api/nodes").then().statusCode(200);
+
+        api().body(Map.of("basePath", "/srv/apps/")).patch("/api/nodes/w-base").then().statusCode(200);
+        String yml = new String(git.read("nodes/w-base.yml").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(yml.contains("basePath: /srv/apps\n"), yml);
+        api().body(Map.of("basePath", "apps")).patch("/api/nodes/w-base").then().statusCode(422);
+        api().body(Map.of("basePath", "/apps")).patch("/api/nodes/nema").then().statusCode(404);
+
+        try {
+            // nepreuzet servis ostaje u svom izvornom direktoriju: promjena je dopuštena
+            commitService("legacy-x", new net.slavus.spaas.repo.ServiceSpec.Adoption(
+                    net.slavus.spaas.repo.ServiceSpec.Adoption.State.UNMANAGED, "/opt/x", "x", java.util.List.of("compose.yml"),
+                    java.util.List.of()));
+            api().body(Map.of("basePath", "/apps")).patch("/api/nodes/w-base").then().statusCode(200);
+
+            commitService("managed-x", null);
+            String before = git.head();
+            api().body(Map.of("basePath", "/srv")).patch("/api/nodes/w-base").then().statusCode(422)
+                    .body("violations[0].code", equalTo("NODE_HAS_SERVICES"))
+                    .body("violations[0].message", containsString("managed-x"));
+            assertEquals(before, git.head());
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
+                    java.util.Set.of("services/legacy-x/app.yml", "services/managed-x/app.yml", "nodes/w-base.yml"),
+                    "test: čišćenje", "test"));
+        }
+    }
+
     @Test
     void discoveryReturnsReport() {
         RecordingExecutor ex = new RecordingExecutor()

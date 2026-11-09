@@ -138,7 +138,7 @@ class ConversionServiceTest {
                 crypto.encrypt(bytes(ADOPTED_ENV), List.of(age.recipient())));
         remoteCommit(files);
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
-        node = new RecordingExecutor()
+        node = new RecordingExecutor().spaasCaddy("/services/caddy")
                 .when(c -> c.startsWith(ORIGINAL) && c.endsWith(" config --no-interpolate"),
                         () -> new ExecResult(0, merged, ""))
                 .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, PS, ""))

@@ -133,6 +133,27 @@ class InitCommandTest {
     }
 
     @Test
+    void initSetsEdgeBasePath() throws Exception {
+        int code = runInit("--base-path", "/apps/");
+
+        assertEquals(0, code, output());
+        String edge = remoteFile("nodes/edge.yml");
+        assertTrue(edge.contains("basePath: /apps\n"), edge);
+    }
+
+    @Test
+    void initRejectsInvalidBasePath() {
+        for (String path : List.of("apps", "/apps/../etc", "/")) {
+            out.reset();
+            int code = runInit("--base-path", path);
+
+            assertEquals(2, code, output());
+            assertTrue(output().contains("--base-path"), output());
+        }
+        assertTrue(probed.isEmpty());
+    }
+
+    @Test
     void initRejectsInvalidEdgePort() {
         for (String port : List.of("0", "65536", "ssh")) {
             out.reset();

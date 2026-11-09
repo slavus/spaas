@@ -50,9 +50,11 @@ public class InitCommand implements QuarkusApplication {
     private static final String AUTHOR = "spaas";
     private static final int SSH_PORT = 22;
     private static final Set<String> FLAGS = Set.of(
-            "--base-domain", "--acme-email", "--dns-provider", "--repo", "--edge-address", "--edge-port", "--tls");
+            "--base-domain", "--acme-email", "--dns-provider", "--repo", "--edge-address", "--edge-port", "--tls",
+            "--base-path");
     private static final String USAGE = "Upotreba: spaas init --base-domain <domena> --acme-email <e-mail>"
-            + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--edge-port <port>] [--tls internal]";
+            + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--edge-port <port>] [--tls internal]"
+            + " [--base-path <putanja servisa na edge nodeu, zadano /services>]";
 
     /** Dohvat host ključa SSH poslužitelja (u testu zamjenjiv). */
     @FunctionalInterface
@@ -133,7 +135,7 @@ public class InitCommand implements QuarkusApplication {
                     "internal".equals(opts.get("--tls")) ? ClusterConfig.TlsMode.INTERNAL : ClusterConfig.TlsMode.DNS,
                     null, EDGE, null, true, null, null, 0);
             NodeConfig edge = new NodeConfig(EDGE, edgeAddress, edgePort, "root", edgeHostKey, null, null, null,
-                    NodeConfig.Mode.SSH, null);
+                    NodeConfig.Mode.SSH, opts.containsKey("--base-path") ? trimSlash(opts.get("--base-path")) : null);
 
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.clusterYml(), RepoYaml.write(cluster));
@@ -182,6 +184,10 @@ public class InitCommand implements QuarkusApplication {
         if (edgePort != null && !validPort(edgePort)) {
             throw new IllegalArgumentException("--edge-port mora biti broj od 1 do 65535");
         }
+        String basePath = opts.get("--base-path");
+        if (basePath != null && !isValidBasePath(basePath)) {
+            throw new IllegalArgumentException("--base-path mora biti apsolutna putanja bez '..' (npr. /apps)");
+        }
         String tls = opts.get("--tls");
         if (tls != null && !tls.equals("internal")) {
             throw new IllegalArgumentException("--tls podržava samo vrijednost internal");
@@ -190,6 +196,21 @@ public class InitCommand implements QuarkusApplication {
             throw new IllegalArgumentException("nedostaje --dns-provider (ili --tls internal)");
         }
         return opts;
+    }
+
+    /** Apsolutna putanja bez {@code ..} i bez praznih ili {@code .} dijelova; sam {@code /} nije dopušten. */
+    public static boolean isValidBasePath(String p) {
+        if (p == null || !p.startsWith("/")) return false;
+        String t = trimSlash(p);
+        if (t.equals("/") || t.isEmpty()) return false;
+        List<String> parts = List.of(t.substring(1).split("/"));
+        return !parts.contains("..") && !parts.contains(".") && !parts.contains("") && !t.contains("\\");
+    }
+
+    private static String trimSlash(String p) {
+        String t = p;
+        while (t.length() > 1 && t.endsWith("/")) t = t.substring(0, t.length() - 1);
+        return t;
     }
 
     private static boolean validPort(String s) {

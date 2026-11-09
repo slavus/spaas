@@ -43,6 +43,21 @@ public final class RecordingExecutor implements NodeExecutor {
         return this;
     }
 
+    /** Compose spaas Caddyja (image spaas/caddy), bez kojega CaddyApplier ne dira Caddy na nodeu. */
+    public static final byte[] SPAAS_CADDY_COMPOSE =
+            "name: caddy\nservices:\n  caddy:\n    image: spaas/caddy\n".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+    /** Datoteka koja već postoji na nodeu (bez događaja u {@link #events()}). */
+    public RecordingExecutor seed(String path, byte[] content) {
+        files.put(path, content);
+        return this;
+    }
+
+    /** {@code <root>/compose.yml} spaas Caddyja, npr. {@code /services/caddy}. */
+    public RecordingExecutor spaasCaddy(String root) {
+        return seed(root + "/compose.yml", SPAAS_CADDY_COMPOSE);
+    }
+
     public List<Event> events() {
         return events;
     }
