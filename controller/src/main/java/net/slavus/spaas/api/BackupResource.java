@@ -20,6 +20,7 @@ import net.slavus.spaas.backup.BackupPlan;
 import net.slavus.spaas.backup.BackupPlanner;
 import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.backup.BackupTargetService;
+import net.slavus.spaas.backup.ResticMaintenance;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.compose.ComposeFile;
@@ -45,6 +46,9 @@ public class BackupResource {
 
     @Inject
     BackupStatusService status;
+
+    @Inject
+    ResticMaintenance maintenance;
 
     @Inject
     GitStore git;
@@ -101,6 +105,15 @@ public class BackupResource {
     public Map<String, String> run(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
         return Map.of("jobId", status.run(name, author(ctx)));
+    }
+
+    /** Održavanje restic repozitorija svih servisa odmah ({@code check} ili {@code prune}); 200 {@code {jobId}}. */
+    @POST
+    @Path("/backup/maintenance/{kind: check|prune}")
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> maintenance(@PathParam("kind") String kind, @Context ContainerRequestContext ctx) {
+        ResticMaintenance.Kind k = ResticMaintenance.Kind.valueOf(kind.toUpperCase(java.util.Locale.ROOT));
+        return Map.of("jobId", maintenance.start(k, author(ctx)));
     }
 
     /** Plan backupa za trenutno stanje gita (koraci s bash isječcima i stablo snimke), za GUI. */

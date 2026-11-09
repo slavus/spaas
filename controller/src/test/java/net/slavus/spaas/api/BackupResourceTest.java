@@ -204,7 +204,28 @@ class BackupResourceTest {
     }
 
     @Test
+    void maintenanceStartsJobForCheckAndPruneOnly() throws Exception {
+        org.mockito.Mockito.when(executors.forNode(org.mockito.Mockito.anyString()))
+                .thenReturn(new net.slavus.spaas.testsupport.RecordingExecutor());
+        for (String kind : new String[] {"check", "prune"}) {
+            String jobId = api().post("/api/backup/maintenance/" + kind).then().statusCode(200)
+                    .body("jobId", org.hamcrest.Matchers.notNullValue()).extract().path("jobId");
+            String jobStatus = "running";
+            for (int i = 0; i < 200 && jobStatus.equals("running"); i++) {
+                jobStatus = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+                Thread.sleep(50);
+            }
+            assertNotEquals("running", jobStatus);
+            api().get("/api/jobs/" + jobId).then().statusCode(200).body("title", equalTo("restic " + kind));
+        }
+        for (String kind : new String[] {"forget", "CHECK", "check-all", ""}) {
+            api().post("/api/backup/maintenance/" + kind).then().statusCode(404);
+        }
+    }
+
+    @Test
     void requiresLogin() {
+        given().post("/api/backup/maintenance/check").then().statusCode(401);
         given().get("/api/backups").then().statusCode(401);
         given().get("/api/services/x/backups").then().statusCode(401);
         given().post("/api/services/x/backups/run").then().statusCode(401);

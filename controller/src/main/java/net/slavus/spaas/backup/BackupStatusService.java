@@ -146,7 +146,8 @@ public class BackupStatusService {
 
     /**
      * Upozorenja za servis: zadnji backup nije uspio, zadnji uspješan je stariji od 2 x interval rasporeda
-     * (iz instaliranog crontaba) ili instalacija backupa nije uspjela.
+     * (iz instaliranog crontaba), instalacija backupa nije uspjela ili zadnji restic check / prune nije uspio
+     * ({@link ResticMaintenance}).
      */
     public List<String> attention(String svc) {
         List<String> out = new ArrayList<>();
@@ -167,6 +168,7 @@ public class BackupStatusService {
         if (installError != null) {
             out.add("instalacija backupa nije uspjela: " + installError);
         }
+        out.addAll(ResticMaintenance.attention(ds, svc));
         return out;
     }
 
