@@ -16,6 +16,9 @@ import net.slavus.spaas.secrets.EnvFile;
  * @param expose izloženi kontejner i port (null kad nema domene ni izabranog kontejnera)
  * @param env .env upravljanog servisa: izvorni .env uz varijable iz {@code environment} blokova (nikad se ne
  *     vraća kroz API)
+ * @param inPlace izvorni direktorij je ujedno direktorij servisa ({@code <basePath>/<svc>}): podaci pod
+ *     {@code _data/} ostaju na mjestu, a upravljane datoteke se pišu u isti direktorij (povratak ga vraća iz
+ *     {@code source.tgz})
  */
 public record ConversionPlan(
         String service,
@@ -25,4 +28,5 @@ public record ConversionPlan(
         String domain,
         List<String> notes,
         ServiceSpec.Expose expose,
-        EnvFile env) {}
+        EnvFile env,
+        boolean inPlace) {}

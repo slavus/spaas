@@ -405,6 +405,7 @@ class ConversionServiceTest {
         ConversionPlan p = plan();
         node.events().clear();
         curlCode = "000";
+        node.when(c -> c.equals("test -e /services/app/.env"), () -> new ExecResult(1, "", ""));
 
         Job.Snapshot snap = runJob(p);
 
@@ -415,6 +416,8 @@ class ConversionServiceTest {
         int up = indexOf(cmds, ORIGINAL + " up -d");
         assertTrue(curl >= 0 && curl < down && down < up, cmds.toString());
         assertFalse(cmds.get(down).contains("-v"), "povratak ne briše volumene");
+        // .env s tajnama koji je zapisao ovaj posao ne ostaje na nodeu
+        assertTrue(indexOf(cmds, "rm -f /services/app/.env") > down, cmds.toString());
         // nakon povratka Caddy dobiva Caddyfile bez rute
         int lastReload = lastIndexOf(cmds, "caddy reload");
         assertTrue(lastReload > down, cmds.toString());
@@ -540,16 +543,195 @@ class ConversionServiceTest {
     }
 
     @Test
-    void projectNamedLikeServiceIsRefused() throws Exception {
-        ServiceSpec clash = new ServiceSpec("app", "edge", null, null, null, null, null, null,
+    void projectNamedLikeServiceIsAllowed() throws Exception {
+        ServiceSpec same = new ServiceSpec("app", "edge", null, null, null, null, null, null,
                 new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "app",
                         List.of("compose.yml"), List.of()));
-        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(clash)));
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(same)));
+        store.fetchAndFastForward();
+        node.when(c -> c.equals("docker compose --project-directory /opt/app -p app -f /opt/app/compose.yml"
+                + " config --no-interpolate"), () -> new ExecResult(0, MERGED, ""));
+
+        ConversionPlan p = plan();
+
+        // imena kontejnera <projekt>-<servis>-1 ostaju ista, pa stare ručne rute i dalje rade
+        assertEquals("app", p.service());
+    }
+
+    // ---- usklađivanje na mjestu: /services/demo je izvorni direktorij i direktorij servisa ----
+
+    static final String DEMO_ORIGINAL = "docker compose --project-directory /services/demo -p demo"
+            + " -f /services/demo/docker-compose.yml";
+
+    static final String DEMO_MERGED = """
+            name: demo
+            services:
+              db:
+                environment:
+                  POSTGRES_PASSWORD: ${PG_PASS}
+                image: postgres:16.6
+                volumes:
+                  - type: bind
+                    source: /services/demo/_data/db
+                    target: /var/lib/postgresql/data
+                    bind: {}
+              web:
+                image: nginx:1.27
+                ports:
+                  - mode: ingress
+                    target: 80
+                    published: "8080"
+                    protocol: tcp
+                volumes:
+                  - type: bind
+                    source: /services/demo/_data/html
+                    target: /usr/share/nginx/html
+                    read_only: true
+                    bind: {}
+                  - type: volume
+                    source: cache
+                    target: /cache
+                    volume: {}
+                  - type: bind
+                    source: /services/demo/nginx.conf
+                    target: /etc/nginx/nginx.conf
+                    bind: {}
+            volumes:
+              cache:
+                name: demo_cache
+            """;
+
+    private void inPlaceDemo() throws Exception {
+        ServiceSpec demo = new ServiceSpec("demo", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/services/demo", "demo",
+                        List.of("docker-compose.yml"), List.of()));
+        remoteCommit(Map.of("services/demo/app.yml", RepoYaml.write(demo),
+                "services/demo/source/docker-compose.yml", bytes("services: {}\n"),
+                "services/demo/source/.env.age", crypto.encrypt(bytes("PG_PASS=tajna123\n"),
+                        List.of(age.recipient()))));
+        store.fetchAndFastForward();
+        node.when(c -> c.equals(DEMO_ORIGINAL + " config --no-interpolate"), () -> new ExecResult(0, DEMO_MERGED, ""));
+        // postojeći sadržaj _data: web-2 je zauzet korisnikovim direktorijem
+        node.when(c -> c.startsWith("ls -A /services/demo/_data 2>/dev/null"),
+                () -> new ExecResult(0, "db\nhtml\nweb-2\n", ""));
+        node.when(c -> c.contains("[ -f "), () -> new ExecResult(0, "/services/demo/nginx.conf\n", ""));
+        node.when(c -> c.startsWith("tar -tzf "), () -> new ExecResult(0, "./\n./docker-compose.yml\n./.env\n"
+                + "./nginx.conf\n", ""));
+    }
+
+    @Test
+    void inPlaceConversionKeepsDataDirAndWritesManagedFilesIntoSourceDir() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+
+        assertTrue(p.inPlace());
+        // binds pod <izvor>/_data/X ostaju ./_data/X bez kopiranja; kopiraju se volumeni i ostali binds
+        // novi direktoriji ne smiju pogoditi postojeće (web-2 je korisnikov)
+        assertEquals(List.of("./_data/html:/usr/share/nginx/html:ro", "./_data/web:/cache",
+                "./_data/web-3/nginx.conf:/etc/nginx/nginx.conf"), ComposeFile.parse(p.newCompose()).volumes("web"));
+        assertEquals(List.of("./_data/db:/var/lib/postgresql/data"), ComposeFile.parse(p.newCompose()).volumes("db"));
+        assertEquals(List.of("vol:demo_cache -> _data/web", "bind:/services/demo/nginx.conf -> _data/web-3/nginx.conf"),
+                p.volumeMoves());
+        assertTrue(p.notes().stream().anyMatch(n -> n.contains("docker-compose.yml") && n.contains("ostaje")),
+                p.notes().toString());
+        node.events().clear();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int stop = indexOf(cmds, DEMO_ORIGINAL + " stop");
+        int source = indexOf(cmds, "tar -C /services/demo --exclude=./_data -czf /backups/adopt/demo/");
+        int copy = indexOf(cmds, "-v demo_cache:/from:ro -v /services/demo/_data/web:/to");
+        int up = indexOf(cmds, "--project-name demo up -d --remove-orphans");
+        assertTrue(stop >= 0 && source > stop && copy > source && up > copy, cmds.toString());
+        assertTrue(cmds.get(source).endsWith("/source.tgz ."), cmds.get(source));
+        assertEquals(-1, indexOf(cmds, "/services/demo/_data/db:/from"), "podaci na mjestu se ne kopiraju: " + cmds);
+        assertEquals(-1, indexOf(cmds, "/services/demo/_data/html:/from"), cmds.toString());
+        assertTrue(node.writes().stream().anyMatch(w -> w.path().equals("/services/demo/compose.yml")));
+        JGitStore r = remote();
+        ServiceSpec spec = RepoYaml.read(r.read("services/demo/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(ServiceSpec.Adoption.State.MANAGED, spec.adoption().state());
+        assertTrue(str(r.read("caddy/Caddyfile").orElseThrow()).contains("reverse_proxy demo-web-1:80"));
+    }
+
+    @Test
+    void inPlaceRollbackRestoresSourceDirAndOriginalProject() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int down = indexOf(cmds, "docker compose -p demo down");
+        int list = indexOf(cmds, "tar -tzf /backups/adopt/demo/");
+        int rmCompose = indexOf(cmds, "rm -f /services/demo/compose.yml");
+        int rmApp = indexOf(cmds, "rm -f /services/demo/app.yml");
+        int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
+        int up = indexOf(cmds, DEMO_ORIGINAL + " up -d");
+        assertTrue(down >= 0 && list > down && rmCompose > list && rmApp > list, cmds.toString());
+        assertTrue(extract > rmCompose && extract > rmApp && up > extract, cmds.toString());
+        assertTrue(cmds.get(extract).endsWith("/source.tgz -C /services/demo"), cmds.get(extract));
+        assertFalse(cmds.get(down).contains("-v"), cmds.get(down));
+        // .env je postojao prije (u arhivi), pa se vraća iz arhive, a ne briše
+        assertEquals(-1, indexOf(cmds, "rm -f /services/demo/.env"), cmds.toString());
+        for (String c : cmds) {
+            assertFalse(c.startsWith("rm ") && c.contains("_data"), "podaci se nikad ne brišu: " + c);
+        }
+    }
+
+    @Test
+    void inPlaceAbortRestoresSourceDirFromNewestBackup() throws Exception {
+        inPlaceDemo();
+        ServiceSpec converting = new ServiceSpec("demo", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/services/demo", "demo",
+                        List.of("docker-compose.yml"), List.of()));
+        remoteCommit(Map.of("services/demo/app.yml", RepoYaml.write(converting)));
+        store.fetchAndFastForward();
+        String archive = "/backups/adopt/demo/20261109T080000/source.tgz";
+        node.when(c -> c.startsWith("ls -1 ") && c.contains("source.tgz"), () -> new ExecResult(0, archive + "\n", ""));
+
+        ConversionService s = service();
+        Job job = jobs.get(s.abort("demo", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        int extract = indexOf(cmds, "tar -xzf " + archive + " -C /services/demo");
+        assertTrue(extract >= 0 && indexOf(cmds, DEMO_ORIGINAL + " up -d") > extract, cmds.toString());
+        assertTrue(indexOf(cmds, "rm -f /services/demo/compose.yml") < extract, cmds.toString());
+    }
+
+    @Test
+    void sourceDirInsideServiceDirIsStillRefused() throws Exception {
+        ServiceSpec nested = new ServiceSpec("app", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/services/app/legacy", "myapp",
+                        List.of("compose.yml"), List.of()));
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(nested)));
         store.fetchAndFastForward();
 
         ValidationException e = assertThrows(ValidationException.class, this::plan);
-        assertEquals("PROJECT_NAME_CLASH", e.violations().get(0).code());
-        assertTrue(node.commands().isEmpty());
+        assertEquals("SOURCE_DIR_CONFLICT", e.violations().get(0).code());
+    }
+
+    @Test
+    void retryMovesStaleTargetDataAsideInsteadOfMerging() {
+        node.when(c -> c.startsWith("ls -A /services/app/_data/db"), () -> new ExecResult(0, "PG_VERSION\n", ""));
+        ConversionPlan p = plan();
+        node.events().clear();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int mv = indexOf(cmds, "mv /services/app/_data/db /backups/adopt/app/");
+        int copy = indexOf(cmds, "-v realpg:/from:ro -v /services/app/_data/db:/to");
+        assertTrue(mv >= 0 && mv < copy, cmds.toString());
+        assertTrue(cmds.get(mv).endsWith("/stale-db"), cmds.get(mv));
+        assertEquals(-1, indexOf(cmds, "mv /services/app/_data/web "), "prazni ciljevi ostaju: " + cmds);
     }
 
     @Test

@@ -73,6 +73,10 @@ public class ConversionService {
     private static final String MOVE_ARROW = " -> _data/";
     /** Datoteka u sigurnosnoj kopiji s restart politikama izvornih kontejnera ({@code <ime> <politika>}). */
     static final String POLICIES = "restart-policies";
+    /** Izvorni direktorij (bez {@code ./_data}) u sigurnosnoj kopiji usklađivanja na mjestu. */
+    static final String SOURCE_ARCHIVE = "source.tgz";
+    /** Datoteke koje {@link ServiceDeployer} piše u {@code <basePath>/<svc>/}. */
+    static final List<String> MANAGED_FILES = List.of("compose.yml", "app.yml", ".env");
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     /** Kopiranje i arhiviranje podataka, zaustavljanje i pokretanje projekata. */
     private static final Duration LONG = Duration.ofMinutes(30);
@@ -156,14 +160,11 @@ public class ConversionService {
         ServiceSpec.Adoption a = spec.adoption();
         String target = node.basePath() + "/" + svc;
         String source = trimSlash(a.sourceDir());
-        if (source.equals(target) || source.startsWith(target + "/")) {
+        // izvorni direktorij == direktorij servisa (npr. /apps/demo): usklađivanje na mjestu
+        boolean inPlace = source.equals(target);
+        if (source.startsWith(target + "/")) {
             throw violation("SOURCE_DIR_CONFLICT", "Izvorni direktorij " + a.sourceDir()
                     + " je unutar direktorija upravljanog servisa " + target + "; usklađivanje bi ga prepisalo");
-        }
-        if (svc.equals(a.project())) {
-            // povratak (down -p <svc>) i novi projekt bi dirali iste kontejnere kao izvorni projekt
-            throw violation("PROJECT_NAME_CLASH",
-                    "Izvorni projekt se zove isto kao servis; preimenuj servis pri usklađivanju");
         }
         String dom = domain == null || domain.isBlank() ? null : domain.strip().toLowerCase(java.util.Locale.ROOT);
         if (dom != null && manualDomains(loaded.caddyfile()).contains(dom)) {
@@ -174,6 +175,7 @@ public class ConversionService {
         List<String> notes = new ArrayList<>();
         Normalized n;
         Set<String> fileSources;
+        Set<String> reserved = Set.of();
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " config --no-interpolate", TIMEOUT);
             if (!r.ok()) {
@@ -181,6 +183,12 @@ public class ConversionService {
             }
             n = normalize(r.stdout().getBytes(StandardCharsets.UTF_8), notes);
             fileSources = fileSources(ex, n);
+            if (inPlace) {
+                // postojeći sadržaj _data/ (i korisnikovi direktoriji koje compose ne koristi) se ne smije pogoditi
+                ExecResult ls = ex.exec("ls -A " + quote(source + "/_data") + " 2>/dev/null; true", TIMEOUT);
+                reserved = ls.stdout().lines().map(String::strip).filter(l -> !l.isEmpty())
+                        .collect(java.util.stream.Collectors.toCollection(HashSet::new));
+            }
         }
         ImportResult imp;
         try {
@@ -201,7 +209,18 @@ public class ConversionService {
         String exposedName = expose == null ? null : expose.container();
 
         Map<String, Object> root = readYaml(imp.compose());
-        List<String> moves = volumeMoves(root, n, fileSources, notes);
+        List<String> moves = volumeMoves(root, n, fileSources, notes, inPlace ? source : null, reserved);
+        if (inPlace) {
+            notes.add("Usklađivanje na mjestu: " + source + " je ujedno direktorij servisa. Podaci pod " + source
+                    + "/_data/ ostaju na mjestu; compose.yml, app.yml i .env upravljanog servisa pišu se u isti"
+                    + " direktorij (prije toga se sprema source.tgz za povratak).");
+            List<String> kept = a.composeFiles().stream().filter(f -> !f.equals("compose.yml")).toList();
+            if (!kept.isEmpty()) {
+                notes.add((kept.size() == 1 ? "Izvorna compose datoteka " + kept.get(0) + " ostaje u "
+                        : "Izvorne compose datoteke " + String.join(", ", kept) + " ostaju u ") + source
+                        + "; upravljani servis koristi samo compose.yml.");
+            }
+        }
         setNetworks(root, exposedName);
         byte[] managed = writeYaml(root);
         List<String> originalPorts = exposedName == null ? List.of()
@@ -235,7 +254,7 @@ public class ConversionService {
         }
         refuseLiteralSecrets(env, managed, converting);
         return new ConversionPlan(svc, managed, List.copyOf(moves), originalPorts, dom, List.copyOf(notes), expose,
-                env);
+                env, inPlace);
     }
 
     /** Plan i pokretanje posla; greške plana bacaju se odmah. Isti servis ne može imati dva posla odjednom. */
@@ -308,20 +327,30 @@ public class ConversionService {
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
             boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
+            String dir = node.basePath() + "/" + svc;
+            java.util.function.Consumer<List<String>> files;
+            if (trimSlash(a.sourceDir()).equals(dir)) {
+                String archive = newestBackupFile(ops, node.basePath(), svc, SOURCE_ARCHIVE);
+                // bez arhive upravljane datoteke nisu ni pisane (kopija prethodi pokretanju)
+                files = archive == null ? null : errors -> ops.restoreSource(archive, dir, errors);
+            } else {
+                // .env upravljanog direktorija nastaje tek usklađivanjem; neusklađen servis ga ne treba
+                files = errors -> ops.run("rm -f " + quote(dir + "/.env"), errors);
+            }
+            String policies = newestBackupFile(ops, node.basePath(), svc, POLICIES);
             ops.revert(s, hasContainers, true, unmanaged, RepoYaml.write(unmanaged), true,
-                    savedPolicies(ops, node.basePath(), svc));
+                    policies == null ? Map.of() : ex.read(policies)
+                            .map(b -> parsePolicies(new String(b, StandardCharsets.UTF_8))).orElse(Map.of()),
+                    files);
         }
     }
 
-    /** Restart politike zabilježene pri zaustavljanju izvornog projekta (najnovija sigurnosna kopija). */
-    private static Map<String, String> savedPolicies(Ops ops, String base, String svc) {
-        ExecResult ls = ops.exec("ls -1 " + quote(backupRoot(base, svc)) + "/*/" + POLICIES
+    /** Datoteka {@code name} iz najnovije sigurnosne kopije usklađivanja servisa koja je ima, ili null. */
+    private static String newestBackupFile(Ops ops, String base, String svc, String name) {
+        ExecResult ls = ops.exec("ls -1 " + quote(backupRoot(base, svc)) + "/*/" + name
                 + " 2>/dev/null | sort | tail -n 1", TIMEOUT);
         String path = ls.ok() ? ls.stdout().strip() : "";
-        if (path.isEmpty()) {
-            return Map.of();
-        }
-        return ops.ex.read(path).map(b -> parsePolicies(new String(b, StandardCharsets.UTF_8))).orElse(Map.of());
+        return path.isEmpty() ? null : path;
     }
 
     // ---- izvođenje ----
@@ -393,10 +422,13 @@ public class ConversionService {
          * izvorni projekt ponovno pokrenut.
          */
         void revert(JobStep s, boolean down, boolean up, ServiceSpec unmanaged, byte[] appYml, boolean applyCaddy,
-                Map<String, String> policies) {
+                Map<String, String> policies, java.util.function.Consumer<List<String>> restoreFiles) {
             List<String> errors = new ArrayList<>();
             if (down) {
                 run("docker compose -p " + quote(svc) + " down", errors);
+            }
+            if (restoreFiles != null) {
+                restoreFiles.accept(errors);
             }
             boolean started = up && run(ComposeCmd.forAdopted(unmanaged.adoption()) + " up -d", errors);
             if (up) {
@@ -439,6 +471,26 @@ public class ConversionService {
             } else {
                 s.fail(String.join("; ", errors));
             }
+        }
+
+        /**
+         * Na mjestu: izvorni direktorij iz {@code source.tgz}. Datoteke koje je zapisao spaas, a nisu bile u
+         * arhivi, se brišu; ostalo se vraća iz arhive ({@code _data/} nije u arhivi i ostaje netaknut).
+         */
+        void restoreSource(String archive, String dir, List<String> errors) {
+            ExecResult list = exec("tar -tzf " + quote(archive), TIMEOUT);
+            if (!list.ok()) {
+                errors.add("tar -tzf " + archive + ": " + output(list));
+                return;
+            }
+            Set<String> members = new HashSet<>();
+            list.stdout().lines().map(String::strip).forEach(l -> members.add(l.startsWith("./") ? l.substring(2) : l));
+            for (String f : MANAGED_FILES) {
+                if (!members.contains(f)) {
+                    run("rm -f " + quote(dir + "/" + f), errors);
+                }
+            }
+            run("tar -xzf " + quote(archive) + " -C " + quote(dir), errors);
         }
 
         /** Restart politike izvornih kontejnera kakve su bile prije zaustavljanja ({@code no} se ne dira). */
@@ -542,6 +594,10 @@ public class ConversionService {
         private final String bkp;
         /** Restart politike izvornih kontejnera prije zaustavljanja, po imenu kontejnera. */
         private final Map<String, String> policies = new LinkedHashMap<>();
+        /** Na mjestu: izvorni direktorij je u {@code source.tgz}. */
+        private boolean sourceArchived;
+        /** {@code <basePath>/<svc>/.env} je postojao prije prvog pokretanja upravljanog servisa. */
+        private boolean envExisted = true;
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
                 String caddyDir) {
@@ -575,8 +631,16 @@ public class ConversionService {
                     && finish();
             if (!ok) {
                 JobStep s = job.step("Povratak");
+                String dir = base + "/" + svc;
+                java.util.function.Consumer<List<String>> files = null;
+                if (p.inPlace() && sourceArchived) {
+                    files = errors -> restoreSource(bkp + "/" + SOURCE_ARCHIVE, dir, errors);
+                } else if (!p.inPlace() && deployed && !envExisted) {
+                    // .env s tajnama u direktoriju neusklađenog servisa ne treba nikome
+                    files = errors -> run("rm -f " + quote(dir + "/.env"), errors);
+                }
                 revert(s, deployed, stopped, original, committed ? originalAppYml : null,
-                        committed || routeApplied, policies);
+                        committed || routeApplied, policies, files);
             }
         }
 
@@ -586,6 +650,15 @@ public class ConversionService {
             return attempt(s, () -> {
                 String dir = bkp;
                 StringBuilder manifest = new StringBuilder();
+                if (p.inPlace()) {
+                    // upravljane datoteke se pišu u izvorni direktorij; povratak ga vraća iz ove arhive
+                    String archive = dir + "/" + SOURCE_ARCHIVE;
+                    must(s, "tar -C " + quote(base + "/" + svc) + " --exclude=./_data -czf " + quote(archive) + " .",
+                            LONG);
+                    sourceArchived = true;
+                    manifest.append(SOURCE_ARCHIVE).append(" dir:").append(base).append('/').append(svc)
+                            .append(" (bez _data)\n");
+                }
                 for (Move m : moves) {
                     String archive = m.archive();
                     String cmd;
@@ -645,8 +718,17 @@ public class ConversionService {
         private boolean copyData() {
             JobStep s = job.step("Kopiranje podataka");
             return attempt(s, () -> {
+                Set<String> checked = new HashSet<>();
                 for (Move m : moves) {
                     String to = base + "/" + svc + "/_data/" + m.destDir();
+                    if (checked.add(m.destDir())) {
+                        // ostatak prethodnog pokušaja se ne miješa s novom kopijom; premješta se, nikad ne briše
+                        ExecResult ls = exec("ls -A " + quote(to) + " 2>/dev/null", TIMEOUT);
+                        if (ls.ok() && !ls.stdout().isBlank()) {
+                            must(s, "mv " + quote(to) + " " + quote(bkp + "/stale-" + m.destDir()), TIMEOUT);
+                            job.log(to + " nije bio prazan; premješten u " + bkp + "/stale-" + m.destDir());
+                        }
+                    }
                     must(s, "mkdir -p " + quote(to), TIMEOUT);
                     String cmd;
                     if (m.isFile()) {
@@ -692,6 +774,9 @@ public class ConversionService {
         // 5. i 8.
         private boolean deploy(String name, byte[] compose, ServiceSpec spec) {
             JobStep s = job.step(name);
+            if (!deployed && !p.inPlace()) {
+                envExisted = exec("test -e " + quote(base + "/" + svc + "/.env"), TIMEOUT).ok();
+            }
             deployed = true;
             return attempt(s, () -> {
                 DeployResult r = deployer.deploy(ex, base, spec, compose, RepoYaml.write(spec), p.env());
@@ -1064,10 +1149,18 @@ public class ConversionService {
      */
     @SuppressWarnings("unchecked")
     private static List<String> volumeMoves(Map<String, Object> root, Normalized n, Set<String> fileSources,
-            List<String> notes) {
+            List<String> notes, String inPlaceSource, Set<String> reserved) {
         List<String> moves = new ArrayList<>();
         Map<String, String> dirBySource = new HashMap<>();
         Map<String, Object> services = (Map<String, Object>) root.get("services");
+        // na mjestu: novi direktoriji ne smiju pogoditi postojeće ni one koje binds pod _data/ već koriste
+        Set<String> used = new HashSet<>(reserved);
+        if (inPlaceSource != null) {
+            n.sources().values().forEach(list -> list.forEach(s -> {
+                String rel = inPlaceRelative(s, inPlaceSource);
+                if (rel != null) used.add(rel.contains("/") ? rel.substring(0, rel.indexOf('/')) : rel);
+            }));
+        }
         for (var e : services.entrySet()) {
             String c = e.getKey();
             Map<String, Object> svc = (Map<String, Object>) e.getValue();
@@ -1082,6 +1175,13 @@ public class ConversionService {
                 }
                 String rest = converted.substring(converted.indexOf(':'));
                 String dest = converted.substring(DATA_PREFIX.length(), converted.indexOf(':'));
+                String inPlaceRel = inPlaceSource == null ? null : inPlaceRelative(src.get(i), inPlaceSource);
+                if (inPlaceRel != null) {
+                    // podaci su već u <svc>/_data/: isti put, bez kopiranja
+                    after.set(i, DATA_PREFIX + inPlaceRel + rest);
+                    changed = true;
+                    continue;
+                }
                 if (src.get(i).startsWith("bind:")) {
                     String path = src.get(i).substring("bind:".length());
                     boolean file = fileSources.contains(path);
@@ -1093,6 +1193,15 @@ public class ConversionService {
                         changed = true;
                         notes.add("Izvor " + path + " kontejnera " + c + " je na nodeu "
                                 + (file ? "datoteka" : "direktorij") + "; montira se " + DATA_PREFIX + dest + ".");
+                    }
+                }
+                if (inPlaceSource != null && (dest.contains("/") || !dirBySource.containsKey(src.get(i)))) {
+                    String file = dest.contains("/") ? dest.substring(dest.indexOf('/')) : "";
+                    String fresh = freeDir(c, used) + file;
+                    if (!fresh.equals(dest)) {
+                        dest = fresh;
+                        after.set(i, DATA_PREFIX + dest + rest);
+                        changed = true;
                     }
                 }
                 if (!dest.contains("/")) {
@@ -1112,6 +1221,23 @@ public class ConversionService {
             }
         }
         return moves;
+    }
+
+    /** Put ispod {@code <izvor>/_data/} za bind izvor {@code bind:<izvor>/_data/X}, inače null. */
+    private static String inPlaceRelative(String source, String inPlaceSource) {
+        String prefix = "bind:" + inPlaceSource + "/_data/";
+        if (source == null || !source.startsWith(prefix)) return null;
+        String rel = trimSlash(source.substring(prefix.length()));
+        return rel.isEmpty() || rel.equals("/") || List.of(rel.split("/")).contains("..") ? null : rel;
+    }
+
+    /** Prvo slobodno ime {@code c}, {@code c-2}, ... koje nije u {@code used}; dodaje ga u {@code used}. */
+    private static String freeDir(String c, Set<String> used) {
+        String dir = c;
+        for (int i = 2; !used.add(dir); i++) {
+            dir = c + "-" + i;
+        }
+        return dir;
     }
 
     /** Samo izloženi kontejner je na mreži {@code edge}; ostali samo na {@code internal}. */
