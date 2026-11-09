@@ -109,6 +109,32 @@ export function routeChanged(draft: SettingsDraft, initial: SettingsDraft): bool
 	);
 }
 
+/**
+ * Nakon 409 nova verzija iz gita postaje osnova (trosmjerno): polje koje korisnik nije dirao (nacrt jednak staroj
+ * osnovi) uzima novu vrijednost, a korisnikove izmjene ostaju. Kontejneri kojih u novoj verziji nema ispadaju.
+ */
+export function rebaseSettings(draft: SettingsDraft, old: SettingsDraft, fresh: SettingsDraft): SettingsDraft {
+	const pick = <T>(d: T, o: T, f: T): T => (d === o ? f : d);
+	const limits: Record<string, Limit> = {};
+	for (const [c, f] of Object.entries(fresh.limits)) {
+		const d = draft.limits[c];
+		const o = old.limits[c];
+		limits[c] =
+			d && o ? { cpus: pick(d.cpus, o.cpus, f.cpus), memoryMb: pick(d.memoryMb, o.memoryMb, f.memoryMb) } : { ...f };
+	}
+	return {
+		subdomain: pick(draft.subdomain, old.subdomain, fresh.subdomain),
+		container: pick(draft.container, old.container, fresh.container),
+		port: pick(draft.port, old.port, fresh.port),
+		limits
+	};
+}
+
+/** Port izloženog kontejnera: cijeli broj 1–65535 (prazno polje nije port). */
+export function validPort(port: number | null | undefined): boolean {
+	return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
+}
+
 /** Tijelo PUT /settings: puna domena (ili null) i samo limiti koji su promijenjeni. */
 export function settingsRequest(
 	draft: SettingsDraft,

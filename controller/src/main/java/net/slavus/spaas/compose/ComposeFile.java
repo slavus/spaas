@@ -221,9 +221,15 @@ public final class ComposeFile {
         return limits instanceof Map<?, ?> m && m.get("cpus") != null && m.get("memory") != null;
     }
 
-    /** {@code deploy.resources.limits.cpus} kao broj; null ako ga nema ili nije broj. */
+    /**
+     * {@code deploy.resources.limits.cpus} kao broj, a bez njega stari ključ {@code cpus} kontejnera; null ako ga nema
+     * ili nije broj.
+     */
     public java.math.BigDecimal cpusLimit(String c) {
         Object v = path(service(c), "deploy", "resources", "limits", "cpus");
+        if (v == null) {
+            v = service(c).get("cpus");
+        }
         try {
             return v == null ? null : new java.math.BigDecimal(v.toString().strip());
         } catch (NumberFormatException e) {
@@ -231,22 +237,31 @@ public final class ComposeFile {
         }
     }
 
-    /** {@code deploy.resources.limits.memory} u MiB (jedinice b, k, m, g kao u composeu); null ako se ne može pročitati. */
+    /**
+     * {@code deploy.resources.limits.memory} (bez njega stari {@code mem_limit}) u MiB; null ako se ne može pročitati.
+     * Jedinice kao u dockeru (go-units RAMInBytes): broj bajtova ili {@code k}, {@code m}, {@code g}, {@code t} s
+     * neobaveznim {@code i} i {@code b} ({@code 512m}, {@code 512MB}, {@code 512MiB}), sve binarne.
+     */
     public Long memoryLimitMb(String c) {
         Object v = path(service(c), "deploy", "resources", "limits", "memory");
         if (v == null) {
+            v = service(c).get("mem_limit");
+        }
+        if (v == null) {
             return null;
         }
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)^(\\d+(?:\\.\\d+)?)\\s*([bkmg]?)b?$")
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)^(\\d+(?:\\.\\d+)?)\\s?([kmgt])?i?b?$")
                 .matcher(v.toString().strip());
         if (!m.matches()) {
             return null;
         }
         double n = Double.parseDouble(m.group(1));
-        double mb = switch (m.group(2).toLowerCase(java.util.Locale.ROOT)) {
+        String unit = m.group(2) == null ? "" : m.group(2).toLowerCase(java.util.Locale.ROOT);
+        double mb = switch (unit) {
             case "k" -> n / 1024;
             case "m" -> n;
             case "g" -> n * 1024;
+            case "t" -> n * 1024 * 1024;
             default -> n / (1024 * 1024);
         };
         return Math.round(mb);

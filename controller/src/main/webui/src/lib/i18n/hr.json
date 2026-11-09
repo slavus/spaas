@@ -1087,6 +1087,7 @@
 		"domenaOpis": "Prazno polje znači servis bez domene (bez Caddy rute).",
 		"izlozeni": "Izloženi kontejner",
 		"port": "port",
+		"portNeispravan": "Port izloženog kontejnera mora biti cijeli broj od 1 do 65535.",
 		"limiti": "limiti",
 		"cpuZa": "CPU limit za {kontejner}",
 		"memorijaZa": "Memorijski limit za {kontejner}",

@@ -259,6 +259,19 @@ class ServiceResourceTest {
     }
 
     @Test
+    void settingsWithEmptyPortIs422() throws Exception {
+        api().contentType(ContentType.JSON).body(body("port-app", "port.test.local", head()))
+                .put("/api/services/port-app").then().statusCode(200);
+        java.util.Map<String, Object> expose = new java.util.HashMap<>();
+        expose.put("container", "web");
+        expose.put("port", null);
+        Map<String, Object> req = Map.of("expose", expose, "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/port-app/settings").then().statusCode(422)
+                .body("violations.code", hasItem("EXPOSE_PORT_INVALID"));
+    }
+
+    @Test
     void settingsOfUnmanagedServiceIs422() throws Exception {
         git.commit(Map.of("services/preuzet-set/app.yml", """
                 name: preuzet-set

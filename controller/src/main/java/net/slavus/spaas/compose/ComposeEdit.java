@@ -7,6 +7,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
  * Izmjene compose teksta redak po redak: komentari, redoslijed, navodnici i prazni retci ostaju kakvi jesu (isti
@@ -14,9 +17,10 @@ import java.util.regex.Pattern;
  * preslaguje zapis (uvlake, stil popisa), pa se ovdje dira samo redak s vrijednošću.
  *
  * <p>Svaka izmjena primjenjuje se i na model (compose kakav ga čita {@link ComposeFile}); {@link #matchesModel()}
- * provjerava da novi tekst znači točno to, pa neobičan zapis koji ova klasa ne razumije ne može tiho promijeniti
- * nešto drugo. Metode vraćaju false kad zapis ne prepoznaju (npr. {@code deploy: {...}} u jednom retku); pozivatelj
- * tada upućuje na karticu Compose.
+ * provjerava da novi tekst znači točno to i da se i dalje može učitati kao YAML (npr. nijedan alias ne pokazuje na
+ * obrisano sidro), pa neobičan zapis koji ova klasa ne razumije ne može tiho promijeniti nešto drugo. Redak sa sidrom
+ * ({@code &x}), aliasom ({@code *x}) ili spajanjem ({@code <<}) se nikad ne mijenja ni briše. Metode vraćaju false kad
+ * zapis ne prepoznaju (npr. {@code deploy: {...}} u jednom retku); pozivatelj tada upućuje na karticu Compose.
  */
 public final class ComposeEdit {
 
@@ -25,6 +29,11 @@ public final class ComposeEdit {
     private static final Pattern FLOW_ENTRY = Pattern.compile("^(\\s*)([\"']?)([A-Za-z_]+)\\2(\\s*:\\s*)(.*?)(\\s*)$");
     /** Ključ mape u bloku: {@code edge:} ili {@code edge: {}} (bez komentara). */
     private static final Pattern MAP_KEY = Pattern.compile("^([\"']?)(.+?)\\1\\s*:(\\s.*)?$");
+    /**
+     * Stari ključevi limita na kontejneru (compose v2): kad se mijenjaju {@code deploy.resources.limits}, uklanjaju
+     * se, jer docker compose odbija {@code mem_limit} različit od {@code deploy...memory}.
+     */
+    private static final List<String> LEGACY_LIMITS = List.of("mem_limit", "cpus", "memswap_limit");
 
     private final List<String> lines;
     private final Map<String, Object> model;
@@ -45,22 +54,37 @@ public final class ComposeEdit {
         return String.join(crlf ? "\r\n" : "\n", lines).getBytes(StandardCharsets.UTF_8);
     }
 
-    /** Novi tekst čita se kao model nakon svih izmjena (i ništa drugo nije promijenjeno). */
+    /** Novi tekst je YAML koji se učitava i čita se kao model nakon svih izmjena (ništa drugo nije promijenjeno). */
     public boolean matchesModel() {
         try {
-            return ComposeFile.parse(bytes()).root().equals(model);
+            byte[] out = bytes();
+            return composes(new String(out, StandardCharsets.UTF_8)) && ComposeFile.parse(out).root().equals(model);
         } catch (RuntimeException e) {
             return false;
         }
     }
 
-    /** {@code deploy.resources.limits} kontejnera: {@code cpus} (zapisuje se pod navodnicima) i {@code memory}. */
+    /** Tekst se učitava kao YAML s razriješenim sidrima i aliasima (kao {@code docker compose config}). */
+    static boolean composes(String text) {
+        try {
+            new Yaml(new SafeConstructor(new LoaderOptions())).load(text);
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
+     * {@code deploy.resources.limits} kontejnera: {@code cpus} (zapisuje se pod navodnicima) i {@code memory}; stari
+     * {@code mem_limit}, {@code cpus} i {@code memswap_limit} na kontejneru se uklanjaju.
+     */
     public boolean setLimits(String container, String cpus, String memory) {
         Block c = container(container);
         Block deploy = c == null ? null : child(c, "deploy");
         Block resources = deploy == null ? null : child(deploy, "resources");
         Block limits = resources == null ? null : child(resources, "limits");
-        if (limits == null) {
+        Map<String, Object> m = modelMap(model, "services", container, "deploy", "resources", "limits");
+        if (limits == null || m == null) {
             return false;
         }
         Map<String, String> values = new LinkedHashMap<>();
@@ -68,20 +92,21 @@ public final class ComposeEdit {
         values.put("memory", memory);
         String[] vc = splitComment(limits.rest());
         if (!vc[0].isBlank()) {
-            String flow = flowMap(vc[0].strip(), values);
+            String flow = anchored(lines.get(limits.line())) ? null : flowMap(vc[0].strip(), values);
             if (flow == null) {
                 return false;
             }
-            lines.set(limits.line(), limits.head() + " " + flow + vc[1]);
+            lines.set(limits.line(), limits.head() + lead(vc[0]) + flow + vc[1]);
         } else if (!setBlockValues(limits, values)) {
-            return false;
-        }
-        Map<String, Object> m = modelMap(model, "services", container, "deploy", "resources", "limits");
-        if (m == null) {
             return false;
         }
         m.put("cpus", cpus);
         m.put("memory", memory);
+        for (String key : LEGACY_LIMITS) {
+            if (!removeScalarKey(container, key)) {
+                return false;
+            }
+        }
         return true;
     }
 
@@ -94,11 +119,11 @@ public final class ComposeEdit {
         String[] vc = splitComment(nets.rest());
         if (!vc[0].isBlank()) {
             List<String> items = flowList(vc[0].strip());
-            if (items == null) {
+            if (items == null || anchored(lines.get(nets.line()))) {
                 return false;
             }
             items.removeIf(i -> unquote(i).equals(network));
-            lines.set(nets.line(), nets.head() + " [" + String.join(", ", items) + "]" + vc[1]);
+            lines.set(nets.line(), nets.head() + lead(vc[0]) + "[" + String.join(", ", items) + "]" + vc[1]);
         } else {
             int entry = firstContent(nets.line() + 1, nets.end());
             if (entry < 0) {
@@ -113,16 +138,22 @@ public final class ComposeEdit {
                 String t = splitComment(l.strip())[0].strip();
                 if (t.startsWith("-")) {
                     if (unquote(t.substring(1).strip()).equals(network)) {
-                        lines.remove(i);
+                        if (!removeLines(i, i + 1)) {
+                            return false;
+                        }
                         break;
+                    }
+                    if (anchored(l)) {
+                        return false; // npr. "- &e edge": ime se ne vidi bez razrješavanja sidra
                     }
                     continue;
                 }
                 Matcher key = MAP_KEY.matcher(t);
                 if (key.matches() && key.group(2).equals(network)) {
                     // ključ s njegovim podblokom (npr. aliases)
-                    int end = lastContent(i, blockEnd(i + 1, indent)) + 1;
-                    lines.subList(i, end).clear();
+                    if (!removeLines(i, lastContent(i, blockEnd(i + 1, indent)) + 1)) {
+                        return false;
+                    }
                     break;
                 }
             }
@@ -149,11 +180,11 @@ public final class ComposeEdit {
         boolean listForm;
         if (!vc[0].isBlank()) {
             List<String> items = flowList(vc[0].strip());
-            if (items == null) {
+            if (items == null || anchored(lines.get(nets.line()))) {
                 return false;
             }
             items.add(network);
-            lines.set(nets.line(), nets.head() + " [" + String.join(", ", items) + "]" + vc[1]);
+            lines.set(nets.line(), nets.head() + lead(vc[0]) + "[" + String.join(", ", items) + "]" + vc[1]);
             listForm = true;
         } else {
             int entry = firstContent(nets.line() + 1, nets.end());
@@ -187,10 +218,7 @@ public final class ComposeEdit {
             return true;
         }
         Block top = topLevel("networks");
-        if (top == null) {
-            return false;
-        }
-        if (!splitComment(top.rest())[0].isBlank()) {
+        if (top == null || !splitComment(top.rest())[0].isBlank()) {
             return false;
         }
         int entry = firstContent(top.line() + 1, top.end());
@@ -206,6 +234,107 @@ public final class ComposeEdit {
         Map<String, Object> def = new LinkedHashMap<>();
         def.put("external", true);
         m.put(network, def);
+        return true;
+    }
+
+    /**
+     * Uklanja {@code ports} zapise kontejnera koji počinju s {@code prefix} (objava {@code <wgIp>:<hostPort>:}); bez
+     * preostalih zapisa nestaje i {@code ports}. Kontejner bez {@code ports} ostaje kakav jest.
+     */
+    public boolean removePublishes(String container, String prefix) {
+        Block c = container(container);
+        if (c == null) {
+            return false;
+        }
+        Block ports = child(c, "ports");
+        if (ports == null) {
+            return true;
+        }
+        String[] vc = splitComment(ports.rest());
+        if (!vc[0].isBlank()) {
+            List<String> items = flowList(vc[0].strip());
+            if (items == null || anchored(lines.get(ports.line()))) {
+                return false;
+            }
+            List<String> kept = new ArrayList<>(items);
+            kept.removeIf(i -> unquote(i).startsWith(prefix));
+            if (kept.size() != items.size()) {
+                if (kept.isEmpty()) {
+                    if (!removeLines(ports.line(), lastContent(ports.line(), ports.end()) + 1)) return false;
+                } else {
+                    lines.set(ports.line(), ports.head() + lead(vc[0]) + "[" + String.join(", ", kept) + "]" + vc[1]);
+                }
+            }
+        } else {
+            List<Integer> items = blockItems(ports);
+            if (items == null) {
+                return false;
+            }
+            List<Integer> matching = items.stream()
+                    .filter(i -> unquote(itemValue(lines.get(i))).startsWith(prefix)).toList();
+            if (matching.size() == items.size() && !matching.isEmpty()) {
+                if (!removeLines(ports.line(), lastContent(ports.line(), ports.end()) + 1)) return false;
+            } else {
+                for (int k = matching.size() - 1; k >= 0; k--) {
+                    if (!removeLines(matching.get(k), matching.get(k) + 1)) return false;
+                }
+            }
+        }
+        Map<String, Object> svc = modelMap(model, "services", container);
+        if (svc.get("ports") instanceof List<?> l) {
+            List<Object> kept = new ArrayList<>(l);
+            kept.removeIf(p -> String.valueOf(p).startsWith(prefix));
+            if (kept.isEmpty()) svc.remove("ports");
+            else svc.put("ports", kept);
+        }
+        return true;
+    }
+
+    /**
+     * Kontejner objavljuje točno {@code entry}. Postojeći zapisi smiju biti samo objave s {@code prefix} (stara wg
+     * objava istog servisa); bilo koji drugi port vraća false, da se tuđa objava ne prepiše.
+     */
+    public boolean publishOnly(String container, String entry, String prefix) {
+        Block c = container(container);
+        Map<String, Object> svc = modelMap(model, "services", container);
+        if (c == null || svc == null) {
+            return false;
+        }
+        Object current = svc.get("ports");
+        if (current != null && !(current instanceof List<?> l
+                && l.stream().allMatch(p -> p instanceof String s && s.startsWith(prefix)))) {
+            return false;
+        }
+        String quoted = '"' + entry + '"';
+        Block ports = child(c, "ports");
+        if (ports == null) {
+            int first = firstContent(c.line() + 1, c.end());
+            if (first < 0 || !splitComment(c.rest())[0].isBlank()) {
+                return false;
+            }
+            int last = lastContent(c.line(), c.end());
+            lines.add(last + 1, " ".repeat(indentOf(lines.get(first))) + "ports: [" + quoted + "]");
+        } else {
+            String[] vc = splitComment(ports.rest());
+            if (!vc[0].isBlank()) {
+                if (flowList(vc[0].strip()) == null || anchored(lines.get(ports.line()))) {
+                    return false;
+                }
+                lines.set(ports.line(), ports.head() + lead(vc[0]) + "[" + quoted + "]" + vc[1]);
+            } else {
+                List<Integer> items = blockItems(ports);
+                if (items == null || items.isEmpty() || items.stream().anyMatch(i -> anchored(lines.get(i)))) {
+                    return false;
+                }
+                for (int k = items.size() - 1; k >= 1; k--) {
+                    lines.remove((int) items.get(k));
+                }
+                String l = lines.get(items.get(0));
+                String comment = splitComment(l)[1];
+                lines.set(items.get(0), l.substring(0, l.indexOf('-')) + "- " + quoted + comment);
+            }
+        }
+        svc.put("ports", new ArrayList<>(List.of(entry)));
         return true;
     }
 
@@ -247,15 +376,85 @@ public final class ComposeEdit {
         for (int i = first; i < parent.end(); i++) {
             Matcher m = p.matcher(lines.get(i));
             if (m.matches()) {
-                return new Block(i, m.group(1), m.group(3), blockEnd(i + 1, indent));
+                return new Block(i, m.group(1), m.group(3), valueEnd(i, indent));
             }
         }
         return null;
     }
 
+    /**
+     * Kraj vrijednosti ključa u retku {@code keyLine}: dublji retci, a i popis na istoj uvlaci ({@code ports:} pa
+     * {@code - x} bez dodatne uvlake, kako piše Jackson).
+     */
+    private int valueEnd(int keyLine, int indent) {
+        int end = blockEnd(keyLine + 1, indent);
+        while (end < lines.size() && indentOf(lines.get(end)) == indent && lines.get(end).strip().startsWith("-")) {
+            end = blockEnd(end + 1, indent);
+        }
+        return end;
+    }
+
     private Block networksOf(String container) {
         Block c = container(container);
         return c == null ? null : child(c, "networks");
+    }
+
+    /**
+     * Uklanja ključ kontejnera s jednostavnom vrijednošću u istom retku; ključ s vrijednošću u bloku ili sa sidrom
+     * vraća false. Ključ kojeg nema je u redu.
+     */
+    private boolean removeScalarKey(String container, String key) {
+        Block c = container(container);
+        Block k = c == null ? null : child(c, key);
+        if (k == null) {
+            return c != null;
+        }
+        String[] vc = splitComment(k.rest());
+        if (vc[0].isBlank() || vc[0].strip().startsWith("[") || vc[0].strip().startsWith("{")
+                || firstContent(k.line() + 1, k.end()) >= 0) {
+            return false;
+        }
+        if (!removeLines(k.line(), k.line() + 1)) {
+            return false;
+        }
+        modelMap(model, "services", container).remove(key);
+        return true;
+    }
+
+    /** Retci stavki popisa u bloku ({@code - x}); stavka koja je mapa ili sidro vraća null. */
+    private List<Integer> blockItems(Block block) {
+        int first = firstContent(block.line() + 1, block.end());
+        if (first < 0) {
+            return List.of();
+        }
+        int indent = indentOf(lines.get(first));
+        List<Integer> out = new ArrayList<>();
+        for (int i = first; i < block.end(); i++) {
+            String l = lines.get(i);
+            if (!isContent(l)) continue;
+            String v = splitComment(l.strip())[0].strip();
+            if (indentOf(l) != indent || !v.startsWith("-") || MAP_KEY.matcher(v.substring(1).strip()).matches()
+                    || anchored(l)) {
+                return null; // duga sintaksa (target/published) ili sidro: ne dira se
+            }
+            out.add(i);
+        }
+        return out;
+    }
+
+    private static String itemValue(String line) {
+        return splitComment(line.strip())[0].strip().substring(1).strip();
+    }
+
+    /** Briše retke [from, to); false ako je među njima sidro ili alias (alias drugdje ostao bi bez sidra). */
+    private boolean removeLines(int from, int to) {
+        for (int i = from; i < to; i++) {
+            if (anchored(lines.get(i))) {
+                return false;
+            }
+        }
+        lines.subList(from, to).clear();
+        return true;
     }
 
     /** Vrijednosti u bloku mape; ključ koji nedostaje dodaje se iza zadnjeg retka bloka. */
@@ -273,12 +472,11 @@ public final class ComposeEdit {
                 Matcher m = p.matcher(lines.get(i));
                 if (m.matches()) {
                     String[] vc = splitComment(m.group(3));
-                    if (vc[0].isBlank()) {
-                        return false; // vrijednost u idućem retku
+                    if (vc[0].isBlank() || anchored(lines.get(i))) {
+                        return false; // vrijednost u idućem retku ili sidro
                     }
-                    String lead = vc[0].substring(0, vc[0].length() - vc[0].stripLeading().length());
                     String trail = vc[0].substring(vc[0].stripTrailing().length());
-                    lines.set(i, m.group(1) + lead + e.getValue() + trail + vc[1]);
+                    lines.set(i, m.group(1) + lead(vc[0]) + e.getValue() + trail + vc[1]);
                     found = true;
                     break;
                 }
@@ -293,8 +491,8 @@ public final class ComposeEdit {
     }
 
     /**
-     * Mapa u jednom retku ({@code {cpus: "1", memory: 512M}}) s novim vrijednostima; ugniježđene zagrade ili
-     * navodnici sa zarezom vraćaju null.
+     * Mapa u jednom retku ({@code {cpus: "1", memory: 512M}}) s novim vrijednostima; ugniježđene zagrade vraćaju
+     * null.
      */
     private static String flowMap(String value, Map<String, String> values) {
         Matcher fm = FLOW.matcher(value);
@@ -326,7 +524,7 @@ public final class ComposeEdit {
         return "{" + String.join(",", items) + "}";
     }
 
-    /** Popis u jednom retku ({@code [internal, edge]}); null za ugniježđeno ili prazno. */
+    /** Popis u jednom retku ({@code [internal, edge]}); null za ugniježđeno. */
     private static List<String> flowList(String value) {
         Matcher m = FLOW_LIST.matcher(value);
         if (!m.matches() || m.group(1).contains("[") || m.group(1).contains("{")) {
@@ -339,6 +537,34 @@ public final class ComposeEdit {
             }
         }
         return out;
+    }
+
+    /**
+     * Redak (bez komentara, izvan navodnika) ima sidro {@code &x}, alias {@code *x} ili spajanje {@code <<}: takav
+     * se redak ne mijenja ni ne briše.
+     */
+    static boolean anchored(String line) {
+        String s = splitComment(line)[0];
+        char quote = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (quote != 0) {
+                if (ch == quote) quote = 0;
+                continue;
+            }
+            if (ch == '"' || ch == '\'') {
+                quote = ch;
+                continue;
+            }
+            boolean tokenStart = i == 0 || " \t[{,:-".indexOf(s.charAt(i - 1)) >= 0;
+            if (tokenStart && (ch == '&' || ch == '*') && i + 1 < s.length() && !Character.isWhitespace(s.charAt(i + 1))) {
+                return true;
+            }
+            if (ch == '<' && i + 1 < s.length() && s.charAt(i + 1) == '<') {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code ^(<uvlaka><ključ>:)(<ostatak>)}: ključ smije biti pod navodnicima. */
@@ -362,6 +588,12 @@ public final class ComposeEdit {
             }
         }
         return new String[] {s, ""};
+    }
+
+    /** Razmak ispred vrijednosti (iza dvotočke); bez razmaka jedan razmak. */
+    private static String lead(String value) {
+        String l = value.substring(0, value.length() - value.stripLeading().length());
+        return l.isEmpty() ? " " : l;
     }
 
     private static String unquote(String s) {

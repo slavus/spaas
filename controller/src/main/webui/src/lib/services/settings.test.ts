@@ -6,7 +6,9 @@ import type { ContainerInfo, NodeSummary, ServiceDetail } from '#lib/api.ts';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const { default: ServiceSettings } = await import('./ServiceSettings.svelte');
-const { initialSettings, limitBounds, settingsChanged, settingsRequest } = await import('./settings');
+const { initialSettings, limitBounds, rebaseSettings, settingsChanged, settingsRequest } = await import(
+	'./settings'
+);
 
 type Call = { method: string; url: string; body: unknown };
 
@@ -88,6 +90,32 @@ describe('settingsRequest', () => {
 		});
 		draft.subdomain = '  ';
 		expect(settingsRequest(draft, initial, 'test.local', 'abc1234').domain).toBeNull();
+	});
+});
+
+describe('rebaseSettings', () => {
+	it('nakon 409 polja koja korisnik nije dirao uzimaju novu vrijednost iz gita', () => {
+		const oldInitial = initialSettings(detail, containers, 'test.local');
+		const draft = structuredClone(oldInitial);
+		draft.limits.web.memoryMb = 1024; // korisnik je mijenjao samo memoriju weba
+
+		// u međuvremenu je netko promijenio domenu, izloženi port i limite baze
+		const fresh = initialSettings(
+			{ ...detail, spec: { ...detail.spec, domain: 'drugo.test.local', expose: { container: 'web', port: 8080 } } },
+			[containers[0], { ...containers[1], cpus: 2, memoryMb: 2048 }],
+			'test.local'
+		);
+
+		const rebased = rebaseSettings(draft, oldInitial, fresh);
+
+		expect(rebased.subdomain).toBe('drugo');
+		expect(rebased.port).toBe(8080);
+		expect(rebased.limits.db).toEqual({ cpus: 2, memoryMb: 2048 });
+		expect(rebased.limits.web).toEqual({ cpus: 1, memoryMb: 1024 });
+		// spremanje šalje samo korisnikovu promjenu prema novoj osnovi
+		expect(settingsRequest(rebased, fresh, 'test.local', 'h2').limits).toEqual({
+			web: { cpus: 1, memoryMb: 1024 }
+		});
 	});
 });
 

@@ -16,9 +16,11 @@
 	import {
 		initialSettings,
 		limitBounds,
+		rebaseSettings,
 		routeChanged,
 		settingsChanged,
 		settingsRequest,
+		validPort,
 		type SettingsDraft
 	} from './settings';
 
@@ -49,6 +51,7 @@
 	let confirmRoute = $state(false);
 
 	const dirty = $derived(settingsChanged(draft, initial));
+	const portOk = $derived(validPort(draft.port));
 	const bounds = $derived(
 		Object.fromEntries(Object.entries(initial.limits).map(([c, l]) => [c, limitBounds(node, l)]))
 	);
@@ -96,13 +99,18 @@
 		}
 	}
 
-	/** Nakon 409: nova verzija iz gita postaje osnova, a korisnikov nacrt ostaje (spremanje šalje razliku). */
+	/**
+	 * Nakon 409: nova verzija iz gita postaje osnova; polja koja korisnik nije dirao uzimaju nove vrijednosti, a
+	 * njegove izmjene ostaju (spremanje šalje razliku prema novoj osnovi).
+	 */
 	async function reloadAfterConflict() {
 		busy = true;
 		try {
 			const [fresh, all] = await Promise.all([api.service(service), api.services()]);
 			const cs = all.find((s) => s.name === service)?.containers ?? containers;
-			initial = initialSettings(fresh, cs, baseDomain);
+			const next = initialSettings(fresh, cs, baseDomain);
+			draft = rebaseSettings($state.snapshot(draft) as SettingsDraft, $state.snapshot(initial) as SettingsDraft, next);
+			initial = next;
 			head = fresh.head;
 			saveError = null;
 			result = null;
@@ -144,6 +152,7 @@
 				/>
 			</div>
 		</div>
+		{#if !portOk}<div class="note bad" role="alert">{t('servisPostavke.portNeispravan')}</div>{/if}
 		{#each containers as c (c.name)}
 			{#if draft.limits[c.name] && bounds[c.name]}
 				<div class="field">
@@ -170,7 +179,7 @@
 			{/if}
 		{/each}
 		<div class="btns actions">
-			<Btn variant="primary" disabled={busy || !dirty} onclick={onsave}
+			<Btn variant="primary" disabled={busy || !dirty || !portOk} onclick={onsave}
 				>{busy ? t('servisPostavke.spremam') : t('servisPostavke.spremi')}</Btn
 			>
 		</div>

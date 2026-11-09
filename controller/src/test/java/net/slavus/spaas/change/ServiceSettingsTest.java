@@ -258,6 +258,99 @@ class ServiceSettingsTest {
                 remoteText("caddy/Caddyfile"));
     }
 
+    /** Usklađen servis na n2 kakav ga ChangeService ostavlja (objava na wg IP-u), s komentarima. */
+    static final String WG_COMPOSE = """
+            services:
+              n8n:  # aplikacija
+                image: n8nio/n8n:1.0
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                ports:
+                  - "10.10.0.2:18000:5678"  # Caddy s edge noda
+                volumes: ["./_data/n8n:/home/node/.n8n"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+              # baza
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "0.5", memory: 256M}
+            networks:
+              internal: {}
+            """;
+
+    private void commitWgService() throws Exception {
+        ServiceSpec spec = new ServiceSpec("n8n", "n2", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
+                18000, null, null);
+        remoteCommit(Map.of("services/n8n/app.yml", new String(RepoYaml.write(spec), StandardCharsets.UTF_8),
+                "services/n8n/compose.yml", WG_COMPOSE));
+        store.fetchAndFastForward();
+    }
+
+    @Test
+    void exposeChangeOnNonEdgeNodeKeepsComments() throws Exception {
+        commitWgService();
+
+        ChangeResult r = settings().save("n8n", request("n8n.test.local", "db", 5432, Map.of(), store.head()), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        String expected = WG_COMPOSE
+                .replace("    ports:\n      - \"10.10.0.2:18000:5678\"  # Caddy s edge noda\n", "")
+                .replace("        limits: {cpus: \"0.5\", memory: 256M}\n",
+                        "        limits: {cpus: \"0.5\", memory: 256M}\n    ports: [\"10.10.0.2:18000:5432\"]\n");
+        assertEquals(expected, remoteText("services/n8n/compose.yml"));
+    }
+
+    @Test
+    void serverBoundsUseMeminfoWhenHwUnknown() throws Exception {
+        commitWgService();
+        ServiceSettings s = new ServiceSettings(store, changes(), node -> node.equals("n2") ? 2048L : null);
+
+        ValidationException e = assertThrows(ValidationException.class, () -> s.save("n8n",
+                request("n8n.test.local", "n8n", 5678, Map.of("db", limit("0.5", 4096)), store.head()), "ana"));
+        assertEquals(List.of("LIMIT_OUT_OF_RANGE"), e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.violations().get(0).message().contains("2048"), e.getMessage());
+
+        ChangeResult r = s.save("n8n", request("n8n.test.local", "n8n", 5678, Map.of("db", limit("0.5", 1024)),
+                store.head()), "ana");
+        assertTrue(r.applied(), r.applyError());
+    }
+
+    @Test
+    void onlyChangedDimensionIsValidated() {
+        // cpus iznad jezgri noda (4) ostaje kakav jest; mijenja se samo memorija
+        create("n8n", "edge", "n8n.test.local", COMPOSE.replace("limits: {cpus: \"1\", memory: 512M}",
+                "limits: {cpus: \"6\", memory: 512M}"));
+
+        ChangeResult r = settings().save("n8n", request("n8n.test.local", "n8n", 5678,
+                Map.of("n8n", limit("6", 1024)), store.head()), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        assertTrue(remoteText("services/n8n/compose.yml").contains("limits: {cpus: \"6\", memory: 1024M}"));
+    }
+
+    @Test
+    void missingPortIsValidationNotBadRequest() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("n8n",
+                new ServiceSettings.Request("n8n.test.local", new ServiceSpec.Expose("n8n", 0), Map.of(),
+                        store.head()), "ana"));
+
+        assertEquals(List.of("EXPOSE_PORT_INVALID"), e.violations().stream().map(Violation::code).toList());
+    }
+
     @Test
     void staleHeadIsConflict() {
         create("n8n", "edge", "n8n.test.local", COMPOSE);
