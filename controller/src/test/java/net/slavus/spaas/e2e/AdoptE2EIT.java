@@ -14,7 +14,6 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import net.slavus.spaas.adopt.AdoptService;
 import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.adopt.ComposeProjectInfo;
@@ -38,9 +37,7 @@ import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.node.SshNodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.JGitStore;
-import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
-import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -66,7 +63,10 @@ class AdoptE2EIT {
 
     private static final String BASE = "/apps";
     private static final String TOKEN = "e2e-tajna-5f3a9c71";
-    private static final String DEMO_SVC = "demo-app";
+    /** {@code /apps/demo} preuzet kao {@code demo}: usklađuje se na mjestu, imena kontejnera ostaju. */
+    private static final String DEMO_SVC = "demo";
+    /** {@code /apps/shop} preuzet kao {@code shop-app}: novi direktorij, kontejner mijenja ime. */
+    private static final String SHOP_SVC = "shop-app";
     private static final String BROKEN_SVC = "broken-app";
     private static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
 
@@ -98,6 +98,16 @@ class AdoptE2EIT {
             \ttls internal
             \treverse_proxy demo-web-1:80
             }
+
+            demo.test.local {
+            \ttls internal
+            \trespond "staro"
+            }
+
+            shop.test.local {
+            \ttls internal
+            \treverse_proxy shop-web-1:80
+            }
             """;
 
     private static final String DEMO_COMPOSE = """
@@ -106,10 +116,12 @@ class AdoptE2EIT {
                 image: traefik/whoami
                 restart: unless-stopped
                 command: --name ${DEMO_TOKEN}
+                env_file: [app.env]
                 ports:
                   - "8080:80"
                 volumes:
                   - demo_data:/data
+                  - ./_data/files:/srv/files:ro
                 networks: [proxy]
             volumes:
               demo_data: {}
@@ -125,6 +137,20 @@ class AdoptE2EIT {
                 volumes:
                   - ./whoami.conf:/etc/whoami.conf:ro
                   - ./motd:/etc/motd:ro
+            """;
+
+    private static final String SHOP_COMPOSE = """
+            services:
+              web:
+                image: traefik/whoami
+                restart: unless-stopped
+                command: --name shop
+                ports:
+                  - "8082:80"
+                networks: [proxy]
+            networks:
+              proxy:
+                external: true
             """;
 
     private static final String BROKEN_COMPOSE = """
@@ -174,6 +200,7 @@ class AdoptE2EIT {
                         "--acme-email", "admin@test.local",
                         "--repo", repo,
                         "--tls", "internal",
+                        "--base-path", BASE,
                         "--edge-address", node.getHost(),
                         "--edge-port", String.valueOf(node.getMappedPort(22))),
                 keys, state, SshNodeExecutor::probeHostPublicKey, new PrintStream(out, true, StandardCharsets.UTF_8));
@@ -202,37 +229,38 @@ class AdoptE2EIT {
 
     /** Postojeće stanje na nodeu, složeno ručno kao kod korisnika (bez spaasa). */
     private static void existingServer() throws Exception {
-        onNode("mkdir -p " + BASE + "/caddy " + BASE + "/demo " + BASE + "/broken");
+        onNode("mkdir -p " + BASE + "/caddy " + BASE + "/demo/_data/files " + BASE + "/shop " + BASE + "/broken");
         put(BASE + "/caddy/compose.yml", CADDY_COMPOSE);
         put(BASE + "/caddy/Caddyfile", CADDYFILE);
         put(BASE + "/demo/compose.yml", DEMO_COMPOSE);
         put(BASE + "/demo/compose.override.yml", DEMO_OVERRIDE);
         put(BASE + "/demo/.env", "DEMO_TOKEN=" + TOKEN + "\n");
+        put(BASE + "/demo/app.env", "APP_GREETING=bok\n");
         put(BASE + "/demo/whoami.conf", "greeting = zdravo\n");
         put(BASE + "/demo/motd", "dobrodošli\n");
+        put(BASE + "/demo/_data/files/index.txt", "podaci\n");
+        put(BASE + "/shop/compose.yml", SHOP_COMPOSE);
         put(BASE + "/broken/compose.yml", BROKEN_COMPOSE);
         onNode("docker network create proxy");
         onNode("cd " + BASE + "/demo && docker compose -f compose.yml -f compose.override.yml up -d --wait");
+        onNode("cd " + BASE + "/shop && docker compose up -d --wait");
         onNode("cd " + BASE + "/broken && docker compose up -d --wait");
         onNode("cd " + BASE + "/caddy && docker compose up -d --wait");
         onNode("docker run -d --name standalone --restart unless-stopped traefik/whoami");
         // spaas Caddy koristi image spaas/caddy; za tls internal je dovoljan obični caddy
         onNode("docker tag caddy:2.10 spaas/caddy");
         assertTrue(httpsOnNode("old.test.local", "/").contains("Name: " + TOKEN), "stari Caddy ne radi");
+        assertTrue(httpsOnNode("shop.test.local", "/").contains("Name: shop"), "stari Caddy ne radi");
         assertEquals("200", httpOnNode(8080));
         assertEquals("200", httpOnNode(8081));
+        assertEquals("200", httpOnNode(8082));
     }
 
     @Test
     void adoptsExistingServer() throws Exception {
-        // 1. (nastavak) edge node s basePath /apps
+        // 1. (nastavak) init --base-path /apps je edge nodeu dao osnovnu putanju korisnikovih servisa
         git.fetchAndFastForward();
-        NodeConfig edge = ClusterState.load(git).nodes().get("edge");
-        NodeConfig withBase = new NodeConfig(edge.name(), edge.address(), edge.sshPort(), edge.sshUser(),
-                edge.hostKey(), edge.wgIp(), edge.labels(), edge.profiles(), edge.mode(), BASE);
-        git.commit(Map.of(RepoPaths.nodeYml("edge"), RepoYaml.write(withBase)), Set.of(), "nodeovi: edge na /apps",
-                "e2e");
-        git.push();
+        assertEquals(BASE, ClusterState.load(git).nodes().get("edge").basePath());
 
         // 2. otkrivanje
         DiscoveryReport report;
@@ -240,7 +268,7 @@ class AdoptE2EIT {
             report = NodeDiscovery.discover(ex);
         }
         List<String> projects = report.projects().stream().map(ComposeProjectInfo::name).toList();
-        assertTrue(projects.containsAll(List.of("caddy", "demo")), projects.toString());
+        assertTrue(projects.containsAll(List.of("caddy", "demo", "shop")), projects.toString());
         List<ProxyInfo> caddies = report.proxies().stream().filter(p -> p.image().startsWith("caddy")).toList();
         assertEquals(1, caddies.size(), report.proxies().toString());
         assertEquals("caddy", caddies.get(0).project());
@@ -250,7 +278,9 @@ class AdoptE2EIT {
 
         // 3. uvoz: na nodeu se ništa ne mijenja
         String before = nodeFingerprint();
-        AdoptService.ImportResult imported = adopt.importProject("edge", "demo", DEMO_SVC, "e2e");
+        // bez imena: zadano ime servisa je ime projekta (demo)
+        AdoptService.ImportResult imported = adopt.importProject("edge", "demo", null, "e2e");
+        adopt.importProject("edge", "shop", SHOP_SVC, "e2e");
         adopt.importProject("edge", "broken", BROKEN_SVC, "e2e");
         assertEquals(before, nodeFingerprint(), "uvoz je promijenio nešto na nodeu");
         git.fetchAndFastForward();
@@ -266,7 +296,10 @@ class AdoptE2EIT {
         Job.Snapshot taken = awaitJob(takeover.start("edge", "e2e"));
         assertEquals(Job.OK, taken.status(), taken.log());
         assertTrue(httpsOnNode("old.test.local", "/").contains("Name: " + TOKEN));
+        assertTrue(httpsOnNode("shop.test.local", "/").contains("Name: shop"));
         assertEquals("false", onNode("docker inspect -f '{{.State.Running}}' caddy-caddy-1").strip());
+        // zaustavljeni stari Caddy se ne vraća nakon restarta dockera
+        assertEquals("no", onNode("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' caddy-caddy-1").strip());
         assertEquals("true", onNode("docker inspect -f '{{.State.Running}}' spaas-caddy-caddy-1").strip());
         assertEquals(userCaddy, onNode("sha256sum " + BASE + "/caddy/compose.yml " + BASE + "/caddy/Caddyfile"),
                 "korisnikove datoteke Caddyja su promijenjene");
@@ -275,12 +308,15 @@ class AdoptE2EIT {
         assertTrue(caddyState.takenOver());
         assertEquals("spaas-caddy", caddyState.dir());
 
-        // 5. usklađivanje demo s domenom demo.test.local
-        String demoSources = onNode("cd " + BASE + "/demo && sha256sum compose.yml compose.override.yml .env"
-                + " whoami.conf motd");
+        // 5. usklađivanje demo na mjestu (/apps/demo je i direktorij servisa) s domenom demo.test.local
+        String demoSources = onNode("cd " + BASE + "/demo && sha256sum compose.override.yml whoami.conf motd app.env"
+                + " _data/files/index.txt");
         ConversionPlan cp = conversion.plan(DEMO_SVC, "demo.test.local", null, null);
+        assertTrue(cp.inPlace(), cp.notes().toString());
         assertEquals(List.of("8080:80"), cp.originalPorts());
         assertTrue(cp.volumeMoves().contains("vol:demo_demo_data -> _data/web"), cp.volumeMoves().toString());
+        assertTrue(cp.volumeMoves().stream().noneMatch(m -> m.contains("/_data/files")),
+                "podaci pod _data/ se ne kopiraju: " + cp.volumeMoves());
         String confMove = move(cp, "bind:" + BASE + "/demo/whoami.conf");
         String motdMove = move(cp, "bind:" + BASE + "/demo/motd");
         assertTrue(confMove.endsWith("/whoami.conf"), "whoami.conf mora biti bind datoteka: " + confMove);
@@ -288,7 +324,10 @@ class AdoptE2EIT {
 
         Job.Snapshot converted = awaitJob(conversion.start(DEMO_SVC, "demo.test.local", null, null, "e2e"));
         assertEquals(Job.OK, converted.status(), converted.log());
-        assertTrue(httpsOnNode("demo.test.local", "/").contains("Name: " + TOKEN));
+        String demoPage = httpsOnNode("demo.test.local", "/");
+        assertTrue(demoPage.contains("Name: " + TOKEN), "ručna stranica demo.test.local nije zamijenjena: " + demoPage);
+        // stara ručna ruta (demo-web-1) i dalje radi: ime kontejnera je ostalo isto
+        assertTrue(httpsOnNode("old.test.local", "/").contains("Name: " + TOKEN));
         assertNotEquals("200", httpOnNode(8080), "port 8080 i dalje odgovara");
         git.fetchAndFastForward();
         ClusterState afterConversion = ClusterState.load(git);
@@ -297,22 +336,46 @@ class AdoptE2EIT {
         String committed = new String(afterConversion.compose(DEMO_SVC), StandardCharsets.UTF_8);
         assertTrue(committed.contains("${DEMO_TOKEN}"), committed);
         assertFalse(committed.contains(TOKEN), "tajna je u gitu: " + committed);
-        // bind datoteke su kopirane kao datoteke i montirane na isto odredište
-        String mounts = onNode("docker inspect -f '{{range .Mounts}}{{.Source}}={{.Destination}} {{end}}' "
-                + DEMO_SVC + "-web-1");
-        String confFile = BASE + "/" + DEMO_SVC + "/_data/" + confMove.substring(confMove.indexOf("_data/") + 6);
-        String motdFile = BASE + "/" + DEMO_SVC + "/_data/" + motdMove.substring(motdMove.indexOf("_data/") + 6);
+        String manual = new String(git.read(RepoPaths.caddyfile()).orElseThrow(), StandardCharsets.UTF_8);
+        manual = manual.substring(manual.lastIndexOf("# --- ručno ---"));
+        assertFalse(manual.contains("respond \"staro\""), manual);
+        // bind datoteke su kopirane kao datoteke, a _data/files je montiran na mjestu, bez kopije
+        String mounts = onNode("docker inspect -f '{{range .Mounts}}{{.Source}}={{.Destination}} {{end}}' demo-web-1");
+        String confFile = BASE + "/demo/_data/" + confMove.substring(confMove.indexOf("_data/") + 6);
+        String motdFile = BASE + "/demo/_data/" + motdMove.substring(motdMove.indexOf("_data/") + 6);
         assertTrue(mounts.contains(confFile + "=/etc/whoami.conf"), mounts);
         assertTrue(mounts.contains(motdFile + "=/etc/motd"), mounts);
+        assertTrue(mounts.contains(BASE + "/demo/_data/files=/srv/files"), mounts);
         assertEquals("greeting = zdravo\n", onNode("cat " + confFile));
         assertEquals("dobrodošli\n", onNode("cat " + motdFile));
-        assertEquals(demoSources, onNode("cd " + BASE + "/demo && sha256sum compose.yml compose.override.yml .env"
-                + " whoami.conf motd"), "izvorne datoteke demo projekta su promijenjene");
+        // env_file: compose config --no-interpolate ne ubacuje sadržaj, pa je spojen u upravljani .env
+        String env = onNode("docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' demo-web-1");
+        assertTrue(env.contains("APP_GREETING=bok"), env);
+        assertTrue(onNode("cat " + BASE + "/demo/compose.yml").contains("spaas.backup"),
+                "compose.yml upravljanog servisa je zapisan na mjestu");
+        assertEquals(demoSources, onNode("cd " + BASE + "/demo && sha256sum compose.override.yml whoami.conf motd"
+                + " app.env _data/files/index.txt"), "izvorne datoteke koje spaas ne piše su promijenjene");
+        assertTrue(onNode("ls /backups/adopt/demo/*/source.tgz").contains("source.tgz"));
+        assertFalse(onNode("tar -tzf $(ls /backups/adopt/demo/*/source.tgz | tail -n 1)").contains("index.txt"),
+                "_data nije dio arhive izvornog direktorija");
+
+        // 5b. shop bez domene u novi direktorij: kontejner shop-web-1 postaje shop-app-web-1, ručna ruta se prepisuje
+        ConversionPlan sp = conversion.plan(SHOP_SVC, null, null, null);
+        assertFalse(sp.inPlace());
+        assertEquals(Map.of("shop-web-1", "shop-app-web-1"), sp.upstreamRenames());
+        Job.Snapshot shop = awaitJob(conversion.start(SHOP_SVC, null, null, null, "e2e"));
+        assertEquals(Job.OK, shop.status(), shop.log());
+        assertTrue(httpsOnNode("shop.test.local", "/").contains("Name: shop"));
+        assertNotEquals("200", httpOnNode(8082), "port 8082 i dalje odgovara");
+        assertEquals("true", onNode("docker inspect -f '{{.State.Running}}' shop-app-web-1").strip());
 
         // 6. pokvarena provjera domene (pogrešan port) → povratak, izvorni projekt radi
         Job.Snapshot broken = awaitJob(conversion.start(BROKEN_SVC, "broken.test.local", "web", 81, "e2e"));
         assertEquals(Job.ROLLED_BACK, broken.status(), broken.log());
         assertEquals("200", httpOnNode(8081));
+        assertEquals("unless-stopped",
+                onNode("docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' broken-web-1").strip(),
+                "povratak vraća restart politiku");
         git.fetchAndFastForward();
         ServiceSpec brokenSpec = ClusterState.load(git).services().get(BROKEN_SVC);
         assertEquals(ServiceSpec.Adoption.State.UNMANAGED, brokenSpec.adoption().state());

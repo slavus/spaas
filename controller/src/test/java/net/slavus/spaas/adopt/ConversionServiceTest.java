@@ -749,16 +749,19 @@ class ConversionServiceTest {
 
         assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
         List<String> cmds = node.commands();
-        int down = indexOf(cmds, "docker compose -p demo down");
+        int curl = indexOf(cmds, "curl ");
         int list = indexOf(cmds, "tar -tzf /backups/adopt/demo/");
         int rmCompose = indexOf(cmds, "rm -f /services/demo/compose.yml");
         int rmApp = indexOf(cmds, "rm -f /services/demo/app.yml");
         int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
         int up = indexOf(cmds, DEMO_ORIGINAL + " up -d");
-        assertTrue(down >= 0 && list > down && rmCompose > list && rmApp > list, cmds.toString());
+        assertTrue(curl >= 0 && list > curl && rmCompose > list && rmApp > list, cmds.toString());
         assertTrue(extract > rmCompose && extract > rmApp && up > extract, cmds.toString());
         assertTrue(cmds.get(extract).endsWith("/source.tgz -C /services/demo"), cmds.get(extract));
-        assertFalse(cmds.get(down).contains("-v"), cmds.get(down));
+        // projekt demo == servis demo: down bi obrisao kontejnere (i njihove anonimne volumene); izvorni up -d ih
+        // ponovno stvara iz izvornih datoteka
+        assertEquals(-1, indexOf(cmds, "docker compose -p demo down"), cmds.toString());
+        assertTrue(snap.log().contains("bez down"), snap.log());
         // .env je postojao prije (u arhivi), pa se vraća iz arhive, a ne briše
         assertEquals(-1, indexOf(cmds, "rm -f /services/demo/.env"), cmds.toString());
         for (String c : cmds) {

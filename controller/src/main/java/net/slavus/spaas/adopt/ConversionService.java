@@ -491,7 +491,11 @@ public class ConversionService {
         void revert(JobStep s, boolean down, boolean up, ServiceSpec unmanaged, byte[] appYml, boolean applyCaddy,
                 Map<String, String> policies, java.util.function.Consumer<List<String>> restoreFiles) {
             List<String> errors = new ArrayList<>();
-            if (down) {
+            if (down && svc.equals(unmanaged.adoption().project())) {
+                // isti projekt: down bi obrisao kontejnere s anonimnim volumenima; izvorni up -d ih ponovno stvara
+                // iz izvornih datoteka i zadržava njihove anonimne volumene
+                job.log("izvorni projekt se zove " + svc + ": bez down, izvorni up -d vraća kontejnere");
+            } else if (down) {
                 run("docker compose -p " + quote(svc) + " down", errors);
             }
             if (restoreFiles != null) {
