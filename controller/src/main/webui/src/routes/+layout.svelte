@@ -17,7 +17,9 @@
 		{ href: '/', label: 'nav.pregled', match: (p: string) => p === '/' },
 		{ href: '/services', label: 'nav.servisi', match: (p: string) => p.startsWith('/services') },
 		{ href: '/nodes', label: 'nav.nodeovi', match: (p: string) => p.startsWith('/nodes') },
-		{ href: '/history', label: 'nav.povijest', match: (p: string) => p.startsWith('/history') }
+		{ href: '/backups', label: 'nav.backupi', match: (p: string) => p.startsWith('/backups') },
+		{ href: '/history', label: 'nav.povijest', match: (p: string) => p.startsWith('/history') },
+		{ href: '/settings/backup', label: 'nav.postavke', match: (p: string) => p.startsWith('/settings') }
 	];
 
 	/** Greška pri učitavanju sesije ili stanja; 401 nije greška nego preusmjerenje na prijavu (api.ts). */

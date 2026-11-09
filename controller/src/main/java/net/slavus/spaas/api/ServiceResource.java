@@ -203,9 +203,8 @@ public class ServiceResource {
             List<ContainerInfo> out = new ArrayList<>();
             for (String c : f.containers()) {
                 String label = f.labels(c).get(BACKUP_LABEL);
-                String backup = label != null ? label
-                        : BackupKind.detect(f.image(c), !f.volumes(c).isEmpty()).label();
-                out.add(new ContainerInfo(c, f.image(c), backup));
+                String detected = BackupKind.detect(f.image(c), !f.volumes(c).isEmpty()).label();
+                out.add(new ContainerInfo(c, f.image(c), label != null ? label : detected, detected));
             }
             return out;
         } catch (RuntimeException e) {

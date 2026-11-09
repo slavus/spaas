@@ -13,6 +13,7 @@
 		type ServiceSummary
 	} from '#lib/api.ts';
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
+	import BackupTab from '#lib/backup/BackupTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
 	import ServiceLogs from '#lib/ServiceLogs.svelte';
 	import { short } from '#lib/format.ts';
@@ -38,7 +39,8 @@
 	let detail = $state<ServiceDetail | null>(null);
 	let summary = $state<ServiceSummary | null>(null);
 	let loadError = $state<string | null>(null);
-	let tab = $state('pregled');
+	// ?tab=backup s popisa backupa otvara izravno tu karticu
+	let tab = $state(page.url.searchParams.get('tab') ?? 'pregled');
 
 	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
 
@@ -70,6 +72,11 @@
 
 	$effect(() => {
 		load(name);
+	});
+
+	// nepoznata kartica iz adrese (npr. backup za preuzet servis) vraća se na pregled
+	$effect(() => {
+		if (detail && !tabs.some((x) => x.id === tab)) tab = 'pregled';
 	});
 
 	// ishod spremanja odnosi se na karticu na kojoj je nastao
@@ -165,6 +172,19 @@
 		await refreshStatus();
 	}
 
+	/** Plan backupa je spremljen (app.yml, možda i labele u composeu): nacrt composea prati git ako nije mijenjan. */
+	async function onBackupSaved(fresh: ServiceDetail) {
+		const composeUntouched = detail !== null && drafts.compose === detail.compose;
+		detail = fresh;
+		if (composeUntouched) drafts = afterSave(drafts, fresh, 'compose');
+		try {
+			summary = (await api.services()).find((s) => s.name === name) ?? summary;
+			await refreshStatus();
+		} catch {
+			// sažetak i zaglavlje osvježit će se pri sljedećem učitavanju
+		}
+	}
+
 	function addEnvRow() {
 		drafts.envRows.push({ key: '', value: '', secret: false, existing: false });
 	}
@@ -183,14 +203,15 @@
 			: [
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'compose', label: t('servis.karticaCompose') },
-					{ id: 'env', label: t('servis.karticaEnv') }
+					{ id: 'env', label: t('servis.karticaEnv') },
+					{ id: 'backup', label: t('backup.kartica') }
 				]
 	);
 </script>
 
 {#snippet feedback()}
 	<SaveFeedback {result} error={saveError} />
-	{#if saveError instanceof ConflictError}
+	{#if saveError instanceof ConflictError && !saveError.busy}
 		<Btn onclick={() => (confirmReload = true)}>{t('servis.ucitajNovo')}</Btn>
 	{/if}
 {/snippet}
@@ -359,6 +380,10 @@
 					{@render feedback()}
 				</div>
 			</div>
+		{:else if tab === 'backup'}
+			{#key name}
+				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onBackupSaved} />
+			{/key}
 		{:else}
 			<div class="gm">
 				<div>

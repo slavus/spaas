@@ -28,6 +28,7 @@ import javax.sql.DataSource;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.jobs.Job;
 import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.node.ExecResult;
@@ -72,9 +73,13 @@ public class BackupStatusService {
     public record Snapshot(String ts, String status, Long sizeBytes, Long durationSec, String commit,
             String location, boolean verified) {}
 
-    /** Sažetak servisa za {@code GET /api/backups}. */
+    /**
+     * Sažetak servisa za {@code GET /api/backups}. {@code backup} je sekcija iz {@code app.yml} kako je zapisana
+     * (null kad je nema, tada vrijede zadane vrijednosti); {@code verify} je stvarno stanje tjedne provjere
+     * (izričito iz {@code app.yml}, inače uključena za servis s bazom).
+     */
     public record Summary(String service, String node, String lastStatus, String lastTs, String lastOkTs,
-            int snapshots, boolean offsite, List<String> attention) {}
+            int snapshots, boolean offsite, List<String> attention, ServiceSpec.Backup backup, boolean verify) {}
 
     /** Sadržaj {@code last.json}. */
     record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
@@ -139,9 +144,18 @@ public class BackupStatusService {
             boolean offsite = snaps.stream().anyMatch(s -> !"local".equals(s.location()));
             out.add(new Summary(spec.name(), spec.node(), l == null ? null : l.status(), l == null ? null : l.ts(),
                     lastOk, (int) snaps.stream().filter(s -> OK.equals(s.status())).count(), offsite,
-                    attention(spec.name())));
+                    attention(spec.name()), spec.backup(), verifyEnabled(state, spec)));
         }
         return out;
+    }
+
+    /** Neispravan compose ili {@code backup.verify} ne smije srušiti pregled: tada se provjera prikazuje uključenom. */
+    private static boolean verifyEnabled(ClusterState state, ServiceSpec spec) {
+        try {
+            return VerifyService.enabled(spec, ComposeFile.parse(state.compose(spec.name())));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     /**

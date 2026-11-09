@@ -7,10 +7,12 @@
 		/** Tekst bloka; uz `diff` redovi s + i - dobivaju boju. */
 		text?: string;
 		diff?: boolean;
+		/** kontrole u zaglavlju bloka (desno, iza `meta`) */
+		tools?: Snippet;
 		children?: Snippet;
 	}
 
-	let { title, meta, text = '', diff = false, children }: Props = $props();
+	let { title, meta, text = '', diff = false, tools, children }: Props = $props();
 
 	function kind(line: string): string {
 		if (line.startsWith('+++') || line.startsWith('---')) return 'h';
@@ -22,7 +24,10 @@
 </script>
 
 <div class="code">
-	<div class="fh"><span>{title}</span>{#if meta}<span>{meta}</span>{/if}</div>
+	<div class="fh">
+		<span>{title}</span>
+		{#if meta || tools}<span class="right">{#if meta}<span>{meta}</span>{/if}{@render tools?.()}</span>{/if}
+	</div>
 	{#if children}
 		{@render children()}
 	{:else if diff}
@@ -49,6 +54,12 @@
 		display: flex;
 		justify-content: space-between;
 		gap: 12px;
+	}
+
+	.right {
+		display: flex;
+		gap: 14px;
+		align-items: center;
 	}
 
 	pre {

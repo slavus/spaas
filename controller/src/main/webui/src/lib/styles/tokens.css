@@ -282,6 +282,94 @@ select {
 	padding-right: 28px;
 }
 
+/* segmentirani izbor (radio kao spojeni gumbi); input ostaje dostupan čitačima zaslona */
+.radio {
+	display: flex;
+	flex-wrap: wrap;
+}
+
+.radio label {
+	position: relative;
+	border: 2px solid var(--ink);
+	margin-right: -2px;
+	padding: 6px 14px;
+	cursor: pointer;
+	background: #fff;
+	font-size: 13px;
+	white-space: nowrap;
+}
+
+.radio input {
+	position: absolute;
+	opacity: 0;
+	inset: 0;
+	margin: 0;
+	cursor: pointer;
+}
+
+.radio label:has(input:checked) {
+	background: var(--ink);
+	color: #fff;
+}
+
+.radio label:has(input:focus-visible) {
+	outline: 2px dashed var(--or);
+	outline-offset: 2px;
+	z-index: 1;
+}
+
+.check {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	cursor: pointer;
+	font-size: 13px;
+}
+
+.check input {
+	width: 16px;
+	height: 16px;
+	margin-top: 2px;
+	flex: none;
+	accent-color: var(--ink);
+}
+
+/* izbor s opisom (npr. način backupa) */
+.opts {
+	display: grid;
+	gap: 10px;
+}
+
+.opt {
+	border: 2px solid var(--ink);
+	padding: 10px 14px;
+	cursor: pointer;
+	background: #fff;
+	display: grid;
+	grid-template-columns: 22px 1fr;
+	column-gap: 6px;
+}
+
+.opt input {
+	accent-color: var(--ink);
+	margin-top: 4px;
+}
+
+.opt b {
+	font-weight: 700;
+}
+
+.opt small {
+	grid-column: 2;
+	color: var(--mu);
+	font-size: 12px;
+}
+
+.opt:has(input:checked) {
+	outline: 3px solid var(--or);
+	outline-offset: -5px;
+}
+
 .inl {
 	display: flex;
 	align-items: stretch;

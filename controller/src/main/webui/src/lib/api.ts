@@ -13,7 +13,10 @@ export interface Status {
 export interface ContainerInfo {
 	name: string;
 	image: string;
+	/** strategija iz labele spaas.backup */
 	backup: string;
+	/** strategija prepoznata po imageu i volumenima */
+	detected?: string;
 }
 
 export interface ServiceSummary {
@@ -22,6 +25,7 @@ export interface ServiceSummary {
 	domain: string | null;
 	state: 'ok' | 'drift' | 'apply-failed';
 	containers: ContainerInfo[];
+	attention?: string[];
 }
 
 export interface ServiceSpec {
@@ -31,7 +35,7 @@ export interface ServiceSpec {
 	domain?: string | null;
 	expose?: { container: string; port: number } | null;
 	hostPort?: number | null;
-	backup?: unknown;
+	backup?: BackupSettings | null;
 	admins?: string[] | null;
 	adoption?: Adoption | null;
 }
@@ -138,6 +142,86 @@ export interface ConversionPlan {
 	inPlace?: boolean;
 }
 
+export interface Keep {
+	local: number;
+	daily: number;
+	weekly: number;
+	monthly: number;
+}
+
+/** Sekcija `backup` u app.yml; polje koje nedostaje znači zadanu vrijednost. */
+export interface BackupSettings {
+	mode?: string | null;
+	schedule?: string | null;
+	keep?: Keep | null;
+	verify?: string | null;
+	pre?: string[] | null;
+	post?: string[] | null;
+}
+
+export interface BackupTarget {
+	type: string | null;
+	url: string;
+	defaults: Keep;
+	/** cilj je u istom klasteru, pa nije offsite */
+	offsiteInCluster: boolean;
+}
+
+export interface BackupStep {
+	kind: string;
+	description: string;
+	shell: string;
+}
+
+export interface BackupPlan {
+	service: string;
+	mode: string;
+	steps: BackupStep[];
+	snapshotTree: string[];
+	node: string;
+	commit: string;
+	keepLocal: number;
+	stepsByMode: Record<string, BackupStep[]>;
+	postHooks: BackupStep[];
+}
+
+export interface Snapshot {
+	ts: string;
+	status: string;
+	sizeBytes: number | null;
+	durationSec: number | null;
+	commit: string | null;
+	/** local | offsite | both */
+	location: string;
+	verified: boolean;
+}
+
+export interface BackupSummary {
+	service: string;
+	node: string;
+	lastStatus: string | null;
+	lastTs: string | null;
+	lastOkTs: string | null;
+	snapshots: number;
+	offsite: boolean;
+	attention: string[];
+	backup: BackupSettings | null;
+	verify: boolean;
+}
+
+export interface RestoreRequest {
+	ts: string;
+	scope: 'all' | 'db' | 'files';
+	target: 'inplace' | 'copy';
+	copyNode: string | null;
+	confirmName?: string;
+}
+
+export interface RestorePlanView {
+	steps: string[];
+	warnings: string[];
+}
+
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
 
 export interface JobStepView {
@@ -237,13 +321,18 @@ export class ApiError extends Error {
 /** 401: sesija ne postoji ili je istekla. */
 export class UnauthorizedError extends ApiError {}
 
-/** 409: remote HEAD se pomaknuo od učitavanja. */
+/** 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje). */
 export class ConflictError extends ApiError {
 	constructor(
 		message: string,
-		readonly currentHead: string | null
+		readonly currentHead: string | null,
+		readonly code: string | null = null
 	) {
 		super(409, message);
+	}
+
+	get busy(): boolean {
+		return this.code === 'SERVICE_BUSY';
 	}
 }
 
@@ -259,6 +348,9 @@ export class ValidationError extends ApiError {
 
 /** Hrvatska poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. */
 export function describe(e: unknown): string {
+	if (e instanceof ValidationError && e.violations.length > 0) {
+		return t('greska.opcenito', { poruka: e.violations.map((v) => v.message).join('; ') });
+	}
 	if (e instanceof ApiError) {
 		return t('greska.opcenito', { poruka: e.message });
 	}
@@ -289,7 +381,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 	if (res.ok) {
 		return data as T;
 	}
-	const err = (data ?? {}) as { error?: string; violations?: Violation[]; currentHead?: string };
+	const err = (data ?? {}) as { error?: string; violations?: Violation[]; currentHead?: string; code?: string };
 	const message = err.error ?? res.statusText;
 	if (res.status === 401) {
 		if (opts.redirectOn401 !== false && !location.pathname.startsWith('/login')) {
@@ -298,7 +390,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 		throw new UnauthorizedError(401, message);
 	}
 	if (res.status === 409) {
-		throw new ConflictError(message, err.currentHead ?? null);
+		throw new ConflictError(message, err.currentHead ?? null, err.code ?? null);
 	}
 	if (res.status === 422) {
 		throw new ValidationError(message, err.violations ?? []);
@@ -345,5 +437,26 @@ export const api = {
 	action: (service: string, action: 'restart' | 'stop' | 'start') =>
 		request<ActionResult>('POST', `/api/services/${enc(service)}/actions/${action}`),
 	logs: (service: string, tail: number) =>
-		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`)
+		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`),
+	/** null dok cilj nije postavljen (204) */
+	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
+	putBackupTarget: (target: BackupTarget) => request<{ commit: string }>('PUT', '/api/backup/target', target),
+	/** vjerodajnice: GET vraća samo imena ključeva, PUT zamjenjuje sve */
+	adminCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/admin-credentials'),
+	putAdminCredentials: (env: Record<string, string>) =>
+		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/admin-credentials', { env }),
+	nodeCredentials: (node: string) => request<{ keys: string[] }>('GET', `/api/nodes/${enc(node)}/backup-credentials`),
+	putNodeCredentials: (node: string, env: Record<string, string>) =>
+		request<{ commit: string; keys: string[] }>('PUT', `/api/nodes/${enc(node)}/backup-credentials`, { env }),
+	backups: () => request<BackupSummary[]>('GET', '/api/backups'),
+	snapshots: (service: string) => request<Snapshot[]>('GET', `/api/services/${enc(service)}/backups`),
+	backupPlan: (service: string) => request<BackupPlan>('GET', `/api/services/${enc(service)}/backup-plan`),
+	runBackup: (service: string) => request<{ jobId: string }>('POST', `/api/services/${enc(service)}/backups/run`),
+	verifyBackup: (service: string) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/backups/verify`),
+	restorePlan: (service: string, req: RestoreRequest) =>
+		request<RestorePlanView>('POST', `/api/services/${enc(service)}/restore/plan`, req),
+	restore: (service: string, req: RestoreRequest) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/restore`, req),
+	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`)
 };

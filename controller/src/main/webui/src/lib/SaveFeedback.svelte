@@ -12,7 +12,9 @@
 	let { result, error }: Props = $props();
 </script>
 
-{#if error instanceof ConflictError}
+{#if error instanceof ConflictError && error.busy}
+	<div class="note bad" role="alert"><b>{t('greska.zauzet')}</b>{error.message}</div>
+{:else if error instanceof ConflictError}
 	<div class="note bad" role="alert">{t('greska.konflikt')}</div>
 {:else if error instanceof ValidationError}
 	<div class="note bad" role="alert">

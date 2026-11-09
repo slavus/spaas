@@ -4,6 +4,7 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -152,14 +153,33 @@ class BackupResourceTest {
     }
 
     private void createService(String name) throws Exception {
+        createService(name, null);
+    }
+
+    private void createService(String name, Map<String, Object> backup) throws Exception {
         String head = api().get("/api/head").then().statusCode(200).extract().path("head");
+        Map<String, Object> spec = new java.util.HashMap<>(Map.of("name", name, "node", "edge", "domain",
+                name + ".test.local", "expose", Map.of("container", "web", "port", 5678)));
+        if (backup != null) {
+            spec.put("backup", backup);
+        }
         Map<String, Object> req = Map.of(
-                "spec", Map.of("name", name, "node", "edge", "domain", name + ".test.local",
-                        "expose", Map.of("container", "web", "port", 5678)),
+                "spec", spec,
                 "compose", ServiceResourceTest.COMPOSE,
                 "env", java.util.List.of(Map.of("key", "N8N_HOST", "value", "x", "secret", false)),
                 "message", name + ": test", "apply", false, "expectedHead", head, "create", true);
         api().body(req).put("/api/services/" + name).then().statusCode(200);
+    }
+
+    @Test
+    void summaryCarriesBackupSettingsForGui() throws Exception {
+        createService("bk-set", Map.of("mode", "online", "verify", "off", "schedule", "0 3 * * *",
+                "keep", Map.of("local", 5, "daily", 10, "weekly", 2, "monthly", 12)));
+        api().get("/api/backups").then().statusCode(200)
+                .body("find { it.service == 'bk-set' }.backup.mode", equalTo("online"))
+                .body("find { it.service == 'bk-set' }.backup.schedule", equalTo("0 3 * * *"))
+                .body("find { it.service == 'bk-set' }.backup.keep.daily", equalTo(10))
+                .body("find { it.service == 'bk-set' }.verify", equalTo(false));
     }
 
     @Test
@@ -181,7 +201,10 @@ class BackupResourceTest {
         api().get("/api/services/bk-stat/backups").then().statusCode(200).body("size()", equalTo(0));
         api().get("/api/backups").then().statusCode(200)
                 .body("find { it.service == 'bk-stat' }.snapshots", equalTo(0))
-                .body("find { it.service == 'bk-stat' }.attention.size()", equalTo(0));
+                .body("find { it.service == 'bk-stat' }.attention.size()", equalTo(0))
+                // bez backup sekcije u app.yml: provjera je uključena jer servis ima postgres
+                .body("find { it.service == 'bk-stat' }.backup", nullValue())
+                .body("find { it.service == 'bk-stat' }.verify", equalTo(true));
         api().post("/api/services/nema-ga/backups/run").then().statusCode(404);
         // POST bez tijela vraća id posla; skripta na (lažnom) nodeu zapiše noviji last.json
         var edge = new net.slavus.spaas.testsupport.RecordingExecutor();
