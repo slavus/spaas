@@ -7,6 +7,7 @@
 		ConflictError,
 		describe,
 		type ActionResult,
+		type ContainerInfo,
 		type EnvEntry,
 		type SaveResponse,
 		type ServiceDetail,
@@ -16,6 +17,12 @@
 	import BackupTab from '#lib/backup/BackupTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
 	import ServiceLogs from '#lib/ServiceLogs.svelte';
+	import { role } from '#lib/topology.ts';
+	import BackupBanner from '#lib/services/BackupBanner.svelte';
+	import BackupNow from '#lib/services/BackupNow.svelte';
+	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
+	import DiskTree from '#lib/services/DiskTree.svelte';
+	import DriftBanner from '#lib/services/DriftBanner.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
@@ -53,6 +60,8 @@
 	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
 
 	let busy = $state(false);
+	/** Compose kartica: commit i push bez primjene na nodeu */
+	let commitOnly = $state(false);
 	let result = $state<SaveResponse | null>(null);
 	let saveError = $state<unknown>(null);
 	/** nakon 409: učitavanje nove verzije zamjenjuje nacrt, pa se prvo traži potvrda */
@@ -111,6 +120,8 @@
 	 */
 	async function save(kind: DraftKind) {
 		if (!detail) return;
+		// „Samo commitaj“ vrijedi samo za Compose karticu; .env se uvijek primjenjuje
+		const apply = !(kind === 'compose' && commitOnly);
 		const req: { compose: string; env: EnvEntry[] | null; message: string } =
 			kind === 'compose'
 				? { compose: drafts.compose, env: null, message: drafts.composeMessage }
@@ -119,7 +130,7 @@
 		result = null;
 		saveError = null;
 		try {
-			result = await api.save(name, { spec: detail.spec, ...req, apply: true, expectedHead: detail.head });
+			result = await api.save(name, { spec: detail.spec, ...req, apply, expectedHead: detail.head });
 			const fresh = await api.service(name);
 			detail = fresh;
 			drafts = afterSave(drafts, fresh, kind);
@@ -176,6 +187,19 @@
 		}
 	}
 
+	/** Drift banner je riješen: ponovno se čita servis (nacrt composea se ne dira ako nije mijenjan). */
+	async function refreshDetail() {
+		await onTabSaved(await api.service(name));
+	}
+
+	/** Limiti iz composea ("0,5 CPU, 256 MB"); null znači da ih compose nema. */
+	function limitText(c: ContainerInfo): string {
+		const parts: string[] = [];
+		if (c.cpus != null) parts.push(t('servisPostavke.cpuOznaka', { n: String(Math.round(c.cpus * 100) / 100).replace('.', ',') }));
+		if (c.memoryMb != null) parts.push(t('servisPostavke.memorijaOznaka', { n: c.memoryMb }));
+		return parts.length ? parts.join(', ') : t('servis.bezLimita');
+	}
+
 	function addEnvRow() {
 		drafts.envRows.push({ key: '', value: '', secret: false, existing: false });
 	}
@@ -222,19 +246,30 @@
 	{#if detail}
 		<div class="meta">
 			{#if detail.spec.domain}<b>{detail.spec.domain}</b>, {/if}
-			{t('servis.meta', { node: detail.spec.node, n: summary?.containers.length ?? 0 })}
+			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
+			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
 	{/if}
 </div>
 
 <!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; kontroler ih i odbija -->
 {#if detail && adoption?.state !== 'converting'}
-	<div class="controls"><ServiceControls service={name} /></div>
+	<div class="controls">
+		<ServiceControls service={name} />
+		<!-- backup postoji samo za usklađene servise -->
+		{#if !adoption}<BackupNow service={name} />{/if}
+	</div>
 {/if}
 
 {#if loadError}
 	<div class="note bad" role="alert">{loadError}</div>
 {:else if detail}
+	{#if detail.drift}
+		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
+	{/if}
+	{#if detail.lastBackup?.status === 'failed' && !adoption}
+		<BackupBanner lastBackup={detail.lastBackup} />
+	{/if}
 	<Tabs {tabs} bind:active={tab}>
 		{#if adoption}
 			{#if tab === 'pregled'}
@@ -323,6 +358,7 @@
 							<tr>
 								<th>{t('servis.kontejneri')}</th>
 								<th>{t('servis.slika')}</th>
+								<th>{t('servis.limiti')}</th>
 								<th>{t('servis.backup')}</th>
 							</tr>
 						</thead>
@@ -331,14 +367,24 @@
 								<tr>
 									<td>
 										<b>{c.name}</b>
+										<Chip variant="ghost">{t(`servis.uloga.${role(c, detail.spec.expose?.container)}`)}</Chip>
 										{#if detail.spec.expose?.container === c.name}<Chip variant="dark">{t('servis.izlozen')}</Chip>{/if}
 									</td>
 									<td>{c.image}</td>
+									<td>{limitText(c)}</td>
 									<td><Chip variant="ghost">{c.backup}</Chip></td>
 								</tr>
 							{/each}
 						</tbody>
 					</table>
+				</div>
+			</div>
+			<div class="g2 below">
+				<div>
+					{#if detail.caddySnippet}<CaddySnippet snippet={detail.caddySnippet} />{/if}
+				</div>
+				<div>
+					{#if detail.diskTree?.length}<DiskTree paths={detail.diskTree} />{/if}
 				</div>
 			</div>
 		{:else if tab === 'compose'}
@@ -353,12 +399,25 @@
 					<div class="note info">{t('servis.composeOpis')}</div>
 					<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
 					<input id="cmsg" type="text" bind:value={drafts.composeMessage} />
+					<label class="chk">
+						<input type="checkbox" bind:checked={commitOnly} />
+						{t('servis.samoCommitaj')}
+					</label>
+					{#if commitOnly}<p class="mu desc">{t('servis.samoCommitajOpis')}</p>{/if}
 					<div class="btns">
 						<Btn variant="primary" disabled={busy || !drafts.composeMessage.trim()} onclick={() => save('compose')}
-							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
+							>{busy ? t('servis.spremam') : commitOnly ? t('servis.spremiSamoCommit') : t('servis.spremi')}</Btn
 						>
 					</div>
 					{@render feedback()}
+					{#if detail.appYml}
+						<div>
+							<p class="mu desc">{t('servis.appYmlOpis')}</p>
+							<Code title="services/{name}/app.yml" meta={t('preuzet.samoCitanje')}>
+								<textarea class="ed ro" spellcheck="false" readonly aria-label="app.yml" value={detail.appYml}></textarea>
+							</Code>
+						</div>
+					{/if}
 				</div>
 			</div>
 		{:else if tab === 'backup'}
@@ -461,6 +520,27 @@
 <style>
 	.controls {
 		margin: -6px 0 18px;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.below {
+		margin-top: 24px;
+	}
+
+	.chk {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		font-weight: 700;
+	}
+
+	textarea.ro {
+		min-height: 120px;
+		background: transparent;
+		color: var(--mu);
 	}
 
 	h1 :global(.led) {

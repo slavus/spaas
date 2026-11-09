@@ -90,6 +90,9 @@ public class BackupStatusService {
      */
     public record Issue(String kind, String severity, String message) {}
 
+    /** Zadnji pokušaj backupa za GUI (status ok ili failed, greška samo kad nije uspio). */
+    public record LastBackup(String status, String error, String ts) {}
+
     /** Sadržaj {@code last.json}. */
     record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
 
@@ -149,6 +152,12 @@ public class BackupStatusService {
         List<Snapshot> out = new ArrayList<>(loadRows(svc).values());
         out.sort((a, b) -> b.ts().compareTo(a.ts()));
         return out;
+    }
+
+    /** Zadnji pokušaj backupa servisa iz {@code last.json}; null dok ga nije bilo. */
+    public LastBackup lastBackup(String svc) {
+        LastRun l = last.get(svc);
+        return l == null ? null : new LastBackup(l.status(), l.error(), l.ts());
     }
 
     /** Sažetak za svaki usklađeni servis. */

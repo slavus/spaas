@@ -542,6 +542,23 @@ export interface ServiceDetail {
 	head: string;
 	/** izvorne compose datoteke preuzetog servisa (ime → sadržaj); prazno za ostale */
 	sources?: Record<string, string>;
+	/** dio Caddyfilea servisa; null bez rute */
+	caddySnippet?: string | null;
+	/** putanje u direktoriju servisa (compose.yml, app.yml, .env, _data/<dir>), bez sadržaja */
+	diskTree?: string[];
+	/** zadnji pokušaj backupa; null dok ga nije bilo */
+	lastBackup?: LastBackup | null;
+	/** razlika gita i noda; null kad je usklađeno */
+	drift?: { diff: string } | null;
+	/** app.yml iz gita, za prikaz samo za čitanje */
+	appYml?: string | null;
+}
+
+export interface LastBackup {
+	/** ok | failed */
+	status: string;
+	error: string | null;
+	ts: string | null;
 }
 
 export interface SaveRequest {

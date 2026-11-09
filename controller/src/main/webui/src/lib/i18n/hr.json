@@ -61,7 +61,8 @@
 	},
 	"servis": {
 		"mrvice": "servisi / {ime}",
-		"meta": "na {node}, {n} kontejnera",
+		"metaNa": "na",
+		"metaKontejnera": "{n} kontejnera",
 		"karticaPregled": "Pregled",
 		"karticaCompose": "Compose",
 		"karticaEnv": ".env",
@@ -91,7 +92,39 @@
 		"envUkloni": "ukloni",
 		"envPrazno": "Servis nema .env varijabli.",
 		"tajnaSkrivena": "••••••••",
-		"nePostoji": "Servis {ime} ne postoji."
+		"nePostoji": "Servis {ime} ne postoji.",
+		"caddyRuta": "Caddy ruta",
+		"caddyOpis": "Dio Caddyfilea koji pripada ovom servisu; generira ga kontroler iz domene i izloženog kontejnera.",
+		"disk": "Na disku",
+		"diskOpis": "Putanje na nodeu; .env je samo putanja, sadržaj se ne prikazuje.",
+		"limiti": "limiti",
+		"bezLimita": "bez limita",
+		"uloga": {
+			"app": "aplikacija",
+			"db": "baza",
+			"cache": "cache",
+			"worker": "radnik"
+		},
+		"appYmlOpis": "Postavke servisa u gitu (domena, izloženi kontejner, backup). Mijenjaju se u karticama Postavke i Backup.",
+		"samoCommitaj": "Samo commitaj (bez primjene)",
+		"samoCommitajOpis": "Promjena ide u git, ali se na nodeu ne primjenjuje dok je ne primijeniš.",
+		"spremiSamoCommit": "Spremi i commitaj"
+	},
+	"driftBanner": {
+		"naslov": "Stanje na nodeu odstupa od gita",
+		"opis": "Netko je promijenio servis izravno na nodeu. Prihvati promjenu u git ili pregazi stanje onim iz gita.",
+		"prihvati": "Prihvati u git",
+		"pregazi": "Pregazi",
+		"pregaziPotvrda": "Stanje servisa {ime} na nodeu vratit će se na ono iz gita, a promjene s noda nestaju. Nastaviti?",
+		"pregaziDa": "Pregazi stanje na nodeu",
+		"prihvaceno": "Prihvaćeno u git kao {commit}.",
+		"pregazeno": "Servis je ponovno primijenjen iz gita."
+	},
+	"backupBanner": {
+		"naslov": "Zadnji backup nije uspio",
+		"vrijeme": "pokušaj {kada}",
+		"bezPoruke": "Kontroler nije dobio poruku greške.",
+		"otvori": "Otvori karticu Backup"
 	},
 	"spremanje": {
 		"uspjeh": "Spremljeno kao {commit} i primijenjeno.",

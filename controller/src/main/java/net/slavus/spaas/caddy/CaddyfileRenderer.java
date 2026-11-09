@@ -72,6 +72,25 @@ public final class CaddyfileRenderer {
         return out.toByteArray();
     }
 
+    /**
+     * Dio Caddyfilea koji pripada servisu: matcher i {@code handle} u wildcard bloku ili vlastiti blok domene (isto
+     * kao {@link #render}); null kad servis nema rutu.
+     */
+    public static String snippet(ClusterConfig c, ServiceSpec s, Map<String, NodeConfig> nodes) {
+        if (!s.isRouted() || s.domain() == null || !renderable(s, nodes)) {
+            return null;
+        }
+        if (ComposeValidator.isWildcardDomain(s.domain(), c)) {
+            return "@" + s.name() + " host " + s.domain() + "\nhandle @" + s.name() + " {\n"
+                    + route(s, c, nodes, "\t") + "}\n";
+        }
+        StringBuilder sb = new StringBuilder(s.domain()).append(" {\n");
+        if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+            sb.append("\ttls internal\n");
+        }
+        return sb.append(route(s, c, nodes, "\t")).append("}\n").toString();
+    }
+
     /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */
     private static String route(ServiceSpec s, ClusterConfig c, Map<String, NodeConfig> nodes, String indent) {
         return indent + "reverse_proxy " + Upstreams.of(s, c, nodes.get(s.node())) + "\n";

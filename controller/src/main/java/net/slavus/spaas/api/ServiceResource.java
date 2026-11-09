@@ -20,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.slavus.spaas.api.dto.ContainerInfo;
 import net.slavus.spaas.api.dto.SaveRequest;
@@ -29,6 +31,7 @@ import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.deploy.ServiceActions;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
@@ -55,6 +58,8 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class ServiceResource {
 
     private static final String BACKUP_LABEL = "spaas.backup";
+    /** izvor bind mounta {@code ./_data/<dir>[/...]:...}; prva razina je direktorij u stablu */
+    private static final Pattern DATA_MOUNT = Pattern.compile("^\\./_data/([^/:]+)");
 
     @Inject
     GitStore git;
@@ -169,8 +174,35 @@ public class ServiceResource {
                 }
             }
         }
+        boolean managed = spec.isManaged();
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
-                git.head(), sources);
+                git.head(), sources, managed ? CaddyfileRenderer.snippet(state.cluster(), spec, state.nodes()) : null,
+                managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
+                drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
+                        .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
+                state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8));
+    }
+
+    /** Putanje u direktoriju servisa: datoteke u gitu i podaci ({@code _data/<dir>}) iz bind mountova composea. */
+    private static List<String> diskTree(byte[] compose) {
+        List<String> out = new ArrayList<>(List.of("compose.yml", "app.yml", ".env"));
+        if (compose == null) {
+            return out;
+        }
+        try {
+            ComposeFile f = ComposeFile.parse(compose);
+            for (String c : f.containers()) {
+                for (String v : f.volumes(c)) {
+                    Matcher m = DATA_MOUNT.matcher(v);
+                    if (m.find() && !out.contains("_data/" + m.group(1))) {
+                        out.add("_data/" + m.group(1));
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // neispravan compose: stablo ostaje samo s datotekama servisa
+        }
+        return out;
     }
 
     @PUT

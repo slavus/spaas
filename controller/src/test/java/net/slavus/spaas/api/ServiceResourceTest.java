@@ -154,6 +154,50 @@ class ServiceResourceTest {
         api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
     }
 
+    @Test
+    void detailContainsCaddySnippetAndDiskTree() throws Exception {
+        api().contentType(ContentType.JSON).body(body("sn-app", "sn-app.test.local", head()))
+                .put("/api/services/sn-app").then().statusCode(200);
+        api().contentType(ContentType.JSON).body(body("sn-own", "sn.example.org", head()))
+                .put("/api/services/sn-own").then().statusCode(200);
+
+        Response wild = api().get("/api/services/sn-app");
+        wild.then().statusCode(200)
+                .body("appYml", containsString("name: sn-app"))
+                .body("diskTree", hasItem("compose.yml"))
+                .body("diskTree", hasItem("app.yml"))
+                .body("diskTree", hasItem(".env"))
+                .body("diskTree", hasItem("_data/web"))
+                .body("diskTree", hasItem("_data/db"))
+                .body("drift", nullValue())
+                .body("lastBackup", nullValue());
+        String wildSnippet = wild.path("caddySnippet");
+        assertTrue(wildSnippet.contains("@sn-app host sn-app.test.local"), wildSnippet);
+        assertTrue(wildSnippet.contains("reverse_proxy"), wildSnippet);
+        assertFalse(wildSnippet.contains("sn-own"), wildSnippet);
+
+        String ownSnippet = api().get("/api/services/sn-own").path("caddySnippet");
+        assertTrue(ownSnippet.startsWith("sn.example.org {"), ownSnippet);
+        assertTrue(ownSnippet.contains("reverse_proxy"), ownSnippet);
+        // nijedna vrijednost iz .env-a ne ulazi u novi dio odgovora
+        assertFalse(wild.asString().contains(PASSWORD), wild.asString());
+    }
+
+    @Test
+    void detailWithoutDomainHasNoCaddySnippet() throws Exception {
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", "sn-nodom", "node", "edge"),
+                "compose", COMPOSE.replace("networks: [internal, edge]", "networks: [internal]")
+                        .replace("  edge:\n    external: true\n", ""),
+                "env", List.of(Map.of("key", "POSTGRES_PASSWORD", "value", PASSWORD, "secret", true)),
+                "message", "sn: bez domene", "apply", false, "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/sn-nodom").then().statusCode(200);
+        api().get("/api/services/sn-nodom").then().statusCode(200)
+                .body("caddySnippet", nullValue())
+                .body("diskTree", hasItem("_data/db"));
+    }
+
     /** Pregled čarobnjaka ne commita i ne vraća tajne; stvaranje iz predloška vraća lozinku admina jednom. */
     @Test
     void wizardPreviewDoesNotCommitAndCreateReturnsCredentialsOnce() throws Exception {
