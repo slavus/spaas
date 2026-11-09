@@ -52,6 +52,12 @@ class BootstrapRendererTest {
                 List.of(), null, basePath);
     }
 
+    /** Preuzeti node s portovima koje koriste postojeći servisi (revizija vatrozida, Task 7). */
+    static NodeConfig adopted(List<String> firewallAllow) {
+        return new NodeConfig("n1", "203.0.113.5", 22, "root", "SHA256:hostkeyhostkey", "10.10.0.2", Map.of(),
+                List.of(), null, "/services", null, null, null, NodeConfig.ORIGIN_ADOPTED, firewallAllow);
+    }
+
     static Profile builtins(String... names) {
         return ProfileMerger.merge(Stream.of(names).map(ProfileStore::builtin).toList());
     }
@@ -226,6 +232,24 @@ class BootstrapRendererTest {
                         new Fail2ban(null, null, List.of("not-an-ip"), null), null, null, null, null, null, null,
                         null, null, null, null, null, null, null, null), Family.RHEL),
                 () -> render(with(base, List.of(new FileSpec("/var/x", null, "x")), List.of(), null), Family.RHEL),
+                // datoteke kojima upravlja skripta
+                () -> render(with(base, List.of(new FileSpec("/etc/docker/daemon.json", null, "{}")), List.of(),
+                        null), Family.RHEL),
+                () -> render(with(base, List.of(new FileSpec("/root/.ssh/authorized_keys", null, "x")), List.of(),
+                        null), Family.RHEL),
+                () -> render(with(base, List.of(new FileSpec("/etc/ssh/sshd_config.d/00-spaas.conf", null, "x")),
+                        List.of(), null), Family.RHEL),
+                () -> render(with(base, List.of(new FileSpec("/etc/spaas/x", null, "x")), List.of(), null),
+                        Family.RHEL),
+                () -> render(with(base, List.of(new FileSpec("/etc/wireguard/wg0.conf", null, "x")), List.of(),
+                        null), Family.RHEL),
+                // port i adresu SSH-a profil ne smije mijenjati (zaključavanje kroz vatrozid)
+                () -> render(new Profile("x", null, null, Map.of("Port", "2200"), null, null, null, null, null, null,
+                        null, null, null, null, null, null, null, null, null), Family.RHEL),
+                () -> render(new Profile("x", null, null, Map.of("listenaddress", "10.0.0.1"), null, null, null, null,
+                        null, null, null, null, null, null, null, null, null, null, null), Family.RHEL),
+                () -> BootstrapRenderer.render(base, Family.RHEL, adopted(List.of("8080")), c, KEYS),
+                () -> BootstrapRenderer.render(base, Family.RHEL, adopted(List.of("70000/tcp")), c, KEYS),
                 () -> render(with(base, List.of(), List.of("profiles/hooks/../../etc/passwd"), null), Family.RHEL));
         for (int i = 0; i < bad.size(); i++) {
             assertThrows(IllegalArgumentException.class, bad.get(i)::run, "slučaj " + i);
@@ -273,6 +297,21 @@ class BootstrapRendererTest {
         Profile noWg = new Profile("x", null, Map.of(), Map.of(), null, new Firewall(List.of("22/tcp"), "deny"),
                 null, null, null, null, null, null, null, null, null, null, null, null, null);
         assertTrue(b64var(render(noWg, Family.DEBIAN), "NFT_B64").contains("udp dport { 51820 } accept"));
+    }
+
+    @Test
+    void nodeFirewallAllowMergedIntoAllowedPorts() {
+        for (Family f : Family.values()) {
+            String s = BootstrapRenderer.render(all(), f, adopted(List.of("8080/tcp", "5353/udp", "443/tcp")),
+                    cluster(List.of()), KEYS);
+            String nft = b64var(s, "NFT_B64");
+            assertTrue(nft.contains("ct original proto-dst { 22, 80, 443, 8080 } return"), nft);
+            assertTrue(nft.contains("ct original proto-dst { 443, 5353, 51820 } return"), nft);
+            assertTrue(s.contains("FW_TCP=('22' '80' '443' '8080')"), s);
+            if (f == Family.RHEL) {
+                assertTrue(b64var(s, "FIREWALLD_ZONE_B64").contains("<port port=\"8080\" protocol=\"tcp\"/>"));
+            }
+        }
     }
 
     @Test
@@ -369,7 +408,7 @@ class BootstrapRendererTest {
         assertEquals(List.of("PasswordAuthentication", "no", "KbdInteractiveAuthentication", "no", "PermitRootLogin",
                 "prohibit-password", "MaxAuthTries", "3"), array(s, "SSHD_CONF"));
         assertTrue(s.contains("printf '%s %s\\n'"));
-        assertTrue(s.contains("/etc/ssh/sshd_config.d/50-spaas.conf"));
+        assertTrue(s.contains("SSHD_DROPIN=/etc/ssh/sshd_config.d/00-spaas.conf"));
     }
 
     @Test
@@ -412,12 +451,22 @@ class BootstrapRendererTest {
                 sshUser: root
                 hostKey: SHA256:abc
                 os: {id: rocky, version: "9.4", family: rhel}
+                origin: spaas
                 """));
         files.put("nodes/w1.yml", utf8("""
                 address: 10.0.0.3
                 sshUser: root
                 hostKey: SHA256:ghi
                 hook: profiles/hooks/w1.sh
+                origin: spaas
+                """));
+        // preuzeti server (zapis iz plana 2, bez origin) s portovima iz revizije vatrozida
+        files.put("nodes/old.yml", utf8("""
+                address: 10.0.0.4
+                sshUser: root
+                hostKey: SHA256:jkl
+                os: {id: debian, version: "12", family: debian}
+                firewallAllow: [8080/tcp]
                 """));
         files.put("profiles/hooks/w1.sh", utf8("echo w1\n"));
         git.commit(files, Set.of(), "init", "test");
@@ -428,6 +477,14 @@ class BootstrapRendererTest {
         String s = BootstrapRenderer.forNode(state, edge, KEYS);
         assertTrue(s.contains("FAMILY='rhel'") && s.contains("NODE='edge'"));
         assertTrue(b64var(s, "NFT_B64").contains("{ 22, 80, 443 }"), "edge profil");
+
+        // preuzeti node samo uz izričit allowAdopted (Task 7 nakon revizije)
+        NodeConfig old = state.nodes().get("old");
+        var refused = assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, old, KEYS));
+        assertTrue(refused.getMessage().contains("preuzet"), refused.getMessage());
+        assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, old, Family.DEBIAN, KEYS));
+        String o = BootstrapRenderer.forNode(state, old, Family.DEBIAN, KEYS, true);
+        assertTrue(b64var(o, "NFT_B64").contains("tcp dport { 22, 8080 } accept"), b64var(o, "NFT_B64"));
 
         NodeConfig w1 = state.nodes().get("w1");
         var e = assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, w1, KEYS));

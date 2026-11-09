@@ -10,6 +10,11 @@ import java.util.Map;
  * obavezni {@code base}), {@code extraPackages} dodatni paketi samo za taj node, a {@code hook} vlastita skripta noda
  * ispod {@code profiles/hooks/} (vidi {@code provision.ProfileStore#forNode}). {@code os} je distribucija noda
  * prepoznata pri dodavanju ({@code os: {id, version, family}}); null za nodeove dodane prije plana 4.
+ *
+ * <p>{@code origin} je {@value #ORIGIN_SPAAS} za node koji je pripremio spaas (čarobnjak, Task 6), a
+ * {@value #ORIGIN_ADOPTED} ili null za preuzeti server (null: zapis iz vremena prije plana 4). {@code firewallAllow}
+ * su dodatni dopušteni portovi ({@code port/tcp|udp}) noda, npr. portovi postojećih servisa iz revizije vatrozida
+ * preuzetog servera (Task 7).
  */
 public record NodeConfig(
         String name,
@@ -24,7 +29,30 @@ public record NodeConfig(
         String basePath,
         List<String> extraPackages,
         String hook,
-        Os os) {
+        Os os,
+        String origin,
+        List<String> firewallAllow) {
+
+    public static final String ORIGIN_SPAAS = "spaas";
+    public static final String ORIGIN_ADOPTED = "adopted";
+
+    public NodeConfig {
+        if (origin != null && !origin.equals(ORIGIN_SPAAS) && !origin.equals(ORIGIN_ADOPTED)) {
+            throw new IllegalArgumentException("origin mora biti spaas ili adopted: " + origin);
+        }
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, null, null);
+    }
+
+    /** Node koji je pripremio spaas (ne preuzeti server). */
+    public boolean provisionedBySpaas() {
+        return ORIGIN_SPAAS.equals(origin);
+    }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
             Map<String, String> labels, List<String> profiles, Mode mode, String basePath) {

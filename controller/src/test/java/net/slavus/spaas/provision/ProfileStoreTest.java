@@ -293,7 +293,7 @@ class ProfileStoreTest {
     @Test
     void dangerousOrCaseVariantSshdKeysRejected() {
         for (String key : List.of("Match", "match", "Include", "AuthorizedKeysCommand", "authorizedkeyscommanduser",
-                "ForceCommand")) {
+                "ForceCommand", "Port", "ListenAddress")) {
             List<ProfileStore.Violation> v = ProfileStore.validate(utf8("sshd: {" + key + ": x}\n"));
             assertEquals(List.of("sshd." + key), v.stream().map(ProfileStore.Violation::path).toList(), key);
         }

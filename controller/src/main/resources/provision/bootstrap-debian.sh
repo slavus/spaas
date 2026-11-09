@@ -35,9 +35,30 @@ upgrade_system() {
   apt_get -y full-upgrade
 }
 
+# Otisak ključa kojim Docker potpisuje apt repozitorij (docs.docker.com).
+DOCKER_APT_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+# Ključ se preuzima u privremenu datoteku i postavlja tek kad mu se otisak poklapa.
+docker_apt_key() {
+  local id=$1 fprs
+  run curl -fsSL "https://download.docker.com/linux/$id/gpg" -o "$TMPD/docker.asc"
+  mkdir -m 700 "$TMPD/gnupg"
+  fprs="$(GNUPGHOME="$TMPD/gnupg" gpg --batch --show-keys --with-colons "$TMPD/docker.asc" 2>/dev/null \
+    | awk -F: '$1 == "fpr" { print $10 }')" || fprs=""
+  case $'\n'"$fprs"$'\n' in
+    *$'\n'"$DOCKER_APT_FPR"$'\n'*) ;;
+    *) die "ključ Docker repozitorija nema očekivani otisak $DOCKER_APT_FPR (dobiveno: ${fprs:-ništa}); ništa nije postavljeno" ;;
+  esac
+  install -D -m 0644 "$TMPD/docker.asc" "$R/etc/apt/keyrings/docker.asc"
+}
+
 step_repos() {
   local id codename arch have=missing
-  ensure_packages repos ca-certificates curl
+  ensure_packages repos ca-certificates curl gnupg
+  if docker_foreign; then
+    log "repos: Docker je instaliran iz drugog izvora; Docker repozitorij se ne dodaje"
+    return 0
+  fi
   id="$(os_field ID)"
   codename="$(os_field VERSION_CODENAME)"
   case "$id" in
@@ -46,11 +67,7 @@ step_repos() {
   esac
   if ! [[ "$codename" =~ ^[a-z]+$ ]]; then die "neispravan VERSION_CODENAME u /etc/os-release: $codename"; fi
   if [ -s "$R/etc/apt/keyrings/docker.asc" ]; then have=present; fi
-  if need repos /etc/apt/keyrings/docker.asc present "$have"; then
-    install -d -m 0755 "$R/etc/apt/keyrings"
-    run curl -fsSL "https://download.docker.com/linux/$id/gpg" -o "$R/etc/apt/keyrings/docker.asc"
-    chmod a+r "$R/etc/apt/keyrings/docker.asc"
-  fi
+  if need repos /etc/apt/keyrings/docker.asc present "$have"; then docker_apt_key "$id"; fi
   arch="$(dpkg --print-architecture)"
   printf 'deb [arch=%s signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/%s %s stable\n' \
     "$arch" "$id" "$codename" > "$TMPD/docker.list"

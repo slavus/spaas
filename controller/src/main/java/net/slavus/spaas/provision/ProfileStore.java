@@ -58,9 +58,12 @@ public final class ProfileStore {
     private static final Pattern HOOK = Pattern.compile("^" + HOOKS_PREFIX + "[A-Za-z0-9_-][A-Za-z0-9._-]*$");
     static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([^}]*)}}");
     private static final Set<String> PLACEHOLDERS = Set.of(Profile.NODE, Profile.BASE_PATH, Profile.WG_SUBNET);
-    /** sshd direktive koje profil ne smije postaviti (mijenjaju opseg drop-ina ili način prijave), malim slovima. */
+    /**
+     * sshd direktive koje profil ne smije postaviti (mijenjaju opseg drop-ina ili način prijave, ili port i adresu
+     * na kojima sshd sluša, pa bi vatrozid mogao zaključati pristup), malim slovima.
+     */
     static final Set<String> FORBIDDEN_SSHD = Set.of("match", "include", "authorizedkeyscommand",
-            "authorizedkeyscommanduser", "forcecommand");
+            "authorizedkeyscommanduser", "forcecommand", "port", "listenaddress");
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final List<String> FILE_ROOTS = List.of("/etc/", "/usr/local/", "/root/");
 

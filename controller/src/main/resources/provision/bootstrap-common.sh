@@ -27,8 +27,12 @@ DIFF=0
 FILE_CHANGED=0
 TMPD=""
 
-SSHD_DROPIN=/etc/ssh/sshd_config.d/50-spaas.conf
+# 00-: sshd uzima prvu vrijednost, a drop-inovi se čitaju abecedno (50-cloud-init.conf, RHEL 01-permitrootlogin.conf)
+SSHD_DROPIN=/etc/ssh/sshd_config.d/00-spaas.conf
+SSHD_DROPIN_OLD=/etc/ssh/sshd_config.d/50-spaas.conf
+SSHD_HEADER='# spaas: ojačavanje sshd-a iz profila (generirano; ne mijenjaj ručno)'
 NFT_FILE=/etc/nftables.d/spaas.nft
+NFT_STATE=/etc/spaas/firewall.sha256
 UPGRADE_DONE=/etc/spaas/first-upgrade.done
 SHA_FILE=/etc/spaas/bootstrap.sha256
 DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
@@ -227,47 +231,189 @@ step_keys() {
   ensure_file keys /root/.ssh/authorized_keys 0600 "$TMPD/keys.want"
 }
 
-# Prvo ažuriranje sustava (spec 13, korak 3) radi se jednom; kasnija ažuriranja idu kroz ažuriranja OS-a
-# (kontroler) i automatska sigurnosna ažuriranja. Nije stanje koje --check provjerava.
+upgrade_marker() {
+  mkdir -p "$R/etc/spaas"
+  chmod 700 "$R/etc/spaas"
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" > "$R$UPGRADE_DONE"
+}
+
+# Prvo ažuriranje sustava (spec 13, korak 3) radi se jednom (oznaka $UPGRADE_DONE); kasnija ažuriranja idu kroz
+# ažuriranja OS-a (kontroler) i automatska sigurnosna ažuriranja. --skip-upgrade (preuzeti server) ga trajno
+# preskače i to bilježi u oznaci; izričit --step upgrade ga ipak radi.
 step_upgrade() {
-  if [ "$CHECK" = 1 ]; then return 0; fi
-  if [ "$SKIP_UPGRADE" = 1 ]; then
-    log "upgrade: preskočeno (--skip-upgrade)"
+  if [ "$CHECK" = 1 ]; then
+    if [ "$SKIP_UPGRADE" = 0 ] && [ ! -f "$R$UPGRADE_DONE" ]; then
+      need upgrade "prvo ažuriranje sustava" napravljeno "nije napravljeno" || true
+    fi
     return 0
   fi
-  if [ -f "$R$UPGRADE_DONE" ]; then
-    log "upgrade: prvo ažuriranje je već napravljeno ($UPGRADE_DONE)"
+  if [ "$SKIP_UPGRADE" = 1 ]; then
+    log "upgrade: preskočeno (--skip-upgrade)"
+    if [ ! -f "$R$UPGRADE_DONE" ]; then upgrade_marker "preskočeno (--skip-upgrade)"; fi
+    return 0
+  fi
+  if [ -f "$R$UPGRADE_DONE" ] && [ "$ONLY" != upgrade ]; then
+    log "upgrade: prvo ažuriranje je već napravljeno ili preskočeno ($UPGRADE_DONE)"
     return 0
   fi
   upgrade_system
-  mkdir -p "$R/etc/spaas"
-  chmod 700 "$R/etc/spaas"
-  date -u +%Y-%m-%dT%H:%M:%SZ > "$R$UPGRADE_DONE"
+  upgrade_marker napravljeno
 }
 
 step_packages() {
   ensure_packages packages "${PACKAGES[@]}"
 }
 
-# Docker CE samo ako na nodeu nema Dockera; postojeći Docker iz drugog izvora (docker.io, moby) se ne dira.
+# Putanja do dockerd ili prazno. Uz SPAAS_ROOT (samo testovi) traži se ispod njega, da Docker računala na kojem
+# se testovi izvode ne utječe na ishod.
+dockerd_bin() {
+  if [ -n "$R" ]; then
+    if [ -x "$R/usr/bin/dockerd" ]; then echo "$R/usr/bin/dockerd"; fi
+  else
+    command -v dockerd 2>/dev/null || true
+  fi
+}
+
+# Docker iz drugog izvora (docker.io, moby): dockerd postoji, a paket docker-ce nije instaliran.
+docker_foreign() {
+  [ -n "$(dockerd_bin)" ] && [ "$(pkg_state docker-ce)" != installed ]
+}
+
+# Docker CE samo ako na nodeu nema Dockera; postojeći Docker iz drugog izvora se ne dira.
 docker_install() {
-  if command -v dockerd >/dev/null 2>&1 && [ "$(pkg_state docker-ce)" != installed ]; then
+  if docker_foreign; then
     log "docker: Docker je instaliran izvan paketa docker-ce; paketi se ne mijenjaju"
     return 0
   fi
   ensure_packages docker "${DOCKER_PACKAGES[@]}"
 }
 
-# daemon.json: restart Dockera samo kad se datoteka promijenila i Docker radi (live-restore čuva kontejnere).
-step_docker() {
-  docker_install
-  b64file daemon.json "$DAEMON_JSON_B64"
-  if [ "$CHECK" = 0 ] && command -v dockerd >/dev/null 2>&1 \
-    && dockerd --help 2>/dev/null | grep -- '--validate' >/dev/null; then
-    dockerd --validate --config-file "$TMPD/daemon.json" >/dev/null || die "daemon.json iz profila nije ispravan"
+python_bin() {
+  if command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  elif [ -x /usr/libexec/platform-python ]; then
+    echo /usr/libexec/platform-python
   fi
+}
+
+# Spajanje daemon.json: postojeći ključevi ostaju, ključevi profila pobjeđuju (mape se spajaju duboko). Argumenti:
+# postojeći, profil, izlaz. Na stdout: "danger <ključ>" za promjenu ključa koji seli podatke ili mreže kontejnera i
+# "restart <ključ>" za promjenu koju Docker ne preuzima reloadom (SIGHUP).
+DOCKER_MERGE_PY='
+import json, sys
+DANGER = {"data-root", "storage-driver", "bip", "default-address-pools", "hosts"}
+RELOADABLE = {"debug", "labels", "live-restore", "max-concurrent-downloads", "max-concurrent-uploads",
+              "max-download-attempts", "default-runtime", "runtimes", "authorization-plugins",
+              "insecure-registries", "registry-mirrors", "shutdown-timeout", "features"}
+old_path, profile_path, out_path = sys.argv[1:4]
+try:
+    with open(old_path) as f:
+        text = f.read()
+except FileNotFoundError:
+    text = ""
+try:
+    old = json.loads(text) if text.strip() else {}
+except ValueError as e:
+    sys.exit("postojeći /etc/docker/daemon.json nije ispravan JSON (%s); popravi ga ručno" % e)
+if not isinstance(old, dict):
+    sys.exit("postojeći /etc/docker/daemon.json nije JSON objekt; popravi ga ručno")
+with open(profile_path) as f:
+    profile = json.load(f)
+def merge(a, b):
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+new = merge(old, profile)
+with open(out_path, "w") as f:
+    f.write(json.dumps(new, indent=2, sort_keys=True) + "\n")
+for k in sorted(set(old) | set(new)):
+    if old.get(k) != new.get(k):
+        if k in DANGER:
+            print("danger " + k)
+        if k not in RELOADABLE:
+            print("restart " + k)
+'
+
+# Ima li Docker kontejnera (i zaustavljenih); bez pokrenutog Dockera gleda se direktorij kontejnera.
+has_containers() {
+  local ids=""
+  if svc_active docker && command -v docker >/dev/null 2>&1; then
+    ids="$(docker ps -aq 2>/dev/null)" || ids=""
+  elif [ -d "$R/var/lib/docker/containers" ]; then
+    ids="$(ls -A "$R/var/lib/docker/containers")" || ids=""
+  fi
+  [ -n "$ids" ]
+}
+
+docker_live_restore() {
+  local v=""
+  v="$(docker info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" || v=""
+  printf '%s' "${v:-unknown}"
+}
+
+docker_restore_config() {
+  if [ -f "$TMPD/daemon.json.old" ]; then
+    cp -p "$TMPD/daemon.json.old" "$R/etc/docker/daemon.json"
+  else
+    rm -f "$R/etc/docker/daemon.json"
+  fi
+}
+
+# Docker radi, a daemon.json je promijenjen. Promjene koje Docker preuzima reloadom idu samo reloadom. Za ostale
+# treba restart: ako ima kontejnera, live-restore se najprije uključuje reloadom i provjerava (docker info), da
+# restart ne zaustavi kontejnere. Neuspjeli restart vraća stari daemon.json i ponovno pokreće Docker.
+docker_apply_config() {
+  local restart=0 containers=0
+  if grep -q '^restart ' "$TMPD/daemon.changes"; then restart=1; fi
+  if has_containers; then containers=1; fi
+  if [ "$restart" = 0 ] || [ "$(docker_live_restore)" != true ]; then
+    if ! run systemctl reload docker; then
+      docker_restore_config
+      run systemctl reload docker || true
+      die "systemctl reload docker nije uspio; vraćen je stari /etc/docker/daemon.json"
+    fi
+  fi
+  if [ "$restart" = 0 ]; then return 0; fi
+  if [ "$containers" = 1 ] && [ "$(docker_live_restore)" != true ]; then
+    docker_restore_config
+    run systemctl reload docker || true
+    die "live-restore nije uključen ni nakon reloada; Docker se ne restarta jer bi zaustavio kontejnere (vraćen je stari /etc/docker/daemon.json)"
+  fi
+  if ! run systemctl restart docker; then
+    docker_restore_config
+    run systemctl restart docker || warn "Docker se ne pokreće ni sa starim daemon.json"
+    die "Docker se nije pokrenuo s novim daemon.json; vraćen je stari i Docker je ponovno pokrenut"
+  fi
+}
+
+# daemon.json: spojen s postojećim; Docker se dira samo kad se datoteka promijenila i Docker radi.
+step_docker() {
+  local py danger dockerd
+  docker_install
+  b64file daemon.profile.json "$DAEMON_JSON_B64"
+  py="$(python_bin)"
+  if [ -z "$py" ]; then
+    if [ "$CHECK" = 0 ]; then die "python3 nije dostupan za spajanje /etc/docker/daemon.json"; fi
+    log "docker: python3 nije dostupan; daemon.json se uspoređuje sa samim profilom"
+    cp "$TMPD/daemon.profile.json" "$TMPD/daemon.json"
+    : > "$TMPD/daemon.changes"
+  elif ! "$py" -c "$DOCKER_MERGE_PY" "$R/etc/docker/daemon.json" "$TMPD/daemon.profile.json" "$TMPD/daemon.json" \
+    > "$TMPD/daemon.changes"; then
+    die "daemon.json se ne može spojiti s postojećim; ništa nije promijenjeno"
+  fi
+  danger="$(sed -n 's/^danger //p' "$TMPD/daemon.changes" | tr '\n' ' ')"
+  if [ "$CHECK" = 0 ] && [ -n "$danger" ] && has_containers; then
+    die "profil mijenja ${danger% } u /etc/docker/daemon.json, a Docker već ima kontejnere (podaci ili mreže bi se izgubili); ništa nije promijenjeno"
+  fi
+  dockerd="$(dockerd_bin)"
+  if [ "$CHECK" = 0 ] && [ -n "$dockerd" ] && "$dockerd" --help 2>/dev/null | grep -- '--validate' >/dev/null; then
+    "$dockerd" --validate --config-file "$TMPD/daemon.json" >/dev/null || die "spojeni daemon.json nije ispravan"
+  fi
+  rm -f "$TMPD/daemon.json.old"
+  if [ -f "$R/etc/docker/daemon.json" ]; then cp -p "$R/etc/docker/daemon.json" "$TMPD/daemon.json.old"; fi
   ensure_file docker /etc/docker/daemon.json 0644 "$TMPD/daemon.json"
-  if [ "$FILE_CHANGED" = 1 ] && svc_active docker; then run systemctl restart docker; fi
+  if [ "$FILE_CHANGED" = 1 ] && svc_active docker; then docker_apply_config; fi
   svc_ensure docker docker
 }
 
@@ -294,12 +440,24 @@ sshd_effective() {
 
 # Drop-in i sshd -t; reload (i provjeru novom sesijom) radi kontroler, nikad ova skripta.
 step_sshd() {
-  local i
-  printf '# spaas: ojačavanje sshd-a iz profila (generirano; ne mijenjaj ručno)\n' > "$TMPD/sshd.conf"
+  local i old=missing
+  printf '%s\n' "$SSHD_HEADER" > "$TMPD/sshd.conf"
   for ((i = 0; i < ${#SSHD_CONF[@]}; i += 2)); do
     printf '%s %s\n' "${SSHD_CONF[i]}" "${SSHD_CONF[i + 1]}" >> "$TMPD/sshd.conf"
   done
   ensure_file_validated sshd "$SSHD_DROPIN" 0600 "$TMPD/sshd.conf" sshd -t
+  # stari spaas drop-in (50-spaas.conf) se miče samo ako je naš (zaglavlje); tuđa datoteka istog imena ostaje
+  if [ -f "$R$SSHD_DROPIN_OLD" ] && [ "$(head -n 1 "$R$SSHD_DROPIN_OLD")" = "$SSHD_HEADER" ]; then
+    old="stari spaas drop-in"
+  fi
+  if need sshd "$SSHD_DROPIN_OLD" missing "$old"; then
+    cp -p "$R$SSHD_DROPIN_OLD" "$TMPD/sshd.old-dropin"
+    rm -f "$R$SSHD_DROPIN_OLD"
+    if ! run sshd -t; then
+      cp -p "$TMPD/sshd.old-dropin" "$R$SSHD_DROPIN_OLD"
+      die "sshd -t ne prolazi bez $SSHD_DROPIN_OLD; vraćen je"
+    fi
+  fi
   sshd_effective
 }
 
@@ -337,8 +495,42 @@ nft_unit() {
     'WantedBy=multi-user.target' > "$TMPD/spaas-firewall.service"
 }
 
+# Portovi na kojima sshd stvarno sluša (sshd -T) moraju biti među dopuštenima, inače bi deny zaključao kontroler
+# (npr. sshPort noda nije port sshd-a, ili je sshd iza NAT-a na drugom portu). Provjerava se prije svake promjene.
+ssh_ports_guard() {
+  local ports p a ok
+  if [ "$FIREWALL_POLICY" != deny ]; then return 0; fi
+  ports="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')" || ports=""
+  if [ -z "$ports" ]; then
+    if [ "$CHECK" = 1 ]; then
+      need firewall "sshd port" poznat "sshd -T nije uspio" || true
+      return 0
+    fi
+    die "sshd -T ne daje port na kojem sshd sluša; vatrozid se ne mijenja da se ne zaključa pristup"
+  fi
+  for p in $ports; do
+    ok=no
+    for a in "${FW_TCP[@]}"; do
+      if [ "$a" = "$p" ]; then ok=yes; fi
+    done
+    if [ "$ok" = yes ]; then continue; fi
+    if [ "$CHECK" = 1 ]; then
+      need firewall "sshd port $p" dopušten "nije u vatrozidu" || true
+    else
+      die "sshd sluša na portu $p koji vatrozid ne bi dopustio (tcp: ${FW_TCP[*]}); vatrozid se ne mijenja. Uskladi sshPort noda s portom sshd-a."
+    fi
+  done
+}
+
+nft_live_sum() {
+  local t=""
+  t="$(nft list table inet spaas 2>/dev/null)" || t=""
+  if [ -z "$t" ]; then printf missing; else printf '%s\n' "$t" | sha256sum | cut -c1-16; fi
+}
+
 step_firewall() {
-  local nft_changed loaded
+  local nft_changed live stored
+  ssh_ports_guard
   firewall_family
   b64file spaas.nft "$NFT_B64"
   if [ "$CHECK" = 0 ] && ! cmp -s "$TMPD/spaas.nft" "$R$NFT_FILE"; then
@@ -352,10 +544,16 @@ step_firewall() {
   if need firewall "spaas-firewall.service enabled" enabled "$(svc_state is-enabled spaas-firewall.service)"; then
     run systemctl enable spaas-firewall.service
   fi
-  loaded=missing
-  if nft list table inet spaas >/dev/null 2>&1; then loaded=loaded; fi
-  if need firewall "nft tablica inet spaas" loaded "$loaded" || [ "$nft_changed" = 1 ]; then
+  # učitana tablica mora biti ona iz datoteke: sažetak ispisa (nft list) zapisuje se pri učitavanju, pa ručna
+  # promjena pravila ili nedostajuća tablica daju odstupanje
+  live="$(nft_live_sum)"
+  stored="$(cat "$R$NFT_STATE" 2>/dev/null)" || stored=""
+  if need firewall "nft tablica inet spaas" "${stored:-učitana iz $NFT_FILE}" "$live" || [ "$nft_changed" = 1 ]
+  then
     run nft -f "$R$NFT_FILE"
+    mkdir -p "$R/etc/spaas"
+    chmod 700 "$R/etc/spaas"
+    nft_live_sum > "$R$NFT_STATE"
   fi
 }
 
@@ -426,7 +624,7 @@ system_mount_options() {
       awk -v mp="$BASE_PATH" -v opt="$o" '
         $1 !~ /^#/ && $2 == mp { $4 = $4 "," opt }
         { print }' "$fstab" > "$TMPD/fstab"
-      cat "$TMPD/fstab" > "$fstab"
+      install -m "$(stat -c %a "$fstab")" "$TMPD/fstab" "$fstab"
       fopts="$fopts,$o"
     fi
   done
@@ -579,7 +777,8 @@ main() {
       "step_$step"
     fi
   done
-  if [ "$CHECK" = 0 ] || [ -z "$ONLY" ]; then record_sha; fi
+  # sažetak skripte znači "cijela skripta primijenjena", pa samo nakon punog pokretanja (i u punoj provjeri)
+  if [ -z "$ONLY" ]; then record_sha; fi
   if [ "$CHECK" = 1 ]; then
     if [ "$DIFF" = 1 ]; then exit 3; fi
     exit 0

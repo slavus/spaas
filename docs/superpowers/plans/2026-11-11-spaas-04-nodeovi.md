@@ -28,7 +28,7 @@
 - **Skripta po nodeu** `bootstrap/<node>.sh` umjesto spec 5 `bootstrap/{rhel,debian}.sh`. Profili se biraju po nodeu, pa je i skripta po nodeu. I dalje je jedna datoteka koju admin može pokrenuti ručno *(moja odluka)*.
 - **Pristup novom nodeu:** `root` s jednokratnom lozinkom ili s ključem koji je već na nodeu. Lozinka služi samo da se upiše ključ `spaas-control` u `authorized_keys`. Nigdje se ne sprema i ne logira. Ne-root korisnik u v1 se odbija s jasnom porukom *(moja odluka: Hetzner slike daju root; sudo dolazi kasnije)*.
 - **sshd ojačavanje bez gubitka pristupa:**
-  1. drop-in `/etc/ssh/sshd_config.d/50-spaas.conf`
+  1. drop-in `/etc/ssh/sshd_config.d/00-spaas.conf` (sshd uzima prvu vrijednost, pa 00- pobjeđuje `50-cloud-init.conf` i RHEL `01-permitrootlogin.conf`; stari spaas `50-spaas.conf` se miče)
   2. `sshd -t`
   3. `reload` (postojeće sesije prežive)
   4. kontroler otvara **novu** SSH sesiju
@@ -229,7 +229,7 @@
       - Debian: docker apt repo s ključem u `/etc/apt/keyrings`
     - **UPGRADE:** `dnf -y upgrade --refresh` ili `apt-get update && apt-get -y full-upgrade`
     - **DOCKER:** `daemon.json`; restart Dockera samo ako se datoteka promijenila
-    - **SSHD:** drop-in `/etc/ssh/sshd_config.d/50-spaas.conf` i `sshd -t`, **bez** reloada (reload i test radi kontroler, Task 6)
+    - **SSHD:** drop-in `/etc/ssh/sshd_config.d/00-spaas.conf` i `sshd -t`, **bez** reloada (reload i test radi kontroler, Task 6)
     - **FAIL2BAN:** `/etc/fail2ban/jail.d/spaas.local`
     - **FIREWALL:**
       - RHEL: firewalld zona
@@ -287,7 +287,8 @@
        1. `--step SSHD`
        2. `systemctl reload sshd`
        3. nova sesija
-       4. pri neuspjehu revert kroz staru sesiju
+       4. pri neuspjehu revert kroz staru sesiju (miče se `00-spaas.conf`), a nakon uspjeha `sshd -T` mora pokazati vrijednosti iz profila
+       5. hostname (spec 13, korak 1) postavlja čarobnjak samo na posve novom nodeu (`origin: spaas`), nikad na preuzetom; skripta ga ne dira
     6. koraci FAIL2BAN, FIREWALL, SYSTEM, SELINUX, SPAAS_DIRS
     7. `WireguardService.setupNode`
     8. `docker network create edge` (samo na edgeu, ako ne postoji)
@@ -596,7 +597,7 @@
   3. svi koraci prolaze. Iznimke koje su u kontejneru nemoguće preskaču se zastavicom `SPAAS_IN_CONTAINER=1` u skripti i bilježe u izvještaju: zram, `timedatectl` i SELinux relabel.
   4. Docker radi, `spaas-node` radi, `daemon.json` je iz profila
   5. `--check` vraća 0; drugo pokretanje svih koraka ne mijenja ništa (Review Focus 4)
-  6. ručna promjena `sshd_config.d/50-spaas.conf` daje odstupanje u `ProfileDriftService`
+  6. ručna promjena `sshd_config.d/00-spaas.conf` daje odstupanje u `ProfileDriftService`
 - [ ] **Step 2:** Pokreni `controller/mvnw -f controller/pom.xml verify -DskipITs=false -Dit.test=ProvisionE2EIT -Dspaas.it.provision=true`. Očekivano: PASS.
 - [ ] **Step 3:** Commit: `test(e2e): priprema noda na Ubuntu 24.04 i Rocky 9`.
 

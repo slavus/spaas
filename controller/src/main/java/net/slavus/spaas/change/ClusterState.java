@@ -143,7 +143,9 @@ public final class ClusterState {
                 n.basePath() == null ? c.basePath() : n.basePath(),
                 n.extraPackages(),
                 n.hook(),
-                n.os());
+                n.os(),
+                n.origin(),
+                n.firewallAllow());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {

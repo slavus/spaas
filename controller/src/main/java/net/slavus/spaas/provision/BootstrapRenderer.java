@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -67,6 +68,19 @@ public final class BootstrapRenderer {
             + " [A-Za-z0-9+/]+={0,3}( [^\\p{Cntrl}]*)?$");
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final List<String> F2B_BACKENDS = List.of("systemd", "auto");
+    /** Datoteke koje skripta sama piše ili čita kao stanje; profil ih ne smije preko {@code files} prepisati. */
+    private static final Set<String> MANAGED_FILES = Set.of(
+            "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/00-spaas.conf", "/etc/ssh/sshd_config.d/50-spaas.conf",
+            "/etc/docker/daemon.json", "/etc/fail2ban/jail.d/spaas.local", "/etc/nftables.d/spaas.nft",
+            "/etc/systemd/system/spaas-firewall.service", "/etc/firewalld/firewalld.conf",
+            "/etc/firewalld/zones/spaas.xml", "/etc/firewalld/zones/trusted.xml", "/etc/sysctl.d/90-spaas.conf",
+            "/etc/tmpfiles.d/spaas-thp.conf", "/etc/systemd/journald.conf.d/50-spaas.conf",
+            "/etc/needrestart/conf.d/50-spaas.conf", "/etc/apt/apt.conf.d/20auto-upgrades",
+            "/etc/apt/apt.conf.d/52spaas-unattended-upgrades", "/etc/dnf/automatic.conf",
+            "/etc/systemd/zram-generator.conf", "/etc/apt/sources.list.d/docker.list", "/etc/apt/keyrings/docker.asc",
+            "/etc/yum.repos.d/docker-ce.repo", "/etc/fstab", "/etc/selinux/config", "/etc/os-release",
+            "/etc/passwd", "/etc/shadow", "/etc/sudoers");
+    private static final List<String> MANAGED_DIRS = List.of("/root/.ssh/", "/etc/spaas/", "/etc/wireguard/");
 
     private BootstrapRenderer() {}
 
@@ -103,14 +117,29 @@ public final class BootstrapRenderer {
         return s.toString();
     }
 
-    /** Skripta noda iz repoa; obitelj distribucije je {@code os.family} iz {@code nodes/<n>.yml}. */
+    /**
+     * Skripta noda koji je pripremio spaas; obitelj distribucije je {@code os.family} iz {@code nodes/<n>.yml}.
+     * Preuzeti server se odbija (vidi {@link #forNode(ClusterState, NodeConfig, Distro.Family, List, boolean)}).
+     */
     public static String forNode(ClusterState state, NodeConfig node, List<String> authorizedKeys) {
-        return forNode(state, node, Distro.family(node), authorizedKeys);
+        requireSpaasNode(node, false);
+        return forNode(state, node, Distro.family(node), authorizedKeys, false);
     }
 
-    /** Skripta noda iz repoa uz zadanu obitelj (npr. pregled u čarobnjaku, prije zapisa {@code os}). */
+    /** Kao {@link #forNode(ClusterState, NodeConfig, List)}, uz zadanu obitelj (pregled u čarobnjaku). */
     public static String forNode(ClusterState state, NodeConfig node, Distro.Family family,
             List<String> authorizedKeys) {
+        return forNode(state, node, family, authorizedKeys, false);
+    }
+
+    /**
+     * Skripta noda iz repoa. Za preuzeti server ({@code origin} nije {@code spaas}) skripta s vatrozidom
+     * {@code deny} bi zatvorila portove postojećih servisa, pa je dopuštena samo uz {@code allowAdopted}: Task 7 je
+     * poziva tek nakon revizije, kad su portovi postojećih servisa u {@code firewallAllow} noda.
+     */
+    public static String forNode(ClusterState state, NodeConfig node, Distro.Family family,
+            List<String> authorizedKeys, boolean allowAdopted) {
+        requireSpaasNode(node, allowAdopted);
         Profile p = ProfileStore.forNode(state, node);
         Map<String, byte[]> hooks = new LinkedHashMap<>();
         for (String h : p.hooks()) {
@@ -120,6 +149,14 @@ public final class BootstrapRenderer {
             }
         }
         return render(p, family, node, state.cluster(), authorizedKeys, hooks);
+    }
+
+    private static void requireSpaasNode(NodeConfig node, boolean allowAdopted) {
+        if (!allowAdopted && !node.provisionedBySpaas()) {
+            throw new IllegalStateException("Node " + node.name() + " je preuzeti server (origin nije "
+                    + NodeConfig.ORIGIN_SPAAS + "); skripta pripreme za njega ide tek kroz postupno ojačavanje, "
+                    + "nakon revizije vatrozida");
+        }
     }
 
     private static String safeName(String name) {
@@ -203,13 +240,19 @@ public final class BootstrapRenderer {
             }
             this.deny = policy.equals("deny");
             for (String a : p.firewall() == null ? List.<String>of() : list(p.firewall().allow())) {
-                Matcher m = a == null ? null : ProfileStore.PORT_PROTO.matcher(a);
-                int port = m != null && m.matches() ? Integer.parseInt(m.group(1)) : 0;
-                if (port < 1 || port > 65535) throw bad("firewall.allow: mora biti port/protokol (tcp ili udp): " + a);
-                (m.group(2).equals("tcp") ? tcp : udp).add(port);
+                allow("firewall.allow", a);
             }
+            // portovi postojećih servisa preuzetog servera (revizija vatrozida, Task 7)
+            for (String a : list(n.firewallAllow())) allow("firewallAllow noda " + node, a);
             tcp.add(sshPort);
             udp.add(WG_PORT);
+        }
+
+        private void allow(String field, String a) {
+            Matcher m = a == null ? null : ProfileStore.PORT_PROTO.matcher(a);
+            int port = m != null && m.matches() ? Integer.parseInt(m.group(1)) : 0;
+            if (port < 1 || port > 65535) throw bad(field + ": mora biti port/protokol (tcp ili udp): " + a);
+            (m.group(2).equals("tcp") ? tcp : udp).add(port);
         }
 
         private static String basePath(String raw) {
@@ -238,6 +281,8 @@ public final class BootstrapRenderer {
             var(s, "NODE", node);
             var(s, "FAMILY", familyName);
             var(s, "BASE_PATH", basePath);
+            var(s, "FIREWALL_POLICY", deny ? "deny" : "allow");
+            array(s, "FW_TCP", tcp.stream().map(String::valueOf).toList());
             s.append("STEPS=(").append(Stream.of(BootstrapStep.values()).map(BootstrapStep::scriptName)
                     .collect(Collectors.joining(" "))).append(")\n");
             array(s, "PACKAGES", packages());
@@ -502,6 +547,10 @@ public final class BootstrapRenderer {
                 if (f == null || !ProfileStore.validFilePath(f.path())) {
                     throw bad("files: putanja mora biti apsolutna, ispod /etc, /usr/local ili /root: "
                             + (f == null ? null : f.path()));
+                }
+                if (MANAGED_FILES.contains(f.path()) || MANAGED_DIRS.stream().anyMatch(f.path()::startsWith)) {
+                    throw bad("files " + f.path() + ": datotekom upravlja skripta pripreme (postavlja se kroz "
+                            + "odgovarajući ključ profila)");
                 }
                 if (!ProfileStore.MODE.matcher(f.mode()).matches()) {
                     throw bad("files " + f.path() + ": neispravan mode");

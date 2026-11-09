@@ -50,10 +50,17 @@ step_repos() {
   fi
   if need repos "paket epel-release" installed "$(pkg_state epel-release)"; then
     if is_rhel; then
-      pkg_install https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
+      # paket s URL-a: ključ EPEL-a prvo, pa provjera potpisa (localpkg_gpgcheck)
+      run rpm --import https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
+      run dnf -y install --setopt=localpkg_gpgcheck=1 -- \
+        https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm
     else
       pkg_install epel-release
     fi
+  fi
+  if docker_foreign; then
+    log "repos: Docker je instaliran iz drugog izvora; repozitorij docker-ce se ne dodaje"
+    return 0
   fi
   if is_rhel; then docker_repo=rhel; fi
   if need repos /etc/yum.repos.d/docker-ce.repo present \
@@ -104,8 +111,29 @@ firewall_family() {
     run firewall-cmd --reload
   fi
   if [ "$started" = 1 ] && svc_active docker; then
-    log "firewall: firewalld je prvi put pokrenut; Docker se restarta da dobije svoju zonu (kontejneri rade dalje)"
-    run systemctl restart docker
+    if has_containers && [ "$(docker_live_restore)" != true ]; then
+      warn "firewalld je prvi put pokrenut, ali Docker nema live-restore; Docker se ne restarta (kontejneri bi stali), pa promet kontejnera može biti odbijen dok se Docker ručno ne restarta"
+    else
+      log "firewall: firewalld je prvi put pokrenut; Docker se restarta da dobije svoju zonu (kontejneri rade dalje)"
+      run systemctl restart docker
+    fi
+  fi
+  default_route_zone
+}
+
+# Sučelje zadane rute mora biti u zoni spaas; sučelje izričito vezano uz drugu zonu (npr. connection.zone u
+# NetworkManageru) zaobilazi zonu iz profila. Ne mijenja se automatski, samo se javlja.
+default_route_zone() {
+  local iface zone
+  if ! svc_active firewalld; then return 0; fi
+  iface="$(ip route show default 2>/dev/null | awk '!f { for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); f = 1 } }')" \
+    || iface=""
+  if [ -z "$iface" ]; then return 0; fi
+  zone="$(firewall-cmd --get-zone-of-interface="$iface" 2>/dev/null)" || zone=""
+  # sučelje bez zone ide u zadanu zonu
+  zone="${zone:-$(conf_value "$R/etc/firewalld/firewalld.conf" DefaultZone)}"
+  if need firewall "$iface u zoni" spaas "${zone:-nepoznata}"; then
+    warn "sučelje $iface je u zoni $zone, ne u zoni spaas; veži ga uz zonu spaas (npr. nmcli connection modify <veza> connection.zone spaas)"
   fi
 }
 

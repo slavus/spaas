@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import net.slavus.spaas.provision.Distro.Family;
 import net.slavus.spaas.provision.Profile.FileSpec;
+import net.slavus.spaas.repo.NodeConfig;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -42,7 +43,7 @@ class BootstrapScriptRunTest {
     private static final List<String> TOOLS = List.of("rpm", "dnf", "dpkg-query", "dpkg", "apt-get", "curl",
             "systemctl", "sshd", "fail2ban-client", "nft", "firewall-cmd", "firewall-offline-cmd", "sysctl",
             "systemd-tmpfiles", "timedatectl", "getent", "usermod", "semanage", "restorecon", "getenforce",
-            "setenforce", "findmnt", "mount", "fish", "wg", "subscription-manager");
+            "setenforce", "findmnt", "mount", "fish", "wg", "subscription-manager", "docker", "gpg", "ip");
 
     private static final String SHIM = """
             #!/usr/bin/env bash
@@ -58,8 +59,25 @@ class BootstrapScriptRunTest {
                 if [ "$on" = 1 ]; then printf '%s\\n' "$a" >> "$S/pkgs"; elif [ "$a" = -- ]; then on=1; fi
               done
             }
+            # live-restore Dockera nakon reloada ili restarta je ono što piše u daemon.json
+            lr_from_file() {
+              if grep -q '"live-restore" *: *true' "$R/etc/docker/daemon.json" 2>/dev/null; then echo true; else echo false; fi \\
+                > "$S/live-restore"
+            }
             case "$me" in
-              rpm) grep -qxF -- "$last" "$S/pkgs" 2>/dev/null; exit ;;
+              rpm)
+                if [ "$1" = --import ]; then exit 0; fi
+                grep -qxF -- "$last" "$S/pkgs" 2>/dev/null; exit ;;
+              docker)
+                case "$1" in
+                  ps) if [ -n "${FAKE_CONTAINERS:-}" ]; then echo "$FAKE_CONTAINERS"; fi ;;
+                  info) cat "$S/live-restore" 2>/dev/null || echo false ;;
+                esac ;;
+              gpg)
+                fp=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+                if [ -n "${FAKE_GPG_BAD:-}" ]; then fp=0000000000000000000000000000000000000000; fi
+                printf 'pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scEA::::::23::0:\\nfpr:::::::::%s:\\n' "$fp" ;;
+              ip) echo "default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100" ;;
               dpkg-query)
                 if grep -qxF -- "$last" "$S/pkgs" 2>/dev/null; then printf installed; else printf not-installed; exit 1; fi ;;
               dpkg) echo amd64 ;;
@@ -89,23 +107,36 @@ class BootstrapScriptRunTest {
                     if [ "$quiet" = 0 ]; then echo "$st"; fi; exit "$rc" ;;
                   is-active) st=inactive; rc=3; if [ -f "$S/active.$unit" ]; then st=active; rc=0; fi
                     if [ "$quiet" = 0 ]; then echo "$st"; fi; exit "$rc" ;;
-                  enable) touch "$S/enabled.$unit"; if [ "$now" = 1 ]; then touch "$S/active.$unit"; fi ;;
-                  start|restart|reload|reload-or-restart) touch "$S/active.$unit" ;;
+                  enable)
+                    touch "$S/enabled.$unit"
+                    if [ "$now" = 1 ]; then touch "$S/active.$unit"; if [ "$unit" = docker ]; then lr_from_file; fi; fi ;;
+                  start) touch "$S/active.$unit"; if [ "$unit" = docker ]; then lr_from_file; fi ;;
+                  restart)
+                    if [ "$unit" = docker ] && [ -n "${FAKE_DOCKER_RESTART_FAIL:-}" ] && [ ! -f "$S/docker-restart-failed" ]; then
+                      touch "$S/docker-restart-failed"; exit 1
+                    fi
+                    touch "$S/active.$unit"; if [ "$unit" = docker ]; then lr_from_file; fi ;;
+                  reload|reload-or-restart)
+                    touch "$S/active.$unit"
+                    if [ "$unit" = docker ] && [ -z "${FAKE_LR_STUCK:-}" ]; then lr_from_file; fi ;;
                 esac ;;
               sshd)
                 case "$1" in
                   -t) exit "${SSHD_T_EXIT:-0}" ;;
-                  -T) cat "$R"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -v '^#' \\
+                  -T) echo "port ${FAKE_SSHD_PORT:-22}"
+                      cat "$R"/etc/ssh/sshd_config.d/*.conf 2>/dev/null | grep -v '^#' \\
                         | awk 'NF { k = tolower($1); $1 = ""; sub(/^ /, ""); print k, tolower($0) }' ;;
                 esac ;;
               nft)
                 case "$*" in
-                  "list table inet spaas") [ -f "$S/nft" ]; exit ;;
+                  "list table inet spaas") if [ -f "$S/nft" ]; then cat "$S/nft"; else exit 1; fi ;;
                   "-c -f "*) exit 0 ;;
-                  "-f "*) touch "$S/nft" ;;
+                  "-f "*) cp "$2" "$S/nft" ;;
                 esac ;;
               firewall-cmd|firewall-offline-cmd)
                 case "$*" in
+                  --get-zone-of-interface=*)
+                    echo "${FAKE_IFACE_ZONE:-$(sed -n 's/^DefaultZone=//p' "$R/etc/firewalld/firewalld.conf")}" ;;
                   *--set-default-zone=*)
                     printf 'DefaultZone=%s\\n' "${last#--set-default-zone=}" > "$R/etc/firewalld/firewalld.conf" ;;
                   *"--zone=trusted --add-interface=wg0"*)
@@ -125,7 +156,18 @@ class BootstrapScriptRunTest {
                   "fcontext -a -t "*) printf '%s    all files    system_u:object_r:%s:s0\\n' "$last" "$4" >> "$S/fcontext" ;;
                 esac ;;
               getenforce) echo Enforcing ;;
-              findmnt) exit 1 ;;
+              findmnt)
+                if [[ " $* " == *" -s "* ]]; then
+                  tab=""; prev=""
+                  for a in "$@"; do if [ "$prev" = --tab-file ]; then tab="$a"; fi; prev="$a"; done
+                  awk -v mp="$last" '$1 !~ /^#/ && $2 == mp { print $4; f = 1 } END { exit f ? 0 : 1 }' "$tab"; exit
+                fi
+                if [ -z "${FAKE_MOUNT:-}" ]; then exit 1; fi
+                cat "$S/mountopts" 2>/dev/null || echo rw,relatime ;;
+              mount)
+                case "$2" in
+                  remount,*) o="$(cat "$S/mountopts" 2>/dev/null || echo rw,relatime),${2#remount,}"; echo "$o" > "$S/mountopts" ;;
+                esac ;;
             esac
             exit 0
             """;
@@ -135,7 +177,7 @@ class BootstrapScriptRunTest {
             + "|apt-get .*\\b(install|update|full-upgrade)\\b|curl |systemctl (enable|start|restart|reload|daemon-reload)"
             + "|nft -f|firewall-cmd (--reload|--set-default-zone|--permanent)|firewall-offline-cmd|sysctl -p"
             + "|systemd-tmpfiles --create|timedatectl set-timezone|usermod|semanage fcontext -[am]|restorecon"
-            + "|setenforce|mount |subscription-manager)");
+            + "|setenforce|mount |subscription-manager|rpm --import)");
 
     static final String FOREIGN = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 admin@laptop";
 
@@ -148,7 +190,7 @@ class BootstrapScriptRunTest {
 
     @BeforeAll
     static void tools() {
-        for (String t : List.of("bash", "base64", "sha256sum", "install", "awk", "sed", "stat", "mktemp")) {
+        for (String t : List.of("bash", "base64", "sha256sum", "install", "awk", "sed", "stat", "mktemp", "python3")) {
             assumeTrue(onPath(t), t + " nije dostupan");
         }
     }
@@ -162,6 +204,10 @@ class BootstrapScriptRunTest {
     }
 
     private Path prepare(Family f, Profile p, int sshPort, Map<String, byte[]> hooks) throws IOException {
+        return prepare(f, p, BootstrapRendererTest.node("n1", sshPort, "/services"), hooks);
+    }
+
+    private Path prepare(Family f, Profile p, NodeConfig node, Map<String, byte[]> hooks) throws IOException {
         root = Files.createDirectories(tmp.resolve("root"));
         state = Files.createDirectories(tmp.resolve("state"));
         log = tmp.resolve("shim.log");
@@ -184,9 +230,24 @@ class BootstrapScriptRunTest {
         }
         write("root/.ssh/authorized_keys", FOREIGN + "\n");
         Path script = tmp.resolve("bootstrap.sh");
-        Files.writeString(script, BootstrapRenderer.render(p, f, BootstrapRendererTest.node("n1", sshPort,
-                "/services"), BootstrapRendererTest.cluster(List.of()), BootstrapRendererTest.KEYS, hooks));
+        Files.writeString(script, BootstrapRenderer.render(p, f, node, BootstrapRendererTest.cluster(List.of()),
+                BootstrapRendererTest.KEYS, hooks));
         return script;
+    }
+
+    private JsonNode readJson(String rel) throws IOException {
+        return JSON.readTree(read(rel));
+    }
+
+    private List<String> callLines() throws IOException {
+        return calls().lines().toList();
+    }
+
+    /** Docker radi (nakon prvog pokretanja); live-restore je kako kaže {@code liveRestore}. */
+    private void dockerRunning(boolean liveRestore) throws IOException {
+        Files.writeString(state.resolve("active.docker"), "");
+        Files.writeString(state.resolve("enabled.docker"), "");
+        Files.writeString(state.resolve("live-restore"), liveRestore + "\n");
     }
 
     private void write(String rel, String content) throws IOException {
@@ -300,9 +361,10 @@ class BootstrapScriptRunTest {
         }
         List<String> items = diffs.stream().map(d -> d.get("step").asText() + " " + d.get("item").asText()).toList();
         for (String expected : List.of("keys /root/.ssh/authorized_keys", "docker /etc/docker/daemon.json",
-                "sshd /etc/ssh/sshd_config.d/50-spaas.conf", "fail2ban /etc/fail2ban/jail.d/spaas.local",
+                "sshd /etc/ssh/sshd_config.d/00-spaas.conf", "fail2ban /etc/fail2ban/jail.d/spaas.local",
                 "firewall /etc/nftables.d/spaas.nft", "system /etc/sysctl.d/90-spaas.conf", "packages paket curl",
-                "spaas_dirs /services", "spaas_dirs /etc/spaas")) {
+                "spaas_dirs /services", "spaas_dirs /etc/spaas", "upgrade prvo ažuriranje sustava",
+                "bootstrap /etc/spaas/bootstrap.sha256")) {
             assertTrue(items.contains(expected), expected + " nije u " + items);
         }
         if (f == Family.RHEL) {
@@ -323,12 +385,12 @@ class BootstrapScriptRunTest {
         assertEquals(List.of(), mutating());
 
         // ručna promjena drop-ina je odstupanje
-        write("etc/ssh/sshd_config.d/50-spaas.conf", "PasswordAuthentication yes\n");
+        write("etc/ssh/sshd_config.d/00-spaas.conf", "PasswordAuthentication yes\n");
         assertEquals(3, run(script, "--check"), output());
         List<String> items = jsonLines().stream().map(d -> d.get("item").asText()).toList();
-        assertTrue(items.contains("/etc/ssh/sshd_config.d/50-spaas.conf"), items.toString());
+        assertTrue(items.contains("/etc/ssh/sshd_config.d/00-spaas.conf"), items.toString());
         assertTrue(items.contains("sshd -T passwordauthentication"), items.toString());
-        assertEquals("PasswordAuthentication yes\n", read("etc/ssh/sshd_config.d/50-spaas.conf"));
+        assertEquals("PasswordAuthentication yes\n", read("etc/ssh/sshd_config.d/00-spaas.conf"));
     }
 
     @Test
@@ -372,8 +434,8 @@ class BootstrapScriptRunTest {
         write("etc/docker/daemon.json", "{}\n");
         assertEquals(0, run(script, "--step", "docker"), output());
         assertEquals(1, calls().lines().filter(l -> l.equals("systemctl restart docker")).count(), calls());
-        assertEquals(BootstrapRendererTest.b64var(Files.readString(script), "DAEMON_JSON_B64"),
-                read("etc/docker/daemon.json"));
+        assertEquals(JSON.readTree(BootstrapRendererTest.b64var(Files.readString(script), "DAEMON_JSON_B64")),
+                readJson("etc/docker/daemon.json"));
         assertEquals(0, run(script, "--step", "docker"), output());
         assertFalse(calls().contains("systemctl restart docker"));
     }
@@ -390,18 +452,37 @@ class BootstrapScriptRunTest {
                 KbdInteractiveAuthentication no
                 PermitRootLogin prohibit-password
                 MaxAuthTries 3
-                """, read("etc/ssh/sshd_config.d/50-spaas.conf"));
+                """, read("etc/ssh/sshd_config.d/00-spaas.conf"));
 
         // sshd -t ne prolazi: vraća se prethodna datoteka i korak puca
-        write("etc/ssh/sshd_config.d/50-spaas.conf", "MaxAuthTries 6\n");
+        write("etc/ssh/sshd_config.d/00-spaas.conf", "MaxAuthTries 6\n");
         assertNotEquals(0, run(script, Map.of("SSHD_T_EXIT", "1"), "--step", "sshd"));
-        assertEquals("MaxAuthTries 6\n", read("etc/ssh/sshd_config.d/50-spaas.conf"));
+        assertEquals("MaxAuthTries 6\n", read("etc/ssh/sshd_config.d/00-spaas.conf"));
         assertTrue(output().contains("sshd -t"), output());
 
         // bez prethodne datoteke: nova se briše
-        Files.delete(root.resolve("etc/ssh/sshd_config.d/50-spaas.conf"));
+        Files.delete(root.resolve("etc/ssh/sshd_config.d/00-spaas.conf"));
         assertNotEquals(0, run(script, Map.of("SSHD_T_EXIT", "1"), "--step", "sshd"));
+        assertFalse(Files.exists(root.resolve("etc/ssh/sshd_config.d/00-spaas.conf")));
+    }
+
+    @Test
+    void legacySshdDropInRemovedOnlyIfOurs() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        write("etc/ssh/sshd_config.d/50-spaas.conf",
+                "# spaas: ojačavanje sshd-a iz profila (generirano; ne mijenjaj ručno)\nMaxAuthTries 3\n");
+        assertEquals(3, run(script, "--check", "--step", "sshd"), output());
+        assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText()
+                .equals("/etc/ssh/sshd_config.d/50-spaas.conf")), jsonLines().toString());
+        assertEquals(0, run(script, "--step", "sshd"), output());
         assertFalse(Files.exists(root.resolve("etc/ssh/sshd_config.d/50-spaas.conf")));
+        assertTrue(Files.exists(root.resolve("etc/ssh/sshd_config.d/00-spaas.conf")));
+        assertEquals(0, run(script, "--check", "--step", "sshd"), output());
+
+        // tuđa datoteka istog imena ostaje
+        write("etc/ssh/sshd_config.d/50-spaas.conf", "MaxAuthTries 10\n");
+        assertEquals(0, run(script, "--step", "sshd"), output());
+        assertEquals("MaxAuthTries 10\n", read("etc/ssh/sshd_config.d/50-spaas.conf"));
     }
 
     @Test
@@ -409,9 +490,12 @@ class BootstrapScriptRunTest {
         Path script = prepare(Family.RHEL);
         assertEquals(0, run(script, "--skip-upgrade"), output());
         assertFalse(calls().contains("upgrade"), calls());
-        assertFalse(Files.exists(root.resolve("etc/spaas/first-upgrade.done")));
+        assertTrue(read("etc/spaas/first-upgrade.done").contains("--skip-upgrade"));
         assertTrue(output().contains("--skip-upgrade"), output());
+        // preskočeno prvo ažuriranje nije odstupanje
+        assertEquals(0, run(script, "--check"), output());
 
+        // izričit --step upgrade ga ipak radi
         assertEquals(0, run(script, "--step", "upgrade"), output());
         assertEquals(1, calls().lines().filter(l -> l.equals("dnf -y upgrade --refresh")).count(), calls());
         // prvo ažuriranje je jednom; dalje ažuriranja idu kroz ažuriranja OS-a
@@ -426,8 +510,9 @@ class BootstrapScriptRunTest {
         assertEquals(0, run(script, "--step", "FAIL2BAN"), output());
         Map<String, String> after = snapshot();
         List<String> changed = after.keySet().stream().filter(k -> !after.get(k).equals(before.get(k))).toList();
-        assertEquals(List.of("etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local",
-                "etc/spaas", "etc/spaas/bootstrap.sha256"), changed);
+        // bootstrap.sha256 tek nakon punog pokretanja
+        assertEquals(List.of("etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local"),
+                changed);
         assertEquals(FOREIGN + "\n", read("root/.ssh/authorized_keys"));
         assertTrue(calls().lines().allMatch(l -> l.startsWith("systemctl") && l.endsWith("fail2ban")
                 || l.equals("fail2ban-client -t")), calls());
@@ -509,6 +594,189 @@ class BootstrapScriptRunTest {
         assertNotEquals(0, run(script, Map.of("SPAAS_ROOT", ""), "--check"));
         assertTrue(output().contains("root"), output());
         assertNotEquals(0, run(script, Map.of("SPAAS_ROOT", "relativna/putanja"), "--check"));
+    }
+
+    private static Profile withDocker(Map<String, Object> daemon) {
+        return ProfileMerger.merge(List.of(BootstrapRendererTest.builtins("base"), new Profile("x", null, daemon, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null, null)));
+    }
+
+    @Test
+    void dockerDaemonJsonMergedWithExistingKeys() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        write("etc/docker/daemon.json", "{\"insecure-registries\": [\"r:5000\"], \"log-driver\": \"json-file\"}\n");
+        assertEquals(0, run(script, "--step", "docker"), output());
+        JsonNode d = readJson("etc/docker/daemon.json");
+        assertEquals("r:5000", d.get("insecure-registries").get(0).asText(), "tuđi ključ ostaje");
+        assertEquals("local", d.get("log-driver").asText(), "ključ profila pobjeđuje");
+        assertTrue(d.get("live-restore").asBoolean());
+        assertEquals("20m", d.get("log-opts").get("max-size").asText());
+        assertEquals(0, run(script, "--check", "--step", "docker"), output());
+
+        // neispravan postojeći daemon.json: ništa se ne mijenja
+        write("etc/docker/daemon.json", "{ne json");
+        assertNotEquals(0, run(script, "--step", "docker"));
+        assertEquals("{ne json", read("etc/docker/daemon.json"));
+        assertTrue(output().contains("daemon.json"), output());
+    }
+
+    @Test
+    void dockerRefusesStorageChangeWhenContainersExist() throws Exception {
+        Path script = prepare(Family.DEBIAN, withDocker(Map.of("data-root", "/data/docker")), 22, Map.of());
+        String old = "{\"log-driver\": \"json-file\"}\n";
+        write("etc/docker/daemon.json", old);
+        dockerRunning(true);
+        assertNotEquals(0, run(script, Map.of("FAKE_CONTAINERS", "c1"), "--step", "docker"));
+        assertTrue(output().contains("data-root"), output());
+        assertEquals(old, read("etc/docker/daemon.json"));
+        assertFalse(calls().contains("reload docker") || calls().contains("restart docker"), calls());
+
+        // bez kontejnera je promjena dopuštena
+        assertEquals(0, run(script, "--step", "docker"), output());
+        assertEquals("/data/docker", readJson("etc/docker/daemon.json").get("data-root").asText());
+    }
+
+    @Test
+    void dockerEnablesLiveRestoreByReloadBeforeRestart() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        write("etc/docker/daemon.json", "{\"log-driver\": \"json-file\"}\n");
+        dockerRunning(false);
+        assertEquals(0, run(script, Map.of("FAKE_CONTAINERS", "c1"), "--step", "docker"), output());
+        List<String> c = callLines();
+        int reload = c.indexOf("systemctl reload docker");
+        int restart = c.indexOf("systemctl restart docker");
+        assertTrue(reload >= 0 && restart > reload, calls());
+        assertTrue(c.subList(reload, restart).stream().anyMatch(l -> l.startsWith("docker info")), calls());
+    }
+
+    @Test
+    void dockerNotRestartedWhenLiveRestoreStaysOff() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        String old = "{\"log-driver\": \"json-file\"}\n";
+        write("etc/docker/daemon.json", old);
+        dockerRunning(false);
+        assertNotEquals(0, run(script, Map.of("FAKE_CONTAINERS", "c1", "FAKE_LR_STUCK", "1"), "--step", "docker"));
+        assertFalse(calls().contains("systemctl restart docker"), calls());
+        assertEquals(old, read("etc/docker/daemon.json"));
+        assertTrue(output().contains("live-restore"), output());
+    }
+
+    @Test
+    void dockerRestartFailureRestoresOldConfig() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        String old = "{\"live-restore\": true, \"log-driver\": \"json-file\"}\n";
+        write("etc/docker/daemon.json", old);
+        dockerRunning(true);
+        assertNotEquals(0, run(script, Map.of("FAKE_DOCKER_RESTART_FAIL", "1"), "--step", "docker"));
+        assertEquals(old, read("etc/docker/daemon.json"));
+        assertEquals(2, callLines().stream().filter(l -> l.equals("systemctl restart docker")).count(), calls());
+        assertTrue(output().contains("vraćen"), output());
+    }
+
+    @Test
+    void dockerReloadOnlyForReloadableChange() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        assertEquals(0, run(script, "--step", "docker"), output());
+        String cur = read("etc/docker/daemon.json");
+        String changed = cur.replace("\"max-concurrent-downloads\": 2", "\"max-concurrent-downloads\": 5");
+        assertNotEquals(cur, changed);
+        write("etc/docker/daemon.json", changed);
+        assertEquals(0, run(script, "--step", "docker"), output());
+        assertTrue(callLines().contains("systemctl reload docker"), calls());
+        assertFalse(calls().contains("systemctl restart docker"), calls());
+        assertEquals(2, readJson("etc/docker/daemon.json").get("max-concurrent-downloads").asInt());
+    }
+
+    @Test
+    void firewallRefusesWhenSshdListensOnDisallowedPort() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        Map<String, String> env = Map.of("FAKE_SSHD_PORT", "2200");
+        assertNotEquals(0, run(script, env, "--step", "firewall"));
+        assertTrue(output().contains("2200"), output());
+        assertFalse(Files.exists(root.resolve("etc/nftables.d/spaas.nft")));
+        assertFalse(calls().contains("nft -f"), calls());
+        assertEquals(3, run(script, env, "--check", "--step", "firewall"), output());
+        assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText().equals("sshd port 2200")),
+                jsonLines().toString());
+
+        // port SSH-a noda je 2200: vatrozid ga dopušta
+        Path ok = prepare(Family.DEBIAN, BootstrapRendererTest.all(), 2200, Map.of());
+        assertEquals(0, run(ok, env, "--step", "firewall"), output());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void checkDetectsLiveFirewallDrift(Family f) throws Exception {
+        Path script = prepare(f);
+        assertEquals(0, run(script), output());
+        Files.writeString(state.resolve("nft"), "table inet spaas {\n}\n");
+        assertEquals(3, run(script, "--check"), output());
+        assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText().equals("nft tablica inet spaas")),
+                jsonLines().toString());
+        assertEquals(0, run(script, "--step", "firewall"), output());
+        assertTrue(calls().contains("nft -f"), calls());
+        assertEquals(0, run(script, "--check"), output());
+        if (f == Family.RHEL) {
+            assertEquals(3, run(script, Map.of("FAKE_IFACE_ZONE", "public"), "--check"), output());
+            assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText().equals("eth0 u zoni")
+                    && d.get("have").asText().equals("public")), jsonLines().toString());
+        }
+    }
+
+    @Test
+    void basePathMountOptionsRemountAndFstab() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        write("etc/fstab", "# fstab\nUUID=abc / ext4 defaults 0 1\nUUID=def /services ext4 defaults,nofail 0 2\n");
+        Files.setPosixFilePermissions(root.resolve("etc/fstab"), PosixFilePermissions.fromString("rw-r--r--"));
+        Map<String, String> env = Map.of("FAKE_MOUNT", "1");
+        assertEquals(0, run(script, env, "--step", "system"), output());
+        assertTrue(callLines().contains("mount -o remount,noatime /services"), calls());
+        String fstab = read("etc/fstab");
+        assertTrue(fstab.startsWith("# fstab\nUUID=abc / ext4 defaults 0 1\n"), fstab);
+        assertTrue(fstab.contains("UUID=def /services ext4 defaults,nofail,noatime 0 2\n"), fstab);
+        assertEquals("rw-r--r--", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(root.resolve("etc/fstab"))));
+        assertEquals(0, run(script, env, "--step", "system"), output());
+        assertEquals(List.of(), mutating(), calls());
+    }
+
+    @Test
+    void dockerAptKeyFingerprintVerified() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        assertNotEquals(0, run(script, Map.of("FAKE_GPG_BAD", "1"), "--step", "repos"), output());
+        assertTrue(output().contains("9DC85822"), output());
+        assertFalse(Files.exists(root.resolve("etc/apt/keyrings/docker.asc")));
+        assertEquals(0, run(script, "--step", "repos"), output());
+        assertTrue(Files.exists(root.resolve("etc/apt/keyrings/docker.asc")));
+    }
+
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void dockerFromOtherSourceLeftAlone(Family f) throws Exception {
+        Path script = prepare(f);
+        // skripta uz SPAAS_ROOT traži dockerd ispod njega (Docker računala s testovima ne smeta)
+        Path dockerd = Files.createDirectories(root.resolve("usr/bin")).resolve("dockerd");
+        Files.writeString(dockerd, SHIM);
+        Files.setPosixFilePermissions(dockerd, PosixFilePermissions.fromString("rwxr-xr-x"));
+        assertEquals(0, run(script, "--step", "repos"), output());
+        assertFalse(callLines().stream().anyMatch(l -> l.startsWith("curl ") || l.contains("--add-repo")), calls());
+        assertFalse(Files.exists(root.resolve("etc/apt/sources.list.d/docker.list")));
+        assertFalse(Files.exists(root.resolve("etc/yum.repos.d/docker-ce.repo")));
+        assertEquals(0, run(script, "--step", "docker"), output());
+        assertFalse(callLines().stream().anyMatch(l -> l.contains(" install ") && l.contains("docker-ce")), calls());
+    }
+
+    @Test
+    void epelOnRhelImportsKeyAndChecksSignature() throws Exception {
+        Path script = prepare(Family.RHEL);
+        write("etc/os-release", "NAME=\"Red Hat Enterprise Linux\"\nID=\"rhel\"\nVERSION_ID=\"9.4\"\n");
+        assertEquals(0, run(script, "--step", "repos"), output());
+        List<String> c = callLines();
+        int imp = c.indexOf("rpm --import https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9");
+        int inst = c.indexOf("dnf -y install --setopt=localpkg_gpgcheck=1 -- "
+                + "https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm");
+        assertTrue(imp >= 0 && inst > imp, calls());
+        assertTrue(calls().contains("subscription-manager repos --enable codeready-builder-for-rhel-9-"), calls());
     }
 
     @Test

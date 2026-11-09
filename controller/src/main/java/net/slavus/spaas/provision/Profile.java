@@ -19,8 +19,9 @@ import java.util.Map;
  *   rhel: [firewalld]         # samo RHEL obitelj (Rocky, Alma, RHEL)
  *   debian: [nftables]        # samo Debian obitelj (Debian, Ubuntu)
  * dockerDaemon: {...}         # /etc/docker/daemon.json; mape se spajaju duboko
- * sshd: {MaxAuthTries: "3"}   # drop-in /etc/ssh/sshd_config.d/50-spaas.conf; ključevi bez obzira na velika slova,
- *                             # Match, Include, AuthorizedKeysCommand(User) i ForceCommand nisu dopušteni
+ * sshd: {MaxAuthTries: "3"}   # drop-in /etc/ssh/sshd_config.d/00-spaas.conf; ključevi bez obzira na velika slova,
+ *                             # Match, Include, AuthorizedKeysCommand(User), ForceCommand, Port i ListenAddress
+ *                             # nisu dopušteni
  * fail2ban:
  *   backend: systemd
  *   sshd: {maxretry: 5, findtime: 10m, bantime: 1h, bantimeIncrement: true, maxtime: 1w}
