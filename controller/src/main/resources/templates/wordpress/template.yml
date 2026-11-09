@@ -1,0 +1,19 @@
+name: WordPress
+description: Web stranica
+expose:
+  container: wordpress
+  port: 80
+backup:
+  mode: online
+secrets: [DB_PASSWORD, DB_ROOT_PASSWORD]
+env:
+  MARIADB_DATABASE: wordpress
+  MARIADB_USER: wordpress
+  MARIADB_PASSWORD: ${secret:DB_PASSWORD}
+  MARIADB_ROOT_PASSWORD: ${secret:DB_ROOT_PASSWORD}
+  WORDPRESS_DB_HOST: db
+  WORDPRESS_DB_NAME: wordpress
+  WORDPRESS_DB_USER: wordpress
+  WORDPRESS_DB_PASSWORD: ${secret:DB_PASSWORD}
+  WORDPRESS_CONFIG_EXTRA: if (($_SERVER["HTTP_X_FORWARDED_PROTO"] ?? "") === "https") { $_SERVER["HTTPS"] = "on"; }
+minMemoryMb: 768

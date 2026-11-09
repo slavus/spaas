@@ -50,6 +50,12 @@ import net.slavus.spaas.secrets.EnvEntry;
     Profile.FileSpec.class,
     ProfileStore.Violation.class,
     EnvEntry.class,
+    // predlošci servisa: template.yml se čita Jacksonom, a Template i popis idu u odgovor
+    net.slavus.spaas.templates.Template.class,
+    net.slavus.spaas.templates.Template.Expose.class,
+    net.slavus.spaas.templates.Template.Backup.class,
+    net.slavus.spaas.templates.TemplateStore.Info.class,
+    net.slavus.spaas.templates.TemplateStore.Container.class,
     CommitInfo.class,
     Drift.class,
     Violation.class,
@@ -93,6 +99,8 @@ import net.slavus.spaas.secrets.EnvEntry;
 }, classNames = {
     // napredak plana restarta u prozoru (JSON u SQLiteu), paketno privatan
     "net.slavus.spaas.osupdate.RebootPlans$Progress",
+    // oblik template.yml, privatan zapis u Template
+    "net.slavus.spaas.templates.Template$Doc",
     // net.i2p EdDSA JCA provider (MINA SSHD ga registrira za Ed25519); JCA instancira servise refleksijom
     "net.i2p.crypto.eddsa.EdDSASecurityProvider",
     "net.i2p.crypto.eddsa.KeyFactory",

@@ -1,0 +1,23 @@
+name: n8n
+description: Automatizacije
+expose:
+  container: n8n
+  port: 5678
+backup:
+  mode: online
+secrets: [DB_PASSWORD, N8N_ENCRYPTION_KEY]
+env:
+  POSTGRES_USER: n8n
+  POSTGRES_DB: n8n
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  DB_TYPE: postgresdb
+  DB_POSTGRESDB_HOST: db
+  DB_POSTGRESDB_DATABASE: n8n
+  DB_POSTGRESDB_USER: n8n
+  DB_POSTGRESDB_PASSWORD: ${secret:DB_PASSWORD}
+  N8N_ENCRYPTION_KEY: ${secret:N8N_ENCRYPTION_KEY}
+  N8N_HOST: ${domain}
+  N8N_PROTOCOL: https
+  N8N_PROXY_HOPS: "1"
+  WEBHOOK_URL: https://${domain}/
+minMemoryMb: 1024

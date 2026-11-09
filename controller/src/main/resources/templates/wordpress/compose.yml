@@ -1,0 +1,37 @@
+services:
+  wordpress:
+    image: wordpress:7.1.4
+    env_file: .env
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes: ["./_data/wordpress:/var/www/html"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+      spaas.owner: "33:33"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+  db:
+    image: mariadb:11.8.9
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/db:/var/lib/mysql"]
+    networks: [internal]
+    labels:
+      spaas.backup: mariadb
+      spaas.owner: "999:999"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+networks:
+  internal: {}
+  edge:
+    external: true

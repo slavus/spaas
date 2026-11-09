@@ -1,0 +1,13 @@
+name: Garage
+description: S3 za interne potrebe, malo resursa
+expose:
+  container: garage
+  port: 3900
+backup:
+  mode: app-stop
+secrets: [GARAGE_RPC_SECRET:hex, GARAGE_ADMIN_TOKEN, GARAGE_METRICS_TOKEN]
+env:
+  GARAGE_RPC_SECRET: ${secret:GARAGE_RPC_SECRET}
+  GARAGE_ADMIN_TOKEN: ${secret:GARAGE_ADMIN_TOKEN}
+  GARAGE_METRICS_TOKEN: ${secret:GARAGE_METRICS_TOKEN}
+minMemoryMb: 256
