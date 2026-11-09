@@ -26,6 +26,7 @@ import net.slavus.spaas.api.dto.ProbeRequest;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupInstallJobs;
 import net.slavus.spaas.backup.BackupTargetService;
+import net.slavus.spaas.osupdate.OsUpdateService;
 import net.slavus.spaas.provision.DistroProbe;
 import net.slavus.spaas.provision.NodeSecurity;
 import net.slavus.spaas.provision.ProfileDriftService;
@@ -61,6 +62,8 @@ public class NodeResource {
     @Inject
     NodeSecurity security;
 
+    @Inject
+    OsUpdateService osUpdates;
 
     @GET
     public List<NodeSummary> list() {
@@ -258,5 +261,50 @@ public class NodeResource {
     @Path("/{name}/fail2ban/config")
     public NodeSecurity.Fail2banConfig fail2banConfig(@PathParam("name") String name) {
         return security.fail2banConfig(name);
+    }
+
+    // ---- ažuriranja OS-a (Task 9) ----
+
+    /** Zadnje stanje ažuriranja: {@code {status, error, errorAt}}; status null dok provjere nije bilo. */
+    @GET
+    @Path("/{name}/os-updates")
+    public OsUpdateService.View osUpdates(@PathParam("name") String name) {
+        osUpdates.requireNode(name);
+        return osUpdates.status(name);
+    }
+
+    /** Nova provjera ažuriranja (samo čitanje na nodeu): {@code {jobId}}. */
+    @POST
+    @Path("/{name}/os-updates/check")
+    public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startCheck(name, user(ctx)));
+    }
+
+    /**
+     * Ažuriranje noda {@code {backup, reboot: if-needed|never|window, dockerRestart}}: {@code {jobId}}. Zadano za
+     * preuzeti server: backup i politika never; za node iz čarobnjaka: bez backupa, if-needed.
+     */
+    @POST
+    @Path("/{name}/update")
+    public Map<String, String> update(@PathParam("name") String name, OsUpdateService.UpdateRequest req,
+            @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startUpdate(name, req, user(ctx)));
+    }
+
+    /** Samo restart, uz čekanje SSH-a i WG-a i health check: {@code {jobId}}. */
+    @POST
+    @Path("/{name}/reboot")
+    public Map<String, String> reboot(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startReboot(name, user(ctx)));
+    }
+
+    /**
+     * Postupno ažuriranje {@code {nodes, backup, reboot, parallel: 1|2|4, dockerRestart}}: {@code {jobId}}. Prvo
+     * nodeovi bez servisa, pa sa servisima, edge zadnji i sam; staje na prvom neuspjehu.
+     */
+    @POST
+    @Path("/update")
+    public Map<String, String> rollingUpdate(OsUpdateService.RollingRequest req, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startRolling(req, user(ctx)));
     }
 }

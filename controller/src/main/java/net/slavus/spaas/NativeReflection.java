@@ -13,6 +13,9 @@ import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.AuthResource;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.drift.Drift;
+import net.slavus.spaas.osupdate.OsUpdateService;
+import net.slavus.spaas.osupdate.OsUpdateStatus;
+import net.slavus.spaas.osupdate.RebootPolicy;
 import net.slavus.spaas.provision.Profile;
 import net.slavus.spaas.provision.ProfileStore;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -62,6 +65,14 @@ import net.slavus.spaas.secrets.EnvEntry;
     NodeHardening.StepRequest.class,
     NodeHardening.StepView.class,
     NodeHardening.HardeningView.class,
+    // ažuriranja OS-a: stanje je JSON u SQLiteu i u odgovoru; prozor je u nodes/<n>.yml
+    NodeConfig.Updates.class,
+    OsUpdateStatus.class,
+    OsUpdateStatus.PackageUpdate.class,
+    OsUpdateService.View.class,
+    OsUpdateService.UpdateRequest.class,
+    OsUpdateService.RollingRequest.class,
+    RebootPolicy.class,
     // MINA SSHD (SecurityUtils) poziva getInstance(...) ovih JCA klasa refleksijom
     java.security.AlgorithmParameters.class,
     java.security.KeyFactory.class,

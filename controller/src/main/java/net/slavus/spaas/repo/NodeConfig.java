@@ -18,7 +18,7 @@ import java.util.Map;
  * {@link #effectiveFirewallPolicy()}) kaže primjenjuje li skripta pripreme vatrozid.
  *
  * <p>{@code hw} ({@code cores, memMb, diskGb}) i {@code dockerVersion} zapisuju probe i priprema (zaglavlje i
- * kućište noda u GUI-ju). {@code provisioning} je stanje pripreme čarobnjakom: {@value #PROVISIONING_RUNNING} dok
+ * kućište noda u GUI-ju). {@code updates} su postavke ažuriranja OS-a noda ({@link Updates}). {@code provisioning} je stanje pripreme čarobnjakom: {@value #PROVISIONING_RUNNING} dok
  * posao radi, {@value #PROVISIONING_FAILED} nakon greške (uz {@code provisioningStep}, korak od kojega
  * {@code POST /api/nodes/<n>/provision} nastavlja); null kad je node pripremljen ili nije pripreman čarobnjakom.
  */
@@ -42,7 +42,8 @@ public record NodeConfig(
         String dockerVersion,
         String provisioning,
         String provisioningStep,
-        String firewallPolicy) {
+        String firewallPolicy,
+        Updates updates) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
@@ -72,9 +73,17 @@ public record NodeConfig(
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
             Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
             List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, null);
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
             String dockerVersion, String provisioning, String provisioningStep) {
         this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
-                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, null);
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, null, null);
     }
 
     /**
@@ -90,7 +99,7 @@ public record NodeConfig(
             Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
             List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow) {
         this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
-                os, origin, firewallAllow, null, null, null, null, null);
+                os, origin, firewallAllow, null, null, null, null, null, null);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
@@ -131,6 +140,13 @@ public record NodeConfig(
             }
         }
     }
+
+    /**
+     * Ažuriranja OS-a noda ({@code updates: {window}}): {@code window} je prozor za restart po politici
+     * {@code window}, npr. {@code "Sun 03:00-05:00"} u UTC (vidi {@code osupdate.RebootPolicy.Window}). Format se
+     * provjerava kad se politika koristi, da neispravan prozor ne sruši čitanje cijelog repoa.
+     */
+    public record Updates(String window) {}
 
     /** Hardver noda iz proba: broj jezgri, RAM u MB i veličina diska (datotečni sustav osnovne putanje) u GB. */
     public record Hw(Integer cores, Long memMb, Long diskGb) {}
