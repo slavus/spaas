@@ -25,7 +25,8 @@ public final class RestoreSteps {
     /** Izlazni kod skripte provjere manifesta kad se snimka ne slaže s manifestom. */
     public static final int MANIFEST_MISMATCH_EXIT = 3;
     public static final String MANIFEST_MISMATCH = "MANIFEST_MISMATCH";
-    static final Pattern DB_NAME = Pattern.compile("^[A-Za-z0-9_.-]+$");
+    /** Ista imena kao backup ({@link BackupPlanner#DB_NAME_REGEX}): bez vodećeg {@code -}. */
+    static final Pattern DB_NAME = Pattern.compile(BackupPlanner.DB_NAME_REGEX);
     private static final String TMP_SUFFIX = ".spaas-restore";
 
     private final String work;
@@ -89,7 +90,7 @@ public final class RestoreSteps {
                 + "export RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass") + "\n"
                 + "rm -rf -- " + quote(work) + "\n"
                 + "restic restore " + quote("latest:" + snapDir) + " --tag " + quote(svc) + " --path "
-                + quote(snapDir) + " --target " + quote(work) + "\n";
+                + quote(snapDir) + " --target " + quote(work) + " --retry-lock 30m\n";
     }
 
     public static String cleanup(String work) {

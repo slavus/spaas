@@ -532,7 +532,7 @@ class RestoreServiceTest {
         String fetch = commands().stream().filter(c -> c.contains("restic restore")).findFirst().orElseThrow();
         assertTrue(fetch.startsWith("docker exec spaas-node bash -c "), fetch);
         assertTrue(fetch.contains("restic restore latest:/backups/alfa/" + TS + " --tag alfa --path /backups/alfa/"
-                + TS + " --target " + WORK), fetch);
+                + TS + " --target " + WORK + " --retry-lock 30m"), fetch);
         assertTrue(fetch.contains(". /etc/spaas/restic/node.env"), fetch);
         assertTrue(fetch.contains("RESTIC_PASSWORD_FILE=/etc/spaas/restic/alfa.pass"), fetch);
         assertFalse(any("cp -al"));

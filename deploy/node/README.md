@@ -9,8 +9,12 @@ Sadrži `docker compose`, `restic`, `rsync`, `sqlite3`, `zstd`, `jq`, `bash`, GN
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.3 images/node
+docker build -t spaas/node:0.3.1 images/node
 ```
+
+Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag
+(`SpaasImages.NODE`, `deploy/node/compose.yml`) i novi `SpaasImages.NODE_CONTEXT_SHA256` (provjerava ga
+`SpaasImagesTest`).
 
 Verzije su pinane u `images/node/Dockerfile` (alpine po digestu, supercronic sa sha256 po arhitekturi,
 `amd64` i `arm64`). Skripte backupa pokreću i pomoćni kontejner iz istog imagea (`sqlite3 .backup`) s
@@ -35,6 +39,11 @@ Zadana vremenska zona je UTC; za drugu postavi `TZ` u `.env` (raspored crontaba 
 
 Crontab se prati (`supercronic -inotify`): kad kontroler zapiše novi raspored, vrijedi bez restarta.
 Prazan ili nepostojeći crontab je u redu.
+
+Backup koji zaustavlja kontejnere zapisuje ih u `/backups/<servis>/.stopped` prije zaustavljanja i briše popis
+nakon pokretanja. Ako ga prekine nešto što skripta ne vidi (SIGKILL, restart noda, obnova `spaas-node`), kontejnere
+iz popisa pokreće `spaas-node` pri svom pokretanju (zapis u `backup.log` servisa) ili najkasnije sljedeći backup
+servisa. Kontroler ne obnavlja `spaas-node` dok neki backup radi.
 
 ## 3. Zašto root
 

@@ -187,6 +187,8 @@ class BackupInstallerTest {
         assertTrue(m.find(), compose);
         long mib = Long.parseLong(m.group(1)) * (m.group(2).equals("g") ? 1024 : 1);
         assertTrue(mib >= 1024, "mem_limit spaas-node: " + mib + " MiB");
+        // Go runtime resticа čisti memoriju prije granice kontejnera, umjesto da ga jezgra ubije
+        assertTrue(compose.contains("GOMEMLIMIT: 768MiB"), compose);
     }
 
     @Test
@@ -587,7 +589,7 @@ class BackupInstallerTest {
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "entrypoint.sh")),
                 lastWrite("/etc/spaas/node/image/entrypoint.sh").orElseThrow().content());
         List<String> cmds = edge.commands();
-        int build = cmds.indexOf("docker build -t spaas/node:0.3 /etc/spaas/node/image");
+        int build = cmds.indexOf("docker build -t spaas/node:0.3.1 /etc/spaas/node/image");
         int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d");
         assertTrue(build >= 0 && up > build, cmds.toString());
 

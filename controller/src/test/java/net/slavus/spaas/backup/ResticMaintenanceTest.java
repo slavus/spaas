@@ -197,7 +197,7 @@ class ResticMaintenanceTest {
             assertTrue(c.contains("--env-file " + TMP + "/env "), c);
             assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
             assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);
-            assertTrue(c.contains(" spaas/node:0.3 restic -r s3:https://s3.example/bucket/spaas/" + svc
+            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.NODE + " restic -r s3:https://s3.example/bucket/spaas/" + svc
                     + " --retry-lock 30m "), c);
             assertTrue(c.endsWith(" check --read-data-subset=5%"), c);
         }

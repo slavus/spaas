@@ -1,5 +1,9 @@
 # spaas/node: scheduler i skripte backupa na nodeu (tag mora odgovarati SpaasImages.NODE u kontroleru).
 #
+# SVAKA izmjena u images/node (i ovog filea) traži novi tag: kontroler gradi image na nodeu samo kad taga nema,
+# pa bi stari image ostao. Povećaj SpaasImages.NODE i tag u deploy/node/compose.yml te upiši novi
+# SpaasImages.NODE_CONTEXT_SHA256 (SpaasImagesTest pukne i ispiše ga).
+#
 # Pinano 2026-11-09:
 #   alpine 3.20.10 (digest višearhitekturnog indexa provjeren s docker pull alpine:3.20)
 #   supercronic v0.2.51, sha256 po arhitekturi iz GitHub releasea aptible/supercronic (poklapa se sa

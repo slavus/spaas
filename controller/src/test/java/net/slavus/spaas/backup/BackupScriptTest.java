@@ -51,7 +51,7 @@ class BackupScriptTest {
               touch -d "@$m" "$MUTATE_FILE"
             fi
             case "$*" in
-              *"pg_database"*) printf 'app\\nbad;name\\n' ;;
+              *"pg_database"*) printf '%b' "${PG_DATABASES:-app\\n}" ;;
               *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
               *"pg_dumpall"*) echo GLOBALS ;;
               *"ps --services --status running"*) printf '%b' "${RUNNING:-db\\napp\\nworker\\n}" ;;
@@ -200,7 +200,7 @@ class BackupScriptTest {
         int dump = s.indexOf("pg_dump -Fc", fn);
         int manifest = s.indexOf("sha256sum", fn);
         int prune = s.indexOf("KEEP_LOCAL ))", fn);
-        int restic = s.indexOf("restic backup \"$SNAP\" --tag web --host \"$NODE\"", fn);
+        int restic = s.indexOf("restic backup \"$SNAP\" --tag web --host \"$NODE\" --retry-lock 30m\n", fn);
         int fnEnd = s.indexOf("\n}\n", fn);
         assertTrue(fn > 0 && fn < dump && dump < manifest && manifest < prune && prune < restic && restic < fnEnd, s);
         int lock = s.indexOf("flock -n 9");
@@ -259,14 +259,17 @@ class BackupScriptTest {
             Files.createDirectories(svcDir.resolve(ts));
             Files.writeString(svcDir.resolve(ts).resolve("manifest.json"), "{}");
         }
-        Files.createDirectories(svcDir.resolve("20200103T000000Z")); // nepotpuna, ne broji se
+        // nepotpuna snimka (prekinuti backup, bez manifesta) se briše na početku; direktorij drugog imena ostaje
+        Files.createDirectories(svcDir.resolve("20200103T000000Z/data"));
+        Files.createDirectories(svcDir.resolve("nije-snimka"));
         int rc = run(script, Map.of());
         assertEquals(0, rc);
         List<Path> snaps = snapshots();
         assertEquals(3, snaps.size(), snaps.toString());
         assertEquals("20200102T000000Z", snaps.get(0).getFileName().toString());
-        assertEquals("20200103T000000Z", snaps.get(1).getFileName().toString());
-        Path snap = snaps.get(2);
+        Path snap = snaps.get(1);
+        assertEquals("nije-snimka", snaps.get(2).getFileName().toString());
+        assertTrue(Files.readString(tmp.resolve("out.log")).contains("20200103T000000Z"), "brisanje je u logu");
         JsonNode m = JSON.readTree(snap.resolve("manifest.json").toFile());
         assertEquals("web", m.get("service").asText());
         assertEquals("abc123", m.get("commit").asText());
@@ -276,7 +279,6 @@ class BackupScriptTest {
         assertEquals("gitea/gitea@sha256:dig", m.get("images").get("app").get("repoDigest").asText());
         JsonNode files = m.get("files");
         assertEquals(sha256("DUMP app\n"), files.get("db/db-app.dump").asText());
-        assertFalse(Files.exists(snap.resolve("db/db-bad;name.dump")));
         assertEquals(sha256("w\n"), files.get("data/files/" + weird).asText(), files.toString());
         assertEquals(8, files.size(), files.toString());
         assertEquals(sha256("GLOBALS\n"), files.get("db/db-globals.sql").asText());
@@ -290,8 +292,28 @@ class BackupScriptTest {
         assertEquals("ok", last.get("status").asText());
         assertFalse(last.has("error"));
         String calls = Files.readString(log);
-        assertTrue(calls.contains("restic backup " + snap + " --tag web --host n1 repo=s3:https://s3.example.hr/b/spaas/web"
-                + " pass=" + etc + "/restic/web.pass key=nodekey"), calls);
+        assertTrue(calls.contains("restic backup " + snap + " --tag web --host n1 --retry-lock 30m"
+                + " repo=s3:https://s3.example.hr/b/spaas/web pass=" + etc + "/restic/web.pass key=nodekey"), calls);
+        assertTrue(calls.contains("sh -c pg_dump -Fc -U \"$POSTGRES_USER\" -d \"$1\" sh app"), calls);
+    }
+
+    /**
+     * Baza čije ime ne smije u naredbu (ili počinje s {@code -}, pa bi bila opcija) ne preskače se tiho: ostale baze
+     * se dumpaju, ali backup završava s {@code failed} i imenom baze, bez snimke.
+     */
+    @Test
+    void postgresDatabaseWithInvalidNameFailsBackup() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        assertEquals(1, run(script, Map.of("PG_DATABASES", "app\\nbad;name\\n-clean\\n")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("pg_dump -Fc -U \"$POSTGRES_USER\" -d \"$1\" sh app"), calls);
+        assertFalse(calls.contains("sh bad;name") || calls.contains("sh -clean"), calls);
+        JsonNode last = last();
+        assertEquals("failed", last.get("status").asText());
+        assertTrue(last.get("error").asText().contains("bad;name") && last.get("error").asText().contains("-clean"),
+                last.toString());
+        assertTrue(snapshots().isEmpty());
     }
 
     /**

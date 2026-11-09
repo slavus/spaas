@@ -347,8 +347,8 @@ class RestoreStepsTest {
                 """;
         RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "c",
                 ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), Map.of(),
-                Set.of("db/db-app.dump", "db/db-x-other.dump", "db/db-bad name.dump", "db/db-globals.sql"), true,
-                false, false);
+                Set.of("db/db-app.dump", "db/db-x-other.dump", "db/db-bad name.dump", "db/db--clean.dump",
+                        "db/db-globals.sql"), true, false, false);
 
         assertEquals(Map.of("app", "db/db-app.dump"), steps.postgresDumps("db"));
         assertEquals(Map.of("other", "db/db-x-other.dump"), steps.postgresDumps("db-x"));

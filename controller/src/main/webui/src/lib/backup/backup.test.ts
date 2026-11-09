@@ -388,6 +388,36 @@ describe('stranica Backupi', () => {
 		expect(late.querySelector('.led')).toHaveClass('warn');
 		expect(failed.querySelector('.led')).toHaveClass('err');
 	});
+
+	it('preskočen backup (vraćanje u tijeku) izgleda drukčije od servisa bez backupa', async () => {
+		const row = (service: string, lastStatus: string | null) => ({
+			service,
+			node: 'edge',
+			lastStatus,
+			lastTs: lastStatus ? '2026-11-09T08:00:00Z' : null,
+			lastOkTs: null,
+			snapshots: 0,
+			offsite: false,
+			attention: [],
+			issues: [],
+			backup: null,
+			verify: false
+		});
+		stub((method, url) => {
+			if (url === '/api/backups') return json([row('preskocen', 'skipped'), row('nikad', null)]);
+			if (url === '/api/services') return json([]);
+			if (url === '/api/backup/target') return json(null);
+			return undefined;
+		});
+		render(BackupsPage);
+		const skipped = (await screen.findByRole('link', { name: 'preskocen' })).closest('tr')!;
+		const never = screen.getByRole('link', { name: 'nikad' }).closest('tr')!;
+		expect(skipped.querySelector('.led')).toHaveClass('skip');
+		expect(skipped.querySelector('.led')).not.toHaveClass('off');
+		expect(skipped).toHaveTextContent(t('backupi.preskocen'));
+		expect(never.querySelector('.led')).toHaveClass('off');
+		expect(never).not.toHaveTextContent(t('backupi.preskocen'));
+	});
 });
 
 describe('pomoćne funkcije', () => {

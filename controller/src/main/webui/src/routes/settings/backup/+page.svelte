@@ -20,7 +20,7 @@
 		rest: ['RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD']
 	};
 
-	function known(ty: string | undefined): TargetType | null {
+	function known(ty: string | null | undefined): TargetType | null {
 		return TYPES.includes(ty as TargetType) ? (ty as TargetType) : null;
 	}
 

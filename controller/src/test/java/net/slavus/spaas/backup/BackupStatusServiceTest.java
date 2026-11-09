@@ -192,7 +192,7 @@ class BackupStatusServiceTest {
         assertTrue(restic.contains("/etc/spaas/restic/node.env"), restic);
         assertTrue(restic.contains("RESTIC_REPOSITORY=s3:https://s3.example/bucket/spaas/alfa"), restic);
         assertTrue(restic.contains("RESTIC_PASSWORD_FILE=/etc/spaas/restic/alfa.pass"), restic);
-        assertTrue(restic.contains("restic snapshots --json --tag alfa"), restic);
+        assertTrue(restic.contains("restic snapshots --json --tag alfa --retry-lock 1m"), restic);
 
         // oznaka provjere preživljava ponovnu sinkronizaciju; offsite se čita najviše jednom na sat
         try (Connection c = ds.getConnection(); var st = c.createStatement()) {

@@ -44,9 +44,10 @@
 	const attention = $derived((rows ?? []).filter((r) => r.issues.length > 0));
 	const defaults = $derived(target?.defaults ?? DEFAULT_KEEP);
 
-	function led(r: BackupSummary): 'ok' | 'err' | 'warn' | 'off' {
+	function led(r: BackupSummary): 'ok' | 'err' | 'warn' | 'off' | 'skip' {
 		if (r.lastStatus === 'failed' || r.issues.some((i) => i.severity === 'error')) return 'err';
 		if (r.issues.length > 0) return 'warn';
+		if (r.lastStatus === 'skipped') return 'skip';
 		return r.lastStatus === 'ok' ? 'ok' : 'off';
 	}
 
@@ -134,6 +135,11 @@
 									{#if r.lastStatus === 'failed'}
 										<span class="bad-t">{t('backup.nijeUspio')}</span>
 										<div class="mu tiny">{when(r.lastTs)}</div>
+									{:else if r.lastStatus === 'skipped'}
+										<span class="skip-t">{t('backupi.preskocen')}</span>
+										<div class="mu tiny">
+											{when(r.lastTs)}{#if r.lastOkTs} · {t('backupi.zadnjiUspjesan', { kada: when(r.lastOkTs) })}{/if}
+										</div>
 									{:else if r.lastOkTs}
 										<time datetime={r.lastOkTs}>{when(r.lastOkTs)}</time>
 										<div class="mu tiny">{r.offsite ? t('backupi.ioffsite') : t('backupi.samoLokalno')}</div>
@@ -223,6 +229,11 @@
 <style>
 	.w-led {
 		width: 24px;
+	}
+
+	.skip-t {
+		color: var(--ink);
+		font-style: italic;
 	}
 
 	.svc {

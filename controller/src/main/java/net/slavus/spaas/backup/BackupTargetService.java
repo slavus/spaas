@@ -3,6 +3,8 @@ package net.slavus.spaas.backup;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -32,8 +34,8 @@ public class BackupTargetService {
 
     static final String AUDIT_TARGET = "backup cilj promijenjen";
     static final String AUDIT_CREDENTIALS = "backup vjerodajnice promijenjene";
-    /** {@code user:lozinka@} u adresi, uz neobavezni {@code scheme://}. */
-    private static final Pattern CREDENTIALS_IN_URL = Pattern.compile("^(?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/@]*:[^/@]*@");
+    /** {@code host:port} na početku (pa {@code /} ili kraj): {@code @} je tada u putanji, a ne iza korisnika. */
+    private static final Pattern HOST_PORT = Pattern.compile("^[^:/@]+:[0-9]+(?:/|$)");
 
     private final GitStore git;
     private final Audit audit;
@@ -134,7 +136,7 @@ public class BackupTargetService {
             // spaas/node nema ssh klijent, ključ noda ni known_hosts: restic bi na svakom nodeu pao (plan 4)
             throw violation("BACKUP_TARGET_UNSUPPORTED", "SFTP još nije podržan; koristi S3 ili rest-server");
         }
-        if (CREDENTIALS_IN_URL.matcher(url.substring(type.length() + 1)).find()) {
+        if (credentialsInUrl(url)) {
             throw violation("BACKUP_TARGET_CREDENTIALS_IN_URL",
                     "Adresa cilja ne smije sadržavati lozinku (korisnik:lozinka@). Vjerodajnice se spremaju zasebno.");
         }
@@ -143,6 +145,35 @@ public class BackupTargetService {
             throw violation("BACKUP_TARGET_INVALID", "Pravila čuvanja moraju biti nenegativna, a lokalnih najmanje 1");
         }
         return new BackupTarget(type, url, k, t.offsiteInCluster());
+    }
+
+    /**
+     * Lozinka u adresi cilja ({@code korisnik:lozinka@}): iza prefiksa tipa ({@code rest:}, {@code s3:}) je URL sa
+     * shemom ili, za s3, samo {@code host/bucket}. Najprije {@link URI} (userinfo s {@code :}); ako lozinka sadrži
+     * {@code /} ili {@code @}, URI je ne vidi kao userinfo, pa se uzima sve do zadnjeg {@code @} u dijelu iza
+     * {@code //}: s {@code :} je to vjerodajnica, osim kad počinje s {@code host:port/} ({@code @} u putanji).
+     */
+    static boolean credentialsInUrl(String url) {
+        String type = BackupTarget.typeOf(url);
+        String rest = type == null ? url : url.substring(type.length() + 1);
+        if (!rest.contains("://")) {
+            rest = "//" + rest;
+        }
+        try {
+            String userInfo = new URI(rest).getRawUserInfo();
+            if (userInfo != null && userInfo.contains(":")) {
+                return true;
+            }
+        } catch (URISyntaxException e) {
+            // neispravan URI (npr. lozinka s posebnim znakovima): odlučuje provjera ispod
+        }
+        String afterScheme = rest.substring(rest.indexOf("//") + 2);
+        int at = afterScheme.lastIndexOf('@');
+        if (at < 0) {
+            return false;
+        }
+        String userInfo = afterScheme.substring(0, at);
+        return userInfo.contains(":") && !HOST_PORT.matcher(userInfo).find();
     }
 
     private static ValidationException violation(String code, String message) {

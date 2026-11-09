@@ -97,9 +97,9 @@ class BackupPlannerTest {
         String each = dumps.get(0);
         assertTrue(each.contains(C + " exec -T db sh -c 'psql -U \"$POSTGRES_USER\" -d postgres -Atc"
                 + " \"select datname from pg_database where not datistemplate\"'"), each);
-        assertTrue(each.contains(C + " exec -T db sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" \"$1\"' sh \"$dbname\" </dev/null"
-                + " > \"$SNAP\"/db/db-\"$dbname\".dump"), each);
-        assertTrue(each.contains("^[A-Za-z0-9_.-]+$"), each);
+        assertTrue(each.contains(C + " exec -T db sh -c 'pg_dump -Fc -U \"$POSTGRES_USER\" -d \"$1\"' sh \"$dbname\""
+                + " </dev/null > \"$SNAP\"/db/db-\"$dbname\".dump"), each);
+        assertTrue(each.contains("^[A-Za-z0-9_.][A-Za-z0-9_.-]*$"), each);
         assertEquals(C + " exec -T db sh -c 'pg_dumpall --globals-only -U \"$POSTGRES_USER\"' > \"$SNAP\"/db/db-globals.sql",
                 dumps.get(1));
         List<String> copies = ofKind(p, "copy").stream().map(BackupStep::shell).toList();

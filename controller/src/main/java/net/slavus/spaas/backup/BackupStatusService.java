@@ -496,7 +496,8 @@ public class BackupStatusService {
         String repo = target.url().replaceAll("/+$", "") + "/spaas/" + svc;
         String inner = "set -a; . " + BackupInstaller.NODE_ENV + "; set +a; RESTIC_REPOSITORY=" + quote(repo)
                 + " RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass")
-                + " restic snapshots --json --tag " + quote(svc);
+                // samo čitanje: kratko čekanje na tuđi isključivi lock (prune), inače vrijedi stanje iz tablice
+                + " restic snapshots --json --tag " + quote(svc) + " --retry-lock 1m";
         try {
             ExecResult r = ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " sh -c " + quote(inner),
                     RESTIC_TIMEOUT);

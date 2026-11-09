@@ -192,24 +192,34 @@ public final class BackupPlanner {
         };
     }
 
+    /** Ime baze koje smije u naredbu i u ime datoteke dumpa; ne počinje s {@code -} (bilo bi opcija). */
+    static final String DB_NAME_REGEX = "^[A-Za-z0-9_.][A-Za-z0-9_.-]*$";
+
     /**
      * Svaka baza koja nije predložak u svoj {@code <c>-<baza>.dump}. Imena se provjeravaju na hostu, a u kontejner
-     * idu kao pozicijski argument ({@code sh -c '... "$1"' sh <ime>}), pa ime ne može ubaciti naredbu.
+     * idu kao pozicijski argument ({@code sh -c '... -d "$1"' sh <ime>}), pa ime ne može ubaciti naredbu. Baza
+     * neispravnog imena se ne dumpa, ali ruši korak (nakon ostalih baza): snimka bez nje ne smije izgledati potpuno.
      */
     private static BackupStep postgresStep(String k, String exec, String db) {
         String shell = "dbs=\"$(" + exec + "'psql -U \"$POSTGRES_USER\" -d postgres -Atc"
                 + " \"select datname from pg_database where not datistemplate\"')\"\n"
+                + "bad_dbs=()\n"
                 + "while IFS= read -r dbname; do\n"
                 + "  if [ -z \"$dbname\" ]; then\n"
                 + "    continue\n"
                 + "  fi\n"
-                + "  if [[ ! \"$dbname\" =~ ^[A-Za-z0-9_.-]+$ ]]; then\n"
-                + "    log " + quote("Preskačem bazu neispravnog imena u kontejneru " + k + ":") + " \"$dbname\"\n"
+                + "  if [[ ! \"$dbname\" =~ " + DB_NAME_REGEX + " ]]; then\n"
+                + "    bad_dbs+=(\"$dbname\")\n"
                 + "    continue\n"
                 + "  fi\n"
-                + "  " + exec + "'pg_dump -Fc -U \"$POSTGRES_USER\" \"$1\"' sh \"$dbname\" </dev/null > " + db
+                + "  " + exec + "'pg_dump -Fc -U \"$POSTGRES_USER\" -d \"$1\"' sh \"$dbname\" </dev/null > " + db
                 + quote(k + "-") + "\"$dbname\".dump\n"
-                + "done <<<\"$dbs\"";
+                + "done <<<\"$dbs\"\n"
+                + "if [ \"${#bad_dbs[@]}\" -gt 0 ]; then\n"
+                + "  FAIL_REASON=" + quote("baze neispravnog imena u kontejneru " + k + " ne mogu u snimku:")
+                + "\" ${bad_dbs[*]}\"\n"
+                + "  exit 1\n"
+                + "fi";
         return new BackupStep("dump", "pg_dump svake baze u kontejneru " + k, shell);
     }
 
@@ -425,7 +435,8 @@ public final class BackupPlanner {
                 + "    log \"Inicijalizacija restic repozitorija $RESTIC_REPOSITORY\"\n"
                 + "    restic init\n"
                 + "  fi\n"
-                + "  restic backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\"\n"
+                // čeka tuđi zaključan repozitorij (check/prune iz kontrolera) umjesto da odmah padne
+                + "  restic backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\" --retry-lock 30m\n"
                 + ")";
         return new BackupStep("offsite", "restic backup u " + repo, shell);
     }

@@ -213,11 +213,19 @@ public final class BackupScript {
                 .append("  rm -f -- \"$STOPPED_FILE\"\n")
                 .append("fi\n");
         sb.append("""
-                # najnovija potpuna snimka (s manifestom): izvor tvrdih poveznica za nepromijenjene datoteke
+                # Snimke bez manifesta ostavio je prekinuti backup (trap ih briše, ali SIGKILL ne prođe kroz trap).
+                # Pod flockom nijedna druga ne nastaje; dira se samo direktorij s imenom snimke (TS), nikad tekuća.
+                # Ujedno: najnovija potpuna snimka je izvor tvrdih poveznica za nepromijenjene datoteke.
                 for d in "$SVC_DIR"/*/; do
                   d="${d%/}"
-                  if [[ "${d##*/}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] && [ -f "$d/manifest.json" ]; then
+                  if [[ ! "${d##*/}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || [ "$d" = "$SNAP" ]; then
+                    continue
+                  fi
+                  if [ -f "$d/manifest.json" ]; then
                     PREV="$d"
+                  else
+                    log "Brišem nepotpunu snimku $d"
+                    rm -rf -- "$d"
                   fi
                 done
                 trap on_exit EXIT
