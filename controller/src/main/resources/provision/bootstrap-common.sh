@@ -515,8 +515,19 @@ step_sshd() {
   sshd_effective
 }
 
+F2B_LOG=/var/log/fail2ban.log
+
 step_fail2ban() {
   b64file jail.local "$FAIL2BAN_B64"
+  # Jail recidive čita log fail2bana. Paket na RHEL-u ne pokreće uslugu, pa na novom nodeu log još ne postoji, a
+  # fail2ban-client -t (i pokretanje) bez njega ne prolazi; prazan log je ono što bi fail2ban sam stvorio.
+  if [ "$CHECK" = 0 ] && grep -qx '\[recidive\]' "$TMPD/jail.local" && [ ! -e "$R$F2B_LOG" ]; then
+    log "fail2ban: $F2B_LOG: missing -> prazan (za jail recidive)"
+    install -D -m 0600 /dev/null "$R$F2B_LOG"
+    if [ "$IN_CONTAINER" != 1 ] && command -v selinuxenabled >/dev/null 2>&1 && selinuxenabled; then
+      run restorecon "$F2B_LOG"
+    fi
+  fi
   if [ "$CHECK" = 0 ] && command -v fail2ban-client >/dev/null 2>&1; then
     ensure_file_validated fail2ban /etc/fail2ban/jail.d/spaas.local 0644 "$TMPD/jail.local" fail2ban-client -t
   else

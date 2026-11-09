@@ -82,6 +82,13 @@ class BootstrapScriptRunTest {
                 if [ -n "${FAKE_GPG_BAD:-}" ]; then fp=0000000000000000000000000000000000000000; fi
                 printf 'pub:-:4096:1:8D81803C0EBFCD88:1487788586:::-:::scEA::::::23::0:\\nfpr:::::::::%s:\\n' "$fp" ;;
               ip) echo "default via 10.0.0.1 dev eth0 proto dhcp src 10.0.0.5 metric 100" ;;
+              fail2ban-client)
+                # kao pravi fail2ban: recidive (backend auto) bez /var/log/fail2ban.log ne prolazi provjeru
+                if [ "$1" = -t ] && grep -qx '\\[recidive\\]' "$R/etc/fail2ban/jail.d/spaas.local" 2>/dev/null \\
+                  && [ ! -e "$R/var/log/fail2ban.log" ]; then
+                  echo "ERROR   Failed during configuration: Have not found any log file for recidive jail" >&2
+                  exit 255
+                fi ;;
               dpkg-query)
                 if grep -qxF -- "$last" "$S/pkgs" 2>/dev/null; then printf installed; else printf not-installed; exit 1; fi ;;
               dpkg) echo amd64 ;;
@@ -542,7 +549,9 @@ class BootstrapScriptRunTest {
         Map<String, String> after = snapshot();
         List<String> changed = after.keySet().stream().filter(k -> !after.get(k).equals(before.get(k))).toList();
         // bootstrap.sha256 tek nakon punog pokretanja
-        assertEquals(List.of("etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local"),
+        // i prazan log fail2bana za jail recidive (novi var/ mijenja i korijen)
+        assertEquals(List.of("", "etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local", "var",
+                "var/log", "var/log/fail2ban.log"),
                 changed);
         assertEquals(FOREIGN + "\n", read("root/.ssh/authorized_keys"));
         assertTrue(calls().lines().allMatch(l -> l.startsWith("systemctl") && l.endsWith("fail2ban")
@@ -554,6 +563,25 @@ class BootstrapScriptRunTest {
         assertNotEquals(0, run(script, "--step", "nepostojeci"));
         assertTrue(output().contains("nepostojeci"), output());
         assertNotEquals(0, run(script, "--bogus"));
+    }
+
+    /**
+     * RHEL paket fail2bana ne pokreće uslugu, pa na novom nodeu nema {@code /var/log/fail2ban.log} koji čita jail
+     * recidive, a {@code fail2ban-client -t} bez njega ne prolazi (ProvisionE2EIT na Rocky 9). Skripta ga stvara prije
+     * provjere, a drugo pokretanje ga ne dira.
+     */
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void fail2banRecidiveLogExistsBeforeValidation(Family f) throws Exception {
+        Path script = prepare(f);
+        assertEquals(0, run(script, "--step", "fail2ban"), output());
+        assertTrue(Files.isRegularFile(root.resolve("var/log/fail2ban.log")));
+        assertEquals("rw-------", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(root.resolve("var/log/fail2ban.log"))));
+        Files.writeString(root.resolve("var/log/fail2ban.log"), "zapis fail2bana\n");
+        Map<String, String> before = snapshot();
+        assertEquals(0, run(script, "--step", "fail2ban"), output());
+        assertEquals(before, snapshot());
     }
 
     /** Skripta preuzetog servera prije revizije vatrozida (Task 7): samo njen korak, vatrozid se ne može pokrenuti. */
@@ -573,7 +601,9 @@ class BootstrapScriptRunTest {
         assertEquals(0, run(script), output());
         Map<String, String> after = snapshot();
         List<String> changed = after.keySet().stream().filter(k -> !after.get(k).equals(before.get(k))).toList();
-        assertEquals(List.of("etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local"),
+        // i prazan log fail2bana za jail recidive (novi var/ mijenja i korijen)
+        assertEquals(List.of("", "etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local", "var",
+                "var/log", "var/log/fail2ban.log"),
                 changed);
         assertFalse(calls().contains("nft"), calls());
         assertFalse(calls().contains("firewall-cmd"), calls());
