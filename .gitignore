@@ -38,3 +38,6 @@ build/
 controller/target/
 node_modules/
 controller/src/main/webui/build/
+
+# razvojno okruženje: ključevi, stanje kontrolera, git remote
+dev/stack/.data/

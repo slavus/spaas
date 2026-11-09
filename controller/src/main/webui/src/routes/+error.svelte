@@ -49,7 +49,7 @@
 
 		<h2>{t('stranicaGreske.zasto')}</h2>
 		<p>{t(`stranicaGreske.uzrok.${kind}.opis`)}</p>
-		{#if err?.message && err.message !== t(`stranicaGreske.uzrok.${kind}.naslov`)}
+		{#if kind !== 'nema' && err?.message && err.message !== t(`stranicaGreske.uzrok.${kind}.naslov`)}
 			<p class="msg">{err.message}</p>
 		{/if}
 

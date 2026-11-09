@@ -17,7 +17,9 @@ export default defineConfig({
 	],
 	server: {
 		// quarkus:dev: Quinoa prosljeđuje na 127.0.0.1:5173; bez ovoga Vite sluša samo na ::1
-		host: '127.0.0.1',
+		// SPAAS_DEV_GUI_HOST=0.0.0.0 (dev/stack/up.sh) za pristup GUI-ju s druge mašine
+		host: process.env.SPAAS_DEV_GUI_HOST ?? '127.0.0.1',
+		allowedHosts: true,
 		port: 5173,
 		strictPort: true,
 		// Vert.x odbija sirove [ ] u putanji (/src/routes/services/[name]/...), pa se u dev načinu GUI otvara
