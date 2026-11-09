@@ -12,10 +12,12 @@ pkg_state() {
 }
 
 # needrestart samo ispisuje (NEEDRESTART_MODE=l, NEEDRESTART_SUSPEND=1): apt iz skripte nikad ne restartira usluge
-# (Docker, sshd); confold zadržava lokalne izmjene konfiguracije.
+# (Docker, sshd); confold zadržava lokalne izmjene konfiguracije. Brava dpkg-a (npr. unattended-upgrades) se čeka do
+# 10 min umjesto odmah neuspjeha.
 apt_get() {
+  wait_cloud_init
   run env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 \
-    apt-get -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
+    apt-get -q -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@"
 }
 
 apt_update_once() {

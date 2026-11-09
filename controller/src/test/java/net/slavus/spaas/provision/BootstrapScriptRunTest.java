@@ -413,6 +413,39 @@ class BootstrapScriptRunTest {
         }
     }
 
+    /**
+     * Svjež cloud server: cloud-init u prvim minutama sam pokreće apt/dnf i drži bravu paketa. Skripta prije prvog
+     * poziva upravitelja paketa jednom čeka {@code cloud-init status --wait} (ne u --check), a apt-get uz to čeka
+     * bravu dpkg-a do 10 min.
+     */
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void waitsForCloudInitBeforeFirstPackageManagerCall(Family f) throws Exception {
+        Path script = prepare(f);
+        Path ci = tmp.resolve("bin/cloud-init");
+        Files.writeString(ci, SHIM);
+        Files.setPosixFilePermissions(ci, PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        assertEquals(3, run(script, "--check"), output());
+        assertFalse(calls().contains("cloud-init"), "--check ne čeka cloud-init:\n" + calls());
+
+        assertEquals(0, run(script), output());
+        List<String> lines = callLines();
+        String pm = f == Family.RHEL ? "dnf " : "apt-get ";
+        int wait = lines.indexOf("cloud-init status --wait");
+        int first = -1;
+        for (int i = 0; i < lines.size() && first < 0; i++) {
+            if (lines.get(i).startsWith(pm)) first = i;
+        }
+        assertTrue(first >= 0, lines.toString());
+        assertTrue(wait >= 0 && wait < first, "cloud-init se ne čeka prije " + pm + ":\n" + lines);
+        assertEquals(1, lines.stream().filter(l -> l.startsWith("cloud-init")).count(), lines.toString());
+        if (f == Family.DEBIAN) {
+            List<String> apt = lines.stream().filter(l -> l.startsWith("apt-get ")).toList();
+            assertTrue(apt.stream().allMatch(l -> l.contains("-o DPkg::Lock::Timeout=600")), apt.toString());
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(Family.class)
     void checkModeExits0WhenInSync(Family f) throws Exception {

@@ -4,6 +4,12 @@
 
 CHRONY_UNIT=chronyd
 
+# Svaki poziv dnf-a (i kroz run) najprije jednom čeka cloud-init svježeg servera (wait_cloud_init).
+dnf() {
+  wait_cloud_init
+  command dnf "$@"
+}
+
 # Paket ili paket koji ga pruža (npr. curl-minimal za curl), da dnf ne javlja sukob.
 pkg_state() {
   if rpm -q --quiet --whatprovides "$1" 2>/dev/null; then echo installed; else echo missing; fi

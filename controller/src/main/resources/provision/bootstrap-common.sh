@@ -58,6 +58,19 @@ run() {
   "$@"
 }
 
+# Svjež cloud server: cloud-init u prvim minutama sam pokreće apt/dnf (paketi, ažuriranja) i drži bravu paketa.
+# Prije prvog poziva upravitelja paketa čeka se da završi (najviše 10 min; greška cloud-inita ne zaustavlja skriptu).
+# U --check se ne čeka (provjera ne zove upravitelja paketa).
+CLOUD_INIT_WAITED=0
+wait_cloud_init() {
+  if [ "$CHECK" = 1 ] || [ "$CLOUD_INIT_WAITED" = 1 ]; then return 0; fi
+  CLOUD_INIT_WAITED=1
+  if command -v cloud-init >/dev/null 2>&1; then
+    log "čekam da cloud-init završi (najviše 10 min)"
+    timeout 600 cloud-init status --wait >/dev/null 2>&1 || true
+  fi
+}
+
 json_str() {
   local s=${1//\\/\\\\}
   s=${s//\"/\\\"}
