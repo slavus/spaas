@@ -40,6 +40,41 @@ class TemplateResourceTest {
                 .body("compose", not(containsString("${secret:")));
     }
 
+    /** Izvori kataloga: samo HTTPS (file: nema u CDI beanu), izmjena je commit; bez dohvata nema unosa. */
+    @Test
+    void catalogSourcesAreValidatedAndCommitted() {
+        String s = login();
+        given().cookie("spaas_session", s).get("/api/templates/catalogs").then().statusCode(200)
+                .body("size()", equalTo(0));
+        for (String url : java.util.List.of("http://example.com/k.git", "file:///srv/katalog",
+                "ssh://git@example.com/k.git")) {
+            given().cookie("spaas_session", s).contentType(ContentType.JSON)
+                    .body(java.util.Map.of("url", url, "ref", "v1"))
+                    .put("/api/templates/catalogs/glavni").then().statusCode(422)
+                    .body("violations[0].code", equalTo("CATALOG_SOURCE_INVALID"));
+        }
+        given().cookie("spaas_session", s).contentType(ContentType.JSON)
+                .body(java.util.Map.of("url", "https://example.com/k.git", "ref", "main~1"))
+                .put("/api/templates/catalogs/glavni").then().statusCode(422);
+
+        given().cookie("spaas_session", s).contentType(ContentType.JSON)
+                .body(java.util.Map.of("url", "https://example.com/k.git", "ref", "v1.0.0"))
+                .put("/api/templates/catalogs/glavni").then().statusCode(200).body("commit", org.hamcrest.Matchers
+                        .matchesPattern("[0-9a-f]{40}"));
+        given().cookie("spaas_session", s).get("/api/templates/catalogs").then().statusCode(200)
+                .body("name", contains("glavni"))
+                .body("[0].ref", equalTo("v1.0.0"))
+                .body("[0].commit", org.hamcrest.Matchers.nullValue())
+                .body("[0].entries.size()", equalTo(0));
+        given().cookie("spaas_session", s).contentType(ContentType.JSON)
+                .body(java.util.Map.of("expectedHead", "x"))
+                .post("/api/templates/catalogs/glavni/entries/demo/vendor").then().statusCode(422)
+                .body("violations[0].code", equalTo("CATALOG_NOT_FETCHED"));
+        given().cookie("spaas_session", s).delete("/api/templates/catalogs/glavni").then().statusCode(200);
+        given().cookie("spaas_session", s).delete("/api/templates/catalogs/glavni").then().statusCode(404);
+        given().get("/api/templates/catalogs").then().statusCode(401);
+    }
+
     @Test
     void unknownTemplateIs404AndAuthIsRequired() {
         given().cookie("spaas_session", login()).get("/api/templates/nema").then().statusCode(404);

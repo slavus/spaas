@@ -74,6 +74,21 @@ class CatalogDraftsTest {
         assertEquals(List.of("nextcloud", "gitea", "opencloud"), ids);
     }
 
+    /** Sjeme kataloga prolazi istu provjeru indexa kao dohvaćeni katalog, uključujući sha256 svake datoteke. */
+    @Test
+    void seedIndexParsesStrictlyWithMatchingChecksums() throws IOException {
+        CatalogIndex idx = CatalogIndex.parse(Files.readAllBytes(CATALOG.resolve("index.yml")), 200);
+        assertEquals(3, idx.entries().size());
+        for (CatalogIndex.Entry e : idx.entries()) {
+            assertEquals(List.of(), e.problems(), e.id());
+            for (String f : CatalogIndex.FILES) {
+                assertEquals(e.sha256().get(f),
+                        CatalogService.sha256(Files.readAllBytes(CATALOG.resolve(e.path()).resolve(f))),
+                        e.id() + "/" + f);
+            }
+        }
+    }
+
     @Test
     void draftsPassComposeValidatorAndUsePinnedTags() {
         for (Template t : drafts()) {

@@ -607,6 +607,51 @@ export interface ImportResponse {
 	notes: string[];
 }
 
+/** Unos kataloga predložaka (CatalogService.EntryView). */
+export interface CatalogEntry {
+	id: string;
+	version: string | null;
+	/** stable | draft */
+	status: string | null;
+	name: string | null;
+	description: string | null;
+	builtin: boolean;
+	/** verzija vendorana u repo klastera (.source.yml) */
+	installedVersion: string | null;
+	/** katalog iz kojeg je vendorana */
+	installedFrom: string | null;
+	updateAvailable: boolean;
+	/** datoteke u repou izmijenjene nakon vendoranja */
+	modified: boolean;
+	/** u repou je istoimeni vlastiti predložak (ne prepisuje se) */
+	localTemplate: boolean;
+	/** zašto se unos ne može koristiti */
+	error: string | null;
+}
+
+export interface CatalogSourceView {
+	name: string;
+	url: string;
+	ref: string;
+	/** null dok katalog nije dohvaćen za ovaj url/ref */
+	commit: string | null;
+	fetchedAt: string | null;
+	error: string | null;
+	warning: string | null;
+	entries: CatalogEntry[];
+}
+
+export interface CatalogDiff {
+	catalog: string;
+	id: string;
+	installedVersion: string | null;
+	version: string;
+	status: string;
+	/** HEAD repoa za potvrdu (expectedHead) */
+	head: string;
+	diff: string;
+}
+
 export interface Violation {
 	code: string;
 	container: string | null;
@@ -854,5 +899,19 @@ export const api = {
 		request<RestorePlanView>('POST', `/api/services/${enc(service)}/restore/plan`, req),
 	restore: (service: string, req: RestoreRequest) =>
 		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/restore`, req),
-	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`)
+	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`),
+	// katalozi predložaka
+	catalogs: () => request<CatalogSourceView[]>('GET', '/api/templates/catalogs'),
+	/** dodaje ili mijenja izvor: commit cluster.yml */
+	putCatalogSource: (name: string, url: string, ref: string) =>
+		request<{ commit: string }>('PUT', `/api/templates/catalogs/${enc(name)}`, { url, ref }),
+	removeCatalogSource: (name: string) => request<{ commit: string }>('DELETE', `/api/templates/catalogs/${enc(name)}`),
+	/** dohvat s interneta; greška je uz izvor u odgovoru */
+	refreshCatalogs: () => request<CatalogSourceView[]>('POST', '/api/templates/catalogs/refresh'),
+	refreshCatalog: (name: string) => request<CatalogSourceView>('POST', `/api/templates/catalogs/${enc(name)}/refresh`),
+	catalogDiff: (name: string, id: string) =>
+		request<CatalogDiff>('GET', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/diff`),
+	/** vendoranje u templates/<id>/ (i nadogradnja); expectedHead je potvrda iz diffa */
+	vendorCatalogTemplate: (name: string, id: string, req: { allowDraft: boolean; expectedHead: string }) =>
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req)
 };

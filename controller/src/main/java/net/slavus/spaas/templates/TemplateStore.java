@@ -20,6 +20,10 @@ import net.slavus.spaas.repo.ServiceName;
  * Predlošci servisa: ugrađeni (samo S3 provider i imenik; ostali su u {@code catalog/}) (klasni resursi {@code templates/<id>/}) i oni iz repoa ({@code templates/<id>/} u
  * gitu). Predložak iz repoa nadjačava ugrađeni istog id-a, a repo može dodati i potpuno nove. Neispravan predložak
  * u repou nikad se tiho ne zamjenjuje ugrađenim: {@link #get} baca grešku, a {@link #list} ga prikazuje s greškom.
+ *
+ * <p>Redoslijed izvora: ugrađeni &lt; katalog &lt; vlastiti u repou. Predložak iz kataloga ({@link CatalogService})
+ * nikad se ne čita izravno iz kataloga: vendora se u {@code templates/<id>/} (uz {@code .source.yml}), pa ga ovdje
+ * vidimo kao predložak iz repoa.
  */
 @ApplicationScoped
 public class TemplateStore {
@@ -33,7 +37,11 @@ public class TemplateStore {
     /** Kontejner predloška za karticu u čarobnjaku. */
     public record Container(String name, String image, String backup) {}
 
-    /** Stavka popisa; {@code error} je postavljen ako je predložak iz repoa neispravan (tada su ostala polja prazna). */
+    /**
+     * Stavka popisa; {@code error} je postavljen ako je predložak iz repoa neispravan (tada su ostala polja prazna).
+     * {@code catalog}, {@code version} i {@code status} (stable/draft) su iz {@code .source.yml} predloška
+     * vendoranog iz kataloga; null za ugrađene i vlastite predloške.
+     */
     public record Info(
             String id,
             String name,
@@ -43,7 +51,10 @@ public class TemplateStore {
             List<Container> containers,
             boolean builtin,
             boolean inRepo,
-            String error) {}
+            String error,
+            String catalog,
+            String version,
+            String status) {}
 
     private final GitStore git;
 
@@ -65,13 +76,18 @@ public class TemplateStore {
         for (String id : ids) {
             boolean builtin = BUILTIN.contains(id);
             boolean inRepo = true;
+            CatalogIndex.Pin pin = pin(id);
+            String catalog = pin == null ? null : pin.catalog();
+            String version = pin == null ? null : pin.version();
+            String status = pin == null ? null : pin.status();
             try {
                 inRepo = repoFiles(id).isPresent();
                 Template t = get(id);
                 out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null,
-                        containers(t), builtin, inRepo, null));
+                        containers(t), builtin, inRepo, null, catalog, version, status));
             } catch (IllegalStateException e) {
-                out.add(new Info(id, id, null, 0, false, List.of(), builtin, true, e.getMessage()));
+                out.add(new Info(id, id, null, 0, false, List.of(), builtin, true, e.getMessage(), catalog, version,
+                        status));
             }
         }
         return out;
@@ -112,6 +128,19 @@ public class TemplateStore {
             return in.readAllBytes();
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Podrijetlo predloška vendoranog iz kataloga; null ako ga nema ili {@code .source.yml} nije ispravan. */
+    private CatalogIndex.Pin pin(String id) {
+        Optional<byte[]> b = RepoLock.run(() -> git.read(DIR + "/" + id + "/" + CatalogIndex.Pin.FILE));
+        if (b.isEmpty()) {
+            return null;
+        }
+        try {
+            return CatalogIndex.Pin.parse(b.get());
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

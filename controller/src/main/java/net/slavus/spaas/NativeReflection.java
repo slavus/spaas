@@ -57,6 +57,14 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.templates.Template.PostInstall.class,
     net.slavus.spaas.templates.TemplateStore.Info.class,
     net.slavus.spaas.templates.TemplateStore.Container.class,
+    // katalozi predložaka: izvori u cluster.yml, index.yml/.source.yml (Jackson) i odgovori API-ja
+    net.slavus.spaas.templates.CatalogSource.class,
+    net.slavus.spaas.templates.CatalogIndex.Pin.class,
+    net.slavus.spaas.templates.CatalogService.SourceView.class,
+    net.slavus.spaas.templates.CatalogService.EntryView.class,
+    net.slavus.spaas.templates.CatalogService.Diff.class,
+    net.slavus.spaas.api.TemplateResource.SourceRequest.class,
+    net.slavus.spaas.api.TemplateResource.VendorRequest.class,
     CommitInfo.class,
     Drift.class,
     Violation.class,
@@ -102,6 +110,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     "net.slavus.spaas.osupdate.RebootPlans$Progress",
     // oblik template.yml, privatan zapis u Template
     "net.slavus.spaas.templates.Template$Doc",
+    // unos index.yml kataloga, privatan zapis u CatalogIndex
+    "net.slavus.spaas.templates.CatalogIndex$EntryDoc",
     // net.i2p EdDSA JCA provider (MINA SSHD ga registrira za Ed25519); JCA instancira servise refleksijom
     "net.i2p.crypto.eddsa.EdDSASecurityProvider",
     "net.i2p.crypto.eddsa.KeyFactory",
