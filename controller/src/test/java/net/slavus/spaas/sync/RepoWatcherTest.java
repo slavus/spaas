@@ -417,6 +417,27 @@ class RepoWatcherTest {
         assertEquals(java.util.Set.of(), applyState.pendingServices());
     }
 
+    @Test
+    void caddyApplyKeepsRouteOfServiceInConversion() throws Exception {
+        String convertingCompose = edgeCompose("web").replace("    networks: [internal, edge]\n",
+                "    networks: [internal, edge]\n    ports: [\"8080:80\"]\n");
+        byte[] converting = RepoYaml.write(new ServiceSpec("gama", "edge", null, "gama.test.local",
+                new ServiceSpec.Expose("web", 80), null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/srv/gama", "gama-old",
+                        List.of("docker-compose.yml"), List.of("8080:80"))));
+        remoteCommit(Map.of("services/gama/app.yml", converting,
+                "services/gama/compose.yml", utf8(convertingCompose)));
+        RepoWatcher w = settledWatcher();
+
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(caddyNew().contains("@gama host gama.test.local"), caddyNew());
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().contains("/gama/")),
+                "servis u usklađivanju ne primjenjuje watcher");
+    }
+
     private String caddyNew() {
         return edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).reduce((x, y) -> y)
                 .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();

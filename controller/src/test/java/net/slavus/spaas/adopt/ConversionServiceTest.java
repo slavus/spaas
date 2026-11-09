@@ -42,22 +42,28 @@ class ConversionServiceTest {
     static final String ORIGINAL = "docker compose --project-directory /opt/app -p myapp"
             + " -f /opt/app/compose.yml -f /opt/app/compose.override.yml";
 
-    /** Izlaz {@code docker compose config} (Docker 29): duga sintaksa volumena i portova. */
+    /**
+     * Izlaz {@code docker compose config --no-interpolate} (Docker 29): duga sintaksa volumena, portovi bez
+     * varijabli u dugoj, a s varijablama u kratkoj sintaksi; reference {@code ${VAR}} ostaju.
+     */
     static final String MERGED = """
             name: myapp
             services:
               db:
                 environment:
-                  POSTGRES_PASSWORD: tajna
+                  POSTGRES_PASSWORD: ${PG_PASS}
                 image: postgres:16.6
                 networks:
                   default: null
+                ports:
+                  - ${DB_PORT:-5432}:5432
                 volumes:
                   - type: volume
                     source: pg
                     target: /var/lib/postgresql/data
                     volume: {}
               web:
+                command: redis-server --requirepass ${REDIS_PASSWORD}
                 container_name: myapp-web
                 image: nginx:1.27
                 networks:
@@ -93,6 +99,7 @@ class ConversionServiceTest {
             """;
 
     static final String BASE = "/services";
+    static final String ADOPTED_ENV = "APP_KEY=abcdefgh\nPG_PASS=tajna123\nREDIS_PASSWORD=r3dispass\n";
 
     @TempDir Path tmp;
     String remoteUrl;
@@ -103,6 +110,7 @@ class ConversionServiceTest {
     AgeKeys.KeyPair age;
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     String curlCode = "200";
+    String merged = MERGED;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -127,11 +135,12 @@ class ConversionServiceTest {
         files.put("services/app/source/compose.yml", bytes("services:\n  web:\n    image: nginx:1.27\n"));
         files.put("services/app/source/compose.override.yml", bytes("services: {}\n"));
         files.put("services/app/source/.env.age",
-                crypto.encrypt(bytes("APP_KEY=abc\n"), List.of(age.recipient())));
+                crypto.encrypt(bytes(ADOPTED_ENV), List.of(age.recipient())));
         remoteCommit(files);
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
         node = new RecordingExecutor()
-                .when(c -> c.startsWith(ORIGINAL) && c.endsWith(" config"), () -> new ExecResult(0, MERGED, ""))
+                .when(c -> c.startsWith(ORIGINAL) && c.endsWith(" config --no-interpolate"),
+                        () -> new ExecResult(0, merged, ""))
                 .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, PS, ""))
                 .when(c -> c.startsWith("stat -c %s"), () -> new ExecResult(0, "1234\n", ""))
                 .when(c -> c.startsWith("curl "), () -> new ExecResult(0, curlCode, ""));
@@ -237,7 +246,8 @@ class ConversionServiceTest {
     void planUsesMergedConfigAndListsVolumeMoves() {
         ConversionPlan p = plan();
 
-        assertEquals(List.of(ORIGINAL + " config"), node.commands(), "plan samo čita spojeni compose");
+        assertEquals(List.of(ORIGINAL + " config --no-interpolate"), node.commands(),
+                "plan samo čita spojeni compose");
         assertTrue(node.writes().isEmpty());
         assertEquals("app", p.service());
         assertEquals("app.test.local", p.domain());
@@ -252,11 +262,17 @@ class ConversionServiceTest {
         assertEquals(List.of("./_data/db:/var/lib/postgresql/data"), f.volumes("db"));
         assertEquals(List.of("internal", "edge"), f.networks("web"));
         assertEquals(List.of("internal"), f.networks("db"));
-        assertFalse(str(p.newCompose()).contains("tajna"), "tajne idu u .env");
-        assertFalse(str(p.newCompose()).contains("name: myapp"), str(p.newCompose()));
-        // .env: izvorni .env uz varijable iz environment blokova
-        assertEquals("abc", value(p.env(), "APP_KEY"));
-        assertEquals("tajna", value(p.env(), "POSTGRES_PASSWORD"));
+        String text = str(p.newCompose());
+        assertFalse(text.contains("tajna123") || text.contains("r3dispass"), "tajne idu samo u .env: " + text);
+        assertTrue(text.contains("--requirepass ${REDIS_PASSWORD}"), "referenca ostaje: " + text);
+        assertFalse(text.contains("name: myapp"), text);
+        // .env: izvorni .env uz varijable iz environment blokova (reference razriješene iz izvornog .env)
+        assertEquals("abcdefgh", value(p.env(), "APP_KEY"));
+        assertEquals("r3dispass", value(p.env(), "REDIS_PASSWORD"));
+        assertEquals("tajna123", value(p.env(), "POSTGRES_PASSWORD"));
+        // portovi neizloženih kontejnera nestaju u koraku 5
+        assertTrue(p.notes().stream().anyMatch(n -> n.contains("db") && n.contains("${DB_PORT:-5432}:5432")),
+                p.notes().toString());
     }
 
     private static String value(EnvFile env, String key) {
@@ -309,6 +325,7 @@ class ConversionServiceTest {
         assertTrue(copy < up && up < reload && reload < curl, cmds.toString());
         assertTrue(curl < up2 && up2 < validate && validate < curl2, cmds.toString());
         assertTrue(cmds.get(curl).contains("--resolve app.test.local:443:127.0.0.1"), cmds.get(curl));
+        assertTrue(lastIndexOf(cmds, "caddy reload") > curl2, "korak 9 primjenjuje Caddy: " + cmds);
 
         // manifest sigurnosne kopije
         RecordingExecutor.Event manifest = node.writes().stream()
@@ -336,7 +353,10 @@ class ConversionServiceTest {
         assertTrue(caddyfile.contains("reverse_proxy app-web-1:80"), caddyfile);
         assertTrue(caddyfile.contains("old.example.com {"), "ručni dio ostaje");
         EnvFile env = EnvFile.parse(crypto.decrypt(r.read("services/app/.env.age").orElseThrow(), age.identity()));
-        assertEquals("abc", value(env, "APP_KEY"));
+        assertEquals("abcdefgh", value(env, "APP_KEY"));
+        String committed = str(r.read("services/app/compose.yml").orElseThrow());
+        assertTrue(committed.contains("--requirepass ${REDIS_PASSWORD}"), committed);
+        assertFalse(committed.contains("r3dispass"), committed);
         assertEquals(Map.of("app.test.local", "app"), applyState.domainOwners());
         List<String> messages = remoteMessages();
         assertEquals("app: usklađen", messages.get(0));
@@ -388,7 +408,152 @@ class ConversionServiceTest {
         List<String> cmds = node.commands();
         assertTrue(indexOf(cmds, ORIGINAL + " up -d") > indexOf(cmds, "cp -a"), cmds.toString());
         assertEquals(-1, indexOf(cmds, "caddy reload"), "Caddy se ne dira prije koraka 6");
+        assertEquals(-1, indexOf(cmds, "docker compose -p app down"), "ovaj posao nije pokrenuo projekt app");
         assertEquals(head, remote().head(), "git nepromijenjen");
+    }
+
+    @Test
+    void backupFailureChangesNothing() throws Exception {
+        ConversionPlan p = plan();
+        node.events().clear();
+        node.when(c -> c.contains("tar -C"), () -> new ExecResult(1, "", "nema mjesta"));
+        String head = remote().head();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.FAILED, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        assertEquals(-1, indexOf(cmds, ORIGINAL + " stop"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, ORIGINAL + " up -d"), "izvorni projekt nije zaustavljen: " + cmds);
+        assertEquals(-1, indexOf(cmds, "docker compose -p app down"), cmds.toString());
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void literalSecretInComposeIsRefused() {
+        merged = MERGED.replace("--requirepass ${REDIS_PASSWORD}", "--requirepass r3dispass");
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+
+        assertEquals("SECRET_IN_COMPOSE", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("REDIS_PASSWORD"), e.getMessage());
+        assertFalse(e.getMessage().contains("r3dispass"), "poruka ne smije sadržavati vrijednost");
+    }
+
+    @Test
+    void projectNamedLikeServiceIsRefused() throws Exception {
+        ServiceSpec clash = new ServiceSpec("app", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "app",
+                        List.of("compose.yml"), List.of()));
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(clash)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+        assertEquals("PROJECT_NAME_CLASH", e.violations().get(0).code());
+        assertTrue(node.commands().isEmpty());
+    }
+
+    @Test
+    void domainServedByManualCaddyfilePartIsRefused() {
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().plan("app", "old.example.com", "web", 80));
+        assertEquals("DOMAIN_IN_MANUAL", e.violations().get(0).code());
+    }
+
+    @Test
+    void secondConversionWhileRunningIsRefused() throws Exception {
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        node.when(c -> c.endsWith(" stop"), () -> {
+            try {
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        ConversionService s = service();
+        String id = s.start("app", "app.test.local", "web", 80, "ana");
+        try {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> s.start("app", "app.test.local", "web", 80, "ana"));
+            assertEquals("CONVERSION_RUNNING", e.violations().get(0).code());
+            ValidationException a = assertThrows(ValidationException.class, () -> s.abort("app", "ana"));
+            assertEquals("CONVERSION_RUNNING", a.violations().get(0).code());
+        } finally {
+            release.countDown();
+        }
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+    }
+
+    @Test
+    void abortRevertsServiceLeftConverting() throws Exception {
+        String convertingCompose = """
+                services:
+                  web:
+                    image: nginx:1.27
+                    restart: unless-stopped
+                    env_file: .env
+                    networks: [internal, edge]
+                    ports: ["8080:80"]
+                    labels: {spaas.backup: none}
+                    deploy: {resources: {limits: {cpus: "1", memory: 256M}}}
+                networks:
+                  internal: {}
+                  edge: {external: true}
+                """;
+        ServiceSpec converting = new ServiceSpec("app", "edge", null, "app.test.local",
+                new ServiceSpec.Expose("web", 80), null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/opt/app", "myapp",
+                        List.of("compose.yml", "compose.override.yml"), List.of("8080:80")));
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(converting),
+                "services/app/compose.yml", bytes(convertingCompose),
+                "services/app/.env.age", crypto.encrypt(bytes("A=1\n"), List.of(age.recipient()))));
+        store.fetchAndFastForward();
+        node.when(c -> c.startsWith("docker compose -p app ps"), () -> new ExecResult(0, "c0ffee\n", ""));
+
+        ConversionService s = service();
+        String id = s.abort("app", "ana");
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        int down = indexOf(cmds, "docker compose -p app down");
+        int up = indexOf(cmds, ORIGINAL + " up -d");
+        assertTrue(down >= 0 && down < up, cmds.toString());
+        assertTrue(indexOf(cmds, "caddy reload") > up, cmds.toString());
+        JGitStore r = remote();
+        ServiceSpec spec = RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(ServiceSpec.Adoption.State.UNMANAGED, spec.adoption().state());
+        assertEquals("myapp", spec.adoption().project());
+        assertEquals(List.of("compose.yml", "compose.override.yml"), spec.adoption().composeFiles());
+        assertTrue(r.read("services/app/compose.yml").isEmpty());
+        assertTrue(r.read("services/app/.env.age").isEmpty());
+        assertFalse(str(r.read("caddy/Caddyfile").orElseThrow()).contains("app.test.local"));
+        assertEquals("app: usklađivanje vraćeno", remoteMessages().get(0));
+
+        // ponovni prekid: servis više nije u usklađivanju
+        ValidationException e = assertThrows(ValidationException.class, () -> s.abort("app", "ana"));
+        assertEquals("NOT_CONVERTING", e.violations().get(0).code());
+    }
+
+    @Test
+    void abortWithoutNewContainersSkipsDown() throws Exception {
+        ServiceSpec converting = new ServiceSpec("app", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/opt/app", "myapp",
+                        List.of("compose.yml", "compose.override.yml"), List.of()));
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(converting)));
+        store.fetchAndFastForward();
+
+        ConversionService s = service();
+        Job job = jobs.get(s.abort("app", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        assertEquals(-1, indexOf(node.commands(), "docker compose -p app down"), node.commands().toString());
+        assertTrue(indexOf(node.commands(), ORIGINAL + " up -d") >= 0);
     }
 
     @Test

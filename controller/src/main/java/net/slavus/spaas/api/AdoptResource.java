@@ -87,6 +87,14 @@ public class AdoptResource {
                 req.exposePort(), user));
     }
 
+    /** Prekid usklađivanja koje je ostalo u stanju {@code converting} bez aktivnog posla; vraća {@code {jobId}}. */
+    @POST
+    @Path("/convert/abort")
+    public Map<String, String> convertAbort(ConvertRequest req, @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", conversion.abort(requireService(req), user));
+    }
+
     private static String requireService(ConvertRequest req) {
         if (req == null || req.service() == null || req.service().isBlank()) {
             throw new IllegalArgumentException("Nedostaje servis");

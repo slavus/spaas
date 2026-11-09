@@ -182,6 +182,40 @@ class ChangeServiceTest {
     }
 
     @Test
+    void unrelatedSaveKeepsRouteOfServiceInConversion() throws Exception {
+        String convertingCompose = """
+                services:
+                  web:
+                    image: nginx:1
+                    restart: unless-stopped
+                    env_file: [.env]
+                    networks: [internal, edge]
+                    ports: ["8080:80"]
+                    labels: {spaas.backup: none}
+                    deploy: {resources: {limits: {cpus: "1", memory: 256M}}}
+                networks:
+                  internal: {}
+                  edge: {external: true}
+                """;
+        ServiceSpec app = new ServiceSpec("app", "edge", null, "app.test.local", new ServiceSpec.Expose("web", 80),
+                null, null, null, new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/opt/app",
+                        "myapp", List.of("compose.yml"), List.of("8080:80")));
+        String head = remoteCommit(Map.of("services/app/app.yml",
+                new String(net.slavus.spaas.repo.RepoYaml.write(app), StandardCharsets.UTF_8),
+                "services/app/compose.yml", convertingCompose));
+
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), true, head));
+
+        assertTrue(r.applied(), r.applyError());
+        String caddy = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("@app host app.test.local"), caddy);
+        assertTrue(caddy.contains("reverse_proxy app-web-1:80"), caddy);
+        String applied = edge.writes().stream().filter(e -> e.path().endsWith("Caddyfile.new")).reduce((a, b) -> b)
+                .map(e -> new String(e.content(), StandardCharsets.UTF_8)).orElseThrow();
+        assertTrue(applied.contains("@app host app.test.local"), applied);
+    }
+
+    @Test
     void conflictWhenRemoteMovedAndNothingOverwritten() throws Exception {
         String expected = store.head();
         String theirs = remoteCommit(Map.of("README", "drugi klon"));

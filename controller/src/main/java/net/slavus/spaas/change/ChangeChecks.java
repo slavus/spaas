@@ -125,15 +125,15 @@ public final class ChangeChecks {
     }
 
     /**
-     * Servisi koji smiju ući u Caddyfile: upravljani i potpuno ispravni. Neispravan servis ne ulazi u rute (da
+     * Servisi koji smiju ući u Caddyfile: upravljani ili u usklađivanju, i potpuno ispravni. Neispravan servis ne ulazi u rute (da
      * ruta ne treperi), a razlog se upisuje u {@code excluded}. {@code composeOf} daje compose servisa.
      */
     public static List<ServiceSpec> renderable(ClusterState state, Map<String, ServiceSpec> services,
             Function<String, byte[]> composeOf, DomainOwnership ownership, Map<String, String> excluded) {
         List<ServiceSpec> valid = new ArrayList<>();
         new TreeMap<>(services).forEach((svc, spec) -> {
-            if (!spec.isManaged()) {
-                return; // preuzeti servis nema compose.yml i ne ulazi u Caddyfile
+            if (!spec.isRouted()) {
+                return; // neusklađen preuzeti servis nema compose.yml i ne ulazi u Caddyfile
             }
             byte[] compose = composeOf.apply(svc);
             String err = compose == null ? "nedostaje compose.yml"

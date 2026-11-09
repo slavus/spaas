@@ -30,6 +30,15 @@ public record ServiceSpec(
     }
 
     /**
+     * Servis s rutom u Caddyju (ako ima domenu): usklađen ili u usklađivanju ({@code converting} već ima
+     * {@code compose.yml} u repou i pokreće se kao projekt {@code <svc>}).
+     */
+    @JsonIgnore
+    public boolean isRouted() {
+        return isManaged() || adoption.state() == Adoption.State.CONVERTING;
+    }
+
+    /**
      * Preuzeti servis: izvorni compose datoteke ostaju u {@code sourceDir} na nodeu, a u repou su kopije u
      * {@code services/<svc>/source/}. {@code originalPorts} su {@code ports} zapisi prije usklađivanja.
      */

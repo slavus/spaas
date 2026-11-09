@@ -91,6 +91,8 @@ public class ConversionService {
     private final CaddyApplier caddy;
     private final int domainAttempts;
     private final Duration domainRetryDelay;
+    /** Servisi za koje upravo radi usklađivanje ili prekid. */
+    private final Set<String> inFlight = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @Inject
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
@@ -119,15 +121,20 @@ public class ConversionService {
     // ---- plan ----
 
     /**
-     * Plan iz spojenog composea izvornih datoteka ({@code docker compose ... config} na nodeu, samo čita).
+     * Plan iz spojenog composea izvornih datoteka ({@code docker compose ... config --no-interpolate} na nodeu,
+     * samo čita). Reference {@code ${VAR}} ostaju u composeu, a vrijednosti su samo u šifriranom .env.
      *
      * @param exposeContainer null: kontejner koji je uvoz izabrao (prvi s objavljenim portom)
      * @param exposePort null: prvi ciljni port izloženog kontejnera
      * @throws ValidationException SERVICE_NOT_UNMANAGED, NOT_EDGE_NODE, CADDY_NOT_TAKEN_OVER, SOURCE_DIR_CONFLICT,
-     *     COMPOSE_CONFIG_FAILED, EXPOSE_MISSING i kršenja pravila composea
+     *     PROJECT_NAME_CLASH, DOMAIN_IN_MANUAL, COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
+     *     pravila composea
      */
     public ConversionPlan plan(String svc, String domain, String exposeContainer, Integer exposePort) {
-        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        record Loaded(ClusterState state, byte[] caddyfile) {}
+        Loaded loaded = RepoLock.run(() -> new Loaded(ClusterState.load(git),
+                git.read(RepoPaths.caddyfile()).orElse(null)));
+        ClusterState state = loaded.state();
         ServiceSpec spec = state.services().get(svc);
         if (spec == null) {
             throw new jakarta.ws.rs.NotFoundException();
@@ -151,11 +158,20 @@ public class ConversionService {
             throw violation("SOURCE_DIR_CONFLICT", "Izvorni direktorij " + a.sourceDir()
                     + " je unutar direktorija upravljanog servisa " + target + "; usklađivanje bi ga prepisalo");
         }
-        String dom = domain == null || domain.isBlank() ? null : domain.strip();
+        if (svc.equals(a.project())) {
+            // povratak (down -p <svc>) i novi projekt bi dirali iste kontejnere kao izvorni projekt
+            throw violation("PROJECT_NAME_CLASH",
+                    "Izvorni projekt se zove isto kao servis; preimenuj servis pri usklađivanju");
+        }
+        String dom = domain == null || domain.isBlank() ? null : domain.strip().toLowerCase(java.util.Locale.ROOT);
+        if (dom != null && manualDomains(loaded.caddyfile()).contains(dom)) {
+            throw violation("DOMAIN_IN_MANUAL", "Domenu " + dom + " već poslužuje ručni dio Caddyfilea;"
+                    + " najprije je ukloni odande");
+        }
 
         byte[] merged;
         try (NodeExecutor ex = executors.forNode(spec.node())) {
-            ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " config", TIMEOUT);
+            ExecResult r = ex.exec(ComposeCmd.forAdopted(a) + " config --no-interpolate", TIMEOUT);
             if (!r.ok()) {
                 throw violation("COMPOSE_CONFIG_FAILED", "docker compose config nije uspio: " + output(r));
             }
@@ -188,8 +204,12 @@ public class ConversionService {
         byte[] managed = writeYaml(root);
         List<String> originalPorts = exposedName == null ? List.of()
                 : List.copyOf(n.ports().getOrDefault(exposedName, List.of()));
-        notes.add("Compose je spojen naredbom docker compose config: vrijednosti varijabli iz .env upisane su u"
-                + " compose. Provjeri da u njemu nema tajni.");
+        n.ports().forEach((container, ports) -> {
+            if (!container.equals(exposedName) && !ports.isEmpty()) {
+                notes.add("Objavljeni portovi kontejnera " + container + " (" + String.join(", ", ports)
+                        + ") nestaju pri pokretanju upravljanog servisa.");
+            }
+        });
 
         ServiceSpec managedSpec = withAdoption(spec, dom, expose, ServiceSpec.Adoption.State.MANAGED, originalPorts);
         ServiceSpec convertingSpec =
@@ -198,25 +218,96 @@ public class ConversionService {
         services.put(svc, managedSpec);
         ChangeChecks.preCheck(svc, managedSpec, state, services,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)));
+        byte[] converting = withPorts(managed, exposedName, originalPorts);
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
-        ChangeChecks.validateCompose(withPorts(managed, exposedName, originalPorts), convertingSpec, state, node);
+        ChangeChecks.validateCompose(converting, convertingSpec, state, node);
 
-        EnvFile env = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
+        EnvFile adopted = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
+        EnvFile env = adopted;
         try {
             for (EnvEntry e : imp.env().entries()) {
-                env = env.with(e.key(), e.value());
+                env = env.with(e.key(), interpolate(e.value(), adopted, e.key(), notes));
             }
         } catch (EnvFile.InvalidEntryException e) {
             throw ValidationException.envInvalid(e);
         }
+        refuseLiteralSecrets(env, managed, converting);
         return new ConversionPlan(svc, managed, List.copyOf(moves), originalPorts, dom, List.copyOf(notes), expose,
                 env);
     }
 
-    /** Plan i pokretanje posla; greške plana bacaju se odmah. */
+    /** Plan i pokretanje posla; greške plana bacaju se odmah. Isti servis ne može imati dva posla odjednom. */
     public String start(String svc, String domain, String exposeContainer, Integer exposePort, String user) {
-        ConversionPlan p = plan(svc, domain, exposeContainer, exposePort);
-        return jobs.start("Usklađivanje servisa " + svc, user, job -> run(p, user, job));
+        claim(svc);
+        try {
+            ConversionPlan p = plan(svc, domain, exposeContainer, exposePort);
+            return jobs.start("Usklađivanje servisa " + svc, user, job -> {
+                try {
+                    run(p, user, job);
+                } finally {
+                    inFlight.remove(svc);
+                }
+            });
+        } catch (RuntimeException e) {
+            inFlight.remove(svc);
+            throw e;
+        }
+    }
+
+    /**
+     * Prekid usklađivanja servisa koji je ostao u stanju {@code converting} bez aktivnog posla (npr. nakon
+     * restarta kontrolera): povratak na izvorni projekt kao posao.
+     *
+     * @throws ValidationException CONVERSION_RUNNING, NOT_CONVERTING
+     */
+    public String abort(String svc, String user) {
+        ServiceSpec spec = RepoLock.run(() -> ClusterState.load(git)).services().get(svc);
+        if (spec == null) {
+            throw new jakarta.ws.rs.NotFoundException();
+        }
+        claim(svc);
+        try {
+            if (spec.adoption() == null || spec.adoption().state() != ServiceSpec.Adoption.State.CONVERTING) {
+                throw violation("NOT_CONVERTING", "Servis " + svc + " nije u usklađivanju");
+            }
+            return jobs.start("Prekid usklađivanja servisa " + svc, user, job -> {
+                try {
+                    runAbort(svc, user, job);
+                } finally {
+                    inFlight.remove(svc);
+                }
+            });
+        } catch (RuntimeException e) {
+            inFlight.remove(svc);
+            throw e;
+        }
+    }
+
+    private void claim(String svc) {
+        if (!inFlight.add(svc)) {
+            throw violation("CONVERSION_RUNNING", "Za servis " + svc + " već radi usklađivanje ili njegov prekid");
+        }
+    }
+
+    private void runAbort(String svc, String user, Job job) {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        ServiceSpec spec = state.services().get(svc);
+        if (spec == null || spec.adoption() == null
+                || spec.adoption().state() != ServiceSpec.Adoption.State.CONVERTING) {
+            throw new IllegalStateException("Servis " + svc + " nije u usklađivanju");
+        }
+        ServiceSpec.Adoption a = spec.adoption();
+        ServiceSpec unmanaged = new ServiceSpec(svc, spec.node(), spec.labels(), null, null, null, spec.backup(),
+                spec.admins(), new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, a.sourceDir(),
+                        a.project(), a.composeFiles(), List.of()));
+        NodeConfig node = state.nodes().get(spec.node());
+        try (NodeExecutor ex = executors.forNode(spec.node())) {
+            Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir());
+            JobStep s = job.step("Povratak na izvorni projekt");
+            ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
+            boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
+            ops.revert(s, hasContainers, true, unmanaged, RepoYaml.write(unmanaged), true);
+        }
     }
 
     // ---- izvođenje ----
@@ -264,35 +355,164 @@ public class ConversionService {
         }
     }
 
-    private final class Run {
+    /** Pomoćne operacije jednog posla na nodeu: naredbe s logom, koraci i povratak na izvorni projekt. */
+    private class Ops {
+        final Job job;
+        final NodeExecutor ex;
+        final String svc;
+        final String user;
+        final String base;
+        final String caddyDir;
+
+        Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir) {
+            this.job = job;
+            this.ex = ex;
+            this.svc = svc;
+            this.user = user;
+            this.base = base;
+            this.caddyDir = caddyDir;
+        }
+
+        /**
+         * Povratak: {@code down} novog projekta (bez {@code -v}), {@code up -d} izvornog projekta, commit koji vraća
+         * {@code app.yml} (null: bez commita) i Caddy bez rute. Posao završava kao {@code rolled-back} ako je
+         * izvorni projekt ponovno pokrenut.
+         */
+        void revert(JobStep s, boolean down, boolean up, ServiceSpec unmanaged, byte[] appYml, boolean applyCaddy) {
+            List<String> errors = new ArrayList<>();
+            if (down) {
+                run("docker compose -p " + quote(svc) + " down", errors);
+            }
+            boolean started = up && run(ComposeCmd.forAdopted(unmanaged.adoption()) + " up -d", errors);
+            Rendered withoutRoute = null;
+            try {
+                withoutRoute = RepoLock.run(() -> {
+                    if (appYml != null) {
+                        try {
+                            revertCommit(unmanaged, appYml);
+                        } catch (RuntimeException e) {
+                            errors.add("git: " + message(e));
+                        }
+                    }
+                    return render(ClusterState.load(git), unmanaged, null);
+                });
+            } catch (RuntimeException e) {
+                errors.add("Caddyfile: " + message(e));
+            }
+            if (applyCaddy && withoutRoute != null) {
+                try {
+                    DeployResult r = caddy.apply(ex, base, caddyDir, withoutRoute.caddyfile(), withoutRoute.conf());
+                    job.log(r.log());
+                    if (r.ok()) {
+                        applyState.replaceDomainOwners(ChangeChecks.routeOwners(withoutRoute.routable()));
+                    } else {
+                        errors.add("Caddy: " + r.error());
+                    }
+                } catch (RuntimeException e) {
+                    errors.add("Caddy: " + message(e));
+                }
+            }
+            if (started) {
+                job.rolledBack();
+            }
+            if (errors.isEmpty()) {
+                s.ok(up ? "izvorni projekt " + unmanaged.adoption().project() + " ponovno radi; podaci su netaknuti"
+                        : "ništa nije trebalo vraćati na nodeu");
+            } else {
+                s.fail(String.join("; ", errors));
+            }
+        }
+
+        /**
+         * Commit koji vraća {@code app.yml} na {@code unmanaged} i uklanja {@code compose.yml} i {@code .env.age}
+         * upravljanog servisa (neusklađen servis ih nema); zovi unutar {@link RepoLock}.
+         */
+        private void revertCommit(ServiceSpec unmanaged, byte[] appYml) {
+            git.fetchAndFastForward();
+            Rendered r = render(ClusterState.load(git), unmanaged, null);
+            Map<String, byte[]> writes = new LinkedHashMap<>();
+            writes.put(RepoPaths.appYml(svc), appYml);
+            writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            Set<String> deletes = new HashSet<>();
+            for (String path : List.of(RepoPaths.composeYml(svc), RepoPaths.envAge(svc))) {
+                if (git.read(path).isPresent()) deletes.add(path);
+            }
+            CommitPush.run(git, git.head(), writes, deletes, svc + ": usklađivanje vraćeno", user);
+        }
+
+        void applyCaddy(JobStep s, Rendered r) {
+            DeployResult d = caddy.apply(ex, base, caddyDir, r.caddyfile(), r.conf());
+            job.log(d.log());
+            if (!d.ok()) {
+                s.fail(d.error());
+                throw new StepFailed();
+            }
+            applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable()));
+        }
+
+        boolean attempt(JobStep s, Runnable body) {
+            try {
+                body.run();
+                return true;
+            } catch (StepFailed e) {
+                return false;
+            } catch (RuntimeException e) {
+                s.fail(message(e));
+                return false;
+            }
+        }
+
+        void must(JobStep s, String cmd, Duration timeout) {
+            ExecResult r = exec(cmd, timeout);
+            if (!r.ok()) {
+                s.fail(cmd + ": " + output(r));
+                throw new StepFailed();
+            }
+        }
+
+        boolean run(String cmd, List<String> errors) {
+            try {
+                ExecResult r = exec(cmd, LONG);
+                if (!r.ok()) {
+                    errors.add(cmd + ": " + output(r));
+                }
+                return r.ok();
+            } catch (RuntimeException e) {
+                errors.add(cmd + ": " + message(e));
+                return false;
+            }
+        }
+
+        ExecResult exec(String cmd, Duration timeout) {
+            job.log("$ " + cmd);
+            ExecResult r = ex.exec(cmd, timeout);
+            String out = (r.stdout() + r.stderr()).strip();
+            if (!out.isEmpty()) {
+                job.log(out);
+            }
+            return r;
+        }
+    }
+
+    private final class Run extends Ops {
         private final ConversionPlan p;
-        private final String user;
-        private final Job job;
-        private final NodeExecutor ex;
-        private final String base;
-        private final String svc;
-        private final String caddyDir;
         private final ServiceSpec original;
         private final String originalCmd;
         private final List<Move> moves;
         private final ServiceSpec convertingSpec;
         private final ServiceSpec managedSpec;
         private final byte[] convertingCompose;
+        /** Što je ovaj posao promijenio; povratak vraća samo to. */
+        private boolean stopped;
+        private boolean deployed;
         private boolean committed;
-        private boolean composeExisted;
-        private boolean envExisted;
-        private byte[] originalAppYml;
         private boolean routeApplied;
+        private byte[] originalAppYml;
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
                 String caddyDir) {
+            super(job, ex, p.service(), user, base, caddyDir);
             this.p = p;
-            this.user = user;
-            this.job = job;
-            this.ex = ex;
-            this.base = base;
-            this.svc = p.service();
-            this.caddyDir = caddyDir;
             this.original = original;
             this.originalCmd = ComposeCmd.forAdopted(original.adoption());
             this.moves = p.volumeMoves().stream().map(Move::parse).toList();
@@ -318,9 +538,11 @@ public class ConversionService {
                     && deploy("Uklanjanje objavljenih portova", p.newCompose(), managedSpec)
                     && validateCaddy()
                     && checkDomain("Ponovna provjera domene")
-                    && commitManaged();
+                    && finish();
             if (!ok) {
-                rollback();
+                JobStep s = job.step("Povratak");
+                revert(s, deployed, stopped, original, committed ? originalAppYml : null,
+                        committed || routeApplied);
             }
         }
 
@@ -358,6 +580,7 @@ public class ConversionService {
         // 2.
         private boolean stopOriginal() {
             JobStep s = job.step("Zaustavljanje izvornog projekta");
+            stopped = true; // i djelomično zaustavljen projekt povratak ponovno pokreće
             return attempt(s, () -> {
                 must(s, originalCmd + " stop", LONG);
                 s.ok(original.adoption().project());
@@ -399,8 +622,6 @@ public class ConversionService {
                         throw new IllegalStateException("Servis " + svc + " se u međuvremenu promijenio u repou");
                     }
                     originalAppYml = fresh.appYml(svc);
-                    composeExisted = git.read(RepoPaths.composeYml(svc)).isPresent();
-                    envExisted = git.read(RepoPaths.envAge(svc)).isPresent();
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(convertingSpec));
                     writes.put(RepoPaths.composeYml(svc), convertingCompose);
@@ -417,6 +638,7 @@ public class ConversionService {
         // 5. i 8.
         private boolean deploy(String name, byte[] compose, ServiceSpec spec) {
             JobStep s = job.step(name);
+            deployed = true;
             return attempt(s, () -> {
                 DeployResult r = deployer.deploy(ex, base, spec, compose, RepoYaml.write(spec), p.env());
                 job.log(r.log());
@@ -471,10 +693,16 @@ public class ConversionService {
             });
         }
 
-        // 9.
-        private boolean commitManaged() {
-            JobStep s = job.step("Commit: servis usklađen");
+        // 9.: Caddy za usklađeno stanje, pa commit
+        private boolean finish() {
+            JobStep s = job.step("Servis usklađen: Caddy i commit");
+            routeApplied = true;
             return attempt(s, () -> {
+                Rendered applied = RepoLock.run(() -> {
+                    git.fetchAndFastForward();
+                    return render(ClusterState.load(git), managedSpec, p.newCompose());
+                });
+                applyCaddy(s, applied);
                 String commit = RepoLock.run(() -> {
                     git.fetchAndFastForward();
                     ClusterState fresh = ClusterState.load(git);
@@ -492,117 +720,6 @@ public class ConversionService {
                 });
                 s.ok(commit);
             });
-        }
-
-        private void rollback() {
-            JobStep s = job.step("Povratak");
-            List<String> errors = new ArrayList<>();
-            run("docker compose -p " + quote(svc) + " down", errors);
-            boolean started = run(originalCmd + " up -d", errors);
-            Rendered withoutRoute = null;
-            try {
-                withoutRoute = RepoLock.run(() -> {
-                    if (committed) {
-                        try {
-                            revertCommit();
-                        } catch (RuntimeException e) {
-                            errors.add("git: " + message(e));
-                        }
-                    }
-                    return render(ClusterState.load(git), original, null);
-                });
-            } catch (RuntimeException e) {
-                errors.add("Caddyfile: " + message(e));
-            }
-            if (routeApplied && withoutRoute != null) {
-                try {
-                    DeployResult r = caddy.apply(ex, base, caddyDir, withoutRoute.caddyfile(), withoutRoute.conf());
-                    job.log(r.log());
-                    if (r.ok()) {
-                        applyState.replaceDomainOwners(ChangeChecks.routeOwners(withoutRoute.routable()));
-                    } else {
-                        errors.add("Caddy: " + r.error());
-                    }
-                } catch (RuntimeException e) {
-                    errors.add("Caddy: " + message(e));
-                }
-            }
-            if (started) {
-                job.rolledBack();
-            }
-            if (errors.isEmpty()) {
-                s.ok("izvorni projekt " + original.adoption().project() + " ponovno radi; podaci su netaknuti");
-            } else {
-                s.fail(String.join("; ", errors));
-            }
-        }
-
-        /** Commit koji vraća {@code app.yml} na {@code unmanaged}; zovi unutar {@link RepoLock}. */
-        private void revertCommit() {
-            git.fetchAndFastForward();
-            Rendered r = render(ClusterState.load(git), original, null);
-            Map<String, byte[]> writes = new LinkedHashMap<>();
-            writes.put(RepoPaths.appYml(svc), originalAppYml);
-            writes.put(RepoPaths.caddyfile(), r.caddyfile());
-            Set<String> deletes = new HashSet<>();
-            if (!composeExisted) deletes.add(RepoPaths.composeYml(svc));
-            if (!envExisted) deletes.add(RepoPaths.envAge(svc));
-            CommitPush.run(git, git.head(), writes, deletes, svc + ": usklađivanje vraćeno", user);
-        }
-
-        // ---- pomoćne ----
-
-        private void applyCaddy(JobStep s, Rendered r) {
-            DeployResult d = caddy.apply(ex, base, caddyDir, r.caddyfile(), r.conf());
-            job.log(d.log());
-            if (!d.ok()) {
-                s.fail(d.error());
-                throw new StepFailed();
-            }
-            applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable()));
-        }
-
-        private boolean attempt(JobStep s, Runnable body) {
-            try {
-                body.run();
-                return true;
-            } catch (StepFailed e) {
-                return false;
-            } catch (RuntimeException e) {
-                s.fail(message(e));
-                return false;
-            }
-        }
-
-        private void must(JobStep s, String cmd, Duration timeout) {
-            ExecResult r = exec(cmd, timeout);
-            if (!r.ok()) {
-                s.fail(cmd + ": " + output(r));
-                throw new StepFailed();
-            }
-        }
-
-        private boolean run(String cmd, List<String> errors) {
-            try {
-                ExecResult r = exec(cmd, LONG);
-                if (!r.ok()) {
-                    errors.add(cmd + ": " + output(r));
-                }
-                return r.ok();
-            } catch (RuntimeException e) {
-                errors.add(cmd + ": " + message(e));
-                return false;
-            }
-        }
-
-        private ExecResult exec(String cmd, Duration timeout) {
-            job.log("$ " + cmd);
-            ExecResult r = ex.exec(cmd, timeout);
-            String out = (r.stdout() + r.stderr()).strip();
-            if (!out.isEmpty()) {
-                job.log(out);
-            }
-            return r;
         }
     }
 
@@ -644,7 +761,12 @@ public class ConversionService {
     /** Duga sintaksa iz {@code docker compose config} u kratku; imenovani volumeni dobivaju pravo docker ime. */
     @SuppressWarnings("unchecked")
     static Normalized normalize(byte[] merged, List<String> notes) {
-        Map<String, Object> root = readYaml(merged);
+        Map<String, Object> root;
+        try {
+            root = readYaml(merged);
+        } catch (RuntimeException e) {
+            throw violation("COMPOSE_INVALID", "Izlaz docker compose config nije ispravan YAML: " + e.getMessage());
+        }
         Object name = root.remove("name");
         String project = name == null ? null : name.toString();
         Map<String, String> volumeNames = new HashMap<>();
@@ -724,6 +846,116 @@ public class ConversionService {
             ports.put(c, shortPorts);
         }
         return new Normalized(writeYaml(root), volumes, sources, ports);
+    }
+
+    /** Domene stranica u ručnom dijelu Caddyfilea (iza oznake), istim raščlanjivanjem kao kod preuzimanja Caddyja. */
+    static Set<String> manualDomains(byte[] caddyfile) {
+        if (caddyfile == null) {
+            return Set.of();
+        }
+        String text = new String(caddyfile, StandardCharsets.UTF_8);
+        StringBuilder manual = new StringBuilder();
+        boolean afterMarker = false;
+        for (String line : CaddyTakeover.Caddyfile.splitLines(text)) {
+            if (afterMarker) {
+                manual.append(line);
+            } else if (line.strip().equals(CaddyfileRenderer.MARKER)) {
+                afterMarker = true;
+            }
+        }
+        // bez oznake je cijela datoteka ručni dio (kao u CaddyfileRenderer)
+        return new HashSet<>(CaddyTakeover.Caddyfile.parse(afterMarker ? manual.toString() : text).domains());
+    }
+
+    /**
+     * Vrijednost iz {@code environment} bloka (bez interpolacije) razriješena kao što bi compose: {@code $$} je
+     * {@code $}, a {@code ${X}}, {@code ${X:-z}}, {@code ${X-z}}, {@code ${X:?..}} i {@code $X} uzimaju se iz
+     * izvornog .env. Nepoznata varijabla postaje prazna, uz napomenu.
+     */
+    static String interpolate(String value, EnvFile source, String key, List<String> notes) {
+        Map<String, String> vars = new HashMap<>();
+        source.entries().forEach(e -> vars.put(e.key(), e.value()));
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < value.length()) {
+            char ch = value.charAt(i);
+            if (ch != '$' || i + 1 >= value.length()) {
+                out.append(ch);
+                i++;
+                continue;
+            }
+            char next = value.charAt(i + 1);
+            if (next == '$') {
+                out.append('$');
+                i += 2;
+            } else if (next == '{') {
+                int end = value.indexOf('}', i + 2);
+                if (end < 0) {
+                    out.append(value.substring(i));
+                    break;
+                }
+                String expr = value.substring(i + 2, end);
+                int op = indexOfOperator(expr);
+                String name = op < 0 ? expr : expr.substring(0, op);
+                String rest = op < 0 ? "" : expr.substring(op);
+                String v = vars.get(name);
+                if (rest.startsWith(":-")) {
+                    out.append(v == null || v.isEmpty() ? rest.substring(2) : v);
+                } else if (rest.startsWith("-")) {
+                    out.append(v == null ? rest.substring(1) : v);
+                } else {
+                    out.append(resolve(name, v, key, notes));
+                }
+                i = end + 1;
+            } else if (next == '_' || Character.isLetter(next)) {
+                int end = i + 1;
+                while (end < value.length()
+                        && (value.charAt(end) == '_' || Character.isLetterOrDigit(value.charAt(end)))) {
+                    end++;
+                }
+                String name = value.substring(i + 1, end);
+                out.append(resolve(name, vars.get(name), key, notes));
+                i = end;
+            } else {
+                out.append(ch);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static int indexOfOperator(String expr) {
+        for (int i = 0; i < expr.length(); i++) {
+            char c = expr.charAt(i);
+            if (c == ':' || c == '-' || c == '?' || c == '+') return i;
+        }
+        return -1;
+    }
+
+    private static String resolve(String name, String value, String key, List<String> notes) {
+        if (value == null) {
+            notes.add("Varijabla " + name + " (u " + key + ") nije u izvornom .env; vrijednost je prazna.");
+            return "";
+        }
+        return value;
+    }
+
+    /** Vrijednost iz .env (barem 6 znakova) doslovno u composeu znači tajnu u gitu: plan se odbija. */
+    private static void refuseLiteralSecrets(EnvFile env, byte[]... composes) {
+        List<Violation> found = new ArrayList<>();
+        for (EnvEntry e : env.entries()) {
+            if (e.value().length() < 6) continue;
+            for (byte[] compose : composes) {
+                if (new String(compose, StandardCharsets.UTF_8).contains(e.value())) {
+                    found.add(new Violation("SECRET_IN_COMPOSE", null, "Vrijednost varijable " + e.key()
+                            + " doslovno je upisana u compose; zamijeni je referencom ${" + e.key() + "}"));
+                    break;
+                }
+            }
+        }
+        if (!found.isEmpty()) {
+            throw new ValidationException(found);
+        }
     }
 
     /** {@code [host_ip:][published:]target[/protokol]}; tcp se ne piše. */

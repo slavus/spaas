@@ -53,6 +53,18 @@ class CaddyfileRendererTest {
     }
 
     @Test
+    void rendersServiceInConversion() {
+        var converting = new ServiceSpec("novi", "n1", Map.of(), "novi.apps.example.hr",
+                new ServiceSpec.Expose("web", 3000), null, null, List.of(),
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/apps/novi", "novi-old",
+                        List.of("compose.yml"), List.of("8080:3000")));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(converting), nodes, null));
+        assertTrue(out.contains("@novi host novi.apps.example.hr"), out);
+        assertTrue(out.contains("reverse_proxy novi-web-1:3000"), out);
+    }
+
+    @Test
     void unrenderableServicesAreSkippedNotFatal() {
         var noExpose = new ServiceSpec("bez", "n1", Map.of(), "bez.apps.example.hr", null, null, null, List.of());
         var out = str(CaddyfileRenderer.render(
