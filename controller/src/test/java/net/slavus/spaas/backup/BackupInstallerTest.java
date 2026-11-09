@@ -55,6 +55,7 @@ class BackupInstallerTest {
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     final AtomicInteger clones = new AtomicInteger();
     RecordingExecutor edge;
+    BackupInstallErrors errorStore;
     byte[] envAge;
 
     static String compose(String name) {
@@ -111,6 +112,7 @@ class BackupInstallerTest {
         remoteCommit(files);
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
         store.fetchAndFastForward();
+        errorStore = new BackupInstallErrors(TestDb.create(tmp.resolve("errors.db")));
         edge = new RecordingExecutor()
                 .spaasCaddy("/services/caddy")
                 .when(" ps --format json", new ExecResult(0, PS, ""))
@@ -118,7 +120,7 @@ class BackupInstallerTest {
     }
 
     private BackupInstaller installer() {
-        return new BackupInstaller(store, n -> edge, crypto, age::identity);
+        return new BackupInstaller(store, n -> edge, crypto, age::identity, errorStore);
     }
 
     private static byte[] spec(String name, ServiceSpec.Backup backup) {
@@ -409,7 +411,7 @@ class BackupInstallerTest {
         ApplyState applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         BackupInstaller installer = new BackupInstaller(git, n -> lockChecking(edge, violations), crypto,
-                age::identity);
+                age::identity, errorStore);
         RepoWatcher w = new RepoWatcher(git, n -> lockChecking(edge, violations), deployer, new CaddyApplier(),
                 crypto, age::identity, applyState, installer);
         w.sync();
@@ -467,7 +469,7 @@ class BackupInstallerTest {
         ApplyState applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         BackupInstaller installer = new BackupInstaller(store, n -> lockChecking(edge, violations), crypto,
-                age::identity);
+                age::identity, errorStore);
         Audit audit = new Audit() {
             @Override
             public void record(String user, String action, String object) {}

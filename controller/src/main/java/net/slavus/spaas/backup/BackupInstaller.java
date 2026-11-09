@@ -92,17 +92,19 @@ public class BackupInstaller {
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
     private final BackupSecrets secrets;
-    /** Servis (ili {@code node:<ime>}) → zadnja greška instalacije; uspješna instalacija briše unos. */
-    private final Map<String, String> errors = new ConcurrentHashMap<>();
+    /** Servis (ili {@code node:<ime>}) → zadnja greška instalacije (trajno); uspješna instalacija briše unos. */
+    private final BackupInstallErrors errors;
     private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
 
     @Inject
-    public BackupInstaller(GitStore git, NodeExecutors executors,
+    public BackupInstaller(GitStore git, NodeExecutors executors, BackupInstallErrors errors,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")));
+        this(git, executors, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")), errors);
     }
 
-    public BackupInstaller(GitStore git, NodeExecutors executors, AgeCrypto crypto, Supplier<String> identity) {
+    public BackupInstaller(GitStore git, NodeExecutors executors, AgeCrypto crypto, Supplier<String> identity,
+            BackupInstallErrors errors) {
+        this.errors = errors;
         this.git = git;
         this.executors = executors;
         this.crypto = crypto;
@@ -112,7 +114,7 @@ public class BackupInstaller {
 
     /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
     public Map<String, String> errors() {
-        return Map.copyOf(errors);
+        return errors.all();
     }
 
     /**

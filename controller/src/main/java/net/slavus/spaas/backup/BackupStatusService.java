@@ -1,0 +1,543 @@
+package net.slavus.spaas.backup;
+
+import static net.slavus.spaas.deploy.ComposeCmd.quote;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.scheduler.Scheduled;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import javax.sql.DataSource;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import org.jboss.logging.Logger;
+
+/**
+ * Stanje backupa: svakih 5 minuta (i nakon ručnog backupa) čita s nodea {@code last.json} i sažetke
+ * {@code manifest.json} svakog usklađenog servisa (jedan SSH exec po nodeu) te ih sinkronizira u
+ * {@code backup_snapshot}. Offsite stanje dolazi iz {@code restic snapshots} najviše jednom na sat po servisu.
+ *
+ * <p>Zadnji {@code last.json} i interval rasporeda drže se u memoriji (obnavljaju se pri svakoj sinkronizaciji);
+ * neuspjeli pokušaj je u tablici samo dok je zadnji, jer neuspjeli backup nema manifest.
+ */
+@ApplicationScoped
+public class BackupStatusService {
+
+    static final String RUN_COMMAND_PREFIX = "docker exec " + BackupInstaller.NODE_PROJECT + " "
+            + BackupInstaller.ETC_BACKUP + "/";
+    static final Duration RUN_TIMEOUT = Duration.ofHours(6);
+    static final Duration READ_TIMEOUT = Duration.ofMinutes(2);
+    static final Duration RESTIC_TIMEOUT = Duration.ofMinutes(10);
+    static final Duration OFFSITE_EVERY = Duration.ofHours(1);
+    static final Duration DEFAULT_INTERVAL = Duration.ofHours(24);
+    static final String OK = "ok";
+    static final String FAILED = "failed";
+
+    private static final Logger LOG = Logger.getLogger(BackupStatusService.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Pattern CRON_LINE = Pattern.compile(
+            "^(\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+)\\s+" + Pattern.quote(BackupInstaller.ETC_BACKUP)
+                    + "/(\\S+)\\.sh(?:\\s.*)?$");
+    private static final Pattern SNAPSHOT_DIR = Pattern.compile("/backups/[^/]+/(\\d{4})(\\d{2})(\\d{2})T(\\d{2})"
+            + "(\\d{2})(\\d{2})Z$");
+    private static final Pattern STEP_HOURS = Pattern.compile("\\*/(\\d{1,2})");
+
+    /** Redak {@code backup_snapshot}; {@code verified} je 1 nakon provjere vraćanjem. */
+    public record Snapshot(String ts, String status, Long sizeBytes, Long durationSec, String commit,
+            String location, boolean verified) {}
+
+    /** Sažetak servisa za {@code GET /api/backups}. */
+    public record Summary(String service, String node, String lastStatus, String lastTs, String lastOkTs,
+            int snapshots, boolean offsite, List<String> attention) {}
+
+    /** Sadržaj {@code last.json}. */
+    record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
+
+    private final GitStore git;
+    private final NodeExecutors executors;
+    private final DataSource ds;
+    private final BackupInstallErrors installErrors;
+    private final JobService jobs;
+    private final Supplier<Instant> now;
+    private final ReentrantLock syncLock = new ReentrantLock();
+    private final Map<String, LastRun> last = new ConcurrentHashMap<>();
+    private final Map<String, Duration> intervals = new ConcurrentHashMap<>();
+    private final Map<String, Instant> offsiteChecked = new ConcurrentHashMap<>();
+
+    @Inject
+    public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
+            BackupInstallErrors installErrors, JobService jobs) {
+        this(git, executors, ds, installErrors, jobs, Instant::now);
+    }
+
+    public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
+            BackupInstallErrors installErrors, JobService jobs, Supplier<Instant> now) {
+        this.git = git;
+        this.executors = executors;
+        this.ds = ds;
+        this.installErrors = installErrors;
+        this.jobs = jobs;
+        this.now = now;
+    }
+
+    @Scheduled(every = "5m", delayed = "1m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    void scheduledSync() {
+        try {
+            sync();
+        } catch (RuntimeException e) {
+            LOG.warn("Sinkronizacija stanja backupa nije uspjela", e);
+        }
+    }
+
+    // ---- čitanje ----
+
+    /** Snimke servisa, od najnovije. */
+    public List<Snapshot> snapshots(String svc) {
+        List<Snapshot> out = new ArrayList<>(loadRows(svc).values());
+        out.sort((a, b) -> b.ts().compareTo(a.ts()));
+        return out;
+    }
+
+    /** Sažetak za svaki usklađeni servis. */
+    public List<Summary> summaries() {
+        ClusterState state = ClusterState.load(git);
+        List<Summary> out = new ArrayList<>();
+        for (ServiceSpec spec : state.services().values()) {
+            if (!spec.isManaged()) {
+                continue;
+            }
+            List<Snapshot> snaps = snapshots(spec.name());
+            LastRun l = last.get(spec.name());
+            String lastOk = snaps.stream().filter(s -> OK.equals(s.status())).map(Snapshot::ts).findFirst()
+                    .orElse(null);
+            boolean offsite = snaps.stream().anyMatch(s -> !"local".equals(s.location()));
+            out.add(new Summary(spec.name(), spec.node(), l == null ? null : l.status(), l == null ? null : l.ts(),
+                    lastOk, (int) snaps.stream().filter(s -> OK.equals(s.status())).count(), offsite,
+                    attention(spec.name())));
+        }
+        return out;
+    }
+
+    /**
+     * Upozorenja za servis: zadnji backup nije uspio, zadnji uspješan je stariji od 2 x interval rasporeda
+     * (iz instaliranog crontaba) ili instalacija backupa nije uspjela.
+     */
+    public List<String> attention(String svc) {
+        List<String> out = new ArrayList<>();
+        LastRun l = last.get(svc);
+        if (l != null && FAILED.equals(l.status())) {
+            out.add("backup nije uspio" + (l.error() == null || l.error().isBlank() ? "" : ": " + l.error()));
+        }
+        String lastOk = snapshots(svc).stream().filter(s -> OK.equals(s.status())).map(Snapshot::ts).findFirst()
+                .orElse(null);
+        if (lastOk != null) {
+            Duration limit = intervals.getOrDefault(svc, DEFAULT_INTERVAL).multipliedBy(2);
+            Instant ts = parseInstant(lastOk);
+            if (ts != null && Duration.between(ts, now.get()).compareTo(limit) > 0) {
+                out.add("backup kasni");
+            }
+        }
+        String installError = installErrors.all().get(svc);
+        if (installError != null) {
+            out.add("instalacija backupa nije uspjela: " + installError);
+        }
+        return out;
+    }
+
+    /**
+     * Razmak između backupa iz izraza crontaba s 5 polja: <code>*&#47;n</code> sati je n h, svaki sat je 1 h,
+     * a sve ostalo (dnevni raspored, popisi, nepoznato) 24 h.
+     */
+    static Duration interval(String cron) {
+        if (cron == null) {
+            return DEFAULT_INTERVAL;
+        }
+        String[] f = cron.strip().split("\\s+");
+        if (f.length != 5) {
+            return DEFAULT_INTERVAL;
+        }
+        if (f[1].equals("*")) {
+            return Duration.ofHours(1);
+        }
+        Matcher m = STEP_HOURS.matcher(f[1]);
+        if (m.matches() && Integer.parseInt(m.group(1)) > 0) {
+            return Duration.ofHours(Integer.parseInt(m.group(1)));
+        }
+        return DEFAULT_INTERVAL;
+    }
+
+    // ---- ručni backup ----
+
+    /**
+     * Pokreće skriptu servisa na nodeu kao posao (do 6 h) i vraća id posla. Posao je uspješan samo ako
+     * {@code last.json} nakon izvođenja kaže {@code ok} s novijim {@code ts} nego prije; zatim se stanje sinkronizira.
+     */
+    public String run(String svc, String user) {
+        ServiceName.validate(svc);
+        ServiceSpec spec = ClusterState.load(git).services().get(svc);
+        if (spec == null) {
+            throw new ServiceNotFoundException(svc);
+        }
+        if (!spec.isManaged()) {
+            throw new IllegalArgumentException("Servis " + svc + " nije usklađen, backup se ne može pokrenuti");
+        }
+        String node = spec.node();
+        return jobs.start("Backup " + svc, user, job -> runJob(job, svc, node));
+    }
+
+    private void runJob(Job job, String svc, String node) {
+        try (NodeExecutor ex = executors.forNode(node)) {
+            Optional<LastRun> before = readLast(ex, svc);
+            var run = job.step("Izvođenje skripte backupa");
+            ExecResult r = ex.exec(RUN_COMMAND_PREFIX + svc + ".sh", RUN_TIMEOUT);
+            String output = (r.stdout() + r.stderr()).strip();
+            if (!output.isEmpty()) {
+                job.log(output);
+            }
+            run.ok("izlaz " + r.exitCode());
+            var check = job.step("Provjera last.json");
+            Optional<LastRun> after = readLast(ex, svc);
+            String problem = problem(before.orElse(null), after.orElse(null));
+            if (problem != null) {
+                check.fail(problem);
+                throw new IllegalStateException(problem);
+            }
+            check.ok(after.get().ts());
+        } finally {
+            try {
+                sync(svc);
+            } catch (RuntimeException e) {
+                LOG.warn("Sinkronizacija stanja backupa nakon ručnog backupa nije uspjela", e);
+            }
+        }
+    }
+
+    private static String problem(LastRun before, LastRun after) {
+        if (after == null) {
+            return "Skripta nije zapisala last.json";
+        }
+        if (!OK.equals(after.status())) {
+            return "Backup nije uspio" + (after.error() == null || after.error().isBlank() ? "" : ": " + after.error());
+        }
+        Instant a = parseInstant(after.ts());
+        Instant b = before == null ? null : parseInstant(before.ts());
+        if (a == null || (b != null && !a.isAfter(b))) {
+            return "last.json nije ažuriran nakon izvođenja skripte";
+        }
+        return null;
+    }
+
+    private static Optional<LastRun> readLast(NodeExecutor ex, String svc) {
+        return ex.read("/backups/" + svc + "/last.json").map(b -> {
+            try {
+                return lastRun(JSON.readTree(b));
+            } catch (java.io.IOException e) {
+                return null;
+            }
+        });
+    }
+
+    // ---- sinkronizacija ----
+
+    /** Svi usklađeni servisi, po nodeu. Greška jednog noda ne dira ostale ni stare retke. */
+    public void sync() {
+        ClusterState state = ClusterState.load(git);
+        Map<String, List<String>> byNode = new TreeMap<>();
+        state.services().values().stream().filter(ServiceSpec::isManaged)
+                .forEach(s -> byNode.computeIfAbsent(s.node(), k -> new ArrayList<>()).add(s.name()));
+        syncLock.lock();
+        try {
+            byNode.forEach((node, svcs) -> syncNode(state, node, svcs));
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    /** Samo jedan servis (nakon ručnog backupa). */
+    public void sync(String svc) {
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec spec = state.services().get(svc);
+        if (spec == null || !spec.isManaged()) {
+            return;
+        }
+        syncLock.lock();
+        try {
+            syncNode(state, spec.node(), List.of(svc));
+        } finally {
+            syncLock.unlock();
+        }
+    }
+
+    private record NodeSvc(LastRun last, Map<String, Snapshot> local) {}
+
+    private void syncNode(ClusterState state, String node, List<String> svcs) {
+        try (NodeExecutor ex = executors.forNode(node)) {
+            ExecResult r = ex.exec(readCommand(svcs), READ_TIMEOUT);
+            if (!r.ok()) {
+                LOG.warnf("Čitanje stanja backupa s noda %s nije uspjelo: %s", node,
+                        (r.stderr().isBlank() ? r.stdout() : r.stderr()).strip());
+                return;
+            }
+            Map<String, NodeSvc> parsed = new LinkedHashMap<>();
+            Map<String, String> crons = new LinkedHashMap<>();
+            parseOutput(r.stdout(), parsed, crons);
+            ClusterConfig.BackupTarget target = state.cluster().backup();
+            for (String svc : svcs) {
+                NodeSvc n = parsed.get(svc);
+                if (n == null) {
+                    continue;
+                }
+                intervals.put(svc, interval(crons.get(svc)));
+                if (n.last() == null) {
+                    last.remove(svc);
+                } else {
+                    last.put(svc, n.last());
+                }
+                store(svc, n, offsite(ex, svc, target));
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Sinkronizacija stanja backupa za node %s nije uspjela: %s", node, e.getMessage());
+        }
+    }
+
+    /** Jedna naredba po nodeu: po servisu last.json i sažetak manifesta, na kraju crontab. jq je u spaas-node. */
+    static String readCommand(List<String> svcs) {
+        String script = "for s in " + String.join(" ", svcs) + "; do\n"
+                + "  d=/backups/$s\n"
+                + "  last=$(jq -c . \"$d/last.json\" 2>/dev/null) || last=null\n"
+                + "  [ -n \"$last\" ] || last=null\n"
+                + "  snaps=$(for f in \"$d\"/*/manifest.json; do\n"
+                + "    [ -f \"$f\" ] && jq -c 'select(type == \"object\" and .ts != null)"
+                + " | {ts, sizeBytes, commit, complete: 1}' \"$f\" 2>/dev/null\n"
+                + "  done | jq -cs . 2>/dev/null) || snaps=\n"
+                + "  [ -n \"$snaps\" ] || snaps='[]'\n"
+                + "  printf '{\"service\":\"%s\",\"last\":%s,\"snapshots\":%s}\\n' \"$s\" \"$last\" \"$snaps\"\n"
+                + "done\n"
+                + "jq -Rs '{crontab: .}' " + BackupInstaller.CRONTAB + " 2>/dev/null"
+                + " || echo '{\"crontab\":\"\"}'\n";
+        return "docker exec " + BackupInstaller.NODE_PROJECT + " sh -c " + quote(script);
+    }
+
+    private static void parseOutput(String out, Map<String, NodeSvc> services, Map<String, String> crons) {
+        for (String line : out.split("\n")) {
+            if (line.isBlank()) {
+                continue;
+            }
+            JsonNode n;
+            try {
+                n = JSON.readTree(line);
+            } catch (java.io.IOException e) {
+                continue;
+            }
+            if (n.hasNonNull("crontab")) {
+                for (String l : n.get("crontab").asText().split("\n")) {
+                    Matcher m = CRON_LINE.matcher(l.strip());
+                    if (m.matches()) {
+                        crons.put(m.group(2), m.group(1));
+                    }
+                }
+            } else if (n.hasNonNull("service")) {
+                services.put(n.get("service").asText(), nodeSvc(n));
+            }
+        }
+    }
+
+    private static NodeSvc nodeSvc(JsonNode n) {
+        LastRun l = lastRun(n.get("last"));
+        Map<String, Snapshot> local = new LinkedHashMap<>();
+        JsonNode snaps = n.get("snapshots");
+        if (snaps != null && snaps.isArray()) {
+            for (JsonNode s : snaps) {
+                if (s.hasNonNull("ts") && s.path("complete").asInt() == 1) {
+                    String ts = s.get("ts").asText();
+                    local.put(ts, new Snapshot(ts, OK, longOrNull(s, "sizeBytes"), null,
+                            s.hasNonNull("commit") ? s.get("commit").asText() : null, "local", false));
+                }
+            }
+        }
+        return new NodeSvc(l, local);
+    }
+
+    private static LastRun lastRun(JsonNode n) {
+        if (n == null || !n.isObject() || !n.hasNonNull("ts") || !n.hasNonNull("status")) {
+            return null;
+        }
+        return new LastRun(n.get("ts").asText(), n.get("status").asText(), longOrNull(n, "durationSec"),
+                longOrNull(n, "sizeBytes"), n.hasNonNull("error") ? n.get("error").asText() : null);
+    }
+
+    private static Long longOrNull(JsonNode n, String field) {
+        return n.hasNonNull(field) && n.get(field).canConvertToLong() ? n.get(field).asLong() : null;
+    }
+
+    /**
+     * Vremena (ISO) snimki u restic repozitoriju servisa ili {@code null} kad se offsite ovaj put ne osvježava
+     * (nije prošao sat ili restic nije uspio), pa vrijedi ono što je u tablici. Bez cilja backupa je prazno.
+     */
+    private java.util.Set<String> offsite(NodeExecutor ex, String svc, ClusterConfig.BackupTarget target) {
+        if (target == null || target.url() == null || target.url().isBlank()) {
+            return java.util.Set.of();
+        }
+        Instant checked = offsiteChecked.get(svc);
+        if (checked != null && Duration.between(checked, now.get()).compareTo(OFFSITE_EVERY) < 0) {
+            return null;
+        }
+        offsiteChecked.put(svc, now.get());
+        String repo = target.url().replaceAll("/+$", "") + "/spaas/" + svc;
+        String inner = "set -a; . " + BackupInstaller.NODE_ENV + "; set +a; RESTIC_REPOSITORY=" + quote(repo)
+                + " RESTIC_PASSWORD_FILE=" + quote(BackupInstaller.ETC_RESTIC + "/" + svc + ".pass")
+                + " restic snapshots --json --tag " + quote(svc);
+        try {
+            ExecResult r = ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " sh -c " + quote(inner),
+                    RESTIC_TIMEOUT);
+            if (!r.ok()) {
+                LOG.warnf("restic snapshots za %s nije uspio: %s", svc, r.stderr().strip());
+                return null;
+            }
+            java.util.Set<String> out = new java.util.TreeSet<>();
+            for (JsonNode s : JSON.readTree(r.stdout())) {
+                for (JsonNode p : s.path("paths")) {
+                    Matcher m = SNAPSHOT_DIR.matcher(p.asText());
+                    if (m.find()) {
+                        out.add(m.group(1) + "-" + m.group(2) + "-" + m.group(3) + "T" + m.group(4) + ":"
+                                + m.group(5) + ":" + m.group(6) + "Z");
+                    }
+                }
+            }
+            return out;
+        } catch (java.io.IOException | RuntimeException e) {
+            LOG.warnf("restic snapshots za %s nije uspio: %s", svc, e.getMessage());
+            return null;
+        }
+    }
+
+    /** Zamjenjuje retke servisa: lokalno s noda, offsite novo ili prethodno stanje; {@code verified} se čuva. */
+    private void store(String svc, NodeSvc n, java.util.Set<String> freshOffsite) {
+        Map<String, Snapshot> existing = loadRows(svc);
+        java.util.Set<String> offsite = freshOffsite;
+        if (offsite == null) {
+            offsite = new java.util.TreeSet<>();
+            for (Snapshot s : existing.values()) {
+                if (!"local".equals(s.location())) {
+                    offsite.add(s.ts());
+                }
+            }
+        }
+        Map<String, Snapshot> local = new LinkedHashMap<>(n.local());
+        if (n.last() != null && FAILED.equals(n.last().status()) && !local.containsKey(n.last().ts())) {
+            local.put(n.last().ts(), new Snapshot(n.last().ts(), FAILED, n.last().sizeBytes(),
+                    n.last().durationSec(), null, "local", false));
+        }
+        Map<String, Snapshot> merged = new TreeMap<>();
+        for (Snapshot s : local.values()) {
+            Snapshot old = existing.get(s.ts());
+            Long dur = s.durationSec();
+            if (n.last() != null && s.ts().equals(n.last().ts()) && n.last().durationSec() != null) {
+                dur = n.last().durationSec();
+            } else if (dur == null && old != null) {
+                dur = old.durationSec();
+            }
+            boolean both = offsite.contains(s.ts()) && OK.equals(s.status());
+            merged.put(s.ts(), new Snapshot(s.ts(), s.status(), s.sizeBytes(), dur, s.commit(),
+                    both ? "both" : "local", old != null && old.verified()));
+        }
+        for (String ts : offsite) {
+            if (!merged.containsKey(ts)) {
+                Snapshot old = existing.get(ts);
+                merged.put(ts, new Snapshot(ts, OK, old == null ? null : old.sizeBytes(),
+                        old == null ? null : old.durationSec(), old == null ? null : old.commit(), "offsite",
+                        old != null && old.verified()));
+            }
+        }
+        replaceRows(svc, merged.values());
+    }
+
+    // ---- SQLite ----
+
+    private Map<String, Snapshot> loadRows(String svc) {
+        Map<String, Snapshot> out = new LinkedHashMap<>();
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT ts, status, size_bytes, duration_sec, \"commit\","
+                        + " location, verified FROM backup_snapshot WHERE service = ? ORDER BY ts")) {
+            ps.setString(1, svc);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.put(rs.getString(1), new Snapshot(rs.getString(1), rs.getString(2),
+                            nullableLong(rs, 3), nullableLong(rs, 4), rs.getString(5), rs.getString(6),
+                            rs.getInt(7) != 0));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje snimki backupa nije uspjelo", e);
+        }
+        return out;
+    }
+
+    private static Long nullableLong(ResultSet rs, int col) throws SQLException {
+        long v = rs.getLong(col);
+        return rs.wasNull() ? null : v;
+    }
+
+    private void replaceRows(String svc, Iterable<Snapshot> rows) {
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try (PreparedStatement del = c.prepareStatement("DELETE FROM backup_snapshot WHERE service = ?");
+                    PreparedStatement ins = c.prepareStatement("INSERT INTO backup_snapshot(service, ts, status,"
+                            + " size_bytes, duration_sec, \"commit\", location, verified) VALUES (?,?,?,?,?,?,?,?)")) {
+                del.setString(1, svc);
+                del.executeUpdate();
+                for (Snapshot s : rows) {
+                    ins.setString(1, svc);
+                    ins.setString(2, s.ts());
+                    ins.setString(3, s.status());
+                    ins.setObject(4, s.sizeBytes());
+                    ins.setObject(5, s.durationSec());
+                    ins.setString(6, s.commit());
+                    ins.setString(7, s.location());
+                    ins.setInt(8, s.verified() ? 1 : 0);
+                    ins.executeUpdate();
+                }
+                c.commit();
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Zapis snimki backupa nije uspio", e);
+        }
+    }
+
+    private static Instant parseInstant(String ts) {
+        try {
+            return ts == null ? null : Instant.parse(ts);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+}

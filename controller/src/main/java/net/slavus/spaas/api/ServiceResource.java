@@ -27,6 +27,7 @@ import net.slavus.spaas.api.dto.ServiceDetail;
 import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.deploy.ServiceActions;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
@@ -72,6 +73,9 @@ public class ServiceResource {
     @Inject
     Audit audit;
 
+    @Inject
+    BackupStatusService backupStatus;
+
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
@@ -112,7 +116,8 @@ public class ServiceResource {
         state.services().forEach((name, spec) -> {
             String s = drifted.contains(name) ? "drift"
                     : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
-            out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name))));
+            out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
+                    spec.isManaged() ? backupStatus.attention(name) : List.of()));
         });
         return out;
     }

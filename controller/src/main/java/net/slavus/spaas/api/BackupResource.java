@@ -3,8 +3,10 @@ package net.slavus.spaas.api;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
@@ -14,8 +16,18 @@ import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.backup.BackupPlan;
+import net.slavus.spaas.backup.BackupPlanner;
+import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.backup.BackupTargetService;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
 
 /** Cilj backupa i administratorske vjerodajnice (vjerodajnice noda su u {@link NodeResource}). GET nikad ne vraća vrijednosti tajni, samo imena ključeva. */
 @Path("/api")
@@ -30,6 +42,12 @@ public class BackupResource {
 
     @Inject
     BackupInstaller installer;
+
+    @Inject
+    BackupStatusService status;
+
+    @Inject
+    GitStore git;
 
     /** 204 dok cilj nije postavljen. */
     @GET
@@ -59,6 +77,53 @@ public class BackupResource {
     public Map<String, Object> putAdminCredentials(CredentialsRequest req, @Context ContainerRequestContext ctx) {
         String commit = backup.putAdminCredentials(req == null ? null : req.env(), author(ctx));
         return Map.of("commit", commit, "keys", backup.adminCredentialKeys());
+    }
+
+    /** {@code [{ts,status,sizeBytes,durationSec,commit,location,verified}]}, od najnovije. */
+    @GET
+    @Path("/services/{name}/backups")
+    public List<BackupStatusService.Snapshot> snapshots(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        return status.snapshots(name);
+    }
+
+    /** Sažetak po usklađenom servisu: zadnji status, broj snimki, offsite i upozorenja. */
+    @GET
+    @Path("/backups")
+    public List<BackupStatusService.Summary> summaries() {
+        return status.summaries();
+    }
+
+    /** Pokreće backup odmah; 200 {@code {jobId}}, tijek je na {@code /api/jobs/{id}}. */
+    @POST
+    @Path("/services/{name}/backups/run")
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> run(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        return Map.of("jobId", status.run(name, author(ctx)));
+    }
+
+    /** Plan backupa za trenutno stanje gita (koraci s bash isječcima i stablo snimke), za GUI. */
+    @GET
+    @Path("/services/{name}/backup-plan")
+    public BackupPlan plan(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec spec = state.services().get(name);
+        byte[] compose = state.compose(name);
+        if (spec == null || compose == null) {
+            throw new ServiceNotFoundException(name);
+        }
+        if (!spec.isManaged()) {
+            throw new IllegalArgumentException("Servis " + name + " nije usklađen, nema plana backupa");
+        }
+        NodeConfig node = state.nodes().get(spec.node());
+        if (node == null) {
+            throw new IllegalArgumentException("Node ne postoji u nodes/: " + spec.node());
+        }
+        var target = state.cluster().backup();
+        return BackupPlanner.plan(spec, ComposeFile.parse(compose), state.cluster(), node, git.head(),
+                target == null ? null : target.url());
     }
 
     private static String author(ContainerRequestContext ctx) {

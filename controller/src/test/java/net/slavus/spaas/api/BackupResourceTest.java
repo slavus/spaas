@@ -32,6 +32,9 @@ class BackupResourceTest {
     @Inject
     GitStore git;
 
+    @io.quarkus.test.InjectMock
+    net.slavus.spaas.change.NodeExecutors executors;
+
     String token;
 
     @BeforeEach
@@ -148,8 +151,64 @@ class BackupResourceTest {
                 .then().statusCode(404);
     }
 
+    private void createService(String name) throws Exception {
+        String head = api().get("/api/head").then().statusCode(200).extract().path("head");
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", name, "node", "edge", "domain", name + ".test.local",
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", ServiceResourceTest.COMPOSE,
+                "env", java.util.List.of(Map.of("key", "N8N_HOST", "value", "x", "secret", false)),
+                "message", name + ": test", "apply", false, "expectedHead", head, "create", true);
+        api().body(req).put("/api/services/" + name).then().statusCode(200);
+    }
+
+    @Test
+    void planEndpointReturnsSteps() throws Exception {
+        createService("bk-plan");
+        api().get("/api/services/bk-plan/backup-plan").then().statusCode(200)
+                .body("service", equalTo("bk-plan"))
+                .body("commit", equalTo(git.head()))
+                .body("steps.kind", org.hamcrest.Matchers.hasItems("config", "copy", "manifest", "prune"))
+                .body("steps.find { it.kind == 'copy' }.description", org.hamcrest.Matchers.notNullValue())
+                .body("steps.find { it.kind == 'manifest' }.shell", containsString("manifest.json"))
+                .body("snapshotTree", org.hamcrest.Matchers.hasItem("manifest.json"));
+        api().get("/api/services/nema-ga/backup-plan").then().statusCode(404);
+    }
+
+    @Test
+    void statusEndpointsAndRun() throws Exception {
+        createService("bk-stat");
+        api().get("/api/services/bk-stat/backups").then().statusCode(200).body("size()", equalTo(0));
+        api().get("/api/backups").then().statusCode(200)
+                .body("find { it.service == 'bk-stat' }.snapshots", equalTo(0))
+                .body("find { it.service == 'bk-stat' }.attention.size()", equalTo(0));
+        api().post("/api/services/nema-ga/backups/run").then().statusCode(404);
+        // POST bez tijela vraća id posla; skripta na (lažnom) nodeu zapiše noviji last.json
+        var edge = new net.slavus.spaas.testsupport.RecordingExecutor();
+        edge.when(c -> c.equals("docker exec spaas-node /etc/spaas/backup/bk-stat.sh"), () -> {
+            edge.seed("/backups/bk-stat/last.json", ("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\","
+                    + "\"durationSec\":3,\"sizeBytes\":7}").getBytes(StandardCharsets.UTF_8));
+            return new net.slavus.spaas.node.ExecResult(0, "", "");
+        });
+        org.mockito.Mockito.when(executors.forNode(org.mockito.Mockito.anyString())).thenReturn(edge);
+        String jobId = api().post("/api/services/bk-stat/backups/run").then().statusCode(200)
+                .body("jobId", org.hamcrest.Matchers.notNullValue()).extract().path("jobId");
+        String jobStatus = "running";
+        for (int i = 0; i < 200 && jobStatus.equals("running"); i++) {
+            jobStatus = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+            Thread.sleep(50);
+        }
+        assertEquals("ok", jobStatus);
+        api().get("/api/services").then().statusCode(200)
+                .body("find { it.name == 'bk-stat' }.attention.size()", equalTo(0));
+    }
+
     @Test
     void requiresLogin() {
+        given().get("/api/backups").then().statusCode(401);
+        given().get("/api/services/x/backups").then().statusCode(401);
+        given().post("/api/services/x/backups/run").then().statusCode(401);
+        given().get("/api/services/x/backup-plan").then().statusCode(401);
         given().get("/api/backup/target").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").put("/api/backup/target").then().statusCode(401);
         given().contentType(ContentType.JSON).body("{}").put("/api/nodes/edge/backup-credentials").then()
