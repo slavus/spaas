@@ -421,6 +421,16 @@ export interface BackupSettings {
 	post?: string[] | null;
 }
 
+/** Obrisani servis čija se završna snimka čuva do `keepUntil` (uključivo); `purgeable` kad je čuvanje isteklo. */
+export interface DeletedService {
+	service: string;
+	node: string;
+	repository: string | null;
+	finalTs: string;
+	keepUntil: string;
+	purgeable: boolean;
+}
+
 export interface BackupTarget {
 	type: string | null;
 	url: string;
@@ -730,6 +740,11 @@ export const api = {
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
 	deleteService: (name: string, confirmName: string) =>
 		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
+	/** obrisani servisi: čuvanje završne snimke i spremnost za trajno brisanje */
+	deletedServices: () => request<DeletedService[]>('GET', '/api/backups/deleted'),
+	/** trajno brisanje backupa obrisanog servisa; `confirmData` (ime) samo uz `includeData` */
+	purgeDeleted: (name: string, req: { confirmName: string; includeData: boolean; confirmData?: string }) =>
+		request<{ jobId: string }>('POST', `/api/backups/deleted/${enc(name)}/purge`, req),
 	/** preuzet, neusklađen servis izlazi iz gita; izvorni projekt na nodeu radi dalje */
 	releaseService: (name: string) => request<{ commit: string }>('POST', `/api/services/${enc(name)}/release`),
 	dnsCheck: (domain: string) => request<DnsCheck>('GET', `/api/dns/check?domain=${enc(domain)}`),

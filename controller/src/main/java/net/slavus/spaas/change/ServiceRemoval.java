@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupScript;
 import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.backup.DeletedServices;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.compose.Violation;
@@ -60,8 +62,10 @@ import org.jboss.logging.Logger;
  *       app.yml, .env)</li>
  *   <li>s noda se miču skripta backupa, redak crontaba i restic lozinka servisa</li>
  * </ol>
- * Ako {@code down} ili commit ne uspiju, servis se ponovno pokreće ({@code up -d}). Koraci nakon commita koji ne
- * uspiju ne prekidaju ostale; posao tada završava neuspjehom s razlogom u koraku.
+ * {@code _data} koji je simbolička poveznica se odbija u prvom koraku. Ako {@code down} ili commit ne uspiju, servis se
+ * ponovno pokreće ({@code up -d}). Nakon commita servis se zapisuje u {@link DeletedServices} (održavanje restica i
+ * trajno brisanje nakon isteka čuvanja), a svaki daljnji korak ima vlastiti try/catch: neuspjeh (i prekinuta SSH veza)
+ * ne preskače ostale, a posao završava neuspjehom s popisom onoga što je ostalo.
  *
  * <p><b>Otpuštanje</b> vrijedi samo za preuzeti servis koji nije usklađen: commit briše {@code services/<svc>/} (s
  * kopijama izvornih datoteka), a na nodeu se ništa ne dira, pa izvorni projekt radi dalje.
@@ -73,6 +77,7 @@ public class ServiceRemoval {
     static final String AUDIT_RELEASED = "servis otpušten";
     static final String BACKUPS = "/backups";
     static final int DIFFERENT_FS_EXIT = 3;
+    static final int SYMLINK_EXIT = 5;
     static final Duration SHORT_TIMEOUT = Duration.ofMinutes(2);
     static final Duration DOWN_TIMEOUT = Duration.ofMinutes(10);
     static final Duration MOVE_TIMEOUT = Duration.ofMinutes(10);
@@ -92,19 +97,22 @@ public class ServiceRemoval {
     private final NodeOps nodeOps;
     private final Audit audit;
     private final CaddyApplier caddy;
+    private final DeletedServices deleted;
     private final Supplier<Instant> now;
 
     @Inject
     public ServiceRemoval(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService backups,
-            BackupInstaller installer, ApplyState applyState, ServiceBusy busy, NodeOps nodeOps, Audit audit) {
-        this(git, executors, jobs, backups, installer, applyState, busy, nodeOps, audit, new CaddyApplier(),
+            BackupInstaller installer, ApplyState applyState, ServiceBusy busy, NodeOps nodeOps, Audit audit,
+            DeletedServices deleted) {
+        this(git, executors, jobs, backups, installer, applyState, busy, nodeOps, audit, new CaddyApplier(), deleted,
                 Instant::now);
     }
 
     /** {@code busy} i {@code nodeOps} moraju biti isti kao u {@link ChangeService}, watcheru i vraćanju backupa. */
     public ServiceRemoval(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService backups,
             BackupInstaller installer, ApplyState applyState, ServiceBusy busy, NodeOps nodeOps, Audit audit,
-            CaddyApplier caddy, Supplier<Instant> now) {
+            CaddyApplier caddy, DeletedServices deleted, Supplier<Instant> now) {
+        this.deleted = deleted;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -200,6 +208,11 @@ public class ServiceRemoval {
                 // 1. podaci se premještaju, nikad kopiraju; oznaka zaustavlja raspored backupa do kraja posla
                 JobStep s = job.step("Provjera prije brisanja");
                 ExecResult r = ex.exec(sameFilesystem(data, backupsDir), SHORT_TIMEOUT);
+                if (r.exitCode() == SYMLINK_EXIT) {
+                    fail(s, data + " je simbolička poveznica: premjestila bi se samo poveznica, a podaci ostali na"
+                            + " cilju poveznice. Zamijeni poveznicu stvarnim direktorijem (ili premjesti podatke ručno)"
+                            + " pa ponovi brisanje.");
+                }
                 if (r.exitCode() == DIFFERENT_FS_EXIT) {
                     fail(s, "_data servisa (" + data + ") i " + BACKUPS + " su na različitim datotečnim sustavima, pa"
                             + " bi se podaci kopirali umjesto premjestili. Premjesti " + data + " ručno ili postavi "
@@ -250,43 +263,66 @@ public class ServiceRemoval {
                 Removal removal = RepoLock.run(() -> commitRemoval(svc, ts, keepUntil, user));
                 committed = true;
                 s.ok("commit " + removal.commit().substring(0, Math.min(7, removal.commit().length())));
-                applyState.removePending(svc);
-
-                // 5. Caddy (neuspjeh ponavlja watcher)
-                s = job.step("Caddy reload");
-                String caddyError = applyCaddy(removal);
-                if (caddyError == null) {
-                    applyState.replaceDomainOwners(ChangeChecks.routeOwners(removal.routable()));
-                    s.ok("");
-                } else {
-                    applyState.setCaddyPending(true);
-                    s.fail(caddyError + "; primjena Caddyfilea se ponavlja automatski");
-                }
-
-                // 6. podaci: mv, nikad brisanje
-                String target = backupsDir + "/final-" + SNAP_DIR.format(Instant.parse(ts)) + "-data";
-                s = job.step("Premještanje _data u " + target);
-                touch(ex, marker);
-                r = ex.exec(moveData(data, backupsDir, target), MOVE_TIMEOUT);
-                if (r.ok()) {
-                    s.ok(r.stdout().strip());
-                    removeServiceFiles(ex, job, svcDir);
-                } else {
-                    s.fail("_data nije premješten i ostaje u " + data + ": " + output(r));
-                }
-
-                // 7. backup servisa na nodeu
-                s = job.step("Uklanjanje skripte backupa, retka crontaba i restic lozinke s noda");
-                try {
-                    installer.uninstallService(spec.node(), svc);
-                    s.ok("snimke u " + backupsDir + " ostaju");
-                } catch (RuntimeException e) {
-                    s.fail(message(e));
-                }
-
                 audit.record(user, AUDIT_DELETED, svc);
-                job.log("Servis " + svc + " obrisan. Završna snimka " + ts + " čuva se do " + keepUntil
-                        + "; podaci su u " + target + ".");
+
+                // nakon commita servis više nije u gitu: svaki korak radi i kad prethodni ne uspije (npr. SSH veza
+                // pukne), a što ostaje za ručno ide na kraj posla
+                List<String> remaining = new ArrayList<>();
+                String target = backupsDir + "/final-" + SNAP_DIR.format(Instant.parse(ts)) + "-data";
+                afterCommit(job, "Evidencija završne snimke (čuva se do " + keepUntil + ")", remaining,
+                        "evidencija obrisanog servisa za održavanje i trajno brisanje backupa", () -> {
+                            applyState.removePending(svc);
+                            deleted.record(new DeletedServices.Entry(svc, spec.node(),
+                                    repository(removal.state().cluster(), svc), ts, keepUntil,
+                                    now.get().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()));
+                            return "";
+                        });
+
+                // Caddy (neuspjeh ponavlja watcher)
+                afterCommit(job, "Caddy reload", remaining, "Caddy ruta (primjena se ponavlja automatski)", () -> {
+                    String caddyError = applyCaddy(removal);
+                    if (caddyError != null) {
+                        applyState.setCaddyPending(true);
+                        throw new IllegalStateException(caddyError + "; primjena Caddyfilea se ponavlja automatski");
+                    }
+                    applyState.replaceDomainOwners(ChangeChecks.routeOwners(removal.routable()));
+                    return "";
+                });
+
+                // podaci: mv, nikad brisanje
+                boolean moved = afterCommit(job, "Premještanje _data u " + target, remaining,
+                        data + " (nije premješten u " + target + ")", () -> {
+                            touch(ex, marker);
+                            ExecResult m = ex.exec(moveData(data, backupsDir, target), MOVE_TIMEOUT);
+                            if (!m.ok()) {
+                                throw new IllegalStateException("_data nije premješten i ostaje u " + data + ": "
+                                        + output(m));
+                            }
+                            return m.stdout().strip();
+                        });
+                if (moved) {
+                    afterCommit(job, "Uklanjanje datoteka servisa (compose.yml, app.yml, .env)", remaining,
+                            svcDir + "/{compose.yml,app.yml,.env}", () -> {
+                                removeServiceFiles(ex, svcDir);
+                                return "";
+                            });
+                }
+
+                // backup servisa na nodeu (vlastita veza)
+                afterCommit(job, "Uklanjanje skripte backupa, retka crontaba i restic lozinke s noda", remaining,
+                        "skripta backupa, redak crontaba i restic lozinka servisa na nodeu " + spec.node(), () -> {
+                            installer.uninstallService(spec.node(), svc);
+                            return "snimke u " + backupsDir + " ostaju";
+                        });
+
+                if (remaining.isEmpty()) {
+                    job.log("Servis " + svc + " obrisan. Završna snimka " + ts + " čuva se do " + keepUntil
+                            + "; podaci su u " + target + ".");
+                } else {
+                    job.log("Servis " + svc + " je obrisan iz gita, ali nije sve počišćeno. Ostalo je: "
+                            + String.join("; ", remaining) + ". Završna snimka " + ts + " čuva se do " + keepUntil
+                            + ".");
+                }
             } catch (RuntimeException e) {
                 if (!stopped) {
                     job.log("Brisanje prekinuto prije zaustavljanja servisa: ništa nije obrisano.");
@@ -296,9 +332,14 @@ public class ServiceRemoval {
                 throw e;
             } finally {
                 if (markerWritten) {
-                    ExecResult r = ex.exec("rm -f -- " + quote(marker), SHORT_TIMEOUT);
-                    if (!r.ok()) {
-                        job.log("Oznaka " + marker + " nije obrisana: " + output(r));
+                    try {
+                        ExecResult r = ex.exec("rm -f -- " + quote(marker), SHORT_TIMEOUT);
+                        if (!r.ok()) {
+                            job.log("Oznaka " + marker + " nije obrisana: " + output(r));
+                        }
+                    } catch (RuntimeException e) {
+                        // zastarjelu oznaku (starija od 12 h) skripta backupa ionako zanemaruje
+                        job.log("Oznaka " + marker + " nije obrisana: " + message(e));
                     }
                 }
             }
@@ -310,14 +351,17 @@ public class ServiceRemoval {
      * (rename između njih ne radi i {@code mv} bi kopirao). Stvara {@code /backups/<svc>}.
      */
     static String sameFilesystem(String data, String backupsDir) {
-        return "mkdir -p -- " + quote(backupsDir) + " && if [ -e " + quote(data) + " ] && [ \"$(stat -c %d -- "
+        return "if [ -L " + quote(data) + " ]; then echo SYMLINK; exit " + SYMLINK_EXIT + "; fi; "
+                + "mkdir -p -- " + quote(backupsDir) + " && if [ -e " + quote(data) + " ] && [ \"$(stat -c %d -- "
                 + quote(data) + ")\" != \"$(stat -c %d -- " + quote(backupsDir) + ")\" ]; then echo DIFFERENT_FS;"
                 + " exit " + DIFFERENT_FS_EXIT + "; fi";
     }
 
     /** {@code mv -T}, uz ponovnu provjeru uređaja; nepostojeći {@code _data} nije greška, postojeći cilj jest. */
     static String moveData(String data, String backupsDir, String target) {
-        return "if [ ! -e " + quote(data) + " ]; then echo 'nema _data'; exit 0; fi; "
+        return "if [ -L " + quote(data) + " ]; then echo '_data je simbolička poveznica' >&2; exit " + SYMLINK_EXIT
+                + "; fi; "
+                + "if [ ! -e " + quote(data) + " ]; then echo 'nema _data'; exit 0; fi; "
                 + "if [ -e " + quote(target) + " ]; then echo 'cilj već postoji: " + target + "' >&2; exit 4; fi; "
                 + "if [ \"$(stat -c %d -- " + quote(data) + ")\" != \"$(stat -c %d -- " + quote(backupsDir) + ")\" ];"
                 + " then echo 'različiti datotečni sustavi' >&2; exit " + DIFFERENT_FS_EXIT + "; fi; "
@@ -325,12 +369,36 @@ public class ServiceRemoval {
     }
 
     /** Samo datoteke koje je zapisao spaas (konfiguracija je u gitu i u završnoj snimci); prazan direktorij nestaje. */
-    private static void removeServiceFiles(NodeExecutor ex, Job job, String svcDir) {
+    private static void removeServiceFiles(NodeExecutor ex, String svcDir) {
         ExecResult r = ex.exec("rm -f -- " + quote(svcDir + "/compose.yml") + " " + quote(svcDir + "/app.yml") + " "
                 + quote(svcDir + "/.env") + " && { rmdir -- " + quote(svcDir) + " 2>/dev/null || true; }", SHORT_TIMEOUT);
         if (!r.ok()) {
-            job.log("Datoteke servisa u " + svcDir + " nisu uklonjene: " + output(r));
+            throw new IllegalStateException("Datoteke servisa u " + svcDir + " nisu uklonjene: " + output(r));
         }
+    }
+
+    /**
+     * Korak nakon commita u vlastitom koraku posla: iznimka (i prekinuta SSH veza) ne prekida ostale korake, nego
+     * dodaje {@code leftover} u popis onoga što ostaje za ručno. Vraća je li korak uspio.
+     */
+    private static boolean afterCommit(Job job, String name, List<String> remaining, String leftover,
+            Supplier<String> body) {
+        JobStep s = job.step(name);
+        try {
+            s.ok(body.get());
+            return true;
+        } catch (RuntimeException e) {
+            s.fail(message(e));
+            remaining.add(leftover);
+            return false;
+        }
+    }
+
+    /** Restic repozitorij servisa pod trenutnim ciljem ili null bez offsite cilja. */
+    private static String repository(ClusterConfig c, String svc) {
+        ClusterConfig.BackupTarget t = c.backup();
+        return t == null || t.url() == null || t.url().isBlank() ? null
+                : t.url().replaceAll("/+$", "") + "/spaas/" + svc;
     }
 
     private Removal commitRemoval(String svc, String ts, LocalDate keepUntil, String user) {

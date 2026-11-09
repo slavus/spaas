@@ -37,12 +37,14 @@ public final class BackupScript {
 
     /**
      * Završna snimka (brisanje servisa): {@code SPAAS_KEEP_UNTIL=<YYYYMMDD>} zapisuje datum u {@code <snimka>/.keep-until}
-     * (prije manifesta, pa je datoteka u manifestu) i dodaje resticovu oznaku {@value #KEEP_TAG_PREFIX}{@code <datum>}.
-     * Lokalna retencija snimku s oznakom koja još vrijedi (datum je danas ili kasnije, UTC) ne broji i ne briše, a
-     * {@link ResticMaintenance} je čuva oznakom {@code --keep-tag}. Nakon tog datuma vrijede uobičajena pravila.
+     * (prije manifesta, pa je datoteka u manifestu) i dodaje resticove oznake {@value #FINAL_TAG} i
+     * {@value #KEEP_TAG_PREFIX}{@code <datum>}. Lokalna retencija snimku s oznakom koja još vrijedi (datum je danas ili
+     * kasnije, UTC) ne broji i ne briše. {@link ResticMaintenance} čuva snimke s {@value #FINAL_TAG}
+     * ({@code --keep-tag}) i skida tu oznaku kad datum prođe. Nakon tog datuma vrijede uobičajena pravila.
      */
     public static final String KEEP_UNTIL_FILE = ".keep-until";
     public static final String KEEP_TAG_PREFIX = "keep-until-";
+    public static final String FINAL_TAG = "spaas-final";
     /** Koliko se dana čuva završna snimka obrisanog servisa. */
     public static final int FINAL_KEEP_DAYS = 30;
 

@@ -209,7 +209,7 @@ class BackupScriptTest {
         int dump = s.indexOf("pg_dump -Fc", fn);
         int manifest = s.indexOf("sha256sum", fn);
         int prune = s.indexOf("KEEP_LOCAL ))", fn);
-        int restic = s.indexOf("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag \"keep-until-$KEEP_UNTIL\"}"
+        int restic = s.indexOf("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag spaas-final --tag \"keep-until-$KEEP_UNTIL\"}"
                 + " --host \"$NODE\" --retry-lock 30m\n", fn);
         int fnEnd = s.indexOf("\n}\n", fn);
         assertTrue(fn > 0 && fn < dump && dump < manifest && manifest < prune && prune < restic && restic < fnEnd, s);
@@ -339,7 +339,8 @@ class BackupScriptTest {
         JsonNode files = JSON.readTree(snap.resolve("manifest.json").toFile()).get("files");
         assertEquals(sha256("29991230\n"), files.get(".keep-until").asText(), files.toString());
         String calls = Files.readString(log);
-        assertTrue(calls.contains("restic backup " + snap + " --tag web --tag keep-until-29991230 --host n1"), calls);
+        assertTrue(calls.contains("restic backup " + snap + " --tag web --tag spaas-final --tag keep-until-29991230"
+                + " --host n1"), calls);
         assertEquals("ok", last().get("status").asText());
 
         // sljedeći redovni backup (bez oznake) i dalje čuva obje završne snimke; snimka je po sekundi
@@ -400,8 +401,7 @@ class BackupScriptTest {
         assertTrue(RestoreSteps.prepareRestic(repo, "web", "/backups/web/x", "/backups/web/.restore-x")
                 .contains("restic" + option + " restore "));
         assertTrue(ResticMaintenance.command(ResticMaintenance.Kind.CHECK, "/dev/shm/d",
-                new ResticMaintenance.Svc("web", repo, new byte[0], null), java.time.LocalDate.of(2026, 11, 9))
-                .contains("restic" + option + " -r "));
+                new ResticMaintenance.Svc("web", repo, new byte[0], null)).contains("restic" + option + " -r "));
         assertTrue(BackupStatusService.snapshotsCommand(repo, "web").contains("restic" + option + " snapshots "));
         // ne-sftp cilj nema opciju
         assertEquals("", SftpTarget.resticOption("s3:https://s3.example.hr/b/spaas/web"));

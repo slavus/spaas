@@ -323,6 +323,13 @@ class ServiceResourceTest {
     }
 
     @Test
+    void deletedServicesListAndPurgeOfUnknownIs404() {
+        api().get("/api/backups/deleted").then().statusCode(200).body("service", not(hasItem("del-app")));
+        api().contentType(ContentType.JSON).body("{\"confirmName\":\"nema-ga\"}")
+                .post("/api/backups/deleted/nema-ga/purge").then().statusCode(404);
+    }
+
+    @Test
     void releaseRemovesUnmanagedServiceFromGit() throws Exception {
         git.commit(Map.of("services/preuzet-rel/app.yml", """
                 name: preuzet-rel

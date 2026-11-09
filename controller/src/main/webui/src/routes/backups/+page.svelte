@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import { api, describe, type BackupSummary, type BackupTarget, type ServiceSummary } from '#lib/api.ts';
 	import { DEFAULT_KEEP, effectiveKeep, effectiveMode } from '#lib/backup/backup.ts';
+	import DeletedServices from '#lib/backup/DeletedServices.svelte';
 	import { when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -164,6 +165,8 @@
 			{/if}
 			{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
 		</Panel>
+
+		<DeletedServices />
 
 		<Panel legend={t('backupi.strategije')} sub={t('backup.strategijeOpis')}>
 			<table class="tight strat">

@@ -40,6 +40,7 @@ class ResticMaintenanceTest {
     static final String ADMIN_SECRET = "admin-tajna-xyz-987";
     static final String ALFA_PASSWORD = "alfa-restic-lozinka-123";
     static final String BETA_PASSWORD = "beta-restic-lozinka-456";
+    static final String STARI_PASSWORD = "stari-restic-lozinka-789";
     static final String TMP_NAME = "spaas-restic.ab12cd34ef56ab12cd34ef56ab12cd34";
     static final String TMP = "/dev/shm/" + TMP_NAME;
     static final Instant NOW = Instant.parse("2026-11-15T04:00:00Z");
@@ -91,6 +92,8 @@ class ResticMaintenanceTest {
         writeBytes(dir, RepoPaths.resticPassword("alfa"), crypto.encrypt(utf8(ALFA_PASSWORD), rcpt));
         writeBytes(dir, RepoPaths.resticPassword("beta"), crypto.encrypt(utf8(BETA_PASSWORD), rcpt));
         writeBytes(dir, RepoPaths.resticPassword("legacy"), crypto.encrypt(utf8("legacy-lozinka"), rcpt));
+        // obrisani servis: lozinka ostaje u gitu dok se backup trajno ne obriše
+        writeBytes(dir, RepoPaths.resticPassword("stari"), crypto.encrypt(utf8(STARI_PASSWORD), rcpt));
         writeBytes(dir, RepoPaths.backupAdmin(), crypto.encrypt(new EnvFile(List.of())
                 .with("AWS_ACCESS_KEY_ID", ADMIN_KEY).with("AWS_SECRET_ACCESS_KEY", ADMIN_SECRET).serialize(), rcpt));
         try (Git g = Git.open(dir.toFile())) {
@@ -158,8 +161,9 @@ class ResticMaintenanceTest {
         return edge.commands().stream().filter(c -> c.contains(" restic ")).toList();
     }
 
+    /** Glavna naredba održavanja servisa (check ili forget; prije forgeta idu popis i skidanje oznake završne snimke). */
     private String commandFor(String svc) {
-        return resticCommands().stream().filter(c -> c.contains("/spaas/" + svc + " ")).findFirst()
+        return resticCommands().stream().filter(c -> c.contains("/spaas/" + svc + " ")).reduce((a, b) -> b)
                 .orElseThrow(() -> new AssertionError("nema naredbe za " + svc + ": " + edge.commands()));
     }
 
@@ -168,7 +172,7 @@ class ResticMaintenanceTest {
         List<String> all = new ArrayList<>(edge.commands());
         all.addAll(worker.commands());
         for (String c : all) {
-            for (String s : List.of(ADMIN_KEY, ADMIN_SECRET, ALFA_PASSWORD, BETA_PASSWORD)) {
+            for (String s : List.of(ADMIN_KEY, ADMIN_SECRET, ALFA_PASSWORD, BETA_PASSWORD, STARI_PASSWORD)) {
                 assertFalse(c.contains(s), "tajna u naredbi: " + c);
             }
         }
@@ -240,21 +244,63 @@ class ResticMaintenanceTest {
     }
 
     /**
-     * Završna snimka obrisanog servisa ima oznaku {@code keep-until-<datum>} (najviše 30 dana unaprijed): forget je čuva
-     * dok oznaka vrijedi (danas uključivo), a nakon toga vrijede uobičajena pravila.
+     * Završna snimka ima oznake {@code spaas-final} i {@code keep-until-<datum>}: forget čuva {@code spaas-final}, a
+     * prije forgeta se oznaka {@code spaas-final} skida sa snimki čiji je datum prošao, pa one idu pod uobičajena
+     * pravila.
      */
     @Test
     void finalSnapshotKeptByResticUntilKeepUntil() {
-        maintenance.run(Kind.PRUNE, null);
+        edge.when(c -> c.contains("/spaas/alfa ") && c.contains(" snapshots --tag spaas-final --json"),
+                () -> new ExecResult(0, """
+                        [{"id":"aaa","tags":["alfa","spaas-final","keep-until-20261114"]},
+                         {"id":"bbb","tags":["alfa","spaas-final","keep-until-20261115"]},
+                         {"id":"ccc","tags":["alfa","spaas-final","keep-until-20261130"]}]
+                        """, ""));
 
-        String c = commandFor("alfa"); // sada je 2026-11-15
-        List<String> tags = java.util.Arrays.stream(c.split(" --keep-tag ")).skip(1)
-                .map(s -> s.split(" ")[0]).toList();
-        assertEquals(31, tags.size(), c);
-        assertEquals("keep-until-20261115", tags.get(0), c);
-        assertEquals("keep-until-20261215", tags.get(30), c);
-        assertFalse(c.contains("keep-until-20261114"), c);
-        assertFalse(c.contains("keep-until-20261216"), c);
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.PRUNE, null)); // sada je 2026-11-15
+
+        List<String> alfa = resticCommands().stream().filter(c -> c.contains("/spaas/alfa ")).toList();
+        List<String> tagged = alfa.stream().filter(c -> c.contains(" tag ")).toList();
+        assertEquals(1, tagged.size(), alfa.toString());
+        assertTrue(tagged.get(0).endsWith(" tag --tag spaas-final,keep-until-20261114 --remove spaas-final"),
+                tagged.get(0));
+        String forget = commandFor("alfa");
+        assertTrue(alfa.indexOf(tagged.get(0)) < alfa.indexOf(forget), alfa.toString());
+        assertTrue(forget.contains(" --keep-tag spaas-final --prune"), forget);
+        assertFalse(forget.contains("keep-until"), forget);
+        assertNoSecretsInCommands();
+    }
+
+    /** Repozitorij obrisanog servisa održava se do isteka čuvanja završne snimke, a zatim čeka trajno brisanje. */
+    @Test
+    void deletedServiceRepositoryMaintainedUntilKeepUntil() throws Exception {
+        DeletedServices deleted = new DeletedServices(ds);
+        deleted.record(new DeletedServices.Entry("stari", "n2", "s3:https://s3.example/bucket/spaas/stari",
+                "2026-11-01T10:00:00Z", java.time.LocalDate.of(2026, 11, 15), "2026-11-01T10:05:00Z"));
+
+        assertEquals(Map.of("alfa", true, "beta", true, "stari", true), maintenance.run(Kind.CHECK, null));
+        assertTrue(commandFor("stari").contains(" -r s3:https://s3.example/bucket/spaas/stari "), commandFor("stari"));
+        assertTrue(edge.writes().stream().anyMatch(w -> w.path().equals(TMP + "/pass")
+                && new String(w.content(), StandardCharsets.UTF_8).equals(STARI_PASSWORD)));
+
+        edge = edgeExecutor();
+        maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(1)));
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.CHECK, null));
+        assertTrue(resticCommands().stream().noneMatch(c -> c.contains("/spaas/stari ")), resticCommands().toString());
+    }
+
+    @Test
+    void forgetAllRemovesEverySnapshotOfDeletedService() {
+        edge.when(c -> c.contains("/spaas/stari ") && c.endsWith(" snapshots --json"),
+                () -> new ExecResult(0, "[{\"id\":\"aaa111\",\"tags\":[\"stari\"]},{\"id\":\"bbb222\",\"tags\":"
+                        + "[\"stari\",\"spaas-final\"]}]", ""));
+
+        int n = maintenance.forgetAll("stari", "s3:https://s3.example/bucket/spaas/stari", null);
+
+        assertEquals(2, n);
+        assertTrue(commandFor("stari").endsWith(" forget --prune aaa111 bbb222"), commandFor("stari"));
+        assertNoSecretsInCommands();
+        assertTempDirRemovedLast();
     }
 
     @Test

@@ -11,11 +11,15 @@
 	 */
 	interface Props {
 		service: string;
+		/** node servisa: bez offsite cilja završni backup postoji samo tamo */
+		node: string;
 	}
 
-	let { service }: Props = $props();
+	let { service, node }: Props = $props();
 
 	let open = $state(false);
+	/** false: offsite cilj nije postavljen; null: još nepoznato */
+	let offsite = $state<boolean | null>(null);
 	let confirmName = $state('');
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -26,6 +30,11 @@
 		confirmName = '';
 		error = null;
 		open = true;
+		offsite = null;
+		api.backupTarget().then(
+			(target) => (offsite = !!target?.url),
+			() => (offsite = null)
+		);
 	}
 
 	function close() {
@@ -77,6 +86,9 @@
 					<li>{t('servisBrisanje.korakGit', { ime: service })}</li>
 					<li>{t('servisBrisanje.korakPodaci', { ime: service })}</li>
 				</ul>
+				{#if offsite === false}
+					<div class="note warn local">{t('servisBrisanje.samoNaNodeu', { node })}</div>
+				{/if}
 				<label class="confirm" for="del-confirm">{t('servisBrisanje.upisi')} <b>{service}</b> {t('servisBrisanje.zaPotvrdu')}</label>
 				<input
 					id="del-confirm"
@@ -157,6 +169,11 @@
 	.steps {
 		font-size: 12.5px;
 		margin: 0 0 14px 18px;
+	}
+
+	.local {
+		font-size: 12.5px;
+		margin-bottom: 12px;
 	}
 
 	.confirm {

@@ -232,7 +232,7 @@
 		{#if saveError instanceof ConflictError && !saveError.busy}
 			<div><Btn onclick={reloadAfterConflict}>{t('servis.ucitajNovo')}</Btn></div>
 		{/if}
-		<ServiceDelete {service} />
+		<ServiceDelete {service} node={detail.spec.node} />
 	</div>
 </div>
 

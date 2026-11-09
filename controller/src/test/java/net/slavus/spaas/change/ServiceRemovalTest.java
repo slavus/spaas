@@ -7,14 +7,23 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.backup.BackupInstallErrors;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.backup.DeletedServices;
+import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.PushRejectedException;
+import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ServiceDeployer;
@@ -81,6 +90,8 @@ class ServiceRemovalTest {
     volatile boolean finalFails;
     volatile boolean finalUnmarked;
     volatile int sameFsExit;
+    volatile boolean downFails;
+    volatile boolean moveThrows;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -107,6 +118,10 @@ class ServiceRemovalTest {
                 "cluster/recipients.txt", "# primatelji\n\n" + age.recipient() + "\n"));
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
         edge = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when(c -> downFails && c.equals(CMD + " down"), () -> new ExecResult(1, "", "down pukao"))
+                .when(c -> moveThrows && c.contains("mv -T"), () -> {
+                    throw new IllegalStateException("SSH veza prekinuta");
+                })
                 .when("ps --format json", new ExecResult(0, PS, ""))
                 .when(c -> c.contains("stat -c %d"), () -> new ExecResult(sameFsExit,
                         sameFsExit == 0 ? "" : "DIFFERENT_FS", ""))
@@ -140,11 +155,35 @@ class ServiceRemovalTest {
         BackupStatusService status = new BackupStatusService(store, executors, ds, new BackupInstallErrors(ds), jobs);
         BackupInstaller installer = new BackupInstaller(store, executors, crypto, age::identity,
                 new BackupInstallErrors(ds));
-        return new ServiceRemoval(store, executors, jobs, status, installer, applyState, busy, nodeOps,
+        return new ServiceRemoval(git(), executors, jobs, status, installer, applyState, busy, nodeOps,
                 new Audit() {
                     @Override
                     public void record(String user, String action, String object) {}
-                }, new CaddyApplier(), () -> NOW);
+                }, new CaddyApplier(), new DeletedServices(ds), () -> NOW);
+    }
+
+    final AtomicBoolean pushFails = new AtomicBoolean();
+
+    /** Radna kopija testa; push se po potrebi odbija (remote ga ne prima). */
+    private GitStore git() {
+        return new GitStore() {
+            public String head() { return store.head(); }
+            public Optional<byte[]> read(String path) { return store.read(path); }
+            public List<String> list(String dir) { return store.list(dir); }
+            public String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
+                return store.commit(writes, deletes, message, author);
+            }
+            public void push() throws PushRejectedException {
+                if (pushFails.get()) throw new PushRejectedException("remote odbio push");
+                store.push();
+            }
+            public SyncResult fetchAndFastForward() { return store.fetchAndFastForward(); }
+            public SyncResult resetToRemote() { return store.resetToRemote(); }
+            public List<String> drainRemoteChanges() { return store.drainRemoteChanges(); }
+            public void resetHard(String commit) { store.resetHard(commit); }
+            public List<CommitInfo> log(int limit, String pathPrefix) { return store.log(limit, pathPrefix); }
+            public String diff(String commit) { return store.diff(commit); }
+        };
     }
 
     /** Usklađeni servis s domenom (spremanje s primjenom: ruta, vlasnik domene i restic lozinka u gitu). */
@@ -282,6 +321,91 @@ class ServiceRemovalTest {
         assertTrue(job.snapshot().log().contains("čuva se do 2026-12-09"), job.snapshot().log());
         assertTrue(busy.reason("n8n").isEmpty());
         assertTrue(nodeOps.busy("edge").isEmpty());
+    }
+
+    @Test
+    void deleteRecordsDeletedServiceForRetention() {
+        createN8n();
+
+        assertEquals(Job.OK, runDelete().status());
+
+        DeletedServices.Entry e = new DeletedServices(ds).get("n8n").orElseThrow();
+        assertEquals("edge", e.node());
+        assertEquals("2026-11-09T10:05:00Z", e.finalTs());
+        assertEquals(LocalDate.of(2026, 12, 9), e.keepUntil());
+        assertNull(e.repository(), "bez offsite cilja nema repozitorija");
+    }
+
+    @Test
+    void downFailureRestartsServiceAndKeepsGit() {
+        createN8n();
+        String head = store.head();
+        downFails = true;
+
+        Job job = runDelete();
+
+        assertEquals(Job.FAILED, job.status());
+        List<String> commands = edge.commands();
+        int down = indexOf(commands, CMD + " down");
+        int up = indexOf(commands, CMD + " up -d");
+        assertTrue(down >= 0 && up > down, commands.toString());
+        assertEquals(head, remote().head());
+        assertTrue(remote().read("services/n8n/app.yml").isPresent());
+        assertFalse(has(commands, "mv -T"), commands.toString());
+        assertTrue(new DeletedServices(ds).get("n8n").isEmpty());
+    }
+
+    @Test
+    void pushFailureRestartsServiceAndKeepsHead() {
+        createN8n();
+        String head = store.head();
+        pushFails.set(true);
+
+        Job job = runDelete();
+
+        assertEquals(Job.FAILED, job.status());
+        List<String> commands = edge.commands();
+        assertTrue(indexOf(commands, CMD + " up -d") > indexOf(commands, CMD + " down"), commands.toString());
+        assertEquals(head, remote().head());
+        assertEquals(head, store.head(), "lokalni commit je poništen");
+        assertTrue(store.read("services/n8n/app.yml").isPresent());
+        assertFalse(has(commands, "caddy reload"), commands.toString());
+        assertFalse(has(commands, "mv -T"), commands.toString());
+        assertEquals(Map.of("n8n.test.local", "n8n"), applyState.domainOwners());
+    }
+
+    @Test
+    void dataSymlinkIsRefused() {
+        createN8n();
+        String head = store.head();
+        sameFsExit = 5;
+
+        Job job = runDelete();
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().log().contains("simbolička poveznica"), job.snapshot().log());
+        assertFalse(has(edge.commands(), FINAL), edge.commands().toString());
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void stepAfterCommitFailingDoesNotSkipTheRest() {
+        createN8n();
+        moveThrows = true; // npr. SSH veza pukne usred premještanja
+
+        Job job = runDelete();
+
+        assertEquals(Job.FAILED, job.status());
+        List<String> commands = edge.commands();
+        // uklanjanje backupa s noda se ipak izvodi
+        assertTrue(commands.stream().anyMatch(c -> c.startsWith("rm -rf -- /etc/spaas/backup/n8n.sh")),
+                commands.toString());
+        // spaasove datoteke ostaju uz nepremješten _data
+        assertFalse(has(commands, "rm -f -- /services/n8n/compose.yml"), commands.toString());
+        assertTrue(remote().read("services/n8n/app.yml").isEmpty(), "commit je prošao");
+        String log = job.snapshot().log();
+        assertTrue(log.contains("Ostalo je:") && log.contains("/services/n8n/_data"), log);
+        assertTrue(new DeletedServices(ds).get("n8n").isPresent());
     }
 
     @Test

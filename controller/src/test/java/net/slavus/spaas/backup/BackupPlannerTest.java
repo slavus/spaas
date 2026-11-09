@@ -326,7 +326,7 @@ class BackupPlannerTest {
         assertEquals(p.steps(), p.stepsByMode().get("online"));
         String offsite = ofKind(p, "offsite").getFirst().shell();
         assertTrue(offsite.contains("RESTIC_REPOSITORY=s3:https://s3.example.hr/bucket/spaas/web"), offsite);
-        assertTrue(offsite.contains("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag \"keep-until-$KEEP_UNTIL\"} --host \"$NODE\""), offsite);
+        assertTrue(offsite.contains("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag spaas-final --tag \"keep-until-$KEEP_UNTIL\"} --host \"$NODE\""), offsite);
         assertFalse(ofKind(plan("online"), "offsite").getFirst().shell().contains("restic backup"));
     }
 }

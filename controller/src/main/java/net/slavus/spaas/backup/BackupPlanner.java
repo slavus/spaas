@@ -38,7 +38,8 @@ public final class BackupPlanner {
 
     private static final String DATA_PREFIX = "./_data/";
     /** Bez {@code SPAAS_KEEP_UNTIL} se proširuje u ništa (KEEP_UNTIL je provjeren: samo znamenke). */
-    static final String KEEP_TAG = "${KEEP_UNTIL:+--tag \"" + BackupScript.KEEP_TAG_PREFIX + "$KEEP_UNTIL\"}";
+    static final String KEEP_TAG = "${KEEP_UNTIL:+--tag " + BackupScript.FINAL_TAG + " --tag \""
+            + BackupScript.KEEP_TAG_PREFIX + "$KEEP_UNTIL\"}";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private BackupPlanner() {}

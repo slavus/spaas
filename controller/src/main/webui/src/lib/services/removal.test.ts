@@ -33,7 +33,7 @@ afterEach(() => {
 describe('ServiceDelete', () => {
 	it('briše tek nakon upisa točnog imena i vodi na stranicu posla', async () => {
 		const calls = stub((method) => (method === 'DELETE' ? json({ jobId: 'j1' }) : undefined));
-		render(ServiceDelete, { service: 'app' });
+		render(ServiceDelete, { service: 'app', node: 'n1' });
 
 		expect(screen.getByText(t('servisBrisanje.opis'))).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: t('servisBrisanje.obrisi') }));
@@ -54,11 +54,30 @@ describe('ServiceDelete', () => {
 		expect(del?.body).toEqual({ confirmName: 'app' });
 	});
 
+	it('bez offsite cilja kaže da je završni backup samo na nodeu', async () => {
+		stub((method, url) => (url === '/api/backup/target' ? new Response(null, { status: 204 }) : undefined));
+		render(ServiceDelete, { service: 'app', node: 'n1' });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisBrisanje.obrisi') }));
+
+		expect(await screen.findByText(t('servisBrisanje.samoNaNodeu', { node: 'n1' }))).toBeInTheDocument();
+	});
+
+	it('s offsite ciljem nema upozorenja', async () => {
+		const calls = stub((method, url) =>
+			url === '/api/backup/target' ? json({ url: 's3:https://s3.example/b' }) : undefined
+		);
+		render(ServiceDelete, { service: 'app', node: 'n1' });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisBrisanje.obrisi') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/backup/target')).toBe(true));
+
+		expect(screen.queryByText(t('servisBrisanje.samoNaNodeu', { node: 'n1' }))).toBeNull();
+	});
+
 	it('greška (npr. zauzet node) ostaje u dijalogu', async () => {
 		stub((method) =>
 			method === 'DELETE' ? json({ error: 'Na nodeu n1 radi: vraćanje backupa', code: 'NODE_BUSY' }, 409) : undefined
 		);
-		render(ServiceDelete, { service: 'app' });
+		render(ServiceDelete, { service: 'app', node: 'n1' });
 		await fireEvent.click(screen.getByRole('button', { name: t('servisBrisanje.obrisi') }));
 		await fireEvent.input(screen.getByLabelText(t('servisBrisanje.potvrdaPolje')), { target: { value: 'app' } });
 		await fireEvent.click(screen.getByRole('button', { name: t('servisBrisanje.potvrdi') }));

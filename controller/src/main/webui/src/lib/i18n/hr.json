@@ -1124,6 +1124,28 @@
 		"zaPotvrdu": "za potvrdu.",
 		"potvrdaPolje": "Ime servisa za potvrdu brisanja",
 		"potvrdi": "Obriši",
+		"pokrecem": "Pokrećem…",
+		"samoNaNodeu": "Offsite cilj backupa nije postavljen: završni backup bit će samo na nodeu {node} (u /backups). Ako se node izgubi, izgubljen je i on."
+	},
+	"obrisani": {
+		"naslov": "obrisani servisi",
+		"podnaslov": "završna snimka se čuva 30 dana",
+		"servis": "Servis",
+		"node": "Node",
+		"zavrsna": "Završna snimka",
+		"stanje": "Stanje",
+		"samoLokalno": "samo lokalno",
+		"cuvaSeDo": "čuva se do {datum}",
+		"spremno": "spremno za trajno brisanje",
+		"trajnoObrisi": "Trajno obriši",
+		"dijalog": "Trajno obriši backup servisa {ime}",
+		"opis": "Brišu se sve snimke servisa {ime} iz offsite repozitorija i iz /backups na nodeu te restic lozinka iz gita. Premješteni podaci (final-*-data) ostaju, osim ako ih izričito uključiš.",
+		"upisi": "Upiši {ime} za potvrdu.",
+		"potvrdaPolje": "Ime servisa za potvrdu trajnog brisanja",
+		"iPodaci": "obriši i premještene podatke /backups/{ime}/final-*-data",
+		"upisiPodaci": "Za brisanje podataka upiši {ime} još jednom.",
+		"potvrdaPodaci": "Ime servisa za potvrdu brisanja podataka",
+		"potvrdi": "Obriši zauvijek",
 		"pokrecem": "Pokrećem…"
 	},
 	"servisOtpustanje": {
