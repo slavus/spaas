@@ -414,15 +414,28 @@ class AdoptE2EIT {
         Job.Snapshot rolly = awaitJob(conversion.start(ROLLY_SVC, "rolly.test.local", "web", 81, "e2e"));
         assertEquals(Job.ROLLED_BACK, rolly.status(), rolly.log());
         assertEquals("200", httpOnNode(8083));
-        // izvorni anonimni volumen nije obrisan i podaci su u njemu netaknuti (povratak ne radi down ni down -v)
-        assertEquals("sacuvano\n", onNode("docker run --rm -v " + anonVolume + ":/v alpine:3.20 cat /v/keep"),
-                "podaci anonimnog volumena");
+        // vraćeni izvorni kontejner stvarno montira izvorni anonimni volumen i vidi njegove podatke (kroz sam
+        // kontejner, ne preko imena volumena)
+        assertRollyKeepsAnonymousVolume(anonVolume);
+        // ručni compose up -d nakon povratka (učitava compose.override.yml) i dalje ga vidi
+        onNode("cd " + BASE + "/rolly && docker compose up -d --force-recreate --wait");
+        assertRollyKeepsAnonymousVolume(anonVolume);
+        assertEquals("200", httpOnNode(8083));
         assertFalse(onNode("docker network ls --format '{{.Name}}'").lines().anyMatch("rolly_internal"::equals),
                 "mreža rolly_internal nije uklonjena");
         // kopija koju je napravio ovaj pokušaj premještena je u <bkp>/stale-<dir> (a ne obrisana)
         String copyDir = move(rp, "vol:rolly_named").substring(move(rp, "vol:rolly_named").indexOf("_data/") + 6);
         assertTrue(onNode("ls -d /backups/adopt/rolly/*/stale-" + copyDir).contains("/stale-" + copyDir), rolly.log());
         assertEquals(onNode("cat " + BASE + "/rolly/compose.yml"), ROLLY_COMPOSE, "izvorni compose nije vraćen");
+        // nikakvih zaostalih direktorija u _data: ponovni pokušaj zadržava imena (nema web-2)
+        assertEquals("", onNode("ls -A " + BASE + "/rolly/_data 2>/dev/null; true").strip(), rolly.log());
+    }
+
+    private static void assertRollyKeepsAnonymousVolume(String anonVolume) throws Exception {
+        assertEquals(anonVolume, onNode("docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/anon\"}}{{.Name}}"
+                + "{{end}}{{end}}' rolly-web-1").strip(), "kontejner ne montira izvorni anonimni volumen");
+        assertEquals("sacuvano\n", onNode("docker run --rm --volumes-from rolly-web-1 alpine:3.20 cat /anon/keep"),
+                "kontejner ne vidi podatke anonimnog volumena");
     }
 
     private static String move(ConversionPlan p, String prefix) {

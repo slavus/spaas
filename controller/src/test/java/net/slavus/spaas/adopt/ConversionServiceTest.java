@@ -751,7 +751,7 @@ class ConversionServiceTest {
         store.fetchAndFastForward();
         node.when(c -> c.equals(DEMO_ORIGINAL + " config --no-interpolate"), () -> new ExecResult(0, DEMO_MERGED, ""));
         // postojeći sadržaj _data: web-2 je zauzet korisnikovim direktorijem
-        node.when(c -> c.startsWith("ls -A /services/demo/_data 2>/dev/null"),
+        node.when(c -> c.startsWith("cd /services/demo/_data 2>/dev/null && for f in"),
                 () -> new ExecResult(0, "db\nhtml\nweb-2\n", ""));
         node.when(c -> c.contains("[ -f "), () -> new ExecResult(0, "/services/demo/nginx.conf\n", ""));
         node.when(c -> c.startsWith("tar -tzf "), () -> new ExecResult(0, "./\n./docker-compose.yml\n./.env\n"
@@ -852,6 +852,104 @@ class ConversionServiceTest {
         assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/db"), cmds.toString());
         assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/html"), cmds.toString());
         assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/web-2"), cmds.toString());
+    }
+
+    static final String ANON = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /** Original u /services/demo ima kontejner s anonimnim volumenom (i imenovanim, koji se ne bilježi). */
+    private void demoWithAnonymousVolume() throws Exception {
+        inPlaceDemo();
+        node.when(c -> c.equals(DEMO_ORIGINAL + " ps -a -q"), () -> new ExecResult(0, "aaa\n", ""));
+        node.when(c -> c.contains("com.docker.compose.service"),
+                () -> new ExecResult(0, "db " + ANON + "=/var/lib/postgresql/data demo_cache=/cache\n", ""));
+    }
+
+    @Test
+    void inPlaceRollbackRebindsRecordedAnonymousVolumesThroughOverride() throws Exception {
+        demoWithAnonymousVolume();
+        node.when(c -> c.equals("test -e /services/demo/docker-compose.override.yml"), () -> new ExecResult(1, "", ""));
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        RecordingExecutor.Event recorded = node.writes().stream()
+                .filter(w -> w.path().matches("/backups/adopt/demo/.*/anonymous-volumes")).findFirst().orElseThrow();
+        assertEquals("db\t/var/lib/postgresql/data\t" + ANON + "\n", str(recorded.content()));
+        RecordingExecutor.Event override = node.writes().stream()
+                .filter(w -> w.path().equals("/services/demo/docker-compose.override.yml")).findFirst().orElseThrow();
+        String yaml = str(override.content());
+        assertTrue(yaml.contains("\"spaas_anon_0:/var/lib/postgresql/data\""), yaml);
+        assertTrue(yaml.contains("  spaas_anon_0:\n    external: true\n    name: " + ANON), yaml);
+        assertFalse(yaml.contains("demo_cache"), yaml);
+        int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
+        int up = indexOf(cmds, DEMO_ORIGINAL + " -f /services/demo/docker-compose.override.yml up -d");
+        assertTrue(extract >= 0 && up > extract, cmds.toString());
+        assertTrue(snap.log().contains("napisan /services/demo/docker-compose.override.yml"), snap.log());
+        for (String c : cmds) {
+            assertFalse(c.contains("down") && c.contains(" -v"), "nikad down -v: " + c);
+        }
+    }
+
+    @Test
+    void existingForeignOverrideIsNotTouchedAndSeparateFileIsPassedExplicitly() throws Exception {
+        demoWithAnonymousVolume();
+        node.seed("/services/demo/docker-compose.override.yml", bytes("services: {}\n"));
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().equals("/services/demo/docker-compose.override.yml")));
+        assertTrue(node.writes().stream().anyMatch(w -> w.path().equals("/services/demo/compose.spaas-rollback.yml")));
+        assertTrue(indexOf(node.commands(), DEMO_ORIGINAL + " -f /services/demo/compose.spaas-rollback.yml up -d") >= 0,
+                node.commands().toString());
+        assertTrue(snap.log().contains("već postoji") && snap.log().contains("-f"), snap.log());
+    }
+
+    @Test
+    void abortRestoresRecordedAnonymousVolumesAndCopiesFromBackupFiles() throws Exception {
+        inPlaceDemo();
+        ServiceSpec converting = new ServiceSpec("demo", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/services/demo", "demo",
+                        List.of("docker-compose.yml"), List.of()));
+        remoteCommit(Map.of("services/demo/app.yml", RepoYaml.write(converting)));
+        store.fetchAndFastForward();
+        String dir = "/backups/adopt/demo/20261109T080000";
+        node.when(c -> c.startsWith("ls -1 ") && c.contains("source.tgz"), () -> new ExecResult(0, dir + "/source.tgz\n", ""));
+        node.when(c -> c.startsWith("ls -1 ") && c.contains("anonymous-volumes"),
+                () -> new ExecResult(0, dir + "/anonymous-volumes\n", ""));
+        node.when(c -> c.startsWith("ls -1 ") && c.contains("copied-dirs"), () -> new ExecResult(0, dir + "/copied-dirs\n", ""));
+        node.when(c -> c.equals("test -e /services/demo/docker-compose.override.yml"), () -> new ExecResult(1, "", ""));
+        node.seed(dir + "/anonymous-volumes", bytes("db\t/var/lib/postgresql/data\t" + ANON + "\n"));
+        node.seed(dir + "/copied-dirs", bytes("web\nweb-3\n"));
+
+        ConversionService s = service();
+        Job job = jobs.get(s.abort("demo", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, DEMO_ORIGINAL + " -f /services/demo/docker-compose.override.yml up -d") > 0,
+                cmds.toString());
+        assertTrue(indexOf(cmds, "mv /services/demo/_data/web " + dir + "/stale-web") > 0, cmds.toString());
+        assertTrue(indexOf(cmds, "mv /services/demo/_data/web-3 " + dir + "/stale-web-3") > 0, cmds.toString());
+    }
+
+    @Test
+    void anonVolumesParsingAndOverrideNames() {
+        assertEquals(List.of(new AnonVolumes("db", "/data", ANON)),
+                AnonVolumes.parseInspect("db " + ANON + "=/data named=/x\nweb\n\n"));
+        assertEquals(List.of(new AnonVolumes("db", "/data", ANON)),
+                AnonVolumes.parse(AnonVolumes.serialize(List.of(new AnonVolumes("db", "/data", ANON)))));
+        assertEquals("docker-compose.override.yml", AnonVolumes.autoOverrideName(List.of("docker-compose.yml")));
+        assertEquals("compose.override.yaml", AnonVolumes.autoOverrideName(List.of("compose.yaml", "x.yml")));
+        assertEquals(null, AnonVolumes.autoOverrideName(List.of("stack.yml")));
     }
 
     @Test

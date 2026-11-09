@@ -79,6 +79,10 @@ public class ConversionService {
     static final String POLICIES = "restart-policies";
     /** Izvorni direktorij (bez {@code ./_data}) u sigurnosnoj kopiji usklađivanja na mjestu. */
     static final String SOURCE_ARCHIVE = "source.tgz";
+    /** Anonimni volumeni izvornih kontejnera (vidi {@link AnonVolumes}); čita ih i prekid nakon pada kontrolera. */
+    static final String ANON_VOLUMES = "anonymous-volumes";
+    /** Direktoriji pod {@code _data/} u koje je posao kopirao (jedan po retku). */
+    static final String COPIED_DIRS = "copied-dirs";
     /** Datoteke koje {@link ServiceDeployer} piše u {@code <basePath>/<svc>/}. */
     static final List<String> MANAGED_FILES = List.of("compose.yml", "app.yml", ".env");
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
@@ -200,7 +204,7 @@ public class ConversionService {
             envFileVars = envFileVars(ex, r.stdout().getBytes(StandardCharsets.UTF_8), source + "/.env", notes);
             if (inPlace) {
                 // postojeći sadržaj _data/ (i korisnikovi direktoriji koje compose ne koristi) se ne smije pogoditi
-                ExecResult ls = ex.exec("ls -A " + quote(source + "/_data") + " 2>/dev/null; true", TIMEOUT);
+                ExecResult ls = ex.exec(nonEmptyEntries(source + "/_data"), TIMEOUT);
                 reserved = ls.stdout().lines().map(String::strip).filter(l -> !l.isEmpty())
                         .collect(java.util.stream.Collectors.toCollection(HashSet::new));
             }
@@ -417,7 +421,21 @@ public class ConversionService {
             if (trimSlash(a.sourceDir()).equals(dir)) {
                 String archive = newestBackupFile(ops, node.basePath(), svc, SOURCE_ARCHIVE);
                 // bez arhive upravljane datoteke nisu ni pisane (kopija prethodi pokretanju)
-                files = archive == null ? null : errors -> ops.restoreSource(archive, dir, errors);
+                files = errors -> {
+                    if (archive != null) {
+                        ops.restoreSource(archive, dir, errors);
+                    }
+                    String anon = newestBackupFile(ops, node.basePath(), svc, ANON_VOLUMES);
+                    if (anon != null) {
+                        ops.restoreAnonVolumes(dir, a.composeFiles(),
+                                AnonVolumes.parse(ops.readText(anon)), errors);
+                    }
+                    String copied = newestBackupFile(ops, node.basePath(), svc, COPIED_DIRS);
+                    if (copied != null) {
+                        ops.setCopiesAside(dir, copied.substring(0, copied.lastIndexOf('/')),
+                                ops.readText(copied).lines().filter(l -> !l.isBlank()).toList(), errors);
+                    }
+                };
             } else {
                 // .env upravljanog direktorija nastaje tek usklađivanjem; neusklađen servis ga ne treba
                 files = errors -> ops.run("rm -f " + quote(dir + "/.env"), errors);
@@ -428,6 +446,16 @@ public class ConversionService {
                             .map(b -> parsePolicies(new String(b, StandardCharsets.UTF_8))).orElse(Map.of()),
                     files);
         }
+    }
+
+    /**
+     * Imena u {@code dir} osim praznih direktorija (zaostali prazni direktoriji prekinutog pokušaja ne zauzimaju
+     * ime; nova kopija ionako ide u prazan direktorij).
+     */
+    static String nonEmptyEntries(String dir) {
+        return "cd " + quote(dir) + " 2>/dev/null && for f in * .[!.]* ..?*; do [ -e \"$f\" ] || [ -L \"$f\" ]"
+                + " || continue; if [ -d \"$f\" ] && [ -z \"$(ls -A \"$f\")\" ]; then continue; fi;"
+                + " echo \"$f\"; done; true";
     }
 
     /** Datoteka {@code name} iz najnovije sigurnosne kopije usklađivanja servisa koja je ima, ili null. */
@@ -491,6 +519,8 @@ public class ConversionService {
         final String user;
         final String base;
         final String caddyDir;
+        /** Override s izvornim anonimnim volumenima, ako ga povratak piše; ide u izvorni {@code up -d}. */
+        String extraComposeFile;
 
         Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir) {
             this.job = job;
@@ -519,7 +549,8 @@ public class ConversionService {
             if (restoreFiles != null) {
                 restoreFiles.accept(errors);
             }
-            boolean started = up && run(ComposeCmd.forAdopted(unmanaged.adoption()) + " up -d", errors);
+            boolean started = up && run(ComposeCmd.forAdopted(unmanaged.adoption())
+                    + (extraComposeFile == null ? "" : " -f " + quote(extraComposeFile)) + " up -d", errors);
             if (up) {
                 restorePolicies(policies, errors);
             }
@@ -563,6 +594,57 @@ public class ConversionService {
             } else {
                 s.fail(String.join("; ", errors));
             }
+        }
+
+        String readText(String path) {
+            return ex.read(path).map(b -> new String(b, StandardCharsets.UTF_8)).orElse("");
+        }
+
+        /**
+         * Kopije pokušaja na mjestu ostaju u {@code _data/}, pa bi ih ponovni pokušaj smatrao zauzetim imenima.
+         * Premještaju se u {@code <bkp>/stale-<dir>}, kao i ostatak prethodnog pokušaja u {@code copyData}; nikad
+         * se ne brišu.
+         */
+        void setCopiesAside(String dir, String bkp, List<String> dirs, List<String> errors) {
+            for (String d : dirs) {
+                String from = dir + "/_data/" + d;
+                String to = bkp + "/stale-" + d;
+                if (run("if [ -e " + quote(from) + " ]; then mv " + quote(from) + " " + quote(to) + "; fi", errors)) {
+                    job.log("kopija " + from + " premještena u " + to);
+                }
+            }
+        }
+
+        /**
+         * Vraća izvornim kontejnerima njihove anonimne volumene: piše override koji ih veže ({@code external}).
+         * Ime je {@code <osnova>.override.<ext>} (compose ga sam učitava uz izvornu datoteku, pa ručni {@code up}
+         * poslije radi). Ako takva datoteka već postoji, a nije naša, ne dira se: piše se
+         * {@code compose.spaas-rollback.yml}. Izvorni {@code up -d} dobiva ga izričito s {@code -f}.
+         */
+        void restoreAnonVolumes(String dir, List<String> composeFiles, List<AnonVolumes> vols, List<String> errors) {
+            if (vols.isEmpty()) {
+                return;
+            }
+            String name = AnonVolumes.autoOverrideName(composeFiles);
+            String path = name == null ? null : dir + "/" + name;
+            boolean foreign = path == null || composeFiles.contains(name)
+                    || exec("test -e " + quote(path), TIMEOUT).ok()
+                            && !readText(path).startsWith(AnonVolumes.MARKER);
+            if (foreign) {
+                path = dir + "/compose.spaas-rollback.yml";
+            }
+            try {
+                ex.write(path, AnonVolumes.overrideYaml(vols).getBytes(StandardCharsets.UTF_8), "0644");
+            } catch (RuntimeException e) {
+                errors.add("override " + path + ": " + message(e));
+                return;
+            }
+            extraComposeFile = path;
+            job.log("napisan " + path + ": izvorni anonimni volumeni (" + vols.size() + ") vezani na kontejnere"
+                    + (foreign && name != null ? "; datoteka " + name + " već postoji, zato je napisana zasebna"
+                            + " datoteka: za ručno pokretanje koristi -f compose datoteke -f " + path : "")
+                    + (name == null ? "; izvorni compose nije standardnog imena: za ručno pokretanje koristi -f "
+                            + "izvorne datoteke -f " + path : ""));
         }
 
         /**
@@ -702,6 +784,7 @@ public class ConversionService {
         private boolean sourceArchived;
         /** Direktoriji pod {@code _data/} u koje je ovaj posao počeo kopirati (za povratak na mjestu). */
         private final Set<String> copiedDirs = new java.util.LinkedHashSet<>();
+        private List<AnonVolumes> anonVolumes = List.of();
         /** {@code <basePath>/<svc>/.env} je postojao prije prvog pokretanja upravljanog servisa. */
         private boolean envExisted = true;
 
@@ -742,7 +825,8 @@ public class ConversionService {
                 if (p.inPlace() && sourceArchived) {
                     files = errors -> {
                         restoreSource(bkp + "/" + SOURCE_ARCHIVE, dir, errors);
-                        setCopiesAside(dir, errors);
+                        restoreAnonVolumes(dir, original.adoption().composeFiles(), anonVolumes, errors);
+                        setCopiesAside(dir, bkp, List.copyOf(copiedDirs), errors);
                     };
                 } else if (!p.inPlace() && deployed && !envExisted) {
                     // .env s tajnama u direktoriju neusklađenog servisa ne treba nikome
@@ -750,21 +834,6 @@ public class ConversionService {
                 }
                 revert(s, deployed, stopped, original, committed ? originalAppYml : null,
                         committed || routeApplied, policies, files);
-            }
-        }
-
-        /**
-         * Na mjestu: kopije ovog pokušaja ostaju u {@code _data/}, pa bi ih ponovni pokušaj smatrao zauzetim imenima
-         * ({@code c-2}). Premještaju se u {@code <bkp>/stale-<dir>}, kao i ostatak prethodnog pokušaja u
-         * {@code copyData}; nikad se ne brišu.
-         */
-        private void setCopiesAside(String dir, List<String> errors) {
-            for (String d : copiedDirs) {
-                String from = dir + "/_data/" + d;
-                String to = bkp + "/stale-" + d;
-                if (run("if [ -e " + quote(from) + " ]; then mv " + quote(from) + " " + quote(to) + "; fi", errors)) {
-                    job.log("kopija " + from + " premještena u " + to);
-                }
             }
         }
 
@@ -828,6 +897,21 @@ public class ConversionService {
                     policies.forEach((name, policy) -> saved.append(name).append(' ').append(policy).append('\n'));
                     ex.write(bkp + "/" + POLICIES, saved.toString().getBytes(StandardCharsets.UTF_8), "0600");
                 }
+                if (p.inPlace() && svc.equals(original.adoption().project()) && !ids.isEmpty()) {
+                    // upravljani compose zamjenjuje anonimne volumene bindom; povratak ih mora vratiti kontejnerima
+                    ExecResult mounts = exec("docker inspect -f '" + AnonVolumes.INSPECT_FORMAT + "' "
+                            + String.join(" ", ids), TIMEOUT);
+                    if (!mounts.ok()) {
+                        s.fail("anonimni volumeni izvornih kontejnera nisu pročitani: " + output(mounts));
+                        throw new StepFailed();
+                    }
+                    anonVolumes = AnonVolumes.parseInspect(mounts.stdout());
+                    if (!anonVolumes.isEmpty()) {
+                        ex.write(bkp + "/" + ANON_VOLUMES, AnonVolumes.serialize(anonVolumes)
+                                .getBytes(StandardCharsets.UTF_8), "0600");
+                        job.log("anonimni volumeni izvornih kontejnera zabilježeni: " + anonVolumes.size());
+                    }
+                }
                 stopped = true; // i djelomično zaustavljen projekt povratak ponovno pokreće
                 must(s, originalCmd + " stop", LONG);
                 if (!policies.isEmpty()) {
@@ -853,7 +937,10 @@ public class ConversionService {
                             job.log(to + " nije bio prazan; premješten u " + bkp + "/stale-" + m.destDir());
                         }
                     }
-                    copiedDirs.add(m.destDir());
+                    if (copiedDirs.add(m.destDir()) && p.inPlace()) {
+                        ex.write(bkp + "/" + COPIED_DIRS, (String.join("\n", copiedDirs) + "\n")
+                                .getBytes(StandardCharsets.UTF_8), "0600");
+                    }
                     must(s, "mkdir -p " + quote(to), TIMEOUT);
                     String cmd;
                     if (m.isFile()) {
