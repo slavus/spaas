@@ -57,6 +57,14 @@ public class CaddyTakeover {
     private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
     private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
     private static final Set<String> SECRET_DIRECTIVES = Set.of("token", "password", "secret", "key");
+    /** Portovi koje spaas Caddy uvijek objavljuje. */
+    private static final Set<String> DEFAULT_PORTS = Set.of("80:80", "443:443", "443:443/udp");
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+    /** Mountovi koje spaas Caddy ima u vlastitom rasporedu (conf, _data). */
+    private static final Set<String> OWN_MOUNTS = Set.of("/etc/caddy", "/etc/caddy/Caddyfile", "/data", "/config");
+    private static final java.util.regex.Pattern ENV_PLACEHOLDER = java.util.regex.Pattern.compile(
+            "\\{env\\.([A-Za-z_][A-Za-z0-9_]*)}|\\{\\$([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?}");
     private static final List<String> SECRET_SUFFIXES = List.of("_token", "_password", "_secret", "_key");
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Duration UP_TIMEOUT = Duration.ofMinutes(5);
@@ -71,7 +79,11 @@ public class CaddyTakeover {
      * ono što se provjerava (bez {@code http://} i {@code :80}). {@code dir} je direktorij spaas Caddyja ispod
      * {@code basePath} (ujedno ime compose projekta), a {@code oldData} izvor starog {@code /data} u obliku
      * {@code volume:<ime>} ili {@code bind:<putanja>} (null ako ga nema). Import linije s apsolutnom putanjom
-     * unutar starog direktorija su u {@code oldSites} prepisane na relativnu.
+     * unutar starog direktorija su u {@code oldSites} prepisane na relativnu. {@code extraPorts} su ostali objavljeni
+     * portovi starog Caddyja (kratka sintaksa, uz 80/443 koje spaas Caddy ionako objavljuje), {@code extraMounts}
+     * njegovi ostali mountovi kao {@code <izvor>:<odredište>:ro}, a {@code envNames} varijable iz {@code {env.X}} i
+     * {@code {$X}} u starom Caddyfileu i uvezenim datotekama (vrijednosti se kopiraju iz starog kontejnera u .env
+     * spaas Caddyja, nikad u git).
      */
     public record TakeoverPlan(
             ProxyInfo old,
@@ -86,7 +98,10 @@ public class CaddyTakeover {
             List<String> warnings,
             String dir,
             String oldData,
-            List<DomainCheck> checks) {}
+            List<DomainCheck> checks,
+            List<String> extraPorts,
+            List<String> extraMounts,
+            List<String> envNames) {}
 
     /** Provjera jedne domene: {@code https://<domain>:<port>/} preko 127.0.0.1 na edge nodeu. */
     public record DomainCheck(String domain, int port) {}
@@ -232,9 +247,86 @@ public class CaddyTakeover {
         }
         List<String> networks = old.networks() == null ? List.of() : old.networks().stream()
                 .filter(n -> !SKIPPED_NETWORKS.contains(n)).distinct().toList();
+        ContainerInfo oldInfo = container(r, old.container());
+        List<String> extraPorts = extraPorts(oldInfo == null ? List.of() : oldInfo.ports());
+        List<String> extraMounts = extraMounts(oldInfo == null ? List.of() : oldInfo.mounts());
+        Set<String> names = new LinkedHashSet<>(envNames(new String(bytes, StandardCharsets.UTF_8)));
+        importFiles.values().forEach(b -> names.addAll(envNames(new String(b, StandardCharsets.UTF_8))));
+        List<String> envNames = List.copyOf(names);
+        if (!extraPorts.isEmpty()) {
+            warnings.add("Spaas Caddy objavljuje i ostale portove starog Caddyja: " + String.join(", ", extraPorts));
+        }
+        if (!extraMounts.isEmpty()) {
+            warnings.add("Spaas Caddy dobiva ostale mountove starog Caddyja (samo za čitanje): "
+                    + String.join(", ", extraMounts));
+        }
+        if (!envNames.isEmpty()) {
+            warnings.add("Varijable " + String.join(", ", envNames) + " kopiraju se iz starog kontejnera u "
+                    + spaasConf + ".env (ne u git)");
+        }
         return new TakeoverPlan(old, bytes, parsed.globalBlock(), rewriteImports(parsed.sites(), oldDir),
                 parsed.domains(), networks, compose, service, Map.copyOf(importFiles), List.copyOf(warnings), dir,
-                oldData, parsed.checks());
+                oldData, parsed.checks(), extraPorts, extraMounts, envNames);
+    }
+
+    /** Kontejner po imenu iz izvještaja otkrivanja, ili null. */
+    private static ContainerInfo container(DiscoveryReport r, String name) {
+        List<ContainerInfo> all = new ArrayList<>(r.standalone());
+        r.projects().forEach(pr -> all.addAll(pr.containers()));
+        return all.stream().filter(ci -> ci.name().equals(name)).findFirst().orElse(null);
+    }
+
+    /**
+     * Objavljeni portovi ({@code 0.0.0.0:8443->8443/tcp}) u kratkoj sintaksi, bez 80/443 koje spaas Caddy već
+     * objavljuje; {@code 0.0.0.0} i {@code ::} se ne pišu, ostale adrese (npr. {@code 127.0.0.1}) ostaju.
+     */
+    static List<String> extraPorts(List<String> ports) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String p : ports == null ? List.<String>of() : ports) {
+            int arrow = p.indexOf("->");
+            if (arrow < 0) continue;
+            String host = p.substring(0, arrow);
+            String target = p.substring(arrow + 2);
+            int colon = host.lastIndexOf(':');
+            if (colon < 0) continue;
+            String ip = host.substring(0, colon);
+            String published = host.substring(colon + 1);
+            String proto = target.endsWith("/udp") ? "/udp" : "";
+            String targetPort = target.replaceAll("/.*$", "");
+            String shortPort = published + ":" + targetPort + proto;
+            if (DEFAULT_PORTS.contains(shortPort) && (ip.equals("0.0.0.0") || ip.equals("[::]") || ip.equals("::"))) {
+                continue;
+            }
+            boolean any = ip.equals("0.0.0.0") || ip.equals("[::]") || ip.equals("::") || ip.isEmpty();
+            out.add(any ? shortPort : ip + ":" + shortPort);
+        }
+        return List.copyOf(out);
+    }
+
+    /** Ostali mountovi ({@code bind:<izvor>:<odr>}, {@code volume:<ime>:<odr>}) kao {@code <izvor>:<odr>:ro}. */
+    static List<String> extraMounts(List<String> mounts) {
+        List<String> out = new ArrayList<>();
+        for (String m : mounts == null ? List.<String>of() : mounts) {
+            int first = m.indexOf(':');
+            int last = m.lastIndexOf(':');
+            if (first <= 0 || last <= first) continue;
+            String type = m.substring(0, first);
+            String dst = m.substring(last + 1);
+            if (!type.equals("bind") && !type.equals("volume")) continue;
+            if (OWN_MOUNTS.contains(trimSlash(dst))) continue;
+            out.add(m.substring(first + 1, last) + ":" + dst + ":ro");
+        }
+        return out;
+    }
+
+    /** Imena iz {@code {env.X}} i {@code {$X}} / {@code {$X:zadano}}, redom pojavljivanja. */
+    static List<String> envNames(String text) {
+        Set<String> out = new LinkedHashSet<>();
+        java.util.regex.Matcher m = ENV_PLACEHOLDER.matcher(text);
+        while (m.find()) {
+            out.add(m.group(1) != null ? m.group(1) : m.group(2));
+        }
+        return List.copyOf(out);
     }
 
     // ---- izvođenje ----
@@ -330,21 +422,12 @@ public class CaddyTakeover {
                 must(s, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", TIMEOUT);
 
                 copyOldData(s, data);
-                String env = root + "/.env";
-                Optional<byte[]> envBytes = ex.read(env);
-                if (envBytes.isEmpty()) {
-                    put(env, new byte[0], "0600");
-                }
-                if (envBytes.isEmpty() || !new String(envBytes.get(), StandardCharsets.UTF_8)
-                        .contains("DNS_API_TOKEN=")) {
-                    job.log("upozorenje: " + env + " nema DNS_API_TOKEN; wildcard certifikat preko DNS-01 neće"
-                            + " raditi dok se ne doda (tls internal radi i bez njega)");
-                }
+                writeEnv(root + "/.env");
                 for (var e : p.importFiles().entrySet()) {
                     put(conf + "/" + e.getKey(), e.getValue(), "0644");
                 }
                 put(conf + "/Caddyfile", caddyfile, "0644");
-                put(composePath, caddyCompose(p.dir(), p.networks()), "0644");
+                put(composePath, caddyCompose(p.dir(), p.networks(), p.extraPorts(), p.extraMounts()), "0644");
                 s.ok(composePath + " (mreže: " + String.join(", ", networksOf(p)) + ")");
                 return true;
             } catch (StepFailed e) {
@@ -481,6 +564,57 @@ public class CaddyTakeover {
 
         // ---- pomoćne ----
 
+        /**
+         * .env spaas Caddyja (0600, nikad u git): postojeće vrijednosti ostaju, a varijable koje stari Caddyfile
+         * koristi kao {@code {env.X}} dodaju se iz okoline starog kontejnera ({@code docker inspect}).
+         */
+        private void writeEnv(String path) {
+            Optional<byte[]> existing = ex.read(path);
+            net.slavus.spaas.secrets.EnvFile env = existing.isEmpty() ? new net.slavus.spaas.secrets.EnvFile(List.of())
+                    : net.slavus.spaas.secrets.EnvFile.parseLenient(existing.get()).env();
+            Set<String> present = new java.util.HashSet<>();
+            env.entries().forEach(e -> present.add(e.key()));
+            Map<String, String> oldEnv = new LinkedHashMap<>();
+            if (!p.envNames().isEmpty()) {
+                ExecResult r = exec("docker inspect -f '{{json .Config.Env}}' " + quote(p.old().container()), TIMEOUT);
+                if (r.ok()) {
+                    try {
+                        for (com.fasterxml.jackson.databind.JsonNode n : JSON.readTree(r.stdout())) {
+                            String kv = n.asText();
+                            int eq = kv.indexOf('=');
+                            if (eq > 0) oldEnv.put(kv.substring(0, eq), kv.substring(eq + 1));
+                        }
+                    } catch (java.io.IOException | RuntimeException e) {
+                        job.log("upozorenje: okolina starog Caddyja nije pročitana: " + e.getMessage());
+                    }
+                }
+            }
+            boolean changed = existing.isEmpty();
+            for (String name : p.envNames()) {
+                if (present.contains(name)) continue;
+                String value = oldEnv.get(name);
+                if (value == null) {
+                    job.log("upozorenje: varijabla " + name + " iz starog Caddyfilea nije u okolini starog Caddyja;"
+                            + " upiši je u " + path);
+                    continue;
+                }
+                try {
+                    env = env.with(name, value);
+                    present.add(name);
+                    changed = true;
+                } catch (net.slavus.spaas.secrets.EnvFile.InvalidEntryException e) {
+                    job.log("upozorenje: " + e.getMessage() + "; upiši je u " + path + " ručno");
+                }
+            }
+            if (changed) {
+                put(path, env.serialize(), "0600");
+            }
+            if (!present.contains("DNS_API_TOKEN")) {
+                job.log("upozorenje: " + path + " nema DNS_API_TOKEN; wildcard certifikat preko DNS-01 neće"
+                        + " raditi dok se ne doda (tls internal radi i bez njega)");
+            }
+        }
+
         /** Vraća zabilježenu restart politiku starog Caddyja ({@code no} ili nepoznata: ništa). */
         private void restoreRestartPolicy(String container, String policy, List<String> errors) {
             if (policy != null && POLICY.matcher(policy).matches() && !policy.equals("no")) {
@@ -613,14 +747,32 @@ public class CaddyTakeover {
      * uz mrežu {@code edge} i dodatne vanjske mreže starog Caddyja.
      */
     static byte[] caddyCompose(String dir, List<String> extraNetworks) {
+        return caddyCompose(dir, extraNetworks, List.of(), List.of());
+    }
+
+    /**
+     * Kao {@link #caddyCompose(String, List)}, uz ostale objavljene portove i mountove starog Caddyja
+     * ({@code <izvor>:<odr>:ro}; izvor bez {@code /} je imenovani volumen, vanjski).
+     */
+    static byte[] caddyCompose(String dir, List<String> extraNetworks, List<String> extraPorts,
+            List<String> extraMounts) {
         StringBuilder sb = new StringBuilder();
         sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
         sb.append("name: ").append(dir).append("\n\n");
         sb.append("services:\n  caddy:\n    image: spaas/caddy\n    restart: unless-stopped\n");
         sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
+        for (String p : extraPorts) {
+            sb.append("      - \"").append(p).append("\"\n");
+        }
         sb.append("    env_file: .env # DNS_API_TOKEN=<API token DNS providera>\n");
         sb.append("    volumes:\n      - ./conf:/etc/caddy\n      - ./_data/data:/data\n      - ./_data/config:/config\n");
+        List<String> volumes = new ArrayList<>();
+        for (String m : extraMounts) {
+            sb.append("      - \"").append(m).append("\"\n");
+            String source = m.substring(0, m.indexOf(':'));
+            if (!source.startsWith("/")) volumes.add(source);
+        }
         sb.append("    networks:\n      - edge\n");
         for (String n : extraNetworks) {
             sb.append("      - \"").append(n).append("\"\n");
@@ -628,6 +780,12 @@ public class CaddyTakeover {
         sb.append("\nnetworks:\n  edge:\n    external: true\n");
         for (String n : extraNetworks) {
             sb.append("  \"").append(n).append("\":\n    external: true\n");
+        }
+        if (!volumes.isEmpty()) {
+            sb.append("\nvolumes:\n");
+            for (String v : volumes.stream().distinct().toList()) {
+                sb.append("  \"").append(v).append("\":\n    external: true\n");
+            }
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }

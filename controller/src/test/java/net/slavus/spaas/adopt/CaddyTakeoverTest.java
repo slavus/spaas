@@ -374,6 +374,60 @@ class CaddyTakeoverTest {
     }
 
     @Test
+    void oldCaddyMountsPortsAndEnvAreCarriedOver() {
+        String withEnv = OLD_CADDYFILE.replace("https://b.example.com:8443 {\n",
+                "https://b.example.com:8443 {\n\ttls {\n\t\tdns cloudflare {env.CF_API_TOKEN}\n\t}\n"
+                        + "\theader X-Site {$SITE_NAME:x}\n");
+        node.write("/opt/old/conf/Caddyfile", withEnv.getBytes(StandardCharsets.UTF_8), "0644");
+        node.write("/opt/old/conf/extra.caddy", "header X-Missing {env.MISSING_VAR}\n"
+                .getBytes(StandardCharsets.UTF_8), "0644");
+        node.events().clear();
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.when("docker inspect -f '{{json .Config.Env}}' old-proxy-1",
+                new ExecResult(0, "[\"PATH=/usr/bin\",\"CF_API_TOKEN=cf-secret-1\",\"SITE_NAME=moj\"]\n", ""));
+        ContainerInfo c = new ContainerInfo("id1", "old-proxy-1", "proxy", "caddy:2.8", "running",
+                List.of("0.0.0.0:80->80/tcp", "0.0.0.0:443->443/tcp", "[::]:443->443/tcp", "0.0.0.0:8443->8443/tcp",
+                        "[::]:8443->8443/tcp", "127.0.0.1:2019->2019/tcp", "443/udp"),
+                List.of("bind:/opt/old/conf:/etc/caddy", "volume:old_caddy_data:/data", "volume:old_config:/config",
+                        "bind:/opt/old/certs:/certs", "volume:old_logs:/var/log/caddy"),
+                List.of("old_default"));
+        DiscoveryReport r = report();
+        DiscoveryReport report = new DiscoveryReport(r.os(), r.dockerVersion(), List.of(new ComposeProjectInfo("old",
+                "/opt/old", List.of("/opt/old/compose.yml"), List.of(c))), List.of(), List.of(), r.proxies(), Map.of(),
+                0, -1, "none", List.of(), List.of());
+        CaddyTakeover t = takeover();
+
+        CaddyTakeover.TakeoverPlan plan = t.plan(report);
+        Job.Snapshot s = runJob(t, plan);
+
+        assertEquals("ok", s.status(), s.log());
+        assertEquals(List.of("8443:8443", "127.0.0.1:2019:2019"), plan.extraPorts());
+        assertEquals(List.of("/opt/old/certs:/certs:ro", "old_logs:/var/log/caddy:ro"), plan.extraMounts());
+        assertEquals(List.of("CF_API_TOKEN", "SITE_NAME", "MISSING_VAR"), plan.envNames());
+        assertTrue(plan.warnings().stream().anyMatch(w -> w.contains("CF_API_TOKEN")), plan.warnings().toString());
+        String compose = str(node.read(BASE + "/caddy/compose.yml").orElseThrow());
+        assertTrue(compose.contains("- \"8443:8443\"") && compose.contains("- \"127.0.0.1:2019:2019\""), compose);
+        assertEquals(1, compose.split("\"443:443\"", -1).length - 1, compose);
+        assertTrue(compose.contains("- \"/opt/old/certs:/certs:ro\"") && compose.contains("- \"old_logs:/var/log/caddy:ro\""),
+                compose);
+        assertTrue(compose.contains("volumes:\n  \"old_logs\":\n    external: true"), compose);
+        RecordingExecutor.Event env = node.writes().stream().filter(w -> w.path().equals(BASE + "/caddy/.env"))
+                .reduce((a, b) -> b).orElseThrow();
+        assertEquals("0600", env.mode());
+        String envText = str(env.content());
+        assertTrue(envText.contains("DNS_API_TOKEN=x") && envText.contains("CF_API_TOKEN=cf-secret-1")
+                && envText.contains("SITE_NAME=moj"), envText);
+        assertTrue(s.log().contains("MISSING_VAR"), s.log());
+        // vrijednosti nikad u git
+        JGitStore remote = remote();
+        for (String path : List.of("caddy/Caddyfile", "caddy/conf/extra.caddy", "cluster.yml")) {
+            assertFalse(str(remote.read(path).orElseThrow()).contains("cf-secret-1"), path);
+        }
+        // domena na portu 8443 se provjerava (port je sada objavljen)
+        assertTrue(indexOf(node.commands(), "--resolve b.example.com:8443:127.0.0.1") >= 0, node.commands().toString());
+    }
+
+    @Test
     void foreignCaddyInBaseCaddyDirUsesSpaasCaddyDir() {
         node.when("curl ", new ExecResult(0, "200", ""));
         node.write(BASE + "/caddy/conf/Caddyfile", OLD_CADDYFILE.getBytes(StandardCharsets.UTF_8), "0644");
