@@ -272,6 +272,31 @@ class BackupInstallerTest {
         assertFalse(installer.errors().containsKey("alfa"));
     }
 
+    /**
+     * Hook s neispravnim navodnicima: skripta ne prolazi {@code bash -n}, pa se ne instalira (radna skripta ostaje),
+     * a greška je zabilježena za servis. Hook s komentarom na kraju prolazi.
+     */
+    @Test
+    void scriptFailingBashSyntaxCheckKeepsOldScript() throws Exception {
+        edge.seed("/etc/spaas/backup/alfa.sh", utf8("# stara skripta\n"));
+        remoteCommit(Map.of("services/alfa/app.yml", spec("alfa",
+                new ServiceSpec.Backup(null, null, null, null, List.of("echo \"nezatvoreno"), null))));
+        store.fetchAndFastForward();
+        BackupInstaller installer = installer();
+
+        installer.installService("alfa");
+
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isEmpty(), "postojeća skripta ostaje");
+        assertTrue(installer.errors().get("alfa").contains("bash -n"), installer.errors().toString());
+
+        remoteCommit(Map.of("services/alfa/app.yml", spec("alfa",
+                new ServiceSpec.Backup(null, null, null, null, List.of("echo pre # komentar"), null))));
+        store.fetchAndFastForward();
+        installer.installService("alfa");
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isPresent());
+        assertFalse(installer.errors().containsKey("alfa"), installer.errors().toString());
+    }
+
     @Test
     void deploysSpaasNodeWhenMissing() throws Exception {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object: spaas-node"));

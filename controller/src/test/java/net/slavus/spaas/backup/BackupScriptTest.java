@@ -367,6 +367,20 @@ class BackupScriptTest {
         assertTrue(calls.contains("--project-name web start db worker\n"), calls);
     }
 
+    /** Komentar na kraju hooka ne smije progutati zagradu koja ga zatvara (skripta se inače ne može ni parsirati). */
+    @Test
+    void hooksWithTrailingCommentsKeepScriptValid() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of("echo pre >> \"$SHIM_LOG\" # uključi održavanje"),
+                List.of("echo post >> \"$SHIM_LOG\" # isključi održavanje")));
+        int rc = run(script, Map.of());
+        String calls = Files.exists(log) ? Files.readString(log) : "";
+        assertEquals(0, rc, calls);
+        assertTrue(calls.contains("pre\n") && calls.contains("post\n"), calls);
+        assertEquals("ok", last().get("status").asText());
+        assertEquals(1, calls.split("post\n", -1).length - 1, calls);
+    }
+
     @Test
     void failingPostHookDoesNotSkipTheOthers() throws Exception {
         assumeTools();

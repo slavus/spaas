@@ -155,10 +155,10 @@ class BackupPlannerTest {
                 compose(COMPOSE), CLUSTER, node(null), "abc123");
         List<String> hooks = ofKind(p, "hook").stream().map(BackupStep::shell).toList();
         assertEquals(List.of(
-                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --on)",
-                "(cd /services/web && touch /tmp/x)",
-                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --off)"), hooks);
-        assertEquals(List.of("(cd /services/web && docker compose exec -T app php occ maintenance:mode --off)"),
+                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --on\n)",
+                "(cd /services/web && touch /tmp/x\n)",
+                "(cd /services/web && docker compose exec -T app php occ maintenance:mode --off\n)"), hooks);
+        assertEquals(List.of("(cd /services/web && docker compose exec -T app php occ maintenance:mode --off\n)"),
                 p.postHooks().stream().map(BackupStep::shell).toList());
         // pre hookovi idu prije svega, post nakon starta, a prije manifesta
         assertEquals(0, indexOfKind(p, "hook"));

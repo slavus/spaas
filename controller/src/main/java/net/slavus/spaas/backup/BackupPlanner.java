@@ -483,6 +483,8 @@ public final class BackupPlanner {
         /**
          * Hook je shell naredba koja se izvodi u direktoriju servisa (unutar {@code spaas/node}), pa
          * {@code docker compose ...} u hooku nalazi {@code compose.yml} servisa (spec 5, primjer {@code app.yml}).
+         * Zagrada koja ga zatvara je u novom retku: komentar na kraju hooka ({@code ... # objašnjenje}) je inače
+         * proguta i cijela skripta se ne može parsirati.
          */
         private List<BackupStep> hooks(List<String> hooks, String which) {
             if (hooks == null) {
@@ -490,7 +492,8 @@ public final class BackupPlanner {
             }
             return hooks.stream()
                     .map(String::trim)
-                    .map(h -> new BackupStep("hook", which + " hook: " + h, "(cd " + quote(svcDir) + " && " + h + ")"))
+                    .map(h -> new BackupStep("hook", which + " hook: " + h,
+                            "(cd " + quote(svcDir) + " && " + h + "\n)"))
                     .toList();
         }
     }

@@ -54,7 +54,8 @@ import org.jboss.logging.Logger;
  * nikad se ne čitaju ovdje.
  *
  * <p>Instalacija nikad ne ruši operaciju koja ju je pokrenula: greške se bilježe u {@link #errors()} i logiraju.
- * Ako plan ili raspored servisa nije valjan, na nodeu ostaju postojeća skripta i redak crontaba.
+ * Ako plan ili raspored servisa nije valjan, ili generirana skripta ne prolazi {@code bash -n} ({@link ScriptSyntax}),
+ * na nodeu ostaju postojeća skripta i redak crontaba.
  *
  * <p>Raspored: {@code backup.schedule} iz {@code app.yml}, inače <code>0 *&#47;6 * * *</code> kad je {@code _data}
  * servisa manji od 100 GB ({@code du -sb}; ako ne uspije, isto), a inače {@code 0 3 * * *}. Na minutu se dodaje
@@ -320,7 +321,7 @@ public class BackupInstaller {
     private void installOne(NodeExecutor ex, Inputs in, ServiceSpec spec, Map<String, String> lines) {
         String svc = spec.name();
         String base = in.node().basePath();
-        BackupPlan plan;
+        String script;
         String cron;
         try {
             byte[] compose = in.composes().get(svc);
@@ -328,7 +329,10 @@ public class BackupInstaller {
                 throw new IllegalArgumentException("U repou nedostaje compose.yml");
             }
             String target = in.cluster().backup() == null ? null : in.cluster().backup().url();
-            plan = BackupPlanner.plan(spec, ComposeFile.parse(compose), in.cluster(), in.node(), in.commit(), target);
+            BackupPlan plan = BackupPlanner.plan(spec, ComposeFile.parse(compose), in.cluster(), in.node(),
+                    in.commit(), target);
+            script = BackupScript.render(plan, base);
+            ScriptSyntax.check(script);
             cron = schedule(ex, spec, base, lines.get(svc));
         } catch (RuntimeException e) {
             // postojeća skripta i redak crontaba ostaju
@@ -345,8 +349,7 @@ public class BackupInstaller {
             if (pass != null) {
                 ex.write(ETC_RESTIC + "/" + svc + ".pass", crypto.decrypt(pass, identity.get()), "600");
             }
-            ex.write(ETC_BACKUP + "/" + svc + ".sh", BackupScript.render(plan, base).getBytes(StandardCharsets.UTF_8),
-                    "700");
+            ex.write(ETC_BACKUP + "/" + svc + ".sh", script.getBytes(StandardCharsets.UTF_8), "700");
             lines.put(svc, cron + " " + ETC_BACKUP + "/" + svc + ".sh >> " + BACKUPS + "/" + svc
                     + "/backup.log 2>&1");
         } catch (RuntimeException e) {
