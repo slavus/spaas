@@ -2,6 +2,7 @@
 	import { goto } from '$app/navigation';
 	import {
 		api,
+		ConflictError,
 		describe,
 		type BackupPlan,
 		type BackupTarget,
@@ -67,6 +68,8 @@
 	let saveError = $state<unknown>(null);
 	let labelError = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
+	/** plan je spremljen, ali ponovno učitavanje nije uspjelo */
+	let reloadError = $state<string | null>(null);
 	let showShell = $state(false);
 	let restoreTs = $state<string | null>(null);
 
@@ -119,8 +122,10 @@
 			}
 			compose = next;
 		}
-		const backup = backupForSave(detail.spec.backup, draft, initial);
+		const backup = backupForSave(detail.spec.backup, draft, initial, defaults);
+		const strategies = { ...draft.strategies };
 		busy = true;
+		reloadError = null;
 		try {
 			result = await api.save(service, {
 				spec: { ...detail.spec, backup },
@@ -130,12 +135,47 @@
 				apply: true,
 				expectedHead: detail.head
 			});
-			const strategies = { ...draft.strategies };
-			const fresh = await api.service(service);
-			onsaved(fresh);
-			initial = { ...initialDraft(fresh.spec.backup, containers, defaults), strategies };
+		} catch (e) {
+			saveError = e;
+			busy = false;
+			return;
+		}
+		// spremljeno je; neuspjelo ponovno učitavanje nije neuspjelo spremanje
+		try {
+			const fresh = await reload();
+			// strategije iz upravo spremljenog composea, ne iz sažetka koji može kasniti
+			const cs = fresh.containers.map((c) => ({ ...c, backup: strategies[c.name] ?? c.backup }));
+			initial = initialDraft(fresh.detail.spec.backup, cs, defaults);
 			draft = structuredClone($state.snapshot(initial));
 			await loadPlan(service);
+		} catch (e) {
+			reloadError = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	/** Svježi detalj i kontejneri servisa; roditelj dobiva novi detalj (HEAD, compose). */
+	async function reload(): Promise<{ detail: ServiceDetail; containers: ContainerInfo[] }> {
+		const [fresh, all] = await Promise.all([api.service(service), api.services()]);
+		onsaved(fresh);
+		return { detail: fresh, containers: all.find((s) => s.name === service)?.containers ?? containers };
+	}
+
+	/** Nakon 409: nova verzija iz gita postaje osnova, a korisnikov nacrt ostaje (spremanje šalje razliku). */
+	async function reloadAfterConflict() {
+		if (!draft) return;
+		busy = true;
+		try {
+			const fresh = await reload();
+			const kept = $state.snapshot(draft) as BackupDraft;
+			initial = initialDraft(fresh.detail.spec.backup, fresh.containers, defaults);
+			draft = {
+				...kept,
+				strategies: Object.fromEntries(fresh.containers.map((c) => [c.name, kept.strategies[c.name] ?? c.backup]))
+			};
+			saveError = null;
+			result = null;
 		} catch (e) {
 			saveError = e;
 		} finally {
@@ -312,6 +352,12 @@
 			<div class="fb">
 				{#if labelError}<div class="note bad" role="alert">{labelError}</div>{/if}
 				<SaveFeedback {result} error={saveError} />
+				{#if saveError instanceof ConflictError && !saveError.busy}
+					<div><Btn disabled={busy} onclick={reloadAfterConflict}>{t('servis.ucitajNovo')}</Btn></div>
+				{/if}
+				{#if reloadError}
+					<div class="note" role="alert"><b>{t('backup.osvjezavanjePalo')}</b>{reloadError}</div>
+				{/if}
 				{#if jobError}<div class="note bad" role="alert">{jobError}</div>{/if}
 			</div>
 		</div>
@@ -325,7 +371,7 @@
 					meta={t(`backup.zastoj.${draft.mode}`)}
 				>
 					{#snippet tools()}
-						<label class="sw"><input type="checkbox" bind:checked={showShell} /> bash</label>
+						<label class="sw"><input type="checkbox" bind:checked={showShell} /> {t('backup.prikaziShell')}</label>
 					{/snippet}
 					<ol class="steps">
 						{#each steps as s, i (i)}

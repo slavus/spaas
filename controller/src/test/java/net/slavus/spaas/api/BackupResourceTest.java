@@ -204,7 +204,8 @@ class BackupResourceTest {
                 .body("find { it.service == 'bk-stat' }.attention.size()", equalTo(0))
                 // bez backup sekcije u app.yml: provjera je uključena jer servis ima postgres
                 .body("find { it.service == 'bk-stat' }.backup", nullValue())
-                .body("find { it.service == 'bk-stat' }.verify", equalTo(true));
+                .body("find { it.service == 'bk-stat' }.verify", equalTo(true))
+                .body("find { it.service == 'bk-stat' }.issues.size()", equalTo(0));
         api().post("/api/services/nema-ga/backups/run").then().statusCode(404);
         // POST bez tijela vraća id posla; skripta na (lažnom) nodeu zapiše noviji last.json
         var edge = new net.slavus.spaas.testsupport.RecordingExecutor();

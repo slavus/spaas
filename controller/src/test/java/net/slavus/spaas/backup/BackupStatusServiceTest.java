@@ -252,6 +252,8 @@ class BackupStatusServiceTest {
         assertEquals(1, att.size(), att.toString());
         assertTrue(att.get(0).startsWith("backup nije uspio"), att.get(0));
         assertTrue(att.get(0).contains("disk pun"), att.get(0));
+        assertEquals(List.of(new BackupStatusService.Issue("backup-failed", "error", att.get(0))),
+                status.issues("alfa"));
 
         // uspješan, unutar 2 x 6 h: bez upozorenja
         nodeOut = nodeOutput("{\"ts\":\"" + ok + "\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1000}",
@@ -264,6 +266,8 @@ class BackupStatusServiceTest {
         // starije od 2 x interval iz crontaba
         now = Instant.parse("2026-11-10T21:04:00Z");
         assertEquals(List.of("backup kasni"), status.attention("alfa"));
+        assertEquals(List.of(new BackupStatusService.Issue("backup-late", "warn", "backup kasni")),
+                status.issues("alfa"));
 
         // dnevni raspored: prag je 48 h
         now = NOW;
@@ -279,6 +283,8 @@ class BackupStatusServiceTest {
         installErrors.put("alfa", "nema mjesta na disku");
         assertTrue(status.attention("alfa").contains("instalacija backupa nije uspjela: nema mjesta na disku"),
                 status.attention("alfa").toString());
+        assertTrue(status.issues("alfa").stream().anyMatch(i -> i.kind().equals("install-failed")
+                && i.severity().equals("error")), status.issues("alfa").toString());
         installErrors.remove("alfa");
         assertEquals(List.of("backup kasni"), status.attention("alfa"));
     }

@@ -9,7 +9,10 @@ vi.mock('$app/navigation', () => ({ goto }));
 const { default: BackupTab } = await import('./BackupTab.svelte');
 const { default: RestoreDialog } = await import('./RestoreDialog.svelte');
 const { default: SettingsPage } = await import('../../routes/settings/backup/+page.svelte');
+const { default: BackupsPage } = await import('../../routes/backups/+page.svelte');
 const { backupForSave, initialDraft, setBackupLabel, treeText } = await import('./backup');
+
+const KEEP = { local: 3, daily: 7, weekly: 4, monthly: 6 };
 
 type Call = { method: string; url: string; body: unknown };
 type Route = (method: string, url: string, body: unknown) => Response | undefined;
@@ -87,6 +90,8 @@ function tabApi(put?: (body: unknown) => Response): Call[] {
 			]);
 		if (method === 'PUT' && url === '/api/services/demo') return put ? put(body) : json({ commit: 'c2', applied: true, applyError: null });
 		if (method === 'GET' && url === '/api/services/demo') return json({ ...DETAIL, head: 'c2' });
+		if (method === 'GET' && url === '/api/services')
+			return json([{ name: 'demo', node: 'edge', domain: null, state: 'ok', containers: CONTAINERS }]);
 		return undefined;
 	});
 }
@@ -137,10 +142,12 @@ describe('kartica Backup', () => {
 		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
 		const select = await screen.findByRole('combobox', { name: t('backup.strategijaZa', { kontejner: 'db' }) });
 		expect(within(select).getByRole('option', { name: `postgres ${t('backup.prepoznato')}` })).toBeInTheDocument();
-		await fireEvent.change(select, { target: { value: 'none' } });
+		// web nije baza, pa zadana provjera (servis ima bazu) ostaje ista i app.yml se ne dira
+		const web = screen.getByRole('combobox', { name: t('backup.strategijaZa', { kontejner: 'web' }) });
+		await fireEvent.change(web, { target: { value: 'none' } });
 		await fireEvent.click(screen.getByRole('button', { name: t('backup.spremiPlan') }));
 		await waitFor(() => expect(putBody(calls)).toBeDefined());
-		expect(putBody(calls).compose).toBe(COMPOSE.replace('spaas.backup=postgres', 'spaas.backup=none'));
+		expect(putBody(calls).compose).toBe(COMPOSE.replace('spaas.backup: files   #', 'spaas.backup: none   #'));
 		expect(putBody(calls).spec.backup).toBeNull();
 	});
 
@@ -151,6 +158,57 @@ describe('kartica Backup', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('backup.spremiPlan') }));
 		expect(await screen.findByRole('alert')).toHaveTextContent('vraćanje backupa u tijeku');
 		expect(screen.getByRole('alert')).not.toHaveTextContent(t('greska.konflikt'));
+	});
+
+	it('kvačica provjere ostaje istinita kad baza prestane biti baza', async () => {
+		const calls = tabApi();
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
+		const select = await screen.findByRole('combobox', { name: t('backup.strategijaZa', { kontejner: 'db' }) });
+		expect(screen.getByRole('checkbox', { name: new RegExp(t('backup.provjeraOpis')) })).toBeChecked();
+		await fireEvent.change(select, { target: { value: 'none' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('backup.spremiPlan') }));
+		await waitFor(() => expect(putBody(calls)).toBeDefined());
+		expect(putBody(calls).spec.backup).toEqual({ verify: 'weekly' });
+	});
+
+	it('spremanje uspije, a ponovno učitavanje ne: prikazuje se kao spremljeno', async () => {
+		tabApi();
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				const method = init?.method ?? 'GET';
+				if (method === 'PUT') return json({ commit: 'c2abcdef', applied: true, applyError: null });
+				if (url === '/api/services/demo') return json({ error: 'repo nedostupan' }, 500);
+				if (url === '/api/backup/target') return json(null);
+				if (url === '/api/services/demo/backup-plan') return json(PLAN);
+				if (url === '/api/services/demo/backups') return json([]);
+				return json({});
+			})
+		);
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
+		await fireEvent.click(await screen.findByRole('radio', { name: new RegExp(t('backup.nacini.online.naslov')) }));
+		await fireEvent.click(screen.getByRole('button', { name: t('backup.spremiPlan') }));
+		expect(await screen.findByRole('status')).toHaveTextContent(t('spremanje.uspjeh', { commit: 'c2abcde' }));
+		expect(await screen.findByRole('alert')).toHaveTextContent(t('backup.osvjezavanjePalo'));
+		expect(screen.getByRole('alert')).not.toHaveTextContent(t('greska.opcenito', { poruka: '' }).trim());
+	});
+
+	it('409 konflikt nudi učitavanje nove verzije i zadržava nacrt', async () => {
+		let puts = 0;
+		const calls = tabApi(() =>
+			++puts === 1
+				? json({ error: 'pomaknuto', currentHead: 'h2' }, 409)
+				: json({ commit: 'c3', applied: true, applyError: null })
+		);
+		const onsaved = vi.fn();
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved });
+		const local = await screen.findByRole('slider', { name: t('backup.zadrziLokalno') });
+		await fireEvent.input(local, { target: { value: '9' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('backup.spremiPlan') }));
+		await fireEvent.click(await screen.findByRole('button', { name: t('servis.ucitajNovo') }));
+		await waitFor(() => expect(onsaved).toHaveBeenCalledWith(expect.objectContaining({ head: 'c2' })));
+		expect((screen.getByRole('slider', { name: t('backup.zadrziLokalno') }) as HTMLInputElement).value).toBe('9');
+		expect(screen.queryByRole('button', { name: t('servis.ucitajNovo') })).toBeNull();
 	});
 });
 
@@ -197,6 +255,21 @@ describe('dijalog vraćanja', () => {
 		const post = calls.find((c) => c.url === '/api/services/demo/restore');
 		expect(post?.body).toMatchObject({ target: 'copy', copyNode: 'n2' });
 		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('fokus ulazi u dijalog i Tab ne izlazi iz njega', async () => {
+		restoreApi();
+		render(RestoreDialog, props);
+		const dialog = await screen.findByRole('dialog');
+		await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+		const cancel = within(dialog).getAllByRole('button', { name: t('potvrda.odustani') }).at(-1)!;
+		cancel.focus();
+		await fireEvent.keyDown(cancel, { key: 'Tab' });
+		expect(dialog.contains(document.activeElement)).toBe(true);
+		expect(document.activeElement).not.toBe(cancel);
+		const first = document.activeElement as HTMLElement;
+		await fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
+		expect(document.activeElement).toBe(cancel);
 	});
 });
 
@@ -262,6 +335,50 @@ describe('postavke backupa', () => {
 		await fireEvent.click(box);
 		expect(screen.getByText(t('postavke.nijeOffsite'))).toBeInTheDocument();
 	});
+
+	it('prune traži potvrdu u stranici prije pokretanja', async () => {
+		const calls = settingsApi();
+		render(SettingsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('postavke.prune') }));
+		expect(calls.some((c) => c.url === '/api/backup/maintenance/prune')).toBe(false);
+		expect(screen.getByText(t('postavke.pruneUpozorenje'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('postavke.pruneDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/backup/maintenance/prune')).toBe(true));
+	});
+});
+
+describe('stranica Backupi', () => {
+	it('boja upozorenja dolazi iz težine, ne iz teksta poruke', async () => {
+		stub((method, url) => {
+			if (url === '/api/backups')
+				return json([
+					{
+						service: 'demo',
+						node: 'edge',
+						lastStatus: 'ok',
+						lastTs: null,
+						lastOkTs: null,
+						snapshots: 0,
+						offsite: false,
+						attention: ['restic check nije uspio', 'neka poruka'],
+						issues: [
+							{ kind: 'backup-late', severity: 'warn', message: 'restic check nije uspio' },
+							{ kind: 'verify-failed', severity: 'error', message: 'neka poruka' }
+						],
+						backup: null,
+						verify: true
+					}
+				]);
+			if (url === '/api/services') return json([]);
+			if (url === '/api/backup/target') return json(null);
+			return undefined;
+		});
+		render(BackupsPage);
+		const late = (await screen.findByText('restic check nije uspio')).closest('.att')!;
+		const failed = screen.getByText('neka poruka').closest('.att')!;
+		expect(late.querySelector('.led')).toHaveClass('warn');
+		expect(failed.querySelector('.led')).toHaveClass('err');
+	});
 });
 
 describe('pomoćne funkcije', () => {
@@ -275,10 +392,62 @@ describe('pomoćne funkcije', () => {
 	});
 
 	it('backupForSave bez promjene zadržava app.yml kakav jest', () => {
-		const d = initialDraft(null, CONTAINERS, { local: 3, daily: 7, weekly: 4, monthly: 6 });
+		const d = initialDraft(null, CONTAINERS, KEEP);
 		expect(d.verify).toBe(true);
-		expect(backupForSave(null, d, d)).toBeNull();
-		expect(backupForSave(null, { ...d, verify: false, pre: 'a\n\n b ' }, d)).toEqual({ verify: 'off', pre: ['a', 'b'] });
+		expect(backupForSave(null, d, d, KEEP)).toBeNull();
+		expect(backupForSave(null, { ...d, verify: false, pre: 'a\n\n b ' }, d, KEEP)).toEqual({ verify: 'off', pre: ['a', 'b'] });
+	});
+
+	it('backupForSave: provjera se zapisuje kad se razlikuje od zadane za nove strategije', () => {
+		const d = initialDraft(null, CONTAINERS, KEEP);
+		// baza više nije baza, a kvačica ostaje: zadano bi bilo isključeno, pa se zapisuje izričito
+		const noDb = { ...d, strategies: { web: 'files', db: 'none' } };
+		expect(backupForSave(null, noDb, d, KEEP)).toEqual({ verify: 'weekly' });
+		// kvačica prati novu zadanu vrijednost: ništa se ne zapisuje
+		expect(backupForSave(null, { ...noDb, verify: false }, d, KEEP)).toBeNull();
+		// izričita vrijednost u app.yml ostaje dok je korisnik ne promijeni
+		const explicit = initialDraft({ verify: 'weekly' }, CONTAINERS, KEEP);
+		expect(backupForSave({ verify: 'weekly' }, { ...explicit, strategies: noDb.strategies }, explicit, KEEP)).toEqual({
+			verify: 'weekly'
+		});
+	});
+
+	it('backupForSave: promjena jednog klizača ne prikiva zadane offsite vrijednosti', () => {
+		const d = initialDraft(null, CONTAINERS, KEEP);
+		expect(backupForSave(null, { ...d, keep: { ...d.keep, local: 9 } }, d, KEEP)).toEqual({
+			keep: { local: 9, daily: 0, weekly: 0, monthly: 0 }
+		});
+		expect(backupForSave(null, { ...d, keep: { ...d.keep, weekly: 8 } }, d, KEEP)).toEqual({
+			keep: { local: 3, daily: 0, weekly: 8, monthly: 0 }
+		});
+		// izričito zapisana vrijednost ostaje izričita i kad je jednaka zadanoj
+		const orig = { keep: { local: 3, daily: 7, weekly: 0, monthly: 0 } };
+		const e = initialDraft(orig, CONTAINERS, KEEP);
+		expect(backupForSave(orig, { ...e, keep: { ...e.keep, local: 5 } }, e, KEEP)).toEqual({
+			keep: { local: 5, daily: 7, weekly: 0, monthly: 0 }
+		});
+	});
+
+	it('setBackupLabel gleda samo izravne labele kontejnera', () => {
+		const c = `services:
+  web:
+    image: x
+    deploy:
+      labels:
+        spaas.backup: files
+    command: |
+      spaas.backup: files
+    labels:
+      spaas.backup: files
+  db:
+    labels:
+    - spaas.backup=postgres
+`;
+		expect(setBackupLabel(c, 'web', 'none')).toBe(c.replace('    labels:\n      spaas.backup: files', '    labels:\n      spaas.backup: none'));
+		expect(setBackupLabel(c, 'db', 'none')).toBe(c.replace('spaas.backup=postgres', 'spaas.backup=none'));
+		// bez izravnih labela: deploy.labels se ne dira
+		const onlyDeploy = 'services:\n  web:\n    deploy:\n      labels:\n        spaas.backup: files\n';
+		expect(setBackupLabel(onlyDeploy, 'web', 'none')).toBeNull();
 	});
 
 	it('treeText crta stablo snimke', () => {

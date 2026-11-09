@@ -207,6 +207,15 @@ export interface BackupSummary {
 	attention: string[];
 	backup: BackupSettings | null;
 	verify: boolean;
+	/** ista upozorenja kao `attention`, s vrstom i težinom */
+	issues: BackupIssue[];
+}
+
+export interface BackupIssue {
+	/** backup-failed | backup-late | install-failed | maintenance-failed | verify-failed */
+	kind: string;
+	severity: 'error' | 'warn';
+	message: string;
 }
 
 export interface RestoreRequest {

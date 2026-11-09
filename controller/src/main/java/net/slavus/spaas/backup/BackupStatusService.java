@@ -76,10 +76,18 @@ public class BackupStatusService {
     /**
      * Sažetak servisa za {@code GET /api/backups}. {@code backup} je sekcija iz {@code app.yml} kako je zapisana
      * (null kad je nema, tada vrijede zadane vrijednosti); {@code verify} je stvarno stanje tjedne provjere
-     * (izričito iz {@code app.yml}, inače uključena za servis s bazom).
+     * (izričito iz {@code app.yml}, inače uključena za servis s bazom); {@code issues} su ista upozorenja kao
+     * {@code attention}, s vrstom i težinom za GUI.
      */
     public record Summary(String service, String node, String lastStatus, String lastTs, String lastOkTs,
-            int snapshots, boolean offsite, List<String> attention, ServiceSpec.Backup backup, boolean verify) {}
+            int snapshots, boolean offsite, List<String> attention, ServiceSpec.Backup backup, boolean verify,
+            List<Issue> issues) {}
+
+    /**
+     * Upozorenje za GUI. {@code kind}: backup-failed | backup-late | install-failed | maintenance-failed |
+     * verify-failed; {@code severity}: error | warn.
+     */
+    public record Issue(String kind, String severity, String message) {}
 
     /** Sadržaj {@code last.json}. */
     record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
@@ -142,9 +150,10 @@ public class BackupStatusService {
             String lastOk = snaps.stream().filter(s -> OK.equals(s.status())).map(Snapshot::ts).findFirst()
                     .orElse(null);
             boolean offsite = snaps.stream().anyMatch(s -> !"local".equals(s.location()));
+            List<Issue> issues = issues(spec.name());
             out.add(new Summary(spec.name(), spec.node(), l == null ? null : l.status(), l == null ? null : l.ts(),
                     lastOk, (int) snaps.stream().filter(s -> OK.equals(s.status())).count(), offsite,
-                    attention(spec.name()), spec.backup(), verifyEnabled(state, spec)));
+                    issues.stream().map(Issue::message).toList(), spec.backup(), verifyEnabled(state, spec), issues));
         }
         return out;
     }
@@ -164,10 +173,16 @@ public class BackupStatusService {
      * ({@link ResticMaintenance}) ili zadnja provjera vraćanja nije uspjela ({@link VerifyService}).
      */
     public List<String> attention(String svc) {
-        List<String> out = new ArrayList<>();
+        return issues(svc).stream().map(Issue::message).toList();
+    }
+
+    /** Isto kao {@link #attention(String)}, s vrstom i težinom svakog upozorenja. */
+    public List<Issue> issues(String svc) {
+        List<Issue> out = new ArrayList<>();
         LastRun l = last.get(svc);
         if (l != null && FAILED.equals(l.status())) {
-            out.add("backup nije uspio" + (l.error() == null || l.error().isBlank() ? "" : ": " + l.error()));
+            out.add(new Issue("backup-failed", "error",
+                    "backup nije uspio" + (l.error() == null || l.error().isBlank() ? "" : ": " + l.error())));
         }
         String lastOk = snapshots(svc).stream().filter(s -> OK.equals(s.status())).map(Snapshot::ts).findFirst()
                 .orElse(null);
@@ -175,15 +190,16 @@ public class BackupStatusService {
             Duration limit = intervals.getOrDefault(svc, DEFAULT_INTERVAL).multipliedBy(2);
             Instant ts = parseInstant(lastOk);
             if (ts != null && Duration.between(ts, now.get()).compareTo(limit) > 0) {
-                out.add("backup kasni");
+                out.add(new Issue("backup-late", "warn", "backup kasni"));
             }
         }
         String installError = installErrors.all().get(svc);
         if (installError != null) {
-            out.add("instalacija backupa nije uspjela: " + installError);
+            out.add(new Issue("install-failed", "error", "instalacija backupa nije uspjela: " + installError));
         }
-        out.addAll(ResticMaintenance.attention(ds, svc));
-        out.addAll(VerifyService.attention(ds, svc, s -> VerifyService.enabledInRepo(git, s)));
+        ResticMaintenance.attention(ds, svc).forEach(m -> out.add(new Issue("maintenance-failed", "error", m)));
+        VerifyService.attention(ds, svc, s -> VerifyService.enabledInRepo(git, s))
+                .forEach(m -> out.add(new Issue("verify-failed", "error", m)));
         return out;
     }
 

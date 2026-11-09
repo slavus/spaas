@@ -41,12 +41,12 @@
 		}
 	}
 
-	const attention = $derived((rows ?? []).filter((r) => r.attention.length > 0));
+	const attention = $derived((rows ?? []).filter((r) => r.issues.length > 0));
 	const defaults = $derived(target?.defaults ?? DEFAULT_KEEP);
 
 	function led(r: BackupSummary): 'ok' | 'err' | 'warn' | 'off' {
-		if (r.lastStatus === 'failed') return 'err';
-		if (r.attention.length > 0) return 'warn';
+		if (r.lastStatus === 'failed' || r.issues.some((i) => i.severity === 'error')) return 'err';
+		if (r.issues.length > 0) return 'warn';
 		return r.lastStatus === 'ok' ? 'ok' : 'off';
 	}
 
@@ -76,7 +76,7 @@
 	<div class="stack">
 		{#if !target}
 			<div class="note">
-				<b>{t('backupi.bezCilja')}</b>{t('backupi.bezCiljaOpis')}
+				<b>{t('backupi.bezCilja')}</b>{t('backupi.bezCiljaOpis')}{' '}
 				<a class="u" href="/settings/backup">{t('backupi.postavi')}</a>
 			</div>
 		{:else if target.offsiteInCluster}
@@ -86,10 +86,10 @@
 		{#if attention.length > 0}
 			<Panel legend={t('backupi.pazi')} sub={t('backupi.paziPod', { n: attention.length })}>
 				{#each attention as r (r.service)}
-					{#each r.attention as a, i (i)}
+					{#each r.issues as a, i (i)}
 						<div class="att">
-							<Led state={a.includes('nije uspio') ? 'err' : 'warn'} />
-							<span><b class="svc">{r.service}</b> {a}</span>
+							<Led state={a.severity === 'error' ? 'err' : 'warn'} title={a.kind} />
+							<span><b class="svc">{r.service}</b> <span>{a.message}</span></span>
 							<a class="u" href="/services/{r.service}?tab=backup">{t('pregled.pogledaj')}</a>
 						</div>
 					{/each}
@@ -194,7 +194,7 @@
 				</div>
 				<div class="att">
 					<Led state={target ? (target.offsiteInCluster ? 'warn' : 'ok') : 'off'} />
-					<span>{#if target}restic, <code>{target.url}</code>{:else}{t('backupi.offsiteNema')}{/if}</span>
+					<span>{#if target}{t('backupi.restic')} <code>{target.url}</code>{:else}{t('backupi.offsiteNema')}{/if}</span>
 					<span class="mu">{t('backupi.offsiteN', { d: defaults.daily, w: defaults.weekly, m: defaults.monthly })}</span>
 				</div>
 				{#snippet foot()}

@@ -146,7 +146,7 @@
 	"nodeovi": {
 		"naslov": "Nodeovi",
 		"mrvice": "klaster {ime}",
-		"meta": "{n} nodeova u gitu",
+		"meta":"{n} nodeova u gitu",
 		"dodaj": "Dodaj node",
 		"svi": "svi nodeovi",
 		"ime": "node",
@@ -276,7 +276,7 @@
 		"datoteke": "compose datoteke",
 		"izvorneOpis": "Doslovne kopije s noda, samo za čitanje. Mijenjaju se na nodeu, a drift ih vraća u git.",
 		"samoCitanje": "samo za čitanje",
-		"bezIzvornih": "U gitu nema kopija izvornih datoteka.",
+		"bezIzvornih":"U gitu nema kopija izvornih datoteka.",
 		"opis": "Servis radi iz svog izvornog direktorija kako je i prije radio. Usklađivanje ga prebacuje u spaas: vlastiti direktorij, Caddy ruta umjesto objavljenih portova.",
 		"restart": "Restart",
 		"zaustavi": "Zaustavi",
@@ -286,7 +286,7 @@
 		"akcijaPala": "{akcija} nije uspio:",
 		"restartPotvrda": "Restartati sve kontejnere servisa {ime}?",
 		"restartDa": "Restartaj",
-		"zaustaviPotvrda": "Zaustaviti sve kontejnere servisa {ime}?",
+		"zaustaviPotvrda":"Zaustaviti sve kontejnere servisa {ime}?",
 		"zaustaviDa": "Zaustavi",
 		"logRedova": "redova",
 		"logOsvjezi": "Osvježi",
@@ -424,7 +424,9 @@
 		"provjerena": "vraćanje prošlo",
 		"vrati": "vrati",
 		"vratiSnimku": "vrati snimku od {vrijeme}",
-		"nijeUspio": "nije uspio"
+		"nijeUspio": "nije uspio",
+		"osvjezavanjePalo": "Plan je spremljen, ali ponovno učitavanje nije uspjelo. Osvježi stranicu prije daljnjih izmjena.",
+		"prikaziShell": "bash"
 	},
 	"vracanje": {
 		"naslov": "vrati {ime}",
@@ -455,7 +457,7 @@
 		"meta": "{n} servisa s backupom",
 		"metaPazi": "{n} treba pažnju",
 		"bezCilja": "Offsite cilj nije postavljen.",
-		"bezCiljaOpis": "Snimke ostaju samo na nodeovima. ",
+		"bezCiljaOpis": "Snimke ostaju samo na nodeovima.",
 		"postavi": "postavi cilj",
 		"pazi": "treba pažnju",
 		"paziPod": "{n} servisa",
@@ -519,6 +521,7 @@
 		},
 		"odrediste": "odredišta",
 		"lokalno": "lokalno, /backups na nodeu servisa",
+		"restic": "restic,",
 		"lokalnoN": "zadnjih {n}",
 		"offsiteNema": "offsite nije postavljen",
 		"offsiteN": "{d} dn. / {w} tj. / {m} mj.",
@@ -591,6 +594,9 @@
 		"odrzavanje": "održavanje",
 		"odrzavanjeOpis": "Kontroler sam radi restic check tjedno i forget --prune mjesečno, za sve servise. Ovdje ih pokrećeš odmah.",
 		"check": "restic check",
-		"prune": "prune sada"
+		"prune": "prune sada",
+		"pruneUpozorenje": "forget --prune trajno briše offsite snimke izvan retencije, za sve servise. Pokrenuti sada?",
+		"pruneDa": "Da, pokreni prune",
+		"imeKljucaPrimjer": "IME_KLJUCA"
 	}
 }

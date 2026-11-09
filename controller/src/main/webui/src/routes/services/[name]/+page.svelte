@@ -39,8 +39,13 @@
 	let detail = $state<ServiceDetail | null>(null);
 	let summary = $state<ServiceSummary | null>(null);
 	let loadError = $state<string | null>(null);
-	// ?tab=backup s popisa backupa otvara izravno tu karticu
-	let tab = $state(page.url.searchParams.get('tab') ?? 'pregled');
+	let tab = $state('pregled');
+
+	// ?tab=backup (npr. s popisa backupa) otvara tu karticu, i pri navigaciji unutar aplikacije
+	$effect(() => {
+		const q = page.url.searchParams.get('tab');
+		if (q) tab = q;
+	});
 
 	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
 

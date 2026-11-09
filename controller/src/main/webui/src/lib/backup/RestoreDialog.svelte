@@ -73,6 +73,40 @@
 		if (e.key === 'Escape') onclose();
 	}
 
+	let box = $state<HTMLElement | null>(null);
+
+	function focusable(): HTMLElement[] {
+		if (!box) return [];
+		return [...box.querySelectorAll<HTMLElement>('button, input, select, textarea, a[href]')].filter(
+			(el) => !(el as HTMLButtonElement).disabled && !(el instanceof HTMLInputElement && el.type === 'radio' && !el.checked)
+		);
+	}
+
+	// fokus ulazi u dijalog (odabrani opseg), a vraća se elementu koji ga je otvorio
+	$effect(() => {
+		if (!box) return;
+		const opener = document.activeElement as HTMLElement | null;
+		(box.querySelector<HTMLElement>('input[type=radio]:checked') ?? focusable()[0])?.focus();
+		return () => opener?.focus?.();
+	});
+
+	/** Tab i Shift+Tab kruže unutar dijaloga. */
+	function trap(e: KeyboardEvent) {
+		if (e.key !== 'Tab') return;
+		const els = focusable();
+		if (els.length === 0) return;
+		const first = els[0];
+		const last = els[els.length - 1];
+		const active = document.activeElement;
+		if (e.shiftKey && (active === first || !box?.contains(active))) {
+			e.preventDefault();
+			last.focus();
+		} else if (!e.shiftKey && (active === last || !box?.contains(active))) {
+			e.preventDefault();
+			first.focus();
+		}
+	}
+
 	const scopes = ['all', 'db', 'files'] as const;
 	const targets = ['inplace', 'copy'] as const;
 </script>
@@ -81,7 +115,8 @@
 
 <div class="scrim">
 	<div class="sh wrap">
-		<div class="box" role="dialog" aria-modal="true" aria-labelledby="restore-title">
+		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+		<div class="box" role="dialog" aria-modal="true" aria-labelledby="restore-title" tabindex="-1" bind:this={box} onkeydown={trap}>
 			<div class="hd">
 				<h2 id="restore-title">{t('vracanje.naslov', { ime: service })}</h2>
 				<button type="button" class="x" aria-label={t('potvrda.odustani')} onclick={onclose}>×</button>

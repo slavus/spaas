@@ -75,7 +75,7 @@
 		{#each rows as row, i (i)}
 			<div class="row">
 				{#if row.custom}
-					<input type="text" class="key" spellcheck="false" placeholder="IME_KLJUCA" aria-label={t('postavke.imeKljuca')} bind:value={row.key} />
+					<input type="text" class="key" spellcheck="false" placeholder={t('postavke.imeKljucaPrimjer')} aria-label={t('postavke.imeKljuca')} bind:value={row.key} />
 				{:else}
 					<code class="key">{row.key}</code>
 				{/if}

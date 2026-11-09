@@ -38,6 +38,8 @@
 	let keepMsg = $state<string | null>(null);
 	let keepError = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
+	/** prune briše snimke izvan retencije: traži se potvrda u stranici */
+	let confirmPrune = $state(false);
 
 	$effect(() => {
 		load();
@@ -248,8 +250,25 @@
 					<p class="mu small">{t('postavke.odrzavanjeOpis')}</p>
 					<div class="btns">
 						<Btn disabled={!saved} onclick={() => maintenance('check')}>{t('postavke.check')}</Btn>
-						<Btn variant="danger" disabled={!saved} onclick={() => maintenance('prune')}>{t('postavke.prune')}</Btn>
+						<Btn variant="danger" disabled={!saved || confirmPrune} onclick={() => (confirmPrune = true)}
+							>{t('postavke.prune')}</Btn
+						>
 					</div>
+					{#if confirmPrune}
+						<div class="note bad prune">
+							<b>{t('postavke.pruneUpozorenje')}</b>
+							<div class="btns">
+								<Btn
+									variant="danger"
+									onclick={() => {
+										confirmPrune = false;
+										maintenance('prune');
+									}}>{t('postavke.pruneDa')}</Btn
+								>
+								<Btn onclick={() => (confirmPrune = false)}>{t('potvrda.odustani')}</Btn>
+							</div>
+						</div>
+					{/if}
 					{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
 				</Panel>
 			</div>
@@ -302,8 +321,13 @@
 		margin-left: 6px;
 	}
 
-	.job-err {
+	.job-err,
+	.prune {
 		margin-top: 12px;
+	}
+
+	.prune .btns {
+		margin-top: 10px;
 	}
 
 	.retry {

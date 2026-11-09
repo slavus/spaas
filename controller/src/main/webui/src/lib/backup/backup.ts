@@ -104,7 +104,8 @@ const sameKeep = (a: Keep, b: Keep) =>
 export function backupForSave(
 	original: BackupSettings | null | undefined,
 	draft: BackupDraft,
-	initial: BackupDraft
+	initial: BackupDraft,
+	defaults: Keep
 ): BackupSettings | null {
 	const out: BackupSettings = { ...(original ?? {}) };
 	let changed = false;
@@ -117,10 +118,16 @@ export function backupForSave(
 		changed = true;
 	}
 	if (!sameKeep(draft.keep, initial.keep)) {
-		out.keep = { ...draft.keep };
+		out.keep = keepForSave(original?.keep, draft.keep, defaults);
 		changed = true;
 	}
-	if (draft.verify !== initial.verify) {
+	// bez izričite vrijednosti kontroler računa provjeru iz strategija (ima li baza), pa se zapisuje čim kvačica
+	// odstupa od te zadane vrijednosti za strategije koje se spremaju
+	const explicitVerify = verifySetting(original?.verify) !== null;
+	const verifyDiffers = explicitVerify
+		? draft.verify !== initial.verify
+		: draft.verify !== hasDatabase(Object.values(draft.strategies));
+	if (verifyDiffers) {
 		out.verify = draft.verify ? 'weekly' : 'off';
 		changed = true;
 	}
@@ -133,6 +140,18 @@ export function backupForSave(
 		changed = true;
 	}
 	return changed ? out : (original ?? null);
+}
+
+/**
+ * Offsite polja koja nisu bila izričita u app.yml i još su na zadanoj vrijednosti cilja zapisuju se kao 0
+ * („uzmi iz cilja“), da promjena jednog klizača ne prikuje ostale zadane vrijednosti. Lokalno je uvijek izričito.
+ */
+function keepForSave(original: Keep | null | undefined, keep: Keep, defaults: Keep): Keep {
+	const field = (k: 'daily' | 'weekly' | 'monthly') => {
+		const explicit = (original?.[k] ?? 0) > 0;
+		return !explicit && keep[k] === defaults[k] ? 0 : keep[k];
+	};
+	return { local: keep.local, daily: field('daily'), weekly: field('weekly'), monthly: field('monthly') };
 }
 
 export function draftChanged(draft: BackupDraft, initial: BackupDraft): boolean {
@@ -177,10 +196,38 @@ export function setBackupLabel(compose: string, container: string, strategy: str
 		}
 	}
 	if (ci < 0) return null;
+	// izravna djeca kontejnera imaju uvlaku prvog retka njegova bloka; samo njegov `labels:` (ne deploy.labels)
+	const end = (from: number, indent: number) => {
+		let i = from;
+		while (i < ls.length && !(isContent(ls[i]) && indentOf(ls[i]) <= indent)) i++;
+		return i;
+	};
+	const blockEnd = end(ci + 1, svcIndent);
+	const child = ls.slice(ci + 1, blockEnd).find(isContent);
+	if (!child) return null;
+	const childIndent = indentOf(child);
+	let li = -1;
+	for (let i = ci + 1; i < blockEnd; i++) {
+		if (indentOf(ls[i]) === childIndent && /^\s*(["']?)labels\1:\s*(#.*)?\r?$/.test(ls[i])) {
+			li = i;
+			break;
+		}
+	}
+	if (li < 0) return null;
+	const entry = ls.slice(li + 1, blockEnd).find(isContent);
+	if (!entry) return null;
+	const entryIndent = indentOf(entry);
+	// popis smije biti na uvlaci samog `labels:` (- a=b), mapa mora biti dublje
+	const listAtSame = entryIndent === childIndent && entry.trimStart().startsWith('-');
+	if (entryIndent < childIndent || (entryIndent === childIndent && !listAtSame)) return null;
 	const mapRe = /^(\s*)(["']?)spaas\.backup\2(\s*:\s*)(["']?)[A-Za-z-]*\4(\s*(#.*)?\r?)$/;
 	const listRe = /^(\s*-\s*)(["']?)spaas\.backup=[A-Za-z-]*\2(\s*(#.*)?\r?)$/;
-	for (let i = ci + 1; i < ls.length; i++) {
-		if (isContent(ls[i]) && indentOf(ls[i]) <= svcIndent) break;
+	for (let i = li + 1; i < blockEnd; i++) {
+		if (isContent(ls[i])) {
+			const ind = indentOf(ls[i]);
+			if (ind < entryIndent || (listAtSame && !ls[i].trimStart().startsWith('-'))) break;
+			if (ind !== entryIndent) continue;
+		}
 		const m = mapRe.exec(ls[i]);
 		if (m) {
 			ls[i] = `${m[1]}${m[2]}spaas.backup${m[2]}${m[3]}${m[4]}${strategy}${m[4]}${m[5]}`;
