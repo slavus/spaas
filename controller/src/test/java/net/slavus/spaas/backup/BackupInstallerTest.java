@@ -172,6 +172,23 @@ class BackupInstallerTest {
         }
     }
 
+    /**
+     * {@code restic backup} u {@code spaas-node} (paketi od 16 MiB, više istovremenih uploada) prelazi 128 MiB već na
+     * snimci od ~100 MB i jezgra ga ubije (izlaz 137; BackupE2EIT, sigurnosna snimka postgresa): granica mora
+     * ostaviti mjesta resticu.
+     */
+    @Test
+    void spaasNodeMemoryLimitLeavesRoomForRestic() throws Exception {
+        String compose;
+        try (var in = BackupInstaller.class.getResourceAsStream(BackupInstaller.NODE_COMPOSE_RESOURCE)) {
+            compose = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        var m = java.util.regex.Pattern.compile("(?m)^\\s*mem_limit:\\s*(\\d+)([mg])\\s*$").matcher(compose);
+        assertTrue(m.find(), compose);
+        long mib = Long.parseLong(m.group(1)) * (m.group(2).equals("g") ? 1024 : 1);
+        assertTrue(mib >= 1024, "mem_limit spaas-node: " + mib + " MiB");
+    }
+
     @Test
     void installsScriptPasswordCrontabWithJitter() {
         int off = BackupInstaller.minuteOffset("alfa");

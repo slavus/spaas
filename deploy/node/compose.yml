@@ -9,7 +9,8 @@ services:
     image: ${SPAAS_NODE_IMAGE:-spaas/node:0.3}
     container_name: spaas-node
     restart: unless-stopped
-    mem_limit: 128m
+    # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke
+    mem_limit: 1g
     environment:
       TZ: ${TZ:-UTC}
     volumes:
