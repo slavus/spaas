@@ -11,6 +11,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.sql.DataSource;
+import net.slavus.spaas.node.NodeRemoved;
 
 /**
  * Stanje koraka postupnog ojačavanja po nodeu u SQLiteu ({@code node_hardening}). Stanje je operativni podatak o
@@ -19,7 +20,7 @@ import javax.sql.DataSource;
  * {@code firewallAllow}, skripta {@code bootstrap/<n>.sh}) commita se u repo.
  */
 @ApplicationScoped
-public class HardeningStore {
+public class HardeningStore implements NodeRemoved {
 
     /** Redak koraka; {@code backup} je direktorij kopije na nodeu (null kad korak ništa nije mijenjao). */
     public record Row(String state, String backup, String detail, String data, String updatedAt, String updatedBy) {}
@@ -65,6 +66,18 @@ public class HardeningStore {
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Zapis stanja ojačavanja noda " + node + " nije uspio", e);
+        }
+    }
+
+    /** Uklonjeni node: koraci ojačavanja se brišu. */
+    @Override
+    public void forget(String node) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM node_hardening WHERE node = ?")) {
+            ps.setString(1, node);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Brisanje stanja ojačavanja noda " + node + " nije uspjelo", e);
         }
     }
 }

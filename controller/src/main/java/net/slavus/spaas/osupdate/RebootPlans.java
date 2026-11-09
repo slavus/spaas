@@ -28,6 +28,8 @@ final class RebootPlans {
     static final String DONE = "done";
     static final String FAILED = "failed";
     static final String EXPIRED = "expired";
+    /** Plan otkazan jer je node iz njega uklonjen; ne izvodi se i ne prikazuje uz node istog imena. */
+    static final String CANCELLED = "cancelled";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -87,10 +89,21 @@ final class RebootPlans {
         return query("WHERE state IN ('" + PENDING + "','" + RUNNING + "') ORDER BY id", null);
     }
 
-    /** Zadnji plan u kojem je node. */
+    /** Zadnji plan u kojem je node (bez otkazanih: node istog imena dodan nakon uklanjanja kreće čist). */
     Optional<Plan> latest(String node) {
-        List<Plan> all = query("ORDER BY id DESC LIMIT 50", null);
+        List<Plan> all = query("WHERE state <> '" + CANCELLED + "' ORDER BY id DESC LIMIT 50", null);
         return all.stream().filter(p -> p.contains(node)).findFirst();
+    }
+
+    /** Otkazuje planove koji još nisu završili, a sadrže {@code node}; vraća koliko ih je otkazano. */
+    int cancelOpen(String node, String message) {
+        int n = 0;
+        for (Plan p : open()) {
+            if (!p.contains(node)) continue;
+            update(p.id(), CANCELLED, p.jobId(), p.progress(), message);
+            n++;
+        }
+        return n;
     }
 
     Optional<Plan> get(long id) {

@@ -15,6 +15,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.node.NodeRemoved;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.wg.WireguardService;
@@ -34,7 +35,7 @@ import net.slavus.spaas.wg.WireguardService;
  * {@value #CACHE_SECONDS} s; i greška edgea se kešira, pa nedostupan edge ne znači SSH pokušaj po nodeu i zahtjevu.
  */
 @ApplicationScoped
-public class NodeAttention {
+public class NodeAttention implements NodeRemoved {
 
     static final Duration HANDSHAKE_MAX_AGE = ProvisionSteps.HANDSHAKE_MAX_AGE;
     static final long CACHE_SECONDS = 45;
@@ -160,6 +161,12 @@ public class NodeAttention {
                     + age.get().toMinutes() + " min"));
         }
         return Optional.empty();
+    }
+
+    /** Uklonjeni node: keš handshakeova se odbacuje (node istog imena dodan ponovno ne vidi stari peer). */
+    @Override
+    public synchronized void forget(String node) {
+        cache = null;
     }
 
     /** Keširani handshakeovi; jedno čitanje s edgea u {@value #CACHE_SECONDS} s, i kad ono ne uspije. */

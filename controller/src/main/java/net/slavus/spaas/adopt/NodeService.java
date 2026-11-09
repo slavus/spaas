@@ -32,6 +32,8 @@ import net.slavus.spaas.init.InitCommand;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.node.NodeRemoved;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
@@ -65,6 +67,13 @@ public class NodeService {
 
     @Inject
     WireguardService wireguard;
+
+    @Inject
+    NodeOps nodeOps;
+
+    /** Stanje kontrolera po nodeu koje uklanjanje briše (ojačavanje, profil, ažuriranja OS-a, keševi). */
+    @Inject
+    jakarta.enterprise.inject.Instance<NodeRemoved> removedListeners;
 
     private volatile MemoryCache memory;
 
@@ -172,6 +181,11 @@ public class NodeService {
 
         Set<String> cachedNodes() {
             return Set.copyOf(cache.keySet());
+        }
+
+        /** Uklonjeni node: keširana memorija se odbacuje. */
+        void forget(String node) {
+            cache.remove(node);
         }
 
         /** Pokreće čitanje zastarjelih nodeova koji se već ne čitaju; budućnost završava kad ova skupina završi. */
@@ -365,10 +379,25 @@ public class NodeService {
      * noda. Nakon commita peer se miče s edgea ({@code syncconf}); greška te sinkronizacije ne poništava uklanjanje,
      * nego se vraća kao upozorenje i bilježi u audit (sljedeća sinkronizacija edgea je ispravlja).
      *
+     * <p>Uklanjanje drži node ({@link NodeOps}): dok na njemu radi druga operacija (priprema, ojačavanje, ažuriranje,
+     * vraćanje...) odbija se s 409 NODE_BUSY. Nakon commita se briše stanje kontrolera vezano uz node
+     * ({@link NodeRemoved}: ojačavanje, provjera profila, ažuriranja OS-a i otvoreni planovi restarta, keševi), pa node
+     * dodan ponovno pod istim imenom kreće čist.
+     *
      * @throws ValidationException NODE_IS_EDGE, NODE_HAS_SERVICES (bilo koji servis s {@code node: <n>}, i nepreuzet)
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija
      */
     public RemoveResult remove(String name, String author) {
         ServiceName.validate(name);
+        nodeOps.claimWaiting(name, "uklanjanje noda");
+        try {
+            return removeHeld(name, author);
+        } finally {
+            nodeOps.release(name);
+        }
+    }
+
+    private RemoveResult removeHeld(String name, String author) {
         String removed = RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
@@ -395,6 +424,14 @@ public class NodeService {
             audit.record(author, AUDIT_REMOVE, name);
             return commit;
         });
+        for (NodeRemoved r : removedListeners) {
+            try {
+                r.forget(name);
+            } catch (RuntimeException e) {
+                LOG.warnf(e, "Stanje uklonjenog noda %s nije obrisano (%s)", name, r.getClass().getSimpleName());
+            }
+        }
+        if (memory != null) memory.forget(name);
         try {
             wireguard.removeNode(name);
             return new RemoveResult(removed, null);

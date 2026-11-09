@@ -15,6 +15,7 @@ import io.restassured.http.ContentType;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.adopt.HostKeyProber;
 import net.slavus.spaas.change.NodeExecutors;
@@ -325,6 +326,81 @@ class NodeResourceTest {
         } finally {
             net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
                     java.util.Set.of("wireguard/peers/edge.pub"), "test: čišćenje", "test"));
+        }
+    }
+
+    private long count(String sql, String node) throws Exception {
+        try (var c = ds.getConnection(); var ps = c.prepareStatement(sql)) {
+            ps.setString(1, node);
+            try (var rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
+    }
+
+    private void exec(String sql) throws Exception {
+        try (var c = ds.getConnection(); var st = c.createStatement()) {
+            st.executeUpdate(sql);
+        }
+    }
+
+    @Test
+    void removeNodeForgetsStateAndReaddedNodeStartsClean() throws Exception {
+        RecordingExecutor ex = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(node("w-readd")).post("/api/nodes").then().statusCode(200);
+        String t = "2026-11-09T10:00:00Z";
+        for (String table : List.of("node_hardening", "node_profile_drift", "node_os_status")) {
+            exec("DELETE FROM " + table + " WHERE node = 'w-readd'");
+        }
+        exec("DELETE FROM os_reboot_plans WHERE window_start = '2099-01-04T03:00:00Z'");
+        exec("INSERT INTO node_hardening(node, step, state, updated_at) VALUES ('w-readd', 'keys', 'done', '" + t
+                + "')");
+        exec("INSERT INTO node_profile_drift(node, checked_at, state, items_json) VALUES ('w-readd', '" + t
+                + "', 'drift', '[]')");
+        exec("INSERT INTO node_os_status(node, checked_at, error, error_at) VALUES ('w-readd', '" + t
+                + "', 'staro', '" + t + "')");
+        String window = "'2099-01-04T03:00:00Z', '2099-01-04T05:00:00Z'";
+        exec("INSERT INTO os_reboot_plans(batches_json, window_start, window_end, user_name, state, progress_json, "
+                + "created_at) VALUES ('[[\"w-readd\"],[\"edge\"]]', " + window + ", 'ana', 'pending', "
+                + "'{\"done\":[],\"baselines\":{}}', '" + t + "')");
+        exec("INSERT INTO os_reboot_plans(batches_json, window_start, window_end, user_name, state, progress_json, "
+                + "created_at) VALUES ('[[\"edge\"]]', " + window + ", 'ana', 'pending', "
+                + "'{\"done\":[],\"baselines\":{}}', '" + t + "')");
+        try {
+            // node u radu se ne uklanja
+            nodeOps.requestWait = java.time.Duration.ofMillis(50);
+            nodeOps.claim("w-readd", "ažuriranje OS-a");
+            String before = git.head();
+            api().delete("/api/nodes/w-readd").then().statusCode(409).body("code", equalTo("NODE_BUSY"))
+                    .body("holder", equalTo("ažuriranje OS-a"));
+            assertEquals(before, git.head());
+            nodeOps.release("w-readd");
+
+            api().delete("/api/nodes/w-readd").then().statusCode(200);
+
+            assertTrue(nodeOps.busy("w-readd").isEmpty());
+            for (String table : List.of("node_hardening", "node_profile_drift", "node_os_status")) {
+                assertEquals(0, count("SELECT COUNT(*) FROM " + table + " WHERE node = ?", "w-readd"), table);
+            }
+            assertEquals(1, count("SELECT COUNT(*) FROM os_reboot_plans WHERE state = 'cancelled' AND message LIKE "
+                    + "'%node uklonjen%' AND batches_json LIKE '%' || ? || '%'", "w-readd"));
+            assertEquals(1, count("SELECT COUNT(*) FROM os_reboot_plans WHERE state = 'pending' AND batches_json = "
+                    + "?", "[[\"edge\"]]"));
+
+            // isto ime ponovno: bez starog stanja
+            api().body(node("w-readd")).post("/api/nodes").then().statusCode(200);
+            api().get("/api/nodes").then().statusCode(200)
+                    .body("find { it.name == 'w-readd' }.profileState", equalTo("unknown"))
+                    .body("find { it.name == 'w-readd' }.updates", org.hamcrest.Matchers.nullValue())
+                    .body("find { it.name == 'w-readd' }.busy", org.hamcrest.Matchers.nullValue());
+            assertEquals(0, count("SELECT COUNT(*) FROM node_hardening WHERE node = ?", "w-readd"));
+        } finally {
+            nodeOps.requestWait = net.slavus.spaas.node.NodeOps.REQUEST_WAIT;
+            nodeOps.release("w-readd");
+            exec("DELETE FROM os_reboot_plans WHERE window_start = '2099-01-04T03:00:00Z'");
+            api().delete("/api/nodes/w-readd");
         }
     }
 

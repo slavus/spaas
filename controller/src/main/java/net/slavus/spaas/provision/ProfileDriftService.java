@@ -40,6 +40,7 @@ import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.node.NodeRemoved;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
@@ -78,7 +79,7 @@ import org.jboss.logging.Logger;
  * server ide kroz postupno ojačavanje (revizija vatrozida, Docker i SELinux).
  */
 @ApplicationScoped
-public class ProfileDriftService {
+public class ProfileDriftService implements NodeRemoved {
 
     public static final String SCRIPT = ProvisionService.SCRIPT;
     /** Skripta samo za provjeru preuzetog servera bez skripte u gitu. */
@@ -515,6 +516,18 @@ public class ProfileDriftService {
                     "skripta iz gita još nije primijenjena (stanje noda je u skladu s profilom)"));
             default -> List.of();
         };
+    }
+
+    /** Uklonjeni node: zadnja provjera profila se briše. */
+    @Override
+    public void forget(String node) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM node_profile_drift WHERE node = ?")) {
+            ps.setString(1, node);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Brisanje stanja profila noda " + node + " nije uspjelo", e);
+        }
     }
 
     private void store(String node, Status s) {

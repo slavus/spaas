@@ -28,6 +28,7 @@ import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.node.NodeRemoved;
 import net.slavus.spaas.provision.Distro;
 import net.slavus.spaas.provision.OsUpdateHints;
 import net.slavus.spaas.repo.GitStore;
@@ -52,7 +53,7 @@ import org.jboss.logging.Logger;
  * i zakazani ili preskočeni restart u prozoru.
  */
 @ApplicationScoped
-public class OsUpdateStatusService implements OsUpdateHints {
+public class OsUpdateStatusService implements OsUpdateHints, NodeRemoved {
 
     static final int APT_LOCK_WAIT_S = 30;
     /** Paketi Dockera koje je spaas zadržao ({@code apt-mark hold}) za vrijeme ažuriranja, jedan po retku. */
@@ -270,6 +271,23 @@ public class OsUpdateStatusService implements OsUpdateHints {
         if (v.status() == null && notes.isEmpty()) return Optional.empty();
         return Optional.of(v.status() == null ? new Hint(0, false, notes)
                 : new Hint(v.status().security(), v.status().rebootRequired(), notes));
+    }
+
+    /**
+     * Uklonjeni node: stanje ažuriranja se briše, a planovi restarta u kojima je, a još nisu završili, se otkazuju
+     * (ostali nodeovi iz takvog plana čekaju novo ažuriranje; pažnja "treba restart" ostaje).
+     */
+    @Override
+    public void forget(String node) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM node_os_status WHERE node = ?")) {
+            ps.setString(1, node);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Brisanje stanja ažuriranja noda " + node + " nije uspjelo", e);
+        }
+        int cancelled = plans.cancelOpen(node, "node uklonjen: " + node);
+        if (cancelled > 0) LOG.infof("Otkazano planova restarta s uklonjenim nodeom %s: %d", node, cancelled);
     }
 
     /** Zapis: novo stanje briše grešku; greška ({@code status} null) čuva zadnje uspjelo stanje. */
