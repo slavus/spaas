@@ -204,7 +204,7 @@ public class ChangeService {
         }
         DeployResult reloaded;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
-            reloaded = caddy.apply(ex, edge.basePath(), caddyfile);
+            reloaded = caddy.apply(ex, edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles());
         } catch (RuntimeException e) {
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
         }

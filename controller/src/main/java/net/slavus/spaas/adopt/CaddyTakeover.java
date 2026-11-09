@@ -47,8 +47,9 @@ public class CaddyTakeover {
 
     static final String BACKUP_ROOT = "/etc/spaas/adopt-backup";
     static final String GLOBAL_COMMENT = "# iz starog globalnog bloka:";
-    /** Ime compose projekta spaas Caddyja (deploy/edge/caddy/compose.yml). */
-    static final String SPAAS_PROJECT = "caddy";
+    /** Direktorij spaas Caddyja kad je zadani {@code <base>/caddy} zauzet tuđim Caddyjem. */
+    static final String FALLBACK_DIR = "spaas-caddy";
+    static final String SPAAS_IMAGE = "spaas/caddy";
     /** Opcije koje spaas sam generira u globalnom bloku; stare vrijednosti se ne prenose ni kao komentar. */
     private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
     private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
@@ -61,7 +62,11 @@ public class CaddyTakeover {
      * Plan preuzimanja. {@code networks} su mreže starog Caddyja (bez {@code edge}, {@code bridge}, {@code host},
      * {@code none}) na koje se spaja i spaas Caddy. {@code oldCompose} je null za samostalni kontejner, a
      * {@code oldService} je tada null. {@code importFiles} su datoteke iz {@code import} linija unutar starog
-     * konfiguracijskog direktorija, po relativnom imenu.
+     * konfiguracijskog direktorija, po relativnom imenu. {@code domains} su sve domene stranica, a {@code checks}
+     * ono što se provjerava (bez {@code http://} i {@code :80}). {@code dir} je direktorij spaas Caddyja ispod
+     * {@code basePath} (ujedno ime compose projekta), a {@code oldData} izvor starog {@code /data} u obliku
+     * {@code volume:<ime>} ili {@code bind:<putanja>} (null ako ga nema). Import linije s apsolutnom putanjom
+     * unutar starog direktorija su u {@code oldSites} prepisane na relativnu.
      */
     public record TakeoverPlan(
             ProxyInfo old,
@@ -73,7 +78,13 @@ public class CaddyTakeover {
             ComposeProjectInfo oldCompose,
             String oldService,
             Map<String, byte[]> importFiles,
-            List<String> warnings) {}
+            List<String> warnings,
+            String dir,
+            String oldData,
+            List<DomainCheck> checks) {}
+
+    /** Provjera jedne domene: {@code https://<domain>:<port>/} preko 127.0.0.1 na edge nodeu. */
+    public record DomainCheck(String domain, int port) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -123,10 +134,9 @@ public class CaddyTakeover {
             throw violation("CADDY_ALREADY_TAKEN_OVER", "Caddy na edge nodeu je već preuzet");
         }
         NodeConfig edge = edgeNode(state);
-        String spaasConf = edge.basePath() + "/caddy/";
         List<ProxyInfo> candidates = r.proxies().stream()
                 .filter(p -> isCaddy(p.image()))
-                .filter(p -> p.configHostPath() == null || !(p.configHostPath() + "/").startsWith(spaasConf))
+                .filter(p -> !isSpaasCaddy(p, r, c, edge.basePath()))
                 .toList();
         if (candidates.isEmpty()) {
             throw violation("CADDY_NOT_FOUND", "Na nodeu nije pronađen postojeći Caddy");
@@ -153,16 +163,27 @@ public class CaddyTakeover {
             }
         }
 
+        String defaultRoot = edge.basePath() + "/" + ClusterConfig.CaddyState.DEFAULT_DIR;
+        String oldWorkingDir = compose == null || compose.workingDir() == null ? null : trimSlash(compose.workingDir());
+        boolean occupied = defaultRoot.equals(oldWorkingDir)
+                || (trimSlash(old.configHostPath()) + "/").startsWith(defaultRoot + "/");
+        String dir = occupied ? FALLBACK_DIR : ClusterConfig.CaddyState.DEFAULT_DIR;
+        String spaasConf = edge.basePath() + "/" + dir + "/";
+
         List<String> warnings = new ArrayList<>();
+        if (occupied) {
+            warnings.add(defaultRoot + " koristi postojeći Caddy; spaas Caddy ide u " + edge.basePath() + "/" + dir);
+        }
+        String oldData = dataMount(r, old.container());
         byte[] bytes;
         String oldDir;
         Map<String, byte[]> importFiles = new LinkedHashMap<>();
         Caddyfile parsed;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
             String path = trimSlash(old.configHostPath());
-            boolean dir = ex.exec("test -d " + quote(path), TIMEOUT).ok();
-            String file = dir ? path + "/Caddyfile" : path;
-            oldDir = dir ? path : parent(path);
+            boolean isDir = ex.exec("test -d " + quote(path), TIMEOUT).ok();
+            String file = isDir ? path + "/Caddyfile" : path;
+            oldDir = isDir ? path : parent(path);
             bytes = ex.read(file).orElseThrow(() ->
                     violation("CADDY_CONFIG_UNREADABLE", "Stari Caddyfile " + file + " nije čitljiv na nodeu"));
             parsed = Caddyfile.parse(new String(bytes, StandardCharsets.UTF_8));
@@ -186,9 +207,12 @@ public class CaddyTakeover {
         }
         if (old.project() == null) {
             warnings.add("Stari Caddy " + old.container() + " je samostalni kontejner (bez composea)");
-        } else if (old.project().equals(SPAAS_PROJECT)) {
-            warnings.add("Stari Caddy je compose projekt '" + SPAAS_PROJECT + "', kao i spaas Caddy; kod povratka"
+        } else if (old.project().equals(dir)) {
+            warnings.add("Stari Caddy je compose projekt '" + dir + "', kao i spaas Caddy; kod povratka"
                     + " se ponovno podiže iz izvornih compose datoteka");
+        }
+        if (oldData == null) {
+            warnings.add("Stari Caddy nema /data mount; certifikati se izdaju ponovno");
         }
         if (!parsed.globalOptions().isEmpty()) {
             warnings.add("Opcije starog globalnog bloka bit će samo komentar u Caddyfileu: "
@@ -196,8 +220,9 @@ public class CaddyTakeover {
         }
         List<String> networks = old.networks() == null ? List.of() : old.networks().stream()
                 .filter(n -> !SKIPPED_NETWORKS.contains(n)).distinct().toList();
-        return new TakeoverPlan(old, bytes, parsed.globalBlock(), parsed.sites(), parsed.domains(), networks,
-                compose, service, Map.copyOf(importFiles), List.copyOf(warnings));
+        return new TakeoverPlan(old, bytes, parsed.globalBlock(), rewriteImports(parsed.sites(), oldDir),
+                parsed.domains(), networks, compose, service, Map.copyOf(importFiles), List.copyOf(warnings), dir,
+                oldData, parsed.checks());
     }
 
     // ---- izvođenje ----
@@ -219,6 +244,7 @@ public class CaddyTakeover {
         private final NodeExecutor ex;
         private final String base;
         private final ClusterState state;
+        private final String root;
         private final String composePath;
         private final String composeCmd;
         /** Datoteke koje je preuzimanje zapisalo na node i njihov prijašnji sadržaj (prazno: nije postojala). */
@@ -234,7 +260,8 @@ public class CaddyTakeover {
             this.ex = ex;
             this.base = base;
             this.state = state;
-            this.composePath = base + "/caddy/compose.yml";
+            this.root = base + "/" + p.dir();
+            this.composePath = root + "/compose.yml";
             this.composeCmd = "docker compose -f " + quote(composePath);
             this.manual = manualPart(p);
         }
@@ -281,14 +308,15 @@ public class CaddyTakeover {
         private boolean writeFiles() {
             JobStep s = job.step("Zapis compose datoteke spaas Caddyja");
             try {
-                String conf = base + "/caddy/conf";
-                Set<String> dirs = new LinkedHashSet<>(List.of(conf, base + "/caddy/_data/data",
-                        base + "/caddy/_data/config"));
+                String conf = root + "/conf";
+                String data = root + "/_data/data";
+                Set<String> dirs = new LinkedHashSet<>(List.of(conf, data, root + "/_data/config"));
                 p.importFiles().keySet().forEach(rel -> dirs.add(parent(conf + "/" + rel)));
                 must(s, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()), TIMEOUT);
                 must(s, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", TIMEOUT);
 
-                String env = base + "/caddy/.env";
+                copyOldData(s, data);
+                String env = root + "/.env";
                 Optional<byte[]> envBytes = ex.read(env);
                 if (envBytes.isEmpty()) {
                     put(env, new byte[0], "0600");
@@ -302,7 +330,7 @@ public class CaddyTakeover {
                     put(conf + "/" + e.getKey(), e.getValue(), "0644");
                 }
                 put(conf + "/Caddyfile", caddyfile, "0644");
-                put(composePath, caddyCompose(p.networks()), "0644");
+                put(composePath, caddyCompose(p.dir(), p.networks()), "0644");
                 s.ok(composePath + " (mreže: " + String.join(", ", networksOf(p)) + ")");
                 return true;
             } catch (StepFailed e) {
@@ -341,9 +369,9 @@ public class CaddyTakeover {
             return attempt(s, () -> {
                 List<String> results = new ArrayList<>();
                 boolean allOk = true;
-                for (String d : p.domains()) {
+                for (DomainCheck d : p.checks()) {
                     String code = checkDomain(d);
-                    results.add(d + ": " + code);
+                    results.add(d.domain() + (d.port() == 443 ? "" : ":" + d.port()) + ": " + code);
                     allOk &= accepted(code);
                 }
                 String detail = results.isEmpty() ? "nema domena za provjeru" : String.join(", ", results);
@@ -356,9 +384,10 @@ public class CaddyTakeover {
             });
         }
 
-        private String checkDomain(String d) {
-            String cmd = "curl -sk -o /dev/null -w '%{http_code}' --resolve " + quote(d + ":443:127.0.0.1")
-                    + " " + quote("https://" + d + "/");
+        private String checkDomain(DomainCheck d) {
+            String hostPort = d.port() == 443 ? d.domain() : d.domain() + ":" + d.port();
+            String cmd = "curl -sk -o /dev/null -w '%{http_code}' --resolve "
+                    + quote(d.domain() + ":" + d.port() + ":127.0.0.1") + " " + quote("https://" + hostPort + "/");
             String code = "000";
             for (int i = 0; i < domainAttempts; i++) {
                 if (i > 0) {
@@ -378,12 +407,14 @@ public class CaddyTakeover {
             return attempt(s, () -> {
                 String oldName = p.old().project() == null ? p.old().container() : p.old().project();
                 ClusterConfig.CaddyState caddy = new ClusterConfig.CaddyState(true, p.old().project(),
-                        p.old().container(), p.networks());
+                        p.old().container(), p.networks(), p.dir());
                 String commit = RepoLock.run(() -> {
                     git.fetchAndFastForward();
                     ClusterState fresh = ClusterState.load(git);
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.caddyfile(), render(fresh));
+                    p.importFiles().forEach((rel, content) ->
+                            writes.put(RepoPaths.caddyConfDir() + "/" + rel, content));
                     writes.put(RepoPaths.clusterYml(), withCaddyState(
                             git.read(RepoPaths.clusterYml()).orElseThrow(), caddy));
                     return CommitPush.run(git, git.head(), writes, Set.of(),
@@ -401,16 +432,24 @@ public class CaddyTakeover {
             String start;
             if (p.oldCompose() == null) {
                 start = "docker start " + quote(p.old().container());
-            } else if (p.old().project().equals(SPAAS_PROJECT)) {
+            } else if (p.old().project().equals(p.dir())) {
                 // isti projekt kao spaas Caddy: "up/down" spaas Caddyja je uklonio stari kontejner
                 StringBuilder sb = new StringBuilder("docker compose --project-directory ")
-                        .append(quote(p.oldCompose().workingDir())).append(" -p ").append(quote(SPAAS_PROJECT));
+                        .append(quote(p.oldCompose().workingDir())).append(" -p ").append(quote(p.dir()));
                 p.oldCompose().configFiles().forEach(f -> sb.append(" -f ").append(quote(f)));
                 start = sb.append(" up -d ").append(quote(p.oldService())).toString();
             } else {
                 start = "docker compose -p " + quote(p.old().project()) + " start " + quote(p.oldService());
             }
-            boolean oldStarted = run(start, errors);
+            List<String> startErrors = new ArrayList<>();
+            boolean oldStarted = run(start, startErrors);
+            if (!oldStarted && p.oldCompose() != null) {
+                // compose možda ne zna servis (npr. promijenjene datoteke); kontejner još postoji
+                oldStarted = run("docker start " + quote(p.old().container()), startErrors);
+            }
+            if (!oldStarted) {
+                errors.addAll(startErrors);
+            }
             try {
                 if (oldHead != null) {
                     RepoLock.run(() -> git.resetHard(oldHead));
@@ -429,6 +468,22 @@ public class CaddyTakeover {
         }
 
         // ---- pomoćne ----
+
+        /** Kopija starog /data (samo za čitanje) u prazan {@code _data/data}; stari podaci ostaju netaknuti. */
+        private void copyOldData(JobStep s, String target) {
+            if (p.oldData() == null) {
+                job.log("upozorenje: stari Caddy nema /data mount; novi Caddy izdaje certifikate ponovno");
+                return;
+            }
+            ExecResult ls = exec("ls -A " + quote(target), TIMEOUT);
+            if (!ls.ok() || !ls.stdout().isBlank()) {
+                job.log(target + " nije prazan; stari /data se ne kopira");
+                return;
+            }
+            String src = p.oldData().substring(p.oldData().indexOf(':') + 1);
+            must(s, "docker run --rm -v " + quote(src + ":/from:ro") + " -v " + quote(target + ":/to")
+                    + " alpine:3.20 cp -a /from/. /to/", UP_TIMEOUT);
+        }
 
         private byte[] render(ClusterState st) {
             byte[] existing = (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
@@ -538,11 +593,11 @@ public class CaddyTakeover {
      * Compose spaas Caddyja: isti raspored kao deploy/edge/caddy/compose.yml (conf → /etc/caddy, _data, .env),
      * uz mrežu {@code edge} i dodatne vanjske mreže starog Caddyja.
      */
-    static byte[] caddyCompose(List<String> extraNetworks) {
+    static byte[] caddyCompose(String dir, List<String> extraNetworks) {
         StringBuilder sb = new StringBuilder();
         sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
-        sb.append("name: ").append(SPAAS_PROJECT).append("\n\n");
+        sb.append("name: ").append(dir).append("\n\n");
         sb.append("services:\n  caddy:\n    image: spaas/caddy\n    restart: unless-stopped\n");
         sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
         sb.append("    env_file: .env # DNS_API_TOKEN=<API token DNS providera>\n");
@@ -590,6 +645,61 @@ public class CaddyTakeover {
             return null;
         }
         return norm;
+    }
+
+    /** Spaas Caddy: image {@code spaas/caddy} ili compose projekt u već zapisanom direktoriju spaas Caddyja. */
+    private static boolean isSpaasCaddy(ProxyInfo p, DiscoveryReport r, ClusterConfig c, String basePath) {
+        String n = imageName(p.image());
+        if (n.equals(SPAAS_IMAGE) || n.endsWith("/" + SPAAS_IMAGE)) return true;
+        if (c.caddy() == null || p.project() == null) return false;
+        String spaasRoot = basePath + "/" + c.caddy().dir();
+        return r.projects().stream().anyMatch(pr -> pr.name().equals(p.project()) && pr.workingDir() != null
+                && trimSlash(pr.workingDir()).equals(spaasRoot));
+    }
+
+    /** Izvor /data mounta kontejnera ({@code volume:<ime>} ili {@code bind:<putanja>}), ili null. */
+    static String dataMount(DiscoveryReport r, String container) {
+        List<ContainerInfo> all = new ArrayList<>(r.standalone());
+        r.projects().forEach(pr -> all.addAll(pr.containers()));
+        for (ContainerInfo ci : all) {
+            if (!ci.name().equals(container) || ci.mounts() == null) continue;
+            for (String m : ci.mounts()) {
+                int first = m.indexOf(':');
+                int last = m.lastIndexOf(':');
+                if (first > 0 && last > first && m.substring(last + 1).equals("/data")) {
+                    String type = m.substring(0, first);
+                    if (type.equals("volume") || type.equals("bind")) return type + ":" + m.substring(first + 1, last);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Import linije s apsolutnom putanjom unutar starog direktorija postaju relativne (datoteke idu u conf/). */
+    static String rewriteImports(String sites, String oldDir) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : Caddyfile.splitLines(sites)) {
+            List<String> t = Caddyfile.tokens(line);
+            if (t.size() >= 2 && t.get(0).equals("import")) {
+                String arg = Caddyfile.unquote(t.get(1));
+                String rel = importRelative(arg, oldDir);
+                if (rel != null && arg.startsWith(oldDir + "/")) {
+                    int at = line.indexOf(t.get(1), line.indexOf("import") + "import".length());
+                    line = line.substring(0, at) + rel + line.substring(at + t.get(1).length());
+                }
+            }
+            sb.append(line);
+        }
+        return sb.toString();
+    }
+
+    private static String imageName(String image) {
+        String n = image == null ? "" : image.toLowerCase(Locale.ROOT);
+        int at = n.indexOf('@');
+        if (at >= 0) n = n.substring(0, at);
+        int colon = n.lastIndexOf(':');
+        if (colon > n.lastIndexOf('/')) n = n.substring(0, colon);
+        return n;
     }
 
     private static boolean isCaddy(String image) {
@@ -651,7 +761,7 @@ public class CaddyTakeover {
      * početku tokena započinje komentar; blok otvara token {@code {}, a zatvara token {@code }}.
      */
     record Caddyfile(String globalBlock, String sites, List<String> domains, List<String> fileImports,
-            List<String> globalOptions) {
+            List<String> globalOptions, List<DomainCheck> checks) {
 
         static Caddyfile parse(String text) {
             List<String> lines = splitLines(text);
@@ -686,12 +796,15 @@ public class CaddyTakeover {
                 if (first.startsWith("(") && first.endsWith(")")) snippets.add(first.substring(1, first.length() - 1));
             }
             Set<String> domains = new LinkedHashSet<>();
+            Set<DomainCheck> checks = new LinkedHashSet<>();
             for (String h : headers) {
                 String first = h.split("[\\s,]+")[0];
                 if (first.startsWith("(") || first.startsWith("&(")) continue;
                 for (String addr : h.split("[\\s,]+")) {
                     String d = domain(addr);
                     if (d != null) domains.add(d);
+                    DomainCheck ch = check(addr);
+                    if (ch != null) checks.add(ch);
                 }
             }
             Set<String> imports = new LinkedHashSet<>();
@@ -702,7 +815,8 @@ public class CaddyTakeover {
                     if (!snippets.contains(arg)) imports.add(arg);
                 }
             }
-            return new Caddyfile(global, s, List.copyOf(domains), List.copyOf(imports), optionNames(global));
+            return new Caddyfile(global, s, List.copyOf(domains), List.copyOf(imports), optionNames(global),
+                    List.copyOf(checks));
         }
 
         /** Imena opcija globalnog bloka koje spaas ne generira. */
@@ -777,6 +891,30 @@ public class CaddyTakeover {
         }
 
         /** Domena iz adrese stranice: bez sheme, puta i porta; null za wildcard, goli port i placeholder. */
+        /** Provjera za adresu: null za {@code http://}, port 80 i adrese bez domene; inače HTTPS na portu (443). */
+        static DomainCheck check(String addr) {
+            String d = domain(addr);
+            if (d == null) return null;
+            String a = addr.strip();
+            int scheme = a.indexOf("://");
+            if (scheme >= 0) {
+                if (a.substring(0, scheme).equalsIgnoreCase("http")) return null;
+                a = a.substring(scheme + 3);
+            }
+            int slash = a.indexOf('/');
+            if (slash >= 0) a = a.substring(0, slash);
+            int colon = a.lastIndexOf(':');
+            int port = 443;
+            if (colon >= 0) {
+                try {
+                    port = Integer.parseInt(a.substring(colon + 1));
+                } catch (NumberFormatException e) {
+                    return null;
+                }
+            }
+            return port == 80 ? null : new DomainCheck(d, port);
+        }
+
         static String domain(String addr) {
             String a = addr.strip();
             int scheme = a.indexOf("://");
@@ -855,7 +993,7 @@ public class CaddyTakeover {
             return l.endsWith("\r") ? l.substring(0, l.length() - 1) : l;
         }
 
-        private static String unquote(String s) {
+        static String unquote(String s) {
             return s.length() >= 2 && (s.startsWith("\"") && s.endsWith("\"") || s.startsWith("`") && s.endsWith("`"))
                     ? s.substring(1, s.length() - 1) : s;
         }

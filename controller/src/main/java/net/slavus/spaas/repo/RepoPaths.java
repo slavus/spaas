@@ -43,4 +43,9 @@ public final class RepoPaths {
     public static String caddyfile() {
         return "caddy/Caddyfile";
     }
+
+    /** Dodatne datoteke Caddyja (npr. uvezene iz starog Caddyfilea), na nodeu u {@code <basePath>/<dir>/conf/}. */
+    public static String caddyConfDir() {
+        return "caddy/conf";
+    }
 }

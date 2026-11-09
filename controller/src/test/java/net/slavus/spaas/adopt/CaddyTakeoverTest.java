@@ -50,7 +50,12 @@ class CaddyTakeoverTest {
             a.example.com, www.example.com {
             	import common
             	import extra.caddy
+            	import /opt/old/conf/abs.caddy
             	reverse_proxy app:80
+            }
+
+            http://plain.example.com {
+            	respond "plain"
             }
 
             https://b.example.com:8443 {
@@ -98,6 +103,7 @@ class CaddyTakeoverTest {
         node = new RecordingExecutor();
         node.write("/opt/old/conf/Caddyfile", OLD_CADDYFILE.getBytes(StandardCharsets.UTF_8), "0644");
         node.write("/opt/old/conf/extra.caddy", "header X-Extra 1\n".getBytes(StandardCharsets.UTF_8), "0644");
+        node.write("/opt/old/conf/abs.caddy", "header X-Abs 1\n".getBytes(StandardCharsets.UTF_8), "0644");
         node.write(BASE + "/caddy/.env", "DNS_API_TOKEN=x\n".getBytes(StandardCharsets.UTF_8), "0600");
         node.events().clear();
         jobs = new JobService(new Audit() {
@@ -112,7 +118,7 @@ class CaddyTakeoverTest {
 
     private static DiscoveryReport report() {
         ContainerInfo c = new ContainerInfo("id1", "old-proxy-1", "proxy", "caddy:2.8", "running",
-                List.of("0.0.0.0:443->443/tcp"), List.of("bind:/opt/old/conf:/etc/caddy"),
+                List.of("0.0.0.0:443->443/tcp"), List.of("bind:/opt/old/conf:/etc/caddy", "volume:old_caddy_data:/data"),
                 List.of("old_default", "web"));
         ProxyInfo proxy = new ProxyInfo("old-proxy-1", "old", "caddy:2.8", "/opt/old/conf",
                 List.of("old_default", "web", "bridge"));
@@ -172,7 +178,12 @@ class CaddyTakeoverTest {
         assertTrue(p.oldSites().contains("(common) {"), p.oldSites());
         assertTrue(p.oldSites().contains("import common"), p.oldSites());
         assertTrue(p.oldSites().contains(":8080 {"), p.oldSites());
-        assertEquals(List.of("a.example.com", "www.example.com", "b.example.com"), p.domains());
+        assertEquals(List.of("a.example.com", "www.example.com", "plain.example.com", "b.example.com"),
+                p.domains());
+        assertTrue(p.oldSites().contains("\timport abs.caddy\n"), p.oldSites());
+        assertFalse(p.oldSites().contains("/opt/old/conf/abs.caddy"), p.oldSites());
+        assertEquals("caddy", p.dir());
+        assertEquals("volume:old_caddy_data", p.oldData());
         assertEquals(List.of("old_default", "web"), p.networks());
         assertEquals("proxy", p.oldService());
         assertArrayEquals("header X-Extra 1\n".getBytes(StandardCharsets.UTF_8), p.importFiles().get("extra.caddy"));
@@ -205,6 +216,14 @@ class CaddyTakeoverTest {
                 + " https://a.example.com/");
         assertTrue(stop >= 0 && up > stop && validate > up && curl > validate, cmds.toString());
         assertEquals(-1, indexOf(cmds, " down"), cmds.toString());
+        // http:// stranica se ne provjerava, izričit port se provjerava na tom portu
+        assertEquals(-1, indexOf(cmds, "plain.example.com"), cmds.toString());
+        assertTrue(indexOf(cmds, "--resolve b.example.com:8443:127.0.0.1 https://b.example.com:8443/") > validate,
+                cmds.toString());
+        // stari /data se kopira samo za čitanje, prije pokretanja novog Caddyja
+        int copy = indexOf(cmds, "docker run --rm -v old_caddy_data:/from:ro -v /services/caddy/_data/data:/to"
+                + " alpine:3.20 cp -a /from/. /to/");
+        assertTrue(copy >= 0 && copy < stop, cmds.toString());
         assertEquals(-1, indexOf(cmds, "start proxy"), cmds.toString());
 
         // kopija starog Caddyfilea prije bilo čega drugog
@@ -231,14 +250,23 @@ class CaddyTakeoverTest {
         assertTrue(manual.contains("# iz starog globalnog bloka:"), manual);
         assertTrue(manual.contains("a.example.com, www.example.com {\n\timport common\n\timport extra.caddy"), manual);
         ClusterConfig cluster = RepoYaml.read(remote.read("cluster.yml").orElseThrow(), ClusterConfig.class);
-        assertEquals(new ClusterConfig.CaddyState(true, "old", "old-proxy-1", List.of("old_default", "web")),
+        assertEquals(new ClusterConfig.CaddyState(true, "old", "old-proxy-1", List.of("old_default", "web"),
+                "caddy"),
                 cluster.caddy());
         assertEquals("test.local", cluster.baseDomain());
+        // uvezene datoteke su u gitu i vidljive primjeni Caddyja
+        assertArrayEquals("header X-Extra 1\n".getBytes(StandardCharsets.UTF_8),
+                remote.read("caddy/conf/extra.caddy").orElseThrow());
+        assertArrayEquals("header X-Abs 1\n".getBytes(StandardCharsets.UTF_8),
+                remote.read("caddy/conf/abs.caddy").orElseThrow());
+        assertEquals(Map.of("extra.caddy", "header X-Extra 1\n", "abs.caddy", "header X-Abs 1\n"),
+                net.slavus.spaas.change.ClusterState.load(remote).caddyConfFiles().entrySet().stream()
+                        .collect(java.util.stream.Collectors.toMap(Map.Entry::getKey, e -> str(e.getValue()))));
 
         Job.StepView check = s.steps().stream().filter(v -> v.name().startsWith("Provjera domena")).findFirst()
                 .orElseThrow();
         assertTrue(check.detail().contains("a.example.com: 200"), check.detail());
-        assertTrue(check.detail().contains("b.example.com: 308"), check.detail());
+        assertTrue(check.detail().contains("b.example.com:8443: 308"), check.detail());
     }
 
     @Test
@@ -264,7 +292,81 @@ class CaddyTakeoverTest {
         Job.StepView check = s.steps().stream().filter(v -> v.name().startsWith("Provjera domena")).findFirst()
                 .orElseThrow();
         assertEquals("failed", check.status());
-        assertTrue(check.detail().contains("b.example.com: 000"), check.detail());
+        assertTrue(check.detail().contains("b.example.com:8443: 000"), check.detail());
+    }
+
+    @Test
+    void foreignCaddyInBaseCaddyDirUsesSpaasCaddyDir() {
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.write(BASE + "/caddy/conf/Caddyfile", OLD_CADDYFILE.getBytes(StandardCharsets.UTF_8), "0644");
+        node.write(BASE + "/caddy/conf/extra.caddy", "header X-Extra 1\n".getBytes(StandardCharsets.UTF_8), "0644");
+        node.write(BASE + "/caddy/compose.yml", "services: {caddy: {image: caddy:2.8}}\n"
+                .getBytes(StandardCharsets.UTF_8), "0644");
+        node.events().clear();
+        ContainerInfo c = new ContainerInfo("id1", "caddy-caddy-1", "caddy", "caddy:2.8", "running", List.of(),
+                List.of("bind:/services/caddy/conf:/etc/caddy", "bind:/services/caddy/data:/data"), List.of("web"));
+        ProxyInfo proxy = new ProxyInfo("caddy-caddy-1", "caddy", "caddy:2.8", BASE + "/caddy/conf", List.of("web"));
+        DiscoveryReport r = new DiscoveryReport("Debian", "29", List.of(new ComposeProjectInfo("caddy",
+                BASE + "/caddy", List.of(BASE + "/caddy/compose.yml"), List.of(c))), List.of(), List.of(),
+                List.of(proxy), Map.of(), 0, -1, "none", List.of(), List.of());
+        CaddyTakeover t = takeover();
+
+        CaddyTakeover.TakeoverPlan plan = t.plan(r);
+        Job.Snapshot s = runJob(t, plan);
+
+        assertEquals("caddy-caddy-1", plan.old().container());
+        assertEquals("spaas-caddy", plan.dir());
+        assertEquals("ok", s.status(), s.log());
+        for (RecordingExecutor.Event w : node.writes()) {
+            assertTrue(w.path().startsWith(BASE + "/spaas-caddy/") || w.path().startsWith("/etc/spaas/"), w.path());
+        }
+        assertArrayEquals(OLD_CADDYFILE.getBytes(StandardCharsets.UTF_8),
+                node.read(BASE + "/caddy/conf/Caddyfile").orElseThrow());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, "docker compose -f /services/spaas-caddy/compose.yml up -d") >= 0, cmds.toString());
+        assertTrue(indexOf(cmds, "-v /services/caddy/data:/from:ro -v /services/spaas-caddy/_data/data:/to") >= 0,
+                cmds.toString());
+        assertTrue(str(node.read(BASE + "/spaas-caddy/compose.yml").orElseThrow()).contains("name: spaas-caddy"));
+        ClusterConfig cluster = RepoYaml.read(remote().read("cluster.yml").orElseThrow(), ClusterConfig.class);
+        assertEquals("spaas-caddy", cluster.caddy().dir());
+        assertEquals("spaas-caddy", cluster.caddyDir());
+    }
+
+    @Test
+    void spaasOwnCaddyIsNotTakenOver() {
+        ProxyInfo own = new ProxyInfo("caddy-caddy-1", "caddy", "spaas/caddy:latest", BASE + "/caddy/conf",
+                List.of("edge"));
+        DiscoveryReport r = new DiscoveryReport("Debian", "29", List.of(), List.of(), List.of(), List.of(own),
+                Map.of(), 0, -1, "none", List.of(), List.of());
+        ValidationException e = assertThrows(ValidationException.class, () -> takeover().plan(r));
+        assertEquals("CADDY_NOT_FOUND", e.violations().get(0).code());
+    }
+
+    @Test
+    void existingDataTargetIsNotOverwritten() {
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.when("ls -A", new ExecResult(0, "caddy\n", ""));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        assertEquals(-1, indexOf(node.commands(), "alpine:3.20"), node.commands().toString());
+    }
+
+    @Test
+    void composeStartFailureFallsBackToDockerStart() {
+        node.when("--resolve b.example.com", new ExecResult(0, "502", ""));
+        node.when("curl ", new ExecResult(0, "200", ""));
+        node.when("docker compose -p old start", new ExecResult(1, "", "no such service"));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("rolled-back", s.status(), s.log());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, "docker start old-proxy-1") > indexOf(cmds, "docker compose -p old start proxy"),
+                cmds.toString());
     }
 
     @Test
@@ -290,6 +392,7 @@ class CaddyTakeoverTest {
         assertTrue(stop >= 0 && down > stop && start > down, cmds.toString());
         assertEquals(-1, indexOf(cmds, "curl "), cmds.toString());
         assertEquals(before, remote().head());
+        assertTrue(s.log().contains("/data"), s.log());
     }
 
     @Test
@@ -313,6 +416,6 @@ class CaddyTakeoverTest {
     void composeHasSameLayoutAsEdgeCompose() throws Exception {
         ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
         JsonNode expected = yaml.readTree(Files.readAllBytes(Path.of("../deploy/edge/caddy/compose.yml")));
-        assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose(List.of())));
+        assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", List.of())));
     }
 }

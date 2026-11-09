@@ -37,9 +37,27 @@ public record ClusterConfig(
 
     /**
      * Stanje preuzetog Caddyja na edge nodeu: stari projekt (ili samostalni kontejner) je zaustavljen, a spaas Caddy
-     * se uz mrežu {@code edge} spaja i na {@code extraNetworks} starog Caddyja.
+     * se uz mrežu {@code edge} spaja i na {@code extraNetworks} starog Caddyja. {@code dir} je direktorij spaas
+     * Caddyja ispod {@code basePath} (zadano {@code caddy}; {@code spaas-caddy} kad je {@code caddy} zauzet).
      */
-    public record CaddyState(boolean takenOver, String oldProject, String oldContainer, List<String> extraNetworks) {}
+    public record CaddyState(boolean takenOver, String oldProject, String oldContainer, List<String> extraNetworks,
+            String dir) {
+
+        /** Zadani direktorij (i ime compose projekta) spaas Caddyja ispod {@code basePath}. */
+        public static final String DEFAULT_DIR = "caddy";
+
+        public CaddyState {
+            if (dir == null || dir.isBlank()) dir = DEFAULT_DIR;
+            if (!ServiceName.isValid(dir)) {
+                throw new IllegalArgumentException("Neispravan direktorij spaas Caddyja: " + dir);
+            }
+        }
+    }
+
+    /** Direktorij spaas Caddyja ispod {@code basePath} ({@code <basePath>/<dir>/compose.yml, conf/}). */
+    public String caddyDir() {
+        return caddy == null ? CaddyState.DEFAULT_DIR : caddy.dir();
+    }
 
     public enum TlsMode {
         DNS,

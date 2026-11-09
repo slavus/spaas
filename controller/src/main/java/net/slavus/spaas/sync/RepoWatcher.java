@@ -213,7 +213,8 @@ public class RepoWatcher {
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, state.nodes(),
                 git.read(RepoPaths.caddyfile()).orElse(null));
         try (NodeExecutor ex = executors.forNode(edgeName)) {
-            DeployResult r = caddy.apply(ex, edge.basePath(), caddyfile);
+            DeployResult r = caddy.apply(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile,
+                    state.caddyConfFiles());
             if (r.ok()) {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid));
                 return null;

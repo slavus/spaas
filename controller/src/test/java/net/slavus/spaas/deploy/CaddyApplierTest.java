@@ -3,6 +3,7 @@ package net.slavus.spaas.deploy;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.testsupport.RecordingExecutor;
@@ -15,7 +16,7 @@ class CaddyApplierTest {
     @Test
     void validConfigIsMovedAndReloaded() {
         var ex = new RecordingExecutor();
-        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", CADDYFILE);
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE, Map.of());
 
         assertTrue(r.ok());
         assertEquals("/srv/spaas/caddy/conf/Caddyfile.new", ex.writes().get(0).path());
@@ -32,7 +33,7 @@ class CaddyApplierTest {
     @Test
     void caddyInvalidConfigKeepsOld() {
         var ex = new RecordingExecutor().when("caddy validate", new ExecResult(1, "", "syntax error at line 3"));
-        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", CADDYFILE);
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE, Map.of());
 
         assertFalse(r.ok());
         assertTrue(r.error().contains("syntax error at line 3"));
@@ -40,5 +41,31 @@ class CaddyApplierTest {
         assertEquals(2, cmds.size());
         assertEquals("rm -f /srv/spaas/caddy/conf/Caddyfile.new", cmds.get(1));
         assertTrue(cmds.stream().noneMatch(c -> c.startsWith("mv ") || c.contains("caddy reload")));
+    }
+
+    @Test
+    void confFilesSyncedIntoCaddyDirBeforeValidate() {
+        var ex = new RecordingExecutor();
+        byte[] extra = "header X 1\n".getBytes(StandardCharsets.UTF_8);
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "spaas-caddy", CADDYFILE,
+                Map.of("sites/extra.caddy", extra));
+
+        assertTrue(r.ok(), r.error());
+        assertEquals("mkdir -p /srv/spaas/spaas-caddy/conf/sites", ex.commands().get(0));
+        assertEquals("/srv/spaas/spaas-caddy/conf/sites/extra.caddy", ex.writes().get(0).path());
+        assertArrayEquals(extra, ex.writes().get(0).content());
+        assertEquals("/srv/spaas/spaas-caddy/conf/Caddyfile.new", ex.writes().get(1).path());
+        assertTrue(ex.commands().get(1).startsWith("docker compose -f /srv/spaas/spaas-caddy/compose.yml exec -T caddy"
+                + " caddy validate"), ex.commands().toString());
+    }
+
+    @Test
+    void confFileOutsideConfDirIsRejected() {
+        var ex = new RecordingExecutor();
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of("../compose.yml", new byte[0]));
+
+        assertFalse(r.ok());
+        assertTrue(ex.writes().isEmpty());
     }
 }

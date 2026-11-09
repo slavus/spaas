@@ -31,10 +31,12 @@ public final class ClusterState {
     private final Map<String, byte[]> envs;
     /** Ključ je repo putanja ({@link RepoPaths#adoptedFile}); samo za servise s {@code adoption} blokom. */
     private final Map<String, byte[]> adoptedFiles;
+    /** Datoteke ispod {@code caddy/conf/} po relativnom imenu. */
+    private final Map<String, byte[]> caddyConf;
 
     private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
             Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs,
-            Map<String, byte[]> adoptedFiles) {
+            Map<String, byte[]> adoptedFiles, Map<String, byte[]> caddyConf) {
         this.cluster = cluster;
         this.nodes = Collections.unmodifiableMap(nodes);
         this.services = Collections.unmodifiableMap(services);
@@ -42,6 +44,7 @@ public final class ClusterState {
         this.appYmls = appYmls;
         this.envs = envs;
         this.adoptedFiles = adoptedFiles;
+        this.caddyConf = caddyConf;
     }
 
     public static ClusterState load(GitStore git) {
@@ -99,7 +102,22 @@ public final class ClusterState {
                 }
             }
         }
-        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles);
+        Map<String, byte[]> caddyConf = new TreeMap<>();
+        collect(git, RepoPaths.caddyConfDir(), "", caddyConf);
+        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf);
+    }
+
+    /** Rekurzivno skuplja datoteke direktorija repoa po imenu relativnom na početni direktorij. */
+    private static void collect(GitStore git, String dir, String prefix, Map<String, byte[]> out) {
+        for (String name : git.list(dir)) {
+            String path = dir + "/" + name;
+            var content = git.read(path);
+            if (content.isPresent()) {
+                out.put(prefix + name, content.get());
+            } else {
+                collect(git, path, prefix + name + "/", out);
+            }
+        }
     }
 
     private static NodeConfig withDefaults(NodeConfig n, String fileName, ClusterConfig c) {
@@ -169,6 +187,13 @@ public final class ClusterState {
         byte[] cipher = adoptedFiles.get(RepoPaths.adoptedEnvAge(svc));
         if (cipher == null) return Optional.empty();
         return Optional.of(EnvFile.parseLenient(crypto.decrypt(cipher, identity)).env());
+    }
+
+    /** Datoteke ispod {@code caddy/conf/} u repou, po relativnom imenu (kopije). */
+    public Map<String, byte[]> caddyConfFiles() {
+        Map<String, byte[]> copy = new TreeMap<>();
+        caddyConf.forEach((k, v) -> copy.put(k, v.clone()));
+        return copy;
     }
 
     /** Šifrirani .env.age ili null ako ga nema. */

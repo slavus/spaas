@@ -2,24 +2,56 @@ package net.slavus.spaas.caddy;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
+import java.nio.file.Path;
 import java.time.Duration;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 
-/** Primjenjuje Caddyfile na edge nodeu: validira novu datoteku, pa tek onda zamjenjuje staru i reloada. */
+/**
+ * Primjenjuje Caddyfile na edge nodeu: prvo zapisuje dodatne datoteke iz {@code caddy/conf/} repoa, validira novu
+ * datoteku, pa tek onda zamjenjuje staru i reloada. Sve je ispod {@code <basePath>/<dir>/}.
+ */
 public final class CaddyApplier {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
-    public DeployResult apply(NodeExecutor edge, String basePath, byte[] caddyfile) {
-        String conf = basePath + "/caddy/conf";
+    /**
+     * @param dir direktorij spaas Caddyja ({@code ClusterConfig#caddyDir()})
+     * @param confFiles datoteke iz {@code caddy/conf/} repoa po relativnom imenu ({@code ClusterState#caddyConfFiles()})
+     */
+    public DeployResult apply(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
+            Map<String, byte[]> confFiles) {
+        String root = basePath + "/" + dir;
+        String conf = root + "/conf";
         String next = conf + "/Caddyfile.new";
         String current = conf + "/Caddyfile";
-        String compose = "docker compose -f " + quote(basePath + "/caddy/compose.yml") + " exec -T caddy caddy ";
+        String compose = "docker compose -f " + quote(root + "/compose.yml") + " exec -T caddy caddy ";
         StringBuilder log = new StringBuilder();
 
         try {
+            Set<String> dirs = new LinkedHashSet<>();
+            for (String rel : confFiles.keySet()) {
+                if (!isSafeRelative(rel)) {
+                    return new DeployResult(false, log.toString(), "Neispravno ime datoteke u caddy/conf: " + rel);
+                }
+                String parent = Path.of(conf, rel).getParent().toString();
+                if (!parent.equals(conf)) dirs.add(parent);
+            }
+            if (!dirs.isEmpty()) {
+                ExecResult mk = run(edge, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()),
+                        log);
+                if (!mk.ok()) {
+                    return new DeployResult(false, log.toString(), output(mk));
+                }
+            }
+            for (var e : confFiles.entrySet()) {
+                edge.write(conf + "/" + e.getKey(), e.getValue(), "0644");
+            }
             edge.write(next, caddyfile, "0644");
         } catch (RuntimeException e) {
             return new DeployResult(false, log.toString(), e.getMessage());
@@ -41,6 +73,14 @@ public final class CaddyApplier {
             return new DeployResult(false, log.toString(), "Caddy reload nije uspio: " + output(reload));
         }
         return new DeployResult(true, log.toString(), "");
+    }
+
+    /** Relativno ime bez {@code ..}, koje ne smije zamijeniti sam Caddyfile. */
+    private static boolean isSafeRelative(String rel) {
+        if (rel == null || rel.isEmpty() || rel.startsWith("/") || rel.contains("\\")) return false;
+        List<String> parts = List.of(rel.split("/"));
+        return !parts.contains("..") && !parts.contains(".") && !parts.contains("")
+                && !rel.equals("Caddyfile") && !rel.equals("Caddyfile.new");
     }
 
     private static ExecResult run(NodeExecutor ex, String cmd, StringBuilder log) {
