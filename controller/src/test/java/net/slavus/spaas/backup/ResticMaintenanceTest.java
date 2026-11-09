@@ -387,6 +387,47 @@ class ResticMaintenanceTest {
                 rows().toString());
     }
 
+    /**
+     * SFTP nema razdvojena prava admina i noda: održavanje ide ključem edge noda (montiran samo za čitanje), bez
+     * administratorskih vjerodajnica, s istim {@code sftp.command} kao na nodeovima.
+     */
+    @Test
+    void sftpMaintenanceUsesEdgeKeyWithoutAdminCredentials() throws Exception {
+        String target = "sftp:u123456@u123456.your-storagebox.de:/spaas";
+        try (Git g = Git.open(tmp.resolve("seed").toFile())) {
+            write(tmp.resolve("seed"), "cluster.yml", """
+                    name: test
+                    baseDomain: test.local
+                    acmeEmail: admin@test.local
+                    tlsMode: internal
+                    edgeNode: edge
+                    backup:
+                      url: %s
+                      sftpHostKey: %s
+                    """.formatted(target, BackupTargetServiceTest.HOST_KEY));
+            g.add().addFilepattern("cluster.yml").call();
+            g.rm().addFilepattern(RepoPaths.backupAdmin()).call();
+            PersonIdent who = new PersonIdent("seed", "seed@x");
+            g.commit().setMessage("sftp").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.CHECK, null));
+        for (String svc : List.of("alfa", "beta")) {
+            String c = commandFor(svc);
+            assertTrue(c.contains(" -v /etc/spaas/ssh:/etc/spaas/ssh:ro "), c);
+            assertTrue(c.contains(" restic" + SftpTarget.resticOption(target + "/spaas/" + svc) + " -r " + target
+                    + "/spaas/" + svc + " "), c);
+        }
+        assertTrue(worker.events().isEmpty(), "ključ edge noda, radni node se ne dira");
+        // bez vjerodajnica u env datoteci; lozinke samo u 0600 datotekama
+        assertEquals("", edge.writes().stream().filter(w -> w.path().equals(TMP + "/env"))
+                .map(w -> new String(w.content(), StandardCharsets.UTF_8)).findFirst().orElseThrow());
+        assertNoSecretsInCommands();
+        assertTempDirRemovedLast();
+    }
+
     @Test
     void tempDirCleanedUpEvenWhenCreationOutputIsUnexpected() throws Exception {
         edge = new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, "/etc\n", ""));

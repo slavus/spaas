@@ -32,6 +32,7 @@ import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
@@ -41,9 +42,11 @@ import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -90,19 +93,27 @@ public class RestoreService {
     private final ServiceDeployer deployer;
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
     private final ServiceBusy busy;
+    private final NodeOps nodeOps;
+    /** Ime privremenog direktorija za vjerodajnice na ciljnom nodeu (kopija na drugi node); testovi ga fiksiraju. */
+    Supplier<String> tempNames = () -> NodeTempDir.randomName("restore");
 
     @Inject
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
-            BackupStatusService status, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, jobs, changes, status, busy, new JaggedAgeCrypto(),
+            BackupStatusService status, ServiceBusy busy, NodeOps nodeOps,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, executors, jobs, changes, status, busy, nodeOps, new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer());
     }
 
-    /** {@code busy} mora biti isti kao u {@code changes} i u watcheru (zauzeće cilja tijekom vraćanja). */
+    /**
+     * {@code busy} mora biti isti kao u {@code changes} i u watcheru (zauzeće cilja tijekom vraćanja), a
+     * {@code nodeOps} isti kao u pripremi i ažuriranjima noda (kopija zauzima ciljni node).
+     */
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
-            BackupStatusService status, ServiceBusy busy, AgeCrypto crypto, Supplier<String> identity,
-            ServiceDeployer deployer) {
+            BackupStatusService status, ServiceBusy busy, NodeOps nodeOps, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer) {
         this.busy = busy;
+        this.nodeOps = nodeOps;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -117,8 +128,9 @@ public class RestoreService {
 
     /**
      * Plan vraćanja za GUI i posao. Provjerava ulaz i gleda na nodeu je li snimka lokalna; ako nije, uzima se iz
-     * resticovog repozitorija servisa. Kopija se zasad radi samo na nodeu servisa: usklađeni servisi rade samo na
-     * edge nodeu, a lokalna snimka i restic lozinka servisa su na nodeu servisa.
+     * resticovog repozitorija servisa. Kopija na drugom nodeu ({@code copyNode}) uvijek se vraća iz restica na tom
+     * nodeu (lokalna snimka i restic lozinka servisa su na nodeu servisa), uz lozinku repozitorija i vjerodajnice za
+     * čitanje u privremenom direktoriju ciljnog noda.
      *
      * @param ts vrijeme snimke kao ime direktorija ({@code 20261110T030000Z}) ili ISO ({@code 2026-11-10T03:00:00Z})
      */
@@ -154,25 +166,31 @@ public class RestoreService {
                 throw new ValidationException(List.of(new Violation("RESTORE_COPY_EXISTS", null,
                         "Servis " + targetSvc + " već postoji. Obriši ga prije novog vraćanja kao kopija.")));
             }
-            if (copyNode != null && !copyNode.isBlank() && !copyNode.equals(spec.node())) {
-                throw new IllegalArgumentException("Kopija se zasad može napraviti samo na nodeu servisa ("
-                        + spec.node() + "): usklađeni servisi rade samo na edge nodeu, a snimka i restic lozinka"
-                        + " servisa su na njegovom nodeu");
-            }
         }
+        String targetNode = spec.node();
+        if (copy && copyNode != null && !copyNode.isBlank() && !copyNode.equals(spec.node())) {
+            if (!ServiceName.isValid(copyNode) || !state.nodes().containsKey(copyNode)) {
+                throw new IllegalArgumentException("Node za kopiju ne postoji u nodes/: " + copyNode);
+            }
+            targetNode = copyNode;
+        }
+        boolean crossNode = !targetNode.equals(spec.node());
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + dirTs;
-        boolean local;
+        boolean local = false;
         List<String> extra = new ArrayList<>();
         ComposeFile currentCompose = parseOrNull(state.compose(svc));
-        try (NodeExecutor ex = executors.forNode(spec.node())) {
-            local = ex.exec("test -f " + quote(snapDir + "/manifest.json"), SHORT_TIMEOUT).ok();
-            if (local && !copy && RestorePlan.ALL.equals(scope) && currentCompose != null) {
-                // samo za upozorenje: snimka još nije provjerena (posao ponavlja provjeru nakon sha256)
-                try {
-                    ex.read(snapDir + "/config/compose.yml").map(RestoreService::parseOrNull)
-                            .ifPresent(snap -> extra.addAll(imageWarnings(snap, currentCompose)));
-                } catch (RuntimeException e) {
-                    LOG.debugf("compose.yml snimke nije pročitan za upozorenja: %s", e.getMessage());
+        if (!crossNode) {
+            // kopija na drugom nodeu uvijek ide iz restica na ciljnom nodeu: lokalna snimka je na nodeu servisa
+            try (NodeExecutor ex = executors.forNode(spec.node())) {
+                local = ex.exec("test -f " + quote(snapDir + "/manifest.json"), SHORT_TIMEOUT).ok();
+                if (local && !copy && RestorePlan.ALL.equals(scope) && currentCompose != null) {
+                    // samo za upozorenje: snimka još nije provjerena (posao ponavlja provjeru nakon sha256)
+                    try {
+                        ex.read(snapDir + "/config/compose.yml").map(RestoreService::parseOrNull)
+                                .ifPresent(snap -> extra.addAll(imageWarnings(snap, currentCompose)));
+                    } catch (RuntimeException e) {
+                        LOG.debugf("compose.yml snimke nije pročitan za upozorenja: %s", e.getMessage());
+                    }
                 }
             }
         }
@@ -185,14 +203,38 @@ public class RestoreService {
         if (!local) {
             ClusterConfig.BackupTarget t = state.cluster().backup();
             if (t == null || t.url() == null || t.url().isBlank()) {
-                throw new IllegalArgumentException("Snimka " + iso(dirTs) + " ne postoji lokalno na nodeu "
-                        + spec.node() + ", a offsite cilj backupa nije postavljen");
+                throw new IllegalArgumentException(crossNode
+                        ? "Kopija na drugom nodeu (" + targetNode + ") vraća se iz offsite repozitorija, a offsite"
+                                + " cilj backupa nije postavljen"
+                        : "Snimka " + iso(dirTs) + " ne postoji lokalno na nodeu " + spec.node()
+                                + ", a offsite cilj backupa nije postavljen");
             }
             repository = t.url().replaceAll("/+$", "") + "/spaas/" + svc;
+            if (crossNode && !SftpTarget.isSftp(t.url())
+                    && RepoLock.run(() -> git.read(RepoPaths.backupAdmin()).isEmpty())) {
+                throw new IllegalArgumentException("Kopija na drugom nodeu čita repozitorij servisa " + svc
+                        + " administratorskim vjerodajnicama backupa, a one nisu postavljene");
+            }
+            NodeConfig tn = state.nodes().get(targetNode);
+            if (crossNode && SftpTarget.isSftp(t.url()) && (tn.backupSshKey() == null || tn.backupSshKey().isBlank())) {
+                throw new IllegalArgumentException("Na nodeu " + targetNode + " backup još nije instaliran (nema SSH"
+                        + " ključa backupa): pokreni instalaciju backupa na nodeu i dodaj njegov ključ na SFTP"
+                        + " poslužitelj, pa ponovi vraćanje");
+            }
         }
-        return new RestorePlan(svc, dirTs, scope, target, spec.node(), targetSvc, repository,
-                steps(svc, dirTs, scope, copy, targetSvc, spec.node(), repository),
-                warnings(svc, scope, copy, targetSvc, repository, extra));
+        boolean hostPort = copy && copyPublishesOnWg(state, state.nodes().get(targetNode));
+        return new RestorePlan(svc, dirTs, scope, target, targetNode, spec.node(), targetSvc, repository,
+                steps(svc, dirTs, scope, copy, targetSvc, targetNode, repository),
+                warnings(svc, scope, copy, targetSvc, targetNode, hostPort, repository, extra));
+    }
+
+    /**
+     * Kopija na ne-edge nodeu u WireGuard načinu (s wg IP-om): izloženi kontejner iz snimke dobiva vlastiti host port
+     * na tom nodeu, objavljen samo na wg IP-u. Port dodjeljuje {@link ChangeService} pod RepoLockom, u istom koraku
+     * kao commit ({@link ChangeRequest#publishWithoutDomain}).
+     */
+    static boolean copyPublishesOnWg(ClusterState state, NodeConfig node) {
+        return node != null && node.wgIp() != null && ComposeValidator.isRemoteWg(state.cluster(), node);
     }
 
     private static ComposeFile parseOrNull(byte[] yaml) {
@@ -254,12 +296,16 @@ public class RestoreService {
         return s;
     }
 
-    private static List<String> warnings(String svc, String scope, boolean copy, String targetSvc,
-            String repository, List<String> extra) {
+    private static List<String> warnings(String svc, String scope, boolean copy, String targetSvc, String node,
+            boolean hostPort, String repository, List<String> extra) {
         List<String> w = new ArrayList<>();
         if (copy) {
-            w.add("Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu, objavljene portove ni mrežu"
-                    + " edge.");
+            w.add(hostPort
+                    ? "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu ni mrežu edge; ako snimka"
+                            + " ima izloženi kontejner, on dobiva vlastiti host port na nodeu " + node
+                            + ", objavljen samo na wg IP-u."
+                    : "Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu, objavljene portove ni"
+                            + " mrežu edge.");
             w.add("Kopija radi s produkcijskim .env iz snimke: e-pošta, webhookovi, plaćanja i druge vanjske"
                     + " integracije djeluju stvarno. Po potrebi ih isključi u kopiji odmah nakon vraćanja.");
             w.add("Kopija je zaseban servis u gitu s vlastitim backupom; obriši je kad više ne treba.");
@@ -302,26 +348,39 @@ public class RestoreService {
                     "Za servis " + svc + " već radi vraćanje")));
         }
         String claimed = null;
+        String claimedNode = null;
         try {
             RestorePlan p = plan(svc, ts, scope, target, copyNode);
+            // node je zauzet cijelo vrijeme posla (i preko postojećeg: servis je zaustavljen): restart, ažuriranje,
+            // ojačavanje, akcije i primjena drugih servisa na tom nodeu čekaju (NodeOps → RepoLock)
+            nodeOps.claimWaiting(p.node(), (p.inplace() ? "vraćanje backupa " : "vraćanje kopije ")
+                    + p.targetService());
+            claimedNode = p.node();
             // cilj je zauzet do kraja posla: spremanje i primjena s remotea se odbijaju ili odgađaju
             if (!busy.claim(p.targetService(), "vraćanje backupa u tijeku")) {
                 throw new ValidationException(List.of(new Violation("RESTORE_RUNNING", null,
                         "Servis " + p.targetService() + " je zauzet: " + busy.reason(p.targetService()).orElse(""))));
             }
             claimed = p.targetService();
+            String nodeToRelease = claimedNode;
             return jobs.start("Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", " + p.scope() + ", " + p.target()
                     + ")", user, job -> {
                         try {
-                            run(p, user, job);
+                            nodeOps.asOwner(p.node(), () -> run(p, user, job));
                         } finally {
                             busy.release(p.targetService());
+                            if (nodeToRelease != null) {
+                                nodeOps.release(nodeToRelease);
+                            }
                             inFlight.remove(svc);
                         }
                     });
         } catch (RuntimeException e) {
             if (claimed != null) {
                 busy.release(claimed);
+            }
+            if (claimedNode != null) {
+                nodeOps.release(claimedNode);
             }
             inFlight.remove(svc);
             throw e;
@@ -351,7 +410,9 @@ public class RestoreService {
         }
         String base = basePath(node, state.cluster());
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + p.ts();
-        String work = BackupInstaller.BACKUPS + "/" + svc + "/" + WORK_PREFIX + p.ts();
+        // na drugom nodeu radni direktorij pripada kopiji (tamo /backups/<svc> ne postoji)
+        String work = BackupInstaller.BACKUPS + "/" + (p.crossNode() ? p.targetService() : svc) + "/" + WORK_PREFIX
+                + p.ts();
         String targetDir = base + "/" + p.targetService();
         String cmd = ComposeCmd.of(base, p.targetService());
         String markerDir = BackupInstaller.BACKUPS + "/" + p.targetService();
@@ -364,9 +425,13 @@ public class RestoreService {
             try {
                 // 1. snimka u radni direktorij
                 JobStep s = job.step(p.repository() == null ? "Priprema lokalne snimke" : "Dohvat snimke iz restica");
-                mustInNode(ex, job, s, p.repository() == null ? RestoreSteps.prepareLocal(snapDir, work)
-                        : RestoreSteps.prepareRestic(p.repository(), svc, snapDir, work), TIMEOUT,
-                        "Snimka " + iso(p.ts()) + " nije pripremljena");
+                if (p.crossNode()) {
+                    fetchWithTempCreds(ex, job, s, p, snapDir, work);
+                } else {
+                    mustInNode(ex, job, s, p.repository() == null ? RestoreSteps.prepareLocal(snapDir, work)
+                            : RestoreSteps.prepareRestic(p.repository(), svc, snapDir, work), TIMEOUT,
+                            "Snimka " + iso(p.ts()) + " nije pripremljena");
+                }
                 s.ok(work);
 
                 // 2. sha256 prema manifestu
@@ -551,8 +616,10 @@ public class RestoreService {
     }
 
     /**
-     * Što se commita: kopija dobiva konfiguraciju snimke (ime {@code <svc>-restore}, node cilja, bez domene,
-     * hostPorta i preuzimanja; compose bez portova, container_name i mreže edge) i {@code .env} snimke (ili
+     * Što se commita: kopija dobiva konfiguraciju snimke (ime {@code <svc>-restore}, node cilja, bez domene i
+     * preuzimanja; compose bez portova, container_name i mreže edge; na ne-edge nodeu izloženi kontejner iz snimke
+     * dobiva vlastiti {@code hostPort} tamo, objavljen samo na wg IP-u: dodjeljuje ga {@link ChangeService} pod
+     * RepoLockom pri commitu, {@link ChangeRequest#publishWithoutDomain}) i {@code .env} snimke (ili
      * trenutni ako ga snimka nema). Inplace s opsegom {@code all} vraća compose.yml, app.yml (node ostaje trenutni)
      * i {@code .env} iz snimke ({@code .env} ostaje trenutni ako ga snimka nema).
      */
@@ -601,9 +668,10 @@ public class RestoreService {
         });
         ChangeResult r;
         try {
-            // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti
+            // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti. Kopija (create): host port na
+            // ne-edge nodeu dodjeljuje ChangeService pod istim RepoLockom kao commit (nema kasnog duplikata)
             r = busy.asOwner(c.service(), () -> changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(),
-                    c.env(), c.message(), true, head, user, c.create())));
+                    c.env(), c.message(), true, head, user, c.create(), c.create())));
         } catch (RuntimeException e) {
             fail(s, "Commit nije uspio: " + e.getMessage());
             throw e;
@@ -638,6 +706,64 @@ public class RestoreService {
                 : "Vraćanje nije uspjelo nakon zaustavljanja servisa " + p.service() + ". Sigurnosna snimka "
                         + safetyTs + " je sačuvana: vrati je (preko postojećeg, opseg all) ako servis ne radi"
                         + " ispravno.");
+    }
+
+    /**
+     * Kopija na drugom nodeu: snimka iz restic repozitorija servisa, resticom na ciljnom nodeu. Lozinka repozitorija
+     * i vjerodajnice za čitanje (administratorske za S3/rest; za SFTP prazno, vrijedi ključ ciljnog noda) idu samo u
+     * datoteke 0600 u privremenom direktoriju 0700 s imenom s kontrolera, koji se briše u {@code finally} odmah nakon
+     * dohvata (kao u {@link ResticMaintenance}); ništa tajno nije u naredbi ni u logu.
+     */
+    private void fetchWithTempCreds(NodeExecutor ex, Job job, JobStep s, RestorePlan p, String snapDir, String work) {
+        String svc = p.service();
+        record Secrets(byte[] password, byte[] env, List<String> values) {}
+        Secrets secrets;
+        String name = tempNames.get();
+        try {
+            NodeTempDir.validate(name);
+            Secrets read = RepoLock.run(() -> {
+                byte[] pass = git.read(RepoPaths.resticPassword(svc)).orElseThrow(() -> new IllegalStateException(
+                        "Servis " + svc + " nema restic lozinku (" + RepoPaths.resticPassword(svc) + ")"));
+                byte[] admin = SftpTarget.isSftp(p.repository()) ? null : git.read(RepoPaths.backupAdmin())
+                        .orElseThrow(() -> new IllegalStateException(ResticMaintenance.NO_ADMIN));
+                return new Secrets(pass, admin, List.of());
+            });
+            byte[] password = crypto.decrypt(read.password(), identity.get());
+            EnvFile admin = read.env() == null ? new EnvFile(List.of())
+                    : EnvFile.parse(crypto.decrypt(read.env(), identity.get()));
+            List<String> values = new ArrayList<>(admin.entries().stream().map(EnvEntry::value).toList());
+            values.add(new String(password, java.nio.charset.StandardCharsets.UTF_8).strip());
+            secrets = new Secrets(password, ResticMaintenance.dockerEnvFile(admin), values);
+        } catch (RuntimeException e) {
+            fail(s, "Snimka " + iso(p.ts()) + " nije pripremljena: " + e.getMessage());
+            return;
+        }
+        String where = "nodeu " + p.node();
+        String error = null;
+        try {
+            String dir = NodeTempDir.create(ex, name, where);
+            ex.write(dir + "/env", secrets.env(), "600");
+            ex.write(dir + "/pass", secrets.password(), "600");
+            ExecResult r = ex.exec(RestoreSteps.fetchResticWithTempCreds(p.repository(), svc, snapDir, work, dir),
+                    TIMEOUT);
+            String out = ResticMaintenance.redact((r.stdout().strip() + "\n" + r.stderr().strip()).strip(),
+                    secrets.values());
+            if (!out.isEmpty()) {
+                job.log(out.length() <= MAX_OUTPUT ? out : "…" + out.substring(out.length() - MAX_OUTPUT));
+            }
+            if (!r.ok()) {
+                String[] lines = out.isEmpty() ? new String[] {"izlaz " + r.exitCode()} : out.split("\n");
+                error = lines[lines.length - 1].strip();
+            }
+        } catch (RuntimeException e) {
+            error = ResticMaintenance.redact(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
+                    secrets.values());
+        } finally {
+            NodeTempDir.remove(ex, name, where);
+        }
+        if (error != null) {
+            fail(s, "Snimka " + iso(p.ts()) + " nije pripremljena: " + error);
+        }
     }
 
     /**

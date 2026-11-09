@@ -16,7 +16,19 @@ public final class ComposeImporter {
 
     private ComposeImporter() {}
 
+    /** Objava izloženog kontejnera na wg IP-u ne-edge noda (spec 8): {@code "<wgIp>:<hostPort>:<port>"}. */
+    public record WgPublish(String wgIp, int hostPort) {}
+
+    /** Uvoz za edge node (ili Swarm): izloženi kontejner je na mreži {@code edge}. */
     public static ImportResult importCompose(byte[] yaml, String serviceName) {
+        return importCompose(yaml, serviceName, null);
+    }
+
+    /**
+     * {@code wg == null}: izloženi kontejner ide na mrežu {@code edge}. Inače (ne-edge node u WireGuard načinu)
+     * nijedan kontejner nije na mreži {@code edge}, a izloženi objavljuje svoj port na wg IP-u noda.
+     */
+    public static ImportResult importCompose(byte[] yaml, String serviceName, WgPublish wg) {
         ServiceName.validate(serviceName);
         ComposeFile f = ComposeFile.parse(yaml);
         List<String> notes = new ArrayList<>();
@@ -71,7 +83,7 @@ public final class ComposeImporter {
             }
 
             List<String> nets = new ArrayList<>(List.of("internal"));
-            if (c.equals(exposed)) {
+            if (c.equals(exposed) && wg == null) {
                 nets.add("edge");
             }
             if (!nets.equals(f.networks(c))) {
@@ -120,12 +132,18 @@ public final class ComposeImporter {
         }
         Map<String, Object> nets = new LinkedHashMap<>();
         nets.put("internal", new LinkedHashMap<>());
-        if (exposed != null) {
+        if (exposed != null && wg == null) {
             nets.put("edge", new LinkedHashMap<>(Map.of("external", true)));
         }
         root.put("networks", nets);
 
-        return new ImportResult(f.toYaml(), env, exposed, exposedPort, List.copyOf(notes));
+        ComposeFile out = f;
+        if (exposed != null && wg != null) {
+            out = f.publishOnWg(exposed, wg.wgIp(), wg.hostPort(), exposedPort);
+            notes.add("Kontejner " + exposed + " objavljuje " + out.ports(exposed).get(0)
+                    + " (samo na wg IP-u noda); Caddy na edge nodeu dolazi na tu adresu.");
+        }
+        return new ImportResult(out.toYaml(), env, exposed, exposedPort, List.copyOf(notes));
     }
 
     private static void convertVolumes(String c, Map<String, Object> svc, List<String> volumes,

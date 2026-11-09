@@ -307,6 +307,45 @@ class BackupScriptTest {
     }
 
     /**
+     * SFTP cilj: svaki poziv restica (u skripti, vraćanju, stanju i održavanju) dobiva isti {@code sftp.command} s
+     * ključem noda, pinanim known_hosts i strogom provjerom host ključa; port je 23 za Storage Box.
+     */
+    @Test
+    void sftpCommandUsesNodeKeyAndStrictKnownHosts() throws Exception {
+        assumeTools();
+        String target = "sftp:u123456@u123456.your-storagebox.de:/spaas";
+        String repo = target + "/spaas/web";
+        String ssh = "ssh -i /etc/spaas/ssh/backup_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes"
+                + " -o UserKnownHostsFile=/etc/spaas/ssh/known_hosts -o StrictHostKeyChecking=yes"
+                + " -p 23 u123456@u123456.your-storagebox.de -s sftp";
+        assertEquals(ssh, SftpTarget.parse(target).sshCommand());
+        Path script = prepare(plan("online", target, List.of(), List.of()));
+        // svaki argument u svojim zagradama: sftp.command mora stići kao jedan argument
+        shim(tmp.resolve("bin/restic"), """
+                #!/usr/bin/env bash
+                { printf 'restic'; printf ' [%s]' "$@"; printf ' repo=%s\\n' "$RESTIC_REPOSITORY"; } >> "$SHIM_LOG"
+                exit 0
+                """);
+        assertEquals(0, run(script, Map.of()), Files.readString(tmp.resolve("out.log")));
+        String calls = Files.readString(log);
+        String opt = "[-o] [sftp.command=" + ssh + "]";
+        assertTrue(calls.contains("restic " + opt + " [cat] [config] repo=" + repo + "\n"), calls);
+        assertTrue(calls.contains("restic " + opt + " [backup] "), calls);
+        assertFalse(calls.lines().anyMatch(l -> l.startsWith("restic") && !l.startsWith("restic " + opt)), calls);
+
+        // isti graditelj na svim mjestima koja pozivaju restic
+        String option = SftpTarget.resticOption(repo);
+        assertEquals(" -o 'sftp.command=" + ssh + "'", option);
+        assertTrue(RestoreSteps.prepareRestic(repo, "web", "/backups/web/x", "/backups/web/.restore-x")
+                .contains("restic" + option + " restore "));
+        assertTrue(ResticMaintenance.command(ResticMaintenance.Kind.CHECK, "/dev/shm/d",
+                new ResticMaintenance.Svc("web", repo, new byte[0], null)).contains("restic" + option + " -r "));
+        assertTrue(BackupStatusService.snapshotsCommand(repo, "web").contains("restic" + option + " snapshots "));
+        // ne-sftp cilj nema opciju
+        assertEquals("", SftpTarget.resticOption("s3:https://s3.example.hr/b/spaas/web"));
+    }
+
+    /**
      * Baza čije ime ne smije u naredbu (ili počinje s {@code -}, pa bi bila opcija) ne preskače se tiho: ostale baze
      * se dumpaju, ali backup završava s {@code failed} i imenom baze, bez snimke.
      */

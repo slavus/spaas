@@ -54,6 +54,23 @@ public final class RepoPaths {
         return "caddy/conf";
     }
 
+    /** Profili nodeova ({@code profiles/<ime>.yml}) i hookovi ({@code profiles/hooks/}). */
+    public static String profilesDir() {
+        return "profiles";
+    }
+
+    /** Generirana skripta pripreme noda (iz profila; može se pokrenuti i ručno). */
+    public static String bootstrapScript(String node) {
+        ServiceName.validate(node);
+        return "bootstrap/" + node + ".sh";
+    }
+
+    /** Javni WireGuard ključ noda (privatni ne napušta node). */
+    public static String wgPeer(String node) {
+        ServiceName.validate(node);
+        return "wireguard/peers/" + node + ".pub";
+    }
+
     /** Šifrirana lozinka restic repozitorija servisa. */
     public static String resticPassword(String svc) {
         ServiceName.validate(svc);

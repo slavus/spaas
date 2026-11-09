@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.PUT;
@@ -13,6 +14,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.adopt.DiscoveryReport;
@@ -22,8 +24,15 @@ import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.api.dto.ProbeRequest;
 import net.slavus.spaas.auth.SessionFilter;
-import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.backup.BackupInstallJobs;
 import net.slavus.spaas.backup.BackupTargetService;
+import net.slavus.spaas.osupdate.NodeUpdateJob;
+import net.slavus.spaas.osupdate.OsUpdateStatusService;
+import net.slavus.spaas.provision.DistroProbe;
+import net.slavus.spaas.provision.NodeSecurity;
+import net.slavus.spaas.provision.ProfileDriftService;
+import net.slavus.spaas.provision.ProfileService;
+import net.slavus.spaas.provision.ProvisionService;
 
 @Path("/api/nodes")
 @Produces(MediaType.APPLICATION_JSON)
@@ -40,13 +49,59 @@ public class NodeResource {
     BackupTargetService backup;
 
     @Inject
-    BackupInstaller installer;
+    BackupInstallJobs installJobs;
 
+    @Inject
+    ProvisionService provision;
+
+    @Inject
+    ProfileDriftService drift;
+
+    @Inject
+    ProfileService profiles;
+
+    @Inject
+    NodeSecurity security;
+
+    @Inject
+    OsUpdateStatusService osStatus;
+
+    @Inject
+    NodeUpdateJob osUpdates;
+
+    @Inject
+    net.slavus.spaas.node.NodeOps nodeOps;
+
+    /** Nodeovi iz gita uz stanje profila i ažuriranja iz baze kontrolera (bez SSH-a). */
     @GET
     public List<NodeSummary> list() {
-        return nodes.list();
+        Map<String, String> busy = nodeOps.all();
+        return nodes.list().stream().map(n -> n.withStatus(profileState(n.name()), updates(n.name()),
+                busy.get(n.name()))).toList();
     }
 
+    /** Neispravan zapis u bazi ne ruši popis: stanje je tada nepoznato. */
+    private String profileState(String node) {
+        try {
+            return drift.status(node).state();
+        } catch (RuntimeException e) {
+            return ProfileDriftService.UNKNOWN;
+        }
+    }
+
+    private NodeSummary.Updates updates(String node) {
+        try {
+            return NodeSummary.Updates.of(osStatus.status(node).status());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Otisak host ključa (bez prijave). Uz potvrđeni otisak ({@code hostKey}) i prijava ključem spaas-control:
+     * {@code access}, a kad je pristup moguć i {@code os, version, family, supported, cpu, memMb, diskGb,
+     * dockerVersion} (i {@code message} za nepodržanu distribuciju).
+     */
     @POST
     @Path("/probe")
     public Response probe(ProbeRequest req) {
@@ -54,21 +109,82 @@ public class NodeResource {
             throw new IllegalArgumentException("Nedostaje adresa");
         }
         int port = req.port() == null ? 22 : req.port();
+        String fingerprint;
         try {
-            return Response.ok(Map.of("fingerprint", prober.probe(req.address(), port))).build();
+            fingerprint = prober.probe(req.address(), port);
         } catch (RuntimeException e) {
             return Response.status(502)
                     .entity(Map.of("error", "Povezivanje na " + req.address() + ":" + port + " nije uspjelo: "
                             + e.getMessage()))
                     .build();
         }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("fingerprint", fingerprint);
+        if (req.hostKey() != null && !req.hostKey().isBlank()) {
+            if (!req.hostKey().strip().equals(fingerprint)) {
+                throw new IllegalArgumentException("Otisak host ključa ne odgovara: očekivano " + req.hostKey()
+                        + ", dobiveno " + fingerprint);
+            }
+            ProvisionService.ProbeInfo info = provision.probe(req.address(), port, fingerprint, req.basePath());
+            out.put("access", info.access());
+            if (info.accessError() != null) out.put("accessError", info.accessError());
+            DistroProbe.Result p = info.probe();
+            if (p != null) {
+                out.put("os", p.os());
+                out.put("version", p.version());
+                out.put("family", p.family());
+                out.put("supported", p.supported());
+                if (p.message() != null) out.put("message", p.message());
+                out.put("cpu", p.cpu());
+                out.put("memMb", p.memMb());
+                out.put("diskGb", p.diskGb());
+                out.put("dockerVersion", p.dockerVersion());
+            }
+        }
+        return Response.ok(out).build();
     }
 
+    /**
+     * Dodavanje noda. {@code mode: provision}: čarobnjak za novi node, odmah vraća {@code {jobId}} posla pripreme.
+     * Inače ({@code existing}, zadano): već pripremljen node, {@code {commit, jobId}} gdje je posao instalacija
+     * {@code spaas-node}.
+     */
     @POST
     public Response add(AddNodeRequest req, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        if (req != null && req.provision()) {
+            return Response.ok(Map.of("jobId", provision.start(req, author))).build();
+        }
+        if (req != null) req.clearPassword(); // postojeći node: lozinka se ne koristi
         String commit = nodes.add(req, author);
-        return Response.ok(Map.of("commit", commit)).build();
+        return Response.ok(Map.of("commit", commit, "jobId", installJobs.node(req.name(), author))).build();
+    }
+
+    /** Generirana skripta pripreme za odabrane profile: {@code {script}}. */
+    @POST
+    @Path("/preview")
+    public Map<String, String> preview(ProvisionService.PreviewRequest req) {
+        return Map.of("script", provision.preview(req));
+    }
+
+    /** Nastavak neuspjele pripreme od zapisanog koraka: {@code {jobId}}. */
+    @POST
+    @Path("/{name}/provision")
+    public Map<String, String> resume(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", provision.resume(name, String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY))));
+    }
+
+    public record SchedulableRequest(Boolean value) {}
+
+    /** Cordon: node (ne) prima nove servise; {@code {commit}}. Postojeći servisi se ne diraju. */
+    @PUT
+    @Path("/{name}/schedulable")
+    public Map<String, String> setSchedulable(@PathParam("name") String name, SchedulableRequest req,
+            @Context ContainerRequestContext ctx) {
+        if (req == null || req.value() == null) {
+            throw new IllegalArgumentException("Nedostaje vrijednost (true ili false)");
+        }
+        return Map.of("commit", nodes.setSchedulable(name, req.value(), user(ctx)));
     }
 
     public record BasePathRequest(String basePath) {}
@@ -81,7 +197,19 @@ public class NodeResource {
             throw new IllegalArgumentException("Nedostaje osnovna putanja");
         }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
-        return Response.ok(Map.of("commit", nodes.updateBasePath(name, req.basePath(), author))).build();
+        String commit = nodes.updateBasePath(name, req.basePath(), author);
+        // SPAAS_BASE u .env spaas-nodea prati novu osnovnu putanju
+        return Response.ok(Map.of("commit", commit, "jobId", installJobs.node(name, author))).build();
+    }
+
+    /** Uklanjanje noda: {@code {commit}}, uz {@code warning} ako peer nije maknut s edgea; 422 za edge i servise. */
+    @DELETE
+    @Path("/{name}")
+    public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        NodeService.RemoveResult r = nodes.remove(name, author);
+        return r.warning() == null ? Map.of("commit", r.commit())
+                : Map.of("commit", r.commit(), "warning", r.warning());
     }
 
     @GET
@@ -101,10 +229,124 @@ public class NodeResource {
     @Path("/{name}/backup-credentials")
     public Map<String, Object> putNodeCredentials(@PathParam("name") String name, BackupResource.CredentialsRequest req,
             @Context ContainerRequestContext ctx) {
-        String commit = backup.putNodeCredentials(name, req == null ? null : req.env(),
-                String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY)));
-        // nove vjerodajnice u /etc/spaas/restic/node.env; greške instalacije bilježi instalater
-        installer.installNode(name);
-        return Map.of("commit", commit, "keys", backup.nodeCredentialKeys(name));
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        String commit = backup.putNodeCredentials(name, req == null ? null : req.env(), author);
+        // nove vjerodajnice u /etc/spaas/restic/node.env, u poslu
+        return Map.of("commit", commit, "keys", backup.nodeCredentialKeys(name), "jobId", installJobs.node(name, author));
+    }
+
+    private static String user(ContainerRequestContext ctx) {
+        return String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+    }
+
+    // ---- profil noda (Task 8) ----
+
+    /** Zadnja provjera profila: {@code {inSync, checkedAt, items, error}}; inSync null znači nepoznato. */
+    @GET
+    @Path("/{name}/profile")
+    public ProfileDriftService.Status profile(@PathParam("name") String name) {
+        drift.requireNode(name);
+        return drift.status(name);
+    }
+
+    /** Suha proba skripte profila na nodeu: {@code {jobId}}. */
+    @POST
+    @Path("/{name}/profile/check")
+    public Map<String, String> profileCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", drift.startCheck(name, user(ctx)));
+    }
+
+    /** Ponovna primjena profila (node iz čarobnjaka; sshd preko SshdHardening): {@code {jobId}}. */
+    @POST
+    @Path("/{name}/profile/apply")
+    public Map<String, String> profileApply(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", drift.startApply(name, user(ctx)));
+    }
+
+    /** Profili, dodatni paketi i hook noda; isti commit regenerira {@code bootstrap/<n>.sh}: {@code {commit}}. */
+    @PUT
+    @Path("/{name}/profiles")
+    public Map<String, String> setProfiles(@PathParam("name") String name, ProfileService.NodeProfiles req,
+            @Context ContainerRequestContext ctx) {
+        return Map.of("commit", profiles.setNodeProfiles(name, req, user(ctx)));
+    }
+
+    // ---- sigurnost noda (Task 8) ----
+
+    @GET
+    @Path("/{name}/security")
+    public NodeSecurity.Status security(@PathParam("name") String name) {
+        return security.status(name);
+    }
+
+    /** Jailovi i blokirane adrese: {@code {jails:[{name, banned:[ip]}]}}. */
+    @GET
+    @Path("/{name}/fail2ban")
+    public Map<String, List<NodeSecurity.Jail>> fail2ban(@PathParam("name") String name) {
+        return Map.of("jails", security.fail2ban(name));
+    }
+
+    public record UnbanRequest(String jail, String ip) {}
+
+    @POST
+    @Path("/{name}/fail2ban/unban")
+    public Response unban(@PathParam("name") String name, UnbanRequest req, @Context ContainerRequestContext ctx) {
+        if (req == null) throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
+        security.unban(name, req.jail(), req.ip(), user(ctx));
+        return Response.noContent().build();
+    }
+
+    /** Sadržaj {@code /etc/fail2ban/jail.d/spaas.local}, samo za čitanje. */
+    @GET
+    @Path("/{name}/fail2ban/config")
+    public NodeSecurity.Fail2banConfig fail2banConfig(@PathParam("name") String name) {
+        return security.fail2banConfig(name);
+    }
+
+    // ---- ažuriranja OS-a (Task 9) ----
+
+    /**
+     * Zadnje stanje ažuriranja: {@code {status, error, errorAt, plannedReboot}}; status null dok provjere nije bilo.
+     */
+    @GET
+    @Path("/{name}/os-updates")
+    public OsUpdateStatusService.View osUpdates(@PathParam("name") String name) {
+        osStatus.requireNode(name);
+        return osStatus.status(name);
+    }
+
+    /** Nova provjera ažuriranja (samo čitanje na nodeu; 422 dok na nodeu radi druga operacija): {@code {jobId}}. */
+    @POST
+    @Path("/{name}/os-updates/check")
+    public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osStatus.startCheck(name, user(ctx)));
+    }
+
+    /**
+     * Ažuriranje noda {@code {backup, reboot: if-needed|never|window, dockerRestart}}: {@code {jobId}}. Zadano za
+     * preuzeti server: backup i politika never; za node iz čarobnjaka: bez backupa, if-needed.
+     */
+    @POST
+    @Path("/{name}/update")
+    public Map<String, String> update(@PathParam("name") String name, NodeUpdateJob.UpdateRequest req,
+            @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startUpdate(name, req, user(ctx)));
+    }
+
+    /** Samo restart, uz čekanje SSH-a i WG-a i health check: {@code {jobId}}. */
+    @POST
+    @Path("/{name}/reboot")
+    public Map<String, String> reboot(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startReboot(name, user(ctx)));
+    }
+
+    /**
+     * Postupno ažuriranje {@code {nodes, backup, reboot, parallel: 1|2|4, dockerRestart}}: {@code {jobId}}. Prvo
+     * nodeovi bez servisa, pa sa servisima, edge zadnji i sam; staje na prvom neuspjehu.
+     */
+    @POST
+    @Path("/update")
+    public Map<String, String> rollingUpdate(NodeUpdateJob.RollingRequest req, @Context ContainerRequestContext ctx) {
+        return Map.of("jobId", osUpdates.startRolling(req, user(ctx)));
     }
 }

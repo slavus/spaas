@@ -128,7 +128,7 @@ final class DevFakeNode {
             return Optional.of(new ExecResult(1, "", ""));
         }
         if (command.equals("cat /etc/os-release")) {
-            out = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\n";
+            out = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\nVERSION_ID=\"12\"\n";
         } else if (command.startsWith("docker version --format '{{json .}}'")) {
             out = "{\"Client\":{\"Version\":\"27.3.1\"},\"Server\":{\"Version\":\"27.3.1\"}}";
         } else if (command.equals("docker compose ls --all --format json")) {

@@ -24,6 +24,7 @@ import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.node.SshNodeExecutor;
+import net.slavus.spaas.provision.ProfileStore;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.JGitStore;
 import net.slavus.spaas.repo.KnownHosts;
@@ -144,6 +145,7 @@ public class InitCommand implements QuarkusApplication {
                     .getBytes(StandardCharsets.UTF_8));
             writes.put(RepoPaths.caddyfile(),
                     CaddyfileRenderer.render(cluster, List.of(), Map.of(EDGE, edge), null));
+            writes.putAll(ProfileStore.builtinRepoFiles());
             git.commit(writes, Set.of(), COMMIT_MESSAGE, AUTHOR);
             try {
                 git.push();

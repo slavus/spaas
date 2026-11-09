@@ -9,6 +9,7 @@ import java.util.function.Function;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
 
@@ -80,9 +81,31 @@ public final class ChangeChecks {
             v.add(new Violation("EDGE_SERVICES_DISABLED", null,
                     "Servisi na edge nodeu nisu dopušteni (allowServicesOnEdge: false)"));
         }
-        if (node != null && spec.isManaged() && !node.name().equals(state.cluster().edgeNode())) {
-            v.add(new Violation("NODE_NOT_EDGE", null,
-                    "Usklađeni servisi u ovoj verziji rade samo na edge nodeu."));
+        if (node != null && spec.isManaged() && node.provisioning() != null) {
+            v.add(new Violation("NODE_PROVISIONING", null, NodeConfig.PROVISIONING_RUNNING.equals(node.provisioning())
+                    ? "Node " + node.name() + " je još u pripremi; servis se može smjestiti kad priprema završi."
+                    : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
+                            + " pripremu prije smještaja servisa."));
+        }
+        if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
+                && (node.wgIp() == null || node.wgIp().isBlank())) {
+            v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
+                    + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
+        }
+        if (node != null && spec.isManaged() && state.cluster().network() == ClusterConfig.Network.SWARM
+                && !node.name().equals(state.cluster().edgeNode())) {
+            v.add(new Violation("NODE_NOT_EDGE_SWARM", null, "U Swarm načinu upravljani servisi zasad rade samo na"
+                    + " edge nodeu (" + state.cluster().edgeNode() + ")."));
+        }
+        if (node != null && spec.hostPort() != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
+            List<String> same = services.entrySet().stream()
+                    .filter(e -> !e.getKey().equals(svc) && node.name().equals(e.getValue().node())
+                            && spec.hostPort().equals(e.getValue().hostPort()))
+                    .map(Map.Entry::getKey).sorted().toList();
+            if (!same.isEmpty()) {
+                v.add(new Violation("HOST_PORT_DUPLICATE", null, "Host port " + spec.hostPort() + " na nodeu "
+                        + node.name() + " već koristi servis " + String.join(", ", same)));
+            }
         }
         if (spec.domain() != null && spec.expose() == null) {
             v.add(new Violation("EXPOSE_MISSING", null, "Servis s domenom mora imati expose (kontejner i port)"));

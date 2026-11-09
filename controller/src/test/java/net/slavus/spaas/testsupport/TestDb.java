@@ -16,7 +16,8 @@ public final class TestDb {
         ds.setUrl("jdbc:sqlite:" + file);
         try (var c = ds.getConnection(); var st = c.createStatement()) {
             for (String m : List.of("V1__init.sql", "V2__apply_state.sql", "V3__backup.sql",
-                    "V4__restic_maintenance.sql", "V5__backup_verify.sql")) {
+                    "V4__restic_maintenance.sql", "V5__backup_verify.sql", "V6__node_hardening.sql",
+                    "V7__nodes.sql", "V8__os_updates.sql", "V9__os_reboot_plans.sql")) {
                 String ddl;
                 try (InputStream in = TestDb.class.getResourceAsStream("/db/migration/" + m)) {
                     ddl = new String(in.readAllBytes(), StandardCharsets.UTF_8);

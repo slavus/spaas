@@ -1243,6 +1243,33 @@ class ConversionServiceTest {
     }
 
     @Test
+    void conversionHoldsNodeAndIsRefusedWhileNodeBusy() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(100);
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        ConversionService s = new ConversionService(store, n -> node, jobs, applyState, crypto, age::identity,
+                deployer, new CaddyApplier(), 2, Duration.ZERO, null, ops);
+        ops.claim("edge", "ažuriranje OS-a");
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> s.start("app", "app.test.local", "web", 80, "ana"));
+        assertEquals("ažuriranje OS-a", e.holder());
+        assertTrue(node.commands().stream().noneMatch(c -> c.endsWith(" stop")), node.commands().toString());
+        ops.release("edge");
+
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        node.when(c -> c.endsWith(" stop"), () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            return new ExecResult(0, "", "");
+        });
+        Job job = jobs.get(s.start("app", "app.test.local", "web", 80, "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertFalse(seen.isEmpty());
+        assertTrue(seen.stream().allMatch(h -> h.equals("usklađivanje servisa app")), seen.toString());
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
     void abortRevertsServiceLeftConverting() throws Exception {
         String convertingCompose = """
                 services:
@@ -1338,5 +1365,134 @@ class ConversionServiceTest {
                 assertTrue(c.matches(".*:/from(/[^: ]+)?:ro .*"), "izvor je samo za čitanje: " + c);
             }
         }
+    }
+
+    // ---- usklađivanje na ne-edge nodeu ----
+
+    /** Preuzeti servis {@code app} na nodeu n2 (wg 10.10.0.2); {@code node} je executor n2, a Caddy je na edgeu. */
+    private RecordingExecutor appOnN2() throws Exception {
+        ServiceSpec app = new ServiceSpec("app", "n2", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "myapp",
+                        List.of("compose.yml", "compose.override.yml"), List.of()));
+        ServiceSpec other = new ServiceSpec("other", "n2", null, "other.test.local",
+                new ServiceSpec.Expose("web", 80), 18000, null, null);
+        remoteCommit(Map.of("nodes/n2.yml", bytes("""
+                name: n2
+                address: 127.0.0.2
+                hostKey: SHA256:y
+                wgIp: 10.10.0.2
+                """), "services/app/app.yml", RepoYaml.write(app),
+                "services/other/app.yml", RepoYaml.write(other)));
+        store.fetchAndFastForward();
+        return new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, curlCode, ""));
+    }
+
+    private ConversionService service(RecordingExecutor edgeEx) {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new ConversionService(store, n -> n.equals("edge") ? edgeEx : node, jobs, applyState, crypto,
+                age::identity, deployer, new CaddyApplier(), 2, Duration.ZERO);
+    }
+
+    @Test
+    void conversionOnNonEdgePublishesOnWgIp() throws Exception {
+        RecordingExecutor edgeEx = appOnN2();
+        ConversionService s = service(edgeEx);
+
+        ConversionPlan p = s.plan("app", "app.test.local", "web", 80);
+
+        // 18000 već koristi drugi servis na n2
+        assertEquals(18001, p.hostPort());
+        ComposeFile managed = ComposeFile.parse(p.newCompose());
+        assertEquals(List.of("10.10.0.2:18001:80"), managed.ports("web"));
+        assertEquals(List.of("internal"), managed.networks("web"));
+        assertFalse(managed.definitions("networks").containsKey("edge"));
+        assertTrue(edgeEx.commands().isEmpty(), "plan čita samo s noda servisa");
+
+        node.events().clear();
+        String id = jobs.start("Usklađivanje", "ana", job -> s.run(p, "ana", job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+
+        // u usklađivanju izvorni portovi uz objavu na wg IP-u, na kraju samo wg objava
+        List<RecordingExecutor.Event> composes = composeWrites();
+        assertEquals(List.of("8080:80", "10.10.0.2:18001:80"),
+                ComposeFile.parse(composes.get(0).content()).ports("web"));
+        assertEquals(List.of("10.10.0.2:18001:80"),
+                ComposeFile.parse(composes.get(composes.size() - 1).content()).ports("web"));
+        // Caddy, provjera domene i validacija idu na edge, ne na n2
+        assertTrue(indexOf(edgeEx.commands(), "caddy reload") >= 0, edgeEx.commands().toString());
+        assertTrue(indexOf(edgeEx.commands(), "curl ") >= 0, edgeEx.commands().toString());
+        assertTrue(indexOf(edgeEx.commands(), "caddy validate") >= 0, edgeEx.commands().toString());
+        assertEquals(-1, indexOf(node.commands(), "caddy"), node.commands().toString());
+        assertEquals(-1, indexOf(node.commands(), "curl "), node.commands().toString());
+
+        JGitStore r = remote();
+        ServiceSpec spec = RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(ServiceSpec.Adoption.State.MANAGED, spec.adoption().state());
+        assertEquals(18001, spec.hostPort());
+        String caddyfile = str(r.read("caddy/Caddyfile").orElseThrow());
+        assertTrue(caddyfile.contains("reverse_proxy 10.10.0.2:18001"), caddyfile);
+    }
+
+    @Test
+    void failedConversionOnNonEdgeRemovesRouteOnEdge() throws Exception {
+        RecordingExecutor edgeEx = appOnN2();
+        ConversionService s = service(edgeEx);
+        ConversionPlan p = s.plan("app", "app.test.local", "web", 80);
+        curlCode = "000";
+
+        String id = jobs.start("Usklađivanje", "ana", job -> s.run(p, "ana", job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+
+        assertEquals(Job.ROLLED_BACK, job.snapshot().status(), job.snapshot().log());
+        // ruta je primijenjena pa uklonjena na edgeu
+        assertTrue(edgeEx.commands().stream().filter(c -> c.contains("caddy reload")).count() >= 2,
+                edgeEx.commands().toString());
+        assertEquals(-1, indexOf(node.commands(), "caddy reload"), node.commands().toString());
+        assertTrue(indexOf(node.commands(), ORIGINAL + " up -d") >= 0, node.commands().toString());
+    }
+
+    @Test
+    void hostPortTakenBetweenPlanAndRunIsReallocated() throws Exception {
+        RecordingExecutor edgeEx = appOnN2();
+        ConversionService s = service(edgeEx);
+        ConversionPlan p = s.plan("app", "app.test.local", "web", 80);
+        assertEquals(18001, p.hostPort());
+        // između plana i pokretanja drugi servis na n2 dobiva isti port
+        ServiceSpec late = new ServiceSpec("late", "n2", null, "late.test.local", new ServiceSpec.Expose("web", 80),
+                18001, null, null);
+        remoteCommit(Map.of("services/late/app.yml", RepoYaml.write(late)));
+
+        node.events().clear();
+        String id = jobs.start("Usklađivanje", "ana", job -> s.run(p, "ana", job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+
+        List<RecordingExecutor.Event> composes = composeWrites();
+        assertEquals(List.of("8080:80", "10.10.0.2:18002:80"),
+                ComposeFile.parse(composes.get(0).content()).ports("web"));
+        assertEquals(List.of("10.10.0.2:18002:80"),
+                ComposeFile.parse(composes.get(composes.size() - 1).content()).ports("web"));
+        JGitStore r = remote();
+        assertEquals(18002, RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.2:18002:80"),
+                ComposeFile.parse(r.read("services/app/compose.yml").orElseThrow()).ports("web"));
+        assertTrue(str(r.read("caddy/Caddyfile").orElseThrow()).contains("reverse_proxy 10.10.0.2:18002"));
+        assertTrue(job.snapshot().log().contains("18002"), job.snapshot().log());
+    }
+
+    @Test
+    void ownOriginalPortsAreNotAllocatedForWgPublish() throws Exception {
+        merged = MERGED.replace("published: \"8080\"", "published: \"18001\"");
+        RecordingExecutor edgeEx = appOnN2();
+
+        ConversionPlan p = service(edgeEx).plan("app", "app.test.local", "web", 80);
+
+        // 18000 ima drugi servis, 18001 je izvorni port samog servisa (objavljen dok traje usklađivanje)
+        assertEquals(18002, p.hostPort());
     }
 }

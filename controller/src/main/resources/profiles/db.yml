@@ -1,0 +1,8 @@
+# Node s bazama podataka.
+description: Baze podataka (transparent hugepages never, dirty ratio, noatime za mapu servisa)
+transparentHugepages: never
+sysctl:
+  vm.dirty_ratio: "10"
+  vm.dirty_background_ratio: "5"
+# opcije mounta basePath noda (/services), ako je basePath zaseban mount
+basePathMountOptions: [noatime]

@@ -175,6 +175,53 @@ class ChangeServiceTest {
         assertArrayEquals(cipher, remote().read("secrets/restic/n8n.age").orElseThrow());
     }
 
+    private ChangeService service(JGitStore git, net.slavus.spaas.node.NodeOps ops) {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                audits.add(user + "|" + action + "|" + object);
+            }
+        };
+        return new ChangeService(git, node -> edge, audit, crypto, age::identity, deployer, new CaddyApplier(),
+                applyState, null, new ServiceBusy(), ops);
+    }
+
+    @Test
+    void deployRefusedWhileNodeIsBeingHardened() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(100);
+        ops.claim("edge", "ojačavanje noda (firewall-deny)");
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> service(store, ops).save(request(COMPOSE, env("tajna-1"), true, head)));
+
+        assertEquals("ojačavanje noda (firewall-deny)", e.holder());
+        assertEquals("edge", e.node());
+        assertEquals(head, remote().head(), "ništa nije commitano");
+        assertTrue(edge.commands().isEmpty(), edge.commands().toString());
+        assertEquals(java.util.Optional.of("ojačavanje noda (firewall-deny)"), ops.busy("edge"));
+    }
+
+    @Test
+    void applyHoldsNodeOnlyWhileDeploying() {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        edge.when(c -> c.contains("up -d"), () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            return new ExecResult(0, "", "");
+        });
+
+        ChangeResult r = service(store, ops).save(request(COMPOSE, env("tajna-1"), true, store.head()));
+
+        assertTrue(r.applied(), r.applyError());
+        assertFalse(seen.isEmpty());
+        assertTrue(seen.stream().allMatch("primjena servisa n8n"::equals), seen.toString());
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
     @Test
     void savesCommitsPushesAndApplies() {
         ChangeResult r = service(store).save(request(COMPOSE, env("tajna-1"), true, store.head()));
@@ -466,22 +513,308 @@ class ChangeServiceTest {
         assertEquals(head, store.head());
     }
 
-    @Test
-    void managedServiceOnNonEdgeNodeRejected() throws Exception {
+    // ---- servisi na ne-edge nodeu (WireGuard) ----
+
+    private RecordingExecutor n2;
+
+    private void addN2(String wgIp) throws Exception {
         remoteCommit(Map.of("nodes/n2.yml", """
                 name: n2
                 address: 127.0.0.2
                 hostKey: SHA256:y
+                """ + (wgIp == null ? "" : "wgIp: " + wgIp + "\n")));
+        store.fetchAndFastForward();
+        n2 = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""));
+    }
+
+    private ChangeService serviceWithN2() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new ChangeService(store, node -> node.equals("n2") ? n2 : edge, new Audit() {
+                    @Override
+                    public void record(String user, String action, String object) {}
+                },
+                crypto, age::identity, deployer, new CaddyApplier(), applyState);
+    }
+
+    private ChangeRequest onN2(String svc, String domain, Integer hostPort, boolean create) {
+        ServiceSpec spec = new ServiceSpec(svc, "n2", null, domain, new ServiceSpec.Expose("n8n", 5678), hostPort,
+                null, null);
+        return new ChangeRequest(svc, COMPOSE.getBytes(StandardCharsets.UTF_8), spec, env("x"), svc + ": nov", true,
+                store.head(), "ana", create);
+    }
+
+    @Test
+    void serviceOnNonEdgeNodeGetsHostPortAndWgPublish() throws Exception {
+        addN2("10.10.0.2");
+
+        ChangeResult r = serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+
+        assertTrue(r.applied(), r.applyError());
+        JGitStore remote = remote();
+        ServiceSpec saved = RepoYaml.read(remote.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(18000, saved.hostPort());
+        var compose = net.slavus.spaas.compose.ComposeFile.parse(remote.read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of("10.10.0.2:18000:5678"), compose.ports("n8n"));
+        assertEquals(List.of("internal"), compose.networks("n8n"));
+        assertFalse(compose.definitions("networks").containsKey("edge"));
+        // deploy na n2 (bez mreže edge), Caddy na edgeu
+        assertTrue(n2.commands().stream().anyMatch(c -> c.contains("up -d")), n2.commands().toString());
+        assertTrue(n2.commands().stream().noneMatch(c -> c.contains("network")), n2.commands().toString());
+        assertTrue(n2.commands().stream().noneMatch(c -> c.contains("caddy")), n2.commands().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("n8n")), edge.commands().toString());
+        byte[] deployed = n2.writes().stream().filter(w -> w.path().equals("/services/n8n/compose.yml"))
+                .findFirst().orElseThrow().content();
+        assertArrayEquals(remote.read("services/n8n/compose.yml").orElseThrow(), deployed);
+
+        // kasnije spremanje zadržava hostPort iz app.yml i ne mijenja compose
+        byte[] committed = remote.read("services/n8n/compose.yml").orElseThrow();
+        ChangeRequest edit = new ChangeRequest("n8n", committed, onN2("n8n", "n8n.test.local", null, false).spec(),
+                null, "n8n: izmjena", false, store.head(), "ana");
+        serviceWithN2().save(edit);
+        JGitStore after = remote();
+        assertEquals(18000, RepoYaml.read(after.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+        assertArrayEquals(committed, after.read("services/n8n/compose.yml").orElseThrow());
+
+        // drugi servis na istom nodeu dobiva sljedeći port, a zahtjev ne može podmetnuti tuđi port
+        serviceWithN2().save(onN2("n9n", "n9n.test.local", 18000, true));
+        assertEquals(18001, RepoYaml.read(remote().read("services/n9n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+    }
+
+    @Test
+    void caddyUpstreamUsesWgAddress() throws Exception {
+        addN2("10.10.0.2");
+
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+
+        String caddy = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("reverse_proxy 10.10.0.2:18000"), caddy);
+    }
+
+    @Test
+    void nodeWithoutWgIpRejectedForDomain() throws Exception {
+        addN2(null);
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+        assertEquals(List.of("NODE_NO_WG"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, store.head());
+        assertTrue(n2.events().isEmpty());
+    }
+
+    @Test
+    void nodeInProvisioningRejectsManagedDeploy() throws Exception {
+        addN2("10.10.0.2");
+        for (String yml : List.of("provisioning: running\n", "provisioning: failed\nprovisioningStep: docker\n")) {
+            remoteCommit(Map.of("nodes/n2.yml", "name: n2\naddress: 127.0.0.2\nhostKey: SHA256:y\n"
+                    + "wgIp: 10.10.0.2\n" + yml));
+            store.fetchAndFastForward();
+            String head = store.head();
+
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+            assertEquals(List.of("NODE_PROVISIONING"), e.violations().stream().map(Violation::code).toList(), yml);
+            assertTrue(e.violations().get(0).message().contains("n2"), e.violations().get(0).message());
+            assertEquals(head, store.head());
+            assertTrue(n2.events().isEmpty());
+        }
+    }
+
+    @Test
+    void serviceWithoutDomainOnNodeWithoutWgIsAllowedAndLeavesEdgeNetwork() throws Exception {
+        addN2(null);
+
+        ChangeResult r = serviceWithN2().save(onN2("n8n", null, null, true));
+
+        assertTrue(r.applied(), r.applyError());
+        JGitStore remote = remote();
+        assertNull(RepoYaml.read(remote.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        var compose = net.slavus.spaas.compose.ComposeFile.parse(remote.read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of(), compose.ports("n8n"));
+        assertEquals(List.of("internal"), compose.networks("n8n"));
+        assertFalse(compose.definitions("networks").containsKey("edge"));
+    }
+
+    @Test
+    void existingEdgeServicesUnchanged() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec withPort = new ServiceSpec("n8n", "edge", null, "n8n.test.local",
+                new ServiceSpec.Expose("n8n", 5678), null, null, null);
+
+        ChangeResult r = serviceWithN2().save(new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8),
+                withPort, env("x"), "n8n: nov", true, store.head(), "ana", true));
+
+        assertTrue(r.applied(), r.applyError());
+        JGitStore remote = remote();
+        assertArrayEquals(COMPOSE.getBytes(StandardCharsets.UTF_8), remote.read("services/n8n/compose.yml").orElseThrow());
+        assertNull(RepoYaml.read(remote.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        String caddy = new String(remote.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("reverse_proxy n8n-n8n-1:5678"), caddy);
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker network create edge")),
+                edge.commands().toString());
+        assertTrue(n2.events().isEmpty());
+    }
+
+    @Test
+    void duplicateHostPortOnNodeIsRejected() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec a = new ServiceSpec("app-a", "n2", null, "a.test.local", new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+        ServiceSpec b = new ServiceSpec("app-b", "n2", null, "b.test.local", new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+        remoteCommit(Map.of("services/app-a/app.yml", new String(RepoYaml.write(a), StandardCharsets.UTF_8),
+                "services/app-b/app.yml", new String(RepoYaml.write(b), StandardCharsets.UTF_8)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("app-a", "a.test.local", null, false)));
+
+        assertEquals(List.of("HOST_PORT_DUPLICATE"), e.violations().stream().map(Violation::code).toList());
+    }
+
+    @Test
+    void hostPortReallocatedOnMoveToAnotherNode() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("nodes/n3.yml", """
+                name: n3
+                address: 127.0.0.3
+                hostKey: SHA256:z
+                wgIp: 10.10.0.3
                 """));
         store.fetchAndFastForward();
-        String head = store.head();
-        ServiceSpec base = spec();
-        ServiceSpec onN2 = new ServiceSpec("n8n", "n2", null, base.domain(), base.expose(), null, null, null);
-        ValidationException e = assertThrows(ValidationException.class, () -> service(store).save(
-                new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), onN2, env("x"), "", false, head,
-                        "ana")));
-        assertEquals(List.of("NODE_NOT_EDGE"), e.violations().stream().map(Violation::code).toList());
-        assertEquals("Usklađeni servisi u ovoj verziji rade samo na edge nodeu.", e.violations().get(0).message());
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+        ServiceSpec x = new ServiceSpec("svc-x", "n3", null, "x.test.local", new ServiceSpec.Expose("n8n", 5678), null,
+                null, null);
+        serviceWithN2().save(new ChangeRequest("svc-x", COMPOSE.getBytes(StandardCharsets.UTF_8), x, env("x"), "x", false,
+                store.head(), "ana", true));
+        assertEquals(18000, RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+
+        ServiceSpec moved = new ServiceSpec("n8n", "n3", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
+                18000, null, null);
+        serviceWithN2().save(new ChangeRequest("n8n", remote().read("services/n8n/compose.yml").orElseThrow(), moved,
+                null, "n8n: n3", false, store.head(), "ana"));
+
+        JGitStore r = remote();
+        assertEquals(18001, RepoYaml.read(r.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.3:18001:5678"),
+                net.slavus.spaas.compose.ComposeFile.parse(r.read("services/n8n/compose.yml").orElseThrow())
+                        .ports("n8n"));
+    }
+
+    /**
+     * hostPort iz zahtjeva (API) se nikad ne uzima: servis bez domene ga ne dobiva, a servis s domenom dobiva
+     * dodijeljeni iz HostPorts, ne traženi.
+     */
+    @Test
+    void clientSuppliedHostPortIsIgnored() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec noDomain = new ServiceSpec("n8n", "n2", null, null, new ServiceSpec.Expose("n8n", 5678), 18005,
+                null, null);
+        serviceWithN2().save(new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), noDomain, env("x"),
+                "n8n", false, store.head(), "ana", true));
+        JGitStore r = remote();
+        assertNull(RepoYaml.read(r.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of(), net.slavus.spaas.compose.ComposeFile
+                .parse(r.read("services/n8n/compose.yml").orElseThrow()).ports("n8n"));
+
+        ServiceSpec withDomain = new ServiceSpec("svc-y", "n2", null, "y.test.local",
+                new ServiceSpec.Expose("n8n", 5678), 9999, null, null);
+        serviceWithN2().save(new ChangeRequest("svc-y", COMPOSE.getBytes(StandardCharsets.UTF_8), withDomain,
+                env("x"), "y", false, store.head(), "ana", true));
+        assertEquals(18000, RepoYaml.read(remote().read("services/svc-y/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort(), "dodijeljen iz hostPortStart, ne traženi 9999");
+    }
+
+    /**
+     * Interni kanal (kopija vraćanja): novi servis bez domene dobiva hostPort iz HostPorts pod RepoLockom, u istom
+     * koraku kao commit, i objavu samo na wg IP-u; traženi hostPort se i dalje ne uzima.
+     */
+    @Test
+    void internalPublishWithoutDomainAllocatesUnderLock() throws Exception {
+        addN2("10.10.0.2");
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+        ServiceSpec copy = new ServiceSpec("copy", "n2", null, null, new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+
+        serviceWithN2().save(new ChangeRequest("copy", COMPOSE.getBytes(StandardCharsets.UTF_8), copy, env("x"),
+                "copy", false, store.head(), "ana", true, true));
+
+        JGitStore r = remote();
+        assertEquals(18001, RepoYaml.read(r.read("services/copy/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.2:18001:5678"), net.slavus.spaas.compose.ComposeFile
+                .parse(r.read("services/copy/compose.yml").orElseThrow()).ports("n8n"));
+    }
+
+    @Test
+    void longSyntaxPortsOfExposedContainerAreReplaced() throws Exception {
+        addN2("10.10.0.2");
+        String longSyntax = COMPOSE.replace("    networks: [internal, edge]\n",
+                "    networks: [internal, edge]\n    ports:\n      - target: 5678\n        published: \"8080\"\n");
+
+        ServiceSpec spec = onN2("n8n", "n8n.test.local", null, true).spec();
+        serviceWithN2().save(new ChangeRequest("n8n", longSyntax.getBytes(StandardCharsets.UTF_8), spec, env("x"),
+                "n8n", false, store.head(), "ana", true));
+
+        assertEquals(List.of("10.10.0.2:18000:5678"), net.slavus.spaas.compose.ComposeFile
+                .parse(remote().read("services/n8n/compose.yml").orElseThrow()).ports("n8n"));
+    }
+
+    @Test
+    void portsPublishedByAdoptedSourceComposeAreNotAllocated() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec old = new ServiceSpec("old", "n2", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/old", "old",
+                        List.of("compose.yml"), List.of()));
+        remoteCommit(Map.of("services/old/app.yml", new String(RepoYaml.write(old), StandardCharsets.UTF_8),
+                "services/old/source/compose.yml", """
+                        services:
+                          web:
+                            image: nginx:1.27
+                            ports: ["18000:80", {target: 81, published: "18001"}]
+                        """));
+        store.fetchAndFastForward();
+
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+
+        assertEquals(18002, RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+    }
+
+    @Test
+    void edgeServiceHostPortIsCleared() throws Exception {
+        ServiceSpec withPort = new ServiceSpec("n8n", "edge", null, "n8n.test.local",
+                new ServiceSpec.Expose("n8n", 5678), 18005, null, null);
+
+        service(store).save(new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), withPort, env("x"),
+                "n8n", false, store.head(), "ana", true));
+
+        assertNull(RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+    }
+
+    @Test
+    void swarmServiceOffEdgeIsRejectedUntilPlan8() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                network: swarm
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+        assertEquals(List.of("NODE_NOT_EDGE_SWARM"), e.violations().stream().map(Violation::code).toList());
     }
 
     @Test

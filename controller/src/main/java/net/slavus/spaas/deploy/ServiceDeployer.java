@@ -70,9 +70,9 @@ public final class ServiceDeployer {
             return files;
         }
 
-        // 3. edge mreža
+        // 3. edge mreža (samo kad je compose koristi: na ne-edge nodeu servis objavljuje port na wg IP-u)
         ExecResult r;
-        if (spec.domain() != null) {
+        if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
             r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
             if (!r.ok()) {
                 return fail(log, r);
@@ -218,6 +218,19 @@ public final class ServiceDeployer {
                 out.put(c, health);
             }
         }
+        return out;
+    }
+
+    /**
+     * Compose servisi (kontejneri) koji su u izlazu {@code docker compose ps --format json} u stanju {@code running}.
+     * Služi za snimku prije održavanja noda, s kojom se poslije uspoređuje {@link #waitReady}.
+     */
+    public static List<String> running(String psStdout) {
+        if (psStdout == null || psStdout.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        parsePs(psStdout).forEach((name, n) -> {
+            if (n.path("State").asText("").equals("running")) out.add(name);
+        });
         return out;
     }
 

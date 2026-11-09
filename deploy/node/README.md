@@ -2,14 +2,16 @@
 
 Svaki node (osim `docker` i `sshd`) pokreće jedan kontejner `spaas-node`: u njemu radi supercronic nad
 `/etc/spaas/backup/crontab` i izvode se skripte backupa `/etc/spaas/backup/<servis>.sh` koje generira kontroler.
-Sadrži `docker compose`, `restic`, `rsync`, `sqlite3`, `zstd`, `jq`, `bash`, GNU coreutils/findutils i `flock`.
+Sadrži `docker compose`, `restic`, `rsync`, `sqlite3`, `zstd`, `jq`, `bash`, GNU coreutils/findutils, `flock` i
+`ssh` (SFTP cilj backupa: ključ noda `/etc/spaas/ssh/backup_ed25519` i `known_hosts` cilja generira kontroler
+pri instalaciji backupa; privatni ključ ne napušta node).
 
 ## 1. Image
 
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.3.2 images/node
+docker build -t spaas/node:0.4.0 images/node
 ```
 
 Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag

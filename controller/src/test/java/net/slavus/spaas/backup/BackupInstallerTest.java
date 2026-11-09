@@ -191,6 +191,173 @@ class BackupInstallerTest {
         assertTrue(compose.contains("GOMEMLIMIT: 768MiB"), compose);
     }
 
+    static final String BACKUP_PUB = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+            + " spaas-backup@edge";
+
+    /**
+     * SSH ključ backupa (SFTP) generira se na nodeu pod {@code umask 077} i ne napušta ga, kao WG ključ: kontroler
+     * čita samo {@code .pub}, koji ide u {@code nodes/<n>.yml backupSshKey}. Ponovna instalacija ne mijenja ključ.
+     */
+    @Test
+    void backupKeyNeverLeavesNode() throws Exception {
+        edge.when(c -> c.contains("ssh-keygen"), () -> new ExecResult(0, BACKUP_PUB + "\n", ""));
+
+        installer().installNode("edge");
+
+        String keygen = edge.commands().stream().filter(c -> c.contains("ssh-keygen")).findFirst().orElseThrow();
+        assertTrue(keygen.startsWith("umask 077 && mkdir -p /etc/spaas/ssh && chmod 700 /etc/spaas/ssh"), keygen);
+        assertTrue(keygen.contains("ssh-keygen -q -t ed25519 -N '' -C spaas-backup@edge"
+                + " -f /etc/spaas/ssh/backup_ed25519"), keygen);
+        // postojeći ključ se nikad ne prepisuje
+        assertTrue(keygen.contains("[ -f /etc/spaas/ssh/backup_ed25519 ]"), keygen);
+        assertTrue(keygen.endsWith("cat /etc/spaas/ssh/backup_ed25519.pub"), keygen);
+        for (String c : edge.commands()) {
+            assertFalse(c.matches("(?s).*\\bcat\\b[^|;&]*/etc/spaas/ssh/backup_ed25519(\\s.*)?$"), c);
+        }
+        assertFalse(edge.reads().stream().anyMatch(p -> p.startsWith("/etc/spaas/ssh/backup_ed25519")),
+                edge.reads().toString());
+        assertTrue(edge.writes().stream().noneMatch(w -> w.path().startsWith("/etc/spaas/ssh/")),
+                "kontroler ne piše ključ (ni known_hosts bez sftp cilja)");
+        assertTrue(errorStore.all().isEmpty(), errorStore.all().toString());
+
+        store.fetchAndFastForward();
+        assertEquals(BACKUP_PUB, net.slavus.spaas.change.ClusterState.load(store).nodes().get("edge").backupSshKey());
+        assertTrue(store.log(1, null).get(0).message().contains("edge"), store.log(1, null).get(0).message());
+
+        // ista javna polovica: nema novog commita
+        String head = store.head();
+        installer().installNode("edge");
+        store.fetchAndFastForward();
+        assertEquals(head, store.head());
+    }
+
+    /** Uz SFTP cilj svaki node dobiva known_hosts samo s potvrđenim host ključem cilja (port iz adrese). */
+    @Test
+    void sftpKnownHostsPinnedOnNode() throws Exception {
+        remoteCommit(Map.of("cluster.yml", utf8("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                backup:
+                  url: sftp:u123456@u123456.your-storagebox.de:/spaas
+                  sftpHostKey: %s
+                """.formatted(BackupTargetServiceTest.HOST_KEY))));
+        store.fetchAndFastForward();
+        edge.when(c -> c.contains("ssh-keygen"), () -> new ExecResult(0, BACKUP_PUB + "\n", ""));
+
+        installer().installNode("edge");
+
+        RecordingExecutor.Event kh = lastWrite(SftpTarget.KNOWN_HOSTS).orElseThrow();
+        assertEquals("[u123456.your-storagebox.de]:23 " + BackupTargetServiceTest.HOST_KEY + "\n", text(kh.content()));
+        assertEquals("644", kh.mode());
+        // redoslijed: spaas-node (novi image) pa ključ noda pa known_hosts
+        List<RecordingExecutor.Event> ev = edge.events();
+        int up = eventIndex(ev, e -> !e.isWrite() && e.command().contains("--project-name spaas-node up -d"));
+        int keygen = eventIndex(ev, e -> !e.isWrite() && e.command().contains("ssh-keygen"));
+        int known = eventIndex(ev, e -> e.isWrite() && e.path().equals(SftpTarget.KNOWN_HOSTS));
+        assertTrue(up >= 0 && up < keygen && keygen < known, ev.toString());
+        assertTrue(errorStore.all().isEmpty(), errorStore.all().toString());
+        String script = text(edge.read("/etc/spaas/backup/alfa.sh").orElseThrow());
+        assertTrue(script.contains("restic" + SftpTarget.resticOption("sftp:u123456@u123456.your-storagebox.de:/spaas")
+                + " backup "), script);
+    }
+
+    /** Bez SFTP cilja neuspjelo generiranje ključa (npr. nema ssh-keygena) ne ruši pripremu noda. */
+    @Test
+    void keygenFailureOnlyFailsNodeWithSftpTarget() throws Exception {
+        edge.when(c -> c.contains("ssh-keygen"), () -> new ExecResult(127, "", "ssh-keygen: not found"));
+        installer().installNode("edge");
+        assertFalse(errorStore.all().containsKey(BackupInstaller.NODE_ERROR_PREFIX + "edge"), errorStore.all().toString());
+
+        remoteCommit(Map.of("cluster.yml", utf8("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                backup:
+                  url: sftp:u123456@u123456.your-storagebox.de:/spaas
+                  sftpHostKey: %s
+                """.formatted(BackupTargetServiceTest.HOST_KEY))));
+        store.fetchAndFastForward();
+        installer().installNode("edge");
+        assertTrue(errorStore.all().getOrDefault(BackupInstaller.NODE_ERROR_PREFIX + "edge", "")
+                .contains("ssh-keygen"), errorStore.all().toString());
+    }
+
+    /**
+     * Neuspjeh SFTP koraka (ključ noda) ne smije ostaviti stari spaas-node: novi image i compose primjenjuju se prije
+     * ključa, pa nakon greške noda kontejner već radi s novim imageom (ssh).
+     */
+    @Test
+    void spaasNodeUpdatedBeforeSftpKeyWork() throws Exception {
+        remoteCommit(Map.of("cluster.yml", utf8("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                backup:
+                  url: sftp:u123456@u123456.your-storagebox.de:/spaas
+                  sftpHostKey: %s
+                """.formatted(BackupTargetServiceTest.HOST_KEY))));
+        store.fetchAndFastForward();
+        edge.when(c -> c.contains("ssh-keygen"), () -> new ExecResult(1, "", "ssh-keygen: disk pun"));
+
+        installer().installNode("edge");
+
+        assertTrue(errorStore.all().getOrDefault(BackupInstaller.NODE_ERROR_PREFIX + "edge", "")
+                .contains("ssh-keygen"), errorStore.all().toString());
+        List<RecordingExecutor.Event> ev = edge.events();
+        int up = eventIndex(ev, e -> !e.isWrite() && e.command().contains("--project-name spaas-node up -d"));
+        int keygen = eventIndex(ev, e -> !e.isWrite() && e.command().contains("ssh-keygen"));
+        assertTrue(up >= 0 && up < keygen, "spaas-node prije ključa: " + ev);
+        assertTrue(lastWrite(BackupInstaller.NODE_DOTENV).map(w -> text(w.content()))
+                .orElseThrow().contains(net.slavus.spaas.SpaasImages.NODE));
+    }
+
+    /**
+     * Instalacija pozvana unutar RepoLocka (npr. iz drugog toka nad repoom) ne commita odmah, ali javni ključ se
+     * zapiše čim pozivatelj otpusti bravu.
+     */
+    @Test
+    void backupKeyRecordedAfterCallerReleasesRepoLock() throws Exception {
+        edge.when(c -> c.contains("ssh-keygen"), () -> new ExecResult(0, BACKUP_PUB + "\n", ""));
+        BackupInstaller installer = installer();
+        String head = store.head();
+
+        RepoLock.run(() -> {
+            installer.installNode("edge");
+            assertEquals(head, store.head(), "nema commita dok pozivatelj drži RepoLock");
+        });
+
+        String key = null;
+        long end = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+        while (key == null && System.nanoTime() < end) {
+            Thread.sleep(50);
+            key = RepoLock.run(() -> {
+                store.fetchAndFastForward();
+                return net.slavus.spaas.change.ClusterState.load(store).nodes().get("edge").backupSshKey();
+            });
+        }
+        assertEquals(BACKUP_PUB, key);
+    }
+
+    private static int eventIndex(List<RecordingExecutor.Event> events,
+            java.util.function.Predicate<RecordingExecutor.Event> p) {
+        for (int i = 0; i < events.size(); i++) {
+            if (p.test(events.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     @Test
     void installsScriptPasswordCrontabWithJitter() {
         int off = BackupInstaller.minuteOffset("alfa");
@@ -363,6 +530,36 @@ class BackupInstallerTest {
         Files.delete(backups.resolve("crm/.restore-running"));
         Process p = new ProcessBuilder("bash", "-c", BackupInstaller.busyCheck(backups.toString())).start();
         assertEquals(0, p.waitFor());
+    }
+
+    @Test
+    void installNodeStepReportsItsOwnResult() throws Exception {
+        var jobs = new net.slavus.spaas.jobs.JobService(new net.slavus.spaas.auth.Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+        // zajednička tablica grešaka može imati tuđi (zastarjeli ili istodobni) unos za node: korak ga ne čita
+        BackupInstallErrors shared = new BackupInstallErrors(TestDb.create(tmp.resolve("shared.db"))) {
+            @Override
+            public java.util.Map<String, String> all() {
+                return java.util.Map.of(BackupInstaller.NODE_ERROR_PREFIX + "edge", "tuđa greška");
+            }
+        };
+        BackupInstaller installer = new BackupInstaller(store, n -> edge, crypto, age::identity, shared);
+        boolean[] ok = new boolean[1];
+        var job = jobs.get(jobs.start("t", "admin", j -> ok[0] = installer.installNode("edge", j.step("s"))))
+                .orElseThrow();
+        assertTrue(job.await(java.time.Duration.ofSeconds(30)));
+        assertTrue(ok[0], job.snapshot().log());
+        assertEquals("ok", job.snapshot().steps().get(0).status());
+
+        edge = new RecordingExecutor().when("mkdir -p /etc/spaas/backup", new ExecResult(1, "", "disk pun"));
+        var failed = jobs.get(jobs.start("t", "admin", j -> ok[0] = installer.installNode("edge", j.step("s"))))
+                .orElseThrow();
+        assertTrue(failed.await(java.time.Duration.ofSeconds(30)));
+        assertFalse(ok[0]);
+        assertTrue(failed.snapshot().steps().get(0).detail().contains("disk pun"),
+                failed.snapshot().steps().get(0).detail());
     }
 
     @Test
@@ -626,7 +823,7 @@ class BackupInstallerTest {
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "entrypoint.sh")),
                 lastWrite("/etc/spaas/node/image/entrypoint.sh").orElseThrow().content());
         List<String> cmds = edge.commands();
-        int build = cmds.indexOf("docker build -t spaas/node:0.3.2 /etc/spaas/node/image");
+        int build = cmds.indexOf("docker build -t " + net.slavus.spaas.SpaasImages.NODE + " /etc/spaas/node/image");
         int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d");
         assertTrue(build >= 0 && up > build, cmds.toString());
 

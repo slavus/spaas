@@ -6,9 +6,11 @@ import jakarta.inject.Inject;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Path;
+import java.security.PublicKey;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ClusterState;
@@ -17,6 +19,7 @@ import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.node.SshNodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
@@ -25,6 +28,7 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /** Cilj backupa u {@code cluster.yml} i šifrirane vjerodajnice cilja (po nodeu i administratorske). */
@@ -89,6 +93,18 @@ public class BackupTargetService {
         return keys(RepoPaths.nodeBackupCreds(node));
     }
 
+    /** Imena ključeva vjerodajnica svih nodeova (node → ključevi), jednim čitanjem repoa; vrijednosti nikad. */
+    public Map<String, List<String>> nodeCredentialKeys() {
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            Map<String, List<String>> out = new java.util.TreeMap<>();
+            for (String node : ClusterState.load(git).nodes().keySet()) {
+                out.put(node, secrets.keyNames(RepoPaths.nodeBackupCreds(node), identity.get()));
+            }
+            return out;
+        });
+    }
+
     public List<String> adminCredentialKeys() {
         return keys(RepoPaths.backupAdmin());
     }
@@ -123,26 +139,104 @@ public class BackupTargetService {
         String type = BackupTarget.typeOf(url);
         if (type == null) {
             throw violation("BACKUP_TARGET_INVALID",
-                    "Adresa cilja mora počinjati sa s3: ili rest: (npr. s3:https://host/bucket)");
+                    "Adresa cilja mora počinjati sa s3:, rest: ili sftp: (npr. s3:https://host/bucket)");
         }
         if (t.type() != null && !t.type().equals(type)) {
             throw violation("BACKUP_TARGET_INVALID",
                     "Tip cilja (" + t.type() + ") ne odgovara prefiksu adrese (" + type + ":)");
-        }
-        if (type.equals("sftp")) {
-            // spaas/node nema ssh klijent, ključ noda ni known_hosts: restic bi na svakom nodeu pao (plan 4)
-            throw violation("BACKUP_TARGET_UNSUPPORTED", "SFTP još nije podržan; koristi S3 ili rest-server");
         }
         if (credentialsInUrl(url)) {
             throw violation("BACKUP_TARGET_CREDENTIALS_IN_URL",
                     "Adresa cilja ne smije sadržavati lozinku (korisnik:lozinka@). Vjerodajnice se spremaju zasebno."
                             + " Znak @ u putanji iza host:port piše se kao %40.");
         }
+        String hostKey = null;
+        if (type.equals("sftp")) {
+            try {
+                SftpTarget.parse(url);
+            } catch (IllegalArgumentException e) {
+                throw violation("BACKUP_TARGET_INVALID", e.getMessage());
+            }
+            hostKey = pinnedHostKey(t.sftpHostKey());
+        }
         ServiceSpec.Keep k = t.defaults();
         if (k != null && (k.local() < 1 || k.daily() < 0 || k.weekly() < 0 || k.monthly() < 0)) {
             throw violation("BACKUP_TARGET_INVALID", "Pravila čuvanja moraju biti nenegativna, a lokalnih najmanje 1");
         }
-        return new BackupTarget(type, url, k, t.offsiteInCluster());
+        return new BackupTarget(type, url, k, t.offsiteInCluster(), hostKey);
+    }
+
+    /** Otisak (za potvrdu u GUI-ju) i javni host ključ SFTP cilja (za {@code sftpHostKey}). */
+    public record SftpProbe(String fingerprint, String hostKey) {}
+
+    /** Host ključ SFTP cilja bez prijave, s hosta i porta iz adrese; potvrđuje ga korisnik (PUT cilja). */
+    public SftpProbe probeSftp(String url) {
+        return probeSftp(url, SshNodeExecutor::probeHostPublicKey);
+    }
+
+    static SftpProbe probeSftp(String url, BiFunction<String, Integer, PublicKey> prober) {
+        SftpTarget s;
+        try {
+            s = SftpTarget.parse(url == null ? null : url.strip());
+        } catch (IllegalArgumentException e) {
+            throw violation("BACKUP_TARGET_INVALID", e.getMessage());
+        }
+        PublicKey key = prober.apply(s.host(), s.port());
+        return new SftpProbe(SshNodeExecutor.fingerprint(key), PublicKeyEntry.toString(key));
+    }
+
+    /**
+     * Potvrđeni host ključ ({@code <vrsta> <base64> [komentar]}, jedan redak) normaliziran bez komentara.
+     *
+     * @throws ValidationException BACKUP_TARGET_HOST_KEY_MISSING (nema auto-prihvaćanja),
+     *                             BACKUP_TARGET_HOST_KEY_INVALID
+     */
+    static String pinnedHostKey(String hostKey) {
+        if (hostKey == null || hostKey.isBlank()) {
+            throw violation("BACKUP_TARGET_HOST_KEY_MISSING", "Za SFTP cilj potreban je potvrđeni host ključ:"
+                    + " dohvati ga probom i provjeri otisak");
+        }
+        String s = hostKey.strip();
+        String[] parts = s.split(" ");
+        if (s.contains("\n") || s.contains("\r") || parts.length < 2 || !HOST_KEY_TYPE.matcher(parts[0]).matches()
+                || !parts[1].matches("[A-Za-z0-9+/]+={0,2}")) {
+            throw invalidHostKey();
+        }
+        // SSH zapis ključa: string vrste (jednak navedenoj), za ed25519 još točno 32 bajta ključa; ostale vrste
+        // samo ispravni nizovi (string). Bez MINA/JCA, da provjera ne ovisi o registriranim providerima.
+        byte[] blob;
+        try {
+            blob = java.util.Base64.getDecoder().decode(parts[1]);
+        } catch (IllegalArgumentException e) {
+            throw invalidHostKey();
+        }
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(blob);
+        List<byte[]> fields = new java.util.ArrayList<>();
+        while (b.hasRemaining()) {
+            if (b.remaining() < 4) {
+                throw invalidHostKey();
+            }
+            int len = b.getInt();
+            if (len < 0 || len > b.remaining()) {
+                throw invalidHostKey();
+            }
+            byte[] f = new byte[len];
+            b.get(f);
+            fields.add(f);
+        }
+        if (fields.size() < 2 || !parts[0].equals(new String(fields.get(0), java.nio.charset.StandardCharsets.US_ASCII))
+                || (parts[0].equals("ssh-ed25519") && (fields.size() != 2 || fields.get(1).length != 32))) {
+            throw invalidHostKey();
+        }
+        return parts[0] + " " + java.util.Base64.getEncoder().encodeToString(blob);
+    }
+
+    private static final java.util.regex.Pattern HOST_KEY_TYPE =
+            java.util.regex.Pattern.compile("^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)$");
+
+    private static ValidationException invalidHostKey() {
+        return violation("BACKUP_TARGET_HOST_KEY_INVALID",
+                "Host ključ SFTP cilja nije ispravan javni ključ (npr. ssh-ed25519 AAAA...)");
     }
 
     /**

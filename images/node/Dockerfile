@@ -9,7 +9,8 @@
 #   supercronic v0.2.51, sha256 po arhitekturi iz GitHub releasea aptible/supercronic (poklapa se sa
 #   sha256 izračunatim nad preuzetim binarkama)
 # Alati koje trebaju skripte iz backup/BackupScript: bash, flock (util-linux), jq, rsync, restic, zstd,
-# GNU coreutils/findutils (sha256sum -z, du, date), docker compose, sqlite3 (i kao pomoćni image).
+# GNU coreutils/findutils (sha256sum -z, du, date), docker compose, sqlite3 (i kao pomoćni image), ssh (restic
+# sftp.command za SFTP cilj; ključ noda i known_hosts su na hostu u /etc/spaas/ssh).
 FROM alpine:3.20.10@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 
 ARG TARGETARCH
@@ -18,7 +19,7 @@ ARG SUPERCRONIC_SHA256_AMD64=cc232108374e8e2b537045f2d5eaa1229f619db314c3ba6a14d
 ARG SUPERCRONIC_SHA256_ARM64=4ae22576a78223d8ccdf5f3b3660a5cbb5288416bf0ca96afc4a36d195932b94
 
 RUN apk add --no-cache docker-cli docker-cli-compose restic rsync sqlite zstd jq bash \
-        coreutils findutils util-linux tzdata ca-certificates curl
+        coreutils findutils util-linux openssh-client tzdata ca-certificates curl
 
 RUN set -eu; \
     case "${TARGETARCH:-$(uname -m)}" in \
@@ -34,6 +35,7 @@ RUN set -eu; \
 
 # Razriješene verzije paketa (alpine repo je pinan samo na granu 3.20), za reproducibilnost i dijagnostiku.
 RUN { apk list -I docker-cli docker-cli-compose restic rsync sqlite zstd jq bash coreutils findutils util-linux \
+          openssh-client \
           | cut -d' ' -f1; \
       echo "supercronic-${SUPERCRONIC_VERSION}"; } | sort > /etc/spaas-node-versions
 

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ConflictError, type ImportResponse, type SaveResponse } from '#lib/api.ts';
+	import { api, ConflictError, type ImportResponse, type NodeSummary, type SaveResponse } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -27,7 +28,22 @@
 	let saveError = $state<unknown>(null);
 
 	const base = $derived(session.status?.baseDomain ?? '');
-	const nodes = $derived(session.status?.nodes ?? []);
+	/** nodeovi s RAM-om za preporuku smještaja; bez popisa (greška) ostaju imena iz stanja */
+	let summaries = $state<NodeSummary[] | null>(null);
+	const place = $derived(summaries ? placement(summaries, session.status?.allowServicesOnEdge ?? false) : null);
+	const nodes = $derived(place ? place.choices.map((c) => c.name) : (session.status?.nodes ?? []));
+	const selectedEdge = $derived(place?.choices.find((c) => c.name === node)?.edge ?? false);
+	const selectedCordoned = $derived(place?.choices.find((c) => c.name === node)?.cordoned ?? false);
+	const anyCordoned = $derived(place?.choices.some((c) => c.cordoned) ?? false);
+
+	function choiceLabel(name: string): string {
+		const c = place?.choices.find((x) => x.name === name);
+		if (!c) return name;
+		const ram = c.freeMb === null ? t('smjestaj.ramNepoznat') : t('smjestaj.slobodno', { n: gb(c.freeMb) });
+		const rec = name === place?.recommended ? ` · ${t('smjestaj.preporuka')}` : '';
+		const off = c.cordoned ? ` · ${t('smjestaj.iskljucen')}` : '';
+		return `${name}${c.edge ? ' (edge)' : ''} · ${ram}${rec}${off}`;
+	}
 	const steps = [
 		{ n: 1, title: 'novi.korak1', desc: 'novi.korak1Opis' },
 		{ n: 2, title: 'novi.korak2', desc: 'novi.korak2Opis' },
@@ -35,6 +51,10 @@
 	];
 
 	onMount(async () => {
+		api.nodes().then(
+			(ns) => (summaries = Array.isArray(ns) ? ns : null),
+			() => (summaries = null)
+		);
 		if (!session.status) await refreshStatus();
 	});
 
@@ -53,12 +73,27 @@
 	}
 
 	function toStep2() {
-		if (!node) node = nodes[0] ?? '';
+		if (!node) node = place?.recommended ?? nodes[0] ?? '';
 		step = 2;
 	}
 
-	function toStep3() {
+	function domainOf(p: ImportResponse | null): string | null {
+		const sub = subdomain.trim();
+		return sub && p?.exposedContainer && p.exposedPort ? `${sub}.${base}` : null;
+	}
+
+	async function toStep3() {
 		if (!message) message = t('novi.porukaZadana', { ime: name.trim() });
+		// pregled za izabrani node: prikazani compose je onaj koji se commita (na ne-edge nodeu objava na wg IP-u)
+		busy = true;
+		saveError = null;
+		try {
+			preview = await api.importCompose(name.trim(), compose, node, domainOf(preview));
+		} catch (e) {
+			saveError = e;
+		} finally {
+			busy = false;
+		}
 		step = 3;
 	}
 
@@ -68,14 +103,13 @@
 		result = null;
 		saveError = null;
 		const svc = name.trim();
-		const sub = subdomain.trim();
 		const expose =
 			preview.exposedContainer && preview.exposedPort
 				? { container: preview.exposedContainer, port: preview.exposedPort }
 				: null;
 		try {
 			result = await api.save(svc, {
-				spec: { name: svc, node, domain: sub && expose ? `${sub}.${base}` : null, expose },
+				spec: { name: svc, node, domain: domainOf(preview), expose },
 				compose: preview.compose,
 				env: preview.env,
 				message,
@@ -181,13 +215,25 @@
 		</div>
 		<div class="field">
 			<label for="nd">{t('novi.node')}</label>
-			<select id="nd" bind:value={node}>
-				{#each nodes as n (n)}<option value={n}>{n}</option>{/each}
-			</select>
+			<div>
+				<select id="nd" bind:value={node}>
+					{#each nodes as n (n)}<option value={n}>{choiceLabel(n)}</option>{/each}
+				</select>
+				{#if selectedCordoned}
+					<div class="note place">{t('smjestaj.iskljucenUpozorenje', { node })}</div>
+				{:else if anyCordoned}
+					<p class="mu hint">{t('smjestaj.iskljucenaPreporuka')}</p>
+				{/if}
+				{#if selectedEdge}
+					<div class="note place">{t('smjestaj.edgeUpozorenje')}</div>
+				{:else if place?.edgeExcluded}
+					<p class="mu hint">{t('smjestaj.edgeIskljucen', { edge: place.edgeExcluded })}</p>
+				{/if}
+			</div>
 		</div>
 		<div class="btns row">
 			<Btn onclick={() => (step = 1)}>{t('novi.natrag')}</Btn>
-			<Btn variant="primary" disabled={!name.trim() || !node} onclick={toStep3}>{t('novi.dalje')}</Btn>
+			<Btn variant="primary" disabled={!name.trim() || !node || busy} onclick={toStep3}>{t('novi.dalje')}</Btn>
 		</div>
 	</Panel>
 {:else}
@@ -268,5 +314,14 @@
 
 	.fb:empty {
 		display: none;
+	}
+
+	.place {
+		margin-top: 8px;
+	}
+
+	.hint {
+		font-size: 12px;
+		margin-top: 6px;
 	}
 </style>

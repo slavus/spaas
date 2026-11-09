@@ -1,0 +1,44 @@
+# Obavezni profil svakog noda (spec 13). Shema: Javadoc klase net.slavus.spaas.provision.Profile.
+description: Obavezna osnova svakog noda (Docker, ojačani sshd, fail2ban, vatrozid, sistemske postavke)
+packages:
+  common: [ca-certificates, curl, wireguard-tools, fail2ban, chrony]
+  rhel: [dnf-automatic, firewalld, policycoreutils-python-utils]
+  # python3-systemd: fail2ban s backendom systemd na Debianu
+  debian: [unattended-upgrades, nftables, needrestart, python3-systemd]
+dockerDaemon:
+  log-driver: local
+  log-opts:
+    max-size: 20m
+    max-file: "3"
+  live-restore: true
+  userland-proxy: false
+sshd:
+  PasswordAuthentication: "no"
+  KbdInteractiveAuthentication: "no"
+  PermitRootLogin: prohibit-password
+  MaxAuthTries: "3"
+fail2ban:
+  backend: systemd
+  sshd:
+    maxretry: 5
+    findtime: 10m
+    bantime: 1h
+    bantimeIncrement: true
+    maxtime: 1w
+  recidive: true
+  # {{wgSubnet}} je WireGuard podmreža, a {{adminIps}} popis adminIps iz cluster.yml
+  ignoreip: [127.0.0.1/8, "::1", "{{wgSubnet}}", "{{adminIps}}"]
+firewall:
+  policy: deny
+  allow: [22/tcp, 51820/udp]
+sysctl:
+  vm.swappiness: "10"
+  vm.overcommit_memory: "1"
+  fs.inotify.max_user_watches: "524288"
+  net.core.somaxconn: "4096"
+journald:
+  SystemMaxUse: 500M
+timezone: UTC
+timeSync: chrony
+autoUpdates: security
+selinux: enforcing

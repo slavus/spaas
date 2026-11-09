@@ -19,6 +19,8 @@ public final class ComposeFile {
                     .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
                     .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS));
 
+    private static final String EDGE = "edge";
+
     private final Map<String, Object> root;
 
     private ComposeFile(Map<String, Object> root) {
@@ -51,22 +53,51 @@ public final class ComposeFile {
      * na mreži edge). Original se ne mijenja.
      */
     public ComposeFile isolatedCopy() {
-        ComposeFile c = parse(toYaml());
+        ComposeFile c = withoutEdgeNetwork();
         for (String name : c.containers()) {
             Map<String, Object> s = c.service(name);
             s.remove("ports");
             s.remove("container_name");
-            Object nets = s.get("networks");
-            if (nets instanceof Map<?, ?> m) {
-                m.remove("edge");
-            } else if (nets instanceof List<?> l) {
-                s.put("networks", new ArrayList<>(l.stream().filter(n -> !"edge".equals(String.valueOf(n))).toList()));
-            }
-        }
-        if (c.root.get("networks") instanceof Map<?, ?> top) {
-            top.remove("edge");
         }
         return c;
+    }
+
+    /** Kopija bez mreže {@code edge} (na kontejnerima i na vrhu); ostalo je nepromijenjeno. */
+    public ComposeFile withoutEdgeNetwork() {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            c.removeEdge(c.service(name));
+        }
+        if (c.root.get("networks") instanceof Map<?, ?> top) {
+            top.remove(EDGE);
+        }
+        return c;
+    }
+
+    /**
+     * Kopija za ne-edge node u WireGuard načinu (spec 8): izloženi kontejner nije na mreži {@code edge} i ima točno
+     * jedan {@code ports} unos {@code "<wgIp>:<hostPort>:<port>"}. Mreža {@code edge} na vrhu nestaje kad je više
+     * nijedan kontejner ne koristi. Original se ne mijenja.
+     */
+    public ComposeFile publishOnWg(String container, String wgIp, int hostPort, int port) {
+        ComposeFile c = parse(toYaml());
+        Map<String, Object> s = c.service(container);
+        c.removeEdge(s);
+        s.put("ports", new ArrayList<>(List.of(wgIp + ":" + hostPort + ":" + port)));
+        if (c.root.get("networks") instanceof Map<?, ?> top
+                && c.containers().stream().noneMatch(n -> c.networks(n).contains(EDGE))) {
+            top.remove(EDGE);
+        }
+        return c;
+    }
+
+    private void removeEdge(Map<String, Object> s) {
+        Object nets = s.get("networks");
+        if (nets instanceof Map<?, ?> m) {
+            m.remove(EDGE);
+        } else if (nets instanceof List<?> l) {
+            s.put("networks", new ArrayList<>(l.stream().filter(n -> !EDGE.equals(String.valueOf(n))).toList()));
+        }
     }
 
     /** Kopija u kojoj svaki kontejner ima {@code restart: <policy>} (npr. {@code "no"} za privremenu kopiju). */
@@ -113,6 +144,12 @@ public final class ComposeFile {
 
     public List<String> ports(String c) {
         return stringList(service(c).get("ports"));
+    }
+
+    /** {@code ports} zapisi kakvi jesu: tekst (kratka sintaksa) ili mapa (duga sintaksa). */
+    public List<Object> rawPorts(String c) {
+        Object v = service(c).get("ports");
+        return v instanceof List<?> l ? new ArrayList<>(l) : v == null ? List.of() : List.of(v);
     }
 
     public List<String> networks(String c) {

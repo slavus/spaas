@@ -1,30 +1,47 @@
 package net.slavus.spaas.adopt;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.NotFoundException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.auth.Audit;
-import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.init.InitCommand;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.HostKeyMismatchException;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.node.NodeRemoved;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.wg.WireguardService;
+import org.jboss.logging.Logger;
 
 /** Dodavanje noda u repo i čitanje popisa nodeova. */
 @ApplicationScoped
@@ -32,6 +49,11 @@ public class NodeService {
 
     static final String AUDIT_ACTION = "node dodan";
     static final String AUDIT_BASE_PATH = "osnovna putanja noda promijenjena";
+    static final String AUDIT_SCHEDULABLE_OFF = "node: smještaj novih servisa isključen";
+    static final String AUDIT_SCHEDULABLE_ON = "node: smještaj novih servisa uključen";
+    static final String AUDIT_REMOVE ="node uklonjen";
+    static final String AUDIT_EDGE_SYNC_FAILED = "WireGuard edge nije sinkroniziran";
+    private static final Logger LOG = Logger.getLogger(NodeService.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     @Inject
@@ -44,24 +66,184 @@ public class NodeService {
     Audit audit;
 
     @Inject
-    BackupInstaller backupInstaller;
+    WireguardService wireguard;
 
+    @Inject
+    NodeOps nodeOps;
+
+    /** Stanje kontrolera po nodeu koje uklanjanje briše (ojačavanje, profil, ažuriranja OS-a, keševi). */
+    @Inject
+    @io.quarkus.arc.All
+    List<NodeRemoved> removedListeners;
+
+    private volatile MemoryCache memory;
+
+    /**
+     * Popis nodeova. Memorija je iz keša (osvježava se u pozadini) i null dok nije pročitana ili kad node nije dostupan;
+     * popis nikad ne čeka SSH.
+     */
     public List<NodeSummary> list() {
         ClusterState state = ClusterState.load(git);
         String edge = state.cluster().edgeNode();
+        Map<String, Memory> mem = memory().snapshot(List.copyOf(state.nodes().keySet()));
         return state.nodes().keySet().stream().map(name -> {
             NodeConfig n = state.nodes().get(name);
             List<String> services = state.services().entrySet().stream()
                     .filter(e -> name.equals(e.getValue().node())).map(Map.Entry::getKey).sorted().toList();
-            return new NodeSummary(name, n.address(), name.equals(edge), n.basePath(), services);
+            Memory m = mem.getOrDefault(name, Memory.UNKNOWN);
+            return NodeSummary.of(name, n, name.equals(edge), services, m.totalMb(), m.availableMb());
         }).toList();
+    }
+
+    private MemoryCache memory() {
+        MemoryCache m = memory;
+        if (m == null) {
+            synchronized (this) {
+                if (memory == null) {
+                    memory = new MemoryCache(executors::forNode, Clock.systemUTC(),
+                            Executors.newVirtualThreadPerTaskExecutor(), 16, Duration.ofSeconds(60));
+                }
+                m = memory;
+            }
+        }
+        return m;
+    }
+
+    /** Memorija noda u MB iz {@code /proc/meminfo}; {@link #UNKNOWN} (null, null) kad se ne može pročitati. */
+    public record Memory(Long totalMb, Long availableMb) {
+
+        public static final Memory UNKNOWN = new Memory(null, null);
+
+        static Memory parse(String meminfo) {
+            Long total = null;
+            Long available = null;
+            for (String line : meminfo.split("\n")) {
+                String[] parts = line.strip().split("\\s+");
+                if (parts.length < 2) {
+                    continue;
+                }
+                try {
+                    long mb = Long.parseLong(parts[1]) / 1024;
+                    if (parts[0].equals("MemTotal:")) {
+                        total = mb;
+                    } else if (parts[0].equals("MemAvailable:")) {
+                        available = mb;
+                    }
+                } catch (NumberFormatException e) {
+                    // redak bez broja
+                }
+            }
+            return total == null || available == null ? UNKNOWN : new Memory(total, available);
+        }
+    }
+
+    /**
+     * Memorija nodeova u pozadini. {@link #snapshot} nikad ne čeka SSH: vraća keš (nepoznato je {@link Memory#UNKNOWN}),
+     * izbacuje nodeove kojih više nema i pokreće osvježavanje zastarjelih. Uspješno čitanje vrijedi 5 minuta, neuspjelo
+     * 30 sekundi. Čita se najviše {@code maxConcurrent} nodeova odjednom, isti node se ne čita dvaput istodobno, a
+     * čitanje koje ne započne do roka skupine preskače se (sljedeći popis ga ponovno pokreće).
+     */
+    static final class MemoryCache {
+
+        static final Duration TTL = Duration.ofMinutes(5);
+        static final Duration FAILURE_TTL = Duration.ofSeconds(30);
+        private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+
+        private record Entry(Memory memory, Instant expires) {}
+
+        private final java.util.function.Function<String, NodeExecutor> executors;
+        private final Clock clock;
+        private final ExecutorService runner;
+        private final Semaphore permits;
+        private final Duration batchDeadline;
+        private final Map<String, Entry> cache = new ConcurrentHashMap<>();
+        private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+
+        MemoryCache(java.util.function.Function<String, NodeExecutor> executors, Clock clock, ExecutorService runner,
+                int maxConcurrent, Duration batchDeadline) {
+            this.executors = executors;
+            this.clock = clock;
+            this.runner = runner;
+            this.permits = new Semaphore(maxConcurrent);
+            this.batchDeadline = batchDeadline;
+        }
+
+        /** Keširana memorija zadanih nodeova, bez čekanja; zastarjele osvježava u pozadini. */
+        Map<String, Memory> snapshot(List<String> nodes) {
+            cache.keySet().retainAll(Set.copyOf(nodes));
+            Map<String, Memory> out = new LinkedHashMap<>();
+            for (String n : nodes) {
+                Entry e = cache.get(n);
+                out.put(n, e == null ? Memory.UNKNOWN : e.memory());
+            }
+            refresh(nodes);
+            return out;
+        }
+
+        Set<String> cachedNodes() {
+            return Set.copyOf(cache.keySet());
+        }
+
+        /** Uklonjeni node: keširana memorija se odbacuje. */
+        void forget(String node) {
+            cache.remove(node);
+        }
+
+        /** Pokreće čitanje zastarjelih nodeova koji se već ne čitaju; budućnost završava kad ova skupina završi. */
+        CompletableFuture<Void> refresh(List<String> nodes) {
+            Instant now = clock.instant();
+            long deadline = System.nanoTime() + batchDeadline.toNanos();
+            List<CompletableFuture<Void>> started = new ArrayList<>();
+            for (String n : nodes) {
+                Entry e = cache.get(n);
+                if ((e != null && e.expires().isAfter(now)) || !inFlight.add(n)) {
+                    continue;
+                }
+                started.add(CompletableFuture.runAsync(() -> {
+                    try {
+                        read(n, deadline);
+                    } finally {
+                        inFlight.remove(n);
+                    }
+                }, runner));
+            }
+            return CompletableFuture.allOf(started.toArray(CompletableFuture[]::new));
+        }
+
+        private void read(String node, long deadline) {
+            try {
+                if (!permits.tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                    return; // rok skupine je prošao: bez upisa, sljedeći popis pokušava ponovno
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            try {
+                Memory m = fetch(node);
+                Duration ttl = m == Memory.UNKNOWN ? FAILURE_TTL : TTL;
+                cache.put(node, new Entry(m, clock.instant().plus(ttl)));
+            } finally {
+                permits.release();
+            }
+        }
+
+        private Memory fetch(String node) {
+            try (NodeExecutor ex = executors.apply(node)) {
+                ExecResult r = ex.exec("cat /proc/meminfo", READ_TIMEOUT);
+                return r.ok() ? Memory.parse(r.stdout()) : Memory.UNKNOWN;
+            } catch (RuntimeException e) {
+                LOG.debugf(e, "Memorija noda %s nije pročitana", node);
+                return Memory.UNKNOWN;
+            }
+        }
     }
 
     public DiscoveryReport discover(String name) {
         ClusterState state = ClusterState.load(git);
         NodeConfig node = state.nodes().get(name);
         if (node == null) {
-            throw new jakarta.ws.rs.NotFoundException();
+            throw new NotFoundException();
         }
         try (NodeExecutor ex = executors.forNode(name)) {
             return NodeDiscovery.discover(ex, exclusionsFor(state, name, node));
@@ -76,7 +258,14 @@ public class NodeService {
         return new DiscoveryExclusions(managed, node.basePath(), System.getenv("HOSTNAME"));
     }
 
-    /** @return hash commita */
+    /**
+     * Dodavanje već pripremljenog noda ({@code mode: existing}; ključ {@code spaas-control} je na nodeu, npr.
+     * preuzeti server ili dev stack): provjera veze i commit {@code nodes/<n>.yml} bez {@code origin}. Instalaciju
+     * {@code spaas-node} pozivatelj pokreće kao posao ({@code BackupInstallJobs}). Novi node kroz čarobnjak ide kroz
+     * {@code provision.ProvisionService}.
+     *
+     * @return hash commita
+     */
     public String add(AddNodeRequest r, String author) {
         if (r == null) {
             throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
@@ -98,7 +287,7 @@ public class NodeService {
         NodeConfig node = new NodeConfig(r.name(), r.address(), port, user, r.hostKey(), null,
                 r.labels() == null || r.labels().isEmpty() ? null : r.labels(), null, NodeConfig.Mode.SSH, basePath);
 
-        String added = RepoLock.run(() -> {
+        return RepoLock.run(() -> {
             git.fetchAndFastForward();
             if (ClusterState.load(git).nodes().containsKey(r.name())) {
                 throw new IllegalArgumentException("Node već postoji: " + r.name());
@@ -110,32 +299,56 @@ public class NodeService {
             audit.record(author, AUDIT_ACTION, r.name());
             return commit;
         });
-        // spaas-node i vjerodajnice backupa; greška ne ruši dodavanje (bilježi je instalater)
-        backupInstaller.installNode(r.name());
-        return added;
+    }
+
+    /**
+     * Cordon: {@code value=false} isključuje node iz preporuke smještaja novih servisa ({@code schedulable: false} u
+     * {@code nodes/<n>.yml}), {@code true} vraća zadano (ključ se briše). Postojeći servisi ostaju gdje jesu.
+     *
+     * @return hash commita
+     */
+    public String setSchedulable(String name, boolean value, String author) {
+        ServiceName.validate(name);
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            if (!ClusterState.load(git).nodes().containsKey(name)) {
+                throw new NotFoundException();
+            }
+            ObjectNode yml = RepoYaml.read(git.read(RepoPaths.nodeYml(name)).orElseThrow(), ObjectNode.class);
+            if (value) {
+                yml.remove("schedulable");
+            } else {
+                yml.put("schedulable", false);
+            }
+            String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.nodeYml(name), RepoYaml.write(yml)),
+                    Set.of(), "nodeovi: " + name + (value ? " prima nove servise" : " ne prima nove servise"), author);
+            audit.record(author, value ? AUDIT_SCHEDULABLE_ON : AUDIT_SCHEDULABLE_OFF, name);
+            return commit;
+        });
     }
 
     /**
      * Nova osnovna putanja noda (npr. {@code /apps} za postojeći server). Dopuštena samo dok na nodeu nema
      * upravljanih servisa ni servisa u usklađivanju (njihovi direktoriji su ispod stare putanje), a na edge nodeu i
-     * dok Caddy nije preuzet.
+     * dok Caddy nije preuzet. {@code SPAAS_BASE} u {@code .env} spaas-nodea pozivatelj osvježava poslom
+     * ({@code BackupInstallJobs}).
      *
      * @return hash commita
      * @throws ValidationException NODE_HAS_SERVICES, CADDY_TAKEN_OVER
      */
     public String updateBasePath(String name, String basePath, String author) {
         ServiceName.validate(name);
-        if (!net.slavus.spaas.init.InitCommand.isValidBasePath(basePath)) {
+        if (!InitCommand.isValidBasePath(basePath)) {
             throw new IllegalArgumentException("Osnovna putanja mora biti apsolutna, bez '..' i ne smije biti '/': "
                     + basePath);
         }
         String path = basePath.replaceAll("/+$", "");
-        String changed = RepoLock.run(() -> {
+        return RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
             NodeConfig n = state.nodes().get(name);
             if (n == null) {
-                throw new jakarta.ws.rs.NotFoundException();
+                throw new NotFoundException();
             }
             List<String> blocking = state.services().values().stream()
                     .filter(s -> name.equals(s.node()) && s.isRouted()).map(ServiceSpec::name).sorted().toList();
@@ -150,17 +363,85 @@ public class NodeService {
                         "Osnovna putanja edge noda se ne može mijenjati nakon preuzimanja Caddyja")));
             }
             byte[] raw = git.read(RepoPaths.nodeYml(name)).orElseThrow();
-            com.fasterxml.jackson.databind.node.ObjectNode yml =
-                    RepoYaml.read(raw, com.fasterxml.jackson.databind.node.ObjectNode.class);
+            ObjectNode yml = RepoYaml.read(raw, ObjectNode.class);
             yml.put("basePath", path);
             String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.nodeYml(name), RepoYaml.write(yml)),
                     Set.of(), "nodeovi: " + name + " osnovna putanja " + path, author);
             audit.record(author, AUDIT_BASE_PATH, name + " " + path);
             return commit;
         });
-        // SPAAS_BASE u .env spaas-nodea prati novu osnovnu putanju
-        backupInstaller.installNode(name);
-        return changed;
+    }
+
+    /** Rezultat uklanjanja; {@code warning} nije null kad peer nije maknut s edgea. */
+    public record RemoveResult(String commit, String warning) {}
+
+    /**
+     * Uklanja node iz repoa jednim commitom: {@code nodes/<n>.yml}, javni WireGuard ključ i vjerodajnice backup cilja
+     * noda. Nakon commita peer se miče s edgea ({@code syncconf}); greška te sinkronizacije ne poništava uklanjanje,
+     * nego se vraća kao upozorenje i bilježi u audit (sljedeća sinkronizacija edgea je ispravlja).
+     *
+     * <p>Uklanjanje drži node ({@link NodeOps}): dok na njemu radi druga operacija (priprema, ojačavanje, ažuriranje,
+     * vraćanje...) odbija se s 409 NODE_BUSY. Nakon commita se briše stanje kontrolera vezano uz node
+     * ({@link NodeRemoved}: ojačavanje, provjera profila, ažuriranja OS-a i otvoreni planovi restarta, keševi), pa node
+     * dodan ponovno pod istim imenom kreće čist.
+     *
+     * @throws ValidationException NODE_IS_EDGE, NODE_HAS_SERVICES (bilo koji servis s {@code node: <n>}, i nepreuzet)
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija
+     */
+    public RemoveResult remove(String name, String author) {
+        ServiceName.validate(name);
+        nodeOps.claimWaiting(name, "uklanjanje noda");
+        try {
+            return removeHeld(name, author);
+        } finally {
+            nodeOps.release(name);
+        }
+    }
+
+    private RemoveResult removeHeld(String name, String author) {
+        String removed = RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ClusterState state = ClusterState.load(git);
+            if (!state.nodes().containsKey(name)) {
+                throw new NotFoundException();
+            }
+            if (name.equals(state.cluster().edgeNode())) {
+                throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
+                        "Edge node " + name + " se ne može ukloniti")));
+            }
+            List<String> services = state.services().values().stream()
+                    .filter(s -> name.equals(s.node())).map(ServiceSpec::name).sorted().toList();
+            if (!services.isEmpty()) {
+                throw new ValidationException(List.of(new Violation("NODE_HAS_SERVICES", null,
+                        "Node " + name + " se ne može ukloniti dok na njemu ima servisa: "
+                                + String.join(", ", services))));
+            }
+            Set<String> deletes = new LinkedHashSet<>();
+            deletes.add(RepoPaths.nodeYml(name));
+            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name))) {
+                if (git.read(path).isPresent()) deletes.add(path);
+            }
+            String commit = CommitPush.run(git, git.head(), Map.of(), deletes, "nodeovi: uklonjen " + name, author);
+            audit.record(author, AUDIT_REMOVE, name);
+            return commit;
+        });
+        for (NodeRemoved r : removedListeners) {
+            try {
+                r.forget(name);
+            } catch (RuntimeException e) {
+                LOG.warnf(e, "Stanje uklonjenog noda %s nije obrisano (%s)", name, r.getClass().getSimpleName());
+            }
+        }
+        if (memory != null) memory.forget(name);
+        try {
+            wireguard.removeNode(name);
+            return new RemoveResult(removed, null);
+        } catch (RuntimeException e) {
+            LOG.warnf(e, "Uklanjanje peera %s s edgea nije uspjelo", name);
+            String warning = "Node je uklonjen, ali peer nije maknut s edgea: " + e.getMessage();
+            audit.record(author, AUDIT_EDGE_SYNC_FAILED, name + ": " + e.getMessage());
+            return new RemoveResult(removed, warning);
+        }
     }
 
     private void checkConnection(NodeConfig node) {

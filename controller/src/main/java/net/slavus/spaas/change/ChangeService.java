@@ -14,10 +14,13 @@ import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
@@ -58,12 +61,14 @@ public class ChangeService {
     private final BackupSecrets backupSecrets;
     private final BackupInstaller backupInstaller;
     private final ServiceBusy busy;
+    private final NodeOps nodeOps;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            BackupInstaller backupInstaller, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy, nodeOps);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
@@ -82,6 +87,15 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
             BackupInstaller backupInstaller, ServiceBusy busy) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, backupInstaller, busy,
+                new NodeOps());
+    }
+
+    /** {@code nodeOps}: brava noda; spremanje s primjenom drži node servisa (vidi {@link #save}). */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps) {
+        this.nodeOps = nodeOps;
         this.busy = busy;
         this.applyState = applyState;
         this.backupInstaller = backupInstaller;
@@ -95,10 +109,18 @@ public class ChangeService {
         this.caddy = caddy;
     }
 
-    /** @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo */
+    /**
+     * Spremanje s primjenom drži node servisa ({@link NodeOps}, prije RepoLocka) cijelo vrijeme, pa se ne preklapa s
+     * restartom, ažuriranjem ili ojačavanjem noda; posao koji node već drži (npr. vraćanje backupa) ga ne čeka.
+     *
+     * @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija (409 NODE_BUSY)
+     */
     public ChangeResult save(ChangeRequest r) {
         busy.checkFree(r.service());
-        ChangeResult result = RepoLock.run(() -> doSave(r));
+        String node = r.apply() && r.spec() != null ? r.spec().node() : null;
+        ChangeResult result = node == null ? RepoLock.run(() -> doSave(r))
+                : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r)));
         if (result.applied() && backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
             // greška ne ruši spremanje
@@ -142,12 +164,18 @@ public class ChangeService {
                     "Ime " + svc + " rezervirano je za kopiju tjedne provjere vraćanja servisa "
                             + svc.substring(0, svc.length() - VERIFY_SUFFIX.length()) + ". Odaberi drugo ime.")));
         }
-        ServiceSpec spec = r.spec();
+        ServiceSpec requested = r.spec();
         ServiceSpec existing = state.services().get(svc);
-        if (!spec.isManaged() || (existing != null && !existing.isManaged())) {
+        if (!requested.isManaged() || (existing != null && !existing.isManaged())) {
             throw new ValidationException(List.of(new Violation("SERVICE_UNMANAGED", null,
                     "Servis je preuzet i nije usklađen. Najprije ga uskladi.")));
         }
+        // hostPort i compose za ciljni node prije provjera, da provjere vide ono što se commita
+        NodeConfig target = requested.node() == null ? null : state.nodes().get(requested.node());
+        Placed placed = target == null ? new Placed(requested, r.compose())
+                : placeOnNode(requested, r.compose(), existing, state, target, r.create() && r.publishWithoutDomain());
+        ServiceSpec spec = placed.spec();
+        byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
 
         // 3. env
@@ -157,12 +185,12 @@ public class ChangeService {
         EnvFile env = mergeEnv(oldEnv, r.env());
 
         // 4. pravila
-        ChangeChecks.validateCompose(r.compose(), spec, state, node);
+        ChangeChecks.validateCompose(compose, spec, state, node);
 
         // 5. datoteke
         byte[] appYml = RepoYaml.write(spec);
         Map<String, byte[]> writes = new LinkedHashMap<>();
-        writes.put(RepoPaths.composeYml(svc), r.compose());
+        writes.put(RepoPaths.composeYml(svc), compose);
         writes.put(RepoPaths.appYml(svc), appYml);
         if (state.envCipher(svc) == null || !env.changedKeys(oldEnv).isEmpty()) {
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(env.serialize(), recipients()));
@@ -174,7 +202,7 @@ public class ChangeService {
         services.put(svc, spec);
         // spremljeni servis je 'changed' i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(svc) ? r.compose() : state.compose(name),
+                name -> name.equals(svc) ? compose : state.compose(name),
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), new HashMap<>());
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable,
                 state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
@@ -188,7 +216,7 @@ public class ChangeService {
         boolean applied = false;
         String applyError = null;
         if (r.apply()) {
-            applyError = apply(spec, node, state, r.compose(), appYml, env, caddyfile);
+            applyError = apply(spec, node, state, compose, appYml, env, caddyfile);
             if (applyError == null) {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
             }
@@ -198,6 +226,47 @@ public class ChangeService {
         // 8. audit
         audit.record(r.author(), AUDIT_ACTION, svc);
         return new ChangeResult(commit, applied, applyError);
+    }
+
+    /** Spec i compose kakvi se commitaju. */
+    private record Placed(ServiceSpec spec, byte[] compose) {}
+
+    /**
+     * Ne-edge node u WireGuard načinu (spec 8): servis s domenom dobiva {@code hostPort} (pri kreiranju iz
+     * {@link HostPorts}, poslije zadržava onaj iz {@code app.yml}), a izloženi kontejner objavljuje
+     * {@code <wgIp>:<hostPort>:<port>} umjesto mreže {@code edge}, koje na tom nodeu nema. Servis bez domene samo gubi
+     * mrežu {@code edge}. Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu (i u Swarm načinu) compose
+     * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
+     */
+    private static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
+            NodeConfig node, boolean publishWithoutDomain) {
+        if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
+            return new Placed(withHostPort(spec, null), compose);
+        }
+        Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
+        // hostPort iz zahtjeva se nikad ne uzima (dodjeljuje ga HostPorts pod RepoLockom); bez domene se objavljuje
+        // samo na izričit interni zahtjev (kopija vraćanja na ne-edge nodeu, ChangeRequest#publishWithoutDomain)
+        boolean publish = (spec.domain() != null || publishWithoutDomain) && spec.expose() != null
+                && node.wgIp() != null;
+        Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
+        ServiceSpec placed = withHostPort(spec, hostPort);
+        ComposeFile parsed;
+        ComposeFile normalized;
+        try {
+            parsed = ComposeFile.parse(compose);
+            normalized = publish && parsed.containers().contains(spec.expose().container())
+                    ? parsed.publishOnWg(spec.expose().container(), node.wgIp(), hostPort, spec.expose().port())
+                    : parsed.withoutEdgeNetwork();
+        } catch (RuntimeException e) {
+            return new Placed(placed, compose); // neispravan compose prijavljuje validateCompose
+        }
+        byte[] out = normalized.toYaml();
+        return new Placed(placed, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
+    }
+
+    private static ServiceSpec withHostPort(ServiceSpec s, Integer hostPort) {
+        return new ServiceSpec(s.name(), s.node(), s.labels(), s.domain(), s.expose(), hostPort, s.backup(), s.admins(),
+                s.adoption());
     }
 
     private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested) {

@@ -11,12 +11,15 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
 
 /**
- * Restart, stop, start i logovi servisa na njegovom nodeu. Ne diraju git pa se izvode izvan RepoLocka.
+ * Restart, stop, start i logovi servisa na njegovom nodeu. Ne diraju git pa se izvode izvan RepoLocka. Restart, stop
+ * i start drže node ({@link NodeOps}) dok rade; na zauzetom nodeu (restart, ažuriranje, vraćanje backupa...) se
+ * odbijaju s 409 NODE_BUSY.
  * Preuzeti servis koristi izvorne argumente ({@link ComposeCmd#forAdopted}), ostali {@link ComposeCmd#of}.
  */
 @ApplicationScoped
@@ -34,11 +37,17 @@ public class ServiceActions {
 
     private final GitStore git;
     private final NodeExecutors executors;
+    private final NodeOps nodeOps;
 
     @Inject
-    public ServiceActions(GitStore git, NodeExecutors executors) {
+    public ServiceActions(GitStore git, NodeExecutors executors, NodeOps nodeOps) {
         this.git = git;
         this.executors = executors;
+        this.nodeOps = nodeOps;
+    }
+
+    public ServiceActions(GitStore git, NodeExecutors executors) {
+        this(git, executors, new NodeOps());
     }
 
     public Result restart(String svc) {
@@ -124,10 +133,14 @@ public class ServiceActions {
             throw new ValidationException(List.of(new Violation("SERVICE_CONVERTING", null,
                     "Servis se upravo usklađuje; akcije nisu dostupne.")));
         }
-        try (NodeExecutor ex = executors.forNode(t.node())) {
-            ExecResult r = ex.exec(t.prefix() + " " + verb, ACTION_TIMEOUT);
-            return new Result(r.ok(), output(r));
-        }
+        // stop, start i restart zaustavljaju ili pokreću kontejnere: ne preklapaju se s restartom, ažuriranjem,
+        // vraćanjem backupa i sl. na istom nodeu (NodeOps; 409 NODE_BUSY)
+        return nodeOps.hold(t.node(), "servis " + svc + ": " + verb.replace(" -d", ""), () -> {
+            try (NodeExecutor ex = executors.forNode(t.node())) {
+                ExecResult r = ex.exec(t.prefix() + " " + verb, ACTION_TIMEOUT);
+                return new Result(r.ok(), output(r));
+            }
+        });
     }
 
     private record Target(String node, String prefix, boolean converting, boolean adopted) {}

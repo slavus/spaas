@@ -326,6 +326,36 @@ class BackupStatusServiceTest {
     }
 
     @Test
+    void manualRunRefusedWhileNodeBusyAndHoldsNodeWhileRunning() throws Exception {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(100);
+        BackupStatusService guarded = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds), jobs,
+                () -> now, ops);
+        ops.claim("edge", "ojačavanje noda (profile)");
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> guarded.run("alfa", "ana"));
+        assertEquals("ojačavanje noda (profile)", e.holder());
+        ops.release("edge");
+
+        String last = "/backups/alfa/last.json";
+        java.util.List<String> seen = new java.util.ArrayList<>();
+        runBehavior = () -> {
+            seen.add(ops.busy("edge").orElse("slobodan"));
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,"
+                    + "\"sizeBytes\":5}"));
+            return new ExecResult(0, "gotovo", "");
+        };
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[" + snap("2026-11-10T11:59:00Z", 5, "c9") + "]", CRONTAB);
+
+        Job.Snapshot s = finished(guarded.run("alfa", "ana"));
+
+        assertEquals("ok", s.status(), s.log());
+        assertEquals(List.of("ručni backup alfa"), seen);
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
     void manualRunFailsWhenLastJsonNotNewerOrFailed() throws Exception {
         String last = "/backups/alfa/last.json";
         edge.seed(last, bytes("{\"ts\":\"2026-11-10T03:03:00Z\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1}"));

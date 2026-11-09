@@ -2,6 +2,7 @@ package net.slavus.spaas.backup;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -26,15 +27,18 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
@@ -165,6 +169,11 @@ public class BackupInstaller {
      * (commit), ali samo kad pozivatelj ne drži RepoLock (nije usred drugog toka nad radnom kopijom). Nikad ne baca.
      */
     public void installNode(String node) {
+        installNodeResult(node);
+    }
+
+    /** Kao {@link #installNode(String)}; vraća grešku pripreme noda (i bilježi je) ili null. */
+    private String installNodeResult(String node) {
         boolean nested = RepoLock.heldByCurrentThread();
         try {
             Inputs in = RepoLock.run(() -> {
@@ -173,10 +182,29 @@ public class BackupInstaller {
                 }
                 return inputs(ClusterState.load(git), node, null);
             });
-            install(in);
+            return install(in);
         } catch (RuntimeException e) {
-            record(NODE_ERROR_PREFIX + node, "Instalacija backupa na node nije uspjela: " + message(e), e);
+            String error = "Instalacija backupa na node nije uspjela: " + message(e);
+            record(NODE_ERROR_PREFIX + node, error, e);
+            return error;
         }
+    }
+
+    /**
+     * {@link #installNode(String)} kao korak posla (build imagea {@code spaas/node} može trajati minutama, pa ne
+     * smije biti u HTTP zahtjevu): korak je neuspio kad priprema noda za backup nije uspjela. Ishod je ishod ove
+     * instalacije, ne zajednička tablica grešaka (u nju istodobno pišu i druge instalacije). Nikad ne baca.
+     *
+     * @return true ako je priprema noda uspjela
+     */
+    public boolean installNode(String node, JobStep step) {
+        String error = installNodeResult(node);
+        if (error == null) {
+            step.ok("spaas-node radi");
+            return true;
+        }
+        step.fail(error);
+        return false;
     }
 
     /** Nakon promjene cilja backupa: svi nodeovi. Nikad ne baca. */
@@ -243,27 +271,91 @@ public class BackupInstaller {
 
     // ---- na nodeu ----
 
-    /** Rad na nodeu, serijaliziran po nodeu (crontab je čitaj-promijeni-piši); ne drži RepoLock. */
-    private void install(Inputs in) {
+    /** Ishod rada na nodeu: greška pripreme noda (ili null) i javni ključ backupa s noda (ili null). */
+    private record NodeResult(String nodeError, String backupKey) {}
+
+    /**
+     * Rad na nodeu, serijaliziran po nodeu (crontab je čitaj-promijeni-piši); ne drži RepoLock. Javni ključ backupa
+     * zapisuje se u git tek nakon otpuštanja brave noda (redoslijed brava je RepoLock pa brava noda).
+     *
+     * @return greška pripreme noda ({@code spaas-node}, {@code node.env}) ili null; greške servisa se samo bilježe
+     */
+    private String install(Inputs in) {
         String nodeName = in.node().name();
         ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
+        NodeResult r;
         lock.lock();
         try {
-            installLocked(in);
+            r = installLocked(in);
         } finally {
             lock.unlock();
         }
+        if (r.backupKey() != null && !r.backupKey().equals(in.node().backupSshKey())) {
+            recordBackupKey(nodeName, r.backupKey());
+        }
+        return r.nodeError();
     }
 
-    private void installLocked(Inputs in) {
+    /**
+     * {@code nodes/<n>.yml backupSshKey} (zaseban commit, samo kad se promijenio). Unutar tuđeg RepoLocka se ne
+     * commita odmah (pomaknulo bi radnu kopiju usred tuđeg toka): zapis čeka u zasebnoj niti dok pozivatelj ne otpusti
+     * RepoLock. Nikad ne baca.
+     */
+    private void recordBackupKey(String nodeName, String pub) {
+        if (RepoLock.heldByCurrentThread()) {
+            // jedna nit po nodeu; novija javna polovica zamjenjuje onu koja još čeka
+            if (pendingKeys.put(nodeName, pub) == null) {
+                Thread.ofVirtual().name("backup-key-" + nodeName).start(() -> {
+                    RepoLock.run(() -> {
+                        String latest = pendingKeys.remove(nodeName);
+                        if (latest != null) {
+                            commitBackupKey(nodeName, latest);
+                        }
+                    });
+                });
+            }
+            return;
+        }
+        RepoLock.run(() -> commitBackupKey(nodeName, pub));
+    }
+
+    /** Javni ključ backupa koji čeka da pozivatelj otpusti RepoLock (zapis nakon brave), po nodeu. */
+    private final Map<String, String> pendingKeys = new ConcurrentHashMap<>();
+
+    /** Zovi pod RepoLockom. Nikad ne baca. */
+    private void commitBackupKey(String nodeName, String pub) {
+        try {
+            RepoLock.run(() -> {
+                git.fetchAndFastForward();
+                String path = RepoPaths.nodeYml(nodeName);
+                var raw = git.read(path);
+                if (raw.isEmpty()) {
+                    return;
+                }
+                ObjectNode yml = RepoYaml.read(raw.get(), ObjectNode.class);
+                if (pub.equals(yml.path("backupSshKey").asText(null))) {
+                    return;
+                }
+                yml.put("backupSshKey", pub);
+                CommitPush.run(git, git.head(), Map.of(path, RepoYaml.write(yml)), Set.of(),
+                        "nodeovi: " + nodeName + " ključ backupa", BackupSecrets.SYSTEM_AUTHOR);
+            });
+        } catch (RuntimeException e) {
+            LOG.warnf("Zapis javnog ključa backupa noda %s nije uspio: %s", nodeName, message(e));
+        }
+    }
+
+    private NodeResult installLocked(Inputs in) {
         String nodeName = in.node().name();
+        String nodeError = null;
+        String backupKey = null;
         try (NodeExecutor ex = executors.forNode(nodeName)) {
             try {
-                prepareNode(ex, in);
+                backupKey = prepareNode(ex, in);
                 errors.remove(NODE_ERROR_PREFIX + nodeName);
             } catch (RuntimeException e) {
-                record(NODE_ERROR_PREFIX + nodeName, "Priprema noda " + nodeName + " za backup nije uspjela: "
-                        + message(e), e);
+                nodeError = "Priprema noda " + nodeName + " za backup nije uspjela: " + message(e);
+                record(NODE_ERROR_PREFIX + nodeName, nodeError, e);
             }
             Map<String, String> lines = readCrontab(ex);
             for (ServiceSpec s : in.services()) {
@@ -277,14 +369,65 @@ public class BackupInstaller {
             lines.keySet().retainAll(managed);
             writeCrontab(ex, nodeName, lines);
         }
+        return new NodeResult(nodeError, backupKey);
     }
 
-    private void prepareNode(NodeExecutor ex, Inputs in) {
+    /** @return javni ključ backupa noda ili null kad nije dostupan (bez SFTP cilja to nije greška) */
+    private String prepareNode(NodeExecutor ex, Inputs in) {
         must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " && chmod 700 "
                 + ETC_RESTIC);
         byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
         ex.write(NODE_ENV, creds, "600");
+        // spaas-node (novi image) prije SFTP koraka: neuspjeh ključa ili host ključa ne smije ostaviti stari kontejner
         ensureSpaasNode(ex, in.node().basePath());
+        ClusterConfig.BackupTarget target = in.cluster().backup();
+        boolean sftp = target != null && SftpTarget.isSftp(target.url());
+        String pub;
+        try {
+            pub = ensureBackupKey(ex, in.node().name());
+        } catch (RuntimeException e) {
+            if (sftp) {
+                throw e;
+            }
+            LOG.debugf("SSH ključ backupa na nodeu %s nije napravljen (potreban samo za SFTP cilj): %s",
+                    in.node().name(), message(e));
+            pub = null;
+        }
+        if (sftp) {
+            if (target.sftpHostKey() == null || target.sftpHostKey().isBlank()) {
+                throw new IllegalStateException("SFTP cilj nema potvrđeni host ključ (backup.sftpHostKey)");
+            }
+            ex.write(SftpTarget.KNOWN_HOSTS, SftpTarget.parse(target.url()).knownHostsLine(target.sftpHostKey())
+                    .getBytes(StandardCharsets.UTF_8), "644");
+        }
+        return pub;
+    }
+
+    private static final Pattern BACKUP_PUB = Pattern.compile("^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]+)?$");
+
+    /**
+     * SSH ključ backupa ({@link SftpTarget#KEY}) generira se na nodeu pod {@code umask 077}, samo kad ga nema (nikad
+     * se ne prepisuje), i ne napušta node: kontroler čita samo {@code .pub}.
+     *
+     * @return javni ključ ({@code ssh-ed25519 ... spaas-backup@<node>})
+     */
+    private static String ensureBackupKey(NodeExecutor ex, String nodeName) {
+        String key = SftpTarget.KEY;
+        ExecResult r = ex.exec("umask 077 && mkdir -p " + SftpTarget.SSH_DIR + " && chmod 700 " + SftpTarget.SSH_DIR
+                + " && if [ -f " + key + " ]; then { [ -f " + key + ".pub ] || ssh-keygen -y -f " + key + " > " + key
+                + ".pub; }; else ssh-keygen -q -t ed25519 -N '' -C spaas-backup@" + nodeName + " -f " + key
+                + "; fi && cat " + key + ".pub", TIMEOUT);
+        if (!r.ok()) {
+            String err = r.stderr().strip();
+            throw new IllegalStateException("ssh-keygen (ključ backupa " + key + "): "
+                    + (err.isEmpty() ? "izlaz " + r.exitCode() : err));
+        }
+        String pub = r.stdout().strip();
+        pub = pub.lines().reduce((a, b) -> b).orElse("").strip();
+        if (!BACKUP_PUB.matcher(pub).matches()) {
+            throw new IllegalStateException("ssh-keygen (ključ backupa " + key + "): neočekivan javni ključ");
+        }
+        return pub;
     }
 
     /**

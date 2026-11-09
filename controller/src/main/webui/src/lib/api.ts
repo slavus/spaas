@@ -8,6 +8,9 @@ export interface Status {
 	cluster: string | null;
 	baseDomain: string | null;
 	nodes: string[];
+	edgeNode?: string | null;
+	/** cluster.yml: smiju li novi servisi na edge node */
+	allowServicesOnEdge?: boolean;
 }
 
 export interface ContainerInfo {
@@ -60,12 +63,63 @@ export interface Adoption {
 	originalPorts: string[];
 }
 
+export interface NodeOs {
+	id: string | null;
+	version: string | null;
+	/** rhel | debian */
+	family: string | null;
+}
+
+export interface NodeHw {
+	cores: number | null;
+	memMb: number | null;
+	diskGb: number | null;
+}
+
+/** Zadnja provjera ažuriranja OS-a (iz baze kontrolera). */
+export interface NodeUpdates {
+	available: number;
+	security: number;
+	rebootRequired: boolean;
+	checkedAt: string | null;
+}
+
 export interface NodeSummary {
 	name: string;
 	address: string;
 	edge: boolean;
 	basePath: string | null;
 	services: string[];
+	/** Iz /proc/meminfo (keš 5 min); null kad node nije dostupan. */
+	memTotalMb?: number | null;
+	memAvailableMb?: number | null;
+	sshPort?: number;
+	sshUser?: string | null;
+	wgIp?: string | null;
+	labels?: Record<string, string> | null;
+	/** profili noda bez base (i bez edge, koji edge node dobiva sam) */
+	profiles?: string[] | null;
+	extraPackages?: string[] | null;
+	hook?: string | null;
+	os?: NodeOs | null;
+	hw?: NodeHw | null;
+	dockerVersion?: string | null;
+	/** spaas: node iz čarobnjaka; adopted ili null: preuzeti server */
+	origin?: string | null;
+	/** running | failed | null (pripremljen) */
+	provisioning?: string | null;
+	provisioningStep?: string | null;
+	/** prozor za restart, npr. "Sun 03:00-05:00" (UTC) */
+	updateWindow?: string | null;
+	/** javni SSH ključ backupa noda (SFTP cilj) */
+	backupSshKey?: string | null;
+	/** in-sync | drift | script-pending | unknown */
+	profileState?: string | null;
+	updates?: NodeUpdates | null;
+	/** false: node ne prima nove servise (cordon); nepoznato znači da prima */
+	schedulable?: boolean;
+	/** operacija koja trenutno drži node (npr. "restart noda"); null kad je slobodan */
+	busy?: string | null;
 }
 
 export interface AddNodeRequest {
@@ -75,6 +129,200 @@ export interface AddNodeRequest {
 	user: string;
 	hostKey: string;
 	basePath: string;
+	labels?: Record<string, string> | null;
+	/** existing (zadano): već pripremljen server; provision: čarobnjak za novi node */
+	mode?: 'existing' | 'provision';
+	/** jednokratna lozinka za root; samo u ovom zahtjevu */
+	password?: string | null;
+	profiles?: string[];
+	extraPackages?: string[];
+	hook?: string | null;
+}
+
+/** Probe noda; uz potvrđeni otisak i pristup, distribucija i hardver. */
+export interface NodeProbe {
+	fingerprint: string;
+	access?: boolean;
+	accessError?: string;
+	os?: string;
+	version?: string;
+	family?: string;
+	supported?: boolean;
+	message?: string;
+	cpu?: number;
+	memMb?: number;
+	diskGb?: number;
+	dockerVersion?: string;
+}
+
+export interface PreviewRequest {
+	name: string;
+	profiles: string[];
+	extraPackages: string[];
+	hook: string | null;
+	family: string | null;
+	port: number;
+	basePath: string;
+}
+
+export interface Issue {
+	kind: string;
+	/** info | warn | error */
+	severity: string;
+	message: string;
+}
+
+export interface Handshakes {
+	/** node → sekunde od zadnjeg handshakea; null: nikad */
+	ages: Record<string, number | null>;
+	error: string | null;
+}
+
+export interface ProfileInfo {
+	name: string;
+	builtin: boolean;
+	inRepo: boolean;
+	description: string | null;
+	usedBy: string[];
+}
+
+export interface DriftItem {
+	step: string;
+	item: string;
+	want: string | null;
+	have: string | null;
+	skipped: boolean;
+	accepted: boolean;
+}
+
+export interface ProfileStatus {
+	state: string;
+	inSync: boolean | null;
+	scriptPending: boolean;
+	checkedAt: string | null;
+	items: DriftItem[];
+	error: string | null;
+}
+
+export interface NodeProfilesRequest {
+	profiles: string[];
+	extraPackages: string[];
+	hook: string | null;
+}
+
+export interface SecurityCheck {
+	id: string;
+	ok: boolean;
+	detail: string | null;
+}
+
+export interface Jail {
+	name: string;
+	banned: string[];
+}
+
+export interface Fail2banConfig {
+	path: string;
+	exists: boolean;
+	content: string | null;
+}
+
+export interface PackageUpdate {
+	name: string;
+	current: string | null;
+	available: string;
+	security: boolean;
+}
+
+export interface OsUpdateStatus {
+	node: string;
+	available: number;
+	security: number;
+	rebootRequired: boolean;
+	kernel: string | null;
+	lastBoot: string | null;
+	repos: string[];
+	checkedAt: string | null;
+	packages: PackageUpdate[];
+	dockerHeld: boolean;
+}
+
+export interface OsUpdatesView {
+	status: OsUpdateStatus | null;
+	error: string | null;
+	errorAt: string | null;
+	plannedReboot: { state: string; windowStart: string | null; windowEnd: string | null; message: string | null } | null;
+}
+
+export type RebootPolicy = 'if-needed' | 'never' | 'window';
+
+export interface UpdateRequest {
+	backup: boolean | null;
+	reboot: RebootPolicy | null;
+	dockerRestart: boolean | null;
+}
+
+export interface RollingRequest extends UpdateRequest {
+	nodes: string[];
+	parallel: 1 | 2 | 4;
+}
+
+export interface ClusterKey {
+	name: string;
+	key: string;
+	type: string;
+	bits: number | null;
+	control: boolean;
+}
+
+export interface KeyChange {
+	commit: string;
+	jobId?: string;
+	warnings?: string[];
+}
+
+export interface FirewallPort {
+	port: number;
+	portEnd: number;
+	proto: string;
+	sources: string[];
+	ssh: boolean;
+	stopped: boolean;
+}
+
+export interface HardeningStep {
+	id: string;
+	title: string;
+	/** todo | done | skipped | running */
+	state: string;
+	risks: string[];
+	requires: string[];
+	skippable: boolean;
+	ready: boolean;
+	blockedBy: string | null;
+	backup: string | null;
+	detail: string | null;
+	updatedAt: string | null;
+	audit: FirewallPort[] | null;
+	auditWarnings: string[] | null;
+	allowed: string[] | null;
+}
+
+export interface HardeningView {
+	node: string;
+	steps: HardeningStep[];
+}
+
+export interface HardeningRequest {
+	confirm: boolean;
+	ports?: string[];
+	confirmSelinux?: boolean;
+	confirmDockerRestart?: boolean;
+	confirmRuntimeToPermanent?: boolean;
+}
+
+export interface JobRef {
+	jobId: string;
 }
 
 export interface Risk {
@@ -176,6 +424,8 @@ export interface BackupTarget {
 	defaults: Keep;
 	/** cilj je u istom klasteru, pa nije offsite */
 	offsiteInCluster: boolean;
+	/** potvrđeni javni host ključ SFTP cilja (iz probe) */
+	sftpHostKey?: string | null;
 }
 
 export interface BackupStep {
@@ -343,7 +593,10 @@ export class ApiError extends Error {
 /** 401: sesija ne postoji ili je istekla. */
 export class UnauthorizedError extends ApiError {}
 
-/** 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje). */
+/**
+ * 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje) ili node
+ * (`code` NODE_BUSY, npr. restart ili ažuriranje noda).
+ */
 export class ConflictError extends ApiError {
 	constructor(
 		message: string,
@@ -354,7 +607,7 @@ export class ConflictError extends ApiError {
 	}
 
 	get busy(): boolean {
-		return this.code === 'SERVICE_BUSY';
+		return this.code === 'SERVICE_BUSY' || this.code === 'NODE_BUSY';
 	}
 }
 
@@ -382,16 +635,27 @@ export function describe(e: unknown): string {
 interface Options {
 	/** false za prijavu: neuspjela prijava ne smije preusmjeravati */
 	redirectOn401?: boolean;
+	/** tijelo je tekst ovog tipa (npr. YAML profila), ne JSON */
+	contentType?: string;
+	/** odgovor je tekst (npr. YAML), ne JSON */
+	text?: boolean;
 }
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
+	const headers: Record<string, string> = {
+		Accept: opts.text ? 'application/yaml, text/plain' : 'application/json'
+	};
+	if (body !== undefined) headers['Content-Type'] = opts.contentType ?? 'application/json';
 	const res = await fetch(path, {
 		method,
 		credentials: 'same-origin',
-		headers: body === undefined ? { Accept: 'application/json' } : { 'Content-Type': 'application/json', Accept: 'application/json' },
-		body: body === undefined ? undefined : JSON.stringify(body)
+		headers,
+		body: body === undefined ? undefined : opts.contentType ? String(body) : JSON.stringify(body)
 	});
 	const text = await res.text();
+	if (res.ok && opts.text) {
+		return text as T;
+	}
 	let data: unknown = null;
 	if (text) {
 		try {
@@ -446,12 +710,59 @@ export const api = {
 	drift: () => request<Drift[]>('GET', '/api/drift'),
 	acceptDrift: (service: string) => request<{ commit: string }>('POST', `/api/drift/${enc(service)}/accept`),
 	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
-	importCompose: (name: string, compose: string) =>
-		request<ImportResponse>('POST', '/api/import', { name, compose }),
+	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
+	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
+		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),
 	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
-	probeNode: (address: string, port: number) =>
-		request<{ fingerprint: string }>('POST', '/api/nodes/probe', { address, port }),
-	addNode: (req: AddNodeRequest) => request<{ commit: string }>('POST', '/api/nodes', req),
+	/** bez hostKey samo otisak; s potvrđenim otiskom i prijava ključem kontrolera (distribucija, hardver) */
+	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
+		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),
+	/** existing: {commit, jobId} (instalacija spaas-node); provision: {jobId} posla pripreme */
+	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
+	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
+	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
+	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
+	setSchedulable: (node: string, value: boolean) =>
+		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),
+	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
+	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
+	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),
+	// profili
+	profiles: () => request<ProfileInfo[]>('GET', '/api/profiles'),
+	profileYaml: (name: string) => request<string>('GET', `/api/profiles/${enc(name)}`, undefined, { text: true }),
+	putProfile: (name: string, yaml: string) =>
+		request<{ commit: string }>('PUT', `/api/profiles/${enc(name)}`, yaml, { contentType: 'application/yaml' }),
+	deleteProfile: (name: string) => request<{ commit: string }>('DELETE', `/api/profiles/${enc(name)}`),
+	checkAllProfiles: () => request<JobRef>('POST', '/api/profiles/check-all'),
+	nodeProfile: (node: string) => request<ProfileStatus>('GET', `/api/nodes/${enc(node)}/profile`),
+	profileCheck: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/profile/check`),
+	profileApply: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/profile/apply`),
+	setNodeProfiles: (node: string, req: NodeProfilesRequest) =>
+		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/profiles`, req),
+	// sigurnost
+	security: (node: string) => request<{ node: string; checks: SecurityCheck[] }>('GET', `/api/nodes/${enc(node)}/security`),
+	fail2ban: (node: string) => request<{ jails: Jail[] }>('GET', `/api/nodes/${enc(node)}/fail2ban`),
+	unban: (node: string, jail: string, ip: string) =>
+		request<void>('POST', `/api/nodes/${enc(node)}/fail2ban/unban`, { jail, ip }),
+	fail2banConfig: (node: string) => request<Fail2banConfig>('GET', `/api/nodes/${enc(node)}/fail2ban/config`),
+	clusterKeys: () => request<ClusterKey[]>('GET', '/api/cluster/ssh-keys'),
+	clusterKey: (name: string) => request<ClusterKey>('GET', `/api/cluster/ssh-keys/${enc(name)}`),
+	putClusterKey: (name: string, key: string) => request<KeyChange>('PUT', `/api/cluster/ssh-keys/${enc(name)}`, { key }),
+	deleteClusterKey: (name: string) => request<KeyChange>('DELETE', `/api/cluster/ssh-keys/${enc(name)}`),
+	// ažuriranja OS-a
+	osUpdates: (node: string) => request<OsUpdatesView>('GET', `/api/nodes/${enc(node)}/os-updates`),
+	osUpdatesCheck: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/os-updates/check`),
+	updateNode: (node: string, req: UpdateRequest) => request<JobRef>('POST', `/api/nodes/${enc(node)}/update`, req),
+	rebootNode: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/reboot`),
+	rollingUpdate: (req: RollingRequest) => request<JobRef>('POST', '/api/nodes/update', req),
+	// postupno ojačavanje preuzetog servera
+	hardening: (node: string) => request<HardeningView>('GET', `/api/adopt/${enc(node)}/hardening`),
+	hardeningRun: (node: string, id: string, req: HardeningRequest) =>
+		request<JobRef>('POST', `/api/adopt/${enc(node)}/hardening/${enc(id)}`, req),
+	hardeningRevert: (node: string, id: string) =>
+		request<JobRef>('POST', `/api/adopt/${enc(node)}/hardening/${enc(id)}/revert`, { confirm: true }),
+	hardeningSkip: (node: string, id: string) =>
+		request<HardeningView>('POST', `/api/adopt/${enc(node)}/hardening/${enc(id)}/skip`, { confirm: true }),
 	discovery: (node: string) => request<DiscoveryReport>('GET', `/api/nodes/${enc(node)}/discovery`),
 	adoptImport: (node: string, project: string, service: string) =>
 		request<AdoptImportResult>('POST', '/api/adopt/import', { node, project, service }),
@@ -470,14 +781,22 @@ export const api = {
 		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`),
 	/** null dok cilj nije postavljen (204) */
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
-	putBackupTarget: (target: BackupTarget) => request<{ commit: string }>('PUT', '/api/backup/target', target),
+	/** commit i posao ponovne instalacije skripti svih servisa */
+	putBackupTarget: (target: BackupTarget) => request<{ commit: string; jobId: string }>('PUT', '/api/backup/target', target),
+	/** host ključ SFTP cilja bez prijave; korisnik potvrđuje otisak, hostKey ide u sftpHostKey */
+	probeBackupTarget: (url: string) =>
+		request<{ fingerprint: string; hostKey: string }>('POST', '/api/backup/target/probe', { url }),
+	/** imena ključeva vjerodajnica svih nodeova jednim zahtjevom */
+	allNodeCredentials: () => request<Record<string, string[]>>('GET', '/api/backup/node-credentials'),
 	/** vjerodajnice: GET vraća samo imena ključeva, PUT zamjenjuje sve */
 	adminCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/admin-credentials'),
 	putAdminCredentials: (env: Record<string, string>) =>
 		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/admin-credentials', { env }),
 	nodeCredentials: (node: string) => request<{ keys: string[] }>('GET', `/api/nodes/${enc(node)}/backup-credentials`),
 	putNodeCredentials: (node: string, env: Record<string, string>) =>
-		request<{ commit: string; keys: string[] }>('PUT', `/api/nodes/${enc(node)}/backup-credentials`, { env }),
+		request<{ commit: string; keys: string[]; jobId: string }>('PUT', `/api/nodes/${enc(node)}/backup-credentials`, {
+			env
+		}),
 	backups: () => request<BackupSummary[]>('GET', '/api/backups'),
 	snapshots: (service: string) => request<Snapshot[]>('GET', `/api/services/${enc(service)}/backups`),
 	backupPlan: (service: string) => request<BackupPlan>('GET', `/api/services/${enc(service)}/backup-plan`),

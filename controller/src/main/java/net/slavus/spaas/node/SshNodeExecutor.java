@@ -14,6 +14,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
 import net.slavus.spaas.repo.NodeConfig;
 import org.apache.sshd.client.SshClient;
+import java.util.function.Consumer;
+import org.apache.sshd.client.auth.UserAuthFactory;
+import org.apache.sshd.client.auth.keyboard.UserAuthKeyboardInteractiveFactory;
+import org.apache.sshd.client.auth.password.UserAuthPasswordFactory;
 import org.apache.sshd.client.auth.pubkey.UserAuthPublicKeyFactory;
 import org.apache.sshd.client.config.hosts.HostConfigEntryResolver;
 import org.apache.sshd.client.channel.ChannelExec;
@@ -34,6 +38,32 @@ public class SshNodeExecutor implements NodeExecutor {
     private final ClientSession session;
 
     public SshNodeExecutor(NodeConfig node, KeyPair key) {
+        this(node, List.of(UserAuthPublicKeyFactory.INSTANCE), s -> s.addPublicKeyIdentity(key), s -> {});
+    }
+
+    /**
+     * Jednokratna prijava lozinkom (čarobnjak za novi node: samo za upis ključa {@code spaas-control}). Host ključ
+     * se strogo provjerava prema {@code node.hostKey()} prije slanja lozinke; nudi se samo lozinka (i
+     * keyboard-interactive s istom lozinkom), nikad ključevi. MINA traži lozinku kao {@code String}: on postoji
+     * samo za vrijeme prijave i nakon nje se miče iz sesije; {@code password} briše pozivatelj. Lozinka nije ni u
+     * jednoj poruci greške.
+     */
+    public static SshNodeExecutor withPassword(NodeConfig node, char[] password) {
+        if (password == null || password.length == 0) {
+            throw new IllegalArgumentException("Nedostaje lozinka");
+        }
+        String[] held = {new String(password)};
+        return new SshNodeExecutor(node,
+                List.of(UserAuthPasswordFactory.INSTANCE, UserAuthKeyboardInteractiveFactory.INSTANCE),
+                s -> s.addPasswordIdentity(held[0]),
+                s -> {
+                    s.removePasswordIdentity(held[0]);
+                    held[0] = null;
+                });
+    }
+
+    private SshNodeExecutor(NodeConfig node, List<UserAuthFactory> auth, Consumer<ClientSession> identity,
+            Consumer<ClientSession> afterAuth) {
         int port = node.sshPort() == 0 ? 22 : node.sshPort();
         String user = node.sshUser() == null ? "root" : node.sshUser();
         String expected = node.hostKey();
@@ -41,6 +71,7 @@ public class SshNodeExecutor implements NodeExecutor {
         var rejected = new AtomicReference<Boolean>(false);
 
         client = isolatedClient();
+        client.setUserAuthFactories(auth);
         client.setServerKeyVerifier((s, addr, serverKey) -> {
             String actual = fingerprint(serverKey);
             seen.set(actual);
@@ -51,12 +82,18 @@ public class SshNodeExecutor implements NodeExecutor {
             return ok;
         });
         client.start();
+        ClientSession opened = null;
         try {
-            session = client.connect(user, node.address(), port)
+            opened = client.connect(user, node.address(), port)
                     .verify(CONNECT_TIMEOUT)
                     .getSession();
-            session.addPublicKeyIdentity(key);
-            session.auth().verify(CONNECT_TIMEOUT);
+            identity.accept(opened);
+            try {
+                opened.auth().verify(CONNECT_TIMEOUT);
+            } finally {
+                afterAuth.accept(opened);
+            }
+            session = opened;
         } catch (IOException | RuntimeException e) {
             client.stop();
             if (rejected.get()) {
@@ -131,7 +168,7 @@ public class SshNodeExecutor implements NodeExecutor {
     public ExecResult exec(String command, byte[] stdin, Duration timeout) {
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
-        try (ChannelExec ch = session.createExecChannel(command)) {
+        try (ChannelExec ch = session.createExecChannel(wrap(command))) {
             ch.setOut(out);
             ch.setErr(err);
             ch.setIn(new ByteArrayInputStream(stdin == null ? new byte[0] : stdin));
@@ -171,7 +208,8 @@ public class SshNodeExecutor implements NodeExecutor {
         String p = quote(path);
         var out = new ByteArrayOutputStream();
         var err = new ByteArrayOutputStream();
-        try (ChannelExec ch = session.createExecChannel("if [ -e " + p + " ]; then cat " + p + "; else exit " + MISSING + "; fi")) {
+        try (ChannelExec ch = session.createExecChannel(wrap("if [ -e " + p + " ]; then cat " + p + "; else exit "
+                + MISSING + "; fi"))) {
             ch.setOut(out);
             ch.setErr(err);
             ch.setIn(new ByteArrayInputStream(new byte[0]));
@@ -192,6 +230,35 @@ public class SshNodeExecutor implements NodeExecutor {
         } catch (IOException e) {
             throw new IllegalStateException("Čitanje datoteke " + path + " nije uspjelo", e);
         }
+    }
+
+    /**
+     * Naredba za kanal exec: sshd je predaje login shellu korisnika ({@code <shell> -c <niz>}), a to može biti i
+     * fish (ne POSIX). Zato se svaka naredba izvodi kao {@code /bin/sh -c '<naredba>'}, s navodnicima koji vrijede u
+     * sh, bashu i fishu ({@link #portableQuote}).
+     */
+    static String wrap(String command) {
+        return "/bin/sh -c " + portableQuote(command);
+    }
+
+    /**
+     * Jednostruki navodnici koji su jednaki u sh, bashu i fishu: {@code '} postaje {@code '"'"'}, a {@code \} postaje
+     * {@code '"\\"'} (fish u jednostrukim navodnicima tumači {@code \'} i {@code \\}; izvan njih, u dvostrukim
+     * navodnicima, {@code "\\"} je u svima jedna obrnuta kosa crta).
+     */
+    static String portableQuote(String s) {
+        StringBuilder b = new StringBuilder("'");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\'') {
+                b.append("'\"'\"'");
+            } else if (c == '\\') {
+                b.append("'\"\\\\\"'");
+            } else {
+                b.append(c);
+            }
+        }
+        return b.append('\'').toString();
     }
 
     static String quote(String s) {

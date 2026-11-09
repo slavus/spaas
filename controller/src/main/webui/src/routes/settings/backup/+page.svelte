@@ -5,19 +5,18 @@
 	import CredentialsForm from '#lib/backup/CredentialsForm.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { copyText, sshFingerprint } from '#lib/nodes/nodes.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 	import Slider from '#lib/ui/Slider.svelte';
-	import Tabs from '#lib/ui/Tabs.svelte';
 
-	/** SFTP (sftp:) kontroler odbija dok spaas/node nema SSH ključ i known_hosts noda */
-	type TargetType = 's3' | 'rest';
-	const TYPES: TargetType[] = ['s3', 'rest'];
-	/** ključevi koje restic čita za tip cilja */
+	type TargetType = 's3' | 'rest' | 'sftp';
+	const TYPES: TargetType[] = ['s3', 'rest', 'sftp'];
+	/** ključevi koje restic čita za tip cilja; SFTP koristi SSH ključ noda, bez vjerodajnica */
 	const SUGGESTED: Record<TargetType, string[]> = {
 		s3: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'],
-		rest: ['RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD']
+		rest: ['RESTIC_REST_USERNAME', 'RESTIC_REST_PASSWORD'],
+		sftp: []
 	};
 
 	function known(ty: string | null | undefined): TargetType | null {
@@ -35,13 +34,23 @@
 	let nodeKeys = $state<Record<string, string[]>>({});
 	let adminKeys = $state<string[]>([]);
 
+	/** SFTP: host ključ iz probe; sprema se tek kad korisnik potvrdi otisak */
+	let probe = $state<{ url: string; fingerprint: string; hostKey: string } | null>(null);
+	let probeConfirmed = $state(false);
+	let probeBusy = $state(false);
+	let probeError = $state<string | null>(null);
+
 	let targetBusy = $state(false);
 	let targetMsg = $state<string | null>(null);
+	let targetJob = $state<string | null>(null);
 	let targetError = $state<string | null>(null);
 	let keepBusy = $state(false);
 	let keepMsg = $state<string | null>(null);
 	let keepError = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
+	let copied = $state<string | null>(null);
+	/** SHA256 otisak potvrđenog host ključa (računa se u pregledniku, kao ssh-keygen -lf) */
+	let hostKeyFp = $state<string | null>(null);
 	/** prune briše snimke izvan retencije: traži se potvrda u stranici */
 	let confirmPrune = $state(false);
 
@@ -55,16 +64,23 @@
 		url = tgt?.url ?? '';
 		inCluster = tgt?.offsiteInCluster ?? false;
 		keep = { ...(tgt?.defaults ?? DEFAULT_KEEP) };
+		probe = null;
+		probeConfirmed = false;
 	}
 
 	async function load() {
 		loadError = null;
 		try {
-			const [tgt, ns, admin] = await Promise.all([api.backupTarget(), api.nodes(), api.adminCredentials()]);
-			const keys = await Promise.all(ns.map((n) => api.nodeCredentials(n.name)));
+			// vjerodajnice svih nodeova jednim zahtjevom (i za 100+ nodeova)
+			const [tgt, ns, admin, keys] = await Promise.all([
+				api.backupTarget(),
+				api.nodes(),
+				api.adminCredentials(),
+				api.allNodeCredentials()
+			]);
 			adopt(tgt);
 			nodes = ns;
-			nodeKeys = Object.fromEntries(ns.map((n, i) => [n.name, keys[i].keys]));
+			nodeKeys = keys;
 			adminKeys = admin.keys;
 			loaded = true;
 		} catch (e) {
@@ -73,31 +89,70 @@
 	}
 
 	const prefixOk = $derived(url.trim() === '' || url.trim().startsWith(`${type}:`));
+	/** host ključ za spremanje: potvrđen iz probe za ovu adresu, ili spremljen ako se adresa nije mijenjala */
+	const hostKey = $derived(
+		type !== 'sftp'
+			? null
+			: probe && probeConfirmed && probe.url === url.trim()
+				? probe.hostKey
+				: saved?.type === 'sftp' && saved.url === url.trim()
+					? (saved.sftpHostKey ?? null)
+					: null
+	);
 	const targetDirty = $derived(
-		url.trim() !== (saved?.url ?? '') || type !== (saved?.type ?? 's3') || inCluster !== (saved?.offsiteInCluster ?? false)
+		url.trim() !== (saved?.url ?? '') ||
+			type !== (saved?.type ?? 's3') ||
+			inCluster !== (saved?.offsiteInCluster ?? false) ||
+			(type === 'sftp' && hostKey !== null && hostKey !== (saved?.sftpHostKey ?? null))
 	);
 	const keepDirty = $derived(
 		saved !== null && (Object.keys(RETENTION) as (keyof Keep)[]).some((k) => keep[k] !== saved!.defaults[k])
 	);
+	const savedType = $derived(known(saved?.type) ?? type);
 
-	async function put(next: BackupTarget): Promise<string> {
+	$effect(() => {
+		const key = hostKey;
+		hostKeyFp = null;
+		if (key) sshFingerprint(key).then((fp) => (hostKeyFp = key === hostKey ? fp : hostKeyFp));
+	});
+
+	async function put(next: BackupTarget): Promise<{ commit: string; jobId: string }> {
 		const r = await api.putBackupTarget(next);
 		saved = next;
-		return r.commit;
+		return r;
+	}
+
+	async function probeSftp() {
+		probeBusy = true;
+		probeError = null;
+		probe = null;
+		probeConfirmed = false;
+		const u = url.trim();
+		try {
+			const r = await api.probeBackupTarget(u);
+			probe = { url: u, ...r };
+		} catch (e) {
+			probeError = describe(e);
+		} finally {
+			probeBusy = false;
+		}
 	}
 
 	async function saveTarget() {
 		targetBusy = true;
 		targetMsg = null;
+		targetJob = null;
 		targetError = null;
 		try {
-			const commit = await put({
+			const r = await put({
 				type,
 				url: url.trim(),
 				defaults: saved?.defaults ?? { ...DEFAULT_KEEP },
-				offsiteInCluster: inCluster
+				offsiteInCluster: inCluster,
+				sftpHostKey: hostKey
 			});
-			targetMsg = t('postavke.spremljeno', { commit: short(commit) });
+			targetMsg = t('postavke.spremljeno', { commit: short(r.commit) });
+			targetJob = r.jobId;
 		} catch (e) {
 			targetError = describe(e);
 		} finally {
@@ -111,8 +166,8 @@
 		keepMsg = null;
 		keepError = null;
 		try {
-			const commit = await put({ ...saved, defaults: { ...keep } });
-			keepMsg = t('postavke.spremljeno', { commit: short(commit) });
+			const r = await put({ ...saved, defaults: { ...keep } });
+			keepMsg = t('postavke.spremljeno', { commit: short(r.commit) });
 		} catch (e) {
 			keepError = describe(e);
 		} finally {
@@ -130,7 +185,9 @@
 		}
 	}
 
-	const savedType = $derived(known(saved?.type) ?? type);
+	async function copyKey(n: NodeSummary) {
+		if (n.backupSshKey && (await copyText(n.backupSshKey))) copied = n.name;
+	}
 
 	const retention: { key: keyof Keep; label: string }[] = [
 		{ key: 'local', label: 'backup.zadrziLokalno' },
@@ -140,88 +197,134 @@
 	];
 </script>
 
-<div class="ph">
-	<div>
-		<div class="crumb">{t('postavke.mrvice', { ime: session.status?.cluster ?? '' })}</div>
-		<h1>{t('postavke.naslov')}</h1>
-	</div>
-	{#if saved}
-		<div class="meta">{t('postavke.metaCilj')} <b>{saved.url}</b></div>
-	{/if}
-</div>
-
 {#if loadError}
 	<div class="note bad" role="alert">{loadError}</div>
 	<div class="btns retry"><Btn onclick={load}>{t('greska.ponovi')}</Btn></div>
 {:else if !loaded}
 	<p class="mu">{t('backup.ucitavam')}</p>
 {:else}
-	<Tabs tabs={[{ id: 'backup', label: t('postavke.karticaBackup') }]} active="backup">
-		<p class="intro mu">{t('postavke.uvod')}</p>
-		<div class="g2">
-			<div class="stack col">
-				<Panel legend={t('postavke.cilj')} sub={t('postavke.ciljPod')}>
-					{#if !saved}
-						<div class="note">{t('postavke.bezCilja')}</div>
-					{/if}
+	<p class="intro mu">
+		{t('postavke.uvod')}
+		{#if saved}<br />{t('postavke.metaCilj')} <b>{saved.url}</b>{/if}
+	</p>
+	<div class="g2">
+		<div class="stack col">
+			<Panel legend={t('postavke.cilj')} sub={t('postavke.ciljPod')}>
+				{#if !saved}
+					<div class="note">{t('postavke.bezCilja')}</div>
+				{/if}
+				<div class="field">
+					<span class="flabel">{t('postavke.tip')}</span>
+					<div class="radio" role="radiogroup" aria-label={t('postavke.tip')}>
+						{#each TYPES as ty (ty)}
+							<label><input type="radio" name="bt-type" value={ty} bind:group={type} />{t(`postavke.tipovi.${ty}`)}</label>
+						{/each}
+					</div>
+				</div>
+				<div class="field">
+					<label for="bt-url">{t('postavke.adresa')}<small>{t('postavke.adresaPod')}</small></label>
+					<div>
+						<input id="bt-url" type="text" spellcheck="false" placeholder={t(`postavke.primjer.${type}`)} bind:value={url} />
+						{#if !prefixOk}<p class="err">{t('postavke.krivPrefiks', { tip: type })}</p>{/if}
+					</div>
+				</div>
+				{#if type === 'sftp'}
 					<div class="field">
-						<span class="flabel">{t('postavke.tip')}</span>
-						<div class="radio" role="radiogroup" aria-label={t('postavke.tip')}>
-							{#each TYPES as ty (ty)}
-								<label><input type="radio" name="bt-type" value={ty} bind:group={type} />{t(`postavke.tipovi.${ty}`)}</label>
-							{/each}
+						<span class="flabel">{t('postavke.sftpHostKljuc')}</span>
+						<div class="hk">
+							{#if probe && probe.url === url.trim()}
+								<code class="fp" aria-label={t('postavke.sftpHostKljuc')}>{probe.fingerprint}</code>
+								<p class="small mu">{t('postavke.sftpOtisakProvjeri')}</p>
+								<label class="check">
+									<input type="checkbox" bind:checked={probeConfirmed} />
+									<span>{t('postavke.sftpPotvrdi')}</span>
+								</label>
+							{:else if hostKey}
+								<p class="small ok-t">{t('postavke.sftpOtisakSpremljen', { otisak: hostKeyFp ?? hostKey.split(' ')[0] })}</p>
+							{:else}
+								<p class="small mu">{t('postavke.sftpOtisakPrije')}</p>
+							{/if}
+							<div>
+								<Btn disabled={probeBusy || !url.trim() || !prefixOk} onclick={probeSftp}>{t('postavke.sftpProba')}</Btn>
+							</div>
+							{#if probeError}<div class="note bad" role="alert">{probeError}</div>{/if}
 						</div>
 					</div>
-					<div class="field">
-						<label for="bt-url">{t('postavke.adresa')}<small>{t('postavke.adresaPod')}</small></label>
-						<div>
-							<input id="bt-url" type="text" spellcheck="false" placeholder={t(`postavke.primjer.${type}`)} bind:value={url} />
-							{#if !prefixOk}<p class="err">{t('postavke.krivPrefiks', { tip: type })}</p>{/if}
-						</div>
-					</div>
-					<div class="field">
-						<span class="flabel">{t('postavke.offsite')}</span>
-						<label class="check">
-							<input type="checkbox" bind:checked={inCluster} />
-							<span>{t('postavke.uKlasteru')}</span>
-						</label>
-					</div>
-					{#if inCluster}
-						<div class="note bad" role="note">{t('postavke.nijeOffsite')}</div>
-					{/if}
-					{#snippet foot()}
-						<span>{targetMsg ?? t('postavke.ciljFoot')}</span>
-						<Btn variant="dark" disabled={targetBusy || !targetDirty || url.trim() === '' || !prefixOk} onclick={saveTarget}
-							>{targetBusy ? t('servis.spremam') : t('postavke.spremiCilj')}</Btn
-						>
-					{/snippet}
-				</Panel>
-				{#if targetError}<div class="note bad" role="alert">{targetError}</div>{/if}
+					<div class="note bad" role="note">{t('postavke.sftpBezRazdvajanja')}</div>
+				{/if}
+				<div class="field">
+					<span class="flabel">{t('postavke.offsite')}</span>
+					<label class="check">
+						<input type="checkbox" bind:checked={inCluster} />
+						<span>{t('postavke.uKlasteru')}</span>
+					</label>
+				</div>
+				{#if inCluster}
+					<div class="note bad" role="note">{t('postavke.nijeOffsite')}</div>
+				{/if}
+				{#snippet foot()}
+					<span
+						>{targetMsg ?? t('postavke.ciljFoot')}{#if targetJob}
+							· <a class="u" href="/jobs/{targetJob}">{t('posao.otvori')}</a>{/if}</span
+					>
+					<Btn
+						variant="dark"
+						disabled={targetBusy || !targetDirty || url.trim() === '' || !prefixOk || (type === 'sftp' && !hostKey)}
+						onclick={saveTarget}>{targetBusy ? t('servis.spremam') : t('postavke.spremiCilj')}</Btn
+					>
+				{/snippet}
+			</Panel>
+			{#if targetError}<div class="note bad" role="alert">{targetError}</div>{/if}
 
-				<Panel legend={t('postavke.retencija')} sub={t('postavke.retencijaPod')}>
-					{#each retention as r (r.key)}
-						<div class="field">
-							<span class="flabel">{t(r.label)}</span>
-							<Slider
-								bind:value={keep[r.key]}
-								min={RETENTION[r.key].min}
-								max={RETENTION[r.key].max}
-								disabled={!saved}
-								ariaLabel={t(r.label)}
-							/>
+			<Panel legend={t('postavke.retencija')} sub={t('postavke.retencijaPod')}>
+				{#each retention as r (r.key)}
+					<div class="field">
+						<span class="flabel">{t(r.label)}</span>
+						<Slider
+							bind:value={keep[r.key]}
+							min={RETENTION[r.key].min}
+							max={RETENTION[r.key].max}
+							disabled={!saved}
+							ariaLabel={t(r.label)}
+						/>
+					</div>
+				{/each}
+				{#snippet foot()}
+					<span>{keepMsg ?? (saved ? t('postavke.retencijaFoot') : t('postavke.retencijaBezCilja'))}</span>
+					<Btn variant="dark" disabled={keepBusy || !keepDirty} onclick={saveKeep}
+						>{keepBusy ? t('servis.spremam') : t('postavke.spremiRetenciju')}</Btn
+					>
+				{/snippet}
+			</Panel>
+			{#if keepError}<div class="note bad" role="alert">{keepError}</div>{/if}
+		</div>
+
+		<div class="stack col">
+			{#if savedType === 'sftp'}
+				<Panel legend={t('postavke.sftpKljuceviNodeova')} sub={t('postavke.sftpKljuceviPod')}>
+					<p class="mu small">{t('postavke.sftpKljucNodaOpis')}</p>
+					{#each nodes as n (n.name)}
+						<div class="node">
+							<h4>
+								{n.name} <span class="mu">{n.address}</span>
+								{#if n.backupSshKey}
+									<button type="button" class="link" onclick={() => copyKey(n)}
+										>{copied === n.name ? t('postavke.kopirano') : t('postavke.kopiraj')}</button
+									>
+								{/if}
+							</h4>
+							{#if n.backupSshKey}
+								<code class="pub" aria-label={t('postavke.sftpKljucNoda', { node: n.name })}>{n.backupSshKey}</code>
+							{:else}
+								<p class="mu small">{t('postavke.sftpKljucaNema')}</p>
+							{/if}
 						</div>
+					{:else}
+						<p class="empty">{t('postavke.nemaNodeova')}</p>
 					{/each}
-					{#snippet foot()}
-						<span>{keepMsg ?? (saved ? t('postavke.retencijaFoot') : t('postavke.retencijaBezCilja'))}</span>
-						<Btn variant="dark" disabled={keepBusy || !keepDirty} onclick={saveKeep}
-							>{keepBusy ? t('servis.spremam') : t('postavke.spremiRetenciju')}</Btn
-						>
-					{/snippet}
 				</Panel>
-				{#if keepError}<div class="note bad" role="alert">{keepError}</div>{/if}
-			</div>
-
-			<div class="stack col">
+				<div class="note info">{t('postavke.sftpBezVjerodajnica')}</div>
+			{:else}
 				<Panel legend={t('postavke.vjerodajniceNodeova')} sub={t('postavke.samoUpis')}>
 					<p class="mu small">{t('postavke.vjerodajniceOpis')}</p>
 					{#each nodes as n (n.name)}
@@ -231,7 +334,7 @@
 								label={t('postavke.vjerodajniceNoda', { node: n.name })}
 								keys={nodeKeys[n.name] ?? []}
 								suggested={SUGGESTED[savedType]}
-								onsave={async (env) => (await api.putNodeCredentials(n.name, env)).keys}
+								onsave={(env) => api.putNodeCredentials(n.name, env)}
 							/>
 						</div>
 					{:else}
@@ -245,38 +348,38 @@
 						label={t('postavke.adminVjerodajnice')}
 						keys={adminKeys}
 						suggested={SUGGESTED[savedType]}
-						onsave={async (env) => (await api.putAdminCredentials(env)).keys}
+						onsave={(env) => api.putAdminCredentials(env)}
 					/>
 				</Panel>
+			{/if}
 
-				<Panel legend={t('postavke.odrzavanje')}>
-					<p class="mu small">{t('postavke.odrzavanjeOpis')}</p>
-					<div class="btns">
-						<Btn disabled={!saved} onclick={() => maintenance('check')}>{t('postavke.check')}</Btn>
-						<Btn variant="danger" disabled={!saved || confirmPrune} onclick={() => (confirmPrune = true)}
-							>{t('postavke.prune')}</Btn
-						>
-					</div>
-					{#if confirmPrune}
-						<div class="note bad prune">
-							<b>{t('postavke.pruneUpozorenje')}</b>
-							<div class="btns">
-								<Btn
-									variant="danger"
-									onclick={() => {
-										confirmPrune = false;
-										maintenance('prune');
-									}}>{t('postavke.pruneDa')}</Btn
-								>
-								<Btn onclick={() => (confirmPrune = false)}>{t('potvrda.odustani')}</Btn>
-							</div>
+			<Panel legend={t('postavke.odrzavanje')}>
+				<p class="mu small">{t('postavke.odrzavanjeOpis')}</p>
+				<div class="btns">
+					<Btn disabled={!saved} onclick={() => maintenance('check')}>{t('postavke.check')}</Btn>
+					<Btn variant="danger" disabled={!saved || confirmPrune} onclick={() => (confirmPrune = true)}
+						>{t('postavke.prune')}</Btn
+					>
+				</div>
+				{#if confirmPrune}
+					<div class="note bad prune">
+						<b>{t('postavke.pruneUpozorenje')}</b>
+						<div class="btns">
+							<Btn
+								variant="danger"
+								onclick={() => {
+									confirmPrune = false;
+									maintenance('prune');
+								}}>{t('postavke.pruneDa')}</Btn
+							>
+							<Btn onclick={() => (confirmPrune = false)}>{t('potvrda.odustani')}</Btn>
 						</div>
-					{/if}
-					{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
-				</Panel>
-			</div>
+					</div>
+				{/if}
+				{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
+			</Panel>
 		</div>
-	</Tabs>
+	</div>
 {/if}
 
 <style>
@@ -303,6 +406,24 @@
 		margin-bottom: 12px;
 	}
 
+	.hk {
+		display: grid;
+		gap: 8px;
+	}
+
+	.hk .small {
+		margin-bottom: 0;
+	}
+
+	.fp {
+		font-size: 12px;
+		font-weight: 700;
+		word-break: break-all;
+		padding: 6px 8px;
+		border: 2px solid var(--ink);
+		background: #fff;
+	}
+
 	.node {
 		padding: 12px 0 14px;
 		border-top: 1px dashed var(--soft);
@@ -316,12 +437,32 @@
 	h4 {
 		font-size: 13.5px;
 		margin-bottom: 8px;
+		display: flex;
+		gap: 6px;
+		align-items: baseline;
 	}
 
 	h4 span {
 		font-weight: 400;
 		font-size: 12px;
-		margin-left: 6px;
+	}
+
+	.link {
+		margin-left: auto;
+		background: none;
+		border: 0;
+		cursor: pointer;
+		text-decoration: underline;
+		text-decoration-color: var(--soft);
+		font-size: 12px;
+		font-weight: 400;
+	}
+
+	.pub {
+		display: block;
+		font-size: 11.5px;
+		word-break: break-all;
+		padding: 6px 8px;
 	}
 
 	.job-err,

@@ -1,6 +1,8 @@
 package net.slavus.spaas;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import net.slavus.spaas.adopt.FirewallAudit;
+import net.slavus.spaas.adopt.NodeHardening;
 import net.slavus.spaas.api.dto.ContainerInfo;
 import net.slavus.spaas.api.dto.ImportRequest;
 import net.slavus.spaas.api.dto.ImportResponse;
@@ -11,6 +13,12 @@ import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.AuthResource;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.drift.Drift;
+import net.slavus.spaas.osupdate.NodeUpdateJob;
+import net.slavus.spaas.osupdate.OsUpdateStatusService;
+import net.slavus.spaas.osupdate.OsUpdateStatus;
+import net.slavus.spaas.osupdate.RebootPolicy;
+import net.slavus.spaas.provision.Profile;
+import net.slavus.spaas.provision.ProfileStore;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.NodeConfig;
@@ -32,6 +40,14 @@ import net.slavus.spaas.secrets.EnvEntry;
     ServiceSpec.Expose.class,
     ServiceSpec.Backup.class,
     ServiceSpec.Keep.class,
+    Profile.class,
+    Profile.Packages.class,
+    Profile.Firewall.class,
+    Profile.Fail2ban.class,
+    Profile.Jail.class,
+    Profile.Zram.class,
+    Profile.FileSpec.class,
+    ProfileStore.Violation.class,
     EnvEntry.class,
     CommitInfo.class,
     Drift.class,
@@ -44,6 +60,21 @@ import net.slavus.spaas.secrets.EnvEntry;
     ServiceDetail.class,
     ServiceSummary.class,
     AuthResource.LoginRequest.class,
+    // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
+    FirewallAudit.Port.class,
+    FirewallAudit.Result.class,
+    NodeHardening.StepRequest.class,
+    NodeHardening.StepView.class,
+    NodeHardening.HardeningView.class,
+    // ažuriranja OS-a: stanje je JSON u SQLiteu i u odgovoru; prozor je u nodes/<n>.yml
+    NodeConfig.Updates.class,
+    OsUpdateStatus.class,
+    OsUpdateStatus.PackageUpdate.class,
+    OsUpdateStatusService.View.class,
+    OsUpdateStatusService.PlannedReboot.class,
+    NodeUpdateJob.UpdateRequest.class,
+    NodeUpdateJob.RollingRequest.class,
+    RebootPolicy.class,
     // MINA SSHD (SecurityUtils) poziva getInstance(...) ovih JCA klasa refleksijom
     java.security.AlgorithmParameters.class,
     java.security.KeyFactory.class,
@@ -55,6 +86,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     javax.crypto.KeyAgreement.class,
     javax.crypto.Mac.class
 }, classNames = {
+    // napredak plana restarta u prozoru (JSON u SQLiteu), paketno privatan
+    "net.slavus.spaas.osupdate.RebootPlans$Progress",
     // net.i2p EdDSA JCA provider (MINA SSHD ga registrira za Ed25519); JCA instancira servise refleksijom
     "net.i2p.crypto.eddsa.EdDSASecurityProvider",
     "net.i2p.crypto.eddsa.KeyFactory",

@@ -25,7 +25,7 @@ import net.slavus.spaas.secrets.EnvFile;
 public final class BackupSecrets {
 
     static final String PASSWORD_COMMIT = ": restic lozinka";
-    private static final String SYSTEM_AUTHOR = "spaas";
+    static final String SYSTEM_AUTHOR = "spaas";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Z_][A-Z0-9_]*$");
     private static final SecureRandom RANDOM = new SecureRandom();
 

@@ -1,0 +1,98 @@
+import type { Drift, Issue, NodeSummary, ServiceSummary } from './api';
+
+export interface ClusterSummary {
+	nodes: number;
+	services: number;
+	containers: number;
+	/** broj stavki „treba pažnju“ iz svih izvora */
+	attention: number;
+	/** RAM u MB zbrojen samo preko nodeova s poznatom memorijom (nedostupni nodeovi se ne računaju) */
+	ramUsedMb: number;
+	ramTotalMb: number;
+	/** koliko je nodeova ušlo u zbroj RAM-a */
+	ramNodes: number;
+}
+
+export function clusterSummary(nodes: NodeSummary[], services: ServiceSummary[], attention: number): ClusterSummary {
+	const known = nodes.filter((n) => n.memTotalMb != null && n.memAvailableMb != null);
+	return {
+		nodes: nodes.length,
+		services: services.length,
+		containers: services.reduce((a, s) => a + s.containers.length, 0),
+		attention,
+		ramUsedMb: known.reduce((a, n) => a + (n.memTotalMb! - n.memAvailableMb!), 0),
+		ramTotalMb: known.reduce((a, n) => a + n.memTotalMb!, 0),
+		ramNodes: known.length
+	};
+}
+
+export interface AttentionItem {
+	kind: 'drift' | 'failed' | 'backup' | 'node';
+	/** servis ili node na koji se stavka odnosi */
+	subject: string;
+	/** tekst upozorenja; null za drift i neuspjelu primjenu (tekst je prijevod po vrsti) */
+	text: string | null;
+	/** node na kojem je drift (samo za vrstu drift) */
+	node?: string;
+	severity: 'info' | 'warn' | 'error';
+	href: string;
+}
+
+/**
+ * Sve što treba pažnju, redom: drift, neuspjela primjena, upozorenja backupa po servisu, stavke nodeova (Task 8).
+ * Servis s driftom ili neuspjelom primjenom i dalje navodi svoja upozorenja backupa.
+ */
+export function attentionItems(
+	drifts: Drift[],
+	services: ServiceSummary[],
+	nodeIssues: Record<string, Issue[]>
+): AttentionItem[] {
+	const severity = (s: string): AttentionItem['severity'] => (s === 'error' || s === 'warn' ? s : 'info');
+	return [
+		...drifts.map(
+			(d): AttentionItem => ({
+				kind: 'drift',
+				subject: d.service,
+				text: null,
+				node: d.node,
+				severity: 'warn',
+				href: `/history?drift=${d.service}`
+			})
+		),
+		...services
+			.filter((s) => s.state === 'apply-failed')
+			.map(
+				(s): AttentionItem => ({
+					kind: 'failed',
+					subject: s.name,
+					text: null,
+					severity: 'error',
+					href: `/services/${s.name}`
+				})
+			),
+		...services.flatMap((s) =>
+			(s.attention ?? []).map(
+				(text): AttentionItem => ({
+					kind: 'backup',
+					subject: s.name,
+					text,
+					severity: 'warn',
+					href: `/services/${s.name}`
+				})
+			)
+		),
+		...Object.entries(nodeIssues)
+			.sort(([a], [b]) => a.localeCompare(b))
+			.flatMap(([node, issues]) =>
+				issues.map(
+					(i): AttentionItem => ({
+						kind: 'node',
+						subject: node,
+						text: i.message,
+						severity: severity(i.severity),
+						href: `/nodes/${node}`
+					})
+				)
+			)
+	];
+}

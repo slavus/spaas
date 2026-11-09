@@ -84,6 +84,9 @@ class BackupResourceTest {
                 .then().statusCode(200);
     }
 
+    static final String SFTP_HOST_KEY =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
     @Test
     void invalidTargetIs422AndNothingCommitted() {
         String head = git.head();
@@ -93,15 +96,19 @@ class BackupResourceTest {
                 .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
         api().body(Map.of("url", "")).put("/api/backup/target")
                 .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
-        // SFTP treba SSH ključ i known_hosts noda, kojih u spaas/node još nema (plan 4)
-        for (String url : new String[] {"sftp:u123@u123.your-storagebox.de:/spaas", "sftp:u123:pw@host:/spaas"}) {
-            api().body(Map.of("url", url)).put("/api/backup/target")
-                    .then().statusCode(422)
-                    .body("violations[0].code", equalTo("BACKUP_TARGET_UNSUPPORTED"))
-                    .body("violations[0].message", equalTo("SFTP još nije podržan; koristi S3 ili rest-server"));
-        }
+        // SFTP bez potvrđenog host ključa (nema auto-prihvaćanja), lozinka u adresi se odbija i za SFTP
+        api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas")).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_HOST_KEY_MISSING"));
         api().body(Map.of("type", "sftp", "url", "sftp:u@h:/x")).put("/api/backup/target")
-                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_UNSUPPORTED"));
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_HOST_KEY_MISSING"));
+        api().body(Map.of("url", "sftp:u123:pw@host:/spaas")).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_CREDENTIALS_IN_URL"));
+        api().body(Map.of("url", "sftp:-oProxyCommand=x@host:/spaas", "sftpHostKey",
+                        SFTP_HOST_KEY)).put("/api/backup/target")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
+        // proba odbija adresu koja nije SFTP prije ikakvog povezivanja
+        api().body(Map.of("url", S3)).post("/api/backup/target/probe")
+                .then().statusCode(422).body("violations[0].code", equalTo("BACKUP_TARGET_INVALID"));
         for (String url : new String[] {"rest:https://user:pw@backup.example.hr/",
                 "s3:https://AKIA:secret@host/bucket"}) {
             api().body(Map.of("url", url)).put("/api/backup/target")
@@ -113,6 +120,17 @@ class BackupResourceTest {
         api().body(Map.of("url", "rest:https://user@backup.example.hr/")).put("/api/backup/target")
                 .then().statusCode(200);
         assertNotEquals(head, git.head());
+        // SFTP s potvrđenim host ključem (bez komentara u gitu)
+        try {
+            api().body(Map.of("url", "sftp:u123@u123.your-storagebox.de:/spaas", "sftpHostKey",
+                    SFTP_HOST_KEY + " gh")).put("/api/backup/target").then().statusCode(200);
+            api().get("/api/backup/target").then().statusCode(200).body("type", equalTo("sftp"))
+                    .body("sftpHostKey", equalTo(SFTP_HOST_KEY));
+        } finally {
+            // drugi testovi dijele repo: cilj ostaje rest (SFTP traži ključ backupa na svakom nodeu), i kad
+            // provjera iznad pukne
+            api().body(Map.of("url", "rest:https://user@backup.example.hr/")).put("/api/backup/target");
+        }
     }
 
     @Test
@@ -146,6 +164,11 @@ class BackupResourceTest {
             assertFalse(raw.contains(nodeSecret) || raw.contains(adminSecret) || raw.contains("AKIAEXAMPLE"), path);
         }
         assertEquals("backup: administratorske vjerodajnice", git.log(1, null).get(0).message());
+        // svi nodeovi jednim zahtjevom (popis za GUI), opet samo imena ključeva
+        String all = api().get("/api/backup/node-credentials").then().statusCode(200)
+                .body("edge", containsInAnyOrder("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"))
+                .extract().asString();
+        assertFalse(all.contains(nodeSecret) || all.contains("AKIAEXAMPLE"), all);
         // admin vjerodajnice nisu zapisane u datoteku noda
         assertTrue(git.read("secrets/backup/admin.age").isEmpty());
     }

@@ -14,7 +14,8 @@
 		keys: string[];
 		/** ključevi koje cilj očekuje (npr. AWS_ACCESS_KEY_ID za S3) */
 		suggested: string[];
-		onsave: (env: Record<string, string>) => Promise<string[]>;
+		/** spremljeni ključevi i, ako ga je kontroler pokrenuo, posao instalacije na nodeu */
+		onsave: (env: Record<string, string>) => Promise<{ keys: string[]; jobId?: string }>;
 	}
 
 	let { label, keys, suggested, onsave }: Props = $props();
@@ -33,6 +34,7 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let done = $state(false);
+	let jobId = $state<string | null>(null);
 
 	function blankRows(names: string[]): Row[] {
 		const all = [...names, ...suggested.filter((s) => !names.includes(s))];
@@ -55,7 +57,9 @@
 		const env = Object.fromEntries(filled.map((r) => [r.key.trim(), r.value]));
 		busy = true;
 		try {
-			saved = await onsave(env);
+			const r = await onsave(env);
+			saved = r.keys;
+			jobId = r.jobId ?? null;
 			done = true;
 			rows = blankRows(saved);
 		} catch (e) {
@@ -96,7 +100,10 @@
 		<button type="button" class="u add" onclick={() => rows.push({ key: '', value: '', custom: true })}
 			>{t('postavke.dodajKljuc')}</button
 		>
-		{#if done}<span class="ok-t small" role="status">{t('postavke.vjerodajniceSpremljene')}</span>{/if}
+		{#if done}<span class="ok-t small" role="status"
+				>{t('postavke.vjerodajniceSpremljene')}{#if jobId}
+					· <a class="u" href="/jobs/{jobId}">{t('posao.otvori')}</a>{/if}</span
+			>{/if}
 	</div>
 	{#if error}<div class="note bad" role="alert">{error}</div>{/if}
 </div>

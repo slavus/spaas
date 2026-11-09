@@ -9,7 +9,9 @@ import java.util.List;
  *   <li>{@code scope}: {@code all}, {@code db} ili {@code files};</li>
  *   <li>{@code target}: {@code inplace} (preko postojećeg) ili {@code copy} (novi servis {@code targetService} =
  *       {@code <service>-restore} na nodeu {@code node}, bez domene);</li>
- *   <li>{@code repository}: restic repozitorij iz kojeg se snimka dohvaća jer je nema lokalno, ili null;</li>
+ *   <li>{@code node}: node na kojem se vraća (cilj); {@code serviceNode}: node servisa (za inplace isti);</li>
+ *   <li>{@code repository}: restic repozitorij iz kojeg se snimka dohvaća jer je nema lokalno (ili je kopija na
+ *       drugom nodeu), ili null;</li>
  *   <li>{@code steps} i {@code warnings}: za GUI (prije potvrde).</li>
  * </ul>
  */
@@ -19,6 +21,7 @@ public record RestorePlan(
         String scope,
         String target,
         String node,
+        String serviceNode,
         String targetService,
         String repository,
         List<String> steps,
@@ -39,6 +42,11 @@ public record RestorePlan(
 
     public boolean inplace() {
         return INPLACE.equals(target);
+    }
+
+    /** Kopija na nodeu koji nije node servisa: snimka uvijek iz restica, s privremenim vjerodajnicama. */
+    public boolean crossNode() {
+        return !node.equals(serviceNode);
     }
 
     public boolean includesDb() {

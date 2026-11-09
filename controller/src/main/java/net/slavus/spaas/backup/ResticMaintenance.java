@@ -53,6 +53,10 @@ import org.jboss.logging.Logger;
  * idu samo u privremene datoteke (0600) u privatnom direktoriju ({@code mktemp -d} pod {@code umask 077}, po
  * mogućnosti u RAM-u {@code /dev/shm}) koji se briše u {@code finally}; nikad u naredbu, tablicu ni log. Rezultati
  * su u {@code restic_maintenance}, a zadnji neuspjeh po vrsti je upozorenje servisa.
+ *
+ * <p>SFTP cilj nema razdvojena prava admina i noda: održavanje ide SSH ključem backupa edge noda
+ * ({@link SftpTarget}), bez administratorskih vjerodajnica. Zato SFTP ne štiti od ransomwarea (provaljeni node može
+ * brisati); za to treba rest-server {@code --append-only} ili S3 s object lockom (upozorenje u GUI-ju).
  */
 @ApplicationScoped
 public class ResticMaintenance {
@@ -75,11 +79,7 @@ public class ResticMaintenance {
     static final int MAX_ATTENTION = 200;
     static final String NO_ADMIN = "administratorske vjerodajnice backupa nisu postavljene";
 
-    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     private static final Logger LOG = Logger.getLogger(ResticMaintenance.class);
-    private static final Pattern TMP_NAME = Pattern.compile("^spaas-restic\\.[a-z0-9]+$");
-    /** Mogući roditelji privremenog direktorija, redom (RAM pa disk). */
-    private static final List<String> TMP_PARENTS = List.of("/dev/shm", "/tmp");
     /**
      * restic < 0.17 nema poseban izlazni kod za nepostojeći repozitorij, a savjet „Is there a repository…“ ispiše
      * uz svaku grešku otvaranja configa (i uz 403), pa treba i oznaka nepostojanja i izostanak oznake pristupa.
@@ -161,7 +161,7 @@ public class ResticMaintenance {
                 }
                 return result;
             }
-            if (in.adminCreds() == null) {
+            if (in.adminCreds() == null && !in.sftp()) {
                 failRemaining(kind, job, in, result, NO_ADMIN);
                 return result;
             }
@@ -174,9 +174,10 @@ public class ResticMaintenance {
 
     // ---- ulazi iz gita ----
 
-    private record Svc(String name, String repo, byte[] passwordCipher, ServiceSpec.Keep keep) {}
+    record Svc(String name, String repo, byte[] passwordCipher, ServiceSpec.Keep keep) {}
 
-    private record Inputs(String edgeNode, byte[] adminCreds, List<Svc> services) {}
+    /** {@code sftp}: cilj nema administratorske vjerodajnice (vrijedi ključ edge noda). */
+    private record Inputs(String edgeNode, byte[] adminCreds, boolean sftp, List<Svc> services) {}
 
     /** Snimka gita pod RepoLockom (bez dohvata); null bez cilja backupa. */
     private Inputs inputs() {
@@ -195,7 +196,7 @@ public class ResticMaintenance {
                     new Svc(s.name(), base + s.name(), cipher, keep(s, target.defaults()))));
         }
         return new Inputs(state.cluster().edgeNode(), git.read(RepoPaths.backupAdmin()).orElse(null),
-                List.copyOf(services));
+                SftpTarget.isSftp(target.url()), List.copyOf(services));
     }
 
     /** Pravila čuvanja servisa (app.yml {@code backup.keep}); polje koje nije veće od 0 uzima se iz cilja. */
@@ -215,13 +216,13 @@ public class ResticMaintenance {
         byte[] envFile;
         String name = tempNames.get();
         try {
-            if (name == null || !TMP_NAME.matcher(name).matches()) {
-                throw new IllegalStateException("Neispravno ime privremenog direktorija: " + name);
-            }
+            NodeTempDir.validate(name);
             if (in.edgeNode() == null || in.edgeNode().isBlank()) {
                 throw new IllegalStateException("edge node nije postavljen u cluster.yml");
             }
-            EnvFile admin = EnvFile.parse(crypto.decrypt(in.adminCreds(), identity.get()));
+            // SFTP nema razdvojena prava: bez vjerodajnica, restic koristi ključ edge noda
+            EnvFile admin = in.adminCreds() == null ? new EnvFile(List.of())
+                    : EnvFile.parse(crypto.decrypt(in.adminCreds(), identity.get()));
             adminValues = admin.entries().stream().map(EnvEntry::value).toList();
             envFile = dockerEnvFile(admin);
         } catch (RuntimeException e) {
@@ -230,7 +231,7 @@ public class ResticMaintenance {
         }
         try (NodeExecutor ex = executors.forNode(in.edgeNode())) {
             try {
-                String dir = tempDir(ex, name);
+                String dir = NodeTempDir.create(ex, name, "edge nodeu");
                 ex.write(dir + "/env", envFile, "600");
                 for (Svc svc : in.services()) {
                     runService(kind, job, ex, dir, svc, adminValues, result);
@@ -239,7 +240,7 @@ public class ResticMaintenance {
                 failRemaining(kind, job, in, result, redact(message(e), adminValues));
             } finally {
                 // ime je poznato unaprijed, pa se briše i kad stvaranje nije uspjelo ili je izlaz bio neočekivan
-                removeTempDir(ex, name);
+                NodeTempDir.remove(ex, name, "edge nodeu");
             }
         } catch (RuntimeException e) {
             failRemaining(kind, job, in, result, redact(message(e), adminValues));
@@ -292,7 +293,10 @@ public class ResticMaintenance {
         }
     }
 
-    /** Naredba bez ijedne tajne: vjerodajnice iz {@code --env-file}, lozinka iz montirane datoteke. */
+    /**
+     * Naredba bez ijedne tajne: vjerodajnice iz {@code --env-file}, lozinka iz montirane datoteke; za SFTP ključ
+     * edge noda i known_hosts montirani samo za čitanje i isti {@code sftp.command} kao na nodeovima.
+     */
     static String command(Kind kind, String dir, Svc svc) {
         String restic = switch (kind) {
             case CHECK -> "check --read-data-subset=5%";
@@ -301,37 +305,9 @@ public class ResticMaintenance {
                     + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + " --prune";
         };
         return "docker run --rm --pull never --env-file " + quote(dir + "/env") + " -v " + quote(dir + "/pass:/p:ro")
-                + " -e RESTIC_PASSWORD_FILE=/p " + SpaasImages.NODE + " restic -r " + quote(svc.repo())
+                + " -e RESTIC_PASSWORD_FILE=/p" + RestoreSteps.sshMount(svc.repo()) + " " + SpaasImages.NODE
+                + " restic" + SftpTarget.resticOption(svc.repo()) + " -r " + quote(svc.repo())
                 + " --retry-lock " + RETRY_LOCK + " " + restic;
-    }
-
-    /**
-     * Privatni direktorij (0700) zadanog imena na edge nodeu, po mogućnosti u RAM-u ({@code /dev/shm}). Ime je
-     * nasumično s kontrolera, pa {@code mkdir} (bez {@code -p}) ne može preuzeti postojeći direktorij.
-     */
-    private static String tempDir(NodeExecutor ex, String name) {
-        ExecResult r = ex.exec("umask 077 && for b in " + String.join(" ", TMP_PARENTS) + "; do"
-                + " if mkdir -m 700 \"$b\"/" + name + " 2>/dev/null; then echo \"$b\"/" + name + "; exit 0; fi;"
-                + " done; exit 1", SHORT_TIMEOUT);
-        String dir = r.stdout().strip();
-        if (!r.ok() || TMP_PARENTS.stream().noneMatch(p -> dir.equals(p + "/" + name))) {
-            throw new IllegalStateException("Privremeni direktorij na edge nodeu nije napravljen"
-                    + (r.stderr().isBlank() ? "" : ": " + r.stderr().strip()));
-        }
-        return dir;
-    }
-
-    private static void removeTempDir(NodeExecutor ex, String name) {
-        String paths = String.join(" ", TMP_PARENTS.stream().map(p -> quote(p + "/" + name)).toList());
-        try {
-            ExecResult r = ex.exec("rm -rf -- " + paths, SHORT_TIMEOUT);
-            if (!r.ok()) {
-                LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", name,
-                        r.stderr().strip());
-            }
-        } catch (RuntimeException e) {
-            LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", name, e.getMessage());
-        }
     }
 
     /** {@code docker run --env-file} uzima vrijednost doslovno (bez navodnika), pa se ne koristi EnvFile.serialize. */
@@ -472,9 +448,7 @@ public class ResticMaintenance {
     }
 
     static String randomTempName() {
-        byte[] b = new byte[16];
-        RANDOM.nextBytes(b);
-        return "spaas-restic." + java.util.HexFormat.of().formatHex(b);
+        return NodeTempDir.randomName("restic");
     }
 
     private static String message(RuntimeException e) {

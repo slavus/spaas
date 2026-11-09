@@ -56,6 +56,10 @@ class ComposeValidatorTest {
                 external: true
             """;
 
+    /** Kao {@link #VALID}, ali za ne-edge node: bez mreže edge (ta mreža na takvom nodeu ne postoji). */
+    static final String REMOTE_VALID = VALID.replace("networks: [internal, edge]", "networks: [internal]")
+            .replace("  edge:\n    external: true\n", "");
+
     static List<Violation> check(String yaml, ServiceSpec spec, NodeConfig node) {
         return ComposeValidator.validate(
                 ComposeFile.parse(yaml.getBytes(StandardCharsets.UTF_8)), spec, CLUSTER, node);
@@ -213,17 +217,19 @@ class ComposeValidatorTest {
 
     @Test
     void wireguardPortOnWgIpAllowedOnlyForExposedOnRemoteNode() {
-        String exposedPort = VALID.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        String exposedPort = REMOTE_VALID.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
         ServiceSpec s = spec("n8n.example.com", 18001);
 
         assertTrue(check(exposedPort, s, REMOTE).isEmpty());
-        // na edge nodeu iznimka ne vrijedi
-        assertEquals(List.of("PUBLIC_PORT"), check(exposedPort, s, EDGE).stream().map(Violation::code).toList());
+        // na edge nodeu iznimka ne vrijedi (i izloženi kontejner s domenom mora biti na mreži edge)
+        assertEquals(List.of("PUBLIC_PORT", "EXPOSED_NOT_ON_EDGE"),
+                check(exposedPort, s, EDGE).stream().map(Violation::code).toList());
         // krivi zapis
-        assertEquals(List.of("PUBLIC_PORT"), check(exposedPort.replace("10.10.0.2:18001:5678", "0.0.0.0:18001:5678"), s, REMOTE).stream()
-                .map(Violation::code).toList());
+        assertEquals(List.of("PUBLIC_PORT", "EXPOSED_NOT_PUBLISHED_ON_WG"),
+                check(exposedPort.replace("10.10.0.2:18001:5678", "0.0.0.0:18001:5678"), s, REMOTE).stream()
+                        .map(Violation::code).toList());
         // neizloženi kontejner nikad ne smije imati port
-        String dbPort = VALID.replace("  db:\n", "  db:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        String dbPort = exposedPort.replace("  db:\n", "  db:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
         assertEquals(List.of("PUBLIC_PORT"), check(dbPort, s, REMOTE).stream().map(Violation::code).toList());
     }
 
@@ -269,5 +275,35 @@ class ComposeValidatorTest {
         assertEquals(List.of("EDGE_NOT_EXTERNAL"), codes(VALID.replace("  edge:\n    external: true\n", "  edge: {}\n")));
         assertEquals(List.of("EDGE_NOT_EXTERNAL"),
                 codes(VALID.replace("  edge:\n    external: true\n", "  edge:\n    driver: bridge\n")));
+    }
+
+    @Test
+    void remoteNodeWithDomainMustPublishOnWgIpInsteadOfEdgeNetwork() {
+        ServiceSpec s = spec("n8n.example.com", 18001);
+        String published = REMOTE_VALID.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+
+        assertEquals(List.of(), check(published, s, REMOTE));
+        // bez objave Caddy na edgeu nema kamo
+        assertEquals(List.of("EXPOSED_NOT_PUBLISHED_ON_WG"),
+                check(REMOTE_VALID, s, REMOTE).stream().map(Violation::code).toList());
+        // mreža edge ne postoji na ne-edge nodeu
+        assertEquals(List.of("EDGE_NETWORK_ON_REMOTE_NODE"),
+                check(published.replace("networks: [internal]\n    labels:\n      spaas.backup: files",
+                        "networks: [internal, edge]\n    labels:\n      spaas.backup: files")
+                        + "  edge:\n    external: true\n", s, REMOTE).stream().map(Violation::code).toList());
+    }
+
+    @Test
+    void remoteNodeWithoutDomainNeedsNoPublish() {
+        ServiceSpec s = spec(null, null);
+        assertEquals(List.of(), check(REMOTE_VALID, s, REMOTE));
+    }
+
+    @Test
+    void swarmRemoteNodeKeepsEdgeNetwork() {
+        ClusterConfig swarm = new ClusterConfig("c", "example.com", "a@example.com", "cloudflare", null,
+                ClusterConfig.Network.SWARM, "edge1", null, false, null, null, 0);
+        assertEquals(List.of(), ComposeValidator.validate(ComposeFile.parse(VALID.getBytes(StandardCharsets.UTF_8)),
+                spec("n8n.example.com", null), swarm, REMOTE));
     }
 }

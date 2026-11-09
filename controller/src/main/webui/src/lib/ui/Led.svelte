@@ -18,6 +18,8 @@
 		border-radius: 2px;
 		background: #bfc6cd;
 		vertical-align: 0;
+		/* globalni .err (poruka greške) ima margin-top; LED stanja err ne smije skočiti */
+		margin: 0;
 	}
 
 	.led.ok {

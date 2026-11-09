@@ -31,6 +31,20 @@ public final class RecordingExecutor implements NodeExecutor {
     private final List<Event> events = new ArrayList<>();
     private final List<Rule> rules = new ArrayList<>();
     private final Map<String, byte[]> files = new HashMap<>();
+    private final List<String> reads = new ArrayList<>();
+    private final List<String> unknown = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile boolean strict;
+
+    /** Strogi način: naredba bez pravila vraća izlaz 127 i bilježi se u {@link #unknown()}. */
+    public RecordingExecutor strict() {
+        strict = true;
+        return this;
+    }
+
+    /** Naredbe bez pravila u strogom načinu. */
+    public List<String> unknown() {
+        return List.copyOf(unknown);
+    }
 
     /** Naredbe koje sadrže {@code substring} vraćaju {@code result}. */
     public RecordingExecutor when(String substring, ExecResult result) {
@@ -67,6 +81,11 @@ public final class RecordingExecutor implements NodeExecutor {
         return events.stream().filter(e -> !e.isWrite()).map(Event::command).toList();
     }
 
+    /** Putanje svih {@link #read} poziva, redom. */
+    public List<String> reads() {
+        return reads;
+    }
+
     public List<Event> writes() {
         return events.stream().filter(Event::isWrite).toList();
     }
@@ -84,6 +103,10 @@ public final class RecordingExecutor implements NodeExecutor {
                 return r.result().get();
             }
         }
+        if (strict) {
+            unknown.add(command);
+            return new ExecResult(127, "", "naredba bez pravila u testu: " + command);
+        }
         return new ExecResult(0, "", "");
     }
 
@@ -95,6 +118,7 @@ public final class RecordingExecutor implements NodeExecutor {
 
     @Override
     public Optional<byte[]> read(String path) {
+        reads.add(path);
         return Optional.ofNullable(files.get(path));
     }
 
