@@ -28,6 +28,8 @@ import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
+import net.slavus.spaas.adopt.HardeningStore;
+import net.slavus.spaas.adopt.NodeHardening;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
@@ -55,11 +57,16 @@ import org.jboss.logging.Logger;
  *   <li>preuzeti server bez skripte u gitu: skripta se iscrtava samo za provjeru
  *       ({@code allowAdopted}; vatrozid odgođen, pa bez koraka firewall) i uploada u {@value #CHECK_SCRIPT}, ne na
  *       mjesto skripte pripreme, da se ne može slučajno pokrenuti cijela</li>
- *   <li>izlaz 0: u skladu; izlaz {@value BootstrapRenderer#CHECK_DIFF_EXIT}: JSON stavke razlika. Stavka koraka
- *       {@code bootstrap} (sažetak skripte) i preskočene stavke ne znače odstupanje: stanje noda je u skladu, samo
- *       cijela nova skripta još nije pokrenuta (npr. nakon promjene ključeva klastera koje je kontroler već upisao)</li>
- *   <li>nedostupan node ili greška skripte: {@code in_sync} NULL s razlogom, nikad "u skladu"</li>
+ *   <li>izlaz 0: u skladu; izlaz {@value BootstrapRenderer#CHECK_DIFF_EXIT}: JSON stavke razlika. Stanje
+ *       ({@link Status#state()}): {@value #DRIFT} ako postoji stvarna razlika; {@value #SCRIPT_PENDING} ako se
+ *       razlikuje samo sažetak skripte (stavka koraka {@code bootstrap}: stanje noda je u skladu, ali cijela skripta iz
+ *       gita još nije pokrenuta, npr. nakon promjene ključeva klastera koje je kontroler već upisao); inače
+ *       {@value #IN_SYNC}. Preskočene stavke (kontejner) i stavke koraka koje je preuzeti server u postupnom
+ *       ojačavanju izričito preskočio ({@link HardeningStore}; {@code accepted}) nisu odstupanje</li>
+ *   <li>nedostupan node ili greška skripte: stanje {@value #UNKNOWN}, {@code in_sync} NULL s razlogom, nikad "u
+ *       skladu"</li>
  * </ul>
+ * Skripta samo za provjeru ({@value #CHECK_SCRIPT}) se nakon provjere briše.
  * Provjera i ponovna primjena drže zajedničku bravu noda ({@link NodeOps}); zakazana provjera preskače node na kojem
  * radi druga operacija (pokušava opet u sljedećem terminu).
  *
@@ -76,21 +83,56 @@ public class ProfileDriftService {
     public static final String CHECK_SCRIPT = "/etc/spaas/bootstrap-check.sh";
     public static final String SHA_FILE = "/etc/spaas/bootstrap.sha256";
     static final String STEP_SUMMARY = "bootstrap";
+    public static final String IN_SYNC = "in-sync";
+    public static final String DRIFT = "drift";
+    public static final String SCRIPT_PENDING = "script-pending";
+    public static final String UNKNOWN = "unknown";
+    /** Korak postupnog ojačavanja ({@link NodeHardening.Step}) → korak skripte koji preskakanje isključuje. */
+    private static final Map<String, String> HARDENING_STEPS = Map.of("keys", "keys", "fail2ban", "fail2ban",
+            "password-off", "sshd", "firewall-deny", "firewall");
     private static final Duration CHECK_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration SHORT = Duration.ofSeconds(60);
     private static final Duration FULL_RUN = Duration.ofMinutes(60);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Logger LOG = Logger.getLogger(ProfileDriftService.class);
 
-    /** Stavka razlike iz {@code --check}. */
+    /**
+     * Stavka razlike iz {@code --check}. {@code accepted}: korak koji je preuzeti server u postupnom ojačavanju
+     * izričito preskočio (nije odstupanje).
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Item(String step, String item, String want, String have, boolean skipped) {}
+    public record Item(String step, String item, String want, String have, boolean skipped, boolean accepted) {
+
+        Item accept() {
+            return new Item(step, item, want, have, skipped, true);
+        }
+
+        /** Stvarna razlika (ne sažetak skripte, ne preskočena ni prihvaćena). */
+        boolean drift() {
+            return !skipped && !accepted && !STEP_SUMMARY.equals(step);
+        }
+    }
 
     /**
-     * Zadnja provjera: {@code inSync} true/false, ili null kad provjere još nije bilo ili nije uspjela
-     * ({@code error}, npr. "nedostupan: ..."). {@code items}: razlike iz zadnje uspjele provjere.
+     * Zadnja provjera. {@code state}: {@value #IN_SYNC}, {@value #DRIFT}, {@value #SCRIPT_PENDING} ili
+     * {@value #UNKNOWN} (provjere još nije bilo ili nije uspjela: {@code error}, npr. "nedostupan: ..."). {@code inSync}
+     * je true samo za {@value #IN_SYNC}, null za {@value #UNKNOWN}. {@code scriptPending}: cijela skripta iz gita još
+     * nije primijenjena. {@code items}: razlike iz zadnje uspjele provjere.
      */
-    public record Status(Boolean inSync, String checkedAt, List<Item> items, String error) {}
+    public record Status(String state, Boolean inSync, boolean scriptPending, String checkedAt, List<Item> items,
+            String error) {
+
+        static Status of(List<Item> items, String checkedAt) {
+            boolean drift = items.stream().anyMatch(Item::drift);
+            boolean pending = items.stream().anyMatch(i -> STEP_SUMMARY.equals(i.step()));
+            String state = drift ? DRIFT : pending ? SCRIPT_PENDING : IN_SYNC;
+            return new Status(state, IN_SYNC.equals(state), pending, checkedAt, items, null);
+        }
+
+        static Status unknown(String checkedAt, List<Item> items, String error) {
+            return new Status(UNKNOWN, null, false, checkedAt, items, error);
+        }
+    }
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -100,6 +142,7 @@ public class ProfileDriftService {
     private final NodeOps ops;
     private final Supplier<String> controlKey;
     private final boolean enabled;
+    private final HardeningStore hardening;
 
     @Inject
     public ProfileDriftService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
@@ -125,6 +168,7 @@ public class ProfileDriftService {
         this.ops = ops;
         this.controlKey = controlKey;
         this.enabled = enabled;
+        this.hardening = new HardeningStore(ds);
     }
 
     @Scheduled(cron = "0 17 */6 * * ?", timeZone = "UTC", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -161,7 +205,7 @@ public class ProfileDriftService {
     }
 
     /** Provjera jednog noda i zapis rezultata; ne uzima bravu (pozivatelj je drži). Nikad ne baca zbog noda. */
-    public Status check(String node) {
+    Status check(String node) {
         return check(node, line -> { });
     }
 
@@ -171,10 +215,10 @@ public class ProfileDriftService {
         try {
             result = runCheck(name, log);
         } catch (NodeUnavailable e) {
-            result = new Status(null, now(), previous.items(), "nedostupan: " + e.getMessage());
+            result = Status.unknown(now(), previous.items(), "nedostupan: " + e.getMessage());
         } catch (RuntimeException e) {
             LOG.warnf("Provjera profila noda %s nije uspjela: %s", name, e.getMessage());
-            result = new Status(null, now(), previous.items(), "provjera nije uspjela: " + message(e));
+            result = Status.unknown(now(), previous.items(), "provjera nije uspjela: " + message(e));
         }
         store(name, result);
         return result;
@@ -223,14 +267,34 @@ public class ProfileDriftService {
                 path = CHECK_SCRIPT;
                 upload(ex, path, script);
             }
-            ExecResult r = ex.exec("bash " + path + " --check", CHECK_TIMEOUT);
+            ExecResult r;
+            try {
+                r = ex.exec("bash " + path + " --check", CHECK_TIMEOUT);
+            } finally {
+                if (CHECK_SCRIPT.equals(path)) {
+                    ExecResult rm = ex.exec("rm -f " + CHECK_SCRIPT, SHORT);
+                    if (!rm.ok()) LOG.warnf("%s na %s nije obrisan: %s", CHECK_SCRIPT, name, rm.stderr().strip());
+                }
+            }
             if (r.exitCode() != 0 && r.exitCode() != BootstrapRenderer.CHECK_DIFF_EXIT) {
                 throw new IllegalStateException("skripta je vratila " + r.exitCode() + ": " + SshdHardening.tail(r));
             }
             List<Item> items = parse(r.stdout());
-            boolean inSync = items.stream().allMatch(i -> i.skipped() || STEP_SUMMARY.equals(i.step()));
-            return new Status(inSync, now(), items, null);
+            if (!src.node().provisionedBySpaas()) items = acceptSkipped(name, items);
+            return Status.of(items, now());
         }
+    }
+
+    /** Stavke koraka koje je preuzeti server u postupnom ojačavanju izričito preskočio su prihvaćene. */
+    private List<Item> acceptSkipped(String node, List<Item> items) {
+        java.util.Set<String> skipped = new java.util.HashSet<>();
+        hardening.all(node).forEach((step, row) -> {
+            if (NodeHardening.SKIPPED.equals(row.state()) && HARDENING_STEPS.containsKey(step)) {
+                skipped.add(HARDENING_STEPS.get(step));
+            }
+        });
+        if (skipped.isEmpty()) return items;
+        return items.stream().map(i -> skipped.contains(i.step()) ? i.accept() : i).toList();
     }
 
     private static void upload(NodeExecutor ex, String path, byte[] script) {
@@ -303,7 +367,7 @@ public class ProfileDriftService {
     private void checkStep(Job job, String name) {
         JobStep step = job.step("Provjera profila: " + name);
         Status s = check(name, job::log);
-        if (s.inSync() == null) {
+        if (UNKNOWN.equals(s.state())) {
             step.fail(s.error());
         } else {
             s.items().forEach(i -> job.log(name + ": " + i.step() + " " + i.item() + ": " + i.have() + " → "
@@ -313,11 +377,11 @@ public class ProfileDriftService {
     }
 
     private static String summary(Status s) {
-        long diffs = s.items().stream().filter(i -> !i.skipped() && !STEP_SUMMARY.equals(i.step())).count();
-        if (Boolean.TRUE.equals(s.inSync())) {
-            return "u skladu s profilom" + (s.items().isEmpty() ? "" : " (cijela skripta iz gita još nije pokrenuta)");
-        }
-        return "odstupa od profila: " + diffs + " razlika";
+        return switch (s.state()) {
+            case DRIFT -> "odstupa od profila: " + s.items().stream().filter(Item::drift).count() + " razlika";
+            case SCRIPT_PENDING -> "stanje je u skladu s profilom, ali skripta iz gita još nije primijenjena";
+            default -> "u skladu s profilom";
+        };
     }
 
     /**
@@ -397,6 +461,17 @@ public class ProfileDriftService {
             full.fail(message(e));
             return;
         }
+        // skripta mijenja ključeve, vatrozid i fail2ban: kontroler se mora moći ponovno prijaviti
+        JobStep session = job.step("Nova SSH sesija nakon skripte");
+        try (NodeExecutor fresh = executors.forNode(name)) {
+            ExecResult t = fresh.exec("true", SHORT);
+            if (!t.ok()) throw new IllegalStateException("naredba u novoj sesiji vratila je " + t.exitCode());
+            session.ok("nova SSH sesija radi");
+        } catch (RuntimeException e) {
+            session.fail("nova SSH sesija nakon cijele skripte nije uspjela: " + message(e)
+                    + "; provjeri pristup nodeu (postojeće sesije i konzola)");
+            return;
+        }
         checkStep(job, name);
     }
 
@@ -404,43 +479,44 @@ public class ProfileDriftService {
 
     public Status status(String node) {
         try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT checked_at, in_sync, items_json, error "
+                PreparedStatement ps = c.prepareStatement("SELECT checked_at, state, items_json, error "
                         + "FROM node_profile_drift WHERE node = ?")) {
             ps.setString(1, node);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) return new Status(null, null, List.of(), null);
-                int sync = rs.getInt(2);
-                Boolean inSync = rs.wasNull() ? null : sync == 1;
+                if (!rs.next()) return Status.unknown(null, List.of(), null);
                 List<Item> items = JSON.readValue(rs.getString(3), new TypeReference<List<Item>>() {});
-                return new Status(inSync, rs.getString(1), items, rs.getString(4));
+                return UNKNOWN.equals(rs.getString(2)) ? Status.unknown(rs.getString(1), items, rs.getString(4))
+                        : Status.of(items, rs.getString(1));
             }
         } catch (SQLException | JsonProcessingException e) {
             throw new IllegalStateException("Čitanje stanja profila noda " + node + " nije uspjelo", e);
         }
     }
 
-    /** Pažnja: node odstupa od profila, ili zadnja provjera nije uspjela (npr. nedostupan). */
+    /**
+     * Pažnja: node odstupa od profila (warn), zadnja provjera nije uspjela (warn, npr. nedostupan) ili skripta iz gita
+     * još nije primijenjena (info).
+     */
     public List<NodeAttention.Issue> attention(String node) {
         Status s = status(node);
         if (s.checkedAt() == null) return List.of();
-        if (s.inSync() == null) {
-            return List.of(new NodeAttention.Issue("profile-check-failed", "warn",
+        return switch (s.state()) {
+            case UNKNOWN -> List.of(new NodeAttention.Issue("profile-check-failed", "warn",
                     "provjera profila nije uspjela: " + s.error()));
-        }
-        if (!s.inSync()) {
-            return List.of(new NodeAttention.Issue("profile-drift", "warn", "node " + summary(s)));
-        }
-        return List.of();
+            case DRIFT -> List.of(new NodeAttention.Issue("profile-drift", "warn", "node " + summary(s)));
+            case SCRIPT_PENDING -> List.of(new NodeAttention.Issue("script-pending", "info",
+                    "skripta iz gita još nije primijenjena (stanje noda je u skladu s profilom)"));
+            default -> List.of();
+        };
     }
 
     private void store(String node, Status s) {
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("INSERT OR REPLACE INTO node_profile_drift(node, checked_at, "
-                        + "in_sync, items_json, error) VALUES (?,?,?,?,?)")) {
+                        + "state, items_json, error) VALUES (?,?,?,?,?)")) {
             ps.setString(1, node);
             ps.setString(2, s.checkedAt());
-            if (s.inSync() == null) ps.setNull(3, java.sql.Types.INTEGER);
-            else ps.setInt(3, s.inSync() ? 1 : 0);
+            ps.setString(3, s.state());
             ps.setString(4, JSON.writeValueAsString(s.items()));
             ps.setString(5, s.error());
             ps.executeUpdate();

@@ -1,15 +1,17 @@
 package net.slavus.spaas.adopt;
 
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 import net.slavus.spaas.provision.BootstrapRenderer;
+import net.slavus.spaas.provision.ClusterKeys;
 
 /**
- * Blok spaas u {@code /root/.ssh/authorized_keys} preuzetog servera, u istom obliku kao korak KEYS skripte
- * ({@link BootstrapRenderer#authorizedKeysBlock}). Tuđe linije se nikad ne brišu: ni pri dodavanju ni pri povratku.
+ * Blok spaas u {@code /root/.ssh/authorized_keys}, u istom obliku kao korak KEYS skripte
+ * ({@link BootstrapRenderer#authorizedKeysBlock}). Retci izvan bloka se nikad ne brišu: ni pri dodavanju ni pri
+ * povratku. {@link #merge} je za prvo preuzimanje servera (nepoznati retci starog bloka premještaju se van, osim
+ * opozvanih ključeva), a {@link #replace} za održavanje ključeva klastera (blok je spaasov i zamjenjuje se cijeli, kao
+ * {@code ak_merge} skripte).
  */
 public final class AuthorizedKeysBlock {
 
@@ -25,16 +27,14 @@ public final class AuthorizedKeysBlock {
      * {@code keys} premještaju se odmah ispred bloka. Neispravan blok (nezatvoren, ponovljen, obrnut) baca iznimku.
      */
     public static Merge merge(String current, List<String> keys) {
-        return merge(current, keys, List.of());
+        return merge(current, keys, Set.of());
     }
 
     /**
-     * Kao {@link #merge(String, List)}, ali retci starog bloka koji su ključevi iz {@code dropped} (uklonjeni ili
-     * zamijenjeni ključevi klastera; uspoređuje se tip i ključ, bez komentara) se brišu umjesto da se premjeste. Retci
-     * izvan bloka se nikad ne diraju, ni kad su jednaki uklonjenom ključu.
+     * Kao {@link #merge(String, List)}, ali retci starog bloka koji su opozvani ključevi ({@code revoked}: otisci
+     * {@link ClusterKeys#fingerprint}) se brišu umjesto da se premjeste.
      */
-    public static Merge merge(String current, List<String> keys, Collection<String> dropped) {
-        Set<String> gone = dropped.stream().map(AuthorizedKeysBlock::identity).collect(Collectors.toSet());
+    public static Merge merge(String current, List<String> keys, Set<String> revoked) {
         String block = BootstrapRenderer.authorizedKeysBlock(keys);
         if (current == null || current.isEmpty()) return new Merge(block, List.of());
         List<String> lines = current.lines().toList();
@@ -44,7 +44,8 @@ public final class AuthorizedKeysBlock {
         }
         List<String> kept = new ArrayList<>();
         for (String l : lines.subList(b[0] + 1, b[1])) {
-            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip()) && !gone.contains(identity(l))) {
+            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip())
+                    && !revoked.contains(ClusterKeys.fingerprintOrNull(l))) {
                 kept.add(l);
             }
         }
@@ -84,10 +85,25 @@ public final class AuthorizedKeysBlock {
         return s.toString();
     }
 
-    /** Tip i ključ retka, bez komentara. */
-    private static String identity(String line) {
-        String[] t = line.strip().split("\\s+");
-        return t.length < 2 ? line.strip() : t[0] + " " + t[1];
+    /** Blok spaas s ključevima {@code keys}. */
+    public static String block(List<String> keys) {
+        return BootstrapRenderer.authorizedKeysBlock(keys);
+    }
+
+    /**
+     * Blok spaas zamijenjen cijeli blokom s {@code keys} (retci u njemu koji nisu ključevi se brišu), a retci izvan bloka
+     * ostaju. Null ako datoteka nema bloka; neispravan blok baca iznimku.
+     */
+    public static String replace(String current, List<String> keys) {
+        if (current == null || current.isEmpty()) return null;
+        List<String> lines = current.lines().toList();
+        int[] b = bounds(lines);
+        if (b == null) return null;
+        StringBuilder s = new StringBuilder();
+        for (String l : lines.subList(0, b[0])) s.append(l).append('\n');
+        s.append(block(keys));
+        for (String l : lines.subList(b[1] + 1, lines.size())) s.append(l).append('\n');
+        return s.toString();
     }
 
     /** Retci početne i završne oznake; null bez bloka; neispravan blok baca iznimku. */

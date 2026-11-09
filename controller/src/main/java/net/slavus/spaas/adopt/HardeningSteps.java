@@ -176,7 +176,8 @@ final class HardeningSteps {
         List<String> keys = clusterKeys();
         String current = ex.read(AuthorizedKeysBlock.PATH).map(b -> new String(b, StandardCharsets.UTF_8))
                 .orElse(null);
-        AuthorizedKeysBlock.Merge m = AuthorizedKeysBlock.merge(current, keys);
+        // prvo preuzimanje: nepoznati retci starog bloka premještaju se van, opozvani ključevi se brišu
+        AuthorizedKeysBlock.Merge m = AuthorizedKeysBlock.merge(current, keys, ClusterKeys.revoked(git));
         if (m.content().equals(current)) {
             return new Outcome(null, "bez promjene: blok spaas već sadrži " + keys.size() + " ključ(a)", null);
         }

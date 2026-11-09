@@ -39,4 +39,23 @@ class AuthorizedKeysBlockTest {
         // bez bloka u trenutnoj datoteci: ništa
         assertEquals(A + "\n", AuthorizedKeysBlock.revert(A + "\n", A + "\n", List.of()));
     }
+
+    @Test
+    void revokedKeyInOldBlockIsDroppedNotMovedOut() {
+        // prvo preuzimanje: nepoznat redak bloka se premješta van, ali opozvani ključ se briše
+        String current = A + "\n# >>> spaas\n" + B + "\n" + ADMIN + " stari-komentar\n# <<< spaas\n";
+        var m = AuthorizedKeysBlock.merge(current, List.of(KEY), java.util.Set.of(
+                net.slavus.spaas.provision.ClusterKeys.fingerprint(ADMIN)));
+        assertEquals(A + "\n" + B + "\n" + AuthorizedKeysBlock.block(List.of(KEY)), m.content());
+        assertEquals(List.of(B), m.kept());
+    }
+
+    @Test
+    void replaceTreatsBlockAsSpaasOwned() {
+        String current = A + "\n# >>> spaas\n" + B + "\n" + ADMIN + "\n# <<< spaas\nC x\n";
+        assertEquals(A + "\n" + AuthorizedKeysBlock.block(List.of(KEY)) + "C x\n",
+                AuthorizedKeysBlock.replace(current, List.of(KEY)));
+        // bez bloka se ništa ne dira
+        assertEquals(null, AuthorizedKeysBlock.replace(A + "\n", List.of(KEY)));
+    }
 }

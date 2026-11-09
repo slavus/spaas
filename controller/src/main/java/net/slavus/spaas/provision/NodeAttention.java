@@ -3,12 +3,16 @@ package net.slavus.spaas.provision;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.NotFoundException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.repo.GitStore;
@@ -18,24 +22,36 @@ import net.slavus.spaas.wg.WireguardService;
 /**
  * Popis "treba pažnju" po nodeu (Nodeovi, Detalj noda):
  * <ul>
- *   <li>{@code profile-drift} / {@code profile-check-failed}: zadnja provjera profila ({@link ProfileDriftService})</li>
+ *   <li>{@code profile-drift}, {@code profile-check-failed} i {@code script-pending} (info): zadnja provjera profila
+ *       ({@link ProfileDriftService})</li>
  *   <li>{@code wg-handshake}: zadnji WireGuard handshake s edgeom stariji od 3 min, ili ga nema (samo node s javnim
  *       ključem u gitu, ne edge)</li>
  *   <li>{@code security-updates} i {@code reboot-required}: iz {@link OsUpdateHints} (ažuriranja OS-a, Task 9)</li>
  * </ul>
+ * Handshakeovi svih peerova čitaju se jednom naredbom na edgeu ({@link WireguardService#handshakeAges}) i drže u kešu
+ * {@value #CACHE_SECONDS} s; i greška edgea se kešira, pa nedostupan edge ne znači SSH pokušaj po nodeu i zahtjevu.
  */
 @ApplicationScoped
 public class NodeAttention {
 
     static final Duration HANDSHAKE_MAX_AGE = ProvisionSteps.HANDSHAKE_MAX_AGE;
+    static final long CACHE_SECONDS = 45;
 
-    /** Upozorenje: vrsta, težina ({@code warn} ili {@code error}) i poruka za GUI. */
+    /** Upozorenje: vrsta, težina ({@code info}, {@code warn} ili {@code error}) i poruka za GUI. */
     public record Issue(String kind, String severity, String message) {}
+
+    /** Handshakeovi s edgea (javni ključ → starost) ili greška, s vremenom čitanja. */
+    private record Handshakes(Instant at, Map<String, Optional<Duration>> ages, String error) {}
+
+    /** Javni WG ključevi nodeova (bez edgea) iz jedne snimke repoa. */
+    private record Peers(List<String> nodes, Map<String, String> keys) {}
 
     private final GitStore git;
     private final ProfileDriftService drift;
     private final WireguardService wireguard;
     private final Iterable<OsUpdateHints> hints;
+    Supplier<Instant> now = Instant::now;
+    private Handshakes cache;
 
     @Inject
     public NodeAttention(GitStore git, ProfileDriftService drift, WireguardService wireguard,
@@ -51,18 +67,23 @@ public class NodeAttention {
         this.hints = hints;
     }
 
-    /** Pažnja za sve nodeove (node bez upozorenja ima prazan popis). */
+    /** Pažnja za sve nodeove (node bez upozorenja ima prazan popis); repo se čita jednom. */
     public Map<String, List<Issue>> all() {
+        Peers peers = peers();
         Map<String, List<Issue>> out = new LinkedHashMap<>();
-        for (String n : RepoLock.run(() -> List.copyOf(ClusterState.load(git).nodes().keySet()))) {
-            out.put(n, issues(n));
-        }
+        for (String n : peers.nodes()) out.put(n, issues(n, peers));
         return out;
     }
 
     public List<Issue> issues(String node) {
+        Peers peers = peers();
+        if (!peers.nodes().contains(node)) throw new NotFoundException("Node ne postoji: " + node);
+        return issues(node, peers);
+    }
+
+    private List<Issue> issues(String node, Peers peers) {
         List<Issue> out = new ArrayList<>(drift.attention(node));
-        handshake(node).ifPresent(out::add);
+        handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {
                 if (hint.securityUpdates() > 0) {
@@ -77,23 +98,47 @@ public class NodeAttention {
         return out;
     }
 
-    private Optional<Issue> handshake(String node) {
-        boolean peer = RepoLock.run(() -> !node.equals(ClusterState.load(git).cluster().edgeNode())
-                && git.read(RepoPaths.wgPeer(node)).isPresent());
-        if (!peer) return Optional.empty();
-        try {
-            Optional<Duration> age = wireguard.handshakeAge(node);
-            if (age.isEmpty()) {
-                return Optional.of(new Issue("wg-handshake", "error", "nema WireGuard handshakea s edgeom"));
+    private Peers peers() {
+        return RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            String edge = state.cluster().edgeNode();
+            Map<String, String> keys = new LinkedHashMap<>();
+            for (String n : state.nodes().keySet()) {
+                if (n.equals(edge)) continue;
+                git.read(RepoPaths.wgPeer(n)).ifPresent(b -> keys.put(n, new String(b, StandardCharsets.UTF_8)
+                        .strip()));
             }
-            if (age.get().compareTo(HANDSHAKE_MAX_AGE) > 0) {
-                return Optional.of(new Issue("wg-handshake", "error", "zadnji WireGuard handshake s edgeom prije "
-                        + age.get().toMinutes() + " min"));
-            }
-            return Optional.empty();
-        } catch (RuntimeException e) {
-            return Optional.of(new Issue("wg-handshake", "warn", "WireGuard handshake nije provjeren: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage())));
+            return new Peers(List.copyOf(state.nodes().keySet()), keys);
+        });
+    }
+
+    private Optional<Issue> handshake(String peerKey) {
+        if (peerKey == null) return Optional.empty();
+        Handshakes h = handshakes();
+        if (h.error() != null) {
+            return Optional.of(new Issue("wg-handshake", "warn", "WireGuard handshake nije provjeren: " + h.error()));
         }
+        Optional<Duration> age = h.ages().getOrDefault(peerKey, Optional.empty());
+        if (age.isEmpty()) {
+            return Optional.of(new Issue("wg-handshake", "error", "nema WireGuard handshakea s edgeom"));
+        }
+        if (age.get().compareTo(HANDSHAKE_MAX_AGE) > 0) {
+            return Optional.of(new Issue("wg-handshake", "error", "zadnji WireGuard handshake s edgeom prije "
+                    + age.get().toMinutes() + " min"));
+        }
+        return Optional.empty();
+    }
+
+    /** Keširani handshakeovi; jedno čitanje s edgea u {@value #CACHE_SECONDS} s, i kad ono ne uspije. */
+    private synchronized Handshakes handshakes() {
+        Instant t = now.get();
+        if (cache != null && Duration.between(cache.at(), t).toSeconds() < CACHE_SECONDS) return cache;
+        try {
+            cache = new Handshakes(t, wireguard.handshakeAges(), null);
+        } catch (RuntimeException e) {
+            cache = new Handshakes(t, Map.of(), e.getMessage() == null ? e.getClass().getSimpleName()
+                    : e.getMessage());
+        }
+        return cache;
     }
 }

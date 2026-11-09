@@ -36,7 +36,7 @@ import net.slavus.spaas.repo.ServiceName;
  *       svim adresama dopušteni još samo 80 i 443 (Caddy)</li>
  *   <li>{@code kernel}: pokrenut je zadnji instalirani kernel</li>
  *   <li>{@code apparmor} (samo Debian obitelj): AppArmor je uključen</li>
- *   <li>{@code time-sync}: chrony odstupanje sata manje od 100 ms</li>
+ *   <li>{@code time-sync}: chrony je sinkroniziran (leap status Normal) i odstupanje sata je manje od 100 ms</li>
  * </ul>
  * Ništa iz izlaza noda ne ulazi u naredbe: ime jaila i IP adresa za deblokiranje strogo se provjeravaju, a jail mora
  * biti na popisu {@code fail2ban-client status}.
@@ -204,6 +204,10 @@ public class NodeSecurity {
     static Check chrony(ExecResult r) {
         String[] f = r.stdout().strip().split(",");
         if (!r.ok() || f.length < 5) return new Check("time-sync", false, "chrony ne odgovara (chronyc tracking)");
+        String leap = f.length >= 14 ? f[13].strip() : "";
+        if (!leap.isEmpty() && !leap.equals("Normal")) {
+            return new Check("time-sync", false, "sat nije sinkroniziran (chrony: " + clean(leap) + ")");
+        }
         try {
             double offset = Math.abs(Double.parseDouble(f[4]));
             long ms = Math.round(offset * 1000);

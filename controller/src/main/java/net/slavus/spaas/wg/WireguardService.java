@@ -246,27 +246,45 @@ public class WireguardService {
         });
         String key = lookup.key();
         if (key == null) return Optional.empty();
+        Optional<Duration> age = edgeHandshakes(lookup.edge()).get(key);
+        return age == null ? Optional.empty() : age;
+    }
+
+    /**
+     * Starost zadnjeg handshakea svih peerova edgea jednom naredbom ({@code wg show wg0 latest-handshakes}): javni
+     * ključ peera → starost (prazno ako handshakea još nije bilo).
+     */
+    public Map<String, Optional<Duration>> handshakeAges() {
+        String edge = RepoLock.run(() -> edgeName(ClusterState.load(git)));
+        return edgeHandshakes(edge);
+    }
+
+    private Map<String, Optional<Duration>> edgeHandshakes(String edge) {
         ExecResult r;
-        try (NodeExecutor ex = executors.forNode(lookup.edge())) {
+        try (NodeExecutor ex = executors.forNode(edge)) {
             r = ex.exec(HANDSHAKES, TIMEOUT);
         }
         if (!r.ok()) {
             throw new IllegalStateException("wg show na edgeu nije uspio: " + r.stderr().strip());
         }
+        Map<String, Optional<Duration>> out = new LinkedHashMap<>();
         for (String line : r.stdout().split("\n")) {
             String[] parts = line.strip().split("\\s+");
-            if (parts.length != 2 || !parts[0].equals(key)) continue;
+            if (parts.length != 2) continue;
             long ts;
             try {
                 ts = Long.parseLong(parts[1]);
             } catch (NumberFormatException e) {
                 throw new IllegalStateException("Neispravan izlaz wg show latest-handshakes: " + parts[1]);
             }
-            if (ts == 0) return Optional.empty();
+            if (ts == 0) {
+                out.put(parts[0], Optional.empty());
+                continue;
+            }
             Duration age = Duration.between(Instant.ofEpochSecond(ts), now.get());
-            return Optional.of(age.isNegative() ? Duration.ZERO : age);
+            out.put(parts[0], Optional.of(age.isNegative() ? Duration.ZERO : age));
         }
-        return Optional.empty();
+        return out;
     }
 
     /**

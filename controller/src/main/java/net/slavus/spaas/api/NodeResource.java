@@ -27,7 +27,6 @@ import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupInstallJobs;
 import net.slavus.spaas.backup.BackupTargetService;
 import net.slavus.spaas.provision.DistroProbe;
-import net.slavus.spaas.provision.NodeAttention;
 import net.slavus.spaas.provision.NodeSecurity;
 import net.slavus.spaas.provision.ProfileDriftService;
 import net.slavus.spaas.provision.ProfileService;
@@ -62,8 +61,6 @@ public class NodeResource {
     @Inject
     NodeSecurity security;
 
-    @Inject
-    NodeAttention attention;
 
     @GET
     public List<NodeSummary> list() {
@@ -261,21 +258,5 @@ public class NodeResource {
     @Path("/{name}/fail2ban/config")
     public NodeSecurity.Fail2banConfig fail2banConfig(@PathParam("name") String name) {
         return security.fail2banConfig(name);
-    }
-
-    // ---- pažnja (Task 8) ----
-
-    /** "Treba pažnju" za sve nodeove: {@code {node: [{kind, severity, message}]}}. */
-    @GET
-    @Path("/attention")
-    public Map<String, List<NodeAttention.Issue>> attention() {
-        return attention.all();
-    }
-
-    @GET
-    @Path("/{name}/attention")
-    public List<NodeAttention.Issue> nodeAttention(@PathParam("name") String name) {
-        drift.requireNode(name);
-        return attention.issues(name);
     }
 }

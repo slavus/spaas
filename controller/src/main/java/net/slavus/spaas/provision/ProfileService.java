@@ -221,29 +221,44 @@ public class ProfileService {
     // ---- skripte ----
 
     /**
-     * Iznova iscrtane skripte {@code bootstrap/<n>.sh} nodeova iz {@code nodes} koji skriptu već imaju u gitu i imaju
-     * zapisanu distribuciju; samo one koje se razlikuju od skripte u gitu. Zovi unutar RepoLocka.
+     * Iznova iscrtane skripte {@code bootstrap/<n>.sh} nodeova iz {@code nodes} koji skriptu već imaju u gitu; samo one
+     * koje se razlikuju od skripte u gitu. Zovi unutar RepoLocka.
      *
      * @throws IllegalArgumentException ako se skripta nekog noda ne može iscrtati (npr. profil traži hook koji ne
-     *     postoji)
+     *     postoji, ili node nema zapisanu distribuciju {@code os.family})
      */
     public static Map<String, byte[]> scripts(GitStore git, ClusterState state, Collection<String> nodes,
             List<String> keys) {
+        return scripts(git, state, nodes, keys, null);
+    }
+
+    /**
+     * Kao {@link #scripts(GitStore, ClusterState, Collection, List)}; uz {@code failed} se node čija se skripta ne može
+     * iscrtati ne baca, nego se zapisuje u {@code failed} (ime → razlog), a njegova skripta ostaje kakva je.
+     */
+    public static Map<String, byte[]> scripts(GitStore git, ClusterState state, Collection<String> nodes,
+            List<String> keys, Map<String, String> failed) {
         Map<String, byte[]> out = new LinkedHashMap<>();
         for (String n : nodes) {
             NodeConfig node = state.nodes().get(n);
-            if (node == null || node.os() == null || node.os().family() == null) continue;
+            if (node == null) continue;
             String path = RepoPaths.bootstrapScript(n);
             Optional<byte[]> current = git.read(path);
             if (current.isEmpty()) continue;
-            byte[] script;
             try {
-                script = BootstrapRenderer.forNode(state, node, Distro.family(node), keys, true)
+                if (node.os() == null || node.os().family() == null) {
+                    throw new IllegalStateException("nema zapisanu distribuciju (os.family u nodes/" + n + ".yml)");
+                }
+                byte[] script = BootstrapRenderer.forNode(state, node, Distro.family(node), keys, true)
                         .getBytes(StandardCharsets.UTF_8);
+                if (!Arrays.equals(current.get(), script)) out.put(path, script);
             } catch (IllegalArgumentException | IllegalStateException e) {
-                throw new IllegalArgumentException("Skripta noda " + n + " se ne može iscrtati: " + e.getMessage(), e);
+                if (failed == null) {
+                    throw new IllegalArgumentException("Skripta noda " + n + " se ne može iscrtati: " + e.getMessage(),
+                            e);
+                }
+                failed.put(n, e.getMessage());
             }
-            if (!Arrays.equals(current.get(), script)) out.put(path, script);
         }
         return out;
     }

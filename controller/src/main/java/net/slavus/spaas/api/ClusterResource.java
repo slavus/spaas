@@ -40,10 +40,13 @@ public class ClusterResource {
 
     public record KeyRequest(String key) {}
 
-    /** Dodaje ili zamjenjuje ključ: {@code {commit, jobId}} (jobId nema ako se ništa nije promijenilo). */
+    /**
+     * Dodaje ili zamjenjuje ključ: {@code {commit, jobId, warnings}} (jobId nema ako se ništa nije promijenilo;
+     * warnings: nodeovi čija skripta nije iscrtana).
+     */
     @PUT
     @Path("/ssh-keys/{name}")
-    public Map<String, String> put(@PathParam("name") String name, KeyRequest req,
+    public Map<String, Object> put(@PathParam("name") String name, KeyRequest req,
             @Context ContainerRequestContext ctx) {
         return result(keys.put(name, req == null ? null : req.key(), user(ctx)));
     }
@@ -51,14 +54,15 @@ public class ClusterResource {
     /** Uklanja ključ ({@value ClusterKeys#CONTROL} se ne može ukloniti): {@code {commit, jobId}}. */
     @DELETE
     @Path("/ssh-keys/{name}")
-    public Map<String, String> delete(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+    public Map<String, Object> delete(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return result(keys.remove(name, user(ctx)));
     }
 
-    private static Map<String, String> result(ClusterKeys.Change c) {
-        Map<String, String> out = new LinkedHashMap<>();
+    private static Map<String, Object> result(ClusterKeys.Change c) {
+        Map<String, Object> out = new LinkedHashMap<>();
         out.put("commit", c.commit());
         if (c.jobId() != null) out.put("jobId", c.jobId());
+        if (!c.warnings().isEmpty()) out.put("warnings", c.warnings());
         return out;
     }
 

@@ -75,4 +75,37 @@ class NodeAttentionTest {
         assertEquals(List.of("wg-handshake"), kinds(n1));
         assertTrue(n1.get(0).message().contains("nije provjeren"), n1.get(0).message());
     }
+
+    @Test
+    void hundredNodesOneEdgeCall() {
+        Map<String, String> files = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 100; i++) {
+            String n = "w" + i;
+            files.put("nodes/" + n + ".yml", "name: " + n + "\naddress: 198.51.100." + (i + 1) + "\nhostKey: SHA256:w\n"
+                    + "wgIp: 10.10.1." + (i + 1) + "\n");
+            files.put("wireguard/peers/" + n + ".pub", String.format("W%042d=", i) + "\n");
+            f.nodes.put(n, new net.slavus.spaas.testsupport.RecordingExecutor());
+        }
+        f.commit(files);
+
+        Map<String, List<NodeAttention.Issue>> all = attention.all();
+        attention.all();
+        attention.issues("w5");
+
+        assertEquals(103, all.size());
+        assertEquals(1, f.node("edge").commands().stream().filter(c -> c.equals("wg show wg0 latest-handshakes"))
+                .count(), "jedan wg show na edgeu (keš)");
+        assertEquals(List.of("wg-handshake"), kinds(all.get("w5")));
+    }
+
+    @Test
+    void edgeFailureCachedOnce() {
+        f.unreachable.add("edge");
+        attention.issues("n1");
+        attention.issues("n2");
+        f.unreachable.remove("edge");
+        // greška edgea je u kešu: nema novog pokušaja do isteka
+        assertTrue(attention.issues("n2").get(0).message().contains("nije provjeren"));
+        assertTrue(f.node("edge").commands().isEmpty());
+    }
 }

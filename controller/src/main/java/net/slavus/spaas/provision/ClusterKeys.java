@@ -9,10 +9,14 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -43,30 +47,42 @@ import org.jboss.logging.Logger;
  * ({@value #CONTROL}, iz {@code spaas.keys-dir}, nije u repou i ne može se ukloniti) čine blok spaas u
  * {@code /root/.ssh/authorized_keys} svakog noda.
  *
- * <p>Promjena (dodavanje, zamjena, uklanjanje) je jedan commit: datoteka ključa i iznova iscrtane skripte
- * {@code bootstrap/<n>.sh} svih nodeova koji skriptu imaju u gitu. Zatim posao na svakom nodeu zamjenjuje blok spaas
- * ({@link AuthorizedKeysBlock}): tuđe linije se nikad ne brišu, retci koje je netko stavio u blok premještaju se ispred
- * njega, a briše se samo uklonjeni ili zamijenjeni ključ. Node bez bloka spaas (preuzeti server kojemu korak keys nije
- * napravljen ili je preskočen) se ne dira. Nakon upisa kontroler otvara novu SSH sesiju; ako ne uspije, datoteka se
- * vraća kroz postojeću. Node na kojem radi druga operacija ({@link NodeOps}) se preskače (korak posla ne uspije, a
- * ključevi se na njega upisuju sljedećom promjenom ili korakom keys skripte).
+ * <p>Promjena (dodavanje, zamjena, uklanjanje) je jedan commit: datoteka ključa, popis opozvanih ključeva
+ * ({@value #REVOKED}: otisci uklonjenih i zamijenjenih ključeva) i iznova iscrtane skripte {@code bootstrap/<n>.sh}
+ * nodeova koji skriptu imaju u gitu. Node čija se skripta ne može iscrtati ne blokira promjenu ključa: navodi se u
+ * {@link Change#warnings()}. Opozvani ključ nikad ne ulazi u blok, ni kad bi se vratio u repo mimo API-ja; ponovno
+ * dodavanje kroz API ga skida s popisa.
+ *
+ * <p>Zatim posao na svakom nodeu zamjenjuje cijeli blok spaas ({@link AuthorizedKeysBlock#replace}, kao {@code ak_merge}
+ * skripte): blok je spaasov, a retci izvan njega se nikad ne diraju. Ključevi se čitaju iz repoa tek u trenutku upisa
+ * na node (ne iz snimke u trenutku commita), pa ni posao koji je čekao ni dva posla zaredom ne mogu vratiti uklonjeni
+ * ključ. Node bez bloka spaas (preuzeti server kojemu korak keys nije napravljen ili je preskočen) se ne dira. Na
+ * zauzeti node ({@link NodeOps}) posao čeka do {@link #claimWait}, a onda korak ne uspije; sljedeća promjena ili korak
+ * keys skripte upisuje trenutne ključeve. Nakon upisa kontroler otvara novu SSH sesiju; ako ne uspije, datoteka se
+ * vraća kroz postojeću.
  */
 @ApplicationScoped
 public class ClusterKeys {
 
     public static final String DIR = "cluster/ssh-keys";
+    /** Otisci opozvanih ključeva, redak {@code SHA256:<otisak> <ime>}. */
+    public static final String REVOKED = "cluster/ssh-keys-revoked";
     /** Ključ kontrolera; nije u repou, uvijek je prvi u bloku i ne može se ukloniti. */
     public static final String CONTROL = "spaas-control";
     static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Pattern BASE64 = Pattern.compile("^[A-Za-z0-9+/]+={0,2}$");
+    private static final Pattern KEY_TYPE = Pattern.compile("^(ssh-|ecdsa-|sk-)[A-Za-z0-9@.-]+$");
     private static final int MIN_RSA_BITS = 3072;
     private static final Logger LOG = Logger.getLogger(ClusterKeys.class);
 
     /** Ključ za GUI: ime, cijeli redak, tip, veličina (RSA i ECDSA) i je li to ključ kontrolera. */
     public record Key(String name, String key, String type, Integer bits, boolean control) {}
 
-    /** Rezultat promjene: commit i posao koji ključeve upisuje na nodeove. */
-    public record Change(String commit, String jobId) {}
+    /**
+     * Rezultat promjene: commit, posao koji ključeve upisuje na nodeove i upozorenja (nodeovi čija skripta nije
+     * iscrtana).
+     */
+    public record Change(String commit, String jobId, List<String> warnings) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -74,6 +90,8 @@ public class ClusterKeys {
     private final Audit audit;
     private final NodeOps ops;
     private final Supplier<String> controlKey;
+    /** Koliko posao čeka zauzeti node prije nego korak ne uspije. */
+    Duration claimWait = Duration.ofSeconds(60);
 
     @Inject
     public ClusterKeys(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, NodeOps ops,
@@ -93,27 +111,82 @@ public class ClusterKeys {
     }
 
     /**
-     * Retci bloka spaas: ključ kontrolera pa ispravni ključevi iz {@value #DIR} po imenu. Neispravan ključ u repou
-     * (npr. dodan mimo API-ja) se preskače uz upozorenje u logu.
+     * Retci bloka spaas: ključ kontrolera pa ispravni, neopozvani ključevi iz {@value #DIR} po imenu. Neispravan ključ
+     * u repou (npr. dodan mimo API-ja) se preskače uz upozorenje u logu.
      */
     public static List<String> authorizedKeys(GitStore git, String controlKey) {
+        return RepoLock.run(() -> {
+            TreeMap<String, String> byFile = new TreeMap<>();
+            for (String f : git.list(DIR)) {
+                if (f.endsWith(".pub")) git.read(DIR + "/" + f).ifPresent(b -> byFile.put(DIR + "/" + f,
+                        new String(b, StandardCharsets.UTF_8).strip()));
+            }
+            return keys(controlKey, byFile, revoked(git.read(REVOKED).orElse(null)));
+        });
+    }
+
+    private static List<String> keys(String controlKey, TreeMap<String, String> byFile, Set<String> revoked) {
         List<String> keys = new ArrayList<>();
         keys.add(controlKey);
-        RepoLock.run(() -> {
-            for (String f : git.list(DIR).stream().sorted().toList()) {
-                if (!f.endsWith(".pub")) continue;
-                Optional<byte[]> b = git.read(DIR + "/" + f);
-                if (b.isEmpty()) continue;
-                String k = new String(b.get(), StandardCharsets.UTF_8).strip();
+        for (var e : byFile.entrySet()) {
+            String k = e.getValue();
+            try {
+                parse(k);
+                if (revoked.contains(fingerprint(k))) {
+                    LOG.warnf("Ključ u %s je opozvan (%s); preskače se", e.getKey(), REVOKED);
+                } else if (!keys.contains(k)) {
+                    keys.add(k);
+                }
+            } catch (IllegalArgumentException ex) {
+                LOG.warnf("Neispravan javni ključ u %s (%s); preskače se", e.getKey(), ex.getMessage());
+            }
+        }
+        return keys;
+    }
+
+    /** Otisci opozvanih ključeva iz repoa. */
+    public static Set<String> revoked(GitStore git) {
+        return RepoLock.run(() -> revoked(git.read(REVOKED).orElse(null)));
+    }
+
+    private static Set<String> revoked(byte[] file) {
+        Set<String> out = new LinkedHashSet<>();
+        if (file == null) return out;
+        for (String line : new String(file, StandardCharsets.UTF_8).split("\n")) {
+            String t = line.strip();
+            if (t.startsWith("SHA256:")) out.add(t.split("\\s+")[0]);
+        }
+        return out;
+    }
+
+    /** Otisak ključa kao u OpenSSH-u: {@code SHA256:<base64 bez paddinga>} sha256 bloka ključa. */
+    public static String fingerprint(String line) {
+        Parsed p = parse(line.strip());
+        return fingerprintOfBlob(p.blob);
+    }
+
+    /** Otisak ključa iz retka authorized_keys (i s opcijama ispred tipa); null ako redak nije ključ. */
+    public static String fingerprintOrNull(String line) {
+        String[] t = line.strip().split("\\s+");
+        for (int i = 0; i + 1 < t.length; i++) {
+            if (KEY_TYPE.matcher(t[i]).matches() && BASE64.matcher(t[i + 1]).matches()) {
                 try {
-                    parse(k);
-                    if (!keys.contains(k)) keys.add(k);
+                    return fingerprintOfBlob(t[i + 1]);
                 } catch (IllegalArgumentException e) {
-                    LOG.warnf("Neispravan javni ključ u %s/%s (%s); preskače se", DIR, f, e.getMessage());
+                    return null;
                 }
             }
-        });
-        return keys;
+        }
+        return null;
+    }
+
+    private static String fingerprintOfBlob(String blob) {
+        try {
+            byte[] d = MessageDigest.getInstance("SHA-256").digest(Base64.getDecoder().decode(blob));
+            return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(d);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // ---- čitanje ----
@@ -148,7 +221,7 @@ public class ClusterKeys {
 
     // ---- promjene ----
 
-    /** Dodaje ili zamjenjuje ključ {@code name}; komentar ključa postaje ime. */
+    /** Dodaje ili zamjenjuje ključ {@code name}; komentar ključa postaje ime. Zamijenjeni ključ se opoziva. */
     public Change put(String name, String key, String user) {
         requireName(name);
         Parsed p = parse(key == null ? "" : key.strip());
@@ -156,18 +229,23 @@ public class ClusterKeys {
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
             Optional<String> old = git.read(path(name)).map(b -> new String(b, StandardCharsets.UTF_8).strip());
-            if (old.isPresent() && old.get().equals(line)) {
-                return new Change(git.head(), null);
+            Set<String> revoked = revoked(git);
+            String fp = fingerprintOfBlob(p.blob);
+            if (old.isPresent() && old.get().equals(line) && !revoked.contains(fp)) {
+                return new Change(git.head(), null, List.of());
             }
-            Change c = commitAndDeploy(Map.of(path(name), (line + "\n").getBytes(StandardCharsets.UTF_8)), Set.of(),
-                    old.map(List::of).orElse(List.of()), "ključevi klastera: " + (old.isPresent() ? "zamijenjen "
-                            : "dodan ") + name, user);
+            revoked.remove(fp);
+            old.map(ClusterKeys::fingerprintOrNull).filter(f -> !f.equals(fp)).ifPresent(revoked::add);
+            Map<String, byte[]> writes = new LinkedHashMap<>();
+            writes.put(path(name), (line + "\n").getBytes(StandardCharsets.UTF_8));
+            Change c = commitAndDeploy(writes, Set.of(), revoked, revokedNames(old.orElse(null), name),
+                    "ključevi klastera: " + (old.isPresent() ? "zamijenjen " : "dodan ") + name, user);
             audit.record(user, old.isPresent() ? "ključ klastera zamijenjen" : "ključ klastera dodan", name);
             return c;
         });
     }
 
-    /** Uklanja ključ {@code name}; ključ {@value #CONTROL} se ne može ukloniti. */
+    /** Uklanja i opoziva ključ {@code name}; ključ {@value #CONTROL} se ne može ukloniti. */
     public Change remove(String name, String user) {
         if (CONTROL.equals(name)) {
             throw new IllegalArgumentException("Ključ " + CONTROL + " se ne može ukloniti: kontroler se njime spaja na "
@@ -178,61 +256,78 @@ public class ClusterKeys {
             git.fetchAndFastForward();
             String old = git.read(path(name)).map(b -> new String(b, StandardCharsets.UTF_8).strip())
                     .orElseThrow(() -> new NotFoundException("Nema ključa klastera " + name));
-            Change c = commitAndDeploy(Map.of(), Set.of(path(name)), List.of(old), "ključevi klastera: uklonjen " + name,
-                    user);
+            Set<String> revoked = revoked(git);
+            String fp = fingerprintOrNull(old);
+            if (fp != null) revoked.add(fp);
+            Change c = commitAndDeploy(Map.of(), Set.of(path(name)), revoked, revokedNames(old, name),
+                    "ključevi klastera: uklonjen " + name, user);
             audit.record(user, "ključ klastera uklonjen", name);
             return c;
         });
     }
 
-    /** Commit ključa i skripti (zovi unutar RepoLocka), zatim posao upisa na nodeove. */
-    private Change commitAndDeploy(Map<String, byte[]> keyWrites, Set<String> deletes, List<String> dropped,
-            String message, String user) {
-        ClusterState state = ClusterState.load(git);
-        List<String> keys = keysAfter(keyWrites, deletes);
-        Map<String, byte[]> writes = new LinkedHashMap<>(keyWrites);
-        writes.putAll(ProfileService.scripts(git, state, state.nodes().keySet(), keys));
-        String commit = CommitPush.run(git, git.head(), writes, deletes, message, user);
-        List<String> nodes = List.copyOf(state.nodes().keySet());
-        String jobId = jobs.start("Ključevi klastera na nodeovima", user, job -> deploy(job, nodes, keys, dropped));
-        return new Change(commit, jobId);
+    /** Ime uz otisak novo opozvanog ključa (samo za čitljivost datoteke). */
+    private static Map<String, String> revokedNames(String oldLine, String name) {
+        String fp = oldLine == null ? null : fingerprintOrNull(oldLine);
+        return fp == null ? Map.of() : Map.of(fp, name);
     }
 
-    /** Ključevi bloka kakvi će biti nakon commita ({@code writes} i {@code deletes} u {@value #DIR}). */
-    private List<String> keysAfter(Map<String, byte[]> writes, Set<String> deletes) {
+    /** Commit ključa, opozvanih i skripti (zovi unutar RepoLocka), zatim posao upisa na nodeove. */
+    private Change commitAndDeploy(Map<String, byte[]> keyWrites, Set<String> deletes, Set<String> revoked,
+            Map<String, String> names, String message, String user) {
+        ClusterState state = ClusterState.load(git);
+        Map<String, byte[]> writes = new LinkedHashMap<>(keyWrites);
+        byte[] revokedFile = revokedFile(revoked, names);
+        if (!Arrays.equals(revokedFile, git.read(REVOKED).orElse(new byte[0]))) writes.put(REVOKED, revokedFile);
         TreeMap<String, String> byFile = new TreeMap<>();
         for (String f : git.list(DIR)) {
             if (f.endsWith(".pub")) git.read(DIR + "/" + f).ifPresent(b -> byFile.put(DIR + "/" + f,
                     new String(b, StandardCharsets.UTF_8).strip()));
         }
-        writes.forEach((p, b) -> byFile.put(p, new String(b, StandardCharsets.UTF_8).strip()));
+        keyWrites.forEach((p, b) -> byFile.put(p, new String(b, StandardCharsets.UTF_8).strip()));
         deletes.forEach(byFile::remove);
-        List<String> keys = new ArrayList<>();
-        keys.add(controlKey.get());
-        for (String k : byFile.values()) {
-            try {
-                parse(k);
-                if (!keys.contains(k)) keys.add(k);
-            } catch (IllegalArgumentException e) {
-                LOG.warnf("Neispravan javni ključ u %s (%s); preskače se", DIR, e.getMessage());
-            }
+        List<String> keys = keys(controlKey.get(), byFile, revoked);
+        Map<String, String> failed = new TreeMap<>();
+        writes.putAll(ProfileService.scripts(git, state, state.nodes().keySet(), keys, failed));
+        List<String> warnings = new ArrayList<>();
+        failed.forEach((n, why) -> warnings.add("skripta noda " + n + " nije iscrtana: " + why));
+        warnings.forEach(w -> LOG.warn(w));
+        String commit = CommitPush.run(git, git.head(), writes, deletes, message, user);
+        List<String> nodes = List.copyOf(state.nodes().keySet());
+        String jobId = jobs.start("Ključevi klastera na nodeovima", user, job -> {
+            warnings.forEach(job::log);
+            deploy(job, nodes);
+        });
+        return new Change(commit, jobId, List.copyOf(warnings));
+    }
+
+    /** Datoteka opozvanih: postojeći retci (s imenom) za otiske koji ostaju, novi s imenom iz {@code names}. */
+    private byte[] revokedFile(Set<String> revoked, Map<String, String> names) {
+        Map<String, String> lines = new LinkedHashMap<>();
+        for (String line : new String(git.read(REVOKED).orElse(new byte[0]), StandardCharsets.UTF_8).split("\n")) {
+            String t = line.strip();
+            if (t.startsWith("SHA256:")) lines.putIfAbsent(t.split("\\s+")[0], t);
         }
-        return keys;
+        StringBuilder s = new StringBuilder();
+        for (String fp : revoked) {
+            s.append(lines.getOrDefault(fp, fp + (names.containsKey(fp) ? " " + names.get(fp) : ""))).append('\n');
+        }
+        return s.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     // ---- posao ----
 
-    private void deploy(Job job, List<String> nodes, List<String> keys, List<String> dropped) {
+    private void deploy(Job job, List<String> nodes) {
         for (String node : nodes) {
             JobStep step = job.step("Ključevi: " + node);
             try {
-                ops.claim(node, "ključevi klastera");
+                claim(node);
             } catch (IllegalArgumentException e) {
                 step.fail("preskočeno: " + e.getMessage() + "; ključevi se upisuju sljedećom promjenom ili korakom keys");
                 continue;
             }
             try {
-                step.ok(deployOn(node, keys, dropped));
+                step.ok(deployOn(node));
             } catch (RuntimeException e) {
                 LOG.warnf("Ključevi klastera na %s nisu upisani: %s", node, e.getMessage());
                 step.fail(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
@@ -242,16 +337,37 @@ public class ClusterKeys {
         }
     }
 
-    private String deployOn(String node, List<String> keys, List<String> dropped) {
+    /** Brava noda; na zauzeti node čeka do {@link #claimWait}. */
+    private void claim(String node) {
+        long deadline = System.nanoTime() + claimWait.toNanos();
+        while (true) {
+            try {
+                ops.claim(node, "ključevi klastera");
+                return;
+            } catch (IllegalArgumentException e) {
+                if (System.nanoTime() >= deadline) throw e;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalArgumentException("Čekanje noda " + node + " prekinuto");
+            }
+        }
+    }
+
+    /** Blok spaas na nodeu = trenutni ključevi iz repoa (čitaju se sada, pod bravom noda). */
+    private String deployOn(String node) {
+        List<String> keys = authorizedKeys(git, controlKey.get());
         try (NodeExecutor ex = executors.forNode(node)) {
             String current = ex.read(AuthorizedKeysBlock.PATH).map(b -> new String(b, StandardCharsets.UTF_8))
                     .orElse(null);
-            if (current == null || !current.lines().anyMatch(BootstrapRenderer.KEYS_BEGIN::equals)) {
+            String next = AuthorizedKeysBlock.replace(current, keys);
+            if (next == null) {
                 return "preskočeno: " + AuthorizedKeysBlock.PATH + " nema bloka spaas (ključevi se dodaju korakom keys)";
             }
-            AuthorizedKeysBlock.Merge m = AuthorizedKeysBlock.merge(current, keys, dropped);
-            if (m.content().equals(current)) return "bez promjene";
-            ex.write(AuthorizedKeysBlock.PATH, m.content().getBytes(StandardCharsets.UTF_8), "600");
+            if (next.equals(current)) return "bez promjene (" + keys.size() + " ključ(a))";
+            ex.write(AuthorizedKeysBlock.PATH, next.getBytes(StandardCharsets.UTF_8), "600");
             try (NodeExecutor fresh = executors.forNode(node)) {
                 ExecResult t = fresh.exec("true", TIMEOUT);
                 if (!t.ok()) throw new IllegalStateException("naredba u novoj sesiji vratila je " + t.exitCode());
@@ -260,8 +376,7 @@ public class ClusterKeys {
                 throw new IllegalStateException("Nova SSH sesija nakon promjene ključeva nije uspjela (" + e.getMessage()
                         + "); " + AuthorizedKeysBlock.PATH + " je vraćen", e);
             }
-            return keys.size() + " ključ(a) u bloku spaas; tuđe linije ostaju"
-                    + (m.kept().isEmpty() ? "" : "; " + m.kept().size() + " redak(a) premješteno ispred bloka");
+            return keys.size() + " ključ(a) u bloku spaas; retci izvan bloka ostaju";
         }
     }
 

@@ -164,4 +164,15 @@ class ProfileServiceTest {
         assertEquals(List.of("n1"), byName.get("tools").usedBy());
         assertTrue(new String(svc.yaml("custom"), StandardCharsets.UTF_8).contains("jq"));
     }
+
+    @Test
+    void nodeWithScriptButNoFamilyIsReportedNotSkipped() {
+        f.commit(Map.of("nodes/n1.yml", "name: n1\naddress: 203.0.113.2\nhostKey: SHA256:a\nwgIp: 10.10.0.2\n"
+                + "origin: spaas\nprofiles: [tools]\n"));
+        int before = f.commits();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> svc.putProfile("tools", yaml("packages:\n  common: [jq]\n"), "admin"));
+        assertTrue(e.getMessage().contains("n1") && e.getMessage().contains("os.family"), e.getMessage());
+        assertEquals(before, f.commits());
+    }
 }

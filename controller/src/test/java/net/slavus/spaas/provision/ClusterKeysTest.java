@@ -46,6 +46,12 @@ class ClusterKeysTest {
         keys = new ClusterKeys(f.store, f.executors, f.jobs, f.audit, f.ops, () -> NodesFixture.KEY);
     }
 
+    /** Čeka posao promjene (posao čita repo, pa mora završiti prije brisanja privremene mape). */
+    ClusterKeys.Change done(ClusterKeys.Change c) {
+        if (c.jobId() != null) NodesFixture.await(f.jobs, c.jobId());
+        return c;
+    }
+
     static String file(String... lines) {
         return String.join("\n", lines) + "\n";
     }
@@ -109,7 +115,8 @@ class ClusterKeysTest {
         // jedan commit: ključ obrisan, skripte nodeova sa skriptom u gitu bez njega
         CommitInfo head = f.store.log(1, null).get(0);
         assertEquals(c.commit(), head.id());
-        assertEquals(List.of("bootstrap/n1.sh", "bootstrap/n2.sh", "cluster/ssh-keys/alice.pub"),
+        assertEquals(List.of("bootstrap/n1.sh", "bootstrap/n2.sh", "cluster/ssh-keys-revoked",
+                "cluster/ssh-keys/alice.pub"),
                 head.paths().stream().sorted().toList());
         assertNull(f.repo("cluster/ssh-keys/alice.pub"));
         String b64 = TestKeys.PUBLIC.split(" ")[1];
@@ -190,6 +197,7 @@ class ClusterKeysTest {
 
     @Test
     void busyNodeSkippedInKeysJob() {
+        keys.claimWait = java.time.Duration.ofMillis(50);
         seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, ALICE, "# <<< spaas"));
         f.ops.claim("n1", "ažuriranje OS-a");
         Job job = NodesFixture.await(f.jobs, keys.remove("alice", "admin").jobId());
@@ -216,9 +224,9 @@ class ClusterKeysTest {
         }
         assertEquals(before, f.commits());
         // ispravni tipovi
-        keys.put("ed", TestKeys.PUBLIC, "admin");
-        keys.put("ec", ecdsa(), "admin");
-        keys.put("rs", rsa(3072), "admin");
+        done(keys.put("ed", TestKeys.PUBLIC, "admin"));
+        done(keys.put("ec", ecdsa(), "admin"));
+        done(keys.put("rs", rsa(3072), "admin"));
         assertEquals(List.of("alice", "ec", "ed", "rs", "spaas-control"),
                 keys.list().stream().map(ClusterKeys.Key::name).sorted().toList());
         assertEquals(3072, keys.list().stream().filter(k -> k.name().equals("rs")).findFirst().orElseThrow().bits());
@@ -230,14 +238,73 @@ class ClusterKeysTest {
     }
 
     @Test
-    void foreignLinesNeverRemovedEvenIfInsideOldBlock() {
-        // redak koji nije bio ključ klastera, a netko ga je stavio u blok, premješta se izvan bloka
+    void blockIsSpaasOwnedLinesOutsideStay() {
+        // blok spaas je spaasov (kao ak_merge skripte): retci u njemu koji nisu ključevi klastera se brišu,
+        // a retci izvan bloka se nikad ne diraju
         RecordingExecutor n1 = f.node("n1");
-        seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, ALICE, FOREIGN, "# <<< spaas"));
+        seedKeys("n1", file(FOREIGN, "# >>> spaas", NodesFixture.KEY, ALICE,
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIStrayStrayStrayStrayStrayStrayStrayStray00 stray", "# <<< spaas"));
         NodesFixture.await(f.jobs, keys.remove("alice", "admin").jobId());
-        String after = keysOn("n1");
-        assertTrue(after.contains(FOREIGN), after);
-        assertTrue(after.indexOf(FOREIGN) < after.indexOf("# >>> spaas"), after);
+        assertEquals(file(FOREIGN) + BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY)), keysOn("n1"));
         assertFalse(n1.writes().isEmpty());
+    }
+
+    @Test
+    void removedKeyGoneEvenWhenNodeWasBusyDuringRemoval() throws Exception {
+        keys.claimWait = java.time.Duration.ofMillis(50);
+        seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, ALICE, "# <<< spaas"));
+        f.ops.claim("n1", "ažuriranje OS-a");
+        Job removal = NodesFixture.await(f.jobs, keys.remove("alice", "admin").jobId());
+        assertEquals(Job.FAILED, removal.status());
+        f.ops.release("n1");
+        // uklonjeni ključ je opozvan u repou (otisak)
+        assertTrue(f.repo(ClusterKeys.REVOKED).contains(ClusterKeys.fingerprint(ALICE)), f.repo(ClusterKeys.REVOKED));
+
+        String bob = rsa(3072);
+        Job add = NodesFixture.await(f.jobs, keys.put("bob", bob, "admin").jobId());
+
+        assertEquals(Job.OK, add.status(), add.snapshot().toString());
+        String after = keysOn("n1");
+        assertFalse(after.contains(TestKeys.PUBLIC.split(" ")[1]), "opozvani ključ je ostao: " + after);
+        assertTrue(after.contains(bob.split(" ")[1]), after);
+    }
+
+    @Test
+    void racingJobsLeaveOnlyCurrentKeys() throws Exception {
+        seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, ALICE, "# <<< spaas"));
+        String bob = rsa(3072);
+        String first = keys.remove("alice", "admin").jobId();
+        String second = keys.put("bob", bob, "admin").jobId();
+        assertEquals(Job.OK, NodesFixture.await(f.jobs, first).status());
+        assertEquals(Job.OK, NodesFixture.await(f.jobs, second).status());
+        String stored = f.repo("cluster/ssh-keys/bob.pub").strip();
+        assertEquals(BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY, stored)), keysOn("n1"));
+    }
+
+    @Test
+    void readdingRevokedKeyUnrevokesIt() {
+        done(keys.remove("alice", "admin"));
+        assertTrue(f.repo(ClusterKeys.REVOKED).contains(ClusterKeys.fingerprint(ALICE)));
+        done(keys.put("alice", ALICE, "admin"));
+        assertFalse(f.repo(ClusterKeys.REVOKED).contains(ClusterKeys.fingerprint(ALICE)));
+        assertTrue(ClusterKeys.authorizedKeys(f.store, NodesFixture.KEY).contains(ALICE));
+    }
+
+    @Test
+    void revokedKeyNeverInBlockEvenIfStillInRepo() {
+        // ključ vraćen u repo mimo API-ja (npr. revert commita) ostaje opozvan
+        done(keys.remove("alice", "admin"));
+        f.commit(Map.of("cluster/ssh-keys/alice.pub", ALICE + "\n"));
+        assertEquals(List.of(NodesFixture.KEY), ClusterKeys.authorizedKeys(f.store, NodesFixture.KEY));
+    }
+
+    @Test
+    void keyChangeNotBlockedByUnrenderableNode() throws Exception {
+        f.commit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.3\nhostKey: SHA256:b\nwgIp: 10.10.0.3\n"
+                + "origin: spaas\nprofiles: [nema-ga]\nos: {id: rocky, version: \"9.4\", family: rhel}\n"));
+        ClusterKeys.Change c = done(keys.put("bob", rsa(3072), "admin"));
+        CommitInfo head = f.store.log(1, null).get(0);
+        assertEquals(List.of("bootstrap/n1.sh", "cluster/ssh-keys/bob.pub"), head.paths().stream().sorted().toList());
+        assertTrue(c.warnings().stream().anyMatch(w -> w.contains("n2")), c.warnings().toString());
     }
 }

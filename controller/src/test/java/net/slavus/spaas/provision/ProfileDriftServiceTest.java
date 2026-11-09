@@ -93,15 +93,66 @@ class ProfileDriftServiceTest {
     }
 
     @Test
-    void onlyScriptSummaryDifferingIsInSync() {
-        // ključevi primijenjeni zasebno: stanje noda je u skladu, samo cijela skripta još nije pokrenuta
+    void onlyScriptSummaryDifferingIsScriptPending() {
+        // ključevi primijenjeni zasebno: stanje noda je u skladu, samo cijela skripta iz gita još nije pokrenuta
         applied("n1");
         f.node("n1").when(CHECK, exit(3,
                 "{\"step\":\"bootstrap\",\"item\":\"/etc/spaas/bootstrap.sha256\",\"want\":\"a\",\"have\":\"b\"}\n"));
         ProfileDriftService.Status s = svc.check("n1");
-        assertEquals(Boolean.TRUE, s.inSync());
+        assertEquals(Boolean.FALSE, s.inSync());
+        assertTrue(s.scriptPending());
+        assertEquals(ProfileDriftService.SCRIPT_PENDING, s.state());
         assertEquals(1, s.items().size());
-        assertEquals(List.of(), svc.attention("n1"));
+        assertEquals(ProfileDriftService.SCRIPT_PENDING, svc.status("n1").state());
+        List<NodeAttention.Issue> attention = svc.attention("n1");
+        assertEquals(1, attention.size());
+        assertEquals("script-pending", attention.get(0).kind());
+        assertEquals("info", attention.get(0).severity());
+        assertTrue(attention.get(0).message().contains("još nije primijenjena"), attention.get(0).message());
+    }
+
+    @Test
+    void driftWithPendingScriptIsDrift() {
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3, DRIFT));
+        ProfileDriftService.Status s = svc.check("n1");
+        assertEquals(ProfileDriftService.DRIFT, s.state());
+        assertTrue(s.scriptPending());
+        assertEquals(List.of("profile-drift"), svc.attention("n1").stream().map(NodeAttention.Issue::kind).toList());
+    }
+
+    @Test
+    void adoptedNodeSkippedHardeningStepsAreAccepted() {
+        net.slavus.spaas.adopt.HardeningStore hs = new net.slavus.spaas.adopt.HardeningStore(f.ds);
+        hs.put("edge", "fail2ban", "skipped", null, "preskočeno", null, "admin");
+        hs.put("edge", "password-off", "skipped", null, "preskočeno", null, "admin");
+        RecordingExecutor edge = f.node("edge");
+        edge.when("cat /etc/os-release", ok("ID=debian\nVERSION_ID=\"12\"\n"));
+        String[] out = {"""
+                {"step":"fail2ban","item":"/etc/fail2ban/jail.d/spaas.local","want":"a","have":"missing"}
+                {"step":"sshd","item":"PasswordAuthentication","want":"no","have":"yes"}
+                """};
+        edge.when(c -> c.endsWith("--check"), () -> exit(3, out[0]));
+
+        ProfileDriftService.Status s = svc.check("edge");
+
+        assertEquals(Boolean.TRUE, s.inSync(), s.toString());
+        assertTrue(s.items().stream().allMatch(ProfileDriftService.Item::accepted), s.items().toString());
+        // korak koji nije preskočen i dalje je odstupanje
+        out[0] = out[0] + "{\"step\":\"sysctl\",\"item\":\"vm.swappiness\",\"want\":\"10\",\"have\":\"60\"}\n";
+        assertEquals(ProfileDriftService.DRIFT, svc.check("edge").state());
+    }
+
+    @Test
+    void checkScriptRemovedAfterCheck() {
+        RecordingExecutor edge = f.node("edge");
+        edge.when("cat /etc/os-release", ok("ID=debian\nVERSION_ID=\"12\"\n"));
+        edge.when("--check", new net.slavus.spaas.node.ExecResult(1, "", "greška"));
+        svc.check("edge");
+        List<String> c = edge.commands();
+        int check = c.indexOf("bash " + ProfileDriftService.CHECK_SCRIPT + " --check");
+        int rm = c.indexOf("rm -f " + ProfileDriftService.CHECK_SCRIPT);
+        assertTrue(check >= 0 && rm > check, c.toString());
     }
 
     @Test
@@ -252,6 +303,8 @@ class ProfileDriftServiceTest {
         int full = c.indexOf("bash /etc/spaas/bootstrap.sh");
         int check = c.indexOf(CHECK);
         assertTrue(sshd >= 0 && reload > sshd && fresh > reload && full > fresh && check > full, c.toString());
+        // nova SSH sesija i nakon cijele skripte
+        assertTrue(c.lastIndexOf("true") > full, c.toString());
         assertTrue(n1.writes().stream().anyMatch(w -> w.path().equals("/etc/spaas/bootstrap.sh")
                 && new String(w.content(), StandardCharsets.UTF_8).equals(f.repo("bootstrap/n1.sh"))));
         assertEquals(Boolean.TRUE, svc.status("n1").inSync());
@@ -276,5 +329,20 @@ class ProfileDriftServiceTest {
                 () -> svc.startApply("edge", "admin"));
         assertTrue(e.getMessage().contains("ojačavanje"), e.getMessage());
         assertTrue(f.ops.busy("edge").isEmpty());
+    }
+
+    @Test
+    void applyFailsWhenNewSessionFailsAfterFullRun() {
+        RecordingExecutor n1 = f.node("n1");
+        n1.when("sshd -T", ok(HARDENED));
+        int[] calls = {0};
+        n1.when(c -> c.equals("true"), () -> calls[0]++ == 0 ? ok("")
+                : new net.slavus.spaas.node.ExecResult(255, "", "Permission denied"));
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().steps().stream().anyMatch(st -> st.detail() != null
+                && st.detail().contains("nova SSH sesija")), job.snapshot().toString());
     }
 }

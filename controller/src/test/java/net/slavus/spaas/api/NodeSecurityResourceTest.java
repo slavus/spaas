@@ -86,4 +86,11 @@ class NodeSecurityResourceTest {
     void unknownNodeProfileIs404() {
         api().get("/api/nodes/nema/profile").then().statusCode(404);
     }
+
+    @Test
+    void attentionRouteUnderApiAttention() {
+        api().get("/api/attention/nodes").then().statusCode(200).body("edge", org.hamcrest.Matchers.notNullValue());
+        api().get("/api/attention/nodes/edge").then().statusCode(200);
+        api().get("/api/attention/nodes/nema").then().statusCode(404);
+    }
 }

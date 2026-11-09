@@ -205,4 +205,14 @@ class NodeSecurityTest {
         assertTrue(f.node("n1").writes().isEmpty());
         assertFalse(svc.fail2banConfig("n2").exists());
     }
+
+    @Test
+    void chronyNotSynchronisedFails() {
+        RecordingExecutor n1 = f.node("n1");
+        n1.when(c -> c.equals(NodeSecurity.CHRONY), () -> ok("00000000,,0,0.0,0.000001,0,0,0,0,0,0,0,0,Not synchronised\n"));
+        healthyDebian(n1);
+        NodeSecurity.Check c = checks("n1").get("time-sync");
+        assertFalse(c.ok());
+        assertTrue(c.detail().contains("nije sinkroniziran"), c.detail());
+    }
 }
