@@ -297,6 +297,35 @@ class BackupInstallerTest {
         assertFalse(installer.errors().containsKey("alfa"), installer.errors().toString());
     }
 
+    /**
+     * spaas-node se ne obnavlja dok neki backup drži svoj flock (obnova bi ga ubila usred zaustavljenog servisa):
+     * greška noda ostaje, a sljedeća instalacija pokušava ponovno.
+     */
+    @Test
+    void spaasNodeNotRecreatedWhileBackupHoldsLock() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean busy = new java.util.concurrent.atomic.AtomicBoolean(true);
+        edge = new RecordingExecutor()
+                .when("docker inspect", new ExecResult(0, "true\n", ""))
+                .when(c -> c.contains("flock -n"),
+                        () -> busy.get() ? new ExecResult(3, "web crm\n", "") : new ExecResult(0, "", ""));
+        BackupInstaller installer = installer();
+
+        installer.installNode("edge");
+
+        List<String> cmds = edge.commands();
+        String check = cmds.stream().filter(c -> c.contains("flock -n")).findFirst().orElseThrow();
+        assertTrue(check.startsWith("docker exec spaas-node bash -c ") && check.contains("/backups/*/.lock"), check);
+        assertTrue(cmds.stream().noneMatch(c -> c.contains("spaas-node up -d")), cmds.toString());
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith("/etc/spaas/node/")));
+        assertTrue(installer.errors().get("node:edge").contains("web crm"), installer.errors().toString());
+
+        // backup završio: obnova
+        busy.set(false);
+        installer.installNode("edge");
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-node up -d")));
+        assertFalse(installer.errors().containsKey("node:edge"), installer.errors().toString());
+    }
+
     @Test
     void deploysSpaasNodeWhenMissing() throws Exception {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object: spaas-node"));

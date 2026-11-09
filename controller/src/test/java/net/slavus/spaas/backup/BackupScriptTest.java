@@ -26,13 +26,23 @@ class BackupScriptTest {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** Lažni docker: bilježi pozive; ispisuje "DUMP" za pg_dump; puca ako argumenti sadrže $FAIL_ON. */
+    /**
+     * Lažni docker: bilježi pozive; ispisuje "DUMP" za pg_dump; puca ako argumenti sadrže $FAIL_ON; ubija skriptu
+     * (SIGKILL, bez trapa) ako sadrže $KILL_ON; uz {@code stop} bilježi sadržaj {@code .stopped}.
+     */
     private static final String DOCKER_SHIM = """
             #!/usr/bin/env bash
             echo "docker $*" >> "$SHIM_LOG"
             if [ -n "${FAIL_ON:-}" ] && [[ "$*" == *"$FAIL_ON"* ]]; then
               echo "lažni docker: pukao" >&2
               exit 1
+            fi
+            if [ -n "${KILL_ON:-}" ] && [[ "$*" == *"$KILL_ON"* ]]; then
+              kill -9 "$PPID"
+              exit 137
+            fi
+            if [[ "$*" == *" stop"* ]] && [ -f "$SPAAS_BACKUPS/web/.stopped" ]; then
+              sed 's/^/stopped-file: /' "$SPAAS_BACKUPS/web/.stopped" >> "$SHIM_LOG"
             fi
             case "$*" in
               *"pg_database"*) printf 'app\\nbad;name\\n' ;;
@@ -124,7 +134,7 @@ class BackupScriptTest {
         env.remove("SPAAS_MODE");
         env.putAll(extraEnv);
         Process proc = pb.start();
-        proc.getInputStream().readAllBytes();
+        Files.write(tmp.resolve("out.log"), proc.getInputStream().readAllBytes());
         assertTrue(proc.waitFor(60, TimeUnit.SECONDS));
         return proc.exitValue();
     }
@@ -174,7 +184,7 @@ class BackupScriptTest {
         int ok = s.lastIndexOf("write_last ok");
         assertTrue(fnEnd < lock && lock < trap && trap < call && call < ok, s);
         assertTrue(s.contains("rm -rf -- \"$SNAP\""));
-        assertTrue(s.contains("write_last failed \"korak nije uspio"));
+        assertTrue(s.contains("write_last failed \"${FAIL_REASON:-korak nije uspio: $CURRENT_STEP (izlaz $rc)}\""), s);
         assertTrue(s.contains("RESTIC_PASSWORD_FILE=\"$ETC\"/restic/web.pass"));
         assertTrue(s.contains("backup već radi"));
     }
@@ -365,6 +375,72 @@ class BackupScriptTest {
         calls = Files.readString(log);
         assertTrue(calls.contains("--project-name web stop\n"), calls);
         assertTrue(calls.contains("--project-name web start db worker\n"), calls);
+    }
+
+    /**
+     * Popis zaustavljenih kontejnera je u {@code .stopped} dok su zaustavljeni (zapisan prije {@code stop}), a nakon
+     * uspješnog pokretanja ga nema.
+     */
+    @Test
+    void stoppedContainersArePersistedUntilStarted() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of()));
+        String calls = Files.readString(log);
+        // lažni docker bilježi sadržaj .stopped kakav je bio u trenutku zaustavljanja (redovi nakon naredbe)
+        String stopLine = "--project-name web stop app worker\nstopped-file: app\nstopped-file: worker\n";
+        assertTrue(calls.contains(stopLine), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        assertFalse(last().has("recovered"), last().toString());
+
+        Files.delete(log);
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "RUNNING", "db\\napp\\n")));
+        calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\nstopped-file: db\nstopped-file: app\n"), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+    }
+
+    /**
+     * Backup ubijen dok su kontejneri zaustavljeni (SIGKILL: trap se ne izvodi) ostavlja {@code .stopped}; sljedeće
+     * izvođenje ih najprije pokreće (pod flockom), briše popis i to bilježi u {@code last.json}.
+     */
+    @Test
+    void killedBackupLeavesStoppedListAndNextRunStartsThem() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        assertEquals(137, run(script, Map.of("KILL_ON", "pg_dumpall")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("stop app worker"), calls);
+        assertFalse(calls.contains("start app worker"), "SIGKILL: trap ne pokreće ništa\n" + calls);
+        assertEquals("app\nworker\n", Files.readString(backups.resolve("web/.stopped")));
+
+        Files.delete(log);
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of("RUNNING", "db\\n")));
+        calls = Files.readString(log);
+        int recovered = calls.indexOf("--project-name web start app worker\n");
+        assertTrue(recovered >= 0 && recovered < calls.indexOf("ps --services --status running"), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        JsonNode last = last();
+        assertEquals("ok", last.get("status").asText());
+        assertEquals("[\"app\",\"worker\"]", last.get("recovered").toString(), last.toString());
+        assertTrue(Files.readString(tmp.resolve("out.log")).contains("app worker"), "zapis u logu backupa");
+    }
+
+    /** Ako se kontejneri iz {@code .stopped} ne mogu pokrenuti, popis ostaje, a backup ne počinje. */
+    @Test
+    void leftoverStoppedThatCannotStartFailsWithoutBackup() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        Files.createDirectories(backups.resolve("web"));
+        Files.writeString(backups.resolve("web/.stopped"), "app\n");
+        assertEquals(1, run(script, Map.of("FAIL_ON", "start app")));
+        assertEquals("app\n", Files.readString(backups.resolve("web/.stopped")));
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("app"), last().toString());
+        assertFalse(Files.readString(log).contains("pg_dump"));
+        assertTrue(snapshots().isEmpty());
     }
 
     /** Komentar na kraju hooka ne smije progutati zagradu koja ga zatvara (skripta se inače ne može ni parsirati). */

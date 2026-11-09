@@ -87,6 +87,7 @@ public final class BackupPlanner {
                             + "    STOPPED+=(\"$c\")\n"
                             + "  fi\n"
                             + "done <<<\"$running\"\n"
+                            + "remember_stopped\n"
                             + x.cmd + " stop"));
             String data = x.svcDir + "/_data/";
             s.add(new BackupStep("copy", "Hladna kopija cijelog _data",
@@ -106,6 +107,7 @@ public final class BackupPlanner {
                                 + "  fi\n"
                                 + "done\n"
                                 + "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
+                                + "  remember_stopped\n"
                                 + "  " + x.cmd + " stop \"${STOPPED[@]}\"\n"
                                 + "fi"));
             }
@@ -131,11 +133,13 @@ public final class BackupPlanner {
         return "running=\"$(" + x.cmd + " ps --services --status running)\"\nSTOPPED=()\n";
     }
 
+    /** Pokreće zaustavljene; tek nakon uspjeha briše popis {@code .stopped} ({@link BackupScript#STOPPED_FILE}). */
     private static String startShell(Ctx x) {
         return "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
                 + "  " + x.cmd + " start \"${STOPPED[@]}\"\n"
                 + "fi\n"
-                + "STOPPED=()";
+                + "STOPPED=()\n"
+                + "rm -f -- \"$STOPPED_FILE\"";
     }
 
     private static BackupStep configStep(Ctx x) {

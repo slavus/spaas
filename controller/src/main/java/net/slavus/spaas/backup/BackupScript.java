@@ -8,8 +8,9 @@ import net.slavus.spaas.deploy.ComposeCmd;
 
 /**
  * Generira bash skriptu backupa ({@code /etc/spaas/backup/<svc>.sh}) koja se izvodi u kontejneru {@code spaas/node}:
- * flock, trap (post hookovi, pokretanje zaustavljenog, {@code last.json} s {@code failed}, brisanje nepotpune
- * snimke), koraci načina, manifest, lokalna retencija, restic i {@code last.json} s {@code ok}.
+ * flock, pokretanje kontejnera koje je ostavio prekinuti backup ({@link #STOPPED_FILE}), trap (post hookovi, pokretanje
+ * zaustavljenog, {@code last.json} s {@code failed}, brisanje nepotpune snimke), koraci načina, manifest, lokalna
+ * retencija, restic i {@code last.json} s {@code ok}.
  *
  * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način;
  * {@code SPAAS_IGNORE_RESTORE_MARKER} (neprazno) zaobilazi oznaku vraćanja (sigurnosna snimka samog vraćanja);
@@ -24,6 +25,14 @@ public final class BackupScript {
      */
     public static final String RESTORE_MARKER = ".restore-running";
     public static final int RESTORE_MARKER_MAX_AGE_MINUTES = 720;
+
+    /**
+     * {@code /backups/<svc>/.stopped}: servisi (compose) koje je backup zaustavio, red po red. Zapisuje se atomski prije
+     * zaustavljanja i briše tek nakon uspješnog pokretanja. Ako backup prekine nešto što trap ne vidi (SIGKILL,
+     * restart noda, obnova {@code spaas-node}), sljedeće izvođenje skripte pod flockom (i {@code entrypoint.sh} pri
+     * pokretanju {@code spaas/node}) ih pokreće i briše popis.
+     */
+    public static final String STOPPED_FILE = ".stopped";
 
     private BackupScript() {}
 
@@ -43,12 +52,17 @@ public final class BackupScript {
                         ETC="${SPAAS_ETC:-/etc/spaas}"
                         MODE="${SPAAS_MODE:-$PLANNED_MODE}"
                         SVC_DIR="$BACKUPS/$SVC"
+                        """)
+                .append("STOPPED_FILE=\"$SVC_DIR/").append(STOPPED_FILE).append("\"\n")
+                .append("""
                         TS="$(date -u +%Y%m%dT%H%M%SZ)"
                         TS_ISO="${TS:0:4}-${TS:4:2}-${TS:6:2}T${TS:9:2}:${TS:11:2}:${TS:13:2}Z"
                         SNAP="$SVC_DIR/$TS"
                         STARTED="$(date +%s)"
                         CURRENT_STEP="priprema"
+                        FAIL_REASON=""
                         STOPPED=()
+                        RECOVERED=""
                         POST_DONE=0
                         SNAP_CREATED=0
                         COMPLETE=0
@@ -63,10 +77,22 @@ public final class BackupScript {
                           dur=$(( $(date +%s) - STARTED ))
                           mkdir -p "$SVC_DIR"
                           jq -n --arg ts "$TS_ISO" --arg status "$status" --argjson durationSec "$dur" \\
-                              --argjson sizeBytes "$size" --arg error "$error" \\
+                              --argjson sizeBytes "$size" --arg error "$error" --arg recovered "$RECOVERED" \\
                               '{ts: $ts, status: $status, durationSec: $durationSec, sizeBytes: $sizeBytes}
-                               + (if $error == "" then {} else {error: $error} end)' > "$SVC_DIR/.last.tmp"
+                               + (if $error == "" then {} else {error: $error} end)
+                               + (if $recovered == "" then {} else {recovered: ($recovered | split(" "))} end)' \\
+                              > "$SVC_DIR/.last.tmp"
                           mv -f "$SVC_DIR/.last.tmp" "$SVC_DIR/last.json"
+                        }
+
+                        # Popis kontejnera koje backup zaustavlja, atomski i prije zaustavljanja: ako backup prekine
+                        # SIGKILL, restart noda ili obnova spaas-node, pokreće ih sljedeći backup (i entrypoint).
+                        remember_stopped() {
+                          if [ "${#STOPPED[@]}" -eq 0 ]; then
+                            return 0
+                          fi
+                          printf '%s\\n' "${STOPPED[@]}" > "$SVC_DIR/.stopped.tmp"
+                          mv -f "$SVC_DIR/.stopped.tmp" "$STOPPED_FILE"
                         }
 
                         """);
@@ -86,8 +112,11 @@ public final class BackupScript {
                 .append("  local rc=$?\n")
                 .append("  set +e\n")
                 .append("  if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n")
-                .append("    ").append(cmd)
-                .append(" start \"${STOPPED[@]}\" || log \"Pokretanje kontejnera nije uspjelo\"\n")
+                .append("    if ").append(cmd).append(" start \"${STOPPED[@]}\"; then\n")
+                .append("      rm -f -- \"$STOPPED_FILE\"\n")
+                .append("    else\n")
+                .append("      log \"Pokretanje kontejnera nije uspjelo; popis ostaje u $STOPPED_FILE\"\n")
+                .append("    fi\n")
                 .append("  fi\n")
                 .append("  if [ \"$POST_DONE\" -eq 0 ]; then\n")
                 .append("    run_post_hooks || log \"Post hookovi nisu uspjeli\"\n")
@@ -97,8 +126,8 @@ public final class BackupScript {
                             if [ "$SNAP_CREATED" -eq 1 ] && [ "$COMPLETE" -eq 0 ]; then
                               rm -rf -- "$SNAP"
                             fi
-                            write_last failed "korak nije uspio: $CURRENT_STEP (izlaz $rc)"
-                            log "Backup nije uspio: $CURRENT_STEP (izlaz $rc)"
+                            write_last failed "${FAIL_REASON:-korak nije uspio: $CURRENT_STEP (izlaz $rc)}"
+                            log "Backup nije uspio: ${FAIL_REASON:-$CURRENT_STEP (izlaz $rc)}"
                           fi
                           exit "$rc"
                         }
@@ -140,6 +169,23 @@ public final class BackupScript {
                   write_last skipped "preskočeno: vraćanje u tijeku"
                   exit 0
                 fi
+                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
+        // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
+        sb.append("if [ -f \"$STOPPED_FILE\" ]; then\n")
+                .append("  mapfile -t LEFTOVER < \"$STOPPED_FILE\"\n")
+                .append("  if [ \"${#LEFTOVER[@]}\" -gt 0 ]; then\n")
+                .append("    log \"Prekinuti backup ostavio je zaustavljene kontejnere, pokrećem ih: ${LEFTOVER[*]}\"\n")
+                .append("    if ! ").append(cmd).append(" start \"${LEFTOVER[@]}\"; then\n")
+                .append("      write_last failed \\\n")
+                .append("          \"pokretanje kontejnera koje je zaustavio prekinuti backup nije uspjelo:")
+                .append(" ${LEFTOVER[*]}\"\n")
+                .append("      exit 1\n")
+                .append("    fi\n")
+                .append("    RECOVERED=\"${LEFTOVER[*]}\"\n")
+                .append("  fi\n")
+                .append("  rm -f -- \"$STOPPED_FILE\"\n")
+                .append("fi\n");
+        sb.append("""
                 trap on_exit EXIT
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
@@ -149,7 +195,7 @@ public final class BackupScript {
                 mkdir "$SNAP/config" "$SNAP/db" "$SNAP/data"
                 log "Backup servisa $SVC na nodeu $NODE počinje (način $MODE, snimka $TS)"
                 case "$MODE" in
-                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
+                """);
         for (String mode : p.stepsByMode().keySet()) {
             sb.append("  ").append(mode).append(") ").append(function(mode)).append(" ;;\n");
         }

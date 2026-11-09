@@ -8,6 +8,48 @@ if [ "$#" -gt 0 ]; then
 fi
 
 CRONTAB="${SPAAS_CRONTAB:-/etc/spaas/backup/crontab}"
+BACKUPS="${SPAAS_BACKUPS:-/backups}"
+# isto kao BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES u kontroleru
+RESTORE_MARKER_MAX_AGE_MINUTES=720
+
+log() {
+  printf '%s [spaas-node] %s\n' "$(date -u +%H:%M:%S)" "$*"
+}
+
+# Backup prekinut dok su kontejneri bili zaustavljeni (SIGKILL, restart noda, obnova spaas-node) ostavlja popis u
+# /backups/<servis>/.stopped (BackupScript.STOPPED_FILE). Pri pokretanju spaas-node, prije schedulera, ti se
+# kontejneri pokreću (najbolje što se može: neuspjeh se samo bilježi, a popis ostaje za sljedeći backup servisa).
+# Servis s oznakom vraćanja u tijeku se ne dira: njegove kontejnere je zaustavilo vraćanje.
+recover_stopped() {
+  local f dir svc name id ok
+  for f in "$BACKUPS"/*/.stopped; do
+    [ -f "$f" ] || continue
+    dir="${f%/.stopped}"
+    svc="${dir##*/}"
+    if [ -n "$(find "$dir/.restore-running" -maxdepth 0 -mmin "-$RESTORE_MARKER_MAX_AGE_MINUTES" 2>/dev/null)" ]; then
+      log "$svc: vraćanje u tijeku, zaustavljeni kontejneri iz $f se ne pokreću"
+      continue
+    fi
+    ok=1
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      for id in $(docker ps -aq --filter "label=com.docker.compose.project=$svc" \
+          --filter "label=com.docker.compose.service=$name" || true); do
+        if docker start "$id" >/dev/null; then
+          log "$svc: pokrenut $name ($id) koji je zaustavio prekinuti backup" | tee -a "$dir/backup.log"
+        else
+          log "$svc: pokretanje $name ($id) nije uspjelo" | tee -a "$dir/backup.log"
+          ok=0
+        fi
+      done
+    done < "$f"
+    if [ "$ok" -eq 1 ]; then
+      rm -f -- "$f"
+    fi
+  done
+}
+
+recover_stopped || log "Pokretanje kontejnera prekinutih backupa nije uspjelo"
 
 if [ ! -f "$CRONTAB" ]; then
   mkdir -p "$(dirname "$CRONTAB")" 2>/dev/null || true

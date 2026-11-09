@@ -287,7 +287,15 @@ public class BackupInstaller {
         ensureSpaasNode(ex, in.node().basePath());
     }
 
-    /** (Ponovni) deploy {@code spaas-node} samo kad ne radi ili su se compose/.env promijenili. */
+    /**
+     * (Ponovni) deploy {@code spaas-node} samo kad ne radi ili su se compose/.env promijenili.
+     *
+     * <p>Kontejner koji radi ne obnavlja se dok neki backup drži svoj flock ({@code /backups/<svc>/.lock}): obnova
+     * bi ubila backup, možda dok su kontejneri servisa zaustavljeni. Tada instalacija noda završava greškom noda, a
+     * obnovu ponavlja sljedeća instalacija na tom nodeu (spremanje servisa, watcher, ponovna instalacija noda).
+     * Backup koji počne između provjere i obnove i dalje može biti prekinut; njegove zaustavljene kontejnere pokreće
+     * {@code entrypoint.sh} novog kontejnera ({@link BackupScript#STOPPED_FILE}).
+     */
     private void ensureSpaasNode(NodeExecutor ex, String base) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         byte[] env = ("SPAAS_BASE=" + base + "\nSPAAS_NODE_IMAGE=" + SpaasImages.NODE + "\n")
@@ -295,13 +303,39 @@ public class BackupInstaller {
         boolean same = ex.read(NODE_COMPOSE).map(b -> Arrays.equals(b, compose)).orElse(false)
                 && ex.read(NODE_DOTENV).map(b -> Arrays.equals(b, env)).orElse(false);
         ExecResult running = ex.exec("docker inspect -f '{{.State.Running}}' " + NODE_PROJECT, TIMEOUT);
-        if (same && running.ok() && running.stdout().strip().equals("true")) {
+        boolean isRunning = running.ok() && running.stdout().strip().equals("true");
+        if (same && isRunning) {
             return;
+        }
+        if (isRunning) {
+            requireNoBackupRunning(ex);
         }
         ensureNodeImage(ex);
         ex.write(NODE_COMPOSE, compose, "644");
         ex.write(NODE_DOTENV, env, "644");
         must(ex, "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT + " up -d");
+    }
+
+    /** Izlaz provjere flockova kad backup radi; ostali neuspjesi provjere ne sprječavaju obnovu. */
+    private static final int BACKUP_RUNNING_EXIT = 3;
+
+    /**
+     * {@code flock -n} na svakom {@code /backups/*}{@code /.lock} unutar {@code spaas-node}: zauzet lock znači da
+     * backup tog servisa radi. Ako se provjera ne može izvesti (npr. kontejner se upravo ruši), obnova se ne blokira.
+     */
+    private static void requireNoBackupRunning(NodeExecutor ex) {
+        String check = "busy=''; for f in " + BACKUPS + "/*/.lock; do [ -e \"$f\" ] || continue; "
+                + "if ! flock -n \"$f\" true; then d=\"${f%/.lock}\"; busy=\"$busy ${d##*/}\"; fi; done; "
+                + "if [ -n \"$busy\" ]; then echo $busy; exit " + BACKUP_RUNNING_EXIT + "; fi";
+        ExecResult r = ex.exec("docker exec " + NODE_PROJECT + " bash -c " + quote(check), TIMEOUT);
+        if (r.exitCode() == BACKUP_RUNNING_EXIT) {
+            throw new IllegalStateException("spaas-node se ne obnavlja dok radi backup servisa: "
+                    + r.stdout().strip() + "; obnova se ponavlja pri sljedećoj instalaciji backupa na nodeu");
+        }
+        if (!r.ok()) {
+            LOG.warnf("Provjera backupa u tijeku nije uspjela (%s), spaas-node se ipak obnavlja",
+                    r.stderr().strip());
+        }
     }
 
     /**
