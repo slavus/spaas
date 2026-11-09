@@ -15,6 +15,11 @@ import java.util.Map;
  * {@value #ORIGIN_ADOPTED} ili null za preuzeti server (null: zapis iz vremena prije plana 4). {@code firewallAllow}
  * su dodatni dopušteni portovi ({@code port/tcp|udp}) noda, npr. portovi postojećih servisa iz revizije vatrozida
  * preuzetog servera (Task 7).
+ *
+ * <p>{@code hw} ({@code cores, memMb, diskGb}) i {@code dockerVersion} zapisuju probe i priprema (zaglavlje i
+ * kućište noda u GUI-ju). {@code provisioning} je stanje pripreme čarobnjakom: {@value #PROVISIONING_RUNNING} dok
+ * posao radi, {@value #PROVISIONING_FAILED} nakon greške (uz {@code provisioningStep}, korak od kojega
+ * {@code POST /api/nodes/<n>/provision} nastavlja); null kad je node pripremljen ili nije pripreman čarobnjakom.
  */
 public record NodeConfig(
         String name,
@@ -31,15 +36,32 @@ public record NodeConfig(
         String hook,
         Os os,
         String origin,
-        List<String> firewallAllow) {
+        List<String> firewallAllow,
+        Hw hw,
+        String dockerVersion,
+        String provisioning,
+        String provisioningStep) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
+    public static final String PROVISIONING_RUNNING = "running";
+    public static final String PROVISIONING_FAILED = "failed";
 
     public NodeConfig {
         if (origin != null && !origin.equals(ORIGIN_SPAAS) && !origin.equals(ORIGIN_ADOPTED)) {
             throw new IllegalArgumentException("origin mora biti spaas ili adopted: " + origin);
         }
+        if (provisioning != null && !provisioning.equals(PROVISIONING_RUNNING)
+                && !provisioning.equals(PROVISIONING_FAILED)) {
+            throw new IllegalArgumentException("provisioning mora biti running ili failed: " + provisioning);
+        }
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, null, null, null, null);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
@@ -80,6 +102,9 @@ public record NodeConfig(
             }
         }
     }
+
+    /** Hardver noda iz proba: broj jezgri, RAM u MB i veličina diska (datotečni sustav osnovne putanje) u GB. */
+    public record Hw(Integer cores, Long memMb, Long diskGb) {}
 
     public enum Mode {
         SSH,

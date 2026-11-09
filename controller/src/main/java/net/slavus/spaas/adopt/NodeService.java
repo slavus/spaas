@@ -22,7 +22,6 @@ import java.util.concurrent.TimeUnit;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.auth.Audit;
-import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
@@ -61,9 +60,6 @@ public class NodeService {
 
     @Inject
     Audit audit;
-
-    @Inject
-    BackupInstaller backupInstaller;
 
     @Inject
     WireguardService wireguard;
@@ -246,7 +242,14 @@ public class NodeService {
         return new DiscoveryExclusions(managed, node.basePath(), System.getenv("HOSTNAME"));
     }
 
-    /** @return hash commita */
+    /**
+     * Dodavanje već pripremljenog noda ({@code mode: existing}; ključ {@code spaas-control} je na nodeu, npr.
+     * preuzeti server ili dev stack): provjera veze i commit {@code nodes/<n>.yml} bez {@code origin}. Instalaciju
+     * {@code spaas-node} pozivatelj pokreće kao posao ({@code BackupInstallJobs}). Novi node kroz čarobnjak ide kroz
+     * {@code provision.ProvisionService}.
+     *
+     * @return hash commita
+     */
     public String add(AddNodeRequest r, String author) {
         if (r == null) {
             throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
@@ -268,7 +271,7 @@ public class NodeService {
         NodeConfig node = new NodeConfig(r.name(), r.address(), port, user, r.hostKey(), null,
                 r.labels() == null || r.labels().isEmpty() ? null : r.labels(), null, NodeConfig.Mode.SSH, basePath);
 
-        String added = RepoLock.run(() -> {
+        return RepoLock.run(() -> {
             git.fetchAndFastForward();
             if (ClusterState.load(git).nodes().containsKey(r.name())) {
                 throw new IllegalArgumentException("Node već postoji: " + r.name());
@@ -280,15 +283,13 @@ public class NodeService {
             audit.record(author, AUDIT_ACTION, r.name());
             return commit;
         });
-        // spaas-node i vjerodajnice backupa; greška ne ruši dodavanje (bilježi je instalater)
-        backupInstaller.installNode(r.name());
-        return added;
     }
 
     /**
      * Nova osnovna putanja noda (npr. {@code /apps} za postojeći server). Dopuštena samo dok na nodeu nema
      * upravljanih servisa ni servisa u usklađivanju (njihovi direktoriji su ispod stare putanje), a na edge nodeu i
-     * dok Caddy nije preuzet.
+     * dok Caddy nije preuzet. {@code SPAAS_BASE} u {@code .env} spaas-nodea pozivatelj osvježava poslom
+     * ({@code BackupInstallJobs}).
      *
      * @return hash commita
      * @throws ValidationException NODE_HAS_SERVICES, CADDY_TAKEN_OVER
@@ -300,7 +301,7 @@ public class NodeService {
                     + basePath);
         }
         String path = basePath.replaceAll("/+$", "");
-        String changed = RepoLock.run(() -> {
+        return RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
             NodeConfig n = state.nodes().get(name);
@@ -327,9 +328,6 @@ public class NodeService {
             audit.record(author, AUDIT_BASE_PATH, name + " " + path);
             return commit;
         });
-        // SPAAS_BASE u .env spaas-nodea prati novu osnovnu putanju
-        backupInstaller.installNode(name);
-        return changed;
     }
 
     /** Rezultat uklanjanja; {@code warning} nije null kad peer nije maknut s edgea. */

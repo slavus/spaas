@@ -59,6 +59,12 @@ public final class RepoPaths {
         return "profiles";
     }
 
+    /** Generirana skripta pripreme noda (iz profila; može se pokrenuti i ručno). */
+    public static String bootstrapScript(String node) {
+        ServiceName.validate(node);
+        return "bootstrap/" + node + ".sh";
+    }
+
     /** Javni WireGuard ključ noda (privatni ne napušta node). */
     public static String wgPeer(String node) {
         ServiceName.validate(node);

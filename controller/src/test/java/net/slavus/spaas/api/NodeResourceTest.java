@@ -5,6 +5,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.quarkus.test.InjectMock;
@@ -97,6 +98,99 @@ class NodeResourceTest {
                 .body("name", hasItem("worker-1"))
                 .body("find { it.name == 'worker-1' }.edge", equalTo(false))
                 .body("find { it.name == 'edge' }.edge", equalTo(true));
+    }
+
+    @Inject
+    net.slavus.spaas.jobs.JobService jobService;
+
+    @Test
+    void addExistingNodeReturnsBeforeImageBuild() throws Exception {
+        RecordingExecutor check = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(check);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        RecordingExecutor node = new RecordingExecutor()
+                .when(c -> c.startsWith("docker image inspect"), () -> new ExecResult(1, "", "No such image"))
+                .when(c -> c.startsWith("docker build"), () -> {
+                    started.countDown();
+                    try {
+                        gate.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new ExecResult(0, "", "");
+                });
+        Mockito.when(executors.forNode("w-img")).thenReturn(node);
+        try {
+            var res = api().body(node("w-img")).post("/api/nodes").then().statusCode(200).extract();
+            String jobId = res.path("jobId");
+            assertEquals(git.head(), res.path("commit"));
+            assertTrue(started.await(20, java.util.concurrent.TimeUnit.SECONDS), "build počinje u poslu");
+            api().get("/api/jobs/" + jobId).then().statusCode(200).body("status", equalTo("running"));
+            gate.countDown();
+            assertTrue(jobService.get(jobId).orElseThrow().await(java.time.Duration.ofSeconds(30)));
+            api().get("/api/jobs/" + jobId).then().statusCode(200).body("status", equalTo("ok"));
+            // node je postojeći (preuzeti) server: bez origin i bez pripreme
+            String yml = new String(git.read("nodes/w-img.yml").orElseThrow(), StandardCharsets.UTF_8);
+            assertFalse(yml.contains("origin"), yml);
+            assertFalse(yml.contains("provisioning"), yml);
+        } finally {
+            gate.countDown();
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of(), java.util.Set.of("nodes/w-img.yml"), "test: čišćenje", "test"));
+        }
+    }
+
+    @Test
+    void provisionModeRejectsNonRootBeforeJob() {
+        String before = git.head();
+        api().body(Map.of("name", "w-prov", "address", "10.0.0.7", "hostKey", "SHA256:abc", "mode", "provision",
+                "user", "ubuntu", "password", "Tajna-Lozinka-987!")).post("/api/nodes")
+                .then().statusCode(422).body("error", containsString("root"))
+                .body("error", org.hamcrest.Matchers.not(containsString("Tajna-Lozinka-987!")));
+        api().body(Map.of("name", "w-prov", "address", "10.0.0.7", "hostKey", "SHA256:abc", "mode", "nesto"))
+                .post("/api/nodes").then().statusCode(422);
+        assertEquals(before, git.head());
+    }
+
+    /**
+     * Uspješan pregled (skripta) je u {@code ProvisionServiceTest}: treba ključ kontrolera, a ApiTestResource ga
+     * namjerno nema (pravi SshNodeExecutors bi ga učitao kroz MINA u Quarkusovu classloaderu, pa bi kasniji obični
+     * testovi u istom JVM-u pali na EdDSA ClassCastException).
+     */
+    @Test
+    void previewValidatesProfiles() {
+        api().body(Map.of("name", "w-prev", "profiles", java.util.List.of("nema-ga"))).post("/api/nodes/preview")
+                .then().statusCode(422).body("error", containsString("nema-ga"));
+        api().body(Map.of("name", "Loše", "profiles", java.util.List.of())).post("/api/nodes/preview")
+                .then().statusCode(422);
+    }
+
+    @Test
+    void probeWithConfirmedHostKeyReturnsDistroAndHardware() {
+        Mockito.when(prober.probe("10.0.0.8", 22)).thenReturn("SHA256:zzz");
+        RecordingExecutor ex = new RecordingExecutor()
+                .when("cat /etc/os-release", new ExecResult(0, "ID=rocky\nVERSION_ID=\"9.4\"\n", ""))
+                .when("nproc", new ExecResult(0, "8\n", ""))
+                .when("cat /proc/meminfo", new ExecResult(0, "MemTotal: 16384000 kB\n", ""))
+                .when("df -Pk", new ExecResult(0, "Filesystem 1024-blocks\n/dev/sda 167772160 1 1 1% /\n", ""))
+                .when("docker version", new ExecResult(0, "27.3.1\n", ""));
+        Mockito.when(executors.forConfig(Mockito.any())).thenReturn(ex);
+        api().body(Map.of("address", "10.0.0.8", "hostKey", "SHA256:zzz")).post("/api/nodes/probe")
+                .then().statusCode(200).body("fingerprint", equalTo("SHA256:zzz")).body("access", equalTo(true))
+                .body("os", equalTo("rocky")).body("version", equalTo("9.4")).body("family", equalTo("rhel"))
+                .body("supported", equalTo(true)).body("cpu", equalTo(8)).body("memMb", equalTo(16000))
+                .body("diskGb", equalTo(160)).body("dockerVersion", equalTo("27.3.1"));
+        ArgumentCaptor<net.slavus.spaas.repo.NodeConfig> cfg = ArgumentCaptor.forClass(
+                net.slavus.spaas.repo.NodeConfig.class);
+        Mockito.verify(executors).forConfig(cfg.capture());
+        assertEquals("SHA256:zzz", cfg.getValue().hostKey(), "prijava strogo prema potvrđenom otisku");
+        // drugi otisak od potvrđenog: 422, bez prijave
+        api().body(Map.of("address", "10.0.0.8", "hostKey", "SHA256:drugi")).post("/api/nodes/probe")
+                .then().statusCode(422);
+        // bez otiska samo otisak (kao prije)
+        api().body(Map.of("address", "10.0.0.8")).post("/api/nodes/probe").then().statusCode(200)
+                .body("os", org.hamcrest.Matchers.nullValue());
     }
 
     @Test

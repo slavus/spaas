@@ -15,7 +15,7 @@ import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
-import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.backup.BackupInstallJobs;
 import net.slavus.spaas.backup.BackupPlan;
 import net.slavus.spaas.backup.BackupPlanner;
 import net.slavus.spaas.backup.BackupStatusService;
@@ -51,7 +51,7 @@ public class BackupResource {
     BackupTargetService backup;
 
     @Inject
-    BackupInstaller installer;
+    BackupInstallJobs installJobs;
 
     @Inject
     BackupStatusService status;
@@ -77,9 +77,8 @@ public class BackupResource {
     @Path("/backup/target")
     public Map<String, String> putTarget(BackupTarget target, @Context ContainerRequestContext ctx) {
         String commit = backup.putTarget(target, author(ctx));
-        // skripte svih servisa nose adresu cilja; greške instalacije bilježi instalater
-        installer.installAll();
-        return Map.of("commit", commit);
+        // skripte svih servisa nose adresu cilja; instalacija ide u posao
+        return Map.of("commit", commit, "jobId", installJobs.all(author(ctx)));
     }
 
     @GET

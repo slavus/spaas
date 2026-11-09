@@ -161,6 +161,21 @@ public final class BootstrapRenderer {
         }
     }
 
+    /** Početna i završna oznaka spaas bloka u {@code /root/.ssh/authorized_keys}. */
+    static final String KEYS_BEGIN = "# >>> spaas";
+    static final String KEYS_END = "# <<< spaas";
+
+    /** Spaas blok u {@code authorized_keys} (korak KEYS i upis ključa lozinkom, {@link PasswordBootstrap}). */
+    static String authorizedKeysBlock(List<String> keys) {
+        return KEYS_BEGIN + "\n# Ključevi klastera: blok održava spaas, ostale linije se ne diraju\n"
+                + String.join("\n", keys) + "\n" + KEYS_END + "\n";
+    }
+
+    /** Provjera javnog ključa za {@code authorized_keys} (jedan redak: tip, ključ, komentar). */
+    static boolean isAuthorizedKey(String key) {
+        return key != null && AUTHORIZED_KEY.matcher(key).matches();
+    }
+
     private static String safeName(String name) {
         return name.replaceAll("[^a-z0-9+-]", "");
     }
@@ -356,8 +371,7 @@ public final class BootstrapRenderer {
         }
 
         private String authorizedKeysBlock() {
-            return "# >>> spaas\n# Ključevi klastera: blok održava spaas, ostale linije se ne diraju\n"
-                    + String.join("\n", keys) + "\n# <<< spaas\n";
+            return BootstrapRenderer.authorizedKeysBlock(keys);
         }
 
         private String daemonJson() {

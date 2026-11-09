@@ -36,7 +36,8 @@ public class DevNodeExecutors implements NodeExecutors {
 
     @Override
     public NodeExecutor forNode(String node) {
-        return new DevExecutor(node, files.computeIfAbsent(node, n -> DevFakeNode.seed(new ConcurrentHashMap<>())));
+        return new DevExecutor(node, files.computeIfAbsent(node, n -> DevFakeNode.seed(new ConcurrentHashMap<>())),
+                files.keySet());
     }
 
     @Override
@@ -44,7 +45,8 @@ public class DevNodeExecutors implements NodeExecutors {
         return forNode(node.name());
     }
 
-    private record DevExecutor(String node, Map<String, byte[]> files) implements NodeExecutor {
+    private record DevExecutor(String node, Map<String, byte[]> files, java.util.Set<String> nodes)
+            implements NodeExecutor {
 
         @Override
         public ExecResult exec(String command, Duration timeout) {
@@ -61,7 +63,9 @@ public class DevNodeExecutors implements NodeExecutors {
             if (command.startsWith("docker compose ") && command.endsWith(" ps --format json")) {
                 return new ExecResult(0, ps(args), "");
             }
-            return DevFakeNode.respond(command, files).orElseGet(() -> new ExecResult(0, "", ""));
+            return DevProvisionFakes.respond(node, command, files, nodes)
+                    .or(() -> DevFakeNode.respond(command, files))
+                    .orElseGet(() -> new ExecResult(0, "", ""));
         }
 
         @Override

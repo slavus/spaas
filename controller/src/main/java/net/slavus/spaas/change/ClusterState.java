@@ -145,7 +145,11 @@ public final class ClusterState {
                 n.hook(),
                 n.os(),
                 n.origin(),
-                n.firewallAllow());
+                n.firewallAllow(),
+                n.hw(),
+                n.dockerVersion(),
+                n.provisioning(),
+                n.provisioningStep());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {

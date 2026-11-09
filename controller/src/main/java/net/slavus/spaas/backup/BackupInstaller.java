@@ -29,6 +29,7 @@ import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -177,6 +178,23 @@ public class BackupInstaller {
         } catch (RuntimeException e) {
             record(NODE_ERROR_PREFIX + node, "Instalacija backupa na node nije uspjela: " + message(e), e);
         }
+    }
+
+    /**
+     * {@link #installNode(String)} kao korak posla (build imagea {@code spaas/node} može trajati minutama, pa ne
+     * smije biti u HTTP zahtjevu): korak je neuspio kad priprema noda za backup nije uspjela. Nikad ne baca.
+     *
+     * @return true ako je priprema noda uspjela
+     */
+    public boolean installNode(String node, JobStep step) {
+        installNode(node);
+        String error = errors.all().get(NODE_ERROR_PREFIX + node);
+        if (error == null) {
+            step.ok("spaas-node radi");
+            return true;
+        }
+        step.fail(error);
+        return false;
     }
 
     /** Nakon promjene cilja backupa: svi nodeovi. Nikad ne baca. */

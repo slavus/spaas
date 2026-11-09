@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.stream.Stream;
+import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.secrets.AgeKeys;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -19,7 +20,8 @@ import org.jboss.logging.Logger;
 
 /**
  * Samo za {@code quarkus:dev}: ako ne postoji, stvara lokalni bare repo na {@code spaas.repo-url} s
- * {@code cluster.yml}, jednim nodeom i primateljem, te age ključ u {@code spaas.keys-dir}. Radna kopija se tada
+ * {@code cluster.yml}, jednim nodeom i primateljem, te age ključ u {@code spaas.keys-dir} (uz SSH ključ kontrolera
+ * ako ga nema). Radna kopija se tada
  * briše da se klonira iz novog remotea. GitStore klonira lijeno, pa ovo stigne prije prve upotrebe.
  */
 @IfBuildProfile("dev")
@@ -40,6 +42,12 @@ public class DevRemote {
     void onStart(@Observes StartupEvent ev) throws Exception {
         Path bare = Path.of(repoUrl).toAbsolutePath();
         Path ageKey = Path.of(keysDir, "age.key");
+        Path sshKey = Path.of(keysDir, "id_ed25519");
+        if (!Files.exists(sshKey)) {
+            // ključ spaas-control: čarobnjak za novi node ga stavlja u skriptu pripreme
+            Files.createDirectories(sshKey.getParent());
+            SshKeys.save(sshKey, SshKeys.generateEd25519());
+        }
         if (Files.isDirectory(bare) && Files.exists(ageKey)) {
             return;
         }
