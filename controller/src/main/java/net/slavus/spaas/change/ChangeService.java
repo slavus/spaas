@@ -225,7 +225,7 @@ public class ChangeService {
 
         // 8. audit
         audit.record(r.author(), AUDIT_ACTION, svc);
-        return new ChangeResult(commit, applied, applyError);
+        return new ChangeResult(commit, applied, applyError, ComposeValidator.warnings(spec, state.cluster()));
     }
 
     /** Spec i compose kakvi se commitaju. */

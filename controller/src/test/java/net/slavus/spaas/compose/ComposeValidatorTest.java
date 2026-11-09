@@ -176,9 +176,27 @@ class ComposeValidatorTest {
     }
 
     @Test
-    void domainOutsideBase() {
-        assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), check(VALID, spec("n8n.other.org", null), EDGE).stream().map(Violation::code).toList());
-        assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), check(VALID, spec("example.com", null), EDGE).stream().map(Violation::code).toList());
+    void domainOutsideBaseIsWarningNotViolation() {
+        for (String custom : List.of("n8n.other.org", "example.com", "www.drugi.hr")) {
+            assertEquals(List.of(), domainCodes(custom), custom);
+            List<Violation> w = ComposeValidator.warnings(spec(custom, null), CLUSTER);
+            assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), w.stream().map(Violation::code).toList(), custom);
+            assertTrue(w.get(0).message().contains(custom) && w.get(0).message().contains("DNS"), w.toString());
+        }
+        assertEquals(List.of(), ComposeValidator.warnings(spec("n8n.example.com", null), CLUSTER));
+        assertEquals(List.of(), ComposeValidator.warnings(spec("a.b.example.com", null), CLUSTER));
+        assertEquals(List.of(), ComposeValidator.warnings(spec(null, null), CLUSTER));
+    }
+
+    @Test
+    void domainLabelsFollowRfc1123() {
+        String longLabel = "a".repeat(64);
+        for (String bad : List.of(longLabel + ".example.com", "*.drugi.hr", "x.*.drugi.hr", "drugi.HR", "drugi.h",
+                "a.b-.hr", ("a".repeat(60) + ".").repeat(5) + "hr")) {
+            assertTrue(domainCodes(bad).contains("DOMAIN_INVALID"), bad + " " + domainCodes(bad));
+        }
+        assertEquals(List.of(), domainCodes("a".repeat(63) + ".drugi.hr"));
+        assertEquals(List.of(), domainCodes("xn--rnik-xqa.hr"));
     }
 
     static List<String> domainCodes(String domain) {

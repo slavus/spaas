@@ -74,6 +74,13 @@ class ImportPreviewTest {
     }
 
     @Test
+    void customDomainPreviewWarnsAboutDns() {
+        List<String> notes = preview("edge", "www.drugi.hr").notes();
+        assertTrue(notes.stream().anyMatch(n -> n.contains("www.drugi.hr") && n.contains("DNS")), notes.toString());
+        assertTrue(preview("edge", "svc.test.local").notes().stream().noneMatch(n -> n.contains("DNS")));
+    }
+
+    @Test
     void edgeNodeIsEdgeImport() {
         assertArrayEquals(preview(null, null).compose(), preview("edge", "svc.test.local").compose());
     }

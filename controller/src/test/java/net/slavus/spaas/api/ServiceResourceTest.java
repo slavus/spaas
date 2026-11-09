@@ -249,13 +249,23 @@ class ServiceResourceTest {
                 "expectedHead", head());
         api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
                 .put("/api/services/set-app/settings").then().statusCode(200)
-                .body("commit", notNullValue());
+                .body("commit", notNullValue())
+                .body("warnings", empty());
 
         api().get("/api/services/set-app").then().statusCode(200)
                 .body("spec.domain", equalTo("set2.test.local"))
                 .body("compose", containsString("cpus: \"0.5\""));
         api().get("/api/history?limit=1&service=set-app").then().statusCode(200)
                 .body("[0].message", equalTo("set-app: postavke (domena, limiti)"));
+    }
+
+    @Test
+    void dnsCheckRejectsInvalidDomainAndAnswersForValidOne() {
+        api().get("/api/dns/check?domain=*.drugi.hr").then().statusCode(422);
+        // .invalid ne postoji (RFC 2606); odgovor je i tada 200 s razlogom, upozorenje nije greška
+        api().get("/api/dns/check?domain=nepostoji.invalid").then().statusCode(200)
+                .body("domain", equalTo("nepostoji.invalid"))
+                .body("pointsToEdge", equalTo(false));
     }
 
     @Test

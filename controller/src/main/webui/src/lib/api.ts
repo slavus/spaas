@@ -548,8 +548,8 @@ export interface SaveRequest {
 
 /** Kartica Postavke: uvijek s primjenom; `limits` samo za kontejnere čiji se limit mijenja. */
 export interface SettingsRequest {
-	/** null: servis bez domene */
-	domain: string | null;
+	/** samo kad se mijenja; prazan tekst uklanja domenu */
+	domain?: string;
 	expose: { container: string; port: number };
 	limits: Record<string, { cpus: number; memoryMb: number }>;
 	expectedHead: string;
@@ -559,6 +559,18 @@ export interface SaveResponse {
 	commit: string;
 	applied: boolean;
 	applyError: string | null;
+	/** upozorenja koja nisu spriječila spremanje (npr. DNS vlastite domene) */
+	warnings?: Violation[];
+}
+
+/** GET /api/dns/check: pokazuju li A/AAAA zapisi domene na edge node. */
+export interface DnsCheck {
+	domain: string;
+	addresses: string[];
+	edgeAddresses: string[];
+	pointsToEdge: boolean;
+	/** zašto adresa nema (ime ne postoji, resolver nije odgovorio) */
+	error: string | null;
 }
 
 export interface CommitInfo {
@@ -715,6 +727,7 @@ export const api = {
 	save: (name: string, req: SaveRequest) => request<SaveResponse>('PUT', `/api/services/${enc(name)}`, req),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
+	dnsCheck: (domain: string) => request<DnsCheck>('GET', `/api/dns/check?domain=${enc(domain)}`),
 	history: (limit = 50, service?: string) =>
 		request<CommitInfo[]>(
 			'GET',

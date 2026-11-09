@@ -63,6 +63,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     // kartica Postavke: tijelo PUT /services/{n}/settings s ugniježđenim limitima
     ServiceSettings.Request.class,
     ServiceSettings.Limit.class,
+    net.slavus.spaas.dns.DnsCheck.Result.class,
     AuthResource.LoginRequest.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
     FirewallAudit.Port.class,

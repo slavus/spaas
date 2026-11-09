@@ -12,7 +12,9 @@ import net.slavus.spaas.repo.ServiceSpec;
 public final class ComposeValidator {
 
     private static final String DATA_PREFIX = "./_data/";
-    private static final Pattern HOSTNAME = Pattern.compile("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$");
+    /** RFC 1123: oznake 1–63 znaka (mala slova, brojke, crtica ne na rubu), vršna domena slovima; bez zamjenskog *. */
+    private static final Pattern HOSTNAME =
+            Pattern.compile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$");
     private static final Pattern CONTAINER = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$");
 
     private ComposeValidator() {}
@@ -20,6 +22,28 @@ public final class ComposeValidator {
     /** Domena koja smije ući u Caddyfile: mala slova, brojke, crtice, bez razmaka i posebnih znakova. */
     public static boolean isValidDomain(String domain) {
         return domain != null && domain.length() <= 253 && HOSTNAME.matcher(domain).matches();
+    }
+
+    /**
+     * Upozorenja koja ne blokiraju spremanje: domena izvan {@code *.<bazna domena>} (vlastita domena) dobiva vlastiti
+     * blok u Caddyfileu i certifikat preko HTTP-01/TLS-ALPN, pa njezin DNS mora pokazivati na edge node.
+     */
+    public static List<Violation> warnings(ServiceSpec spec, ClusterConfig c) {
+        String domain = spec.domain();
+        if (domain == null || !isValidDomain(domain) || domain.endsWith("." + c.baseDomain())) {
+            return List.of();
+        }
+        return List.of(new Violation("DOMAIN_OUTSIDE_BASE", null, "Domena " + domain + " nije pod *."
+                + c.baseDomain() + ": Caddy za nju traži vlastiti certifikat (HTTP-01/TLS-ALPN), pa DNS za " + domain
+                + " mora pokazivati na edge node (" + c.edgeNode() + "). Dok ne pokazuje, certifikat neće biti izdan."));
+    }
+
+    /** Domena s rutom u wildcard bloku {@code *.<bazna>}: točno jedna oznaka ispod bazne domene. */
+    public static boolean isWildcardDomain(String domain, ClusterConfig c) {
+        String suffix = "." + c.baseDomain();
+        return domain != null && domain.endsWith(suffix)
+                && domain.length() > suffix.length()
+                && domain.substring(0, domain.length() - suffix.length()).indexOf('.') < 0;
     }
 
     /** Ime kontejnera koje smije ući u Caddyfile (upstream). */
@@ -159,9 +183,6 @@ public final class ComposeValidator {
             if (!isValidDomain(domain)) {
                 out.add(new Violation("DOMAIN_INVALID", null,
                         "Domena nije ispravno ime hosta (mala slova, brojke, crtice i točke): " + domain));
-            } else if (!domain.endsWith("." + c.baseDomain())) {
-                out.add(new Violation("DOMAIN_OUTSIDE_BASE", null,
-                        "Domena mora završavati na ." + c.baseDomain() + ": " + domain));
             } else if (domain.equals("spaas." + c.baseDomain())) {
                 out.add(new Violation("DOMAIN_RESERVED", null, "Domena " + domain + " rezervirana je za kontroler"));
             }

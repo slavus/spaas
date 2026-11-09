@@ -7,7 +7,10 @@ import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Supplier;
+import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.api.dto.ImportRequest;
 import net.slavus.spaas.api.dto.ImportResponse;
 import net.slavus.spaas.change.ClusterState;
@@ -73,6 +76,15 @@ public class ImportResource {
             throw e;
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Compose nije ispravan: " + e.getMessage(), e);
+        }
+        if (domain) {
+            // vlastita domena: upozorenje za DNS već u pregledu, prije spremanja
+            ClusterState cs = s != null ? s : state.get();
+            ServiceSpec probe = new ServiceSpec(req.name(), req.node(), null,
+                    req.domain().strip().toLowerCase(java.util.Locale.ROOT), null, null, null, null);
+            List<String> notes = new ArrayList<>(r.notes());
+            ComposeValidator.warnings(probe, cs.cluster()).forEach(w -> notes.add(w.message()));
+            r = new ImportResult(r.compose(), r.env(), r.exposedContainer(), r.exposedPort(), notes);
         }
         return r;
     }

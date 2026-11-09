@@ -141,7 +141,7 @@
 		"dalje": "Dalje",
 		"natrag": "Natrag",
 		"poddomena": "Poddomena",
-		"poddomenaOpis": "prazno: servis bez domene",
+		"poddomenaOpis": "prazno: servis bez domene; s točkom: cijela (vlastita) domena",
 		"node": "Node",
 		"izlozeni": "Izloženi kontejner",
 		"bezIzlaganja": "nijedan kontejner nije izložen",
@@ -1080,11 +1080,20 @@
 		"stopPotvrda": "Zaustaviti servis {ime}? Bit će nedostupan dok ga ne pokreneš.",
 		"stopDa": "Zaustavi"
 	},
+	"dns": {
+		"upozorenje": "DNS za {domena} ne pokazuje na edge ({edge}); certifikat neće biti izdan dok ne pokazuje.",
+		"edgeNepoznat": "adresa edge noda nije poznata",
+		"sada": "Sada pokazuje na: {adrese}"
+	},
 	"servisPostavke": {
 		"kartica": "Postavke",
 		"domena": "Domena",
 		"bezDomene": "bez domene",
 		"domenaOpis": "Prazno polje znači servis bez domene (bez Caddy rute).",
+		"vlastita": "vlastita domena",
+		"vlastitaOpis": "Domena izvan *.{baza} dobiva svoj blok u Caddyfileu i vlastiti certifikat (HTTP-01/TLS-ALPN), pa njezin DNS mora pokazivati na edge node.",
+		"jedanDio": "Upiši samo dio ispred .{baza} (bez točke); za više razina ili drugu domenu uključi „vlastita domena“.",
+		"domenaNeispravna": "Domena nije ispravno ime hosta (mala slova, brojke i crtice, oznake do 63 znaka, bez *).",
 		"izlozeni": "Izloženi kontejner",
 		"port": "port",
 		"portNeispravan": "Port izloženog kontejnera mora biti cijeli broj od 1 do 65535.",

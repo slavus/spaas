@@ -146,6 +146,42 @@ class CaddyfileRendererTest {
     }
 
     @Test
+    void customAndMultiLabelDomainsGetOwnSiteBlocks() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("vlastita", "n1", "www.drugi.hr", null),
+                        svc("dublja", "n2", "a.b.apps.example.hr", 18003),
+                        svc("obicna", "n1", "obicna.apps.example.hr", null)),
+                nodes, null));
+        int start = out.indexOf("*.apps.example.hr {");
+        String wildcard = out.substring(start, out.indexOf("\n}\n", start) + 3);
+        assertTrue(wildcard.contains("@obicna host obicna.apps.example.hr"), wildcard);
+        assertFalse(wildcard.contains("drugi.hr") || wildcard.contains("a.b.apps"), wildcard);
+        // vlastiti blok: isti reverse_proxy, certifikat automatski (HTTP-01/TLS-ALPN), bez DNS izazova
+        assertTrue(out.contains("""
+                a.b.apps.example.hr {
+                \treverse_proxy 10.10.0.2:18003
+                }
+                """), out);
+        assertTrue(out.contains("""
+                www.drugi.hr {
+                \treverse_proxy vlastita-web-1:3000
+                }
+                """), out);
+        assertTrue(out.indexOf("a.b.apps.example.hr {") < out.indexOf("www.drugi.hr {"), "redoslijed po imenu servisa");
+        assertTrue(out.indexOf("www.drugi.hr {") < out.lastIndexOf(MARKER), out);
+        assertEquals(1, out.split("dns cloudflare", -1).length - 1, "DNS izazov samo za wildcard");
+    }
+
+    @Test
+    void customDomainInInternalTlsMode() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(svc("vlastita", "n1", "www.drugi.hr", null)), nodes, null));
+        assertTrue(out.contains("www.drugi.hr {\n\ttls internal\n\treverse_proxy vlastita-web-1:3000\n}\n"), out);
+    }
+
+    @Test
     void wireguardRemoteUpstream() {
         var out = str(CaddyfileRenderer.render(
                 cluster(TlsMode.DNS, Network.WIREGUARD),

@@ -13,10 +13,14 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import Slider from '../ui/Slider.svelte';
+	import DnsWarning from './DnsWarning.svelte';
 	import {
+		domainError,
+		draftDomain,
 		initialSettings,
 		limitBounds,
 		rebaseSettings,
+		switchDomainMode,
 		routeChanged,
 		settingsChanged,
 		settingsRequest,
@@ -52,6 +56,11 @@
 
 	const dirty = $derived(settingsChanged(draft, initial));
 	const portOk = $derived(validPort(draft.port));
+	const domainErr = $derived(domainError(draft));
+	/** DNS se provjerava za domenu koja se sprema, i za postojeću vlastitu (možda još ne pokazuje na edge) */
+	const routeDomain = $derived(
+		draftDomain(draft) !== draftDomain(initial) || draft.custom ? draftDomain(draft) : null
+	);
 	const bounds = $derived(
 		Object.fromEntries(Object.entries(initial.limits).map(([c, l]) => [c, limitBounds(node, l)]))
 	);
@@ -128,10 +137,31 @@
 <div class="gm">
 	<div>
 		<div class="field">
-			<label for="set-domain">{t('servisPostavke.domena')}<small>{t('servisPostavke.domenaOpis')}</small></label>
-			<div class="inl">
-				<input id="set-domain" type="text" placeholder={t('servisPostavke.bezDomene')} bind:value={draft.subdomain} />
-				{#if baseDomain}<span class="mu">.{baseDomain}</span>{/if}
+			<span class="flabel">{t('servisPostavke.domena')}<small>{t('servisPostavke.domenaOpis')}</small></span>
+			<div class="dom">
+				<div class="inl">
+					<input
+						type="text"
+						aria-label={t('servisPostavke.domena')}
+						placeholder={t('servisPostavke.bezDomene')}
+						bind:value={draft.domainInput}
+					/>
+					{#if baseDomain && !draft.custom}<span class="mu">.{baseDomain}</span>{/if}
+				</div>
+				<label class="check">
+					<input
+						type="checkbox"
+						checked={draft.custom}
+						onchange={(e) => (draft = switchDomainMode(draft, e.currentTarget.checked))}
+					/>
+					<span>{t('servisPostavke.vlastita')}</span>
+				</label>
+				{#if draft.custom}<p class="mu small">{t('servisPostavke.vlastitaOpis', { baza: baseDomain })}</p>{/if}
+				{#if domainErr}
+					<div class="note bad" role="alert">{t(domainErr, { baza: baseDomain })}</div>
+				{:else}
+					<DnsWarning domain={routeDomain} />
+				{/if}
 			</div>
 		</div>
 		<div class="field">
@@ -179,7 +209,7 @@
 			{/if}
 		{/each}
 		<div class="btns actions">
-			<Btn variant="primary" disabled={busy || !dirty || !portOk} onclick={onsave}
+			<Btn variant="primary" disabled={busy || !dirty || !portOk || domainErr !== null} onclick={onsave}
 				>{busy ? t('servisPostavke.spremam') : t('servisPostavke.spremi')}</Btn
 			>
 		</div>
@@ -221,6 +251,18 @@
 
 	.inl .port {
 		width: 110px;
+	}
+
+	.dom {
+		display: grid;
+		gap: 8px;
+	}
+
+	.check {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12.5px;
 	}
 
 	.flabel {

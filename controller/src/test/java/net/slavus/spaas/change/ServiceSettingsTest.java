@@ -352,6 +352,33 @@ class ServiceSettingsTest {
     }
 
     @Test
+    void customDomainIsSavedWithDnsWarningAndOwnSiteBlock() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+
+        ChangeResult r = settings().save("n8n", request("app.drugi.hr", "n8n", 5678, Map.of(), store.head()), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        assertEquals(List.of("DOMAIN_OUTSIDE_BASE"), r.warnings().stream().map(Violation::code).toList());
+        String caddy = remoteText("caddy/Caddyfile");
+        assertTrue(caddy.contains("app.drugi.hr {\n\ttls internal\n\treverse_proxy n8n-n8n-1:5678\n}"), caddy);
+        assertFalse(caddy.contains("n8n.test.local"), caddy);
+        assertEquals(Map.of("app.drugi.hr", "n8n"), applyState.domainOwners());
+    }
+
+    @Test
+    void absentDomainIsKeptAndEmptyDomainRemovesIt() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+
+        settings().save("n8n", request(null, "n8n", 5678, Map.of("db", limit("0.5", 1024)), store.head()), "ana");
+        assertEquals("n8n.test.local", RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(),
+                ServiceSpec.class).domain());
+
+        settings().save("n8n", request("", "n8n", 5678, Map.of(), store.head()), "ana");
+        assertNull(RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).domain());
+        assertFalse(remoteText("caddy/Caddyfile").contains("n8n.test.local"));
+    }
+
+    @Test
     void staleHeadIsConflict() {
         create("n8n", "edge", "n8n.test.local", COMPOSE);
         String head = store.head();

@@ -41,26 +41,40 @@ public final class CaddyfileRenderer {
         }
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
         sb.append("\thandle @spaas {\n\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
-        services.stream()
+        List<ServiceSpec> routed = services.stream()
                 .filter(ServiceSpec::isRouted)
                 .filter(s -> s.domain() != null)
                 // obrana od neispravnog app.yml (npr. push mimo kontrolera): takav servis ne ulazi u Caddyfile,
                 // umjesto da sruši generiranje za sve ili ubaci vlastite direktive
                 .filter(s -> renderable(s, nodes))
                 .sorted(Comparator.comparing(ServiceSpec::name))
-                .forEach(s -> {
-                    String upstream = Upstreams.of(s, c, nodes.get(s.node()));
-                    sb.append("\t@").append(s.name()).append(" host ").append(s.domain()).append("\n");
-                    sb.append("\thandle @").append(s.name()).append(" {\n");
-                    sb.append("\t\treverse_proxy ").append(upstream).append("\n\t}\n");
-                });
+                .toList();
+        routed.stream().filter(s -> ComposeValidator.isWildcardDomain(s.domain(), c)).forEach(s -> {
+            sb.append("\t@").append(s.name()).append(" host ").append(s.domain()).append("\n");
+            sb.append("\thandle @").append(s.name()).append(" {\n");
+            sb.append(route(s, c, nodes, "\t\t")).append("\t}\n");
+        });
         sb.append("\thandle {\n\t\tabort\n\t}\n}\n\n");
+        // vlastite domene i više razina ispod bazne (a.b.<bazna>): wildcard *.<bazna> ih ne pokriva, pa imaju svoj
+        // blok; certifikat je automatski (HTTP-01/TLS-ALPN), a u internom načinu interni CA
+        routed.stream().filter(s -> !ComposeValidator.isWildcardDomain(s.domain(), c)).forEach(s -> {
+            sb.append(s.domain()).append(" {\n");
+            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+                sb.append("\ttls internal\n");
+            }
+            sb.append(route(s, c, nodes, "\t")).append("}\n\n");
+        });
         sb.append(MARKER).append("\n");
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.writeBytes(sb.toString().getBytes(StandardCharsets.UTF_8));
         out.writeBytes(manualPart(existing));
         return out.toByteArray();
+    }
+
+    /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */
+    private static String route(ServiceSpec s, ClusterConfig c, Map<String, NodeConfig> nodes, String indent) {
+        return indent + "reverse_proxy " + Upstreams.of(s, c, nodes.get(s.node())) + "\n";
     }
 
     private static boolean renderable(ServiceSpec s, Map<String, NodeConfig> nodes) {

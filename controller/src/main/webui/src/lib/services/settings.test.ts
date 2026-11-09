@@ -6,9 +6,17 @@ import type { ContainerInfo, NodeSummary, ServiceDetail } from '#lib/api.ts';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const { default: ServiceSettings } = await import('./ServiceSettings.svelte');
-const { initialSettings, limitBounds, rebaseSettings, settingsChanged, settingsRequest } = await import(
-	'./settings'
-);
+const { default: DnsWarning } = await import('./DnsWarning.svelte');
+const {
+	domainError,
+	draftDomain,
+	initialSettings,
+	limitBounds,
+	rebaseSettings,
+	settingsChanged,
+	settingsRequest,
+	wizardDomain
+} = await import('./settings');
 
 type Call = { method: string; url: string; body: unknown };
 
@@ -73,12 +81,13 @@ describe('limitBounds', () => {
 });
 
 describe('settingsRequest', () => {
-	it('šalje samo promijenjene limite i punu domenu', () => {
+	it('šalje samo promijenjene limite i domenu samo kad se mijenja', () => {
 		const initial = initialSettings(detail, containers, 'test.local');
-		expect(initial.subdomain).toBe('app');
+		expect(initial).toMatchObject({ custom: false, domainInput: 'app' });
 		const draft = structuredClone(initial);
 		expect(settingsChanged(draft, initial)).toBe(false);
-		draft.subdomain = 'novi';
+		expect('domain' in settingsRequest(draft, initial, 'test.local', 'abc1234')).toBe(false);
+		draft.domainInput = 'novi';
 		draft.limits.db.cpus = 0.30000000000000004;
 		expect(settingsChanged(draft, initial)).toBe(true);
 
@@ -88,8 +97,28 @@ describe('settingsRequest', () => {
 			limits: { db: { cpus: 0.3, memoryMb: 256 } },
 			expectedHead: 'abc1234'
 		});
-		draft.subdomain = '  ';
-		expect(settingsRequest(draft, initial, 'test.local', 'abc1234').domain).toBeNull();
+		// prazno uklanja domenu
+		draft.domainInput = '  ';
+		expect(settingsRequest(draft, initial, 'test.local', 'abc1234').domain).toBe('');
+	});
+
+	it('vlastita domena se šalje cijela i nikad joj se ne dodaje bazna', () => {
+		for (const d of ['www.drugi.hr', 'a.b.test.local', 'test.local']) {
+			const i = initialSettings({ ...detail, spec: { ...detail.spec, domain: d } }, containers, 'test.local');
+			expect(i).toMatchObject({ custom: true, domainInput: d });
+			expect(draftDomain(i, 'test.local')).toBe(d);
+		}
+		const initial = initialSettings(detail, containers, 'test.local');
+		const draft = { ...structuredClone(initial), custom: true, domainInput: 'Shop.Example.org ' };
+		expect(domainError(draft, 'test.local')).toBeNull();
+		expect(settingsRequest(draft, initial, 'test.local', 'h').domain).toBe('shop.example.org');
+
+		// u načinu bazne domene točka nije dopuštena (ne nastaje x.drugi.hr.test.local)
+		const dotted = { ...structuredClone(initial), domainInput: 'x.drugi.hr' };
+		expect(domainError(dotted, 'test.local')).toBe('servisPostavke.jedanDio');
+		expect(domainError({ ...dotted, custom: true, domainInput: '*.drugi.hr' }, 'test.local')).toBe(
+			'servisPostavke.domenaNeispravna'
+		);
 	});
 });
 
@@ -108,7 +137,7 @@ describe('rebaseSettings', () => {
 
 		const rebased = rebaseSettings(draft, oldInitial, fresh);
 
-		expect(rebased.subdomain).toBe('drugo');
+		expect(rebased.domainInput).toBe('drugo');
 		expect(rebased.port).toBe(8080);
 		expect(rebased.limits.db).toEqual({ cpus: 2, memoryMb: 2048 });
 		expect(rebased.limits.web).toEqual({ cpus: 1, memoryMb: 1024 });
@@ -146,11 +175,59 @@ describe('ServiceSettings', () => {
 		const put = calls.find((c) => c.method === 'PUT');
 		expect(put?.url).toBe('/api/services/app/settings');
 		expect(put?.body).toEqual({
-			domain: 'app.test.local',
 			expose: { container: 'web', port: 80 },
 			limits: { web: { cpus: 1, memoryMb: 1024 } },
 			expectedHead: 'abc1234'
 		});
 		expect(await screen.findByRole('status')).toHaveTextContent('def5678'.slice(0, 7));
+	});
+
+	it('vlastita domena: prekidač, upozorenje za DNS koje ne blokira spremanje', async () => {
+		const calls = stub((method, url) => {
+			if (url === '/api/nodes') return json([node({ cores: 2, memMb: 4096, diskGb: 50 })]);
+			if (url.startsWith('/api/dns/check'))
+				return json({
+					domain: 'shop.drugi.hr',
+					addresses: ['198.51.100.7'],
+					edgeAddresses: ['203.0.113.5'],
+					pointsToEdge: false,
+					error: null
+				});
+			return undefined;
+		});
+		render(ServiceSettings, { service: 'app', detail, containers, baseDomain: 'test.local', onsaved: vi.fn() });
+
+		await fireEvent.click(screen.getByLabelText(t('servisPostavke.vlastita')));
+		const input = screen.getByLabelText(t('servisPostavke.domena')) as HTMLInputElement;
+		// prebacivanje u vlastitu domenu zadržava punu domenu
+		expect(input.value).toBe('app.test.local');
+		await fireEvent.input(input, { target: { value: 'shop.drugi.hr' } });
+
+		expect(
+			await screen.findByText(t('dns.upozorenje', { domena: 'shop.drugi.hr', edge: '203.0.113.5' }))
+		).toBeInTheDocument();
+		expect(calls.some((c) => c.url === '/api/dns/check?domain=shop.drugi.hr')).toBe(true);
+		const save = screen.getByRole('button', { name: t('servisPostavke.spremi') }) as HTMLButtonElement;
+		expect(save.disabled).toBe(false);
+	});
+});
+
+describe('wizardDomain', () => {
+	it('vrijednost s točkom je cijela domena, bez točke poddomena bazne', () => {
+		expect(wizardDomain('app', 'test.local')).toBe('app.test.local');
+		expect(wizardDomain('Shop.Drugi.hr', 'test.local')).toBe('shop.drugi.hr');
+		expect(wizardDomain('x.test.local', 'test.local')).toBe('x.test.local');
+		expect(wizardDomain(' ', 'test.local')).toBeNull();
+	});
+});
+
+describe('DnsWarning', () => {
+	it('ništa ne prikazuje kad domena pokazuje na edge', async () => {
+		const calls = stub(() =>
+			json({ domain: 'a.test.local', addresses: ['203.0.113.5'], edgeAddresses: ['203.0.113.5'], pointsToEdge: true })
+		);
+		const { container } = render(DnsWarning, { domain: 'a.test.local', delay: 0 });
+		await waitFor(() => expect(calls.length).toBe(1));
+		expect(container.querySelector('.note')).toBeNull();
 	});
 });

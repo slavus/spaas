@@ -42,7 +42,8 @@ public class ServiceSettings {
     public record Limit(BigDecimal cpus, Long memoryMb) {}
 
     /**
-     * {@code domain}: null ili prazno je servis bez domene. {@code expose} null ostavlja izloženi kontejner.
+     * {@code domain}: null (izostavljeno) ostavlja domenu kakva jest, prazan tekst uklanja domenu; vlastita domena
+     * izvan bazne je dopuštena uz upozorenje za DNS. {@code expose} null ostavlja izloženi kontejner.
      * {@code limits}: kontejner → limit; kontejneri čiji se limit ne razlikuje od composea ostaju
      * kakvi jesu.
      */
@@ -107,8 +108,8 @@ public class ServiceSettings {
                     "Compose nije ispravan: " + e.getMessage())));
         }
         NodeConfig node = state.nodes().get(existing.node());
-        String domain = req.domain() == null || req.domain().isBlank() ? null
-                : req.domain().strip().toLowerCase(Locale.ROOT);
+        String domain = req.domain() == null ? existing.domain()
+                : req.domain().isBlank() ? null : req.domain().strip().toLowerCase(Locale.ROOT);
         ServiceSpec.Expose expose = req.expose() == null ? existing.expose() : req.expose();
 
         List<Violation> v = new ArrayList<>();

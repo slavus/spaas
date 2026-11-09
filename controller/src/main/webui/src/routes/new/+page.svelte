@@ -4,6 +4,8 @@
 	import { t } from '#lib/i18n/t.ts';
 	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
+	import DnsWarning from '#lib/services/DnsWarning.svelte';
+	import { wizardDomain } from '#lib/services/settings.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -77,9 +79,9 @@
 		step = 2;
 	}
 
+	/** Bez točke poddomena bazne domene, s točkom cijela domena (vlastita; `.<bazna>` joj se ne dodaje). */
 	function domainOf(p: ImportResponse | null): string | null {
-		const sub = subdomain.trim();
-		return sub && p?.exposedContainer && p.exposedPort ? `${sub}.${base}` : null;
+		return p?.exposedContainer && p.exposedPort ? wizardDomain(subdomain, base) : null;
 	}
 
 	async function toStep3() {
@@ -200,9 +202,10 @@
 			<label for="sub">{t('novi.poddomena')}<small>{t('novi.poddomenaOpis')}</small></label>
 			<div class="inl">
 				<input id="sub" type="text" bind:value={subdomain} disabled={!preview?.exposedContainer} />
-				<span>.{base}</span>
+				{#if !subdomain.includes('.')}<span>.{base}</span>{/if}
 			</div>
 		</div>
+		<DnsWarning domain={domainOf(preview)} />
 		<div class="field">
 			<label for="ex">{t('novi.izlozeni')}</label>
 			<span id="ex">

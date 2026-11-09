@@ -178,12 +178,13 @@ public class ServiceResource {
         if (req.apply()) {
             applyStatus.record(name, r.applied());
         }
-        return new SaveResponse(r.commit(), r.applied(), r.applyError());
+        return SaveResponse.of(r);
     }
 
     /**
      * Kartica Postavke: domena, izloženi kontejner i limiti; mijenjaju se {@code app.yml} i limiti u composeu (komentari
      * ostaju), a spremanje je uvijek s primjenom. Neusklađen preuzeti servis: 422 {@code SERVICE_UNMANAGED}.
+     * {@code domain} izostavljen (null) ostavlja domenu, prazan tekst je uklanja.
      */
     @PUT
     @jakarta.ws.rs.Path("/services/{name}/settings")
@@ -194,7 +195,7 @@ public class ServiceResource {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = settings.save(name, req, author);
         applyStatus.record(name, r.applied());
-        return new SaveResponse(r.commit(), r.applied(), r.applyError());
+        return SaveResponse.of(r);
     }
 
     /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */

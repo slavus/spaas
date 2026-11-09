@@ -9,6 +9,10 @@ export const MEMORY_STEP = 64;
 const FALLBACK_CPUS = 4;
 const FALLBACK_MEMORY_MB = 4096;
 
+/** Kao ComposeValidator.HOSTNAME: RFC 1123 oznake, vršna domena slovima, bez zamjenskog znaka. */
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const HOSTNAME = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
 export interface Limit {
 	cpus: number;
 	memoryMb: number;
@@ -28,8 +32,12 @@ export interface Bounds {
 }
 
 export interface SettingsDraft {
-	/** dio domene ispred bazne domene; prazno je servis bez domene */
-	subdomain: string;
+	/** bazna domena klastera u trenutku učitavanja */
+	base: string;
+	/** true: `domainInput` je cijela (vlastita) domena; false: jedna oznaka ispred bazne domene */
+	custom: boolean;
+	/** prazno je servis bez domene */
+	domainInput: string;
 	container: string;
 	port: number;
 	limits: Record<string, Limit>;
@@ -49,17 +57,42 @@ export function limitBounds(node: NodeSummary | null | undefined, current: Limit
 	};
 }
 
-/** Domena bez `.<bazna domena>`; domena izvan bazne ostaje cijela. */
-export function subdomainOf(domain: string | null | undefined, baseDomain: string): string {
-	if (!domain) return '';
-	const suffix = `.${baseDomain}`;
-	return baseDomain && domain.endsWith(suffix) ? domain.slice(0, -suffix.length) : domain;
+/** Oznaka ispred bazne domene kad je domena točno jedna razina ispod nje, inače null. */
+function labelUnder(domain: string, base: string): string | null {
+	const suffix = `.${base}`;
+	if (!base || !domain.endsWith(suffix)) return null;
+	const label = domain.slice(0, -suffix.length);
+	return label !== '' && !label.includes('.') ? label : null;
 }
 
-export function domainOf(subdomain: string, baseDomain: string): string | null {
-	const s = subdomain.trim().toLowerCase();
-	if (s === '') return null;
-	return !baseDomain || s.endsWith(`.${baseDomain}`) ? s : `${s}.${baseDomain}`;
+/**
+ * Domena koju nacrt znači (mala slova, bez razmaka) ili null bez domene. Vlastita se šalje cijela; u načinu bazne
+ * domene dodaje se `.<bazna>` samo oznaci bez točke (vrijednost s točkom je greška, vidi {@link domainError}).
+ */
+export function draftDomain(draft: SettingsDraft, base: string = draft.base): string | null {
+	const v = draft.domainInput.trim().toLowerCase();
+	if (v === '') return null;
+	if (draft.custom || !base) return v;
+	return v.includes('.') ? v : `${v}.${base}`;
+}
+
+/** Ključ poruke za neispravnu domenu ili null. */
+export function domainError(draft: SettingsDraft, base: string = draft.base): string | null {
+	const v = draft.domainInput.trim().toLowerCase();
+	if (v === '') return null;
+	if (!draft.custom && base) {
+		if (v.includes('.')) return 'servisPostavke.jedanDio';
+		return LABEL.test(v) ? null : 'servisPostavke.domenaNeispravna';
+	}
+	return HOSTNAME.test(v) && v.length <= 253 ? null : 'servisPostavke.domenaNeispravna';
+}
+
+/** Prebacivanje načina: ista domena u novom zapisu (bazna oznaka ↔ cijela domena). */
+export function switchDomainMode(draft: SettingsDraft, custom: boolean): SettingsDraft {
+	if (draft.custom === custom) return draft;
+	const d = domainError(draft) === null ? draftDomain(draft) : null;
+	if (custom) return { ...draft, custom, domainInput: d ?? draft.domainInput.trim() };
+	return { ...draft, custom, domainInput: d === null ? '' : (labelUnder(d, draft.base) ?? '') };
 }
 
 export function initialSettings(
@@ -68,14 +101,28 @@ export function initialSettings(
 	baseDomain: string
 ): SettingsDraft {
 	const expose = detail.spec.expose;
+	const domain = detail.spec.domain ?? '';
+	const label = domain ? labelUnder(domain, baseDomain) : '';
 	return {
-		subdomain: subdomainOf(detail.spec.domain, baseDomain),
+		base: baseDomain,
+		custom: label === null,
+		domainInput: label ?? domain,
 		container: expose?.container ?? containers[0]?.name ?? '',
 		port: expose?.port ?? 80,
 		limits: Object.fromEntries(
 			containers.map((c) => [c.name, { cpus: c.cpus ?? 1, memoryMb: c.memoryMb ?? 512 }])
 		)
 	};
+}
+
+/**
+ * Domena u čarobnjaku novog servisa: vrijednost s točkom je cijela domena (vlastita ili već s baznom), a bez točke
+ * poddomena bazne domene; `.<bazna>` se nikad ne dodaje vrijednosti s točkom.
+ */
+export function wizardDomain(value: string, base: string): string | null {
+	const v = value.trim().toLowerCase();
+	if (v === '') return null;
+	return v.includes('.') || !base ? v : `${v}.${base}`;
 }
 
 const cpus = (v: number) => Math.round(v * 100) / 100;
@@ -91,22 +138,17 @@ function changedLimits(draft: SettingsDraft, initial: SettingsDraft): Record<str
 	return out;
 }
 
-export function settingsChanged(draft: SettingsDraft, initial: SettingsDraft): boolean {
-	return (
-		draft.subdomain.trim().toLowerCase() !== initial.subdomain.trim().toLowerCase() ||
-		draft.container !== initial.container ||
-		draft.port !== initial.port ||
-		Object.keys(changedLimits(draft, initial)).length > 0
-	);
-}
-
 /** Mijenja li spremanje Caddy rutu (domenu ili izloženi kontejner), pa traži potvrdu. */
 export function routeChanged(draft: SettingsDraft, initial: SettingsDraft): boolean {
 	return (
-		draft.subdomain.trim().toLowerCase() !== initial.subdomain.trim().toLowerCase() ||
+		draftDomain(draft) !== draftDomain(initial) ||
 		draft.container !== initial.container ||
 		draft.port !== initial.port
 	);
+}
+
+export function settingsChanged(draft: SettingsDraft, initial: SettingsDraft): boolean {
+	return routeChanged(draft, initial) || Object.keys(changedLimits(draft, initial)).length > 0;
 }
 
 /**
@@ -122,8 +164,11 @@ export function rebaseSettings(draft: SettingsDraft, old: SettingsDraft, fresh: 
 		limits[c] =
 			d && o ? { cpus: pick(d.cpus, o.cpus, f.cpus), memoryMb: pick(d.memoryMb, o.memoryMb, f.memoryMb) } : { ...f };
 	}
+	const domainUntouched = draftDomain(draft) === draftDomain(old);
 	return {
-		subdomain: pick(draft.subdomain, old.subdomain, fresh.subdomain),
+		base: fresh.base,
+		custom: domainUntouched ? fresh.custom : draft.custom,
+		domainInput: domainUntouched ? fresh.domainInput : draft.domainInput,
 		container: pick(draft.container, old.container, fresh.container),
 		port: pick(draft.port, old.port, fresh.port),
 		limits
@@ -135,17 +180,22 @@ export function validPort(port: number | null | undefined): boolean {
 	return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535;
 }
 
-/** Tijelo PUT /settings: puna domena (ili null) i samo limiti koji su promijenjeni. */
+/**
+ * Tijelo PUT /settings: `domain` samo kad se mijenja (prazan tekst uklanja domenu) i samo limiti koji su
+ * promijenjeni.
+ */
 export function settingsRequest(
 	draft: SettingsDraft,
 	initial: SettingsDraft,
 	baseDomain: string,
 	expectedHead: string
 ): SettingsRequest {
-	return {
-		domain: domainOf(draft.subdomain, baseDomain),
+	const out: SettingsRequest = {
 		expose: { container: draft.container, port: draft.port },
 		limits: changedLimits(draft, initial),
 		expectedHead
 	};
+	const domain = draftDomain(draft, baseDomain);
+	if (domain !== draftDomain(initial, baseDomain)) out.domain = domain ?? '';
+	return out;
 }

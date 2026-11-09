@@ -45,3 +45,8 @@
 			: t('spremanje.uspjehBezPrimjene', { commit: short(result.commit) })}
 	</div>
 {/if}
+{#if result && !error}
+	{#each result.warnings ?? [] as w (w.code)}
+		<div class="note">{w.message}</div>
+	{/each}
+{/if}
