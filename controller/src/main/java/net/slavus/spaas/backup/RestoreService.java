@@ -156,8 +156,7 @@ public class RestoreService {
             }
             if (copyNode != null && !copyNode.isBlank() && !copyNode.equals(spec.node())) {
                 throw new IllegalArgumentException("Kopija se zasad može napraviti samo na nodeu servisa ("
-                        + spec.node() + "): usklađeni servisi rade samo na edge nodeu, a snimka i restic lozinka"
-                        + " servisa su na njegovom nodeu");
+                        + spec.node() + "): snimka i restic lozinka servisa su na njegovom nodeu");
             }
         }
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + dirTs;

@@ -55,6 +55,9 @@ export interface NodeSummary {
 	edge: boolean;
 	basePath: string | null;
 	services: string[];
+	/** Iz /proc/meminfo (keš 5 min); null kad node nije dostupan. */
+	memTotalMb?: number | null;
+	memAvailableMb?: number | null;
 }
 
 export interface AddNodeRequest {

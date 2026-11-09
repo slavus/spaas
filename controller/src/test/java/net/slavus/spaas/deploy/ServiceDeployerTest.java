@@ -27,6 +27,9 @@ class ServiceDeployerTest {
                   spaas.backup: postgres
                 volumes:
                   - ./_data/pg:/var/lib/postgresql/data
+            networks:
+              edge:
+                external: true
             """;
     private static final String PREFIX = "docker compose -f /srv/spaas/shop/compose.yml --project-name shop";
 
@@ -174,5 +177,18 @@ class ServiceDeployerTest {
                 new EnvFile(List.of()));
         assertTrue(ex.commands().get(0).contains("'/srv/my apps/shop'"));
         assertTrue(ex.commands().get(1).contains("-f '/srv/my apps/shop/compose.yml'"));
+    }
+
+    @Test
+    void composeWithoutEdgeNetworkDoesNotCreateIt() {
+        // ne-edge node u WireGuard načinu: izloženi kontejner objavljuje port na wg IP-u, mreže edge nema
+        var ex = allRunning();
+        String wg = COMPOSE.replace("networks:\n  edge:\n    external: true\n", "")
+                .replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18000:80\"]\n");
+        DeployResult r = deployer.deploy(ex, "/srv/spaas", spec("shop.example.com"), wg.getBytes(StandardCharsets.UTF_8),
+                "name: shop\n".getBytes(StandardCharsets.UTF_8), new EnvFile(List.of()).with("A", "b"));
+
+        assertTrue(r.ok(), r.error());
+        assertTrue(ex.commands().stream().noneMatch(c -> c.contains("network")), ex.commands().toString());
     }
 }

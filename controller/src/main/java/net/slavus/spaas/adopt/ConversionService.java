@@ -34,6 +34,7 @@ import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
+import net.slavus.spaas.change.HostPorts;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
@@ -152,7 +153,7 @@ public class ConversionService {
      *
      * @param exposeContainer null: kontejner koji je uvoz izabrao (prvi s objavljenim portom)
      * @param exposePort null: prvi ciljni port izloženog kontejnera
-     * @throws ValidationException SERVICE_NOT_UNMANAGED, NOT_EDGE_NODE, CADDY_NOT_TAKEN_OVER, SOURCE_DIR_CONFLICT,
+     * @throws ValidationException SERVICE_NOT_UNMANAGED, CADDY_NOT_TAKEN_OVER, SOURCE_DIR_CONFLICT,
      *     MANUAL_ROUTE_TO_INTERNAL, COMPOSE_CONFIG_FAILED, EXPOSE_MISSING, SECRET_IN_COMPOSE i kršenja
      *     pravila composea
      */
@@ -168,10 +169,6 @@ public class ConversionService {
         ClusterConfig c = state.cluster();
         if (!ComposeCmd.isAdopted(spec)) {
             throw violation("SERVICE_NOT_UNMANAGED", "Servis " + svc + " nije preuzet ili je već usklađen");
-        }
-        if (!c.edgeNode().equals(spec.node())) {
-            throw violation("NOT_EDGE_NODE", "Usklađivanje je moguće samo za servise na edge nodeu ("
-                    + c.edgeNode() + ")");
         }
         if (c.caddy() == null || !c.caddy().takenOver()) {
             throw violation("CADDY_NOT_TAKEN_OVER", "Caddy na edge nodeu nije preuzet; najprije ga preuzmi");
@@ -245,7 +242,16 @@ public class ConversionService {
                         + "; upravljani servis koristi samo compose.yml.");
             }
         }
-        setNetworks(root, exposedName);
+        // ne-edge node (spec 8): bez mreže edge, izloženi kontejner objavljuje port na wg IP-u noda
+        boolean remoteWg = ComposeValidator.isRemoteWg(c, node);
+        Integer hostPort = remoteWg && dom != null && expose != null && node.wgIp() != null
+                ? Integer.valueOf(HostPorts.allocate(state, node.name())) : null;
+        setNetworks(root, exposedName, !remoteWg);
+        if (hostPort != null) {
+            publishOnWg(root, exposedName, node.wgIp() + ":" + hostPort + ":" + expose.port());
+            notes.add("Kontejner " + exposedName + " objavljuje " + node.wgIp() + ":" + hostPort + ":" + expose.port()
+                    + " (samo na wg IP-u noda " + node.name() + "); Caddy na edge nodeu dolazi na tu adresu.");
+        }
         byte[] managed = writeYaml(root);
         List<String> originalPorts = exposedName == null ? List.of()
                 : List.copyOf(n.ports().getOrDefault(exposedName, List.of()));
@@ -256,9 +262,10 @@ public class ConversionService {
             }
         });
 
-        ServiceSpec managedSpec = withAdoption(spec, dom, expose, ServiceSpec.Adoption.State.MANAGED, originalPorts);
+        ServiceSpec managedSpec =
+                withAdoption(spec, dom, expose, hostPort, ServiceSpec.Adoption.State.MANAGED, originalPorts);
         ServiceSpec convertingSpec =
-                withAdoption(spec, dom, expose, ServiceSpec.Adoption.State.CONVERTING, originalPorts);
+                withAdoption(spec, dom, expose, hostPort, ServiceSpec.Adoption.State.CONVERTING, originalPorts);
         Map<String, ServiceSpec> services = new TreeMap<>(state.services());
         services.put(svc, managedSpec);
         ChangeChecks.preCheck(svc, managedSpec, state, services,
@@ -282,7 +289,7 @@ public class ConversionService {
         }
         refuseLiteralSecrets(env, managed, converting);
         return new ConversionPlan(svc, managed, List.copyOf(moves), originalPorts, dom, List.copyOf(notes), expose,
-                env, inPlace, Map.copyOf(renames));
+                env, inPlace, Map.copyOf(renames), hostPort);
     }
 
     /**
@@ -411,8 +418,11 @@ public class ConversionService {
                 spec.admins(), new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, a.sourceDir(),
                         a.project(), a.composeFiles(), List.of()));
         NodeConfig node = state.nodes().get(spec.node());
-        try (NodeExecutor ex = executors.forNode(spec.node())) {
-            Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir());
+        EdgeNode edge = EdgeNode.of(state);
+        try (NodeExecutor ex = executors.forNode(spec.node());
+                NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
+            Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir(),
+                    remoteEdge == null ? ex : remoteEdge, edge.basePath());
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
             boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
@@ -473,8 +483,27 @@ public class ConversionService {
             throw new IllegalStateException("Servis " + p.service() + " više nije preuzet i neusklađen");
         }
         NodeConfig node = state.nodes().get(spec.node());
-        try (NodeExecutor ex = executors.forNode(spec.node())) {
-            new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyDir()).execute();
+        EdgeNode edge = EdgeNode.of(state);
+        try (NodeExecutor ex = executors.forNode(spec.node());
+                NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
+            new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyDir(),
+                    remoteEdge == null ? ex : remoteEdge, edge.basePath()).execute();
+        }
+    }
+
+    /** Edge node, na kojem su Caddy i provjera domene (servis može biti na drugom nodeu). */
+    private record EdgeNode(String name, String basePath) {
+
+        static EdgeNode of(ClusterState state) {
+            NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+            if (edge == null) {
+                throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
+            }
+            return new EdgeNode(edge.name(), edge.basePath());
+        }
+
+        boolean isNode(NodeConfig node) {
+            return name.equals(node.name());
         }
     }
 
@@ -509,7 +538,11 @@ public class ConversionService {
         }
     }
 
-    /** Pomoćne operacije jednog posla na nodeu: naredbe s logom, koraci i povratak na izvorni projekt. */
+    /**
+     * Pomoćne operacije jednog posla na nodeu: naredbe s logom, koraci i povratak na izvorni projekt. Caddy (primjena,
+     * provjera domene i validacija) je na edge nodeu ({@code edgeEx}, {@code edgeBase}); za servis na edgeu to je
+     * isti executor kao {@code ex}.
+     */
     private class Ops {
         final Job job;
         final NodeExecutor ex;
@@ -517,16 +550,21 @@ public class ConversionService {
         final String user;
         final String base;
         final String caddyDir;
+        final NodeExecutor edgeEx;
+        final String edgeBase;
         /** Override s izvornim anonimnim volumenima, ako ga povratak piše; ide u izvorni {@code up -d}. */
         String extraComposeFile;
 
-        Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir) {
+        Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir, NodeExecutor edgeEx,
+                String edgeBase) {
             this.job = job;
             this.ex = ex;
             this.svc = svc;
             this.user = user;
             this.base = base;
             this.caddyDir = caddyDir;
+            this.edgeEx = edgeEx;
+            this.edgeBase = edgeBase;
         }
 
         /**
@@ -572,7 +610,8 @@ public class ConversionService {
             }
             if (applyCaddy && withoutRoute != null) {
                 try {
-                    DeployResult r = caddy.apply(ex, base, caddyDir, withoutRoute.caddyfile(), withoutRoute.conf());
+                    DeployResult r = caddy.apply(edgeEx, edgeBase, caddyDir, withoutRoute.caddyfile(),
+                            withoutRoute.conf());
                     job.log(r.log());
                     if (r.ok()) {
                         applyState.replaceDomainOwners(ChangeChecks.routeOwners(withoutRoute.routable()));
@@ -735,7 +774,7 @@ public class ConversionService {
         }
 
         void applyCaddy(JobStep s, Rendered r) {
-            DeployResult d = caddy.apply(ex, base, caddyDir, r.caddyfile(), r.conf());
+            DeployResult d = caddy.apply(edgeEx, edgeBase, caddyDir, r.caddyfile(), r.conf());
             job.log(d.log());
             if (!d.ok()) {
                 s.fail(d.error());
@@ -757,7 +796,11 @@ public class ConversionService {
         }
 
         void must(JobStep s, String cmd, Duration timeout) {
-            ExecResult r = exec(cmd, timeout);
+            must(s, ex, cmd, timeout);
+        }
+
+        void must(JobStep s, NodeExecutor on, String cmd, Duration timeout) {
+            ExecResult r = exec(on, cmd, timeout);
             if (!r.ok()) {
                 s.fail(cmd + ": " + output(r));
                 throw new StepFailed();
@@ -778,8 +821,12 @@ public class ConversionService {
         }
 
         ExecResult exec(String cmd, Duration timeout) {
+            return exec(ex, cmd, timeout);
+        }
+
+        ExecResult exec(NodeExecutor on, String cmd, Duration timeout) {
             job.log("$ " + cmd);
-            ExecResult r = ex.exec(cmd, timeout);
+            ExecResult r = on.exec(cmd, timeout);
             String out = (r.stdout() + r.stderr()).strip();
             if (!out.isEmpty()) {
                 job.log(out);
@@ -815,16 +862,16 @@ public class ConversionService {
         private boolean envExisted = true;
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
-                String caddyDir) {
-            super(job, ex, p.service(), user, base, caddyDir);
+                String caddyDir, NodeExecutor edgeEx, String edgeBase) {
+            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edgeBase);
             this.p = p;
             this.original = original;
             this.originalCmd = ComposeCmd.forAdopted(original.adoption());
             this.moves = p.volumeMoves().stream().map(Move::parse).toList();
-            this.convertingSpec = withAdoption(original, p.domain(), p.expose(),
+            this.convertingSpec = withAdoption(original, p.domain(), p.expose(), p.hostPort(),
                     ServiceSpec.Adoption.State.CONVERTING, p.originalPorts());
-            this.managedSpec = withAdoption(original, p.domain(), p.expose(), ServiceSpec.Adoption.State.MANAGED,
-                    p.originalPorts());
+            this.managedSpec = withAdoption(original, p.domain(), p.expose(), p.hostPort(),
+                    ServiceSpec.Adoption.State.MANAGED, p.originalPorts());
             this.convertingCompose = withPorts(p.newCompose(),
                     p.expose() == null ? null : p.expose().container(), p.originalPorts());
             this.bkp = backupDir(base, p.service());
@@ -1063,7 +1110,7 @@ public class ConversionService {
                 return true;
             }
             return attempt(s, () -> {
-                String code = DomainProbe.probe(ex, p.domain(), 443, domainAttempts, domainRetryDelay);
+                String code = DomainProbe.probe(edgeEx, p.domain(), 443, domainAttempts, domainRetryDelay);
                 if (DomainProbe.accepted(code)) {
                     s.ok(p.domain() + ": " + code);
                 } else {
@@ -1077,7 +1124,7 @@ public class ConversionService {
         private boolean validateCaddy() {
             JobStep s = job.step("Provjera Caddyfilea");
             return attempt(s, () -> {
-                must(s, "docker compose -f " + quote(base + "/" + caddyDir + "/compose.yml")
+                must(s, edgeEx, "docker compose -f " + quote(edgeBase + "/" + caddyDir + "/compose.yml")
                         + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile", TIMEOUT);
                 s.ok("valjan");
             });
@@ -1629,21 +1676,34 @@ public class ConversionService {
         return dir;
     }
 
-    /** Samo izloženi kontejner je na mreži {@code edge}; ostali samo na {@code internal}. */
+    /**
+     * Samo izloženi kontejner je na mreži {@code edge} (kad je {@code edge} true); ostali samo na {@code internal}.
+     * Na ne-edge nodeu ({@code edge} false) mreže edge nema.
+     */
     @SuppressWarnings("unchecked")
-    private static void setNetworks(Map<String, Object> root, String exposed) {
+    private static void setNetworks(Map<String, Object> root, String exposed, boolean edge) {
         Map<String, Object> services = (Map<String, Object>) root.get("services");
         services.forEach((c, v) -> ((Map<String, Object>) v).put("networks",
-                c.equals(exposed) ? List.of("internal", "edge") : List.of("internal")));
+                edge && c.equals(exposed) ? List.of("internal", "edge") : List.of("internal")));
         Map<String, Object> nets = new LinkedHashMap<>();
         nets.put("internal", new LinkedHashMap<>());
-        if (exposed != null) {
+        if (exposed != null && edge) {
             nets.put("edge", new LinkedHashMap<>(Map.of("external", true)));
         }
         root.put("networks", nets);
     }
 
-    /** Compose s izvornim portovima na izloženom kontejneru (stanje {@code converting}). */
+    /** Izloženi kontejner objavljuje samo {@code entry} ({@code <wgIp>:<hostPort>:<port>}). */
+    @SuppressWarnings("unchecked")
+    private static void publishOnWg(Map<String, Object> root, String exposed, String entry) {
+        Map<String, Object> services = (Map<String, Object>) root.get("services");
+        ((Map<String, Object>) services.get(exposed)).put("ports", new ArrayList<>(List.of(entry)));
+    }
+
+    /**
+     * Compose s izvornim portovima na izloženom kontejneru (stanje {@code converting}); objava na wg IP-u
+     * ne-edge noda, ako je ima, ostaje iza njih.
+     */
     @SuppressWarnings("unchecked")
     static byte[] withPorts(byte[] compose, String exposed, List<String> ports) {
         if (exposed == null || ports.isEmpty()) {
@@ -1651,14 +1711,19 @@ public class ConversionService {
         }
         Map<String, Object> root = readYaml(compose);
         Map<String, Object> services = (Map<String, Object>) root.get("services");
-        ((Map<String, Object>) services.get(exposed)).put("ports", new ArrayList<>(ports));
+        Map<String, Object> container = (Map<String, Object>) services.get(exposed);
+        List<String> all = new ArrayList<>(ports);
+        if (container.get("ports") instanceof List<?> existing) {
+            existing.stream().map(String::valueOf).filter(e -> !all.contains(e)).forEach(all::add);
+        }
+        container.put("ports", all);
         return writeYaml(root);
     }
 
     private static ServiceSpec withAdoption(ServiceSpec s, String domain, ServiceSpec.Expose expose,
-            ServiceSpec.Adoption.State state, List<String> originalPorts) {
+            Integer hostPort, ServiceSpec.Adoption.State state, List<String> originalPorts) {
         ServiceSpec.Adoption a = s.adoption();
-        return new ServiceSpec(s.name(), s.node(), s.labels(), domain, expose, null, s.backup(), s.admins(),
+        return new ServiceSpec(s.name(), s.node(), s.labels(), domain, expose, hostPort, s.backup(), s.admins(),
                 new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts));
     }
 

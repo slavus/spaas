@@ -4,11 +4,17 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.auth.Audit;
@@ -58,15 +64,119 @@ public class NodeService {
     @Inject
     WireguardService wireguard;
 
+    private volatile MemoryCache memory;
+
+    /** Popis nodeova; memorija nedostupnog noda je null, a popis se uvijek vraća. */
     public List<NodeSummary> list() {
         ClusterState state = ClusterState.load(git);
         String edge = state.cluster().edgeNode();
+        Map<String, Memory> mem = memory().get(List.copyOf(state.nodes().keySet()));
         return state.nodes().keySet().stream().map(name -> {
             NodeConfig n = state.nodes().get(name);
             List<String> services = state.services().entrySet().stream()
                     .filter(e -> name.equals(e.getValue().node())).map(Map.Entry::getKey).sorted().toList();
-            return new NodeSummary(name, n.address(), name.equals(edge), n.basePath(), services);
+            Memory m = mem.getOrDefault(name, Memory.UNKNOWN);
+            return new NodeSummary(name, n.address(), name.equals(edge), n.basePath(), services, m.totalMb(),
+                    m.availableMb());
         }).toList();
+    }
+
+    private MemoryCache memory() {
+        MemoryCache m = memory;
+        if (m == null) {
+            synchronized (this) {
+                if (memory == null) {
+                    memory = new MemoryCache(executors::forNode, Clock.systemUTC());
+                }
+                m = memory;
+            }
+        }
+        return m;
+    }
+
+    /** Memorija noda u MB iz {@code /proc/meminfo}; {@link #UNKNOWN} (null, null) kad se ne može pročitati. */
+    public record Memory(Long totalMb, Long availableMb) {
+
+        public static final Memory UNKNOWN = new Memory(null, null);
+
+        static Memory parse(String meminfo) {
+            Long total = null;
+            Long available = null;
+            for (String line : meminfo.split("\n")) {
+                String[] parts = line.strip().split("\\s+");
+                if (parts.length < 2) {
+                    continue;
+                }
+                try {
+                    long mb = Long.parseLong(parts[1]) / 1024;
+                    if (parts[0].equals("MemTotal:")) {
+                        total = mb;
+                    } else if (parts[0].equals("MemAvailable:")) {
+                        available = mb;
+                    }
+                } catch (NumberFormatException e) {
+                    // redak bez broja
+                }
+            }
+            return total == null || available == null ? UNKNOWN : new Memory(total, available);
+        }
+    }
+
+    /**
+     * Memorija nodeova s kešom od 5 minuta po nodeu. Nodeovi se čitaju usporedno; nedostupan node (i neuspjelo
+     * čitanje) daje {@link Memory#UNKNOWN}, koji se također kešira da popis ne čeka svaki put na isti timeout.
+     */
+    static final class MemoryCache {
+
+        static final Duration TTL = Duration.ofMinutes(5);
+        private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
+
+        private record Entry(Memory memory, Instant at) {}
+
+        private final java.util.function.Function<String, NodeExecutor> executors;
+        private final Clock clock;
+        private final Map<String, Entry> cache = new ConcurrentHashMap<>();
+
+        MemoryCache(java.util.function.Function<String, NodeExecutor> executors, Clock clock) {
+            this.executors = executors;
+            this.clock = clock;
+        }
+
+        Map<String, Memory> get(List<String> nodes) {
+            Instant now = clock.instant();
+            Map<String, Memory> out = new ConcurrentHashMap<>();
+            List<String> stale = new ArrayList<>();
+            for (String n : nodes) {
+                Entry e = cache.get(n);
+                if (e != null && e.at().plus(TTL).isAfter(now)) {
+                    out.put(n, e.memory());
+                } else {
+                    stale.add(n);
+                }
+            }
+            if (!stale.isEmpty()) {
+                try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                    for (String n : stale) {
+                        pool.submit(() -> {
+                            Memory m = read(n);
+                            cache.put(n, new Entry(m, now));
+                            out.put(n, m);
+                        });
+                    }
+                }
+            }
+            return out;
+        }
+
+        private Memory read(String node) {
+            try (NodeExecutor ex = executors.apply(node)) {
+                ExecResult r = ex.exec("cat /proc/meminfo", READ_TIMEOUT);
+                return r.ok() ? Memory.parse(r.stdout()) : Memory.UNKNOWN;
+            } catch (RuntimeException e) {
+                LOG.debugf(e, "Memorija noda %s nije pročitana", node);
+                return Memory.UNKNOWN;
+            }
+        }
     }
 
     public DiscoveryReport discover(String name) {

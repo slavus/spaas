@@ -64,6 +64,7 @@ public final class ComposeValidator {
         }
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
+        boolean remoteWg = isRemoteWg(c, node);
 
         for (String name : f.containers()) {
             boolean isExposed = name.equals(exposed);
@@ -102,12 +103,30 @@ public final class ComposeValidator {
             if (!nets.contains("internal")) {
                 out.add(new Violation("MISSING_INTERNAL_NETWORK", name, "Kontejner nije na mreži internal"));
             }
-            if (!isExposed && nets.contains("edge")) {
-                out.add(new Violation("EDGE_ON_NON_EXPOSED", name,
-                        "Samo izloženi kontejner smije biti na mreži edge"));
-            }
-            if (isExposed && spec.domain() != null && !nets.contains("edge")) {
-                out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
+            if (remoteWg) {
+                // spec 8: na ne-edge nodeu Caddy dolazi preko wg0, a mreža edge tamo ne postoji
+                if (nets.contains("edge")) {
+                    out.add(new Violation("EDGE_NETWORK_ON_REMOTE_NODE", name,
+                            "Mreža edge postoji samo na edge nodeu (" + c.edgeNode() + "); na nodeu " + node.name()
+                                    + " izloženi kontejner objavljuje port na wg IP-u"));
+                }
+                if (isExposed && spec.domain() != null) {
+                    if (node.wgIp() == null || spec.hostPort() == null) {
+                        out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Servis s domenom na nodeu "
+                                + node.name() + " treba wg IP noda i hostPort u app.yml"));
+                    } else if (!f.ports(name).contains(wgPublish(spec, node))) {
+                        out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Izloženi kontejner mora objaviti "
+                                + wgPublish(spec, node) + " da bi ga Caddy na edge nodeu dosegao"));
+                    }
+                }
+            } else {
+                if (!isExposed && nets.contains("edge")) {
+                    out.add(new Violation("EDGE_ON_NON_EXPOSED", name,
+                            "Samo izloženi kontejner smije biti na mreži edge"));
+                }
+                if (isExposed && spec.domain() != null && !nets.contains("edge")) {
+                    out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
+                }
             }
 
             if (!f.envFiles(name).contains(".env")) {
@@ -201,6 +220,18 @@ public final class ComposeValidator {
                 && !isEdge
                 && node.wgIp() != null
                 && spec.hostPort() != null
-                && entry.equals(node.wgIp() + ":" + spec.hostPort() + ":" + spec.expose().port());
+                && entry.equals(wgPublish(spec, node));
+    }
+
+    private static String wgPublish(ServiceSpec spec, NodeConfig node) {
+        return node.wgIp() + ":" + spec.hostPort() + ":" + spec.expose().port();
+    }
+
+    /**
+     * Ne-edge node u WireGuard načinu: izloženi kontejner nije na mreži {@code edge}, nego objavljuje
+     * {@code <wgIp>:<hostPort>:<port>} (spec 8). Na edge nodeu i u Swarm načinu vrijedi mreža {@code edge}.
+     */
+    public static boolean isRemoteWg(ClusterConfig c, NodeConfig node) {
+        return c.network() == ClusterConfig.Network.WIREGUARD && !node.name().equals(c.edgeNode());
     }
 }

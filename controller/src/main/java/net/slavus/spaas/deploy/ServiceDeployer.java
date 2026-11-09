@@ -70,9 +70,9 @@ public final class ServiceDeployer {
             return files;
         }
 
-        // 3. edge mreža
+        // 3. edge mreža (samo kad je compose koristi: na ne-edge nodeu servis objavljuje port na wg IP-u)
         ExecResult r;
-        if (spec.domain() != null) {
+        if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
             r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
             if (!r.ok()) {
                 return fail(log, r);

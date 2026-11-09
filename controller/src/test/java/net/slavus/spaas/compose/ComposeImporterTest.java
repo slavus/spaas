@@ -175,4 +175,45 @@ class ComposeImporterTest {
         assertTrue(r.notes().stream().anyMatch(n -> n.contains("uklonjeno") && n.contains("replicas")),
                 r.notes().toString());
     }
+
+    @Test
+    void importOnNonEdgePublishesOnWgIp() {
+        ImportResult r = ComposeImporter.importCompose(PROTOTYPE.getBytes(StandardCharsets.UTF_8), "proto",
+                new ComposeImporter.WgPublish("10.10.0.2", 18004));
+
+        ComposeFile f = ComposeFile.parse(r.compose());
+        assertEquals(List.of("10.10.0.2:18004:8080"), f.ports("web"));
+        assertEquals(List.of("internal"), f.networks("web"));
+        assertEquals(List.of("internal"), f.networks("db"));
+        assertFalse(f.definitions("networks").containsKey("edge"));
+        assertTrue(r.notes().stream().anyMatch(n -> n.contains("10.10.0.2:18004:8080")), r.notes().toString());
+
+        ServiceSpec spec = new ServiceSpec("proto", "remote1", null, "proto.example.com",
+                new ServiceSpec.Expose(r.exposedContainer(), r.exposedPort()), 18004, null, null);
+        assertEquals(List.of(), ComposeValidator.validate(f, spec, ComposeValidatorTest.CLUSTER,
+                ComposeValidatorTest.REMOTE));
+    }
+
+    @Test
+    void importWithoutWgPublishIsUnchangedForEdge() {
+        byte[] yaml = PROTOTYPE.getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(ComposeImporter.importCompose(yaml, "proto").compose(),
+                ComposeImporter.importCompose(yaml, "proto", null).compose());
+    }
+
+    @Test
+    void publishOnWgReplacesEdgeNetworkAndPortsOfExposedOnly() {
+        ComposeFile f = ComposeFile.parse(ComposeValidatorTest.VALID.replace("  app:\n",
+                "  app:\n    ports: [\"8080:5678\", \"9090:9090\"]\n").getBytes(StandardCharsets.UTF_8));
+
+        ComposeFile out = f.publishOnWg("app", "10.10.0.2", 18001, 5678);
+
+        assertEquals(List.of("10.10.0.2:18001:5678"), out.ports("app"));
+        assertEquals(List.of("internal"), out.networks("app"));
+        assertEquals(List.of("internal"), out.networks("db"));
+        assertFalse(out.definitions("networks").containsKey("edge"));
+        // original se ne mijenja; ponovna primjena ne mijenja ništa
+        assertEquals(List.of("internal", "edge"), f.networks("app"));
+        assertArrayEquals(out.toYaml(), out.publishOnWg("app", "10.10.0.2", 18001, 5678).toYaml());
+    }
 }
