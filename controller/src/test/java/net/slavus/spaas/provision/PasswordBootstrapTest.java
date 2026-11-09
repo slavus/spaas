@@ -52,6 +52,7 @@ class PasswordBootstrapTest {
         final Map<String, String> stdin = new java.util.concurrent.ConcurrentHashMap<>();
         volatile String uid = "0\n";
         volatile String osRelease = UBUNTU;
+        volatile String listeners = "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n";
 
         PasswordServer() throws IOException {
             server.setHost("127.0.0.1");
@@ -85,7 +86,9 @@ class PasswordBootstrapTest {
                 case "cat /etc/os-release" -> osRelease;
                 case "nproc" -> "2\n";
                 case "cat /proc/meminfo" -> "MemTotal:  4038000 kB\n";
-                default -> command.contains("df -Pk")
+                default -> command.startsWith("ss -H -lntu") ? listeners
+                        : command.startsWith("sshd -T") ? "22\n"
+                        : command.contains("df -Pk")
                         ? "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 40960000 1 1 1% /\n"
                         : "";
             };
@@ -136,7 +139,8 @@ class PasswordBootstrapTest {
                         }
                         out.write(respond(command).getBytes(StandardCharsets.UTF_8));
                         out.flush();
-                        exit.onExit(command.contains("docker") ? 127 : 0);
+                        // Docker nije instaliran: "command -v docker && docker version" ne uspije
+                        exit.onExit(command.contains("docker version") ? 127 : 0);
                     } catch (IOException e) {
                         exit.onExit(1);
                     }
@@ -171,6 +175,35 @@ class PasswordBootstrapTest {
             assertEquals(3943L, probe.memMb());
             assertEquals(39L, probe.diskGb());
             assertEquals(null, probe.dockerVersion());
+        }
+    }
+
+    @Test
+    void keyboardInteractiveFallbackUsesSamePasswordOnce() throws Exception {
+        try (var srv = new PasswordServer()) {
+            // poslužitelj nudi samo keyboard-interactive (npr. PasswordAuthentication no, KbdInteractive yes)
+            srv.server.setUserAuthFactories(List.of(
+                    new org.apache.sshd.server.auth.keyboard.UserAuthKeyboardInteractiveFactory()));
+            srv.server.setKeyboardInteractiveAuthenticator(
+                    new org.apache.sshd.server.auth.keyboard.DefaultKeyboardInteractiveAuthenticator());
+            char[] password = PASSWORD.toCharArray();
+            DistroProbe.Result probe = new PasswordBootstrap().installKey(srv.node(), password, KEY);
+            assertEquals("ubuntu", probe.os());
+            assertEquals(List.of("root:" + PASSWORD), srv.passwords, "odgovor na upit lozinke, jednom");
+            assertEquals(0, srv.publicKeyAttempts.get());
+            assertTrue(srv.commands.contains("bash -s"));
+            assertArrayEquals(new char[PASSWORD.length()], password);
+        }
+    }
+
+    @Test
+    void hostWithServicesRejectedBeforeKeyInstall() throws Exception {
+        try (var srv = new PasswordServer()) {
+            srv.listeners = "tcp LISTEN 0 511 0.0.0.0:443 0.0.0.0:*\n";
+            var e = assertThrows(IllegalArgumentException.class,
+                    () -> new PasswordBootstrap().installKey(srv.node(), PASSWORD.toCharArray(), KEY));
+            assertTrue(e.getMessage().contains("443/tcp"), e.getMessage());
+            assertFalse(srv.commands.contains("bash -s"), "ključ se ne upisuje na server s postojećim servisima");
         }
     }
 

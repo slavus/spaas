@@ -166,6 +166,11 @@ public class BackupInstaller {
      * (commit), ali samo kad pozivatelj ne drži RepoLock (nije usred drugog toka nad radnom kopijom). Nikad ne baca.
      */
     public void installNode(String node) {
+        installNodeResult(node);
+    }
+
+    /** Kao {@link #installNode(String)}; vraća grešku pripreme noda (i bilježi je) ili null. */
+    private String installNodeResult(String node) {
         boolean nested = RepoLock.heldByCurrentThread();
         try {
             Inputs in = RepoLock.run(() -> {
@@ -174,21 +179,23 @@ public class BackupInstaller {
                 }
                 return inputs(ClusterState.load(git), node, null);
             });
-            install(in);
+            return install(in);
         } catch (RuntimeException e) {
-            record(NODE_ERROR_PREFIX + node, "Instalacija backupa na node nije uspjela: " + message(e), e);
+            String error = "Instalacija backupa na node nije uspjela: " + message(e);
+            record(NODE_ERROR_PREFIX + node, error, e);
+            return error;
         }
     }
 
     /**
      * {@link #installNode(String)} kao korak posla (build imagea {@code spaas/node} može trajati minutama, pa ne
-     * smije biti u HTTP zahtjevu): korak je neuspio kad priprema noda za backup nije uspjela. Nikad ne baca.
+     * smije biti u HTTP zahtjevu): korak je neuspio kad priprema noda za backup nije uspjela. Ishod je ishod ove
+     * instalacije, ne zajednička tablica grešaka (u nju istodobno pišu i druge instalacije). Nikad ne baca.
      *
      * @return true ako je priprema noda uspjela
      */
     public boolean installNode(String node, JobStep step) {
-        installNode(node);
-        String error = errors.all().get(NODE_ERROR_PREFIX + node);
+        String error = installNodeResult(node);
         if (error == null) {
             step.ok("spaas-node radi");
             return true;
@@ -262,26 +269,28 @@ public class BackupInstaller {
     // ---- na nodeu ----
 
     /** Rad na nodeu, serijaliziran po nodeu (crontab je čitaj-promijeni-piši); ne drži RepoLock. */
-    private void install(Inputs in) {
+    /** @return greška pripreme noda ({@code spaas-node}, {@code node.env}) ili null; greške servisa se samo bilježe */
+    private String install(Inputs in) {
         String nodeName = in.node().name();
         ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
         lock.lock();
         try {
-            installLocked(in);
+            return installLocked(in);
         } finally {
             lock.unlock();
         }
     }
 
-    private void installLocked(Inputs in) {
+    private String installLocked(Inputs in) {
         String nodeName = in.node().name();
+        String nodeError = null;
         try (NodeExecutor ex = executors.forNode(nodeName)) {
             try {
                 prepareNode(ex, in);
                 errors.remove(NODE_ERROR_PREFIX + nodeName);
             } catch (RuntimeException e) {
-                record(NODE_ERROR_PREFIX + nodeName, "Priprema noda " + nodeName + " za backup nije uspjela: "
-                        + message(e), e);
+                nodeError = "Priprema noda " + nodeName + " za backup nije uspjela: " + message(e);
+                record(NODE_ERROR_PREFIX + nodeName, nodeError, e);
             }
             Map<String, String> lines = readCrontab(ex);
             for (ServiceSpec s : in.services()) {
@@ -295,6 +304,7 @@ public class BackupInstaller {
             lines.keySet().retainAll(managed);
             writeCrontab(ex, nodeName, lines);
         }
+        return nodeError;
     }
 
     private void prepareNode(NodeExecutor ex, Inputs in) {

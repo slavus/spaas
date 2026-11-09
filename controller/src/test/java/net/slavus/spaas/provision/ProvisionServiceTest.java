@@ -79,10 +79,31 @@ class ProvisionServiceTest {
         public void close() {}
     };
 
-    /** Novi node: stanje koje mijenjaju koraci skripte (Docker), WireGuard sučelje i image spaas/node. */
+    /** Uobičajeni slušatelji na praznom serveru: sshd, DHCP klijent, chrony i lokalni resolver. */
+    static final String IDLE_LISTENERS = """
+            tcp   LISTEN 0 128       0.0.0.0:22        0.0.0.0:*
+            tcp   LISTEN 0 128          [::]:22           [::]:*
+            tcp   LISTEN 0 4096 127.0.0.53%lo:53        0.0.0.0:*
+            udp   UNCONN 0 0    127.0.0.53%lo:53        0.0.0.0:*
+            udp   UNCONN 0 0    10.0.0.4%eth0:68        0.0.0.0:*
+            udp   UNCONN 0 0       127.0.0.1:323       0.0.0.0:*
+            udp   UNCONN 0 0         0.0.0.0:123       0.0.0.0:*
+            tcp   LISTEN 0 128         [::1]:631          [::]:*
+            """;
+
+    /**
+     * Novi node: stanje koje mijenjaju koraci skripte (Docker), WireGuard sučelje i image spaas/node. Izvršitelj je
+     * strog: naredba bez pravila vraća 127 i bilježi se u {@code ex.unknown()}.
+     */
     static final class FakeNode {
-        final RecordingExecutor ex = new RecordingExecutor();
+        final RecordingExecutor ex = new RecordingExecutor().strict();
+        volatile String listeners = IDLE_LISTENERS;
+        volatile String containers = "";
+        volatile boolean wgTool = true;
+        volatile String routes = "default via 172.31.1.1 dev eth0\n172.17.0.0/16 dev docker0 proto kernel\n";
         volatile String osRelease = UBUNTU;
+        volatile String handshakePeer;
+        volatile boolean newSessionWorks = true;
         volatile boolean docker;
         volatile boolean wgUp;
         volatile boolean image = true;
@@ -115,6 +136,23 @@ class ProvisionServiceTest {
                 return ok("");
             });
             ex.when(c -> c.startsWith("docker image inspect"), () -> image ? ok("") : fail("No such image"));
+            ex.when(c -> c.startsWith("ss -H -lntu"), () -> ok(listeners));
+            ex.when(c -> c.contains("docker ps -q"), () -> ok(containers));
+            ex.when(c -> c.startsWith("sshd -T") && c.contains("port"), () -> ok("22\n"));
+            ex.when(c -> c.equals("command -v wg"), () -> wgTool ? ok("/usr/bin/wg\n") : fail(""));
+            ex.when(c -> c.equals("ip -4 route show"), () -> ok(routes));
+            // ostale naredbe koje koraci smiju izvesti (WireGuard, spaas-node, hostname, povratak sshd-a)
+            for (String allowed : List.of("bash -s", "mkdir -p", "umask 077", "rm -f", "sshd -t", "systemctl ",
+                    "rm -rf /etc/spaas/sshd-previous",
+                    "if systemctl", "bash -c 'wg syncconf", "docker compose -f", "docker inspect -f",
+                    "[ \"$(hostname)\"", "crontab ", "docker network inspect edge")) {
+                ex.when(c -> c.startsWith(allowed), () -> ok(""));
+            }
+            // nova SSH sesija nakon reloada sshd-a
+            ex.when(c -> c.equals("true"), () -> newSessionWorks ? ok("") : new ExecResult(255, "", "Permission denied"));
+            // edge: svjež handshake noda čiji je javni ključ u handshakePeer
+            ex.when(c -> c.equals("wg show wg0 latest-handshakes"), () -> ok(handshakePeer == null ? ""
+                    : handshakePeer + "\t" + Instant.now().minusSeconds(10).getEpochSecond() + "\n"));
             ex.when(c -> c.startsWith("docker build"), () -> {
                 buildStarted.countDown();
                 CountDownLatch g = buildGate;
@@ -144,6 +182,10 @@ class ProvisionServiceTest {
     }
 
     void seed(boolean edgeInRepo) throws Exception {
+        seed(edgeInRepo, true);
+    }
+
+    void seed(boolean edgeInRepo, boolean edgeWg) throws Exception {
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         Path dir = tmp.resolve("seed");
@@ -157,7 +199,7 @@ class ProvisionServiceTest {
                 """);
         if (edgeInRepo) {
             write(dir, "nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n");
-            write(dir, "wireguard/peers/edge.pub", EDGE_PUB + "\n");
+            if (edgeWg) write(dir, "wireguard/peers/edge.pub", EDGE_PUB + "\n");
         } else {
             write(dir, "README.md", "klaster\n");
         }
@@ -176,8 +218,7 @@ class ProvisionServiceTest {
         jobs = new JobService(audit);
         nodes.put("edge", new FakeNode(EDGE_PUB));
         nodes.put("n4", new FakeNode(N4_PUB));
-        nodes.get("edge").ex.when(c -> c.equals("wg show wg0 latest-handshakes"),
-                () -> ok(N4_PUB + "\t" + Instant.now().minusSeconds(10).getEpochSecond() + "\n"));
+        nodes.get("edge").handshakePeer = N4_PUB;
         NodeExecutors executors = new NodeExecutors() {
             @Override
             public NodeExecutor forNode(String node) {
@@ -195,15 +236,33 @@ class ProvisionServiceTest {
             passwordLogins.add(cfg.sshUser() + ":" + new String(pw));
             return nodes.get(cfg.name()).ex;
         });
-        svc = new ProvisionService(store, executors, jobs, audit, wg, backup, passwords, () -> KEY);
-        svc.handshakePoll = Duration.ofMillis(1);
-        svc.handshakeTimeout = Duration.ofMillis(200);
+        svc = new ProvisionService(store, executors, jobs, auditFor(audit), wg, backup, passwords, () -> KEY);
+        svc.steps.handshakePoll = Duration.ofMillis(1);
+        svc.steps.handshakeTimeout = Duration.ofMillis(200);
         java.util.logging.Logger.getLogger("").addHandler(capture);
+    }
+
+    /** Audit koji jednom padne za zadanu radnju (npr. zapis kraja pripreme). */
+    volatile String failAuditOnce;
+
+    net.slavus.spaas.auth.Audit auditFor(net.slavus.spaas.auth.Audit real) {
+        return new net.slavus.spaas.auth.Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                if (action.equals(failAuditOnce)) {
+                    failAuditOnce = null;
+                    throw new IllegalStateException("Zapis u audit nije uspio");
+                }
+                real.record(user, action, object);
+            }
+        };
     }
 
     @AfterEach
     void removeHandler() {
         java.util.logging.Logger.getLogger("").removeHandler(capture);
+        // strogi izvršitelji: nijedna naredba bez pravila
+        nodes.forEach((n, f) -> assertEquals(List.of(), f.ex.unknown(), "naredbe bez pravila na " + n));
     }
 
     private static void write(Path dir, String file, String content) throws Exception {
@@ -461,11 +520,18 @@ class ProvisionServiceTest {
         seed(true);
         FakeNode n4 = nodes.get("n4");
         // nova sesija nakon reloada ne prolazi: kontroler vraća drop-in kroz staru sesiju
-        n4.ex.when(c -> c.equals("true"), () -> new ExecResult(255, "", "Permission denied"));
+        n4.newSessionWorks = false;
         Job job = await(svc.start(request("n4", null, null), "admin"));
         assertEquals(Job.FAILED, job.status());
         assertTrue(n4.commands().contains("rm -f " + SshdHardening.DROPIN), n4.commands().toString());
         assertEquals("sshd", nodeYml("n4").provisioningStep());
+        assertTrue(n4.ex.read("/etc/spaas/sshd-previous/captured").isPresent(),
+                "izvorno stanje drop-ina ostaje zapamćeno za nastavak");
+
+        n4.newSessionWorks = true;
+        Job resumed = await(svc.resume("n4", "admin"));
+        assertEquals(Job.OK, resumed.status(), resumed.snapshot().log());
+        assertTrue(n4.commands().contains("rm -rf /etc/spaas/sshd-previous"), "nakon uspjeha se briše");
     }
 
     @Test
@@ -498,8 +564,7 @@ class ProvisionServiceTest {
         assertEquals("10.10.0.1", nodeYml("edge").wgIp());
         assertTrue(repo("bootstrap/edge.sh").contains("443"), "edge profil");
 
-        nodes.get("edge").ex.when(c -> c.equals("wg show wg0 latest-handshakes"),
-                () -> ok(N4_PUB + "\t" + Instant.now().minusSeconds(10).getEpochSecond() + "\n"));
+        nodes.get("edge").handshakePeer = N4_PUB;
         Job n4 = await(svc.start(request("n4", null, null), "admin"));
         assertEquals(Job.OK, n4.status(), n4.snapshot().log());
         assertFalse(steps(n4).contains("Mreža edge"));
@@ -514,6 +579,85 @@ class ProvisionServiceTest {
         assertEquals(Job.FAILED, job.status());
         assertTrue(job.snapshot().log().contains("UDP 51820"), job.snapshot().log());
         assertEquals("handshake", nodeYml("n4").provisioningStep());
+    }
+
+    @Test
+    void hostWithRunningServicesRejectedBeforeChanges() throws Exception {
+        seed(true);
+        String before = store.head();
+        FakeNode n4 = nodes.get("n4");
+        n4.containers = "3f2a1b\n9c8d7e\n";
+        Job withContainers = await(svc.start(request("n4", null, null), "admin"));
+        assertEquals(Job.FAILED, withContainers.status());
+        String detail = withContainers.snapshot().steps().get(1).detail();
+        assertTrue(detail.contains("2 kontejnera"), detail);
+        assertTrue(detail.contains("preuzim"), "uputa na preuzimanje: " + detail);
+
+        n4.containers = "";
+        n4.listeners = IDLE_LISTENERS + "tcp   LISTEN 0 511   0.0.0.0:80   0.0.0.0:*\n"
+                + "udp   UNCONN 0 0     [::]:5353    [::]:*\n";
+        Job withPorts = await(svc.start(request("n4", null, PASSWORD.toCharArray()), "admin"));
+        assertEquals(Job.FAILED, withPorts.status());
+        assertEquals(List.of("Pristup"), steps(withPorts), "lozinkom: provjera u istoj sesiji, prije upisa ključa");
+        String d2 = withPorts.snapshot().steps().get(0).detail();
+        // sshd, DHCP, chrony i slušatelji na loopbacku (resolver, cups) se ne broje
+        assertTrue(d2.contains("(portovi 80/tcp, 5353/udp)"), d2);
+        assertTrue(n4.commands().stream().noneMatch("bash -s"::equals), "ključ se ne upisuje");
+
+        assertEquals(before, store.head(), "ništa u gitu");
+        assertTrue(n4.commands().stream().noneMatch(c -> c.startsWith(SCRIPT)), "nijedan korak skripte");
+        // prazan server s uobičajenim slušateljima prolazi
+        n4.listeners = IDLE_LISTENERS;
+        assertEquals(Job.OK, await(svc.start(request("n4", null, null), "admin")).status());
+    }
+
+    @Test
+    void edgePreflightFailsEarlyWithHint() throws Exception {
+        seed(true, false); // edge još nema WireGuard
+        String before = store.head();
+        FakeNode edge = nodes.get("edge");
+        edge.wgTool = false;
+        Job noWg = await(svc.start(request("n4", null, null), "admin"));
+        assertEquals(Job.FAILED, noWg.status());
+        String d = noWg.snapshot().steps().get(1).detail();
+        assertTrue(d.contains("wireguard-tools") && d.contains("edge"), d);
+        assertEquals(before, store.head(), "provjera edgea je prije commita");
+
+        edge.wgTool = true;
+        edge.routes = "default via 172.31.1.1 dev eth0\n10.10.0.0/16 dev br-3a9f proto kernel scope link\n";
+        Job taken = await(svc.start(request("n4", null, null), "admin"));
+        assertEquals(Job.FAILED, taken.status());
+        String d2 = taken.snapshot().steps().get(1).detail();
+        assertTrue(d2.contains("10.10.0.0/24") && d2.contains("10.10.0.0/16") && d2.contains("wgSubnet"), d2);
+        assertEquals(before, store.head());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("wg genkey") || c.contains("wg-quick")),
+                "edge se ne mijenja prije provjere");
+
+        edge.routes = "default via 172.31.1.1 dev eth0\n";
+        Job ok = await(svc.start(request("n4", null, null), "admin"));
+        assertEquals(Job.OK, ok.status(), ok.snapshot().log());
+        assertTrue(steps(ok).contains("WireGuard (mijenja se i edge: prvo postavljanje WireGuarda na edgeu)"),
+                "naslov koraka kaže da se mijenja edge: " + steps(ok));
+        assertEquals(EDGE_PUB, repo("wireguard/peers/edge.pub").strip());
+    }
+
+    @Test
+    void finishCommitFailureCanResume() throws Exception {
+        seed(true);
+        failAuditOnce = "node pripremljen";
+        Job job = await(svc.start(request("n4", null, null), "admin"));
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        NodeConfig failed = nodeYml("n4");
+        assertEquals(NodeConfig.PROVISIONING_FAILED, failed.provisioning());
+        assertEquals("finish", failed.provisioningStep());
+
+        int before = nodes.get("n4").commands().size();
+        Job resumed = await(svc.resume("n4", "admin"));
+        assertEquals(Job.OK, resumed.status(), resumed.snapshot().log());
+        assertEquals(List.of("Commit: node pripremljen"), steps(resumed), "nastavak samo ponavlja commit");
+        assertTrue(nodes.get("n4").commands().subList(before, nodes.get("n4").commands().size()).stream()
+                .noneMatch(c -> c.startsWith(SCRIPT)));
+        assertNull(nodeYml("n4").provisioning());
     }
 
     @Test

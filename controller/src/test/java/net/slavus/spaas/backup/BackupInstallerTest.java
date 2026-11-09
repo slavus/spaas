@@ -366,6 +366,36 @@ class BackupInstallerTest {
     }
 
     @Test
+    void installNodeStepReportsItsOwnResult() throws Exception {
+        var jobs = new net.slavus.spaas.jobs.JobService(new net.slavus.spaas.auth.Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+        // zajednička tablica grešaka može imati tuđi (zastarjeli ili istodobni) unos za node: korak ga ne čita
+        BackupInstallErrors shared = new BackupInstallErrors(TestDb.create(tmp.resolve("shared.db"))) {
+            @Override
+            public java.util.Map<String, String> all() {
+                return java.util.Map.of(BackupInstaller.NODE_ERROR_PREFIX + "edge", "tuđa greška");
+            }
+        };
+        BackupInstaller installer = new BackupInstaller(store, n -> edge, crypto, age::identity, shared);
+        boolean[] ok = new boolean[1];
+        var job = jobs.get(jobs.start("t", "admin", j -> ok[0] = installer.installNode("edge", j.step("s"))))
+                .orElseThrow();
+        assertTrue(job.await(java.time.Duration.ofSeconds(30)));
+        assertTrue(ok[0], job.snapshot().log());
+        assertEquals("ok", job.snapshot().steps().get(0).status());
+
+        edge = new RecordingExecutor().when("mkdir -p /etc/spaas/backup", new ExecResult(1, "", "disk pun"));
+        var failed = jobs.get(jobs.start("t", "admin", j -> ok[0] = installer.installNode("edge", j.step("s"))))
+                .orElseThrow();
+        assertTrue(failed.await(java.time.Duration.ofSeconds(30)));
+        assertFalse(ok[0]);
+        assertTrue(failed.snapshot().steps().get(0).detail().contains("disk pun"),
+                failed.snapshot().steps().get(0).detail());
+    }
+
+    @Test
     void deploysSpaasNodeWhenMissing() throws Exception {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object: spaas-node"));
 

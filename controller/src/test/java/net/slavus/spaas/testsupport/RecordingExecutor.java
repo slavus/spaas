@@ -32,6 +32,19 @@ public final class RecordingExecutor implements NodeExecutor {
     private final List<Rule> rules = new ArrayList<>();
     private final Map<String, byte[]> files = new HashMap<>();
     private final List<String> reads = new ArrayList<>();
+    private final List<String> unknown = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile boolean strict;
+
+    /** Strogi način: naredba bez pravila vraća izlaz 127 i bilježi se u {@link #unknown()}. */
+    public RecordingExecutor strict() {
+        strict = true;
+        return this;
+    }
+
+    /** Naredbe bez pravila u strogom načinu. */
+    public List<String> unknown() {
+        return List.copyOf(unknown);
+    }
 
     /** Naredbe koje sadrže {@code substring} vraćaju {@code result}. */
     public RecordingExecutor when(String substring, ExecResult result) {
@@ -89,6 +102,10 @@ public final class RecordingExecutor implements NodeExecutor {
             if (r.match().test(command)) {
                 return r.result().get();
             }
+        }
+        if (strict) {
+            unknown.add(command);
+            return new ExecResult(127, "", "naredba bez pravila u testu: " + command);
         }
         return new ExecResult(0, "", "");
     }

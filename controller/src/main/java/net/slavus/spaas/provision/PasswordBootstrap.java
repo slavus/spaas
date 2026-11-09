@@ -43,7 +43,8 @@ public class PasswordBootstrap {
 
     /**
      * Upis ključa {@code publicKey} lozinkom. Prije upisa provjerava da je prijavljeni korisnik root i da je
-     * distribucija podržana; inače baca iznimku bez ikakve promjene na nodeu.
+     * distribucija podržana i da na nodeu ne rade servisi ({@link HostInUseCheck}); inače baca iznimku bez ikakve
+     * promjene na nodeu.
      *
      * @param node adresa, SSH port, potvrđeni otisak host ključa i osnovna putanja (za veličinu diska u probu);
      *     korisnik je uvijek root
@@ -75,6 +76,7 @@ public class PasswordBootstrap {
                 }
                 DistroProbe.Result probe = DistroProbe.probe(ex, node.basePath());
                 probe.distro(); // nepodržana distribucija: iznimka prije ikakve promjene
+                HostInUseCheck.require(ex, node.sshPort()); // server s postojećim servisima ide preuzimanjem
                 ExecResult r = ex.exec("bash -s", appendScript(AUTHORIZED_KEYS, publicKey)
                         .getBytes(StandardCharsets.UTF_8), TIMEOUT);
                 if (r.exitCode() == MALFORMED_BLOCK_EXIT) {

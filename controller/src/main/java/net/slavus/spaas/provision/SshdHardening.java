@@ -19,8 +19,9 @@ import net.slavus.spaas.node.NodeExecutor;
  *   <li>{@code systemctl reload} jedinice {@code sshd} (RHEL) ili {@code ssh} (Debian/Ubuntu); postojeće sesije
  *       prežive</li>
  *   <li>kontroler otvara <b>novu</b> SSH sesiju ključem</li>
- *   <li>ako nova sesija ne uspije, kroz staru se drop-in vraća na prethodni sadržaj (ili briše ako ga prije nije
- *       bilo), ponovno se radi reload, a ojačavanje završava greškom</li>
+ *   <li>ako korak, reload ili nova sesija ne uspiju, kroz staru se drop-inovi vraćaju na izvorno stanje zapamćeno
+ *       prije prvog pokušaja ({@value #SAVED}; drop-in se briše ako ga prije nije bilo, a stari 50-spaas.conf se
+ *       vraća), ponovno se radi reload, a ojačavanje završava greškom</li>
  *   <li>nakon uspjeha {@code sshd -T} mora pokazati vrijednosti iz profila (inače greška bez povratka, jer pristup
  *       radi: neka druga datoteka nadjačava drop-in)</li>
  * </ol>
@@ -28,6 +29,10 @@ import net.slavus.spaas.node.NodeExecutor;
 public final class SshdHardening {
 
     static final String DROPIN = "/etc/ssh/sshd_config.d/00-spaas.conf";
+    /** Stari spaas drop-in koji korak SSHD miče (ako je naš). */
+    static final String LEGACY = "/etc/ssh/sshd_config.d/50-spaas.conf";
+    /** Zapamćeno izvorno stanje drop-inova (preživi nastavak pripreme). */
+    static final String SAVED = "/etc/spaas/sshd-previous";
     /** Reload aktivne jedinice: {@code sshd} na RHEL-u, {@code ssh} na Debianu i Ubuntuu. */
     static final String RELOAD = "if systemctl is-active --quiet sshd; then systemctl reload sshd; "
             + "elif systemctl is-active --quiet ssh; then systemctl reload ssh; "
@@ -48,15 +53,16 @@ public final class SshdHardening {
      */
     public static void apply(NodeExecutor old, Supplier<NodeExecutor> newSession, String stepCommand,
             Map<String, String> expected, Consumer<String> log) {
-        Optional<byte[]> previous = old.read(DROPIN);
+        capture(old);
         ExecResult step = old.exec(stepCommand, STEP_TIMEOUT);
         if (!step.ok()) {
-            // skripta je drop-in već vratila ako sshd -t nije prošao
-            throw new IllegalStateException("Korak SSHD nije uspio: " + tail(step));
+            // skripta je drop-in vratila ako sshd -t nije prošao; povratak vraća i stari 50-spaas.conf
+            revert(old, log);
+            throw new IllegalStateException("Korak SSHD nije uspio: " + tail(step) + "; " + DROPIN + " je vraćen");
         }
         ExecResult reload = old.exec(RELOAD, TIMEOUT);
         if (!reload.ok()) {
-            revert(old, previous, log);
+            revert(old, log);
             throw new IllegalStateException("Reload sshd-a nije uspio (" + reload.stderr().strip() + "); "
                     + DROPIN + " je vraćen");
         }
@@ -70,7 +76,7 @@ public final class SshdHardening {
                 throw new IllegalStateException("naredba u novoj sesiji vratila je " + t.exitCode());
             }
         } catch (RuntimeException e) {
-            revert(old, previous, log);
+            revert(old, log);
             throw new IllegalStateException("Nova SSH sesija nakon ojačavanja sshd-a nije uspjela (" + e.getMessage()
                     + "); " + DROPIN + " je vraćen kroz postojeću sesiju i sshd je ponovno učitan", e);
         }
@@ -85,17 +91,38 @@ public final class SshdHardening {
                         + String.join("; ", wrong) + " (nadjačava ih druga datoteka u /etc/ssh)");
             }
         }
+        // ojačano stanje radi: sljedeće ojačavanje pamti njega kao izvorno
+        must(old, "rm -rf " + SAVED);
         log.accept("nova SSH sesija radi; sshd -T pokazuje vrijednosti iz profila");
     }
 
-    /** Drop-in na prethodno stanje, {@code sshd -t} i reload, kroz staru sesiju. */
-    private static void revert(NodeExecutor old, Optional<byte[]> previous, Consumer<String> log) {
+    /**
+     * Izvorno stanje drop-inova ({@value #DROPIN} i starog {@value #LEGACY}) u {@value #SAVED} (0700, datoteke 0600),
+     * samo ako još nije zapamćeno ({@code captured}). Tako nastavak pripreme nakon neuspjelog pokušaja nikad ne
+     * smatra ojačani drop-in iz tog pokušaja izvornim. Briše se tek nakon uspjelog ojačavanja.
+     */
+    private static void capture(NodeExecutor old) {
+        if (old.read(SAVED + "/captured").isPresent()) return;
+        must(old, "mkdir -p -m 700 " + SAVED + " && rm -f " + SAVED + "/*.conf");
+        Optional<byte[]> dropin = old.read(DROPIN);
+        if (dropin.isPresent()) old.write(SAVED + "/00-spaas.conf", dropin.get(), "600");
+        Optional<byte[]> legacy = old.read(LEGACY);
+        if (legacy.isPresent()) old.write(SAVED + "/50-spaas.conf", legacy.get(), "600");
+        old.write(SAVED + "/captured", new byte[0], "600");
+    }
+
+    /** Drop-inovi na zapamćeno izvorno stanje, {@code sshd -t} i reload, kroz staru sesiju. */
+    private static void revert(NodeExecutor old, Consumer<String> log) {
         try {
+            Optional<byte[]> previous = old.read(SAVED + "/00-spaas.conf");
             if (previous.isPresent()) {
                 old.write(DROPIN, previous.get(), "600");
             } else {
                 must(old, "rm -f " + DROPIN);
             }
+            // stari spaas drop-in koji je korak SSHD maknuo; ako ga nije bilo, ništa se ne dira
+            Optional<byte[]> legacy = old.read(SAVED + "/50-spaas.conf");
+            if (legacy.isPresent()) old.write(LEGACY, legacy.get(), "600");
             must(old, "sshd -t");
             must(old, RELOAD);
             log.accept(DROPIN + " vraćen na prethodno stanje i sshd ponovno učitan");
