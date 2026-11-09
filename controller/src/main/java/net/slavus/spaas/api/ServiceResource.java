@@ -193,6 +193,14 @@ public class ServiceResource {
         return Map.of("ok", r.ok(), "output", r.output());
     }
 
+    /** Stanje kontejnera servisa na nodeu (radi, zaustavljen, zdravlje). */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/containers")
+    public List<ServiceActions.ContainerState> containerStates(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        return actions.status(name);
+    }
+
     @GET
     @jakarta.ws.rs.Path("/services/{name}/logs")
     public Map<String, String> logs(@PathParam("name") String name,

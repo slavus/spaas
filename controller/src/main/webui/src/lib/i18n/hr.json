@@ -280,7 +280,14 @@
 		"lozinkaObrisana": "Lozinka je poslana i obrisana iz preglednika.",
 		"profilNovi": "profili se biraju samo za novi server",
 		"ponovnoPotvrdi": "Promijenio si način dodavanja ili pristupa: ponovno potvrdi otisak (uz pristup ključem prijava se ponavlja).",
-		"obiteljNepoznata": "Distribucija još nije poznata (pristup lozinkom): pregled je za debian, a skripta se na nodeu iscrtava za stvarnu distribuciju nakon prvog koraka."
+		"obiteljNepoznata": "Distribucija još nije poznata (pristup lozinkom): pregled je za debian, a skripta se na nodeu iscrtava za stvarnu distribuciju nakon prvog koraka.",
+		"korak4": "4. Spremanje",
+		"korak4Opis": "commit u git",
+		"pristupOpis": "Kontroler se spaja svojim SSH ključem. Javni ključ kontrolera mora već biti u authorized_keys na nodeu. Na nodeu se ništa ne mijenja.",
+		"spremi": "Spremi node",
+		"spremam": "Spremam…",
+		"spremljeno": "Node je spremljen kao {commit}.",
+		"otvoriOtkrivanje": "Otvori otkrivanje"
 	},
 	"otkrivanje": {
 		"mrvice": "nodeovi / {ime}",
@@ -1052,5 +1059,24 @@
 		"iskljuciOpis": "Čarobnjak za novi servis neće preporučivati ovaj node. Postojeći servisi ostaju gdje jesu.",
 		"stanjeIskljucen": "Node ne prima nove servise (preporuka ga preskače).",
 		"spremljeno": "Spremljeno: {commit}"
+	},
+	"akcije": {
+		"start": "Pokreni",
+		"stop": "Zaustavi",
+		"restart": "Restart",
+		"radi": "radi ({n})",
+		"zaustavljen": "zaustavljen",
+		"djelomicno": "radi {n} od {m}",
+		"nezdrav": "radi, {n} nezdrav",
+		"nemaKontejnera": "nema kontejnera",
+		"stanjeNepoznato": "stanje nepoznato",
+		"ucitavam": "provjeravam…",
+		"radim": "{akcija}…",
+		"gotovo": "{akcija}: gotovo.",
+		"palo": "{akcija} nije uspio:",
+		"restartPotvrda": "Restartati sve kontejnere servisa {ime}? Servis će kratko biti nedostupan.",
+		"restartDa": "Restartaj",
+		"stopPotvrda": "Zaustaviti servis {ime}? Bit će nedostupan dok ga ne pokreneš.",
+		"stopDa": "Zaustavi"
 	}
 }

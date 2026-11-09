@@ -89,15 +89,18 @@ describe('preuzet servis', () => {
 					};
 				} else if (url === '/api/services') body = [];
 				else if (url.endsWith('/actions/restart')) body = { ok: true, output: '' };
+				else if (url.endsWith('/containers'))
+					body = [{ name: 'demo-web-1', service: 'web', state: 'running', health: '' }];
 				return new Response(JSON.stringify(body), { status: 200 });
 			})
 		);
 		render(Page);
-		await fireEvent.click(await screen.findByRole('button', { name: t('preuzet.restart') }));
-		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('preuzet.restartPotvrda', { ime: 'demo' }));
+		expect(await screen.findByText(t('akcije.radi', { n: 1 }))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('akcije.restart') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('akcije.restartPotvrda', { ime: 'demo' }));
 		const restarts = () => calls.filter((c) => c.url.endsWith('/actions/restart'));
 		expect(restarts()).toHaveLength(0);
-		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.restartDa') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('akcije.restartDa') }));
 		await waitFor(() => expect(restarts()).toHaveLength(1));
 	});
 });
@@ -136,7 +139,7 @@ describe('preuzet servis u usklađivanju', () => {
 		expect(await screen.findByText(t('preuzet.uTijeku'))).toBeInTheDocument();
 		expect(screen.getByRole('tab', { name: t('preuzet.karticaIzvorne') })).toBeInTheDocument();
 		expect(screen.queryByRole('tab', { name: t('servis.karticaCompose') })).toBeNull();
-		for (const label of ['preuzet.restart', 'preuzet.zaustavi', 'preuzet.pokreni', 'preuzet.uskladi']) {
+		for (const label of ['akcije.restart', 'akcije.stop', 'akcije.start', 'preuzet.uskladi']) {
 			expect(screen.queryByRole('button', { name: t(label) })).toBeNull();
 		}
 

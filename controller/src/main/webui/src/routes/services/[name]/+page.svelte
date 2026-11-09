@@ -20,6 +20,7 @@
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
+	import ServiceControls from '#lib/ServiceControls.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -60,12 +61,6 @@
 		detail?.spec.adoption && detail.spec.adoption.state !== 'managed' ? detail.spec.adoption : null
 	);
 
-	let actionBusy = $state(false);
-	let actionLabel = $state('');
-	let actionResult = $state<ActionResult | null>(null);
-	let actionError = $state<string | null>(null);
-	let confirmStop = $state(false);
-	let confirmRestart = $state(false);
 	let wizard = $state(false);
 	/** posao usklađivanja koji još radi (poznat samo ako je pokrenut iz ove kartice preglednika) */
 	let convertJob = $state<string | null>(null);
@@ -144,19 +139,6 @@
 		}
 	}
 
-	async function runAction(action: 'restart' | 'stop' | 'start', label: string) {
-		actionBusy = true;
-		actionLabel = label;
-		actionResult = null;
-		actionError = null;
-		try {
-			actionResult = await api.action(name, action);
-		} catch (e) {
-			actionError = describe(e);
-		} finally {
-			actionBusy = false;
-		}
-	}
 
 	async function abortConversion() {
 		confirmAbort = false;
@@ -209,7 +191,8 @@
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'compose', label: t('servis.karticaCompose') },
 					{ id: 'env', label: t('servis.karticaEnv') },
-					{ id: 'backup', label: t('backup.kartica') }
+					{ id: 'backup', label: t('backup.kartica') },
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
 				]
 	);
 </script>
@@ -239,6 +222,11 @@
 	{/if}
 </div>
 
+<!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; kontroler ih i odbija -->
+{#if detail && adoption?.state !== 'converting'}
+	<div class="controls"><ServiceControls service={name} /></div>
+{/if}
+
 {#if loadError}
 	<div class="note bad" role="alert">{loadError}</div>
 {:else if detail}
@@ -267,26 +255,7 @@
 						<!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; i kontroler ih odbija -->
 						{#if adoption.state === 'unmanaged'}
 							<div class="btns">
-								<Btn disabled={actionBusy} onclick={() => (confirmRestart = true)}>{t('preuzet.restart')}</Btn>
-								<Btn variant="danger" disabled={actionBusy} onclick={() => (confirmStop = true)}
-									>{t('preuzet.zaustavi')}</Btn
-								>
-								<Btn disabled={actionBusy} onclick={() => runAction('start', t('preuzet.pokreni'))}
-									>{t('preuzet.pokreni')}</Btn
-								>
 								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
-							</div>
-						{/if}
-						{#if actionBusy}
-							<p class="mu">{t('preuzet.radim')}</p>
-						{:else if actionError}
-							<div class="note bad" role="alert">{actionError}</div>
-						{:else if actionResult?.ok}
-							<div class="note info" role="status">{t('preuzet.akcijaOk', { akcija: actionLabel })}</div>
-						{:else if actionResult}
-							<div class="note bad" role="alert">
-								<b>{t('preuzet.akcijaPala', { akcija: actionLabel })}</b>
-								<pre>{actionResult.output}</pre>
 							</div>
 						{/if}
 						{#if adoption.state === 'converting'}
@@ -389,6 +358,8 @@
 			{#key name}
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onBackupSaved} />
 			{/key}
+		{:else if tab === 'logovi'}
+			<ServiceLogs service={name} />
 		{:else}
 			<div class="gm">
 				<div>
@@ -452,28 +423,6 @@
 {/if}
 
 <Confirm
-	open={confirmRestart}
-	message={t('preuzet.restartPotvrda', { ime: name })}
-	confirmLabel={t('preuzet.restartDa')}
-	onconfirm={() => {
-		confirmRestart = false;
-		runAction('restart', t('preuzet.restart'));
-	}}
-	oncancel={() => (confirmRestart = false)}
-/>
-
-<Confirm
-	open={confirmStop}
-	message={t('preuzet.zaustaviPotvrda', { ime: name })}
-	confirmLabel={t('preuzet.zaustaviDa')}
-	onconfirm={() => {
-		confirmStop = false;
-		runAction('stop', t('preuzet.zaustavi'));
-	}}
-	oncancel={() => (confirmStop = false)}
-/>
-
-<Confirm
 	open={confirmAbort}
 	message={t('preuzet.vratiPotvrda', { ime: name })}
 	confirmLabel={t('preuzet.vratiDa')}
@@ -493,6 +442,10 @@
 />
 
 <style>
+	.controls {
+		margin: -6px 0 18px;
+	}
+
 	h1 :global(.led) {
 		width: 14px;
 		height: 14px;

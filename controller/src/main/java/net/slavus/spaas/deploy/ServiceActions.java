@@ -26,6 +26,8 @@ public class ServiceActions {
     static final int MAX_TAIL = 2000;
     private static final Duration ACTION_TIMEOUT = Duration.ofMinutes(5);
     private static final Duration LOGS_TIMEOUT = Duration.ofSeconds(60);
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     /** Ishod akcije: {@code output} je stdout i stderr naredbe. */
     public record Result(boolean ok, String output) {}
@@ -47,8 +49,56 @@ public class ServiceActions {
         return action(svc, "stop");
     }
 
+    /**
+     * Usklađeni servis: {@code up -d} (stvara i kontejnere koji ne postoje, npr. nakon {@code down}); preuzeti, još
+     * neusklađeni servis: {@code start} s izvornim argumentima, da se ništa ne stvara ni mijenja.
+     */
     public Result start(String svc) {
-        return action(svc, "start");
+        return action(svc, target(svc).adopted() ? "start" : "up -d");
+    }
+
+    /** Stanje kontejnera servisa iz {@code docker compose ps -a}: ime, compose servis, running/exited/..., zdravlje. */
+    public record ContainerState(String name, String service, String state, String health) {}
+
+    /**
+     * Trenutno stanje kontejnera na nodeu ({@code ps -a --format json}; compose daje jedan JSON objekt po retku ili,
+     * u starijim verzijama, JSON niz). Prazan popis znači da kontejneri ne postoje (npr. nakon {@code down}).
+     */
+    public List<ContainerState> status(String svc) {
+        Target t = target(svc);
+        try (NodeExecutor ex = executors.forNode(t.node())) {
+            ExecResult r = ex.exec(t.prefix() + " ps -a --format json", LOGS_TIMEOUT);
+            if (!r.ok()) {
+                throw new IllegalStateException("Stanje servisa " + svc + " nije dostupno: " + output(r).strip());
+            }
+            return parsePs(r.stdout());
+        }
+    }
+
+    static List<ContainerState> parsePs(String out) {
+        List<ContainerState> list = new java.util.ArrayList<>();
+        String text = out == null ? "" : out.strip();
+        if (text.isEmpty()) {
+            return list;
+        }
+        try {
+            List<com.fasterxml.jackson.databind.JsonNode> items = new java.util.ArrayList<>();
+            if (text.startsWith("[")) {
+                JSON.readTree(text).forEach(items::add);
+            } else {
+                for (String line : text.split("\\R")) {
+                    if (!line.isBlank()) items.add(JSON.readTree(line));
+                }
+            }
+            for (var n : items) {
+                list.add(new ContainerState(n.path("Name").asText(""), n.path("Service").asText(""),
+                        n.path("State").asText(""), n.path("Health").asText("")));
+            }
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("Neispravan izlaz docker compose ps: " + e.getMessage(), e);
+        }
+        list.sort(java.util.Comparator.comparing(ContainerState::service).thenComparing(ContainerState::name));
+        return list;
     }
 
     /** Zadnjih {@code tail} redaka (ograničeno na 1–2000) iz {@code docker compose logs}. */
@@ -80,7 +130,7 @@ public class ServiceActions {
         }
     }
 
-    private record Target(String node, String prefix, boolean converting) {}
+    private record Target(String node, String prefix, boolean converting, boolean adopted) {}
 
     private Target target(String svc) {
         ClusterState state = ClusterState.load(git);
@@ -94,7 +144,9 @@ public class ServiceActions {
         }
         boolean converting = spec.adoption() != null
                 && spec.adoption().state() == ServiceSpec.Adoption.State.CONVERTING;
-        return new Target(spec.node(), ComposeCmd.forService(node.basePath(), spec), converting);
+        boolean adopted = spec.adoption() != null
+                && spec.adoption().state() == ServiceSpec.Adoption.State.UNMANAGED;
+        return new Target(spec.node(), ComposeCmd.forService(node.basePath(), spec), converting, adopted);
     }
 
     private static String output(ExecResult r) {

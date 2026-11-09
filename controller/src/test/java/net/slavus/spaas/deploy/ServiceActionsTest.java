@@ -99,7 +99,7 @@ class ServiceActionsTest {
         ServiceActions.Result r = actions.start("web");
 
         assertTrue(r.ok());
-        assertEquals(List.of(ComposeCmd.of("/services", "web") + " stop", ComposeCmd.of("/services", "web") + " start"),
+        assertEquals(List.of(ComposeCmd.of("/services", "web") + " stop", ComposeCmd.of("/services", "web") + " up -d"),
                 node.commands());
     }
 
@@ -128,5 +128,26 @@ class ServiceActionsTest {
     void unknownServiceIsNotFound() {
         assertThrows(ServiceNotFoundException.class, () -> actions.restart("nema"));
         assertTrue(node.commands().isEmpty());
+    }
+
+    @Test
+    void parsePsAcceptsJsonLinesAndArray() {
+        String lines = "{\"Name\":\"web-db-1\",\"Service\":\"db\",\"State\":\"running\",\"Health\":\"healthy\"}\n"
+                + "{\"Name\":\"web-app-1\",\"Service\":\"app\",\"State\":\"exited\",\"Health\":\"\"}\n";
+        String array = "[" + lines.strip().replace("\n", ",") + "]";
+
+        for (String out : List.of(lines, array)) {
+            List<ServiceActions.ContainerState> st = ServiceActions.parsePs(out);
+            assertEquals(List.of(new ServiceActions.ContainerState("web-app-1", "app", "exited", ""),
+                    new ServiceActions.ContainerState("web-db-1", "db", "running", "healthy")), st);
+        }
+        assertEquals(List.of(), ServiceActions.parsePs(""));
+    }
+
+    @Test
+    void statusRunsPsOnServiceNode() {
+        actions.status("web");
+
+        assertEquals(List.of(ComposeCmd.of("/services", "web") + " ps -a --format json"), node.commands());
     }
 }
