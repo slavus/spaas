@@ -35,7 +35,9 @@
 		"servisiPrazno": "Još nema servisa. Dodaj prvi gumbom „Novi servis“.",
 		"povijest": "povijest",
 		"povijestSve": "cijela povijest",
-		"pogledaj": "pogledaj"
+		"pogledaj": "pogledaj",
+		"topologija": "topologija",
+		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera"
 	},
 	"servisi": {
 		"naslov": "Servisi",
@@ -645,5 +647,27 @@
 			"d11": "Kubernetes za siromašne, greška za bogate.",
 			"d12": "Sve je zeleno. Osim ovoga."
 		}
+	},
+	"topologija": {
+		"filter": "Filter topologije",
+		"svi": "svi servisi",
+		"izlozeni": "izloženi",
+		"pazi": "treba pažnju",
+		"prazni": "prikaži nodeove bez servisa ({n})",
+		"na": "na",
+		"ruta": "{n} ruta",
+		"mreza": "{mreza}, zvijezda prema {n} nodeova",
+		"interni": "interni",
+		"prazan": "nema servisa",
+		"nista": "Nijedan servis ne odgovara filteru.",
+		"bezServisa": "bez servisa:",
+		"uloge": {
+			"app": "aplikacija",
+			"db": "baza",
+			"cache": "cache",
+			"worker": "worker",
+			"izlozen": "izložen preko Caddyja"
+		},
+		"okviri": "žuti okvir: drift, narančasti: treba pažnju, iscrtkani: preuzet, nije usklađen"
 	}
 }
