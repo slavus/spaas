@@ -224,7 +224,54 @@ class BackupResourceTest {
     }
 
     @Test
+    void restorePlanAndStart() throws Exception {
+        createService("bk-rest");
+        var edge = new net.slavus.spaas.testsupport.RecordingExecutor();
+        org.mockito.Mockito.when(executors.forNode(org.mockito.Mockito.anyString())).thenReturn(edge);
+        Map<String, Object> body = Map.of("ts", "2026-11-09T01:02:03Z", "scope", "all", "target", "inplace");
+
+        api().body(body).post("/api/services/bk-rest/restore/plan").then().statusCode(200)
+                .body("steps.size()", org.hamcrest.Matchers.greaterThan(3))
+                .body("steps[1]", containsString("sha256"))
+                .body("warnings", org.hamcrest.Matchers.hasItem(containsString("Sigurnosna snimka ostaje")));
+        assertTrue(edge.commands().contains("test -f /backups/bk-rest/20261109T010203Z/manifest.json"),
+                edge.commands().toString());
+
+        // inplace bez ispravne potvrde: 422 CONFIRM_MISMATCH i ništa se ne pokreće
+        int before = edge.commands().size();
+        api().body(Map.of("ts", "20261109T010203Z", "scope", "db", "target", "inplace", "confirmName", "bk"))
+                .post("/api/services/bk-rest/restore").then().statusCode(422)
+                .body("violations[0].code", equalTo("CONFIRM_MISMATCH"));
+        api().body(Map.of("ts", "20261109T010203Z", "scope", "db", "target", "inplace"))
+                .post("/api/services/bk-rest/restore").then().statusCode(422)
+                .body("violations[0].code", equalTo("CONFIRM_MISMATCH"));
+        assertEquals(before, edge.commands().size());
+
+        api().body(Map.of("ts", "20261109T010203Z", "scope", "sve", "target", "copy"))
+                .post("/api/services/bk-rest/restore/plan").then().statusCode(422);
+        api().body(Map.of("ts", "../x", "scope", "all", "target", "copy"))
+                .post("/api/services/bk-rest/restore/plan").then().statusCode(422);
+        api().body(body).post("/api/services/nema-ga/restore/plan").then().statusCode(404);
+
+        // s ispravnom potvrdom posao kreće (lažni node nema snimku, pa posao ne uspije prije ikakve promjene)
+        String jobId = api().body(Map.of("ts", "20261109T010203Z", "scope", "db", "target", "inplace",
+                        "confirmName", "bk-rest"))
+                .post("/api/services/bk-rest/restore").then().statusCode(200)
+                .body("jobId", org.hamcrest.Matchers.notNullValue()).extract().path("jobId");
+        String jobStatus = "running";
+        for (int i = 0; i < 200 && jobStatus.equals("running"); i++) {
+            jobStatus = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+            Thread.sleep(50);
+        }
+        assertEquals("failed", jobStatus);
+        assertFalse(edge.commands().stream().anyMatch(c -> c.contains("SPAAS_MODE") || c.endsWith(" stop")),
+                edge.commands().toString());
+    }
+
+    @Test
     void requiresLogin() {
+        given().contentType(ContentType.JSON).body("{}").post("/api/services/x/restore/plan").then().statusCode(401);
+        given().contentType(ContentType.JSON).body("{}").post("/api/services/x/restore").then().statusCode(401);
         given().post("/api/backup/maintenance/check").then().statusCode(401);
         given().get("/api/backups").then().statusCode(401);
         given().get("/api/services/x/backups").then().statusCode(401);

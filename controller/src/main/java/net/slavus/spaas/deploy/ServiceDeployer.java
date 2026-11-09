@@ -151,6 +151,14 @@ public final class ServiceDeployer {
         return waitReady(ex, cmd, cf.containers(), log);
     }
 
+    /**
+     * Čeka da su kontejneri {@code expected} pokrenuti (i zdravi ako imaju health check), najviše vrijeme čekanja
+     * ovog deployera. {@code cmd} je prefiks {@link ComposeCmd#of}.
+     */
+    public DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected) {
+        return waitReady(ex, cmd, expected, new StringBuilder());
+    }
+
     private DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected, StringBuilder log) {
         Duration elapsed = Duration.ZERO;
         while (true) {

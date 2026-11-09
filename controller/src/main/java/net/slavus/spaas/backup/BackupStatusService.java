@@ -215,22 +215,7 @@ public class BackupStatusService {
 
     private void runJob(Job job, String svc, String node) {
         try (NodeExecutor ex = executors.forNode(node)) {
-            Optional<LastRun> before = readLast(ex, svc);
-            var run = job.step("Izvođenje skripte backupa");
-            ExecResult r = ex.exec(RUN_COMMAND_PREFIX + svc + ".sh", RUN_TIMEOUT);
-            String output = (r.stdout() + r.stderr()).strip();
-            if (!output.isEmpty()) {
-                job.log(output);
-            }
-            run.ok("izlaz " + r.exitCode());
-            var check = job.step("Provjera last.json");
-            Optional<LastRun> after = readLast(ex, svc);
-            String problem = problem(before.orElse(null), after.orElse(null));
-            if (problem != null) {
-                check.fail(problem);
-                throw new IllegalStateException(problem);
-            }
-            check.ok(after.get().ts());
+            runScript(ex, job, svc, null);
         } finally {
             try {
                 sync(svc);
@@ -238,6 +223,39 @@ public class BackupStatusService {
                 LOG.warn("Sinkronizacija stanja backupa nakon ručnog backupa nije uspjela", e);
             }
         }
+    }
+
+    /**
+     * Izvodi instaliranu skriptu servisa (s {@code SPAAS_MODE=<mode>} ako {@code mode} nije null) kao dva koraka
+     * posla i vraća {@code ts} novog {@code last.json}. Baca ako backup nije uspio ili {@code last.json} nije novi.
+     * Ne sinkronizira stanje (pozivatelj zove {@link #sync(String)}).
+     */
+    String runScript(NodeExecutor ex, Job job, String svc, String mode) {
+        ServiceName.validate(svc);
+        if (mode != null && !BackupPlanner.MODES.contains(mode)) {
+            throw new IllegalArgumentException("Nepoznat način backupa: " + mode);
+        }
+        Optional<LastRun> before = readLast(ex, svc);
+        var run = job.step(mode == null ? "Izvođenje skripte backupa" : "Izvođenje skripte backupa (način " + mode + ")");
+        String command = mode == null
+                ? RUN_COMMAND_PREFIX + svc + ".sh"
+                : "docker exec -e SPAAS_MODE=" + mode + " " + BackupInstaller.NODE_PROJECT + " "
+                        + BackupInstaller.ETC_BACKUP + "/" + svc + ".sh";
+        ExecResult r = ex.exec(command, RUN_TIMEOUT);
+        String output = (r.stdout() + r.stderr()).strip();
+        if (!output.isEmpty()) {
+            job.log(output);
+        }
+        run.ok("izlaz " + r.exitCode());
+        var check = job.step("Provjera last.json");
+        Optional<LastRun> after = readLast(ex, svc);
+        String problem = problem(before.orElse(null), after.orElse(null));
+        if (problem != null) {
+            check.fail(problem);
+            throw new IllegalStateException(problem);
+        }
+        check.ok(after.get().ts());
+        return after.get().ts();
     }
 
     private static String problem(LastRun before, LastRun after) {

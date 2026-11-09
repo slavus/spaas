@@ -45,6 +45,30 @@ public final class ComposeFile {
         }
     }
 
+    /**
+     * Kopija bez objavljenih portova, bez {@code container_name} i bez mreže {@code edge}, da se kopija servisa bez
+     * domene (npr. {@code <svc>-restore}) na istom nodeu ne sudari s originalom (portovi, imena kontejnera, alias
+     * na mreži edge). Original se ne mijenja.
+     */
+    public ComposeFile isolatedCopy() {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            Map<String, Object> s = c.service(name);
+            s.remove("ports");
+            s.remove("container_name");
+            Object nets = s.get("networks");
+            if (nets instanceof Map<?, ?> m) {
+                m.remove("edge");
+            } else if (nets instanceof List<?> l) {
+                s.put("networks", new ArrayList<>(l.stream().filter(n -> !"edge".equals(String.valueOf(n))).toList()));
+            }
+        }
+        if (c.root.get("networks") instanceof Map<?, ?> top) {
+            top.remove("edge");
+        }
+        return c;
+    }
+
     public List<String> containers() {
         return new ArrayList<>(services().keySet());
     }

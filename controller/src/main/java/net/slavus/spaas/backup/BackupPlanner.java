@@ -361,7 +361,71 @@ public final class BackupPlanner {
         return t;
     }
 
-    private record SqliteFile(String containerPath, String hostDir, String fileName, String dir, String relToDir) {}
+    /**
+     * sqlite baza kontejnera: {@code hostDir}/{@code fileName} na hostu, {@code dir} je {@code _data/<dir>} u kojem
+     * je, a {@code relToDir} putanja unutar njega (s vodećom {@code /}, kao rsync isključenje).
+     */
+    record SqliteFile(String containerPath, String hostDir, String fileName, String dir, String relToDir) {}
+
+    /** Direktoriji {@code _data/<dir>} koje kontejner montira. */
+    static List<String> dataDirs(ComposeFile compose, String k) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String v : compose.volumes(k)) {
+            Volume vol = Volume.parse(v);
+            if (vol != null) {
+                out.add(vol.dir);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    /** Direktoriji za rsync (kontejneri files i sqlite) s isključenim datotekama sqlite baza. */
+    static Map<String, List<String>> fileDirs(ComposeFile compose, String svcDir) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        for (String k : compose.containers()) {
+            Strategy st = Strategy.of(compose, k);
+            if (st == Strategy.FILES || st == Strategy.SQLITE) {
+                dataDirs(compose, k).forEach(d -> out.computeIfAbsent(d, x -> new ArrayList<>()));
+            }
+            if (st == Strategy.SQLITE) {
+                SqliteFile f = sqlite(compose, k, svcDir);
+                for (String suffix : List.of("", "-wal", "-shm", "-journal")) {
+                    out.computeIfAbsent(f.dir, x -> new ArrayList<>()).add(f.relToDir + suffix);
+                }
+            }
+        }
+        return out;
+    }
+
+    static SqliteFile sqlite(ComposeFile compose, String k, String svcDir) {
+        String path = compose.labels(k).get(Strategy.SQLITE_PATH_LABEL);
+        if (path == null || path.isBlank()) {
+            throw new IllegalArgumentException("Za sqlite nedostaje labela spaas.backup.sqlite (kontejner " + k + ")");
+        }
+        for (String v : compose.volumes(k)) {
+            Volume vol = Volume.parse(v);
+            if (vol != null && path.startsWith(vol.target + "/")) {
+                String rest = path.substring(vol.target.length());
+                String hostFile = svcDir + "/_data/" + vol.source + rest;
+                int slash = hostFile.lastIndexOf('/');
+                String relToDir = (vol.subPath.isEmpty() ? "" : "/" + vol.subPath) + rest;
+                return new SqliteFile(path, hostFile.substring(0, slash), hostFile.substring(slash + 1), vol.dir,
+                        relToDir);
+            }
+        }
+        throw new IllegalArgumentException("Sqlite baza " + path + " (kontejner " + k + ") nije na volumenu pod ./_data");
+    }
+
+    /** Host direktorij ({@code <svcDir>/_data/...}) montiran točno na {@code target} u kontejneru, ili null. */
+    static String hostDir(ComposeFile compose, String k, String svcDir, String target) {
+        for (String v : compose.volumes(k)) {
+            Volume vol = Volume.parse(v);
+            if (vol != null && vol.target.equals(target)) {
+                return svcDir + "/_data/" + vol.source;
+            }
+        }
+        return null;
+    }
 
     /** Ulazni podaci plana i izvedene vrijednosti. */
     private static final class Ctx {
@@ -389,53 +453,16 @@ public final class BackupPlanner {
 
         /** Direktoriji {@code _data/<dir>} koje kontejner montira. */
         List<String> dataDirs(String k) {
-            Set<String> out = new LinkedHashSet<>();
-            for (String v : compose.volumes(k)) {
-                Volume vol = Volume.parse(v);
-                if (vol != null) {
-                    out.add(vol.dir);
-                }
-            }
-            return List.copyOf(out);
+            return BackupPlanner.dataDirs(compose, k);
         }
 
         /** Direktoriji za rsync (kontejneri files i sqlite) s isključenim datotekama sqlite baza. */
         Map<String, List<String>> fileDirs() {
-            Map<String, List<String>> out = new LinkedHashMap<>();
-            for (String k : containers) {
-                Strategy st = strategy(k);
-                if (st == Strategy.FILES || st == Strategy.SQLITE) {
-                    dataDirs(k).forEach(d -> out.computeIfAbsent(d, x -> new ArrayList<>()));
-                }
-                if (st == Strategy.SQLITE) {
-                    SqliteFile f = sqlite(k);
-                    for (String suffix : List.of("", "-wal", "-shm", "-journal")) {
-                        out.computeIfAbsent(f.dir, x -> new ArrayList<>()).add(f.relToDir + suffix);
-                    }
-                }
-            }
-            return out;
+            return BackupPlanner.fileDirs(compose, svcDir);
         }
 
         SqliteFile sqlite(String k) {
-            String path = compose.labels(k).get(Strategy.SQLITE_PATH_LABEL);
-            if (path == null || path.isBlank()) {
-                throw new IllegalArgumentException("Za sqlite nedostaje labela spaas.backup.sqlite (kontejner " + k
-                        + ")");
-            }
-            for (String v : compose.volumes(k)) {
-                Volume vol = Volume.parse(v);
-                if (vol != null && path.startsWith(vol.target + "/")) {
-                    String rest = path.substring(vol.target.length());
-                    String hostFile = svcDir + "/_data/" + vol.source + rest;
-                    int slash = hostFile.lastIndexOf('/');
-                    String relToDir = (vol.subPath.isEmpty() ? "" : "/" + vol.subPath) + rest;
-                    return new SqliteFile(path, hostFile.substring(0, slash), hostFile.substring(slash + 1), vol.dir,
-                            relToDir);
-                }
-            }
-            throw new IllegalArgumentException("Sqlite baza " + path + " (kontejner " + k
-                    + ") nije na volumenu pod ./_data");
+            return BackupPlanner.sqlite(compose, k, svcDir);
         }
 
         List<BackupStep> preHooks() {

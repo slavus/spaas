@@ -21,6 +21,8 @@ import net.slavus.spaas.backup.BackupPlanner;
 import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.backup.BackupTargetService;
 import net.slavus.spaas.backup.ResticMaintenance;
+import net.slavus.spaas.backup.RestorePlan;
+import net.slavus.spaas.backup.RestoreService;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.compose.ComposeFile;
@@ -37,6 +39,12 @@ import net.slavus.spaas.repo.ServiceSpec;
 public class BackupResource {
 
     public record CredentialsRequest(Map<String, String> env) {}
+
+    /** Tijelo plana i pokretanja vraćanja; {@code confirmName} treba samo pokretanje. */
+    public record RestoreRequest(String ts, String scope, String target, String copyNode, String confirmName) {}
+
+    @Inject
+    RestoreService restore;
 
     @Inject
     BackupTargetService backup;
@@ -114,6 +122,30 @@ public class BackupResource {
     public Map<String, String> maintenance(@PathParam("kind") String kind, @Context ContainerRequestContext ctx) {
         ResticMaintenance.Kind k = ResticMaintenance.Kind.valueOf(kind.toUpperCase(java.util.Locale.ROOT));
         return Map.of("jobId", maintenance.start(k, author(ctx)));
+    }
+
+    /** Plan vraćanja prije potvrde: {@code {steps, warnings}}. */
+    @POST
+    @Path("/services/{name}/restore/plan")
+    public Map<String, List<String>> restorePlan(@PathParam("name") String name, RestoreRequest req) {
+        ServiceName.validate(name);
+        RestoreRequest r = req == null ? new RestoreRequest(null, null, null, null, null) : req;
+        RestorePlan p = restore.plan(name, r.ts(), r.scope(), r.target(), r.copyNode());
+        return Map.of("steps", p.steps(), "warnings", p.warnings());
+    }
+
+    /**
+     * Pokreće vraćanje kao posao; 200 {@code {jobId}}. Za {@code inplace} {@code confirmName} mora biti ime servisa,
+     * inače 422 {@code CONFIRM_MISMATCH}.
+     */
+    @POST
+    @Path("/services/{name}/restore")
+    public Map<String, String> restore(@PathParam("name") String name, RestoreRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        RestoreRequest r = req == null ? new RestoreRequest(null, null, null, null, null) : req;
+        return Map.of("jobId", restore.start(name, r.ts(), r.scope(), r.target(), r.copyNode(), r.confirmName(),
+                author(ctx)));
     }
 
     /** Plan backupa za trenutno stanje gita (koraci s bash isječcima i stablo snimke), za GUI. */
