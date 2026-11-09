@@ -1,5 +1,6 @@
-# spaas kontroler na edge nodeu (/opt/spaas, izvan bazne putanje servisa). Kontejner se zove spaas-controller-1, pod tim ga imenom
-# Caddy proxyja (spaas.<bazna domena>). Na nodeove, pa i na vlastiti host, ulazi SSH-om.
+# spaas kontroler na edge nodeu (/opt/spaas, izvan bazne putanje servisa). Kontejner se zove
+# spaas-controller-1, pod tim ga imenom Caddy proxyja (spaas.<bazna domena>).
+# Na nodeove, pa i na vlastiti host, ulazi SSH-om.
 name: spaas
 
 services:

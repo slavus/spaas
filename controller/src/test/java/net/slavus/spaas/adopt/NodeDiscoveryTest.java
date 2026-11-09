@@ -355,6 +355,17 @@ class NodeDiscoveryTest {
     }
 
     @Test
+    void shortHostnameDoesNotIdentifyController() {
+        RecordingExecutor ex = withProjects(
+                container("abc123def4567890", "kontroler", "/opt/spaas"),
+                container("ddd", "demo", "/apps/demo"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex, new DiscoveryExclusions(Set.of(), "/apps", "abc1"));
+
+        assertEquals(List.of("demo", "kontroler"), projectNames(r));
+    }
+
+    @Test
     void verifyCopiesOfManagedServicesAreNotDiscovered() {
         RecordingExecutor ex = withProjects(
                 container("aaa", "demo-verify", "/apps/.verify/demo"),

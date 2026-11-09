@@ -422,11 +422,11 @@ class AdoptE2EIT {
         assertRollyKeepsAnonymousVolume(anonVolume);
         assertEquals("200", httpOnNode(8083));
         assertFalse(onNode("docker network ls --format '{{.Name}}'").lines().anyMatch("rolly_internal"::equals),
-                "mreža rolly_internal nije uklonjena");
+                "mreža rolly_internal nije uklonjena: " + rolly.log());
         // kopija koju je napravio ovaj pokušaj premještena je u <bkp>/stale-<dir> (a ne obrisana)
         String copyDir = move(rp, "vol:rolly_named").substring(move(rp, "vol:rolly_named").indexOf("_data/") + 6);
         assertTrue(onNode("ls -d /backups/adopt/rolly/*/stale-" + copyDir).contains("/stale-" + copyDir), rolly.log());
-        assertEquals(onNode("cat " + BASE + "/rolly/compose.yml"), ROLLY_COMPOSE, "izvorni compose nije vraćen");
+        assertEquals(ROLLY_COMPOSE, onNode("cat " + BASE + "/rolly/compose.yml"), "izvorni compose nije vraćen");
         // nikakvih zaostalih direktorija u _data: ponovni pokušaj zadržava imena (nema web-2)
         assertEquals("", onNode("ls -A " + BASE + "/rolly/_data 2>/dev/null; true").strip(), rolly.log());
     }

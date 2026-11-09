@@ -26,7 +26,7 @@ public record DiscoveryExclusions(Set<String> managedServices, String basePath, 
     }
 
     boolean isSelf(String containerId) {
-        return selfContainerId != null && selfContainerId.length() >= 4 && containerId != null
+        return selfContainerId != null && selfContainerId.length() >= 12 && containerId != null
                 && containerId.startsWith(selfContainerId);
     }
 
