@@ -1,55 +1,104 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ConflictError, type ImportResponse, type NodeSummary, type SaveResponse } from '#lib/api.ts';
+	import {
+		api,
+		ConflictError,
+		type ImportResponse,
+		type NodeSummary,
+		type TemplateDetail,
+		type TemplateInfo,
+		type WizardCreated,
+		type WizardPreview,
+		type WizardRequest
+	} from '#lib/api.ts';
+	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import DnsWarning from '#lib/services/DnsWarning.svelte';
 	import { wizardDomain } from '#lib/services/settings.ts';
+	import { blockingWarnings, nameProblem } from '#lib/services/wizard.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
+	import JobSteps from '#lib/ui/JobSteps.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
+
+	/** Čarobnjak u četiri koraka (spec 17): izvor, osnovno, smještaj, pregled; stvaranje tek nakon pregleda. */
+	const CUSTOM = '';
+	/** uvoz samo provjerava ime; pravo ime bira se u koraku Osnovno */
+	const IMPORT_NAME = 'novi-servis';
 
 	let step = $state(1);
 
-	let name = $state('');
+	// 1. izvor
+	let templates = $state<TemplateInfo[] | null>(null);
+	let templatesError = $state<unknown>(null);
+	/** id predloška, CUSTOM za vlastiti compose, null dok ništa nije izabrano */
+	let source = $state<string | null>(null);
+	let detail = $state<TemplateDetail | null>(null);
 	let compose = $state('');
-	let preview = $state<ImportResponse | null>(null);
-	let previewError = $state<unknown>(null);
+	let imported = $state<ImportResponse | null>(null);
+	let importError = $state<unknown>(null);
 
+	// 2. osnovno
+	let name = $state('');
+	let expose = $state(true);
 	let subdomain = $state('');
-	let node = $state('');
+	let existing = $state<string[]>([]);
 
+	// 3. smještaj
+	let node = $state('');
+	let summaries = $state<NodeSummary[] | null>(null);
+
+	// 4. pregled
+	let preview = $state<WizardPreview | null>(null);
+	let previewError = $state<unknown>(null);
+	let allowDraft = $state(false);
 	let message = $state('');
 	let apply = $state(true);
-
-	let busy = $state(false);
-	let result = $state<SaveResponse | null>(null);
+	let result = $state<WizardCreated | null>(null);
 	let saveError = $state<unknown>(null);
+	let busy = $state(false);
 
 	const base = $derived(session.status?.baseDomain ?? '');
-	/** nodeovi s RAM-om za preporuku smještaja; bez popisa (greška) ostaju imena iz stanja */
-	let summaries = $state<NodeSummary[] | null>(null);
+	const chosen = $derived(templates?.find((x) => x.id === source) ?? null);
+	const draft = $derived(chosen?.status === 'draft');
+	/** izloženi kontejner koji servis može imati (iz predloška ili iz uvoza) */
+	const exposable = $derived(
+		source === CUSTOM
+			? imported?.exposedContainer && imported.exposedPort
+				? { container: imported.exposedContainer, port: imported.exposedPort }
+				: null
+			: (detail?.expose ?? null)
+	);
+	const exposed = $derived(expose && exposable !== null);
+	const domain = $derived(exposed ? wizardDomain(subdomain || name, base) : null);
+	const problem = $derived(nameProblem(name, existing));
+	const sourceReady = $derived(source === CUSTOM ? imported !== null : source !== null && detail !== null);
+	const blocking = $derived(preview ? blockingWarnings(preview.warnings, allowDraft) : []);
+
 	const place = $derived(summaries ? placement(summaries, session.status?.allowServicesOnEdge ?? false) : null);
 	const nodes = $derived(place ? place.choices.map((c) => c.name) : (session.status?.nodes ?? []));
 	const selectedEdge = $derived(place?.choices.find((c) => c.name === node)?.edge ?? false);
 	const selectedCordoned = $derived(place?.choices.find((c) => c.name === node)?.cordoned ?? false);
 	const anyCordoned = $derived(place?.choices.some((c) => c.cordoned) ?? false);
 
-	function choiceLabel(name: string): string {
-		const c = place?.choices.find((x) => x.name === name);
-		if (!c) return name;
+	function choiceLabel(n: string): string {
+		const c = place?.choices.find((x) => x.name === n);
+		if (!c) return n;
 		const ram = c.freeMb === null ? t('smjestaj.ramNepoznat') : t('smjestaj.slobodno', { n: gb(c.freeMb) });
-		const rec = name === place?.recommended ? ` · ${t('smjestaj.preporuka')}` : '';
+		const rec = n === place?.recommended ? ` · ${t('smjestaj.preporuka')}` : '';
 		const off = c.cordoned ? ` · ${t('smjestaj.iskljucen')}` : '';
-		return `${name}${c.edge ? ' (edge)' : ''} · ${ram}${rec}${off}`;
+		return `${n}${c.edge ? ' (edge)' : ''} · ${ram}${rec}${off}`;
 	}
+
 	const steps = [
 		{ n: 1, title: 'novi.korak1', desc: 'novi.korak1Opis' },
 		{ n: 2, title: 'novi.korak2', desc: 'novi.korak2Opis' },
-		{ n: 3, title: 'novi.korak3', desc: 'novi.korak3Opis' }
+		{ n: 3, title: 'novi.korak3', desc: 'novi.korak3Opis' },
+		{ n: 4, title: 'novi.korak4', desc: 'novi.korak4Opis' }
 	];
 
 	onMount(async () => {
@@ -57,16 +106,79 @@
 			(ns) => (summaries = Array.isArray(ns) ? ns : null),
 			() => (summaries = null)
 		);
+		// provjera duplog imena prije slanja; kontroler je ionako odbija (SERVICE_EXISTS)
+		api.services().then(
+			(ss) => (existing = Array.isArray(ss) ? ss.map((s) => s.name) : []),
+			() => (existing = [])
+		);
+		api.templates().then(
+			(ts) => (templates = Array.isArray(ts) ? ts : []),
+			(e) => {
+				templates = [];
+				templatesError = e;
+			}
+		);
 		if (!session.status) await refreshStatus();
 	});
 
-	async function runPreview() {
+	async function choose(id: string) {
+		if (source === id) return;
+		// ime predloženo iz prethodnog predloška prati novi izbor; ručno upisano ime ostaje
+		if (!name || name === source) name = id === CUSTOM ? '' : id;
+		source = id;
+		detail = null;
+		preview = null;
+		allowDraft = false;
+		if (id === CUSTOM) return;
+		try {
+			detail = await api.template(id);
+			expose = detail.expose !== null;
+		} catch (e) {
+			templatesError = e;
+		}
+	}
+
+	async function runImport() {
+		busy = true;
+		imported = null;
+		importError = null;
+		try {
+			imported = await api.importCompose(IMPORT_NAME, compose);
+			expose = imported.exposedContainer !== null;
+		} catch (e) {
+			importError = e;
+		} finally {
+			busy = false;
+		}
+	}
+
+	function request(): WizardRequest {
+		const svc = name.trim();
+		return {
+			template: source === CUSTOM ? null : source,
+			compose: source === CUSTOM ? (imported?.compose ?? null) : null,
+			env: source === CUSTOM ? (imported?.env ?? []) : null,
+			name: svc,
+			node,
+			domain,
+			expose: exposed ? exposable : null,
+			allowDraft
+		};
+	}
+
+	function toPlacement() {
+		if (!node) node = place?.recommended ?? nodes[0] ?? '';
+		step = 3;
+	}
+
+	async function toReview() {
+		if (!message) message = t('novi.porukaZadana', { ime: name.trim() });
+		step = 4;
 		busy = true;
 		preview = null;
 		previewError = null;
 		try {
-			preview = await api.importCompose(name.trim(), compose);
-			if (!subdomain && preview.exposedContainer) subdomain = name.trim();
+			preview = await api.servicePreview(request());
 		} catch (e) {
 			previewError = e;
 		} finally {
@@ -74,50 +186,16 @@
 		}
 	}
 
-	function toStep2() {
-		if (!node) node = place?.recommended ?? nodes[0] ?? '';
-		step = 2;
-	}
-
-	/** Bez točke poddomena bazne domene, s točkom cijela domena (vlastita; `.<bazna>` joj se ne dodaje). */
-	function domainOf(p: ImportResponse | null): string | null {
-		return p?.exposedContainer && p.exposedPort ? wizardDomain(subdomain, base) : null;
-	}
-
-	async function toStep3() {
-		if (!message) message = t('novi.porukaZadana', { ime: name.trim() });
-		// pregled za izabrani node: prikazani compose je onaj koji se commita (na ne-edge nodeu objava na wg IP-u)
-		busy = true;
-		saveError = null;
-		try {
-			preview = await api.importCompose(name.trim(), compose, node, domainOf(preview));
-		} catch (e) {
-			saveError = e;
-		} finally {
-			busy = false;
-		}
-		step = 3;
-	}
-
 	async function create() {
-		if (!preview) return;
 		busy = true;
 		result = null;
 		saveError = null;
-		const svc = name.trim();
-		const expose =
-			preview.exposedContainer && preview.exposedPort
-				? { container: preview.exposedContainer, port: preview.exposedPort }
-				: null;
 		try {
-			result = await api.save(svc, {
-				spec: { name: svc, node, domain: domainOf(preview), expose },
-				compose: preview.compose,
-				env: preview.env,
+			result = await api.createService({
+				...request(),
 				message,
 				apply,
-				expectedHead: session.status?.head ?? null,
-				create: true
+				expectedHead: session.status?.head ?? null
 			});
 			await refreshStatus();
 		} catch (e) {
@@ -127,6 +205,12 @@
 		}
 	}
 </script>
+
+{#snippet numbered(lines: string[])}
+	<ol class="lines">
+		{#each lines as line, i (i)}<li><span class="n">{String(i + 1).padStart(2, '0')}</span><span>{line}</span></li>{/each}
+	</ol>
+{/snippet}
 
 <div class="ph">
 	<div>
@@ -144,78 +228,149 @@
 </div>
 
 {#if step === 1}
-	<div class="gm">
-		<div class="stack">
+	<div class="tpl">
+		{#each templates ?? [] as tp (tp.id)}
+			<button
+				type="button"
+				class="card"
+				class:on={source === tp.id}
+				disabled={tp.error !== null}
+				onclick={() => choose(tp.id)}
+			>
+				<b>{tp.name}</b>
+				<small>{tp.error ?? tp.description}</small>
+				<span class="meta">
+					{#if tp.status === 'draft'}<Chip variant="drift">{t('katalog.uPripremi')}</Chip>{/if}
+					{#if tp.error}<Chip variant="primary">{t('novi.neispravan')}</Chip>{/if}
+					{#if tp.minMemoryMb > 0}<small>{t('novi.minRam', { n: tp.minMemoryMb })}</small>{/if}
+				</span>
+				<span class="lbl">
+					{#each tp.containers as c (c.name)}<i
+							>{c.name}{c.backup && c.backup !== 'files' && c.backup !== 'none' ? ` (${c.backup})` : ''}</i
+						>{/each}
+				</span>
+			</button>
+		{/each}
+		<button type="button" class="card" class:on={source === CUSTOM} onclick={() => choose(CUSTOM)}>
+			<b>{t('novi.vlastiti')}</b>
+			<small>{t('novi.vlastitiOpis')}</small>
+			<span class="lbl"><i>{t('novi.bilo')}</i></span>
+		</button>
+	</div>
+	{#if templatesError}
+		<div class="note bad gap">
+			{t('novi.predlosciGreska', {
+				poruka: templatesError instanceof Error ? templatesError.message : String(templatesError)
+			})}
+		</div>
+	{/if}
+
+	{#if source === CUSTOM}
+		<div class="gm gap">
 			<Panel legend={t('novi.compose')}>
-				<div class="field">
-					<label for="nm">{t('novi.ime')}<small>{t('novi.imeOpis')}</small></label>
-					<input id="nm" type="text" bind:value={name} autocomplete="off" />
-				</div>
 				<p class="mu desc">{t('novi.composeOpis')}</p>
 				<textarea class="ed" spellcheck="false" aria-label={t('novi.compose')} bind:value={compose}></textarea>
 				<div class="btns row">
-					<Btn disabled={busy || !name.trim() || !compose.trim()} onclick={runPreview}
+					<Btn disabled={busy || !compose.trim()} onclick={runImport}
 						>{busy ? t('novi.pregledavam') : t('novi.pregledaj')}</Btn
 					>
-					<Btn variant="primary" disabled={!preview} onclick={toStep2}>{t('novi.dalje')}</Btn>
 				</div>
-				<SaveFeedback result={null} error={previewError} />
+				<SaveFeedback result={null} error={importError} />
 			</Panel>
-		</div>
-		{#if preview}
-			<div class="stack">
-				<Panel legend={t('novi.biljeske')}>
-					{#if preview.notes.length === 0}
-						<p class="mu">{t('novi.bezBiljeski')}</p>
-					{:else}
-						<ul class="notes">
-							{#each preview.notes as n, i (i)}<li>{n}</li>{/each}
-						</ul>
-					{/if}
-				</Panel>
-				{#if preview.env.length > 0}
-					<Panel legend={t('novi.env')}>
-						{#each preview.env as e (e.key)}
-							<div class="att">
-								<span></span>
-								<code>{e.key}</code>
-								<span>
-									{#if e.secret}<Chip variant="ghost">{t('servis.tajnaSkrivena')}</Chip>{:else}{e.value}{/if}
-								</span>
-							</div>
-						{/each}
+			{#if imported}
+				<div class="stack">
+					<Panel legend={t('novi.biljeske')}>
+						{#if imported.notes.length === 0}
+							<p class="mu">{t('novi.bezBiljeski')}</p>
+						{:else}
+							<ul class="notes">
+								{#each imported.notes as n, i (i)}<li>{n}</li>{/each}
+							</ul>
+						{/if}
 					</Panel>
-				{/if}
-			</div>
-			<div class="full">
-				<Code title={t('novi.rezultat')} text={preview.compose} />
-			</div>
-		{/if}
+					{#if imported.env.length > 0}
+						<Panel legend={t('novi.env')}>
+							{#each imported.env as e (e.key)}
+								<div class="att">
+									<span></span>
+									<code>{e.key}</code>
+									<span>
+										{#if e.secret}<Chip variant="ghost">{t('servis.tajnaSkrivena')}</Chip>{:else}{e.value}{/if}
+									</span>
+								</div>
+							{/each}
+						</Panel>
+					{/if}
+				</div>
+				<div class="full">
+					<Code title={t('novi.rezultat')} text={imported.compose} />
+				</div>
+			{/if}
+		</div>
+	{/if}
+
+	<div class="btns row end">
+		{#if source === null}<span class="mu">{t('novi.izaberi')}</span>{/if}
+		<Btn variant="primary" disabled={!sourceReady} onclick={() => (step = 2)}>{t('novi.dalje')}</Btn>
 	</div>
 {:else if step === 2}
-	<Panel legend={t('novi.korak2')}>
-		<div class="field">
-			<label for="nm2">{t('novi.ime')}<small>{t('novi.imeOpis')}</small></label>
-			<input id="nm2" type="text" bind:value={name} autocomplete="off" />
-		</div>
-		<div class="field">
-			<label for="sub">{t('novi.poddomena')}<small>{t('novi.poddomenaOpis')}</small></label>
-			<div class="inl">
-				<input id="sub" type="text" bind:value={subdomain} disabled={!preview?.exposedContainer} />
-				{#if !subdomain.includes('.')}<span>.{base}</span>{/if}
+	<div class="gm">
+		<Panel legend={t('novi.korak2')}>
+			<div class="field">
+				<label for="nm">{t('novi.ime')}<small>{t('novi.imeOpis')}</small></label>
+				<div>
+					<input id="nm" type="text" bind:value={name} autocomplete="off" />
+					{#if problem === 'format'}
+						<div class="err">{t('novi.imeNeispravno')}</div>
+					{:else if problem === 'duplicate'}
+						<div class="err">{t('novi.imeZauzeto')}</div>
+					{/if}
+				</div>
 			</div>
+			<div class="field">
+				<label for="ex">{t('novi.izlozi')}<small>{t('novi.izloziOpis')}</small></label>
+				<div>
+					<label class="check">
+						<input id="ex" type="checkbox" bind:checked={expose} disabled={exposable === null} />
+						{#if exposable}<code>{exposable.container}:{exposable.port}</code>{/if}
+					</label>
+					{#if exposable === null}
+						<p class="mu hint">{source === CUSTOM ? t('novi.izloziUvoz') : t('novi.izloziNema')}</p>
+					{/if}
+				</div>
+			</div>
+			{#if exposed}
+				<div class="field">
+					<label for="sub">{t('novi.poddomena')}<small>{t('novi.poddomenaOpis')}</small></label>
+					<div class="inl">
+						<input id="sub" type="text" bind:value={subdomain} placeholder={name} autocomplete="off" />
+						{#if !(subdomain || name).includes('.')}<span>.{base}</span>{/if}
+					</div>
+				</div>
+				<DnsWarning {domain} />
+			{/if}
+			<div class="btns row">
+				<Btn onclick={() => (step = 1)}>{t('novi.natrag')}</Btn>
+				<Btn
+					variant="primary"
+					disabled={!name.trim() || problem !== null || (exposed && !domain)}
+					onclick={toPlacement}>{t('novi.dalje')}</Btn
+				>
+			</div>
+		</Panel>
+		<div class="note info">
+			{source === CUSTOM
+				? t('novi.sazetakVlastiti', { ime: name.trim() || '?' })
+				: t('novi.sazetakPredlozak', {
+						ime: name.trim() || '?',
+						n: chosen?.containers.length ?? 0,
+						predlozak: chosen?.name ?? ''
+					})}
+			{#if detail?.firstRunWarning}<b class="fr">{t('novi.predlozakInstalaterJavan', { domena: domain ?? '…' })}</b>{/if}
 		</div>
-		<DnsWarning domain={domainOf(preview)} />
-		<div class="field">
-			<label for="ex">{t('novi.izlozeni')}</label>
-			<span id="ex">
-				{#if preview?.exposedContainer}
-					<code>{preview.exposedContainer}:{preview.exposedPort}</code>
-				{:else}
-					<span class="mu">{t('novi.bezIzlaganja')}</span>
-				{/if}
-			</span>
-		</div>
+	</div>
+{:else if step === 3}
+	<Panel legend={t('novi.korak3')}>
 		<div class="field">
 			<label for="nd">{t('novi.node')}</label>
 			<div>
@@ -235,55 +390,220 @@
 			</div>
 		</div>
 		<div class="btns row">
-			<Btn onclick={() => (step = 1)}>{t('novi.natrag')}</Btn>
-			<Btn variant="primary" disabled={!name.trim() || !node || busy} onclick={toStep3}>{t('novi.dalje')}</Btn>
+			<Btn onclick={() => (step = 2)}>{t('novi.natrag')}</Btn>
+			<Btn variant="primary" disabled={!node || busy} onclick={toReview}>{t('novi.dalje')}</Btn>
 		</div>
 	</Panel>
 {:else}
-	<div class="gm">
-		<Panel legend={t('novi.korak3')}>
-			<div class="field">
-				<label for="msg">{t('novi.poruka')}</label>
-				<input id="msg" type="text" bind:value={message} />
-			</div>
-			<div class="field">
-				<span></span>
-				<label class="check"><input type="checkbox" bind:checked={apply} /> {t('novi.primijeni')}</label>
-			</div>
-			<div class="btns row">
-				<Btn onclick={() => (step = 2)} disabled={busy}>{t('novi.natrag')}</Btn>
-				<Btn variant="primary" disabled={busy || !message.trim() || result !== null} onclick={create}
-					>{busy ? t('servis.spremam') : t('novi.stvori')}</Btn
-				>
-			</div>
-			<div class="stack fb">
-				<SaveFeedback {result} error={saveError} />
-				{#if saveError instanceof ConflictError}
-					<Btn onclick={refreshStatus}>{t('servis.ucitajNovo')}</Btn>
+	{#if busy && !preview && !result}<p class="mu">{t('novi.pregledam')}</p>{/if}
+	{#if previewError}
+		<div class="stack fb">
+			<SaveFeedback result={null} error={previewError} />
+			<div class="btns"><Btn onclick={() => (step = 3)}>{t('novi.natrag')}</Btn></div>
+		</div>
+	{/if}
+	{#if preview && !result}
+		{#if preview.warnings.length > 0}
+			<div class="stack warns">
+				{#if blocking.length > 0}
+					<div class="note bad" role="alert">
+						<b>{t('novi.blokira')}</b>
+						<ul>
+							{#each blocking as w, i (i)}<li><code>{w.code}</code> {w.message}</li>{/each}
+						</ul>
+					</div>
 				{/if}
-				{#if result}
-					<Btn variant="dark" href="/services/{name.trim()}">{t('novi.otvori')}</Btn>
-				{/if}
+				{#each preview.warnings.filter((w) => !blocking.includes(w)) as w, i (i)}
+					<div class="note" class:fr={w.code === 'FIRST_RUN_INSTALLER'}><code>{w.code}</code> {w.message}</div>
+				{/each}
 			</div>
-		</Panel>
-		{#if preview}
-			<Code title="services/{name.trim()}/compose.yml" text={preview.compose} />
 		{/if}
-	</div>
+		<div class="g2">
+			<div class="stack">
+				<Code title="+ services/{name.trim()}/compose.yml" meta={node} text={preview.compose} />
+				<Panel legend={t('novi.envKljucevi')}>
+					<ul class="keys">
+						{#each preview.envKeys as e (e.key)}
+							<li><code>{e.key}</code>{#if e.secret}<Chip variant="ghost">{t('novi.tajna')}</Chip>{/if}</li>
+						{/each}
+					</ul>
+				</Panel>
+			</div>
+			<div class="stack">
+				<Code
+					title="caddy/Caddyfile"
+					meta={preview.caddyDiff ? (domain ?? '') : t('novi.caddyBez')}
+					text={preview.caddyDiff}
+					diff
+				/>
+				<Code title={t('novi.backup')}>
+					{@render numbered(preview.backupSteps.length > 0 ? preview.backupSteps : [t('novi.bezBackupa')])}
+				</Code>
+				<Code title={t('novi.instalacija', { node })}>{@render numbered(preview.installSteps)}</Code>
+				<Panel legend={t('novi.korak4')}>
+					{#if draft}
+						<div class="field">
+							<span></span>
+							<label class="check"
+								><input type="checkbox" bind:checked={allowDraft} /> {t('katalog.koristiNacrt')}</label
+							>
+						</div>
+					{/if}
+					<div class="field">
+						<label for="msg">{t('novi.poruka')}</label>
+						<input id="msg" type="text" bind:value={message} />
+					</div>
+					<div class="field">
+						<span></span>
+						<label class="check"><input type="checkbox" bind:checked={apply} /> {t('novi.primijeni')}</label>
+					</div>
+					<div class="btns row">
+						<Btn onclick={() => (step = 3)} disabled={busy}>{t('novi.natrag')}</Btn>
+						<Btn
+							variant="primary"
+							disabled={busy || !message.trim() || blocking.length > 0}
+							onclick={create}>{busy ? t('servis.spremam') : t('novi.stvori')}</Btn
+						>
+					</div>
+					<div class="stack fb">
+						<SaveFeedback result={null} error={saveError} />
+						{#if saveError instanceof ConflictError}
+							<Btn onclick={refreshStatus}>{t('servis.ucitajNovo')}</Btn>
+						{/if}
+					</div>
+				</Panel>
+			</div>
+		</div>
+	{/if}
+	{#if result}
+		<div class="gm">
+			<div class="stack">
+				{#if result.firstRunWarning && result.domain}
+					<div class="note bad fr" role="alert">
+						<b>{t('novi.predlozakInstalaterJavan', { domena: result.domain })}</b>
+						<a class="u" href="https://{result.domain}" target="_blank" rel="noopener">https://{result.domain}</a>
+					</div>
+				{/if}
+				<Panel legend={t('novi.korak4')}>
+					<p>
+						{result.applied || !apply
+							? t('novi.stvoren', { ime: name.trim(), commit: short(result.commit) })
+							: t('novi.nijePrimijenjen', { commit: short(result.commit) })}
+					</p>
+					<SaveFeedback {result} error={null} />
+					<h3>{t('novi.nakonInstalacije')}</h3>
+					<JobSteps steps={result.steps.map((s) => ({ name: s.name, status: s.ok ? 'ok' : 'failed', detail: s.detail }))} />
+					<div class="btns row">
+						<Btn variant="dark" href="/services/{name.trim()}">{t('novi.otvori')}</Btn>
+						{#if result.backupJobId}
+							<a class="u" href="/jobs/{result.backupJobId}">{t('novi.posaoBackupa')}</a>
+						{/if}
+					</div>
+				</Panel>
+			</div>
+			<div class="stack">
+				{#if result.credentials.length > 0}
+					<Panel legend={t('novi.lozinke')}>
+						<div class="note">{t('novi.lozinkaJednom')}</div>
+						{#each result.credentials as c (c.key)}
+							<div class="att">
+								<span></span>
+								<code>{c.key}</code>
+								<code class="pw">{c.value}</code>
+							</div>
+						{/each}
+					</Panel>
+				{/if}
+				{#if result.notes}
+					<Panel legend={t('novi.napomene')}><p class="notes-text">{result.notes}</p></Panel>
+				{/if}
+			</div>
+		</div>
+	{/if}
 {/if}
 
 <style>
+	.tpl {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+		gap: 22px;
+	}
+
+	.tpl .card {
+		border: 2px solid var(--ink);
+		background: var(--white);
+		padding: 14px 16px;
+		cursor: pointer;
+		min-height: 132px;
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		text-align: left;
+		font: inherit;
+		color: inherit;
+	}
+
+	.tpl .card.on {
+		outline: 3px solid var(--or);
+		outline-offset: -5px;
+	}
+
+	.tpl .card:disabled {
+		cursor: not-allowed;
+		opacity: 0.6;
+	}
+
+	.tpl .card b {
+		font: 600 22px/1.1 var(--cond);
+	}
+
+	.tpl .card small {
+		color: var(--mu);
+		font-size: 12px;
+	}
+
+	.meta {
+		display: flex;
+		gap: 6px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.lbl {
+		display: flex;
+		gap: 5px;
+		flex-wrap: wrap;
+		margin-top: auto;
+	}
+
+	.lbl i {
+		font-style: normal;
+		font-size: 11px;
+		border: 1.5px solid var(--ink);
+		padding: 1px 6px;
+	}
+
+	.gap {
+		margin-top: 22px;
+	}
+
 	.desc {
 		font-size: 12.5px;
-		margin: 12px 0 10px;
+		margin: 0 0 10px;
 	}
 
 	textarea.ed {
-		min-height: 360px;
+		min-height: 300px;
 	}
 
 	.row {
 		margin: 16px 0 4px;
+	}
+
+	.end {
+		justify-content: flex-end;
+		align-items: center;
+		margin-top: 22px;
 	}
 
 	.notes {
@@ -326,5 +646,66 @@
 	.hint {
 		font-size: 12px;
 		margin-top: 6px;
+	}
+
+	.warns {
+		margin-bottom: 20px;
+		gap: 10px;
+	}
+
+	.fr {
+		font-weight: 600;
+	}
+
+	b.fr {
+		display: block;
+		margin-top: 8px;
+	}
+
+	.pw {
+		user-select: all;
+		word-break: break-all;
+	}
+
+	.notes-text {
+		font-size: 13px;
+		white-space: pre-wrap;
+	}
+
+	.keys {
+		list-style: none;
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+		gap: 6px 16px;
+		font-size: 12.5px;
+	}
+
+	.keys li {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		padding: 4px 0;
+		border-bottom: 1px dashed var(--soft);
+	}
+
+	.lines {
+		list-style: none;
+		padding: 10px 14px;
+	}
+
+	.lines li {
+		display: grid;
+		grid-template-columns: 3ch 1fr;
+		gap: 1ch;
+		word-break: break-word;
+	}
+
+	.lines .n {
+		color: var(--scrmu);
+	}
+
+	h3 {
+		font: 600 18px/1.1 var(--cond);
+		margin: 14px 0 6px;
 	}
 </style>

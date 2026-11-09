@@ -131,6 +131,12 @@ public class TemplateStore {
         }
     }
 
+    /** Predložak vendoran iz kataloga kao nacrt ({@code status: draft} u {@code .source.yml}). */
+    public boolean isDraft(String id) {
+        CatalogIndex.Pin pin = ServiceName.isValid(id) ? pin(id) : null;
+        return pin != null && "draft".equals(pin.status());
+    }
+
     /** Podrijetlo predloška vendoranog iz kataloga; null ako ga nema ili {@code .source.yml} nije ispravan. */
     private CatalogIndex.Pin pin(String id) {
         Optional<byte[]> b = RepoLock.run(() -> git.read(DIR + "/" + id + "/" + CatalogIndex.Pin.FILE));

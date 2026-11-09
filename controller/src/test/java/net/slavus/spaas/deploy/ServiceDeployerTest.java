@@ -179,6 +179,111 @@ class ServiceDeployerTest {
         assertTrue(ex.commands().get(1).contains("-f '/srv/my apps/shop/compose.yml'"));
     }
 
+    /**
+     * Spec 7: kontejneri baza prvi, i aplikacija se ne pokreće dok baza nije healthy; baza smije čekati do 180 s,
+     * dulje od ostalih kontejnera (120 s).
+     */
+    @Test
+    void databasesStartFirstAndMustBeHealthy() {
+        ServiceDeployer slowDb = new ServiceDeployer(sleeps::add, Duration.ofSeconds(2), Duration.ofSeconds(120),
+                Duration.ofSeconds(180));
+        int[] polls = {0};
+        // baza postaje healthy tek nakon 150 s (75 provjera): dulje od 120 s, kraće od 180 s
+        var ex = new RecordingExecutor().when(c -> c.endsWith("ps --format json"), () -> {
+            String health = ++polls[0] <= 75 ? "starting" : "healthy";
+            return new ExecResult(0, "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"\"}\n"
+                    + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"" + health + "\"}\n", "");
+        });
+        DeployResult r = slowDb.deploy(ex, "/srv/spaas", spec(null), COMPOSE.getBytes(StandardCharsets.UTF_8),
+                "name: shop\n".getBytes(StandardCharsets.UTF_8), new EnvFile(List.of()));
+
+        assertTrue(r.ok(), r.error());
+        List<String> cmds = ex.commands();
+        int dbUp = cmds.indexOf(PREFIX + " up -d db");
+        int appUp = cmds.indexOf(PREFIX + " up -d --remove-orphans");
+        assertTrue(dbUp >= 0 && appUp > dbUp, cmds.toString());
+        // sve provjere zdravlja baze prije pokretanja ostalih
+        assertEquals(76, cmds.subList(dbUp, appUp).stream().filter(c -> c.endsWith("ps --format json")).count());
+
+        // baza koja ni nakon 180 s nije healthy: ostali kontejneri se ne pokreću
+        sleeps.clear();
+        var never = new RecordingExecutor().when("ps --format json", new ExecResult(0,
+                "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"\"}\n"
+                        + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"unhealthy\"}\n", ""));
+        DeployResult failed = slowDb.deploy(never, "/srv/spaas", spec(null), COMPOSE.getBytes(StandardCharsets.UTF_8),
+                "name: shop\n".getBytes(StandardCharsets.UTF_8), new EnvFile(List.of()));
+        assertFalse(failed.ok());
+        assertTrue(failed.error().contains("180 s") && failed.error().contains("db (unhealthy)"), failed.error());
+        assertEquals(90, sleeps.size());
+        assertTrue(never.commands().stream().noneMatch(c -> c.contains("--remove-orphans")), never.commands().toString());
+    }
+
+    /** Labela {@code spaas.owner}: novi {@code _data/<dir>} dobiva vlasnika prije prvog starta; postojeći se ne dira. */
+    @Test
+    void ownerLabelChownsNewDataDirBeforeFirstStart() {
+        var ex = allRunning();
+        String owned = COMPOSE.replace("spaas.backup: postgres\n",
+                "spaas.backup: postgres\n      spaas.owner: \"999:999\"\n");
+        DeployResult r = deployer.deploy(ex, "/srv/spaas", spec(null), owned.getBytes(StandardCharsets.UTF_8),
+                "name: shop\n".getBytes(StandardCharsets.UTF_8), new EnvFile(List.of()));
+
+        assertTrue(r.ok(), r.error());
+        assertEquals("mkdir -p /srv/spaas/shop /srv/spaas/shop/_data/app", ex.commands().get(0));
+        assertEquals("test -e /srv/spaas/shop/_data/pg || { mkdir -p /srv/spaas/shop/_data/pg"
+                + " && chown 999:999 /srv/spaas/shop/_data/pg; }", ex.commands().get(1));
+        assertTrue(ex.commands().indexOf(PREFIX + " pull") > 1);
+
+        // vlasnik mora biti uid ili uid:gid (ide u shell)
+        var bad = allRunning();
+        String evil = COMPOSE.replace("spaas.backup: postgres\n",
+                "spaas.backup: postgres\n      spaas.owner: \"0; rm -rf /\"\n");
+        DeployResult refused = deployer.deploy(bad, "/srv/spaas", spec(null), evil.getBytes(StandardCharsets.UTF_8),
+                new byte[0], new EnvFile(List.of()));
+        assertFalse(refused.ok());
+        assertTrue(refused.error().contains("spaas.owner"), refused.error());
+        assertTrue(bad.events().isEmpty(), bad.events().toString());
+    }
+
+    /** postInstall: tajne nikad u naredbenom retku (ps na nodeu) ni u logu; skripta ih čita iz okoline kontejnera. */
+    @Test
+    void postInstallKeepsSecretsOffTheCommandLineAndLog() {
+        String secret = "Tajna1234567890abcdefghijklmnopq";
+        var ex = new RecordingExecutor().when(" exec ", new ExecResult(0, "created admin with " + secret + "\n", ""));
+        DeployResult r = deployer.postInstall(ex, "/srv/spaas", "shop", List.of(new ServiceDeployer.ExecStep("app",
+                "git", "exec 'gitea' 'admin' '--password' \"$GITEA_ADMIN_PASSWORD\"")), List.of(secret));
+
+        assertTrue(r.ok(), r.error());
+        assertEquals(List.of(PREFIX + " exec -T -u git app sh -c "
+                + "'exec '\\''gitea'\\'' '\\''admin'\\'' '\\''--password'\\'' \"$GITEA_ADMIN_PASSWORD\"'"), ex.commands());
+        assertFalse(r.log().contains(secret), r.log());
+        assertTrue(r.log().contains("created admin with ***"), r.log());
+
+        var failing = new RecordingExecutor().when(" exec ", new ExecResult(1, "", "bad password " + secret));
+        DeployResult f = deployer.postInstall(failing, "/srv/spaas", "shop",
+                List.of(new ServiceDeployer.ExecStep("app", null, "true")), List.of(secret));
+        assertFalse(f.ok());
+        assertFalse(f.error().contains(secret) || f.log().contains(secret), f.error());
+        assertEquals(PREFIX + " exec -T app sh -c true", failing.commands().get(0));
+    }
+
+    /** Koraci instalacije za pregled u čarobnjaku, istim redom kojim ih {@link ServiceDeployer#deploy} izvodi. */
+    @Test
+    void installStepsFollowDeployOrder() {
+        String owned = COMPOSE.replace("spaas.backup: postgres\n",
+                "spaas.backup: postgres\n      spaas.owner: \"999:999\"\n");
+        List<String> steps = ServiceDeployer.installSteps("/srv/spaas", spec("shop.example.com"),
+                owned.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(List.of(
+                "mkdir -p /srv/spaas/shop /srv/spaas/shop/_data/app",
+                "mkdir -p /srv/spaas/shop/_data/pg && chown 999:999 /srv/spaas/shop/_data/pg",
+                "compose.yml, app.yml i .env (0600) u /srv/spaas/shop",
+                "docker network create edge (ako ne postoji)",
+                "docker compose pull",
+                "docker compose up -d db, čekaj healthy (do 180 s)",
+                "docker compose up -d, čekaj da su svi kontejneri spremni (health check)"), steps);
+    }
+
     @Test
     void composeWithoutEdgeNetworkDoesNotCreateIt() {
         // ne-edge node u WireGuard načinu: izloženi kontejner objavljuje port na wg IP-u, mreže edge nema

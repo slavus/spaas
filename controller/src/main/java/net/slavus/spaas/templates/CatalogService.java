@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -53,15 +52,11 @@ import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.TextDiff;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.TransportCommand;
 import org.eclipse.jgit.api.errors.GitAPIException;
 import org.eclipse.jgit.api.errors.JGitInternalException;
-import org.eclipse.jgit.diff.DiffAlgorithm;
-import org.eclipse.jgit.diff.DiffFormatter;
-import org.eclipse.jgit.diff.EditList;
-import org.eclipse.jgit.diff.RawText;
-import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectLoader;
@@ -969,7 +964,7 @@ public class CatalogService {
                 if (!Arrays.equals(before, after)) {
                     String path = TemplateStore.DIR + "/" + id + "/" + f;
                     out.append("--- a/").append(path).append('\n').append("+++ b/").append(path).append('\n');
-                    out.append(unifiedDiff(before, after));
+                    out.append(TextDiff.unified(before, after));
                 }
             }
             CatalogIndex.Pin pin = repo.pin();
@@ -1081,20 +1076,6 @@ public class CatalogService {
 
     private static Repository open(Path dir) throws IOException {
         return new FileRepositoryBuilder().setGitDir(dir.toFile()).setBare().setMustExist(true).build();
-    }
-
-    private static String unifiedDiff(byte[] before, byte[] after) {
-        RawText a = new RawText(before);
-        RawText b = new RawText(after);
-        EditList edits = DiffAlgorithm.getAlgorithm(DiffAlgorithm.SupportedAlgorithm.HISTOGRAM)
-                .diff(RawTextComparator.DEFAULT, a, b);
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        try (DiffFormatter f = new DiffFormatter(out)) {
-            f.format(edits, a, b);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return out.toString(StandardCharsets.UTF_8);
     }
 
     static String sha256(byte[] b) {

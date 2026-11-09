@@ -1,0 +1,456 @@
+package net.slavus.spaas.change;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import net.slavus.spaas.adopt.DomainProbe;
+import net.slavus.spaas.adopt.NodeService;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupPlanner;
+import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.backup.DeletedServices;
+import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.ComposeValidator;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.deploy.ComposeCmd;
+import net.slavus.spaas.deploy.DeployResult;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.repo.TextDiff;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.templates.Template;
+import net.slavus.spaas.templates.TemplateRenderer;
+import net.slavus.spaas.templates.TemplateStore;
+import org.jboss.logging.Logger;
+
+/**
+ * Čarobnjak novog servisa (spec 7 i 17): pregled bez commita i stvaranje iz predloška ili vlastitog composea. Spremanje
+ * ide kroz {@link ChangeService} (commit, push, primjena: {@code _data} s vlasnikom iz {@code spaas.owner}, pull, baze
+ * pa ostali, health check, Caddy reload); nakon primjene slijede provjera HTTPS-a s edgea, naredbe predloška
+ * ({@code postInstall}) i prvi backup kao posao.
+ *
+ * <p>Tajne predloška generira kontroler pri stvaranju; pregled ih ne vraća. Lozinke administratora (tajne s
+ * {@code ADMIN} u imenu) vraćaju se samo jednom, u odgovoru na stvaranje; poslije su samo u {@code .env.age}.
+ */
+@ApplicationScoped
+public class ServiceCreation {
+
+    /**
+     * {@code template} (id predloška) ili {@code compose} (pregledani compose iz uvoza, uz {@code env}); {@code expose}
+     * null znači bez rute i bez domene (kvačica „Izloži“). Za predložak se izloženi kontejner uzima iz predloška.
+     * {@code allowDraft}: izričito „koristi nacrt“ za predložak iz kataloga u statusu draft.
+     */
+    public record Request(String template, String compose, List<EnvEntry> env, String name, String node,
+            String domain, ServiceSpec.Expose expose, boolean allowDraft, String message, boolean apply,
+            String expectedHead) {}
+
+    /** Ključ budućeg {@code .env}, bez vrijednosti. */
+    public record EnvKey(String key, boolean secret) {}
+
+    /** {@code blocking}: stvaranje će biti odbijeno dok se uzrok ne ukloni. */
+    public record Warning(String code, String message, boolean blocking) {}
+
+    /** Pregled: ništa nije zapisano ni commitano. {@code caddyDiff} je prazan kad se Caddyfile ne mijenja. */
+    public record Preview(String compose, List<EnvKey> envKeys, String caddyDiff, List<String> backupSteps,
+            List<String> installSteps, List<Warning> warnings) {}
+
+    /** Korak nakon primjene (HTTPS, postInstall, prvi backup). */
+    public record Step(String name, boolean ok, String detail) {}
+
+    /**
+     * Ishod stvaranja. {@code credentials} su generirane lozinke administratora, prikazuju se samo jednom.
+     * {@code backupJobId} je posao prvog backupa (null kad nije pokrenut).
+     */
+    public record Created(String commit, boolean applied, String applyError, List<Violation> warnings,
+            List<EnvEntry> credentials, String notes, boolean firstRunWarning, String domain, List<Step> steps,
+            String backupJobId) {}
+
+    /** RAM noda u MB (null kad nije poznat). */
+    public record NodeMemory(Long totalMb, Long availableMb) {}
+
+    /** Servis spreman za pregled ili commit. */
+    private record Prepared(ServiceSpec spec, byte[] compose, EnvFile env, Template template, String domain) {}
+
+    static final String AUDIT_POST_INSTALL = "naredbe nakon instalacije";
+    private static final Logger LOG = Logger.getLogger(ServiceCreation.class);
+    private static final Duration CHECK_TIMEOUT = Duration.ofSeconds(10);
+
+    private final GitStore git;
+    private final ChangeService changes;
+    private final TemplateStore templates;
+    private final NodeExecutors executors;
+    private final ApplyState applyState;
+    private final ServiceDeployer deployer;
+    private final Audit audit;
+    private final Function<String, NodeMemory> memory;
+    private final Predicate<String> deleted;
+    private final BiFunction<String, String, String> firstBackup;
+    private final int httpsAttempts;
+    private final Duration httpsDelay;
+
+    @Inject
+    public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
+            ApplyState applyState, Audit audit, NodeService nodes, DeletedServices deletedServices,
+            BackupStatusService backups) {
+        this(git, changes, templates, executors, applyState, new ServiceDeployer(), audit, n -> {
+            NodeService.Memory m = nodes.cachedMemory(n);
+            return new NodeMemory(m.totalMb(), m.availableMb());
+        }, svc -> deletedServices.get(svc).isPresent(), backups::run, 5, Duration.ofSeconds(3));
+    }
+
+    /**
+     * {@code firstBackup}: (servis, korisnik) → id posla backupa; {@code httpsAttempts} i {@code httpsDelay}: provjera
+     * HTTPS-a s edgea ({@code curl -sk --resolve}).
+     */
+    public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
+            ApplyState applyState, ServiceDeployer deployer, Audit audit, Function<String, NodeMemory> memory,
+            Predicate<String> deleted, BiFunction<String, String, String> firstBackup, int httpsAttempts,
+            Duration httpsDelay) {
+        this.git = git;
+        this.changes = changes;
+        this.templates = templates;
+        this.executors = executors;
+        this.applyState = applyState;
+        this.deployer = deployer;
+        this.audit = audit;
+        this.memory = memory;
+        this.deleted = deleted;
+        this.firstBackup = firstBackup;
+        this.httpsAttempts = httpsAttempts;
+        this.httpsDelay = httpsDelay;
+    }
+
+    /**
+     * Compose za izabrani node, ključevi {@code .env}, diff Caddyfilea, koraci backupa i instalacije i upozorenja.
+     * Predložak se iscrtava s privremenim tajnama koje se odmah odbacuju.
+     *
+     * @throws IllegalArgumentException neispravno ime, domena ili predložak koji se ne može iscrtati
+     */
+    public Preview preview(Request r) {
+        ClusterState state = ClusterState.load(git);
+        Prepared p = prepare(r, state);
+        String svc = p.spec().name();
+        List<Warning> warnings = new ArrayList<>();
+        NodeConfig node = p.spec().node() == null ? null : state.nodes().get(p.spec().node());
+
+        ChangeService.Placed placed = node == null ? new ChangeService.Placed(p.spec(), p.compose())
+                : ChangeService.placeOnNode(p.spec(), p.compose(), null, state, node, false);
+        ServiceSpec spec = placed.spec();
+        byte[] compose = placed.compose();
+
+        if (state.services().containsKey(svc)) {
+            warnings.add(new Warning("SERVICE_EXISTS", "Servis " + svc + " već postoji. Odaberi drugo ime.", true));
+        }
+        Map<String, ServiceSpec> services = new HashMap<>(state.services());
+        services.put(svc, spec);
+        ChangeChecks.DomainOwnership ownership =
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc));
+        try {
+            NodeConfig checked = ChangeChecks.preCheck(svc, spec, state, services, ownership);
+            ChangeChecks.validateCompose(compose, spec, state, checked);
+        } catch (ValidationException e) {
+            e.violations().forEach(v -> warnings.add(new Warning(v.code(), v.message(), true)));
+        }
+        ComposeValidator.warnings(spec, state.cluster())
+                .forEach(v -> warnings.add(new Warning(v.code(), v.message(), false)));
+        if (p.template() != null && templates.isDraft(p.template().id())) {
+            warnings.add(new Warning("TEMPLATE_DRAFT", "Predložak " + p.template().id() + " je nacrt iz kataloga"
+                    + " (u pripremi); stvaranje traži izričito „koristi nacrt“.", !r.allowDraft()));
+        }
+        if (p.template() != null && p.template().firstRunWarning() && p.domain() != null) {
+            warnings.add(new Warning("FIRST_RUN_INSTALLER", "Nakon instalacije odmah otvori https://" + p.domain()
+                    + " i dovrši instalaciju: do tada je instalator javan.", false));
+        }
+        if (node != null) {
+            placementWarnings(node, p, compose, warnings);
+            previousService(svc, node, warnings);
+        }
+
+        String caddyDiff = "";
+        List<String> backupSteps = List.of();
+        List<String> installSteps = List.of();
+        if (node != null) {
+            List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                    name -> name.equals(svc) ? compose : state.compose(name), ownership, new HashMap<>());
+            byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+            // diff prema Caddyfileu iz gita (to je ono što commit mijenja); bez njega prema rutama bez novog servisa
+            byte[] before = existing != null ? existing : CaddyfileRenderer.render(state.cluster(),
+                    routable.stream().filter(s -> !s.name().equals(svc)).toList(), state.nodes(), null);
+            byte[] after = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(), existing);
+            caddyDiff = TextDiff.unified(before, after);
+            try {
+                ClusterConfig.BackupTarget target = state.cluster().backup();
+                backupSteps = BackupPlanner.plan(spec, ComposeFile.parse(compose), state.cluster(), node, git.head(),
+                        target == null ? null : target.url()).steps().stream()
+                        .map(s -> s.kind() + ": " + s.description()).toList();
+            } catch (RuntimeException e) {
+                warnings.add(new Warning("BACKUP_PLAN", "Plan backupa nije dostupan: " + e.getMessage(), false));
+            }
+            try {
+                installSteps = installSteps(spec, compose, p, state, node);
+            } catch (RuntimeException e) {
+                warnings.add(new Warning("COMPOSE_INVALID", "Koraci instalacije nisu dostupni: " + e.getMessage(),
+                        true));
+            }
+        }
+        List<EnvKey> envKeys = p.env().entries().stream().map(e -> new EnvKey(e.key(), e.secret())).toList();
+        return new Preview(new String(compose, StandardCharsets.UTF_8), envKeys, caddyDiff, backupSteps,
+                installSteps, warnings);
+    }
+
+    /**
+     * Stvara servis ({@code create}: odbija postojeće ime), uz primjenu: HTTPS s edgea, {@code postInstall} i prvi
+     * backup. Neuspjeh tih koraka ne poništava commit; vidi se u {@link Created#steps()}.
+     *
+     * @throws ValidationException TEMPLATE_DRAFT bez {@code allowDraft}, ili kršenja pravila iz {@link ChangeService}
+     */
+    public Created create(Request r, String author) {
+        ClusterState state = ClusterState.load(git);
+        Prepared p = prepare(r, state);
+        if (p.template() != null && templates.isDraft(p.template().id()) && !r.allowDraft()) {
+            throw new ValidationException(List.of(new Violation("TEMPLATE_DRAFT", null, "Predložak "
+                    + p.template().id() + " je nacrt iz kataloga; potvrdi „koristi nacrt“ za stvaranje servisa.")));
+        }
+        String svc = p.spec().name();
+        // prije commita: greška u predlošku ne smije doći nakon što su tajne već commitane
+        List<ServiceDeployer.ExecStep> post = p.template() == null ? List.of()
+                : TemplateRenderer.postInstallSteps(p.template(), svc, p.domain(), state.cluster().baseDomain());
+        String message = r.message() == null || r.message().isBlank() ? svc + ": novi servis" : r.message();
+        ChangeResult cr = changes.save(new ChangeRequest(svc, p.compose(), p.spec(), p.env().entries(), message,
+                r.apply(), r.expectedHead(), author, true));
+
+        List<Step> steps = new ArrayList<>();
+        String backupJob = null;
+        if (!cr.applied()) {
+            String why = r.apply() ? "primjena nije uspjela" : "servis nije primijenjen (samo commit)";
+            if (p.domain() != null) steps.add(new Step("HTTPS", false, "nije provjeren: " + why));
+            if (!post.isEmpty()) steps.add(new Step("postInstall", false, "nije izveden: " + why));
+            steps.add(new Step("prvi backup", false, "nije pokrenut: " + why));
+        } else {
+            if (p.domain() != null) {
+                steps.add(https(state, p.domain()));
+            }
+            if (!post.isEmpty()) {
+                steps.add(postInstall(state, p, post, author));
+            }
+            try {
+                backupJob = firstBackup.apply(svc, author);
+                steps.add(new Step("prvi backup", true, "posao " + backupJob));
+            } catch (RuntimeException e) {
+                LOG.warnf("Prvi backup servisa %s nije pokrenut: %s", svc, e.getMessage());
+                steps.add(new Step("prvi backup", false, "nije pokrenut: " + e.getMessage()));
+            }
+        }
+        Template t = p.template();
+        return new Created(cr.commit(), cr.applied(), cr.applyError(), cr.warnings(), credentials(t, p.env()),
+                t == null ? null : t.notes(), t != null && t.firstRunWarning(), p.domain(), steps, backupJob);
+    }
+
+    /** Iscrtava predložak (svježe tajne) ili uzima pregledani compose; domena samo za izloženi servis. */
+    private Prepared prepare(Request r, ClusterState state) {
+        if (r == null || r.name() == null) {
+            throw new IllegalArgumentException("Nedostaje ime servisa");
+        }
+        String svc = r.name().strip();
+        ServiceName.validate(svc);
+        boolean exposed = r.expose() != null;
+        String domain = exposed && r.domain() != null && !r.domain().isBlank()
+                ? r.domain().strip().toLowerCase(Locale.ROOT) : null;
+        if (domain != null && !ComposeValidator.isValidDomain(domain)) {
+            throw new IllegalArgumentException("Domena nije ispravno ime hosta: " + r.domain());
+        }
+        if (r.template() != null && !r.template().isBlank()) {
+            Template t = templates.get(r.template());
+            Template used = exposed || t.expose() == null ? t : withoutExpose(t);
+            TemplateRenderer.Rendered rendered = TemplateRenderer.render(used, svc,
+                    used.expose() == null ? null : domain, state.cluster().baseDomain());
+            ServiceSpec a = rendered.appSpec();
+            byte[] compose = used.expose() == null ? noEdge(rendered.compose()) : rendered.compose();
+            ServiceSpec spec = new ServiceSpec(svc, r.node(), a.labels(), a.domain(), a.expose(), null, a.backup(),
+                    a.admins());
+            return new Prepared(spec, compose, rendered.env(), t, a.domain());
+        }
+        if (r.compose() == null || r.compose().isBlank()) {
+            throw new IllegalArgumentException("Nedostaje predložak ili compose");
+        }
+        if (exposed && (r.expose().container() == null || r.expose().port() < 1)) {
+            throw new IllegalArgumentException("Izloženi kontejner treba ime i port");
+        }
+        if (exposed && domain == null) {
+            throw new IllegalArgumentException("Izloženi servis treba domenu");
+        }
+        byte[] compose = r.compose().getBytes(StandardCharsets.UTF_8);
+        if (!exposed) {
+            compose = noEdge(compose);
+        }
+        EnvFile env = new EnvFile(List.of());
+        try {
+            for (EnvEntry e : r.env() == null ? List.<EnvEntry>of() : r.env()) {
+                env = env.with(e.key(), e.value() == null ? "" : e.value());
+            }
+        } catch (EnvFile.InvalidEntryException e) {
+            throw ValidationException.envInvalid(e);
+        }
+        ServiceSpec spec = new ServiceSpec(svc, r.node(), null, domain, r.expose(), null, null, null);
+        return new Prepared(spec, compose, env, null, domain);
+    }
+
+    private static Template withoutExpose(Template t) {
+        return new Template(t.id(), t.name(), t.description(), null, t.backup(), t.secrets(), t.env(), t.minMemoryMb(),
+                t.firstRunWarning(), t.notes(), t.postInstall(), t.compose());
+    }
+
+    private static byte[] noEdge(byte[] compose) {
+        try {
+            ComposeFile parsed = ComposeFile.parse(compose);
+            if (!parsed.definitions("networks").containsKey("edge")) {
+                return compose;
+            }
+            return parsed.withoutEdgeNetwork().toYaml();
+        } catch (RuntimeException e) {
+            return compose; // neispravan compose prijavljuje validateCompose
+        }
+    }
+
+    /** RAM ({@code minMemoryMb} i zbroj limita prema slobodnom), node isključen iz smještaja. */
+    private void placementWarnings(NodeConfig node, Prepared p, byte[] compose, List<Warning> out) {
+        if (!node.acceptsNewServices()) {
+            out.add(new Warning("NODE_CORDONED", "Node " + node.name() + " je isključen iz smještaja novih servisa"
+                    + " (ne smještaj nove); servis će ipak biti smješten na njega ako nastaviš.", false));
+        }
+        NodeMemory m = memory.apply(node.name());
+        Long free = m == null ? null : m.availableMb();
+        Long total = m != null && m.totalMb() != null ? m.totalMb() : node.hw() == null ? null : node.hw().memMb();
+        Long budget = free != null ? free : total;
+        if (budget == null) {
+            return;
+        }
+        long limits = 0;
+        try {
+            ComposeFile cf = ComposeFile.parse(compose);
+            for (String c : cf.containers()) {
+                Long mb = cf.memoryLimitMb(c);
+                limits += mb == null ? 0 : mb;
+            }
+        } catch (RuntimeException e) {
+            return;
+        }
+        int min = p.template() == null ? 0 : p.template().minMemoryMb();
+        if (min > budget || limits > budget) {
+            out.add(new Warning("LOW_RAM", "Node " + node.name() + " ima " + budget + " MB "
+                    + (free != null ? "slobodnog" : "ukupnog") + " RAM-a, a servis traži najmanje " + min
+                    + " MB (zbroj limita kontejnera: " + limits + " MB). Odaberi node s više RAM-a ili smanji limite.",
+                    false));
+        }
+    }
+
+    /** Ime obrisanog servisa: završna snimka, restic lozinka ili lokalni backupi i dalje postoje. */
+    private void previousService(String svc, NodeConfig node, List<Warning> out) {
+        List<String> found = new ArrayList<>();
+        if (deleted.test(svc)) {
+            found.add("završna snimka obrisanog servisa");
+        }
+        if (git.read(RepoPaths.resticPassword(svc)).isPresent()) {
+            found.add(RepoPaths.resticPassword(svc));
+        }
+        try (NodeExecutor ex = executors.forNode(node.name())) {
+            ExecResult r = ex.exec("test -e " + ComposeCmd.quote("/backups/" + svc), CHECK_TIMEOUT);
+            if (r.ok()) {
+                found.add("/backups/" + svc + " na " + node.name());
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("Provjera /backups/%s na %s nije uspjela: %s", svc, node.name(), e.getMessage());
+        }
+        if (!found.isEmpty()) {
+            out.add(new Warning("NAME_PREVIOUSLY_USED", "Ime " + svc + " je već korišteno za obrisani servis ("
+                    + String.join(", ", found) + "): novi servis koristi isti restic repozitorij, pa će se u njegovim"
+                    + " backupima vidjeti i stare snimke.", false));
+        }
+    }
+
+    private List<String> installSteps(ServiceSpec spec, byte[] compose, Prepared p, ClusterState state,
+            NodeConfig node) {
+        String base = node.basePath() != null && !node.basePath().isBlank() ? node.basePath()
+                : state.cluster().basePath();
+        List<String> out = new ArrayList<>();
+        out.add("git commit i push: services/" + spec.name() + "/compose.yml, app.yml, .env.age (tajne generirane"
+                + " na kontroleru), restic lozinka, Caddyfile");
+        out.addAll(ServiceDeployer.installSteps(base, spec, compose));
+        if (spec.domain() != null) {
+            out.add("caddy reload na edge nodeu " + state.cluster().edgeNode());
+            out.add("provjera https://" + spec.domain() + " s edgea (curl -sk --resolve)");
+        }
+        if (p.template() != null) {
+            String cmd = "docker compose";
+            for (ServiceDeployer.ExecStep s : TemplateRenderer.postInstallSteps(p.template(), spec.name(), p.domain(),
+                    state.cluster().baseDomain())) {
+                out.add(cmd + " exec -T" + (s.user() == null ? "" : " -u " + ComposeCmd.quote(s.user())) + " "
+                        + ComposeCmd.quote(s.container()) + " sh -c " + ComposeCmd.quote(s.script()));
+            }
+        }
+        out.add("instalacija backupa (skripta i raspored), prvi backup kao posao");
+        return out;
+    }
+
+    private Step https(ClusterState state, String domain) {
+        try (NodeExecutor ex = executors.forNode(state.cluster().edgeNode())) {
+            String code = DomainProbe.probe(ex, domain, 443, httpsAttempts, httpsDelay);
+            return DomainProbe.accepted(code) ? new Step("HTTPS", true, "https://" + domain + ": " + code)
+                    : new Step("HTTPS", false, "https://" + domain + " još ne odgovara (" + code
+                            + "); certifikat se možda još izdaje, provjeri DNS i Caddy log");
+        } catch (RuntimeException e) {
+            return new Step("HTTPS", false, "provjera nije uspjela: " + e.getMessage());
+        }
+    }
+
+    /** Tajne su u skripti samo kao {@code "$KLJUČ"}; izlaz naredbe prolazi kroz redakciju svih tajni servisa. */
+    private Step postInstall(ClusterState state, Prepared p, List<ServiceDeployer.ExecStep> steps, String author) {
+        NodeConfig node = state.nodes().get(p.spec().node());
+        String base = node.basePath() != null && !node.basePath().isBlank() ? node.basePath()
+                : state.cluster().basePath();
+        List<String> secrets = p.env().entries().stream().filter(EnvEntry::secret).map(EnvEntry::value).toList();
+        DeployResult r;
+        try (NodeExecutor ex = executors.forNode(node.name())) {
+            r = deployer.postInstall(ex, base, p.spec().name(), steps, secrets);
+        } catch (RuntimeException e) {
+            r = new DeployResult(false, "", e.getMessage());
+        }
+        audit.record(author, AUDIT_POST_INSTALL, p.spec().name() + (r.ok() ? "" : " (neuspjelo)"));
+        return new Step("postInstall", r.ok(), r.ok() ? steps.size() + " naredbi" : r.error());
+    }
+
+    /** Generirane lozinke administratora: env ključevi čija je vrijednost tajna s {@code ADMIN} u imenu. */
+    private static List<EnvEntry> credentials(Template t, EnvFile env) {
+        if (t == null) {
+            return List.of();
+        }
+        Map<String, String> values = new HashMap<>();
+        env.entries().forEach(e -> values.put(e.key(), e.value()));
+        List<EnvEntry> out = new ArrayList<>();
+        Template.secretEnvKeys(t.env()).forEach((secret, key) -> {
+            if (secret.contains("ADMIN") && values.get(key) != null) {
+                out.add(new EnvEntry(key, values.get(key), true));
+            }
+        });
+        return out;
+    }
+}

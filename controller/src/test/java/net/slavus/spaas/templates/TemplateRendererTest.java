@@ -37,7 +37,7 @@ class TemplateRendererTest {
                   HOST: ${domain}
                   NAME: ${name}
                   PASSWORD: ${secret:PW}
-                  AGAIN: x-${secret:PW}-y
+                  AGAIN_SECRET: x-${secret:PW}-y
                   TOKEN: ${secret:TOKEN}
                 """);
 
@@ -46,7 +46,7 @@ class TemplateRendererTest {
         assertEquals("app.example.com", env(r, "HOST"));
         assertEquals("my-app", env(r, "NAME"));
         assertEquals(32, env(r, "PASSWORD").length());
-        assertEquals("x-" + env(r, "PASSWORD") + "-y", env(r, "AGAIN"));
+        assertEquals("x-" + env(r, "PASSWORD") + "-y", env(r, "AGAIN_SECRET"));
         assertTrue(env(r, "TOKEN").matches("[0-9a-f]{64}"));
         String compose = new String(r.compose(), StandardCharsets.UTF_8);
         assertTrue(compose.contains("app.example.com"));
@@ -96,5 +96,30 @@ class TemplateRendererTest {
         // ${domain} u composeu bez domene
         Template noExpose = template("name: T\ndescription: d\n");
         assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(noExpose, "my-app", null));
+    }
+
+    /** postInstall kao sh skripta: tajne samo kao {@code "$KLJUČ"} iz .env kontejnera, nikad doslovna vrijednost. */
+    @Test
+    void postInstallScriptReadsSecretsFromContainerEnvironment() {
+        Template t = template("""
+                name: T
+                description: d
+                expose: {container: web, port: 8080}
+                secrets: [PW]
+                env:
+                  ADMIN_PW: ${secret:PW}
+                postInstall:
+                  - container: web
+                    user: git
+                    command: [tool, --password, '${secret:PW}', --email, 'admin@${domain}', "it's", 'p-${secret:PW}-q', '']
+                """);
+
+        var steps = TemplateRenderer.postInstallSteps(t, "my-app", "app.example.com", null);
+
+        assertEquals(1, steps.size());
+        assertEquals("web", steps.get(0).container());
+        assertEquals("git", steps.get(0).user());
+        assertEquals("exec tool --password \"$ADMIN_PW\" --email admin@app.example.com 'it'\\''s' "
+                + "p-\"$ADMIN_PW\"-q ''", steps.get(0).script());
     }
 }

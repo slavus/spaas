@@ -607,6 +607,83 @@ export interface ImportResponse {
 	notes: string[];
 }
 
+/** Predložak za čarobnjak (TemplateStore.Info); `error` za neispravan predložak iz repoa. */
+export interface TemplateInfo {
+	id: string;
+	name: string;
+	description: string | null;
+	minMemoryMb: number;
+	exposed: boolean;
+	containers: { name: string; image: string; backup: string | null }[];
+	builtin: boolean;
+	inRepo: boolean;
+	error: string | null;
+	catalog: string | null;
+	version: string | null;
+	/** stable | draft (vendorano iz kataloga) */
+	status: string | null;
+}
+
+/** GET /api/templates/{id}: predložak s referencama na tajne (nikad generirane vrijednosti). */
+export interface TemplateDetail {
+	id: string;
+	name: string;
+	description: string | null;
+	expose: { container: string; port: number } | null;
+	minMemoryMb: number;
+	firstRunWarning: boolean;
+	notes: string | null;
+}
+
+/**
+ * Čarobnjak novog servisa: `template` (id) ili `compose` (pregledani compose iz /api/import, uz `env`).
+ * `expose` null: bez rute i domene. `allowDraft`: izričito „koristi nacrt“.
+ */
+export interface WizardRequest {
+	template: string | null;
+	compose: string | null;
+	env: EnvEntry[] | null;
+	name: string;
+	node: string;
+	domain: string | null;
+	expose: { container: string; port: number } | null;
+	allowDraft: boolean;
+	message?: string;
+	apply?: boolean;
+	expectedHead?: string | null;
+}
+
+export interface WizardWarning {
+	code: string;
+	message: string;
+	/** stvaranje će biti odbijeno dok se uzrok ne ukloni */
+	blocking: boolean;
+}
+
+/** POST /api/services/preview: ništa se ne commita; ključevi .env bez vrijednosti. */
+export interface WizardPreview {
+	compose: string;
+	envKeys: { key: string; secret: boolean }[];
+	caddyDiff: string;
+	backupSteps: string[];
+	installSteps: string[];
+	warnings: WizardWarning[];
+}
+
+/** POST /api/services: `credentials` (lozinke administratora) su u odgovoru samo jednom. */
+export interface WizardCreated {
+	commit: string;
+	applied: boolean;
+	applyError: string | null;
+	warnings: Violation[];
+	credentials: EnvEntry[];
+	notes: string | null;
+	firstRunWarning: boolean;
+	domain: string | null;
+	steps: { name: string; ok: boolean; detail: string }[];
+	backupJobId: string | null;
+}
+
 /** Unos kataloga predložaka (CatalogService.EntryView). */
 export interface CatalogEntry {
 	id: string;
@@ -824,6 +901,13 @@ export const api = {
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),
 	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
+	/** predlošci za čarobnjak (ugrađeni i iz repoa, uključujući vendorane iz kataloga) */
+	templates: () => request<TemplateInfo[]>('GET', '/api/templates'),
+	template: (id: string) => request<TemplateDetail>('GET', `/api/templates/${enc(id)}`),
+	/** korak Pregled čarobnjaka; ništa se ne commita */
+	servicePreview: (req: WizardRequest) => request<WizardPreview>('POST', '/api/services/preview', req),
+	/** stvaranje servisa iz čarobnjaka (commit, primjena, HTTPS, postInstall, prvi backup) */
+	createService: (req: WizardRequest) => request<WizardCreated>('POST', '/api/services', req),
 	/** bez hostKey samo otisak; s potvrđenim otiskom i prijava ključem kontrolera (distribucija, hardver) */
 	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
 		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),

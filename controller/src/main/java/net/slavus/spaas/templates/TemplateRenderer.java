@@ -11,6 +11,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.slavus.spaas.compose.ComposeValidator;
+import net.slavus.spaas.deploy.ComposeCmd;
+import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.EnvEntry;
@@ -88,6 +90,60 @@ public final class TemplateRenderer {
                         p.command().stream().map(a -> substitute(a, values, t.id())).toList()))
                 .toList();
         return new Rendered(compose.getBytes(StandardCharsets.UTF_8), new EnvFile(entries), spec, post);
+    }
+
+    /**
+     * {@code postInstall} predloška kao sh skripte za {@link ServiceDeployer#postInstall}: {@code ${domain}},
+     * {@code ${name}} i {@code ${baseDn}} zamijenjeni su vrijednostima, a tajna je {@code "$KLJUČ"} (env ključ s
+     * vrijednošću {@code ${secret:KEY}}, vidi {@link Template#secretEnvKeys}), pa vrijednost tajne nije ni u skripti
+     * ni u naredbenom retku na nodeu. Svaki argument je citiran; skripta završava s {@code exec} naredbe.
+     */
+    public static List<ServiceDeployer.ExecStep> postInstallSteps(Template t, String name, String domain,
+            String baseDomain) {
+        Map<String, String> values = new HashMap<>();
+        values.put("name", name);
+        if (domain != null) {
+            values.put("domain", domain);
+        }
+        if (baseDomain != null) {
+            values.put("baseDn", baseDn(baseDomain));
+        }
+        Map<String, String> envKeys = Template.secretEnvKeys(t.env());
+        List<ServiceDeployer.ExecStep> out = new ArrayList<>();
+        for (Template.PostInstall p : t.postInstall()) {
+            StringBuilder script = new StringBuilder("exec");
+            for (String arg : p.command()) {
+                script.append(' ').append(shellWord(arg, values, envKeys, t.id()));
+            }
+            out.add(new ServiceDeployer.ExecStep(p.container(), p.user(), script.toString()));
+        }
+        return out;
+    }
+
+    /** Jedan argument: doslovni dijelovi citirani, tajne kao {@code "$KLJUČ"}. */
+    private static String shellWord(String arg, Map<String, String> values, Map<String, String> envKeys,
+            String templateId) {
+        Matcher m = Template.SECRET_REF.matcher(arg);
+        StringBuilder out = new StringBuilder();
+        int last = 0;
+        while (m.find()) {
+            String literal = substitute(arg.substring(last, m.start()), values, templateId);
+            if (!literal.isEmpty()) {
+                out.append(ComposeCmd.quote(literal));
+            }
+            String key = envKeys.get(m.group(1));
+            if (key == null) {
+                throw new IllegalArgumentException("Predložak " + templateId + ": tajna " + m.group(1)
+                        + " iz postInstall nije zaseban env ključ");
+            }
+            out.append("\"$").append(key).append('"');
+            last = m.end();
+        }
+        String tail = substitute(arg.substring(last), values, templateId);
+        if (!tail.isEmpty() || out.isEmpty()) {
+            out.append(ComposeCmd.quote(tail));
+        }
+        return out.toString();
     }
 
     /** {@code apps.example.hr} u {@code dc=apps,dc=example,dc=hr}. */

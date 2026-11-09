@@ -154,6 +154,40 @@ class ServiceResourceTest {
         api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
     }
 
+    /** Pregled čarobnjaka ne commita i ne vraća tajne; stvaranje iz predloška vraća lozinku admina jednom. */
+    @Test
+    void wizardPreviewDoesNotCommitAndCreateReturnsCredentialsOnce() throws Exception {
+        String before = head();
+        Map<String, Object> req = new java.util.HashMap<>(Map.of("template", "openldap", "name", "ldap-wz",
+                "node", "edge"));
+        Response preview = api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .post("/api/services/preview");
+        preview.then().statusCode(200)
+                .body("envKeys.key", hasItem("LDAP_INIT_ROOT_USER_PW"))
+                .body("envKeys.find { it.key == 'LDAP_INIT_ROOT_USER_PW' }.secret", equalTo(true))
+                .body("installSteps", not(empty()))
+                .body("caddyDiff", equalTo(""));
+        assertFalse(preview.asString().contains("\"value\""), preview.asString());
+        assertEquals(before, head());
+
+        req.put("message", "ldap-wz: novi servis");
+        req.put("apply", false);
+        req.put("expectedHead", before);
+        Response created = api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .post("/api/services");
+        created.then().statusCode(200)
+                .body("commit", notNullValue())
+                .body("credentials[0].key", equalTo("LDAP_INIT_ROOT_USER_PW"));
+        String pw = created.path("credentials[0].value");
+        assertEquals(32, pw.length());
+        // poslije se lozinka više ne vraća
+        assertFalse(api().get("/api/services/ldap-wz").asString().contains(pw));
+        // isto ime ponovno: 422
+        req.put("expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req)).post("/api/services")
+                .then().statusCode(422).body("violations[0].code", equalTo("SERVICE_EXISTS"));
+    }
+
     @Test
     void unmanagedServiceWithoutComposeIsListedAndReadable() throws Exception {
         git.commit(Map.of("services/preuzet/app.yml", """

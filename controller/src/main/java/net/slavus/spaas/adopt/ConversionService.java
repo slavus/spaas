@@ -353,9 +353,9 @@ public class ConversionService {
             }
         }
         if (dom == null) {
-            notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu. Domena izvan *." + baseDomain
-                    + " ne može biti generirana ruta (DOMAIN_OUTSIDE_BASE): takav servis se usklađuje bez domene,"
-                    + " a njegova ručna ruta u Caddyfileu ga i dalje poslužuje.");
+            notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu; njegova ručna ruta u Caddyfileu ga i"
+                    + " dalje poslužuje. Domena može biti poddomena od " + baseDomain + " ili vlastita domena (vlastiti"
+                    + " blok u Caddyfileu i certifikat; DNS mora pokazivati na edge).");
             served.forEach((site, container) -> notes.add("Ručna ruta " + site + " i nakon usklađivanja poslužuje"
                     + " servis (kontejner " + container + " na mreži edge)."));
         }

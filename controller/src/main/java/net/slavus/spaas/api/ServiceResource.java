@@ -34,6 +34,7 @@ import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.ServiceCreation;
 import net.slavus.spaas.change.ServiceRemoval;
 import net.slavus.spaas.change.ServiceSettings;
 import net.slavus.spaas.compose.BackupKind;
@@ -63,6 +64,9 @@ public class ServiceResource {
 
     @Inject
     ServiceSettings settings;
+
+    @Inject
+    ServiceCreation creation;
 
     @Inject
     ServiceRemoval removal;
@@ -184,6 +188,35 @@ public class ServiceResource {
             applyStatus.record(name, r.applied());
         }
         return SaveResponse.of(r);
+    }
+
+    /**
+     * Korak Pregled čarobnjaka: {@code {template|compose, name, node, domain, expose}} →
+     * {@code {compose, envKeys, caddyDiff, backupSteps, installSteps, warnings}}. Ništa se ne commita; tajne predloška
+     * se ne vraćaju. {@code compose} je pregledani compose iz {@code /api/import}.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/preview")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ServiceCreation.Preview preview(ServiceCreation.Request req) {
+        return creation.preview(req);
+    }
+
+    /**
+     * Stvaranje servisa iz čarobnjaka (predložak ili compose): commit, primjena, provjera HTTPS-a, {@code postInstall}
+     * i prvi backup kao posao. Generirane lozinke administratora vraćaju se samo u ovom odgovoru. 422 SERVICE_EXISTS,
+     * TEMPLATE_DRAFT (nacrt bez „koristi nacrt“) i ostala kršenja pravila; 409 kad se HEAD pomaknuo.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ServiceCreation.Created create(ServiceCreation.Request req, @Context ContainerRequestContext ctx) {
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        ServiceCreation.Created r = creation.create(req, author);
+        if (req.apply()) {
+            applyStatus.record(req.name().strip(), r.applied());
+        }
+        return r;
     }
 
     /**

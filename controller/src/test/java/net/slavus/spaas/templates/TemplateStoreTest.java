@@ -268,6 +268,8 @@ class TemplateStoreTest {
         rejects("name: T\ndescription: d\nenv: {X: '${secret:NEMA}'}\n", COMPOSE, "NEMA");
         rejects("name: T\ndescription: d\nsecrets: [DB_PASSWORD]\nenv: {DB_PASSWORD: hunter2hunter2}\n", COMPOSE,
                 "DB_PASSWORD");
+        // ključ koji nosi tajnu mora izgledati kao tajna, inače bi ga GUI prikazao (.env kartica, API)
+        rejects("name: T\ndescription: d\nsecrets: [S]\nenv: {PLAIN_VALUE: 'a-${secret:S}'}\n", COMPOSE, "PLAIN_VALUE");
         // compose.yml predloška ne smije imati reference na tajne: tajne idu samo kroz .env
         rejects("name: T\ndescription: d\nsecrets: [S]\n", COMPOSE + "    environment: {A: '${secret:S}'}\n", "compose.yml");
     }
@@ -337,6 +339,9 @@ class TemplateStoreTest {
         rejectsPost("[{container: a, command: [a], user: 'root; id'}]", "user");
         rejectsPost("[{container: a, command: [a], shell: true}]", "shell");
         rejectsPost("[{container: a, command: ['${secret:NEMA}']}]", "NEMA");
+        // tajna u postInstallu mora biti dostupna kao zaseban env ključ: skripta je čita iz okoline kontejnera
+        rejects("name: T\ndescription: d\nsecrets: [S]\nenv: {X: 'a-${secret:S}'}\n"
+                + "postInstall: [{container: a, command: [tool, '${secret:S}']}]\n", COMPOSE, "zaseban env ključ");
     }
 
     @Test

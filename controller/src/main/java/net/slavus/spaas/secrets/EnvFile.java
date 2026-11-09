@@ -153,9 +153,11 @@ public record EnvFile(List<EnvEntry> entries) {
         return new EnvFile(entries.stream().filter(e -> !e.key().equals(key)).toList());
     }
 
+    /** PASS, SECRET, KEY ili TOKEN u imenu (spec 7), ili kratica PW na kraju ({@code LDAP_..._PW}, {@code MYSQL_PWD}). */
     public static boolean isSecretKey(String key) {
         String k = key.toUpperCase(Locale.ROOT);
-        return k.contains("PASS") || k.contains("SECRET") || k.contains("KEY") || k.contains("TOKEN");
+        return k.contains("PASS") || k.contains("SECRET") || k.contains("KEY") || k.contains("TOKEN")
+                || k.equals("PW") || k.endsWith("_PW") || k.endsWith("_PWD");
     }
 
     /** Ključevi koji su dodani, uklonjeni ili im se vrijednost razlikuje. */

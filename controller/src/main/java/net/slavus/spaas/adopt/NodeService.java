@@ -100,6 +100,11 @@ public class NodeService {
         return memory().peek(node).totalMb();
     }
 
+    /** Ukupni i slobodni RAM noda iz keša /proc/meminfo (bez čekanja SSH-a); {@link Memory#UNKNOWN} dok nije pročitan. */
+    public Memory cachedMemory(String node) {
+        return memory().peek(node);
+    }
+
     private MemoryCache memory() {
         MemoryCache m = memory;
         if (m == null) {

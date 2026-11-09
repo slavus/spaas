@@ -78,6 +78,11 @@ class EnvFileTest {
         assertTrue(EnvFile.isSecretKey("KEYCLOAK_HOSTNAME"));
         assertFalse(EnvFile.isSecretKey("TZ"));
         assertFalse(EnvFile.isSecretKey("WEBHOOK_URL"));
+        // kratica PW (npr. LDAP_INIT_ROOT_USER_PW u predlošku openldap) je također tajna
+        assertTrue(EnvFile.isSecretKey("LDAP_INIT_ROOT_USER_PW"));
+        assertTrue(EnvFile.isSecretKey("MYSQL_PWD"));
+        assertFalse(EnvFile.isSecretKey("PWD"));
+        assertFalse(EnvFile.isSecretKey("PW_POLICY_URL"));
     }
 
     @Test

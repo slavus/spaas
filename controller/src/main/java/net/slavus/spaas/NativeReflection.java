@@ -81,6 +81,12 @@ import net.slavus.spaas.secrets.EnvEntry;
     // kartica Postavke: tijelo PUT /services/{n}/settings s ugniježđenim limitima
     ServiceSettings.Request.class,
     ServiceSettings.Limit.class,
+    net.slavus.spaas.change.ServiceCreation.Request.class,
+    net.slavus.spaas.change.ServiceCreation.Preview.class,
+    net.slavus.spaas.change.ServiceCreation.EnvKey.class,
+    net.slavus.spaas.change.ServiceCreation.Warning.class,
+    net.slavus.spaas.change.ServiceCreation.Step.class,
+    net.slavus.spaas.change.ServiceCreation.Created.class,
     net.slavus.spaas.dns.DnsCheck.Result.class,
     AuthResource.LoginRequest.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru

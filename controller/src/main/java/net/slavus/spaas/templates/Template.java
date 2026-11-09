@@ -88,6 +88,21 @@ public record Template(
         return secrets.stream().map(s -> s.endsWith(":hex") ? s.substring(0, s.length() - 4) : s).toList();
     }
 
+    /**
+     * Tajna → prvi env ključ čija je vrijednost točno {@code ${secret:KEY}}; preko njega naredbe nakon instalacije
+     * čitaju tajnu iz okoline kontejnera ({@code env_file: .env}), pa vrijednost nije u naredbenom retku.
+     */
+    public static Map<String, String> secretEnvKeys(Map<String, String> env) {
+        Map<String, String> out = new LinkedHashMap<>();
+        env.forEach((k, v) -> {
+            Matcher m = v == null ? null : SECRET_REF.matcher(v);
+            if (m != null && m.matches()) {
+                out.putIfAbsent(m.group(1), k);
+            }
+        });
+        return out;
+    }
+
     public boolean isHex(String secretKey) {
         return secrets.contains(secretKey + ":hex");
     }
@@ -178,17 +193,25 @@ public record Template(
                 return;
             }
             Matcher m = SECRET_REF.matcher(v);
+            boolean holdsSecret = false;
             while (m.find()) {
+                holdsSecret = true;
                 if (declared.contains(m.group(1))) {
                     used.add(m.group(1));
                 } else {
                     problems.add("env." + k + " referencira nedeklariranu tajnu " + m.group(1));
                 }
             }
-            if (EnvFile.isSecretKey(k) && !SECRET_REF.matcher(v).matches()) {
-                problems.add("env." + k + " izgleda kao tajna, pa mora biti ${secret:KEY}, ne doslovna vrijednost");
+            if (holdsSecret && !EnvFile.isSecretKey(k)) {
+                problems.add("env." + k + " sadrži tajnu, pa ime mora sadržavati PASS, SECRET, KEY, TOKEN ili"
+                        + " završavati s _PW (inače bi se vrijednost prikazivala u GUI-ju)");
+            }
+            // ključ koji izgleda kao tajna nosi generiranu tajnu (npr. ${secret:KEY} ili URL s njom), nikad doslovnu
+            if (EnvFile.isSecretKey(k) && !holdsSecret) {
+                problems.add("env." + k + " izgleda kao tajna, pa mora sadržavati ${secret:KEY}, ne doslovnu vrijednost");
             }
         });
+        Set<String> direct = new HashSet<>(secretEnvKeys(env).keySet());
         for (int i = 0; i < postInstall.size(); i++) {
             PostInstall p = postInstall.get(i);
             String at = "postInstall[" + i + "]";
@@ -214,10 +237,14 @@ public record Template(
                 }
                 Matcher m = SECRET_REF.matcher(arg);
                 while (m.find()) {
-                    if (declared.contains(m.group(1))) {
-                        used.add(m.group(1));
-                    } else {
+                    if (!declared.contains(m.group(1))) {
                         problems.add(at + " referencira nedeklariranu tajnu " + m.group(1));
+                        continue;
+                    }
+                    used.add(m.group(1));
+                    if (!direct.contains(m.group(1))) {
+                        problems.add(at + " koristi tajnu " + m.group(1) + ", pa ona mora biti i zaseban env ključ"
+                                + " (KLJUČ: ${secret:" + m.group(1) + "}): naredba je čita iz okoline kontejnera");
                     }
                 }
             }

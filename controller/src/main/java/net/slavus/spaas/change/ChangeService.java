@@ -229,7 +229,7 @@ public class ChangeService {
     }
 
     /** Spec i compose kakvi se commitaju. */
-    private record Placed(ServiceSpec spec, byte[] compose) {}
+    record Placed(ServiceSpec spec, byte[] compose) {}
 
     /**
      * Ne-edge node u WireGuard načinu (spec 8): servis s domenom dobiva {@code hostPort} (pri kreiranju iz
@@ -238,7 +238,7 @@ public class ChangeService {
      * mrežu {@code edge}. Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu (i u Swarm načinu) compose
      * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
      */
-    private static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
+    static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
             NodeConfig node, boolean publishWithoutDomain) {
         if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
             return new Placed(withHostPort(spec, null), compose);

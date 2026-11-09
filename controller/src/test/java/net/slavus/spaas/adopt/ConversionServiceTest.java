@@ -1199,7 +1199,9 @@ class ConversionServiceTest {
         ConversionPlan p = service().plan("app", null, "web", 80);
 
         String notes = String.join("\n", p.notes());
-        assertTrue(notes.contains("DOMAIN_OUTSIDE_BASE") && notes.contains("test.local"), notes);
+        // vlastite domene su dopuštene (Task 1): bilješka više ne kaže da domena izvan bazne mora ostati bez rute
+        assertFalse(notes.contains("DOMAIN_OUTSIDE_BASE"), notes);
+        assertTrue(notes.contains("vlastita domena") && notes.contains("test.local"), notes);
         assertTrue(notes.contains("www.drugi.hr") && notes.contains("app-web-1") && notes.contains("poslužuje"), notes);
         assertEquals(Map.of("myapp-web", "app-web-1"), p.upstreamRenames());
     }

@@ -4,6 +4,8 @@
 	import { api, type ConversionPlan, type ConvertRequest } from './api';
 	import { t } from './i18n/t';
 	import SaveFeedback from './SaveFeedback.svelte';
+	import DnsWarning from './services/DnsWarning.svelte';
+	import { wizardDomain } from './services/settings';
 	import Btn from './ui/Btn.svelte';
 	import Code from './ui/Code.svelte';
 	import Confirm from './ui/Confirm.svelte';
@@ -33,11 +35,13 @@
 	let error = $state<unknown>(null);
 	let confirm = $state(false);
 
+	/** bez točke poddomena bazne domene, s točkom vlastita domena (kao u čarobnjaku novog servisa) */
+	const domain = $derived(wizardDomain(subdomain, baseDomain));
+
 	function request(): ConvertRequest {
-		const sub = subdomain.trim();
 		return {
 			service,
-			domain: sub ? `${sub}.${baseDomain}` : null,
+			domain,
 			exposeContainer: container.trim() || null,
 			exposePort: typeof port === 'number' && port > 0 ? port : null
 		};
@@ -85,9 +89,10 @@
 			<label for="cv-sub">{t('preuzet.poddomena')}<small>{t('preuzet.poddomenaOpis')}</small></label>
 			<div class="inl">
 				<input id="cv-sub" type="text" autocomplete="off" disabled={busy} bind:value={subdomain} />
-				<span>.{baseDomain}</span>
+				{#if !subdomain.includes('.')}<span>.{baseDomain}</span>{/if}
 			</div>
 		</div>
+		<DnsWarning {domain} />
 		<div class="field">
 			<label for="cv-ctr">{t('preuzet.kontejner')}<small>{t('preuzet.kontejnerOpis')}</small></label>
 			{#if containers.length > 0}

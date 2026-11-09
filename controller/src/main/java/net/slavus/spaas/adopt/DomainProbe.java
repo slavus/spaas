@@ -10,14 +10,14 @@ import net.slavus.spaas.node.NodeExecutor;
  * Provjera domene curlom na edge nodeu: {@code https://<domena>[:port]/} preko 127.0.0.1, uz ponavljanje dok
  * odgovor nije prihvatljiv (bilo koji HTTP kod osim {@code 000} i {@code 5xx}).
  */
-final class DomainProbe {
+public final class DomainProbe {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
 
     private DomainProbe() {}
 
     /** Zadnji dobiveni HTTP kod ({@code 000} kad curl ne dobije odgovor). */
-    static String probe(NodeExecutor ex, String domain, int port, int attempts, Duration retryDelay) {
+    public static String probe(NodeExecutor ex, String domain, int port, int attempts, Duration retryDelay) {
         String hostPort = port == 443 ? domain : domain + ":" + port;
         String cmd = "curl -sk -o /dev/null -w '%{http_code}' --resolve "
                 + quote(domain + ":" + port + ":127.0.0.1") + " " + quote("https://" + hostPort + "/");
@@ -35,7 +35,7 @@ final class DomainProbe {
         return code;
     }
 
-    static boolean accepted(String code) {
+    public static boolean accepted(String code) {
         return code.matches("\\d{3}") && !code.equals("000") && !code.startsWith("5");
     }
 
