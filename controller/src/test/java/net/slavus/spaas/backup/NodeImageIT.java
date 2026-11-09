@@ -72,7 +72,7 @@ class NodeImageIT {
                 "xargs --version | grep -q GNU",
                 "du --version | grep -q GNU",
                 "date --version | grep -q GNU",
-                                "printf x | sha256sum -z >/dev/null",
+                "printf x | sha256sum -z >/dev/null",
                 "echo tools-ok");
         Out o = run(script);
         assertEquals(0, o.code, o.text);
@@ -85,6 +85,26 @@ class NodeImageIT {
                 + " && sqlite3 a.db \".backup /tmp/b.db\" && sqlite3 b.db 'select x from t'");
         assertEquals(0, o.code, o.text);
         assertEquals("1", o.text.strip());
+    }
+
+    /** Točno kao pomoćni kontejner iz BackupPlanner.sqliteStep: zadani entrypoint, naredba kao argumenti. */
+    @Test
+    void pomocniSqliteKontejnerSZadanimEntrypointom() throws Exception {
+        String vol = "spaas-node-it-vol-" + System.nanoTime();
+        try {
+            assertEquals(0, docker(30, "volume", "create", vol).code);
+            Out c = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+                    "sqlite3", "/d/x.db", "create table t(x); insert into t values (7);");
+            assertEquals(0, c.code, c.text);
+            Out b = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+                    "sqlite3", "/d/x.db", ".backup '/d/y.db'");
+            assertEquals(0, b.code, b.text);
+            Out r = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+                    "sqlite3", "/d/y.db", "select x from t");
+            assertEquals("7", r.text.strip());
+        } finally {
+            docker(30, "volume", "rm", "-f", vol);
+        }
     }
 
     @Test
@@ -113,7 +133,7 @@ class NodeImageIT {
     }
 
     @Test
-    void prazanCrontabIHealthcheck(@TempDir Path tmp) throws Exception {
+    void prazanCrontabIHealthcheck() throws Exception {
         String name = "spaas-node-it-empty-" + System.nanoTime();
         try {
             // bez montiranog crontaba entrypoint pravi prazan; kontejner mora ostati živ i postati healthy

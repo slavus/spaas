@@ -28,6 +28,11 @@ RUN set -eu; \
     chmod 0755 /usr/local/bin/supercronic; \
     apk del --no-cache curl
 
+# Razriješene verzije paketa (alpine repo je pinan samo na granu 3.20), za reproducibilnost i dijagnostiku.
+RUN { apk list -I docker-cli docker-cli-compose restic rsync sqlite zstd jq bash coreutils findutils util-linux \
+          | cut -d' ' -f1; \
+      echo "supercronic-${SUPERCRONIC_VERSION}"; } | sort > /etc/spaas-node-versions
+
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod 0755 /usr/local/bin/entrypoint.sh
 

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
-# Pokreće supercronic nad crontabom koji generira kontroler. Prazan crontab je u redu.
+# Bez argumenata pokreće supercronic nad crontabom koji generira kontroler (prazan crontab je u redu).
+# S argumentima izvodi zadanu naredbu (npr. pomoćni kontejner `docker run spaas/node sqlite3 ...`).
 set -euo pipefail
+
+if [ "$#" -gt 0 ]; then
+  exec "$@"
+fi
 
 CRONTAB="${SPAAS_CRONTAB:-/etc/spaas/backup/crontab}"
 
