@@ -81,6 +81,12 @@ public final class ChangeChecks {
             v.add(new Violation("EDGE_SERVICES_DISABLED", null,
                     "Servisi na edge nodeu nisu dopušteni (allowServicesOnEdge: false)"));
         }
+        if (node != null && spec.isManaged() && node.provisioning() != null) {
+            v.add(new Violation("NODE_PROVISIONING", null, NodeConfig.PROVISIONING_RUNNING.equals(node.provisioning())
+                    ? "Node " + node.name() + " je još u pripremi; servis se može smjestiti kad priprema završi."
+                    : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
+                            + " pripremu prije smještaja servisa."));
+        }
         if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"

@@ -91,6 +91,22 @@ class NodeAttentionTest {
     }
 
     @Test
+    void nodeWithWgIpButNoPeerKeyIsAttention() {
+        f.commit(Map.of("nodes/n3.yml", "name: n3\naddress: 203.0.113.4\nhostKey: SHA256:c\nwgIp: 10.10.0.4\n"));
+
+        Map<String, List<NodeAttention.Issue>> all = attention.all();
+
+        NodeAttention.Issue i = all.get("n3").stream().filter(x -> x.kind().equals("wg-peer-missing")).findFirst()
+                .orElseThrow(() -> new AssertionError(all.get("n3").toString()));
+        assertEquals("error", i.severity());
+        assertTrue(i.message().contains("wireguard/peers/n3.pub"), i.message());
+        // nodeovi s ključem i edge nemaju tu stavku
+        for (String n : List.of("edge", "n1", "n2")) {
+            assertTrue(all.get(n).stream().noneMatch(x -> x.kind().equals("wg-peer-missing")), n);
+        }
+    }
+
+    @Test
     void unreachableEdgeReportedNotThrown() {
         f.unreachable.add("edge");
         List<NodeAttention.Issue> n1 = attention.issues("n1");

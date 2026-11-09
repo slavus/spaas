@@ -607,6 +607,25 @@ class ChangeServiceTest {
     }
 
     @Test
+    void nodeInProvisioningRejectsManagedDeploy() throws Exception {
+        addN2("10.10.0.2");
+        for (String yml : List.of("provisioning: running\n", "provisioning: failed\nprovisioningStep: docker\n")) {
+            remoteCommit(Map.of("nodes/n2.yml", "name: n2\naddress: 127.0.0.2\nhostKey: SHA256:y\n"
+                    + "wgIp: 10.10.0.2\n" + yml));
+            store.fetchAndFastForward();
+            String head = store.head();
+
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+            assertEquals(List.of("NODE_PROVISIONING"), e.violations().stream().map(Violation::code).toList(), yml);
+            assertTrue(e.violations().get(0).message().contains("n2"), e.violations().get(0).message());
+            assertEquals(head, store.head());
+            assertTrue(n2.events().isEmpty());
+        }
+    }
+
+    @Test
     void serviceWithoutDomainOnNodeWithoutWgIsAllowedAndLeavesEdgeNetwork() throws Exception {
         addN2(null);
 

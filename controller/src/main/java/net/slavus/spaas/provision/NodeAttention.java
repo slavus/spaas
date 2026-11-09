@@ -27,6 +27,8 @@ import net.slavus.spaas.wg.WireguardService;
  *       ({@link StaleScript})</li>
  *   <li>{@code profile-drift}, {@code profile-check-failed} i {@code script-pending} (info): zadnja provjera profila
  *       ({@link ProfileDriftService})</li>
+ *   <li>{@code wg-peer-missing} (error): node ima {@code wgIp}, ali nema javni ključ u gitu, pa ga sinkronizacija
+ *       edgea preskače (samo kad edge ima WireGuard)</li>
  *   <li>{@code wg-handshake}: zadnji WireGuard handshake s edgeom stariji od 3 min, ili ga nema (samo node s javnim
  *       ključem u gitu, ne edge)</li>
  *   <li>{@code security-updates} i {@code reboot-required}: iz {@link OsUpdateHints} (ažuriranja OS-a, Task 9)</li>
@@ -56,7 +58,8 @@ public class NodeAttention implements NodeRemoved {
     /**
      * Javni WG ključevi nodeova (bez edgea) i razlozi zastarjelih skripti ({@link StaleScript}) iz jedne snimke repoa.
      */
-    private record Peers(List<String> nodes, Map<String, String> keys, Map<String, String> staleScripts) {}
+    private record Peers(List<String> nodes, Map<String, String> keys, Map<String, String> staleScripts,
+            List<String> noPeerKey) {}
 
     private final GitStore git;
     private final ProfileDriftService drift;
@@ -109,6 +112,11 @@ public class NodeAttention implements NodeRemoved {
         List<Issue> out = new ArrayList<>();
         String stale = peers.staleScripts().get(node);
         if (stale != null) out.add(new Issue("script-stale", "error", stale));
+        if (peers.noPeerKey().contains(node)) {
+            out.add(new Issue("wg-peer-missing", "error", "node ima wgIp, ali u gitu nema javnog WireGuard ključa ("
+                    + RepoPaths.wgPeer(node) + "), pa nije peer na edgeu i promet prema njemu ne radi; ponovi korak "
+                    + "WireGuard pripreme noda"));
+        }
         out.addAll(drift.attention(node));
         handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {
@@ -134,15 +142,19 @@ public class NodeAttention implements NodeRemoved {
             String edge = state.cluster().edgeNode();
             Map<String, String> keys = new LinkedHashMap<>();
             Map<String, String> stale = new LinkedHashMap<>();
+            List<String> noPeerKey = new ArrayList<>();
             java.util.Set<String> revoked = ClusterKeys.revoked(git);
+            boolean edgeWg = git.read(RepoPaths.wgPeer(edge)).isPresent();
             for (String n : state.nodes().keySet()) {
                 StaleScript.problem(state.nodes().get(n), git.read(RepoPaths.bootstrapScript(n)).orElse(null), revoked)
                         .ifPresent(p -> stale.put(n, p));
                 if (n.equals(edge)) continue;
-                git.read(RepoPaths.wgPeer(n)).ifPresent(b -> keys.put(n, new String(b, StandardCharsets.UTF_8)
-                        .strip()));
+                var pub = git.read(RepoPaths.wgPeer(n));
+                pub.ifPresent(b -> keys.put(n, new String(b, StandardCharsets.UTF_8).strip()));
+                // sinkronizacija edgea takav node preskače (bez ključa peer bi pokvario wg0.conf)
+                if (pub.isEmpty() && edgeWg && state.nodes().get(n).wgIp() != null) noPeerKey.add(n);
             }
-            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale);
+            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale, List.copyOf(noPeerKey));
         });
     }
 
