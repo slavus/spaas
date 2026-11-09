@@ -422,20 +422,43 @@ class BackupInstallerTest {
         fetches.set(0);
         w.sync();
 
+        // lozinka se generira nakon otpuštanja RepoLocka (vlastiti dohvat i commit), pa se instalira i .pass
         assertNull(w.lastError());
-        assertEquals(1, fetches.get(), "samo vlastiti dohvat watchera");
         assertTrue(lastWrite("/etc/spaas/backup/gama.sh").isPresent());
-        assertTrue(lastWrite("/etc/spaas/restic/gama.pass").isEmpty());
-        assertTrue(installer.errors().get("gama").contains("nedostaje restic lozinka"), installer.errors().toString());
-        assertTrue(store.read(RepoPaths.resticPassword("gama")).isEmpty(), "watcher ne commita lozinku");
+        byte[] cipher = store.read(RepoPaths.resticPassword("gama")).orElseThrow();
+        assertEquals(text(crypto.decrypt(cipher, age.identity())),
+                text(lastWrite("/etc/spaas/restic/gama.pass").orElseThrow().content()));
+        assertTrue(store.log(5, "secrets/restic").stream().anyMatch(c -> c.message().contains("gama: restic lozinka")));
+        assertFalse(installer.errors().containsKey("gama"), installer.errors().toString());
         assertEquals(List.of(), violations, "rad na nodeu nakon otpuštanja RepoLocka");
 
-        // instalacija noda (izvan tokova primjene) generira lozinku i briše grešku
-        installer.installNode("edge");
-        assertTrue(store.read(RepoPaths.resticPassword("gama")).isPresent());
-        assertTrue(lastWrite("/etc/spaas/restic/gama.pass").isPresent());
-        assertFalse(installer.errors().containsKey("gama"), installer.errors().toString());
-        assertEquals(List.of(), violations);
+        // sama instalacija servisa nikad ne dohvaća s remotea
+        fetches.set(0);
+        installer.installService("gama");
+        assertEquals(0, fetches.get());
+    }
+
+    @Test
+    void guiSaveOfServiceWithoutPasswordGeneratesIt() throws Exception {
+        remoteCommit(Map.of("services/gama/compose.yml", utf8(compose("gama")),
+                "services/gama/app.yml", spec("gama", null), "services/gama/.env.age", envAge));
+        store.fetchAndFastForward();
+        ApplyState applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        ChangeService changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
+                new CaddyApplier(), applyState, installer());
+
+        changes.save(new ChangeRequest("gama", utf8(compose("gama").replace("nginx:1", "nginx:2")),
+                new ServiceSpec("gama", "edge", null, null, null, null, null, null), null, "gama: gui", true,
+                store.head(), "ana"));
+
+        byte[] cipher = store.read(RepoPaths.resticPassword("gama")).orElseThrow();
+        assertEquals(text(crypto.decrypt(cipher, age.identity())),
+                text(lastWrite("/etc/spaas/restic/gama.pass").orElseThrow().content()));
     }
 
     @Test

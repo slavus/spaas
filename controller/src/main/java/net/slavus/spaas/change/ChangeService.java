@@ -87,8 +87,9 @@ public class ChangeService {
     public ChangeResult save(ChangeRequest r) {
         ChangeResult result = RepoLock.run(() -> doSave(r));
         if (result.applied() && backupInstaller != null) {
-            // nakon otpuštanja RepoLocka: skripta i raspored prate spremljeni app.yml; greška ne ruši spremanje
-            backupInstaller.installService(r.service());
+            // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
+            // greška ne ruši spremanje
+            backupInstaller.installAfterApply(r.service());
         }
         return result;
     }

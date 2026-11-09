@@ -117,9 +117,9 @@ public class RepoWatcher {
             }
         });
         if (backupInstaller != null) {
-            // nakon otpuštanja RepoLocka: skripta i raspored prate primijenjeni app.yml; greška ne ruši primjenu
-            // (bilježi je instalater)
-            applied.forEach(backupInstaller::installService);
+            // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
+            // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
+            applied.forEach(backupInstaller::installAfterApply);
         }
     }
 

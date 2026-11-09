@@ -138,6 +138,26 @@ public class BackupInstaller {
     }
 
     /**
+     * Nakon uspješne primjene servisa (spremanje, watcher), izvan RepoLocka: servisu bez restic lozinke (novi iz git
+     * pusha ili iz vremena prije backupa) najprije je generira ({@link BackupSecrets#ensurePassword}: vlastiti
+     * dohvat i commit), pa {@link #installService}. Unutar RepoLocka lozinku ne generira (to bi pomaknulo radnu kopiju
+     * usred tuđeg toka). Nikad ne baca.
+     */
+    public void installAfterApply(String svc) {
+        if (!RepoLock.heldByCurrentThread()) {
+            try {
+                if (RepoLock.run(() -> git.read(RepoPaths.resticPassword(svc)).isEmpty())) {
+                    secrets.ensurePassword(svc);
+                }
+            } catch (RuntimeException e) {
+                // installService zabilježi da lozinka nedostaje
+                LOG.warnf("Generiranje restic lozinke za %s nije uspjelo: %s", svc, message(e));
+            }
+        }
+        installService(svc);
+    }
+
+    /**
      * {@code spaas-node}, {@code node.env} i svi usklađeni servisi noda. Servisima bez restic lozinke generira je
      * (commit), ali samo kad pozivatelj ne drži RepoLock (nije usred drugog toka nad radnom kopijom). Nikad ne baca.
      */
