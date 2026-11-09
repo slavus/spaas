@@ -158,7 +158,10 @@ class ServiceResourceTest {
                 name: preuzet
                 node: edge
                 adoption: {state: unmanaged, sourceDir: /apps/preuzet, project: preuzet, composeFiles: [compose.yml]}
-                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "services/preuzet/source/compose.yml",
+                "services:\n  web:\n    image: nginx\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                java.util.Set.of(), "preuzet", "test");
         git.push();
 
         assertTrue(ClusterState.load(git).services().containsKey("preuzet"));
@@ -167,7 +170,8 @@ class ServiceResourceTest {
                 .body("find { it.name == 'preuzet' }.containers", empty());
         api().get("/api/services/preuzet").then().statusCode(200)
                 .body("spec.adoption.state", equalTo("unmanaged"))
-                .body("compose", equalTo(""));
+                .body("compose", equalTo(""))
+                .body("sources.'compose.yml'", equalTo("services:\n  web:\n    image: nginx\n"));
     }
 
     @Test

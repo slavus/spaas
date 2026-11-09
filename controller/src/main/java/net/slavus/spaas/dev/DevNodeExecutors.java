@@ -22,6 +22,7 @@ import org.jboss.logging.Logger;
 /**
  * Samo za {@code quarkus:dev}: umjesto SSH-a bilježi naredbe u log i vraća uspjeh. Datoteke se pamte u memoriji
  * po nodeu, pa {@code sha256sum} (drift) i {@code docker compose ps} (čekanje kontejnera) daju dosljedne odgovore.
+ * Naredbe otkrivanja i preuzimanja odgovara {@link DevFakeNode}.
  */
 @Alternative
 @Priority(1)
@@ -35,7 +36,7 @@ public class DevNodeExecutors implements NodeExecutors {
 
     @Override
     public NodeExecutor forNode(String node) {
-        return new DevExecutor(node, files.computeIfAbsent(node, n -> new ConcurrentHashMap<>()));
+        return new DevExecutor(node, files.computeIfAbsent(node, n -> DevFakeNode.seed(new ConcurrentHashMap<>())));
     }
 
     @Override
@@ -60,7 +61,7 @@ public class DevNodeExecutors implements NodeExecutors {
             if (command.startsWith("docker compose ") && command.endsWith(" ps --format json")) {
                 return new ExecResult(0, ps(args), "");
             }
-            return new ExecResult(0, "", "");
+            return DevFakeNode.respond(command, files).orElseGet(() -> new ExecResult(0, "", ""));
         }
 
         @Override

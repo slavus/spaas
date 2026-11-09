@@ -131,8 +131,17 @@ public class ServiceResource {
                 .entries().stream()
                 .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret()))
                 .toList();
+        Map<String, String> sources = new java.util.LinkedHashMap<>();
+        if (spec.adoption() != null && spec.adoption().composeFiles() != null) {
+            for (String f : spec.adoption().composeFiles()) {
+                byte[] b = state.adoptedFile(name, f);
+                if (b != null) {
+                    sources.put(f, new String(b, StandardCharsets.UTF_8));
+                }
+            }
+        }
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
-                git.head());
+                git.head(), sources);
     }
 
     @PUT

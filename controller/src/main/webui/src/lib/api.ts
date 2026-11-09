@@ -33,6 +33,130 @@ export interface ServiceSpec {
 	hostPort?: number | null;
 	backup?: unknown;
 	admins?: string[] | null;
+	adoption?: Adoption | null;
+}
+
+/** Bez `adoption` servis je `managed`. */
+export interface Adoption {
+	state: 'unmanaged' | 'converting' | 'managed';
+	sourceDir: string;
+	project: string;
+	composeFiles: string[];
+	originalPorts: string[];
+}
+
+export interface NodeSummary {
+	name: string;
+	address: string;
+	edge: boolean;
+	basePath: string | null;
+	services: string[];
+}
+
+export interface AddNodeRequest {
+	name: string;
+	address: string;
+	port: number;
+	user: string;
+	hostKey: string;
+	basePath: string;
+}
+
+export interface Risk {
+	level: 'info' | 'warn' | 'danger';
+	message: string;
+}
+
+export interface NodeContainer {
+	id: string;
+	name: string;
+	service: string | null;
+	image: string;
+	state: string;
+	ports: string[];
+	mounts: string[];
+	networks: string[];
+}
+
+export interface ComposeProject {
+	name: string;
+	workingDir: string | null;
+	configFiles: string[];
+	containers: NodeContainer[];
+}
+
+export interface Proxy {
+	container: string;
+	project: string | null;
+	image: string;
+	configHostPath: string | null;
+	networks: string[];
+}
+
+export interface DiscoveryReport {
+	os: string;
+	dockerVersion: string;
+	projects: ComposeProject[];
+	standalone: NodeContainer[];
+	volumes: string[];
+	proxies: Proxy[];
+	sshd: Record<string, string>;
+	authorizedKeys: number;
+	/** -1 kad se nije moglo pročitati */
+	diskFreeBytes: number;
+	firewall: string;
+	risks: Risk[];
+	warnings: string[];
+}
+
+export interface AdoptImportResult {
+	commit: string;
+	notes: string[];
+}
+
+export interface CaddyPlan {
+	domains: string[];
+	networks: string[];
+	warnings: string[];
+}
+
+export interface ConvertRequest {
+	service: string;
+	domain: string | null;
+	exposeContainer: string | null;
+	exposePort: number | null;
+}
+
+export interface ConversionPlan {
+	service: string;
+	compose: string;
+	volumeMoves: string[];
+	originalPorts: string[];
+	domain: string | null;
+	notes: string[];
+}
+
+export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
+
+export interface JobStepView {
+	name: string;
+	status: string;
+	detail: string | null;
+}
+
+export interface JobSnapshot {
+	id: string;
+	title: string;
+	status: JobStatus;
+	steps: JobStepView[];
+	log: string;
+	startedAt: string;
+	finishedAt: string | null;
+}
+
+export interface ActionResult {
+	ok: boolean;
+	output: string;
 }
 
 /** Za tajne je `value` u odgovoru uvijek null; u zahtjevu null znači "zadrži staru vrijednost". */
@@ -47,6 +171,8 @@ export interface ServiceDetail {
 	compose: string;
 	env: EnvEntry[];
 	head: string;
+	/** izvorne compose datoteke preuzetog servisa (ime → sadržaj); prazno za ostale */
+	sources?: Record<string, string>;
 }
 
 export interface SaveRequest {
@@ -199,5 +325,23 @@ export const api = {
 	acceptDrift: (service: string) => request<{ commit: string }>('POST', `/api/drift/${enc(service)}/accept`),
 	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
 	importCompose: (name: string, compose: string) =>
-		request<ImportResponse>('POST', '/api/import', { name, compose })
+		request<ImportResponse>('POST', '/api/import', { name, compose }),
+	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
+	probeNode: (address: string, port: number) =>
+		request<{ fingerprint: string }>('POST', '/api/nodes/probe', { address, port }),
+	addNode: (req: AddNodeRequest) => request<{ commit: string }>('POST', '/api/nodes', req),
+	discovery: (node: string) => request<DiscoveryReport>('GET', `/api/nodes/${enc(node)}/discovery`),
+	adoptImport: (node: string, project: string, service: string) =>
+		request<AdoptImportResult>('POST', '/api/adopt/import', { node, project, service }),
+	caddyPlan: (node: string) => request<CaddyPlan>('POST', '/api/adopt/caddy/plan', { node }),
+	caddyTakeover: (node: string) => request<{ jobId: string }>('POST', '/api/adopt/caddy/takeover', { node }),
+	convertPlan: (req: ConvertRequest) => request<ConversionPlan>('POST', '/api/adopt/convert/plan', req),
+	convert: (req: ConvertRequest) => request<{ jobId: string }>('POST', '/api/adopt/convert', req),
+	convertAbort: (service: string) =>
+		request<{ jobId: string }>('POST', '/api/adopt/convert/abort', { service }),
+	job: (id: string) => request<JobSnapshot>('GET', `/api/jobs/${enc(id)}`),
+	action: (service: string, action: 'restart' | 'stop' | 'start') =>
+		request<ActionResult>('POST', `/api/services/${enc(service)}/actions/${action}`),
+	logs: (service: string, tail: number) =>
+		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`)
 };

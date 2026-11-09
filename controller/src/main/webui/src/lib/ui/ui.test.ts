@@ -4,6 +4,7 @@ import { createRawSnippet } from 'svelte';
 import Meter from './Meter.svelte';
 import Slider from './Slider.svelte';
 import Panel from './Panel.svelte';
+import JobSteps from './JobSteps.svelte';
 import { t } from '../i18n/t';
 
 describe('ui', () => {
@@ -39,6 +40,24 @@ describe('ui', () => {
 		expect(legend).toHaveTextContent('servisi');
 		expect(legend).toHaveTextContent('3 servisa');
 		expect(screen.getByText('sadržaj')).toBeInTheDocument();
+	});
+
+	it('JobSteps prikazuje stanja koraka', () => {
+		const steps = [
+			{ name: 'sigurnosna kopija', status: 'ok', detail: '12 MB' },
+			{ name: 'zaustavljanje', status: 'failed', detail: 'izlazni kod 1' },
+			{ name: 'pokretanje', status: 'running', detail: null },
+			{ name: 'caddy', status: 'pending', detail: null }
+		];
+		const { container } = render(JobSteps, { steps });
+		const items = [...container.querySelectorAll('li')];
+		expect(items.map((li) => li.querySelector('.mk')?.textContent)).toEqual(['[x]', '[!]', '[>]', '[ ]']);
+		expect(items[0]).toHaveClass('ok');
+		expect(items[1]).toHaveClass('bad');
+		expect(items[2]).toHaveClass('now');
+		expect(items[0]).toHaveTextContent('sigurnosna kopija');
+		expect(items[0]).toHaveTextContent('12 MB');
+		expect(items[1]).toHaveTextContent('izlazni kod 1');
 	});
 
 	it('t vraća hrvatski tekst i ključ kad prijevoda nema', () => {

@@ -255,6 +255,7 @@ tr.click:hover td {
 
 input[type='text'],
 input[type='password'],
+input[type='number'],
 select,
 textarea {
 	font: inherit;

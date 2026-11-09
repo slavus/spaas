@@ -16,6 +16,7 @@
 	const nav = [
 		{ href: '/', label: 'nav.pregled', match: (p: string) => p === '/' },
 		{ href: '/services', label: 'nav.servisi', match: (p: string) => p.startsWith('/services') },
+		{ href: '/nodes', label: 'nav.nodeovi', match: (p: string) => p.startsWith('/nodes') },
 		{ href: '/history', label: 'nav.povijest', match: (p: string) => p.startsWith('/history') }
 	];
 

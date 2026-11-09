@@ -1,18 +1,24 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import {
 		api,
 		ApiError,
 		ConflictError,
+		describe,
+		type ActionResult,
 		type EnvEntry,
 		type SaveResponse,
 		type ServiceDetail,
 		type ServiceSummary
 	} from '#lib/api.ts';
+	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
+	import ConvertWizard from '#lib/ConvertWizard.svelte';
+	import ServiceLogs from '#lib/ServiceLogs.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
-	import { refreshStatus } from '#lib/session.svelte.ts';
+	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -42,6 +48,22 @@
 	/** nakon 409: učitavanje nove verzije zamjenjuje nacrt, pa se prvo traži potvrda */
 	let confirmReload = $state(false);
 
+	/** preuzet servis koji još nije usklađen: compose i .env nisu u spaasu nego u izvornom direktoriju */
+	const adoption = $derived(
+		detail?.spec.adoption && detail.spec.adoption.state !== 'managed' ? detail.spec.adoption : null
+	);
+
+	let actionBusy = $state(false);
+	let actionLabel = $state('');
+	let actionResult = $state<ActionResult | null>(null);
+	let actionError = $state<string | null>(null);
+	let confirmStop = $state(false);
+	let wizard = $state(false);
+	/** posao usklađivanja koji još radi (poznat samo ako je pokrenut iz ove kartice preglednika) */
+	let convertJob = $state<string | null>(null);
+	let confirmAbort = $state(false);
+	let abortError = $state<string | null>(null);
+
 	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
 	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
 
@@ -63,6 +85,7 @@
 			detail = d;
 			summary = all.find((s) => s.name === n) ?? null;
 			drafts = initialDrafts(d);
+			convertJob = d.spec.adoption?.state === 'converting' ? await runningJob(n) : null;
 		} catch (e) {
 			detail = null;
 			loadError =
@@ -98,6 +121,42 @@
 		}
 	}
 
+	async function runningJob(n: string): Promise<string | null> {
+		const id = rememberedJob(n);
+		if (!id) return null;
+		try {
+			return (await api.job(id)).status === 'running' ? id : null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function runAction(action: 'restart' | 'stop' | 'start', label: string) {
+		actionBusy = true;
+		actionLabel = label;
+		actionResult = null;
+		actionError = null;
+		try {
+			actionResult = await api.action(name, action);
+		} catch (e) {
+			actionError = describe(e);
+		} finally {
+			actionBusy = false;
+		}
+	}
+
+	async function abortConversion() {
+		confirmAbort = false;
+		abortError = null;
+		try {
+			const r = await api.convertAbort(name);
+			rememberJob(name, r.jobId);
+			await goto(`/jobs/${r.jobId}`);
+		} catch (e) {
+			abortError = describe(e);
+		}
+	}
+
 	async function reloadAfterConflict() {
 		result = null;
 		saveError = null;
@@ -113,11 +172,19 @@
 		drafts.envRows.splice(i, 1);
 	}
 
-	const tabs = [
-		{ id: 'pregled', label: t('servis.karticaPregled') },
-		{ id: 'compose', label: t('servis.karticaCompose') },
-		{ id: 'env', label: t('servis.karticaEnv') }
-	];
+	const tabs = $derived(
+		adoption
+			? [
+					{ id: 'pregled', label: t('servis.karticaPregled') },
+					{ id: 'izvorne', label: t('preuzet.karticaIzvorne') },
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
+				]
+			: [
+					{ id: 'pregled', label: t('servis.karticaPregled') },
+					{ id: 'compose', label: t('servis.karticaCompose') },
+					{ id: 'env', label: t('servis.karticaEnv') }
+				]
+	);
 </script>
 
 {#snippet feedback()}
@@ -133,6 +200,8 @@
 		<h1>
 			{#if summary}<Led state={led[summary.state]} />{/if}
 			{name}
+			{#if adoption?.state === 'unmanaged'}<Chip variant="drift">{t('preuzet.nijeUskladen')}</Chip>{/if}
+			{#if adoption?.state === 'converting'}<Chip variant="primary">{t('preuzet.uTijeku')}</Chip>{/if}
 		</h1>
 	</div>
 	{#if detail}
@@ -147,7 +216,91 @@
 	<div class="note bad" role="alert">{loadError}</div>
 {:else if detail}
 	<Tabs {tabs} bind:active={tab}>
-		{#if tab === 'pregled'}
+		{#if adoption}
+			{#if tab === 'pregled'}
+				<div class="g2">
+					<dl class="dl2">
+						<dt>{t('servis.node')}</dt>
+						<dd>{detail.spec.node}</dd>
+						<dt>{t('preuzet.izvorniDir')}</dt>
+						<dd><code>{adoption.sourceDir}</code></dd>
+						<dt>{t('preuzet.projekt')}</dt>
+						<dd>{adoption.project}</dd>
+						<dt>{t('preuzet.datoteke')}</dt>
+						<dd>{adoption.composeFiles.join(', ')}</dd>
+						{#if detail.spec.domain}
+							<dt>{t('servis.domena')}</dt>
+							<dd>{detail.spec.domain}</dd>
+						{/if}
+						<dt>{t('servis.commit')}</dt>
+						<dd><code>{short(detail.head)}</code></dd>
+					</dl>
+					<div class="side">
+						<p class="mu desc">{t('preuzet.opis')}</p>
+						<div class="btns">
+							<Btn disabled={actionBusy} onclick={() => runAction('restart', t('preuzet.restart'))}
+								>{t('preuzet.restart')}</Btn
+							>
+							<Btn variant="danger" disabled={actionBusy} onclick={() => (confirmStop = true)}
+								>{t('preuzet.zaustavi')}</Btn
+							>
+							<Btn disabled={actionBusy} onclick={() => runAction('start', t('preuzet.pokreni'))}
+								>{t('preuzet.pokreni')}</Btn
+							>
+							{#if adoption.state === 'unmanaged'}
+								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
+							{/if}
+						</div>
+						{#if actionBusy}
+							<p class="mu">{t('preuzet.radim')}</p>
+						{:else if actionError}
+							<div class="note bad" role="alert">{actionError}</div>
+						{:else if actionResult?.ok}
+							<div class="note info" role="status">{t('preuzet.akcijaOk', { akcija: actionLabel })}</div>
+						{:else if actionResult}
+							<div class="note bad" role="alert">
+								<b>{t('preuzet.akcijaPala', { akcija: actionLabel })}</b>
+								<pre>{actionResult.output}</pre>
+							</div>
+						{/if}
+						{#if adoption.state === 'converting'}
+							{#if convertJob}
+								<div class="btns"><Btn variant="dark" href="/jobs/{convertJob}">{t('preuzet.pratiPosao')}</Btn></div>
+							{:else}
+								<div class="note">
+									{t('preuzet.vratiOpis')}
+									<div class="btns abort">
+										<Btn variant="danger" onclick={() => (confirmAbort = true)}>{t('preuzet.vrati')}</Btn>
+									</div>
+								</div>
+								{#if abortError}<div class="note bad" role="alert">{abortError}</div>{/if}
+							{/if}
+						{/if}
+					</div>
+				</div>
+				{#if wizard && adoption.state === 'unmanaged'}
+					<div class="wizard">
+						<ConvertWizard
+							service={name}
+							baseDomain={session.status?.baseDomain ?? ''}
+							sources={detail.sources ?? {}}
+							oncancel={() => (wizard = false)}
+						/>
+					</div>
+				{/if}
+			{:else if tab === 'izvorne'}
+				<p class="mu desc">{t('preuzet.izvorneOpis')}</p>
+				<div class="stack">
+					{#each Object.entries(detail.sources ?? {}) as [file, text] (file)}
+						<Code title="{adoption.sourceDir}/{file}" meta={t('preuzet.samoCitanje')} {text} />
+					{:else}
+						<p class="empty">{t('preuzet.bezIzvornih')}</p>
+					{/each}
+				</div>
+			{:else}
+				<ServiceLogs service={name} />
+			{/if}
+		{:else if tab === 'pregled'}
 			<div class="g2">
 				<dl class="dl2">
 					<dt>{t('servis.node')}</dt>
@@ -269,6 +422,25 @@
 {/if}
 
 <Confirm
+	open={confirmStop}
+	message={t('preuzet.zaustaviPotvrda', { ime: name })}
+	confirmLabel={t('preuzet.zaustaviDa')}
+	onconfirm={() => {
+		confirmStop = false;
+		runAction('stop', t('preuzet.zaustavi'));
+	}}
+	oncancel={() => (confirmStop = false)}
+/>
+
+<Confirm
+	open={confirmAbort}
+	message={t('preuzet.vratiPotvrda', { ime: name })}
+	confirmLabel={t('preuzet.vratiDa')}
+	onconfirm={abortConversion}
+	oncancel={() => (confirmAbort = false)}
+/>
+
+<Confirm
 	open={confirmReload}
 	message={t('servis.ucitajNovoPotvrda')}
 	confirmLabel={t('servis.ucitajNovoDa')}
@@ -298,6 +470,20 @@
 
 	.dl2 dt {
 		color: var(--mu);
+	}
+
+	h1 :global(.chip) {
+		font: 500 12px var(--mono);
+		vertical-align: 8px;
+		margin-left: 8px;
+	}
+
+	.abort {
+		margin-top: 10px;
+	}
+
+	.wizard {
+		margin-top: 24px;
 	}
 
 	h3.s {

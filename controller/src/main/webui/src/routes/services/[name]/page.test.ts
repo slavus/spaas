@@ -61,3 +61,48 @@ describe('servis nakon 409', () => {
 		await waitFor(() => expect(detailLoads(calls)).toHaveLength(2));
 	});
 });
+
+describe('preuzet servis u usklađivanju', () => {
+	it('bez posla nudi vraćanje tek nakon potvrde', async () => {
+		const calls: Call[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init: RequestInit) => {
+				const method = init?.method ?? 'GET';
+				calls.push({ method, url });
+				let body: unknown = {};
+				if (url === '/api/services/demo') {
+					body = {
+						...DETAIL,
+						spec: {
+							name: 'demo',
+							node: 'edge',
+							adoption: {
+								state: 'converting',
+								sourceDir: '/opt/demo',
+								project: 'demo_src',
+								composeFiles: ['compose.yml'],
+								originalPorts: []
+							}
+						},
+						sources: { 'compose.yml': 'services: {}\n' }
+					};
+				} else if (url === '/api/services') body = [];
+				else if (url === '/api/adopt/convert/abort') body = { jobId: 'j9' };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		render(Page);
+		expect(await screen.findByText(t('preuzet.uTijeku'))).toBeInTheDocument();
+		expect(screen.getByRole('tab', { name: t('preuzet.karticaIzvorne') })).toBeInTheDocument();
+		expect(screen.queryByRole('tab', { name: t('servis.karticaCompose') })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.vrati') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('preuzet.vratiPotvrda', { ime: 'demo' }));
+		expect(calls.some((c) => c.url === '/api/adopt/convert/abort')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.vratiDa') }));
+		await waitFor(() =>
+			expect(calls.some((c) => c.method === 'POST' && c.url === '/api/adopt/convert/abort')).toBe(true)
+		);
+	});
+});
