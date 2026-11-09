@@ -1110,5 +1110,26 @@
 		"porukaRuta": "Promjena domene ili izloženog kontejnera mijenja Caddy rutu servisa {ime}: stara ruta nestaje čim se promjena primijeni. Nastaviti?",
 		"porukaRutaDa": "Spremi i promijeni rutu",
 		"neuskladen": "Postavke i brisanje dostupni su tek kad se preuzeti servis uskladi."
+	},
+	"servisBrisanje": {
+		"legenda": "brisanje",
+		"opis": "Briše kontejnere, Caddy rutu i mapu u gitu. Prije toga radi završni backup koji se čuva 30 dana.",
+		"obrisi": "Obriši servis",
+		"naslov": "Obriši {ime}",
+		"korakBackup": "Završni backup (full-stop), čuva se 30 dana lokalno i, ako je cilj postavljen, offsite. Ako ne uspije, ništa se ne briše.",
+		"korakDown": "docker compose down bez -v: imenovani volumeni ostaju.",
+		"korakGit": "Jedan commit bez services/{ime}/ i bez Caddy rute, pa Caddy reload.",
+		"korakPodaci": "_data se ne briše nego premješta u /backups/{ime}/final-<snimka>-data/.",
+		"upisi": "Upiši",
+		"zaPotvrdu": "za potvrdu.",
+		"potvrdaPolje": "Ime servisa za potvrdu brisanja",
+		"potvrdi": "Obriši",
+		"pokrecem": "Pokrećem…"
+	},
+	"servisOtpustanje": {
+		"opis": "Otpuštanje miče servis iz gita i spaasa. Izvorni projekt na nodeu se ne dira i radi dalje.",
+		"otpusti": "Otpusti",
+		"poruka": "Servis {ime} izlazi iz gita (services/{ime}/ s kopijama izvornih datoteka). Izvorni compose projekt {projekt} na nodeu radi dalje netaknut. Nastaviti?",
+		"potvrdi": "Otpusti servis"
 	}
 }

@@ -225,17 +225,36 @@ class ResticMaintenanceTest {
         Map<String, Boolean> result = maintenance.run(Kind.PRUNE, null);
 
         assertEquals(Map.of("alfa", true, "beta", true), result);
-        // snimke istog servisa imaju različite putanje (/backups/<svc>/<ts>), pa se grupiraju po oznaci
-        assertTrue(commandFor("alfa").endsWith(
-                " forget --group-by tags --keep-daily 10 --keep-weekly 5 --keep-monthly 12 --prune"),
+        // repozitorij je po servisu, a snimke imaju različite putanje (/backups/<svc>/<ts>) i oznake: jedna grupa
+        assertTrue(commandFor("alfa").contains(
+                " forget --group-by '' --keep-daily 10 --keep-weekly 5 --keep-monthly 12 --keep-tag "),
                 commandFor("alfa"));
+        assertTrue(commandFor("alfa").endsWith(" --prune"), commandFor("alfa"));
         // bez pravila u app.yml vrijede zadana pravila cilja
-        assertTrue(commandFor("beta").endsWith(
-                " forget --group-by tags --keep-daily 9 --keep-weekly 3 --keep-monthly 2 --prune"),
+        assertTrue(commandFor("beta").contains(
+                " forget --group-by '' --keep-daily 9 --keep-weekly 3 --keep-monthly 2 --keep-tag "),
                 commandFor("beta"));
         assertTrue(worker.events().isEmpty());
         assertNoSecretsInCommands();
         assertTempDirRemovedLast();
+    }
+
+    /**
+     * Završna snimka obrisanog servisa ima oznaku {@code keep-until-<datum>} (najviše 30 dana unaprijed): forget je čuva
+     * dok oznaka vrijedi (danas uključivo), a nakon toga vrijede uobičajena pravila.
+     */
+    @Test
+    void finalSnapshotKeptByResticUntilKeepUntil() {
+        maintenance.run(Kind.PRUNE, null);
+
+        String c = commandFor("alfa"); // sada je 2026-11-15
+        List<String> tags = java.util.Arrays.stream(c.split(" --keep-tag ")).skip(1)
+                .map(s -> s.split(" ")[0]).toList();
+        assertEquals(31, tags.size(), c);
+        assertEquals("keep-until-20261115", tags.get(0), c);
+        assertEquals("keep-until-20261215", tags.get(30), c);
+        assertFalse(c.contains("keep-until-20261114"), c);
+        assertFalse(c.contains("keep-until-20261216"), c);
     }
 
     @Test

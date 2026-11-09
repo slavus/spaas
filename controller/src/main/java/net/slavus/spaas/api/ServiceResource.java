@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NotFoundException;
@@ -33,6 +34,7 @@ import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.ServiceRemoval;
 import net.slavus.spaas.change.ServiceSettings;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
@@ -61,6 +63,9 @@ public class ServiceResource {
 
     @Inject
     ServiceSettings settings;
+
+    @Inject
+    ServiceRemoval removal;
 
     @Inject
     DriftService drift;
@@ -196,6 +201,38 @@ public class ServiceResource {
         ChangeResult r = settings.save(name, req, author);
         applyStatus.record(name, r.applied());
         return SaveResponse.of(r);
+    }
+
+    /** Potvrda brisanja: točno ime servisa. */
+    public record DeleteRequest(String confirmName) {}
+
+    /**
+     * Brisanje usklađenog servisa kao posao ({@link ServiceRemoval}): završni backup (čuva se 30 dana), {@code down}
+     * bez {@code -v}, commit bez {@code services/<n>/} i rute, Caddy reload, {@code _data} premješten u
+     * {@code /backups/<n>/}. 200 {@code {jobId}}; 422 CONFIRM_MISMATCH ili SERVICE_UNMANAGED, 409 dok je servis ili
+     * node zauzet.
+     */
+    @DELETE
+    @jakarta.ws.rs.Path("/services/{name}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> delete(@PathParam("name") String name, DeleteRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", removal.delete(name, req == null ? null : req.confirmName(), author));
+    }
+
+    /**
+     * Otpuštanje preuzetog servisa koji nije usklađen: miče ga iz gita, izvorni projekt na nodeu radi dalje.
+     * 200 {@code {commit}}; 422 SERVICE_MANAGED ili SERVICE_CONVERTING.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/release")
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> release(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("commit", removal.release(name, author));
     }
 
     /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */

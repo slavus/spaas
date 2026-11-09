@@ -209,7 +209,8 @@ class BackupScriptTest {
         int dump = s.indexOf("pg_dump -Fc", fn);
         int manifest = s.indexOf("sha256sum", fn);
         int prune = s.indexOf("KEEP_LOCAL ))", fn);
-        int restic = s.indexOf("restic backup \"$SNAP\" --tag web --host \"$NODE\" --retry-lock 30m\n", fn);
+        int restic = s.indexOf("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag \"keep-until-$KEEP_UNTIL\"}"
+                + " --host \"$NODE\" --retry-lock 30m\n", fn);
         int fnEnd = s.indexOf("\n}\n", fn);
         assertTrue(fn > 0 && fn < dump && dump < manifest && manifest < prune && prune < restic && restic < fnEnd, s);
         int lock = s.indexOf("flock -n 9");
@@ -307,6 +308,66 @@ class BackupScriptTest {
     }
 
     /**
+     * Završna snimka (brisanje servisa, {@code SPAAS_KEEP_UNTIL}): oznaka {@link BackupScript#KEEP_UNTIL_FILE} je u
+     * snimci i u manifestu, restic dobiva oznaku {@code keep-until-<datum>}, a lokalna retencija ne broji ni ne briše
+     * snimku s oznakom koja još vrijedi. Snimka s isteklom oznakom ide pod uobičajenu retenciju.
+     */
+    @Test
+    void finalSnapshotSurvivesRetention() throws Exception {
+        assumeTools();
+        // KEEP_LOCAL = 2
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        Path svcDir = backups.resolve("web");
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z", "20200103T000000Z", "20200104T000000Z")) {
+            Files.createDirectories(svcDir.resolve(ts));
+            Files.writeString(svcDir.resolve(ts).resolve("manifest.json"), "{}");
+        }
+        Files.writeString(svcDir.resolve("20200101T000000Z/.keep-until"), "29991231\n"); // vrijedi
+        Files.writeString(svcDir.resolve("20200102T000000Z/.keep-until"), "20200201\n"); // istekla
+        // podaci obrisanog servisa (bez manifesta) nisu snimka
+        Files.createDirectories(svcDir.resolve("final-20200101T000000Z-data/files"));
+
+        int rc = run(script, Map.of("SPAAS_KEEP_UNTIL", "29991230"));
+
+        assertEquals(0, rc, Files.readString(tmp.resolve("out.log")));
+        List<String> names = snapshots().stream().map(p -> p.getFileName().toString()).toList();
+        assertEquals(5, names.size(), names.toString());
+        assertEquals(List.of("20200101T000000Z", "20200103T000000Z", "20200104T000000Z"), names.subList(0, 3));
+        assertEquals("final-20200101T000000Z-data", names.get(4));
+        Path snap = svcDir.resolve(names.get(3));
+        assertEquals("29991230\n", Files.readString(snap.resolve(".keep-until")));
+        JsonNode files = JSON.readTree(snap.resolve("manifest.json").toFile()).get("files");
+        assertEquals(sha256("29991230\n"), files.get(".keep-until").asText(), files.toString());
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("restic backup " + snap + " --tag web --tag keep-until-29991230 --host n1"), calls);
+        assertEquals("ok", last().get("status").asText());
+
+        // sljedeći redovni backup (bez oznake) i dalje čuva obje završne snimke; snimka je po sekundi
+        Thread.sleep(1100);
+        rc = run(script, Map.of());
+        assertEquals(0, rc, Files.readString(tmp.resolve("out.log")));
+        names = snapshots().stream().map(p -> p.getFileName().toString()).toList();
+        assertTrue(names.contains("20200101T000000Z") && names.contains(snap.getFileName().toString()), names.toString());
+        assertFalse(names.contains("20200103T000000Z"), names.toString());
+        assertFalse(Files.readString(log).lines().filter(l -> l.startsWith("restic backup"))
+                .reduce((a, b) -> b).orElseThrow().contains("keep-until"));
+    }
+
+    @Test
+    void invalidKeepUntilFailsBackup() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        int rc = run(script, Map.of("SPAAS_KEEP_UNTIL", "2026-12-09; rm -rf /"));
+
+        assertTrue(rc != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("SPAAS_KEEP_UNTIL"), last().toString());
+        assertFalse(Files.exists(backups.resolve("web")) && snapshots().stream()
+                .anyMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")), "nema snimke");
+    }
+
+    /**
      * SFTP cilj: svaki poziv restica (u skripti, vraćanju, stanju i održavanju) dobiva isti {@code sftp.command} s
      * ključem noda, pinanim known_hosts i strogom provjerom host ključa; port je 23 za Storage Box.
      */
@@ -339,7 +400,8 @@ class BackupScriptTest {
         assertTrue(RestoreSteps.prepareRestic(repo, "web", "/backups/web/x", "/backups/web/.restore-x")
                 .contains("restic" + option + " restore "));
         assertTrue(ResticMaintenance.command(ResticMaintenance.Kind.CHECK, "/dev/shm/d",
-                new ResticMaintenance.Svc("web", repo, new byte[0], null)).contains("restic" + option + " -r "));
+                new ResticMaintenance.Svc("web", repo, new byte[0], null), java.time.LocalDate.of(2026, 11, 9))
+                .contains("restic" + option + " -r "));
         assertTrue(BackupStatusService.snapshotsCommand(repo, "web").contains("restic" + option + " snapshots "));
         // ne-sftp cilj nema opciju
         assertEquals("", SftpTarget.resticOption("s3:https://s3.example.hr/b/spaas/web"));

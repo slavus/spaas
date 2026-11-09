@@ -13,6 +13,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +49,9 @@ import org.jboss.logging.Logger;
 
 /**
  * Održavanje restic repozitorija svakog usklađenog servisa s restic lozinkom: tjedno {@code restic check
- * --read-data-subset=5%}, mjesečno {@code restic forget ... --prune} po pravilima čuvanja.
+ * --read-data-subset=5%}, mjesečno {@code restic forget ... --prune} po pravilima čuvanja. Završna snimka obrisanog
+ * servisa (oznaka {@code keep-until-<datum>}, {@link BackupScript#KEEP_UNTIL_FILE}) ostaje do tog datuma; repozitorij
+ * servisa kojeg više nema u gitu se ne održava (ni ne briše).
  *
  * <p>Izvodi se s kontrolera na edge nodeu ({@code cluster.yml: edgeNode}) u jednokratnom kontejneru
  * {@link SpaasImages#NODE}. Administratorske vjerodajnice ({@code secrets/backup-admin.age}) i lozinka repozitorija
@@ -257,7 +262,7 @@ public class ResticMaintenance {
             byte[] password = crypto.decrypt(svc.passwordCipher(), identity.get());
             secrets.add(new String(password, StandardCharsets.UTF_8).strip());
             ex.write(dir + "/pass", password, "600");
-            ExecResult r = ex.exec(command(kind, dir, svc), TIMEOUT);
+            ExecResult r = ex.exec(command(kind, dir, svc, LocalDate.ofInstant(now.get(), ZoneOffset.UTC)), TIMEOUT);
             output = (r.stdout().strip() + "\n" + r.stderr().strip()).strip();
             if (!r.ok() && repositoryMissing(r.exitCode(), output) && !hasOffsiteSnapshot(svc.name())) {
                 // stara greška iste vrste ne smije ostati kao upozorenje
@@ -297,17 +302,31 @@ public class ResticMaintenance {
      * Naredba bez ijedne tajne: vjerodajnice iz {@code --env-file}, lozinka iz montirane datoteke; za SFTP ključ
      * edge noda i known_hosts montirani samo za čitanje i isti {@code sftp.command} kao na nodeovima.
      */
-    static String command(Kind kind, String dir, Svc svc) {
+    static String command(Kind kind, String dir, Svc svc, LocalDate today) {
         String restic = switch (kind) {
             case CHECK -> "check --read-data-subset=5%";
-            // snimke servisa imaju različite putanje (/backups/<svc>/<ts>), pa se grupiraju po oznaci servisa
-            case PRUNE -> "forget --group-by tags --keep-daily " + svc.keep().daily() + " --keep-weekly "
-                    + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + " --prune";
+            // repozitorij je po servisu, a snimke imaju različite putanje (/backups/<svc>/<ts>) i završna snimka
+            // dodatnu oznaku: jedna grupa (--group-by ''), da završna snimka nakon isteka ide pod ista pravila
+            case PRUNE -> "forget --group-by '' --keep-daily " + svc.keep().daily() + " --keep-weekly "
+                    + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + keepTags(today) + " --prune";
         };
         return "docker run --rm --pull never --env-file " + quote(dir + "/env") + " -v " + quote(dir + "/pass:/p:ro")
                 + " -e RESTIC_PASSWORD_FILE=/p" + RestoreSteps.sshMount(svc.repo()) + " " + SpaasImages.NODE
                 + " restic" + SftpTarget.resticOption(svc.repo()) + " -r " + quote(svc.repo())
                 + " --retry-lock " + RETRY_LOCK + " " + restic;
+    }
+
+    /**
+     * {@code --keep-tag keep-until-<datum>} za svaki datum od danas do danas + {@value BackupScript#FINAL_KEEP_DAYS}
+     * dana (UTC): završna snimka nosi datum najviše toliko unaprijed, pa ostaje dok njezin datum nije prošao.
+     */
+    static String keepTags(LocalDate today) {
+        StringBuilder sb = new StringBuilder();
+        for (int d = 0; d <= BackupScript.FINAL_KEEP_DAYS; d++) {
+            sb.append(" --keep-tag ").append(BackupScript.KEEP_TAG_PREFIX)
+                    .append(today.plusDays(d).format(DateTimeFormatter.BASIC_ISO_DATE));
+        }
+        return sb.toString();
     }
 
     /** {@code docker run --env-file} uzima vrijednost doslovno (bez navodnika), pa se ne koristi EnvFile.serialize. */

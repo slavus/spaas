@@ -297,6 +297,52 @@ class ServiceResourceTest {
     }
 
     @Test
+    void deleteNeedsExactNameAndRunsAsJob() throws Exception {
+        api().contentType(ContentType.JSON).body(body("del-app", "del.test.local", head()))
+                .put("/api/services/del-app").then().statusCode(200);
+        String before = head();
+
+        api().contentType(ContentType.JSON).body("{\"confirmName\":\"Del-app\"}").delete("/api/services/del-app")
+                .then().statusCode(422).body("violations.code", hasItem("CONFIRM_MISMATCH"));
+        api().contentType(ContentType.JSON).body("{}").delete("/api/services/del-app")
+                .then().statusCode(422).body("violations.code", hasItem("CONFIRM_MISMATCH"));
+        assertEquals(before, head());
+
+        // lažni node nema last.json, pa završni backup ne uspije i ništa se ne briše
+        String jobId = api().contentType(ContentType.JSON).body("{\"confirmName\":\"del-app\"}")
+                .delete("/api/services/del-app").then().statusCode(200).body("jobId", notNullValue())
+                .extract().path("jobId");
+        String status = "running";
+        for (int i = 0; i < 200 && status.equals("running"); i++) {
+            Thread.sleep(50);
+            status = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+        }
+        assertEquals("failed", status);
+        assertEquals(before, head());
+        api().get("/api/services/del-app").then().statusCode(200);
+    }
+
+    @Test
+    void releaseRemovesUnmanagedServiceFromGit() throws Exception {
+        git.commit(Map.of("services/preuzet-rel/app.yml", """
+                name: preuzet-rel
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/x, project: x, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+        git.push();
+
+        String commit = api().post("/api/services/preuzet-rel/release").then().statusCode(200)
+                .body("commit", notNullValue()).extract().path("commit");
+
+        assertEquals(commit, head());
+        api().get("/api/services/preuzet-rel").then().statusCode(404);
+        api().contentType(ContentType.JSON).body(body("rel-managed", "relm.test.local", head()))
+                .put("/api/services/rel-managed").then().statusCode(200);
+        api().post("/api/services/rel-managed/release").then().statusCode(422)
+                .body("violations.code", hasItem("SERVICE_MANAGED"));
+    }
+
+    @Test
     void staleHeadIs409() throws Exception {
         String current = head();
         api().contentType(ContentType.JSON)

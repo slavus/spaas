@@ -37,6 +37,8 @@ public final class BackupPlanner {
     static final String SQLITE_TMP = ".spaas-backup.sqlite3";
 
     private static final String DATA_PREFIX = "./_data/";
+    /** Bez {@code SPAAS_KEEP_UNTIL} se proširuje u ništa (KEEP_UNTIL je provjeren: samo znamenke). */
+    static final String KEEP_TAG = "${KEEP_UNTIL:+--tag \"" + BackupScript.KEEP_TAG_PREFIX + "$KEEP_UNTIL\"}";
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private BackupPlanner() {}
@@ -410,11 +412,24 @@ public final class BackupPlanner {
         return new BackupStep("manifest", "manifest.json sa sha256 svih datoteka", shell);
     }
 
+    /**
+     * Zadnjih N potpunih snimki. Završna snimka obrisanog servisa ({@link BackupScript#KEEP_UNTIL_FILE} s datumom koji
+     * je danas ili kasnije, UTC) se ne broji i ne briše; s isteklim datumom je obična snimka.
+     */
     private static BackupStep pruneStep() {
         String shell = """
+                today="$(date -u +%Y%m%d)"
                 snaps=()
                 for d in "$SVC_DIR"/*/; do
                   if [ -f "${d}manifest.json" ]; then
+                    keep=""
+                    if [ -f "${d}KEEP_FILE" ]; then
+                      keep="$(head -c 8 -- "${d}KEEP_FILE")" || keep=""
+                    fi
+                    if [[ "$keep" =~ ^[0-9]{8}$ ]] && [[ ! "$keep" < "$today" ]]; then
+                      log "Završna snimka ${d%/} čuva se do $keep"
+                      continue
+                    fi
                     snaps+=("${d%/}")
                   fi
                 done
@@ -422,7 +437,7 @@ public final class BackupPlanner {
                 for (( i = 0; i < excess; i++ )); do
                   log "Brišem staru snimku ${snaps[$i]}"
                   rm -rf -- "${snaps[$i]}"
-                done""";
+                done""".replace("KEEP_FILE", BackupScript.KEEP_UNTIL_FILE);
         return new BackupStep("prune", "Lokalna retencija: zadnjih N potpunih snimki", shell);
     }
 
@@ -448,7 +463,9 @@ public final class BackupPlanner {
                 + "    " + restic + " init\n"
                 + "  fi\n"
                 // čeka tuđi zaključan repozitorij (check/prune iz kontrolera) umjesto da odmah padne
-                + "  " + restic + " backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\" --retry-lock 30m\n"
+                // završna snimka (BackupScript.KEEP_UNTIL_FILE) dobiva i oznaku keep-until-<datum>
+                + "  " + restic + " backup \"$SNAP\" --tag " + quote(x.svc) + " " + KEEP_TAG
+                + " --host \"$NODE\" --retry-lock 30m\n"
                 + ")";
         return new BackupStep("offsite", "restic backup u " + repo, shell);
     }

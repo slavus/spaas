@@ -21,6 +21,7 @@
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import ServiceControls from '#lib/ServiceControls.svelte';
+	import ServiceRelease from '#lib/services/ServiceRelease.svelte';
 	import ServiceSettings from '#lib/services/ServiceSettings.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -262,6 +263,7 @@
 							<div class="btns">
 								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
 							</div>
+							{#if !wizard}<ServiceRelease service={name} project={adoption.project} />{/if}
 						{/if}
 						{#if adoption.state === 'converting'}
 							{#if convertJob}

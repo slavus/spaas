@@ -14,6 +14,7 @@ import net.slavus.spaas.deploy.ComposeCmd;
  *
  * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način;
  * {@code SPAAS_IGNORE_RESTORE_MARKER} (neprazno) zaobilazi oznaku vraćanja (sigurnosna snimka samog vraćanja);
+ * {@code SPAAS_KEEP_UNTIL} (YYYYMMDD) označava završnu snimku ({@link #KEEP_UNTIL_FILE});
  * {@code SPAAS_BACKUPS} i {@code SPAAS_ETC} (zadano {@code /backups} i {@code /etc/spaas}) postoje zbog testova.
  */
 public final class BackupScript {
@@ -34,6 +35,17 @@ public final class BackupScript {
      */
     public static final String STOPPED_FILE = ".stopped";
 
+    /**
+     * Završna snimka (brisanje servisa): {@code SPAAS_KEEP_UNTIL=<YYYYMMDD>} zapisuje datum u {@code <snimka>/.keep-until}
+     * (prije manifesta, pa je datoteka u manifestu) i dodaje resticovu oznaku {@value #KEEP_TAG_PREFIX}{@code <datum>}.
+     * Lokalna retencija snimku s oznakom koja još vrijedi (datum je danas ili kasnije, UTC) ne broji i ne briše, a
+     * {@link ResticMaintenance} je čuva oznakom {@code --keep-tag}. Nakon tog datuma vrijede uobičajena pravila.
+     */
+    public static final String KEEP_UNTIL_FILE = ".keep-until";
+    public static final String KEEP_TAG_PREFIX = "keep-until-";
+    /** Koliko se dana čuva završna snimka obrisanog servisa. */
+    public static final int FINAL_KEEP_DAYS = 30;
+
     private BackupScript() {}
 
     public static String render(BackupPlan p, String basePath) {
@@ -51,6 +63,7 @@ public final class BackupScript {
                         BACKUPS="${SPAAS_BACKUPS:-/backups}"
                         ETC="${SPAAS_ETC:-/etc/spaas}"
                         MODE="${SPAAS_MODE:-$PLANNED_MODE}"
+                        KEEP_UNTIL="${SPAAS_KEEP_UNTIL:-}"
                         SVC_DIR="$BACKUPS/$SVC"
                         """)
                 .append("STOPPED_FILE=\"$SVC_DIR/").append(STOPPED_FILE).append("\"\n")
@@ -196,6 +209,13 @@ public final class BackupScript {
                   write_last skipped "preskočeno: vraćanje u tijeku"
                   exit 0
                 fi
+                if [ -n "$KEEP_UNTIL" ]; then
+                  if [[ ! "$KEEP_UNTIL" =~ ^[0-9]{8}$ ]]; then
+                    log "Neispravan SPAAS_KEEP_UNTIL (očekivano YYYYMMDD)"
+                    write_last failed "neispravan SPAAS_KEEP_UNTIL (očekivano YYYYMMDD)"
+                    exit 1
+                  fi
+                fi
                 """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
         // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
         // Ime koje više nije servis s kontejnerom (uklonjen iz composea) bi inače zauvijek rušilo pokretanje, pa se
@@ -250,6 +270,13 @@ public final class BackupScript {
                 mkdir "$SNAP"
                 SNAP_CREATED=1
                 mkdir "$SNAP/config" "$SNAP/db" "$SNAP/data"
+                """);
+        // oznaka završne snimke prije koraka i manifesta: manifest je navodi, pa provjera vraćanja prolazi
+        sb.append("if [ -n \"$KEEP_UNTIL\" ]; then\n")
+                .append("  printf '%s\\n' \"$KEEP_UNTIL\" > \"$SNAP/").append(KEEP_UNTIL_FILE).append("\"\n")
+                .append("  log \"Završna snimka: čuva se do $KEEP_UNTIL\"\n")
+                .append("fi\n");
+        sb.append("""
                 log "Backup servisa $SVC na nodeu $NODE počinje (način $MODE, snimka $TS)"
                 case "$MODE" in
                 """);

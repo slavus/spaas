@@ -322,6 +322,26 @@ public class BackupStatusService {
      * {@code SPAAS_IGNORE_RESTORE_MARKER=1} (sigurnosna snimka vraćanja koje je već zapisalo oznaku).
      */
     String runScript(NodeExecutor ex, Job job, String svc, String mode, boolean ignoreRestoreMarker) {
+        return runScript(ex, job, svc, mode, ignoreRestoreMarker, null);
+    }
+
+    /**
+     * Završni backup prije brisanja servisa: način full-stop, zaobilazi oznaku vraćanja (koju brisanje drži dok radi)
+     * i označava snimku za čuvanje do {@code keepUntil} ({@link BackupScript#KEEP_UNTIL_FILE}, resticova oznaka
+     * {@code keep-until-<datum>}). Vraća {@code ts} snimke (ISO); baca ako backup nije uspio, kao
+     * {@link #runScript(NodeExecutor, Job, String, String)}.
+     *
+     * @param keepUntil datum {@code YYYYMMDD} (UTC)
+     */
+    public String runFinal(NodeExecutor ex, Job job, String svc, String keepUntil) {
+        if (keepUntil == null || !keepUntil.matches("\\d{8}")) {
+            throw new IllegalArgumentException("keepUntil mora biti YYYYMMDD: " + keepUntil);
+        }
+        return runScript(ex, job, svc, BackupPlanner.FULL_STOP, true, keepUntil);
+    }
+
+    private String runScript(NodeExecutor ex, Job job, String svc, String mode, boolean ignoreRestoreMarker,
+            String keepUntil) {
         ServiceName.validate(svc);
         if (mode != null && !BackupPlanner.MODES.contains(mode)) {
             throw new IllegalArgumentException("Nepoznat način backupa: " + mode);
@@ -329,7 +349,8 @@ public class BackupStatusService {
         Optional<LastRun> before = readLast(ex, svc);
         var run = job.step(mode == null ? "Izvođenje skripte backupa" : "Izvođenje skripte backupa (način " + mode + ")");
         String env = (mode == null ? "" : "-e SPAAS_MODE=" + mode + " ")
-                + (ignoreRestoreMarker ? "-e SPAAS_IGNORE_RESTORE_MARKER=1 " : "");
+                + (ignoreRestoreMarker ? "-e SPAAS_IGNORE_RESTORE_MARKER=1 " : "")
+                + (keepUntil == null ? "" : "-e SPAAS_KEEP_UNTIL=" + keepUntil + " ");
         String command = env.isEmpty()
                 ? RUN_COMMAND_PREFIX + svc + ".sh"
                 : "docker exec " + env + BackupInstaller.NODE_PROJECT + " " + BackupInstaller.ETC_BACKUP + "/" + svc

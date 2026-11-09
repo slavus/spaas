@@ -727,6 +727,11 @@ export const api = {
 	save: (name: string, req: SaveRequest) => request<SaveResponse>('PUT', `/api/services/${enc(name)}`, req),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
+	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
+	deleteService: (name: string, confirmName: string) =>
+		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
+	/** preuzet, neusklađen servis izlazi iz gita; izvorni projekt na nodeu radi dalje */
+	releaseService: (name: string) => request<{ commit: string }>('POST', `/api/services/${enc(name)}/release`),
 	dnsCheck: (domain: string) => request<DnsCheck>('GET', `/api/dns/check?domain=${enc(domain)}`),
 	history: (limit = 50, service?: string) =>
 		request<CommitInfo[]>(
