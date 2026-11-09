@@ -154,6 +154,15 @@
                     <include>compose.yml</include>
                 </includes>
             </resource>
+            <!-- build kontekst spaas/node: gradi se na nodeu kad image nedostaje (BackupInstaller) -->
+            <resource>
+                <directory>${project.basedir}/../images/node</directory>
+                <targetPath>images/node</targetPath>
+                <includes>
+                    <include>Dockerfile</include>
+                    <include>entrypoint.sh</include>
+                </includes>
+            </resource>
         </resources>
         <plugins>
             <plugin>

@@ -11,11 +11,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ApplyState;
+import net.slavus.spaas.change.ChangeRequest;
+import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.Recipients;
+import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.JGitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
@@ -37,7 +45,8 @@ class BackupInstallerTest {
     static final String PASSWORD = "restic-lozinka-alfa";
     static final String NODE_SECRET = "node-tajna-123";
     static final String ADMIN_SECRET = "admin-tajna-brisanje-999";
-    static final String PS = "{\"Service\":\"alfa\",\"State\":\"running\",\"Health\":\"\"}\n";
+    static final String PS = "{\"Service\":\"alfa\",\"State\":\"running\",\"Health\":\"\"}\n"
+            + "{\"Service\":\"gama\",\"State\":\"running\",\"Health\":\"\"}\n";
 
     @TempDir Path tmp;
     String remoteUrl;
@@ -185,8 +194,9 @@ class BackupInstallerTest {
                 edge.commands().toString());
         assertTrue(installer().errors().isEmpty());
 
-        // veliki _data: jednom dnevno u 3
+        // veliki _data (servis još nije u rasporedu): jednom dnevno u 3
         edge.when("du -sb", new ExecResult(0, (200L * 1000 * 1000 * 1000) + "\t/services/alfa/_data\n", ""));
+        edge.seed(BackupInstaller.CRONTAB, new byte[0]);
         edge.events().clear();
         installer().installService("alfa");
         assertTrue(crontab().lines().anyMatch(l -> l.equals(line(off + " 3 * * *", "alfa"))), crontab());
@@ -204,7 +214,8 @@ class BackupInstallerTest {
         assertEquals("4 0 * * *", BackupInstaller.withOffset("@daily", 4));
         assertEquals("4 3 * * mon-fri", BackupInstaller.withOffset("0 3 * * mon-fri", 4));
         for (String bad : List.of("0 3 * *", "61 * * * *", "0 3 * * * /bin/sh", "0 3 * * *\n* * * * * x",
-                "0 25 * * *", "*/0 * * * *", "0 3 ? * *", "@reboot")) {
+                "0 25 * * *", "*/0 * * * *", "0 3 ? * *", "@reboot", "50-10 * * * *", "*/90 * * * *",
+                "0 */24 * * *", "0 0 * * fri-mon")) {
             assertThrows(IllegalArgumentException.class, () -> BackupInstaller.withOffset(bad, 1), bad);
         }
     }
@@ -330,5 +341,165 @@ class BackupInstallerTest {
             assertFalse(text(e.content()).contains(ADMIN_SECRET), e.path());
         }
         assertTrue(edge.commands().stream().noneMatch(c -> c.contains(ADMIN_SECRET) || c.contains("backup-admin")));
+    }
+
+    /** GitStore koji broji dohvate s remotea. */
+    private static GitStore countingFetches(GitStore delegate, AtomicInteger fetches) {
+        return (GitStore) Proxy.newProxyInstance(GitStore.class.getClassLoader(), new Class<?>[] {GitStore.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("fetchAndFastForward")) {
+                        fetches.incrementAndGet();
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+    }
+
+    /** Naredba ili zapis instalatera backupa (ne deployera ni Caddyja). */
+    private static boolean installerWork(String s) {
+        return s != null && (s.contains("/etc/spaas") || s.startsWith("du -sb") || s.contains("spaas-node")
+                || s.contains("spaas/node"));
+    }
+
+    /** Bilježi rad instalatera obavljen dok se drži RepoLock. */
+    private static NodeExecutor lockChecking(RecordingExecutor delegate, List<String> violations) {
+        return new NodeExecutor() {
+            private void check(String what) {
+                if (installerWork(what) && RepoLock.heldByCurrentThread()) {
+                    violations.add(what);
+                }
+            }
+
+            @Override
+            public ExecResult exec(String command, Duration timeout) {
+                check(command);
+                return delegate.exec(command, timeout);
+            }
+
+            @Override
+            public ExecResult exec(String command, byte[] stdin, Duration timeout) {
+                check(command);
+                return delegate.exec(command, stdin, timeout);
+            }
+
+            @Override
+            public void write(String path, byte[] content, String mode) {
+                check(path);
+                delegate.write(path, content, mode);
+            }
+
+            @Override
+            public Optional<byte[]> read(String path) {
+                return delegate.read(path);
+            }
+
+            @Override
+            public void close() {}
+        };
+    }
+
+    @Test
+    void watcherInstallNeverFetchesAndRunsOutsideRepoLock() throws Exception {
+        AtomicInteger fetches = new AtomicInteger();
+        GitStore git = countingFetches(store, fetches);
+        List<String> violations = new java.util.ArrayList<>();
+        ApplyState applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        BackupInstaller installer = new BackupInstaller(git, n -> lockChecking(edge, violations), crypto,
+                age::identity);
+        RepoWatcher w = new RepoWatcher(git, n -> lockChecking(edge, violations), deployer, new CaddyApplier(),
+                crypto, age::identity, applyState, installer);
+        w.sync();
+        assertNull(w.lastError());
+
+        // novi servis bez restic lozinke (npr. iz vremena prije backupa)
+        remoteCommit(Map.of("services/gama/compose.yml", utf8(compose("gama")),
+                "services/gama/app.yml", spec("gama", null), "services/gama/.env.age", envAge));
+        edge.events().clear();
+        fetches.set(0);
+        w.sync();
+
+        assertNull(w.lastError());
+        assertEquals(1, fetches.get(), "samo vlastiti dohvat watchera");
+        assertTrue(lastWrite("/etc/spaas/backup/gama.sh").isPresent());
+        assertTrue(lastWrite("/etc/spaas/restic/gama.pass").isEmpty());
+        assertTrue(installer.errors().get("gama").contains("nedostaje restic lozinka"), installer.errors().toString());
+        assertTrue(store.read(RepoPaths.resticPassword("gama")).isEmpty(), "watcher ne commita lozinku");
+        assertEquals(List.of(), violations, "rad na nodeu nakon otpuštanja RepoLocka");
+
+        // instalacija noda (izvan tokova primjene) generira lozinku i briše grešku
+        installer.installNode("edge");
+        assertTrue(store.read(RepoPaths.resticPassword("gama")).isPresent());
+        assertTrue(lastWrite("/etc/spaas/restic/gama.pass").isPresent());
+        assertFalse(installer.errors().containsKey("gama"), installer.errors().toString());
+        assertEquals(List.of(), violations);
+    }
+
+    @Test
+    void changeServiceInstallsAfterRepoLockReleased() {
+        List<String> violations = new java.util.ArrayList<>();
+        ApplyState applyState = new ApplyState(TestDb.create(tmp.resolve("t.db")));
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        BackupInstaller installer = new BackupInstaller(store, n -> lockChecking(edge, violations), crypto,
+                age::identity);
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        ChangeService changes = new ChangeService(store, n -> lockChecking(edge, violations), audit, crypto,
+                age::identity, deployer, new CaddyApplier(), applyState, installer);
+
+        changes.save(new ChangeRequest("alfa", utf8(compose("alfa")), new ServiceSpec("alfa", "edge", null, null,
+                null, null, schedule("10 1 * * *"), null), null, "alfa: raspored", true, store.head(), "ana"));
+
+        int off = BackupInstaller.minuteOffset("alfa");
+        assertTrue(crontab().lines().anyMatch(l -> l.equals(line((10 + off) + " 1 * * *", "alfa"))), crontab());
+        assertEquals(List.of(), violations);
+    }
+
+    @Test
+    void defaultScheduleReusesExistingLine() {
+        int off = BackupInstaller.minuteOffset("alfa");
+        String existing = line(BackupInstaller.withOffset(BackupInstaller.SCHEDULE_LARGE, off), "alfa");
+        edge.seed(BackupInstaller.CRONTAB, utf8(existing + "\n"));
+
+        installer().installService("alfa");
+
+        assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("du -sb")), edge.commands().toString());
+        assertTrue(crontab().lines().anyMatch(existing::equals), crontab());
+
+        // redak iz nekadašnjeg izričitog rasporeda nije zadani: ponovno se mjeri
+        edge.seed(BackupInstaller.CRONTAB, utf8(line("7 7 * * *", "alfa") + "\n"));
+        installer().installService("alfa");
+        assertTrue(edge.commands().stream().anyMatch(c -> c.startsWith("du -sb")), edge.commands().toString());
+        assertTrue(crontab().lines().anyMatch(l -> l.equals(line(off + " */6 * * *", "alfa"))), crontab());
+    }
+
+    @Test
+    void buildsNodeImageWhenMissing() throws Exception {
+        edge = new RecordingExecutor()
+                .when("docker image inspect", new ExecResult(1, "", "No such image"))
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
+
+        installer().installNode("edge");
+
+        assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "Dockerfile")),
+                lastWrite("/etc/spaas/node/image/Dockerfile").orElseThrow().content());
+        assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "entrypoint.sh")),
+                lastWrite("/etc/spaas/node/image/entrypoint.sh").orElseThrow().content());
+        List<String> cmds = edge.commands();
+        int build = cmds.indexOf("docker build -t spaas/node:0.3 /etc/spaas/node/image");
+        int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d");
+        assertTrue(build >= 0 && up > build, cmds.toString());
+
+        // image postoji: bez builda
+        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("docker build")), edge.commands().toString());
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith("/etc/spaas/node/image/")));
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-node up -d")));
     }
 }

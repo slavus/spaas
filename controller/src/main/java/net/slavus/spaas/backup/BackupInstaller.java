@@ -19,6 +19,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -76,8 +77,12 @@ public class BackupInstaller {
     static final long LARGE_DATA_BYTES = 100L * 1000 * 1000 * 1000;
     /** Klasni resurs: kopija {@code deploy/node/compose.yml} (Maven je kopira pri buildu). */
     static final String NODE_COMPOSE_RESOURCE = "/deploy/node/compose.yml";
-    private static final String NODE_ERROR_PREFIX = "node:";
+    /** Klasni resursi: build kontekst {@code images/node} (Dockerfile, entrypoint.sh). */
+    static final String NODE_IMAGE_RESOURCE = "/images/node";
+    static final String NODE_IMAGE_DIR = ETC_NODE + "/image";
+    public static final String NODE_ERROR_PREFIX = "node:";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration BUILD_TIMEOUT = Duration.ofMinutes(30);
     private static final Duration DU_TIMEOUT = Duration.ofMinutes(5);
     private static final Pattern CRON_LINE = Pattern.compile("^\\S.* " + Pattern.quote(ETC_BACKUP) + "/(\\S+)\\.sh .*$");
     private static final Logger LOG = Logger.getLogger(BackupInstaller.class);
@@ -89,6 +94,7 @@ public class BackupInstaller {
     private final BackupSecrets secrets;
     /** Servis (ili {@code node:<ime>}) → zadnja greška instalacije; uspješna instalacija briše unos. */
     private final Map<String, String> errors = new ConcurrentHashMap<>();
+    private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
 
     @Inject
     public BackupInstaller(GitStore git, NodeExecutors executors,
@@ -115,25 +121,36 @@ public class BackupInstaller {
      */
     public void installService(String svc) {
         try {
-            // pod bravom repoa i na nodeu: crontab je čitaj-promijeni-piši, dvije instalacije se ne smiju preplesti
-            RepoLock.run(() -> {
+            // snimka iz gita pod RepoLockom (bez dohvata s remotea), rad na nodeu izvan njega
+            Inputs in = RepoLock.run(() -> {
                 ClusterState state = ClusterState.load(git);
                 ServiceSpec spec = state.services().get(svc);
-                if (spec == null) {
-                    errors.remove(svc);
-                    return;
-                }
-                install(inputs(state, spec.node(), Set.of(svc)));
+                return spec == null ? null : inputs(state, spec.node(), Set.of(svc));
             });
+            if (in == null) {
+                errors.remove(svc);
+                return;
+            }
+            install(in);
         } catch (RuntimeException e) {
             record(svc, "Instalacija backupa nije uspjela: " + message(e), e);
         }
     }
 
-    /** {@code spaas-node}, {@code node.env} i svi usklađeni servisi noda. Nikad ne baca. */
+    /**
+     * {@code spaas-node}, {@code node.env} i svi usklađeni servisi noda. Servisima bez restic lozinke generira je
+     * (commit), ali samo kad pozivatelj ne drži RepoLock (nije usred drugog toka nad radnom kopijom). Nikad ne baca.
+     */
     public void installNode(String node) {
+        boolean nested = RepoLock.heldByCurrentThread();
         try {
-            RepoLock.run(() -> install(inputs(ClusterState.load(git), node, null)));
+            Inputs in = RepoLock.run(() -> {
+                if (!nested) {
+                    ensurePasswords(ClusterState.load(git), node);
+                }
+                return inputs(ClusterState.load(git), node, null);
+            });
+            install(in);
         } catch (RuntimeException e) {
             record(NODE_ERROR_PREFIX + node, "Instalacija backupa na node nije uspjela: " + message(e), e);
         }
@@ -151,7 +168,20 @@ public class BackupInstaller {
         nodes.forEach(this::installNode);
     }
 
-    // ---- ulazi iz gita ----
+    // ---- ulazi iz gita (pod RepoLockom) ----
+
+    /** Lozinke za usklađene servise noda koji je još nemaju (iz vremena prije backupa); svaka je zaseban commit. */
+    private void ensurePasswords(ClusterState state, String nodeName) {
+        for (ServiceSpec s : state.services().values()) {
+            if (nodeName.equals(s.node()) && s.isManaged() && git.read(RepoPaths.resticPassword(s.name())).isEmpty()) {
+                try {
+                    secrets.ensurePassword(s.name());
+                } catch (RuntimeException e) {
+                    LOG.warnf("Generiranje restic lozinke za %s nije uspjelo: %s", s.name(), message(e));
+                }
+            }
+        }
+    }
 
     /** Sve što instalacija treba iz gita; {@code only == null}: svi servisi noda. */
     private record Inputs(ClusterConfig cluster, NodeConfig node, String commit, List<ServiceSpec> services,
@@ -179,13 +209,9 @@ public class BackupInstaller {
                 composes.put(svc, compose);
             }
             git.read(RepoPaths.envAge(svc)).ifPresent(b -> envAges.put(svc, b));
-            try {
-                // servis iz vremena prije backupa još nema lozinku: generira se (zaseban commit)
-                secrets.ensurePassword(svc);
-                passwords.put(svc, git.read(RepoPaths.resticPassword(svc)).orElseThrow());
-            } catch (RuntimeException e) {
-                passwordErrors.put(svc, "Lozinka restic repozitorija nije dostupna: " + message(e));
-            }
+            git.read(RepoPaths.resticPassword(svc)).ifPresentOrElse(b -> passwords.put(svc, b),
+                    () -> passwordErrors.put(svc, "Za " + svc + " nedostaje restic lozinka (" + RepoPaths
+                            .resticPassword(svc) + "); generira se pri instalaciji backupa na node"));
         }
         byte[] creds = git.read(RepoPaths.nodeBackupCreds(nodeName)).orElse(null);
         return new Inputs(state.cluster(), node, git.head(), onNode, only, composes, envAges, passwords,
@@ -194,7 +220,19 @@ public class BackupInstaller {
 
     // ---- na nodeu ----
 
+    /** Rad na nodeu, serijaliziran po nodeu (crontab je čitaj-promijeni-piši); ne drži RepoLock. */
     private void install(Inputs in) {
+        String nodeName = in.node().name();
+        ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            installLocked(in);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void installLocked(Inputs in) {
         String nodeName = in.node().name();
         try (NodeExecutor ex = executors.forNode(nodeName)) {
             try {
@@ -228,7 +266,7 @@ public class BackupInstaller {
 
     /** (Ponovni) deploy {@code spaas-node} samo kad ne radi ili su se compose/.env promijenili. */
     private void ensureSpaasNode(NodeExecutor ex, String base) {
-        byte[] compose = nodeCompose();
+        byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         byte[] env = ("SPAAS_BASE=" + base + "\nSPAAS_NODE_IMAGE=" + SpaasImages.NODE + "\n")
                 .getBytes(StandardCharsets.UTF_8);
         boolean same = ex.read(NODE_COMPOSE).map(b -> Arrays.equals(b, compose)).orElse(false)
@@ -237,9 +275,24 @@ public class BackupInstaller {
         if (same && running.ok() && running.stdout().strip().equals("true")) {
             return;
         }
+        ensureNodeImage(ex);
         ex.write(NODE_COMPOSE, compose, "644");
         ex.write(NODE_DOTENV, env, "644");
         must(ex, "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT + " up -d");
+    }
+
+    /**
+     * Image {@link SpaasImages#NODE} mora postojati lokalno (skripte ga pokreću s {@code --pull never}); ako ga nema,
+     * build kontekst ({@code images/node}) šalje se na node i gradi tamo.
+     */
+    private static void ensureNodeImage(NodeExecutor ex) {
+        if (ex.exec("docker image inspect " + SpaasImages.NODE + " >/dev/null", TIMEOUT).ok()) {
+            return;
+        }
+        must(ex, "mkdir -p " + NODE_IMAGE_DIR);
+        ex.write(NODE_IMAGE_DIR + "/Dockerfile", resource(NODE_IMAGE_RESOURCE + "/Dockerfile"), "644");
+        ex.write(NODE_IMAGE_DIR + "/entrypoint.sh", resource(NODE_IMAGE_RESOURCE + "/entrypoint.sh"), "755");
+        must(ex, "docker build -t " + SpaasImages.NODE + " " + NODE_IMAGE_DIR, BUILD_TIMEOUT);
     }
 
     private void installOne(NodeExecutor ex, Inputs in, ServiceSpec spec, Map<String, String> lines) {
@@ -254,7 +307,7 @@ public class BackupInstaller {
             }
             String target = in.cluster().backup() == null ? null : in.cluster().backup().url();
             plan = BackupPlanner.plan(spec, ComposeFile.parse(compose), in.cluster(), in.node(), in.commit(), target);
-            cron = schedule(ex, spec, base);
+            cron = schedule(ex, spec, base, lines.get(svc));
         } catch (RuntimeException e) {
             // postojeća skripta i redak crontaba ostaju
             record(svc, "Plan backupa za " + svc + " nije valjan, ostaje prethodna skripta: " + message(e), e);
@@ -286,13 +339,25 @@ public class BackupInstaller {
         }
     }
 
-    private String schedule(NodeExecutor ex, ServiceSpec spec, String base) {
+    /**
+     * Bez izričitog rasporeda i s postojećim retkom koji je jedan od zadanih (s pomakom) zadržava se taj redak, bez
+     * {@code du} (odluka 6 h / 3 h se ne mjeri pri svakom spremanju).
+     */
+    private String schedule(NodeExecutor ex, ServiceSpec spec, String base, String existingLine) {
+        String svc = spec.name();
+        int offset = minuteOffset(svc);
         String s = spec.backup() == null ? null : spec.backup().schedule();
         if (s == null || s.isBlank()) {
-            s = dataBytes(ex, base + "/" + spec.name() + "/_data") >= LARGE_DATA_BYTES ? SCHEDULE_LARGE
-                    : SCHEDULE_SMALL;
+            if (existingLine != null) {
+                String[] f = existingLine.split(" ", 6);
+                String expr = f.length == 6 ? String.join(" ", Arrays.copyOf(f, 5)) : "";
+                if (expr.equals(withOffset(SCHEDULE_SMALL, offset)) || expr.equals(withOffset(SCHEDULE_LARGE, offset))) {
+                    return expr;
+                }
+            }
+            s = dataBytes(ex, base + "/" + svc + "/_data") >= LARGE_DATA_BYTES ? SCHEDULE_LARGE : SCHEDULE_SMALL;
         }
-        return withOffset(s, minuteOffset(spec.name()));
+        return withOffset(s, offset);
     }
 
     /** Veličina direktorija ili 0 kad {@code du} ne uspije. */
@@ -332,10 +397,10 @@ public class BackupInstaller {
         ex.write(CRONTAB, content, "644");
     }
 
-    private static byte[] nodeCompose() {
-        try (InputStream in = BackupInstaller.class.getResourceAsStream(NODE_COMPOSE_RESOURCE)) {
+    private static byte[] resource(String name) {
+        try (InputStream in = BackupInstaller.class.getResourceAsStream(name)) {
             if (in == null) {
-                throw new IllegalStateException("U kontroleru nedostaje " + NODE_COMPOSE_RESOURCE);
+                throw new IllegalStateException("U kontroleru nedostaje " + name);
             }
             return in.readAllBytes();
         } catch (IOException e) {
@@ -344,7 +409,11 @@ public class BackupInstaller {
     }
 
     private static void must(NodeExecutor ex, String command) {
-        ExecResult r = ex.exec(command, TIMEOUT);
+        must(ex, command, TIMEOUT);
+    }
+
+    private static void must(NodeExecutor ex, String command, Duration timeout) {
+        ExecResult r = ex.exec(command, timeout);
         if (!r.ok()) {
             String err = r.stderr().strip();
             throw new IllegalStateException(command + ": " + (err.isEmpty() ? r.stdout().strip() : err));
@@ -430,27 +499,44 @@ public class BackupInstaller {
             if (!m.matches()) {
                 throw invalidSchedule(cron, "neispravno polje " + field);
             }
-            if (m.group(2) != null && Integer.parseInt(m.group(2)) == 0) {
-                throw invalidSchedule(cron, "korak ne smije biti 0");
+            int min = RANGES[index][0];
+            int max = RANGES[index][1];
+            if (m.group(2) != null) {
+                int step = Integer.parseInt(m.group(2));
+                if (step == 0 || step > max - min) {
+                    throw invalidSchedule(cron, "korak " + step + " mora biti između 1 i " + (max - min));
+                }
             }
-            for (String part : m.group(1).split("-")) {
-                if (part.equals("*")) {
-                    continue;
+            if (m.group(1).equals("*")) {
+                continue;
+            }
+            String[] parts = m.group(1).split("-");
+            int[] values = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                values[i] = value(cron, parts[i], index);
+                if (values[i] < min || values[i] > max) {
+                    throw invalidSchedule(cron, "vrijednost " + parts[i] + " izvan raspona " + min + "-" + max);
                 }
-                if (Character.isLetter(part.charAt(0))) {
-                    List<String> names = index == 3 ? MONTHS : index == 4 ? DAYS : List.of();
-                    if (!names.contains(part.toLowerCase(Locale.ROOT))) {
-                        throw invalidSchedule(cron, "nepoznato ime " + part);
-                    }
-                } else {
-                    int v = Integer.parseInt(part);
-                    if (v < RANGES[index][0] || v > RANGES[index][1]) {
-                        throw invalidSchedule(cron, "vrijednost " + v + " izvan raspona " + RANGES[index][0] + "-"
-                                + RANGES[index][1]);
-                    }
-                }
+            }
+            if (values.length == 2 && values[0] > values[1]) {
+                throw invalidSchedule(cron, "obrnut raspon " + m.group(1));
             }
         }
+    }
+
+    /** Broj ili ime mjeseca (1–12) / dana u tjednu (0–6). */
+    private static int value(String cron, String part, int index) {
+        if (!Character.isLetter(part.charAt(0))) {
+            return Integer.parseInt(part);
+        }
+        String name = part.toLowerCase(Locale.ROOT);
+        if (index == 3 && MONTHS.contains(name)) {
+            return MONTHS.indexOf(name) + 1;
+        }
+        if (index == 4 && DAYS.contains(name)) {
+            return DAYS.indexOf(name);
+        }
+        throw invalidSchedule(cron, "nepoznato ime " + part);
     }
 
     private static IllegalArgumentException invalidSchedule(String cron, String why) {

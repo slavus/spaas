@@ -22,6 +22,11 @@ public final class RepoLock {
         }
     }
 
+    /** Drži li trenutna dretva bravu (npr. rad na nodeu koji ne smije blokirati ostale tokove). */
+    public static boolean heldByCurrentThread() {
+        return LOCK.isHeldByCurrentThread();
+    }
+
     public static void run(Runnable body) {
         run(() -> {
             body.run();

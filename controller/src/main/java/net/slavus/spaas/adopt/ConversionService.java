@@ -959,9 +959,11 @@ public class ConversionService {
                 if (backupInstaller != null) {
                     // tek usklađen servis dobiva skriptu i raspored; greška ne ruši usklađivanje
                     backupInstaller.installService(svc);
-                    String err = backupInstaller.errors().get(svc);
-                    if (err != null) {
-                        job.log("upozorenje: " + err);
+                    Map<String, String> errs = backupInstaller.errors();
+                    for (String key : List.of(BackupInstaller.NODE_ERROR_PREFIX + original.node(), svc)) {
+                        if (errs.containsKey(key)) {
+                            job.log("upozorenje: " + errs.get(key));
+                        }
                     }
                 }
             });

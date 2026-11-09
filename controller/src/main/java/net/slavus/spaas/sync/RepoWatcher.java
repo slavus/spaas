@@ -107,17 +107,24 @@ public class RepoWatcher {
 
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
     public void sync() {
+        List<String> applied = new ArrayList<>();
         RepoLock.run(() -> {
             try {
-                lastError = doSync();
+                lastError = doSync(applied);
             } catch (RuntimeException e) {
                 lastError = "Praćenje remotea nije uspjelo: " + e.getMessage();
                 LOG.warn(lastError, e);
             }
         });
+        if (backupInstaller != null) {
+            // nakon otpuštanja RepoLocka: skripta i raspored prate primijenjeni app.yml; greška ne ruši primjenu
+            // (bilježi je instalater)
+            applied.forEach(backupInstaller::installService);
+        }
     }
 
-    private String doSync() {
+    /** {@code applied} dobiva uspješno primijenjene servise. */
+    private String doSync(List<String> applied) {
         SyncResult r = git.fetchAndFastForward();
         if (r.diverged()) {
             return DIVERGED;
@@ -170,10 +177,7 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 applyState.removePending(svc);
-                if (backupInstaller != null) {
-                    // skripta i raspored prate primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
-                    backupInstaller.installService(svc);
-                }
+                applied.add(svc);
             }
         }
         if (caddyChanged) {

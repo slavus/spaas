@@ -85,7 +85,12 @@ public class ChangeService {
     }
 
     public ChangeResult save(ChangeRequest r) {
-        return RepoLock.run(() -> doSave(r));
+        ChangeResult result = RepoLock.run(() -> doSave(r));
+        if (result.applied() && backupInstaller != null) {
+            // nakon otpuštanja RepoLocka: skripta i raspored prate spremljeni app.yml; greška ne ruši spremanje
+            backupInstaller.installService(r.service());
+        }
+        return result;
     }
 
     private ChangeResult doSave(ChangeRequest r) {
@@ -164,10 +169,6 @@ public class ChangeService {
             applyError = apply(spec, node, state, r.compose(), appYml, env, caddyfile);
             if (applyError == null) {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
-                if (backupInstaller != null) {
-                    // skripta i raspored prate spremljeni app.yml; greška ne ruši spremanje (bilježi je instalater)
-                    backupInstaller.installService(svc);
-                }
             }
             applied = applyError == null;
         }
