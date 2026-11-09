@@ -487,6 +487,17 @@ class BootstrapRendererTest {
         assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, old, Family.DEBIAN, KEYS));
         String o = BootstrapRenderer.forNode(state, old, Family.DEBIAN, KEYS, true);
         assertTrue(b64var(o, "NFT_B64").contains("tcp dport { 22, 8080 } accept"), b64var(o, "NFT_B64"));
+        // prije revizije: skripta samo s ranim korakom; vatrozid se u nju ne može staviti
+        String early = BootstrapRenderer.forAdoptedSteps(state, old, Family.DEBIAN, KEYS,
+                Set.of(BootstrapStep.FAIL2BAN));
+        assertTrue(early.contains("\nSTEPS=('fail2ban')\n") || early.contains("\nSTEPS=(fail2ban)\n"), early);
+        assertTrue(early.contains("# Samo koraci: fail2ban"), early);
+        assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.forAdoptedSteps(state, old,
+                Family.DEBIAN, KEYS, Set.of(BootstrapStep.FAIL2BAN, BootstrapStep.FIREWALL)));
+        assertThrows(IllegalArgumentException.class, () -> BootstrapRenderer.forAdoptedSteps(state, old,
+                Family.DEBIAN, KEYS, Set.of()));
+        assertTrue(o.contains("\nSTEPS=(keys repos upgrade packages docker sshd fail2ban firewall wireguard system "
+                + "selinux spaas_dirs)\n"), "puna skripta ima sve korake");
 
         NodeConfig w1 = state.nodes().get("w1");
         var e = assertThrows(IllegalStateException.class, () -> BootstrapRenderer.forNode(state, w1, KEYS));

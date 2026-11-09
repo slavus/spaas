@@ -847,7 +847,8 @@ main() {
     fi
   done
   # sažetak skripte znači "cijela skripta primijenjena", pa samo nakon punog pokretanja (i u punoj provjeri)
-  if [ -z "$ONLY" ]; then record_sha; fi
+  # skripta s dijelom koraka (preuzeti server prije revizije vatrozida) nema RECORD_SHA=1
+  if [ -z "$ONLY" ] && [ "$RECORD_SHA" = 1 ]; then record_sha; fi
   if [ "$CHECK" = 1 ]; then
     if [ "$DIFF" = 1 ]; then exit 3; fi
     exit 0

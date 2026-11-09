@@ -1,6 +1,8 @@
 package net.slavus.spaas;
 
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import net.slavus.spaas.adopt.FirewallAudit;
+import net.slavus.spaas.adopt.NodeHardening;
 import net.slavus.spaas.api.dto.ContainerInfo;
 import net.slavus.spaas.api.dto.ImportRequest;
 import net.slavus.spaas.api.dto.ImportResponse;
@@ -54,6 +56,11 @@ import net.slavus.spaas.secrets.EnvEntry;
     ServiceDetail.class,
     ServiceSummary.class,
     AuthResource.LoginRequest.class,
+    // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
+    FirewallAudit.Port.class,
+    NodeHardening.StepRequest.class,
+    NodeHardening.StepView.class,
+    NodeHardening.HardeningView.class,
     // MINA SSHD (SecurityUtils) poziva getInstance(...) ovih JCA klasa refleksijom
     java.security.AlgorithmParameters.class,
     java.security.KeyFactory.class,

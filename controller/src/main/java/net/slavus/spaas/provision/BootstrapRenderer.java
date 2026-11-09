@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -69,7 +70,7 @@ public final class BootstrapRenderer {
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final List<String> F2B_BACKENDS = List.of("systemd", "auto");
     /** Datoteke koje skripta sama piše ili čita kao stanje; profil ih ne smije preko {@code files} prepisati. */
-    private static final Set<String> MANAGED_FILES = Set.of(
+    public static final Set<String> MANAGED_FILES = Set.of(
             "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d/00-spaas.conf", "/etc/ssh/sshd_config.d/50-spaas.conf",
             "/etc/docker/daemon.json", "/etc/fail2ban/jail.d/spaas.local", "/etc/nftables.d/spaas.nft",
             "/etc/systemd/system/spaas-firewall.service", "/etc/firewalld/firewalld.conf",
@@ -100,16 +101,26 @@ public final class BootstrapRenderer {
      */
     public static String render(Profile p, Distro.Family family, NodeConfig node, ClusterConfig cluster,
             List<String> authorizedKeys, Map<String, byte[]> hookFiles) {
+        return render(p, family, node, cluster, authorizedKeys, hookFiles, List.of(BootstrapStep.values()));
+    }
+
+    /** Skripta s podskupom koraka ({@link #forAdoptedSteps}); ne zapisuje sažetak primijenjene skripte. */
+    static String render(Profile p, Distro.Family family, NodeConfig node, ClusterConfig cluster,
+            List<String> authorizedKeys, Map<String, byte[]> hookFiles, List<BootstrapStep> steps) {
         Objects.requireNonNull(p, "profil");
         Objects.requireNonNull(family, "obitelj distribucije");
         Objects.requireNonNull(node, "node");
         Objects.requireNonNull(cluster, "cluster");
-        Ctx ctx = new Ctx(p, family, node, cluster, authorizedKeys, hookFiles == null ? Map.of() : hookFiles);
+        Ctx ctx = new Ctx(p, family, node, cluster, authorizedKeys, hookFiles == null ? Map.of() : hookFiles, steps);
         StringBuilder s = new StringBuilder();
         s.append("#!/usr/bin/env bash\n");
         s.append("# spaas: skripta pripreme noda ").append(ctx.node).append(" (generirano iz profila ")
                 .append(p.name() == null || p.name().isEmpty() ? "-" : safeName(p.name()))
                 .append("; ne mijenjaj ručno, promjene idu kroz profile)\n");
+        if (steps.size() < BootstrapStep.values().length) {
+            s.append("# Samo koraci: ").append(steps.stream().map(BootstrapStep::scriptName)
+                    .collect(Collectors.joining(" "))).append(" (preuzeti server, postupno ojačavanje)\n");
+        }
         s.append("# Upotreba: bash bootstrap.sh [--check] [--step <korak>] [--skip-upgrade]\n");
         s.append("set -euo pipefail\n\n");
         ctx.data(s);
@@ -143,6 +154,31 @@ public final class BootstrapRenderer {
             List<String> authorizedKeys, boolean allowAdopted) {
         requireSpaasNode(node, allowAdopted);
         Profile p = ProfileStore.forNode(state, node);
+        return render(p, family, node, state.cluster(), authorizedKeys, hooks(state, p));
+    }
+
+    /** Koraci koje preuzeti server smije dobiti prije revizije vatrozida: nijedan ne dira vatrozid. */
+    public static final Set<BootstrapStep> ADOPTED_EARLY_STEPS =
+            Set.copyOf(EnumSet.of(BootstrapStep.KEYS, BootstrapStep.FAIL2BAN, BootstrapStep.SSHD));
+
+    /**
+     * Skripta preuzetog servera koja sadrži samo zadane korake ({@code STEPS}), za postupno ojačavanje prije revizije
+     * vatrozida (fail2ban, isključivanje lozinke). Korak FIREWALL (deny) se u nju ne može staviti, pa ni puno
+     * pokretanje ni {@code --step firewall} ne mogu zatvoriti portove postojećih servisa; cijelu skriptu za preuzeti
+     * server daje samo {@link #forNode(ClusterState, NodeConfig, Distro.Family, List, boolean)} nakon revizije.
+     */
+    public static String forAdoptedSteps(ClusterState state, NodeConfig node, Distro.Family family,
+            List<String> authorizedKeys, Set<BootstrapStep> steps) {
+        if (steps == null || steps.isEmpty() || !ADOPTED_EARLY_STEPS.containsAll(steps)) {
+            throw new IllegalArgumentException("Prije revizije vatrozida preuzeti server smije dobiti samo korake "
+                    + ADOPTED_EARLY_STEPS.stream().map(BootstrapStep::scriptName).sorted().toList() + ": " + steps);
+        }
+        Profile p = ProfileStore.forNode(state, node);
+        List<BootstrapStep> ordered = Stream.of(BootstrapStep.values()).filter(steps::contains).toList();
+        return render(p, family, node, state.cluster(), authorizedKeys, hooks(state, p), ordered);
+    }
+
+    private static Map<String, byte[]> hooks(ClusterState state, Profile p) {
         Map<String, byte[]> hooks = new LinkedHashMap<>();
         for (String h : p.hooks()) {
             if (ProfileStore.validHook(h)) {
@@ -150,7 +186,7 @@ public final class BootstrapRenderer {
                 if (b != null) hooks.put(h, b);
             }
         }
-        return render(p, family, node, state.cluster(), authorizedKeys, hooks);
+        return hooks;
     }
 
     private static void requireSpaasNode(NodeConfig node, boolean allowAdopted) {
@@ -162,17 +198,17 @@ public final class BootstrapRenderer {
     }
 
     /** Početna i završna oznaka spaas bloka u {@code /root/.ssh/authorized_keys}. */
-    static final String KEYS_BEGIN = "# >>> spaas";
-    static final String KEYS_END = "# <<< spaas";
+    public static final String KEYS_BEGIN = "# >>> spaas";
+    public static final String KEYS_END = "# <<< spaas";
 
     /** Spaas blok u {@code authorized_keys} (korak KEYS i upis ključa lozinkom, {@link PasswordBootstrap}). */
-    static String authorizedKeysBlock(List<String> keys) {
+    public static String authorizedKeysBlock(List<String> keys) {
         return KEYS_BEGIN + "\n# Ključevi klastera: blok održava spaas, ostale linije se ne diraju\n"
                 + String.join("\n", keys) + "\n" + KEYS_END + "\n";
     }
 
     /** Provjera javnog ključa za {@code authorized_keys} (jedan redak: tip, ključ, komentar). */
-    static boolean isAuthorizedKey(String key) {
+    public static boolean isAuthorizedKey(String key) {
         return key != null && AUTHORIZED_KEY.matcher(key).matches();
     }
 
@@ -227,13 +263,15 @@ public final class BootstrapRenderer {
         final List<String> adminIps;
         final List<String> keys;
         final Map<String, byte[]> hookFiles;
+        final List<BootstrapStep> steps;
         final boolean deny;
         final TreeSet<Integer> tcp = new TreeSet<>();
         final TreeSet<Integer> udp = new TreeSet<>();
 
         Ctx(Profile p, Distro.Family family, NodeConfig n, ClusterConfig c, List<String> keys,
-                Map<String, byte[]> hookFiles) {
+                Map<String, byte[]> hookFiles, List<BootstrapStep> steps) {
             this.p = p;
+            this.steps = List.copyOf(steps);
             this.family = family;
             this.familyName = family.name().toLowerCase(Locale.ROOT);
             if (!ServiceName.isValid(n.name())) throw bad("Neispravno ime noda: " + n.name());
@@ -300,8 +338,11 @@ public final class BootstrapRenderer {
             var(s, "BASE_PATH", basePath);
             var(s, "FIREWALL_POLICY", deny ? "deny" : "allow");
             array(s, "FW_TCP", tcp.stream().map(String::valueOf).toList());
-            s.append("STEPS=(").append(Stream.of(BootstrapStep.values()).map(BootstrapStep::scriptName)
+            s.append("STEPS=(").append(steps.stream().map(BootstrapStep::scriptName)
                     .collect(Collectors.joining(" "))).append(")\n");
+            // sažetak (bootstrap.sha256) znači "primijenjena je cijela skripta iz gita", pa ga skripta s dijelom
+            // koraka nikad ne zapisuje
+            var(s, "RECORD_SHA", steps.size() == BootstrapStep.values().length ? "1" : "0");
             array(s, "PACKAGES", packages());
             var(s, "AUTHORIZED_KEYS_B64", b64(authorizedKeysBlock()));
             var(s, "DAEMON_JSON_B64", b64(daemonJson()));

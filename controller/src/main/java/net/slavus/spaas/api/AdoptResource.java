@@ -2,8 +2,10 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
@@ -15,6 +17,7 @@ import net.slavus.spaas.adopt.AdoptService;
 import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.adopt.ConversionPlan;
 import net.slavus.spaas.adopt.ConversionService;
+import net.slavus.spaas.adopt.NodeHardening;
 import net.slavus.spaas.auth.SessionFilter;
 
 @Path("/api/adopt")
@@ -43,6 +46,9 @@ public class AdoptResource {
 
     @Inject
     CaddyTakeover caddy;
+
+    @Inject
+    NodeHardening hardening;
 
     @POST
     @Path("/import")
@@ -101,6 +107,43 @@ public class AdoptResource {
     public Map<String, String> convertAbort(ConvertRequest req, @Context ContainerRequestContext ctx) {
         String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Map.of("jobId", conversion.abort(requireService(req), user));
+    }
+
+    /** Postupno ojačavanje preuzetog servera: koraci sa stanjem ({@code todo|done|skipped}) i rizicima. */
+    @GET
+    @Path("/{node}/hardening")
+    public NodeHardening.HardeningView hardening(@PathParam("node") String node) {
+        return hardening.steps(node);
+    }
+
+    /**
+     * Pokreće korak ojačavanja kao posao; tijelo {@code {confirm: true}} (za {@code firewall-deny} i
+     * {@code ports}, za {@code profile} po potrebi {@code confirmSelinux}). Vraća {@code {jobId}}.
+     */
+    @POST
+    @Path("/{node}/hardening/{id}")
+    public Map<String, String> hardeningStep(@PathParam("node") String node, @PathParam("id") String id,
+            NodeHardening.StepRequest req, @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", hardening.start(node, id, req, user));
+    }
+
+    /** Povratak koraka iz kopije na nodeu ({@code {confirm: true}}); vraća {@code {jobId}}. */
+    @POST
+    @Path("/{node}/hardening/{id}/revert")
+    public Map<String, String> hardeningRevert(@PathParam("node") String node, @PathParam("id") String id,
+            NodeHardening.StepRequest req, @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", hardening.revert(node, id, req, user));
+    }
+
+    /** Preskakanje koraka ({@code {confirm: true}}); vraća korake noda. */
+    @POST
+    @Path("/{node}/hardening/{id}/skip")
+    public NodeHardening.HardeningView hardeningSkip(@PathParam("node") String node, @PathParam("id") String id,
+            NodeHardening.StepRequest req, @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return hardening.skip(node, id, req, user);
     }
 
     private static String requireService(ConvertRequest req) {

@@ -531,6 +531,29 @@ class BootstrapScriptRunTest {
         assertNotEquals(0, run(script, "--bogus"));
     }
 
+    /** Skripta preuzetog servera prije revizije vatrozida (Task 7): samo njen korak, vatrozid se ne može pokrenuti. */
+    @ParameterizedTest
+    @EnumSource(Family.class)
+    void partialScriptRunsOnlyItsStepsAndNeverTheFirewall(Family f) throws Exception {
+        Path script = prepare(f);
+        Files.writeString(script, BootstrapRenderer.render(BootstrapRendererTest.all(), f,
+                BootstrapRendererTest.node("n1", 22, "/services"), BootstrapRendererTest.cluster(List.of()),
+                BootstrapRendererTest.KEYS, Map.of(), List.of(BootstrapStep.FAIL2BAN)));
+        Map<String, String> before = snapshot();
+        assertNotEquals(0, run(script, "--step", "firewall"));
+        assertTrue(output().contains("nepoznat korak"), output());
+        assertEquals(before, snapshot(), "odbijen korak ništa ne mijenja");
+
+        // i puno pokretanje radi samo fail2ban: bez vatrozida, sshd-a, Dockera i bez sažetka skripte
+        assertEquals(0, run(script), output());
+        Map<String, String> after = snapshot();
+        List<String> changed = after.keySet().stream().filter(k -> !after.get(k).equals(before.get(k))).toList();
+        assertEquals(List.of("etc", "etc/fail2ban", "etc/fail2ban/jail.d", "etc/fail2ban/jail.d/spaas.local"),
+                changed);
+        assertFalse(calls().contains("nft"), calls());
+        assertFalse(calls().contains("firewall-cmd"), calls());
+    }
+
     @Test
     void checkWithStepReportsOnlyThatStep() throws Exception {
         Path script = prepare(Family.RHEL);

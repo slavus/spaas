@@ -28,13 +28,13 @@ import net.slavus.spaas.node.NodeExecutor;
  */
 public final class SshdHardening {
 
-    static final String DROPIN = "/etc/ssh/sshd_config.d/00-spaas.conf";
+    public static final String DROPIN = "/etc/ssh/sshd_config.d/00-spaas.conf";
     /** Stari spaas drop-in koji korak SSHD miče (ako je naš). */
-    static final String LEGACY = "/etc/ssh/sshd_config.d/50-spaas.conf";
+    public static final String LEGACY = "/etc/ssh/sshd_config.d/50-spaas.conf";
     /** Zapamćeno izvorno stanje drop-inova (preživi nastavak pripreme). */
     static final String SAVED = "/etc/spaas/sshd-previous";
     /** Reload aktivne jedinice: {@code sshd} na RHEL-u, {@code ssh} na Debianu i Ubuntuu. */
-    static final String RELOAD = "if systemctl is-active --quiet sshd; then systemctl reload sshd; "
+    public static final String RELOAD = "if systemctl is-active --quiet sshd; then systemctl reload sshd; "
             + "elif systemctl is-active --quiet ssh; then systemctl reload ssh; "
             + "else echo 'jedinica sshd ni ssh nije aktivna' >&2; exit 1; fi";
     static final String EFFECTIVE = "sshd -T";
