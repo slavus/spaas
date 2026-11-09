@@ -1,0 +1,328 @@
+package net.slavus.spaas.backup;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
+import net.slavus.spaas.repo.ServiceSpec;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class BackupScriptTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    /** Lažni docker: bilježi pozive; ispisuje "DUMP" za pg_dump; puca ako argumenti sadrže $FAIL_ON. */
+    private static final String DOCKER_SHIM = """
+            #!/usr/bin/env bash
+            echo "docker $*" >> "$SHIM_LOG"
+            if [ -n "${FAIL_ON:-}" ] && [[ "$*" == *"$FAIL_ON"* ]]; then
+              echo "lažni docker: pukao" >&2
+              exit 1
+            fi
+            case "$*" in
+              *"pg_dump -Fc"*) echo DUMP ;;
+              *"pg_dumpall"*) echo GLOBALS ;;
+              *" ps -q "*) echo cid123 ;;
+              *"inspect"*) echo sha256:img ;;
+            esac
+            exit 0
+            """;
+
+    private static final String RESTIC_SHIM = """
+            #!/usr/bin/env bash
+            echo "restic $* repo=$RESTIC_REPOSITORY pass=$RESTIC_PASSWORD_FILE key=${AWS_ACCESS_KEY_ID:-}" >> "$SHIM_LOG"
+            exit 0
+            """;
+
+    @TempDir
+    Path tmp;
+
+    private Path base;
+    private Path backups;
+    private Path etc;
+    private Path log;
+
+    private BackupPlan plan(String mode, String target, List<String> pre, List<String> post) {
+        base = tmp.resolve("services");
+        return BackupPlanner.plan(
+                new ServiceSpec("web", "n1", Map.of(), null, new ServiceSpec.Expose("app", 3000), null,
+                        new ServiceSpec.Backup(mode, null, new ServiceSpec.Keep(2, 7, 4, 6), null, pre, post),
+                        List.of()),
+                BackupPlannerTest.compose(BackupPlannerTest.COMPOSE), BackupPlannerTest.CLUSTER,
+                BackupPlannerTest.node(base.toString()), "abc123", target);
+    }
+
+    private Path prepare(BackupPlan p) throws IOException {
+        backups = tmp.resolve("backups");
+        etc = tmp.resolve("etc");
+        log = tmp.resolve("shim.log");
+        Path svc = base.resolve("web");
+        Files.createDirectories(svc.resolve("_data/files/sub"));
+        Files.createDirectories(svc.resolve("_data/db"));
+        Files.writeString(svc.resolve("compose.yml"), BackupPlannerTest.COMPOSE);
+        Files.writeString(svc.resolve("app.yml"), "name: web\n");
+        Files.writeString(svc.resolve("_data/files/a.txt"), "a\n");
+        Files.writeString(svc.resolve("_data/files/sub/b.txt"), "b\n");
+        Files.writeString(svc.resolve("_data/db/PG_VERSION"), "17\n");
+        Files.createDirectories(etc.resolve("backup/web"));
+        Files.writeString(etc.resolve("backup/web/env.age"), "age-encrypted\n");
+        Files.createDirectories(etc.resolve("restic"));
+        Files.writeString(etc.resolve("restic/web.pass"), "pw\n");
+        Files.writeString(etc.resolve("restic/node.env"), "AWS_ACCESS_KEY_ID=nodekey\n");
+        Path bin = Files.createDirectories(tmp.resolve("bin"));
+        shim(bin.resolve("docker"), DOCKER_SHIM);
+        shim(bin.resolve("restic"), RESTIC_SHIM);
+        Path script = tmp.resolve("web.sh");
+        Files.writeString(script, BackupScript.render(p, base.toString()));
+        return script;
+    }
+
+    private static void shim(Path f, String body) throws IOException {
+        Files.writeString(f, body);
+        Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rwxr-xr-x"));
+    }
+
+    private int run(Path script, Map<String, String> extraEnv) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("bash", script.toString()).redirectErrorStream(true);
+        Map<String, String> env = pb.environment();
+        env.put("PATH", tmp.resolve("bin") + ":" + System.getenv("PATH"));
+        env.put("SPAAS_BACKUPS", backups.toString());
+        env.put("SPAAS_ETC", etc.toString());
+        env.put("SHIM_LOG", log.toString());
+        env.remove("SPAAS_MODE");
+        env.putAll(extraEnv);
+        Process proc = pb.start();
+        proc.getInputStream().readAllBytes();
+        assertTrue(proc.waitFor(60, TimeUnit.SECONDS));
+        return proc.exitValue();
+    }
+
+    private static void assumeTools() {
+        for (String t : List.of("bash", "jq", "flock", "sha256sum", "rsync")) {
+            assumeTrue(onPath(t), t + " nije dostupan");
+        }
+    }
+
+    private static boolean onPath(String tool) {
+        return Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, tool)));
+    }
+
+    private List<Path> snapshots() throws IOException {
+        try (Stream<Path> s = Files.list(backups.resolve("web"))) {
+            return s.filter(Files::isDirectory).sorted().toList();
+        }
+    }
+
+    private JsonNode last() throws IOException {
+        return JSON.readTree(backups.resolve("web/last.json").toFile());
+    }
+
+    @Test
+    void scriptHasLockTrapManifestRetentionRestic() {
+        String s = BackupScript.render(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()),
+                "/services");
+        assertTrue(s.startsWith("#!/usr/bin/env bash\n"));
+        assertTrue(s.contains("set -euo pipefail"));
+        assertTrue(s.contains("COMMIT=abc123"));
+        assertTrue(s.contains("NODE=n1"));
+        assertTrue(s.contains("MODE=\"${SPAAS_MODE:-$PLANNED_MODE}\""));
+        assertTrue(s.contains("BACKUPS=\"${SPAAS_BACKUPS:-/backups}\""));
+        assertTrue(s.contains("ETC=\"${SPAAS_ETC:-/etc/spaas}\""));
+        // koraci su u funkciji po načinu; glavni tok: flock, trap, poziv funkcije načina, last.json ok
+        int fn = s.indexOf("steps_online() {");
+        int dump = s.indexOf("pg_dump -Fc", fn);
+        int manifest = s.indexOf("sha256sum", fn);
+        int prune = s.indexOf("KEEP_LOCAL ))", fn);
+        int restic = s.indexOf("restic backup \"$SNAP\" --tag web --host \"$NODE\"", fn);
+        int fnEnd = s.indexOf("\n}\n", fn);
+        assertTrue(fn > 0 && fn < dump && dump < manifest && manifest < prune && prune < restic && restic < fnEnd, s);
+        int lock = s.indexOf("flock -n 9");
+        int trap = s.indexOf("trap on_exit EXIT");
+        int call = s.indexOf("online) steps_online ;;");
+        int ok = s.lastIndexOf("write_last ok");
+        assertTrue(fnEnd < lock && lock < trap && trap < call && call < ok, s);
+        assertTrue(s.contains("rm -rf -- \"$SNAP\""));
+        assertTrue(s.contains("write_last failed \"korak nije uspio"));
+        assertTrue(s.contains("RESTIC_PASSWORD_FILE=\"$ETC\"/restic/web.pass"));
+        assertTrue(s.contains("backup već radi"));
+    }
+
+    @Test
+    void trapRestartsStoppedAndRunsPostHooks() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of("host:echo pre >> \"$SHIM_LOG\""),
+                List.of("php occ maintenance:mode --off")));
+        int rc = run(script, Map.of("FAIL_ON", "pg_dumpall"));
+        assertTrue(rc != 0);
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("pre\n"), calls);
+        assertTrue(calls.contains("stop app worker"), calls);
+        assertTrue(calls.contains("pg_dump -Fc"), calls);
+        assertTrue(calls.contains("start app worker"), calls);
+        assertTrue(calls.contains("exec -T app sh -c php occ maintenance:mode --off"), calls);
+        assertTrue(calls.indexOf("start app worker") > calls.indexOf("pg_dumpall"), calls);
+        assertFalse(calls.contains("restic"), calls);
+        JsonNode last = last();
+        assertEquals("failed", last.get("status").asText());
+        assertTrue(last.get("error").asText().contains("pg_dumpall") || last.get("error").asText().contains("db"),
+                last.toString());
+    }
+
+    @Test
+    void incompleteSnapshotRemoved() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        Path old = backups.resolve("web/20200101T000000Z");
+        Files.createDirectories(old);
+        Files.writeString(old.resolve("manifest.json"), "{}");
+        int rc = run(script, Map.of("FAIL_ON", "pg_dumpall"));
+        assertTrue(rc != 0);
+        assertEquals(List.of(old), snapshots());
+        assertEquals("failed", last().get("status").asText());
+    }
+
+    @Test
+    void successfulRunWritesManifestPrunesAndUploads() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        Path svcDir = backups.resolve("web");
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z")) {
+            Files.createDirectories(svcDir.resolve(ts));
+            Files.writeString(svcDir.resolve(ts).resolve("manifest.json"), "{}");
+        }
+        Files.createDirectories(svcDir.resolve("20200103T000000Z")); // nepotpuna, ne broji se
+        int rc = run(script, Map.of());
+        assertEquals(0, rc);
+        List<Path> snaps = snapshots();
+        assertEquals(3, snaps.size(), snaps.toString());
+        assertEquals("20200102T000000Z", snaps.get(0).getFileName().toString());
+        assertEquals("20200103T000000Z", snaps.get(1).getFileName().toString());
+        Path snap = snaps.get(2);
+        JsonNode m = JSON.readTree(snap.resolve("manifest.json").toFile());
+        assertEquals("web", m.get("service").asText());
+        assertEquals("abc123", m.get("commit").asText());
+        assertEquals("online", m.get("mode").asText());
+        assertEquals("postgres", m.get("strategies").get("db").asText());
+        assertEquals("sha256:img", m.get("images").get("app").asText());
+        JsonNode files = m.get("files");
+        assertEquals(sha256("DUMP\n"), files.get("db/db.dump").asText());
+        assertEquals(sha256("GLOBALS\n"), files.get("db/db-globals.sql").asText());
+        assertEquals(sha256("b\n"), files.get("data/files/sub/b.txt").asText());
+        assertEquals(sha256("name: web\n"), files.get("config/app.yml").asText());
+        assertEquals(sha256("age-encrypted\n"), files.get("config/env.age").asText());
+        assertTrue(files.has("config/compose.yml"));
+        assertFalse(files.has("data/db/PG_VERSION"));
+        assertTrue(m.get("sizeBytes").asLong() > 0);
+        JsonNode last = last();
+        assertEquals("ok", last.get("status").asText());
+        assertFalse(last.has("error"));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("restic backup " + snap + " --tag web --host n1 repo=s3:https://s3.example.hr/b/spaas/web"
+                + " pass=" + etc + "/restic/web.pass key=nodekey"), calls);
+    }
+
+    @Test
+    void modeOverrideAndNoTargetSkipsOffsite() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        int rc = run(script, Map.of("SPAAS_MODE", "full-stop"));
+        assertEquals(0, rc);
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertTrue(calls.contains("--project-name web start\n"), calls);
+        assertFalse(calls.contains("pg_dump"), calls);
+        assertFalse(calls.contains("restic"), calls);
+        Path snap = snapshots().getFirst();
+        assertTrue(Files.exists(snap.resolve("data/db/PG_VERSION")));
+        assertEquals("full-stop", JSON.readTree(snap.resolve("manifest.json").toFile()).get("mode").asText());
+        assertEquals("ok", last().get("status").asText());
+    }
+
+    @Test
+    void lockBusyWritesFailed() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        Files.createDirectories(backups.resolve("web"));
+        Path lockFile = backups.resolve("web/.lock");
+        Process holder = new ProcessBuilder("flock", lockFile.toString(), "sleep", "30").start();
+        try {
+            Thread.sleep(300);
+            int rc = run(script, Map.of());
+            assertTrue(rc != 0);
+            assertEquals("backup već radi", last().get("error").asText());
+            assertTrue(snapshots().isEmpty());
+        } finally {
+            holder.destroy();
+        }
+    }
+
+    @Test
+    void shellcheckClean() throws Exception {
+        assumeTrue(dockerAvailable(), "Docker nije dostupan");
+        for (String target : java.util.Arrays.asList("s3:https://s3.example.hr/b", null)) {
+            shellcheck(target);
+        }
+    }
+
+    private void shellcheck(String target) throws Exception {
+        BackupPlan p = BackupPlanner.plan(
+                new ServiceSpec("web", "n1", Map.of(), null, new ServiceSpec.Expose("app", 3000), null,
+                        new ServiceSpec.Backup("app-stop", null, null, null, List.of("host:echo pre", "db: true"),
+                                List.of("echo post")),
+                        List.of()),
+                BackupPlannerTest.compose(BackupPlannerTest.COMPOSE + """
+                          cache:
+                            image: redis:7
+                            labels:
+                              spaas.backup: redis
+                          maria:
+                            image: mariadb:11
+                            labels:
+                              spaas.backup: mariadb
+                          kuma:
+                            image: louislam/uptime-kuma:1
+                            labels:
+                              spaas.backup: sqlite
+                              spaas.backup.sqlite: /app/data/kuma.db
+                            volumes:
+                              - ./_data/kuma:/app/data
+                        """),
+                BackupPlannerTest.CLUSTER, BackupPlannerTest.node(null), "abc123", target);
+        Path script = tmp.resolve("web.sh");
+        Files.writeString(script, BackupScript.render(p, "/services"));
+        Process proc = new ProcessBuilder("docker", "run", "--rm", "-i", "koalaman/shellcheck-alpine:v0.10.0",
+                "shellcheck", "-S", "warning", "-").redirectInput(script.toFile()).redirectErrorStream(true).start();
+        String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertTrue(proc.waitFor(300, TimeUnit.SECONDS));
+        assertEquals(0, proc.exitValue(), out);
+    }
+
+    private static boolean dockerAvailable() {
+        try {
+            Process p = new ProcessBuilder("docker", "info").redirectErrorStream(true).start();
+            p.getInputStream().readAllBytes();
+            return p.waitFor(30, TimeUnit.SECONDS) && p.exitValue() == 0;
+        } catch (IOException | InterruptedException e) {
+            return false;
+        }
+    }
+
+    private static String sha256(String s) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));
+    }
+}
