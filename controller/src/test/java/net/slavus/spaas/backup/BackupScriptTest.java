@@ -259,6 +259,46 @@ class BackupScriptTest {
                 + " pass=" + etc + "/restic/web.pass key=nodekey"), calls);
     }
 
+    /**
+     * Repozitorij servisa na cilju još ne postoji (prvi backup): skripta ga inicijalizira vjerodajnicama noda
+     * ({@code restic init}) prije {@code restic backup}, i samo jednom (spec 7, korak 4).
+     */
+    @Test
+    void missingResticRepositoryIsInitializedOnce() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        shim(tmp.resolve("bin/restic"), """
+                #!/usr/bin/env bash
+                repo="$(dirname "$SHIM_LOG")/restic-repo"
+                echo "restic $* repo=$RESTIC_REPOSITORY pass=$RESTIC_PASSWORD_FILE key=${AWS_ACCESS_KEY_ID:-}" \\
+                    >> "$SHIM_LOG"
+                case "$1" in
+                  cat)
+                    if [ ! -f "$repo" ]; then
+                      echo "Fatal: unable to open config file: <config/> does not exist" >&2
+                      echo "Is there a repository at the following location?" >&2
+                      exit 1
+                    fi ;;
+                  init) touch "$repo" ;;
+                  backup) [ -f "$repo" ] || exit 1 ;;
+                esac
+                exit 0
+                """);
+        assertEquals(0, run(script, Map.of()));
+        String calls = Files.readString(log);
+        int init = calls.indexOf("restic init repo=s3:https://s3.example.hr/b/spaas/web pass=" + etc
+                + "/restic/web.pass key=nodekey");
+        assertTrue(init > 0 && init < calls.indexOf("restic backup "), calls);
+        assertEquals("ok", last().get("status").asText());
+
+        Thread.sleep(1100); // nova snimka treba novi ts
+        Files.writeString(log, "");
+        assertEquals(0, run(script, Map.of()));
+        calls = Files.readString(log);
+        assertFalse(calls.contains("restic init"), calls);
+        assertTrue(calls.contains("restic backup "), calls);
+    }
+
     @Test
     void modeOverrideAndNoTargetSkipsOffsite() throws Exception {
         assumeTools();

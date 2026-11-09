@@ -335,6 +335,12 @@ public final class BackupPlanner {
                 + "  # shellcheck source=/dev/null\n"
                 + "  . \"$ETC\"/restic/node.env\n"
                 + "  set +a\n"
+                // prvi backup servisa: repozitorij još ne postoji (spec 7, korak 4). init sam odbija postojeći
+                // repozitorij, pa ga neuspjeli cat config (mreža, kriva lozinka) ne može prepisati.
+                + "  if ! restic cat config >/dev/null 2>&1; then\n"
+                + "    log \"Inicijalizacija restic repozitorija $RESTIC_REPOSITORY\"\n"
+                + "    restic init\n"
+                + "  fi\n"
                 + "  restic backup \"$SNAP\" --tag " + quote(x.svc) + " --host \"$NODE\"\n"
                 + ")";
         return new BackupStep("offsite", "restic backup u " + repo, shell);
