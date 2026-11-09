@@ -321,7 +321,9 @@ export interface Violation {
 export class ApiError extends Error {
 	constructor(
 		readonly status: number,
-		message: string
+		message: string,
+		/** oznaka greške u logu kontrolera (500) */
+		readonly errorId: string | null = null
 	) {
 		super(message);
 	}
@@ -390,7 +392,13 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 	if (res.ok) {
 		return data as T;
 	}
-	const err = (data ?? {}) as { error?: string; violations?: Violation[]; currentHead?: string; code?: string };
+	const err = (data ?? {}) as {
+		error?: string;
+		violations?: Violation[];
+		currentHead?: string;
+		code?: string;
+		errorId?: string;
+	};
 	const message = err.error ?? res.statusText;
 	if (res.status === 401) {
 		if (opts.redirectOn401 !== false && !location.pathname.startsWith('/login')) {
@@ -404,7 +412,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 	if (res.status === 422) {
 		throw new ValidationError(message, err.violations ?? []);
 	}
-	throw new ApiError(res.status, message);
+	throw new ApiError(res.status, message, err.errorId ?? null);
 }
 
 const enc = encodeURIComponent;
