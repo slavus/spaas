@@ -41,11 +41,16 @@ describe('novi servis', () => {
 		await waitFor(() => expect(screen.getByText(t('novi.dalje')).closest('button')).not.toBeDisabled());
 		await fireEvent.click(screen.getByText(t('novi.dalje')));
 		await fireEvent.click(screen.getByText(t('novi.dalje')));
+		await waitFor(() => expect(screen.getByText(t('novi.stvori'))).toBeTruthy());
 		await fireEvent.click(screen.getByText(t('novi.stvori')));
 
 		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
 		const put = calls.find((c) => c.method === 'PUT')!;
 		expect(put.url).toBe('/api/services/demo');
 		expect(put.body).toMatchObject({ create: true, spec: { name: 'demo', node: 'edge' } });
+		// pregled se ponavlja za izabrani node: prikazani compose je onaj koji se commita
+		const imports = calls.filter((c) => c.url === '/api/import');
+		expect(imports).toHaveLength(2);
+		expect(imports[1].body).toMatchObject({ name: 'demo', node: 'edge', domain: null });
 	});
 });

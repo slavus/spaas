@@ -430,8 +430,9 @@ export const api = {
 	drift: () => request<Drift[]>('GET', '/api/drift'),
 	acceptDrift: (service: string) => request<{ commit: string }>('POST', `/api/drift/${enc(service)}/accept`),
 	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
-	importCompose: (name: string, compose: string) =>
-		request<ImportResponse>('POST', '/api/import', { name, compose }),
+	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
+	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
+		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),
 	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
 	probeNode: (address: string, port: number) =>
 		request<{ fingerprint: string }>('POST', '/api/nodes/probe', { address, port }),

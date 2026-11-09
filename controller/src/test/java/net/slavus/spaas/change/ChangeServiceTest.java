@@ -595,6 +595,119 @@ class ChangeServiceTest {
     }
 
     @Test
+    void duplicateHostPortOnNodeIsRejected() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec a = new ServiceSpec("app-a", "n2", null, "a.test.local", new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+        ServiceSpec b = new ServiceSpec("app-b", "n2", null, "b.test.local", new ServiceSpec.Expose("n8n", 5678), 18000,
+                null, null);
+        remoteCommit(Map.of("services/app-a/app.yml", new String(RepoYaml.write(a), StandardCharsets.UTF_8),
+                "services/app-b/app.yml", new String(RepoYaml.write(b), StandardCharsets.UTF_8)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("app-a", "a.test.local", null, false)));
+
+        assertEquals(List.of("HOST_PORT_DUPLICATE"), e.violations().stream().map(Violation::code).toList());
+    }
+
+    @Test
+    void hostPortReallocatedOnMoveToAnotherNode() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("nodes/n3.yml", """
+                name: n3
+                address: 127.0.0.3
+                hostKey: SHA256:z
+                wgIp: 10.10.0.3
+                """));
+        store.fetchAndFastForward();
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+        ServiceSpec x = new ServiceSpec("svc-x", "n3", null, "x.test.local", new ServiceSpec.Expose("n8n", 5678), null,
+                null, null);
+        serviceWithN2().save(new ChangeRequest("svc-x", COMPOSE.getBytes(StandardCharsets.UTF_8), x, env("x"), "x", false,
+                store.head(), "ana", true));
+        assertEquals(18000, RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+
+        ServiceSpec moved = new ServiceSpec("n8n", "n3", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
+                18000, null, null);
+        serviceWithN2().save(new ChangeRequest("n8n", remote().read("services/n8n/compose.yml").orElseThrow(), moved,
+                null, "n8n: n3", false, store.head(), "ana"));
+
+        JGitStore r = remote();
+        assertEquals(18001, RepoYaml.read(r.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.3:18001:5678"),
+                net.slavus.spaas.compose.ComposeFile.parse(r.read("services/n8n/compose.yml").orElseThrow())
+                        .ports("n8n"));
+    }
+
+    @Test
+    void longSyntaxPortsOfExposedContainerAreReplaced() throws Exception {
+        addN2("10.10.0.2");
+        String longSyntax = COMPOSE.replace("    networks: [internal, edge]\n",
+                "    networks: [internal, edge]\n    ports:\n      - target: 5678\n        published: \"8080\"\n");
+
+        ServiceSpec spec = onN2("n8n", "n8n.test.local", null, true).spec();
+        serviceWithN2().save(new ChangeRequest("n8n", longSyntax.getBytes(StandardCharsets.UTF_8), spec, env("x"),
+                "n8n", false, store.head(), "ana", true));
+
+        assertEquals(List.of("10.10.0.2:18000:5678"), net.slavus.spaas.compose.ComposeFile
+                .parse(remote().read("services/n8n/compose.yml").orElseThrow()).ports("n8n"));
+    }
+
+    @Test
+    void portsPublishedByAdoptedSourceComposeAreNotAllocated() throws Exception {
+        addN2("10.10.0.2");
+        ServiceSpec old = new ServiceSpec("old", "n2", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/old", "old",
+                        List.of("compose.yml"), List.of()));
+        remoteCommit(Map.of("services/old/app.yml", new String(RepoYaml.write(old), StandardCharsets.UTF_8),
+                "services/old/source/compose.yml", """
+                        services:
+                          web:
+                            image: nginx:1.27
+                            ports: ["18000:80", {target: 81, published: "18001"}]
+                        """));
+        store.fetchAndFastForward();
+
+        serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+
+        assertEquals(18002, RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .hostPort());
+    }
+
+    @Test
+    void edgeServiceHostPortIsCleared() throws Exception {
+        ServiceSpec withPort = new ServiceSpec("n8n", "edge", null, "n8n.test.local",
+                new ServiceSpec.Expose("n8n", 5678), 18005, null, null);
+
+        service(store).save(new ChangeRequest("n8n", COMPOSE.getBytes(StandardCharsets.UTF_8), withPort, env("x"),
+                "n8n", false, store.head(), "ana", true));
+
+        assertNull(RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+    }
+
+    @Test
+    void swarmServiceOffEdgeIsRejectedUntilPlan8() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                network: swarm
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+        assertEquals(List.of("NODE_NOT_EDGE_SWARM"), e.violations().stream().map(Violation::code).toList());
+    }
+
+    @Test
     void edgeServicesDisabledIsRejected() throws Exception {
         remoteCommit(Map.of("cluster.yml", """
                 name: test

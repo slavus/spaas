@@ -146,6 +146,12 @@ public final class ComposeFile {
         return stringList(service(c).get("ports"));
     }
 
+    /** {@code ports} zapisi kakvi jesu: tekst (kratka sintaksa) ili mapa (duga sintaksa). */
+    public List<Object> rawPorts(String c) {
+        Object v = service(c).get("ports");
+        return v instanceof List<?> l ? new ArrayList<>(l) : v == null ? List.of() : List.of(v);
+    }
+
     public List<String> networks(String c) {
         Object v = service(c).get("networks");
         if (v instanceof Map<?, ?> m) {

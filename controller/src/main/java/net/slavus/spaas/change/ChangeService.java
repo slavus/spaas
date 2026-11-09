@@ -150,10 +150,13 @@ public class ChangeService {
             throw new ValidationException(List.of(new Violation("SERVICE_UNMANAGED", null,
                     "Servis je preuzet i nije usklađen. Najprije ga uskladi.")));
         }
-        NodeConfig node = ChangeChecks.preCheck(svc, requested, state);
-        Placed placed = placeOnNode(requested, r.compose(), existing, state, node);
+        // hostPort i compose za ciljni node prije provjera, da provjere vide ono što se commita
+        NodeConfig target = requested.node() == null ? null : state.nodes().get(requested.node());
+        Placed placed = target == null ? new Placed(requested, r.compose())
+                : placeOnNode(requested, r.compose(), existing, state, target);
         ServiceSpec spec = placed.spec();
         byte[] compose = placed.compose();
+        NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null
@@ -212,19 +215,18 @@ public class ChangeService {
      * Ne-edge node u WireGuard načinu (spec 8): servis s domenom dobiva {@code hostPort} (pri kreiranju iz
      * {@link HostPorts}, poslije zadržava onaj iz {@code app.yml}), a izloženi kontejner objavljuje
      * {@code <wgIp>:<hostPort>:<port>} umjesto mreže {@code edge}, koje na tom nodeu nema. Servis bez domene samo gubi
-     * mrežu {@code edge}. Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu (i u Swarm načinu) ništa
-     * se ne mijenja.
+     * mrežu {@code edge}. Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu (i u Swarm načinu) compose
+     * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
      */
     private static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
             NodeConfig node) {
         if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
-            return new Placed(spec, compose);
+            return new Placed(withHostPort(spec, null), compose);
         }
         Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
         boolean publish = spec.domain() != null && spec.expose() != null && node.wgIp() != null;
         Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
-        ServiceSpec placed = new ServiceSpec(spec.name(), spec.node(), spec.labels(), spec.domain(), spec.expose(),
-                hostPort, spec.backup(), spec.admins(), spec.adoption());
+        ServiceSpec placed = withHostPort(spec, hostPort);
         ComposeFile parsed;
         ComposeFile normalized;
         try {
@@ -237,6 +239,11 @@ public class ChangeService {
         }
         byte[] out = normalized.toYaml();
         return new Placed(placed, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
+    }
+
+    private static ServiceSpec withHostPort(ServiceSpec s, Integer hostPort) {
+        return new ServiceSpec(s.name(), s.node(), s.labels(), s.domain(), s.expose(), hostPort, s.backup(), s.admins(),
+                s.adoption());
     }
 
     private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested) {

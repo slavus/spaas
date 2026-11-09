@@ -1427,4 +1427,45 @@ class ConversionServiceTest {
         assertEquals(-1, indexOf(node.commands(), "caddy reload"), node.commands().toString());
         assertTrue(indexOf(node.commands(), ORIGINAL + " up -d") >= 0, node.commands().toString());
     }
+
+    @Test
+    void hostPortTakenBetweenPlanAndRunIsReallocated() throws Exception {
+        RecordingExecutor edgeEx = appOnN2();
+        ConversionService s = service(edgeEx);
+        ConversionPlan p = s.plan("app", "app.test.local", "web", 80);
+        assertEquals(18001, p.hostPort());
+        // između plana i pokretanja drugi servis na n2 dobiva isti port
+        ServiceSpec late = new ServiceSpec("late", "n2", null, "late.test.local", new ServiceSpec.Expose("web", 80),
+                18001, null, null);
+        remoteCommit(Map.of("services/late/app.yml", RepoYaml.write(late)));
+
+        node.events().clear();
+        String id = jobs.start("Usklađivanje", "ana", job -> s.run(p, "ana", job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+
+        List<RecordingExecutor.Event> composes = composeWrites();
+        assertEquals(List.of("8080:80", "10.10.0.2:18002:80"),
+                ComposeFile.parse(composes.get(0).content()).ports("web"));
+        assertEquals(List.of("10.10.0.2:18002:80"),
+                ComposeFile.parse(composes.get(composes.size() - 1).content()).ports("web"));
+        JGitStore r = remote();
+        assertEquals(18002, RepoYaml.read(r.read("services/app/app.yml").orElseThrow(), ServiceSpec.class).hostPort());
+        assertEquals(List.of("10.10.0.2:18002:80"),
+                ComposeFile.parse(r.read("services/app/compose.yml").orElseThrow()).ports("web"));
+        assertTrue(str(r.read("caddy/Caddyfile").orElseThrow()).contains("reverse_proxy 10.10.0.2:18002"));
+        assertTrue(job.snapshot().log().contains("18002"), job.snapshot().log());
+    }
+
+    @Test
+    void ownOriginalPortsAreNotAllocatedForWgPublish() throws Exception {
+        merged = MERGED.replace("published: \"8080\"", "published: \"18001\"");
+        RecordingExecutor edgeEx = appOnN2();
+
+        ConversionPlan p = service(edgeEx).plan("app", "app.test.local", "web", 80);
+
+        // 18000 ima drugi servis, 18001 je izvorni port samog servisa (objavljen dok traje usklađivanje)
+        assertEquals(18002, p.hostPort());
+    }
 }

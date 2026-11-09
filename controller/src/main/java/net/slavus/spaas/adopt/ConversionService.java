@@ -244,8 +244,11 @@ public class ConversionService {
         }
         // ne-edge node (spec 8): bez mreže edge, izloženi kontejner objavljuje port na wg IP-u noda
         boolean remoteWg = ComposeValidator.isRemoteWg(c, node);
+        // izvorni portovi servisa ostaju objavljeni dok traje usklađivanje, pa ni oni nisu slobodni
+        Set<Integer> ownPorts = new HashSet<>();
+        n.ports().values().forEach(ports -> ports.forEach(entry -> ownPorts.addAll(HostPorts.hostPorts(entry))));
         Integer hostPort = remoteWg && dom != null && expose != null && node.wgIp() != null
-                ? Integer.valueOf(HostPorts.allocate(state, node.name())) : null;
+                ? Integer.valueOf(HostPorts.allocate(state, node.name(), ownPorts)) : null;
         setNetworks(root, exposedName, !remoteWg);
         if (hostPort != null) {
             publishOnWg(root, exposedName, node.wgIp() + ":" + hostPort + ":" + expose.port());
@@ -840,9 +843,11 @@ public class ConversionService {
         private final ServiceSpec original;
         private final String originalCmd;
         private final List<Move> moves;
-        private final ServiceSpec convertingSpec;
-        private final ServiceSpec managedSpec;
-        private final byte[] convertingCompose;
+        /** Specovi i composei ovog posla; hostPort se može promijeniti pri commitu (vidi {@link #commitConverting}). */
+        private ServiceSpec convertingSpec;
+        private ServiceSpec managedSpec;
+        private byte[] convertingCompose;
+        private byte[] managedCompose;
         /** Što je ovaj posao promijenio; povratak vraća samo to. */
         private boolean stopped;
         private boolean deployed;
@@ -872,6 +877,7 @@ public class ConversionService {
                     ServiceSpec.Adoption.State.CONVERTING, p.originalPorts());
             this.managedSpec = withAdoption(original, p.domain(), p.expose(), p.hostPort(),
                     ServiceSpec.Adoption.State.MANAGED, p.originalPorts());
+            this.managedCompose = p.newCompose();
             this.convertingCompose = withPorts(p.newCompose(),
                     p.expose() == null ? null : p.expose().container(), p.originalPorts());
             this.bkp = backupDir(base, p.service());
@@ -887,7 +893,7 @@ public class ConversionService {
                     && deploy("Pokretanje servisa s izvornim portovima", convertingCompose, convertingSpec)
                     && applyRoute()
                     && checkDomain("Provjera domene")
-                    && deploy("Uklanjanje objavljenih portova", p.newCompose(), managedSpec)
+                    && deploy("Uklanjanje objavljenih portova", managedCompose, managedSpec)
                     && validateCaddy()
                     && checkDomain("Ponovna provjera domene")
                     && finish();
@@ -1048,6 +1054,7 @@ public class ConversionService {
                         throw new IllegalStateException("Servis " + svc + " se u međuvremenu promijenio u repou");
                     }
                     originalAppYml = fresh.appYml(svc);
+                    keepHostPortFree(fresh);
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(convertingSpec));
                     writes.put(RepoPaths.composeYml(svc), convertingCompose);
@@ -1059,6 +1066,37 @@ public class ConversionService {
                 });
                 s.ok(commit);
             });
+        }
+
+        /**
+         * hostPort iz plana mogao je u međuvremenu dobiti drugi servis na istom nodeu: tada se dodjeljuje novi i
+         * prepisuju spec i compose ovog posla (zove se pod {@link RepoLock}, prije commita i prvog pokretanja).
+         */
+        private void keepHostPortFree(ClusterState fresh) {
+            Integer port = managedSpec.hostPort();
+            if (port == null) {
+                return;
+            }
+            boolean taken = fresh.services().entrySet().stream().anyMatch(e -> !e.getKey().equals(svc)
+                    && original.node().equals(e.getValue().node()) && port.equals(e.getValue().hostPort()));
+            if (!taken) {
+                return;
+            }
+            NodeConfig node = fresh.nodes().get(original.node());
+            Set<Integer> own = new HashSet<>();
+            p.originalPorts().forEach(o -> own.addAll(HostPorts.hostPorts(o)));
+            int fresher = HostPorts.allocate(fresh, original.node(), own);
+            String exposed = p.expose().container();
+            String from = node.wgIp() + ":" + port + ":" + p.expose().port();
+            String to = node.wgIp() + ":" + fresher + ":" + p.expose().port();
+            managedCompose = replacePort(managedCompose, exposed, from, to);
+            convertingCompose = replacePort(convertingCompose, exposed, from, to);
+            managedSpec = withAdoption(original, p.domain(), p.expose(), fresher, ServiceSpec.Adoption.State.MANAGED,
+                    p.originalPorts());
+            convertingSpec = withAdoption(original, p.domain(), p.expose(), fresher,
+                    ServiceSpec.Adoption.State.CONVERTING, p.originalPorts());
+            job.log("host port " + port + " na nodeu " + original.node() + " u međuvremenu je zauzet; novi je "
+                    + fresher + " (" + to + ")");
         }
 
         // 5. i 8.
@@ -1088,7 +1126,7 @@ public class ConversionService {
             }
             routeApplied = true;
             return attempt(s, () -> {
-                Rendered r = RepoLock.run(() -> render(ClusterState.load(git), managedSpec, p.newCompose(),
+                Rendered r = RepoLock.run(() -> render(ClusterState.load(git), managedSpec, managedCompose,
                         this::convertedManual));
                 applyCaddy(s, r);
                 s.ok(p.domain() == null ? "ručne rute: " + String.join(", ", p.upstreamRenames().values())
@@ -1154,7 +1192,7 @@ public class ConversionService {
             return attempt(s, () -> {
                 Rendered applied = RepoLock.run(() -> {
                     git.fetchAndFastForward();
-                    return render(ClusterState.load(git), managedSpec, p.newCompose(), this::convertedManual);
+                    return render(ClusterState.load(git), managedSpec, managedCompose, this::convertedManual);
                 });
                 applyCaddy(s, applied);
                 String commit = RepoLock.run(() -> {
@@ -1165,10 +1203,10 @@ public class ConversionService {
                             || cur.adoption().state() != ServiceSpec.Adoption.State.CONVERTING) {
                         throw new IllegalStateException("Servis " + svc + " se u međuvremenu promijenio u repou");
                     }
-                    Rendered r = render(fresh, managedSpec, p.newCompose(), this::convertedManual);
+                    Rendered r = render(fresh, managedSpec, managedCompose, this::convertedManual);
                     Map<String, byte[]> writes = new LinkedHashMap<>();
                     writes.put(RepoPaths.appYml(svc), RepoYaml.write(managedSpec));
-                    writes.put(RepoPaths.composeYml(svc), p.newCompose());
+                    writes.put(RepoPaths.composeYml(svc), managedCompose);
                     writes.put(RepoPaths.caddyfile(), r.caddyfile());
                     writes.putAll(backupSecrets.passwordWrites(svc));
                     return CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
@@ -1691,6 +1729,18 @@ public class ConversionService {
             nets.put("edge", new LinkedHashMap<>(Map.of("external", true)));
         }
         root.put("networks", nets);
+    }
+
+    /** {@code ports} zapis {@code from} izloženog kontejnera postaje {@code to}; ostali zapisi ostaju. */
+    @SuppressWarnings("unchecked")
+    private static byte[] replacePort(byte[] compose, String exposed, String from, String to) {
+        Map<String, Object> root = readYaml(compose);
+        Map<String, Object> container = (Map<String, Object>) ((Map<String, Object>) root.get("services")).get(exposed);
+        if (container.get("ports") instanceof List<?> ports) {
+            container.put("ports", new ArrayList<>(ports.stream()
+                    .map(e -> from.equals(String.valueOf(e)) ? to : e).toList()));
+        }
+        return writeYaml(root);
     }
 
     /** Izloženi kontejner objavljuje samo {@code entry} ({@code <wgIp>:<hostPort>:<port>}). */

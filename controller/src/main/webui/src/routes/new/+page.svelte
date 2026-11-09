@@ -57,8 +57,23 @@
 		step = 2;
 	}
 
-	function toStep3() {
+	function domainOf(p: ImportResponse | null): string | null {
+		const sub = subdomain.trim();
+		return sub && p?.exposedContainer && p.exposedPort ? `${sub}.${base}` : null;
+	}
+
+	async function toStep3() {
 		if (!message) message = t('novi.porukaZadana', { ime: name.trim() });
+		// pregled za izabrani node: prikazani compose je onaj koji se commita (na ne-edge nodeu objava na wg IP-u)
+		busy = true;
+		saveError = null;
+		try {
+			preview = await api.importCompose(name.trim(), compose, node, domainOf(preview));
+		} catch (e) {
+			saveError = e;
+		} finally {
+			busy = false;
+		}
 		step = 3;
 	}
 
@@ -68,14 +83,13 @@
 		result = null;
 		saveError = null;
 		const svc = name.trim();
-		const sub = subdomain.trim();
 		const expose =
 			preview.exposedContainer && preview.exposedPort
 				? { container: preview.exposedContainer, port: preview.exposedPort }
 				: null;
 		try {
 			result = await api.save(svc, {
-				spec: { name: svc, node, domain: sub && expose ? `${sub}.${base}` : null, expose },
+				spec: { name: svc, node, domain: domainOf(preview), expose },
 				compose: preview.compose,
 				env: preview.env,
 				message,
@@ -187,7 +201,7 @@
 		</div>
 		<div class="btns row">
 			<Btn onclick={() => (step = 1)}>{t('novi.natrag')}</Btn>
-			<Btn variant="primary" disabled={!name.trim() || !node} onclick={toStep3}>{t('novi.dalje')}</Btn>
+			<Btn variant="primary" disabled={!name.trim() || !node || busy} onclick={toStep3}>{t('novi.dalje')}</Btn>
 		</div>
 	</Panel>
 {:else}

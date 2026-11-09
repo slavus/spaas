@@ -8,13 +8,17 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.auth.Audit;
@@ -66,11 +70,14 @@ public class NodeService {
 
     private volatile MemoryCache memory;
 
-    /** Popis nodeova; memorija nedostupnog noda je null, a popis se uvijek vraća. */
+    /**
+     * Popis nodeova. Memorija je iz keša (osvježava se u pozadini) i null dok nije pročitana ili kad node nije dostupan;
+     * popis nikad ne čeka SSH.
+     */
     public List<NodeSummary> list() {
         ClusterState state = ClusterState.load(git);
         String edge = state.cluster().edgeNode();
-        Map<String, Memory> mem = memory().get(List.copyOf(state.nodes().keySet()));
+        Map<String, Memory> mem = memory().snapshot(List.copyOf(state.nodes().keySet()));
         return state.nodes().keySet().stream().map(name -> {
             NodeConfig n = state.nodes().get(name);
             List<String> services = state.services().entrySet().stream()
@@ -86,7 +93,8 @@ public class NodeService {
         if (m == null) {
             synchronized (this) {
                 if (memory == null) {
-                    memory = new MemoryCache(executors::forNode, Clock.systemUTC());
+                    memory = new MemoryCache(executors::forNode, Clock.systemUTC(),
+                            Executors.newVirtualThreadPerTaskExecutor(), 16, Duration.ofSeconds(60));
                 }
                 m = memory;
             }
@@ -123,52 +131,92 @@ public class NodeService {
     }
 
     /**
-     * Memorija nodeova s kešom od 5 minuta po nodeu. Nodeovi se čitaju usporedno; nedostupan node (i neuspjelo
-     * čitanje) daje {@link Memory#UNKNOWN}, koji se također kešira da popis ne čeka svaki put na isti timeout.
+     * Memorija nodeova u pozadini. {@link #snapshot} nikad ne čeka SSH: vraća keš (nepoznato je {@link Memory#UNKNOWN}),
+     * izbacuje nodeove kojih više nema i pokreće osvježavanje zastarjelih. Uspješno čitanje vrijedi 5 minuta, neuspjelo
+     * 30 sekundi. Čita se najviše {@code maxConcurrent} nodeova odjednom, isti node se ne čita dvaput istodobno, a
+     * čitanje koje ne započne do roka skupine preskače se (sljedeći popis ga ponovno pokreće).
      */
     static final class MemoryCache {
 
         static final Duration TTL = Duration.ofMinutes(5);
+        static final Duration FAILURE_TTL = Duration.ofSeconds(30);
         private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
 
-        private record Entry(Memory memory, Instant at) {}
+        private record Entry(Memory memory, Instant expires) {}
 
         private final java.util.function.Function<String, NodeExecutor> executors;
         private final Clock clock;
+        private final ExecutorService runner;
+        private final Semaphore permits;
+        private final Duration batchDeadline;
         private final Map<String, Entry> cache = new ConcurrentHashMap<>();
+        private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
 
-        MemoryCache(java.util.function.Function<String, NodeExecutor> executors, Clock clock) {
+        MemoryCache(java.util.function.Function<String, NodeExecutor> executors, Clock clock, ExecutorService runner,
+                int maxConcurrent, Duration batchDeadline) {
             this.executors = executors;
             this.clock = clock;
+            this.runner = runner;
+            this.permits = new Semaphore(maxConcurrent);
+            this.batchDeadline = batchDeadline;
         }
 
-        Map<String, Memory> get(List<String> nodes) {
-            Instant now = clock.instant();
-            Map<String, Memory> out = new ConcurrentHashMap<>();
-            List<String> stale = new ArrayList<>();
+        /** Keširana memorija zadanih nodeova, bez čekanja; zastarjele osvježava u pozadini. */
+        Map<String, Memory> snapshot(List<String> nodes) {
+            cache.keySet().retainAll(Set.copyOf(nodes));
+            Map<String, Memory> out = new LinkedHashMap<>();
             for (String n : nodes) {
                 Entry e = cache.get(n);
-                if (e != null && e.at().plus(TTL).isAfter(now)) {
-                    out.put(n, e.memory());
-                } else {
-                    stale.add(n);
-                }
+                out.put(n, e == null ? Memory.UNKNOWN : e.memory());
             }
-            if (!stale.isEmpty()) {
-                try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
-                    for (String n : stale) {
-                        pool.submit(() -> {
-                            Memory m = read(n);
-                            cache.put(n, new Entry(m, now));
-                            out.put(n, m);
-                        });
-                    }
-                }
-            }
+            refresh(nodes);
             return out;
         }
 
-        private Memory read(String node) {
+        Set<String> cachedNodes() {
+            return Set.copyOf(cache.keySet());
+        }
+
+        /** Pokreće čitanje zastarjelih nodeova koji se već ne čitaju; budućnost završava kad ova skupina završi. */
+        CompletableFuture<Void> refresh(List<String> nodes) {
+            Instant now = clock.instant();
+            long deadline = System.nanoTime() + batchDeadline.toNanos();
+            List<CompletableFuture<Void>> started = new ArrayList<>();
+            for (String n : nodes) {
+                Entry e = cache.get(n);
+                if ((e != null && e.expires().isAfter(now)) || !inFlight.add(n)) {
+                    continue;
+                }
+                started.add(CompletableFuture.runAsync(() -> {
+                    try {
+                        read(n, deadline);
+                    } finally {
+                        inFlight.remove(n);
+                    }
+                }, runner));
+            }
+            return CompletableFuture.allOf(started.toArray(CompletableFuture[]::new));
+        }
+
+        private void read(String node, long deadline) {
+            try {
+                if (!permits.tryAcquire(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+                    return; // rok skupine je prošao: bez upisa, sljedeći popis pokušava ponovno
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            try {
+                Memory m = fetch(node);
+                Duration ttl = m == Memory.UNKNOWN ? FAILURE_TTL : TTL;
+                cache.put(node, new Entry(m, clock.instant().plus(ttl)));
+            } finally {
+                permits.release();
+            }
+        }
+
+        private Memory fetch(String node) {
             try (NodeExecutor ex = executors.apply(node)) {
                 ExecResult r = ex.exec("cat /proc/meminfo", READ_TIMEOUT);
                 return r.ok() ? Memory.parse(r.stdout()) : Memory.UNKNOWN;
