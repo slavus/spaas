@@ -1,0 +1,364 @@
+package net.slavus.spaas.backup;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.TestDb;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.sqlite.SQLiteDataSource;
+
+class BackupStatusServiceTest {
+
+    static final String COMPOSE = """
+            services:
+              alfa:
+                image: nginx:1
+                restart: unless-stopped
+                networks: [internal]
+                labels:
+                  spaas.backup: none
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 256M}
+            networks:
+              internal: {}
+            """;
+    static final String RUN = "docker exec spaas-node /etc/spaas/backup/alfa.sh";
+    static final Instant NOW = Instant.parse("2026-11-10T12:00:00Z");
+
+    @TempDir Path tmp;
+    JGitStore store;
+    SQLiteDataSource ds;
+    RecordingExecutor edge;
+    BackupInstallErrors installErrors;
+    BackupStatusService status;
+    JobService jobs;
+    Instant now = NOW;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        Path dir = tmp.resolve("seed");
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        write(dir, "cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                backup:
+                  url: s3:https://s3.example/bucket/
+                """);
+        write(dir, "nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\n");
+        write(dir, "services/alfa/compose.yml", COMPOSE);
+        write(dir, "services/alfa/app.yml", "name: alfa\nnode: edge\n");
+        write(dir, "services/legacy/app.yml", """
+                name: legacy
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /opt/legacy, project: legacy, composeFiles: [docker-compose.yml]}
+                """);
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(bare.toUri().toString()))
+                    .call();
+            g.add().addFilepattern(".").call();
+            PersonIdent who = new PersonIdent("seed", "seed@x");
+            g.commit().setMessage("seed").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store = new JGitStore(tmp.resolve("work"), bare.toUri().toString(), null);
+        store.fetchAndFastForward();
+        ds = TestDb.create(tmp.resolve("t.db"));
+        installErrors = new BackupInstallErrors(ds);
+        edge = new RecordingExecutor();
+        scriptNode();
+        jobs = new JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+        status = new BackupStatusService(store, n -> edge, ds, installErrors, jobs, () -> now);
+    }
+
+    private static void write(Path dir, String file, String content) throws Exception {
+        Path f = dir.resolve(file);
+        Files.createDirectories(f.getParent());
+        Files.writeString(f, content);
+    }
+
+    /** Izlaz čitanja noda: po servisu last.json i sažetak manifesta, na kraju crontab. */
+    private static String nodeOutput(String last, String snapshots, String crontab) {
+        String cron = crontab.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n");
+        return "{\"service\":\"alfa\",\"last\":" + last + ",\"snapshots\":" + snapshots + "}\n"
+                + "{\"crontab\":\"" + cron + "\"}\n";
+    }
+
+    private static final String CRONTAB =
+            "3 */6 * * * /etc/spaas/backup/alfa.sh >> /backups/alfa/backup.log 2>&1\n";
+
+    private static String snap(String ts, long size, String commit) {
+        return "{\"ts\":\"" + ts + "\",\"sizeBytes\":" + size + ",\"commit\":\"" + commit + "\",\"complete\":1}";
+    }
+
+    /** Skriptirani odgovori noda; mijenjaju se između sinkronizacija. */
+    String nodeOut = "";
+    int nodeExit = 0;
+    String resticOut = "[]";
+    int resticExit = 0;
+    java.util.function.Supplier<ExecResult> runBehavior = () -> new ExecResult(0, "", "");
+
+    private void scriptNode() {
+        edge.when(c -> c.contains("restic snapshots"), () -> new ExecResult(resticExit, resticOut, ""))
+                .when(c -> c.equals(RUN), () -> runBehavior.get())
+                .when(c -> c.startsWith("docker exec spaas-node sh -c"),
+                        () -> new ExecResult(nodeExit, nodeOut, nodeExit == 0 ? "" : "No such container"));
+    }
+
+    private record Row(String ts, String status, Long size, Long duration, String commit, String location,
+            int verified) {}
+
+    private List<Row> rows(String svc) throws Exception {
+        List<Row> out = new java.util.ArrayList<>();
+        try (Connection c = ds.getConnection();
+                var ps = c.prepareStatement("SELECT ts, status, size_bytes, duration_sec, \"commit\", location, "
+                        + "verified FROM backup_snapshot WHERE service = ? ORDER BY ts")) {
+            ps.setString(1, svc);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    out.add(new Row(rs.getString(1), rs.getString(2), nullableLong(rs, 3), nullableLong(rs, 4),
+                            rs.getString(5), rs.getString(6), rs.getInt(7)));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Long nullableLong(ResultSet rs, int col) throws java.sql.SQLException {
+        long v = rs.getLong(col);
+        return rs.wasNull() ? null : v;
+    }
+
+    private long restic() {
+        return edge.commands().stream().filter(c -> c.contains("restic snapshots")).count();
+    }
+
+    private static final String T1 = "2026-11-09T03:03:00Z";
+    private static final String T2 = "2026-11-10T03:03:00Z";
+    private static final String OK_T2 = "{\"ts\":\"" + T2 + "\",\"status\":\"ok\",\"durationSec\":42,"
+            + "\"sizeBytes\":2000}";
+
+    @Test
+    void syncsSnapshotsFromNode() throws Exception {
+        nodeOut = nodeOutput(OK_T2, "[" + snap(T1, 1000, "c1") + "," + snap(T2, 2000, "c2") + "]", CRONTAB);
+        // T1 je i offsite, uz jednu snimku koje lokalno više nema
+        resticOut = """
+                [{"time":"2026-11-09T03:04:00Z","paths":["/backups/alfa/20261109T030300Z"],"tags":["alfa"]},
+                 {"time":"2026-11-01T03:04:00Z","paths":["/backups/alfa/20261101T030300Z"],"tags":["alfa"]}]
+                """;
+
+        status.sync();
+
+        assertEquals(List.of(
+                new Row("2026-11-01T03:03:00Z", "ok", null, null, null, "offsite", 0),
+                new Row(T1, "ok", 1000L, null, "c1", "both", 0),
+                new Row(T2, "ok", 2000L, 42L, "c2", "local", 0)), rows("alfa"));
+        // jedan SSH exec čitanja po nodeu; servis bez usklađivanja (legacy) se ne čita
+        List<String> reads = edge.commands().stream().filter(c -> !c.contains("restic snapshots")).toList();
+        assertEquals(1, reads.size(), reads.toString());
+        assertTrue(reads.get(0).contains("alfa") && !reads.get(0).contains("legacy"), reads.get(0));
+        assertTrue(reads.get(0).startsWith("docker exec spaas-node sh -c"), reads.get(0));
+        String restic = edge.commands().stream().filter(c -> c.contains("restic snapshots")).findFirst().orElseThrow();
+        assertTrue(restic.startsWith("docker exec spaas-node sh -c"), restic);
+        assertTrue(restic.contains("/etc/spaas/restic/node.env"), restic);
+        assertTrue(restic.contains("RESTIC_REPOSITORY=s3:https://s3.example/bucket/spaas/alfa"), restic);
+        assertTrue(restic.contains("RESTIC_PASSWORD_FILE=/etc/spaas/restic/alfa.pass"), restic);
+        assertTrue(restic.contains("restic snapshots --json --tag alfa --retry-lock 1m"), restic);
+
+        // oznaka provjere preživljava ponovnu sinkronizaciju; offsite se čita najviše jednom na sat
+        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
+            st.executeUpdate("UPDATE backup_snapshot SET verified = 1 WHERE ts = '" + T1 + "'");
+        }
+        resticOut = "[]";
+        now = NOW.plus(Duration.ofMinutes(30));
+        status.sync();
+        assertEquals(1, restic());
+        assertEquals(List.of("offsite", "both", "local"), rows("alfa").stream().map(Row::location).toList());
+        assertEquals(1, rows("alfa").get(1).verified());
+
+        // sat kasnije restic je prazan: ostaje samo lokalno, a snimka koje nema nigdje nestaje
+        now = NOW.plus(Duration.ofMinutes(61));
+        status.sync();
+        assertEquals(2, restic());
+        assertEquals(List.of("local", "local"), rows("alfa").stream().map(Row::location).toList());
+        assertEquals(List.of(T1, T2), rows("alfa").stream().map(Row::ts).toList());
+    }
+
+    @Test
+    void snapshotsRetiredByRetentionDisappear() throws Exception {
+        nodeOut = nodeOutput("null", "[" + snap(T1, 1, "c1") + "," + snap(T2, 2, "c2") + "]", CRONTAB);
+        status.sync();
+        assertEquals(2, rows("alfa").size());
+
+        nodeOut = nodeOutput("null", "[" + snap(T2, 2, "c2") + "]", CRONTAB);
+        status.sync();
+        assertEquals(List.of(T2), rows("alfa").stream().map(Row::ts).toList());
+    }
+
+    @Test
+    void failedRunIsListedAndUnreadableNodeKeepsRows() throws Exception {
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:03:00Z\",\"status\":\"failed\",\"durationSec\":5,"
+                + "\"sizeBytes\":0,\"error\":\"disk pun\"}", "[" + snap(T1, 1000, "c1") + "]", CRONTAB);
+        resticExit = 1; // repozitorij još nije inicijaliziran: offsite se preskače
+        status.sync();
+        assertEquals(List.of("ok", "failed"), rows("alfa").stream().map(Row::status).toList());
+        assertEquals(List.of("local", "local"), rows("alfa").stream().map(Row::location).toList());
+
+        // čitanje noda ne uspije: stanje se ne briše
+        nodeExit = 125;
+        status.sync();
+        assertEquals(2, rows("alfa").size());
+    }
+
+    @Test
+    void failedAndLateRaiseAttention() throws Exception {
+        assertEquals(List.of(), status.attention("alfa"));
+
+        // zadnji backup nije uspio
+        String ok = "2026-11-10T09:03:00Z";
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:03:00Z\",\"status\":\"failed\",\"durationSec\":5,"
+                + "\"sizeBytes\":0,\"error\":\"disk pun\"}", "[" + snap(ok, 1000, "c1") + "]", CRONTAB);
+        status.sync();
+        List<String> att = status.attention("alfa");
+        assertEquals(1, att.size(), att.toString());
+        assertTrue(att.get(0).startsWith("backup nije uspio"), att.get(0));
+        assertTrue(att.get(0).contains("disk pun"), att.get(0));
+        assertEquals(List.of(new BackupStatusService.Issue("backup-failed", "error", att.get(0))),
+                status.issues("alfa"));
+
+        // uspješan, unutar 2 x 6 h: bez upozorenja
+        nodeOut = nodeOutput("{\"ts\":\"" + ok + "\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1000}",
+                "[" + snap(ok, 1000, "c1") + "]", CRONTAB);
+        status.sync();
+        assertEquals(List.of(), status.attention("alfa"));
+        now = Instant.parse("2026-11-10T20:00:00Z"); // 11 h nakon ok, prag je 2 x 6 h = 12 h
+        assertEquals(List.of(), status.attention("alfa"));
+
+        // starije od 2 x interval iz crontaba
+        now = Instant.parse("2026-11-10T21:04:00Z");
+        assertEquals(List.of("backup kasni"), status.attention("alfa"));
+        assertEquals(List.of(new BackupStatusService.Issue("backup-late", "warn", "backup kasni")),
+                status.issues("alfa"));
+
+        // dnevni raspored: prag je 48 h
+        now = NOW;
+        nodeOut = nodeOutput("{\"ts\":\"" + ok + "\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1000}",
+                "[" + snap(ok, 1000, "c1") + "]",
+                "3 3 * * * /etc/spaas/backup/alfa.sh >> /backups/alfa/backup.log 2>&1\n");
+        status.sync();
+        assertEquals(List.of(), status.attention("alfa"));
+        now = Instant.parse("2026-11-12T09:04:00Z");
+        assertEquals(List.of("backup kasni"), status.attention("alfa"));
+
+        // greška instalacije
+        installErrors.put("alfa", "nema mjesta na disku");
+        assertTrue(status.attention("alfa").contains("instalacija backupa nije uspjela: nema mjesta na disku"),
+                status.attention("alfa").toString());
+        assertTrue(status.issues("alfa").stream().anyMatch(i -> i.kind().equals("install-failed")
+                && i.severity().equals("error")), status.issues("alfa").toString());
+        installErrors.remove("alfa");
+        assertEquals(List.of("backup kasni"), status.attention("alfa"));
+    }
+
+    @Test
+    void intervalFromCron() {
+        assertEquals(Duration.ofHours(6), BackupStatusService.interval("3 */6 * * *"));
+        assertEquals(Duration.ofHours(4), BackupStatusService.interval("0 */4 * * *"));
+        assertEquals(Duration.ofHours(1), BackupStatusService.interval("5 * * * *"));
+        assertEquals(Duration.ofHours(24), BackupStatusService.interval("13 3 * * *"));
+        assertEquals(Duration.ofHours(24), BackupStatusService.interval("0 3,15 * * *"));
+        assertEquals(Duration.ofHours(24), BackupStatusService.interval("0 3 * * 1"));
+        assertEquals(Duration.ofHours(24), BackupStatusService.interval("neispravno"));
+        assertEquals(Duration.ofHours(24), BackupStatusService.interval(null));
+    }
+
+    @Test
+    void manualRunJobReadsLastJson() throws Exception {
+        String last = "/backups/alfa/last.json";
+        edge.seed(last, bytes("{\"ts\":\"2026-11-10T03:03:00Z\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1}"));
+        AtomicInteger runs = new AtomicInteger();
+        runBehavior = () -> {
+            runs.incrementAndGet();
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,"
+                    + "\"sizeBytes\":5}"));
+            return new ExecResult(0, "gotovo", "");
+        };
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[" + snap("2026-11-10T11:59:00Z", 5, "c9") + "]", CRONTAB);
+
+        String id = status.run("alfa", "ana");
+
+        Job.Snapshot s = finished(id);
+        assertEquals("ok", s.status(), s.log());
+        assertEquals(1, runs.get());
+        // nakon posla stanje je sinkronizirano
+        assertEquals(1, rows("alfa").size());
+        assertEquals(List.of(), status.attention("alfa"));
+    }
+
+    @Test
+    void manualRunFailsWhenLastJsonNotNewerOrFailed() throws Exception {
+        String last = "/backups/alfa/last.json";
+        edge.seed(last, bytes("{\"ts\":\"2026-11-10T03:03:00Z\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1}"));
+        nodeOut = nodeOutput("null", "[]", CRONTAB);
+        // skripta izađe, ali last.json se nije promijenio
+        Job.Snapshot s = finished(status.run("alfa", "ana"));
+        assertEquals("failed", s.status());
+        assertTrue(s.log().contains("last.json"), s.log());
+
+        // skripta zapiše neuspjeh
+        runBehavior = () -> {
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"failed\",\"durationSec\":2,"
+                    + "\"sizeBytes\":0,\"error\":\"disk pun\"}"));
+            return new ExecResult(1, "", "");
+        };
+        s = finished(status.run("alfa", "ana"));
+        assertEquals("failed", s.status());
+        assertTrue(s.log().contains("disk pun"), s.log());
+    }
+
+    @Test
+    void manualRunRejectsUnknownOrUnmanagedService() {
+        assertThrows(net.slavus.spaas.change.ServiceNotFoundException.class, () -> status.run("nema", "ana"));
+        assertThrows(IllegalArgumentException.class, () -> status.run("legacy", "ana"));
+    }
+
+    private Job.Snapshot finished(String id) {
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        return job.snapshot();
+    }
+
+    private static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+}

@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.compose.Violation;
@@ -41,6 +43,8 @@ public class ChangeService {
 
     static final String AUDIT_ACTION = "servis spremljen";
     static final String AUDIT_DISCARDED = "lokalni commit odbačen";
+    /** Sufiks projekta kopije tjedne provjere vraćanja ({@code backup.VerifyService}): {@code <svc>-verify}. */
+    static final String VERIFY_SUFFIX = "-verify";
     private static final Logger LOG = Logger.getLogger(ChangeService.class);
 
     private final GitStore git;
@@ -51,17 +55,37 @@ public class ChangeService {
     private final ServiceDeployer deployer;
     private final CaddyApplier caddy;
     private final ApplyState applyState;
+    private final BackupSecrets backupSecrets;
+    private final BackupInstaller backupInstaller;
+    private final ServiceBusy busy;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, null);
+    }
+
+    /** {@code backupInstaller == null}: bez instalacije backupa nakon primjene. */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, backupInstaller, new ServiceBusy());
+    }
+
+    /** {@code busy}: zauzeti servisi (vraćanje backupa) čije se spremanje odbija. */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller, ServiceBusy busy) {
+        this.busy = busy;
         this.applyState = applyState;
+        this.backupInstaller = backupInstaller;
+        this.backupSecrets = new BackupSecrets(git, crypto);
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -71,14 +95,24 @@ public class ChangeService {
         this.caddy = caddy;
     }
 
+    /** @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo */
     public ChangeResult save(ChangeRequest r) {
-        return RepoLock.run(() -> doSave(r));
+        busy.checkFree(r.service());
+        ChangeResult result = RepoLock.run(() -> doSave(r));
+        if (result.applied() && backupInstaller != null) {
+            // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
+            // greška ne ruši spremanje
+            backupInstaller.installAfterApply(r.service());
+        }
+        return result;
     }
 
     private ChangeResult doSave(ChangeRequest r) {
         // 1. ime prije ičega što dira disk, pa sinkronizacija s remoteom
         String svc = r.service();
         ServiceName.validate(svc);
+        // ponovno pod RepoLockom: servis je mogao biti zauzet dok je ovo spremanje čekalo bravu
+        busy.checkFree(svc);
         if (r.spec() == null || r.compose() == null) {
             throw new IllegalArgumentException("Nedostaje app.yml ili compose.yml za servis " + svc);
         }
@@ -101,6 +135,12 @@ public class ChangeService {
         if (r.create() && git.read(RepoPaths.appYml(svc)).isPresent()) {
             throw new ValidationException(List.of(new Violation("SERVICE_EXISTS", null,
                     "Servis već postoji: " + svc + ". Uredi ga na njegovoj stranici ili odaberi drugo ime.")));
+        }
+        if (r.create() && svc.endsWith(VERIFY_SUFFIX)
+                && state.services().containsKey(svc.substring(0, svc.length() - VERIFY_SUFFIX.length()))) {
+            throw new ValidationException(List.of(new Violation("SERVICE_NAME_RESERVED", null,
+                    "Ime " + svc + " rezervirano je za kopiju tjedne provjere vraćanja servisa "
+                            + svc.substring(0, svc.length() - VERIFY_SUFFIX.length()) + ". Odaberi drugo ime.")));
         }
         ServiceSpec spec = r.spec();
         ServiceSpec existing = state.services().get(svc);
@@ -126,6 +166,9 @@ public class ChangeService {
         writes.put(RepoPaths.appYml(svc), appYml);
         if (state.envCipher(svc) == null || !env.changedKeys(oldEnv).isEmpty()) {
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(env.serialize(), recipients()));
+        }
+        if (r.create()) {
+            writes.putAll(backupSecrets.passwordWrites(svc));
         }
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);

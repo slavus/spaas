@@ -1,0 +1,22 @@
+# spaas/node na svakom nodeu: scheduler backupa (supercronic) i skripte backupa iz /etc/spaas/backup.
+# Vlastiti compose spaasa (nije validirani compose servisa), pa je container_name dopušten.
+# SPAAS_BASE (npr. /apps) dolazi iz .env pored ovog filea; ista putanja unutra i vani, da putanje
+# u `docker compose` naredbama skripti vrijede i na hostu.
+name: spaas-node
+
+services:
+  node:
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.3.2}
+    container_name: spaas-node
+    restart: unless-stopped
+    # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke
+    mem_limit: 1g
+    environment:
+      TZ: ${TZ:-UTC}
+      # Go runtime resticа (i supercronica) skuplja smeće prije granice kontejnera umjesto da ga jezgra ubije
+      GOMEMLIMIT: 768MiB
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /backups:/backups
+      - /etc/spaas:/etc/spaas
+      - ${SPAAS_BASE:?SPAAS_BASE nije postavljen u .env}:${SPAAS_BASE}

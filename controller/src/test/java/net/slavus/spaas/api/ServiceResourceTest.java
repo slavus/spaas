@@ -142,6 +142,8 @@ class ServiceResourceTest {
                 .body("find { it.name == 'rt-app' }.state", equalTo("ok"))
                 .body("find { it.name == 'rt-app' }.containers.name", hasItem("db"))
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.backup",
+                        equalTo("postgres"))
+                .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.detected",
                         equalTo("postgres"));
 
         api().get("/api/history?limit=5&service=rt-app").then().statusCode(200)

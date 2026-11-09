@@ -1,0 +1,638 @@
+package net.slavus.spaas.backup;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.change.ApplyState;
+import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ServiceBusy;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.TestDb;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.sqlite.SQLiteDataSource;
+
+class RestoreServiceTest {
+
+    static final String COMPOSE = """
+            services:
+              web:
+                image: nginx:1.27
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal, edge]
+                volumes: ["./_data/web:/usr/share/nginx/html"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 256M}
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+    /** Compose u snimci: stariji image weba. */
+    static final String SNAP_COMPOSE = COMPOSE.replace("nginx:1.27", "nginx:1.26");
+    static final String PS = """
+            {"Service":"web","State":"running","Health":""}
+            {"Service":"db","State":"running","Health":"healthy"}
+            """;
+    static final String TS = "20261109T010203Z";
+    static final String ISO = "2026-11-09T01:02:03Z";
+    static final String WORK = "/backups/alfa/.restore-" + TS;
+    static final String CMD = "docker compose -f /services/alfa/compose.yml --project-name alfa";
+    static final String COPY_CMD = "docker compose -f /services/alfa-restore/compose.yml --project-name alfa-restore";
+    static final String SAFETY = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1 spaas-node"
+            + " /etc/spaas/backup/alfa.sh";
+    static final String SAFETY_WITHOUT_BYPASS = "docker exec -e SPAAS_MODE=full-stop spaas-node"
+            + " /etc/spaas/backup/alfa.sh";
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    RecordingExecutor edge;
+    JobService jobs;
+    ApplyState applyState;
+    SQLiteDataSource ds;
+    AgeKeys.KeyPair age;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final AtomicInteger clones = new AtomicInteger();
+    final AtomicInteger safetyRuns = new AtomicInteger();
+    String verifyOut = "ok 7";
+    int verifyExit = 0;
+    int localExit = 0;
+    volatile boolean safetyFails;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        ds = TestDb.create(tmp.resolve("t.db"));
+        applyState = new ApplyState(ds);
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        remoteCommit(Map.of(
+                "cluster.yml", bytes("""
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        backup:
+                          url: s3:https://s3.example/bucket/
+                        """),
+                "nodes/edge.yml", bytes("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\n"),
+                "cluster/recipients.txt", bytes("# primatelji\n\n" + age.recipient() + "\n"),
+                "services/alfa/compose.yml", bytes(COMPOSE),
+                "services/alfa/app.yml", RepoYaml.write(spec()),
+                "services/alfa/.env.age", encrypt("POSTGRES_USER=alfa\nPOSTGRES_PASSWORD=nova123\n")));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        store.fetchAndFastForward();
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when(c -> c.startsWith("test -f "), () -> new ExecResult(localExit, "", ""))
+                .when(c -> c.contains("jq -e"), () -> new ExecResult(verifyExit, verifyOut, ""))
+                // skripta bez zaobilaženja oznake vidi .restore-running i preskače backup (kao BackupScript)
+                .when(c -> c.equals(SAFETY_WITHOUT_BYPASS), () -> {
+                    edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"2026-11-10T12:09:00Z\",\"status\":"
+                            + "\"skipped\",\"durationSec\":0,\"sizeBytes\":0,\"error\":\"preskočeno: vraćanje u tijeku\"}"));
+                    return new ExecResult(0, "", "");
+                })
+                .when(c -> c.equals(SAFETY), () -> {
+                    edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"2026-11-10T12:0" + safetyRuns.incrementAndGet()
+                            + ":00Z\",\"status\":\"" + (safetyFails ? "failed" : "ok")
+                            + "\",\"durationSec\":3,\"sizeBytes\":7}"));
+                    return new ExecResult(safetyFails ? 1 : 0, "", "");
+                })
+                .when("ps --format json", new ExecResult(0, PS, ""));
+        seedSnapshot();
+        jobs = new JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+    }
+
+    static ServiceSpec spec() {
+        return new ServiceSpec("alfa", "edge", null, "alfa.test.local", new ServiceSpec.Expose("web", 80), null, null,
+                null);
+    }
+
+    private void seedSnapshot() {
+        String manifest = """
+                {"service":"alfa","ts":"%s","commit":"abc","mode":"online",
+                 "images":{},"strategies":{"web":"files","db":"postgres"},
+                 "files":{"config/compose.yml":"%s","config/app.yml":"%s","config/env.age":"%s",
+                   "db/db-alfa.dump":"%s","db/db-postgres.dump":"%s","db/db-globals.sql":"%s",
+                   "data/web/index.html":"%s"},
+                 "sizeBytes":100}
+                """.formatted(ISO, h('1'), h('2'), h('3'), h('4'), h('5'), h('6'), h('7'));
+        edge.seed(WORK + "/manifest.json", bytes(manifest))
+                .seed(WORK + "/config/compose.yml", bytes(SNAP_COMPOSE))
+                .seed(WORK + "/config/app.yml", RepoYaml.write(spec()))
+                .seed(WORK + "/config/env.age", encrypt("POSTGRES_USER=alfa\nPOSTGRES_PASSWORD=stara123\n"));
+    }
+
+    private static String h(char c) {
+        return String.valueOf(c).repeat(64);
+    }
+
+    private RestoreService service() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
+                new CaddyApplier(), applyState, null, busy);
+        BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds), jobs);
+        return new RestoreService(store, n -> edge, jobs, changes, status, busy, crypto, age::identity, deployer);
+    }
+
+    final ServiceBusy busy = new ServiceBusy();
+    ChangeService changes;
+
+    // ---- fix round 1 ----
+
+    @Test
+    void restoreMarkerGuardsStopToUpWindow() {
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        String touch = "touch -- /backups/alfa/.restore-running";
+        int safety = indexOf(c -> c.equals(SAFETY));
+        int marker = indexOf(c -> c.contains(touch));
+        int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int rsync = indexOf(c -> c.contains("rsync -a --delete"));
+        int up = indexOf(c -> c.equals(CMD + " up -d"));
+        int removed = indexOf(c -> c.contains("rm -f -- /backups/alfa/.restore-running"));
+        assertTrue(marker >= 0 && marker < safety && safety < stop,
+                "oznaka prije sigurnosne snimke (zatvara utrku s flockom): " + commands());
+        // oznaka se osvježava prije svakog dugog koraka, pa vraćanje dulje od roka oznake ostaje zaštićeno
+        for (int i : new int[] {stop, rsync, up}) {
+            assertTrue(commands().get(i - 1).contains(touch), "osvježavanje prije " + commands().get(i));
+        }
+        assertTrue(removed > up, commands().toString());
+    }
+
+    @Test
+    void leftoverMarkerDoesNotBlockSafetyBackup() {
+        // oznaka ostala nakon pada kontrolera usred prošlog vraćanja
+        edge.seed("/backups/alfa/.restore-running", new byte[0]);
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(any(SAFETY), "sigurnosna snimka zaobilazi oznaku");
+        assertFalse(commands().contains(SAFETY_WITHOUT_BYPASS));
+        assertTrue(job.log().contains("Sigurnosna snimka: 2026-11-10T12:01:00Z"), job.log());
+    }
+
+    @Test
+    void saveWaitingForRepoLockIsRejectedOnceRestoreClaimsService() throws Exception {
+        RestoreService ignored = service();
+        java.util.concurrent.CountDownLatch locked = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> net.slavus.spaas.change.RepoLock.run(() -> {
+            locked.countDown();
+            try {
+                release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+        assertTrue(locked.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        java.util.concurrent.atomic.AtomicReference<Throwable> result = new java.util.concurrent.atomic.AtomicReference<>();
+        String head = store.head();
+        Thread saver = Thread.ofVirtual().start(() -> {
+            try {
+                changes.save(new net.slavus.spaas.change.ChangeRequest("alfa", bytes(COMPOSE), spec(), null,
+                        "alfa: izmjena", false, head, "ivo"));
+            } catch (Throwable t) {
+                result.set(t);
+            }
+        });
+        Thread.sleep(300); // spremanje je prošlo prvu provjeru i čeka RepoLock
+        assertTrue(busy.claim("alfa", "vraćanje backupa u tijeku"));
+        release.countDown();
+        holder.join(20_000);
+        saver.join(20_000);
+        assertInstanceOf(net.slavus.spaas.change.ServiceBusyException.class, result.get());
+        busy.release("alfa");
+    }
+
+    @Test
+    void markerRemovedAndServiceReleasedAfterFailure() {
+        edge.when(c -> c.contains("rsync -a --delete"), () -> new ExecResult(23, "", "rsync: disk pun"));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(any("rm -f -- /backups/alfa/.restore-running"), commands().toString());
+        assertTrue(busy.reason("alfa").isEmpty(), "zauzeće se otpušta");
+    }
+
+    @Test
+    void failedSafetyBackupAbortsBeforeStop() throws Exception {
+        safetyFails = true;
+        String head = store.head();
+
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("Backup nije uspio"), job.log());
+        assertTrue(any(SAFETY));
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
+        assertFalse(any("rsync") || any("pg_restore"), commands().toString());
+        assertTrue(any("rm -f -- /backups/alfa/.restore-running"), "oznaka se briše i nakon neuspjeha");
+        assertEquals(head, remote().head(), "nema commita");
+    }
+
+    @Test
+    void changesToServiceRejectedWhileRestoreRuns() throws Exception {
+        java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        edge.when(c -> c.equals(CMD + " stop"), () -> {
+            stopped.countDown();
+            try {
+                go.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        RestoreService s = service();
+        String id = s.start("alfa", TS, "files", "inplace", null, "alfa", "ana");
+        assertTrue(stopped.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            assertTrue(busy.reason("alfa").isPresent());
+            net.slavus.spaas.change.ChangeRequest req = new net.slavus.spaas.change.ChangeRequest("alfa",
+                    bytes(COMPOSE), spec(), null, "alfa: izmjena", true, store.head(), "ivo");
+            net.slavus.spaas.change.ServiceBusyException e = assertThrows(
+                    net.slavus.spaas.change.ServiceBusyException.class, () -> changes.save(req));
+            assertTrue(e.getMessage().contains("vraćanje"), e.getMessage());
+        } finally {
+            go.countDown();
+        }
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, jobs.get(id).orElseThrow().status());
+        assertTrue(busy.reason("alfa").isEmpty());
+    }
+
+    @Test
+    void forgedSnapshotWithTraversalRefusedBeforeChanges() {
+        edge.seed(WORK + "/config/compose.yml", bytes(SNAP_COMPOSE.replace("./_data/web:", "./_data/../../etc:")));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("../../etc"), job.log());
+        assertEquals(-1, indexOf(c -> c.equals(SAFETY)));
+        assertFalse(any("rsync"));
+    }
+
+    @Test
+    void planWarnsAboutImagesLeftoverDatabasesAndProductionEnv() {
+        edge.seed("/backups/alfa/" + TS + "/config/compose.yml", bytes(SNAP_COMPOSE.replace("postgres:16",
+                "postgres:15")));
+        RestorePlan all = service().plan("alfa", TS, "all", "inplace", null);
+        assertTrue(all.warnings().stream().anyMatch(w -> w.contains("postgres:15") && w.contains("postgres:16")),
+                all.warnings().toString());
+        assertTrue(all.warnings().stream().anyMatch(w -> w.contains("nastale nakon snimke")), all.warnings().toString());
+
+        RestorePlan copy = service().plan("alfa", TS, "all", "copy", null);
+        assertTrue(copy.warnings().stream().anyMatch(w -> w.contains("produkcijskim .env")),
+                copy.warnings().toString());
+
+        RestorePlan files = service().plan("alfa", TS, "files", "inplace", null);
+        assertTrue(files.warnings().stream().noneMatch(w -> w.contains("postgres:15")), files.warnings().toString());
+    }
+
+    private Job.Snapshot restore(String scope, String target) {
+        String id = service().start("alfa", TS, scope, target, null, target.equals("inplace") ? "alfa" : null, "ana");
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)), "posao nije završio");
+        return job.snapshot();
+    }
+
+    private List<String> commands() {
+        return edge.commands();
+    }
+
+    private int indexOf(java.util.function.Predicate<String> p) {
+        List<String> c = commands();
+        for (int i = 0; i < c.size(); i++) {
+            if (p.test(c.get(i))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private boolean any(String substring) {
+        return commands().stream().anyMatch(c -> c.contains(substring));
+    }
+
+    @Test
+    void manifestMismatchRefusesBeforeChanges() throws Exception {
+        verifyExit = 3;
+        verifyOut = "MANIFEST_MISMATCH: kontrolni zbroj se ne slaže: db/db-alfa.dump\n";
+        String head = store.head();
+
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("MANIFEST_MISMATCH"), job.log());
+        assertTrue(job.log().contains("db/db-alfa.dump"), job.log());
+        assertEquals(-1, indexOf(c -> c.equals(SAFETY)), "sigurnosna snimka prije provjere");
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
+        assertFalse(any("rsync"));
+        assertFalse(any("pg_restore") || any(" up -d"));
+        assertTrue(edge.writes().isEmpty(), "ništa se ne piše na node");
+        assertEquals(head, remote().head(), "nema commita");
+        // radni direktorij se briše i nakon odbijanja
+        assertTrue(commands().get(commands().size() - 1).contains("rm -rf -- " + WORK), commands().toString());
+    }
+
+    @Test
+    void inplaceTakesSafetyBackupFirst() {
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        int verify = indexOf(c -> c.contains("jq -e"));
+        int safety = indexOf(c -> c.equals(SAFETY));
+        int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int rsync = indexOf(c -> c.contains("rsync -a --delete"));
+        int up = indexOf(c -> c.equals(CMD + " up -d"));
+        assertTrue(verify >= 0 && verify < safety, commands().toString());
+        assertTrue(safety < stop, commands().toString());
+        assertTrue(stop < rsync && rsync < up, commands().toString());
+        assertEquals(1, safetyRuns.get());
+        assertTrue(job.log().contains("Sigurnosna snimka: 2026-11-10T12:01:00Z"), job.log());
+        // lokalna snimka se ne dira: radi se iz tvrde kopije
+        assertTrue(any("cp -al -- /backups/alfa/" + TS + " " + WORK), commands().toString());
+    }
+
+    @Test
+    void dbOnlyRestoresDumpsNotFiles() throws Exception {
+        String head = store.head();
+        Job.Snapshot job = restore("db", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertFalse(any("rsync"), "datoteke se ne vraćaju");
+        int upDb = indexOf(c -> c.equals(CMD + " up -d db"));
+        int restore = indexOf(c -> c.contains("pg_restore --clean --if-exists"));
+        assertTrue(upDb >= 0 && upDb < restore, commands().toString());
+        String script = commands().get(restore);
+        assertTrue(script.contains(WORK + "/db/db-alfa.dump"), script);
+        assertTrue(script.contains(WORK + "/db/db-postgres.dump"), script);
+        assertTrue(script.contains(CMD + " exec -T db"), script);
+        // .env ostaje trenutni, pa se uloge s lozinkama iz snimke ne vraćaju
+        assertFalse(script.contains("db-globals.sql"), script);
+        assertTrue(indexOf(c -> c.equals(CMD + " up -d")) > restore);
+        assertEquals(head, remote().head(), "opseg db ne commita konfiguraciju");
+    }
+
+    @Test
+    void filesOnlySkipsDb() throws Exception {
+        String head = store.head();
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        int rsync = indexOf(c -> c.contains("rsync -a --delete"));
+        String script = commands().get(rsync);
+        assertTrue(script.contains(WORK + "/data/web/ /services/alfa/_data/web/"), script);
+        assertFalse(script.contains("_data/db"), script);
+        assertFalse(any("pg_restore") || any("psql"));
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " up -d db")));
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void copyCreatesRestoreServiceWithoutDomain() throws Exception {
+        byte[] originalCompose = remote().read("services/alfa/compose.yml").orElseThrow();
+        Job.Snapshot job = restore("all", "copy");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        JGitStore remote = remote();
+        ServiceSpec copy = RepoYaml.read(remote.read("services/alfa-restore/app.yml").orElseThrow(),
+                ServiceSpec.class);
+        assertEquals("alfa-restore", copy.name());
+        assertEquals("edge", copy.node());
+        assertNull(copy.domain());
+        assertNull(copy.hostPort());
+        ComposeFile cf = ComposeFile.parse(remote.read("services/alfa-restore/compose.yml").orElseThrow());
+        assertEquals("nginx:1.26", cf.image("web"), "kopija ima konfiguraciju snimke");
+        for (String c : cf.containers()) {
+            assertTrue(cf.ports(c).isEmpty());
+            assertFalse(cf.networks(c).contains("edge"), c);
+        }
+        EnvFile env = EnvFile.parse(crypto.decrypt(remote.read("services/alfa-restore/.env.age").orElseThrow(),
+                age.identity()));
+        assertTrue(env.entries().stream().anyMatch(e -> e.value().equals("stara123")), "env iz snimke");
+        CommitInfo c = remote.log(1, null).get(0);
+        assertEquals("alfa-restore: kopija backupa alfa od " + ISO, c.message());
+        assertEquals("ana", c.author());
+        assertTrue(remote.read("secrets/restic/alfa-restore.age").isPresent());
+        // original se ne dira
+        assertArrayEquals(originalCompose, remote.read("services/alfa/compose.yml").orElseThrow());
+        assertEquals(-1, indexOf(c2 -> c2.equals(SAFETY)));
+        assertEquals(-1, indexOf(c2 -> c2.startsWith(CMD + " ")), "nijedna compose naredba nad originalom");
+        assertFalse(applyState.domainOwners().containsValue("alfa-restore"));
+        assertFalse(new String(remote.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8)
+                .contains("alfa-restore"));
+        // podaci idu u kopiju: stop, datoteke, baze (s globalnim objektima jer je .env iz snimke), up
+        int stop = indexOf(c2 -> c2.equals(COPY_CMD + " stop"));
+        int rsync = indexOf(c2 -> c2.contains("rsync -a --delete"));
+        int restore = indexOf(c2 -> c2.contains("pg_restore"));
+        int up = indexOf(c2 -> c2.equals(COPY_CMD + " up -d"));
+        assertTrue(stop >= 0 && stop < rsync && rsync < restore && restore < up, commands().toString());
+        assertTrue(commands().get(rsync).contains("/services/alfa-restore/_data/web/"));
+        assertTrue(commands().get(restore).contains("db-globals.sql"));
+    }
+
+    @Test
+    void allScopeCommitsConfig() throws Exception {
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        JGitStore remote = remote();
+        CommitInfo c = remote.log(1, null).get(0);
+        assertEquals("alfa: vraćen backup od " + ISO, c.message());
+        assertEquals("ana", c.author());
+        assertEquals(SNAP_COMPOSE, new String(remote.read("services/alfa/compose.yml").orElseThrow(),
+                StandardCharsets.UTF_8));
+        EnvFile env = EnvFile.parse(crypto.decrypt(remote.read("services/alfa/.env.age").orElseThrow(),
+                age.identity()));
+        assertTrue(env.entries().stream().anyMatch(e -> e.value().equals("stara123")), "env iz snimke");
+        // konfiguracija se primjenjuje nakon vraćanja podataka
+        List<RecordingExecutor.Event> events = edge.events();
+        int restore = -1;
+        int composeWrite = -1;
+        for (int i = 0; i < events.size(); i++) {
+            RecordingExecutor.Event e = events.get(i);
+            if (!e.isWrite() && e.command().contains("pg_restore") && restore < 0) {
+                restore = i;
+            }
+            if (e.isWrite() && e.path().equals("/services/alfa/compose.yml")) {
+                composeWrite = i;
+            }
+        }
+        assertTrue(restore >= 0 && restore < composeWrite, "compose se piše nakon vraćanja baza");
+        assertTrue(any("rsync -a --delete"));
+        assertTrue(commands().get(restore).contains("db-globals.sql"), "s .env iz snimke vraćaju se i uloge");
+    }
+
+    @Test
+    void restoreFromResticWhenNotLocal() {
+        localExit = 1;
+        RestorePlan plan = service().plan("alfa", ISO, "files", "inplace", null);
+        assertEquals("s3:https://s3.example/bucket/spaas/alfa", plan.repository());
+        assertEquals(TS, plan.ts());
+        assertTrue(plan.steps().get(0).contains("restic"), plan.steps().toString());
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        String fetch = commands().stream().filter(c -> c.contains("restic restore")).findFirst().orElseThrow();
+        assertTrue(fetch.startsWith("docker exec spaas-node bash -c "), fetch);
+        assertTrue(fetch.contains("restic restore latest:/backups/alfa/" + TS + " --tag alfa --path /backups/alfa/"
+                + TS + " --target " + WORK + " --retry-lock 30m"), fetch);
+        assertTrue(fetch.contains(". /etc/spaas/restic/node.env"), fetch);
+        assertTrue(fetch.contains("RESTIC_PASSWORD_FILE=/etc/spaas/restic/alfa.pass"), fetch);
+        assertFalse(any("cp -al"));
+        assertTrue(indexOf(c -> c.contains("restic restore")) < indexOf(c -> c.contains("jq -e")));
+    }
+
+    @Test
+    void restoreRefusedWhenNeitherLocalNorOffsite() throws Exception {
+        remoteCommit(Map.of("cluster.yml", bytes("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """)));
+        store.fetchAndFastForward();
+        localExit = 1;
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> service().plan("alfa", TS, "all", "inplace", null));
+        assertTrue(e.getMessage().contains("offsite"), e.getMessage());
+    }
+
+    @Test
+    void confirmNameRequiredForInplace() {
+        RestoreService s = service();
+        for (String wrong : new String[] {null, "", "Alfa", "beta"}) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> s.start("alfa", TS, "all", "inplace", null, wrong, "ana"));
+            assertEquals("CONFIRM_MISMATCH", e.violations().get(0).code());
+        }
+        assertTrue(commands().isEmpty(), "bez potvrde se ništa ne izvršava");
+        // kopija ne traži potvrdu
+        String id = s.start("alfa", TS, "files", "copy", null, null, "ana");
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+    }
+
+    @Test
+    void invalidInputRejected() {
+        RestoreService s = service();
+        for (String ts : new String[] {"20261309T010203Z", "2026-11-09 01:02:03", "../../etc", "20261109T010203Z;x"}) {
+            assertThrows(IllegalArgumentException.class, () -> s.plan("alfa", ts, "all", "inplace", null), ts);
+        }
+        assertThrows(IllegalArgumentException.class, () -> s.plan("alfa", TS, "sve", "inplace", null));
+        assertThrows(IllegalArgumentException.class, () -> s.plan("alfa", TS, "all", "preko", null));
+        assertThrows(IllegalArgumentException.class, () -> s.plan("Alfa;rm", TS, "all", "inplace", null));
+        assertThrows(IllegalArgumentException.class, () -> s.plan("alfa", TS, "all", "copy", "drugi"));
+        assertTrue(commands().isEmpty());
+    }
+
+    @Test
+    void failureAfterStopRestartsServiceAndKeepsSafetyBackup() {
+        edge.when(c -> c.contains("rsync -a --delete"), () -> new ExecResult(23, "", "rsync: disk pun"));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("rsync: disk pun"), job.log());
+        int rsync = indexOf(c -> c.contains("rsync -a --delete"));
+        int up = indexOf(c -> c.equals(CMD + " up -d"));
+        assertTrue(rsync >= 0 && up > rsync, "servis se ponovno pokreće");
+        assertTrue(job.log().contains("Sigurnosna snimka 2026-11-10T12:01:00Z je sačuvana"), job.log());
+        assertFalse(any("rm -rf -- /backups/alfa/2026"), "sigurnosna snimka se ne briše");
+        List<String> c = commands();
+        assertTrue(c.subList(up, c.size()).stream().anyMatch(x -> x.endsWith("bash -c 'rm -rf -- " + WORK + "'")),
+                "radni direktorij se briše: " + c);
+    }
+
+    // ---- pomoćno ----
+
+    private byte[] encrypt(String plain) {
+        return crypto.encrypt(bytes(plain), List.of(age.recipient()));
+    }
+
+    private static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void remoteCommit(Map<String, byte[]> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+    }
+
+    private JGitStore remote() {
+        return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+    }
+}

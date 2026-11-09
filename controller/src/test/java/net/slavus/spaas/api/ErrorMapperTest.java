@@ -17,4 +17,14 @@ class ErrorMapperTest {
         assertEquals(MediaType.APPLICATION_JSON_TYPE, r.getMediaType());
         assertEquals(Map.of("error", "Greška na kontroleru: U repou nedostaje cluster.yml"), r.getEntity());
     }
+
+    @Test
+    void serviceBusyIs409() {
+        Response r = new ErrorMapper().serviceBusy(
+                new net.slavus.spaas.change.ServiceBusyException("alfa", "vraćanje backupa u tijeku"));
+
+        assertEquals(409, r.getStatus());
+        assertEquals(Map.of("code", "SERVICE_BUSY",
+                "error", "Servis alfa je zauzet (vraćanje backupa u tijeku); pokušaj kad posao završi"), r.getEntity());
+    }
 }

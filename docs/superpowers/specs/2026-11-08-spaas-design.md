@@ -273,7 +273,7 @@ Kontroler samo čita rezultate (status, `manifest.json`) i pokreće ručne backu
 - **Jedan repozitorij po servisu** (`<cilj>/spaas/<servis>`), svaki s vlastitom lozinkom **(moja odluka)**. Gubi se deduplikacija između servisa, ali se dobiva izolacija.
 - Svaki node ima S3 ključ ograničen na prefikse svojih servisa. **Ključeve u v1 admin stvara ručno** kod svog providera i unosi ih u GUI (obrazac po nodeu). Automatsko stvaranje ključeva je kasnije, i to najprije za Garage **(moja odluka)**.
 - `forget --prune` i `check` pokreće kontroler s posebnim ključem koji ima pravo brisanja. Ključevi na nodeovima mogu samo dodavati (gdje cilj to podržava) **(moja odluka)**.
-- Podržani ciljevi: S3, SFTP, `rest-server --append-only` (preporuka protiv ransomwarea), S3 s object lockom.
+- Podržani ciljevi: S3, SFTP (od plana 4; do tada se odbija), `rest-server --append-only` (preporuka protiv ransomwarea), S3 s object lockom.
 - Garage može biti obični servis u klasteru za interne potrebe. Backup na Garage u istom klasteru nije offsite i GUI to mora jasno reći.
 
 ## 12. Nadogradnje servisa

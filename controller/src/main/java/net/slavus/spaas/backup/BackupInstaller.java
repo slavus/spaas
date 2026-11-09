@@ -1,0 +1,616 @@
+package net.slavus.spaas.backup;
+
+import static net.slavus.spaas.deploy.ComposeCmd.quote;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.CRC32;
+import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeCrypto;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
+
+/**
+ * Instalacija backupa na node: skripte usklađenih servisa, lozinke restic repozitorija, vjerodajnice noda,
+ * crontab za {@code spaas-node} (supercronic ga sam ponovno učitava) i sam kontejner {@code spaas-node}.
+ *
+ * <p>Na node idu samo: {@code /etc/spaas/backup/<svc>.sh} (0700), {@code /etc/spaas/backup/<svc>/env.age},
+ * {@code /etc/spaas/restic/<svc>.pass} (0600), {@code /etc/spaas/restic/node.env} (0600, iz
+ * {@code secrets/backup/<node>.age}; prazno ako ga nema), {@code /etc/spaas/backup/crontab} i
+ * {@code /etc/spaas/node/{compose.yml,.env}}. Administratorske vjerodajnice ({@code secrets/backup-admin.age})
+ * nikad se ne čitaju ovdje.
+ *
+ * <p>Instalacija nikad ne ruši operaciju koja ju je pokrenula: greške se bilježe u {@link #errors()} i logiraju.
+ * Ako plan ili raspored servisa nije valjan, ili generirana skripta ne prolazi {@code bash -n} ({@link ScriptSyntax}),
+ * na nodeu ostaju postojeća skripta i redak crontaba.
+ *
+ * <p>Raspored: {@code backup.schedule} iz {@code app.yml}, inače <code>0 *&#47;6 * * *</code> kad je {@code _data}
+ * servisa manji od 100 GB ({@code du -sb}; ako ne uspije, isto), a inače {@code 0 3 * * *}. Na minutu se dodaje
+ * stabilan pomak 0–9 iz imena servisa ({@link #withOffset}).
+ */
+@ApplicationScoped
+public class BackupInstaller {
+
+    static final String ETC_BACKUP = "/etc/spaas/backup";
+    static final String ETC_RESTIC = "/etc/spaas/restic";
+    static final String ETC_NODE = "/etc/spaas/node";
+    static final String CRONTAB = ETC_BACKUP + "/crontab";
+    static final String NODE_ENV = ETC_RESTIC + "/node.env";
+    static final String NODE_COMPOSE = ETC_NODE + "/compose.yml";
+    static final String NODE_DOTENV = ETC_NODE + "/.env";
+    static final String NODE_PROJECT = "spaas-node";
+    static final String BACKUPS = "/backups";
+    static final String SCHEDULE_SMALL = "0 */6 * * *";
+    static final String SCHEDULE_LARGE = "0 3 * * *";
+    static final long LARGE_DATA_BYTES = 100L * 1000 * 1000 * 1000;
+    /** Klasni resurs: kopija {@code deploy/node/compose.yml} (Maven je kopira pri buildu). */
+    static final String NODE_COMPOSE_RESOURCE = "/deploy/node/compose.yml";
+    /** Klasni resursi: build kontekst {@code images/node} (Dockerfile, entrypoint.sh). */
+    static final String NODE_IMAGE_RESOURCE = "/images/node";
+    static final String NODE_IMAGE_DIR = ETC_NODE + "/image";
+    public static final String NODE_ERROR_PREFIX = "node:";
+    private static final Duration TIMEOUT = Duration.ofSeconds(60);
+    private static final Duration BUILD_TIMEOUT = Duration.ofMinutes(30);
+    private static final Duration DU_TIMEOUT = Duration.ofMinutes(5);
+    private static final Pattern CRON_LINE = Pattern.compile("^\\S.* " + Pattern.quote(ETC_BACKUP) + "/(\\S+)\\.sh .*$");
+    private static final Logger LOG = Logger.getLogger(BackupInstaller.class);
+
+    private final GitStore git;
+    private final NodeExecutors executors;
+    private final AgeCrypto crypto;
+    private final Supplier<String> identity;
+    private final BackupSecrets secrets;
+    /** Servis (ili {@code node:<ime>}) → zadnja greška instalacije (trajno); uspješna instalacija briše unos. */
+    private final BackupInstallErrors errors;
+    private final Map<String, ReentrantLock> nodeLocks = new ConcurrentHashMap<>();
+
+    @Inject
+    public BackupInstaller(GitStore git, NodeExecutors executors, BackupInstallErrors errors,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, executors, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")), errors);
+    }
+
+    public BackupInstaller(GitStore git, NodeExecutors executors, AgeCrypto crypto, Supplier<String> identity,
+            BackupInstallErrors errors) {
+        this.errors = errors;
+        this.git = git;
+        this.executors = executors;
+        this.crypto = crypto;
+        this.identity = identity;
+        this.secrets = new BackupSecrets(git, crypto);
+    }
+
+    /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
+    public Map<String, String> errors() {
+        return errors.all();
+    }
+
+    /**
+     * Skripta, tajne i redak crontaba za servis na njegovu nodeu (uz {@code spaas-node} i {@code node.env}); servis
+     * koji nije usklađen izlazi iz rasporeda. Nikad ne baca.
+     */
+    public void installService(String svc) {
+        try {
+            // snimka iz gita pod RepoLockom (bez dohvata s remotea), rad na nodeu izvan njega
+            Inputs in = RepoLock.run(() -> {
+                ClusterState state = ClusterState.load(git);
+                ServiceSpec spec = state.services().get(svc);
+                return spec == null ? null : inputs(state, spec.node(), Set.of(svc));
+            });
+            if (in == null) {
+                errors.remove(svc);
+                return;
+            }
+            install(in);
+        } catch (RuntimeException e) {
+            record(svc, "Instalacija backupa nije uspjela: " + message(e), e);
+        }
+    }
+
+    /**
+     * Nakon uspješne primjene servisa (spremanje, watcher), izvan RepoLocka: servisu bez restic lozinke (novi iz git
+     * pusha ili iz vremena prije backupa) najprije je generira ({@link BackupSecrets#ensurePassword}: vlastiti
+     * dohvat i commit), pa {@link #installService}. Unutar RepoLocka lozinku ne generira (to bi pomaknulo radnu kopiju
+     * usred tuđeg toka). Nikad ne baca.
+     */
+    public void installAfterApply(String svc) {
+        if (!RepoLock.heldByCurrentThread()) {
+            try {
+                if (RepoLock.run(() -> git.read(RepoPaths.resticPassword(svc)).isEmpty())) {
+                    secrets.ensurePassword(svc);
+                }
+            } catch (RuntimeException e) {
+                // installService zabilježi da lozinka nedostaje
+                LOG.warnf("Generiranje restic lozinke za %s nije uspjelo: %s", svc, message(e));
+            }
+        }
+        installService(svc);
+    }
+
+    /**
+     * {@code spaas-node}, {@code node.env} i svi usklađeni servisi noda. Servisima bez restic lozinke generira je
+     * (commit), ali samo kad pozivatelj ne drži RepoLock (nije usred drugog toka nad radnom kopijom). Nikad ne baca.
+     */
+    public void installNode(String node) {
+        boolean nested = RepoLock.heldByCurrentThread();
+        try {
+            Inputs in = RepoLock.run(() -> {
+                if (!nested) {
+                    ensurePasswords(ClusterState.load(git), node);
+                }
+                return inputs(ClusterState.load(git), node, null);
+            });
+            install(in);
+        } catch (RuntimeException e) {
+            record(NODE_ERROR_PREFIX + node, "Instalacija backupa na node nije uspjela: " + message(e), e);
+        }
+    }
+
+    /** Nakon promjene cilja backupa: svi nodeovi. Nikad ne baca. */
+    public void installAll() {
+        List<String> nodes;
+        try {
+            nodes = RepoLock.run(() -> List.copyOf(ClusterState.load(git).nodes().keySet()));
+        } catch (RuntimeException e) {
+            LOG.warn("Instalacija backupa: čitanje repoa nije uspjelo", e);
+            return;
+        }
+        nodes.forEach(this::installNode);
+    }
+
+    // ---- ulazi iz gita (pod RepoLockom) ----
+
+    /** Lozinke za usklađene servise noda koji je još nemaju (iz vremena prije backupa); svaka je zaseban commit. */
+    private void ensurePasswords(ClusterState state, String nodeName) {
+        for (ServiceSpec s : state.services().values()) {
+            if (nodeName.equals(s.node()) && s.isManaged() && git.read(RepoPaths.resticPassword(s.name())).isEmpty()) {
+                try {
+                    secrets.ensurePassword(s.name());
+                } catch (RuntimeException e) {
+                    LOG.warnf("Generiranje restic lozinke za %s nije uspjelo: %s", s.name(), message(e));
+                }
+            }
+        }
+    }
+
+    /** Sve što instalacija treba iz gita; {@code only == null}: svi servisi noda. */
+    private record Inputs(ClusterConfig cluster, NodeConfig node, String commit, List<ServiceSpec> services,
+            Set<String> only, Map<String, byte[]> composes, Map<String, byte[]> envAges,
+            Map<String, byte[]> passwords, Map<String, String> passwordErrors, byte[] nodeCreds) {}
+
+    private Inputs inputs(ClusterState state, String nodeName, Set<String> only) {
+        NodeConfig node = state.nodes().get(nodeName);
+        if (node == null) {
+            throw new IllegalStateException("Node ne postoji u nodes/: " + nodeName);
+        }
+        List<ServiceSpec> onNode = state.services().values().stream()
+                .filter(s -> nodeName.equals(s.node())).toList();
+        Map<String, byte[]> composes = new LinkedHashMap<>();
+        Map<String, byte[]> envAges = new LinkedHashMap<>();
+        Map<String, byte[]> passwords = new LinkedHashMap<>();
+        Map<String, String> passwordErrors = new LinkedHashMap<>();
+        for (ServiceSpec s : onNode) {
+            String svc = s.name();
+            if (!s.isManaged() || (only != null && !only.contains(svc))) {
+                continue;
+            }
+            byte[] compose = state.compose(svc);
+            if (compose != null) {
+                composes.put(svc, compose);
+            }
+            git.read(RepoPaths.envAge(svc)).ifPresent(b -> envAges.put(svc, b));
+            git.read(RepoPaths.resticPassword(svc)).ifPresentOrElse(b -> passwords.put(svc, b),
+                    () -> passwordErrors.put(svc, "Za " + svc + " nedostaje restic lozinka (" + RepoPaths
+                            .resticPassword(svc) + "); generira se pri instalaciji backupa na node"));
+        }
+        byte[] creds = git.read(RepoPaths.nodeBackupCreds(nodeName)).orElse(null);
+        return new Inputs(state.cluster(), node, git.head(), onNode, only, composes, envAges, passwords,
+                passwordErrors, creds);
+    }
+
+    // ---- na nodeu ----
+
+    /** Rad na nodeu, serijaliziran po nodeu (crontab je čitaj-promijeni-piši); ne drži RepoLock. */
+    private void install(Inputs in) {
+        String nodeName = in.node().name();
+        ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
+        lock.lock();
+        try {
+            installLocked(in);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void installLocked(Inputs in) {
+        String nodeName = in.node().name();
+        try (NodeExecutor ex = executors.forNode(nodeName)) {
+            try {
+                prepareNode(ex, in);
+                errors.remove(NODE_ERROR_PREFIX + nodeName);
+            } catch (RuntimeException e) {
+                record(NODE_ERROR_PREFIX + nodeName, "Priprema noda " + nodeName + " za backup nije uspjela: "
+                        + message(e), e);
+            }
+            Map<String, String> lines = readCrontab(ex);
+            for (ServiceSpec s : in.services()) {
+                if (s.isManaged() && (in.only() == null || in.only().contains(s.name()))) {
+                    installOne(ex, in, s, lines);
+                }
+            }
+            // samo usklađeni servisi ovog noda; preuzeti, obrisani i premješteni izlaze iz rasporeda
+            Set<String> managed = new TreeSet<>();
+            in.services().stream().filter(ServiceSpec::isManaged).forEach(s -> managed.add(s.name()));
+            lines.keySet().retainAll(managed);
+            writeCrontab(ex, nodeName, lines);
+        }
+    }
+
+    private void prepareNode(NodeExecutor ex, Inputs in) {
+        must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " && chmod 700 "
+                + ETC_RESTIC);
+        byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
+        ex.write(NODE_ENV, creds, "600");
+        ensureSpaasNode(ex, in.node().basePath());
+    }
+
+    /**
+     * (Ponovni) deploy {@code spaas-node} samo kad ne radi ili su se compose/.env promijenili.
+     *
+     * <p>Kontejner koji radi ne obnavlja se dok neki backup drži svoj flock ({@code /backups/<svc>/.lock}) ili postoji
+     * svježa oznaka vraćanja ({@link #busyCheck}): obnova bi ubila backup, možda dok su kontejneri servisa
+     * zaustavljeni, odnosno korake vraćanja koji se izvode u {@code spaas-node}. Tada instalacija noda završava greškom noda, a
+     * obnovu ponavlja sljedeća instalacija na tom nodeu (spremanje servisa, watcher, ponovna instalacija noda).
+     * Backup koji počne između provjere i obnove i dalje može biti prekinut; njegove zaustavljene kontejnere pokreće
+     * {@code entrypoint.sh} novog kontejnera ({@link BackupScript#STOPPED_FILE}).
+     */
+    private void ensureSpaasNode(NodeExecutor ex, String base) {
+        byte[] compose = resource(NODE_COMPOSE_RESOURCE);
+        byte[] env = ("SPAAS_BASE=" + base + "\nSPAAS_NODE_IMAGE=" + SpaasImages.NODE + "\n")
+                .getBytes(StandardCharsets.UTF_8);
+        boolean same = ex.read(NODE_COMPOSE).map(b -> Arrays.equals(b, compose)).orElse(false)
+                && ex.read(NODE_DOTENV).map(b -> Arrays.equals(b, env)).orElse(false);
+        ExecResult running = ex.exec("docker inspect -f '{{.State.Running}}' " + NODE_PROJECT, TIMEOUT);
+        boolean isRunning = running.ok() && running.stdout().strip().equals("true");
+        if (same && isRunning) {
+            return;
+        }
+        if (isRunning) {
+            requireNoBackupRunning(ex);
+        }
+        ensureNodeImage(ex);
+        ex.write(NODE_COMPOSE, compose, "644");
+        ex.write(NODE_DOTENV, env, "644");
+        must(ex, "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT + " up -d");
+    }
+
+    /**
+     * Bash provjera nad {@code backups}: servisi čiji backup drži flock i servisi sa svježom oznakom vraćanja
+     * ({@link BackupScript#RESTORE_MARKER}, vraćanje ili provjera vraćanja u tijeku, koji rade kroz
+     * {@code docker exec spaas-node}). Ispisuje ih i izlazi s {@link #BACKUP_RUNNING_EXIT}.
+     */
+    static String busyCheck(String backups) {
+        return "busy=''; for f in " + quote(backups) + "/*/.lock; do [ -e \"$f\" ] || continue; "
+                + "if ! flock -n \"$f\" true; then d=\"${f%/.lock}\"; busy=\"$busy ${d##*/}\"; fi; done; "
+                + "for f in " + quote(backups) + "/*/" + BackupScript.RESTORE_MARKER + "; do "
+                + "if [ -n \"$(find \"$f\" -maxdepth 0 -mmin -" + BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES
+                + " 2>/dev/null)\" ]; then d=\"${f%/*}\"; busy=\"$busy ${d##*/}\"; fi; done; "
+                + "if [ -n \"$busy\" ]; then echo $busy; exit " + BACKUP_RUNNING_EXIT + "; fi";
+    }
+
+    /** Izlaz provjere flockova kad backup radi; ostali neuspjesi provjere ne sprječavaju obnovu. */
+    private static final int BACKUP_RUNNING_EXIT = 3;
+
+    /**
+     * {@code flock -n} na svakom {@code /backups/*}{@code /.lock} unutar {@code spaas-node}: zauzet lock znači da
+     * backup tog servisa radi. Ako se provjera ne može izvesti (npr. kontejner se upravo ruši), obnova se ne blokira.
+     */
+    private static void requireNoBackupRunning(NodeExecutor ex) {
+        ExecResult r = ex.exec("docker exec " + NODE_PROJECT + " bash -c " + quote(busyCheck(BACKUPS)), TIMEOUT);
+        if (r.exitCode() == BACKUP_RUNNING_EXIT) {
+            throw new IllegalStateException("spaas-node se ne obnavlja dok radi backup ili vraćanje servisa: "
+                    + r.stdout().strip() + "; obnova se ponavlja pri sljedećoj instalaciji backupa na nodeu");
+        }
+        if (!r.ok()) {
+            LOG.warnf("Provjera backupa u tijeku nije uspjela (%s), spaas-node se ipak obnavlja",
+                    r.stderr().strip());
+        }
+    }
+
+    /**
+     * Image {@link SpaasImages#NODE} mora postojati lokalno (skripte ga pokreću s {@code --pull never}); ako ga nema,
+     * build kontekst ({@code images/node}) šalje se na node i gradi tamo.
+     */
+    private static void ensureNodeImage(NodeExecutor ex) {
+        if (ex.exec("docker image inspect " + SpaasImages.NODE + " >/dev/null", TIMEOUT).ok()) {
+            return;
+        }
+        must(ex, "mkdir -p " + NODE_IMAGE_DIR);
+        ex.write(NODE_IMAGE_DIR + "/Dockerfile", resource(NODE_IMAGE_RESOURCE + "/Dockerfile"), "644");
+        ex.write(NODE_IMAGE_DIR + "/entrypoint.sh", resource(NODE_IMAGE_RESOURCE + "/entrypoint.sh"), "755");
+        must(ex, "docker build -t " + SpaasImages.NODE + " " + NODE_IMAGE_DIR, BUILD_TIMEOUT);
+    }
+
+    private void installOne(NodeExecutor ex, Inputs in, ServiceSpec spec, Map<String, String> lines) {
+        String svc = spec.name();
+        String base = in.node().basePath();
+        String script;
+        String cron;
+        try {
+            byte[] compose = in.composes().get(svc);
+            if (compose == null) {
+                throw new IllegalArgumentException("U repou nedostaje compose.yml");
+            }
+            String target = in.cluster().backup() == null ? null : in.cluster().backup().url();
+            BackupPlan plan = BackupPlanner.plan(spec, ComposeFile.parse(compose), in.cluster(), in.node(),
+                    in.commit(), target);
+            script = BackupScript.render(plan, base);
+            ScriptSyntax.check(script);
+            cron = schedule(ex, spec, base, lines.get(svc));
+        } catch (RuntimeException e) {
+            // postojeća skripta i redak crontaba ostaju
+            record(svc, "Plan backupa za " + svc + " nije valjan, ostaje prethodna skripta: " + message(e), e);
+            return;
+        }
+        try {
+            must(ex, "mkdir -p " + quote(ETC_BACKUP + "/" + svc) + " " + quote(BACKUPS + "/" + svc));
+            byte[] envAge = in.envAges().get(svc);
+            if (envAge != null) {
+                ex.write(ETC_BACKUP + "/" + svc + "/env.age", envAge, "600");
+            }
+            byte[] pass = in.passwords().get(svc);
+            if (pass != null) {
+                ex.write(ETC_RESTIC + "/" + svc + ".pass", crypto.decrypt(pass, identity.get()), "600");
+            }
+            ex.write(ETC_BACKUP + "/" + svc + ".sh", script.getBytes(StandardCharsets.UTF_8), "700");
+            lines.put(svc, cron + " " + ETC_BACKUP + "/" + svc + ".sh >> " + BACKUPS + "/" + svc
+                    + "/backup.log 2>&1");
+        } catch (RuntimeException e) {
+            record(svc, "Instalacija backupa za " + svc + " nije uspjela: " + message(e), e);
+            return;
+        }
+        String passError = in.passwordErrors().get(svc);
+        if (passError != null) {
+            record(svc, passError, null);
+        } else {
+            errors.remove(svc);
+        }
+    }
+
+    /**
+     * Bez izričitog rasporeda i s postojećim retkom koji je jedan od zadanih (s pomakom) zadržava se taj redak, bez
+     * {@code du} (odluka 6 h / 3 h se ne mjeri pri svakom spremanju).
+     */
+    private String schedule(NodeExecutor ex, ServiceSpec spec, String base, String existingLine) {
+        String svc = spec.name();
+        int offset = minuteOffset(svc);
+        String s = spec.backup() == null ? null : spec.backup().schedule();
+        if (s == null || s.isBlank()) {
+            if (existingLine != null) {
+                String[] f = existingLine.split(" ", 6);
+                String expr = f.length == 6 ? String.join(" ", Arrays.copyOf(f, 5)) : "";
+                if (expr.equals(withOffset(SCHEDULE_SMALL, offset)) || expr.equals(withOffset(SCHEDULE_LARGE, offset))) {
+                    return expr;
+                }
+            }
+            s = dataBytes(ex, base + "/" + svc + "/_data") >= LARGE_DATA_BYTES ? SCHEDULE_LARGE : SCHEDULE_SMALL;
+        }
+        return withOffset(s, offset);
+    }
+
+    /** Veličina direktorija ili 0 kad {@code du} ne uspije. */
+    private static long dataBytes(NodeExecutor ex, String dir) {
+        try {
+            ExecResult r = ex.exec("du -sb " + quote(dir), DU_TIMEOUT);
+            if (r.ok()) {
+                String first = r.stdout().strip().split("\\s+", 2)[0];
+                return Long.parseLong(first);
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("du za %s nije uspio: %s", dir, e.getMessage());
+        }
+        return 0;
+    }
+
+    /** Redovi crontaba po servisu (iz putanje skripte); nepoznati redovi se ne prenose. */
+    private static Map<String, String> readCrontab(NodeExecutor ex) {
+        Map<String, String> out = new TreeMap<>();
+        ex.read(CRONTAB).ifPresent(b -> new String(b, StandardCharsets.UTF_8).lines().forEach(l -> {
+            Matcher m = CRON_LINE.matcher(l);
+            if (m.matches() && ServiceName.isValid(m.group(1))) {
+                out.put(m.group(1), l);
+            }
+        }));
+        return out;
+    }
+
+    private static void writeCrontab(NodeExecutor ex, String node, Map<String, String> lines) {
+        StringBuilder sb = new StringBuilder("# Raspored backupa noda ").append(node)
+                .append(". Generirao spaas; ne uređivati ručno.\n");
+        new TreeMap<>(lines).values().forEach(l -> sb.append(l).append('\n'));
+        byte[] content = sb.toString().getBytes(StandardCharsets.UTF_8);
+        if (ex.read(CRONTAB).map(b -> Arrays.equals(b, content)).orElse(false)) {
+            return;
+        }
+        ex.write(CRONTAB, content, "644");
+    }
+
+    private static byte[] resource(String name) {
+        try (InputStream in = BackupInstaller.class.getResourceAsStream(name)) {
+            if (in == null) {
+                throw new IllegalStateException("U kontroleru nedostaje " + name);
+            }
+            return in.readAllBytes();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static void must(NodeExecutor ex, String command) {
+        must(ex, command, TIMEOUT);
+    }
+
+    private static void must(NodeExecutor ex, String command, Duration timeout) {
+        ExecResult r = ex.exec(command, timeout);
+        if (!r.ok()) {
+            String err = r.stderr().strip();
+            throw new IllegalStateException(command + ": " + (err.isEmpty() ? r.stdout().strip() : err));
+        }
+    }
+
+    private void record(String key, String error, RuntimeException e) {
+        errors.put(key, error);
+        LOG.warn(error);
+        if (e != null) {
+            LOG.debug(error, e);
+        }
+    }
+
+    private static String message(RuntimeException e) {
+        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+    }
+
+    // ---- raspored ----
+
+    /** Stabilan pomak minute 0–9 iz imena servisa (CRC32), da se backupi servisa ne pokreću u istoj minuti. */
+    static int minuteOffset(String svc) {
+        CRC32 crc = new CRC32();
+        crc.update(svc.getBytes(StandardCharsets.UTF_8));
+        return (int) (crc.getValue() % 10);
+    }
+
+    private static final Map<String, String> MACROS = Map.of(
+            "@hourly", "0 * * * *",
+            "@daily", "0 0 * * *",
+            "@midnight", "0 0 * * *",
+            "@weekly", "0 0 * * 0",
+            "@monthly", "0 0 1 * *",
+            "@yearly", "0 0 1 1 *",
+            "@annually", "0 0 1 1 *");
+    private static final int[][] RANGES = {{0, 59}, {0, 23}, {1, 31}, {1, 12}, {0, 7}};
+    private static final List<String> MONTHS =
+            List.of("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec");
+    private static final List<String> DAYS = List.of("sun", "mon", "tue", "wed", "thu", "fri", "sat");
+    private static final Pattern ITEM = Pattern.compile("(\\*|[0-9]{1,2}(?:-[0-9]{1,2})?|[A-Za-z]{3}(?:-[A-Za-z]{3})?)"
+            + "(?:/([0-9]{1,2}))?");
+
+    /**
+     * Provjereni izraz s 5 polja (makroi {@code @daily} itd. pretvaraju se u 5 polja) s pomakom minute:
+     * <ul>
+     *   <li>broj: {@code (minuta + pomak) mod 60};</li>
+     *   <li><code>*&#47;n</code>: {@code p-59/n} uz {@code p = pomak mod n} (ostaje <code>*&#47;n</code> kad je p 0);</li>
+     *   <li>{@code *}, popisi i rasponi: bez pomaka.</li>
+     * </ul>
+     *
+     * @throws IllegalArgumentException neispravan raspored (crontab bi inače mogao srušiti supercronic)
+     */
+    static String withOffset(String cron, int offset) {
+        String expr = cron.strip();
+        expr = MACROS.getOrDefault(expr.toLowerCase(Locale.ROOT), expr);
+        String[] f = expr.split("[ \t]+");
+        if (expr.contains("\n") || expr.contains("\r") || f.length != 5) {
+            throw invalidSchedule(cron, "očekuje se 5 polja (minuta sat dan mjesec dan-u-tjednu)");
+        }
+        for (int i = 0; i < 5; i++) {
+            validateField(cron, f[i], i);
+        }
+        f[0] = offsetMinute(f[0], offset);
+        return String.join(" ", f);
+    }
+
+    private static String offsetMinute(String minute, int offset) {
+        if (minute.matches("[0-9]{1,2}")) {
+            return String.valueOf((Integer.parseInt(minute) + offset) % 60);
+        }
+        Matcher m = Pattern.compile("\\*/([0-9]{1,2})").matcher(minute);
+        if (m.matches()) {
+            int step = Integer.parseInt(m.group(1));
+            int start = offset % step;
+            return start == 0 ? minute : start + "-59/" + step;
+        }
+        return minute;
+    }
+
+    private static void validateField(String cron, String field, int index) {
+        for (String item : field.split(",", -1)) {
+            Matcher m = ITEM.matcher(item);
+            if (!m.matches()) {
+                throw invalidSchedule(cron, "neispravno polje " + field);
+            }
+            int min = RANGES[index][0];
+            int max = RANGES[index][1];
+            if (m.group(2) != null) {
+                int step = Integer.parseInt(m.group(2));
+                if (step == 0 || step > max - min) {
+                    throw invalidSchedule(cron, "korak " + step + " mora biti između 1 i " + (max - min));
+                }
+            }
+            if (m.group(1).equals("*")) {
+                continue;
+            }
+            String[] parts = m.group(1).split("-");
+            int[] values = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                values[i] = value(cron, parts[i], index);
+                if (values[i] < min || values[i] > max) {
+                    throw invalidSchedule(cron, "vrijednost " + parts[i] + " izvan raspona " + min + "-" + max);
+                }
+            }
+            if (values.length == 2 && values[0] > values[1]) {
+                throw invalidSchedule(cron, "obrnut raspon " + m.group(1));
+            }
+        }
+    }
+
+    /** Broj ili ime mjeseca (1–12) / dana u tjednu (0–6). */
+    private static int value(String cron, String part, int index) {
+        if (!Character.isLetter(part.charAt(0))) {
+            return Integer.parseInt(part);
+        }
+        String name = part.toLowerCase(Locale.ROOT);
+        if (index == 3 && MONTHS.contains(name)) {
+            return MONTHS.indexOf(name) + 1;
+        }
+        if (index == 4 && DAYS.contains(name)) {
+            return DAYS.indexOf(name);
+        }
+        throw invalidSchedule(cron, "nepoznato ime " + part);
+    }
+
+    private static IllegalArgumentException invalidSchedule(String cron, String why) {
+        return new IllegalArgumentException("Neispravan raspored backupa [" + cron.strip() + "]: " + why);
+    }
+}

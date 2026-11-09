@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import net.slavus.spaas.node.ExecResult;
@@ -302,6 +303,87 @@ class NodeDiscoveryTest {
         for (String w : WHITELIST) {
             assertTrue(ex.commands().stream().anyMatch(c -> c.startsWith(w)), "nije pokrenuto: " + w);
         }
+    }
+
+    /** Jedan kontejner u compose projektu {@code project} s radnim direktorijem {@code dir}. */
+    private static String container(String id, String project, String dir) {
+        return "{\"Id\":\"" + id + "\",\"Name\":\"/" + project + "-app-1\",\"Config\":{\"Image\":\"alpine\","
+                + "\"Labels\":{\"com.docker.compose.project\":\"" + project + "\","
+                + "\"com.docker.compose.service\":\"app\",\"com.docker.compose.project.working_dir\":\"" + dir
+                + "\",\"com.docker.compose.project.config_files\":\"" + dir + "/compose.yml\"}},"
+                + "\"State\":{\"Status\":\"running\"},\"Mounts\":[],\"NetworkSettings\":{\"Networks\":{}},"
+                + "\"HostConfig\":{}}";
+    }
+
+    private static List<String> projectNames(DiscoveryReport r) {
+        return r.projects().stream().map(ComposeProjectInfo::name).toList();
+    }
+
+    private static RecordingExecutor withProjects(String... containers) {
+        StringBuilder ps = new StringBuilder();
+        for (String c : containers) {
+            ps.append("{\"ID\":\"").append(c.substring(7, c.indexOf('"', 7))).append("\"}\n");
+        }
+        return new RecordingExecutor()
+                .when("docker ps -a", ok(ps.toString()))
+                .when("docker inspect", ok("[" + String.join(",", containers) + "]"));
+    }
+
+    @Test
+    void spaasOwnProjectsAreNotDiscovered() {
+        RecordingExecutor ex = withProjects(
+                container("aaa", "spaas", "/opt/spaas"),
+                container("bbb", "spaas-caddy", "/apps/spaas-caddy"),
+                container("ccc", "spaas-node", "/apps/spaas-node"),
+                container("ddd", "demo", "/apps/demo"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex, DiscoveryExclusions.none());
+
+        assertEquals(List.of("demo"), projectNames(r));
+    }
+
+    @Test
+    void controllerProjectIsFoundByItsContainerAndWorkingDir() {
+        RecordingExecutor ex = withProjects(
+                container("abc123def4567890", "kontroler", "/opt/spaas"),
+                container("eee", "kontroler-sidecar", "/opt/spaas"),
+                container("ddd", "demo", "/apps/demo"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex, new DiscoveryExclusions(Set.of(), "/apps", "abc123def456"));
+
+        assertEquals(List.of("demo"), projectNames(r));
+    }
+
+    @Test
+    void shortHostnameDoesNotIdentifyController() {
+        RecordingExecutor ex = withProjects(
+                container("abc123def4567890", "kontroler", "/opt/spaas"),
+                container("ddd", "demo", "/apps/demo"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex, new DiscoveryExclusions(Set.of(), "/apps", "abc1"));
+
+        assertEquals(List.of("demo", "kontroler"), projectNames(r));
+    }
+
+    @Test
+    void verifyCopiesOfManagedServicesAreNotDiscovered() {
+        RecordingExecutor ex = withProjects(
+                container("aaa", "demo-verify", "/apps/.verify/demo"),
+                container("bbb", "other-verify", "/srv/other-verify"),
+                container("ccc", "tmp", "/apps/.verify/tmp"),
+                container("ddd", "demo", "/apps/demo"));
+
+        DiscoveryReport r = NodeDiscovery.discover(ex, new DiscoveryExclusions(Set.of("demo"), "/apps", null));
+
+        // demo-verify: kopija upravljanog servisa; tmp: radni direktorij ispod <base>/.verify/
+        assertEquals(List.of("demo", "other-verify"), projectNames(r));
+    }
+
+    @Test
+    void withoutExclusionsEverythingIsDiscovered() {
+        RecordingExecutor ex = withProjects(container("aaa", "spaas", "/opt/spaas"));
+
+        assertEquals(List.of("spaas"), projectNames(NodeDiscovery.discover(ex)));
     }
 
     /** Pravila su po redu: ona dodana prije ovog poziva pobjeđuju. */

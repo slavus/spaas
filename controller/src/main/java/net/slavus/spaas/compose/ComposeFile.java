@@ -45,6 +45,44 @@ public final class ComposeFile {
         }
     }
 
+    /**
+     * Kopija bez objavljenih portova, bez {@code container_name} i bez mreže {@code edge}, da se kopija servisa bez
+     * domene (npr. {@code <svc>-restore}) na istom nodeu ne sudari s originalom (portovi, imena kontejnera, alias
+     * na mreži edge). Original se ne mijenja.
+     */
+    public ComposeFile isolatedCopy() {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            Map<String, Object> s = c.service(name);
+            s.remove("ports");
+            s.remove("container_name");
+            Object nets = s.get("networks");
+            if (nets instanceof Map<?, ?> m) {
+                m.remove("edge");
+            } else if (nets instanceof List<?> l) {
+                s.put("networks", new ArrayList<>(l.stream().filter(n -> !"edge".equals(String.valueOf(n))).toList()));
+            }
+        }
+        if (c.root.get("networks") instanceof Map<?, ?> top) {
+            top.remove("edge");
+        }
+        return c;
+    }
+
+    /** Kopija u kojoj svaki kontejner ima {@code restart: <policy>} (npr. {@code "no"} za privremenu kopiju). */
+    public ComposeFile withRestart(String policy) {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            c.service(name).put("restart", policy);
+        }
+        return c;
+    }
+
+    /** Ključ najviše razine postoji (npr. {@code include}). */
+    public boolean hasTopLevel(String key) {
+        return root.containsKey(key);
+    }
+
     public List<String> containers() {
         return new ArrayList<>(services().keySet());
     }
@@ -85,8 +123,41 @@ public final class ComposeFile {
         return stringList(v);
     }
 
+    /** {@code command} kao riječi: popis ostaje popis, a tekst se dijeli po razmacima. */
+    public List<String> command(String c) {
+        Object v = service(c).get("command");
+        if (v instanceof String s) {
+            return s.isBlank() ? List.of() : List.of(s.strip().split("\\s+"));
+        }
+        return stringList(v);
+    }
+
     public List<String> envFiles(String c) {
         return stringList(service(c).get("env_file"));
+    }
+
+    /** Polje kontejnera kao tekst (npr. {@code network_mode}; popis kao {@code [a, b]}) ili null ako ga nema. */
+    public String field(String c, String key) {
+        Object v = service(c).get(key);
+        return v == null ? null : v.toString();
+    }
+
+    /**
+     * Definicije najviše razine ({@code volumes}, {@code networks}, {@code configs}, {@code secrets}): ime →
+     * postavke; definicija bez postavki (npr. {@code internal: {}} ili {@code internal:}) je prazna mapa.
+     */
+    public Map<String, Map<String, Object>> definitions(String section) {
+        Map<String, Map<String, Object>> out = new LinkedHashMap<>();
+        if (root.get(section) instanceof Map<?, ?> m) {
+            m.forEach((k, v) -> {
+                Map<String, Object> settings = new LinkedHashMap<>();
+                if (v instanceof Map<?, ?> vm) {
+                    vm.forEach((sk, sv) -> settings.put(String.valueOf(sk), sv));
+                }
+                out.put(String.valueOf(k), settings);
+            });
+        }
+        return out;
     }
 
     public String restart(String c) {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	interface Props {
-		state?: 'ok' | 'drift' | 'err' | 'warn' | 'off';
+		/** skip: radnja namjerno preskočena (npr. backup dok je vraćanje u tijeku), nije isto što i off */
+		state?: 'ok' | 'drift' | 'err' | 'warn' | 'off' | 'skip';
 		title?: string;
 	}
 
@@ -32,6 +33,11 @@
 	.led.err {
 		background: var(--err);
 		box-shadow: 0 0 6px var(--err);
+	}
+
+	.led.skip {
+		background: transparent;
+		box-shadow: inset 0 0 0 2px var(--mu);
 	}
 
 	.led.drift {

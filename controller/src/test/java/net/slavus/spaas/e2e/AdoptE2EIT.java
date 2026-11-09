@@ -68,6 +68,8 @@ class AdoptE2EIT {
     /** {@code /apps/shop} preuzet kao {@code shop-app}: novi direktorij, kontejner mijenja ime. */
     private static final String SHOP_SVC = "shop-app";
     private static final String BROKEN_SVC = "broken-app";
+    /** {@code /apps/rolly} (projekt rolly == servis rolly): usklađivanje na mjestu koje se vraća. */
+    private static final String ROLLY_SVC = "rolly";
     private static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
 
     private static final String CADDY_COMPOSE = """
@@ -162,6 +164,21 @@ class AdoptE2EIT {
                   - "8081:80"
             """;
 
+    /** Anonimni volumen (/anon) i imenovani volumen (named) koji se kopira; port 81 nitko ne sluša. */
+    private static final String ROLLY_COMPOSE = """
+            services:
+              web:
+                image: traefik/whoami
+                restart: unless-stopped
+                ports:
+                  - "8083:80"
+                volumes:
+                  - /anon
+                  - named:/named
+            volumes:
+              named: {}
+            """;
+
     @TempDir static Path tmp;
     private static GenericContainer<?> node;
     private static JGitStore git;
@@ -229,7 +246,7 @@ class AdoptE2EIT {
 
     /** Postojeće stanje na nodeu, složeno ručno kao kod korisnika (bez spaasa). */
     private static void existingServer() throws Exception {
-        onNode("mkdir -p " + BASE + "/caddy " + BASE + "/demo/_data/files " + BASE + "/shop " + BASE + "/broken");
+        onNode("mkdir -p " + BASE + "/caddy " + BASE + "/demo/_data/files " + BASE + "/shop " + BASE + "/broken " + BASE + "/rolly");
         put(BASE + "/caddy/compose.yml", CADDY_COMPOSE);
         put(BASE + "/caddy/Caddyfile", CADDYFILE);
         put(BASE + "/demo/compose.yml", DEMO_COMPOSE);
@@ -241,10 +258,12 @@ class AdoptE2EIT {
         put(BASE + "/demo/_data/files/index.txt", "podaci\n");
         put(BASE + "/shop/compose.yml", SHOP_COMPOSE);
         put(BASE + "/broken/compose.yml", BROKEN_COMPOSE);
+        put(BASE + "/rolly/compose.yml", ROLLY_COMPOSE);
         onNode("docker network create proxy");
         onNode("cd " + BASE + "/demo && docker compose -f compose.yml -f compose.override.yml up -d --wait");
         onNode("cd " + BASE + "/shop && docker compose up -d --wait");
         onNode("cd " + BASE + "/broken && docker compose up -d --wait");
+        onNode("cd " + BASE + "/rolly && docker compose up -d --wait");
         onNode("cd " + BASE + "/caddy && docker compose up -d --wait");
         onNode("docker run -d --name standalone --restart unless-stopped traefik/whoami");
         // spaas Caddy koristi image spaas/caddy; za tls internal je dovoljan obični caddy
@@ -282,6 +301,7 @@ class AdoptE2EIT {
         AdoptService.ImportResult imported = adopt.importProject("edge", "demo", null, "e2e");
         adopt.importProject("edge", "shop", SHOP_SVC, "e2e");
         adopt.importProject("edge", "broken", BROKEN_SVC, "e2e");
+        adopt.importProject("edge", ROLLY_SVC, null, "e2e");
         assertEquals(before, nodeFingerprint(), "uvoz je promijenio nešto na nodeu");
         git.fetchAndFastForward();
         assertFalse(imported.commit().isBlank());
@@ -382,6 +402,40 @@ class AdoptE2EIT {
         assertEquals("broken", brokenSpec.adoption().project());
         // usklađeni servis i dalje radi nakon povratka drugog
         assertTrue(httpsOnNode("demo.test.local", "/").contains("Name: " + TOKEN));
+
+        // 7. povratak usklađivanja na mjestu (projekt == servis): anonimni volumen je očuvan, mreže rolly_internal
+        // nema, a kopija imenovanog volumena ne ostaje u _data (ponovni pokušaj zadržava imena)
+        String anonVolume = onNode("docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/anon\"}}{{.Name}}"
+                + "{{end}}{{end}}' rolly-web-1").strip();
+        assertFalse(anonVolume.isEmpty(), "rolly-web-1 nema anonimni volumen");
+        onNode("docker run --rm -v " + anonVolume + ":/v alpine:3.20 sh -c 'echo sacuvano > /v/keep'");
+        ConversionPlan rp = conversion.plan(ROLLY_SVC, "rolly.test.local", "web", 81);
+        assertTrue(rp.inPlace(), rp.notes().toString());
+        Job.Snapshot rolly = awaitJob(conversion.start(ROLLY_SVC, "rolly.test.local", "web", 81, "e2e"));
+        assertEquals(Job.ROLLED_BACK, rolly.status(), rolly.log());
+        assertEquals("200", httpOnNode(8083));
+        // vraćeni izvorni kontejner stvarno montira izvorni anonimni volumen i vidi njegove podatke (kroz sam
+        // kontejner, ne preko imena volumena)
+        assertRollyKeepsAnonymousVolume(anonVolume);
+        // ručni compose up -d nakon povratka (učitava compose.override.yml) i dalje ga vidi
+        onNode("cd " + BASE + "/rolly && docker compose up -d --force-recreate --wait");
+        assertRollyKeepsAnonymousVolume(anonVolume);
+        assertEquals("200", httpOnNode(8083));
+        assertFalse(onNode("docker network ls --format '{{.Name}}'").lines().anyMatch("rolly_internal"::equals),
+                "mreža rolly_internal nije uklonjena: " + rolly.log());
+        // kopija koju je napravio ovaj pokušaj premještena je u <bkp>/stale-<dir> (a ne obrisana)
+        String copyDir = move(rp, "vol:rolly_named").substring(move(rp, "vol:rolly_named").indexOf("_data/") + 6);
+        assertTrue(onNode("ls -d /backups/adopt/rolly/*/stale-" + copyDir).contains("/stale-" + copyDir), rolly.log());
+        assertEquals(ROLLY_COMPOSE, onNode("cat " + BASE + "/rolly/compose.yml"), "izvorni compose nije vraćen");
+        // nikakvih zaostalih direktorija u _data: ponovni pokušaj zadržava imena (nema web-2)
+        assertEquals("", onNode("ls -A " + BASE + "/rolly/_data 2>/dev/null; true").strip(), rolly.log());
+    }
+
+    private static void assertRollyKeepsAnonymousVolume(String anonVolume) throws Exception {
+        assertEquals(anonVolume, onNode("docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/anon\"}}{{.Name}}"
+                + "{{end}}{{end}}' rolly-web-1").strip(), "kontejner ne montira izvorni anonimni volumen");
+        assertEquals("sacuvano\n", onNode("docker run --rm --volumes-from rolly-web-1 alpine:3.20 cat /anon/keep"),
+                "kontejner ne vidi podatke anonimnog volumena");
     }
 
     private static String move(ConversionPlan p, String prefix) {

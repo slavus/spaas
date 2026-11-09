@@ -336,6 +336,19 @@ class ConversionServiceTest {
     }
 
     @Test
+    void conversionFinishGeneratesResticPasswordOnlyIfMissing() throws Exception {
+        Job.Snapshot snap = runJob(plan());
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        JGitStore r = remote();
+        byte[] cipher = r.read("secrets/restic/app.age").orElseThrow();
+        assertEquals(43, crypto.decrypt(cipher, age.identity()).length);
+        assertTrue(r.log(1, null).get(0).paths().contains("secrets/restic/app.age"));
+        assertEquals("app: usklađen", r.log(1, null).get(0).message());
+        assertFalse(r.log(2, null).get(1).paths().contains("secrets/restic/app.age"));
+    }
+
+    @Test
     void successEndsManagedWithoutPorts() throws Exception {
         ConversionPlan p = plan();
         node.events().clear();
@@ -416,6 +429,7 @@ class ConversionServiceTest {
         int up = indexOf(cmds, ORIGINAL + " up -d");
         assertTrue(curl >= 0 && curl < down && down < up, cmds.toString());
         assertFalse(cmds.get(down).contains("-v"), "povratak ne briše volumene");
+        assertEquals(-1, indexOf(cmds, "docker network rm"), "projekt myapp != servis app: mreža app_internal ne postoji");
         // .env s tajnama koji je zapisao ovaj posao ne ostaje na nodeu
         assertTrue(indexOf(cmds, "rm -f /services/app/.env") > down, cmds.toString());
         // nakon povratka Caddy dobiva Caddyfile bez rute
@@ -726,6 +740,9 @@ class ConversionServiceTest {
                 name: demo_cache
             """;
 
+    /** Izlaz {@code compose config} izvornog projekta; test ga može promijeniti nakon plana. */
+    private String demoMerged = DEMO_MERGED;
+
     private void inPlaceDemo() throws Exception {
         ServiceSpec demo = new ServiceSpec("demo", "edge", null, null, null, null, null, null,
                 new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/services/demo", "demo",
@@ -735,9 +752,9 @@ class ConversionServiceTest {
                 "services/demo/source/.env.age", crypto.encrypt(bytes("PG_PASS=tajna123\n"),
                         List.of(age.recipient()))));
         store.fetchAndFastForward();
-        node.when(c -> c.equals(DEMO_ORIGINAL + " config --no-interpolate"), () -> new ExecResult(0, DEMO_MERGED, ""));
+        node.when(c -> c.equals(DEMO_ORIGINAL + " config --no-interpolate"), () -> new ExecResult(0, demoMerged, ""));
         // postojeći sadržaj _data: web-2 je zauzet korisnikovim direktorijem
-        node.when(c -> c.startsWith("ls -A /services/demo/_data 2>/dev/null"),
+        node.when(c -> c.startsWith("cd /services/demo/_data 2>/dev/null && for f in"),
                 () -> new ExecResult(0, "db\nhtml\nweb-2\n", ""));
         node.when(c -> c.contains("[ -f "), () -> new ExecResult(0, "/services/demo/nginx.conf\n", ""));
         node.when(c -> c.startsWith("tar -tzf "), () -> new ExecResult(0, "./\n./docker-compose.yml\n./.env\n"
@@ -809,6 +826,241 @@ class ConversionServiceTest {
         for (String c : cmds) {
             assertFalse(c.startsWith("rm ") && c.contains("_data"), "podaci se nikad ne brišu: " + c);
         }
+        // mreža demo_internal koju je stvorilo upravljano pokretanje uklanja se tek nakon izvornog up -d
+        int netRm = indexOf(cmds, "docker network rm demo_internal");
+        assertTrue(netRm > up, cmds.toString());
+    }
+
+    @Test
+    void inPlaceRollbackMovesCopiedDataToStaleSoRetryKeepsNames() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
+        int up = indexOf(cmds, DEMO_ORIGINAL + " up -d");
+        // kopije ove pokušaja (web, web-3) odlaze u <bkp>/stale-<dir> prije izvornog up -d; korisnikovi i izvorni
+        // direktoriji (db, html, web-2) se ne dira
+        int web = indexOf(cmds, "[ -e /services/demo/_data/web ]");
+        int web3 = indexOf(cmds, "[ -e /services/demo/_data/web-3 ]");
+        assertTrue(web > extract && web3 > extract && web < up && web3 < up, cmds.toString());
+        assertTrue(cmds.get(web).contains("mv /services/demo/_data/web /backups/adopt/demo/")
+                && cmds.get(web).endsWith("/stale-web; fi"), cmds.get(web));
+        assertTrue(cmds.get(web3).endsWith("/stale-web-3; fi"), cmds.get(web3));
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/db"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/html"), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "mv /services/demo/_data/web-2"), cmds.toString());
+    }
+
+    static final String ANON = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /** Original u /services/demo ima kontejner s anonimnim volumenom (i imenovanim, koji se ne bilježi). */
+    private void demoWithAnonymousVolume() throws Exception {
+        inPlaceDemo();
+        node.when(c -> c.equals(DEMO_ORIGINAL + " ps -a -q"), () -> new ExecResult(0, "aaa\n", ""));
+        node.when(c -> c.contains("com.docker.compose.service"),
+                () -> new ExecResult(0, "db\t\t" + ANON + "=/var/lib/postgresql/data\tdemo_cache=/cache\n", ""));
+    }
+
+    @Test
+    void inPlaceRollbackRebindsRecordedAnonymousVolumesThroughOverride() throws Exception {
+        demoWithAnonymousVolume();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        RecordingExecutor.Event recorded = node.writes().stream()
+                .filter(w -> w.path().matches("/backups/adopt/demo/.*/anonymous-volumes")).findFirst().orElseThrow();
+        assertEquals("db\t/var/lib/postgresql/data\t" + ANON + "\n", str(recorded.content()));
+        RecordingExecutor.Event override = node.writes().stream()
+                .filter(w -> w.path().equals("/services/demo/docker-compose.override.yml")).findFirst().orElseThrow();
+        String yaml = str(override.content());
+        assertTrue(yaml.contains("\"spaas_anon_0:/var/lib/postgresql/data\""), yaml);
+        assertTrue(yaml.contains("  spaas_anon_0:\n    external: true\n    name: " + ANON), yaml);
+        assertFalse(yaml.contains("demo_cache"), yaml);
+        int extract = indexOf(cmds, "tar -xzf /backups/adopt/demo/");
+        int up = indexOf(cmds, DEMO_ORIGINAL + " -f /services/demo/docker-compose.override.yml up -d");
+        assertTrue(extract >= 0 && up > extract, cmds.toString());
+        assertTrue(snap.log().contains("napisan /services/demo/docker-compose.override.yml"), snap.log());
+        for (String c : cmds) {
+            assertFalse(c.contains("down") && c.contains(" -v"), "nikad down -v: " + c);
+        }
+    }
+
+    @Test
+    void existingForeignOverrideIsNotTouchedAndSeparateFileIsPassedExplicitly() throws Exception {
+        demoWithAnonymousVolume();
+        node.seed("/services/demo/docker-compose.override.yml", bytes("services: {}\n"));
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().equals("/services/demo/docker-compose.override.yml")));
+        assertTrue(node.writes().stream().anyMatch(w -> w.path().equals("/services/demo/compose.spaas-rollback.yml")));
+        assertTrue(indexOf(node.commands(), DEMO_ORIGINAL + " -f /services/demo/compose.spaas-rollback.yml up -d") >= 0,
+                node.commands().toString());
+        assertTrue(snap.log().contains("već postoji") && snap.log().contains("-f"), snap.log());
+    }
+
+    @Test
+    void abortRestoresRecordedAnonymousVolumesAndCopiesFromBackupFiles() throws Exception {
+        inPlaceDemo();
+        ServiceSpec converting = new ServiceSpec("demo", "edge", null, null, null, null, null, null,
+                new ServiceSpec.Adoption(ServiceSpec.Adoption.State.CONVERTING, "/services/demo", "demo",
+                        List.of("docker-compose.yml"), List.of()));
+        remoteCommit(Map.of("services/demo/app.yml", RepoYaml.write(converting)));
+        store.fetchAndFastForward();
+        String dir = "/backups/adopt/demo/20261109T080000";
+        newestBackupDir(dir);
+        node.seed(dir + "/anonymous-volumes", bytes("db\t/var/lib/postgresql/data\t" + ANON + "\n"));
+        node.seed(dir + "/copied-dirs", bytes("web\nweb-3\n"));
+
+        ConversionService s = service();
+        Job job = jobs.get(s.abort("demo", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)));
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        assertTrue(indexOf(cmds, DEMO_ORIGINAL + " -f /services/demo/docker-compose.override.yml up -d") > 0,
+                cmds.toString());
+        assertTrue(indexOf(cmds, "mv /services/demo/_data/web " + dir + "/stale-web") > 0, cmds.toString());
+        assertTrue(indexOf(cmds, "mv /services/demo/_data/web-3 " + dir + "/stale-web-3") > 0, cmds.toString());
+    }
+
+    /** Najnoviji direktorij sigurnosnih kopija usklađivanja (izlaz {@code ls -1d .../*&#47;}, s kosom crtom). */
+    private void newestBackupDir(String dir) {
+        node.when(c -> c.startsWith("ls -1d ") && c.contains("/backups/adopt/"), () -> new ExecResult(0, dir + "/\n", ""));
+    }
+
+    private static final String ANON2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    @Test
+    void oneOffAndReplicaContainersNeverProduceDuplicateOrWrongEntries() {
+        // one-off (compose run) kontejner se preskače; dva kontejnera s istim volumenom daju jedan zapis
+        AnonVolumes.Parsed ok = AnonVolumes.parseInspect(
+                "db\t\t" + ANON + "=/data\n" + "db\tTrue\t" + ANON2 + "=/data\n" + "db\tFalse\t" + ANON + "=/data\n");
+        assertEquals(List.of(new AnonVolumes("db", "/data", ANON)), ok.volumes());
+        // dva kontejnera istog servisa s različitim volumenima na istom putu: nijedan zapis za taj servis
+        AnonVolumes.Parsed conflict = AnonVolumes.parseInspect("db\t\t" + ANON + "=/data\ndb\t\t" + ANON2
+                + "=/data\nweb\t\t" + ANON2 + "=/cache\n");
+        assertEquals(List.of(new AnonVolumes("web", "/cache", ANON2)), conflict.volumes());
+        assertTrue(conflict.notes().stream().anyMatch(n -> n.contains("db")), conflict.notes().toString());
+    }
+
+    @Test
+    void pathsWithSpacesAreParsedAndDollarIsEscapedInOverride() {
+        AnonVolumes.Parsed r = AnonVolumes.parseInspect("web\t\t" + ANON + "=/my data/$HOME\n");
+        assertEquals(List.of(new AnonVolumes("web", "/my data/$HOME", ANON)), r.volumes());
+        String yaml = AnonVolumes.overrideYaml(r.volumes());
+        assertTrue(yaml.contains("\"spaas_anon_0:/my data/$$HOME\""), yaml);
+    }
+
+    @Test
+    void rollbackSkipsOverrideWhenManagedDeployNeverRan() throws Exception {
+        demoWithAnonymousVolume();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        node.when(c -> c.contains(" cp -a "), () -> new ExecResult(1, "", "cp: greška"));
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().endsWith("override.yml")
+                || w.path().endsWith("compose.spaas-rollback.yml")), node.writes().toString());
+        assertTrue(indexOf(node.commands(), DEMO_ORIGINAL + " up -d") >= 0, node.commands().toString());
+    }
+
+    @Test
+    void anyExistingForeignOverrideNameForcesSeparateFile() throws Exception {
+        demoWithAnonymousVolume();
+        node.seed("/services/demo/compose.override.yaml", bytes("services: {}\n"));
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(node.writes().stream().anyMatch(w -> w.path().equals("/services/demo/compose.spaas-rollback.yml")));
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().endsWith(".override.yml")), node.writes().toString());
+    }
+
+    @Test
+    void ownMarkedOverrideFromEarlierRollbackIsOverwrittenAndMovedAwayOnSuccess() throws Exception {
+        demoWithAnonymousVolume();
+        node.seed("/services/demo/docker-compose.override.yml", bytes(AnonVolumes.MARKER + "\nservices: {}\n"));
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.OK, snap.status(), snap.log());
+        List<String> cmds = node.commands();
+        int move = indexOf(cmds, "if [ -f /services/demo/docker-compose.override.yml ]");
+        assertTrue(move >= 0 && cmds.get(move).contains("mv /services/demo/docker-compose.override.yml /backups/adopt/demo/"),
+                cmds.toString());
+    }
+
+    @Test
+    void networkIsKeptWhenOriginalComposeDefinesInternal() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+        // izvorni compose sam definira mrežu internal (provjera čita compose config, ne naredbu config --networks)
+        demoMerged = DEMO_MERGED + "networks:\n  internal:\n    name: demo_internal\n";
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertEquals(-1, indexOf(node.commands(), "docker network rm"), node.commands().toString());
+        assertTrue(snap.log().contains("internal"), snap.log());
+    }
+
+    @Test
+    void multipleComposeFilesTellUserToPassOverrideExplicitly() {
+        assertTrue(AnonVolumes.manualStartHint(List.of("a.yml", "b.yml"), "/d/compose.override.yml", true)
+                .contains("-f /d/compose.override.yml"));
+        assertTrue(AnonVolumes.manualStartHint(List.of("compose.yml"), "/d/compose.spaas-rollback.yml", false)
+                .contains("-f /d/compose.spaas-rollback.yml"));
+        assertEquals("", AnonVolumes.manualStartHint(List.of("compose.yml"), "/d/compose.override.yml", true));
+    }
+
+    @Test
+    void anonVolumesParsingAndOverrideNames() {
+        assertEquals(List.of(new AnonVolumes("db", "/data", ANON)),
+                AnonVolumes.parseInspect("db\t\t" + ANON + "=/data\tnamed=/x\nweb\t\n\n").volumes());
+        assertEquals(List.of(new AnonVolumes("db", "/data", ANON)),
+                AnonVolumes.parse(AnonVolumes.serialize(List.of(new AnonVolumes("db", "/data", ANON)))));
+        assertEquals("docker-compose.override.yml", AnonVolumes.autoOverrideName(List.of("docker-compose.yml")));
+        assertEquals("compose.override.yaml", AnonVolumes.autoOverrideName(List.of("compose.yaml", "x.yml")));
+        assertEquals(null, AnonVolumes.autoOverrideName(List.of("stack.yml")));
+    }
+
+    @Test
+    void failedNetworkRemovalOnlyLogsAndRollbackStillSucceeds() throws Exception {
+        inPlaceDemo();
+        ConversionPlan p = service().plan("demo", "demo.test.local", "web", 80);
+        node.events().clear();
+        curlCode = "000";
+        node.when("docker network rm", new ExecResult(1, "", "network demo_internal has active endpoints"));
+
+        Job.Snapshot snap = runJob(p);
+
+        assertEquals(Job.ROLLED_BACK, snap.status(), snap.log());
+        assertTrue(snap.log().contains("demo_internal"), snap.log());
     }
 
     @Test
@@ -820,7 +1072,7 @@ class ConversionServiceTest {
         remoteCommit(Map.of("services/demo/app.yml", RepoYaml.write(converting)));
         store.fetchAndFastForward();
         String archive = "/backups/adopt/demo/20261109T080000/source.tgz";
-        node.when(c -> c.startsWith("ls -1 ") && c.contains("source.tgz"), () -> new ExecResult(0, archive + "\n", ""));
+        newestBackupDir("/backups/adopt/demo/20261109T080000");
 
         ConversionService s = service();
         Job job = jobs.get(s.abort("demo", "ana")).orElseThrow();
@@ -1017,8 +1269,7 @@ class ConversionServiceTest {
         node.when(c -> c.startsWith("docker compose -p app ps"), () -> new ExecResult(0, "c0ffee\n", ""));
         String saved = "/backups/adopt/app/20261109T080000/restart-policies";
         node.write(saved, bytes("myapp-web always\n"), "0600");
-        node.when(c -> c.startsWith("ls -1 ") && c.contains("restart-policies"),
-                () -> new ExecResult(0, saved + "\n", ""));
+        newestBackupDir("/backups/adopt/app/20261109T080000");
 
         ConversionService s = service();
         String id = s.abort("app", "ana");

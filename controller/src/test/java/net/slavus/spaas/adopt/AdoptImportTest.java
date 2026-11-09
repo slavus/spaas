@@ -180,6 +180,17 @@ class AdoptImportTest {
     }
 
     @Test
+    void importGeneratesResticPasswordInSameCommit() {
+        AdoptService.ImportResult r = service().importProject("edge", "My_App", null, "ana");
+
+        JGitStore remote = remote();
+        byte[] cipher = remote.read("secrets/restic/my-app.age").orElseThrow();
+        assertEquals(43, new JaggedAgeCrypto().decrypt(cipher, age.identity()).length);
+        assertEquals(r.commit(), remote.head());
+        assertEquals(1, remote.log(5, null).stream().filter(c -> c.message().startsWith("my-app:")).count());
+    }
+
+    @Test
     void composeWithLiteralSecretsIsStoredEncrypted() {
         byte[] secret = """
                 x-common: &common

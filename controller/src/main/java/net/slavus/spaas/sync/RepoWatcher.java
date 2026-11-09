@@ -12,12 +12,14 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
@@ -49,25 +51,44 @@ public class RepoWatcher {
     private final Supplier<String> identity;
     private final boolean enabled;
     private final ApplyState applyState;
+    /** Null: bez instalacije backupa (testovi koji je ne trebaju). */
+    private final BackupInstaller backupInstaller;
+    private final ServiceBusy busy;
     private volatile String lastError;
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
-            ApplyState applyState, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState,
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller, busy,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState) {
-        this(git, executors, deployer, caddy, crypto, identity, applyState, true);
+        this(git, executors, deployer, caddy, crypto, identity, applyState, null, new ServiceBusy(), true);
+    }
+
+    public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller) {
+        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, new ServiceBusy(), true);
+    }
+
+    /** {@code busy}: zauzeti servisi (vraćanje backupa) čija se primjena odgađa. */
+    public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
+            ServiceBusy busy) {
+        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, busy, true);
     }
 
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
-            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, boolean enabled) {
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
+            ServiceBusy busy, boolean enabled) {
+        this.busy = busy;
         this.applyState = applyState;
+        this.backupInstaller = backupInstaller;
         this.git = git;
         this.executors = executors;
         this.deployer = deployer;
@@ -96,17 +117,24 @@ public class RepoWatcher {
 
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
     public void sync() {
+        List<String> applied = new ArrayList<>();
         RepoLock.run(() -> {
             try {
-                lastError = doSync();
+                lastError = doSync(applied);
             } catch (RuntimeException e) {
                 lastError = "Praćenje remotea nije uspjelo: " + e.getMessage();
                 LOG.warn(lastError, e);
             }
         });
+        if (backupInstaller != null) {
+            // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
+            // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
+            applied.forEach(backupInstaller::installAfterApply);
+        }
     }
 
-    private String doSync() {
+    /** {@code applied} dobiva uspješno primijenjene servise. */
+    private String doSync(List<String> applied) {
         SyncResult r = git.fetchAndFastForward();
         if (r.diverged()) {
             return DIVERGED;
@@ -150,6 +178,11 @@ public class RepoWatcher {
                 applyState.removePending(svc); // obrisan, preuzet ili nepotpun servis, nema što primijeniti
                 continue;
             }
+            if (busy.reason(svc).isPresent()) {
+                // npr. vraćanje backupa: primjena ostaje na čekanju i ponavlja se kad posao završi
+                LOG.infof("Primjena servisa %s odgođena: %s", svc, busy.reason(svc).orElse(""));
+                continue;
+            }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
             String err = ChangeChecks.violations(svc, spec, compose, state, state.services(), ownership);
             if (err == null) {
@@ -159,6 +192,7 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 applyState.removePending(svc);
+                applied.add(svc);
             }
         }
         if (caddyChanged) {

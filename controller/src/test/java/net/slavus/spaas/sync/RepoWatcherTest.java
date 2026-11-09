@@ -171,6 +171,32 @@ class RepoWatcherTest {
     }
 
     @Test
+    void busyServiceIsDeferredUntilReleased() throws Exception {
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        RepoWatcher w = new RepoWatcher(store, n -> edge, deployer, new CaddyApplier(), crypto, age::identity,
+                applyState, null, busy);
+        w.sync();
+        edge.events().clear();
+        assertTrue(busy.claim("alfa", "vraćanje backupa"));
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2")),
+                "services/beta/compose.yml", utf8(compose("beta").replace("nginx:1", "nginx:2"))));
+
+        w.sync();
+
+        List<String> paths = edge.writes().stream().map(RecordingExecutor.Event::path).toList();
+        assertTrue(paths.stream().noneMatch(p -> p.contains("/services/alfa/")), "alfa se ne dira: " + paths);
+        assertTrue(paths.contains("/services/beta/compose.yml"), paths.toString());
+        assertTrue(applyState.pendingServices().contains("alfa"), "primjena je odgođena, ne izgubljena");
+
+        busy.release("alfa");
+        edge.events().clear();
+        w.sync();
+        assertTrue(edge.writes().stream().anyMatch(e -> e.path().equals("/services/alfa/compose.yml")));
+        assertFalse(applyState.pendingServices().contains("alfa"));
+    }
+
+    @Test
     void watcherAppliesCaddyWhenCaddyfileChanges() throws Exception {
         RepoWatcher w = settledWatcher();
         remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));
