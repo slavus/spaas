@@ -164,6 +164,11 @@ class BackupResourceTest {
             assertFalse(raw.contains(nodeSecret) || raw.contains(adminSecret) || raw.contains("AKIAEXAMPLE"), path);
         }
         assertEquals("backup: administratorske vjerodajnice", git.log(1, null).get(0).message());
+        // svi nodeovi jednim zahtjevom (popis za GUI), opet samo imena ključeva
+        String all = api().get("/api/backup/node-credentials").then().statusCode(200)
+                .body("edge", containsInAnyOrder("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"))
+                .extract().asString();
+        assertFalse(all.contains(nodeSecret) || all.contains("AKIAEXAMPLE"), all);
         // admin vjerodajnice nisu zapisane u datoteku noda
         assertTrue(git.read("secrets/backup/admin.age").isEmpty());
     }

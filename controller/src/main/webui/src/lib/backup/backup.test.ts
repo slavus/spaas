@@ -240,20 +240,33 @@ describe('dijalog vraćanja', () => {
 		expect(post?.body).toEqual({ ts: '2026-11-10T03:00:00Z', scope: 'all', target: 'inplace', copyNode: null, confirmName: 'demo' });
 	});
 
-	it('kopija ne traži potvrdu, nudi node servisa i prikazuje 422 kontrolera', async () => {
-		const calls = restoreApi(() => json({ error: 'Kopija se zasad može napraviti samo na nodeu servisa (edge)' }, 422));
+	it('kopija na drugi node ne traži potvrdu i vodi na posao', async () => {
+		const calls = restoreApi();
 		render(RestoreDialog, props);
 		await fireEvent.click(await screen.findByRole('radio', { name: t('vracanje.kaoKopija') }));
 		const node = screen.getByRole('combobox', { name: t('vracanje.nodeKopije') }) as HTMLSelectElement;
 		expect(node.value).toBe('edge');
 		expect(screen.queryByRole('textbox', { name: t('vracanje.potvrdaPolje') })).toBeNull();
+		expect(screen.queryByText(t('vracanje.drugiNode'))).toBeNull();
 		await fireEvent.change(node, { target: { value: 'n2' } });
+		expect(screen.getByText(t('vracanje.drugiNode'))).toBeInTheDocument();
 		const go = screen.getByRole('button', { name: t('vracanje.vrati') });
 		await waitFor(() => expect(go).toBeEnabled());
 		await fireEvent.click(go);
-		expect(await screen.findByRole('alert')).toHaveTextContent('samo na nodeu servisa (edge)');
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/j1'));
 		const post = calls.find((c) => c.url === '/api/services/demo/restore');
 		expect(post?.body).toMatchObject({ target: 'copy', copyNode: 'n2' });
+	});
+
+	it('kopija prikazuje 422 kontrolera (npr. bez offsite cilja)', async () => {
+		restoreApi(() => json({ error: 'Kopija na drugom nodeu traži offsite cilj backupa' }, 422));
+		render(RestoreDialog, props);
+		await fireEvent.click(await screen.findByRole('radio', { name: t('vracanje.kaoKopija') }));
+		await fireEvent.change(screen.getByRole('combobox', { name: t('vracanje.nodeKopije') }), { target: { value: 'n2' } });
+		const go = screen.getByRole('button', { name: t('vracanje.vrati') });
+		await waitFor(() => expect(go).toBeEnabled());
+		await fireEvent.click(go);
+		expect(await screen.findByRole('alert')).toHaveTextContent('traži offsite cilj');
 		expect(goto).not.toHaveBeenCalled();
 	});
 
@@ -280,11 +293,12 @@ describe('postavke backupa', () => {
 		return stub((method, url) => {
 			if (url === '/api/backup/target' && method === 'GET')
 				return json({ type: 's3', url: 's3:https://s3.example/b', defaults: { local: 3, daily: 7, weekly: 4, monthly: 6 }, offsiteInCluster: false });
-			if (url === '/api/backup/target' && method === 'PUT') return json({ commit: 'c1' });
+			if (url === '/api/backup/target' && method === 'PUT') return json({ commit: 'c1', jobId: 'jt' });
+			if (url === '/api/backup/target/probe') return json({ fingerprint: 'SHA256:sbx', hostKey: 'ssh-ed25519 AAAAsbx' });
+			if (url === '/api/backup/node-credentials') return json({ edge: ['AWS_ACCESS_KEY_ID'] });
 			if (url === '/api/nodes') return json([{ name: 'edge', address: '10.0.0.1', edge: true, basePath: null, services: [] }]);
-			if (url === '/api/nodes/edge/backup-credentials' && method === 'GET') return json({ keys: ['AWS_ACCESS_KEY_ID'] });
 			if (url === '/api/nodes/edge/backup-credentials' && method === 'PUT')
-				return json({ commit: 'c2', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] });
+				return json({ commit: 'c2', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'], jobId: 'jc' });
 			if (url === '/api/backup/admin-credentials' && method === 'GET') return json({ keys: [] });
 			return undefined;
 		});
@@ -327,13 +341,69 @@ describe('postavke backupa', () => {
 		});
 	});
 
-	it('nudi samo S3 i rest-server: SFTP još nije podržan', async () => {
-		settingsApi();
+	it('vjerodajnice svih nodeova jednim zahtjevom; spremanje vodi na posao instalacije', async () => {
+		const calls = settingsApi();
+		render(SettingsPage);
+		const form = await screen.findByRole('group', { name: t('postavke.vjerodajniceNoda', { node: 'edge' }) });
+		expect(calls.filter((c) => c.url.startsWith('/api/nodes/') && c.method === 'GET')).toHaveLength(0);
+		expect(calls.some((c) => c.url === '/api/backup/node-credentials')).toBe(true);
+		for (const i of within(form).getAllByLabelText(/AWS_/)) await fireEvent.input(i, { target: { value: 'v' } });
+		await fireEvent.click(within(form).getByRole('button', { name: t('postavke.spremiVjerodajnice') }));
+		expect(await within(form).findByRole('link', { name: t('posao.otvori') })).toHaveAttribute('href', '/jobs/jc');
+	});
+
+	it('SFTP: cilj se sprema tek uz potvrđeni otisak host ključa', async () => {
+		const calls = settingsApi();
 		render(SettingsPage);
 		const group = await screen.findByRole('radiogroup', { name: t('postavke.tip') });
-		const values = within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value);
-		expect(values).toEqual(['s3', 'rest']);
-		expect(document.body.innerHTML.toLowerCase()).not.toContain('sftp');
+		expect(within(group).getAllByRole('radio').map((r) => (r as HTMLInputElement).value)).toEqual(['s3', 'rest', 'sftp']);
+		await fireEvent.click(within(group).getByRole('radio', { name: t('postavke.tipovi.sftp') }));
+		await fireEvent.input(screen.getByLabelText(new RegExp(t('postavke.adresa'))), {
+			target: { value: 'sftp:u1@u1.your-storagebox.de:/spaas' }
+		});
+		// upozorenje: SFTP nema odvojena prava (ransomware)
+		expect(screen.getByText(t('postavke.sftpBezRazdvajanja'))).toBeInTheDocument();
+		const save = screen.getByRole('button', { name: t('postavke.spremiCilj') });
+		expect(save).toBeDisabled();
+		await fireEvent.click(screen.getByRole('button', { name: t('postavke.sftpProba') }));
+		expect(await screen.findByText('SHA256:sbx')).toBeInTheDocument();
+		expect(save).toBeDisabled();
+		await fireEvent.click(screen.getByRole('checkbox', { name: t('postavke.sftpPotvrdi') }));
+		expect(save).toBeEnabled();
+		await fireEvent.click(save);
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/backup/target')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/backup/target/probe')?.body).toEqual({ url: 'sftp:u1@u1.your-storagebox.de:/spaas' });
+		expect(calls.find((c) => c.method === 'PUT' && c.url === '/api/backup/target')?.body).toMatchObject({
+			type: 'sftp',
+			url: 'sftp:u1@u1.your-storagebox.de:/spaas',
+			sftpHostKey: 'ssh-ed25519 AAAAsbx'
+		});
+		expect(await screen.findByRole('link', { name: t('posao.otvori') })).toHaveAttribute('href', '/jobs/jt');
+	});
+
+	it('SFTP cilj: umjesto vjerodajnica javni SSH ključevi backupa nodeova', async () => {
+		stub((method, url) => {
+			if (url === '/api/backup/target')
+				return json({
+					type: 'sftp',
+					url: 'sftp:u1@u1.your-storagebox.de:/spaas',
+					defaults: { local: 3, daily: 7, weekly: 4, monthly: 6 },
+					offsiteInCluster: false,
+					sftpHostKey: 'ssh-ed25519 AAAAsbx'
+				});
+			if (url === '/api/nodes')
+				return json([
+					{ name: 'edge', address: '10.0.0.1', edge: true, basePath: null, services: [], backupSshKey: 'ssh-ed25519 AAAAnode spaas-backup@edge' },
+					{ name: 'n2', address: '10.0.0.2', edge: false, basePath: null, services: [] }
+				]);
+			if (url === '/api/backup/node-credentials') return json({ edge: [], n2: [] });
+			if (url === '/api/backup/admin-credentials') return json({ keys: [] });
+			return undefined;
+		});
+		render(SettingsPage);
+		expect(await screen.findByText('ssh-ed25519 AAAAnode spaas-backup@edge')).toBeInTheDocument();
+		expect(screen.getByText(t('postavke.sftpKljucaNema'))).toBeInTheDocument();
+		expect(screen.queryByRole('group', { name: t('postavke.vjerodajniceNoda', { node: 'edge' }) })).toBeNull();
 	});
 
 	it('cilj u istom klasteru upozorava da nije offsite', async () => {

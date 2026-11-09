@@ -40,6 +40,13 @@ public class NodeAttention {
     /** Upozorenje: vrsta, težina ({@code info}, {@code warn} ili {@code error}) i poruka za GUI. */
     public record Issue(String kind, String severity, String message) {}
 
+    /**
+     * Starost zadnjeg WireGuard handshakea s edgeom po nodeu, u sekundama, za popis nodeova: samo nodeovi s javnim
+     * ključem u gitu (ne edge); null znači da handshakea nema. {@code error}: edge se nije mogao pročitati (tada je
+     * {@code ages} prazan).
+     */
+    public record HandshakeView(Map<String, Long> ages, String error) {}
+
     /** Handshakeovi s edgea (javni ključ → starost) ili greška, s vremenom čitanja. */
     private record Handshakes(Instant at, Map<String, Optional<Duration>> ages, String error) {}
 
@@ -73,6 +80,18 @@ public class NodeAttention {
         Map<String, List<Issue>> out = new LinkedHashMap<>();
         for (String n : peers.nodes()) out.put(n, issues(n, peers));
         return out;
+    }
+
+    /** Starosti handshakea svih nodeova iz istog keša kao pažnja (jedno čitanje edgea); bez peerova bez SSH-a. */
+    public HandshakeView handshakes() {
+        Peers peers = peers();
+        if (peers.keys().isEmpty()) return new HandshakeView(Map.of(), null);
+        Handshakes h = cached();
+        if (h.error() != null) return new HandshakeView(Map.of(), h.error());
+        Map<String, Long> ages = new LinkedHashMap<>();
+        peers.keys().forEach((node, key) -> ages.put(node, h.ages().getOrDefault(key, Optional.empty())
+                .map(Duration::toSeconds).orElse(null)));
+        return new HandshakeView(ages, null);
     }
 
     public List<Issue> issues(String node) {
@@ -117,7 +136,7 @@ public class NodeAttention {
 
     private Optional<Issue> handshake(String peerKey) {
         if (peerKey == null) return Optional.empty();
-        Handshakes h = handshakes();
+        Handshakes h = cached();
         if (h.error() != null) {
             return Optional.of(new Issue("wg-handshake", "warn", "WireGuard handshake nije provjeren: " + h.error()));
         }
@@ -133,7 +152,7 @@ public class NodeAttention {
     }
 
     /** Keširani handshakeovi; jedno čitanje s edgea u {@value #CACHE_SECONDS} s, i kad ono ne uspije. */
-    private synchronized Handshakes handshakes() {
+    private synchronized Handshakes cached() {
         Instant t = now.get();
         if (cache != null && Duration.between(cache.at(), t).toSeconds() < CACHE_SECONDS) return cache;
         try {

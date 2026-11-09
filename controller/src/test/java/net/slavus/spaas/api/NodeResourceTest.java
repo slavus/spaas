@@ -375,6 +375,89 @@ class NodeResourceTest {
     }
 
     @Test
+    void listExposesNodeDetailsForGui() {
+        String yml = """
+                name: gui-1
+                address: 198.51.100.40
+                sshPort: 2222
+                sshUser: root
+                hostKey: SHA256:gui
+                wgIp: 10.10.0.40
+                labels:
+                  zone: fsn
+                  db: ""
+                profiles: [tools]
+                extraPackages: [nvtop]
+                hook: profiles/hooks/gui.sh
+                updates: {window: "Sun 03:00-05:00"}
+                basePath: /services
+                os: {id: rocky, version: "9.4", family: rhel}
+                origin: spaas
+                hw: {cores: 4, memMb: 16000, diskGb: 160}
+                dockerVersion: 27.3.1
+                provisioning: failed
+                provisioningStep: sshd
+                backupSshKey: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGui spaas-backup@gui-1
+                """;
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                Map.of("nodes/gui-1.yml", yml.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test: gui-1",
+                "test"));
+        try {
+            api().get("/api/nodes").then().statusCode(200)
+                    .body("find { it.name == 'gui-1' }.sshPort", equalTo(2222))
+                    .body("find { it.name == 'gui-1' }.sshUser", equalTo("root"))
+                    .body("find { it.name == 'gui-1' }.wgIp", equalTo("10.10.0.40"))
+                    .body("find { it.name == 'gui-1' }.labels.zone", equalTo("fsn"))
+                    .body("find { it.name == 'gui-1' }.profiles", equalTo(java.util.List.of("tools")))
+                    .body("find { it.name == 'gui-1' }.extraPackages", equalTo(java.util.List.of("nvtop")))
+                    .body("find { it.name == 'gui-1' }.hook", equalTo("profiles/hooks/gui.sh"))
+                    .body("find { it.name == 'gui-1' }.updateWindow", equalTo("Sun 03:00-05:00"))
+                    .body("find { it.name == 'gui-1' }.os.id", equalTo("rocky"))
+                    .body("find { it.name == 'gui-1' }.os.family", equalTo("rhel"))
+                    .body("find { it.name == 'gui-1' }.hw.cores", equalTo(4))
+                    .body("find { it.name == 'gui-1' }.hw.diskGb", equalTo(160))
+                    .body("find { it.name == 'gui-1' }.dockerVersion", equalTo("27.3.1"))
+                    .body("find { it.name == 'gui-1' }.origin", equalTo("spaas"))
+                    .body("find { it.name == 'gui-1' }.provisioning", equalTo("failed"))
+                    .body("find { it.name == 'gui-1' }.provisioningStep", equalTo("sshd"))
+                    .body("find { it.name == 'gui-1' }.backupSshKey", containsString("spaas-backup@gui-1"))
+                    // bez provjere profila i ažuriranja: stanje nepoznato, ažuriranja null
+                    .body("find { it.name == 'gui-1' }.profileState", equalTo("unknown"))
+                    .body("find { it.name == 'gui-1' }.updates", org.hamcrest.Matchers.nullValue());
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of(), java.util.Set.of("nodes/gui-1.yml"), "test: čišćenje", "test"));
+        }
+    }
+
+    @Test
+    void updatesSummaryFromOsStatus() {
+        var s = new net.slavus.spaas.osupdate.OsUpdateStatus("n", 12, 3, true, "6.1", java.time.Instant.EPOCH,
+                java.util.List.of(), java.time.Instant.parse("2026-11-09T10:00:00Z"), java.util.List.of(), false);
+        var u = net.slavus.spaas.api.dto.NodeSummary.Updates.of(s);
+        assertEquals(12, u.available());
+        assertEquals(3, u.security());
+        assertTrue(u.rebootRequired());
+        assertEquals("2026-11-09T10:00:00Z", u.checkedAt());
+        assertEquals(null, net.slavus.spaas.api.dto.NodeSummary.Updates.of(null));
+    }
+
+    @Test
+    void statusTellsGuiEdgeAndPlacementPolicy() {
+        api().get("/api/status").then().statusCode(200)
+                .body("edgeNode", equalTo("edge"))
+                .body("allowServicesOnEdge", equalTo(true));
+    }
+
+    @Test
+    void handshakesEndpointNeverFailsTheList() {
+        // edge nedostupan (mock executor): greška u tijelu, ne 500
+        Mockito.when(executors.forNode("edge")).thenThrow(new IllegalStateException("edge nedostupan"));
+        api().get("/api/attention/handshakes").then().statusCode(200)
+                .body("ages", org.hamcrest.Matchers.notNullValue());
+    }
+
+    @Test
     void discoveryUnknownNode404() {
         api().get("/api/nodes/nema/discovery").then().statusCode(404);
     }

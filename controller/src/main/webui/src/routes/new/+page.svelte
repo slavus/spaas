@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ConflictError, type ImportResponse, type SaveResponse } from '#lib/api.ts';
+	import { api, ConflictError, type ImportResponse, type NodeSummary, type SaveResponse } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -27,7 +28,19 @@
 	let saveError = $state<unknown>(null);
 
 	const base = $derived(session.status?.baseDomain ?? '');
-	const nodes = $derived(session.status?.nodes ?? []);
+	/** nodeovi s RAM-om za preporuku smještaja; bez popisa (greška) ostaju imena iz stanja */
+	let summaries = $state<NodeSummary[] | null>(null);
+	const place = $derived(summaries ? placement(summaries, session.status?.allowServicesOnEdge ?? false) : null);
+	const nodes = $derived(place ? place.choices.map((c) => c.name) : (session.status?.nodes ?? []));
+	const selectedEdge = $derived(place?.choices.find((c) => c.name === node)?.edge ?? false);
+
+	function choiceLabel(name: string): string {
+		const c = place?.choices.find((x) => x.name === name);
+		if (!c) return name;
+		const ram = c.freeMb === null ? t('smjestaj.ramNepoznat') : t('smjestaj.slobodno', { n: gb(c.freeMb) });
+		const rec = name === place?.recommended ? ` · ${t('smjestaj.preporuka')}` : '';
+		return `${name}${c.edge ? ' (edge)' : ''} · ${ram}${rec}`;
+	}
 	const steps = [
 		{ n: 1, title: 'novi.korak1', desc: 'novi.korak1Opis' },
 		{ n: 2, title: 'novi.korak2', desc: 'novi.korak2Opis' },
@@ -35,6 +48,10 @@
 	];
 
 	onMount(async () => {
+		api.nodes().then(
+			(ns) => (summaries = Array.isArray(ns) ? ns : null),
+			() => (summaries = null)
+		);
 		if (!session.status) await refreshStatus();
 	});
 
@@ -53,7 +70,7 @@
 	}
 
 	function toStep2() {
-		if (!node) node = nodes[0] ?? '';
+		if (!node) node = place?.recommended ?? nodes[0] ?? '';
 		step = 2;
 	}
 
@@ -195,9 +212,16 @@
 		</div>
 		<div class="field">
 			<label for="nd">{t('novi.node')}</label>
-			<select id="nd" bind:value={node}>
-				{#each nodes as n (n)}<option value={n}>{n}</option>{/each}
-			</select>
+			<div>
+				<select id="nd" bind:value={node}>
+					{#each nodes as n (n)}<option value={n}>{choiceLabel(n)}</option>{/each}
+				</select>
+				{#if selectedEdge}
+					<div class="note place">{t('smjestaj.edgeUpozorenje')}</div>
+				{:else if place?.edgeExcluded}
+					<p class="mu hint">{t('smjestaj.edgeIskljucen', { edge: place.edgeExcluded })}</p>
+				{/if}
+			</div>
 		</div>
 		<div class="btns row">
 			<Btn onclick={() => (step = 1)}>{t('novi.natrag')}</Btn>
@@ -282,5 +306,14 @@
 
 	.fb:empty {
 		display: none;
+	}
+
+	.place {
+		margin-top: 8px;
+	}
+
+	.hint {
+		font-size: 12px;
+		margin-top: 6px;
 	}
 </style>

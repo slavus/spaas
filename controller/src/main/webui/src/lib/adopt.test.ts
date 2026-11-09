@@ -1,27 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JobSnapshot, Risk } from './api';
-import {
-	canSaveNode,
-	composeServiceNames,
-	deriveServiceName,
-	groupRisks,
-	nodeRequest,
-	pollJob,
-	type NodeDraft
-} from './adopt';
-
-function draft(over: Partial<NodeDraft> = {}): NodeDraft {
-	return {
-		name: 'web1',
-		address: '10.0.0.5',
-		port: 22,
-		user: 'root',
-		fingerprint: 'SHA256:abc',
-		fingerprintConfirmed: false,
-		basePath: '/srv/spaas',
-		...over
-	};
-}
+import { composeServiceNames, deriveServiceName, groupRisks, pollJob } from './adopt';
 
 function job(status: JobSnapshot['status']): JobSnapshot {
 	return { id: 'j1', title: 'posao', status, steps: [], log: '', startedAt: '', finishedAt: null };
@@ -32,24 +11,6 @@ afterEach(() => {
 });
 
 describe('adopt.ts', () => {
-	it('fingerprint mora biti potvrđen prije spremanja', () => {
-		expect(canSaveNode(draft())).toBe(false);
-		expect(() => nodeRequest(draft())).toThrow();
-		expect(canSaveNode(draft({ fingerprintConfirmed: true, fingerprint: '' }))).toBe(false);
-		expect(canSaveNode(draft({ fingerprintConfirmed: true, basePath: 'relativno' }))).toBe(false);
-
-		const ok = draft({ fingerprintConfirmed: true });
-		expect(canSaveNode(ok)).toBe(true);
-		expect(nodeRequest(ok)).toEqual({
-			name: 'web1',
-			address: '10.0.0.5',
-			port: 22,
-			user: 'root',
-			hostKey: 'SHA256:abc',
-			basePath: '/srv/spaas'
-		});
-	});
-
 	it('ime servisa izvodi se iz imena projekta kao na kontroleru', () => {
 		expect(deriveServiceName('My_Blog.app')).toBe('my-blog-app');
 		expect(deriveServiceName('-_wiki!_-')).toBe('wiki');

@@ -1,13 +1,50 @@
 <script lang="ts">
-	import { api, describe, type NodeSummary } from '#lib/api.ts';
+	import { goto } from '$app/navigation';
+	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import {
+		filterNodes,
+		gb,
+		handshakeAge,
+		handshakeStale,
+		labelChips,
+		labelOptions,
+		nodeLed,
+		osLabel,
+		sortNodes,
+		totals,
+		visibleRange,
+		type SortKey
+	} from '#lib/nodes/nodes.ts';
+	import RollingUpdate from '#lib/nodes/RollingUpdate.svelte';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import Led from '#lib/ui/Led.svelte';
+	import Meter from '#lib/ui/Meter.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
+	/** Iznad ovoliko redaka popis se virtualizira (crtaju se samo vidljivi retci). */
+	const VIRTUAL_FROM = 60;
+	const ROW = 52;
+
 	let nodes = $state<NodeSummary[] | null>(null);
+	let issues = $state<Record<string, Issue[]>>({});
+	let handshakes = $state<Handshakes | null>(null);
 	let error = $state<string | null>(null);
+	let q = $state('');
+	let label = $state('');
+	let sort = $state<SortKey>('attention');
+	let rolling = $state(false);
+	let scrollTop = $state(0);
+	let viewport = $state(600);
+
+	const labels = $derived(labelOptions(nodes ?? []));
+	const shown = $derived(sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues));
+	const sum = $derived(totals(nodes ?? []));
+	const virtual = $derived(shown.length > VIRTUAL_FROM);
+	const range = $derived(virtual ? visibleRange(scrollTop, viewport, ROW, shown.length) : { start: 0, end: shown.length });
+	const withUpdates = $derived((nodes ?? []).filter((n) => (n.updates?.available ?? 0) > 0).map((n) => n.name));
 
 	$effect(() => {
 		load();
@@ -16,10 +53,32 @@
 	async function load() {
 		error = null;
 		try {
-			nodes = await api.nodes();
+			// tri zahtjeva za cijeli popis, bez zahtjeva po nodeu; pažnja i handshake čitaju edge iz keša
+			const [ns, att, hs] = await Promise.all([
+				api.nodes(),
+				api.attention().catch(() => ({}) as Record<string, Issue[]>),
+				api.handshakes().catch(() => null)
+			]);
+			nodes = ns;
+			issues = att;
+			handshakes = hs;
 		} catch (e) {
 			error = describe(e);
 		}
+	}
+
+	function onscroll(e: Event) {
+		const el = e.currentTarget as HTMLElement;
+		scrollTop = el.scrollTop;
+		viewport = el.clientHeight;
+	}
+
+	function hs(n: NodeSummary): { text: string; bad: boolean } | null {
+		if (n.edge || !handshakes) return null;
+		if (handshakes.error) return { text: t('nodeovi.hsGreska'), bad: true };
+		if (!(n.name in handshakes.ages)) return null;
+		const age = handshakes.ages[n.name];
+		return { text: handshakeAge(age), bad: handshakeStale(age) };
 	}
 </script>
 
@@ -28,57 +87,236 @@
 		<div class="crumb">{t('nodeovi.mrvice', { ime: session.status?.cluster ?? '' })}</div>
 		<h1>{t('nodeovi.naslov')}</h1>
 	</div>
-	{#if nodes}<div class="meta">{t('nodeovi.meta', { n: nodes.length })}</div>{/if}
+	{#if nodes}
+		<div class="meta">
+			<b>{nodes.length}</b>
+			{t('nodeovi.jedNodeova')},
+			<b>{sum.cores}</b>
+			{t('nodeovi.jedJezgri')},
+			<b>{sum.memGb} G</b>
+			{t('nodeovi.jedRam')}
+		</div>
+	{/if}
 	<span class="sp"></span>
-	<div class="btns"><Btn variant="dark" href="/nodes/add">{t('nodeovi.dodaj')}</Btn></div>
+	<div class="btns">
+		<Btn disabled={!nodes || nodes.length === 0} onclick={() => (rolling = true)}>{t('nodeovi.azurirajOs')}</Btn>
+		<Btn variant="dark" href="/nodes/add">{t('nodeovi.dodaj')}</Btn>
+	</div>
 </div>
 
 {#if error}
 	<div class="note bad" role="alert">{error}</div>
 {:else if nodes}
-	<Panel legend={t('nodeovi.svi')}>
+	<Panel legend={t('nodeovi.svi')} sub={t('nodeovi.prikazano', { n: shown.length, ukupno: nodes.length })}>
+		<div class="fbar">
+			<select aria-label={t('nodeovi.filterOznaka')} bind:value={label}>
+				<option value="">{t('nodeovi.sveOznake')}</option>
+				{#each labels as l (l)}<option value={l}>{l}</option>{/each}
+			</select>
+			<select aria-label={t('nodeovi.sortiraj')} bind:value={sort}>
+				{#each ['attention', 'name', 'free', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}
+			</select>
+			<input type="text" spellcheck="false" placeholder={t('nodeovi.trazi')} aria-label={t('nodeovi.trazi')} bind:value={q} />
+		</div>
 		{#if nodes.length === 0}
 			<p class="empty">{t('nodeovi.prazno')}</p>
+		{:else if shown.length === 0}
+			<p class="empty">{t('nodeovi.nemaRezultata')}</p>
 		{:else}
-			<table>
-				<thead>
-					<tr>
-						<th>{t('nodeovi.ime')}</th>
-						<th>{t('nodeovi.adresa')}</th>
-						<th>{t('nodeovi.putanja')}</th>
-						<th>{t('nodeovi.servisi')}</th>
-						<th></th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each nodes as n (n.name)}
+			<div class="vwrap" class:virtual onscroll={virtual ? onscroll : undefined}>
+				<table>
+					<thead>
 						<tr>
-							<td>
-								<a href="/nodes/{n.name}"><b>{n.name}</b></a>
-								{#if n.edge}<Chip variant="ghost">edge</Chip>{/if}
-							</td>
-							<td>{n.address}</td>
-							<td class="mu">{n.basePath ?? '/services'}</td>
-							<td>
-								{#each n.services as s, i (s)}{#if i > 0}, {/if}<a class="u" href="/services/{s}">{s}</a>{:else}<span
-										class="mu">0</span
-									>{/each}
-							</td>
-							<td class="r"><a class="u" href="/nodes/{n.name}">{t('nodeovi.otkrivanje')}</a></td>
+							<th class="c-led"><span class="sr">{t('nodeovi.stupac.stanje')}</span></th>
+							<th>{t('nodeovi.stupac.node')}</th>
+							<th>{t('nodeovi.stupac.oznake')}</th>
+							<th>{t('nodeovi.stupac.wg')}</th>
+							<th class="c-ram">{t('nodeovi.stupac.ram')}</th>
+							<th>{t('nodeovi.stupac.servisi')}</th>
+							<th>{t('nodeovi.stupac.os')}</th>
+							<th>{t('nodeovi.stupac.azuriranja')}</th>
+							<th>{t('nodeovi.stupac.profil')}</th>
+							<th>{t('nodeovi.stupac.handshake')}</th>
 						</tr>
-					{/each}
-				</tbody>
-			</table>
+					</thead>
+					<tbody>
+						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="10"></td></tr>{/if}
+						{#each shown.slice(range.start, range.end) as n (n.name)}
+							{@const h = hs(n)}
+							{@const used = n.memTotalMb != null && n.memAvailableMb != null ? n.memTotalMb - n.memAvailableMb : null}
+							<tr class="click" onclick={() => goto(`/nodes/${n.name}`)}>
+								<td><Led state={nodeLed(n, issues[n.name])} title={(issues[n.name] ?? []).map((i) => i.message).join('; ')} /></td>
+								<td class="nm">
+									<a href="/nodes/{n.name}"><b>{n.name}</b></a>
+									{#if n.edge}<Chip variant="ghost">edge</Chip>{/if}
+									{#if n.provisioning}<Chip variant={n.provisioning === 'failed' ? 'dark' : 'primary'}
+											>{t(`nodeovi.priprema.${n.provisioning}`)}</Chip
+										>{/if}
+									<div class="ip">{n.address}</div>
+								</td>
+								<td><span class="lbl">{#each labelChips(n.labels) as l (l)}<i>{l}</i>{/each}</span></td>
+								<td class="mu mono">{n.wgIp ?? '—'}</td>
+								<td>
+									{#if used !== null && n.memTotalMb}
+										<div class="ram">
+											<Meter value={used} max={n.memTotalMb} />
+											<small>{t('nodeovi.ramVrijednost', { used: gb(used), total: gb(n.memTotalMb, 0) })}</small>
+										</div>
+									{:else}<span class="mu">?</span>{/if}
+								</td>
+								<td>{n.services.length || ''}{#if !n.services.length}<span class="mu">0</span>{/if}</td>
+								<td class="mu small">{osLabel(n) ?? '—'}</td>
+								<td class="small">
+									{#if !n.updates}<span class="mu">{t('nodeovi.nijeProvjereno')}</span>
+									{:else if n.updates.available === 0}<span class="mu">{t('nodeovi.azurno')}</span>
+									{:else}{n.updates.available}{#if n.updates.security}{' '}<span class="sec"
+												>{t('nodeovi.sig', { n: n.updates.security })}</span
+											>{/if}{/if}
+									{#if n.updates?.rebootRequired}<Chip variant="drift">{t('nodeovi.restart')}</Chip>{/if}
+								</td>
+								<td class="small" class:bad-t={n.profileState === 'drift'} class:mu={n.profileState !== 'drift'}>
+									{t(`nodeovi.profilStanje.${n.profileState ?? 'unknown'}`)}
+								</td>
+								<td class="small" class:bad-t={h?.bad} class:mu={!h?.bad}>{h?.text ?? '—'}</td>
+							</tr>
+						{/each}
+						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="10"></td></tr>{/if}
+					</tbody>
+				</table>
+			</div>
 		{/if}
 	</Panel>
+{:else}
+	<p class="mu">{t('node.ucitavam')}</p>
+{/if}
+
+{#if rolling && nodes}
+	<RollingUpdate {nodes} selected={withUpdates} mode="rolling" onclose={() => (rolling = false)} />
 {/if}
 
 <style>
-	td :global(.chip) {
+	.fbar {
+		display: flex;
+		gap: 10px;
+		margin-bottom: 12px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+
+	.fbar select,
+	.fbar input {
+		width: auto;
+		padding: 4px 28px 4px 9px;
+		font-size: 12.5px;
+		border-width: 1.5px;
+	}
+
+	.fbar input {
+		padding-right: 9px;
+		min-width: 240px;
+		margin-left: auto;
+	}
+
+	.vwrap.virtual {
+		max-height: 72vh;
+		overflow: auto;
+	}
+
+	.vwrap.virtual thead th {
+		position: sticky;
+		top: 0;
+		background: var(--white);
+		z-index: 1;
+	}
+
+	/* stalna visina retka: virtualizirani popis računa razmak iz nje */
+	tbody tr:not(.spacer) td {
+		height: 52px;
+		padding-top: 0;
+		padding-bottom: 0;
+		white-space: nowrap;
+	}
+
+	.spacer td {
+		padding: 0;
+		border: 0;
+	}
+
+	.c-led {
+		width: 24px;
+	}
+
+	.c-ram {
+		width: 150px;
+	}
+
+	.nm {
+		white-space: nowrap;
+	}
+
+	.nm b {
+		font-weight: 600;
+	}
+
+	.nm :global(.chip) {
 		margin-left: 6px;
 	}
 
-	.r {
-		text-align: right;
+	.ip {
+		font-size: 11.5px;
+		color: var(--mu);
+	}
+
+	.lbl {
+		display: flex;
+		gap: 4px;
+		flex-wrap: wrap;
+		max-height: 40px;
+		max-width: 220px;
+		overflow: hidden;
+	}
+
+	.lbl i {
+		font-style: normal;
+		font-size: 11px;
+		border: 1px solid var(--soft);
+		padding: 0 5px;
+		color: var(--mu);
+		background: #fff;
+		white-space: nowrap;
+	}
+
+	.mono {
+		font-size: 12px;
+	}
+
+	.ram {
+		display: grid;
+		gap: 3px;
+	}
+
+	.ram small {
+		font-size: 11px;
+		color: var(--mu);
+	}
+
+	.small {
+		font-size: 12.5px;
+	}
+
+	.sec {
+		color: var(--or2);
+	}
+
+	td :global(.chip.drift) {
+		margin-left: 4px;
+	}
+
+	.sr {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
 	}
 </style>

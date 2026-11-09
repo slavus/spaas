@@ -1,41 +1,4 @@
-import type { AddNodeRequest, JobSnapshot, Risk } from './api';
-
-/** Nacrt čarobnjaka „Dodaj node“; otisak se dobiva iz /api/nodes/probe i korisnik ga mora potvrditi. */
-export interface NodeDraft {
-	name: string;
-	address: string;
-	port: number;
-	user: string;
-	fingerprint: string;
-	fingerprintConfirmed: boolean;
-	basePath: string;
-}
-
-/** Spremanje je dopušteno tek kad postoji potvrđen otisak i apsolutna osnovna putanja. */
-export function canSaveNode(d: NodeDraft): boolean {
-	return (
-		d.name.trim() !== '' &&
-		d.address.trim() !== '' &&
-		d.fingerprint.trim() !== '' &&
-		d.fingerprintConfirmed &&
-		d.basePath.trim().startsWith('/')
-	);
-}
-
-/** Tijelo za POST /api/nodes; bez potvrđenog otiska baca grešku. */
-export function nodeRequest(d: NodeDraft): AddNodeRequest {
-	if (!canSaveNode(d)) {
-		throw new Error('Otisak host ključa nije potvrđen ili nedostaju podaci');
-	}
-	return {
-		name: d.name.trim(),
-		address: d.address.trim(),
-		port: d.port,
-		user: d.user.trim() || 'root',
-		hostKey: d.fingerprint.trim(),
-		basePath: d.basePath.trim()
-	};
-}
+import type { JobSnapshot, Risk } from './api';
 
 /** Isto pravilo kao AdoptService.deriveName na kontroleru. */
 export function deriveServiceName(project: string): string {

@@ -12,7 +12,7 @@
 	 */
 	interface Props {
 		service: string;
-		/** node servisa: zadani node kopije (kontroler zasad dopušta samo njega) */
+		/** node servisa: zadani node kopije; kopija na drugom nodeu vraća se iz offsite cilja */
 		node: string;
 		nodes: string[];
 		ts: string;
@@ -146,11 +146,14 @@
 			{#if target === 'copy'}
 				<div class="field">
 					<label for="rs-node">{t('vracanje.nodeKopije')}<small>{t('vracanje.nodeKopijeOpis', { ime: service })}</small></label>
-					<select id="rs-node" aria-label={t('vracanje.nodeKopije')} bind:value={copyNode}>
-						{#each nodeChoices as n (n)}
-							<option value={n}>{n}{n === node ? ` ${t('vracanje.nodeServisa')}` : ''}</option>
-						{/each}
-					</select>
+					<div>
+						<select id="rs-node" aria-label={t('vracanje.nodeKopije')} bind:value={copyNode}>
+							{#each nodeChoices as n (n)}
+								<option value={n}>{n}{n === node ? ` ${t('vracanje.nodeServisa')}` : ''}</option>
+							{/each}
+						</select>
+						{#if copyNode !== node}<p class="mu other">{t('vracanje.drugiNode')}</p>{/if}
+					</div>
 				</div>
 			{/if}
 
@@ -197,6 +200,11 @@
 </div>
 
 <style>
+	.other {
+		font-size: 12px;
+		margin-top: 6px;
+	}
+
 	.scrim {
 		position: fixed;
 		inset: 0;

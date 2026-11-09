@@ -69,9 +69,27 @@ public class NodeResource {
     @Inject
     NodeUpdateJob osUpdates;
 
+    /** Nodeovi iz gita uz stanje profila i ažuriranja iz baze kontrolera (bez SSH-a). */
     @GET
     public List<NodeSummary> list() {
-        return nodes.list();
+        return nodes.list().stream().map(n -> n.withStatus(profileState(n.name()), updates(n.name()))).toList();
+    }
+
+    /** Neispravan zapis u bazi ne ruši popis: stanje je tada nepoznato. */
+    private String profileState(String node) {
+        try {
+            return drift.status(node).state();
+        } catch (RuntimeException e) {
+            return ProfileDriftService.UNKNOWN;
+        }
+    }
+
+    private NodeSummary.Updates updates(String node) {
+        try {
+            return NodeSummary.Updates.of(osStatus.status(node).status());
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     /**

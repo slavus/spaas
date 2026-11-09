@@ -98,10 +98,15 @@ public class ServiceResource {
             out.put("cluster", state.cluster().name());
             out.put("baseDomain", state.cluster().baseDomain());
             out.put("nodes", state.nodes().keySet().stream().sorted().toList());
+            // smještaj novog servisa: edge se nudi samo uz allowServicesOnEdge
+            out.put("edgeNode", state.cluster().edgeNode());
+            out.put("allowServicesOnEdge", state.cluster().allowServicesOnEdge());
         } catch (RuntimeException e) {
             out.put("cluster", null);
             out.put("baseDomain", null);
             out.put("nodes", List.of());
+            out.put("edgeNode", null);
+            out.put("allowServicesOnEdge", false);
         }
         return out;
     }

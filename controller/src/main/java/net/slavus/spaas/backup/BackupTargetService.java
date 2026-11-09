@@ -93,6 +93,18 @@ public class BackupTargetService {
         return keys(RepoPaths.nodeBackupCreds(node));
     }
 
+    /** Imena ključeva vjerodajnica svih nodeova (node → ključevi), jednim čitanjem repoa; vrijednosti nikad. */
+    public Map<String, List<String>> nodeCredentialKeys() {
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            Map<String, List<String>> out = new java.util.TreeMap<>();
+            for (String node : ClusterState.load(git).nodes().keySet()) {
+                out.put(node, secrets.keyNames(RepoPaths.nodeBackupCreds(node), identity.get()));
+            }
+            return out;
+        });
+    }
+
     public List<String> adminCredentialKeys() {
         return keys(RepoPaths.backupAdmin());
     }

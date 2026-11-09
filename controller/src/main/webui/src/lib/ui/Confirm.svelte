@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { t } from '../i18n/t';
 	import Btn from './Btn.svelte';
+	import { portal } from './portal';
 
 	/** Potvrda razorne radnje u vizualnom jeziku GUI-ja; prikazuje se samo dok je `open`. */
 	interface Props {
@@ -21,7 +22,7 @@
 <svelte:window {onkeydown} />
 
 {#if open}
-	<div class="scrim">
+	<div class="scrim" use:portal>
 		<div class="sh box-wrap">
 			<div class="box" role="alertdialog" aria-modal="true" aria-labelledby="confirm-msg">
 				<p id="confirm-msg">{message}</p>

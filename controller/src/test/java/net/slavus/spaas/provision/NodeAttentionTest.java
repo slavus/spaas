@@ -108,4 +108,41 @@ class NodeAttentionTest {
         assertTrue(attention.issues("n2").get(0).message().contains("nije provjeren"));
         assertTrue(f.node("edge").commands().isEmpty());
     }
+
+    @Test
+    void handshakeAgesForNodeList() {
+        NodeAttention.HandshakeView v = attention.handshakes();
+
+        assertEquals(null, v.error());
+        long n1 = v.ages().get("n1");
+        assertTrue(n1 >= 600 && n1 < 660, String.valueOf(n1));
+        assertTrue(v.ages().get("n2") < 60, String.valueOf(v.ages().get("n2")));
+        // edge nema handshake sam sa sobom
+        assertTrue(!v.ages().containsKey("edge"), v.ages().toString());
+        // isti keš kao pažnja: jedan wg show
+        attention.all();
+        assertEquals(1, f.node("edge").commands().stream().filter(c -> c.equals("wg show wg0 latest-handshakes"))
+                .count());
+    }
+
+    @Test
+    void handshakeAgesNullWithoutHandshakeAndErrorWhenEdgeUnreachable() throws Exception {
+        NodesFixture g = new NodesFixture(java.nio.file.Files.createDirectories(tmp.resolve("g")));
+        g.commitScripts("n1", "n2");
+        // n1: handshake nikad (0), n2: nema ga u izlazu
+        g.node("edge").when("wg show wg0 latest-handshakes", NodesFixture.ok(NodesFixture.N1_PUB + "\t0\n"));
+        NodeAttention a = new NodeAttention(g.store, new ProfileDriftService(g.store, g.executors, g.jobs, g.audit,
+                g.ds, g.ops, () -> NodesFixture.KEY), new WireguardService(g.store, g.executors, g.audit),
+                List.<OsUpdateHints>of());
+        NodeAttention.HandshakeView v = a.handshakes();
+        assertTrue(v.ages().containsKey("n1") && v.ages().get("n1") == null, v.ages().toString());
+        assertTrue(v.ages().containsKey("n2") && v.ages().get("n2") == null, v.ages().toString());
+
+        NodeAttention other = new NodeAttention(f.store, drift, new WireguardService(f.store, f.executors, f.audit),
+                List.<OsUpdateHints>of());
+        f.unreachable.add("edge");
+        NodeAttention.HandshakeView down = other.handshakes();
+        assertTrue(down.error() != null && !down.error().isBlank());
+        assertTrue(down.ages().isEmpty());
+    }
 }

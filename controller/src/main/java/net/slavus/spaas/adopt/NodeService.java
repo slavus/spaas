@@ -79,8 +79,7 @@ public class NodeService {
             List<String> services = state.services().entrySet().stream()
                     .filter(e -> name.equals(e.getValue().node())).map(Map.Entry::getKey).sorted().toList();
             Memory m = mem.getOrDefault(name, Memory.UNKNOWN);
-            return new NodeSummary(name, n.address(), name.equals(edge), n.basePath(), services, m.totalMb(),
-                    m.availableMb());
+            return NodeSummary.of(name, n, name.equals(edge), services, m.totalMb(), m.availableMb());
         }).toList();
     }
 

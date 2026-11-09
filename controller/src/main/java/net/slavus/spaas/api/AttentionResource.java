@@ -26,6 +26,16 @@ public class AttentionResource {
         return attention.all();
     }
 
+    /**
+     * Starost WireGuard handshakea po nodeu u sekundama ({@code {ages: {node: s|null}, error}}), za popis nodeova;
+     * isti keš kao pažnja, pa najviše jedno čitanje edgea u 45 s.
+     */
+    @GET
+    @Path("/handshakes")
+    public NodeAttention.HandshakeView handshakes() {
+        return attention.handshakes();
+    }
+
     @GET
     @Path("/nodes/{name}")
     public List<NodeAttention.Issue> node(@PathParam("name") String name) {

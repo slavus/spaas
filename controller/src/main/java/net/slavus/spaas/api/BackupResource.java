@@ -104,6 +104,13 @@ public class BackupResource {
         return Response.ok(Map.of("fingerprint", p.fingerprint(), "hostKey", p.hostKey())).build();
     }
 
+    /** Imena ključeva vjerodajnica svih nodeova ({@code {node: [ključ]}}), za postavke s mnogo nodeova. */
+    @GET
+    @Path("/backup/node-credentials")
+    public Map<String, List<String>> nodeCredentials() {
+        return backup.nodeCredentialKeys();
+    }
+
     @GET
     @Path("/backup/admin-credentials")
     public Map<String, List<String>> adminCredentials() {
