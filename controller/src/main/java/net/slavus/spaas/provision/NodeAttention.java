@@ -22,6 +22,8 @@ import net.slavus.spaas.wg.WireguardService;
 /**
  * Popis "treba pažnju" po nodeu (Nodeovi, Detalj noda):
  * <ul>
+ *   <li>{@code script-stale} (error): {@code bootstrap/<n>.sh} nije iscrtana nakon promjene ključeva klastera
+ *       ({@link StaleScript})</li>
  *   <li>{@code profile-drift}, {@code profile-check-failed} i {@code script-pending} (info): zadnja provjera profila
  *       ({@link ProfileDriftService})</li>
  *   <li>{@code wg-handshake}: zadnji WireGuard handshake s edgeom stariji od 3 min, ili ga nema (samo node s javnim
@@ -50,8 +52,10 @@ public class NodeAttention {
     /** Handshakeovi s edgea (javni ključ → starost) ili greška, s vremenom čitanja. */
     private record Handshakes(Instant at, Map<String, Optional<Duration>> ages, String error) {}
 
-    /** Javni WG ključevi nodeova (bez edgea) iz jedne snimke repoa. */
-    private record Peers(List<String> nodes, Map<String, String> keys) {}
+    /**
+     * Javni WG ključevi nodeova (bez edgea) i razlozi zastarjelih skripti ({@link StaleScript}) iz jedne snimke repoa.
+     */
+    private record Peers(List<String> nodes, Map<String, String> keys, Map<String, String> staleScripts) {}
 
     private final GitStore git;
     private final ProfileDriftService drift;
@@ -101,7 +105,10 @@ public class NodeAttention {
     }
 
     private List<Issue> issues(String node, Peers peers) {
-        List<Issue> out = new ArrayList<>(drift.attention(node));
+        List<Issue> out = new ArrayList<>();
+        String stale = peers.staleScripts().get(node);
+        if (stale != null) out.add(new Issue("script-stale", "error", stale));
+        out.addAll(drift.attention(node));
         handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {
@@ -125,12 +132,16 @@ public class NodeAttention {
             ClusterState state = ClusterState.load(git);
             String edge = state.cluster().edgeNode();
             Map<String, String> keys = new LinkedHashMap<>();
+            Map<String, String> stale = new LinkedHashMap<>();
+            java.util.Set<String> revoked = ClusterKeys.revoked(git);
             for (String n : state.nodes().keySet()) {
+                StaleScript.problem(state.nodes().get(n), git.read(RepoPaths.bootstrapScript(n)).orElse(null), revoked)
+                        .ifPresent(p -> stale.put(n, p));
                 if (n.equals(edge)) continue;
                 git.read(RepoPaths.wgPeer(n)).ifPresent(b -> keys.put(n, new String(b, StandardCharsets.UTF_8)
                         .strip()));
             }
-            return new Peers(List.copyOf(state.nodes().keySet()), keys);
+            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale);
         });
     }
 

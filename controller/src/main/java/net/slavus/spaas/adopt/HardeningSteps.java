@@ -36,6 +36,7 @@ import net.slavus.spaas.provision.Profile;
 import net.slavus.spaas.provision.ProfileStore;
 import net.slavus.spaas.provision.ProvisionService;
 import net.slavus.spaas.provision.SshdHardening;
+import net.slavus.spaas.provision.StaleScript;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
@@ -552,6 +553,7 @@ final class HardeningSteps {
             if (!yml.has("os") && target.os() != null) {
                 yml.set("os", RepoYaml.read(RepoYaml.write(target.os()), ObjectNode.class));
             }
+            yml.remove(StaleScript.FIELD); // skripta je upravo iscrtana s trenutnim ključevima
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.nodeYml(run.name), RepoYaml.write(yml));
             writes.put(RepoPaths.bootstrapScript(run.name), script.getBytes(StandardCharsets.UTF_8));
@@ -574,6 +576,7 @@ final class HardeningSteps {
             ObjectNode yml = yml(name);
             yml.remove("firewallAllow");
             yml.put("firewallPolicy", NodeConfig.FIREWALL_DEFERRED);
+            yml.remove(StaleScript.FIELD); // skripta se iscrtava iznova ili briše
             Map<String, byte[]> writes = new LinkedHashMap<>();
             Set<String> deletes = new java.util.HashSet<>();
             writes.put(RepoPaths.nodeYml(name), RepoYaml.write(yml));
@@ -600,7 +603,7 @@ final class HardeningSteps {
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(),
                 n.os() != null ? n.os() : discoveredOs, n.origin(), allow == null ? null : List.copyOf(allow), n.hw(),
                 n.dockerVersion(), n.provisioning(), n.provisioningStep(), policy, n.updates(), n.backupSshKey(),
-                n.schedulable());
+                n.schedulable(), n.scriptStale());
     }
 
     // ---- pomoćno ----

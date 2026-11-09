@@ -304,7 +304,52 @@ class ClusterKeysTest {
                 + "origin: spaas\nprofiles: [nema-ga]\nos: {id: rocky, version: \"9.4\", family: rhel}\n"));
         ClusterKeys.Change c = done(keys.put("bob", rsa(3072), "admin"));
         CommitInfo head = f.store.log(1, null).get(0);
-        assertEquals(List.of("bootstrap/n1.sh", "cluster/ssh-keys/bob.pub"), head.paths().stream().sorted().toList());
+        assertEquals(List.of("bootstrap/n1.sh", "cluster/ssh-keys/bob.pub", "nodes/n2.yml"),
+                head.paths().stream().sorted().toList());
         assertTrue(c.warnings().stream().anyMatch(w -> w.contains("n2")), c.warnings().toString());
+    }
+
+    @Test
+    void unrenderableNodeMarkedStaleInSameCommitAndReRenderClearsIt() {
+        f.commit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.3\nhostKey: SHA256:b\nwgIp: 10.10.0.3\n"
+                + "origin: spaas\nprofiles: [nema-ga]\nos: {id: rocky, version: \"9.4\", family: rhel}\n"));
+
+        ClusterKeys.Change c = done(keys.remove("alice", "admin"));
+
+        CommitInfo head = f.store.log(1, null).get(0);
+        assertEquals(c.commit(), head.id());
+        assertTrue(head.paths().contains("nodes/n2.yml"), head.paths().toString());
+        String yml = f.repo("nodes/n2.yml");
+        assertTrue(yml.contains("scriptStale:"), yml);
+        assertTrue(yml.contains("nema-ga"), "razlog (iz renderera) je u oznaci: " + yml);
+        // ostala polja noda ostaju
+        assertTrue(yml.contains("wgIp: 10.10.0.3"), yml);
+        // stara skripta u gitu i dalje ima opozvani ključ, ali je označena
+        assertTrue(StaleScript.revokedKeys(f.repo("bootstrap/n2.sh").getBytes(StandardCharsets.UTF_8),
+                ClusterKeys.revoked(f.store)).size() == 1);
+        assertFalse(f.repo("nodes/n1.yml").contains("scriptStale"));
+
+        // popravak profila noda iscrtava skriptu iznova i miče oznaku
+        ProfileService profiles = new ProfileService(f.store, f.audit, () -> NodesFixture.KEY);
+        profiles.setNodeProfiles("n2", new ProfileService.NodeProfiles(List.of("db"), List.of(), null), "admin");
+        String after = f.repo("nodes/n2.yml");
+        assertFalse(after.contains("scriptStale"), after);
+        assertTrue(after.contains("db"), after);
+        assertTrue(StaleScript.revokedKeys(f.repo("bootstrap/n2.sh").getBytes(StandardCharsets.UTF_8),
+                ClusterKeys.revoked(f.store)).isEmpty());
+    }
+
+    @Test
+    void laterKeyChangeClearsStaleMarkWhenNodeRendersAgain() throws Exception {
+        f.commit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.3\nhostKey: SHA256:b\nwgIp: 10.10.0.3\n"
+                + "origin: spaas\nprofiles: [nema-ga]\nos: {id: rocky, version: \"9.4\", family: rhel}\n"));
+        done(keys.remove("alice", "admin"));
+        assertTrue(f.repo("nodes/n2.yml").contains("scriptStale"));
+        // profil se pojavi mimo API-ja; sljedeća promjena ključeva iscrta skriptu i makne oznaku
+        f.commit(Map.of("profiles/nema-ga.yml", "description: sad postoji\n"));
+
+        done(keys.put("bob", rsa(3072), "admin"));
+
+        assertFalse(f.repo("nodes/n2.yml").contains("scriptStale"), f.repo("nodes/n2.yml"));
     }
 }

@@ -331,6 +331,54 @@ class ProfileDriftServiceTest {
         assertTrue(f.ops.busy("edge").isEmpty());
     }
 
+    /** Skripta n1 u gitu s ključem alice, koji je zatim opozvan mimo iscrtavanja (npr. revert ili stari commit). */
+    void scriptWithRevokedKey() {
+        f.commit(java.util.Map.of("cluster/ssh-keys/alice.pub", ClusterKeysTest.ALICE + "\n"));
+        f.commitScripts("n1");
+        f.commit(java.util.Map.of(ClusterKeys.REVOKED, ClusterKeys.fingerprint(ClusterKeysTest.ALICE) + " alice\n"));
+    }
+
+    @Test
+    void checkRefusesScriptWithRevokedKey() {
+        scriptWithRevokedKey();
+        f.node("n1").when(CHECK, ok(""));
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertNull(s.inSync());
+        assertTrue(s.error().contains("opozvan"), s.error());
+        assertTrue(f.node("n1").writes().isEmpty(), "skripta s opozvanim ključem uploadana: " + f.node("n1").writes());
+        assertFalse(f.node("n1").commands().contains(CHECK), f.node("n1").commands().toString());
+    }
+
+    @Test
+    void checkRefusesNodeMarkedStale() {
+        f.commit(java.util.Map.of("nodes/n1.yml", "name: n1\naddress: 203.0.113.2\nhostKey: SHA256:a\n"
+                + "wgIp: 10.10.0.2\norigin: spaas\nprofiles: [tools]\nos: {id: ubuntu, version: \"24.04\", "
+                + "family: debian}\nscriptStale: \"promjena ključeva klastera: nema profila\"\n"));
+        f.node("n1").when(CHECK, ok(""));
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertNull(s.inSync());
+        assertTrue(s.error().contains(StaleScript.MESSAGE), s.error());
+        assertTrue(s.error().contains("nema profila"), s.error());
+        assertTrue(f.node("n1").writes().isEmpty(), f.node("n1").writes().toString());
+        assertFalse(f.node("n1").commands().contains(CHECK));
+    }
+
+    @Test
+    void applyRefusesScriptWithRevokedKey() {
+        scriptWithRevokedKey();
+
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                () -> svc.startApply("n1", "admin"));
+
+        assertTrue(e.getMessage().contains(StaleScript.MESSAGE), e.getMessage());
+        assertTrue(f.ops.busy("n1").isEmpty());
+        assertTrue(f.node("n1").writes().isEmpty());
+    }
+
     @Test
     void applyFailsWhenNewSessionFailsAfterFullRun() {
         RecordingExecutor n1 = f.node("n1");

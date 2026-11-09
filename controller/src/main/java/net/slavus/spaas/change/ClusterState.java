@@ -153,7 +153,8 @@ public final class ClusterState {
                 n.firewallPolicy(),
                 n.updates(),
                 n.backupSshKey(),
-                n.schedulable());
+                n.schedulable(),
+                n.scriptStale());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {

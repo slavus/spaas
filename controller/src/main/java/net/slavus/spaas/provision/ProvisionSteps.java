@@ -183,6 +183,7 @@ final class ProvisionSteps {
                 if (node.dockerVersion() != null) yml.put("dockerVersion", node.dockerVersion());
                 yml.put("provisioning", NodeConfig.PROVISIONING_RUNNING);
                 yml.remove("provisioningStep");
+                yml.remove(StaleScript.FIELD); // skripta se ovdje iscrtava iznova
                 writes.put(RepoPaths.nodeYml(run.name), RepoYaml.write(yml));
             }
             byte[] script = BootstrapRenderer.forNode(state, node, ClusterKeys.authorizedKeys(git, controlKey.get()))
@@ -200,8 +201,12 @@ final class ProvisionSteps {
     }
 
     String upload(ProvisionRun run) {
-        byte[] script = RepoLock.run(() -> git.read(RepoPaths.bootstrapScript(run.name)).orElseThrow(
-                () -> new IllegalStateException(RepoPaths.bootstrapScript(run.name) + " nije u repou")));
+        byte[] script = RepoLock.run(() -> {
+            byte[] s = git.read(RepoPaths.bootstrapScript(run.name)).orElseThrow(
+                    () -> new IllegalStateException(RepoPaths.bootstrapScript(run.name) + " nije u repou"));
+            StaleScript.require(run.name, ClusterState.load(git).nodes().get(run.name), s, ClusterKeys.revoked(git));
+            return s;
+        });
         try (NodeExecutor ex = executors.forNode(run.name)) {
             must(ex, "mkdir -p /etc/spaas && chmod 700 /etc/spaas", TIMEOUT);
             ex.write(ProvisionService.SCRIPT, script, "700");
@@ -362,7 +367,7 @@ final class ProvisionSteps {
         return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(), n.labels(),
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), os, n.origin(), n.firewallAllow(), hw,
                 dockerVersion, provisioning, provisioningStep, n.firewallPolicy(), n.updates(), n.backupSshKey(),
-                n.schedulable());
+                n.schedulable(), n.scriptStale());
     }
 
     private static void must(NodeExecutor ex, String command, Duration timeout) {

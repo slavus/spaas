@@ -27,6 +27,10 @@ import java.util.Map;
  *
  * <p>{@code schedulable} (zadano {@code true}, u yml se piše samo kao {@code false}) isključuje node iz preporuke
  * smještaja novih servisa (cordon, Task 14); postojeći servisi ostaju, a ručni odabir u čarobnjaku je i dalje moguć.
+ *
+ * <p>{@code scriptStale} je razlog zašto {@code bootstrap/<n>.sh} nije iscrtana nakon promjene ključeva klastera (stara
+ * skripta ima stari blok ključeva); takva skripta ne ide na node dok je iscrtavanje ne makne
+ * ({@code provision.StaleScript}).
  */
 public record NodeConfig(
         String name,
@@ -51,7 +55,8 @@ public record NodeConfig(
         String firewallPolicy,
         Updates updates,
         String backupSshKey,
-        Boolean schedulable) {
+        Boolean schedulable,
+        String scriptStale) {
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";
@@ -76,6 +81,16 @@ public record NodeConfig(
                 && !firewallPolicy.equals(FIREWALL_DEFERRED)) {
             throw new IllegalArgumentException("firewallPolicy mora biti deny, allow ili deferred: " + firewallPolicy);
         }
+    }
+
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates, String backupSshKey, Boolean schedulable) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                backupSshKey, schedulable, null);
     }
 
     public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,

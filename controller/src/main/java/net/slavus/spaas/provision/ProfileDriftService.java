@@ -66,7 +66,9 @@ import org.jboss.logging.Logger;
  *   <li>nedostupan node ili greška skripte: stanje {@value #UNKNOWN}, {@code in_sync} NULL s razlogom, nikad "u
  *       skladu"</li>
  * </ul>
- * Skripta samo za provjeru ({@value #CHECK_SCRIPT}) se nakon provjere briše.
+ * Skripta samo za provjeru ({@value #CHECK_SCRIPT}) se nakon provjere briše. Zastarjela skripta iz gita
+ * ({@link StaleScript}: oznaka {@code scriptStale} ili opozvani ključ u bloku) se ne uploada ni za provjeru ni za
+ * primjenu.
  * Provjera i ponovna primjena drže zajedničku bravu noda ({@link NodeOps}); zakazana provjera preskače node na kojem
  * radi druga operacija (pokušava opet u sljedećem terminu).
  *
@@ -237,7 +239,10 @@ public class ProfileDriftService {
             ClusterState state = ClusterState.load(git);
             NodeConfig node = state.nodes().get(name);
             if (node == null) throw new NotFoundException("Node ne postoji: " + name);
-            return new Source(state, node, git.read(RepoPaths.bootstrapScript(name)).orElse(null));
+            byte[] script = git.read(RepoPaths.bootstrapScript(name)).orElse(null);
+            // ni --check: skripta ostaje na nodeu i admin je može pokrenuti ručno
+            if (script != null) StaleScript.require(name, node, script, ClusterKeys.revoked(git));
+            return new Source(state, node, script);
         });
         NodeExecutor ex;
         try {
@@ -394,10 +399,11 @@ public class ProfileDriftService {
             throw new IllegalArgumentException("Node " + name + " je preuzeti server; profil se na njega primjenjuje "
                     + "kroz postupno ojačavanje (korak profile, uz reviziju vatrozida, Dockera i SELinuxa)");
         }
-        if (RepoLock.run(() -> git.read(RepoPaths.bootstrapScript(name)).isEmpty())) {
-            throw new IllegalArgumentException("Node " + name + " nema skriptu " + RepoPaths.bootstrapScript(name)
-                    + " u repou");
-        }
+        RepoLock.run(() -> {
+            byte[] script = git.read(RepoPaths.bootstrapScript(name)).orElseThrow(() -> new IllegalArgumentException(
+                    "Node " + name + " nema skriptu " + RepoPaths.bootstrapScript(name) + " u repou"));
+            StaleScript.require(name, node, script, ClusterKeys.revoked(git));
+        });
         ops.claim(name, "ponovna primjena profila");
         try {
             String id = jobs.start("Ponovna primjena profila na " + name, user, job -> {
@@ -427,6 +433,7 @@ public class ProfileDriftService {
                 if (node == null) throw new IllegalStateException("Node " + name + " više nije u repou");
                 byte[] script = git.read(RepoPaths.bootstrapScript(name)).orElseThrow(() -> new IllegalStateException(
                         RepoPaths.bootstrapScript(name) + " nije u repou"));
+                StaleScript.require(name, node, script, ClusterKeys.revoked(git));
                 Profile p = ProfileStore.forNode(state, node);
                 return new Source(script, p.sshd() == null ? Map.of() : p.sshd());
             });

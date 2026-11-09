@@ -69,6 +69,28 @@ class NodeAttentionTest {
     }
 
     @Test
+    void staleScriptIsAttention() {
+        // n2: označen nakon promjene ključeva; n1: skripta u gitu s opozvanim ključem (bez oznake)
+        f.commit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.3\nhostKey: SHA256:b\nwgIp: 10.10.0.3\n"
+                + "origin: spaas\nprofiles: [db]\nos: {id: rocky, version: \"9.4\", family: rhel}\n"
+                + "scriptStale: \"promjena ključeva klastera: nema hooka\"\n"));
+        f.commit(Map.of("cluster/ssh-keys/alice.pub", ClusterKeysTest.ALICE + "\n"));
+        f.commitScripts("n1");
+        f.commit(Map.of(ClusterKeys.REVOKED, ClusterKeys.fingerprint(ClusterKeysTest.ALICE) + " alice\n"));
+
+        Map<String, List<NodeAttention.Issue>> all = attention.all();
+
+        for (String n : List.of("n1", "n2")) {
+            NodeAttention.Issue i = all.get(n).stream().filter(x -> x.kind().equals("script-stale")).findFirst()
+                    .orElseThrow(() -> new AssertionError(n + ": " + all.get(n)));
+            assertEquals("error", i.severity());
+            assertTrue(i.message().startsWith(StaleScript.MESSAGE), i.message());
+        }
+        assertTrue(all.get("n2").stream().anyMatch(i -> i.message().contains("nema hooka")));
+        assertEquals(List.of(), all.get("edge"));
+    }
+
+    @Test
     void unreachableEdgeReportedNotThrown() {
         f.unreachable.add("edge");
         List<NodeAttention.Issue> n1 = attention.issues("n1");

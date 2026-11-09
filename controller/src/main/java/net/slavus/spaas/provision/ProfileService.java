@@ -130,7 +130,7 @@ public class ProfileService {
                     .toList();
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(ProfileStore.repoPath(name), body);
-            writes.putAll(renderOrReject(next, affected));
+            renderOrReject(next, affected, writes);
             String commit = CommitPush.run(git, git.head(), writes, Set.of(), "profili: " + name
                     + (affected.isEmpty() ? "" : " (skripte: " + String.join(", ", affected) + ")"), user);
             audit.record(user, "profil zapisan", name);
@@ -210,7 +210,7 @@ public class ProfileService {
             }
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.nodeYml(name), ymlBytes);
-            writes.putAll(renderOrReject(nextState, List.of(name)));
+            renderOrReject(nextState, List.of(name), writes);
             String commit = CommitPush.run(git, git.head(), writes, Set.of(), "nodeovi: profili noda " + name,
                     user);
             audit.record(user, "profili noda promijenjeni", name + ": " + String.join(", ", profiles));
@@ -239,6 +239,22 @@ public class ProfileService {
     public static Map<String, byte[]> scripts(GitStore git, ClusterState state, Collection<String> nodes,
             List<String> keys, Map<String, String> failed) {
         Map<String, byte[]> out = new LinkedHashMap<>();
+        renderInto(git, state, nodes, keys, failed, out, false);
+        return out;
+    }
+
+    /**
+     * Kao {@link #scripts(GitStore, ClusterState, Collection, List, Map)}, ali u {@code writes}: uz skripte miče i
+     * oznaku {@link StaleScript} iz {@code nodes/<n>.yml} svakog uspješno iscrtanog noda (polazi od verzije noda koja
+     * je već u {@code writes}). Zovi unutar RepoLocka.
+     */
+    public static void renderInto(GitStore git, ClusterState state, Collection<String> nodes, List<String> keys,
+            Map<String, String> failed, Map<String, byte[]> writes) {
+        renderInto(git, state, nodes, keys, failed, writes, true);
+    }
+
+    private static void renderInto(GitStore git, ClusterState state, Collection<String> nodes, List<String> keys,
+            Map<String, String> failed, Map<String, byte[]> out, boolean clearStale) {
         for (String n : nodes) {
             NodeConfig node = state.nodes().get(n);
             if (node == null) continue;
@@ -252,6 +268,7 @@ public class ProfileService {
                 byte[] script = BootstrapRenderer.forNode(state, node, Distro.family(node), keys, true)
                         .getBytes(StandardCharsets.UTF_8);
                 if (!Arrays.equals(current.get(), script)) out.put(path, script);
+                if (clearStale) StaleScript.mark(git, out, n, null);
             } catch (IllegalArgumentException | IllegalStateException e) {
                 if (failed == null) {
                     throw new IllegalArgumentException("Skripta noda " + n + " se ne može iscrtati: " + e.getMessage(),
@@ -260,11 +277,11 @@ public class ProfileService {
                 failed.put(n, e.getMessage());
             }
         }
-        return out;
     }
 
-    private Map<String, byte[]> renderOrReject(ClusterState state, List<String> nodes) {
-        return scripts(git, state, nodes, ClusterKeys.authorizedKeys(git, controlKey.get()));
+    /** Skripte nodeova u {@code writes} (i oznaka zastarjele skripte maknuta); baca ako se neka ne može iscrtati. */
+    private void renderOrReject(ClusterState state, List<String> nodes, Map<String, byte[]> writes) {
+        renderInto(git, state, nodes, ClusterKeys.authorizedKeys(git, controlKey.get()), null, writes);
     }
 
     /** Nodeovi koji koriste profil (spojeni popis iz {@link ProfileStore#forNode}: base, edge, profili noda). */

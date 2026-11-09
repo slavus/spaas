@@ -50,7 +50,8 @@ import org.jboss.logging.Logger;
  * <p>Promjena (dodavanje, zamjena, uklanjanje) je jedan commit: datoteka ključa, popis opozvanih ključeva
  * ({@value #REVOKED}: otisci uklonjenih i zamijenjenih ključeva) i iznova iscrtane skripte {@code bootstrap/<n>.sh}
  * nodeova koji skriptu imaju u gitu. Node čija se skripta ne može iscrtati ne blokira promjenu ključa: navodi se u
- * {@link Change#warnings()}. Opozvani ključ nikad ne ulazi u blok, ni kad bi se vratio u repo mimo API-ja; ponovno
+ * {@link Change#warnings()}, a isti commit ga označava ({@link StaleScript}, {@code scriptStale} u
+ * {@code nodes/<n>.yml}), pa se njegova stara skripta (sa starim blokom ključeva) ne šalje na node. Opozvani ključ nikad ne ulazi u blok, ni kad bi se vratio u repo mimo API-ja; ponovno
  * dodavanje kroz API ga skida s popisa.
  *
  * <p>Zatim posao na svakom nodeu zamjenjuje cijeli blok spaas ({@link AuthorizedKeysBlock#replace}, kao {@code ak_merge}
@@ -288,9 +289,12 @@ public class ClusterKeys {
         deletes.forEach(byFile::remove);
         List<String> keys = keys(controlKey.get(), byFile, revoked);
         Map<String, String> failed = new TreeMap<>();
-        writes.putAll(ProfileService.scripts(git, state, state.nodes().keySet(), keys, failed));
+        ProfileService.renderInto(git, state, state.nodes().keySet(), keys, failed, writes);
+        // stara skripta ima stari blok ključeva: oznaka u istom commitu, pa je provjera i primjena odbijaju
+        failed.forEach((n, why) -> StaleScript.mark(git, writes, n, "promjena ključeva klastera: " + why));
         List<String> warnings = new ArrayList<>();
-        failed.forEach((n, why) -> warnings.add("skripta noda " + n + " nije iscrtana: " + why));
+        failed.forEach((n, why) -> warnings.add("skripta noda " + n + " nije iscrtana (" + StaleScript.MESSAGE
+                + "; provjera i primjena profila je odbijaju dok se ne iscrta): " + why));
         warnings.forEach(w -> LOG.warn(w));
         String commit = CommitPush.run(git, git.head(), writes, deletes, message, user);
         List<String> nodes = List.copyOf(state.nodes().keySet());
