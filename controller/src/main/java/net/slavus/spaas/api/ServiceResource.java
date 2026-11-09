@@ -33,6 +33,7 @@ import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.ServiceSettings;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.drift.Drift;
@@ -57,6 +58,9 @@ public class ServiceResource {
 
     @Inject
     ChangeService changes;
+
+    @Inject
+    ServiceSettings settings;
 
     @Inject
     DriftService drift;
@@ -177,6 +181,22 @@ public class ServiceResource {
         return new SaveResponse(r.commit(), r.applied(), r.applyError());
     }
 
+    /**
+     * Kartica Postavke: domena, izloženi kontejner i limiti; mijenjaju se {@code app.yml} i limiti u composeu (komentari
+     * ostaju), a spremanje je uvijek s primjenom. Neusklađen preuzeti servis: 422 {@code SERVICE_UNMANAGED}.
+     */
+    @PUT
+    @jakarta.ws.rs.Path("/services/{name}/settings")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public SaveResponse saveSettings(@PathParam("name") String name, ServiceSettings.Request req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        ChangeResult r = settings.save(name, req, author);
+        applyStatus.record(name, r.applied());
+        return new SaveResponse(r.commit(), r.applied(), r.applyError());
+    }
+
     /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */
     @POST
     @jakarta.ws.rs.Path("/services/{name}/actions/{action}")
@@ -219,7 +239,8 @@ public class ServiceResource {
             for (String c : f.containers()) {
                 String label = f.labels(c).get(BACKUP_LABEL);
                 String detected = BackupKind.detect(f.image(c), !f.volumes(c).isEmpty()).label();
-                out.add(new ContainerInfo(c, f.image(c), label != null ? label : detected, detected));
+                out.add(new ContainerInfo(c, f.image(c), label != null ? label : detected, detected, f.cpusLimit(c),
+                        f.memoryLimitMb(c)));
             }
             return out;
         } catch (RuntimeException e) {

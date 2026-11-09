@@ -20,6 +20,9 @@ export interface ContainerInfo {
 	backup: string;
 	/** strategija prepoznata po imageu i volumenima */
 	detected?: string;
+	/** deploy.resources.limits iz composea; null kad ih nema ili se ne mogu pročitati */
+	cpus?: number | null;
+	memoryMb?: number | null;
 }
 
 export interface ServiceSummary {
@@ -543,6 +546,15 @@ export interface SaveRequest {
 	create?: boolean;
 }
 
+/** Kartica Postavke: uvijek s primjenom; `limits` samo za kontejnere čiji se limit mijenja. */
+export interface SettingsRequest {
+	/** null: servis bez domene */
+	domain: string | null;
+	expose: { container: string; port: number };
+	limits: Record<string, { cpus: number; memoryMb: number }>;
+	expectedHead: string;
+}
+
 export interface SaveResponse {
 	commit: string;
 	applied: boolean;
@@ -701,6 +713,8 @@ export const api = {
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),
 	save: (name: string, req: SaveRequest) => request<SaveResponse>('PUT', `/api/services/${enc(name)}`, req),
+	saveSettings: (name: string, req: SettingsRequest) =>
+		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
 	history: (limit = 50, service?: string) =>
 		request<CommitInfo[]>(
 			'GET',

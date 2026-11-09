@@ -1079,5 +1079,26 @@
 		"restartDa": "Restartaj",
 		"stopPotvrda": "Zaustaviti servis {ime}? Bit će nedostupan dok ga ne pokreneš.",
 		"stopDa": "Zaustavi"
+	},
+	"servisPostavke": {
+		"kartica": "Postavke",
+		"domena": "Domena",
+		"bezDomene": "bez domene",
+		"domenaOpis": "Prazno polje znači servis bez domene (bez Caddy rute).",
+		"izlozeni": "Izloženi kontejner",
+		"port": "port",
+		"limiti": "limiti",
+		"cpuZa": "CPU limit za {kontejner}",
+		"memorijaZa": "Memorijski limit za {kontejner}",
+		"cpuOznaka": "{n} CPU",
+		"memorijaOznaka": "{n} MB",
+		"raspon": "CPU od 0,1 do {jezgre} jezgri, memorija od 64 MB do {mem} MB (resursi noda {node}).",
+		"hwNepoznat": "Hardver noda {node} još nije poznat, pa je gornja granica klizača procjena. Kontroler pri spremanju provjerava samo donju granicu.",
+		"opis": "Domena i izloženi kontejner idu u app.yml, a limiti u deploy.resources.limits u compose.yml; komentari i redoslijed u composeu ostaju. Spremanje je jedan commit s novom Caddy rutom i primjenom na nodeu.",
+		"spremi": "Spremi, commitaj i primijeni",
+		"spremam": "Spremam…",
+		"porukaRuta": "Promjena domene ili izloženog kontejnera mijenja Caddy rutu servisa {ime}: stara ruta nestaje čim se promjena primijeni. Nastaviti?",
+		"porukaRutaDa": "Spremi i promijeni rutu",
+		"neuskladen": "Postavke i brisanje dostupni su tek kad se preuzeti servis uskladi."
 	}
 }

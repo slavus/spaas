@@ -11,6 +11,7 @@ import net.slavus.spaas.api.dto.SaveResponse;
 import net.slavus.spaas.api.dto.ServiceDetail;
 import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.AuthResource;
+import net.slavus.spaas.change.ServiceSettings;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.drift.Drift;
 import net.slavus.spaas.osupdate.NodeUpdateJob;
@@ -59,6 +60,9 @@ import net.slavus.spaas.secrets.EnvEntry;
     SaveResponse.class,
     ServiceDetail.class,
     ServiceSummary.class,
+    // kartica Postavke: tijelo PUT /services/{n}/settings s ugniježđenim limitima
+    ServiceSettings.Request.class,
+    ServiceSettings.Limit.class,
     AuthResource.LoginRequest.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
     FirewallAudit.Port.class,

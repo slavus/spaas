@@ -21,6 +21,7 @@
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import ServiceControls from '#lib/ServiceControls.svelte';
+	import ServiceSettings from '#lib/services/ServiceSettings.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -159,8 +160,10 @@
 		await refreshStatus();
 	}
 
-	/** Plan backupa je spremljen (app.yml, možda i labele u composeu): nacrt composea prati git ako nije mijenjan. */
-	async function onBackupSaved(fresh: ServiceDetail) {
+	/**
+	 * Kartica Backup ili Postavke spremila je app.yml (i možda compose): nacrt composea prati git ako nije mijenjan.
+	 */
+	async function onTabSaved(fresh: ServiceDetail) {
 		const composeUntouched = detail !== null && drafts.compose === detail.compose;
 		detail = fresh;
 		if (composeUntouched) drafts = afterSave(drafts, fresh, 'compose');
@@ -192,7 +195,8 @@
 					{ id: 'compose', label: t('servis.karticaCompose') },
 					{ id: 'env', label: t('servis.karticaEnv') },
 					{ id: 'backup', label: t('backup.kartica') },
-					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
+					{ id: 'postavke', label: t('servisPostavke.kartica') }
 				]
 	);
 </script>
@@ -254,6 +258,7 @@
 						<p class="mu desc">{t('preuzet.opis')}</p>
 						<!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; i kontroler ih odbija -->
 						{#if adoption.state === 'unmanaged'}
+							<p class="mu desc">{t('servisPostavke.neuskladen')}</p>
 							<div class="btns">
 								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
 							</div>
@@ -356,10 +361,20 @@
 			</div>
 		{:else if tab === 'backup'}
 			{#key name}
-				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onBackupSaved} />
+				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
 			{/key}
 		{:else if tab === 'logovi'}
 			<ServiceLogs service={name} />
+		{:else if tab === 'postavke'}
+			{#key name}
+				<ServiceSettings
+					service={name}
+					{detail}
+					containers={summary?.containers ?? []}
+					baseDomain={session.status?.baseDomain ?? ''}
+					onsaved={onTabSaved}
+				/>
+			{/key}
 		{:else}
 			<div class="gm">
 				<div>

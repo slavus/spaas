@@ -77,10 +77,24 @@ public final class ComposeFile {
     /**
      * Kopija za ne-edge node u WireGuard načinu (spec 8): izloženi kontejner nije na mreži {@code edge} i ima točno
      * jedan {@code ports} unos {@code "<wgIp>:<hostPort>:<port>"}. Mreža {@code edge} na vrhu nestaje kad je više
-     * nijedan kontejner ne koristi. Original se ne mijenja.
+     * nijedan kontejner ne koristi. Objava istog {@code <wgIp>:<hostPort>} na drugom kontejneru (dotad izloženom)
+     * nestaje, da se izloženi kontejner može promijeniti. Original se ne mijenja.
      */
     public ComposeFile publishOnWg(String container, String wgIp, int hostPort, int port) {
         ComposeFile c = parse(toYaml());
+        String prefix = wgIp + ":" + hostPort + ":";
+        for (String other : c.containers()) {
+            Map<String, Object> o = c.service(other);
+            if (!other.equals(container) && o.get("ports") instanceof List<?> ports) {
+                List<Object> kept = new ArrayList<>(ports);
+                kept.removeIf(p -> String.valueOf(p).startsWith(prefix));
+                if (kept.isEmpty()) {
+                    o.remove("ports");
+                } else {
+                    o.put("ports", kept);
+                }
+            }
+        }
         Map<String, Object> s = c.service(container);
         c.removeEdge(s);
         s.put("ports", new ArrayList<>(List.of(wgIp + ":" + hostPort + ":" + port)));
@@ -205,6 +219,37 @@ public final class ComposeFile {
     public boolean hasLimits(String c) {
         Object limits = path(service(c), "deploy", "resources", "limits");
         return limits instanceof Map<?, ?> m && m.get("cpus") != null && m.get("memory") != null;
+    }
+
+    /** {@code deploy.resources.limits.cpus} kao broj; null ako ga nema ili nije broj. */
+    public java.math.BigDecimal cpusLimit(String c) {
+        Object v = path(service(c), "deploy", "resources", "limits", "cpus");
+        try {
+            return v == null ? null : new java.math.BigDecimal(v.toString().strip());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** {@code deploy.resources.limits.memory} u MiB (jedinice b, k, m, g kao u composeu); null ako se ne može pročitati. */
+    public Long memoryLimitMb(String c) {
+        Object v = path(service(c), "deploy", "resources", "limits", "memory");
+        if (v == null) {
+            return null;
+        }
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)^(\\d+(?:\\.\\d+)?)\\s*([bkmg]?)b?$")
+                .matcher(v.toString().strip());
+        if (!m.matches()) {
+            return null;
+        }
+        double n = Double.parseDouble(m.group(1));
+        double mb = switch (m.group(2).toLowerCase(java.util.Locale.ROOT)) {
+            case "k" -> n / 1024;
+            case "m" -> n;
+            case "g" -> n * 1024;
+            default -> n / (1024 * 1024);
+        };
+        return Math.round(mb);
     }
 
     Map<String, Object> root() {

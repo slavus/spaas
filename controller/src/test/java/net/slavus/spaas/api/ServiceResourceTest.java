@@ -230,6 +230,50 @@ class ServiceResourceTest {
     }
 
     @Test
+    void settingsPutChangesDomainAndListShowsLimits() throws Exception {
+        // postavke se uvijek primjenjuju: deploy čeka da kontejneri rade
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor()
+                .spaasCaddy("/services/caddy").when("ps --format json", new net.slavus.spaas.node.ExecResult(0, """
+                        {"Service":"web","State":"running","Health":""}
+                        {"Service":"db","State":"running","Health":""}
+                        """, "")));
+        api().contentType(ContentType.JSON).body(body("set-app", "set.test.local", head()))
+                .put("/api/services/set-app").then().statusCode(200);
+        api().get("/api/services").then().statusCode(200)
+                .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.cpus", equalTo(1))
+                .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.memoryMb", equalTo(512));
+
+        Map<String, Object> req = Map.of("domain", "set2.test.local",
+                "expose", Map.of("container", "web", "port", 5678),
+                "limits", Map.of("db", Map.of("cpus", 0.5, "memoryMb", 256)),
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/set-app/settings").then().statusCode(200)
+                .body("commit", notNullValue());
+
+        api().get("/api/services/set-app").then().statusCode(200)
+                .body("spec.domain", equalTo("set2.test.local"))
+                .body("compose", containsString("cpus: \"0.5\""));
+        api().get("/api/history?limit=1&service=set-app").then().statusCode(200)
+                .body("[0].message", equalTo("set-app: postavke (domena, limiti)"));
+    }
+
+    @Test
+    void settingsOfUnmanagedServiceIs422() throws Exception {
+        git.commit(Map.of("services/preuzet-set/app.yml", """
+                name: preuzet-set
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/x, project: x, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+        git.push();
+        Map<String, Object> req = Map.of("domain", "x.test.local", "expose", Map.of("container", "web", "port", 80),
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/preuzet-set/settings").then().statusCode(422)
+                .body("violations.code", hasItem("SERVICE_UNMANAGED"));
+    }
+
+    @Test
     void staleHeadIs409() throws Exception {
         String current = head();
         api().contentType(ContentType.JSON)

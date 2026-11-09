@@ -1,0 +1,314 @@
+package net.slavus.spaas.change;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/** Kartica Postavke: domena, izloženi kontejner i limiti kroz {@link ServiceSettings} i {@link ChangeService}. */
+class ServiceSettingsTest {
+
+    /** Compose s komentarima, limitima u jednom retku (n8n) i u bloku (db). */
+    static final String COMPOSE = """
+            # n8n s bazom
+            services:
+              n8n:
+                image: n8nio/n8n:1.0  # glavna aplikacija
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal, edge]
+                volumes: ["./_data/n8n:/home/node/.n8n"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}  # dovoljno za početak
+              # baza
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks:
+                  - internal
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits:
+                      cpus: "0.5"   # pola jezgre
+                      memory: 256M
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+
+    static final String PS = """
+            {"Service":"n8n","State":"running","Health":""}
+            {"Service":"db","State":"running","Health":""}
+            """;
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    RecordingExecutor edge;
+    RecordingExecutor n2;
+    ApplyState applyState;
+    AgeKeys.KeyPair age;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final AtomicInteger clones = new AtomicInteger();
+
+    @BeforeEach
+    void setUp() throws Exception {
+        applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        remoteCommit(Map.of(
+                "cluster.yml", """
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        """,
+                "nodes/edge.yml", """
+                        name: edge
+                        address: 127.0.0.1
+                        hostKey: SHA256:x
+                        hw: {cores: 4, memMb: 8192}
+                        """,
+                "nodes/n2.yml", """
+                        name: n2
+                        address: 127.0.0.2
+                        hostKey: SHA256:y
+                        wgIp: 10.10.0.2
+                        """,
+                "cluster/recipients.txt", "# primatelji\n\n" + age.recipient() + "\n"));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy").when("ps --format json", new ExecResult(0, PS, ""));
+        n2 = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""));
+    }
+
+    private ChangeService changes() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        return new ChangeService(store, node -> node.equals("n2") ? n2 : edge, new Audit() {
+                    @Override
+                    public void record(String user, String action, String object) {}
+                },
+                crypto, age::identity, deployer, new CaddyApplier(), applyState);
+    }
+
+    private ServiceSettings settings() {
+        return new ServiceSettings(store, changes());
+    }
+
+    /** Servis kroz uobičajeno spremanje (s primjenom, da se zabilježi vlasnik domene). */
+    private void create(String svc, String node, String domain, String compose) {
+        ServiceSpec spec = new ServiceSpec(svc, node, null, domain, new ServiceSpec.Expose("n8n", 5678), null, null,
+                null);
+        ChangeResult r = changes().save(new ChangeRequest(svc, compose.getBytes(StandardCharsets.UTF_8), spec,
+                List.of(new EnvEntry("A", "b", false)), svc + ": nov", true, store.head(), "ana", true));
+        assertTrue(r.applied(), r.applyError());
+    }
+
+    private static ServiceSettings.Request request(String domain, String container, int port,
+            Map<String, ServiceSettings.Limit> limits, String head) {
+        return new ServiceSettings.Request(domain, new ServiceSpec.Expose(container, port), limits, head);
+    }
+
+    private static ServiceSettings.Limit limit(String cpus, long memoryMb) {
+        return new ServiceSettings.Limit(new BigDecimal(cpus), memoryMb);
+    }
+
+    private String remoteText(String path) {
+        return new String(remote().read(path).orElseThrow(), StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void changingDomainMovesCaddyRouteInOneCommit() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        String before = store.head();
+        assertEquals(Map.of("n8n.test.local", "n8n"), applyState.domainOwners());
+
+        ChangeResult r = settings().save("n8n", request("novi.test.local", "n8n", 5678, Map.of(), before), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        List<CommitInfo> log = remote().log(2, "");
+        assertEquals(r.commit(), log.get(0).id());
+        assertEquals(before, log.get(1).id(), "jedan commit nakon prethodnog HEAD-a");
+        assertTrue(log.get(0).paths().containsAll(List.of("services/n8n/app.yml", "caddy/Caddyfile")),
+                log.get(0).paths().toString());
+        String caddy = remoteText("caddy/Caddyfile");
+        assertTrue(caddy.contains("novi.test.local"), caddy);
+        assertFalse(caddy.contains("n8n.test.local"), caddy);
+        ServiceSpec saved = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals("novi.test.local", saved.domain());
+        assertEquals(Map.of("novi.test.local", "n8n"), applyState.domainOwners());
+        // compose se ne dira kad se mijenja samo domena
+        assertEquals(COMPOSE, remoteText("services/n8n/compose.yml"));
+    }
+
+    @Test
+    void domainOwnedByOtherServiceRejected() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        create("drugi", "edge", "drugi.test.local", COMPOSE);
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("drugi",
+                request("n8n.test.local", "n8n", 5678, Map.of(), head), "ana"));
+
+        assertEquals(List.of("DOMAIN_DUPLICATE"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, remote().head());
+        assertEquals("n8n", applyState.domainOwners().get("n8n.test.local"));
+    }
+
+    @Test
+    void limitsWrittenToComposePreservingComments() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        Map<String, ServiceSettings.Limit> limits = new LinkedHashMap<>();
+        limits.put("n8n", limit("1.5", 768));
+        limits.put("db", limit("0.5", 1024)); // cpus isti, mijenja se samo memorija
+
+        ChangeResult r = settings().save("n8n", request("n8n.test.local", "n8n", 5678, limits, store.head()), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        String expected = COMPOSE
+                .replace("limits: {cpus: \"1\", memory: 512M}  # dovoljno", "limits: {cpus: \"1.5\", memory: 768M}  # dovoljno")
+                .replace("      memory: 256M\n", "      memory: 1024M\n");
+        assertEquals(expected, remoteText("services/n8n/compose.yml"));
+    }
+
+    @Test
+    void limitsOutsideNodeResourcesRejected() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("n8n",
+                request("n8n.test.local", "n8n", 5678, Map.of("n8n", limit("6", 512), "db", limit("0.5", 32),
+                        "nema", limit("1", 512)), head), "ana"));
+
+        assertEquals(List.of("LIMITS_CONTAINER_MISSING", "LIMIT_OUT_OF_RANGE", "LIMIT_OUT_OF_RANGE"),
+                e.violations().stream().map(Violation::code).sorted().toList());
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void changingExposedContainerMovesEdgeNetworkPreservingComments() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        String before = store.head();
+
+        ChangeResult r = settings().save("n8n", request("n8n.test.local", "db", 5432, Map.of(), before), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        String expected = COMPOSE
+                .replace("networks: [internal, edge]", "networks: [internal]")
+                .replace("      - internal\n", "      - internal\n      - edge\n");
+        assertEquals(expected, remoteText("services/n8n/compose.yml"));
+        ServiceSpec saved = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(new ServiceSpec.Expose("db", 5432), saved.expose());
+        assertTrue(remoteText("caddy/Caddyfile").contains("reverse_proxy n8n-db-1:5432"),
+                remoteText("caddy/Caddyfile"));
+    }
+
+    @Test
+    void changingExposedContainerOnNonEdgeNodeRepublishesOnWg() {
+        create("n8n", "n2", "n8n.test.local", COMPOSE);
+        ServiceSpec first = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(18000, first.hostPort());
+
+        ChangeResult r = settings().save("n8n", request("n8n.test.local", "db", 5432, Map.of(), store.head()), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        ComposeFile compose = ComposeFile.parse(remote().read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of("10.10.0.2:18000:5432"), compose.ports("db"));
+        assertEquals(List.of(), compose.ports("n8n"));
+        ServiceSpec saved = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(18000, saved.hostPort());
+        assertTrue(remoteText("caddy/Caddyfile").contains("reverse_proxy 10.10.0.2:18000"),
+                remoteText("caddy/Caddyfile"));
+    }
+
+    @Test
+    void staleHeadIsConflict() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        String head = store.head();
+
+        assertThrows(ConflictException.class, () -> settings().save("n8n",
+                request("novi.test.local", "n8n", 5678, Map.of(), "0000000"), "ana"));
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void unmanagedServiceHasNoSettings() throws Exception {
+        remoteCommit(Map.of("services/preuzet/app.yml", """
+                name: preuzet
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/preuzet, project: preuzet, composeFiles: [compose.yml]}
+                """));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("preuzet",
+                request("preuzet.test.local", "web", 80, Map.of(), head), "ana"));
+
+        assertEquals(List.of("SERVICE_UNMANAGED"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, remote().head());
+    }
+
+    /** Commits and pushes files through an independent clone. */
+    private String remoteCommit(Map<String, String> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.writeString(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            String id = g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call().name();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+            return id;
+        }
+    }
+
+    private JGitStore remote() {
+        return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+    }
+}
