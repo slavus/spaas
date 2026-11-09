@@ -1,0 +1,22 @@
+# Testni node za MultiNodeE2EIT: kao Dockerfile (dind + sshd), uz wireguard-tools (wg, wg-quick), bash i iproute2.
+# WireGuard sučelje je u mrežnom imenskom prostoru kontejnera, a modul je iz kernela hosta (privilegirani kontejner).
+# Alpine nema systemd, pa systemctl-shim.sh glumi samo ono što WireguardService koristi
+# (`systemctl enable [--now] wg-quick@wg0`).
+FROM docker:27-dind
+
+# wg i wg-quick se sele u /usr/local/bin: AppArmor profili hosta (npr. openSUSE/Ubuntu `wg-quick`, `wg`) vežu se
+# po putanji /usr/bin/wg* i u privilegiranom kontejneru, a ne dopuštaju busyboxove alate (readlink -> /bin/busybox).
+RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl wireguard-tools bash iproute2 \
+    && mv /usr/bin/wg /usr/bin/wg-quick /usr/local/bin/ \
+    && ssh-keygen -A \
+    && mkdir -p /root/.ssh \
+    && chmod 700 /root/.ssh \
+    && printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' \
+        >> /etc/ssh/sshd_config
+
+COPY node-entrypoint.sh /usr/local/bin/node-entrypoint.sh
+COPY systemctl-shim.sh /usr/local/bin/systemctl
+RUN chmod 755 /usr/local/bin/node-entrypoint.sh /usr/local/bin/systemctl
+
+EXPOSE 22
+ENTRYPOINT ["/usr/local/bin/node-entrypoint.sh"]
