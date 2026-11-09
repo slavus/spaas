@@ -669,5 +669,24 @@
 			"izlozen": "izložen preko Caddyja"
 		},
 		"okviri": "žuti okvir: drift, narančasti: treba pažnju, iscrtkani: preuzet, nije usklađen"
+	},
+	"akcije": {
+		"start": "Pokreni",
+		"stop": "Zaustavi",
+		"restart": "Restart",
+		"radi": "radi ({n})",
+		"zaustavljen": "zaustavljen",
+		"djelomicno": "radi {n} od {m}",
+		"nezdrav": "radi, {n} nezdrav",
+		"nemaKontejnera": "nema kontejnera",
+		"stanjeNepoznato": "stanje nepoznato",
+		"ucitavam": "provjeravam…",
+		"radim": "{akcija}…",
+		"gotovo": "{akcija}: gotovo.",
+		"palo": "{akcija} nije uspio:",
+		"restartPotvrda": "Restartati sve kontejnere servisa {ime}? Servis će kratko biti nedostupan.",
+		"restartDa": "Restartaj",
+		"stopPotvrda": "Zaustaviti servis {ime}? Bit će nedostupan dok ga ne pokreneš.",
+		"stopDa": "Zaustavi"
 	}
 }

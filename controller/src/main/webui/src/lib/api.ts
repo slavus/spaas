@@ -31,6 +31,14 @@ export interface ServiceSummary {
 	adoption?: 'managed' | 'unmanaged' | 'converting';
 }
 
+/** Stanje kontejnera na nodeu (docker compose ps). */
+export interface ContainerState {
+	name: string;
+	service: string;
+	state: string;
+	health: string;
+}
+
 export interface ServiceSpec {
 	name: string;
 	node: string;
@@ -454,6 +462,8 @@ export const api = {
 	convertAbort: (service: string) =>
 		request<{ jobId: string }>('POST', '/api/adopt/convert/abort', { service }),
 	job: (id: string) => request<JobSnapshot>('GET', `/api/jobs/${enc(id)}`),
+	containerStates: (service: string) =>
+		request<ContainerState[]>('GET', `/api/services/${enc(service)}/containers`),
 	action: (service: string, action: 'restart' | 'stop' | 'start') =>
 		request<ActionResult>('POST', `/api/services/${enc(service)}/actions/${action}`),
 	logs: (service: string, tail: number) =>

@@ -1,0 +1,149 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { api, describe, type ActionResult, type ContainerState } from '#lib/api.ts';
+	import { t } from '#lib/i18n/t.ts';
+	import Btn from '#lib/ui/Btn.svelte';
+	import Confirm from '#lib/ui/Confirm.svelte';
+
+	interface Props {
+		service: string;
+		/** usklađivanje u tijeku: akcije bi dirale izvorni projekt (kontroler ih i odbija) */
+		disabled?: boolean;
+	}
+
+	let { service, disabled = false }: Props = $props();
+
+	let states = $state<ContainerState[] | null>(null);
+	let stateError = $state<string | null>(null);
+	let busy = $state<string | null>(null);
+	let result = $state<{ label: string; r: ActionResult } | null>(null);
+	let error = $state<string | null>(null);
+	let confirm = $state<'stop' | 'restart' | null>(null);
+
+	const running = $derived(states?.filter((c) => c.state === 'running').length ?? 0);
+	const total = $derived(states?.length ?? 0);
+	const unhealthy = $derived(states?.filter((c) => c.health === 'unhealthy').length ?? 0);
+
+	const summary = $derived.by(() => {
+		if (stateError) return { cls: 'unk', text: t('akcije.stanjeNepoznato') };
+		if (states === null) return { cls: 'unk', text: t('akcije.ucitavam') };
+		if (total === 0) return { cls: 'off', text: t('akcije.nemaKontejnera') };
+		if (running === 0) return { cls: 'off', text: t('akcije.zaustavljen') };
+		if (running < total) return { cls: 'part', text: t('akcije.djelomicno', { n: running, m: total }) };
+		if (unhealthy > 0) return { cls: 'part', text: t('akcije.nezdrav', { n: unhealthy }) };
+		return { cls: 'on', text: t('akcije.radi', { n: running }) };
+	});
+
+	async function refresh() {
+		try {
+			const list = await api.containerStates(service);
+			if (!Array.isArray(list)) throw new Error(t('akcije.stanjeNepoznato'));
+			states = list;
+			stateError = null;
+		} catch (e) {
+			stateError = describe(e);
+		}
+	}
+
+	async function run(action: 'start' | 'stop' | 'restart') {
+		const label = t(`akcije.${action}`);
+		busy = label;
+		result = null;
+		error = null;
+		try {
+			result = { label, r: await api.action(service, action) };
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			busy = null;
+			await refresh();
+		}
+	}
+
+	onMount(refresh);
+</script>
+
+<div class="ctl" data-testid="service-controls">
+	<span class="st {summary.cls}" title={states?.map((c) => `${c.name}: ${c.state}${c.health ? ' (' + c.health + ')' : ''}`).join('\n')}>
+		<i></i>{summary.text}
+	</span>
+	<Btn disabled={disabled || !!busy || states === null || (total > 0 && running === total)} onclick={() => run('start')}>{t('akcije.start')}</Btn>
+	<Btn disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'restart')}>{t('akcije.restart')}</Btn>
+	<Btn variant="danger" disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'stop')}
+		>{t('akcije.stop')}</Btn
+	>
+</div>
+
+{#if busy}
+	<p class="mu msg" role="status">{t('akcije.radim', { akcija: busy })}</p>
+{:else if error}
+	<div class="note bad msg" role="alert">{error}</div>
+{:else if result?.r.ok}
+	<div class="note info msg" role="status">{t('akcije.gotovo', { akcija: result.label })}</div>
+{:else if result}
+	<div class="note bad msg" role="alert">
+		<b>{t('akcije.palo', { akcija: result.label })}</b>
+		<pre>{result.r.output}</pre>
+	</div>
+{/if}
+
+<Confirm
+	open={confirm === 'restart'}
+	message={t('akcije.restartPotvrda', { ime: service })}
+	confirmLabel={t('akcije.restartDa')}
+	onconfirm={() => {
+		confirm = null;
+		run('restart');
+	}}
+	oncancel={() => (confirm = null)}
+/>
+<Confirm
+	open={confirm === 'stop'}
+	message={t('akcije.stopPotvrda', { ime: service })}
+	confirmLabel={t('akcije.stopDa')}
+	onconfirm={() => {
+		confirm = null;
+		run('stop');
+	}}
+	oncancel={() => (confirm = null)}
+/>
+
+<style>
+	.ctl {
+		display: flex;
+		gap: 8px;
+		align-items: center;
+		flex-wrap: wrap;
+	}
+	.st {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-size: 12.5px;
+		margin-right: 6px;
+	}
+	.st i {
+		width: 9px;
+		height: 9px;
+		display: inline-block;
+		background: var(--soft);
+	}
+	.st.on i {
+		background: var(--ok);
+	}
+	.st.part i {
+		background: var(--hi);
+	}
+	.st.off i {
+		background: var(--err);
+	}
+	.msg {
+		margin-top: 10px;
+	}
+	pre {
+		white-space: pre-wrap;
+		word-break: break-word;
+		font-size: 12px;
+		margin-top: 6px;
+	}
+</style>
