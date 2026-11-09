@@ -54,6 +54,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.templates.Template.class,
     net.slavus.spaas.templates.Template.Expose.class,
     net.slavus.spaas.templates.Template.Backup.class,
+    net.slavus.spaas.templates.Template.PostInstall.class,
     net.slavus.spaas.templates.TemplateStore.Info.class,
     net.slavus.spaas.templates.TemplateStore.Container.class,
     CommitInfo.class,

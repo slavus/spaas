@@ -39,6 +39,9 @@ public record Template(
         List<String> secrets,
         Map<String, String> env,
         int minMemoryMb,
+        boolean firstRunWarning,
+        String notes,
+        List<PostInstall> postInstall,
         String compose) {
 
     /** Izloženi kontejner; bez njega (npr. samostalna baza) servis nema domenu ni mrežu edge. */
@@ -46,6 +49,13 @@ public record Template(
 
     /** Način backupa i hookovi (format iz plana 3: shell naredbe u direktoriju servisa). */
     public record Backup(String mode, List<String> pre, List<String> post) {}
+
+    /**
+     * Naredba koju Task 4 izvodi nakon što je servis healthy ({@code docker compose exec [-u user] container argv...}).
+     * {@code command} je argv lista, nikad shell tekst; oznake {@code ${secret:KEY}}, {@code ${domain}} i
+     * {@code ${name}} zamjenjuju se pri iscrtavanju. Prvi element ne smije biti shell.
+     */
+    public record PostInstall(String container, String user, List<String> command) {}
 
     /** Oblik {@code template.yml}; nepoznat ključ je greška. */
     private record Doc(
@@ -55,7 +65,10 @@ public record Template(
             Backup backup,
             List<String> secrets,
             Map<String, String> env,
-            Integer minMemoryMb) {}
+            Integer minMemoryMb,
+            Boolean firstRunWarning,
+            String notes,
+            List<PostInstall> postInstall) {}
 
     private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -64,6 +77,9 @@ public record Template(
     static final Pattern SECRET_REF = Pattern.compile("\\$\\{secret:([A-Za-z0-9_]*)}");
     private static final Pattern SECRET_KEY = Pattern.compile("^[A-Z][A-Z0-9_]*(:hex)?$");
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Pattern USER = Pattern.compile("^([a-z_][a-z0-9_-]*|[0-9]+)(:([a-z_][a-z0-9_-]*|[0-9]+))?$");
+    private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
+    private static final Set<String> SHELLS = Set.of("sh", "bash", "ash", "dash", "zsh", "ksh", "fish");
     private static final Set<String> MODES = Set.of("online", "app-stop", "full-stop");
 
     /** Imena tajni bez sufiksa {@code :hex}. */
@@ -101,8 +117,16 @@ public record Template(
                 d.backup().pre() == null ? List.of() : List.copyOf(d.backup().pre()),
                 d.backup().post() == null ? List.of() : List.copyOf(d.backup().post()));
         int minMemory = d.minMemoryMb() == null ? 0 : d.minMemoryMb();
+        List<PostInstall> post = new ArrayList<>();
+        if (d.postInstall() != null) {
+            for (PostInstall p : d.postInstall()) {
+                post.add(p == null ? null
+                        : new PostInstall(p.container(), p.user(), p.command() == null ? null : List.copyOf(p.command())));
+            }
+        }
         Template t = new Template(id, d.name(), d.description(), d.expose(), backup, secrets,
-                Collections.unmodifiableMap(env), minMemory, compose);
+                Collections.unmodifiableMap(env), minMemory, Boolean.TRUE.equals(d.firstRunWarning()), d.notes(),
+                Collections.unmodifiableList(post), compose);
         t.validate();
         return t;
     }
@@ -165,6 +189,39 @@ public record Template(
                 problems.add("env." + k + " izgleda kao tajna, pa mora biti ${secret:KEY}, ne doslovna vrijednost");
             }
         });
+        for (int i = 0; i < postInstall.size(); i++) {
+            PostInstall p = postInstall.get(i);
+            String at = "postInstall[" + i + "]";
+            if (p == null || p.command() == null || p.command().isEmpty()) {
+                problems.add(at + ".command mora biti neprazna argv lista");
+                continue;
+            }
+            if (p.container() == null || parsed != null && !parsed.containers().contains(p.container())) {
+                problems.add(at + ".container ne postoji u compose.yml: " + (p == null ? null : p.container()));
+            }
+            if (p.user() != null && !USER.matcher(p.user()).matches()) {
+                problems.add(at + ".user nije ispravan (ime ili uid[:gid]): " + p.user());
+            }
+            String first = p.command().get(0) == null ? "" : p.command().get(0);
+            String base = first.substring(first.lastIndexOf('/') + 1);
+            if (SHELLS.contains(base)) {
+                problems.add(at + ".command ne smije pokretati shell (" + base + "): argv lista, ne shell tekst");
+            }
+            for (String arg : p.command()) {
+                if (arg == null || CONTROL.matcher(arg).find()) {
+                    problems.add(at + ".command sadrži nedopušten znak (novi red ili kontrolni znak)");
+                    break;
+                }
+                Matcher m = SECRET_REF.matcher(arg);
+                while (m.find()) {
+                    if (declared.contains(m.group(1))) {
+                        used.add(m.group(1));
+                    } else {
+                        problems.add(at + " referencira nedeklariranu tajnu " + m.group(1));
+                    }
+                }
+            }
+        }
         for (String s : declared) {
             if (!used.contains(s)) {
                 problems.add("Tajna " + s + " je deklarirana, ali je nijedan env ključ ne koristi");

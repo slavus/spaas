@@ -1,0 +1,19 @@
+name: OpenCloud
+description: Datoteke i suradnja (OpenCloud)
+expose:
+  container: opencloud
+  port: 9200
+backup:
+  mode: app-stop
+secrets: [ADMIN_PASSWORD]
+env:
+  OC_URL: https://${domain}
+  OC_INSECURE: "false"
+  PROXY_TLS: "false"
+  PROXY_HTTP_ADDR: 0.0.0.0:9200
+  # opencloud init stvara admina s ovom lozinkom pri prvom startu, pa nema javnog instalatera
+  IDM_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+minMemoryMb: 1024
+notes: >-
+  Nacrt: konfiguracija nije isprobana na pravom nodeu. Prijava je admin s lozinkom iz IDM_ADMIN_PASSWORD (.env).
+  Admin se stvara pri prvom startu (opencloud init), a init ne prepisuje postojeću konfiguraciju.

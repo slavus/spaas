@@ -1,0 +1,21 @@
+services:
+  opencloud:
+    image: opencloudeu/opencloud:7.2.4
+    env_file: .env
+    restart: unless-stopped
+    entrypoint: ["/bin/sh"]
+    command: ["-c", "opencloud init || true; opencloud server"]
+    volumes:
+      - "./_data/config:/etc/opencloud"
+      - "./_data/data:/var/lib/opencloud"
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+      spaas.owner: "1000:1000"
+    deploy:
+      resources:
+        limits: {cpus: "2.0", memory: 1024M}
+networks:
+  internal: {}
+  edge:
+    external: true

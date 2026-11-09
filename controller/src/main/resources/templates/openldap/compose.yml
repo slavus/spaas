@@ -1,0 +1,21 @@
+services:
+  ldap:
+    image: vegardit/openldap:2.6.10
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - "./_data/var:/var/lib/ldap"
+      - "./_data/etc:/etc/ldap/slapd.d"
+    networks: [internal]
+    labels:
+      spaas.backup: files
+    healthcheck:
+      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost:389", "-s", "base", "-b", "", "namingContexts"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+networks:
+  internal: {}

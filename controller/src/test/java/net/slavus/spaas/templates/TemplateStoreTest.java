@@ -59,12 +59,12 @@ class TemplateStoreTest {
 
     @Test
     void everyBuiltinTemplatePassesComposeValidator() {
-        assertEquals(List.of("gitea", "n8n", "nextcloud", "wordpress", "uptime-kuma", "garage", "postgres"),
+        assertEquals(List.of("garage", "openldap"),
                 TemplateStore.BUILTIN);
         for (String id : TemplateStore.BUILTIN) {
             Template t = store.get(id);
             String domain = t.expose() == null ? null : id + ".example.com";
-            TemplateRenderer.Rendered r = TemplateRenderer.render(t, id, domain);
+            TemplateRenderer.Rendered r = TemplateRenderer.render(t, id, domain, "example.com");
 
             ComposeFile compose = ComposeFile.parse(r.compose());
             List<Violation> violations = ComposeValidator.validate(compose, r.appSpec(), CLUSTER, EDGE);
@@ -92,18 +92,6 @@ class TemplateStoreTest {
     }
 
     @Test
-    void nextcloudStopsAppWithMaintenanceModeHooks() {
-        Template t = store.get("nextcloud");
-        TemplateRenderer.Rendered r = TemplateRenderer.render(t, "cloud", "cloud.example.com");
-
-        assertEquals("app-stop", r.appSpec().backup().mode());
-        assertEquals(List.of("docker compose exec -T -u www-data app php occ maintenance:mode --on"),
-                r.appSpec().backup().pre());
-        assertEquals(List.of("docker compose exec -T -u www-data app php occ maintenance:mode --off"),
-                r.appSpec().backup().post());
-    }
-
-    @Test
     void secretsGeneratedNeverInTemplateFiles() {
         for (String id : TemplateStore.BUILTIN) {
             Template t = store.get(id);
@@ -115,8 +103,8 @@ class TemplateStoreTest {
                 }
             });
 
-            TemplateRenderer.Rendered a = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com");
-            TemplateRenderer.Rendered b = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com");
+            TemplateRenderer.Rendered a = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com", "example.com");
+            TemplateRenderer.Rendered b = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com", "example.com");
             for (String key : t.secretKeys()) {
                 String va = secret(t, a, key);
                 String vb = secret(t, b, key);
@@ -143,26 +131,38 @@ class TemplateStoreTest {
     }
 
     @Test
-    void renderSubstitutesPlaceholdersAndKeepsComposeVariables() {
-        Template t = store.get("gitea");
-        TemplateRenderer.Rendered r = TemplateRenderer.render(t, "git", "git.example.com");
+    void renderSubstitutesBaseDnNameAndDomain() {
+        TemplateRenderer.Rendered r = TemplateRenderer.render(store.get("openldap"), "imenik", null, "apps.example.hr");
 
-        assertEquals("git.example.com", value(r, "GITEA__server__DOMAIN"));
-        assertEquals("https://git.example.com/", value(r, "GITEA__server__ROOT_URL"));
-        assertEquals(value(r, "POSTGRES_PASSWORD"), value(r, "GITEA__database__PASSWD"));
-        // $${VAR} u healthchecku je escape za compose i ostaje netaknut
-        assertTrue(new String(r.compose(), StandardCharsets.UTF_8).contains("$${POSTGRES_USER}"));
+        assertEquals("dc=apps,dc=example,dc=hr", value(r, "LDAP_INIT_ORG_DN"));
+        assertEquals("uid=admin,dc=apps,dc=example,dc=hr", value(r, "LDAP_INIT_ROOT_USER_DN"));
+        assertEquals("imenik", value(r, "LDAP_INIT_ORG_NAME"));
+        assertEquals(32, value(r, "LDAP_INIT_ROOT_USER_PW").length());
+        // bez bazne domene ${baseDn} se ne može iscrtati
+        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(store.get("openldap"), "imenik", null));
         // garage: ${domain} u ugrađenoj konfiguraciji
         TemplateRenderer.Rendered g = TemplateRenderer.render(store.get("garage"), "s3", "s3.example.com");
         assertTrue(new String(g.compose(), StandardCharsets.UTF_8).contains("root_domain = \".s3.example.com\""));
     }
 
     @Test
+    void openldapIsInternalOnlyWithHealthcheck() {
+        ComposeFile c = ComposeFile.parse(utf8(store.get("openldap").compose()));
+        assertEquals(List.of("ldap"), c.containers());
+        assertEquals(List.of("internal"), c.networks("ldap"));
+        assertTrue(c.ports("ldap").isEmpty());
+        assertEquals("files", c.labels("ldap").get("spaas.backup"));
+        assertNotNull(c.definitions("services").get("ldap").get("healthcheck"));
+        assertEquals("app-stop", store.get("openldap").backup().mode());
+        assertNull(store.get("openldap").expose());
+    }
+
+    @Test
     void renderRejectsBadNameAndMissingDomain() {
-        Template t = store.get("gitea");
+        Template t = store.get("garage");
         assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "Bad Name", "a.example.com"));
-        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "git", "not a domain"));
-        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "git", null));
+        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "s3", "not a domain"));
+        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "s3", null));
     }
 
     @Test
@@ -175,33 +175,33 @@ class TemplateStoreTest {
                 int colon = image.lastIndexOf(':');
                 assertTrue(colon > image.lastIndexOf('/'), id + "/" + name + " nema tag: " + image);
                 String tag = image.substring(colon + 1);
-                assertTrue(tag.matches("v?[0-9]+(\\.[0-9]+){1,2}(-alpine)?"), id + "/" + name + ": " + image);
+                assertTrue(pinned(tag), id + "/" + name + ": " + image);
             }
         }
     }
 
     @Test
     void repoTemplateOverridesBuiltin() {
-        String builtinDesc = store.get("gitea").description();
-        putRepo("gitea", """
-                name: Gitea (naš)
-                description: Naš Gitea
+        String builtinDesc = store.get("garage").description();
+        putRepo("garage", """
+                name: Garage (naš)
+                description: Naš Garage
                 backup: {mode: online}
                 minMemoryMb: 100
-                """, "services:\n  g:\n    image: gitea/gitea:1.2.3\n");
+                """, "services:\n  g:\n    image: dxflrs/garage:v1.2.3\n");
 
-        Template t = store.get("gitea");
-        assertEquals("Naš Gitea", t.description());
+        Template t = store.get("garage");
+        assertEquals("Naš Garage", t.description());
         assertEquals(100, t.minMemoryMb());
-        assertTrue(t.compose().contains("gitea/gitea:1.2.3"));
+        assertTrue(t.compose().contains("dxflrs/garage:v1.2.3"));
         assertFalse(builtinDesc.equals(t.description()));
 
-        TemplateStore.Info info = store.list().stream().filter(i -> i.id().equals("gitea")).findFirst().orElseThrow();
+        TemplateStore.Info info = store.list().stream().filter(i -> i.id().equals("garage")).findFirst().orElseThrow();
         assertTrue(info.builtin());
         assertTrue(info.inRepo());
         assertEquals(List.of("g"), info.containers().stream().map(TemplateStore.Container::name).toList());
         // ostali ostaju ugrađeni
-        assertFalse(store.list().stream().filter(i -> i.id().equals("n8n")).findFirst().orElseThrow().inRepo());
+        assertFalse(store.list().stream().filter(i -> i.id().equals("openldap")).findFirst().orElseThrow().inRepo());
     }
 
     @Test
@@ -213,16 +213,16 @@ class TemplateStoreTest {
                 store.list().stream().filter(i -> i.id().equals("moj-servis")).findFirst().orElseThrow();
         assertFalse(info.builtin());
         assertTrue(info.inRepo());
-        assertEquals(8, store.list().size());
+        assertEquals(3, store.list().size());
     }
 
     @Test
     void invalidRepoTemplateIsReportedNotHidden() {
-        putRepo("gitea", "name: G\ndescription: d\nbogus: 1\n", "services: {}\n");
+        putRepo("garage", "name: G\ndescription: d\nbogus: 1\n", "services: {}\n");
 
-        IllegalStateException e = assertThrows(IllegalStateException.class, () -> store.get("gitea"));
-        assertTrue(e.getMessage().contains("templates/gitea/template.yml"), e.getMessage());
-        TemplateStore.Info info = store.list().stream().filter(i -> i.id().equals("gitea")).findFirst().orElseThrow();
+        IllegalStateException e = assertThrows(IllegalStateException.class, () -> store.get("garage"));
+        assertTrue(e.getMessage().contains("templates/garage/template.yml"), e.getMessage());
+        TemplateStore.Info info = store.list().stream().filter(i -> i.id().equals("garage")).findFirst().orElseThrow();
         assertNotNull(info.error());
     }
 
@@ -278,5 +278,98 @@ class TemplateStoreTest {
         assertEquals("t1", t.id());
         assertEquals(List.of(), t.secretKeys());
         assertNull(t.expose());
+    }
+
+    /** Najmanje major.minor: plutajući {@code 17} ili {@code latest} nisu dopušteni. */
+    static boolean pinned(String tag) {
+        return tag.matches("v?[0-9]+\\.[0-9]+(\\.[0-9]+)?(-alpine)?");
+    }
+
+    @Test
+    void floatingTagsAreNotPinned() {
+        assertFalse(pinned("17"));
+        assertFalse(pinned("latest"));
+        assertFalse(pinned("17-alpine"));
+        assertTrue(pinned("17.11"));
+        assertTrue(pinned("v2.5.0"));
+        assertTrue(pinned("7.4.12-alpine"));
+    }
+
+    @Test
+    void firstRunWarningAndNotesAreOptionalFlags() {
+        Template t = Template.parse("t1", utf8("name: T\ndescription: d\nfirstRunWarning: true\nnotes: bilješka\n"),
+                utf8(COMPOSE));
+        assertTrue(t.firstRunWarning());
+        assertEquals("bilješka", t.notes());
+        assertFalse(Template.parse("t2", utf8("name: T\ndescription: d\n"), utf8(COMPOSE)).firstRunWarning());
+        assertFalse(store.get("garage").notes().isBlank());
+        assertTrue(store.get("garage").notes().contains("layout"));
+    }
+
+    @Test
+    void postInstallIsRenderedWithSecrets() {
+        Template t = Template.parse("t1", utf8("""
+                name: T
+                description: d
+                secrets: [ADMIN_PASSWORD]
+                env: {ADMIN_PASSWORD_COPY: '${secret:ADMIN_PASSWORD}'}
+                postInstall:
+                  - {container: a, user: git, command: [tool, --password, '${secret:ADMIN_PASSWORD}', 'x@${name}']}
+                """), utf8(COMPOSE));
+        TemplateRenderer.Rendered r = TemplateRenderer.render(t, "svc", null);
+        String pw = value(r, "ADMIN_PASSWORD_COPY");
+        assertEquals(List.of("tool", "--password", pw, "x@svc"), r.postInstall().get(0).command());
+        assertEquals("git", r.postInstall().get(0).user());
+    }
+
+    private static void rejectsPost(String postInstall, String messagePart) {
+        rejects("name: T\ndescription: d\nsecrets: [S]\nenv: {X: '${secret:S}'}\npostInstall: " + postInstall + "\n",
+                COMPOSE, messagePart);
+    }
+
+    @Test
+    void postInstallIsStrictArgvList() {
+        rejectsPost("[{container: nema, command: [a]}]", "nema");
+        rejectsPost("[{container: a, command: []}]", "command");
+        rejectsPost("[{container: a, command: [sh, -c, ls]}]", "sh");
+        rejectsPost("[{container: a, command: ['/bin/bash', -c, ls]}]", "bash");
+        rejectsPost("[{container: a, command: [\"a\\nb\"]}]", "znak");
+        rejectsPost("[{container: a, command: [a], user: 'root; id'}]", "user");
+        rejectsPost("[{container: a, command: [a], shell: true}]", "shell");
+        rejectsPost("[{container: a, command: ['${secret:NEMA}']}]", "NEMA");
+    }
+
+    @Test
+    void everyBuiltinAndDraftComposePassesDockerComposeConfig() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(composeAtLeast(2, 23), "docker compose >= 2.23 nije dostupan");
+        List<Template> all = new java.util.ArrayList<>();
+        for (String id : TemplateStore.BUILTIN) all.add(store.get(id));
+        all.addAll(CatalogDraftsTest.drafts());
+        for (Template t : all) {
+            String id = t.id();
+            TemplateRenderer.Rendered r =
+                    TemplateRenderer.render(t, "svc", t.expose() == null ? null : "svc.example.com", "example.com");
+            Path dir = java.nio.file.Files.createDirectory(tmp.resolve("cfg-" + id));
+            java.nio.file.Files.write(dir.resolve("compose.yml"), r.compose());
+            java.nio.file.Files.write(dir.resolve(".env"), r.env().serialize());
+            Process p = new ProcessBuilder("docker", "compose", "-f", dir.resolve("compose.yml").toString(),
+                    "--project-directory", dir.toString(), "config", "-q").redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertEquals(0, p.waitFor(), id + ": " + out);
+        }
+    }
+
+    private static boolean composeAtLeast(int major, int minor) {
+        try {
+            Process p = new ProcessBuilder("docker", "compose", "version", "--short").redirectErrorStream(true).start();
+            String v = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).trim();
+            if (p.waitFor() != 0) return false;
+            String[] parts = v.replaceFirst("^v", "").split("[.-]");
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            return a > major || a == major && b >= minor;
+        } catch (Exception e) {
+            return false;
+        }
     }
 }

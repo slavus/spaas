@@ -3,11 +3,13 @@ package net.slavus.spaas.templates;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -21,23 +23,32 @@ import net.slavus.spaas.secrets.EnvFile;
  */
 public final class TemplateRenderer {
 
-    /** {@code compose} je tekst za {@code compose.yml}; {@code appSpec} nema node (bira ga čarobnjak). */
-    public record Rendered(byte[] compose, EnvFile env, ServiceSpec appSpec) {}
+    /** {@code compose} je tekst za {@code compose.yml}; {@code appSpec} nema node (bira ga čarobnjak);
+     * {@code postInstall} ima iscrtane argv liste (mogu sadržavati tajne: samo za izvođenje, ne za git ni log). */
+    public record Rendered(byte[] compose, EnvFile env, ServiceSpec appSpec, List<Template.PostInstall> postInstall) {}
 
     static final int SECRET_LENGTH = 32;
     static final int HEX_SECRET_LENGTH = 64;
     private static final String ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     private static final String HEX = "0123456789abcdef";
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{(secret:[A-Za-z0-9_]*|domain|name)}");
+    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{(secret:[A-Za-z0-9_]*|domain|name|baseDn)}");
 
     private TemplateRenderer() {}
 
     public static Rendered render(Template t, String name, String domain) {
-        // SecureRandom po pozivu, ne u polju: native image ne dopušta statičku instancu (vidi SessionStore)
-        return render(t, name, domain, new SecureRandom());
+        return render(t, name, domain, null);
     }
 
-    static Rendered render(Template t, String name, String domain, SecureRandom random) {
+    /**
+     * {@code baseDomain} je bazna domena klastera; iz nje nastaje {@code ${baseDn}} (apps.example.hr postaje
+     * dc=apps,dc=example,dc=hr). Bez nje predložak ne smije koristiti {@code ${baseDn}}.
+     */
+    public static Rendered render(Template t, String name, String domain, String baseDomain) {
+        // SecureRandom po pozivu, ne u polju: native image ne dopušta statičku instancu (vidi SessionStore)
+        return render(t, name, domain, baseDomain, new SecureRandom());
+    }
+
+    static Rendered render(Template t, String name, String domain, String baseDomain, SecureRandom random) {
         ServiceName.validate(name);
         if (domain != null && !ComposeValidator.isValidDomain(domain)) {
             throw new IllegalArgumentException("Neispravna domena: " + domain);
@@ -48,6 +59,12 @@ public final class TemplateRenderer {
 
         Map<String, String> values = new HashMap<>();
         values.put("name", name);
+        if (baseDomain != null) {
+            if (!ComposeValidator.isValidDomain(baseDomain)) {
+                throw new IllegalArgumentException("Neispravna bazna domena: " + baseDomain);
+            }
+            values.put("baseDn", baseDn(baseDomain));
+        }
         if (domain != null) {
             values.put("domain", domain);
         }
@@ -66,7 +83,16 @@ public final class TemplateRenderer {
                 t.expose() == null ? null : new ServiceSpec.Expose(t.expose().container(), t.expose().port());
         ServiceSpec spec = new ServiceSpec(name, null, null, expose == null ? null : domain, expose, null, backup,
                 null);
-        return new Rendered(compose.getBytes(StandardCharsets.UTF_8), new EnvFile(entries), spec);
+        List<Template.PostInstall> post = t.postInstall().stream()
+                .map(p -> new Template.PostInstall(p.container(), p.user(),
+                        p.command().stream().map(a -> substitute(a, values, t.id())).toList()))
+                .toList();
+        return new Rendered(compose.getBytes(StandardCharsets.UTF_8), new EnvFile(entries), spec, post);
+    }
+
+    /** {@code apps.example.hr} u {@code dc=apps,dc=example,dc=hr}. */
+    static String baseDn(String baseDomain) {
+        return Arrays.stream(baseDomain.split("\\.")).map(l -> "dc=" + l).collect(Collectors.joining(","));
     }
 
     private static String substitute(String text, Map<String, String> values, String templateId) {

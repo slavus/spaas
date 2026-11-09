@@ -23,19 +23,20 @@ class TemplateResourceTest {
     }
 
     @Test
-    void listsBuiltinTemplatesWithContainers() {
+    void listsOnlyBuiltinTemplatesWithContainers() {
         given().cookie("spaas_session", login()).get("/api/templates").then().statusCode(200)
-                .body("id", contains("gitea", "n8n", "nextcloud", "wordpress", "uptime-kuma", "garage", "postgres"))
-                .body("find { it.id == 'wordpress' }.containers.backup", contains("files", "mariadb"))
-                .body("find { it.id == 'postgres' }.exposed", equalTo(false));
+                .body("id", contains("garage", "openldap"))
+                .body("find { it.id == 'openldap' }.containers.backup", contains("files"))
+                .body("find { it.id == 'openldap' }.exposed", equalTo(false))
+                .body("find { it.id == 'garage' }.exposed", equalTo(true));
     }
 
     @Test
     void getReturnsTemplateWithoutGeneratedSecrets() {
-        given().cookie("spaas_session", login()).get("/api/templates/nextcloud").then().statusCode(200)
+        given().cookie("spaas_session", login()).get("/api/templates/openldap").then().statusCode(200)
                 .body("backup.mode", equalTo("app-stop"))
-                .body("secrets", hasItem("DB_PASSWORD"))
-                .body("env.POSTGRES_PASSWORD", equalTo("${secret:DB_PASSWORD}"))
+                .body("secrets", hasItem("LDAP_ADMIN_PASSWORD"))
+                .body("env.LDAP_INIT_ROOT_USER_PW", equalTo("${secret:LDAP_ADMIN_PASSWORD}"))
                 .body("compose", not(containsString("${secret:")));
     }
 

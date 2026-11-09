@@ -17,7 +17,7 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceName;
 
 /**
- * Predlošci servisa: ugrađeni (klasni resursi {@code templates/<id>/}) i oni iz repoa ({@code templates/<id>/} u
+ * Predlošci servisa: ugrađeni (samo S3 provider i imenik; ostali su u {@code catalog/}) (klasni resursi {@code templates/<id>/}) i oni iz repoa ({@code templates/<id>/} u
  * gitu). Predložak iz repoa nadjačava ugrađeni istog id-a, a repo može dodati i potpuno nove. Neispravan predložak
  * u repou nikad se tiho ne zamjenjuje ugrađenim: {@link #get} baca grešku, a {@link #list} ga prikazuje s greškom.
  */
@@ -25,8 +25,7 @@ import net.slavus.spaas.repo.ServiceName;
 public class TemplateStore {
 
     /** Ugrađeni predlošci, redom kojim ih čarobnjak nudi. */
-    public static final List<String> BUILTIN =
-            List.of("gitea", "n8n", "nextcloud", "wordpress", "uptime-kuma", "garage", "postgres");
+    public static final List<String> BUILTIN = List.of("garage", "openldap");
 
     /** Direktorij predložaka u repou. */
     public static final String DIR = "templates";

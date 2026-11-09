@@ -11,3 +11,9 @@ env:
   GARAGE_ADMIN_TOKEN: ${secret:GARAGE_ADMIN_TOKEN}
   GARAGE_METRICS_TOKEN: ${secret:GARAGE_METRICS_TOKEN}
 minMemoryMb: 256
+notes: >-
+  Nakon prvog starta Garage nema raspored (layout) i ne prima podatke. Izvedi na nodeu u direktoriju servisa:
+  docker compose exec garage /garage status (zapiši ID noda), zatim
+  docker compose exec garage /garage layout assign -z dc1 -c 1G ID, pa
+  docker compose exec garage /garage layout apply --version 1.
+  Ključeve i bucketove stvaraš naredbama garage key create i garage bucket create.

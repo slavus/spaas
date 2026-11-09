@@ -1,0 +1,18 @@
+# Početak vanjskog kataloga predložaka spaas (poslije se objavljuje kao samostalan git repo).
+# Predlošci u ovom direktoriju NISU ugrađeni u kontroler; ugrađeni su samo garage i openldap.
+# status: stable (provjeren na pravom nodeu) ili draft (najbolji pokušaj, treba ga isprobati).
+name: spaas-catalog
+version: 1
+entries:
+  - id: nextcloud
+    version: 35.0.2
+    status: draft
+    path: templates/nextcloud
+  - id: gitea
+    version: 28.3.0
+    status: draft
+    path: templates/gitea
+  - id: opencloud
+    version: 7.2.4
+    status: draft
+    path: templates/opencloud

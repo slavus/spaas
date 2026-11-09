@@ -119,6 +119,7 @@
 		"datoteke": "datoteke"
 	},
 	"novi": {
+		"predlozakInstalaterJavan": "Odmah otvori https://{domena} i dovrši instalaciju; do tada je instalator javan.",
 		"naslov": "Novi servis",
 		"mrvice": "servisi / novi",
 		"odustani": "odustani",

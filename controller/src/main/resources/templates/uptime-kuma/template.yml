@@ -1,8 +1,0 @@
-name: Uptime Kuma
-description: Nadzor dostupnosti
-expose:
-  container: uptime-kuma
-  port: 3001
-backup:
-  mode: online
-minMemoryMb: 256
