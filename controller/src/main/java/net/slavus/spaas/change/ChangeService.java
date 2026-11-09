@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
@@ -53,17 +54,26 @@ public class ChangeService {
     private final CaddyApplier caddy;
     private final ApplyState applyState;
     private final BackupSecrets backupSecrets;
+    private final BackupInstaller backupInstaller;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, null);
+    }
+
+    /** {@code backupInstaller == null}: bez instalacije backupa nakon primjene. */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller) {
         this.applyState = applyState;
+        this.backupInstaller = backupInstaller;
         this.backupSecrets = new BackupSecrets(git, crypto);
         this.git = git;
         this.executors = executors;
@@ -154,6 +164,10 @@ public class ChangeService {
             applyError = apply(spec, node, state, r.compose(), appYml, env, caddyfile);
             if (applyError == null) {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
+                if (backupInstaller != null) {
+                    // skripta i raspored prate spremljeni app.yml; greška ne ruši spremanje (bilježi je instalater)
+                    backupInstaller.installService(svc);
+                }
             }
             applied = applyError == null;
         }

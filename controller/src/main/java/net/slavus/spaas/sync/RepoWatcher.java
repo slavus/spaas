@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.Supplier;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ApplyState;
@@ -49,25 +50,35 @@ public class RepoWatcher {
     private final Supplier<String> identity;
     private final boolean enabled;
     private final ApplyState applyState;
+    /** Null: bez instalacije backupa (testovi koji je ne trebaju). */
+    private final BackupInstaller backupInstaller;
     private volatile String lastError;
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
-            ApplyState applyState, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            ApplyState applyState, BackupInstaller backupInstaller,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState,
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState) {
-        this(git, executors, deployer, caddy, crypto, identity, applyState, true);
+        this(git, executors, deployer, caddy, crypto, identity, applyState, null, true);
+    }
+
+    public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller) {
+        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, true);
     }
 
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
-            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, boolean enabled) {
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
+            boolean enabled) {
         this.applyState = applyState;
+        this.backupInstaller = backupInstaller;
         this.git = git;
         this.executors = executors;
         this.deployer = deployer;
@@ -159,6 +170,10 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 applyState.removePending(svc);
+                if (backupInstaller != null) {
+                    // skripta i raspored prate primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
+                    backupInstaller.installService(svc);
+                }
             }
         }
         if (caddyChanged) {

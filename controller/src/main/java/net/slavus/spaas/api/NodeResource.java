@@ -22,6 +22,7 @@ import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.api.dto.ProbeRequest;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupTargetService;
 
 @Path("/api/nodes")
@@ -37,6 +38,9 @@ public class NodeResource {
 
     @Inject
     BackupTargetService backup;
+
+    @Inject
+    BackupInstaller installer;
 
     @GET
     public List<NodeSummary> list() {
@@ -99,6 +103,8 @@ public class NodeResource {
             @Context ContainerRequestContext ctx) {
         String commit = backup.putNodeCredentials(name, req == null ? null : req.env(),
                 String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY)));
+        // nove vjerodajnice u /etc/spaas/restic/node.env; greške instalacije bilježi instalater
+        installer.installNode(name);
         return Map.of("commit", commit, "keys", backup.nodeCredentialKeys(name));
     }
 }

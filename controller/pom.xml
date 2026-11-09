@@ -142,6 +142,19 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- compose spaas-node koji kontroler instalira na nodeove (BackupInstaller); jedan izvor u deploy/node -->
+            <resource>
+                <directory>${project.basedir}/../deploy/node</directory>
+                <targetPath>deploy/node</targetPath>
+                <includes>
+                    <include>compose.yml</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>${quarkus.platform.group-id}</groupId>

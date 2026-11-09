@@ -26,6 +26,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Supplier;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
@@ -96,6 +97,7 @@ public class ConversionService {
     private final ApplyState applyState;
     private final AgeCrypto crypto;
     private final BackupSecrets backupSecrets;
+    private final BackupInstaller backupInstaller;
     private final Supplier<String> identity;
     private final ServiceDeployer deployer;
     private final CaddyApplier caddy;
@@ -106,16 +108,25 @@ public class ConversionService {
 
     @Inject
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
         this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(), 12,
-                Duration.ofSeconds(5));
+                Duration.ofSeconds(5), backupInstaller);
     }
 
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
             AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy,
             int domainAttempts, Duration domainRetryDelay) {
+        this(git, executors, jobs, applyState, crypto, identity, deployer, caddy, domainAttempts, domainRetryDelay,
+                null);
+    }
+
+    /** {@code backupInstaller == null}: bez instalacije backupa nakon usklađivanja. */
+    public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
+            AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy,
+            int domainAttempts, Duration domainRetryDelay, BackupInstaller backupInstaller) {
+        this.backupInstaller = backupInstaller;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -945,6 +956,14 @@ public class ConversionService {
                     return CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
                 });
                 s.ok(commit);
+                if (backupInstaller != null) {
+                    // tek usklađen servis dobiva skriptu i raspored; greška ne ruši usklađivanje
+                    backupInstaller.installService(svc);
+                    String err = backupInstaller.errors().get(svc);
+                    if (err != null) {
+                        job.log("upozorenje: " + err);
+                    }
+                }
             });
         }
     }

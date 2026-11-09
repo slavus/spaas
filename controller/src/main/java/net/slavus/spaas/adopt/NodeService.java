@@ -9,6 +9,7 @@ import java.util.Set;
 import net.slavus.spaas.api.dto.AddNodeRequest;
 import net.slavus.spaas.api.dto.NodeSummary;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
@@ -41,6 +42,9 @@ public class NodeService {
 
     @Inject
     Audit audit;
+
+    @Inject
+    BackupInstaller backupInstaller;
 
     public List<NodeSummary> list() {
         ClusterState state = ClusterState.load(git);
@@ -85,7 +89,7 @@ public class NodeService {
         NodeConfig node = new NodeConfig(r.name(), r.address(), port, user, r.hostKey(), null,
                 r.labels() == null || r.labels().isEmpty() ? null : r.labels(), null, NodeConfig.Mode.SSH, basePath);
 
-        return RepoLock.run(() -> {
+        String added = RepoLock.run(() -> {
             git.fetchAndFastForward();
             if (ClusterState.load(git).nodes().containsKey(r.name())) {
                 throw new IllegalArgumentException("Node već postoji: " + r.name());
@@ -97,6 +101,9 @@ public class NodeService {
             audit.record(author, AUDIT_ACTION, r.name());
             return commit;
         });
+        // spaas-node i vjerodajnice backupa; greška ne ruši dodavanje (bilježi je instalater)
+        backupInstaller.installNode(r.name());
+        return added;
     }
 
     /**
@@ -114,7 +121,7 @@ public class NodeService {
                     + basePath);
         }
         String path = basePath.replaceAll("/+$", "");
-        return RepoLock.run(() -> {
+        String changed = RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
             NodeConfig n = state.nodes().get(name);
@@ -142,6 +149,9 @@ public class NodeService {
             audit.record(author, AUDIT_BASE_PATH, name + " " + path);
             return commit;
         });
+        // SPAAS_BASE u .env spaas-nodea prati novu osnovnu putanju
+        backupInstaller.installNode(name);
+        return changed;
     }
 
     private void checkConnection(NodeConfig node) {
