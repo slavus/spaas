@@ -70,13 +70,26 @@ public class ResticMaintenance {
     static final Duration TIMEOUT = Duration.ofHours(6);
     static final Duration SHORT_TIMEOUT = Duration.ofSeconds(60);
     static final int MAX_OUTPUT = 4000;
+    /** Čekanje na zaključan repozitorij (npr. backup noda u tijeku) prije neuspjeha. */
+    static final String RETRY_LOCK = "30m";
     static final int MAX_ATTENTION = 200;
     static final String NO_ADMIN = "administratorske vjerodajnice backupa nisu postavljene";
 
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
     private static final Logger LOG = Logger.getLogger(ResticMaintenance.class);
-    private static final Pattern TMP_DIR = Pattern.compile("^/(?:dev/shm|tmp)/spaas-restic\\.[A-Za-z0-9]+$");
-    /** restic < 0.17 nema poseban izlazni kod za nepostojeći repozitorij, pa se prepoznaje po poruci. */
-    private static final String NO_REPOSITORY = "Is there a repository at the following location?";
+    private static final Pattern TMP_NAME = Pattern.compile("^spaas-restic\\.[a-z0-9]+$");
+    /** Mogući roditelji privremenog direktorija, redom (RAM pa disk). */
+    private static final List<String> TMP_PARENTS = List.of("/dev/shm", "/tmp");
+    /**
+     * restic < 0.17 nema poseban izlazni kod za nepostojeći repozitorij, a savjet „Is there a repository…“ ispiše
+     * uz svaku grešku otvaranja configa (i uz 403), pa treba i oznaka nepostojanja i izostanak oznake pristupa.
+     */
+    private static final String NO_REPOSITORY_HINT = "Is there a repository at the following location?";
+    private static final Pattern NOT_EXIST = Pattern.compile(
+            "(?i)does not exist|no such file or directory|NoSuchKey|status code 404|404 Not Found");
+    private static final Pattern ACCESS_ERROR = Pattern.compile("(?i)access denied|AccessDenied|permission denied"
+            + "|forbidden|unauthori[sz]ed|\\b40[13]\\b|InvalidAccessKeyId|SignatureDoesNotMatch"
+            + "|authentication failed|wrong password|no key found");
     private static final int EXIT_NO_REPOSITORY = 10;
 
     private final GitStore git;
@@ -87,6 +100,8 @@ public class ResticMaintenance {
     private final Supplier<String> identity;
     private final Supplier<Instant> now;
     private final ReentrantLock runLock = new ReentrantLock();
+    /** Ime privremenog direktorija na edge nodeu; nasumično, testovi ga fiksiraju. */
+    Supplier<String> tempNames = ResticMaintenance::randomTempName;
 
     @Inject
     public ResticMaintenance(GitStore git, NodeExecutors executors, DataSource ds, JobService jobs,
@@ -198,7 +213,11 @@ public class ResticMaintenance {
     private void runOnEdge(Kind kind, Job job, Inputs in, Map<String, Boolean> result) {
         List<String> adminValues;
         byte[] envFile;
+        String name = tempNames.get();
         try {
+            if (name == null || !TMP_NAME.matcher(name).matches()) {
+                throw new IllegalStateException("Neispravno ime privremenog direktorija: " + name);
+            }
             if (in.edgeNode() == null || in.edgeNode().isBlank()) {
                 throw new IllegalStateException("edge node nije postavljen u cluster.yml");
             }
@@ -210,9 +229,8 @@ public class ResticMaintenance {
             return;
         }
         try (NodeExecutor ex = executors.forNode(in.edgeNode())) {
-            String dir = null;
             try {
-                dir = tempDir(ex);
+                String dir = tempDir(ex, name);
                 ex.write(dir + "/env", envFile, "600");
                 for (Svc svc : in.services()) {
                     runService(kind, job, ex, dir, svc, adminValues, result);
@@ -220,9 +238,8 @@ public class ResticMaintenance {
             } catch (RuntimeException e) {
                 failRemaining(kind, job, in, result, redact(message(e), adminValues));
             } finally {
-                if (dir != null) {
-                    removeTempDir(ex, dir);
-                }
+                // ime je poznato unaprijed, pa se briše i kad stvaranje nije uspjelo ili je izlaz bio neočekivan
+                removeTempDir(ex, name);
             }
         } catch (RuntimeException e) {
             failRemaining(kind, job, in, result, redact(message(e), adminValues));
@@ -240,9 +257,10 @@ public class ResticMaintenance {
             secrets.add(new String(password, StandardCharsets.UTF_8).strip());
             ex.write(dir + "/pass", password, "600");
             ExecResult r = ex.exec(command(kind, dir, svc), TIMEOUT);
-            output = (r.stdout() + r.stderr()).strip();
-            if (!r.ok() && (r.exitCode() == EXIT_NO_REPOSITORY || output.contains(NO_REPOSITORY))
-                    && !hasOffsiteSnapshot(svc.name())) {
+            output = (r.stdout().strip() + "\n" + r.stderr().strip()).strip();
+            if (!r.ok() && repositoryMissing(r.exitCode(), output) && !hasOffsiteSnapshot(svc.name())) {
+                // stara greška iste vrste ne smije ostati kao upozorenje
+                deleteRows(svc.name(), kind);
                 if (step != null) {
                     step.ok("repozitorij još ne postoji (nema offsite snimke), preskačem");
                 }
@@ -283,31 +301,36 @@ public class ResticMaintenance {
                     + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + " --prune";
         };
         return "docker run --rm --pull never --env-file " + quote(dir + "/env") + " -v " + quote(dir + "/pass:/p:ro")
-                + " -e RESTIC_PASSWORD_FILE=/p " + SpaasImages.NODE + " restic -r " + quote(svc.repo()) + " "
-                + restic;
+                + " -e RESTIC_PASSWORD_FILE=/p " + SpaasImages.NODE + " restic -r " + quote(svc.repo())
+                + " --retry-lock " + RETRY_LOCK + " " + restic;
     }
 
-    /** Privatni direktorij (0700) na edge nodeu, po mogućnosti u RAM-u. */
-    private static String tempDir(NodeExecutor ex) {
-        ExecResult r = ex.exec("umask 077 && { mktemp -d /dev/shm/spaas-restic.XXXXXX 2>/dev/null"
-                + " || mktemp -d /tmp/spaas-restic.XXXXXX; }", SHORT_TIMEOUT);
+    /**
+     * Privatni direktorij (0700) zadanog imena na edge nodeu, po mogućnosti u RAM-u ({@code /dev/shm}). Ime je
+     * nasumično s kontrolera, pa {@code mkdir} (bez {@code -p}) ne može preuzeti postojeći direktorij.
+     */
+    private static String tempDir(NodeExecutor ex, String name) {
+        ExecResult r = ex.exec("umask 077 && for b in " + String.join(" ", TMP_PARENTS) + "; do"
+                + " if mkdir -m 700 \"$b\"/" + name + " 2>/dev/null; then echo \"$b\"/" + name + "; exit 0; fi;"
+                + " done; exit 1", SHORT_TIMEOUT);
         String dir = r.stdout().strip();
-        if (!r.ok() || !TMP_DIR.matcher(dir).matches()) {
-            throw new IllegalStateException("Privremeni direktorij na edge nodeu nije napravljen: "
-                    + (r.stderr().isBlank() ? dir : r.stderr().strip()));
+        if (!r.ok() || TMP_PARENTS.stream().noneMatch(p -> dir.equals(p + "/" + name))) {
+            throw new IllegalStateException("Privremeni direktorij na edge nodeu nije napravljen"
+                    + (r.stderr().isBlank() ? "" : ": " + r.stderr().strip()));
         }
         return dir;
     }
 
-    private static void removeTempDir(NodeExecutor ex, String dir) {
+    private static void removeTempDir(NodeExecutor ex, String name) {
+        String paths = String.join(" ", TMP_PARENTS.stream().map(p -> quote(p + "/" + name)).toList());
         try {
-            ExecResult r = ex.exec("rm -rf -- " + quote(dir), SHORT_TIMEOUT);
+            ExecResult r = ex.exec("rm -rf -- " + paths, SHORT_TIMEOUT);
             if (!r.ok()) {
-                LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", dir,
+                LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", name,
                         r.stderr().strip());
             }
         } catch (RuntimeException e) {
-            LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", dir, e.getMessage());
+            LOG.errorf("Brisanje privremenog direktorija %s na edge nodeu nije uspjelo: %s", name, e.getMessage());
         }
     }
 
@@ -363,6 +386,27 @@ public class ResticMaintenance {
             LOG.warn("Čitanje održavanja restic repozitorija nije uspjelo", e);
         }
         return out;
+    }
+
+    /** Repozitorij ne postoji (a nije greška pristupa ili vjerodajnica, koje se uvijek bilježe kao neuspjeh). */
+    static boolean repositoryMissing(int exitCode, String output) {
+        if (ACCESS_ERROR.matcher(output).find()) {
+            return false;
+        }
+        return exitCode == EXIT_NO_REPOSITORY
+                || (output.contains(NO_REPOSITORY_HINT) && NOT_EXIST.matcher(output).find());
+    }
+
+    private void deleteRows(String svc, Kind kind) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("DELETE FROM restic_maintenance WHERE service = ?"
+                        + " AND kind = ?")) {
+            ps.setString(1, svc);
+            ps.setString(2, kind.id());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            LOG.warn("Brisanje održavanja restic repozitorija nije uspjelo", e);
+        }
     }
 
     /**
@@ -425,6 +469,12 @@ public class ResticMaintenance {
         String line = lines.stream().filter(l -> l.startsWith("Fatal:")).findFirst()
                 .orElse(lines.get(lines.size() - 1));
         return line.length() <= MAX_ATTENTION ? line : line.substring(0, MAX_ATTENTION) + "…";
+    }
+
+    static String randomTempName() {
+        byte[] b = new byte[16];
+        RANDOM.nextBytes(b);
+        return "spaas-restic." + java.util.HexFormat.of().formatHex(b);
     }
 
     private static String message(RuntimeException e) {
