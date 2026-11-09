@@ -213,6 +213,76 @@ class RestoreStepsTest {
     }
 
     @Test
+    void forgedVolumePathsAreProblemsAndNeverReachShell() {
+        String compose = """
+                services:
+                  a:
+                    image: nginx:1
+                    volumes: ["./_data/../../etc:/x"]
+                    labels: {spaas.backup: files}
+                  b:
+                    image: nginx:1
+                    volumes: ["./_data/./ok:/y"]
+                    labels: {spaas.backup: files}
+                  c:
+                    image: nginx:1
+                    volumes: ["./_data/app:/var/lib/app"]
+                    labels: {spaas.backup: sqlite, spaas.backup.sqlite: /var/lib/app/../../../../etc/shadow}
+                """;
+        RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "c",
+                ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), Map.of(),
+                Set.of("db/c.sqlite3"), true, true, false);
+
+        List<String> problems = steps.problems(List.of("a", "b", "c"));
+        assertTrue(problems.stream().anyMatch(p -> p.contains("./_data/../../etc")), problems.toString());
+        assertTrue(problems.stream().anyMatch(p -> p.contains("./_data/./ok")), problems.toString());
+        assertTrue(problems.stream().anyMatch(p -> p.contains("/var/lib/app/../../../../etc/shadow")),
+                problems.toString());
+        assertThrows(IllegalArgumentException.class, steps::filesShell);
+        assertThrows(IllegalArgumentException.class, steps::stoppedDbShell);
+    }
+
+    @Test
+    void redisWithAppendonlyIsRefused() {
+        String compose = """
+                services:
+                  cache:
+                    image: redis:7
+                    command: ["redis-server", "--appendonly", "yes"]
+                    volumes: ["./_data/redis:/data"]
+                    labels: {spaas.backup: redis}
+                  cache2:
+                    image: redis:7
+                    command: redis-server --save 60 1 --appendonly yes
+                    volumes: ["./_data/redis2:/data"]
+                    labels: {spaas.backup: redis}
+                """;
+        RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "c",
+                ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), Map.of(),
+                Set.of("db/cache.rdb", "db/cache2.rdb"), true, false, false);
+
+        List<String> problems = steps.problems(List.of("cache", "cache2"));
+        assertEquals(2, problems.size(), problems.toString());
+        assertTrue(problems.get(0).contains("appendonly"), problems.toString());
+        // opseg files ne vraća redis, pa nema ni problema
+        assertTrue(new RestoreSteps("/w", "/services/alfa", "c",
+                ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), Map.of(),
+                Set.of("db/cache.rdb"), false, true, false).problems(List.of("cache", "cache2")).isEmpty());
+    }
+
+    @Test
+    void mariadbIsRestartedAfterRestoreSoGrantsApply() {
+        RestoreSteps steps = new RestoreSteps("/w", "/services/alfa", "docker compose -f c",
+                ComposeFile.parse(COMPOSE.getBytes(StandardCharsets.UTF_8)), Map.of("maria", "mariadb"),
+                Set.of("db/maria.sql.zst"), true, false, true);
+
+        String sh = steps.liveDbShell();
+        int restore = sh.indexOf("zstd -dc");
+        int restart = sh.indexOf("docker compose -f c restart maria");
+        assertTrue(restore >= 0 && restart > restore, sh);
+    }
+
+    @Test
     void isolatedCopyDropsPortsContainerNameAndEdge() {
         String compose = """
                 services:

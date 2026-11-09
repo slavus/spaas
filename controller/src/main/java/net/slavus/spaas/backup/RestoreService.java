@@ -28,6 +28,7 @@ import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
@@ -88,16 +89,20 @@ public class RestoreService {
     private final Supplier<String> identity;
     private final ServiceDeployer deployer;
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+    private final ServiceBusy busy;
 
     @Inject
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
-            BackupStatusService status, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, jobs, changes, status, new JaggedAgeCrypto(),
+            BackupStatusService status, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, executors, jobs, changes, status, busy, new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer());
     }
 
+    /** {@code busy} mora biti isti kao u {@code changes} i u watcheru (zauzeće cilja tijekom vraćanja). */
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
-            BackupStatusService status, AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer) {
+            BackupStatusService status, ServiceBusy busy, AgeCrypto crypto, Supplier<String> identity,
+            ServiceDeployer deployer) {
+        this.busy = busy;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -157,8 +162,24 @@ public class RestoreService {
         }
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + dirTs;
         boolean local;
+        List<String> extra = new ArrayList<>();
+        ComposeFile currentCompose = parseOrNull(state.compose(svc));
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             local = ex.exec("test -f " + quote(snapDir + "/manifest.json"), SHORT_TIMEOUT).ok();
+            if (local && !copy && RestorePlan.ALL.equals(scope) && currentCompose != null) {
+                // samo za upozorenje: snimka još nije provjerena (posao ponavlja provjeru nakon sha256)
+                try {
+                    ex.read(snapDir + "/config/compose.yml").map(RestoreService::parseOrNull)
+                            .ifPresent(snap -> extra.addAll(imageWarnings(snap, currentCompose)));
+                } catch (RuntimeException e) {
+                    LOG.debugf("compose.yml snimke nije pročitan za upozorenja: %s", e.getMessage());
+                }
+            }
+        }
+        if (!RestorePlan.FILES.equals(scope) && currentCompose != null && currentCompose.containers().stream()
+                .anyMatch(k -> Strategy.of(currentCompose, k) == Strategy.REDIS)) {
+            extra.add("Ako redis koristi AOF (appendonly) preko vlastitog redis.conf, vraćeni dump.rdb se zanemaruje;"
+                    + " appendonly u command se provjerava i odbija.");
         }
         String repository = null;
         if (!local) {
@@ -171,7 +192,38 @@ public class RestoreService {
         }
         return new RestorePlan(svc, dirTs, scope, target, spec.node(), targetSvc, repository,
                 steps(svc, dirTs, scope, copy, targetSvc, spec.node(), repository),
-                warnings(svc, scope, copy, targetSvc, repository));
+                warnings(svc, scope, copy, targetSvc, repository, extra));
+    }
+
+    private static ComposeFile parseOrNull(byte[] yaml) {
+        try {
+            if (yaml == null) {
+                return null;
+            }
+            ComposeFile f = ComposeFile.parse(yaml);
+            f.containers();
+            return f;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Kontejner baze čiji se image u snimci razlikuje od trenutnog (inplace, opseg all). */
+    static List<String> imageWarnings(ComposeFile snap, ComposeFile current) {
+        List<String> out = new ArrayList<>();
+        for (String k : snap.containers()) {
+            if (!Strategy.of(snap, k).isDatabase() || !current.containers().contains(k)) {
+                continue;
+            }
+            String was = snap.image(k);
+            String now = current.image(k);
+            if (was != null && now != null && !was.equals(now)) {
+                out.add("Image baze " + k + " u snimci (" + was + ") razlikuje se od trenutnog (" + now + "): dump se"
+                        + " vraća u trenutni image, a zatim se primjenjuje image iz snimke. Kod druge glavne verzije"
+                        + " baze provjeri kompatibilnost.");
+            }
+        }
+        return out;
     }
 
     private static List<String> steps(String svc, String ts, String scope, boolean copy, String targetSvc,
@@ -203,20 +255,27 @@ public class RestoreService {
     }
 
     private static List<String> warnings(String svc, String scope, boolean copy, String targetSvc,
-            String repository) {
+            String repository, List<String> extra) {
         List<String> w = new ArrayList<>();
         if (copy) {
             w.add("Original " + svc + " se ne dira. Kopija " + targetSvc + " nema domenu, objavljene portove ni mrežu"
                     + " edge.");
+            w.add("Kopija radi s produkcijskim .env iz snimke: e-pošta, webhookovi, plaćanja i druge vanjske"
+                    + " integracije djeluju stvarno. Po potrebi ih isključi u kopiji odmah nakon vraćanja.");
             w.add("Kopija je zaseban servis u gitu s vlastitim backupom; obriši je kad više ne treba.");
         } else {
             w.add("Servis " + svc + " ne radi tijekom sigurnosne snimke i vraćanja.");
             w.add("Trenutni podaci servisa bit će zamijenjeni podacima iz snimke. Sigurnosna snimka ostaje za povratak.");
             if (RestorePlan.DB.equals(scope)) {
-                w.add(".env ostaje trenutni, pa se globalni objekti postgresa (uloge i lozinke) ne vraćaju; dump"
-                        + " mariadb sadrži i korisnike s lozinkama iz vremena snimke.");
+                w.add(".env ostaje trenutni, pa se globalni objekti postgresa (uloge i lozinke) ne vraćaju. Dump"
+                        + " mariadb vraća i korisnike i lozinke iz vremena snimke, pa aplikacija s novijom lozinkom"
+                        + " iz .env možda neće moći do baze.");
             }
         }
+        if (!RestorePlan.FILES.equals(scope)) {
+            w.add("Vraćanje dumpova (postgres, mariadb) ne briše baze nastale nakon snimke: ostaju uz vraćene.");
+        }
+        w.addAll(extra);
         if (repository != null) {
             w.add("Snimke nema lokalno: dohvaća se iz offsite repozitorija, što može potrajati.");
         }
@@ -242,17 +301,28 @@ public class RestoreService {
             throw new ValidationException(List.of(new Violation("RESTORE_RUNNING", null,
                     "Za servis " + svc + " već radi vraćanje")));
         }
+        String claimed = null;
         try {
             RestorePlan p = plan(svc, ts, scope, target, copyNode);
+            // cilj je zauzet do kraja posla: spremanje i primjena s remotea se odbijaju ili odgađaju
+            if (!busy.claim(p.targetService(), "vraćanje backupa u tijeku")) {
+                throw new ValidationException(List.of(new Violation("RESTORE_RUNNING", null,
+                        "Servis " + p.targetService() + " je zauzet: " + busy.reason(p.targetService()).orElse(""))));
+            }
+            claimed = p.targetService();
             return jobs.start("Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", " + p.scope() + ", " + p.target()
                     + ")", user, job -> {
                         try {
                             run(p, user, job);
                         } finally {
+                            busy.release(p.targetService());
                             inFlight.remove(svc);
                         }
                     });
         } catch (RuntimeException e) {
+            if (claimed != null) {
+                busy.release(claimed);
+            }
             inFlight.remove(svc);
             throw e;
         }
@@ -281,6 +351,9 @@ public class RestoreService {
         String work = BackupInstaller.BACKUPS + "/" + svc + "/" + WORK_PREFIX + p.ts();
         String targetDir = base + "/" + p.targetService();
         String cmd = ComposeCmd.of(base, p.targetService());
+        String markerDir = BackupInstaller.BACKUPS + "/" + p.targetService();
+        String marker = markerDir + "/" + BackupScript.RESTORE_MARKER;
+        boolean markerWritten = false;
         boolean stopped = false;
         boolean safetyAttempted = false;
         String safetyTs = null;
@@ -326,6 +399,10 @@ public class RestoreService {
                     throw new IllegalStateException(msg);
                 }
                 s.ok(snap.files().size() + " datoteka, " + snap.compose().containers().size() + " kontejnera");
+                if (!copy && config != null) {
+                    imageWarnings(snap.compose(), ComposeFile.parse(state.compose(svc)))
+                            .forEach(w -> job.log("Upozorenje: " + w));
+                }
 
                 // 4. sigurnosna snimka ili kopija
                 if (copy) {
@@ -338,6 +415,13 @@ public class RestoreService {
                     safetyTs = status.runScript(ex, job, svc, BackupPlanner.FULL_STOP);
                     job.log("Sigurnosna snimka: " + safetyTs);
                 }
+
+                // oznaka za skriptu backupa cilja: od ovdje do pokretanja raspored ne radi snimku
+                s = job.step("Oznaka vraćanja za raspored backupa");
+                markerWritten = true;
+                mustInNode(ex, job, s, "mkdir -p -- " + quote(markerDir) + " && touch -- " + quote(marker),
+                        SHORT_TIMEOUT, "Oznaka vraćanja nije zapisana");
+                s.ok(marker);
 
                 // 5. zaustavljanje
                 s = job.step("Zaustavljanje servisa " + p.targetService());
@@ -395,6 +479,9 @@ public class RestoreService {
                 }
                 throw e;
             } finally {
+                if (markerWritten) {
+                    removeMarker(ex, job, marker);
+                }
                 cleanup(ex, job, work);
             }
         } finally {
@@ -499,8 +586,9 @@ public class RestoreService {
         });
         ChangeResult r;
         try {
-            r = changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(), c.env(), c.message(), true, head,
-                    user, c.create()));
+            // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti
+            r = busy.asOwner(c.service(), () -> changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(),
+                    c.env(), c.message(), true, head, user, c.create())));
         } catch (RuntimeException e) {
             fail(s, "Commit nije uspio: " + e.getMessage());
             throw e;
@@ -535,6 +623,18 @@ public class RestoreService {
                 : "Vraćanje nije uspjelo nakon zaustavljanja servisa " + p.service() + ". Sigurnosna snimka "
                         + safetyTs + " je sačuvana: vrati je (preko postojećeg, opseg all) ako servis ne radi"
                         + " ispravno.");
+    }
+
+    private static void removeMarker(NodeExecutor ex, Job job, String marker) {
+        try {
+            ExecResult r = inNode(ex, "rm -f -- " + quote(marker), SHORT_TIMEOUT);
+            if (!r.ok()) {
+                job.log("Brisanje oznake vraćanja " + marker + " nije uspjelo (raspored je preskače nakon "
+                        + BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES / 60 + " h): " + tail(r));
+            }
+        } catch (RuntimeException e) {
+            job.log("Brisanje oznake vraćanja " + marker + " nije uspjelo: " + e.getMessage());
+        }
     }
 
     private static void cleanup(NodeExecutor ex, Job job, String work) {

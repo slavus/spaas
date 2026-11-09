@@ -4,6 +4,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.Map;
 import net.slavus.spaas.change.ConflictException;
+import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import org.jboss.logging.Logger;
@@ -18,6 +19,12 @@ public class ErrorMapper {
     public Response conflict(ConflictException e) {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("currentHead", String.valueOf(e.currentHead()),
                 "error", e.getMessage()));
+    }
+
+    /** Servis je zauzet dugotrajnim poslom (vraćanje backupa): 409 {@code {code: SERVICE_BUSY, error}}. */
+    @ServerExceptionMapper
+    public Response serviceBusy(ServiceBusyException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "SERVICE_BUSY", "error", e.getMessage()));
     }
 
     @ServerExceptionMapper

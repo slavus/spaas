@@ -13,6 +13,7 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.deploy.ServiceDeployer;
@@ -93,6 +94,7 @@ class RestoreServiceTest {
     String verifyOut = "ok 7";
     int verifyExit = 0;
     int localExit = 0;
+    volatile boolean safetyFails;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -125,8 +127,9 @@ class RestoreServiceTest {
                 .when(c -> c.contains("jq -e"), () -> new ExecResult(verifyExit, verifyOut, ""))
                 .when(c -> c.equals(SAFETY), () -> {
                     edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"2026-11-10T12:0" + safetyRuns.incrementAndGet()
-                            + ":00Z\",\"status\":\"ok\",\"durationSec\":3,\"sizeBytes\":7}"));
-                    return new ExecResult(0, "", "");
+                            + ":00Z\",\"status\":\"" + (safetyFails ? "failed" : "ok")
+                            + "\",\"durationSec\":3,\"sizeBytes\":7}"));
+                    return new ExecResult(safetyFails ? 1 : 0, "", "");
                 })
                 .when("ps --format json", new ExecResult(0, PS, ""));
         seedSnapshot();
@@ -166,10 +169,115 @@ class RestoreServiceTest {
             @Override
             public void record(String user, String action, String object) {}
         };
-        ChangeService changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
-                new CaddyApplier(), applyState);
+        changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
+                new CaddyApplier(), applyState, null, busy);
         BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds), jobs);
-        return new RestoreService(store, n -> edge, jobs, changes, status, crypto, age::identity, deployer);
+        return new RestoreService(store, n -> edge, jobs, changes, status, busy, crypto, age::identity, deployer);
+    }
+
+    final ServiceBusy busy = new ServiceBusy();
+    ChangeService changes;
+
+    // ---- fix round 1 ----
+
+    @Test
+    void restoreMarkerGuardsStopToUpWindow() {
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        int safety = indexOf(c -> c.equals(SAFETY));
+        int marker = indexOf(c -> c.contains("touch -- /backups/alfa/.restore-running"));
+        int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int up = indexOf(c -> c.equals(CMD + " up -d"));
+        int removed = indexOf(c -> c.contains("rm -f -- /backups/alfa/.restore-running"));
+        assertTrue(safety >= 0 && safety < marker && marker < stop, "oznaka nakon sigurnosne snimke: " + commands());
+        assertTrue(removed > up, commands().toString());
+    }
+
+    @Test
+    void markerRemovedAndServiceReleasedAfterFailure() {
+        edge.when(c -> c.contains("rsync -a --delete"), () -> new ExecResult(23, "", "rsync: disk pun"));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(any("rm -f -- /backups/alfa/.restore-running"), commands().toString());
+        assertTrue(busy.reason("alfa").isEmpty(), "zauzeće se otpušta");
+    }
+
+    @Test
+    void failedSafetyBackupAbortsBeforeStop() throws Exception {
+        safetyFails = true;
+        String head = store.head();
+
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("Backup nije uspio"), job.log());
+        assertTrue(any(SAFETY));
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
+        assertFalse(any("rsync") || any("pg_restore") || any(".restore-running"), commands().toString());
+        assertEquals(head, remote().head(), "nema commita");
+    }
+
+    @Test
+    void changesToServiceRejectedWhileRestoreRuns() throws Exception {
+        java.util.concurrent.CountDownLatch stopped = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        edge.when(c -> c.equals(CMD + " stop"), () -> {
+            stopped.countDown();
+            try {
+                go.await(20, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        RestoreService s = service();
+        String id = s.start("alfa", TS, "files", "inplace", null, "alfa", "ana");
+        assertTrue(stopped.await(20, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            assertTrue(busy.reason("alfa").isPresent());
+            net.slavus.spaas.change.ChangeRequest req = new net.slavus.spaas.change.ChangeRequest("alfa",
+                    bytes(COMPOSE), spec(), null, "alfa: izmjena", true, store.head(), "ivo");
+            net.slavus.spaas.change.ServiceBusyException e = assertThrows(
+                    net.slavus.spaas.change.ServiceBusyException.class, () -> changes.save(req));
+            assertTrue(e.getMessage().contains("vraćanje"), e.getMessage());
+        } finally {
+            go.countDown();
+        }
+        assertTrue(jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, jobs.get(id).orElseThrow().status());
+        assertTrue(busy.reason("alfa").isEmpty());
+    }
+
+    @Test
+    void forgedSnapshotWithTraversalRefusedBeforeChanges() {
+        edge.seed(WORK + "/config/compose.yml", bytes(SNAP_COMPOSE.replace("./_data/web:", "./_data/../../etc:")));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("../../etc"), job.log());
+        assertEquals(-1, indexOf(c -> c.equals(SAFETY)));
+        assertFalse(any("rsync"));
+    }
+
+    @Test
+    void planWarnsAboutImagesLeftoverDatabasesAndProductionEnv() {
+        edge.seed("/backups/alfa/" + TS + "/config/compose.yml", bytes(SNAP_COMPOSE.replace("postgres:16",
+                "postgres:15")));
+        RestorePlan all = service().plan("alfa", TS, "all", "inplace", null);
+        assertTrue(all.warnings().stream().anyMatch(w -> w.contains("postgres:15") && w.contains("postgres:16")),
+                all.warnings().toString());
+        assertTrue(all.warnings().stream().anyMatch(w -> w.contains("nastale nakon snimke")), all.warnings().toString());
+
+        RestorePlan copy = service().plan("alfa", TS, "all", "copy", null);
+        assertTrue(copy.warnings().stream().anyMatch(w -> w.contains("produkcijskim .env")),
+                copy.warnings().toString());
+
+        RestorePlan files = service().plan("alfa", TS, "files", "inplace", null);
+        assertTrue(files.warnings().stream().noneMatch(w -> w.contains("postgres:15")), files.warnings().toString());
     }
 
     private Job.Snapshot restore(String scope, String target) {

@@ -109,6 +109,15 @@ public final class ComposeFile {
         return stringList(v);
     }
 
+    /** {@code command} kao riječi: popis ostaje popis, a tekst se dijeli po razmacima. */
+    public List<String> command(String c) {
+        Object v = service(c).get("command");
+        if (v instanceof String s) {
+            return s.isBlank() ? List.of() : List.of(s.strip().split("\\s+"));
+        }
+        return stringList(v);
+    }
+
     public List<String> envFiles(String c) {
         return stringList(service(c).get("env_file"));
     }

@@ -16,6 +16,14 @@ import net.slavus.spaas.deploy.ComposeCmd;
  */
 public final class BackupScript {
 
+    /**
+     * Oznaka {@code /backups/<svc>/.restore-running}: dok je vraćanje servisa u tijeku (između sigurnosne snimke i
+     * pokretanja), skripta odmah nakon flocka izlazi sa statusom {@code skipped}, bez snimke i lokalne retencije.
+     * Oznaka starija od {@value #RESTORE_MARKER_MAX_AGE_MINUTES} min (kontroler pao usred vraćanja) se zanemaruje.
+     */
+    public static final String RESTORE_MARKER = ".restore-running";
+    public static final int RESTORE_MARKER_MAX_AGE_MINUTES = 720;
+
     private BackupScript() {}
 
     public static String render(BackupPlan p, String basePath) {
@@ -125,6 +133,11 @@ public final class BackupScript {
                   write_last failed "backup već radi"
                   exit 1
                 fi
+                if [ -n "$(find "$SVC_DIR/%s" -maxdepth 0 -mmin -%d 2>/dev/null)" ]; then
+                  log "Backup servisa $SVC preskočen: vraćanje u tijeku"
+                  write_last skipped "preskočeno: vraćanje u tijeku"
+                  exit 0
+                fi
                 trap on_exit EXIT
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
@@ -134,7 +147,7 @@ public final class BackupScript {
                 mkdir "$SNAP/config" "$SNAP/db" "$SNAP/data"
                 log "Backup servisa $SVC na nodeu $NODE počinje (način $MODE, snimka $TS)"
                 case "$MODE" in
-                """);
+                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
         for (String mode : p.stepsByMode().keySet()) {
             sb.append("  ").append(mode).append(") ").append(function(mode)).append(" ;;\n");
         }

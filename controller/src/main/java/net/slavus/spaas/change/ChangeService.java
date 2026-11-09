@@ -55,12 +55,13 @@ public class ChangeService {
     private final ApplyState applyState;
     private final BackupSecrets backupSecrets;
     private final BackupInstaller backupInstaller;
+    private final ServiceBusy busy;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            BackupInstaller backupInstaller, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, ServiceBusy busy, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
@@ -72,6 +73,14 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
             BackupInstaller backupInstaller) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, backupInstaller, new ServiceBusy());
+    }
+
+    /** {@code busy}: zauzeti servisi (vraćanje backupa) čije se spremanje odbija. */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller, ServiceBusy busy) {
+        this.busy = busy;
         this.applyState = applyState;
         this.backupInstaller = backupInstaller;
         this.backupSecrets = new BackupSecrets(git, crypto);
@@ -84,7 +93,9 @@ public class ChangeService {
         this.caddy = caddy;
     }
 
+    /** @throws ServiceBusyException dok je servis zauzet (npr. vraćanje backupa), osim za posao koji ga je zauzeo */
     public ChangeResult save(ChangeRequest r) {
+        busy.checkFree(r.service());
         ChangeResult result = RepoLock.run(() -> doSave(r));
         if (result.applied() && backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;

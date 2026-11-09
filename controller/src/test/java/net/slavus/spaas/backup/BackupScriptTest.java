@@ -277,6 +277,32 @@ class BackupScriptTest {
     }
 
     @Test
+    void restoreMarkerSkipsBackupWithoutFailureOrPrune() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z", "20200103T000000Z")) {
+            Files.createDirectories(backups.resolve("web/" + ts));
+            Files.writeString(backups.resolve("web/" + ts + "/manifest.json"), "{}");
+        }
+        Path marker = backups.resolve("web/.restore-running");
+        Files.writeString(marker, "");
+
+        assertEquals(0, run(script, Map.of()));
+
+        assertEquals("skipped", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("vraćanje"), last().toString());
+        assertEquals(3, snapshots().size(), "nema nove snimke ni lokalne retencije");
+        assertFalse(Files.exists(log) && Files.readString(log).contains("compose"), "servis se ne dira");
+
+        // zastarjela oznaka (kontroler pao usred vraćanja) ne blokira backup zauvijek
+        Files.setLastModifiedTime(marker, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(java.time.Duration.ofHours(13))));
+        assertEquals(0, run(script, Map.of()));
+        assertEquals("ok", last().get("status").asText());
+        assertEquals(2, snapshots().size(), "retencija radi kad je oznaka zastarjela");
+    }
+
+    @Test
     void onlyPreviouslyRunningContainersAreRestarted() throws Exception {
         assumeTools();
         Path script = prepare(plan("app-stop", null, List.of(), List.of()));

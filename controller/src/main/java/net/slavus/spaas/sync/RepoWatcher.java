@@ -19,6 +19,7 @@ import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
@@ -52,31 +53,40 @@ public class RepoWatcher {
     private final ApplyState applyState;
     /** Null: bez instalacije backupa (testovi koji je ne trebaju). */
     private final BackupInstaller backupInstaller;
+    private final ServiceBusy busy;
     private volatile String lastError;
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
-            ApplyState applyState, BackupInstaller backupInstaller,
+            ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller,
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller, busy,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState) {
-        this(git, executors, deployer, caddy, crypto, identity, applyState, null, true);
+        this(git, executors, deployer, caddy, crypto, identity, applyState, null, new ServiceBusy(), true);
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller) {
-        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, true);
+        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, new ServiceBusy(), true);
+    }
+
+    /** {@code busy}: zauzeti servisi (vraćanje backupa) čija se primjena odgađa. */
+    public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
+            AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
+            ServiceBusy busy) {
+        this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, busy, true);
     }
 
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
-            boolean enabled) {
+            ServiceBusy busy, boolean enabled) {
+        this.busy = busy;
         this.applyState = applyState;
         this.backupInstaller = backupInstaller;
         this.git = git;
@@ -166,6 +176,11 @@ public class RepoWatcher {
             byte[] compose = state.compose(svc);
             if (spec == null || !spec.isManaged() || compose == null) {
                 applyState.removePending(svc); // obrisan, preuzet ili nepotpun servis, nema što primijeniti
+                continue;
+            }
+            if (busy.reason(svc).isPresent()) {
+                // npr. vraćanje backupa: primjena ostaje na čekanju i ponavlja se kad posao završi
+                LOG.infof("Primjena servisa %s odgođena: %s", svc, busy.reason(svc).orElse(""));
                 continue;
             }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak

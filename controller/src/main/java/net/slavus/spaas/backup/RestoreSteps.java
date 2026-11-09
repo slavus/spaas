@@ -184,7 +184,10 @@ public final class RestoreSteps {
      * {@code /data}, sqlite bez ispravne putanje.
      */
     public List<String> problems(List<String> targetContainers) {
-        List<String> out = new ArrayList<>();
+        List<String> out = new ArrayList<>(pathProblems());
+        if (!out.isEmpty()) {
+            return out;
+        }
         for (String k : liveDbContainers()) {
             if (!targetContainers.contains(k)) {
                 out.add("Kontejner " + k + " iz snimke ne postoji u compose.yml cilja, baza se ne može vratiti");
@@ -194,9 +197,14 @@ public final class RestoreSteps {
             return out;
         }
         strategies.forEach((k, s) -> {
-            if (s == Strategy.REDIS && files.contains("db/" + k + ".rdb")
-                    && BackupPlanner.hostDir(snapshotCompose, k, targetDir, "/data") == null) {
-                out.add("Redis " + k + " nema volumen pod ./_data montiran na /data, dump.rdb se ne može vratiti");
+            if (s == Strategy.REDIS && files.contains("db/" + k + ".rdb")) {
+                if (BackupPlanner.hostDir(snapshotCompose, k, targetDir, "/data") == null) {
+                    out.add("Redis " + k + " nema volumen pod ./_data montiran na /data, dump.rdb se ne može vratiti");
+                }
+                if (appendOnly(k)) {
+                    out.add("Redis " + k + " ima uključen appendonly: redis bi pri pokretanju učitao AOF i zanemario"
+                            + " vraćeni dump.rdb. Isključi appendonly ili vrati samo datoteke.");
+                }
             }
             if (s == Strategy.SQLITE) {
                 try {
@@ -217,6 +225,7 @@ public final class RestoreSteps {
         if (!restoreFiles) {
             return null;
         }
+        requireSafePaths();
         Map<String, List<String>> dirs = new LinkedHashMap<>(BackupPlanner.fileDirs(snapshotCompose, targetDir));
         if (isColdCopy() && restoreDb) {
             // scope=all iz full-stop snimke: cijeli _data, i direktoriji kontejnera bez strategije (npr. cache)
@@ -242,6 +251,7 @@ public final class RestoreSteps {
         if (!restoreDb) {
             return null;
         }
+        requireSafePaths();
         StringBuilder sb = new StringBuilder();
         strategies.forEach((k, s) -> {
             switch (s) {
@@ -283,6 +293,65 @@ public final class RestoreSteps {
         return sb.isEmpty() ? null : "set -euo pipefail\n" + sb;
     }
 
+    /**
+     * Putanje iz compose.yml snimke koje bi izašle iz {@code _data} cilja: volumen pod {@code ./_data/} sa segmentom
+     * {@code .}, {@code ..} ili praznim, i sqlite labela s takvim segmentom. Snimka je provjerena prema manifestu,
+     * ali compose u njoj nije prošao validaciju (mogla bi ga podmetnuti i krivotvorena snimka).
+     */
+    public List<String> pathProblems() {
+        List<String> out = new ArrayList<>();
+        for (String k : snapshotCompose.containers()) {
+            for (String v : snapshotCompose.volumes(k)) {
+                if (!v.startsWith("./_data/")) {
+                    continue;
+                }
+                int colon = v.indexOf(':');
+                String source = (colon < 0 ? v : v.substring(0, colon)).substring("./_data/".length())
+                        .replaceAll("/+$", "");
+                if (!safeSegments(source)) {
+                    out.add("Volumen " + v + " (kontejner " + k + ") izlazi iz _data, vraćanje odbijeno");
+                }
+            }
+            String sqlite = snapshotCompose.labels(k).get(Strategy.SQLITE_PATH_LABEL);
+            if (sqlite != null && !sqlite.isBlank() && !safeSegments(sqlite.replaceAll("^/+", ""))) {
+                out.add("Putanja sqlite baze " + sqlite + " (kontejner " + k + ") nije ispravna, vraćanje odbijeno");
+            }
+        }
+        return out;
+    }
+
+    private static boolean safeSegments(String path) {
+        if (path.isEmpty()) {
+            return false;
+        }
+        for (String seg : path.split("/", -1)) {
+            if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void requireSafePaths() {
+        List<String> p = pathProblems();
+        if (!p.isEmpty()) {
+            throw new IllegalArgumentException(String.join("; ", p));
+        }
+    }
+
+    /** {@code redis-server ... --appendonly yes} u {@code command} kontejnera. */
+    boolean appendOnly(String k) {
+        List<String> cmd = snapshotCompose.command(k);
+        for (int i = 0; i < cmd.size(); i++) {
+            String t = cmd.get(i).toLowerCase(java.util.Locale.ROOT);
+            if (t.equals("--appendonly=yes") || (t.equals("--appendonly") && i + 1 < cmd.size()
+                    && cmd.get(i + 1).equalsIgnoreCase("yes"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Kontejneri baza koji moraju raditi za vraćanje dumpa (postgres, mariadb), redom iz compose.yml snimke. */
     public List<String> liveDbContainers() {
         if (!restoreDb) {
@@ -315,6 +384,8 @@ public final class RestoreSteps {
                                 + " if [ -n \"$f\" ]; then pw=\"$(cat \"$f\")\"; fi;"
                                 + " bin=\"$(command -v mariadb || command -v mysql)\";"
                                 + " MYSQL_PWD=\"$pw\" exec \"$bin\" -uroot'\n");
+                // dump vraća i tablice korisnika; tek ponovno pokretanje učitava vraćena prava (i lozinke)
+                sb.append(cmd).append(" restart ").append(quote(k)).append('\n');
                 continue;
             }
             String globals = "db/" + k + "-globals.sql";
