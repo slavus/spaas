@@ -940,11 +940,14 @@ public class ConversionService {
         return value;
     }
 
-    /** Vrijednost iz .env (barem 6 znakova) doslovno u composeu znači tajnu u gitu: plan se odbija. */
+    /**
+     * Vrijednost tajne iz .env ({@link EnvFile#isSecretKey}, barem 6 znakova) doslovno u composeu znači tajnu u
+     * gitu: plan se odbija. Obične vrijednosti (npr. {@code POSTGRES_USER=postgres}) smiju se pojaviti.
+     */
     private static void refuseLiteralSecrets(EnvFile env, byte[]... composes) {
         List<Violation> found = new ArrayList<>();
         for (EnvEntry e : env.entries()) {
-            if (e.value().length() < 6) continue;
+            if (!EnvFile.isSecretKey(e.key()) || e.value().length() < 6) continue;
             for (byte[] compose : composes) {
                 if (new String(compose, StandardCharsets.UTF_8).contains(e.value())) {
                     found.add(new Violation("SECRET_IN_COMPOSE", null, "Vrijednost varijable " + e.key()

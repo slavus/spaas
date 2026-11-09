@@ -441,6 +441,18 @@ class ConversionServiceTest {
     }
 
     @Test
+    void nonSecretValueInComposeIsNotRefused() {
+        merged = MERGED.replace("      POSTGRES_PASSWORD: ${PG_PASS}\n",
+                "      POSTGRES_PASSWORD: ${PG_PASS}\n      POSTGRES_USER: postgres\n")
+                .replace("image: postgres:16.6", "image: postgres:16");
+
+        ConversionPlan p = plan();
+
+        assertEquals("postgres", value(p.env(), "POSTGRES_USER"));
+        assertTrue(str(p.newCompose()).contains("image: postgres:16"), str(p.newCompose()));
+    }
+
+    @Test
     void projectNamedLikeServiceIsRefused() throws Exception {
         ServiceSpec clash = new ServiceSpec("app", "edge", null, null, null, null, null, null,
                 new ServiceSpec.Adoption(ServiceSpec.Adoption.State.UNMANAGED, "/opt/app", "app",
