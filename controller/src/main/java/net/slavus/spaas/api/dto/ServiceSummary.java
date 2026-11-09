@@ -1,11 +1,16 @@
 package net.slavus.spaas.api.dto;
 
 import java.util.List;
+import net.slavus.spaas.deploy.ContainerStatusCache;
 
 /**
  * {@code state}: ok | drift | apply-failed. {@code attention}: upozorenja za GUI (backup nije uspio, kasni,
  * instalacija backupa nije uspjela). {@code exposed}: kontejner izložen preko Caddyja (null za interni servis);
- * {@code adoption}: managed | unmanaged | converting (topologija na Pregledu).
+ * {@code adoption}: managed | unmanaged | converting (topologija na Pregledu). {@code backupMode}: način backupa iz
+ * {@code app.yml} (null = zadani). {@code backupState}: ok | running | failed | none, {@code backupProgress}
+ * postotak dok backup traje (null kad nije poznat). {@code running}: kontejneri koji rade, iz predmemorije koja se
+ * osvježava u pozadini (null dok nije poznato).
  */
 public record ServiceSummary(String name, String node, String domain, String state, List<ContainerInfo> containers,
-        List<String> attention, String exposed, String adoption) {}
+        List<String> attention, String exposed, String adoption, String backupMode, String backupState,
+        Integer backupProgress, ContainerStatusCache.Running running) {}

@@ -52,12 +52,35 @@
 		"domena": "domena",
 		"kontejneri": "kontejneri",
 		"stanje": "stanje",
-		"bezDomene": "bez domene"
+		"bezDomene": "bez domene",
+		"backup": "backup",
+		"meta": "{s} servisa, {k} kontejnera",
+		"svi": "svi servisi",
+		"prikazano": "{n} od {ukupno}",
+		"trazi": "traži servis, image, domenu...",
+		"filterNode": "Filter po nodeu",
+		"filterStanje": "Filter po stanju",
+		"sviNodeovi": "node: svi",
+		"svaStanja": "stanje: sve",
+		"nemaRezultata": "Nijedan servis ne odgovara filteru.",
+		"ocisti": "Očisti filter",
+		"filter": {
+			"attention": "treba pažnju",
+			"internal": "interni",
+			"stopped": "zaustavljen",
+			"backupFailed": "backup nije uspio"
+		},
+		"kontejneriRade": "kontejnera radi"
 	},
 	"stanje": {
 		"ok": "u redu",
 		"drift": "drift",
-		"apply-failed": "primjena pala"
+		"apply-failed": "primjena pala",
+		"stopped": "zaustavljen",
+		"degraded": "ne rade svi",
+		"backup-failed": "backup nije uspio",
+		"backup-running": "backup u tijeku",
+		"backup-running-pct": "backup {n}%"
 	},
 	"servis": {
 		"mrvice": "servisi / {ime}",

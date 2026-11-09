@@ -32,6 +32,7 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.deploy.ContainerStatusCache;
 import net.slavus.spaas.deploy.ServiceActions;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
@@ -96,6 +97,9 @@ public class ServiceResource {
     ServiceActions actions;
 
     @Inject
+    ContainerStatusCache containerStatus;
+
+    @Inject
     Audit audit;
 
     @Inject
@@ -146,10 +150,14 @@ public class ServiceResource {
         state.services().forEach((name, spec) -> {
             String s = drifted.contains(name) ? "drift"
                     : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
+            BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
+                    : new BackupStatusService.BackupState("none", null);
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
                     spec.isManaged() ? backupStatus.attention(name) : List.of(),
                     spec.expose() == null ? null : spec.expose().container(),
-                    spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue()));
+                    spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
+                    spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
+                    containerStatus.running(name)));
         });
         return out;
     }

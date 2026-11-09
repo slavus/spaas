@@ -144,7 +144,12 @@ class ServiceResourceTest {
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.backup",
                         equalTo("postgres"))
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.detected",
-                        equalTo("postgres"));
+                        equalTo("postgres"))
+                // popis ne radi SSH: stanje kontejnera dolazi iz predmemorije (još nije osvježena), backup iz stanja
+                .body("find { it.name == 'rt-app' }.running", nullValue())
+                .body("find { it.name == 'rt-app' }.backupState", equalTo("none"))
+                .body("find { it.name == 'rt-app' }.backupProgress", nullValue())
+                .body("find { it.name == 'rt-app' }.backupMode", nullValue());
 
         api().get("/api/history?limit=5&service=rt-app").then().statusCode(200)
                 .body("[0].id", equalTo(commit))

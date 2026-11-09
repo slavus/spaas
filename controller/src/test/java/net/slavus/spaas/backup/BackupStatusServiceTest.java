@@ -356,6 +356,28 @@ class BackupStatusServiceTest {
     }
 
     @Test
+    void listStateIsNoneOkFailedAndRunningWhileManualBackupRuns() throws Exception {
+        assertEquals(new BackupStatusService.BackupState("none", null), status.state("alfa"));
+        String last = "/backups/alfa/last.json";
+        java.util.List<BackupStatusService.BackupState> seen = new java.util.ArrayList<>();
+        runBehavior = () -> {
+            seen.add(status.state("alfa"));
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,"
+                    + "\"sizeBytes\":5}"));
+            return new ExecResult(0, "gotovo", "");
+        };
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[" + snap("2026-11-10T11:59:00Z", 5, "c9") + "]", CRONTAB);
+
+        assertEquals("ok", finished(status.run("alfa", "ana")).status());
+
+        // dok skripta radi, napredak nije poznat (skripta ga ne zapisuje)
+        assertEquals(List.of(new BackupStatusService.BackupState("running", null)), seen);
+        assertEquals(new BackupStatusService.BackupState("ok", null), status.state("alfa"));
+        assertEquals(new BackupStatusService.BackupState("none", null), status.state("nema"));
+    }
+
+    @Test
     void manualRunFailsWhenLastJsonNotNewerOrFailed() throws Exception {
         String last = "/backups/alfa/last.json";
         edge.seed(last, bytes("{\"ts\":\"2026-11-10T03:03:00Z\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":1}"));

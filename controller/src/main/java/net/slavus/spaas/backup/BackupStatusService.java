@@ -93,6 +93,12 @@ public class BackupStatusService {
     /** Zadnji pokušaj backupa za GUI (status ok ili failed, greška samo kad nije uspio). */
     public record LastBackup(String status, String error, String ts) {}
 
+    /**
+     * Stanje backupa za popis servisa: {@code ok | running | failed | none}. {@code percent} je napredak dok backup
+     * traje, a null kad nije poznat (skripta na nodeu ne zapisuje napredak).
+     */
+    public record BackupState(String state, Integer percent) {}
+
     /** Sadržaj {@code last.json}. */
     record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
 
@@ -107,6 +113,8 @@ public class BackupStatusService {
     private final Map<String, LastRun> last = new ConcurrentHashMap<>();
     private final Map<String, Duration> intervals = new ConcurrentHashMap<>();
     private final Map<String, Instant> offsiteChecked = new ConcurrentHashMap<>();
+    /** servisi čiji ručni backup trenutno radi na nodeu */
+    private final java.util.Set<String> running = ConcurrentHashMap.newKeySet();
 
     @Inject
     public BackupStatusService(GitStore git, NodeExecutors executors, DataSource ds,
@@ -158,6 +166,18 @@ public class BackupStatusService {
     public LastBackup lastBackup(String svc) {
         LastRun l = last.get(svc);
         return l == null ? null : new LastBackup(l.status(), l.error(), l.ts());
+    }
+
+    /** Stanje za popis servisa: backup u tijeku, zadnji pokušaj (ok / failed) ili none dok ga nije bilo. */
+    public BackupState state(String svc) {
+        if (running.contains(svc)) {
+            return new BackupState("running", null);
+        }
+        LastRun l = last.get(svc);
+        if (l == null) {
+            return new BackupState("none", null);
+        }
+        return new BackupState(FAILED.equals(l.status()) ? "failed" : "ok", null);
     }
 
     /** Sažetak za svaki usklađeni servis. */
@@ -306,9 +326,11 @@ public class BackupStatusService {
     }
 
     private void runJob(Job job, String svc, String node) {
+        running.add(svc);
         try (NodeExecutor ex = executors.forNode(node)) {
             runScript(ex, job, svc, null);
         } finally {
+            running.remove(svc);
             try {
                 sync(svc);
             } catch (RuntimeException e) {

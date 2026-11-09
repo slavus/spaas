@@ -35,6 +35,13 @@ export interface ServiceSummary {
 	/** kontejner izložen preko Caddyja; null za interni servis */
 	exposed?: string | null;
 	adoption?: 'managed' | 'unmanaged' | 'converting';
+	/** način backupa iz app.yml; null = zadani */
+	backupMode?: string | null;
+	backupState?: 'ok' | 'running' | 'failed' | 'none';
+	/** postotak dok backup traje; null kad nije poznat */
+	backupProgress?: number | null;
+	/** kontejneri koji rade, iz pozadinske predmemorije (bez SSH-a u zahtjevu); null dok nije poznato */
+	running?: { up: number; total: number } | null;
 }
 
 /** Stanje kontejnera na nodeu (docker compose ps). */
