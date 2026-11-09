@@ -83,7 +83,7 @@
   - Na kontroleru se mijenjaju `app.yml` i `deploy.resources.limits` u `compose.yml`. Komentari i redoslijed se čuvaju (isti alat kao labele backupa u planu 3).
   - Primjena ide kroz `ChangeService.save`.
 - Validacija:
-  - domena ispod bazne domene ili vlastita
+  - domena ispod bazne domene ili vlastita (odluka korisnika: vlastite domene dopuštene; `DOMAIN_OUTSIDE_BASE` postaje upozorenje, a ne greška. GUI upozorava da DNS domene mora pokazivati na edge i da Caddy za nju izdaje certifikat preko HTTP-01/TLS-ALPN, ne preko wildcarda)
   - kontejner postoji
   - port 1–65535
   - limiti u rasponu
@@ -320,7 +320,89 @@
 - [ ] **Step 2–4:** RED, implementacija, GREEN.
 - [ ] **Step 5:** Commit: `feat(sync): webhook za push u repo`.
 
-### Task 11: E2E servisi u GUI-ju
+### Task 11: Vanjske rute i WireGuard peerovi izvan klastera
+
+Odluka korisnika: kroz Caddy treba moći propustiti promet i do servisa koji nisu pod upravljanjem spaasa (vanjski server, uređaj, stari VPS), po želji preko WireGuarda.
+
+**Files:**
+- Create:
+  - `controller/src/main/java/net/slavus/spaas/routes/{ExternalRoute,ExternalRouteService}.java`
+  - `wg/ExternalPeer.java`
+  - `api/RouteResource.java`
+  - `src/routes/routes/+page.svelte` (nav „Rute“)
+- Modify: `caddy/CaddyfileRenderer.java` (generirani dio), `wg/WireguardService.java` (peerovi izvan klastera na edgeu), `change/ChangeChecks.java` (domene)
+- Test: `ExternalRouteServiceTest`, `CaddyfileRendererTest`, `WireguardServiceTest` (proširenja), `src/lib/routes.test.ts`
+
+**Interfaces:**
+- **Vanjska ruta** se sprema u git kao `routes/<ime>.yml`:
+  `{name, domain, upstream: "http(s)://host:port", tlsSkipVerify: false, via: direct|wg, peer?: <ime vanjskog peera>, headers?: {...}, basicAuth?: false}`
+  - Caddy blok se generira u generirani dio Caddyfilea.
+  - Domena je upisana u `domain_owner` kao `route:<ime>`, pa sudar sa servisom ili ručnim blokom daje 422.
+- **Vanjski WireGuard peer** se sprema kao `wireguard/external/<ime>.yml`:
+  `{name, publicKey, ip (iz wgSubnet, WgAddressing.allocate), allowedIps: [<ip>/32 i po želji dodatne podmreže iza peera>], endpoint?, keepalive?}`
+  - Edge dobiva peer kroz `syncEdge` (isti `syncconf` bez pada tunela).
+  - GUI generira `wg0.conf` za vanjski uređaj s edgeom kao jedinim peerom i prikazuje ga jednom. Privatni ključ se generira u pregledniku (WebCrypto X25519) i nikad ne ide na kontroler; na kontroler ide samo javni ključ.
+  - Dodatne podmreže ne smiju se preklapati s `wgSubnet` ni s Docker mrežama na edgeu.
+- **Upstream preko WireGuarda** mora biti adresa unutar `allowedIps` peera.
+- **API:**
+  - `GET/PUT/DELETE /api/routes/{ime}`
+  - `GET/PUT/DELETE /api/wg/external/{ime}`
+  - provjera dosega: `POST /api/routes/{ime}/probe` radi `curl -sk -o /dev/null -w %{http_code}` s edgea
+- [ ] **Step 1: Testovi:**
+  - `externalRouteRendersCaddyBlock`
+  - `routeDomainCollidesWithServiceRejected`
+  - `wgUpstreamMustBeInsidePeerAllowedIps`
+  - `externalPeerAddedWithoutRestartingInterface`
+  - `peerSubnetOverlapRejected`
+  - `privateKeyNeverSentToController` (vitest)
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: vanjske rute i WireGuard peerovi izvan klastera`.
+
+### Task 12: Upravljanje postojećom Caddy konfiguracijom
+
+Odluka korisnika: Caddy koji već ima svoju konfiguraciju (preuzeti server; ručni dio Caddyfilea ispod `# --- ručno ---`) treba se moći uređivati i postupno preuzeti iz GUI-ja.
+
+**Files:**
+- Create:
+  - `controller/src/main/java/net/slavus/spaas/caddy/{CaddyfileBlocks,ManualCaddyService}.java`
+  - `src/routes/settings/caddy/+page.svelte`
+- Modify: `caddy/CaddyApplier.java` (provjera `caddy validate` prije primjene, već postoji; koristi se i ovdje), `adopt/ManualCaddyfile.java` (zajednički parser blokova)
+- Test: `CaddyfileBlocksTest`, `ManualCaddyServiceTest`, `src/lib/caddy.test.ts`
+
+**Interfaces:**
+- **Parser blokova ručnog dijela** prepoznaje:
+  - globalne opcije
+  - snippete `(ime)`
+  - site blokove s adresama
+  - `import`
+  - komentare
+
+  Rezultat je `List<Block(kind, addresses, text, startLine, endLine)>`. Tekst se nikad ne preformatira: uređuje se po bloku, a ostatak ostaje bajt-identičan.
+- **API:**
+  - `GET /api/caddy/manual` vraća `{blocks, text, generatedPreview}`
+  - `PUT /api/caddy/manual {text, expectedHead}`: cijeli ručni dio. Prije commita radi `caddy validate` na edgeu nad cijelim Caddyfileom (privremena datoteka u Caddy kontejneru). Neispravan → 422 s porukom Caddyja, ništa se ne commita.
+  - `PUT /api/caddy/manual/blocks/{index} {text}`
+- **Pretvaranje bloka:** `POST /api/caddy/manual/blocks/{index}/convert {to: route|service}`.
+  - Jednostavan `reverse_proxy` blok postaje vanjska ruta (Task 11) ili se veže na postojeći servis (njegova domena i `expose`).
+  - Blok se miče iz ručnog dijela u istom commitu.
+  - Složen blok (matcheri, više `handle`, `php_fastcgi`, …) se ne pretvara, nego se objasni zašto.
+- **GUI, Postavke → Caddy:**
+  - popis blokova s oznakom vrste
+  - editor po bloku i za cijeli ručni dio
+  - pregled generiranog dijela (samo za čitanje)
+  - gumb „pretvori u rutu“ ili „veži na servis“
+  - povijest promjena Caddyfilea (iz Povijesti, filtrirano)
+- **Datoteke koje Caddyfile uvozi** (`caddy/conf/*`, plan 2) mogu se uređivati na isti način, s istom provjerom.
+- [ ] **Step 1: Testovi:**
+  - `blocksParsedAndUneditedTextByteIdentical`
+  - `invalidManualPartRejectedWithCaddyMessage`
+  - `simpleReverseProxyConvertsToRoute`
+  - `complexBlockRefusesConversionWithReason`
+  - `convertMovesBlockInOneCommit`
+- [ ] **Step 2–4:** RED, implementacija, GREEN.
+- [ ] **Step 5:** Commit: `feat: upravljanje postojećom Caddy konfiguracijom`.
+
+### Task 13: E2E servisi u GUI-ju
 
 **Files:** `controller/src/test/java/net/slavus/spaas/e2e/ServiceLifecycleE2EIT.java`
 
@@ -330,6 +412,9 @@
   3. `.env` uvoz s duplikatom: pregled ga prikazuje
   4. brisanje uz namjerno srušen restic cilj: ništa nije obrisano; nakon popravka cilja brisanje uspije, `_data` je premješten, a završna snimka postoji
   5. webhook s ispravnim potpisom nakon ručnog pusha: servis primijenjen
+  6. vanjska ruta prema kontejneru izvan spaasa (običan `docker run` na drugoj mreži), pa preko vanjskog WG peera (drugi dind kontejner s `wg-quick` i konfiguracijom koju je generirao GUI tok); HTTPS kroz Caddy radi
+  7. ručni dio Caddyfilea: neispravna izmjena se odbija s porukom Caddyja; jednostavan `reverse_proxy` blok se pretvara u vanjsku rutu i i dalje radi
+  8. vlastita domena izvan bazne: prihvaćena uz upozorenje
 - [ ] **Step 2:** Pokreni `controller/mvnw -f controller/pom.xml verify -DskipITs=false -Dit.test=ServiceLifecycleE2EIT`. Očekivano: PASS.
 - [ ] **Step 3:** Commit: `test(e2e): životni ciklus servisa`.
 
