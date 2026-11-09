@@ -245,6 +245,9 @@ class ProvisionE2EIT {
             Job.Snapshot snap = job.snapshot();
             report(distro, "posao pripreme: " + snap.status() + " za " + minutes(started));
             snap.steps().forEach(s -> report(distro, "  " + s.status() + "  " + s.name() + ": " + s.detail()));
+            if (!Job.OK.equals(snap.status())) {
+                report(distro, "stanje noda nakon neuspjele pripreme:\n" + diagnostics(node));
+            }
             assertEquals(Job.OK, snap.status(), snap.log());
             assertTrue(snap.steps().stream().allMatch(s -> Job.OK.equals(s.status())), snap.steps().toString());
             assertFalse(snap.log().contains(password), "lozinka u logu posla");
@@ -462,6 +465,30 @@ class ProvisionE2EIT {
         Container.ExecResult r = c.execInContainer("sh", "-c", cmd);
         assertEquals(0, r.getExitCode(), cmd + ": " + r.getStdout() + r.getStderr());
         return r.getStdout();
+    }
+
+    /**
+     * Stanje Dockera i vatrozida na nodeu (za ispis kad priprema ne uspije): poruka koraka nosi samo zadnje retke
+     * skripte, a razlog zbog kojeg jedinica ne krene je u njezinom journalu.
+     */
+    private static String diagnostics(GenericContainer<?> node) {
+        StringBuilder sb = new StringBuilder();
+        for (String cmd : List.of("systemctl status docker containerd firewalld --no-pager -l",
+                "journalctl -u docker -n 80 --no-pager -o short-monotonic",
+                "journalctl -u firewalld -n 40 --no-pager -o short-monotonic",
+                "journalctl _PID=1 -n 60 --no-pager -o short-monotonic")) {
+            sb.append("$ ").append(cmd).append('\n');
+            try {
+                Container.ExecResult r = node.execInContainer("sh", "-c", cmd + " 2>&1");
+                sb.append(r.getStdout()).append(r.getStderr());
+            } catch (IOException | RuntimeException e) {
+                sb.append(e).append('\n');
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                sb.append(e).append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     private static String minutes(long startedNanos) {

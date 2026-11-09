@@ -121,10 +121,27 @@ firewall_family() {
       warn "firewalld je prvi put pokrenut, ali Docker nema live-restore; Docker se ne restarta (kontejneri bi stali), pa promet kontejnera može biti odbijen dok se Docker ručno ne restarta"
     else
       log "firewall: firewalld je prvi put pokrenut; Docker se restarta da dobije svoju zonu (kontejneri rade dalje)"
-      run systemctl restart docker
+      restart_docker_after_firewalld
     fi
   fi
   default_route_zone
+}
+
+# Docker 29+ i sam reagira na pokretanje firewalld-a: dodaje trajnu zonu docker i zatim radi reload. Ako ga restart
+# prekine između ta dva poziva, zona docker postoji samo u trajnoj konfiguraciji. Svaki novi dockerd tada pada
+# ("INVALID_ZONE: docker", sve dok firewalld ne napravi reload), a ni systemctl reset-failed ni ponovni restart sami ne
+# pomažu. Zato se nakon neuspjelog restarta radi reload firewalld-a i Docker se pokreće još jednom. Ako ni tada ne
+# krene, ispisuje se njegov journal i skripta staje.
+restart_docker_after_firewalld() {
+  if run systemctl restart docker; then return 0; fi
+  warn "Docker se nakon prvog pokretanja firewalld-a nije pokrenuo (npr. INVALID_ZONE: docker, zona docker samo u trajnoj konfiguraciji); firewalld radi reload i Docker se pokreće još jednom"
+  journalctl -u docker -n 20 --no-pager >&2 || true
+  run firewall-cmd --reload || true
+  run systemctl reset-failed docker || true
+  if run systemctl restart docker; then return 0; fi
+  journalctl -u docker -n 80 --no-pager >&2 || true
+  systemctl status docker --no-pager -l >&2 || true
+  die "Docker se ni nakon reloada firewalld-a i ponovnog pokušaja nije pokrenuo (journal Dockera je iznad)"
 }
 
 # Sučelje zadane rute mora biti u zoni spaas; sučelje izričito vezano uz drugu zonu (npr. connection.zone u

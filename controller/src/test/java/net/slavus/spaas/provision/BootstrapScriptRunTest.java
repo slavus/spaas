@@ -43,7 +43,8 @@ class BootstrapScriptRunTest {
     private static final List<String> TOOLS = List.of("rpm", "dnf", "dpkg-query", "dpkg", "apt-get", "curl",
             "systemctl", "sshd", "fail2ban-client", "nft", "firewall-cmd", "firewall-offline-cmd", "sysctl",
             "systemd-tmpfiles", "timedatectl", "getent", "usermod", "semanage", "restorecon", "getenforce",
-            "setenforce", "findmnt", "mount", "fish", "wg", "subscription-manager", "docker", "gpg", "ip");
+            "setenforce", "findmnt", "mount", "fish", "wg", "subscription-manager", "docker", "gpg", "ip",
+            "journalctl");
 
     private static final String SHIM = """
             #!/usr/bin/env bash
@@ -126,6 +127,13 @@ class BootstrapScriptRunTest {
                     if [ "$unit" = docker ] && [ -n "${FAKE_DOCKER_RESTART_FAIL:-}" ] && [ ! -f "$S/docker-restart-failed" ]; then
                       touch "$S/docker-restart-failed"; exit 1
                     fi
+                    # zona docker je samo u trajnoj konfiguraciji firewalld-a: dockerd ne krene (INVALID_ZONE) dok
+                    # firewalld ne napravi reload; FAKE_DOCKER_ZONE_STUCK: ne krene ni nakon reloada
+                    if [ "$unit" = docker ] && [ -n "${FAKE_DOCKER_ZONE_STUCK:-}" ]; then exit 1; fi
+                    if [ "$unit" = docker ] && [ -n "${FAKE_DOCKER_ZONE_PERMANENT_ONLY:-}" ] \\
+                        && [ -f "$S/active.firewalld" ] && [ ! -f "$S/firewalld-reloaded" ]; then
+                      exit 1
+                    fi
                     touch "$S/active.$unit"; if [ "$unit" = docker ]; then lr_from_file; fi ;;
                   reload|reload-or-restart)
                     touch "$S/active.$unit"
@@ -152,6 +160,7 @@ class BootstrapScriptRunTest {
                     echo "${FAKE_IFACE_ZONE:-$(sed -n 's/^DefaultZone=//p' "$R/etc/firewalld/firewalld.conf")}" ;;
                   *--set-default-zone=*)
                     printf 'DefaultZone=%s\\n' "${last#--set-default-zone=}" > "$R/etc/firewalld/firewalld.conf" ;;
+                  --reload) touch "$S/firewalld-reloaded" ;;
                   *"--zone=trusted --add-interface=wg0"*)
                     mkdir -p "$R/etc/firewalld/zones"
                     printf '<zone target="ACCEPT">\\n  <interface name="wg0"/>\\n</zone>\\n' > "$R/etc/firewalld/zones/trusted.xml" ;;
@@ -788,6 +797,38 @@ class BootstrapScriptRunTest {
         assertEquals(JSON.readTree("{\"live-restore\": true, \"log-driver\": \"json-file\"}"),
                 readJson("etc/docker/daemon.json"));
         assertEquals(2, callLines().stream().filter(l -> l.equals("systemctl restart docker")).count(), calls());
+    }
+
+    /**
+     * Docker 29 sam reagira na prvo pokretanje firewalld-a (trajna zona docker, pa reload). Restart iz skripte koji ga
+     * prekine između ta dva poziva ostavi zonu samo u trajnoj konfiguraciji, a svaki novi dockerd tada pada s
+     * INVALID_ZONE: docker dok firewalld ne napravi reload (ProvisionE2EIT na Rocky 9, Docker CE 29.9.3).
+     */
+    @Test
+    void firewalldFirstStartRecoversDockerWhenDockerZoneIsOnlyPermanent() throws Exception {
+        Path script = prepare(Family.RHEL);
+        assertEquals(0, run(script, Map.of("FAKE_DOCKER_ZONE_PERMANENT_ONLY", "1")), output());
+        List<String> c = callLines();
+        int start = c.indexOf("systemctl start firewalld");
+        assertTrue(start >= 0, calls());
+        List<String> after = c.subList(start, c.size());
+        int failed = after.indexOf("systemctl restart docker");
+        int reload = after.indexOf("firewall-cmd --reload");
+        int reset = after.indexOf("systemctl reset-failed docker");
+        int retry = after.lastIndexOf("systemctl restart docker");
+        assertTrue(failed >= 0 && failed < reload && reload < reset && reset < retry, calls());
+        assertTrue(Files.exists(state.resolve("active.docker")), "Docker radi nakon pripreme");
+        assertTrue(output().contains("INVALID_ZONE"), output());
+    }
+
+    @Test
+    void firewalldFirstStartDiesWithDockerJournalWhenDockerStaysDown() throws Exception {
+        Path script = prepare(Family.RHEL);
+        assertEquals(0, run(script, "--step", "docker"), output());
+        assertNotEquals(0, run(script, Map.of("FAKE_DOCKER_ZONE_STUCK", "1"), "--step", "firewall"));
+        assertEquals(2, callLines().stream().filter(l -> l.equals("systemctl restart docker")).count(), calls());
+        assertTrue(callLines().contains("journalctl -u docker -n 80 --no-pager"), calls());
+        assertTrue(output().contains("GREŠKA") && output().contains("Docker"), output());
     }
 
     @Test
