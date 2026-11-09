@@ -3,7 +3,10 @@ package net.slavus.spaas.backup;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Provjera sintakse generirane skripte s {@code bash -n} prije instalacije: hook iz {@code app.yml} s neispravnim
@@ -29,22 +32,29 @@ final class ScriptSyntax {
             throw new IllegalArgumentException("bash -n se ne može pokrenuti u kontroleru: " + e.getMessage(), e);
         }
         try {
+            // ispis se čita u zasebnoj niti, pa waitFor s rokom vrijedi i kad bash zapne
+            CompletableFuture<String> out = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+                } catch (IOException e) {
+                    return e.getMessage();
+                }
+            });
             try (OutputStream in = p.getOutputStream()) {
                 in.write(script.getBytes(StandardCharsets.UTF_8));
             } catch (IOException e) {
                 // bash je izašao prije kraja ulaza; izlazni kod i ispis kažu zašto
             }
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
             if (!p.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 p.destroyForcibly();
                 throw new IllegalArgumentException("bash -n nije završio u " + TIMEOUT_SECONDS + " s");
             }
             if (p.exitValue() != 0) {
                 throw new IllegalArgumentException("skripta ne prolazi bash -n (provjeri navodnike u hookovima): "
-                        + out);
+                        + out.get(TIMEOUT_SECONDS, TimeUnit.SECONDS));
             }
-        } catch (IOException e) {
-            throw new IllegalArgumentException("bash -n: " + e.getMessage(), e);
+        } catch (ExecutionException | TimeoutException e) {
+            throw new IllegalArgumentException("bash -n: ispis nije dostupan", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             p.destroyForcibly();

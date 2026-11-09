@@ -46,7 +46,7 @@ class NodeImageIT {
 
     @Test
     void tagJeIsprAvan() throws Exception {
-        assertEquals("spaas/node:0.3.1", SpaasImages.NODE);
+        assertEquals("spaas/node:0.3.2", SpaasImages.NODE);
         assertEquals(0, docker(30, "image", "inspect", SpaasImages.NODE).code);
     }
 

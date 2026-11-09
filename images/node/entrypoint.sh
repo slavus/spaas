@@ -21,7 +21,7 @@ log() {
 # kontejneri pokreću (najbolje što se može: neuspjeh se samo bilježi, a popis ostaje za sljedeći backup servisa).
 # Servis s oznakom vraćanja u tijeku se ne dira: njegove kontejnere je zaustavilo vraćanje.
 recover_stopped() {
-  local f dir svc name id ok
+  local f dir svc name id ids ok
   for f in "$BACKUPS"/*/.stopped; do
     [ -f "$f" ] || continue
     dir="${f%/.stopped}"
@@ -33,8 +33,18 @@ recover_stopped() {
     ok=1
     while IFS= read -r name; do
       [ -n "$name" ] || continue
-      for id in $(docker ps -aq --filter "label=com.docker.compose.project=$svc" \
-          --filter "label=com.docker.compose.service=$name" || true); do
+      if ! ids="$(docker ps -aq --filter "label=com.docker.compose.project=$svc" \
+          --filter "label=com.docker.compose.service=$name")"; then
+        log "$svc: popis kontejnera za $name nije dostupan" | tee -a "$dir/backup.log"
+        ok=0
+        continue
+      fi
+      if [ -z "$ids" ]; then
+        # kao skripta backupa: servis bez kontejnera (uklonjen iz composea) se izbacuje iz popisa
+        log "$svc: $name više nema kontejner, izbacujem ga iz popisa zaustavljenih" | tee -a "$dir/backup.log"
+        continue
+      fi
+      for id in $ids; do
         if docker start "$id" >/dev/null; then
           log "$svc: pokrenut $name ($id) koji je zaustavio prekinuti backup" | tee -a "$dir/backup.log"
         else

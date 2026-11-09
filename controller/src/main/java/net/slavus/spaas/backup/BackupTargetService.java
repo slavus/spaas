@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
@@ -34,8 +33,6 @@ public class BackupTargetService {
 
     static final String AUDIT_TARGET = "backup cilj promijenjen";
     static final String AUDIT_CREDENTIALS = "backup vjerodajnice promijenjene";
-    /** {@code host:port} na početku (pa {@code /} ili kraj): {@code @} je tada u putanji, a ne iza korisnika. */
-    private static final Pattern HOST_PORT = Pattern.compile("^[^:/@]+:[0-9]+(?:/|$)");
 
     private final GitStore git;
     private final Audit audit;
@@ -138,7 +135,8 @@ public class BackupTargetService {
         }
         if (credentialsInUrl(url)) {
             throw violation("BACKUP_TARGET_CREDENTIALS_IN_URL",
-                    "Adresa cilja ne smije sadržavati lozinku (korisnik:lozinka@). Vjerodajnice se spremaju zasebno.");
+                    "Adresa cilja ne smije sadržavati lozinku (korisnik:lozinka@). Vjerodajnice se spremaju zasebno."
+                            + " Znak @ u putanji iza host:port piše se kao %40.");
         }
         ServiceSpec.Keep k = t.defaults();
         if (k != null && (k.local() < 1 || k.daily() < 0 || k.weekly() < 0 || k.monthly() < 0)) {
@@ -151,7 +149,11 @@ public class BackupTargetService {
      * Lozinka u adresi cilja ({@code korisnik:lozinka@}): iza prefiksa tipa ({@code rest:}, {@code s3:}) je URL sa
      * shemom ili, za s3, samo {@code host/bucket}. Najprije {@link URI} (userinfo s {@code :}); ako lozinka sadrži
      * {@code /} ili {@code @}, URI je ne vidi kao userinfo, pa se uzima sve do zadnjeg {@code @} u dijelu iza
-     * {@code //}: s {@code :} je to vjerodajnica, osim kad počinje s {@code host:port/} ({@code @} u putanji).
+     * {@code //}: ako sadrži {@code :}, to je vjerodajnica.
+     *
+     * <p>Odluka: {@code korisnik:2024/x@host} i {@code host:8000/put@x} se ne mogu razlikovati, pa se odbija i
+     * {@code @} u putanji iza {@code host:port}; u putanji ga treba pisati kao {@code %40}. Bez porta
+     * ({@code host/put@x}) je {@code @} u putanji dopušten.
      */
     static boolean credentialsInUrl(String url) {
         String type = BackupTarget.typeOf(url);
@@ -172,8 +174,7 @@ public class BackupTargetService {
         if (at < 0) {
             return false;
         }
-        String userInfo = afterScheme.substring(0, at);
-        return userInfo.contains(":") && !HOST_PORT.matcher(userInfo).find();
+        return afterScheme.substring(0, at).contains(":");
     }
 
     private static ValidationException violation(String code, String message) {

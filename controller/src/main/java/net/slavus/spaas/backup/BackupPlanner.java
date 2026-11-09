@@ -284,7 +284,13 @@ public final class BackupPlanner {
     /** Odredište {@code rel} u {@code $SNAP/data/} ({@code ""} je cijeli {@code data/}) i rsync isključenja. */
     private record Copy(String rel, List<String> excludes) {}
 
-    /** {@code snap_rsync} iz skripte ({@link BackupScript}): rsync s tvrdim poveznicama na prethodnu snimku. */
+    /**
+     * {@code snap_rsync} iz skripte ({@link BackupScript}): rsync s tvrdim poveznicama na prethodnu snimku.
+     *
+     * <p>Poznato ograničenje: tvrdo povezana datoteka dijeli inode sa starijim snimkama. Ako se izvoru između vruće
+     * predkopije i prolaza nakon zaustavljanja promijene samo atributi (chmod/chown, isti sadržaj i mtime), drugi prolaz
+     * ih primijeni na dijeljeni inode, pa se promijene i u starijim snimkama. Sadržaj i sha256 iz manifesta time nisu pogođeni; vraćanje starije snimke tada vraća nova prava.
+     */
     private static String snapRsync(String src, Copy c) {
         StringBuilder sb = new StringBuilder("snap_rsync ").append(quote(src)).append(' ')
                 .append(c.rel().isEmpty() ? "''" : quote(c.rel()));
@@ -301,8 +307,12 @@ public final class BackupPlanner {
      */
     private static String presyncShell(Map<String, Copy> copies) {
         StringBuilder sb = new StringBuilder("PRESYNC_START=\"$(date +%s)\"\n");
+        // rsync 24: datoteke nestale tijekom prijenosa (pg_wal, privremene datoteke žive baze); u vrućem prolazu je
+        // to očekivano, a prolaz nakon zaustavljanja ionako kopira stanje mirnog servisa i ostaje strog
         copies.forEach((src, c) -> sb.append("if [ -d ").append(quote(src)).append(" ]; then\n  ")
-                .append(snapRsync(src, c)).append("\nfi\n"));
+                .append(snapRsync(src, c)).append(" || {\n    rc=$?\n    [ \"$rc\" -eq 24 ]\n")
+                .append("    log ").append(quote("Vruća predkopija: neke datoteke su nestale tijekom kopiranja"))
+                .append("\n  }\nfi\n"));
         sb.append("find \"$SNAP\"/data -type f -newermt \"@$(( PRESYNC_START - 2 ))\" -delete");
         return sb.toString();
     }

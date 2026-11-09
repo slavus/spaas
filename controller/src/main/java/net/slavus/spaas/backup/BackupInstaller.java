@@ -290,8 +290,9 @@ public class BackupInstaller {
     /**
      * (Ponovni) deploy {@code spaas-node} samo kad ne radi ili su se compose/.env promijenili.
      *
-     * <p>Kontejner koji radi ne obnavlja se dok neki backup drži svoj flock ({@code /backups/<svc>/.lock}): obnova
-     * bi ubila backup, možda dok su kontejneri servisa zaustavljeni. Tada instalacija noda završava greškom noda, a
+     * <p>Kontejner koji radi ne obnavlja se dok neki backup drži svoj flock ({@code /backups/<svc>/.lock}) ili postoji
+     * svježa oznaka vraćanja ({@link #busyCheck}): obnova bi ubila backup, možda dok su kontejneri servisa
+     * zaustavljeni, odnosno korake vraćanja koji se izvode u {@code spaas-node}. Tada instalacija noda završava greškom noda, a
      * obnovu ponavlja sljedeća instalacija na tom nodeu (spremanje servisa, watcher, ponovna instalacija noda).
      * Backup koji počne između provjere i obnove i dalje može biti prekinut; njegove zaustavljene kontejnere pokreće
      * {@code entrypoint.sh} novog kontejnera ({@link BackupScript#STOPPED_FILE}).
@@ -316,6 +317,20 @@ public class BackupInstaller {
         must(ex, "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT + " up -d");
     }
 
+    /**
+     * Bash provjera nad {@code backups}: servisi čiji backup drži flock i servisi sa svježom oznakom vraćanja
+     * ({@link BackupScript#RESTORE_MARKER}, vraćanje ili provjera vraćanja u tijeku, koji rade kroz
+     * {@code docker exec spaas-node}). Ispisuje ih i izlazi s {@link #BACKUP_RUNNING_EXIT}.
+     */
+    static String busyCheck(String backups) {
+        return "busy=''; for f in " + quote(backups) + "/*/.lock; do [ -e \"$f\" ] || continue; "
+                + "if ! flock -n \"$f\" true; then d=\"${f%/.lock}\"; busy=\"$busy ${d##*/}\"; fi; done; "
+                + "for f in " + quote(backups) + "/*/" + BackupScript.RESTORE_MARKER + "; do "
+                + "if [ -n \"$(find \"$f\" -maxdepth 0 -mmin -" + BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES
+                + " 2>/dev/null)\" ]; then d=\"${f%/*}\"; busy=\"$busy ${d##*/}\"; fi; done; "
+                + "if [ -n \"$busy\" ]; then echo $busy; exit " + BACKUP_RUNNING_EXIT + "; fi";
+    }
+
     /** Izlaz provjere flockova kad backup radi; ostali neuspjesi provjere ne sprječavaju obnovu. */
     private static final int BACKUP_RUNNING_EXIT = 3;
 
@@ -324,12 +339,9 @@ public class BackupInstaller {
      * backup tog servisa radi. Ako se provjera ne može izvesti (npr. kontejner se upravo ruši), obnova se ne blokira.
      */
     private static void requireNoBackupRunning(NodeExecutor ex) {
-        String check = "busy=''; for f in " + BACKUPS + "/*/.lock; do [ -e \"$f\" ] || continue; "
-                + "if ! flock -n \"$f\" true; then d=\"${f%/.lock}\"; busy=\"$busy ${d##*/}\"; fi; done; "
-                + "if [ -n \"$busy\" ]; then echo $busy; exit " + BACKUP_RUNNING_EXIT + "; fi";
-        ExecResult r = ex.exec("docker exec " + NODE_PROJECT + " bash -c " + quote(check), TIMEOUT);
+        ExecResult r = ex.exec("docker exec " + NODE_PROJECT + " bash -c " + quote(busyCheck(BACKUPS)), TIMEOUT);
         if (r.exitCode() == BACKUP_RUNNING_EXIT) {
-            throw new IllegalStateException("spaas-node se ne obnavlja dok radi backup servisa: "
+            throw new IllegalStateException("spaas-node se ne obnavlja dok radi backup ili vraćanje servisa: "
                     + r.stdout().strip() + "; obnova se ponavlja pri sljedećoj instalaciji backupa na nodeu");
         }
         if (!r.ok()) {

@@ -32,6 +32,7 @@ class NodeEntrypointTest {
                 echo cid-app ;;
               "ps -aq --filter label=com.docker.compose.project=web --filter label=com.docker.compose.service=worker")
                 printf 'cid-w1\\ncid-w2\\n' ;;
+              *"service=broken") echo "Cannot connect to the Docker daemon" >&2; exit 1 ;;
               "ps -aq "*) ;;
               "start cid-w2") exit 1 ;;
             esac
@@ -88,6 +89,28 @@ class NodeEntrypointTest {
         assertFalse(calls.contains("project=crm"), calls);
         assertTrue(Files.exists(backups.resolve("crm/.stopped")));
         assertTrue(calls.indexOf("supercronic -inotify") > calls.indexOf("start cid-app"), calls);
+    }
+
+    /**
+     * Ime bez kontejnera (servis uklonjen) se bilježi i izbacuje, kao u skripti backupa; neuspio {@code docker ps}
+     * nije uspjeh: popis ostaje.
+     */
+    @Test
+    void nameWithoutContainerIsDroppedButDockerPsFailureKeepsList() throws Exception {
+        backups = Files.createDirectories(tmp.resolve("backups"));
+        log = tmp.resolve("shim.log");
+        Files.createDirectories(backups.resolve("web"));
+        Files.writeString(backups.resolve("web/.stopped"), "gone\napp\n");
+
+        assertEquals(0, runEntrypoint());
+        assertTrue(Files.readString(log).contains("docker start cid-app\n"));
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        assertTrue(Files.readString(backups.resolve("web/backup.log")).contains("gone"), "izbačeno ime je u logu");
+
+        Files.writeString(backups.resolve("web/.stopped"), "broken\napp\n");
+        assertEquals(0, runEntrypoint());
+        assertEquals("broken\napp\n", Files.readString(backups.resolve("web/.stopped")),
+                "docker ps nije uspio: popis ostaje");
     }
 
     @Test

@@ -9,7 +9,7 @@ Sadrži `docker compose`, `restic`, `rsync`, `sqlite3`, `zstd`, `jq`, `bash`, GN
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.3.1 images/node
+docker build -t spaas/node:0.3.2 images/node
 ```
 
 Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag

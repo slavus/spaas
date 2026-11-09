@@ -24,7 +24,12 @@ class BackupTargetServiceTest {
                 "s3:https://AKIA:secret@host/bucket",
                 "s3:https://AKIA:se/cr+et@host/bucket",
                 "s3:https://AKIA:se@cr/et@host/bucket",
-                "s3:AKIA:secret@s3.amazonaws.com/bucket")) {
+                "s3:AKIA:secret@s3.amazonaws.com/bucket",
+                // lozinka sa '/' iza koje su znamenke izgleda kao host:port, ipak je lozinka
+                "rest:https://admin:2024/x@host/",
+                "rest:https://admin:2024@host/",
+                // odluka: '@' u putanji iza host:port se ne razlikuje od lozinke; u putanji treba pisati %40
+                "rest:https://backup.example.hr:8000/path@x")) {
             assertTrue(BackupTargetService.credentialsInUrl(url), url);
             ValidationException e = assertThrows(ValidationException.class,
                     () -> BackupTargetService.validate(new BackupTarget(null, url, null, false)), url);
@@ -39,7 +44,9 @@ class BackupTargetServiceTest {
                 "rest:https://backup.example.hr:8000/",
                 "rest:https://user@backup.example.hr/",
                 "rest:http://10.0.0.5:8000/repo",
-                "rest:https://backup.example.hr:8000/path@x",
+                "rest:https://backup.example.hr/path@x",
+                "rest:https://backup.example.hr:8000/path%40x",
+                "rest:https://user@backup.example.hr:8000/",
                 "s3:https://fsn1.your-objectstorage.com/bucket",
                 "s3:https://s3.example.hr:9000/bucket/pod/put",
                 "s3:s3.amazonaws.com/bucket")) {

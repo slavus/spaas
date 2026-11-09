@@ -198,8 +198,23 @@ public final class BackupScript {
                 fi
                 """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
         // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
+        // Ime koje više nije servis s kontejnerom (uklonjen iz composea) bi inače zauvijek rušilo pokretanje, pa se
+        // izbacuje; ako compose ne odgovara, popis ostaje cijel (pokretanje tada padne i popis ostaje).
         sb.append("if [ -f \"$STOPPED_FILE\" ]; then\n")
                 .append("  mapfile -t LEFTOVER < \"$STOPPED_FILE\"\n")
+                .append("  if [ \"${#LEFTOVER[@]}\" -gt 0 ] \\\n")
+                .append("      && known_svcs=\"$(").append(cmd).append(" config --services)\" \\\n")
+                .append("      && known_ctrs=\"$(").append(cmd).append(" ps -a --services)\"; then\n")
+                .append("    kept=()\n")
+                .append("    for c in \"${LEFTOVER[@]}\"; do\n")
+                .append("      if grep -qxF -- \"$c\" <<<\"$known_svcs\" && grep -qxF -- \"$c\" <<<\"$known_ctrs\"; then\n")
+                .append("        kept+=(\"$c\")\n")
+                .append("      elif [ -n \"$c\" ]; then\n")
+                .append("        log \"Zaostali popis zaustavljenih: $c više nije servis s kontejnerom, izbacujem\"\n")
+                .append("      fi\n")
+                .append("    done\n")
+                .append("    LEFTOVER=(\"${kept[@]}\")\n")
+                .append("  fi\n")
                 .append("  if [ \"${#LEFTOVER[@]}\" -gt 0 ]; then\n")
                 .append("    log \"Prekinuti backup ostavio je zaustavljene kontejnere, pokrećem ih: ${LEFTOVER[*]}\"\n")
                 .append("    if ! ").append(cmd).append(" start \"${LEFTOVER[@]}\"; then\n")

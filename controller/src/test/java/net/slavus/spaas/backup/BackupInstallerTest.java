@@ -328,6 +328,43 @@ class BackupInstallerTest {
         assertFalse(installer.errors().containsKey("node:edge"), installer.errors().toString());
     }
 
+    /**
+     * Provjera prije obnove spaas-node s pravim bashom i flockom: zauzet lock (backup radi) i svježa oznaka vraćanja
+     * (vraćanje ili provjera vraćanja u tijeku) blokiraju obnovu; zastarjela oznaka i slobodan lock ne.
+     */
+    @Test
+    void busyCheckSeesHeldLocksAndFreshRestoreMarkers() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(new ProcessBuilder("flock", "--version").start().waitFor() == 0);
+        Path backups = Files.createDirectories(tmp.resolve("backups"));
+        for (String svc : List.of("web", "crm", "idle", "old")) {
+            Files.createDirectories(backups.resolve(svc));
+            Files.writeString(backups.resolve(svc + "/.lock"), "");
+        }
+        Files.writeString(backups.resolve("crm/.restore-running"), "");
+        Path stale = backups.resolve("old/.restore-running");
+        Files.writeString(stale, "");
+        Files.setLastModifiedTime(stale, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(Duration.ofHours(13))));
+        // -o: lock drži samo flock, ne i sleep, pa destroy() oslobađa lock
+        Process holder = new ProcessBuilder("flock", "-o", backups.resolve("web/.lock").toString(), "sleep", "30")
+                .start();
+        try {
+            Thread.sleep(300);
+            Process p = new ProcessBuilder("bash", "-c", BackupInstaller.busyCheck(backups.toString()))
+                    .redirectErrorStream(true).start();
+            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
+            assertEquals(3, p.waitFor(), out);
+            assertTrue(out.contains("web") && out.contains("crm"), out);
+            assertFalse(out.contains("idle") || out.contains("old"), out);
+        } finally {
+            holder.destroy();
+        }
+        holder.waitFor();
+        Files.delete(backups.resolve("crm/.restore-running"));
+        Process p = new ProcessBuilder("bash", "-c", BackupInstaller.busyCheck(backups.toString())).start();
+        assertEquals(0, p.waitFor());
+    }
+
     @Test
     void deploysSpaasNodeWhenMissing() throws Exception {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object: spaas-node"));
@@ -589,7 +626,7 @@ class BackupInstallerTest {
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "entrypoint.sh")),
                 lastWrite("/etc/spaas/node/image/entrypoint.sh").orElseThrow().content());
         List<String> cmds = edge.commands();
-        int build = cmds.indexOf("docker build -t spaas/node:0.3.1 /etc/spaas/node/image");
+        int build = cmds.indexOf("docker build -t spaas/node:0.3.2 /etc/spaas/node/image");
         int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d");
         assertTrue(build >= 0 && up > build, cmds.toString());
 

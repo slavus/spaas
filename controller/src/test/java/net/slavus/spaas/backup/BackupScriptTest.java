@@ -55,6 +55,8 @@ class BackupScriptTest {
               *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
               *"pg_dumpall"*) echo GLOBALS ;;
               *"ps --services --status running"*) printf '%b' "${RUNNING:-db\\napp\\nworker\\n}" ;;
+              *"config --services"*) printf '%b' "${SERVICES:-db\\napp\\nworker\\n}" ;;
+              *"ps -a --services"*) printf '%b' "${CONTAINERS:-db\\napp\\nworker\\n}" ;;
               *" ps -q "*) echo cid123 ;;
               *"redis-cli BGSAVE"*) echo "${REDIS_BGSAVE-Background saving started}" ;;
               *"redis-cli LASTSAVE"*)
@@ -76,6 +78,13 @@ class BackupScriptTest {
     private static final String RSYNC_SHIM = """
             #!/usr/bin/env bash
             echo "rsync $*" >> "$SHIM_LOG"
+            n=$(( $(cat "$SHIM_LOG.rsync" 2>/dev/null || echo 0) + 1 ))
+            echo "$n" > "$SHIM_LOG.rsync"
+            # $RSYNC_24_ON=<n>: n-ti poziv kopira pa izlazi s 24 (datoteke nestale tijekom prijenosa)
+            if [ "${RSYNC_24_ON:-}" = "$n" ]; then
+              PATH="${PATH#*:}" rsync "$@"
+              exit 24
+            fi
             PATH="${PATH#*:}" exec rsync "$@"
             """;
 
@@ -473,6 +482,54 @@ class BackupScriptTest {
         assertEquals("ok", last.get("status").asText());
         assertEquals("[\"app\",\"worker\"]", last.get("recovered").toString(), last.toString());
         assertTrue(Files.readString(tmp.resolve("out.log")).contains("app worker"), "zapis u logu backupa");
+    }
+
+    /**
+     * Zaostali popis s imenom koje više nije servis s kontejnerom (servis uklonjen iz composea) ne blokira backupe:
+     * ime se bilježi i izbacuje, ostali se pokreću. Ako compose ne odgovara, popis se ne filtrira.
+     */
+    @Test
+    void staleNamesInLeftoverStoppedAreDropped() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        Files.createDirectories(backups.resolve("web"));
+        Files.writeString(backups.resolve("web/.stopped"), "app\ngone\nworker\n");
+        assertEquals(0, run(script, Map.of("SERVICES", "db\\napp\\nworker\\n", "CONTAINERS", "db\\napp\\n")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web start app\n"), calls);
+        assertFalse(calls.contains("gone") || calls.contains("start app worker"), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        assertEquals("[\"app\"]", last().get("recovered").toString(), last().toString());
+        String out = Files.readString(tmp.resolve("out.log"));
+        assertTrue(out.contains("gone") && out.contains("worker"), out);
+
+        // compose config ne odgovara: ništa se ne izbacuje, pokreće se cijeli popis
+        Files.writeString(backups.resolve("web/.stopped"), "app\ngone\n");
+        Files.delete(log);
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of("FAIL_ON", "config --services")));
+        assertTrue(Files.readString(log).contains("--project-name web start app gone\n"), Files.readString(log));
+        assertEquals("[\"app\",\"gone\"]", last().get("recovered").toString(), last().toString());
+    }
+
+    /**
+     * Vruća predkopija tolerira rsync izlaz 24 (datoteke nestale tijekom prijenosa: pg_wal, privremene datoteke žive
+     * baze); prolaz nakon zaustavljanja ostaje strog.
+     */
+    @Test
+    void hotPresyncToleratesVanishedFilesColdPassDoesNot() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("full-stop", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("RSYNC_24_ON", "1")));
+        assertEquals("ok", last().get("status").asText());
+        assertTrue(Files.readString(tmp.resolve("out.log")).contains("nestale"), Files.readString(tmp.resolve("out.log")));
+
+        Files.delete(log);
+        Files.delete(tmp.resolve("shim.log.rsync"));
+        Thread.sleep(1100);
+        assertTrue(run(script, Map.of("RSYNC_24_ON", "2")) != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(Files.readString(log).contains("start db app worker"), "servis se ipak pokreće");
     }
 
     /** Ako se kontejneri iz {@code .stopped} ne mogu pokrenuti, popis ostaje, a backup ne počinje. */
