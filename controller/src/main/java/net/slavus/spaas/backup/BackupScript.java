@@ -17,7 +17,8 @@ import net.slavus.spaas.deploy.ComposeCmd;
  * {@code SPAAS_KEEP_UNTIL} (YYYYMMDD) označava završnu snimku ({@link #KEEP_UNTIL_FILE});
  * {@code SPAAS_REASON} (schedule|manual|final|safety|verify, zadano schedule) je povod snimke u manifestu;
  * {@code progress.json} ({@code ts}, {@code phase}, neobavezno {@code percent}) postoji dok backup traje
- * ({@code SPAAS_PROGRESS_EVERY} sekundi je razmak osvježavanja postotka, zadano 5);
+ * (postotak dolazi iz rsyncova {@code --info=progress2}, bez {@code du}; {@code SPAAS_PROGRESS_EVERY} sekundi je
+ * najmanji razmak zapisa postotka, zadano 30, manje samo u testovima);
  * {@code SPAAS_BACKUPS} i {@code SPAAS_ETC} (zadano {@code /backups} i {@code /etc/spaas}) postoje zbog testova.
  */
 public final class BackupScript {
@@ -70,11 +71,10 @@ public final class BackupScript {
                         MODE="${SPAAS_MODE:-$PLANNED_MODE}"
                         KEEP_UNTIL="${SPAAS_KEEP_UNTIL:-}"
                         REASON="${SPAAS_REASON:-schedule}"
-                        PROGRESS_EVERY="${SPAAS_PROGRESS_EVERY:-5}"
+                        PROGRESS_EVERY="${SPAAS_PROGRESS_EVERY:-30}"
                         SVC_DIR="$BACKUPS/$SVC"
                         PROGRESS_FILE="$SVC_DIR/progress.json"
                         HEARTBEAT_PID=""
-                        WATCH_PID=""
                         """)
                 .append("STOPPED_FILE=\"$SVC_DIR/").append(STOPPED_FILE).append("\"\n")
                 .append("""
@@ -134,15 +134,11 @@ public final class BackupScript {
                         }
 
                         stop_watchers() {
-                          local p
-                          for p in "$HEARTBEAT_PID" "$WATCH_PID"; do
-                            if [ -n "$p" ]; then
-                              kill "$p" 2>/dev/null || true
-                              wait "$p" 2>/dev/null || true
-                            fi
-                          done
+                          if [ -n "$HEARTBEAT_PID" ]; then
+                            kill "$HEARTBEAT_PID" 2>/dev/null || true
+                            wait "$HEARTBEAT_PID" 2>/dev/null || true
+                          fi
                           HEARTBEAT_PID=""
-                          WATCH_PID=""
                         }
 
                         # Popis kontejnera koje backup zaustavlja, atomski i prije zaustavljanja: ako backup prekine
@@ -160,33 +156,43 @@ public final class BackupScript {
                         # rsync izmijenjenu datoteku piše kao novu i preimenuje je, pa se starija
                         # snimka ne mijenja (zato ovdje nikad opcija za pisanje na mjestu).
                         snap_rsync() {
-                          local src="$1" rel="$2" link=() rc=0 parent=$$ total_kb
+                          local src="$1" rel="$2" link=() rc=0
                           shift 2
                           if [ -n "$PREV" ] && [ -d "$PREV/data/$rel" ]; then
                             link=("--link-dest=$PREV/data/$rel")
                           fi
                           mkdir -p "$SNAP/data/$rel"
-                          # napredak: du kopije prema du izvora (tvrde poveznice se broje kao datoteke), najviše 99 %
-                          total_kb="$(dir_kb "$src")"
-                          if [ "$total_kb" -gt 0 ]; then
-                            (
-                              exec 9>&- </dev/null >/dev/null 2>&1
-                              while kill -0 "$parent" 2>/dev/null; do
-                                sleep "$PROGRESS_EVERY"
-                                done_kb="$(dir_kb "$SNAP/data/$rel")"
-                                pct=$(( done_kb * 100 / total_kb ))
-                                progress "$CURRENT_STEP" "$(( pct > 99 ? 99 : pct ))"
-                              done
-                            ) &
-                            WATCH_PID=$!
-                          fi
-                          rsync -a --delete "${link[@]}" "$@" "$src" "$SNAP/data/$rel" || rc=$?
-                          if [ -n "$WATCH_PID" ]; then
-                            kill "$WATCH_PID" 2>/dev/null || true
-                            wait "$WATCH_PID" 2>/dev/null || true
-                            WATCH_PID=""
-                          fi
+                          # napredak iz samog rsynca (--info=progress2), bez du preko izvora ili kopije: dok su
+                          # kontejneri zaustavljeni, svaki dodatni prolaz po disku produžuje zastoj
+                          rsync -a --delete --info=progress2 "${link[@]}" "$@" "$src" "$SNAP/data/$rel" \\
+                              | watch_rsync_progress || rc=$?
                           return "$rc"
+                        }
+
+                        # watch_rsync_progress: čita stdout rsynca --info=progress2 (retci odvojeni s \\r) i zapisuje
+                        # postotak najčešće svakih $PROGRESS_EVERY s, najviše 99 % i nikad manji od prethodnog
+                        # (rsync s inkrementalnom rekurzijom zna procjenu smanjiti). Radi pod nice/ionice, ne drži
+                        # flock (fd 9) i uvijek završava s 0, pa izlaz cjevovoda ostaje rsyncov (pipefail).
+                        watch_rsync_progress() {
+                          (
+                            exec 9>&-
+                            renice -n 19 -p "$BASHPID" >/dev/null 2>&1 || true
+                            ionice -c 3 -p "$BASHPID" >/dev/null 2>&1 || true
+                            local line pct best=-1 last=0 now
+                            while IFS= read -r -d $'\\r' line || [ -n "$line" ]; do
+                              if [[ "$line" =~ [[:space:]]([0-9]{1,3})%[[:space:]] ]]; then
+                                pct="${BASH_REMATCH[1]}"
+                                pct=$(( pct > 99 ? 99 : pct ))
+                                now="$EPOCHSECONDS"
+                                if [ "$pct" -gt "$best" ] && [ $(( now - last )) -ge "$PROGRESS_EVERY" ]; then
+                                  best="$pct"
+                                  last="$now"
+                                  progress "$CURRENT_STEP" "$pct"
+                                fi
+                              fi
+                              line=""
+                            done
+                          ) || true
                         }
 
                         # dir_kb <direktorij>...: zbroj du -sk postojećih direktorija u KiB

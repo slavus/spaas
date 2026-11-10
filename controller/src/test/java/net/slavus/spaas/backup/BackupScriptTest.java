@@ -88,12 +88,13 @@ class BackupScriptTest {
               PATH="${PATH#*:}" rsync "$@"
               exit 24
             fi
-            # $PROBE_PROGRESS: nakon kopiranja ostaje dovoljno dugo da skripta zapiše napredak, pa ga bilježi
+            # $PROBE_PROGRESS: ispiše redak napretka kao rsync --info=progress2 (37 %), ostaje dovoljno dugo da skripta
+            # zapiše napredak, pa ga bilježi
             if [ -n "${PROBE_PROGRESS:-}" ]; then
-              PATH="${PATH#*:}" rsync "$@"
+              printf '        1,024  37%%    1.00MB/s    0:00:01 (xfr#1, to-chk=2/3)\\r'
               sleep 2.5
               cat "$SPAAS_BACKUPS/web/progress.json" >> "$SHIM_LOG.progress"
-              exit 0
+              PATH="${PATH#*:}" exec rsync "$@"
             fi
             PATH="${PATH#*:}" exec rsync "$@"
             """;
@@ -418,12 +419,49 @@ class BackupScriptTest {
             }
         }
         assertTrue(percent, "postotak tijekom rsynca: " + seen);
+        // postotak je rsyncov (--info=progress2), ne du kopije prema du izvora
+        assertTrue(seen.stream().anyMatch(l -> l.contains("\"percent\":37")), seen.toString());
         assertFalse(Files.exists(backups.resolve("web/progress.json")));
 
         Files.delete(Path.of(log + ".progress"));
         assertTrue(run(script, Map.of("FAIL_ON", "pg_dump -Fc")) != 0);
         assertEquals("failed", last().get("status").asText());
         assertFalse(Files.exists(backups.resolve("web/progress.json")));
+    }
+
+    /**
+     * Dok su kontejneri zaustavljeni nema {@code du} preko izvora ni kopije: napredak čita rsyncov
+     * {@code --info=progress2}, a čitač radi pod {@code nice}/{@code ionice} i piše najčešće svakih 30 s.
+     */
+    @Test
+    void noDuWhileServiceIsStoppedAndWatcherIsNiced() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        Path bin = tmp.resolve("bin");
+        shim(bin.resolve("du"), """
+                #!/usr/bin/env bash
+                echo "du $*" >> "$SHIM_LOG"
+                PATH="${PATH#*:}" exec du "$@"
+                """);
+        for (String tool : List.of("renice", "ionice")) {
+            shim(bin.resolve(tool), "#!/usr/bin/env bash\necho \"" + tool + " $*\" >> \"$SHIM_LOG\"\nexit 0\n");
+        }
+
+        assertEquals(0, run(script, Map.of("PROBE_PROGRESS", "1", "SPAAS_PROGRESS_EVERY", "1")),
+                Files.readString(tmp.resolve("out.log")));
+
+        List<String> calls = Files.readAllLines(log);
+        int stop = indexOf(calls, l -> l.startsWith("docker") && l.contains(" stop"));
+        int start = indexOf(calls, l -> l.startsWith("docker") && l.contains(" start"));
+        assertTrue(stop >= 0 && start > stop, calls.toString());
+        for (String l : calls.subList(stop, start)) {
+            assertFalse(l.startsWith("du "), "du dok je servis zaustavljen: " + calls);
+        }
+        assertTrue(calls.stream().filter(l -> l.startsWith("rsync ")).allMatch(l -> l.contains("--info=progress2")),
+                calls.toString());
+        assertTrue(calls.stream().anyMatch(l -> l.startsWith("renice -n 19")), calls.toString());
+        assertTrue(calls.stream().anyMatch(l -> l.startsWith("ionice -c 3")), calls.toString());
+        assertTrue(Files.readString(script).contains("PROGRESS_EVERY=\"${SPAAS_PROGRESS_EVERY:-30}\""));
     }
 
     @Test
