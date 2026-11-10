@@ -138,6 +138,15 @@ public class ChangeService {
      * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija (409 NODE_BUSY)
      */
     public ChangeResult save(ChangeRequest r) {
+        return save(r, null);
+    }
+
+    /**
+     * Kao {@link #save(ChangeRequest)}, uz izmjenu ručnog dijela Caddyfilea u istom commitu ({@code manualEdit}: stari
+     * ručni dio → novi; null bez izmjene), npr. ručni blok koji servis preuzima ({@code ManualCaddyService}). Provjere
+     * domene i iscrtavanje vide izmijenjeni ručni dio.
+     */
+    public ChangeResult save(ChangeRequest r, java.util.function.UnaryOperator<String> manualEdit) {
         busy.checkFree(r.service());
         if (r.apply() && r.spec() != null && !r.spec().l4Entries().isEmpty()) {
             // prije brava: novi L4 port ne smije biti zauzet na samom edgeu (Docker ga ne bi mogao objaviti)
@@ -145,8 +154,8 @@ public class ChangeService {
             if (!ports.isEmpty()) throw new ValidationException(ports);
         }
         String node = r.apply() && r.spec() != null ? r.spec().node() : null;
-        Saved saved = node == null ? RepoLock.run(() -> doSave(r))
-                : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r)));
+        Saved saved = node == null ? RepoLock.run(() -> doSave(r, manualEdit))
+                : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r, manualEdit)));
         ChangeResult result = withFirewall(saved);
         if (result.applied() && backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
@@ -214,7 +223,7 @@ public class ChangeService {
         return err == null ? r : new ChangeResult(r.commit(), false, err, r.warnings());
     }
 
-    private Saved doSave(ChangeRequest r) {
+    private Saved doSave(ChangeRequest r, java.util.function.UnaryOperator<String> manualEdit) {
         // 1. ime prije ičega što dira disk, pa sinkronizacija s remoteom
         String svc = r.service();
         ServiceName.validate(svc);
@@ -290,7 +299,14 @@ public class ChangeService {
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                 name -> name.equals(svc) ? compose : state.compose(name),
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), new HashMap<>());
-        byte[] existingCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        byte[] existingCaddyfile = manualEdit == null ? gitCaddyfile
+                : net.slavus.spaas.caddy.CaddyfileBlocks.withManual(manualEdit.apply(
+                        net.slavus.spaas.caddy.CaddyfileBlocks.manualPart(gitCaddyfile)));
+        Violation inManual = ChangeChecks.manualDomain(spec, existing, existingCaddyfile);
+        if (inManual != null) {
+            throw new ValidationException(List.of(inManual));
+        }
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
                 applyState.domainOwners(), new HashMap<>());
         // korisnik mijenja L4 zapise: port koji Docker prije nije mogao objaviti pokušava se opet
@@ -306,7 +322,7 @@ public class ChangeService {
                 existingCaddyfile);
         writes.put(RepoPaths.caddyfile(), caddyfile);
         // L4 portovi edgea: firewallAllow i skripta edgea u istom commitu
-        EdgeFirewall.Plan firewall = EdgeFirewall.plan(git, state, existingCaddyfile, caddyfile,
+        EdgeFirewall.Plan firewall = EdgeFirewall.plan(git, state, gitCaddyfile, caddyfile,
                 () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
         List<Violation> warnings = new ArrayList<>(ComposeValidator.warnings(spec, state.cluster()));
         if (!firewall.added().isEmpty() || !firewall.removed().isEmpty()) {

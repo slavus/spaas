@@ -231,7 +231,7 @@ class ExternalRouteServiceTest {
         // ručni dio Caddyfilea
         ValidationException manual = assertThrows(ValidationException.class,
                 () -> routes.save("r1", direct("Stari.example.org", "http://198.51.100.7", head), "ana"));
-        assertEquals(List.of("DOMAIN_DUPLICATE"), codes(manual));
+        assertEquals(List.of("DOMAIN_IN_MANUAL"), codes(manual));
         // controller
         ValidationException ctl = assertThrows(ValidationException.class,
                 () -> routes.save("r1", direct("spaas.test.local", "http://198.51.100.7", head), "ana"));

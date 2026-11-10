@@ -34,11 +34,16 @@ public class HistoryResource {
 
     @GET
     public Timeline list(@QueryParam("limit") @DefaultValue("50") int limit,
-            @QueryParam("service") String service) {
+            @QueryParam("service") String service, @QueryParam("area") String area) {
         String prefix = null;
         if (service != null && !service.isBlank()) {
             ServiceName.validate(service);
             prefix = RepoPaths.serviceDir(service);
+        } else if ("caddy".equals(area)) {
+            // Postavke → Caddy: commiti koji mijenjaju Caddyfile ili caddy/conf/*
+            prefix = "caddy";
+        } else if (area != null && !area.isBlank()) {
+            throw new IllegalArgumentException("Nepoznato područje povijesti: " + area);
         }
         List<RunningJob> running = jobs.running().stream()
                 .map(s -> new RunningJob(s.id(), s.title(), s.startedAt()))

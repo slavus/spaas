@@ -22,6 +22,7 @@ import java.util.function.Supplier;
 import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.caddy.CaddyfileBlocks;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
@@ -251,7 +252,7 @@ public class ExternalRouteService {
     private static volatile List<String> knownEdgeAddresses = List.of();
 
     /** Zaboravlja zapamćene činjenice o edgeu (testovi, da jedan ne vidi mrežu drugoga). */
-    static void forgetEdgeFacts() {
+    public static void forgetEdgeFacts() {
         knownDockerNetworks = List.of();
         knownEdgeAddresses = List.of();
         WireguardService.rememberEdgeResolvers(List.of());
@@ -389,6 +390,15 @@ public class ExternalRouteService {
      * @throws ValidationException za neispravnu rutu ili sudar domene (ništa nije commitano)
      */
     public Saved save(String name, RouteRequest req, String author) {
+        return save(name, req, author, null);
+    }
+
+    /**
+     * Kao {@link #save(String, RouteRequest, String)}, uz izmjenu ručnog dijela Caddyfilea u istom commitu
+     * ({@code manualEdit}: stari ručni dio → novi; null bez izmjene), npr. ručni blok koji postaje ova ruta. Sudar
+     * domene i iscrtavanje vide izmijenjeni ručni dio.
+     */
+    public Saved save(String name, RouteRequest req, String author, java.util.function.UnaryOperator<String> manualEdit) {
         requireName(name, "ROUTE_NAME_INVALID", "Ime rute");
         if (req == null) throw new IllegalArgumentException("Nedostaje ruta");
         String edgeName = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
@@ -406,6 +416,9 @@ public class ExternalRouteService {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
             ClusterState state = ClusterState.load(git);
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            byte[] existing = manualEdit == null ? gitCaddyfile
+                    : CaddyfileBlocks.withManual(manualEdit.apply(CaddyfileBlocks.manualPart(gitCaddyfile)));
             List<Violation> v = new ArrayList<>(resolution);
             for (Violation x : violations(route, state)) {
                 // nezakucano ime već ima razlog iz razrješavanja
@@ -414,9 +427,11 @@ public class ExternalRouteService {
             if (docker != null) v.add(new Violation("UPSTREAM_FORBIDDEN", null, docker));
             v.addAll(ports.violations());
             if (route.domain() != null) {
+                String dup = domainTaken(route, state);
+                if (dup != null) v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
                 try {
-                    String dup = domainTaken(route, state, git.read(RepoPaths.caddyfile()).orElse(null));
-                    if (dup != null) v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
+                    String manual = manualDomainTaken(route.domain(), existing);
+                    if (manual != null) v.add(new Violation("DOMAIN_IN_MANUAL", null, manual));
                 } catch (IllegalArgumentException e) {
                     v.add(new Violation("CADDYFILE_MANUAL_INVALID", null, e.getMessage()));
                 }
@@ -427,13 +442,14 @@ public class ExternalRouteService {
             writes.put(RepoPaths.route(name), RepoYaml.write(route));
             // korisnik ponovno sprema L4 rutu: port koji Docker prije nije mogao objaviti pokušava se opet
             if (route.isL4()) EdgeCaddyState.retry(Set.of(route.listen() + "/" + route.kind()));
-            Rendered r = render(next, route.name());
-            if (route.isL4()) l4Taken(name, state, next, r, git.read(RepoPaths.caddyfile()).orElse(null));
+            Rendered r = render(next, route.name(), existing);
+            if (route.isL4()) l4Taken(name, state, next, r, existing);
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>(inUse);
             EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
-                    "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain()),
+                    "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain())
+                            + (manualEdit == null ? "" : " (iz ručnog dijela Caddyfilea)"),
                     author);
             audit.record(author, AUDIT_ROUTE, name + " " + (route.isL4() ? route.listen() + "/" + route.kind()
                     : route.domain()));
@@ -452,7 +468,7 @@ public class ExternalRouteService {
             ClusterState state = ClusterState.load(git);
             if (git.read(RepoPaths.route(name)).isEmpty()) throw new NotFoundException("Ruta ne postoji: " + name);
             ClusterState next = state.withRoute(name, null);
-            Rendered r = render(next, null);
+            Rendered r = render(next, null, git.read(RepoPaths.caddyfile()).orElse(null));
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>();
@@ -651,13 +667,12 @@ public class ExternalRouteService {
     private record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes) {}
 
     /**
-     * Caddyfile za stanje {@code state}; {@code required} (ruta koja se sprema) mora ući, inače kršenje s razlogom.
-     * Zovi unutar {@link RepoLock}.
+     * Caddyfile za stanje {@code state} uz ručni dio iz {@code existing}; {@code required} (ruta koja se sprema) mora
+     * ući, inače kršenje s razlogom. Zovi unutar {@link RepoLock}.
      */
-    private Rendered render(ClusterState state, String required) {
+    private Rendered render(ClusterState state, String required, byte[] existing) {
         List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>());
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
         Map<String, String> excluded = new TreeMap<>();
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing,
                 applyState.domainOwners(), excluded);
@@ -708,8 +723,19 @@ public class ExternalRouteService {
         return null;
     }
 
-    /** Sudar domene rute: servis, druga ruta, kontroler ili ručni dio Caddyfilea; null kad je slobodna. */
-    static String domainTaken(ExternalRoute route, ClusterState state, byte[] caddyfile) {
+    /**
+     * Domena koju već ima stranica u ručnom dijelu {@code caddyfile}; null kad je nema.
+     *
+     * @throws IllegalArgumentException kad se ručni dio ne može raščlaniti
+     */
+    static String manualDomainTaken(String domain, byte[] caddyfile) {
+        if (!CaddyTakeover.manualDomains(caddyfile).contains(domain.toLowerCase(Locale.ROOT))) return null;
+        return "Domenu " + domain + " već ima ručni blok u Caddyfileu (ispod oznake „" + CaddyfileRenderer.MARKER
+                + "“); pretvori taj blok u rutu u Postavke → Caddy ili ga ukloni iz ručnog dijela";
+    }
+
+    /** Sudar domene rute: servis, druga ruta ili kontroler; null kad je slobodna. */
+    static String domainTaken(ExternalRoute route, ClusterState state) {
         String d = route.domain();
         for (ServiceSpec s : state.services().values()) {
             if (d.equalsIgnoreCase(String.valueOf(s.domain()))) {
@@ -723,10 +749,6 @@ public class ExternalRouteService {
         }
         if (d.equalsIgnoreCase("spaas." + state.cluster().baseDomain())) {
             return "Domena " + d + " je adresa kontrolera";
-        }
-        if (CaddyTakeover.manualDomains(caddyfile).contains(d.toLowerCase(Locale.ROOT))) {
-            return "Domenu " + d + " već ima ručni blok u Caddyfileu (ispod oznake „" + CaddyfileRenderer.MARKER
-                    + "“)";
         }
         return null;
     }

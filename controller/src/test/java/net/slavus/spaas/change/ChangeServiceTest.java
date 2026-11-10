@@ -325,6 +325,20 @@ class ChangeServiceTest {
     }
 
     @Test
+    void domainOfManualCaddyfileSiteIsRejected() throws Exception {
+        remoteCommit(Map.of("caddy/Caddyfile", "# --- ručno ---\nN8N.test.local, b.example.org {\n\trespond ok\n}\n"));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service(store).save(request(COMPOSE, env("x"), false, head)));
+
+        assertEquals(List.of("DOMAIN_IN_MANUAL"), e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.violations().get(0).message().contains("ručn"), e.getMessage());
+        assertEquals(head, remote().head());
+    }
+
+    @Test
     void caddyfileIsRenderedOnlyFromFullyValidServices() throws Exception {
         ServiceSpec good = new ServiceSpec("dobar", "edge", null, "dobar.test.local",
                 new ServiceSpec.Expose("n8n", 5678), null, null, null);

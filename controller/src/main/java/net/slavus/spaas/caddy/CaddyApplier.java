@@ -271,6 +271,81 @@ public final class CaddyApplier {
         return new DeployResult(true, log.toString(), "");
     }
 
+    /** Prefiks privremenog direktorija provjere ({@link #validate}) unutar {@code <root>/conf}. */
+    static final String VALIDATE_DIR = ".spaas-validate-";
+    /** {@code import /etc/caddy/...} u liniji: putanja koja u provjeri mora pokazivati na privremene kopije. */
+    private static final Pattern IMPORT_ETC = Pattern.compile("(?m)^(\\s*import\\s+[\"'`]?)/etc/caddy/");
+    /** Putanja privremenog direktorija u poruci Caddyja ({@code /etc/caddy/.spaas-validate-ab12/}). */
+    private static final Pattern VALIDATE_PATH = Pattern.compile("(?:/[^\\s:'\"]*)?/" + Pattern.quote(VALIDATE_DIR)
+            + "[0-9a-f]+/");
+
+    /**
+     * {@code caddy validate} u Caddy kontejneru edgea nad cijelim {@code caddyfile} i {@code confFiles}, bez diranja
+     * aktivne konfiguracije: sve ide u privremeni direktorij {@code <root>/conf/.spaas-validate-<id>/} (skriven, pa ga
+     * glob {@code import *} aktivnog Caddyfilea ne vidi), koji se poslije uvijek briše. Relativni importi se
+     * razrješavaju prema datoteci koja ih uvozi (https://caddyserver.com/docs/caddyfile/directives/import), a
+     * {@code import /etc/caddy/...} se u kopiji preusmjerava u privremeni direktorij.
+     *
+     * @return null kad je konfiguracija valjana, inače poruka Caddyja bez privremenih putanja
+     */
+    public String validate(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
+            Map<String, byte[]> confFiles) {
+        String root = basePath + "/" + dir;
+        String composeFile = root + "/compose.yml";
+        try {
+            byte[] composeBytes = edge.read(composeFile).orElse(null);
+            if (composeBytes == null
+                    || !SPAAS_IMAGE.matcher(new String(composeBytes, StandardCharsets.UTF_8)).find()) {
+                return NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas/caddy, pa se Caddyfile ne može provjeriti";
+            }
+        } catch (RuntimeException e) {
+            return NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: " + e.getMessage();
+        }
+        byte[] id = new byte[6];
+        new java.security.SecureRandom().nextBytes(id);
+        String name = VALIDATE_DIR + java.util.HexFormat.of().formatHex(id);
+        String hostDir = root + "/conf/" + name;
+        String containerDir = "/etc/caddy/" + name;
+        StringBuilder log = new StringBuilder();
+        try {
+            Set<String> dirs = new LinkedHashSet<>();
+            dirs.add(hostDir);
+            for (String rel : confFiles.keySet()) {
+                if (!isSafeRelative(rel)) return "Neispravno ime datoteke u caddy/conf: " + rel;
+                String parent = Path.of(hostDir, rel).getParent().toString();
+                dirs.add(parent);
+            }
+            ExecResult mk = run(edge, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()), log);
+            if (!mk.ok()) return "Privremeni direktorij za provjeru nije stvoren: " + output(mk);
+            for (var e : confFiles.entrySet()) {
+                edge.write(hostDir + "/" + e.getKey(), redirectImports(e.getValue(), containerDir), "0644");
+            }
+            edge.write(hostDir + "/Caddyfile", redirectImports(caddyfile, containerDir), "0644");
+            ExecResult v = run(edge, "docker compose -f " + quote(composeFile) + " exec -T caddy caddy validate --config "
+                    + containerDir + "/Caddyfile --adapter caddyfile", log);
+            return v.ok() ? null : VALIDATE_PATH.matcher(output(v)).replaceAll("");
+        } catch (RuntimeException e) {
+            return "Provjera Caddyfilea na edgeu nije uspjela: " + e.getMessage();
+        } finally {
+            try {
+                run(edge, "rm -rf " + quote(hostDir), log);
+            } catch (RuntimeException e) {
+                // privremeni direktorij je skriven i ne utječe na aktivnu konfiguraciju
+            }
+        }
+    }
+
+    /**
+     * {@code import /etc/caddy/<x>} → {@code import <dir>/<x>} (samo za kopiju koja se provjerava); datoteka koja nije
+     * UTF-8 tekst (npr. binarna) ide bajt po bajt.
+     */
+    private static byte[] redirectImports(byte[] text, String dir) {
+        String s = new String(text, StandardCharsets.UTF_8);
+        if (!java.util.Arrays.equals(s.getBytes(StandardCharsets.UTF_8), text)) return text;
+        return IMPORT_ETC.matcher(s).replaceAll("$1" + Matcher.quoteReplacement(dir + "/"))
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
     /** {@code up -d} spaas Caddyja: image se nikad ne povlači s registryja, čeka se zdrav kontejner. */
     static String up(String composeFile) {
         return "docker compose -f " + quote(composeFile) + " up -d --pull never --wait --wait-timeout "

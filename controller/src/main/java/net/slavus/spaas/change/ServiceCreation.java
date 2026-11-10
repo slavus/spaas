@@ -186,6 +186,9 @@ public class ServiceCreation {
         } catch (ValidationException e) {
             e.violations().forEach(v -> warnings.add(new Warning(v.code(), v.message(), true)));
         }
+        net.slavus.spaas.compose.Violation inManual = ChangeChecks.manualDomain(spec, null,
+                git.read(RepoPaths.caddyfile()).orElse(null));
+        if (inManual != null) warnings.add(new Warning(inManual.code(), inManual.message(), true));
         ComposeValidator.warnings(spec, state.cluster())
                 .forEach(v -> warnings.add(new Warning(v.code(), v.message(), false)));
         if (p.template() != null && templates.isDraft(p.template().id())) {

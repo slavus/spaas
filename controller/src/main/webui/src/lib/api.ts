@@ -417,6 +417,53 @@ export interface RouteSaved {
 	warnings?: string[];
 }
 
+/** može li se ručni Caddy blok pretvoriti u rutu ili domenu servisa */
+export interface CaddyConversion {
+	ok: boolean;
+	/** zašto ne (složen blok, više adresa, …) */
+	reason: string | null;
+	domain: string | null;
+	upstream: string | null;
+	/** linije koje spaas ruta ne generira i nestaju (encode, header) */
+	dropped: string[];
+	/** servisi čiji je izloženi kontejner upravo upstream bloka */
+	services: string[];
+}
+
+export type CaddyBlockKind = 'GLOBAL' | 'SNIPPET' | 'SITE' | 'IMPORT' | 'COMMENT' | 'OTHER';
+
+/** blok ručnog dijela Caddyfilea; linije su 1-based unutar ručnog dijela */
+export interface CaddyBlock {
+	index: number;
+	kind: CaddyBlockKind;
+	addresses: string[];
+	text: string;
+	startLine: number;
+	endLine: number;
+	conversion: CaddyConversion;
+}
+
+/** Postavke → Caddy: ručni dio (ispod `# --- ručno ---`), generirani dio samo za čitanje, caddy/conf datoteke */
+export interface CaddyManual {
+	head: string;
+	text: string;
+	blocks: CaddyBlock[];
+	parseError: string | null;
+	generatedPreview: string;
+	confFiles: string[];
+	lineOffset: number;
+}
+
+export interface CaddyConvertRequest {
+	to: 'route' | 'service';
+	name?: string | null;
+	service?: string | null;
+	via?: string | null;
+	peer?: string | null;
+	allowPrivate: boolean;
+	expectedHead: string;
+}
+
 /** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error, udp); TCP: `open` */
 export interface ProbeResult {
 	httpCode: number | null;
@@ -1130,7 +1177,19 @@ export const api = {
 			'GET',
 			`/api/history?limit=${limit}${service ? `&service=${enc(service)}` : ''}`
 		),
+	/** commiti koji mijenjaju Caddyfile ili caddy/conf/* */
+	caddyHistory: (limit = 20) => request<Timeline>('GET', `/api/history?limit=${limit}&area=caddy`),
 	diff: (id: string) => request<{ diff: string }>('GET', `/api/history/${enc(id)}`),
+	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
+	saveCaddyManual: (text: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),
+	saveCaddyBlock: (index: number, text: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', `/api/caddy/manual/blocks/${index}`, { text, expectedHead }),
+	convertCaddyBlock: (index: number, req: CaddyConvertRequest) =>
+		request<RouteSaved>('POST', `/api/caddy/manual/blocks/${index}/convert`, req),
+	caddyConf: (path: string) => request<{ path: string; text: string }>('GET', `/api/caddy/conf?path=${enc(path)}`),
+	saveCaddyConf: (path: string, text: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', '/api/caddy/conf', { path, text, expectedHead }),
 	drift: () => request<Drift[]>('GET', '/api/drift'),
 	/** revertUnapplied: izričito poništava commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED) */
 	acceptDrift: (service: string, revertUnapplied = false) =>

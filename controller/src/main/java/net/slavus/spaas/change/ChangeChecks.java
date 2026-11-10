@@ -205,6 +205,29 @@ public final class ChangeChecks {
         return node;
     }
 
+    /**
+     * Nova ili promijenjena domena servisa koju već ima stranica u ručnom dijelu Caddyfilea ({@code caddyfile}):
+     * {@code DOMAIN_IN_MANUAL} (dvije stranice za istu domenu Caddy odbija ili jedna tiho pobjeđuje). Domena koju servis
+     * već ima se ne provjerava ponovno. Ručni dio koji se ne može raščlaniti daje {@code CADDYFILE_MANUAL_INVALID}.
+     * Null kad nema sudara.
+     */
+    public static Violation manualDomain(ServiceSpec spec, ServiceSpec existing, byte[] caddyfile) {
+        if (spec.domain() == null
+                || existing != null && spec.domain().equalsIgnoreCase(String.valueOf(existing.domain()))) {
+            return null;
+        }
+        List<String> manual;
+        try {
+            manual = CaddyTakeover.manualDomains(caddyfile);
+        } catch (IllegalArgumentException e) {
+            return new Violation("CADDYFILE_MANUAL_INVALID", null, e.getMessage());
+        }
+        if (!manual.contains(spec.domain().toLowerCase(java.util.Locale.ROOT))) return null;
+        return new Violation("DOMAIN_IN_MANUAL", null, "Domenu " + spec.domain() + " već ima ručni blok u Caddyfileu "
+                + "(ispod oznake „" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER + "“). Veži taj blok na servis u "
+                + "Postavke → Caddy ili ga ukloni iz ručnog dijela.");
+    }
+
     /** HTTP {@code hostPort} i host portovi L4 zapisa servisa (bez null). */
     private static List<Integer> hostPortsOf(ServiceSpec s) {
         List<Integer> out = new ArrayList<>();

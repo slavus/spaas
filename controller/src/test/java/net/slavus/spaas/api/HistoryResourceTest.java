@@ -93,6 +93,18 @@ class HistoryResourceTest {
     }
 
     @Test
+    void caddyAreaListsOnlyCaddyCommits() {
+        git.commit(Map.of("caddy/conf/hist.caddy", "x {\n}\n".getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "caddy ručno", "ana");
+        git.commit(Map.of("services/hist-other/ruka.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "drugo", "ana");
+
+        api().get("/api/history?limit=1&area=caddy").then().statusCode(200)
+                .body("commits[0].message", equalTo("caddy ručno"));
+        api().get("/api/history?area=nesto").then().statusCode(422);
+    }
+
+    @Test
     void runningJobsListed() throws Exception {
         CountDownLatch release = new CountDownLatch(1);
         String id = jobs.start("sporo-brisanje", "admin", job -> {

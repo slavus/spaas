@@ -975,6 +975,11 @@ public class CaddyTakeover {
      * nikad vrijednost.
      */
     static List<Violation> literalSecrets(String file, String text) {
+        return literalSecrets(file, text, "pa ponovno pokreni preuzimanje");
+    }
+
+    /** Kao {@link #literalSecrets(String, String)}, s uputom {@code next} na kraju poruke (što dalje). */
+    public static List<Violation> literalSecrets(String file, String text, String next) {
         List<Violation> out = new ArrayList<>();
         List<String> lines = Caddyfile.splitLines(text);
         for (int i = 0; i < lines.size(); i++) {
@@ -995,7 +1000,7 @@ public class CaddyTakeover {
                 if (arg.length() >= 6) {
                     out.add(new Violation("SECRET_IN_CADDYFILE", null, "Doslovna tajna u " + file + ":" + (i + 1)
                             + " (" + t.get(0) + "); zamijeni je placeholderom {env.IME} i upiši vrijednost u .env"
-                            + " spaas Caddyja, pa ponovno pokreni preuzimanje"));
+                            + " spaas Caddyja, " + next));
                     break;
                 }
             }
@@ -1078,7 +1083,7 @@ public class CaddyTakeover {
      */
     public static List<String> manualDomains(byte[] caddyfile) {
         try {
-            return Caddyfile.parse(ManualCaddyfile.manualPart(caddyfile)).domains();
+            return net.slavus.spaas.caddy.CaddyfileBlocks.domains(ManualCaddyfile.manualPart(caddyfile));
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Ručni dio Caddyfilea (ispod oznake „" + CaddyfileRenderer.MARKER
                     + "“) se ne može raščlaniti: " + e.getMessage(), e);
@@ -1249,16 +1254,7 @@ public class CaddyTakeover {
         }
 
         static String domain(String addr) {
-            String a = addr.strip();
-            int scheme = a.indexOf("://");
-            if (scheme >= 0) a = a.substring(scheme + 3);
-            int slash = a.indexOf('/');
-            if (slash >= 0) a = a.substring(0, slash);
-            if (a.startsWith("[")) return null;
-            int colon = a.lastIndexOf(':');
-            if (colon >= 0) a = a.substring(0, colon);
-            if (a.isEmpty() || a.contains("*") || a.contains("{") || a.contains("\"")) return null;
-            return a.toLowerCase(Locale.ROOT);
+            return net.slavus.spaas.caddy.CaddyfileBlocks.domain(addr);
         }
 
         private static int blockEnd(List<String> lines, int start) {
