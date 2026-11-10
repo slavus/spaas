@@ -162,10 +162,11 @@ export function handshakeLabel(age: number | null | undefined): string {
 	return t('rute.handshakeH', { n: Math.floor(age / 3600) });
 }
 
-const PROBE_ERRORS = ['dns', 'connect', 'timeout', 'tls', 'no-response', 'edge', 'invalid', 'error'];
+const PROBE_ERRORS = ['dns', 'connect', 'timeout', 'tls', 'no-response', 'edge', 'invalid', 'udp', 'error'];
 
 export function probeLabel(p: ProbeResult): string {
 	if (p.httpCode !== null) return t('rute.dosegKod', { kod: p.httpCode });
+	if (p.open === true) return t('rute.dosegOtvoreno');
 	const e = p.error && PROBE_ERRORS.includes(p.error) ? p.error : 'error';
 	return t(`rute.dosegGreska.${e}`);
 }

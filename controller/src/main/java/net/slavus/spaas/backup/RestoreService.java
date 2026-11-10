@@ -639,7 +639,7 @@ public class RestoreService {
         ServiceSpec s = snap.spec();
         // node i stanje preuzimanja su trenutni (gdje servis radi i da je usklađen), ostalo je iz snimke
         ServiceSpec spec = new ServiceSpec(s.name(), current.node(), s.labels(), s.domain(), s.expose(), s.hostPort(),
-                s.backup(), s.admins(), current.adoption());
+                s.backup(), s.admins(), current.adoption(), s.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 svc + ": vraćen backup od " + iso(p.ts()), false);
     }

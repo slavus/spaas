@@ -286,4 +286,81 @@ class CaddyfileRendererTest {
                 List.of(svc("remote", "n2", "r.apps.example.hr", 18007)), nodes, null));
         assertTrue(out.contains("reverse_proxy 10.10.0.2:18007"), out);
     }
+
+    // ---- L4 (Task 11b)
+
+    private static ExternalRoute l4(String name, String kind, int listen, String upstream, String tls, String sni) {
+        return ExternalRoute.l4(name, kind, listen, upstream, tls, sni, ExternalRoute.Via.DIRECT, null, true);
+    }
+
+    /** Generirani globalni blok do prvog praznog retka. */
+    private static String global(String out) {
+        return out.substring(0, out.indexOf("\n}\n") + 3);
+    }
+
+    @Test
+    void layer4BlockRenderedForTcpAndUdp() {
+        var git = svc("git", "n2", null, null).withL4(List.of(
+                new ServiceSpec.L4(2223, "tcp", "gitea", 22, "none", null, 20001)));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(git),
+                List.of(l4("dns", "udp", 53, "[2001:db8::53]:53", "none", null),
+                        l4("mqtt", "tcp", 1883, "192.168.1.20:1883", null, null)),
+                nodes, null));
+        String g = global(out);
+        assertTrue(g.contains("\tlayer4 {\n"), g);
+        assertTrue(g.contains("\t\ttcp/:2223 {\n\t\t\troute {\n\t\t\t\tproxy tcp/10.10.0.2:20001\n\t\t\t}\n\t\t}\n"), g);
+        assertTrue(g.contains("\t\tudp/:53 {\n\t\t\troute {\n\t\t\t\tproxy udp/[2001:db8::53]:53\n\t\t\t}\n\t\t}\n"), g);
+        assertTrue(g.contains("\t\ttcp/:1883 {"), g);
+        // redoslijed po portu, stabilno
+        assertTrue(g.indexOf("udp/:53") < g.indexOf("tcp/:1883") && g.indexOf("tcp/:1883") < g.indexOf("tcp/:2223"),
+                g);
+        assertEquals(List.of("53:53/udp", "1883:1883/tcp", "2223:2223/tcp"),
+                CaddyfileRenderer.l4Publishes(out.getBytes(StandardCharsets.UTF_8)));
+        // bez L4 ruta nema bloka
+        var plain = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, null));
+        assertFalse(plain.contains("layer4"), plain);
+        assertEquals(List.of(), CaddyfileRenderer.l4Publishes(plain.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void ldapsTerminateRoutesToLdap389() {
+        var ldap = svc("ldap", "n1", null, null).withL4(List.of(
+                new ServiceSpec.L4(636, "tcp", "slapd", 389, "terminate", "ldap.apps.example.hr", null)));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(ldap), nodes, null));
+        assertTrue(global(out).contains("\t\ttcp/:636 {\n"
+                + "\t\t\t@l4_s_ldap_0 tls sni ldap.apps.example.hr\n"
+                + "\t\t\troute @l4_s_ldap_0 {\n"
+                + "\t\t\t\ttls\n"
+                + "\t\t\t\tproxy tcp/ldap-slapd-1:389\n"
+                + "\t\t\t}\n\t\t}\n"), out);
+    }
+
+    @Test
+    void passthroughSharesPortBySni() {
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), List.of(
+                l4("aa", "tcp", 8443, "192.168.1.5:443", "passthrough", "a.example.org"),
+                l4("bb", "tcp", 8443, "192.168.1.6:443", "passthrough", "b.example.org"),
+                l4("dup", "tcp", 8443, "192.168.1.7:443", "none", null)), nodes, null));
+        String g = global(out);
+        assertEquals(1, g.split("tcp/:8443 \\{", -1).length - 1, g);
+        assertTrue(g.contains("\t\t\t@l4_r_aa tls sni a.example.org\n\t\t\troute @l4_r_aa {\n"
+                + "\t\t\t\tproxy tcp/192.168.1.5:443\n\t\t\t}\n"), g);
+        assertTrue(g.contains("@l4_r_bb tls sni b.example.org"), g);
+        assertFalse(g.contains("192.168.1.7"), "sudar porta se ne iscrtava: " + g);
+        assertFalse(g.contains("\t\t\t\ttls\n"), "passthrough ne dešifrira: " + g);
+        // isječak za GUI
+        assertEquals("tcp/:8443 {\n\t@l4_r_aa tls sni a.example.org\n\troute @l4_r_aa {\n"
+                + "\t\tproxy tcp/192.168.1.5:443\n\t}\n}\n", CaddyfileRenderer.routeSnippet(
+                        cluster(TlsMode.DNS, Network.WIREGUARD),
+                        l4("aa", "tcp", 8443, "192.168.1.5:443", "passthrough", "a.example.org")));
+    }
+
+    @Test
+    void pinnedL4HostnameRendersAddress() {
+        var r = l4("db", "tcp", 5432, "db.example.org:5432", "none", null).withResolved("203.0.113.7");
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), List.of(r), nodes,
+                null));
+        assertTrue(out.contains("proxy tcp/203.0.113.7:5432"), out);
+        assertFalse(out.contains("db.example.org"), out);
+    }
 }

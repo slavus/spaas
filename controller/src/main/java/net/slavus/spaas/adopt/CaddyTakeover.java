@@ -560,7 +560,8 @@ public class CaddyTakeover {
         private boolean startNew() {
             JobStep s = job.step("Pokretanje spaas Caddyja");
             return attempt(s, () -> {
-                must(s, composeCmd + " up -d", UP_TIMEOUT);
+                // image se gradi na edgeu (nadogradnja Caddyja), nikad ne povlači s registryja
+                must(s, composeCmd + " up -d --pull never", UP_TIMEOUT);
                 must(s, composeCmd + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile"
                         + " --adapter caddyfile", TIMEOUT);
                 s.ok("pokrenut i Caddyfile valjan");
@@ -862,11 +863,15 @@ public class CaddyTakeover {
         sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
         sb.append("name: ").append(dir).append("\n\n");
-        sb.append("services:\n  caddy:\n    image: spaas/caddy\n    restart: unless-stopped\n");
+        sb.append("services:\n  caddy:\n    image: ").append(net.slavus.spaas.SpaasImages.CADDY)
+                .append("\n    restart: unless-stopped\n");
         sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
         for (String p : extraPorts) {
             sb.append("      - \"").append(p).append("\"\n");
         }
+        // portovi L4 ruta: CaddyApplier ih drži u ovom bloku
+        sb.append("      ").append(net.slavus.spaas.caddy.CaddyCompose.BEGIN).append("\n      ")
+                .append(net.slavus.spaas.caddy.CaddyCompose.END).append('\n');
         sb.append("    env_file: .env # DNS_API_TOKEN=<API token DNS providera>\n");
         sb.append("    volumes:\n      - ./conf:/etc/caddy\n      - ./_data/data:/data\n      - ./_data/config:/config\n");
         List<String> volumes = new ArrayList<>();

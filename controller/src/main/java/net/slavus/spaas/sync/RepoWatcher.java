@@ -420,10 +420,24 @@ public class RepoWatcher {
             // ruta gurnuta mimo kontrolera koja ne prolazi provjere (npr. adresa u Docker mreži) je pažnja edgea
             net.slavus.spaas.routes.ExternalRouteService.recordExcluded(wg.edgeProblems(), excludedRoutes);
         }
+        // L4 zapis gurnut mimo kontrolera koji se sudara s drugim (ili traži rezerviran port) se izostavlja
+        ChangeChecks.l4Excluded(state, valid, routes).forEach((owner, err) ->
+                errors.add(owner + ": L4 izostavljen iz Caddyfilea: " + err));
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing);
+        if (NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) {
+            // push mimo kontrolera ne mijenja firewallAllow edgea (to bi bio novi commit); vatrozid ide kroz GUI
+            List<String> allow = edge.firewallAllow() == null ? List.of() : edge.firewallAllow();
+            List<String> missing = net.slavus.spaas.caddy.EdgeFirewall.keys(caddyfile).stream()
+                    .filter(k -> !allow.contains(k)).toList();
+            if (!missing.isEmpty()) {
+                errors.add("L4 portovi " + String.join(", ", missing) + " nisu u firewallAllow edge noda (promjena "
+                        + "pushom); spremi L4 rutu iz GUI-ja ili ih dodaj u nodes/" + edge.name() + ".yml");
+            }
+        }
         try (NodeExecutor ex = executors.forNode(edgeName)) {
+            // automatski pokušaj: neuspjela promjena L4 portova (rekreacija Caddyja) se ne ponavlja svakim krugom
             DeployResult r = caddy.apply(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile,
-                    state.caddyConfFiles());
+                    state.caddyConfFiles(), false);
             if (r.ok()) {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid, routes));
                 return null;

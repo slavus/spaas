@@ -56,7 +56,11 @@ public final class CaddyfileRenderer {
         sb.append("{\n\temail ").append(c.acmeEmail()).append("\n");
         sb.append("\tadmin localhost:2019\n\tmetrics {\n\t\tper_host\n\t}\n");
         // spori klijent ne drži vezu otvorenom slanjem zaglavlja (tijela servisa nisu ograničena: uploadi)
-        sb.append("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n}\n\n");
+        sb.append("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n");
+        List<L4Ports.Listener> listeners = L4Ports.listeners(c,
+                services.stream().filter(ServiceSpec::isRouted).toList(), routes, nodes, new java.util.HashMap<>());
+        sb.append(layer4(listeners));
+        sb.append("}\n\n");
         sb.append("*.").append(c.baseDomain()).append(" {\n");
         if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
             sb.append("\ttls internal\n");
@@ -79,6 +83,7 @@ public final class CaddyfileRenderer {
         taken.add(("spaas." + c.baseDomain()).toLowerCase(Locale.ROOT));
         routed.forEach(s -> taken.add(s.domain().toLowerCase(Locale.ROOT)));
         List<ExternalRoute> external = routes.stream()
+                .filter(r -> !r.isL4())
                 .filter(r -> r.violations().isEmpty())
                 .sorted(Comparator.comparing(ExternalRoute::name))
                 .filter(r -> taken.add(r.domain().toLowerCase(Locale.ROOT)))
@@ -141,6 +146,12 @@ public final class CaddyfileRenderer {
     /** Isječak Caddyfilea vanjske rute (kao u {@link #render}); null kad ruta ima neispravna polja. */
     public static String routeSnippet(ClusterConfig c, ExternalRoute r) {
         if (!r.violations().isEmpty()) return null;
+        if (r.isL4()) {
+            ExternalRoute.Upstream u = r.parsed();
+            L4Ports.Listener l = new L4Ports.Listener(L4Ports.ROUTE + r.name(), r.listen(), r.kind(),
+                    L4Ports.tlsOf(r.tls()), r.sni(), u.l4Target(r.resolved()));
+            return server(l.protocol() + "/:" + l.port(), List.of(l), "");
+        }
         if (ComposeValidator.isWildcardDomain(r.domain(), c)) {
             return "@" + ROUTE_MATCHER + r.name() + " host " + r.domain() + "\nhandle @" + ROUTE_MATCHER + r.name()
                     + " {\n" + externalRoute(r, "\t") + "}\n";
@@ -187,6 +198,80 @@ public final class CaddyfileRenderer {
             sb.append(indent).append("\t}\n");
         }
         return sb.append(indent).append("}\n").toString();
+    }
+
+    /** Isječak L4 slušatelja servisa za GUI ({@code tcp/:636 { … }} po zapisu), null kad servis nema L4 ruta. */
+    public static String l4Snippet(ClusterConfig c, ServiceSpec s, Map<String, NodeConfig> nodes) {
+        List<L4Ports.Listener> ls = L4Ports.listeners(c, List.of(s), List.of(), nodes, new java.util.HashMap<>());
+        if (ls.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder();
+        for (L4Ports.Listener l : ls) sb.append(server(l.protocol() + "/:" + l.port(), List.of(l), ""));
+        return sb.toString();
+    }
+
+    /**
+     * Globalna opcija {@code layer4} (caddy-l4, https://github.com/mholt/caddy-l4 docs/servers.md, docs/matchers/tls.md):
+     * jedan poslužitelj po portu i protokolu ({@code tcp/:636}), u njemu {@code route} po slušatelju. SNI: matcher
+     * {@code tls sni}; {@code terminate}: handler {@code tls} prije {@code proxy}; bez SNI-ja: {@code route} bez
+     * matchera. Prazan popis: ništa (Caddy bez L4 modula ne zna za {@code layer4}).
+     */
+    private static String layer4(List<L4Ports.Listener> listeners) {
+        if (listeners.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("\tlayer4 {\n");
+        Map<String, List<L4Ports.Listener>> byServer = new java.util.LinkedHashMap<>();
+        listeners.forEach(l -> byServer.computeIfAbsent(l.protocol() + "/:" + l.port(), k -> new java.util.ArrayList<>())
+                .add(l));
+        byServer.forEach((address, ls) -> sb.append(server(address, ls, "\t\t")));
+        return sb.append("\t}\n").toString();
+    }
+
+    private static String server(String address, List<L4Ports.Listener> ls, String indent) {
+        StringBuilder sb = new StringBuilder(indent).append(address).append(" {\n");
+        String in = indent + "\t";
+        for (L4Ports.Listener l : ls) {
+            String name = "";
+            if (l.bySni()) {
+                name = " @" + l.matcher();
+                sb.append(in).append('@').append(l.matcher()).append(" tls sni ").append(l.sni()).append('\n');
+            }
+            sb.append(in).append("route").append(name).append(" {\n");
+            if (ExternalRoute.TLS_TERMINATE.equals(l.tls())) sb.append(in).append("\ttls\n");
+            sb.append(in).append("\tproxy ").append(l.target()).append('\n');
+            sb.append(in).append("}\n");
+        }
+        return sb.append(indent).append("}\n").toString();
+    }
+
+    /** Poslužitelj u {@code layer4} bloku generiranog dijela: {@code \t\ttcp/:636 {}. */
+    private static final java.util.regex.Pattern L4_SERVER =
+            java.util.regex.Pattern.compile("^\t\t(tcp|udp)/:([0-9]{1,5}) \\{$");
+
+    /**
+     * Objave L4 portova ({@code 636:636/tcp}) koje Caddyfile traži, iz generiranog dijela (prije oznake
+     * {@value #MARKER}); globalni blok je uvijek prvi, pa ručni dio ne može imati vlastiti {@code layer4}. Redom kao u
+     * datoteci.
+     */
+    public static List<String> l4Publishes(byte[] caddyfile) {
+        String text = new String(caddyfile, StandardCharsets.UTF_8);
+        int marker = text.indexOf("\n" + MARKER);
+        String generated = marker < 0 ? text : text.substring(0, marker);
+        List<String> out = new java.util.ArrayList<>();
+        boolean inLayer4 = false;
+        for (String line : generated.split("\n")) {
+            String l = line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+            if (l.equals("\tlayer4 {")) {
+                inLayer4 = true;
+            } else if (inLayer4 && l.equals("\t}")) {
+                inLayer4 = false;
+            } else if (inLayer4) {
+                java.util.regex.Matcher m = L4_SERVER.matcher(l);
+                if (m.matches()) {
+                    String p = m.group(2) + ":" + m.group(2) + "/" + m.group(1);
+                    if (!out.contains(p)) out.add(p);
+                }
+            }
+        }
+        return out;
     }
 
     /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */

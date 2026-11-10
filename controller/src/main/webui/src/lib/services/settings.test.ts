@@ -11,6 +11,8 @@ const {
 	domainError,
 	draftDomain,
 	initialSettings,
+	l4PortsChanged,
+	l4RowError,
 	limitBounds,
 	rebaseSettings,
 	settingsChanged,
@@ -218,6 +220,64 @@ describe('wizardDomain', () => {
 		expect(wizardDomain('Shop.Drugi.hr', 'test.local')).toBe('shop.drugi.hr');
 		expect(wizardDomain('x.test.local', 'test.local')).toBe('x.test.local');
 		expect(wizardDomain(' ', 'test.local')).toBeNull();
+	});
+});
+
+describe('L4 rute u Postavkama', () => {
+	const withL4: ServiceDetail = {
+		...detail,
+		spec: {
+			...detail.spec,
+			l4: [{ port: 5433, protocol: 'tcp', container: 'db', containerPort: 5432, tls: 'none', sni: null, hostPort: 18001 }]
+		}
+	};
+
+	it('nacrt nosi L4 zapise; zahtjev ih šalje samo kad se mijenjaju, bez host porta', () => {
+		const initial = initialSettings(withL4, containers, 'test.local');
+		expect(initial.l4).toEqual([
+			{ port: 5433, protocol: 'tcp', container: 'db', containerPort: 5432, tls: 'none', sni: '' }
+		]);
+		expect(settingsChanged(initial, initial)).toBe(false);
+		expect(settingsRequest(initial, initial, 'test.local', 'h').l4).toBeUndefined();
+
+		const draft = { ...initial, l4: [...initial.l4, { port: 636, protocol: 'tcp' as const, container: 'db', containerPort: 389, tls: 'terminate' as const, sni: 'LDAP.test.local' }] };
+		expect(settingsChanged(draft, initial)).toBe(true);
+		expect(settingsRequest(draft, initial, 'test.local', 'h').l4).toEqual([
+			{ port: 5433, protocol: 'tcp', container: 'db', containerPort: 5432, tls: 'none', sni: null },
+			{ port: 636, protocol: 'tcp', container: 'db', containerPort: 389, tls: 'terminate', sni: 'ldap.test.local' }
+		]);
+		expect(l4PortsChanged(draft, initial)).toEqual({ added: ['636/tcp'], removed: [] });
+		// uklanjanje svih: prazan popis
+		expect(settingsRequest({ ...initial, l4: [] }, initial, 'test.local', 'h').l4).toEqual([]);
+	});
+
+	it('neispravan zapis blokira spremanje s porukom', () => {
+		const initial = initialSettings(withL4, containers, 'test.local');
+		expect(l4RowError({ ...initial.l4[0], port: 443 })).toBe('l4.portRezerviran');
+		expect(l4RowError({ ...initial.l4[0], containerPort: 0 })).toBe('l4.portKontejnera');
+		expect(l4RowError(initial.l4[0])).toBeNull();
+	});
+
+	it('spremanje koje mijenja L4 portove traži potvrdu rekreacije Caddyja', async () => {
+		const calls = stub((method, url) => {
+			if (url === '/api/nodes') return json([node({ cores: 4, memMb: 8192, diskGb: 40 })]);
+			if (method === 'PUT') return json({ commit: 'c0ffee1', applied: true, applyError: null, warnings: [] });
+			if (url === '/api/services/app') return json(withL4);
+			return undefined;
+		});
+		render(ServiceSettings, { service: 'app', detail: withL4, containers, baseDomain: 'test.local', onsaved: () => {} });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPostavke.l4Dodaj') }));
+		const ports = screen.getAllByLabelText(t('l4.port')) as HTMLInputElement[];
+		await fireEvent.input(ports[1], { target: { value: '1883' } });
+		const cports = screen.getAllByLabelText(t('servisPostavke.l4PortKontejnera')) as HTMLInputElement[];
+		await fireEvent.input(cports[1], { target: { value: '1883' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPostavke.spremi') }));
+		expect(await screen.findByText(t('l4.potvrdaRekreacije', { promjena: '+1883/tcp' }))).toBeInTheDocument();
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('l4.potvrdaDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		const put = calls.find((c) => c.method === 'PUT')!;
+		expect((put.body as { l4: unknown[] }).l4).toHaveLength(2);
 	});
 });
 

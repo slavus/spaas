@@ -47,7 +47,14 @@ public class ServiceSettings {
      * {@code limits}: kontejner → limit; kontejneri čiji se limit ne razlikuje od composea ostaju
      * kakvi jesu.
      */
-    public record Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead) {}
+    public record Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead,
+            List<ServiceSpec.L4> l4) {
+
+        /** Bez promjene L4 ruta. */
+        public Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead) {
+            this(domain, expose, limits, expectedHead, null);
+        }
+    }
 
     private final ChangeService changes;
     private final GitStore git;
@@ -123,9 +130,23 @@ public class ServiceSettings {
                     : "Port mora biti između 1 i 65535: " + expose.port()));
         }
         Map<String, Limit> changed = changedLimits(req.limits(), parsed, node, v);
+        List<ServiceSpec.L4> l4 = req.l4() == null ? existing.l4Entries() : normalizedL4(req.l4(), existing);
+        for (ServiceSpec.L4 l : l4) {
+            if (!parsed.containers().contains(l.container())) {
+                v.add(new Violation("L4_CONTAINER_MISSING", null, "Kontejner L4 rute ne postoji u compose.yml: "
+                        + l.container()));
+            }
+            v.addAll(net.slavus.spaas.caddy.L4Ports.entryViolations(l.port(), l.protocol(), l.tls(), l.sni(),
+                    l.container()));
+            if (l.containerPort() < 1 || l.containerPort() > 65535) {
+                v.add(new Violation("L4_PORT_INVALID", l.container(), "Port kontejnera mora biti 1–65535: "
+                        + l.containerPort()));
+            }
+        }
         if (!v.isEmpty()) {
             throw new ValidationException(v);
         }
+        boolean l4Changed = !l4.equals(existing.l4Entries());
 
         ComposeEdit edit = ComposeEdit.of(compose);
         boolean editable = true;
@@ -133,10 +154,15 @@ public class ServiceSettings {
             editable &= edit.setLimits(e.getKey(), cpusText(e.getValue().cpus()), e.getValue().memoryMb() + "M");
         }
         String exposed = expose == null ? null : expose.container();
+        java.util.Set<String> l4Containers = new java.util.HashSet<>();
+        l4.forEach(l -> l4Containers.add(l.container()));
         if (node != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
-            editable &= moveWgPublish(edit, parsed, state, node, existing, exposed, expose, domain != null);
+            if (l4.isEmpty() && existing.l4Entries().isEmpty()) {
+                editable &= moveWgPublish(edit, parsed, state, node, existing, exposed, expose, domain != null);
+            }
+            // s L4 objavama compose normalizira ChangeService (HTTP i L4 objave na wg IP-u, model, bez komentara)
         } else if (node != null) {
-            editable &= moveEdgeNetwork(edit, parsed, exposed, domain != null);
+            editable &= moveEdgeNetwork(edit, parsed, exposed, domain != null, l4Containers);
         }
         if (!editable || !edit.matchesModel()) {
             throw new ValidationException(List.of(new Violation("COMPOSE_NOT_EDITABLE", null,
@@ -145,11 +171,12 @@ public class ServiceSettings {
         }
 
         ServiceSpec spec = new ServiceSpec(existing.name(), existing.node(), existing.labels(), domain, expose,
-                existing.hostPort(), existing.backup(), existing.admins(), existing.adoption());
+                existing.hostPort(), existing.backup(), existing.admins(), existing.adoption(), l4);
         List<String> what = new ArrayList<>();
         if (!Objects.equals(domain, existing.domain())) what.add("domena");
         if (!Objects.equals(expose, existing.expose())) what.add("izloženi kontejner");
         if (!changed.isEmpty()) what.add("limiti");
+        if (l4Changed) what.add("L4 rute");
         if (what.isEmpty()) {
             throw new ValidationException(List.of(new Violation("SETTINGS_UNCHANGED", null,
                     "Postavke su iste kao u gitu; nema se što spremiti.")));
@@ -207,17 +234,39 @@ public class ServiceSettings {
      * Mreža {@code edge} samo na izloženom kontejneru s domenom (pravila EDGE_ON_NON_EXPOSED i EXPOSED_NOT_ON_EDGE);
      * na kontejneru koji već odgovara ništa se ne dira.
      */
-    private static boolean moveEdgeNetwork(ComposeEdit edit, ComposeFile parsed, String exposed, boolean hasDomain) {
+    private static boolean moveEdgeNetwork(ComposeEdit edit, ComposeFile parsed, String exposed, boolean hasDomain,
+            java.util.Set<String> l4Containers) {
         boolean ok = true;
         for (String c : parsed.containers()) {
             boolean on = parsed.networks(c).contains(EDGE);
-            if (on && !c.equals(exposed)) {
+            boolean wanted = (c.equals(exposed) && hasDomain) || l4Containers.contains(c);
+            if (on && !c.equals(exposed) && !l4Containers.contains(c)) {
                 ok &= edit.removeNetwork(c, EDGE);
-            } else if (!on && c.equals(exposed) && hasDomain) {
+            } else if (!on && wanted) {
                 ok &= edit.addNetwork(c, EDGE) && edit.ensureExternalNetwork(EDGE);
             }
         }
         return ok;
+    }
+
+    /**
+     * L4 zapisi iz zahtjeva: protokol i TLS malim slovima (TLS zadano {@code none}), SNI malim slovima; host port se
+     * nikad ne uzima iz zahtjeva (dodjeljuje ga ChangeService, postojeći zapis ga zadržava).
+     */
+    private static List<ServiceSpec.L4> normalizedL4(List<ServiceSpec.L4> requested, ServiceSpec existing) {
+        List<ServiceSpec.L4> out = new ArrayList<>();
+        for (ServiceSpec.L4 l : requested) {
+            if (l == null) continue;
+            String protocol = l.protocol() == null ? null : l.protocol().strip().toLowerCase(Locale.ROOT);
+            String tls = l.tls() == null || l.tls().isBlank() ? "none" : l.tls().strip().toLowerCase(Locale.ROOT);
+            String sni = l.sni() == null || l.sni().isBlank() ? null : l.sni().strip().toLowerCase(Locale.ROOT);
+            Integer hostPort = existing.l4Entries().stream()
+                    .filter(o -> o.port() == l.port() && Objects.equals(o.protocol(), protocol))
+                    .map(ServiceSpec.L4::hostPort).filter(Objects::nonNull).findFirst().orElse(null);
+            out.add(new ServiceSpec.L4(l.port(), protocol, l.container() == null ? null : l.container().strip(),
+                    l.containerPort(), tls, sni, hostPort));
+        }
+        return out;
     }
 
     /**

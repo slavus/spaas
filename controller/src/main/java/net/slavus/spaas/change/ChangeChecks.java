@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import net.slavus.spaas.adopt.CaddyTakeover;
+import net.slavus.spaas.caddy.L4Ports;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
@@ -120,6 +121,10 @@ public final class ChangeChecks {
                 excluded.put(ROUTE_OWNER + r.name(), String.join("; ", v.stream().map(Violation::message).toList()));
                 continue;
             }
+            if (r.isL4()) {
+                out.add(r); // bez domene; sudar portova rješava L4Ports pri iscrtavanju (l4Excluded)
+                continue;
+            }
             String d = r.domain().toLowerCase(java.util.Locale.ROOT);
             String holder = taken.putIfAbsent(d, "vanjska ruta " + r.name());
             if (holder != null) {
@@ -162,14 +167,24 @@ public final class ChangeChecks {
             v.add(new Violation("NODE_NOT_EDGE_SWARM", null, "U Swarm načinu upravljani servisi zasad rade samo na"
                     + " edge nodeu (" + state.cluster().edgeNode() + ")."));
         }
-        if (node != null && spec.hostPort() != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
-            List<String> same = services.entrySet().stream()
-                    .filter(e -> !e.getKey().equals(svc) && node.name().equals(e.getValue().node())
-                            && spec.hostPort().equals(e.getValue().hostPort()))
-                    .map(Map.Entry::getKey).sorted().toList();
-            if (!same.isEmpty()) {
-                v.add(new Violation("HOST_PORT_DUPLICATE", null, "Host port " + spec.hostPort() + " na nodeu "
-                        + node.name() + " već koristi servis " + String.join(", ", same)));
+        if (node != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
+            List<Integer> own = hostPortsOf(spec);
+            java.util.Set<Integer> distinct = new java.util.HashSet<>();
+            for (Integer p : own) {
+                if (!distinct.add(p)) {
+                    v.add(new Violation("HOST_PORT_DUPLICATE", null, "Host port " + p + " je u servisu " + svc
+                            + " naveden više puta"));
+                }
+            }
+            for (Integer p : distinct) {
+                List<String> same = services.entrySet().stream()
+                        .filter(e -> !e.getKey().equals(svc) && node.name().equals(e.getValue().node())
+                                && hostPortsOf(e.getValue()).contains(p))
+                        .map(Map.Entry::getKey).sorted().toList();
+                if (!same.isEmpty()) {
+                    v.add(new Violation("HOST_PORT_DUPLICATE", null, "Host port " + p + " na nodeu "
+                            + node.name() + " već koristi servis " + String.join(", ", same)));
+                }
             }
         }
         if (spec.domain() != null && spec.expose() == null) {
@@ -188,6 +203,46 @@ public final class ChangeChecks {
             throw new ValidationException(v);
         }
         return node;
+    }
+
+    /** HTTP {@code hostPort} i host portovi L4 zapisa servisa (bez null). */
+    private static List<Integer> hostPortsOf(ServiceSpec s) {
+        List<Integer> out = new ArrayList<>();
+        if (s.hostPort() != null) out.add(s.hostPort());
+        s.l4Entries().forEach(l -> { if (l.hostPort() != null) out.add(l.hostPort()); });
+        return out;
+    }
+
+    /**
+     * L4 zapisi servisa {@code svc} uz ostale slušatelje: sshd port edgea, certifikat za {@code terminate} i sudar
+     * porta s drugim servisom ili L4 rutom (servis ne istiskuje postojećeg slušatelja). {@code routable} su servisi
+     * koji ulaze u Caddyfile (sa spremljenim servisom), {@code routes} rute.
+     */
+    public static List<Violation> l4Conflicts(String svc, ServiceSpec spec, ClusterState state,
+            List<ServiceSpec> routable, List<ExternalRoute> routes) {
+        List<Violation> v = new ArrayList<>();
+        if (spec.l4Entries().isEmpty()) return v;
+        ClusterConfig c = state.cluster();
+        NodeConfig edge = state.nodes().get(c.edgeNode());
+        for (ServiceSpec.L4 l : spec.l4Entries()) {
+            v.addAll(L4Ports.edgeViolations(l.port(), edge));
+            if (ExternalRoute.TLS_TERMINATE.equals(l.tls())) {
+                String cert = L4Ports.certificateProblem(l.sni(), c, routable, routes);
+                if (cert != null) v.add(new Violation("L4_SNI_NO_CERT", l.container(), cert));
+            }
+        }
+        if (!v.isEmpty()) return v;
+        List<ServiceSpec> others = routable.stream().filter(s -> !s.name().equals(svc)).toList();
+        List<L4Ports.Listener> existing = L4Ports.listeners(c, others, routes, state.nodes(), new java.util.HashMap<>());
+        Map<String, String> ownExcluded = new TreeMap<>();
+        for (L4Ports.Listener mine : L4Ports.listeners(c, List.of(spec), List.of(), state.nodes(), ownExcluded)) {
+            for (L4Ports.Listener o : existing) {
+                String clash = L4Ports.clash(mine, o);
+                if (clash != null) v.add(new Violation("L4_PORT_TAKEN", null, "L4 ruta servisa " + svc + ": " + clash));
+            }
+        }
+        ownExcluded.values().forEach(r -> v.add(new Violation("L4_PORT_TAKEN", null, r)));
+        return v;
     }
 
     /** Baca {@link ValidationException} ako compose krši pravila ili se ne može parsirati. */
@@ -246,7 +301,25 @@ public final class ChangeChecks {
         Map<String, String> out = new java.util.LinkedHashMap<>();
         routable.stream().filter(s -> s.domain() != null)
                 .forEach(s -> out.put(s.domain().toLowerCase(java.util.Locale.ROOT), s.name()));
-        routes.forEach(r -> out.putIfAbsent(r.domain().toLowerCase(java.util.Locale.ROOT), ROUTE_OWNER + r.name()));
+        routes.stream().filter(r -> !r.isL4())
+                .forEach(r -> out.putIfAbsent(r.domain().toLowerCase(java.util.Locale.ROOT), ROUTE_OWNER + r.name()));
         return out;
+    }
+
+    /**
+     * L4 zapisi koji ne ulaze u Caddyfile (sudar porta, rezervirani port, nema certifikata za {@code terminate}):
+     * {@code route:<ime>} ili ime servisa → razlog, iz {@link L4Ports#listeners}.
+     */
+    public static Map<String, String> l4Excluded(ClusterState state, List<ServiceSpec> routable,
+            List<ExternalRoute> routes) {
+        Map<String, String> excluded = new TreeMap<>();
+        L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), excluded);
+        return excluded;
+    }
+
+    /** Slušatelji L4 koji ulaze u Caddyfile za stanje {@code state} (za vatrozid edgea i GUI). */
+    public static List<L4Ports.Listener> l4Listeners(ClusterState state, List<ServiceSpec> routable,
+            List<ExternalRoute> routes) {
+        return L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), new java.util.HashMap<>());
     }
 }

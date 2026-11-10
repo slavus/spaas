@@ -59,7 +59,10 @@ public final class HostPorts {
         return allocate(c, services, node, Set.of());
     }
 
-    /** Portovi servisa na nodeu: {@code hostPort} i izvorni portovi preuzetih servisa koji nisu usklađeni. */
+    /**
+     * Portovi servisa na nodeu: {@code hostPort}, host portovi L4 ruta ({@code l4[].hostPort}) i izvorni portovi
+     * preuzetih servisa koji nisu usklađeni.
+     */
     private static Set<Integer> used(Collection<ServiceSpec> services, String node) {
         Set<Integer> used = new HashSet<>();
         for (ServiceSpec spec : services) {
@@ -68,6 +71,9 @@ public final class HostPorts {
             }
             if (spec.hostPort() != null) {
                 used.add(spec.hostPort());
+            }
+            for (ServiceSpec.L4 l : spec.l4Entries()) {
+                if (l.hostPort() != null) used.add(l.hostPort());
             }
             if (publishesOriginalPorts(spec) && spec.adoption().originalPorts() != null) {
                 spec.adoption().originalPorts().forEach(p -> used.addAll(hostPorts(p)));

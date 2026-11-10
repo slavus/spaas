@@ -1816,7 +1816,7 @@ public class ConversionService {
             Integer hostPort, ServiceSpec.Adoption.State state, List<String> originalPorts) {
         ServiceSpec.Adoption a = s.adoption();
         return new ServiceSpec(s.name(), s.node(), s.labels(), domain, expose, hostPort, s.backup(), s.admins(),
-                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts));
+                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts), s.l4());
     }
 
     /** {@code <roditelj basePath>/backups/adopt/<svc>/<UTC vrijeme>}. */

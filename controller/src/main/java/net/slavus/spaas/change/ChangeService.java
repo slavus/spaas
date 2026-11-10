@@ -16,6 +16,7 @@ import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupSecrets;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
@@ -66,13 +67,16 @@ public class ChangeService {
     private final BackupInstaller backupInstaller;
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
+    private final Supplier<String> controlKey;
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy, nodeOps);
+                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy, nodeOps,
+                () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
+                        + net.slavus.spaas.provision.ClusterKeys.CONTROL);
     }
 
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
@@ -99,6 +103,19 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
             BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps) {
+        this(git, executors, audit, crypto, identity, deployer, caddy, applyState, backupInstaller, busy, nodeOps,
+                () -> "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0 "
+                        + net.slavus.spaas.provision.ClusterKeys.CONTROL);
+    }
+
+    /**
+     * {@code controlKey}: javni ključ kontrolera ({@code spaas-control}) za skriptu edgea kad promjena L4 portova
+     * mijenja vatrozid edgea ({@link EdgeFirewall}).
+     */
+    public ChangeService(GitStore git, NodeExecutors executors, Audit audit, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, CaddyApplier caddy, ApplyState applyState,
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps, Supplier<String> controlKey) {
+        this.controlKey = controlKey;
         this.nodeOps = nodeOps;
         this.busy = busy;
         this.applyState = applyState;
@@ -123,8 +140,9 @@ public class ChangeService {
     public ChangeResult save(ChangeRequest r) {
         busy.checkFree(r.service());
         String node = r.apply() && r.spec() != null ? r.spec().node() : null;
-        ChangeResult result = node == null ? RepoLock.run(() -> doSave(r))
+        Saved saved = node == null ? RepoLock.run(() -> doSave(r))
                 : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r)));
+        ChangeResult result = withFirewall(saved);
         if (result.applied() && backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje, skripta i raspored prate spremljeni app.yml;
             // greška ne ruši spremanje
@@ -133,7 +151,34 @@ public class ChangeService {
         return result;
     }
 
-    private ChangeResult doSave(ChangeRequest r) {
+    /** Ishod spremanja pod bravama i vatrozid edgea koji se primjenjuje nakon njih (L4 portovi). */
+    private record Saved(ChangeResult result, EdgeFirewall.Plan firewall, String edge) {}
+
+    /**
+     * Nakon otpuštanja RepoLocka i brave noda servisa: novi skup L4 portova u vatrozidu edgea (brava edgea), samo kad
+     * je Caddy primijenjen. Greška ide u {@code applyError}.
+     */
+    private ChangeResult withFirewall(Saved s) {
+        ChangeResult r = s.result();
+        if (s.firewall() == null || s.firewall().script() == null) return r;
+        if (!r.applied()) {
+            return r.applyError() == null ? r : new ChangeResult(r.commit(), false, r.applyError()
+                    + "; vatrozid edgea nije promijenjen (primijeni profil edge noda kad Caddy proradi)", r.warnings());
+        }
+        String err;
+        try {
+            err = nodeOps.hold(s.edge(), "vatrozid edgea (L4 portovi)", () -> {
+                try (NodeExecutor ex = executors.forNode(s.edge())) {
+                    return EdgeFirewall.apply(ex, s.firewall());
+                }
+            });
+        } catch (RuntimeException e) {
+            err = "Vatrozid edgea nije primijenjen: " + e.getMessage();
+        }
+        return err == null ? r : new ChangeResult(r.commit(), false, err, r.warnings());
+    }
+
+    private Saved doSave(ChangeRequest r) {
         // 1. ime prije ičega što dira disk, pa sinkronizacija s remoteom
         String svc = r.service();
         ServiceName.validate(svc);
@@ -212,9 +257,22 @@ public class ChangeService {
         byte[] existingCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
                 applyState.domainOwners(), new HashMap<>());
+        List<Violation> l4 = ChangeChecks.l4Conflicts(svc, spec, state, routable, routes);
+        if (!l4.isEmpty()) {
+            throw new ValidationException(l4);
+        }
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(),
                 existingCaddyfile);
         writes.put(RepoPaths.caddyfile(), caddyfile);
+        // L4 portovi edgea: firewallAllow i skripta edgea u istom commitu
+        EdgeFirewall.Plan firewall = EdgeFirewall.plan(git, state, existingCaddyfile, caddyfile,
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
+        List<Violation> warnings = new ArrayList<>(ComposeValidator.warnings(spec, state.cluster()));
+        if (!firewall.added().isEmpty() || !firewall.removed().isEmpty()) {
+            warnings.add(new Violation("L4_CADDY_RECREATED", null, "Skup L4 portova Caddyja se mijenja: Caddy se "
+                    + "rekreira, pa je HTTP kratko nedostupan"));
+        }
+        if (firewall.note() != null) warnings.add(new Violation("L4_FIREWALL_DEFERRED", null, firewall.note()));
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
@@ -239,7 +297,8 @@ public class ChangeService {
 
         // 8. audit
         audit.record(r.author(), AUDIT_ACTION, svc);
-        return new ChangeResult(commit, applied, applyError, ComposeValidator.warnings(spec, state.cluster()));
+        return new Saved(new ChangeResult(commit, applied, applyError, warnings), r.apply() ? firewall : null,
+                state.cluster().edgeNode());
     }
 
     /** Spec i compose kakvi se commitaju. */
@@ -255,7 +314,18 @@ public class ChangeService {
     static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
             NodeConfig node, boolean publishWithoutDomain) {
         if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
-            return new Placed(withHostPort(spec, null), compose);
+            // L4 na edgeu: Caddy dolazi do kontejnera preko mreže edge, bez host porta
+            ServiceSpec onEdge = withHostPort(spec, null).withL4(spec.l4Entries().stream()
+                    .map(l -> l.withHostPort(null)).toList());
+            List<String> l4Containers = onEdge.l4Entries().stream().map(ServiceSpec.L4::container).distinct().toList();
+            if (l4Containers.isEmpty()) return new Placed(onEdge, compose);
+            try {
+                ComposeFile parsed = ComposeFile.parse(compose);
+                byte[] out = parsed.withEdgeNetwork(l4Containers).toYaml();
+                return new Placed(onEdge, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
+            } catch (RuntimeException e) {
+                return new Placed(onEdge, compose); // neispravan compose prijavljuje validateCompose
+            }
         }
         Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
         // hostPort iz zahtjeva se nikad ne uzima (dodjeljuje ga HostPorts pod RepoLockom); bez domene se objavljuje
@@ -263,7 +333,11 @@ public class ChangeService {
         boolean publish = (spec.domain() != null || publishWithoutDomain) && spec.expose() != null
                 && node.wgIp() != null;
         Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
-        ServiceSpec placed = withHostPort(spec, hostPort);
+        List<ServiceSpec.L4> oldL4 = existing != null && node.name().equals(existing.node()) ? existing.l4Entries()
+                : List.of();
+        List<ServiceSpec.L4> l4 = node.wgIp() == null ? spec.l4Entries()
+                : assignL4HostPorts(spec.l4Entries(), oldL4, state, node, hostPort);
+        ServiceSpec placed = withHostPort(spec, hostPort).withL4(l4);
         ComposeFile parsed;
         ComposeFile normalized;
         try {
@@ -271,6 +345,20 @@ public class ChangeService {
             normalized = publish && parsed.containers().contains(spec.expose().container())
                     ? parsed.publishOnWg(spec.expose().container(), node.wgIp(), hostPort, spec.expose().port())
                     : parsed.withoutEdgeNetwork();
+            if (node.wgIp() != null && (!l4.isEmpty() || !oldL4.isEmpty())) {
+                Set<Integer> owned = new HashSet<>();
+                oldL4.forEach(x -> { if (x.hostPort() != null) owned.add(x.hostPort()); });
+                l4.forEach(x -> { if (x.hostPort() != null) owned.add(x.hostPort()); });
+                owned.remove(hostPort);
+                Map<String, List<String>> wanted = new LinkedHashMap<>();
+                for (ServiceSpec.L4 x : l4) {
+                    if (x.hostPort() != null) {
+                        wanted.computeIfAbsent(x.container(), k -> new ArrayList<>())
+                                .add(ComposeValidator.l4WgPublish(node, x));
+                    }
+                }
+                normalized = normalized.withL4Publishes(node.wgIp(), owned, wanted);
+            }
         } catch (RuntimeException e) {
             return new Placed(placed, compose); // neispravan compose prijavljuje validateCompose
         }
@@ -278,9 +366,30 @@ public class ChangeService {
         return new Placed(placed, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
     }
 
+    /**
+     * Host portovi L4 zapisa na ne-edge nodeu: zapis s istim portom i protokolom kao prije zadržava svoj host port,
+     * novi dobiva sljedeći slobodan ({@link HostPorts}, uz HTTP {@code hostPort} i već dodijeljene); host port iz
+     * zahtjeva se nikad ne uzima.
+     */
+    private static List<ServiceSpec.L4> assignL4HostPorts(List<ServiceSpec.L4> wanted, List<ServiceSpec.L4> old,
+            ClusterState state, NodeConfig node, Integer httpHostPort) {
+        Set<Integer> taken = new HashSet<>();
+        if (httpHostPort != null) taken.add(httpHostPort);
+        Map<String, Integer> kept = new HashMap<>();
+        old.forEach(o -> { if (o.hostPort() != null) kept.putIfAbsent(o.port() + "/" + o.protocol(), o.hostPort()); });
+        List<ServiceSpec.L4> out = new ArrayList<>();
+        for (ServiceSpec.L4 w : wanted) {
+            Integer hp = kept.remove(w.port() + "/" + w.protocol());
+            if (hp == null || taken.contains(hp)) hp = HostPorts.allocate(state, node.name(), taken);
+            taken.add(hp);
+            out.add(w.withHostPort(hp));
+        }
+        return out;
+    }
+
     private static ServiceSpec withHostPort(ServiceSpec s, Integer hostPort) {
         return new ServiceSpec(s.name(), s.node(), s.labels(), s.domain(), s.expose(), hostPort, s.backup(), s.admins(),
-                s.adoption());
+                s.adoption(), s.l4());
     }
 
     /**

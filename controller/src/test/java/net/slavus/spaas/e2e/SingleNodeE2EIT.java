@@ -218,7 +218,7 @@ class SingleNodeE2EIT {
 
         String dir = BASE + "/caddy";
         try (NodeExecutor edge = executors.forNode("edge")) {
-            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 spaas/caddy");
+            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");

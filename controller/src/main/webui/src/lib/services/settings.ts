@@ -1,4 +1,5 @@
-import type { ContainerInfo, NodeSummary, ServiceDetail, SettingsRequest } from '../api';
+import type { ContainerInfo, L4Entry, L4Tls, NodeSummary, ServiceDetail, SettingsRequest } from '../api';
+import { l4Error, portSetChange } from '../l4';
 
 /** Rasponi limita (isto kao ServiceSettings na kontroleru): CPU od 0,1 do jezgri noda, memorija od 64 MB do RAM-a. */
 export const MIN_CPUS = 0.1;
@@ -41,6 +42,51 @@ export interface SettingsDraft {
 	container: string;
 	port: number;
 	limits: Record<string, Limit>;
+	/** L4 rute servisa (app.yml l4); host port dodjeljuje kontroler */
+	l4: L4Row[];
+}
+
+/** L4 zapis u nacrtu; `sni` prazno: bez SNI-ja */
+export interface L4Row {
+	port: number;
+	protocol: 'tcp' | 'udp';
+	container: string;
+	containerPort: number;
+	tls: L4Tls;
+	sni: string;
+}
+
+/** Ključ poruke za neispravan L4 zapis ili null (kontroler provjerava isto, i sudare portova). */
+export function l4RowError(r: L4Row): string | null {
+	const e = l4Error({ port: r.port, protocol: r.protocol, tls: r.protocol === 'udp' ? 'none' : r.tls, sni: r.sni });
+	if (e) return e;
+	if (!Number.isInteger(r.containerPort) || r.containerPort < 1 || r.containerPort > 65535) {
+		return 'l4.portKontejnera';
+	}
+	return null;
+}
+
+function l4Entry(r: L4Row): L4Entry {
+	const tls = r.protocol === 'udp' ? 'none' : r.tls;
+	const sni = r.sni.trim().toLowerCase();
+	return {
+		port: r.port,
+		protocol: r.protocol,
+		container: r.container,
+		containerPort: r.containerPort,
+		tls,
+		sni: tls === 'none' || sni === '' ? null : sni
+	};
+}
+
+function l4Changed(draft: SettingsDraft, initial: SettingsDraft): boolean {
+	return JSON.stringify(draft.l4.map(l4Entry)) !== JSON.stringify(initial.l4.map(l4Entry));
+}
+
+/** L4 portovi servisa koji nestaju ili dolaze (promjena skupa rekreira Caddy, pa GUI traži potvrdu). */
+export function l4PortsChanged(draft: SettingsDraft, initial: SettingsDraft): { added: string[]; removed: string[] } {
+	const keys = (d: SettingsDraft) => d.l4.map((r) => `${r.port}/${r.protocol}`);
+	return portSetChange(keys(initial), keys(draft));
 }
 
 /**
@@ -111,7 +157,15 @@ export function initialSettings(
 		port: expose?.port ?? 80,
 		limits: Object.fromEntries(
 			containers.map((c) => [c.name, { cpus: c.cpus ?? 1, memoryMb: c.memoryMb ?? 512 }])
-		)
+		),
+		l4: (detail.spec.l4 ?? []).map((l) => ({
+			port: l.port,
+			protocol: l.protocol,
+			container: l.container,
+			containerPort: l.containerPort,
+			tls: l.tls ?? 'none',
+			sni: l.sni ?? ''
+		}))
 	};
 }
 
@@ -148,7 +202,11 @@ export function routeChanged(draft: SettingsDraft, initial: SettingsDraft): bool
 }
 
 export function settingsChanged(draft: SettingsDraft, initial: SettingsDraft): boolean {
-	return routeChanged(draft, initial) || Object.keys(changedLimits(draft, initial)).length > 0;
+	return (
+		routeChanged(draft, initial) ||
+		Object.keys(changedLimits(draft, initial)).length > 0 ||
+		l4Changed(draft, initial)
+	);
 }
 
 /**
@@ -171,7 +229,8 @@ export function rebaseSettings(draft: SettingsDraft, old: SettingsDraft, fresh: 
 		domainInput: domainUntouched ? fresh.domainInput : draft.domainInput,
 		container: pick(draft.container, old.container, fresh.container),
 		port: pick(draft.port, old.port, fresh.port),
-		limits
+		limits,
+		l4: l4Changed(draft, old) ? draft.l4 : fresh.l4
 	};
 }
 
@@ -197,5 +256,6 @@ export function settingsRequest(
 	};
 	const domain = draftDomain(draft, baseDomain);
 	if (domain !== draftDomain(initial, baseDomain)) out.domain = domain ?? '';
+	if (l4Changed(draft, initial)) out.l4 = draft.l4.map(l4Entry);
 	return out;
 }

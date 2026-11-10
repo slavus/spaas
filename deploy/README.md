@@ -12,8 +12,26 @@ Iz korijena repoa:
 ```sh
 controller/mvnw -f controller/pom.xml package -Dnative -Dquarkus.native.container-build=true
 docker build -f controller/src/main/docker/Dockerfile.native -t spaas/controller controller
-docker build -t spaas/caddy images/caddy
+docker build -t spaas/caddy:0.5.0 images/caddy
 ```
+
+Tag Caddyja (`spaas/caddy:0.5.0`, `SpaasImages.CADDY`) je isti u `deploy/edge/caddy/compose.yml`. Image ima DNS plugin
+(Hetzner) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute). Edge s ranijim imageom (`spaas/caddy` bez taga)
+nadograđuje se na stranici **Rute** („Nadogradi Caddy“): posao gradi image na edgeu ako ga nema, prebacuje compose na
+novi tag i rekreira Caddy (kratak prekid HTTP-a; ako Caddy ne postane zdrav, vraća se stari compose).
+
+### L4 rute (TCP/UDP)
+
+- L4 rute (vanjske na stranici Rute, i `l4:` u `app.yml` servisa) Caddy sluša u globalnom bloku `layer4` generiranog
+  dijela Caddyfilea. Portovi se objavljuju u `compose.yml` Caddyja, u bloku između `# spaas-l4: početak` i
+  `# spaas-l4: kraj`; taj blok piše kontroler, ostatak datoteke ostaje kakav jest.
+- Promjena **skupa** L4 portova rekreira Caddy kontejner (`docker compose up -d --pull never --wait`), pa je HTTP
+  nakratko nedostupan. Ako Caddy ne postane zdrav u 60 s, vraćaju se prethodni compose i Caddyfile. Ista neuspjela
+  promjena se automatski (watcher) ne ponavlja; ponovno spremanje iz GUI-ja je ponovni pokušaj.
+- Uz `firewallPolicy: deny` edgea L4 portovi idu u `firewallAllow` edgea i skriptu edgea u istom commitu, a korak
+  vatrozida se izvodi nakon primjene Caddyja. Uz `deferred` (preuzeti server prije revizije vatrozida) vatrozid se ne
+  dira i GUI to napominje.
+- Rezervirani portovi: 22, SSH port edgea, 80, 443, 2019, 51820.
 
 ## 2. Direktoriji i mreža
 
@@ -121,7 +139,7 @@ preuzme iz GUI-ja.
    ```
 
    **Ne kopiraj `deploy/edge/caddy`.** Postojeći Caddy ostaje netaknut: kontroler ne dira
-   `<osnovna putanja>/<dir>` dok tamo nije compose s imageom `spaas/caddy`, a do tada primjena Caddyja čeka
+   `<osnovna putanja>/<dir>` dok tamo nije compose s imageom `spaas/caddy[:tag]`, a do tada primjena Caddyja čeka
    (greška „Caddy nije preuzet“; spremanja servisa se i dalje commitaju). `/opt/spaas/.env` kao u koraku 2.
 3. Init s osnovnom putanjom servisa (ostale opcije kao u koraku 3):
 

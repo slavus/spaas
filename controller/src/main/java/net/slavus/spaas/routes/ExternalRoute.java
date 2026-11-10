@@ -17,15 +17,37 @@ import net.slavus.spaas.wg.WgAddressing;
 
 /**
  * Vanjska ruta ({@code routes/<ime>.yml}): Caddy propušta {@code domain} do upstreama izvan klastera (vanjski server,
- * uređaj, stari VPS), izravno ili kroz WireGuard peer izvan klastera ({@code via: wg}, {@code peer}). Svaka ruta je
- * HTTP(S) reverse proxy; L4 rute (Task 11b) dodaju polje vrste ({@code kind: http|tcp|udp}) uz zadano {@code http}.
+ * uređaj, stari VPS), izravno ili kroz WireGuard peer izvan klastera ({@code via: wg}, {@code peer}). Zadana vrsta
+ * ({@code kind} izostavljen ili {@code http}) je HTTP(S) reverse proxy. L4 ruta ({@code kind: tcp|udp}) nema domenu:
+ * Caddy sluša {@code listen} na edgeu ({@code layer4}) i prosljeđuje do {@code upstream} {@code host:port}, uz
+ * {@code tls} ({@code none|terminate|passthrough}) i {@code sni}; ista pravila za upstream (zabranjene adrese,
+ * zakucano ime, WireGuard peer) i portovi 2019 i 8080 nikad kao upstream.
  *
  * <p>{@code basicAuth.hash} je bcrypt hash koji je izračunao {@code caddy hash-password}; lozinka nije nigdje u gitu.
  * {@code allowPrivate} dopušta izravan upstream u privatnoj mreži (LAN iza edgea); metapodaci, loopback, WireGuard
  * podmreža i kontroler nikad nisu dopušteni.
  */
 public record ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
-        Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate, String resolved) {
+        Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate, String resolved, String kind,
+        Integer listen, String tls, String sni) {
+
+    /** Vrste rute: HTTP(S) reverse proxy (zadano, {@code kind} izostavljen) ili L4 ({@code tcp}, {@code udp}). */
+    public static final String HTTP = "http";
+    public static final String TCP = "tcp";
+    public static final String UDP = "udp";
+    /** L4 TLS: čisti TCP/UDP, Caddy završava TLS (certifikat za {@code sni}), ili SNI usmjeravanje bez dešifriranja. */
+    public static final String TLS_NONE = "none";
+    public static final String TLS_TERMINATE = "terminate";
+    public static final String TLS_PASSTHROUGH = "passthrough";
+    /** Portovi upstreama koji L4 nikad ne smije dosegnuti: Caddy admin API i kontroler. */
+    public static final Set<Integer> FORBIDDEN_UPSTREAM_PORTS = Set.of(2019, 8080);
+
+    /** HTTP ruta sa zakucanom adresom (ili bez nje, null). */
+    public ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
+            Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate, String resolved) {
+        this(name, domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate, resolved, null, null,
+                null, null);
+    }
 
     /** Ruta bez zakucane adrese (upstream je IP adresa). */
     public ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
@@ -33,10 +55,51 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         this(name, domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate, null);
     }
 
+    /** L4 ruta ({@code kind} tcp ili udp): sluša {@code listen} na edgeu i prosljeđuje do {@code host:port}. */
+    public static ExternalRoute l4(String name, String kind, int listen, String upstream, String tls, String sni,
+            Via via, String peer, boolean allowPrivate) {
+        return new ExternalRoute(name, null, upstream, false, via, peer, null, null, allowPrivate, null, kind, listen,
+                tls, sni);
+    }
+
     /** Ista ruta sa zakucanom adresom upstreama (null: bez). */
     public ExternalRoute withResolved(String ip) {
         return new ExternalRoute(name, domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate,
-                ip);
+                ip, kind, listen, tls, sni);
+    }
+
+    /** L4 ruta (tcp ili udp); HTTP ruta je {@code kind} null ili {@value #HTTP}. */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public boolean isL4() {
+        return TCP.equals(kind) || UDP.equals(kind);
+    }
+
+    /**
+     * Raščlanjen upstream za vrstu rute: {@code http(s)://host[:port]} za HTTP, {@code host:port} (IPv6 u uglatim
+     * zagradama) za L4, sa shemom {@code tcp} ili {@code udp}.
+     *
+     * @throws IllegalArgumentException za neispravan upstream
+     */
+    public Upstream parsed() {
+        if (kind == null || HTTP.equals(kind)) return parseUpstream(upstream);
+        if (!isL4()) throw new IllegalArgumentException("Vrsta rute mora biti http, tcp ili udp: " + kind);
+        return parseL4Upstream(kind, upstream);
+    }
+
+    /** L4 upstream {@code host:port} ({@code [ipv6]:port}); port je obavezan. */
+    public static Upstream parseL4Upstream(String protocol, String upstream) {
+        if (upstream == null || upstream.contains("/") || upstream.contains("@")) {
+            throw new IllegalArgumentException("L4 upstream mora biti host:port: " + upstream);
+        }
+        Upstream u;
+        try {
+            u = parseUpstream("http://" + upstream);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("L4 upstream mora biti host:port (IPv6 u uglatim zagradama): "
+                    + upstream);
+        }
+        if (u.port() == null) throw new IllegalArgumentException("L4 upstream mora imati port: " + upstream);
+        return new Upstream(protocol, u.host(), u.port());
     }
 
     /** Je li {@code s} IPv4 ili IPv6 literal (bez DNS upita). */
@@ -88,6 +151,21 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         /** {@code Host} prema upstreamu: ime, s portom samo kad nije zadani za shemu. */
         public String hostHeader() {
             return host + (port != null && port != (https() ? 443 : 80) ? ":" + port : "");
+        }
+
+        /** Kanonski {@code host:port} (IPv6 u uglatim zagradama), zapis L4 upstreama u gitu. */
+        public String hostPort() {
+            return (ipv6() ? "[" + host + "]" : host) + ":" + effectivePort();
+        }
+
+        /**
+         * Cilj za {@code proxy} caddy-l4: {@code <shema>/<adresa>:<port>}; ime hosta ide na zakucanu adresu
+         * {@code ip} (DNS kasnije ne može preusmjeriti rutu).
+         */
+        public String l4Target(String ip) {
+            String a = hostname() ? ip : host;
+            String canonical = a.contains(":") ? "[" + canonicalIpv6(a) + "]" : a;
+            return scheme + "/" + canonical + ":" + effectivePort();
         }
 
         /** URL na zakucanu adresu {@code ip} s izričitim portom. */
@@ -210,6 +288,13 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
             v.add(new Violation("ROUTE_NAME_INVALID", null,
                     "Ime rute: mala slova, brojke i crtice, 2–31 znak (" + name + ")"));
         }
+        if (kind != null && !HTTP.equals(kind)) {
+            l4Violations(v);
+            return v;
+        }
+        if (listen != null || tls != null || sni != null) {
+            v.add(new Violation("L4_FIELDS_ON_HTTP", null, "listen, tls i sni vrijede samo za tcp i udp rute"));
+        }
         if (!isValidDomain(domain)) {
             v.add(new Violation("DOMAIN_INVALID", null,
                     "Domena nije ispravno ime hosta (mala slova, brojke, crtice i točke): " + domain));
@@ -259,6 +344,46 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
             v.add(new Violation("BASIC_AUTH_INVALID", null, "Hash lozinke nije bcrypt hash (caddy hash-password)"));
         }
         return v;
+    }
+
+    /** Kršenja L4 rute (tcp/udp): port, TLS i SNI, upstream {@code host:port}, bez HTTP opcija i domene. */
+    private void l4Violations(List<Violation> v) {
+        if (!isL4()) {
+            v.add(new Violation("ROUTE_KIND_INVALID", null, "Vrsta rute mora biti http, tcp ili udp: " + kind));
+            return;
+        }
+        if (domain != null) {
+            v.add(new Violation("L4_DOMAIN", null, "L4 ruta nema domenu; ime za TLS je sni"));
+        }
+        if (tlsSkipVerify || headers != null && !headers.isEmpty() || basicAuth != null) {
+            v.add(new Violation("L4_HTTP_OPTION", null,
+                    "Zaglavlja, basic auth i preskakanje provjere TLS-a vrijede samo za HTTP rute"));
+        }
+        if (listen == null) {
+            v.add(new Violation("L4_PORT_INVALID", null, "Nedostaje port na edgeu (listen)"));
+        } else {
+            v.addAll(net.slavus.spaas.caddy.L4Ports.entryViolations(listen, kind, tls, sni, null));
+        }
+        Upstream u;
+        try {
+            u = parsed();
+        } catch (IllegalArgumentException e) {
+            v.add(new Violation("UPSTREAM_INVALID", null, e.getMessage()));
+            u = null;
+        }
+        if (u != null && FORBIDDEN_UPSTREAM_PORTS.contains(u.port())) {
+            v.add(new Violation("UPSTREAM_FORBIDDEN", null, "Port " + u.port()
+                    + " nije dopušten kao L4 upstream (Caddy admin API i kontroler)"));
+        }
+        if (u != null && u.hostname() && !isIpLiteral(resolved)) {
+            v.add(new Violation("UPSTREAM_NOT_PINNED", null, "Upstream " + upstream + " nema adresu provjerenu na"
+                    + " edgeu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
+        }
+        if (via == null) {
+            v.add(new Violation("VIA_INVALID", null, "Način pristupa mora biti direct ili wg"));
+        } else if (via == Via.WG && !ServiceName.isValid(peer)) {
+            v.add(new Violation("PEER_NOT_FOUND", null, "Ruta kroz WireGuard treba vanjski peer"));
+        }
     }
 
     /** Bcrypt hash u obliku koji daje {@code caddy hash-password}. */

@@ -61,7 +61,7 @@ step "3. native init s ključem (git clone/push preko ssh://, probe host ključa
 docker exec "$NODE" git --git-dir=/srv/repo.git log --format='%h %an: %s' main
 
 step "4. Caddy na edge nodeu (kao u SingleNodeE2EIT; slika caddy:2.10 umjesto spaas/caddy)"
-sed 's|image: spaas/caddy|image: caddy:2.10|' "$ROOT/deploy/edge/caddy/compose.yml" > "$WORK/caddy-compose.yml"
+sed 's|image: spaas/caddy[^ ]*|image: caddy:2.10|' "$ROOT/deploy/edge/caddy/compose.yml" > "$WORK/caddy-compose.yml"
 docker exec "$NODE" mkdir -p /services/caddy/conf /services/caddy/_data/data /services/caddy/_data/config
 docker cp "$WORK/caddy-compose.yml" "$NODE:/services/caddy/compose.yml"
 docker exec "$NODE" sh -c ': > /services/caddy/.env && chmod 600 /services/caddy/.env'

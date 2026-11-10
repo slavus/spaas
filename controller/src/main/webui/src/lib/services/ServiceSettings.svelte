@@ -19,6 +19,8 @@
 		domainError,
 		draftDomain,
 		initialSettings,
+		l4PortsChanged,
+		l4RowError,
 		limitBounds,
 		rebaseSettings,
 		switchDomainMode,
@@ -54,8 +56,40 @@
 	let result = $state<SaveResponse | null>(null);
 	let saveError = $state<unknown>(null);
 	let confirmRoute = $state(false);
+	/** potvrda kad spremanje mijenja skup L4 portova (Caddy se rekreira) */
+	let confirmL4 = $state<string | null>(null);
 
 	const dirty = $derived(settingsChanged(draft, initial));
+	const l4Errors = $derived(draft.l4.map((r) => l4RowError(r)));
+	const l4Ok = $derived(l4Errors.every((e) => e === null));
+	/** host port L4 zapisa na ne-edge nodeu (iz app.yml), po portu i protokolu */
+	const hostPorts = $derived(
+		Object.fromEntries((detail.spec.l4 ?? []).map((l) => [`${l.port}/${l.protocol}`, l.hostPort ?? null]))
+	);
+
+	function addL4() {
+		draft.l4 = [
+			...draft.l4,
+			{ port: 0, protocol: 'tcp', container: draft.container || containers[0]?.name || '', containerPort: 0, tls: 'none', sni: '' }
+		];
+	}
+
+	function removeL4(i: number) {
+		draft.l4 = draft.l4.filter((_, j) => j !== i);
+	}
+
+	/** Nakon potvrde rute: potvrda promjene L4 portova ili spremanje. */
+	function afterRouteConfirm() {
+		confirmRoute = false;
+		const c = l4PortsChanged(draft, initial);
+		if (c.added.length || c.removed.length) {
+			confirmL4 = t('l4.potvrdaRekreacije', {
+				promjena: [...c.added.map((k) => `+${k}`), ...c.removed.map((k) => `−${k}`)].join(', ')
+			});
+		} else {
+			save();
+		}
+	}
 	const portOk = $derived(validPort(draft.port));
 	const domainErr = $derived(domainError(draft));
 	/** DNS se provjerava za domenu koja se sprema, i za postojeću vlastitu (možda još ne pokazuje na edge) */
@@ -81,11 +115,12 @@
 
 	function onsave() {
 		if (routeChanged(draft, initial)) confirmRoute = true;
-		else save();
+		else afterRouteConfirm();
 	}
 
 	async function save() {
 		confirmRoute = false;
+		confirmL4 = null;
 		busy = true;
 		result = null;
 		saveError = null;
@@ -209,8 +244,67 @@
 				</div>
 			{/if}
 		{/each}
+		<div class="field l4">
+			<span class="flabel">{t('servisPostavke.l4')}<small>{t('servisPostavke.l4Opis')}</small></span>
+			<div class="l4rows">
+				{#if draft.l4.length === 0}<p class="mu small">{t('servisPostavke.l4Prazno')}</p>{/if}
+				{#each draft.l4 as row, i (i)}
+					<div class="l4row">
+						<div class="inl">
+							<input
+								class="port"
+								type="number"
+								min="1"
+								max="65535"
+								aria-label={t('l4.port')}
+								placeholder={t('l4.port')}
+								bind:value={row.port}
+							/>
+							<select aria-label={t('l4.protokol')} bind:value={row.protocol}>
+								<option value="tcp">TCP</option>
+								<option value="udp">UDP</option>
+							</select>
+							<span class="mu">→</span>
+							<select aria-label={t('servisPostavke.l4Kontejner')} bind:value={row.container}>
+								{#each containers as c (c.name)}
+									<option value={c.name}>{c.name}</option>
+								{/each}
+							</select>
+							<input
+								class="port"
+								type="number"
+								min="1"
+								max="65535"
+								aria-label={t('servisPostavke.l4PortKontejnera')}
+								placeholder={t('servisPostavke.l4PortKontejnera')}
+								bind:value={row.containerPort}
+							/>
+							<button type="button" class="link" onclick={() => removeL4(i)}>{t('servisPostavke.l4Ukloni')}</button>
+						</div>
+						{#if row.protocol === 'tcp'}
+							<div class="inl">
+								<select aria-label={t('l4.tls')} bind:value={row.tls}>
+									<option value="none">{t('l4.tls_none')}</option>
+									<option value="terminate">{t('l4.tls_terminate')}</option>
+									<option value="passthrough">{t('l4.tls_passthrough')}</option>
+								</select>
+								{#if row.tls !== 'none'}
+									<input type="text" aria-label={t('l4.sni')} placeholder={t('l4.sni')} bind:value={row.sni} />
+								{/if}
+							</div>
+						{/if}
+						{#if hostPorts[`${row.port}/${row.protocol}`]}
+							<p class="mu small">{t('servisPostavke.l4HostPort', { port: hostPorts[`${row.port}/${row.protocol}`] ?? '' })}</p>
+						{/if}
+						{#if l4Errors[i] && row.port}<div class="note bad" role="alert">{t(l4Errors[i] ?? '')}</div>{/if}
+					</div>
+				{/each}
+				<div><Btn onclick={addL4}>{t('servisPostavke.l4Dodaj')}</Btn></div>
+				<div class="note info small">{t('l4.prekidUpozorenje')}</div>
+			</div>
+		</div>
 		<div class="btns actions">
-			<Btn variant="primary" disabled={busy || !dirty || !portOk || domainErr !== null} onclick={onsave}
+			<Btn variant="primary" disabled={busy || !dirty || !portOk || domainErr !== null || !l4Ok} onclick={onsave}
 				>{busy ? t('servisPostavke.spremam') : t('servisPostavke.spremi')}</Btn
 			>
 		</div>
@@ -240,8 +334,16 @@
 	open={confirmRoute}
 	message={t('servisPostavke.porukaRuta', { ime: service })}
 	confirmLabel={t('servisPostavke.porukaRutaDa')}
-	onconfirm={save}
+	onconfirm={afterRouteConfirm}
 	oncancel={() => (confirmRoute = false)}
+/>
+
+<Confirm
+	open={confirmL4 !== null}
+	message={confirmL4 ?? ''}
+	confirmLabel={t('l4.potvrdaDa')}
+	onconfirm={save}
+	oncancel={() => (confirmL4 = null)}
 />
 
 <style>
@@ -284,6 +386,18 @@
 
 	.actions {
 		margin-top: 18px;
+	}
+
+	.l4rows {
+		display: grid;
+		gap: 10px;
+	}
+
+	.l4row {
+		display: grid;
+		gap: 6px;
+		padding-bottom: 8px;
+		border-bottom: 1px solid var(--soft);
 	}
 
 	.side {

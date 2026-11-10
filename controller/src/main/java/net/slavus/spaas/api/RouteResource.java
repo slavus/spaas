@@ -19,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.caddy.CaddyImageUpgrade;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
@@ -54,21 +55,35 @@ public class RouteResource {
     @Inject
     NodeAttention attention;
 
+    @Inject
+    CaddyImageUpgrade caddyImage;
+
     /**
      * {@code basicAuthUser}: korisnik basic autha (hash se ne šalje). {@code snippet}: blok u Caddyfileu,
      * {@code excluded}: zašto ruta nije u Caddyfileu (null kad jest).
      */
     public record RouteView(String name, String domain, String upstream, boolean tlsSkipVerify, String via,
             String peer, Map<String, String> headers, String basicAuthUser, boolean allowPrivate, String snippet,
-            String excluded, String resolved) {}
+            String excluded, String resolved, String kind, Integer listen, String tls, String sni) {}
 
     /** {@code handshakeAge}: sekunde od zadnjeg handshakea s edgeom, null kad ga nema; {@code usedBy}: rute. */
     public record PeerView(String name, String publicKey, String ip, List<String> subnets, String endpoint,
             Integer keepalive, Long handshakeAge, List<String> usedBy, boolean allowPublic) {}
 
-    /** {@code handshakeError}: edge se nije mogao pročitati (starosti handshakea tada nema). */
+    /** L4 slušatelj na edgeu: {@code key} {@code 636/tcp}, vlasnik {@code route:<ime>} ili {@code <servis>/<i>}. */
+    public record L4View(String key, String owner, String tls, String sni) {}
+
+    /**
+     * {@code handshakeError}: edge se nije mogao pročitati (starosti handshakea tada nema). {@code l4}: L4 slušatelji
+     * u Caddyfileu (rute i servisi), {@code caddyImage}: image Caddyja na edgeu, {@code edgeFirewallPolicy}: politika
+     * vatrozida edgea ({@code deny|allow|deferred}).
+     */
     public record Overview(String head, String baseDomain, String edgeNode, List<RouteView> routes,
-            List<PeerView> peers, String handshakeError) {}
+            List<PeerView> peers, String handshakeError, List<L4View> l4, CaddyImageUpgrade.Status caddyImage,
+            String edgeFirewallPolicy) {}
+
+    /** Odgovor na pokretanje posla. */
+    public record JobStarted(String jobId) {}
 
     public record DeleteRequest(String expectedHead) {}
 
@@ -84,7 +99,12 @@ public class RouteResource {
         Map<String, String> excluded = new TreeMap<>();
         List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
                 new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>());
-        ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners, excluded);
+        List<ExternalRoute> renderable = ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners,
+                excluded);
+        ChangeChecks.l4Excluded(state, routable, renderable).forEach((k, v) -> excluded.merge(k, v,
+                (a, b) -> a + "; " + b));
+        List<L4View> l4 = ChangeChecks.l4Listeners(state, routable, renderable).stream()
+                .map(l -> new L4View(l.key(), l.owner(), l.tls(), l.sni())).toList();
         List<RouteView> rv = state.routes().values().stream()
                 .map(r -> view(state, r, excluded.get(ChangeChecks.ROUTE_OWNER + r.name()))).toList();
         Map<String, String> keys = new LinkedHashMap<>();
@@ -94,7 +114,16 @@ public class RouteResource {
         NodeAttention.HandshakeView hs = attention.externalHandshakes(keys);
         List<PeerView> pv = state.externalPeers().values().stream()
                 .map(p -> view(state, p, hs.ages().get(p.name()))).toList();
-        return new Overview(s.head(), state.cluster().baseDomain(), state.cluster().edgeNode(), rv, pv, hs.error());
+        net.slavus.spaas.repo.NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+        return new Overview(s.head(), state.cluster().baseDomain(), state.cluster().edgeNode(), rv, pv, hs.error(), l4,
+                caddyImage.status(), edge == null ? null : edge.effectiveFirewallPolicy());
+    }
+
+    /** Posao nadogradnje Caddyja na edgeu ({@link CaddyImageUpgrade}); 409 NODE_BUSY dok edge radi drugo. */
+    @POST
+    @Path("/routes/caddy-image")
+    public JobStarted upgradeCaddy(@Context ContainerRequestContext ctx) {
+        return new JobStarted(caddyImage.start(author(ctx)));
     }
 
     @GET
@@ -169,7 +198,8 @@ public class RouteResource {
         return new RouteView(r.name(), r.domain(), r.upstream(), r.tlsSkipVerify(),
                 r.via() == null ? null : r.via().yamlValue(), r.peer(), r.headers(),
                 r.basicAuth() == null ? null : r.basicAuth().user(), r.allowPrivate(),
-                CaddyfileRenderer.routeSnippet(state.cluster(), r), excluded, r.resolved());
+                CaddyfileRenderer.routeSnippet(state.cluster(), r), excluded, r.resolved(), r.kind(), r.listen(),
+                r.tls(), r.sni());
     }
 
     private static PeerView view(ClusterState state, ExternalPeer p, Long age) {

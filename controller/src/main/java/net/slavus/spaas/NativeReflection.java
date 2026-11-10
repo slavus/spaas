@@ -61,6 +61,11 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.routes.ExternalRouteService.PeerSaved.class,
     net.slavus.spaas.routes.ExternalRouteService.Saved.class,
     net.slavus.spaas.routes.ExternalRouteService.Probe.class,
+    // L4 rute (Task 11b): app.yml l4, stanje imagea Caddyja i L4 slušatelji u pregledu ruta
+    ServiceSpec.L4.class,
+    net.slavus.spaas.caddy.CaddyImageUpgrade.Status.class,
+    net.slavus.spaas.api.RouteResource.L4View.class,
+    net.slavus.spaas.api.RouteResource.JobStarted.class,
     // vrijednost mape u odgovoru GET /api/services/{n}/env-history
     net.slavus.spaas.secrets.EnvHistory.KeyChange.class,
     // predlošci servisa: template.yml se čita Jacksonom, a Template i popis idu u odgovor

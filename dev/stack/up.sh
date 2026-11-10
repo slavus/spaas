@@ -55,7 +55,9 @@ load_image() {
     docker save "$img" | edge docker load
   fi
 }
-load_image spaas/caddy "$ROOT/images/caddy"
+# tag kao SpaasImages.CADDY i deploy/edge/caddy/compose.yml
+CADDY_IMAGE="$(sed -n 's/^ *image: \(spaas\/caddy:[^ ]*\)$/\1/p' "$ROOT/deploy/edge/caddy/compose.yml")"
+load_image "$CADDY_IMAGE" "$ROOT/images/caddy"
 load_image "$NODE_IMAGE" "$ROOT/images/node"
 
 say "Git remote (lokalni bare repo)"

@@ -405,6 +405,100 @@ class ServiceSettingsTest {
         assertEquals(head, remote().head());
     }
 
+    // ---- L4 (Task 11b)
+
+    /** Spaas Caddy na edgeu s L4 modulom. */
+    private void currentCaddy() {
+        edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                        + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static ServiceSettings.Request l4Request(String head, ServiceSpec.L4... l4) {
+        return new ServiceSettings.Request(null, null, Map.of(), head, List.of(l4));
+    }
+
+    private static ServiceSpec.L4 l4(int port, String protocol, String container, int containerPort) {
+        return new ServiceSpec.L4(port, protocol, container, containerPort, "none", null, null);
+    }
+
+    @Test
+    void l4OnNonEdgeNodePublishedOnWgIpWithHostPort() {
+        currentCaddy();
+        create("n8n", "n2", "n8n.test.local", COMPOSE);
+
+        ChangeResult r = settings().save("n8n", l4Request(store.head(), l4(5433, "tcp", "db", 5432),
+                l4(5353, "udp", "db", 53)), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        ServiceSpec saved = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertEquals(18000, saved.hostPort());
+        assertEquals(List.of(18001, 18002), saved.l4Entries().stream().map(ServiceSpec.L4::hostPort).toList());
+        ComposeFile compose = ComposeFile.parse(remote().read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of("10.10.0.2:18001:5432", "10.10.0.2:18002:53/udp"), compose.ports("db"));
+        assertEquals(List.of("10.10.0.2:18000:5678"), compose.ports("n8n"));
+        String caddyfile = remoteText("caddy/Caddyfile");
+        assertTrue(caddyfile.contains("\t\ttcp/:5433 {\n\t\t\troute {\n\t\t\t\tproxy tcp/10.10.0.2:18001\n"), caddyfile);
+        assertTrue(caddyfile.contains("\t\tudp/:5353 {\n\t\t\troute {\n\t\t\t\tproxy udp/10.10.0.2:18002\n"), caddyfile);
+        // edge objavljuje portove; preuzeti edge (vatrozid odgođen) dobiva samo napomenu
+        assertEquals(List.of("5353:5353/udp", "5433:5433/tcp"), net.slavus.spaas.caddy.CaddyCompose.l4Ports(
+                new String(edge.read("/services/caddy/compose.yml").orElseThrow(), StandardCharsets.UTF_8)));
+        assertTrue(r.warnings().stream().anyMatch(w -> w.message().contains("odgođen")), r.warnings().toString());
+
+        // novi host port drugog servisa na n2 ne uzima L4 host portove
+        assertEquals(18003, HostPorts.allocate(ClusterState.load(store), "n2"));
+
+        // bez L4: objave i slušatelji nestaju, HTTP ostaje
+        ChangeResult off = settings().save("n8n", new ServiceSettings.Request(null, null, Map.of(), store.head(),
+                List.of()), "ana");
+        assertTrue(off.applied(), off.applyError());
+        ComposeFile after = ComposeFile.parse(remote().read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of(), after.ports("db"));
+        assertEquals(List.of("10.10.0.2:18000:5678"), after.ports("n8n"));
+        assertFalse(remoteText("caddy/Caddyfile").contains("layer4"), remoteText("caddy/Caddyfile"));
+    }
+
+    @Test
+    void l4OnEdgeServiceReachedOverEdgeNetwork() {
+        currentCaddy();
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+
+        ChangeResult r = settings().save("n8n", l4Request(store.head(), l4(5433, "tcp", "db", 5432)), "ana");
+
+        assertTrue(r.applied(), r.applyError());
+        ComposeFile compose = ComposeFile.parse(remote().read("services/n8n/compose.yml").orElseThrow());
+        assertTrue(compose.networks("db").contains("edge"), compose.networks("db").toString());
+        assertEquals(List.of(), compose.ports("db"));
+        assertTrue(remoteText("caddy/Caddyfile").contains("proxy tcp/n8n-db-1:5432"), remoteText("caddy/Caddyfile"));
+        ServiceSpec saved = RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        assertNull(saved.l4Entries().get(0).hostPort());
+    }
+
+    @Test
+    void l4ReservedPortsAndClashesRejected() {
+        currentCaddy();
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        String head = store.head();
+        for (int p : List.of(22, 80, 443, 2019, 51820)) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> settings().save("n8n", l4Request(head, l4(p, "tcp", "db", 5432)), "ana"));
+            assertTrue(e.violations().stream().anyMatch(v -> v.code().equals("L4_PORT_RESERVED")), e.getMessage());
+        }
+        ValidationException missing = assertThrows(ValidationException.class,
+                () -> settings().save("n8n", l4Request(head, l4(5433, "tcp", "nema", 5432)), "ana"));
+        assertTrue(missing.violations().stream().anyMatch(v -> v.code().equals("L4_CONTAINER_MISSING")),
+                missing.getMessage());
+        assertEquals(head, store.head());
+
+        settings().save("n8n", l4Request(head, l4(5433, "tcp", "db", 5432)), "ana");
+        create("drugi", "edge", "drugi.test.local", COMPOSE);
+        String h2 = store.head();
+        ValidationException clash = assertThrows(ValidationException.class,
+                () -> settings().save("drugi", l4Request(h2, l4(5433, "tcp", "db", 5432)), "ana"));
+        assertTrue(clash.violations().stream().anyMatch(v -> v.code().equals("L4_PORT_TAKEN")), clash.getMessage());
+        assertEquals(h2, store.head());
+    }
+
     /** Commits and pushes files through an independent clone. */
     private String remoteCommit(Map<String, String> files) throws Exception {
         Path dir = tmp.resolve("other-" + clones.incrementAndGet());

@@ -15,6 +15,8 @@
 		parseSubnets,
 		probeLabel
 	} from '#lib/routes.ts';
+	import { l4Error, ownerChange } from '#lib/l4.ts';
+	import type { L4Tls } from '#lib/api.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -63,8 +65,37 @@
 		allowPublic: boolean;
 	}
 
+	interface L4Form {
+		editing: boolean;
+		name: string;
+		protocol: 'tcp' | 'udp';
+		/** tekst, provjera u l4Error (prazno ili „abc“ nije port) */
+		listen: string | number;
+		upstream: string;
+		tls: L4Tls;
+		sni: string;
+		via: 'direct' | 'wg';
+		peer: string;
+		allowPrivate: boolean;
+		snippet: string | null;
+	}
+
 	let routeForm = $state<RouteForm | null>(null);
 	let peerForm = $state<PeerForm | null>(null);
+	let l4Form = $state<L4Form | null>(null);
+	/** spremanje ili brisanje koje mijenja skup L4 portova čeka potvrdu (rekreacija Caddyja) */
+	let confirmPorts = $state<{ message: string; run: () => void } | null>(null);
+	let confirmUpgrade = $state(false);
+
+	const httpRoutes = $derived((ov?.routes ?? []).filter((r) => !r.kind || r.kind === 'http'));
+	const l4Routes = $derived((ov?.routes ?? []).filter((r) => r.kind === 'tcp' || r.kind === 'udp'));
+	/** L4 slušatelji servisa (app.yml l4), samo za pregled; uređuju se u Postavkama servisa */
+	const serviceL4 = $derived((ov?.l4 ?? []).filter((l) => !l.owner.startsWith('route:')));
+	const imageOutdated = $derived(ov?.caddyImage != null && !ov.caddyImage.upToDate);
+	const l4Port = $derived(l4Form ? Number(String(l4Form.listen).trim() || NaN) : NaN);
+	const l4Err = $derived(
+		l4Form ? l4Error({ port: l4Port, protocol: l4Form.protocol, tls: l4Form.tls, sni: l4Form.sni }) : null
+	);
 	/** wg0.conf s privatnim ključem: samo do zatvaranja ili napuštanja stranice */
 	let created = $state<{ name: string; config: string } | null>(null);
 	let copied = $state(false);
@@ -86,6 +117,7 @@
 
 	function newRoute() {
 		peerForm = null;
+		l4Form = null;
 		routeForm = {
 			editing: false,
 			name: '',
@@ -105,6 +137,7 @@
 
 	function editRoute(r: RouteView) {
 		peerForm = null;
+		l4Form = null;
 		routeForm = {
 			editing: true,
 			name: r.name,
@@ -122,8 +155,105 @@
 		};
 	}
 
+	function newL4() {
+		routeForm = null;
+		peerForm = null;
+		l4Form = {
+			editing: false,
+			name: '',
+			protocol: 'tcp',
+			listen: '',
+			upstream: '',
+			tls: 'none',
+			sni: '',
+			via: 'direct',
+			peer: '',
+			allowPrivate: false,
+			snippet: null
+		};
+	}
+
+	function editL4(r: RouteView) {
+		routeForm = null;
+		peerForm = null;
+		l4Form = {
+			editing: true,
+			name: r.name,
+			protocol: r.kind === 'udp' ? 'udp' : 'tcp',
+			listen: r.listen ?? '',
+			upstream: r.upstream,
+			tls: r.tls ?? 'none',
+			sni: r.sni ?? '',
+			via: r.via,
+			peer: r.peer ?? '',
+			allowPrivate: r.allowPrivate,
+			snippet: r.snippet
+		};
+	}
+
+	/** Poruka potvrde kad se skup L4 portova mijenja (Caddy se rekreira), inače null. */
+	function portChangeMessage(owner: string, next: string[]): string | null {
+		const c = ownerChange(ov?.l4, (o) => o === owner, next);
+		if (c.added.length === 0 && c.removed.length === 0) return null;
+		const parts = [...c.added.map((k) => `+${k}`), ...c.removed.map((k) => `−${k}`)].join(', ');
+		return t('l4.potvrdaRekreacije', { promjena: parts });
+	}
+
+	function onSaveL4() {
+		const f = l4Form;
+		if (!f || l4Err) return;
+		const msg = portChangeMessage(`route:${f.name.trim()}`, [`${l4Port}/${f.protocol}`]);
+		if (msg) confirmPorts = { message: msg, run: saveL4 };
+		else saveL4();
+	}
+
+	async function saveL4() {
+		confirmPorts = null;
+		const f = l4Form;
+		if (!f) return;
+		start();
+		try {
+			const r = await api.saveRoute(f.name.trim(), {
+				domain: null,
+				upstream: f.upstream.trim(),
+				tlsSkipVerify: false,
+				via: f.via,
+				peer: f.via === 'wg' ? f.peer || null : null,
+				headers: null,
+				basicAuth: null,
+				allowPrivate: f.via === 'direct' && f.allowPrivate,
+				expectedHead: ov?.head ?? null,
+				kind: f.protocol,
+				listen: l4Port,
+				tls: f.protocol === 'udp' ? 'none' : f.tls,
+				sni: f.tls === 'none' || f.protocol === 'udp' ? null : f.sni.trim() || null
+			});
+			outcome(r, 'rute.spremljeno');
+			l4Form = null;
+			await load();
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function upgradeCaddy() {
+		confirmUpgrade = false;
+		start();
+		try {
+			const r = await api.upgradeCaddy();
+			message = t('l4.nadogradnjaPokrenuta', { posao: short(r.jobId) });
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			busy = false;
+		}
+	}
+
 	function newPeer() {
 		routeForm = null;
+		l4Form = null;
 		peerForm = {
 			editing: false,
 			name: '',
@@ -139,6 +269,7 @@
 
 	function editPeer(p: PeerView) {
 		routeForm = null;
+		l4Form = null;
 		peerForm = {
 			editing: true,
 			name: p.name,
@@ -158,10 +289,14 @@
 		message = null;
 	}
 
-	function outcome(r: { commit: string; applied?: boolean; applyError: string | null }, ok: string) {
-		message = r.applyError
+	function outcome(
+		r: { commit: string; applied?: boolean; applyError: string | null; warnings?: string[] },
+		ok: string
+	) {
+		const base = r.applyError
 			? t('rute.nijePrimijenjeno', { commit: short(r.commit), greska: r.applyError })
 			: t(ok, { commit: short(r.commit) });
+		message = [base, ...(r.warnings ?? [])].join(' ');
 	}
 
 	async function saveRoute() {
@@ -228,7 +363,21 @@
 		}
 	}
 
+	/** Brisanje L4 rute čiji port nestaje traži i potvrdu rekreacije Caddyja. */
+	function confirmRemove() {
+		const c = confirm;
+		if (c?.kind === 'route') {
+			const msg = portChangeMessage(`route:${c.name}`, []);
+			if (msg) {
+				confirmPorts = { message: msg, run: remove };
+				return;
+			}
+		}
+		remove();
+	}
+
 	async function remove() {
+		confirmPorts = null;
 		const c = confirm;
 		confirm = null;
 		if (!c) return;
@@ -294,7 +443,7 @@
 {#if ov}
 	<div class="stack">
 		<Panel legend={t('rute.rute')}>
-			{#if ov.routes.length === 0}
+			{#if httpRoutes.length === 0}
 				<p class="empty">{t('rute.praznoRute')}</p>
 			{:else}
 				<table class="tight">
@@ -310,7 +459,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each ov.routes as r (r.name)}
+						{#each httpRoutes as r (r.name)}
 							<tr>
 								<td><Led state={r.excluded ? 'err' : 'ok'} title={r.excluded ?? undefined} /></td>
 								<td><b>{r.name}</b></td>
@@ -439,6 +588,170 @@
 			</Panel>
 		{/if}
 
+		<Panel legend={t('l4.naslov')} sub={t('l4.opis')}>
+			{#if imageOutdated && ov.caddyImage}
+				<div class="note bad msg" role="alert" data-testid="caddy-outdated">
+					{t('l4.staraSlika', { trenutna: ov.caddyImage.current ?? '?', nova: ov.caddyImage.wanted })}
+					<div class="btns">
+						<Btn variant="dark" disabled={busy} onclick={() => (confirmUpgrade = true)}>{t('l4.nadogradi')}</Btn>
+					</div>
+				</div>
+			{/if}
+			{#if ov.edgeFirewallPolicy === 'deferred'}
+				<div class="note msg" data-testid="l4-firewall-deferred">{t('l4.vatrozidOdgoden', { edge: ov.edgeNode ?? '' })}</div>
+			{/if}
+			<div class="note info msg">{t('l4.prekidUpozorenje')}</div>
+			{#if l4Routes.length === 0 && serviceL4.length === 0}
+				<p class="empty">{t('l4.prazno')}</p>
+			{:else}
+				<table class="tight">
+					<thead>
+						<tr>
+							<th class="w-led"></th>
+							<th>{t('rute.ime')}</th>
+							<th>{t('l4.port')}</th>
+							<th>{t('l4.tls')}</th>
+							<th>{t('rute.upstream')}</th>
+							<th>{t('rute.nacin')}</th>
+							<th></th>
+						</tr>
+					</thead>
+					<tbody>
+						{#each l4Routes as r (r.name)}
+							<tr>
+								<td><Led state={r.excluded ? 'err' : 'ok'} title={r.excluded ?? undefined} /></td>
+								<td><b>{r.name}</b></td>
+								<td><code>{r.listen}/{r.kind}</code></td>
+								<td>{t(`l4.tls_${r.tls ?? 'none'}`)}{#if r.sni}<div class="mu">{r.sni}</div>{/if}</td>
+								<td>
+									<code>{r.upstream}</code>
+									{#if r.resolved}<span class="mu">{t('rute.zakucano', { adresa: r.resolved })}</span>{/if}
+									{#if r.excluded}<div class="err">{t('rute.izostavljena', { razlog: r.excluded })}</div>{/if}
+									{#if probes[r.name]}<div class="mu">{probes[r.name]}</div>{/if}
+								</td>
+								<td>{r.via === 'wg' ? `${t('rute.krozWg')} (${r.peer})` : t('rute.izravno')}</td>
+								<td class="acts">
+									<button type="button" class="link" onclick={() => probe(r.name)}>{t('rute.provjeri')}</button>
+									<button type="button" class="link" onclick={() => editL4(r)}>{t('rute.uredi')}</button>
+									<button
+										type="button"
+										class="link"
+										onclick={() =>
+											(confirm = { kind: 'route', name: r.name, domain: `${r.listen}/${r.kind}` })}
+										>{t('rute.obrisi')}</button
+									>
+								</td>
+							</tr>
+						{/each}
+						{#each serviceL4 as l (l.owner)}
+							<tr>
+								<td><Led state="ok" /></td>
+								<td>
+									<a href={`/services/${encodeURIComponent(l.owner.split('/')[0])}`}
+										>{t('l4.servis', { ime: l.owner.split('/')[0] })}</a
+									>
+								</td>
+								<td><code>{l.key}</code></td>
+								<td>{t(`l4.tls_${l.tls}`)}{#if l.sni}<div class="mu">{l.sni}</div>{/if}</td>
+								<td class="mu" colspan="3">{t('l4.uPostavkama')}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			{/if}
+			<div class="btns"><Btn variant="dark" disabled={busy} onclick={newL4}>{t('l4.nova')}</Btn></div>
+		</Panel>
+
+		{#if l4Form}
+			<Panel legend={l4Form.editing ? l4Form.name : t('l4.nova')}>
+				<form
+					onsubmit={(e) => {
+						e.preventDefault();
+						onSaveL4();
+					}}
+				>
+					{#if !l4Form.editing}
+						<div class="field">
+							<label for="l4-name">{t('rute.ime')}</label>
+							<input id="l4-name" type="text" bind:value={l4Form.name} autocomplete="off" />
+						</div>
+					{/if}
+					<div class="field">
+						<span class="lbl">{t('l4.protokol')}</span>
+						<div class="radio">
+							<label><input type="radio" bind:group={l4Form.protocol} value="tcp" />TCP</label>
+							<label><input type="radio" bind:group={l4Form.protocol} value="udp" />UDP</label>
+						</div>
+					</div>
+					<div class="field">
+						<label for="l4-listen">{t('l4.port')}<small>{t('l4.portPomoc')}</small></label>
+						<input id="l4-listen" type="text" inputmode="numeric" bind:value={l4Form.listen} autocomplete="off" />
+					</div>
+					<div class="field">
+						<label for="l4-upstream">{t('rute.upstream')}<small>{t('l4.upstreamPomoc')}</small></label>
+						<input id="l4-upstream" type="text" bind:value={l4Form.upstream} autocomplete="off" />
+					</div>
+					{#if l4Form.protocol === 'tcp'}
+						<div class="field">
+							<label for="l4-tls">{t('l4.tls')}</label>
+							<select id="l4-tls" bind:value={l4Form.tls}>
+								<option value="none">{t('l4.tls_none')}</option>
+								<option value="terminate">{t('l4.tls_terminate')}</option>
+								<option value="passthrough">{t('l4.tls_passthrough')}</option>
+							</select>
+						</div>
+						{#if l4Form.tls !== 'none'}
+							<div class="field">
+								<label for="l4-sni">{t('l4.sni')}<small>{t(`l4.sniPomoc_${l4Form.tls}`)}</small></label>
+								<input id="l4-sni" type="text" bind:value={l4Form.sni} autocomplete="off" />
+							</div>
+						{/if}
+					{/if}
+					<div class="field">
+						<span class="lbl">{t('rute.nacin')}</span>
+						<div class="radio">
+							<label><input type="radio" bind:group={l4Form.via} value="direct" />{t('rute.izravno')}</label>
+							<label><input type="radio" bind:group={l4Form.via} value="wg" />{t('rute.krozWg')}</label>
+						</div>
+					</div>
+					{#if l4Form.via === 'wg'}
+						<div class="field">
+							<label for="l4-peer">{t('rute.peer')}</label>
+							<select id="l4-peer" bind:value={l4Form.peer}>
+								<option value="">{t('rute.odaberiPeer')}</option>
+								{#each ov.peers as p (p.name)}
+									<option value={p.name}>{p.name} ({[p.ip, ...p.subnets].join(', ')})</option>
+								{/each}
+							</select>
+						</div>
+					{:else}
+						<div class="field">
+							<span class="lbl"></span>
+							<div>
+								<label class="check"
+									><input type="checkbox" bind:checked={l4Form.allowPrivate} />{t('rute.privatno')}</label
+								>
+								<small class="mu">{t('rute.privatnoPomoc')}</small>
+							</div>
+						</div>
+					{/if}
+					{#if l4Err && String(l4Form.listen).trim() !== ''}
+						<div class="note bad warn" role="alert">{t(l4Err)}</div>
+					{/if}
+					{#if l4Form.snippet}
+						<div class="field">
+							<span class="lbl">{t('rute.caddy')}</span>
+							<pre class="snip">{l4Form.snippet}</pre>
+						</div>
+					{/if}
+					<div class="btns">
+						<Btn variant="primary" type="submit" disabled={busy || l4Err !== null}>{t('rute.spremiRutu')}</Btn>
+						<Btn onclick={() => (l4Form = null)}>{t('rute.odustani')}</Btn>
+					</div>
+				</form>
+			</Panel>
+		{/if}
+
 		<Panel legend={t('rute.peerovi')} sub={t('rute.peeroviOpis')}>
 			{#if ov.handshakeError}
 				<div class="note msg">{t('rute.handshakeGreska', { poruka: ov.handshakeError })}</div>
@@ -558,13 +871,32 @@
 {/if}
 
 <Confirm
-	open={confirm !== null}
+	open={confirm !== null && confirmPorts === null}
 	message={confirm?.kind === 'route'
 		? t('rute.brisanjeRute', { ime: confirm.name, domena: confirm.domain ?? '' })
 		: t('rute.brisanjePeera', { ime: confirm?.name ?? '' })}
 	confirmLabel={t('rute.obrisiDa')}
-	onconfirm={remove}
+	onconfirm={confirmRemove}
 	oncancel={() => (confirm = null)}
+/>
+
+<Confirm
+	open={confirmPorts !== null}
+	message={confirmPorts?.message ?? ''}
+	confirmLabel={t('l4.potvrdaDa')}
+	onconfirm={() => confirmPorts?.run()}
+	oncancel={() => {
+		confirmPorts = null;
+		confirm = null;
+	}}
+/>
+
+<Confirm
+	open={confirmUpgrade}
+	message={t('l4.nadogradnjaPotvrda', { nova: ov?.caddyImage?.wanted ?? '' })}
+	confirmLabel={t('l4.nadogradi')}
+	onconfirm={upgradeCaddy}
+	oncancel={() => (confirmUpgrade = false)}
 />
 
 <style>

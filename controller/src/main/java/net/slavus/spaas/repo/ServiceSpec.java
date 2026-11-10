@@ -15,12 +15,47 @@ public record ServiceSpec(
         Integer hostPort,
         Backup backup,
         List<String> admins,
-        Adoption adoption) {
+        Adoption adoption,
+        List<L4> l4) {
 
     /** Servis bez preuzimanja (adoption == null), kao do plana 2. */
     public ServiceSpec(String name, String node, Map<String, String> labels, String domain, Expose expose,
             Integer hostPort, Backup backup, List<String> admins) {
-        this(name, node, labels, domain, expose, hostPort, backup, admins, null);
+        this(name, node, labels, domain, expose, hostPort, backup, admins, null, null);
+    }
+
+    /** Servis bez L4 ruta ({@code l4 == null}). */
+    public ServiceSpec(String name, String node, Map<String, String> labels, String domain, Expose expose,
+            Integer hostPort, Backup backup, List<String> admins, Adoption adoption) {
+        this(name, node, labels, domain, expose, hostPort, backup, admins, adoption, null);
+    }
+
+    /** Isti servis s drugim L4 rutama (null ili prazno: bez). */
+    public ServiceSpec withL4(List<L4> entries) {
+        return new ServiceSpec(name, node, labels, domain, expose, hostPort, backup, admins, adoption,
+                entries == null || entries.isEmpty() ? null : List.copyOf(entries));
+    }
+
+    /** L4 rute servisa; nikad null. */
+    @JsonIgnore
+    public List<L4> l4Entries() {
+        return l4 == null ? List.of() : l4;
+    }
+
+    /**
+     * L4 ruta servisa ({@code app.yml l4:}): Caddy na edgeu sluša {@code port}/{@code protocol} ({@code tcp|udp}) i
+     * prosljeđuje do {@code container}:{@code containerPort}. {@code tls}: {@code none} (čisti TCP/UDP),
+     * {@code terminate} (Caddy drži certifikat za {@code sni} i prosljeđuje dešifrirano, npr. LDAPS 636 → LDAP 389)
+     * ili {@code passthrough} (usmjeravanje po {@code sni} bez dešifriranja). {@code hostPort} dodjeljuje kontroler
+     * za servis na ne-edge nodeu ({@code <wgIp>:<hostPort>:<containerPort>}, kao HTTP expose); na edgeu je null.
+     */
+    public record L4(int port, String protocol, String container, int containerPort, String tls, String sni,
+            Integer hostPort) {
+
+        /** Ista ruta s drugim host portom. */
+        public L4 withHostPort(Integer p) {
+            return new L4(port, protocol, container, containerPort, tls, sni, p);
+        }
     }
 
     /** Usklađen (kontroler ga u cijelosti vodi) ili nikad preuzet servis. */

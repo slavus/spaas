@@ -206,7 +206,7 @@ public class ServiceResource {
         }
         boolean managed = spec.isManaged();
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
-                git.head(), sources, managed ? CaddyfileRenderer.snippet(state.cluster(), spec, state.nodes()) : null,
+                git.head(), sources, managed ? snippet(state, spec) : null,
                 managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
                 drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
                         .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
@@ -238,6 +238,18 @@ public class ServiceResource {
             }
             return envHistory;
         }
+    }
+
+    /**
+     * Dio Caddyfilea servisa: HTTP ruta i L4 slušatelji (u globalnom bloku {@code layer4}); null kad servis nema
+     * nijedno.
+     */
+    private static String snippet(net.slavus.spaas.change.ClusterState state, ServiceSpec spec) {
+        String http = CaddyfileRenderer.snippet(state.cluster(), spec, state.nodes());
+        String l4 = CaddyfileRenderer.l4Snippet(state.cluster(), spec, state.nodes());
+        if (l4 == null) return http;
+        String block = "# globalni blok, layer4 { … }\n" + l4;
+        return http == null ? block : http + "\n" + block;
     }
 
     /** Putanje u direktoriju servisa: datoteke u gitu i podaci ({@code _data/<dir>}) iz bind mountova composea. */

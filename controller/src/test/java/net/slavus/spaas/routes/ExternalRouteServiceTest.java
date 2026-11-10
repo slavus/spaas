@@ -736,6 +736,165 @@ class ExternalRouteServiceTest {
         assertFalse(conf.contains(NAS_PUB), conf);
     }
 
+    // ---- L4 rute (Task 11b) ----
+
+    /** Compose spaas Caddyja s imageom koji ima L4 modul (prazan L4 blok). */
+    private void currentCaddy() {
+        edge.seed(CADDY_ROOT + "/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                        + "\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n    networks:\n      - edge\n",
+                List.of()).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Edge iz čarobnjaka (vatrozid deny) sa skriptom u repou i jednim portom iz revizije u firewallAllow. */
+    private void spaasEdgeWithDenyFirewall() throws Exception {
+        remoteCommit(Map.of("nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n"
+                        + "origin: spaas\nos: {id: debian, version: \"12\", family: debian}\n"
+                        + "firewallAllow: [8080/tcp]\n",
+                "bootstrap/edge.sh", "#!/usr/bin/env bash\n# stara skripta\n"));
+        store.fetchAndFastForward();
+    }
+
+    private static ExternalRouteService.RouteRequest l4(String kind, int listen, String upstream, String tls,
+            String sni, String head) {
+        return new ExternalRouteService.RouteRequest(null, upstream, false, "direct", null, null, null, true, head,
+                kind, listen, tls, sni);
+    }
+
+    /** Putanje promijenjene zadnjim commitom radne kopije. */
+    private Set<String> headPaths() throws Exception {
+        try (Git g = Git.open(tmp.resolve("work").toFile())) {
+            var repo = g.getRepository();
+            var head = repo.parseCommit(repo.resolve("HEAD"));
+            var reader = repo.newObjectReader();
+            var a = new org.eclipse.jgit.treewalk.CanonicalTreeParser(null, reader,
+                    repo.parseCommit(head.getParent(0)).getTree());
+            var b = new org.eclipse.jgit.treewalk.CanonicalTreeParser(null, reader, head.getTree());
+            Set<String> out = new java.util.TreeSet<>();
+            g.diff().setOldTree(a).setNewTree(b).call().forEach(d -> out.add(
+                    d.getChangeType() == org.eclipse.jgit.diff.DiffEntry.ChangeType.DELETE ? d.getOldPath()
+                            : d.getNewPath()));
+            return out;
+        }
+    }
+
+    private String edgeFile(String path) {
+        return edge.read(path).map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
+    }
+
+    @Test
+    void l4PortPublishedOnCaddyAndAllowedInEdgeFirewall() throws Exception {
+        spaasEdgeWithDenyFirewall();
+        currentCaddy();
+        var saved = routes.save("ldaps", l4("tcp", 636, "192.168.1.10:389", "terminate", "ldap.test.local",
+                store.head()), "ana");
+
+        assertTrue(saved.applied(), saved.applyError());
+        // jedan commit: ruta, Caddyfile, firewallAllow i skripta edgea
+        assertEquals(Set.of("routes/ldaps.yml", "caddy/Caddyfile", "nodes/edge.yml", "bootstrap/edge.sh"),
+                headPaths());
+        assertTrue(repo("routes/ldaps.yml").contains("kind: tcp"), repo("routes/ldaps.yml"));
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertTrue(caddyfile.contains("\t\ttcp/:636 {\n\t\t\t@l4_r_ldaps tls sni ldap.test.local\n"), caddyfile);
+        assertTrue(caddyfile.contains("\t\t\t\ttls\n\t\t\t\tproxy tcp/192.168.1.10:389\n"), caddyfile);
+        String node = repo("nodes/edge.yml");
+        assertTrue(node.contains("- 8080/tcp") && node.contains("- 636/tcp"), node);
+        String script = repo("bootstrap/edge.sh");
+        assertTrue(script.contains("636"), "skripta edgea dopušta 636/tcp");
+        // edge: compose objavljuje port, Caddy rekreiran i zdrav, pa vatrozid iz nove skripte
+        assertEquals(List.of("636:636/tcp"), net.slavus.spaas.caddy.CaddyCompose.l4Ports(
+                edgeFile(CADDY_ROOT + "/compose.yml")));
+        List<String> cmds = edge.commands();
+        int up = cmds.indexOf("docker compose -f /services/caddy/compose.yml up -d --pull never --wait"
+                + " --wait-timeout 60 caddy");
+        int fw = cmds.indexOf("bash /etc/spaas/bootstrap.sh --step firewall");
+        assertTrue(up >= 0 && fw > up, cmds.toString());
+        assertEquals(script, edgeFile("/etc/spaas/bootstrap.sh"));
+        assertTrue(saved.warnings().stream().anyMatch(w -> w.contains("rekreira")), saved.warnings().toString());
+
+        // brisanje vraća firewallAllow i compose; ručni port iz revizije ostaje
+        var deleted = routes.delete("ldaps", store.head(), "ana");
+        assertTrue(deleted.applied(), deleted.applyError());
+        assertTrue(repo("nodes/edge.yml").contains("- 8080/tcp"), repo("nodes/edge.yml"));
+        assertFalse(repo("nodes/edge.yml").contains("636"), repo("nodes/edge.yml"));
+        assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(edgeFile(CADDY_ROOT + "/compose.yml")));
+    }
+
+    @Test
+    void l4OnDeferredEdgeFirewallOnlyNoted() {
+        currentCaddy();
+        var saved = routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
+
+        assertTrue(saved.applied(), saved.applyError());
+        assertFalse(repo("nodes/edge.yml").contains("1883"), repo("nodes/edge.yml"));
+        assertTrue(saved.warnings().stream().anyMatch(w -> w.contains("odgođen")), saved.warnings().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--step firewall")), edge.commands().toString());
+    }
+
+    @Test
+    void l4UpstreamUsesSameSsrfRulesAndReservedPortsRejected() {
+        currentCaddy();
+        String head = store.head();
+        for (String up : List.of("127.0.0.1:389", "169.254.169.254:80", "spaas-controller-1:8080", "10.10.0.5:22",
+                "203.0.113.1:2222", "198.51.100.7:2019", "198.51.100.7:8080", "localhost:389")) {
+            ValidationException e = assertThrows(ValidationException.class, () -> routes.save("bad",
+                    new ExternalRouteService.RouteRequest(null, up, false, "direct", null, null, null, false, head,
+                            "tcp", 7000, "none", null), "ana"), up);
+            assertTrue(codes(e).contains("UPSTREAM_FORBIDDEN"), up + ": " + e.getMessage());
+        }
+        // privatna adresa samo uz allowPrivate, i nikad u Docker mreži edgea
+        ValidationException docker = assertThrows(ValidationException.class, () -> routes.save("bad",
+                l4("tcp", 7000, "172.18.0.5:5432", "none", null, head), "ana"));
+        assertTrue(codes(docker).contains("UPSTREAM_FORBIDDEN"), docker.getMessage());
+        for (int port : List.of(22, 80, 443, 2019, 51820)) {
+            ValidationException e = assertThrows(ValidationException.class, () -> routes.save("bad",
+                    l4("tcp", port, "192.168.1.20:1883", "none", null, head), "ana"));
+            assertTrue(codes(e).contains("L4_PORT_RESERVED"), port + ": " + e.getMessage());
+        }
+        ValidationException udp = assertThrows(ValidationException.class, () -> routes.save("bad",
+                l4("udp", 5353, "192.168.1.20:53", "passthrough", "a.test.local", head), "ana"));
+        assertTrue(codes(udp).contains("L4_TLS_UDP"), udp.getMessage());
+        assertEquals(head, store.head(), "ništa nije commitano");
+    }
+
+    @Test
+    void l4PortClashRejectedButPassthroughSharesBySni() {
+        currentCaddy();
+        routes.save("prvi", l4("tcp", 8443, "192.168.1.5:443", "passthrough", "a.example.org", store.head()), "ana");
+        var second = routes.save("drugi", l4("tcp", 8443, "192.168.1.6:443", "passthrough", "b.example.org",
+                store.head()), "ana");
+        assertTrue(second.applied(), second.applyError());
+        // isti port bez SNI-ja (i abecedno raniji vlasnik) ne istiskuje postojeće rute
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.save("aaa",
+                l4("tcp", 8443, "192.168.1.7:443", "none", null, head), "ana"));
+        assertTrue(codes(e).contains("L4_PORT_TAKEN"), e.getMessage());
+        ValidationException sameSni = assertThrows(ValidationException.class, () -> routes.save("aab",
+                l4("tcp", 8443, "192.168.1.7:443", "passthrough", "b.example.org", head), "ana"));
+        assertTrue(codes(sameSni).contains("L4_PORT_TAKEN"), sameSni.getMessage());
+        // druga ruta na istom skupu portova: samo reload, bez rekreacije
+        long ups = edge.commands().stream().filter(c -> c.contains(" up -d")).count();
+        assertEquals(1, ups, edge.commands().toString());
+    }
+
+    @Test
+    void l4RouteOnOldCaddyImageIsCommittedButNotAppliedWithUpgradeHint() {
+        var saved = routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
+        assertFalse(saved.applied());
+        assertTrue(saved.applyError().startsWith(CaddyApplier.IMAGE_OUTDATED), saved.applyError());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("caddy validate")), edge.commands().toString());
+    }
+
+    @Test
+    void l4ProbeOpensTcpFromEdge() {
+        currentCaddy();
+        routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
+        edge.when("/dev/tcp/192.168.1.20/1883", new ExecResult(0, "", ""));
+        assertEquals(new ExternalRouteService.Probe(null, null, true), routes.probe("mqtt"));
+        routes.save("dns", l4("udp", 5353, "192.168.1.20:53", null, null, store.head()), "ana");
+        assertEquals("udp", routes.probe("dns").error());
+    }
+
     @Test
     void invalidPublicKeyAndEndpointRejected() {
         String head = store.head();

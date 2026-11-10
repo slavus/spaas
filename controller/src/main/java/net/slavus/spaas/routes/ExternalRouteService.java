@@ -23,6 +23,7 @@ import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ChangeService;
@@ -93,13 +94,36 @@ public class ExternalRouteService {
      * postojeće rute za istog korisnika.
      */
     public record RouteRequest(String domain, String upstream, boolean tlsSkipVerify, String via, String peer,
-            Map<String, String> headers, BasicAuthRequest basicAuth, boolean allowPrivate, String expectedHead) {}
+            Map<String, String> headers, BasicAuthRequest basicAuth, boolean allowPrivate, String expectedHead,
+            String kind, Integer listen, String tls, String sni) {
 
-    /** {@code applyError} null kad je Caddy primijenjen (commit je pushan i kad primjena ne uspije). */
-    public record Saved(String commit, boolean applied, String applyError) {}
+        /** HTTP ruta. */
+        public RouteRequest(String domain, String upstream, boolean tlsSkipVerify, String via, String peer,
+                Map<String, String> headers, BasicAuthRequest basicAuth, boolean allowPrivate, String expectedHead) {
+            this(domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate, expectedHead, null,
+                    null, null, null);
+        }
+    }
 
-    /** Odgovor dosega: samo HTTP kod ili vrsta greške ({@code dns}, {@code connect}, {@code timeout}, {@code tls}…). */
-    public record Probe(Integer httpCode, String error) {}
+    /**
+     * {@code applyError} null kad je Caddy primijenjen (commit je pushan i kad primjena ne uspije). {@code warnings}:
+     * napomene koje ne blokiraju (port L4 koji na edgeu već sluša drugi proces, odgođen vatrozid edgea).
+     */
+    public record Saved(String commit, boolean applied, String applyError, List<String> warnings) {
+        public Saved(String commit, boolean applied, String applyError) {
+            this(commit, applied, applyError, List.of());
+        }
+    }
+
+    /**
+     * Odgovor dosega: samo HTTP kod ili vrsta greške ({@code dns}, {@code connect}, {@code timeout}, {@code tls}…);
+     * za TCP rutu {@code open} kad se veza s edgea otvori ({@code udp}: UDP se ne može provjeriti).
+     */
+    public record Probe(Integer httpCode, String error, Boolean open) {
+        public Probe(Integer httpCode, String error) {
+            this(httpCode, error, null);
+        }
+    }
 
     /**
      * {@code subnets}: podmreže iza peera (bez njegove adrese); javne samo uz {@code allowPublic}
@@ -135,15 +159,28 @@ public class ExternalRouteService {
     private final WireguardService wireguard;
     private final Map<String, EdgeNetworks> edgeNetworks = new HashMap<>();
     Supplier<Instant> now = Instant::now;
+    /** Javni ključ kontrolera za skriptu edgea (vatrozid L4 portova), kao u {@code ProfileService}. */
+    private final Supplier<String> controlKey;
 
     @Inject
     public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            NodeOps nodeOps, WireguardService wireguard) {
-        this(git, executors, audit, applyState, new CaddyApplier(), nodeOps, wireguard);
+            NodeOps nodeOps, WireguardService wireguard,
+            @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, executors, audit, applyState, new CaddyApplier(), nodeOps, wireguard,
+                () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(java.nio.file.Path.of(keysDir, "id_ed25519")) + " "
+                        + net.slavus.spaas.provision.ClusterKeys.CONTROL);
     }
 
     public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             CaddyApplier caddy, NodeOps nodeOps, WireguardService wireguard) {
+        this(git, executors, audit, applyState, caddy, nodeOps, wireguard,
+                () -> "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0 "
+                        + net.slavus.spaas.provision.ClusterKeys.CONTROL);
+    }
+
+    public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
+            CaddyApplier caddy, NodeOps nodeOps, WireguardService wireguard, Supplier<String> controlKey) {
+        this.controlKey = controlKey;
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -164,7 +201,7 @@ public class ExternalRouteService {
         List<Violation> v = new ArrayList<>(r.violations());
         ExternalRoute.Upstream u;
         try {
-            u = ExternalRoute.parseUpstream(r.upstream());
+            u = r.parsed();
         } catch (IllegalArgumentException e) {
             return v;
         }
@@ -361,6 +398,8 @@ public class ExternalRouteService {
         ExternalRoute route = pin(built, edgeName, resolution);
         // Docker mreže edgea: privatni izravni upstream ne smije pogoditi kontejnere (ni kontroler)
         String docker = dockerHit(route, edgeName);
+        // L4 port koji na edgeu već sluša drugi proces: upozorenje (Docker bi pri objavi javio zauzet port)
+        List<String> inUse = route.isL4() ? portInUse(edgeName, name, route) : List.of();
         return nodeOps.hold(edgeName, "primjena vanjske rute " + name, () -> RepoLock.run(() -> {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
@@ -384,12 +423,17 @@ public class ExternalRouteService {
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.route(name), RepoYaml.write(route));
             Rendered r = render(next, route.name());
+            if (route.isL4()) l4Taken(name, state, next, r);
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            List<String> warnings = new ArrayList<>(inUse);
+            EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
-                    "rute: " + name + " → " + route.domain(), author);
-            audit.record(author, AUDIT_ROUTE, name + " " + route.domain());
-            String err = applyCaddy(next, r);
-            return new Saved(commit, err == null, err);
+                    "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain()),
+                    author);
+            audit.record(author, AUDIT_ROUTE, name + " " + (route.isL4() ? route.listen() + "/" + route.kind()
+                    : route.domain()));
+            String err = applyCaddyAndFirewall(next, r, fw);
+            return new Saved(commit, err == null, err, warnings);
         }));
     }
 
@@ -404,12 +448,114 @@ public class ExternalRouteService {
             if (git.read(RepoPaths.route(name)).isEmpty()) throw new NotFoundException("Ruta ne postoji: " + name);
             ClusterState next = state.withRoute(name, null);
             Rendered r = render(next, null);
-            String commit = CommitPush.run(CommitSource.GUI, git, oldHead, Map.of(RepoPaths.caddyfile(), r.caddyfile()),
+            Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
+            writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            List<String> warnings = new ArrayList<>();
+            EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
+            String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes,
                     Set.of(RepoPaths.route(name)), "rute: " + name + " obrisana", author);
             audit.record(author, AUDIT_ROUTE_DELETED, name);
-            String err = applyCaddy(next, r);
-            return new Saved(commit, err == null, err);
+            String err = applyCaddyAndFirewall(next, r, fw);
+            return new Saved(commit, err == null, err, warnings);
         }));
+    }
+
+    /**
+     * L4 ruta mora ući u Caddyfile i ne smije istisnuti slušatelja koji već postoji (sudar porta s drugim servisom
+     * ili rutom, rezervirani port edgea, terminate bez certifikata).
+     */
+    private static void l4Taken(String name, ClusterState state, ClusterState next, Rendered r) {
+        Map<String, String> excluded = new TreeMap<>();
+        List<net.slavus.spaas.caddy.L4Ports.Listener> all = net.slavus.spaas.caddy.L4Ports.listeners(next.cluster(),
+                r.routable(), r.routes(), next.nodes(), excluded);
+        String own = ChangeChecks.ROUTE_OWNER + name;
+        if (excluded.containsKey(own)) {
+            throw new ValidationException(List.of(new Violation("L4_PORT_TAKEN", null, "L4 ruta " + name
+                    + " ne može u Caddy: " + excluded.get(own))));
+        }
+        net.slavus.spaas.caddy.L4Ports.Listener mine = all.stream().filter(l -> l.owner().equals(own)).findFirst()
+                .orElseThrow();
+        List<ExternalRoute> others = r.routes().stream().filter(x -> !x.name().equals(name)).toList();
+        for (net.slavus.spaas.caddy.L4Ports.Listener o : net.slavus.spaas.caddy.L4Ports.listeners(state.cluster(),
+                r.routable(), others, state.nodes(), new HashMap<>())) {
+            String clash = net.slavus.spaas.caddy.L4Ports.clash(mine, o);
+            if (clash != null) {
+                throw new ValidationException(List.of(new Violation("L4_PORT_TAKEN", null, "L4 ruta " + name + ": "
+                        + clash)));
+            }
+        }
+    }
+
+    /**
+     * Vatrozid edgea za novi skup L4 portova ({@link EdgeFirewall#plan}) u {@code writes}; napomena (odgođen
+     * vatrozid) i najava rekreacije Caddyja idu u {@code warnings}.
+     */
+    private EdgeFirewall.Plan firewall(ClusterState next, Rendered r, Map<String, byte[]> writes,
+            List<String> warnings) {
+        byte[] old = git.read(RepoPaths.caddyfile()).orElse(null);
+        EdgeFirewall.Plan fw = EdgeFirewall.plan(git, next, old, r.caddyfile(),
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
+        if (!fw.added().isEmpty() || !fw.removed().isEmpty()) {
+            warnings.add("Skup L4 portova Caddyja se mijenja (" + (fw.added().isEmpty() ? ""
+                    : "+" + String.join(", +", fw.added())) + (fw.added().isEmpty() || fw.removed().isEmpty() ? ""
+                    : ", ") + (fw.removed().isEmpty() ? "" : "-" + String.join(", -", fw.removed()))
+                    + "): Caddy se rekreira, pa je HTTP kratko nedostupan");
+        }
+        if (fw.note() != null) warnings.add(fw.note());
+        return fw;
+    }
+
+    /** Caddy pa (nakon uspjeha) vatrozid edgea; null kad je oboje primijenjeno. */
+    private String applyCaddyAndFirewall(ClusterState next, Rendered r, EdgeFirewall.Plan fw) {
+        String err = applyCaddy(next, r);
+        if (fw.script() == null) return err;
+        if (err != null) {
+            return err + "; vatrozid edgea nije promijenjen (primijeni profil edge noda kad Caddy proradi)";
+        }
+        try (NodeExecutor ex = executors.forNode(next.cluster().edgeNode())) {
+            return EdgeFirewall.apply(ex, fw);
+        } catch (RuntimeException e) {
+            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Upozorenje kad L4 port rute na edgeu već koristi drugi proces ili kontejner (revizija portova, kao pri
+     * preuzimanju servera); spaas Caddy i port koji ruta već drži se ne broje. Najbolji pokušaj.
+     */
+    private List<String> portInUse(String edgeName, String name, ExternalRoute route) {
+        if (route.listen() == null) return List.of();
+        record Edge(int ssh, String caddy, boolean same) {}
+        Edge e;
+        try {
+            e = RepoLock.run(() -> {
+                ClusterState s = ClusterState.load(git);
+                NodeConfig n = s.nodes().get(edgeName);
+                ExternalRoute old = s.routes().get(name);
+                boolean same = old != null && old.isL4() && Objects.equals(old.listen(), route.listen())
+                        && Objects.equals(old.kind(), route.kind());
+                return new Edge(n == null || n.sshPort() == 0 ? 22 : n.sshPort(), s.cluster().caddyDir() + "-caddy-1",
+                        same);
+            });
+            if (e.same()) return List.of();
+            net.slavus.spaas.adopt.FirewallAudit.Result audit;
+            try (NodeExecutor ex = executors.forNode(edgeName)) {
+                audit = net.slavus.spaas.adopt.FirewallAudit.discover(ex, e.ssh());
+            }
+            List<String> out = new ArrayList<>();
+            for (var p : audit.ports()) {
+                boolean hit = p.proto().equals(route.kind()) && p.port() <= route.listen()
+                        && route.listen() <= p.portEnd();
+                if (hit && p.sources().stream().noneMatch(src -> src.contains(e.caddy()))) {
+                    out.add("Port " + route.listen() + "/" + route.kind() + " na edgeu već koristi "
+                            + String.join(", ", p.sources()) + "; Caddy ga neće moći objaviti dok se ne oslobodi");
+                }
+            }
+            return out;
+        } catch (RuntimeException ex) {
+            LOG.infof("Portovi edgea nisu pročitani za L4 rutu %s: %s", name, ex.getMessage());
+            return List.of();
+        }
     }
 
     /**
@@ -427,6 +573,7 @@ public class ExternalRouteService {
             return new Target(state.cluster().edgeNode(), r, violations(r, state).isEmpty());
         });
         if (!t.valid()) return new Probe(null, "invalid");
+        if (t.route().isL4()) return probeL4(t.edge(), t.route());
         ExternalRoute.Upstream u = ExternalRoute.parseUpstream(t.route().upstream());
         ExecResult res;
         try (NodeExecutor ex = executors.forNode(t.edge())) {
@@ -440,6 +587,26 @@ public class ExternalRouteService {
             return new Probe(null, "no-response");
         }
         return new Probe(null, curlError(res.exitCode()));
+    }
+
+    /**
+     * TCP doseg L4 upstreama s edgea: otvaranje veze na adresu kojom ide i Caddy (zakucana za ime), 5 s; UDP se ne
+     * može provjeriti bez protokola ({@code error: udp}).
+     */
+    private Probe probeL4(String edgeName, ExternalRoute r) {
+        if (ExternalRoute.UDP.equals(r.kind())) return new Probe(null, "udp");
+        ExternalRoute.Upstream u = r.parsed();
+        String ip = u.hostname() ? r.resolved() : u.host();
+        if (!ExternalRoute.isIpLiteral(ip)) return new Probe(null, "invalid");
+        String addr = ip.contains(":") ? ExternalRoute.canonicalIpv6(ip) : ip;
+        ExecResult res;
+        try (NodeExecutor ex = executors.forNode(edgeName)) {
+            res = ex.exec("timeout 5 bash -c '</dev/tcp/" + addr + "/" + u.effectivePort() + "'", PROBE_TIMEOUT);
+        } catch (RuntimeException e) {
+            return new Probe(null, "edge");
+        }
+        if (res.exitCode() == 0) return new Probe(null, null, true);
+        return new Probe(null, res.exitCode() == 124 ? "timeout" : "connect", false);
     }
 
     /** Varijable proxyja koje curl inače poštuje; doseg ide izravno s edgea, kao Caddy. */
@@ -557,6 +724,10 @@ public class ExternalRouteService {
     }
 
     private static ExternalRoute build(String name, RouteRequest req, ExternalRoute.BasicAuth auth) {
+        String kind = req.kind() == null || req.kind().isBlank() ? null : req.kind().strip().toLowerCase(Locale.ROOT);
+        if (kind != null && !ExternalRoute.HTTP.equals(kind)) {
+            return buildL4(name, kind, req);
+        }
         String domain = req.domain() == null ? null : req.domain().strip().toLowerCase(Locale.ROOT);
         String upstream = req.upstream() == null ? null : req.upstream().strip();
         try {
@@ -574,6 +745,27 @@ public class ExternalRouteService {
         return new ExternalRoute(name, domain, upstream, req.tlsSkipVerify(), via,
                 via == ExternalRoute.Via.WG ? req.peer() : null, headers, auth,
                 via == ExternalRoute.Via.DIRECT && req.allowPrivate());
+    }
+
+    /** L4 ruta iz zahtjeva: kanonski {@code host:port}, TLS (zadano none) i SNI malim slovima; HTTP polja se ne čitaju. */
+    private static ExternalRoute buildL4(String name, String kind, RouteRequest req) {
+        String upstream = req.upstream() == null ? null : req.upstream().strip();
+        try {
+            upstream = ExternalRoute.parseL4Upstream(kind, upstream).hostPort();
+        } catch (IllegalArgumentException e) {
+            // ostaje kakav jest; ExternalRoute.violations prijavljuje UPSTREAM_INVALID
+        }
+        ExternalRoute.Via via = switch (String.valueOf(req.via()).toLowerCase(Locale.ROOT)) {
+            case "direct" -> ExternalRoute.Via.DIRECT;
+            case "wg" -> ExternalRoute.Via.WG;
+            default -> null;
+        };
+        String tls = req.tls() == null || req.tls().isBlank() ? ExternalRoute.TLS_NONE
+                : req.tls().strip().toLowerCase(Locale.ROOT);
+        String sni = req.sni() == null || req.sni().isBlank() ? null : req.sni().strip().toLowerCase(Locale.ROOT);
+        return new ExternalRoute(name, null, upstream, false, via, via == ExternalRoute.Via.WG ? req.peer() : null,
+                null, null, via == ExternalRoute.Via.DIRECT && req.allowPrivate(), null, kind,
+                req.listen() == null ? null : req.listen(), tls, sni);
     }
 
     /**
@@ -630,7 +822,7 @@ public class ExternalRouteService {
         if (route.via() != ExternalRoute.Via.DIRECT || !route.allowPrivate()) return null;
         ExternalRoute.Upstream u;
         try {
-            u = ExternalRoute.parseUpstream(route.upstream());
+            u = route.parsed();
         } catch (IllegalArgumentException e) {
             return null;
         }
@@ -652,7 +844,7 @@ public class ExternalRouteService {
     private ExternalRoute pin(ExternalRoute route, String edgeName, List<Violation> out) {
         ExternalRoute.Upstream u;
         try {
-            u = ExternalRoute.parseUpstream(route.upstream());
+            u = route.parsed();
         } catch (IllegalArgumentException e) {
             return route;
         }
@@ -751,7 +943,7 @@ public class ExternalRouteService {
         for (ExternalRoute r : state.routes().values()) {
             ExternalRoute.Upstream u;
             try {
-                u = ExternalRoute.parseUpstream(r.upstream());
+                u = r.parsed();
             } catch (IllegalArgumentException e) {
                 continue;
             }
@@ -1003,7 +1195,7 @@ public class ExternalRouteService {
         for (ExternalRoute r : state.routes().values()) {
             if (r.via() != ExternalRoute.Via.WG || !peer.name().equals(r.peer())) continue;
             try {
-                if (!insidePeer(ExternalRoute.parseUpstream(r.upstream()), peer)) {
+                if (!insidePeer(r.parsed(), peer)) {
                     v.add(new Violation("PEER_IN_USE", null, "Ruta " + r.name() + " koristi " + r.upstream()
                             + ", koji ne bi više bio unutar allowedIps peera"));
                 }

@@ -309,6 +309,64 @@ describe('stranica Rute', () => {
 		expect(c).toContain('Endpoint = [2001:db8::1]:51820\n');
 	});
 
+	it('L4 ruta: novi port traži potvrdu rekreacije Caddyja, zahtjev nosi vrstu, port, TLS i SNI', async () => {
+		const ov = {
+			...overview,
+			l4: [{ key: '636/tcp', owner: 'route:ldaps', tls: 'terminate', sni: 'ldap.test.local' }],
+			caddyImage: { current: 'spaas/caddy:0.5.0', wanted: 'spaas/caddy:0.5.0', upToDate: true },
+			edgeFirewallPolicy: 'deferred'
+		};
+		const calls = stub((method, url) => {
+			if (method === 'GET' && url === '/api/routes') return json(ov);
+			if (method === 'PUT') return json({ commit: 'c3', applied: true, applyError: null, warnings: ['W1'] });
+		});
+		render(Page);
+		await screen.findByText('vps.test.local');
+		expect(screen.getByTestId('l4-firewall-deferred')).toBeInTheDocument();
+		expect(screen.queryByTestId('caddy-outdated')).toBeNull();
+		expect(screen.getByText(t('l4.prazno'))).toBeInTheDocument();
+
+		await fireEvent.click(screen.getByRole('button', { name: t('l4.nova') }));
+		await fireEvent.input(screen.getByLabelText(t('rute.ime')), { target: { value: 'git-ssh' } });
+		await fireEvent.input(screen.getByLabelText(label('l4.port')), { target: { value: '443' } });
+		expect(screen.getByText(t('l4.portRezerviran'))).toBeInTheDocument();
+		await fireEvent.input(screen.getByLabelText(label('l4.port')), { target: { value: '2222' } });
+		await fireEvent.input(screen.getByLabelText(label('rute.upstream')), { target: { value: '192.168.1.5:22' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiRutu') }));
+
+		const dialog = await screen.findByRole('alertdialog');
+		expect(within(dialog).getByText(t('l4.potvrdaRekreacije', { promjena: '+2222/tcp' }))).toBeInTheDocument();
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('l4.potvrdaDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/routes/git-ssh')).toBe(true));
+		expect(JSON.parse(calls.find((c) => c.method === 'PUT')!.body)).toMatchObject({
+			domain: null,
+			upstream: '192.168.1.5:22',
+			kind: 'tcp',
+			listen: 2222,
+			tls: 'none',
+			sni: null,
+			expectedHead: 'h1'
+		});
+		expect(await screen.findByText(/W1/)).toBeInTheDocument();
+	});
+
+	it('stari Caddy bez L4 modula: nadogradnja uz potvrdu pokreće posao', async () => {
+		const calls = stub((method, url) => {
+			if (method === 'GET' && url === '/api/routes') {
+				return json({ ...overview, l4: [], caddyImage: { current: 'spaas/caddy', wanted: 'spaas/caddy:0.5.0', upToDate: false } });
+			}
+			if (method === 'POST' && url === '/api/routes/caddy-image') return json({ jobId: 'job12345678' });
+		});
+		render(Page);
+		const banner = await screen.findByTestId('caddy-outdated');
+		await fireEvent.click(within(banner).getByRole('button', { name: t('l4.nadogradi') }));
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+		const dialog = await screen.findByRole('alertdialog');
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('l4.nadogradi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/routes/caddy-image')).toBe(true));
+	});
+
 	it('preskakanje provjere TLS-a samo za https, uz upozorenje', async () => {
 		stub((method, url) => (method === 'GET' && url === '/api/routes' ? json(overview) : undefined));
 		render(Page);

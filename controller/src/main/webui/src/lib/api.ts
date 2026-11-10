@@ -63,6 +63,21 @@ export interface ServiceSpec {
 	backup?: BackupSettings | null;
 	admins?: string[] | null;
 	adoption?: Adoption | null;
+	/** L4 rute servisa (TCP/UDP kroz Caddy) */
+	l4?: L4Entry[] | null;
+}
+
+export type L4Tls = 'none' | 'terminate' | 'passthrough';
+
+/** `app.yml l4:` zapis; `hostPort` dodjeljuje kontroler (servis na ne-edge nodeu) */
+export interface L4Entry {
+	port: number;
+	protocol: 'tcp' | 'udp';
+	container: string;
+	containerPort: number;
+	tls: L4Tls;
+	sni: string | null;
+	hostPort?: number | null;
 }
 
 /** Bez `adoption` servis je `managed`. */
@@ -295,6 +310,26 @@ export interface RouteView {
 	excluded: string | null;
 	/** adresa imena hosta provjerena na edgeu pri spremanju (Caddy ide na nju) */
 	resolved?: string | null;
+	/** null ili 'http': HTTP ruta; 'tcp'/'udp': L4 ruta (bez domene, port na edgeu `listen`) */
+	kind?: 'http' | 'tcp' | 'udp' | null;
+	listen?: number | null;
+	tls?: L4Tls | null;
+	sni?: string | null;
+}
+
+/** L4 slušatelj u Caddyfileu: `key` 636/tcp, `owner` route:<ime> ili <servis>/<i> */
+export interface L4View {
+	key: string;
+	owner: string;
+	tls: L4Tls;
+	sni: string | null;
+}
+
+/** image Caddyja na edgeu: bez `upToDate` L4 rute se ne primjenjuju dok se Caddy ne nadogradi */
+export interface CaddyImageStatus {
+	current: string | null;
+	wanted: string;
+	upToDate: boolean;
 }
 
 /** WireGuard peer izvan klastera; privatni ključ nikad nije na kontroleru */
@@ -319,10 +354,15 @@ export interface RoutesOverview {
 	peers: PeerView[];
 	/** edge se nije mogao pročitati za handshake */
 	handshakeError: string | null;
+	l4?: L4View[];
+	caddyImage?: CaddyImageStatus | null;
+	/** politika vatrozida edgea: deny (L4 portovi idu u firewallAllow), allow ili deferred */
+	edgeFirewallPolicy?: 'deny' | 'allow' | 'deferred' | null;
 }
 
 export interface RouteRequest {
-	domain: string;
+	/** HTTP: domena; L4: null */
+	domain: string | null;
 	upstream: string;
 	tlsSkipVerify: boolean;
 	via: 'direct' | 'wg';
@@ -332,6 +372,10 @@ export interface RouteRequest {
 	basicAuth: { user: string; password: string | null } | null;
 	allowPrivate: boolean;
 	expectedHead: string | null;
+	kind?: 'http' | 'tcp' | 'udp';
+	listen?: number | null;
+	tls?: L4Tls | null;
+	sni?: string | null;
 }
 
 /** samo javni ključ; privatni ostaje u pregledniku */
@@ -369,12 +413,15 @@ export interface RouteSaved {
 	commit: string;
 	applied: boolean;
 	applyError: string | null;
+	/** npr. rekreacija Caddyja zbog novog skupa L4 portova, odgođen vatrozid edgea, port zauzet na edgeu */
+	warnings?: string[];
 }
 
-/** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error) */
+/** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error, udp); TCP: `open` */
 export interface ProbeResult {
 	httpCode: number | null;
 	error: string | null;
+	open?: boolean | null;
 }
 
 /** webhook za push u repo; tajna se vraća samo pri stvaranju ili zamjeni */
@@ -729,6 +776,8 @@ export interface SettingsRequest {
 	expose: { container: string; port: number };
 	limits: Record<string, { cpus: number; memoryMb: number }>;
 	expectedHead: string;
+	/** samo kad se mijenjaju; prazan popis uklanja L4 rute */
+	l4?: L4Entry[];
 }
 
 export interface SaveResponse {
@@ -1141,6 +1190,8 @@ export const api = {
 	deleteRoute: (name: string, expectedHead: string | null) =>
 		request<RouteSaved>('DELETE', `/api/routes/${enc(name)}`, { expectedHead }),
 	probeRoute: (name: string) => request<ProbeResult>('POST', `/api/routes/${enc(name)}/probe`),
+	/** posao: image spaas/caddy s L4 modulom na edgeu, rekreacija Caddyja */
+	upgradeCaddy: () => request<{ jobId: string }>('POST', '/api/routes/caddy-image'),
 	savePeer: (name: string, req: PeerRequest) => request<PeerSaved>('PUT', `/api/wg/external/${enc(name)}`, req),
 	deletePeer: (name: string, expectedHead: string | null) =>
 		request<RouteSaved>('DELETE', `/api/wg/external/${enc(name)}`, { expectedHead }),

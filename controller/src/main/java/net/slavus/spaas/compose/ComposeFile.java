@@ -105,6 +105,55 @@ public final class ComposeFile {
         return c;
     }
 
+    /**
+     * L4 objave servisa na ne-edge nodeu: s kontejnera nestaju zapisi {@code <wgIp>:<p>:} za svaki host port iz
+     * {@code owned} (stari i novi L4 host portovi servisa), a kontejner svakog zapisa iz {@code wanted}
+     * (kontejner → objave {@code <wgIp>:<hostPort>:<port>[/udp]}) ih dobiva na kraj popisa. Original se ne mijenja.
+     */
+    public ComposeFile withL4Publishes(String wgIp, java.util.Set<Integer> owned, Map<String, List<String>> wanted) {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            Map<String, Object> s = c.service(name);
+            List<Object> ports = s.get("ports") instanceof List<?> l ? new ArrayList<>(l) : new ArrayList<>();
+            ports.removeIf(p -> owned.stream().anyMatch(h -> String.valueOf(p).startsWith(wgIp + ":" + h + ":")));
+            for (String w : wanted.getOrDefault(name, List.of())) {
+                if (!ports.contains(w)) ports.add(w);
+            }
+            if (ports.isEmpty()) s.remove("ports");
+            else s.put("ports", ports);
+        }
+        return c;
+    }
+
+    /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži {@code edge} (L4 na edge nodeu). */
+    public ComposeFile withEdgeNetwork(java.util.Collection<String> containers) {
+        ComposeFile c = parse(toYaml());
+        boolean any = false;
+        for (String name : containers) {
+            if (!c.containers().contains(name) || c.networks(name).contains(EDGE)) continue;
+            Map<String, Object> s = c.service(name);
+            Object nets = s.get("networks");
+            if (nets instanceof Map<?, ?> m) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> mm = (Map<String, Object>) m;
+                mm.put(EDGE, null);
+            } else {
+                List<Object> l = nets instanceof List<?> x ? new ArrayList<>(x) : new ArrayList<>();
+                l.add(EDGE);
+                s.put("networks", l);
+            }
+            any = true;
+        }
+        if (any) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> top = c.root.get("networks") instanceof Map<?, ?> t ? (Map<String, Object>) t
+                    : new LinkedHashMap<>();
+            if (!(top.get(EDGE) instanceof Map<?, ?>)) top.put(EDGE, new LinkedHashMap<>(Map.of("external", true)));
+            c.root.put("networks", top);
+        }
+        return c;
+    }
+
     private void removeEdge(Map<String, Object> s) {
         Object nets = s.get("networks");
         if (nets instanceof Map<?, ?> m) {
