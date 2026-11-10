@@ -466,6 +466,19 @@ class UpgradeServiceTest {
         assertFalse(job.snapshot().log().contains(PASSWORD));
     }
 
+    /** Insecure (HTTP) registry: vjerodajnice ne idu ni u {@code docker pull} (bez config.json). */
+    @Test
+    void insecureRegistryPullsWithoutCredentials() {
+        when(credentials.get("ghcr.io")).thenReturn(Optional.of(new Creds("ana", PASSWORD)));
+        when(credentials.insecure("ghcr.io")).thenReturn(true);
+
+        Job job = run(false);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(node.writes().stream().noneMatch(e -> e.path().endsWith("/config.json")), node.writes().toString());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("DOCKER_CONFIG")), node.commands().toString());
+    }
+
     // ---- drift i pad kontrolera ----
 
     @Test

@@ -363,7 +363,10 @@ public class UpgradeService {
                 s.ok(k + ": " + t.fromImage() + " na " + t.toImage());
 
                 s = job.step("Dohvat imagea " + t.toImage());
-                RegistryPull.pull(ex, cmd, k, t.to(), credentials.get(t.to().registry()), s);
+                // insecure (HTTP) registry nikad ne dobiva vjerodajnice, ni preko docker pulla
+                String registry = t.to().registry();
+                RegistryPull.pull(ex, cmd, k, t.to(),
+                        credentials.insecure(registry) ? Optional.empty() : credentials.get(registry), s);
 
                 s = job.step("Pokretanje " + k);
                 up(ex, job, s, cmd + " up -d " + quote(k));

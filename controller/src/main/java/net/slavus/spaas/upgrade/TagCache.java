@@ -11,10 +11,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 import net.slavus.spaas.upgrade.RegistryClient.TagList;
 
@@ -69,11 +71,52 @@ public class TagCache {
         }
     }
 
+    /**
+     * Zadnji uspjeli dohvat po repozitoriju (bez tagova), za pamćenje kandidata: ključ se mijenja tek kad stigne novi
+     * popis. Repozitoriji bez uspjelog dohvata nisu u mapi (nemaju tagova).
+     */
+    public Map<String, Instant> stamps() {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT repo, fetched_at FROM registry_tags"
+                        + " WHERE fetched_at IS NOT NULL");
+                ResultSet rs = ps.executeQuery()) {
+            Map<String, Instant> out = new HashMap<>();
+            while (rs.next()) out.put(rs.getString(1), instant(rs.getString(2)));
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje predmemorije tagova nije uspjelo", e);
+        }
+    }
+
+    /** Briše retke repozitorija koji nisu u {@code keep} (imagei koje više nijedan servis ne koristi). */
+    public int retain(Set<String> keep) {
+        int removed = 0;
+        try (Connection c = ds.getConnection();
+                PreparedStatement list = c.prepareStatement("SELECT repo FROM registry_tags");
+                PreparedStatement del = c.prepareStatement("DELETE FROM registry_tags WHERE repo = ?")) {
+            List<String> gone = new ArrayList<>();
+            try (ResultSet rs = list.executeQuery()) {
+                while (rs.next()) {
+                    if (!keep.contains(rs.getString(1))) gone.add(rs.getString(1));
+                }
+            }
+            for (String repo : gone) {
+                del.setString(1, repo);
+                removed += del.executeUpdate();
+            }
+            return removed;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čišćenje predmemorije tagova nije uspjelo", e);
+        }
+    }
+
     public void store(String cacheKey, TagList r, Instant now) {
         Instant t = now.truncatedTo(ChronoUnit.SECONDS);
         Entry old = get(cacheKey).orElse(new Entry(cacheKey, null, List.of(), null, null, null));
         Entry next = switch (r) {
-            case TagList.Ok ok -> new Entry(cacheKey, t, ok.tags(), null, null, t);
+            // skraćeni popis je uspjeh, ali upozorenje ostaje vidljivo kao poruka registryja
+            case TagList.Ok ok -> new Entry(cacheKey, t, ok.tags(), ok.warning() == null ? null : clip(ok.warning()),
+                    null, t);
             case TagList.RateLimited rl -> new Entry(cacheKey, old.fetchedAt(), old.tags(),
                     "registry ograničava broj zahtjeva (429); sljedeći pokušaj nakon "
                             + t.plus(rl.retryAfter()).truncatedTo(ChronoUnit.SECONDS),

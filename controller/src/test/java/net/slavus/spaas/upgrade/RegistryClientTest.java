@@ -253,6 +253,109 @@ class RegistryClientTest {
         assertEquals(new TagList.Ok(List.of("1", "2")), client.listTags(ref, Optional.empty(), true));
     }
 
+    /**
+     * Insecure (HTTP) registry: napadač na putu može prepisati {@code WWW-Authenticate} i podmetnuti HTTPS realm; na
+     * njega se vjerodajnice ne šalju (token se traži anonimno).
+     */
+    @Test
+    void credentialsNeverSentForInsecureRegistry() {
+        String realm = "https://" + httpsHost() + "/token";
+        httpsRoute = ex -> send(ex, 200, "{\"token\":\"T\"}", Map.of());
+        plainRoute = ex -> {
+            if (!"Bearer T".equals(ex.getRequestHeaders().getFirst("Authorization"))) {
+                send(ex, 401, "{}", Map.of("WWW-Authenticate", "Bearer realm=\"" + realm + "\",service=\"r\""));
+            } else {
+                send(ex, 200, "{\"tags\":[\"1\"]}", Map.of());
+            }
+        };
+        TagList r = client.listTags(ImageRef.parse(plainHost() + "/x/y:1"),
+                Optional.of(new Creds("ana", "tajna")), true);
+        assertEquals(new TagList.Ok(List.of("1")), r);
+        assertFalse(seenHttps.isEmpty());
+        assertTrue(seenHttps.stream().allMatch(s -> s.authorization() == null), seenHttps.toString());
+        assertTrue(seenPlain.stream().noneMatch(s -> s.authorization() != null && s.authorization().startsWith("Basic")));
+
+        // registry traži prijavu, a vjerodajnice se ne smiju poslati: jasna poruka
+        httpsRoute = ex -> send(ex, 401, "{}", Map.of());
+        TagList denied = client.listTags(ImageRef.parse(plainHost() + "/x/y:1"),
+                Optional.of(new Creds("ana", "tajna")), true);
+        assertInstanceOf(TagList.Failed.class, denied);
+        assertTrue(((TagList.Failed) denied).message().contains("insecure"), denied.toString());
+        assertTrue(seenHttps.stream().allMatch(s -> s.authorization() == null), seenHttps.toString());
+    }
+
+    /** Zaglavlja stignu, tijelo zastane: dohvat završava kao greška unutar roka, ne visi. */
+    @Test
+    void stalledBodyFailsWithinDeadline() {
+        RegistryClient quick = new RegistryClient(HttpClient.newBuilder().sslContext(ssl)
+                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build(),
+                Duration.ofMillis(500), Duration.ofSeconds(5), RegistryClient.MAX_TAGS);
+        httpsRoute = ex -> {
+            ex.sendResponseHeaders(200, 1000);
+            ex.getResponseBody().write("{\"tags\":[".getBytes(StandardCharsets.UTF_8));
+            ex.getResponseBody().flush();
+            try {
+                Thread.sleep(4000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        };
+        long start = System.nanoTime();
+        TagList r = quick.listTags(ImageRef.parse(httpsHost() + "/x/y:1"), Optional.empty(), false);
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        assertInstanceOf(TagList.Failed.class, r);
+        assertTrue(((TagList.Failed) r).message().contains("isteklo vrijeme"), r.toString());
+        assertTrue(ms < 2500, "trajalo " + ms + " ms");
+    }
+
+    /** Ukupni broj tagova je ograničen (upozorenje o skraćenom popisu); {@code next} koji se ponavlja zaustavlja. */
+    @Test
+    void tagListCappedAndRepeatedNextStops() {
+        RegistryClient small = new RegistryClient(HttpClient.newBuilder().sslContext(ssl)
+                .followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(5)).build(),
+                Duration.ofSeconds(5), Duration.ofSeconds(30), 3);
+        httpsRoute = ex -> send(ex, 200, "{\"tags\":[\"a" + seenHttps.size() + "\",\"b" + seenHttps.size() + "\"]}",
+                Map.of("Link", "</v2/x/y/tags/list?n=1000&last=" + seenHttps.size() + ">; rel=\"next\""));
+        TagList r = small.listTags(ImageRef.parse(httpsHost() + "/x/y:1"), Optional.empty(), false);
+        TagList.Ok ok = assertInstanceOf(TagList.Ok.class, r);
+        assertEquals(List.of("a1", "b1", "a2"), ok.tags());
+        assertTrue(ok.warning() != null && ok.warning().contains("skraćen"), ok.toString());
+
+        seenHttps.clear();
+        httpsRoute = ex -> send(ex, 200, "{\"tags\":[\"t\"]}",
+                Map.of("Link", "</v2/x/y/tags/list?n=1000&last=t>; rel=\"next\""));
+        TagList again = client.listTags(ImageRef.parse(httpsHost() + "/x/y:1"), Optional.empty(), false);
+        assertEquals(List.of("t", "t"), ((TagList.Ok) again).tags());
+        assertEquals(2, seenHttps.size(), "ista stranica se ne traži dvaput");
+    }
+
+    @Test
+    void pagingLimitGivesWarning() {
+        httpsRoute = ex -> send(ex, 200, "{\"tags\":[\"t" + seenHttps.size() + "\"]}", Map.of("Link",
+                "</v2/x/y/tags/list?n=1000&last=t" + seenHttps.size() + ">; rel=\"next\""));
+        TagList.Ok ok = (TagList.Ok) client.listTags(ImageRef.parse(httpsHost() + "/x/y:1"), Optional.empty(), false);
+        assertTrue(ok.warning() != null && ok.warning().contains("skraćen"), ok.toString());
+    }
+
+    /** Realm tokena na adresi metapodataka (link-local) se odbija kad registry nije na takvoj adresi. */
+    @Test
+    void realmOnInternalAddressRefused() {
+        httpsRoute = ex -> send(ex, 401, "{}", Map.of("WWW-Authenticate",
+                "Bearer realm=\"https://169.254.169.254/latest/meta-data\",service=\"r\""));
+        long start = System.nanoTime();
+        TagList r = client.listTags(ImageRef.parse(httpsHost() + "/x/y:1"), Optional.empty(), false);
+        assertTrue((System.nanoTime() - start) / 1_000_000 < 2000, "na realm se ne spaja");
+        assertInstanceOf(TagList.Failed.class, r);
+        assertTrue(((TagList.Failed) r).message().contains("realm"), r.toString());
+        // isti razred adrese (registry i realm na localhostu) je dopušten
+        assertTrue(RegistryClient.realmAllowed("localhost", "127.0.0.1"));
+        assertFalse(RegistryClient.realmAllowed("localhost", "169.254.169.254"));
+        assertFalse(RegistryClient.realmAllowed("8.8.8.8", "127.0.0.1"));
+        assertFalse(RegistryClient.realmAllowed("8.8.8.8", "10.0.0.5"));
+        assertTrue(RegistryClient.realmAllowed("10.0.0.4", "10.0.0.5"));
+        assertTrue(RegistryClient.realmAllowed("127.0.0.1", "8.8.8.8"));
+    }
+
     @Test
     void basicCredentialsNotSentOverPlainHttp() {
         plainRoute = ex -> send(ex, 401, "{}", Map.of("WWW-Authenticate", "Basic realm=\"r\""));

@@ -103,6 +103,13 @@ public class UpgradeResource {
         return Map.of("commit", commit);
     }
 
+    /** Uklanja samo vjerodajnice (zapis registryja ostaje); 404 kad ih nema. */
+    @DELETE
+    @Path("/registries/{host}/credentials")
+    public Map<String, String> deleteCredentials(@PathParam("host") String host, @Context ContainerRequestContext ctx) {
+        return Map.of("commit", registries.deleteCredentials(host, user(ctx)));
+    }
+
     @DELETE
     @Path("/registries/{host}")
     public Map<String, String> delete(@PathParam("host") String host, @Context ContainerRequestContext ctx) {

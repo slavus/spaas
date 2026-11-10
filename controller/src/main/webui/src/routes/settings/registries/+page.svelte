@@ -21,6 +21,10 @@
 	let password = $state('');
 	let insecure = $state(false);
 	let removing = $state<string | null>(null);
+	let removingCreds = $state<string | null>(null);
+	/** insecure registry ne smije imati spremljene vjerodajnice (kontroler ih takvom nikad ne šalje) */
+	let storedCreds = $derived(editing ? (list?.find((r) => r.host === editing)?.hasCredentials ?? false) : false);
+	let blockedByCreds = $derived(insecure && storedCreds);
 
 	$effect(() => {
 		load();
@@ -59,7 +63,10 @@
 		error = null;
 		message = null;
 		try {
-			const r = await api.putRegistry(target, { username: username.trim(), password, insecure });
+			const r = await api.putRegistry(
+				target,
+				insecure ? { username: '', password: '', insecure } : { username: username.trim(), password, insecure }
+			);
 			message = t('registryji.spremljeno', { commit: short(r.commit) });
 			close();
 			await load();
@@ -68,6 +75,24 @@
 		} finally {
 			// lozinka ne ostaje u stanju stranice ni kad spremanje ne uspije
 			password = '';
+			busy = false;
+		}
+	}
+
+	async function removeCreds() {
+		const target = removingCreds;
+		removingCreds = null;
+		if (!target) return;
+		busy = true;
+		error = null;
+		message = null;
+		try {
+			const r = await api.deleteRegistryCredentials(target);
+			message = t('registryji.vjerodajniceUklonjene', { commit: short(r.commit) });
+			await load();
+		} catch (e) {
+			error = describe(e);
+		} finally {
 			busy = false;
 		}
 	}
@@ -120,6 +145,11 @@
 						</td>
 						<td class="act">
 							<button type="button" class="link" disabled={busy} onclick={() => open(r)}>{t('registryji.uredi')}</button>
+							{#if r.hasCredentials}
+								<button type="button" class="link" disabled={busy} onclick={() => (removingCreds = r.host)}
+									>{t('registryji.ukloniVjerodajnice')}</button
+								>
+							{/if}
 							<button type="button" class="link" disabled={busy} onclick={() => (removing = r.host)}>{t('registryji.obrisi')}</button>
 						</td>
 					</tr>
@@ -155,26 +185,29 @@
 				bind:value={host}
 			/>
 		</div>
-		<div class="field">
-			<label for="reg-user">{t('registryji.korisnik')}</label>
-			<input id="reg-user" type="text" spellcheck="false" autocomplete="off" bind:value={username} />
-		</div>
-		<div class="field">
-			<label for="reg-pass">{t('registryji.lozinka')}</label>
-			<input
-				id="reg-pass"
-				type="password"
-				autocomplete="new-password"
-				placeholder={list?.find((r) => r.host === editing)?.hasCredentials
-					? t('registryji.lozinkaZadrzi')
-					: t('registryji.lozinkaNova')}
-				bind:value={password}
-			/>
-		</div>
+		{#if !insecure}
+			<div class="field">
+				<label for="reg-user">{t('registryji.korisnik')}</label>
+				<input id="reg-user" type="text" spellcheck="false" autocomplete="off" bind:value={username} />
+			</div>
+			<div class="field">
+				<label for="reg-pass">{t('registryji.lozinka')}</label>
+				<input
+					id="reg-pass"
+					type="password"
+					autocomplete="new-password"
+					placeholder={storedCreds ? t('registryji.lozinkaZadrzi') : t('registryji.lozinkaNova')}
+					bind:value={password}
+				/>
+			</div>
+		{/if}
 		<label class="chk"><input type="checkbox" bind:checked={insecure} /> {t('registryji.insecure')}</label>
 		{#if insecure}<div class="note msg" role="note">{t('registryji.insecureUpozorenje')}</div>{/if}
+		{#if blockedByCreds}<div class="note bad msg" role="alert">{t('registryji.insecureImaVjerodajnice')}</div>{/if}
 		<div class="btns">
-			<Btn variant="dark" type="submit" disabled={busy || !(editing || host.trim())}>{t('registryji.spremi')}</Btn>
+			<Btn variant="dark" type="submit" disabled={busy || blockedByCreds || !(editing || host.trim())}
+				>{t('registryji.spremi')}</Btn
+			>
 			<Btn onclick={close}>{t('registryji.odustani')}</Btn>
 		</div>
 	</form>
@@ -186,6 +219,14 @@
 	confirmLabel={t('registryji.obrisiPotvrdi')}
 	onconfirm={remove}
 	oncancel={() => (removing = null)}
+/>
+
+<Confirm
+	open={removingCreds !== null}
+	message={t('registryji.ukloniVjerodajnicePotvrda', { host: removingCreds ?? '' })}
+	confirmLabel={t('registryji.ukloniVjerodajnicePotvrdi')}
+	onconfirm={removeCreds}
+	oncancel={() => (removingCreds = null)}
 />
 
 <style>

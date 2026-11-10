@@ -44,6 +44,7 @@ public class RegistryCredentials {
 
     static final String AUDIT_PUT = "registry promijenjen";
     static final String AUDIT_DELETE = "registry obrisan";
+    static final String AUDIT_DELETE_CREDENTIALS = "vjerodajnice registryja obrisane";
     static final String USERNAME = "USERNAME";
     static final String PASSWORD = "PASSWORD";
 
@@ -132,15 +133,21 @@ public class RegistryCredentials {
      * prazna lozinka uz korisnika zadržava postojeću lozinku (GUI je nikad ne prikazuje, pa je ne može ni vratiti).
      *
      * @return hash commita
+     * @throws ValidationException {@code REGISTRY_INSECURE_CREDENTIALS} za insecure uz nove ili spremljene
+     *         vjerodajnice (vjerodajnice se insecure registryju nikad ne šalju)
      */
     public String put(String host, Creds c, boolean insecure, String author) {
         String h = validHost(host);
         String user = c == null || c.username() == null ? "" : c.username().strip();
         String pass = c == null || c.password() == null ? "" : c.password();
+        boolean newCreds = !user.isEmpty() || !pass.isEmpty();
+        if (insecure && newCreds) throw insecureWithCredentials(h);
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
+            // insecure (HTTP) registry nikad ne dobiva vjerodajnice; spremljene se prvo uklanjaju
+            if (insecure && git.read(RepoPaths.registryCreds(h)).isPresent()) throw insecureWithCredentials(h);
             Map<String, byte[]> writes = new HashMap<>();
-            if (!user.isEmpty() || !pass.isEmpty()) {
+            if (newCreds) {
                 if (user.isEmpty()) throw invalid("Nedostaje korisničko ime registryja " + h);
                 String password = pass;
                 if (password.isEmpty()) {
@@ -169,6 +176,20 @@ public class RegistryCredentials {
             String commit = CommitPush.run(CommitSource.GUI, git, git.head(), writes, Set.of(),
                     "registry: " + h, author);
             audit.record(author, AUDIT_PUT, h);
+            return commit;
+        });
+    }
+
+    /** Briše samo vjerodajnice; zapis u {@code cluster.yml} ostaje. 404 kad vjerodajnica nema. */
+    public String deleteCredentials(String host, String author) {
+        String h = validHost(host);
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            String secret = RepoPaths.registryCreds(h);
+            if (git.read(secret).isEmpty()) throw new NotFoundException();
+            String commit = CommitPush.run(CommitSource.GUI, git, git.head(), Map.of(), Set.of(secret),
+                    "registry: " + h + " bez vjerodajnica", author);
+            audit.record(author, AUDIT_DELETE_CREDENTIALS, h);
             return commit;
         });
     }
@@ -203,6 +224,12 @@ public class RegistryCredentials {
         JsonNode n = root.get("registries");
         if (n instanceof ArrayNode a) return a;
         return root.putArray("registries");
+    }
+
+    private static ValidationException insecureWithCredentials(String host) {
+        return new ValidationException(List.of(new Violation("REGISTRY_INSECURE_CREDENTIALS", null,
+                "Registry " + host + " bez HTTPS-a (insecure) ne smije imati vjerodajnice: preko HTTP-a bi išle"
+                        + " nešifrirane. Ukloni vjerodajnice ili koristi HTTPS.")));
     }
 
     private static ValidationException invalid(String message) {

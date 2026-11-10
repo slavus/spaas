@@ -78,15 +78,49 @@ class RegistryCredentialsTest {
     @Test
     void emptyPasswordKeepsExistingCredentials() {
         creds.put("ghcr.io", new Creds("ana", "tajna"), false, "admin");
-        creds.put("ghcr.io", new Creds("ana", ""), true, "admin");
+        creds.put("ghcr.io", new Creds("ana", ""), false, "admin");
         assertEquals(Optional.of(new Creds("ana", "tajna")), creds.get("ghcr.io"));
-        assertEquals(List.of(new RegistryView("ghcr.io", true, true)), creds.list());
-        creds.put("ghcr.io", new Creds("iva", null), true, "admin");
+        assertEquals(List.of(new RegistryView("ghcr.io", false, true)), creds.list());
+        creds.put("ghcr.io", new Creds("iva", null), false, "admin");
         assertEquals(Optional.of(new Creds("iva", "tajna")), creds.get("ghcr.io"));
 
         ValidationException e = assertThrows(ValidationException.class,
                 () -> creds.put("quay.io", new Creds("ana", ""), false, "admin"));
         assertEquals("REGISTRY_INVALID", e.violations().getFirst().code());
+    }
+
+    /**
+     * Vjerodajnice i insecure (HTTP) se isključuju: ni nove vjerodajnice uz insecure, ni insecure uz spremljene. Nakon
+     * uklanjanja vjerodajnica (zapis ostaje) registry se smije označiti kao insecure.
+     */
+    @Test
+    void insecureWithCredentialsRejected() {
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> creds.put("reg.example.hr", new Creds("ana", "tajna"), true, "admin"));
+        assertEquals("REGISTRY_INSECURE_CREDENTIALS", e.violations().getFirst().code());
+        assertTrue(repo.remote().read("secrets/registry/reg.example.hr.age").isEmpty());
+
+        creds.put("reg.example.hr", new Creds("ana", "tajna"), false, "admin");
+        e = assertThrows(ValidationException.class, () -> creds.put("reg.example.hr", null, true, "admin"));
+        assertEquals("REGISTRY_INSECURE_CREDENTIALS", e.violations().getFirst().code());
+        assertFalse(creds.insecure("reg.example.hr"));
+
+        creds.deleteCredentials("reg.example.hr", "admin");
+        assertEquals(List.of(new RegistryView("reg.example.hr", false, false)), creds.list());
+        creds.put("reg.example.hr", null, true, "admin");
+        assertTrue(creds.insecure("REG.example.hr"));
+    }
+
+    @Test
+    void deleteCredentialsKeepsEntry() {
+        creds.put("ghcr.io", new Creds("ana", "tajna"), false, "admin");
+        creds.deleteCredentials("ghcr.io", "admin");
+        var remote = repo.remote();
+        assertTrue(remote.read("secrets/registry/ghcr.io.age").isEmpty());
+        assertEquals(List.of(new RegistryView("ghcr.io", false, false)), creds.list());
+        assertEquals(Optional.empty(), creds.get("ghcr.io"));
+        assertTrue(remote.log(1, null).getFirst().message().startsWith("registry: ghcr.io"));
+        assertThrows(jakarta.ws.rs.NotFoundException.class, () -> creds.deleteCredentials("ghcr.io", "admin"));
     }
 
     @Test

@@ -89,7 +89,10 @@ export interface RegistryView {
 	hasCredentials: boolean;
 }
 
-/** Prazna lozinka zadržava postojeću; prazni korisnik i lozinka ostavljaju vjerodajnice kakve jesu. */
+/**
+ * Prazna lozinka zadržava postojeću; prazni korisnik i lozinka ostavljaju vjerodajnice kakve jesu. Uz `insecure`
+ * vjerodajnica ne smije biti (422 REGISTRY_INSECURE_CREDENTIALS).
+ */
 export interface RegistryRequest {
 	username: string;
 	password: string;
@@ -1426,5 +1429,8 @@ export const api = {
 	/** commit cluster.yml i šifriranih vjerodajnica */
 	putRegistry: (host: string, req: RegistryRequest) =>
 		request<{ commit: string }>('PUT', `/api/registries/${enc(host)}`, req),
-	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`)
+	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`),
+	/** uklanja samo vjerodajnice; zapis registryja ostaje */
+	deleteRegistryCredentials: (host: string) =>
+		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`)
 };

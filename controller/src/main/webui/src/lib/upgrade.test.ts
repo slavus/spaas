@@ -77,6 +77,50 @@ describe('Nadogradnje', () => {
 		expect(JSON.parse(put.body!)).toEqual({ username: '', password: '', insecure: true });
 	});
 
+	it('insecure skriva vjerodajnice i ne šalje upisane', async () => {
+		const calls: Call[] = [];
+		stubApi(calls, [{ host: 'ghcr.io', insecure: false, hasCredentials: true }]);
+		render(Registries);
+		await fireEvent.click(await screen.findByRole('button', { name: t('registryji.dodaj') }));
+		await fireEvent.input(screen.getByLabelText(t('registryji.host')), { target: { value: 'registry.lan' } });
+		await fireEvent.input(screen.getByLabelText(t('registryji.korisnik')), { target: { value: 'ana' } });
+		await fireEvent.input(screen.getByLabelText(t('registryji.lozinka')), { target: { value: 'Tajna-1' } });
+		await fireEvent.click(screen.getByLabelText(t('registryji.insecure')));
+		expect(screen.queryByLabelText(t('registryji.korisnik'))).toBeNull();
+		expect(screen.queryByLabelText(t('registryji.lozinka'))).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: t('registryji.spremi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect(JSON.parse(calls.find((c) => c.method === 'PUT')!.body!)).toEqual({
+			username: '',
+			password: '',
+			insecure: true
+		});
+	});
+
+	it('insecure uz spremljene vjerodajnice traži da se prvo uklone', async () => {
+		const calls: Call[] = [];
+		stubApi(calls, [{ host: 'ghcr.io', insecure: false, hasCredentials: true }]);
+		render(Registries);
+		await fireEvent.click(await screen.findByRole('button', { name: t('registryji.uredi') }));
+		await fireEvent.click(screen.getByLabelText(t('registryji.insecure')));
+		expect(screen.getByText(t('registryji.insecureImaVjerodajnice'))).toBeTruthy();
+		expect((screen.getByRole('button', { name: t('registryji.spremi') }) as HTMLButtonElement).disabled).toBe(
+			true
+		);
+	});
+
+	it('uklanjanje vjerodajnica ide kroz potvrdu i ostavlja registry', async () => {
+		const calls: Call[] = [];
+		stubApi(calls, [{ host: 'ghcr.io', insecure: false, hasCredentials: true }]);
+		render(Registries);
+		await fireEvent.click(await screen.findByRole('button', { name: t('registryji.ukloniVjerodajnice') }));
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('registryji.ukloniVjerodajnicePotvrdi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true));
+		expect(calls.find((c) => c.method === 'DELETE')!.url).toBe('/api/registries/ghcr.io/credentials');
+		await screen.findByText(t('registryji.vjerodajniceUklonjene', { commit: 'abcdef1' }));
+	});
+
 	it('brisanje ide kroz potvrdu', async () => {
 		const calls: Call[] = [];
 		stubApi(calls, [{ host: 'ghcr.io', insecure: false, hasCredentials: true }]);

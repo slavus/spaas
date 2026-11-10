@@ -51,6 +51,22 @@ class UpgradeResourceTest {
     }
 
     @Test
+    void insecureRegistryWithCredentialsRejectedAndCredentialsRemovable() {
+        api().contentType(ContentType.JSON)
+                .body("{\"username\":\"ana\",\"password\":\"Tajna-Http-88\",\"insecure\":true}")
+                .put("/api/registries/http.example.hr").then().statusCode(422)
+                .body(containsString("REGISTRY_INSECURE_CREDENTIALS")).body(not(containsString("Tajna")));
+        api().contentType(ContentType.JSON)
+                .body("{\"username\":\"ana\",\"password\":\"Tajna-Http-88\",\"insecure\":false}")
+                .put("/api/registries/http.example.hr").then().statusCode(200);
+        api().delete("/api/registries/http.example.hr/credentials").then().statusCode(200);
+        api().get("/api/registries").then().statusCode(200)
+                .body("find { it.host == 'http.example.hr' }.hasCredentials", equalTo(false));
+        api().delete("/api/registries/http.example.hr/credentials").then().statusCode(404);
+        api().delete("/api/registries/http.example.hr").then().statusCode(200);
+    }
+
+    @Test
     void upgradesOfUnknownServiceIs404() {
         api().get("/api/services/nema-ga/upgrades").then().statusCode(404);
         api().post("/api/services/nema-ga/upgrades/refresh").then().statusCode(404);
