@@ -208,9 +208,9 @@ public class ServiceCreation {
         List<String> backupSteps = List.of();
         List<String> installSteps = List.of();
         if (node != null) {
-            List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                    name -> name.equals(svc) ? compose : state.compose(name), ownership, new HashMap<>());
             byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+            List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                    name -> name.equals(svc) ? compose : state.compose(name), ownership, new HashMap<>(), existing);
             var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
                     new HashMap<>());
             // diff prema Caddyfileu iz gita (to je ono što commit mijenja); bez njega prema rutama bez novog servisa

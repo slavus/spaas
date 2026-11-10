@@ -279,16 +279,42 @@ public final class CaddyApplier {
     private static final Pattern VALIDATE_PATH = Pattern.compile("(?:/[^\\s:'\"]*)?/" + Pattern.quote(VALIDATE_DIR)
             + "[0-9a-f]+/");
 
+    /** Ishod {@link #validate}: konfiguracija valjana, Caddy ju je odbio, ili provjera nije mogla proći do Caddyja. */
+    public enum ValidationKind { VALID, INVALID, UNAVAILABLE }
+
+    /**
+     * {@code message}: poruka Caddyja bez privremenih putanja ({@code INVALID}) ili razlog zašto provjera nije
+     * izvršena ({@code UNAVAILABLE}: Caddy nije preuzet ili ne radi, greška edgea ili Dockera); null uz {@code VALID}.
+     */
+    public record Validation(ValidationKind kind, String message) {
+        static final Validation OK = new Validation(ValidationKind.VALID, null);
+
+        static Validation unavailable(String message) {
+            return new Validation(ValidationKind.UNAVAILABLE, message);
+        }
+    }
+
+    /**
+     * Prvi redak izlaza naredbe provjere kad se u kontejneru stvarno pokrene {@code caddy validate}: bez njega
+     * neuspjeh je {@code docker compose exec} (kontejner ne radi, Docker), a ne odbijena konfiguracija.
+     */
+    public static final String VALIDATE_RAN = "spaas-caddy-validate";
+    /** Ostaci provjere starije od ovoga (prekinuta veza, ubijen kontroler) brišu se na početku sljedeće provjere. */
+    static final int STALE_VALIDATE_MINUTES = 10;
+
     /**
      * {@code caddy validate} u Caddy kontejneru edgea nad cijelim {@code caddyfile} i {@code confFiles}, bez diranja
      * aktivne konfiguracije: sve ide u privremeni direktorij {@code <root>/conf/.spaas-validate-<id>/} (skriven, pa ga
-     * glob {@code import *} aktivnog Caddyfilea ne vidi), koji se poslije uvijek briše. Relativni importi se
-     * razrješavaju prema datoteci koja ih uvozi (https://caddyserver.com/docs/caddyfile/directives/import), a
+     * glob {@code import *} aktivnog Caddyfilea ne vidi), koji se poslije uvijek briše; ostaci ranijih provjera
+     * starijih od {@value #STALE_VALIDATE_MINUTES} min brišu se na početku. Relativni importi se razrješavaju prema
+     * datoteci koja ih uvozi (https://caddyserver.com/docs/caddyfile/directives/import), a
      * {@code import /etc/caddy/...} se u kopiji preusmjerava u privremeni direktorij.
      *
-     * @return null kad je konfiguracija valjana, inače poruka Caddyja bez privremenih putanja
+     * <p>{@code INVALID} je samo odbijanje od samog Caddyja: naredba u kontejneru najprije ispisuje
+     * {@value #VALIDATE_RAN}, pa neuspjeh bez te oznake (Caddy ne radi, {@code docker compose exec} nije uspio) i svaka
+     * greška prije pokretanja (compose, privremeni direktorij, ime datoteke, edge) daje {@code UNAVAILABLE}.
      */
-    public String validate(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
+    public Validation validate(NodeExecutor edge, String basePath, String dir, byte[] caddyfile,
             Map<String, byte[]> confFiles) {
         String root = basePath + "/" + dir;
         String composeFile = root + "/compose.yml";
@@ -296,10 +322,14 @@ public final class CaddyApplier {
             byte[] composeBytes = edge.read(composeFile).orElse(null);
             if (composeBytes == null
                     || !SPAAS_IMAGE.matcher(new String(composeBytes, StandardCharsets.UTF_8)).find()) {
-                return NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas/caddy, pa se Caddyfile ne može provjeriti";
+                return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile
+                        + " ne pokreće spaas/caddy, pa se Caddyfile ne može provjeriti");
             }
         } catch (RuntimeException e) {
-            return NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: " + e.getMessage();
+            return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: " + e.getMessage());
+        }
+        for (String rel : confFiles.keySet()) {
+            if (!isSafeRelative(rel)) return Validation.unavailable("Neispravno ime datoteke u caddy/conf: " + rel);
         }
         byte[] id = new byte[6];
         new java.security.SecureRandom().nextBytes(id);
@@ -308,24 +338,36 @@ public final class CaddyApplier {
         String containerDir = "/etc/caddy/" + name;
         StringBuilder log = new StringBuilder();
         try {
+            // najbolji pokušaj: neuspjelo čišćenje ne sprječava provjeru
+            run(edge, sweepStale(root + "/conf"), log);
             Set<String> dirs = new LinkedHashSet<>();
             dirs.add(hostDir);
             for (String rel : confFiles.keySet()) {
-                if (!isSafeRelative(rel)) return "Neispravno ime datoteke u caddy/conf: " + rel;
-                String parent = Path.of(hostDir, rel).getParent().toString();
-                dirs.add(parent);
+                dirs.add(Path.of(hostDir, rel).getParent().toString());
             }
             ExecResult mk = run(edge, "mkdir -p " + String.join(" ", dirs.stream().map(d -> quote(d)).toList()), log);
-            if (!mk.ok()) return "Privremeni direktorij za provjeru nije stvoren: " + output(mk);
+            if (!mk.ok()) {
+                return Validation.unavailable("Privremeni direktorij za provjeru nije stvoren: " + output(mk));
+            }
             for (var e : confFiles.entrySet()) {
                 edge.write(hostDir + "/" + e.getKey(), redirectImports(e.getValue(), containerDir), "0644");
             }
             edge.write(hostDir + "/Caddyfile", redirectImports(caddyfile, containerDir), "0644");
-            ExecResult v = run(edge, "docker compose -f " + quote(composeFile) + " exec -T caddy caddy validate --config "
-                    + containerDir + "/Caddyfile --adapter caddyfile", log);
-            return v.ok() ? null : VALIDATE_PATH.matcher(output(v)).replaceAll("");
+            ExecResult v = run(edge, "docker compose -f " + quote(composeFile) + " exec -T caddy sh -c "
+                    + quote("echo " + VALIDATE_RAN + " && exec caddy validate --config " + containerDir
+                            + "/Caddyfile --adapter caddyfile"), log);
+            // izlaz 0 daje samo caddy validate koji je prošao (exec zamjenjuje ljusku)
+            if (v.ok()) return Validation.OK;
+            boolean ran = v.stdout().lines().findFirst().map(l -> l.strip().equals(VALIDATE_RAN)).orElse(false);
+            String out = VALIDATE_PATH.matcher(output(withoutMarker(v))).replaceAll("");
+            if (!ran) {
+                return Validation.unavailable("Caddy na edgeu nije pokrenuo provjeru (radi li kontejner caddy?): "
+                        + (out.isEmpty() ? "izlaz " + v.exitCode() : out));
+            }
+            return new Validation(ValidationKind.INVALID, out.isEmpty() ? "caddy validate: izlaz " + v.exitCode()
+                    : out);
         } catch (RuntimeException e) {
-            return "Provjera Caddyfilea na edgeu nije uspjela: " + e.getMessage();
+            return Validation.unavailable("Provjera Caddyfilea na edgeu nije uspjela: " + e.getMessage());
         } finally {
             try {
                 run(edge, "rm -rf " + quote(hostDir), log);
@@ -333,6 +375,22 @@ public final class CaddyApplier {
                 // privremeni direktorij je skriven i ne utječe na aktivnu konfiguraciju
             }
         }
+    }
+
+    /** Briše direktorije {@code .spaas-validate-*} u {@code conf} starije od {@value #STALE_VALIDATE_MINUTES} min. */
+    static String sweepStale(String conf) {
+        return "find " + quote(conf) + " -mindepth 1 -maxdepth 1 -type d -name " + quote(VALIDATE_DIR + "*")
+                + " -mmin +" + STALE_VALIDATE_MINUTES + " -exec rm -rf {} +";
+    }
+
+    /** Izlaz bez prvog retka s oznakom {@link #VALIDATE_RAN}. */
+    private static ExecResult withoutMarker(ExecResult r) {
+        String out = r.stdout();
+        if (out.lines().findFirst().map(l -> l.strip().equals(VALIDATE_RAN)).orElse(false)) {
+            int nl = out.indexOf('\n');
+            out = nl < 0 ? "" : out.substring(nl + 1);
+        }
+        return new ExecResult(r.exitCode(), out, r.stderr());
     }
 
     /**

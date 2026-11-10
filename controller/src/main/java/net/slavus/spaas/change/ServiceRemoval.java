@@ -441,9 +441,9 @@ public class ServiceRemoval {
         }
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.remove(svc);
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>());
         byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>(), existing);
         var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
                 new HashMap<>());
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);

@@ -319,6 +319,12 @@ public class ConversionService {
     @SuppressWarnings("unchecked")
     private static Map<String, String> manualRoutes(String manual, String dom, String svc, String project,
             Normalized n, String exposed, String baseDomain, List<String> notes) {
+        try {
+            ManualCaddyfile.requireParsable(manual);
+        } catch (IllegalArgumentException e) {
+            // bez raščlanjenog ručnog dijela ručna stranica domene ne bi nestala, ni upstreamovi dobili nova imena
+            throw violation("CADDYFILE_MANUAL_INVALID", e.getMessage());
+        }
         String remaining = manual;
         if (dom != null) {
             remaining = ManualCaddyfile.removeSite(manual, dom);
@@ -1307,13 +1313,14 @@ public class ConversionService {
             java.util.function.UnaryOperator<String> manual) {
         Map<String, ServiceSpec> services = new TreeMap<>(state.services());
         services.put(spec.name(), spec);
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>());
         byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
         if (manual != null) {
             existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
         }
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>(),
+                existing);
         var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
                 new HashMap<>());
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);

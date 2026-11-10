@@ -32,6 +32,9 @@ final class ManualCaddyfile {
     /**
      * Bez stranice za {@code domain}: blok kojem je to jedina adresa nestaje (s praznom linijom iza njega), a iz bloka
      * s više adresa uklanja se samo ta adresa.
+     *
+     * @throws IllegalArgumentException ručni dio se ne može raščlaniti (i za {@link #upstreams} i
+     *     {@link #rewriteUpstreams} s nepraznim {@code renames})
      */
     static String removeSite(String manual, String domain) {
         List<String> lines = CaddyTakeover.Caddyfile.splitLines(manual);
@@ -57,6 +60,11 @@ final class ManualCaddyfile {
         }
         for (int i = pos; i < lines.size(); i++) out.add(lines.get(i));
         return String.join("", out);
+    }
+
+    /** @throws IllegalArgumentException ručni dio se ne može raščlaniti (poruka za korisnika) */
+    static void requireParsable(String manual) {
+        blocks(CaddyTakeover.Caddyfile.splitLines(manual));
     }
 
     /** Upstreamovi {@code reverse_proxy} i {@code to} redom pojavljivanja (bez placeholdera). */
@@ -103,13 +111,19 @@ final class ManualCaddyfile {
      */
     private record Block(int start, int headerEnd, int end, List<String> addresses, boolean snippet) {}
 
-    /** Blokovi sa zagradama iz zajedničkog parsera; ručni dio koji se ne može raščlaniti nema blokova (ne mijenja se). */
+    /**
+     * Blokovi sa zagradama iz zajedničkog parsera.
+     *
+     * @throws IllegalArgumentException ručni dio se ne može raščlaniti: uklanjanje stranice i prepisivanje
+     *     upstreamova se ne smiju tiho preskočiti (ručna stranica bi ostala uz generiranu, ili vodila na staro ime)
+     */
     private static List<Block> blocks(List<String> lines) {
         List<CaddyfileBlocks.Block> parsed;
         try {
             parsed = CaddyfileBlocks.parse(String.join("", lines));
         } catch (IllegalArgumentException e) {
-            return List.of();
+            throw new IllegalArgumentException("Ručni dio Caddyfilea (ispod oznake „" + CaddyfileRenderer.MARKER
+                    + "“) se ne može raščlaniti: " + e.getMessage() + "; ispravi ga u Postavke → Caddy", e);
         }
         List<Block> out = new ArrayList<>();
         for (CaddyfileBlocks.Block b : parsed) {

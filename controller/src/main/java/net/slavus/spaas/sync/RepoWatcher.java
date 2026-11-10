@@ -431,16 +431,16 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
+        // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
         Map<String, String> excluded = new TreeMap<>();
         List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, ownership,
-                excluded);
+                excluded, existing);
         excluded.forEach((svc, err) -> {
             if (!reported.contains(svc)) {
                 errors.add(svc + ": izostavljen iz Caddyfilea: " + err);
             }
         });
-        // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
         Map<String, String> excludedRoutes = new TreeMap<>();
         var routes = ChangeChecks.renderableRoutes(state, valid, existing, ownership.recorded(), excludedRoutes);
         excludedRoutes.forEach((route, err) -> errors.add(route + ": izostavljena iz Caddyfilea: " + err));

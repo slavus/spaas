@@ -362,4 +362,85 @@ class CaddyApplierTest {
         assertFalse(r.ok());
         assertTrue(ex.writes().isEmpty());
     }
+
+    // ---------------------------------------------------------------- validate (ručni dio, Postavke → Caddy)
+
+    private static final String VALIDATE = "exec -T caddy sh -c";
+
+    private static String validateDir(RecordingExecutor ex) {
+        String cmd = ex.commands().stream().filter(c -> c.contains(VALIDATE)).findFirst().orElseThrow();
+        return cmd.replaceAll(".*--config /etc/caddy/(\\.spaas-validate-[0-9a-f]+)/Caddyfile.*", "$1");
+    }
+
+    @Test
+    void validateCopiesFilesSweepsStaleDirsAndCleansUp() {
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy");
+        byte[] binary = {(byte) 0xff, (byte) 0xfe, 'i', 'm', 'p', 'o', 'r', 't', ' ', '/', 'e', 't', 'c', '/'};
+        byte[] imports = "import /etc/caddy/sites/*.caddy\n".getBytes(StandardCharsets.UTF_8);
+
+        CaddyApplier.Validation v = new CaddyApplier().validate(ex, "/srv/spaas", "caddy", imports,
+                Map.of("sites/a.bin", binary));
+
+        assertEquals(CaddyApplier.ValidationKind.VALID, v.kind(), String.valueOf(v.message()));
+        List<String> cmds = ex.commands();
+        assertEquals("find /srv/spaas/caddy/conf -mindepth 1 -maxdepth 1 -type d -name '.spaas-validate-*' -mmin +10"
+                + " -exec rm -rf {} +", cmds.get(0), "ostaci ranijih provjera brišu se prvi");
+        String dir = validateDir(ex);
+        String host = "/srv/spaas/caddy/conf/" + dir;
+        // datoteka koja nije UTF-8 ide bajt po bajt (bez preusmjeravanja importa)
+        assertArrayEquals(binary, ex.writes().stream().filter(w -> w.path().equals(host + "/sites/a.bin"))
+                .findFirst().orElseThrow().content());
+        assertEquals("import /etc/caddy/" + dir + "/sites/*.caddy\n", new String(ex.writes().stream()
+                .filter(w -> w.path().equals(host + "/Caddyfile")).findFirst().orElseThrow().content(),
+                StandardCharsets.UTF_8));
+        assertEquals("rm -rf " + host, cmds.get(cmds.size() - 1));
+        assertTrue(ex.writes().stream().noneMatch(w -> w.path().equals("/srv/spaas/caddy/conf/Caddyfile")),
+                "aktivna konfiguracija se ne dira");
+    }
+
+    @Test
+    void validateUnsafeConfNameIsUnavailableWithoutTouchingEdge() {
+        var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy");
+        for (String bad : List.of("../x.caddy", "a/../../x", "/etc/passwd", "Caddyfile", "a//b")) {
+            CaddyApplier.Validation v = new CaddyApplier().validate(ex, "/srv/spaas", "caddy", CADDYFILE,
+                    Map.of(bad, CADDYFILE));
+            assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, v.kind(), bad);
+            assertTrue(v.message().contains(bad), v.message());
+        }
+        assertTrue(ex.commands().isEmpty() && ex.writes().isEmpty(), ex.events().toString());
+    }
+
+    @Test
+    void validateOnlyCaddyRejectionIsInvalid() {
+        // Caddy se pokrenuo i odbio konfiguraciju
+        var rejected = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy").when(c -> c.contains(VALIDATE),
+                () -> new ExecResult(1, CaddyApplier.VALIDATE_RAN + "\n",
+                        "Error: /etc/caddy/.spaas-validate-00aa/Caddyfile:2: unrecognized directive: bogus"));
+        CaddyApplier.Validation invalid = new CaddyApplier().validate(rejected, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of());
+        assertEquals(CaddyApplier.ValidationKind.INVALID, invalid.kind());
+        assertEquals("Error: Caddyfile:2: unrecognized directive: bogus", invalid.message());
+
+        // kontejner ne radi: compose exec ne pokreće ništa u kontejneru
+        var down = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy").when(c -> c.contains(VALIDATE),
+                () -> new ExecResult(1, "", "service \"caddy\" is not running"));
+        CaddyApplier.Validation unavailable = new CaddyApplier().validate(down, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of());
+        assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, unavailable.kind());
+        assertTrue(unavailable.message().contains("is not running"), unavailable.message());
+
+        // privremeni direktorij nije stvoren
+        var mkdir = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy").when(c -> c.startsWith("mkdir -p "),
+                () -> new ExecResult(1, "", "Permission denied"));
+        CaddyApplier.Validation noDir = new CaddyApplier().validate(mkdir, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of());
+        assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, noDir.kind());
+        assertTrue(mkdir.commands().stream().noneMatch(c -> c.contains(VALIDATE)), mkdir.commands().toString());
+
+        // Caddy nije preuzet
+        CaddyApplier.Validation notTaken = new CaddyApplier().validate(new RecordingExecutor(), "/srv/spaas",
+                "caddy", CADDYFILE, Map.of());
+        assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, notTaken.kind());
+        assertTrue(notTaken.message().startsWith(CaddyApplier.NOT_TAKEN_OVER), notTaken.message());
+    }
 }

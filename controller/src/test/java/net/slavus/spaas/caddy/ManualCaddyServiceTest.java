@@ -137,13 +137,16 @@ class ManualCaddyServiceTest {
     }
 
     private ManualCaddyService service() {
+        return service(new NodeOps());
+    }
+
+    private ManualCaddyService service(NodeOps ops) {
         Audit audit = new Audit() {
             @Override
             public void record(String user, String action, String object) {
                 audits.add(user + "|" + action + "|" + object);
             }
         };
-        NodeOps ops = new NodeOps();
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         ChangeService changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
                 new CaddyApplier(), applyState, null, new net.slavus.spaas.change.ServiceBusy(), ops);
@@ -236,8 +239,9 @@ class ManualCaddyServiceTest {
             byte[] written = edge.writes().stream().filter(w -> w.path().endsWith(dir.substring("/etc/caddy/".length())
                     + "/Caddyfile")).reduce((a, b) -> b).orElseThrow().content();
             int offset = CaddyfileBlocks.manualOffset(written);
-            return new ExecResult(1, "", "Error: adapting config using caddyfile: " + dir + "/Caddyfile:"
-                    + (offset + 3) + ": unrecognized directive: bogus");
+            // Caddy se pokrenuo (oznaka u prvom retku) i odbio konfiguraciju
+            return new ExecResult(1, CaddyApplier.VALIDATE_RAN + "\n", "Error: adapting config using caddyfile: "
+                    + dir + "/Caddyfile:" + (offset + 3) + ": unrecognized directive: bogus");
         });
 
         ValidationException e = assertThrows(ValidationException.class, () -> manual.saveManual(
@@ -253,6 +257,110 @@ class ManualCaddyServiceTest {
         assertTrue(edge.commands().stream().anyMatch(c -> c.startsWith("rm -rf " + CADDY_ROOT + "/conf/.spaas-validate-")),
                 edge.commands().toString());
         assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+    }
+
+    @Test
+    void caddyDownIsUnavailableNotInvalid() {
+        String head = store.head();
+        // docker compose exec bez pokrenutog kontejnera: isti izlaz 1, ali bez oznake da je Caddy pokrenut
+        edge.when(c -> c.contains("caddy validate") && c.contains(".spaas-validate"),
+                () -> new ExecResult(1, "", "service \"caddy\" is not running"));
+
+        CaddyValidateUnavailableException e = assertThrows(CaddyValidateUnavailableException.class,
+                () -> manual.saveManual("a.example.org {\n\trespond ok\n}\n", head, "ana"));
+
+        assertTrue(e.getMessage().contains("is not running"), e.getMessage());
+        assertFalse(e.getMessage().contains("odbija"), e.getMessage());
+        assertEquals(head, store.head(), "ništa nije commitano");
+        assertFalse(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+    }
+
+    @Test
+    void tempDirFailureIsUnavailable() {
+        String head = store.head();
+        edge.when(c -> c.startsWith("mkdir -p " + CADDY_ROOT + "/conf/.spaas-validate-"),
+                () -> new ExecResult(1, "", "mkdir: No space left on device"));
+
+        CaddyValidateUnavailableException e = assertThrows(CaddyValidateUnavailableException.class,
+                () -> manual.saveBlock(2, "php.example.org {\n\trespond x\n}\n", head, "ana"));
+
+        assertTrue(e.getMessage().contains("No space left"), e.getMessage());
+        assertEquals(head, store.head(), "ništa nije commitano");
+        assertTrue(validateCommands().isEmpty(), edge.commands().toString());
+    }
+
+    @Test
+    void staleValidateDirsSweptBeforeValidate() {
+        manual.saveManual(MANUAL + "\nnovi.example.org {\n\trespond ok\n}\n", store.head(), "ana");
+
+        List<String> cmds = edge.commands();
+        int sweep = cmds.indexOf(CaddyApplier.sweepStale(CADDY_ROOT + "/conf"));
+        assertTrue(sweep >= 0, cmds.toString());
+        assertTrue(cmds.get(sweep).contains("-name '.spaas-validate-*'") && cmds.get(sweep).contains("-mmin +"),
+                cmds.get(sweep));
+        assertTrue(sweep < cmds.indexOf(validateCommands().get(0)), cmds.toString());
+    }
+
+    @Test
+    void busyEdgeRefusesManualSaveWith409() {
+        NodeOps ops = new NodeOps();
+        ops.requestWait = Duration.ofMillis(50);
+        ManualCaddyService busy = service(ops);
+        ops.tryClaim("edge", "nadogradnja noda");
+        String head = store.head();
+
+        net.slavus.spaas.node.NodeBusyException e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                () -> busy.saveManual(MANUAL + "\nx.example.org {\n\trespond ok\n}\n", head, "ana"));
+
+        assertEquals("edge", e.node());
+        assertEquals(head, store.head());
+        assertTrue(validateCommands().isEmpty(), edge.commands().toString());
+    }
+
+    @Test
+    void servicePushedWithManualSiteDomainIsLeftOutOfGeneratedPart() throws Exception {
+        // app.yml gurnut u git mimo kontrolera s domenom koju već ima ručna stranica
+        remoteCommit(Map.of("services/beta/app.yml", """
+                name: beta
+                node: edge
+                domain: beta.example.org
+                expose: {container: web, port: 8080}
+                """));
+        store.fetchAndFastForward();
+        net.slavus.spaas.change.ClusterState state = net.slavus.spaas.change.ClusterState.load(store);
+        Map<String, String> excluded = new java.util.HashMap<>();
+        List<net.slavus.spaas.repo.ServiceSpec> routable = net.slavus.spaas.change.ChangeChecks.renderable(state,
+                state.services(), state::compose, new net.slavus.spaas.change.ChangeChecks.DomainOwnership(Map.of(),
+                        java.util.Set.of()), excluded, store.read(RepoPaths.caddyfile()).orElseThrow());
+        assertEquals(List.of("alfa"), routable.stream().map(net.slavus.spaas.repo.ServiceSpec::name).toList());
+        assertTrue(excluded.get("beta").contains("ručni blok"), excluded.toString());
+
+        // svaka primjena Caddyja i dalje prolazi: generirani dio nema drugu stranicu za istu domenu
+        ExternalRouteService.Saved s = manual.saveManual(MANUAL + "\nnovi.example.org {\n\trespond ok\n}\n",
+                store.head(), "ana");
+        assertTrue(s.applied(), String.valueOf(s.applyError()));
+        String generated = CaddyfileBlocks.generatedPart(store.read(RepoPaths.caddyfile()).orElseThrow());
+        assertFalse(generated.contains("beta.example.org"), generated);
+        assertTrue(manualPart().contains("beta.example.org {"), manualPart());
+    }
+
+    @Test
+    void crlfManualPartKeepsLineEndings() throws Exception {
+        String crlf = MANUAL.replace("\n", "\r\n");
+        remoteCommit(Map.of("caddy/Caddyfile", "# spaas: generirano\n" + CaddyfileRenderer.MARKER + "\n" + crlf));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        // GUI šalje \n: isti tekst nije promjena
+        assertNull(manual.saveManual(MANUAL, head, "ana").commit());
+        assertEquals(head, store.head());
+
+        ExternalRouteService.Saved s = manual.saveBlock(2, "php.example.org {\n\trespond \"uskoro\"\n}\n", head,
+                "ana");
+        assertTrue(s.applied(), String.valueOf(s.applyError()));
+        String expected = MANUAL.replace("\troot * /srv/php\n\tphp_fastcgi php:9000\n", "\trespond \"uskoro\"\n")
+                .replace("\n", "\r\n");
+        assertEquals(expected, manualPart());
     }
 
     @Test
@@ -286,8 +394,16 @@ class ManualCaddyServiceTest {
         assertEquals("192.168.1.5:80", c.upstream());
         assertEquals(List.of("encode gzip"), c.dropped());
 
+        // linije koje nestaju (encode) traže izričitu potvrdu
+        ValidationException unconfirmed = assertThrows(ValidationException.class, () -> manual.convert(1,
+                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, v.head(), false),
+                "ana"));
+        assertEquals(List.of("CADDY_DROPPED_NOT_ACCEPTED"), codes(unconfirmed));
+        assertTrue(unconfirmed.getMessage().contains("encode gzip"), unconfirmed.getMessage());
+        assertEquals(v.head(), store.head());
+
         ExternalRouteService.Saved s = manual.convert(1, new ManualCaddyService.ConvertRequest("route", "stari", null,
-                "direct", null, true, v.head()), "ana");
+                "direct", null, true, v.head(), true), "ana");
 
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         String yml = repo(RepoPaths.route("stari"));
@@ -311,7 +427,7 @@ class ManualCaddyServiceTest {
         assertFalse(v.blocks().get(4).conversion().ok());
 
         ValidationException e = assertThrows(ValidationException.class, () -> manual.convert(2,
-                new ManualCaddyService.ConvertRequest("route", "php", null, "direct", null, false, v.head()), "ana"));
+                new ManualCaddyService.ConvertRequest("route", "php", null, "direct", null, false, v.head(), true), "ana"));
         assertEquals(List.of("CADDY_BLOCK_COMPLEX"), codes(e));
         assertTrue(e.getMessage().contains("php_fastcgi"), e.getMessage());
         assertEquals(v.head(), store.head());
@@ -345,7 +461,7 @@ class ManualCaddyServiceTest {
         assertEquals(List.of("beta"), c.services());
 
         ExternalRouteService.Saved s = manual.convert(3, new ManualCaddyService.ConvertRequest("service", null, "beta",
-                null, null, false, v.head()), "ana");
+                null, null, false, v.head(), false), "ana");
 
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         List<CommitInfo> log = store.log(2, null);
@@ -368,12 +484,12 @@ class ManualCaddyServiceTest {
         ManualCaddyService.View v = manual.view();
         // stari.example.org ide na 192.168.1.5:80, a beta izlaže beta-web-1:8080
         ValidationException e = assertThrows(ValidationException.class, () -> manual.convert(1,
-                new ManualCaddyService.ConvertRequest("service", null, "beta", null, null, false, v.head()), "ana"));
+                new ManualCaddyService.ConvertRequest("service", null, "beta", null, null, false, v.head(), true), "ana"));
         assertEquals(List.of("CADDY_UPSTREAM_MISMATCH"), codes(e));
         assertTrue(e.getMessage().contains("beta-web-1:8080"), e.getMessage());
         // servis koji već ima drugu domenu
         ValidationException other = assertThrows(ValidationException.class, () -> manual.convert(3,
-                new ManualCaddyService.ConvertRequest("service", null, "alfa", null, null, false, v.head()), "ana"));
+                new ManualCaddyService.ConvertRequest("service", null, "alfa", null, null, false, v.head(), false), "ana"));
         assertEquals(List.of("CADDY_SERVICE_HAS_DOMAIN"), codes(other));
         assertEquals(v.head(), store.head());
     }
@@ -410,7 +526,7 @@ class ManualCaddyServiceTest {
         assertNull(same.commit(), "bez promjene nema commita");
         assertEquals(head, store.head());
         assertThrows(ConflictException.class, () -> manual.convert(1,
-                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, "0".repeat(40)),
+                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, "0".repeat(40), true),
                 "ana"));
         assertThrows(ConflictException.class, () -> manual.saveConf("sites/extra.caddy", "x {\n}\n", "0".repeat(40),
                 "ana"));

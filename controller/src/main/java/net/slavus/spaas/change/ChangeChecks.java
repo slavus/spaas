@@ -301,9 +301,23 @@ public final class ChangeChecks {
     /**
      * Servisi koji smiju ući u Caddyfile: upravljani ili u usklađivanju, i potpuno ispravni. Neispravan servis ne ulazi u rute (da
      * ruta ne treperi), a razlog se upisuje u {@code excluded}. {@code composeOf} daje compose servisa.
+     *
+     * <p>Upravljani servis čiju domenu već ima stranica u ručnom dijelu {@code existing} (npr. app.yml gurnut u git
+     * mimo kontrolera) također ne ulazi: dvije stranice za istu domenu Caddy odbija, pa bi pala svaka primjena.
+     * Ručna stranica ga i dalje poslužuje. Servis u usklađivanju se ne izostavlja (njegovu ručnu stranicu uklanja posao
+     * usklađivanja u istoj primjeni). Ručni dio koji se ne može raščlaniti ne izostavlja nijedan servis (rute se tada
+     * izostavljaju, {@link #renderableRoutes}).
      */
     public static List<ServiceSpec> renderable(ClusterState state, Map<String, ServiceSpec> services,
-            Function<String, byte[]> composeOf, DomainOwnership ownership, Map<String, String> excluded) {
+            Function<String, byte[]> composeOf, DomainOwnership ownership, Map<String, String> excluded,
+            byte[] existing) {
+        List<String> manualDomains;
+        try {
+            manualDomains = CaddyTakeover.manualDomains(existing);
+        } catch (IllegalArgumentException e) {
+            manualDomains = List.of();
+        }
+        List<String> manual = manualDomains;
         List<ServiceSpec> valid = new ArrayList<>();
         new TreeMap<>(services).forEach((svc, spec) -> {
             if (!spec.isRouted()) {
@@ -312,6 +326,12 @@ public final class ChangeChecks {
             byte[] compose = composeOf.apply(svc);
             String err = compose == null ? "nedostaje compose.yml"
                     : violations(svc, spec, compose, state, services, ownership);
+            if (err == null && spec.isManaged() && spec.domain() != null
+                    && manual.contains(spec.domain().toLowerCase(java.util.Locale.ROOT))) {
+                err = "domenu " + spec.domain() + " već ima ručni blok Caddyfilea (ispod oznake „"
+                        + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER + "“); veži taj blok na servis u Postavke → "
+                        + "Caddy ili ga ukloni iz ručnog dijela";
+            }
             if (err == null) {
                 valid.add(spec);
             } else {

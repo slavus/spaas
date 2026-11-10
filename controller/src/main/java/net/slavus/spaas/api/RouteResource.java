@@ -98,7 +98,7 @@ public class RouteResource {
         Map<String, String> owners = applyState.domainOwners();
         Map<String, String> excluded = new TreeMap<>();
         List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
-                new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>());
+                new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>(), s.caddyfile());
         List<ExternalRoute> renderable = ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners,
                 excluded);
         ChangeChecks.l4Excluded(state, routable, renderable, s.caddyfile()).forEach((k, v) -> excluded.merge(k, v,

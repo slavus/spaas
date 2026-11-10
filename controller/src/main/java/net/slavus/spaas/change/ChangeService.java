@@ -296,9 +296,6 @@ public class ChangeService {
         Map<String, ServiceSpec> services = new HashMap<>(state.services());
         services.put(svc, spec);
         // spremljeni servis je 'changed' i već je prošao provjere; ostali ulaze u rute samo ako su potpuno ispravni
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(svc) ? compose : state.compose(name),
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), new HashMap<>());
         byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
         byte[] existingCaddyfile = manualEdit == null ? gitCaddyfile
                 : net.slavus.spaas.caddy.CaddyfileBlocks.withManual(manualEdit.apply(
@@ -307,6 +304,12 @@ public class ChangeService {
         if (inManual != null) {
             throw new ValidationException(List.of(inManual));
         }
+        // ručni dio nakon izmjene: servis čiju (nepromijenjenu) domenu drži ručna stranica ne dobiva generiranu rutu
+        Map<String, String> notRouted = new HashMap<>();
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                name -> name.equals(svc) ? compose : state.compose(name),
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), notRouted,
+                existingCaddyfile);
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
                 applyState.domainOwners(), new HashMap<>());
         // korisnik mijenja L4 zapise: port koji Docker prije nije mogao objaviti pokušava se opet
@@ -330,6 +333,10 @@ public class ChangeService {
                     + "rekreira, pa je HTTP kratko nedostupan"));
         }
         if (firewall.note() != null) warnings.add(new Violation("L4_FIREWALL_DEFERRED", null, firewall.note()));
+        if (notRouted.containsKey(svc)) {
+            warnings.add(new Violation("DOMAIN_IN_MANUAL", null, "Servis nema generiranu rutu: "
+                    + notRouted.get(svc)));
+        }
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();

@@ -326,6 +326,17 @@ class ConversionServiceTest {
     }
 
     @Test
+    void unparsableManualPartRefusesPlanInsteadOfKeepingManualSite() throws Exception {
+        // ručna stranica domene ostala bi uz generiranu rutu: plan se odbija, ništa se ne preskače tiho
+        remoteCommit(Map.of("caddy/Caddyfile", bytes("# spaas\n# --- ručno ---\napp.test.local {\n\trespond ok\n")));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+        assertEquals("CADDYFILE_MANUAL_INVALID", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("nije zatvoren"), e.getMessage());
+    }
+
+    @Test
     void requiresUnmanagedService() throws Exception {
         ServiceSpec managed = new ServiceSpec("app", "edge", null, null, null, null, null, null);
         remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(managed)));

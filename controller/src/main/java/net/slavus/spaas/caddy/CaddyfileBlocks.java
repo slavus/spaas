@@ -14,7 +14,8 @@ import java.util.Set;
  * {@code \r\n}), a izmjena jednog bloka ostavlja ostatak bajt po bajt.
  *
  * <p>Tokeni prema https://caddyserver.com/docs/caddyfile/concepts: odvaja ih razmak, {@code "…"} (s {@code \"}) i
- * {@code `…`} mogu ići kroz više linija, {@code #} na početku tokena započinje komentar do kraja linije, {@code \}
+ * {@code `…`} na početku tokena mogu ići kroz više linija i završavaju token (navodnik usred tokena je običan znak,
+ * kao u Caddyjevom lexeru), {@code #} na početku tokena započinje komentar do kraja linije, {@code \}
  * izvan navodnika štiti sljedeći znak, a heredoc {@code <<OZNAKA} traje do linije koja (uz uvlaku) počinje oznakom,
  * iza koje mogu doći još argumenti. Blok otvara samostalni token {@code {}, a zatvara {@code }}; placeholderi
  * ({@code {$VAR}}, {@code {env.X}}) su obični tokeni.
@@ -318,7 +319,9 @@ public final class CaddyfileBlocks {
             }
             while (i < n) {
                 char c = text.charAt(i);
-                if (c == '"' || c == '`') {
+                // kao Caddyjev lexer: navodnik otvara navodni token samo na početku tokena (6" je običan token), a
+                // zatvaranje završava token, pa # iza njega ("a"#x) započinje komentar
+                if ((c == '"' || c == '`') && cur.isEmpty()) {
                     int qLine = line;
                     cur.append(c);
                     i++;
@@ -342,7 +345,7 @@ public final class CaddyfileBlocks {
                     if (!closed) {
                         throw new IllegalArgumentException("linija " + qLine + ": navodnik " + c + " nije zatvoren");
                     }
-                    continue;
+                    break;
                 }
                 if (Character.isWhitespace(c)) break;
                 if (c == '\\' && i + 1 < n && text.charAt(i + 1) != '\n') {

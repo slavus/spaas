@@ -1,6 +1,8 @@
 package net.slavus.spaas.adopt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -61,6 +63,17 @@ class ManualCaddyfileTest {
                 }
                 """, out);
         assertEquals(MANUAL, ManualCaddyfile.removeSite(MANUAL, "nema.example.com"));
+    }
+
+    @Test
+    void unparsableManualPartIsNotSilentlyLeftAsIs() {
+        String broken = "app.example.com {\n\treverse_proxy old-web-1:80\n";
+        IllegalArgumentException remove = assertThrows(IllegalArgumentException.class,
+                () -> ManualCaddyfile.removeSite(broken, "app.example.com"));
+        assertTrue(remove.getMessage().contains("ne može raščlaniti"), remove.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> ManualCaddyfile.upstreams(broken));
+        assertThrows(IllegalArgumentException.class,
+                () -> ManualCaddyfile.rewriteUpstreams(broken, Map.of("old-web-1", "app-web-1")));
     }
 
     @Test

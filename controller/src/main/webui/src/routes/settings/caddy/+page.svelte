@@ -123,6 +123,8 @@
 		const c = converting;
 		if (!c || !data) return;
 		const head = data.head;
+		// linije koje nestaju prikazane su uz gumb „Pretvori“, pa je klik njihova potvrda
+		const dropped = data.blocks.find((b) => b.index === c.index)?.conversion.dropped ?? [];
 		run(() =>
 			api.convertCaddyBlock(c.index, {
 				to: c.to,
@@ -130,7 +132,8 @@
 				service: c.to === 'service' ? convService : null,
 				via: c.to === 'route' ? 'direct' : null,
 				allowPrivate: c.to === 'route' && convPrivate,
-				expectedHead: head
+				expectedHead: head,
+				acceptDropped: dropped.length > 0
 			})
 		);
 	}

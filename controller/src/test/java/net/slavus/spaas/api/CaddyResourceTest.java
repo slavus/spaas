@@ -61,4 +61,17 @@ class CaddyResourceTest {
                 .body("commits[0].message", equalTo("caddy: ručni dio Caddyfilea"));
         api().get("/api/caddy/conf?path=../cluster.yml").then().statusCode(422);
     }
+
+    @Test
+    void caddyDownGives503NotInvalid() {
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor()
+                .spaasCaddy("/services/caddy").when(c -> c.contains("caddy validate"),
+                        () -> new net.slavus.spaas.node.ExecResult(1, "", "service \"caddy\" is not running")));
+        String head = api().get("/api/caddy/manual").then().statusCode(200).extract().path("head");
+
+        api().contentType(ContentType.JSON).body(Map.of("text", "dolje.example.org {\n\trespond ok\n}\n",
+                "expectedHead", head)).put("/api/caddy/manual").then().statusCode(503)
+                .body("code", equalTo("CADDY_VALIDATE_UNAVAILABLE"));
+        api().get("/api/caddy/manual").then().statusCode(200).body("head", equalTo(head));
+    }
 }

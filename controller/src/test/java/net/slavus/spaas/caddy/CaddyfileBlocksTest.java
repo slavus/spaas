@@ -212,6 +212,28 @@ class CaddyfileBlocksTest {
     }
 
     @Test
+    void quoteOnlyStartsTokenAtTokenStartLikeCaddy() {
+        // Caddyjev lexer: navodnik usred tokena je običan znak
+        String inches = "a.hr {\n\trespond 6\" tall\n}\n";
+        List<CaddyfileBlocks.Block> b = CaddyfileBlocks.parse(inches);
+        assertEquals(1, b.size());
+        assertEquals(inches, b.get(0).text());
+        assertEquals(List.of("a.hr", "{", "respond", "6\"", "tall", "}"),
+                CaddyfileBlocks.tokens(inches).stream().map(CaddyfileBlocks.Token::text).toList());
+        assertEquals(List.of("foo\"bar", "x"),
+                CaddyfileBlocks.tokens("foo\"bar x\n").stream().map(CaddyfileBlocks.Token::text).toList());
+        // zatvoreni navodnik završava token, pa je # iza njega komentar (i } u njemu ne zatvara blok)
+        assertEquals(List.of("a.hr", "{", "respond", "\"a\"", "}"),
+                CaddyfileBlocks.tokens("a.hr {\n\trespond \"a\"#x }\n}\n").stream()
+                        .map(CaddyfileBlocks.Token::text).toList());
+        assertEquals(List.of("\"a\"", "b"),
+                CaddyfileBlocks.tokens("\"a\"b\n").stream().map(CaddyfileBlocks.Token::text).toList());
+        // # usred tokena nije komentar
+        assertEquals(List.of("foo#bar"),
+                CaddyfileBlocks.tokens("foo#bar\n").stream().map(CaddyfileBlocks.Token::text).toList());
+    }
+
+    @Test
     void domainsSkipSnippetsPlaceholdersWildcardsAndPorts() {
         assertEquals(List.of("a.example.com", "www.example.com", "b.example.com"), CaddyfileBlocks.domains(MANUAL));
         assertEquals(List.of(), CaddyfileBlocks.domains(""));

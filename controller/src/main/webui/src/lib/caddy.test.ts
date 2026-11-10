@@ -176,8 +176,26 @@ describe('Postavke → Caddy', () => {
 			service: null,
 			via: 'direct',
 			allowPrivate: true,
-			expectedHead: HEAD
+			expectedHead: HEAD,
+			acceptDropped: true
 		});
+	});
+
+	it('shows why the edge could not validate (503) instead of a Caddy rejection', async () => {
+		stub((m, u) => {
+			if (m === 'PUT')
+				return json(
+					{ code: 'CADDY_VALIDATE_UNAVAILABLE', error: 'Caddyfile se ne može provjeriti na edge: is not running' },
+					503
+				);
+			return api(m, u);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('caddy.urediCijeli') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		const alert = (await screen.findByRole('alert')).textContent ?? '';
+		expect(alert).toContain('is not running');
+		expect(alert).not.toContain('odbija');
 	});
 
 	it('shows Caddy message when the edge rejects the manual part', async () => {

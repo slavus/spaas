@@ -1,0 +1,140 @@
+package net.slavus.spaas.caddy;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.change.ApplyState;
+import net.slavus.spaas.change.ChangeChecks;
+import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.deploy.DeployResult;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.repo.SyncResult;
+import net.slavus.spaas.routes.ExternalRoute;
+import org.jboss.logging.Logger;
+
+/**
+ * Zajednički koraci izmjene Caddyfilea iz GUI-ja (vanjske rute, ručni dio i {@code caddy/conf/*}): sinkronizacija
+ * repoa, iscrtavanje iz stanja repoa, plan vatrozida edgea za skup L4 portova i primjena Caddyja pa vatrozida koji
+ * čeka. Sve metode zovi unutar {@link net.slavus.spaas.change.RepoLock}.
+ */
+public final class EdgeCaddyChange {
+
+    private static final Logger LOG = Logger.getLogger(EdgeCaddyChange.class);
+
+    /** Iscrtani Caddyfile sa servisima i rutama koji su u njemu (vlasnici domena nakon primjene). */
+    public record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes) {}
+
+    private final GitStore git;
+    private final NodeExecutors executors;
+    private final Audit audit;
+    private final ApplyState applyState;
+    private final CaddyApplier caddy;
+    /** Javni ključ kontrolera za skriptu edgea (vatrozid L4 portova). */
+    private final Supplier<String> controlKey;
+
+    public EdgeCaddyChange(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
+            CaddyApplier caddy, Supplier<String> controlKey) {
+        this.git = git;
+        this.executors = executors;
+        this.audit = audit;
+        this.applyState = applyState;
+        this.caddy = caddy;
+        this.controlKey = controlKey;
+    }
+
+    /** Fetch i fast-forward; razišla grana se vraća na remote (kao {@link ChangeService}). Vraća HEAD. */
+    public String sync(String author) {
+        SyncResult s = git.fetchAndFastForward();
+        if (s.diverged()) {
+            SyncResult reset = git.resetToRemote();
+            LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
+                    reset.oldHead(), reset.newHead());
+            audit.record(author, ChangeService.AUDIT_DISCARDED, reset.oldHead());
+        }
+        return git.head();
+    }
+
+    /**
+     * Caddyfile za stanje {@code state} uz ručni dio iz {@code existing} (isto kao spremanje servisa); razlozi
+     * izostavljenih vanjskih ruta idu u {@code excludedRoutes} ({@link ChangeChecks#renderableRoutes}).
+     */
+    public Rendered render(ClusterState state, byte[] existing, Map<String, String> excludedRoutes) {
+        Map<String, String> owners = applyState.domainOwners();
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
+                new ChangeChecks.DomainOwnership(owners, Set.of()), new HashMap<>(), existing);
+        List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing, owners, excludedRoutes);
+        return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing),
+                routable, routes);
+    }
+
+    /**
+     * Vatrozid edgea za novi skup L4 portova ({@link EdgeFirewall#plan}, prema Caddyfileu iz gita) u {@code writes};
+     * napomena (odgođen vatrozid) i najava rekreacije Caddyja idu u {@code warnings}.
+     */
+    public EdgeFirewall.Plan firewall(ClusterState next, byte[] caddyfile, Map<String, byte[]> writes,
+            List<String> warnings) {
+        byte[] old = git.read(RepoPaths.caddyfile()).orElse(null);
+        EdgeFirewall.Plan fw = EdgeFirewall.plan(git, next, old, caddyfile,
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
+        if (!fw.added().isEmpty() || !fw.removed().isEmpty()) {
+            warnings.add("Skup L4 portova Caddyja se mijenja (" + (fw.added().isEmpty() ? ""
+                    : "+" + String.join(", +", fw.added())) + (fw.added().isEmpty() || fw.removed().isEmpty() ? ""
+                    : ", ") + (fw.removed().isEmpty() ? "" : "-" + String.join(", -", fw.removed()))
+                    + "): Caddy se rekreira, pa je HTTP kratko nedostupan");
+        }
+        if (fw.note() != null) warnings.add(fw.note());
+        return fw;
+    }
+
+    /**
+     * Caddy ({@code conf}: datoteke {@code caddy/conf/*}) pa, nakon uspjeha, vatrozid edgea koji čeka
+     * ({@link EdgeFirewall#applyPending}, skripta iz gita); null kad je oboje primijenjeno. Neuspio Caddy ostaje na
+     * čekanju (watcher ponavlja), a vatrozid čeka Caddy.
+     */
+    public String apply(ClusterState state, Rendered r, Map<String, byte[]> conf, EdgeFirewall.Plan fw) {
+        if (fw.changed()) applyState.setEdgeFirewallPending(true);
+        String err = applyCaddy(state, r, conf);
+        if (err != null) {
+            return applyState.edgeFirewallPending() ? err + "; vatrozid edgea čeka primjenu nakon Caddyja" : err;
+        }
+        if (!applyState.edgeFirewallPending()) return null;
+        String edgeName = state.cluster().edgeNode();
+        try (NodeExecutor ex = executors.forNode(edgeName)) {
+            String fwErr = EdgeFirewall.applyPending(git, ex, edgeName);
+            if (fwErr == null) applyState.setEdgeFirewallPending(false);
+            return fwErr;
+        } catch (RuntimeException e) {
+            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
+        }
+    }
+
+    private String applyCaddy(ClusterState state, Rendered r, Map<String, byte[]> conf) {
+        NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+        if (edge == null) {
+            applyState.setCaddyPending(true);
+            return "Edge node ne postoji u nodes/: " + state.cluster().edgeNode();
+        }
+        DeployResult d;
+        try (NodeExecutor ex = executors.forNode(edge.name())) {
+            d = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyDir(), r.caddyfile(), conf, true);
+        } catch (RuntimeException e) {
+            applyState.setCaddyPending(true);
+            return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
+        }
+        if (!d.ok()) {
+            applyState.setCaddyPending(true);
+            return d.error();
+        }
+        applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable(), r.routes()));
+        return null;
+    }
+}

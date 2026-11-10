@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import net.slavus.spaas.caddy.CaddyValidateUnavailableException;
 import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
@@ -42,6 +43,13 @@ public class ErrorMapper {
     @ServerExceptionMapper
     public Response catalogConflict(CatalogConflictException e) {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", e.code(), "error", e.getMessage()));
+    }
+
+    /** Provjera Caddy konfiguracije na edgeu nije izvršena (Caddy ne radi, edge): 503 {@code {code, error}}. */
+    @ServerExceptionMapper
+    public Response caddyUnavailable(CaddyValidateUnavailableException e) {
+        return json(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(),
+                Map.of("code", CaddyValidateUnavailableException.CODE, "error", e.getMessage()));
     }
 
     @ServerExceptionMapper

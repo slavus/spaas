@@ -462,6 +462,8 @@ export interface CaddyConvertRequest {
 	peer?: string | null;
 	allowPrivate: boolean;
 	expectedHead: string;
+	/** potvrda da linije koje spaas ruta ne generira (`conversion.dropped`) nestaju; bez nje 422 */
+	acceptDropped: boolean;
 }
 
 /** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error, udp); TCP: `open` */

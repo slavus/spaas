@@ -24,6 +24,8 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileBlocks;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.caddy.EdgeCaddyChange;
+import net.slavus.spaas.caddy.EdgeCaddyChange.Rendered;
 import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.change.ApplyState;
@@ -36,7 +38,6 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
-import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
@@ -48,7 +49,6 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
-import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.wg.ExternalPeer;
 import net.slavus.spaas.wg.WgAddressing;
 import net.slavus.spaas.wg.WgConfig;
@@ -156,13 +156,15 @@ public class ExternalRouteService {
     private final NodeExecutors executors;
     private final Audit audit;
     private final ApplyState applyState;
-    private final CaddyApplier caddy;
     private final NodeOps nodeOps;
     private final WireguardService wireguard;
     private final Map<String, EdgeNetworks> edgeNetworks = new HashMap<>();
     Supplier<Instant> now = Instant::now;
-    /** Javni ključ kontrolera za skriptu edgea (vatrozid L4 portova), kao u {@code ProfileService}. */
-    private final Supplier<String> controlKey;
+    /**
+     * Sync, iscrtavanje, vatrozid (javni ključ kontrolera za skriptu edgea, kao u {@code ProfileService}) i primjena
+     * Caddyja, zajedno s ručnim dijelom ({@code ManualCaddyService}).
+     */
+    private final EdgeCaddyChange edgeCaddy;
 
     @Inject
     public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
@@ -182,14 +184,13 @@ public class ExternalRouteService {
 
     public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             CaddyApplier caddy, NodeOps nodeOps, WireguardService wireguard, Supplier<String> controlKey) {
-        this.controlKey = controlKey;
         this.git = git;
         this.executors = executors;
         this.audit = audit;
         this.applyState = applyState;
-        this.caddy = caddy;
         this.nodeOps = nodeOps;
         this.wireguard = wireguard;
+        this.edgeCaddy = new EdgeCaddyChange(git, executors, audit, applyState, caddy, controlKey);
     }
 
     // ---------------------------------------------------------------- provjere (i za Caddyfile)
@@ -446,7 +447,7 @@ public class ExternalRouteService {
             if (route.isL4()) l4Taken(name, state, next, r, existing);
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>(inUse);
-            EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
+            EdgeFirewall.Plan fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
                     "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain())
                             + (manualEdit == null ? "" : " (iz ručnog dijela Caddyfilea)"),
@@ -472,7 +473,7 @@ public class ExternalRouteService {
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>();
-            EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
+            EdgeFirewall.Plan fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes,
                     Set.of(RepoPaths.route(name)), "rute: " + name + " obrisana", author);
             audit.record(author, AUDIT_ROUTE_DELETED, name);
@@ -507,44 +508,9 @@ public class ExternalRouteService {
         }
     }
 
-    /**
-     * Vatrozid edgea za novi skup L4 portova ({@link EdgeFirewall#plan}) u {@code writes}; napomena (odgođen
-     * vatrozid) i najava rekreacije Caddyja idu u {@code warnings}.
-     */
-    private EdgeFirewall.Plan firewall(ClusterState next, Rendered r, Map<String, byte[]> writes,
-            List<String> warnings) {
-        byte[] old = git.read(RepoPaths.caddyfile()).orElse(null);
-        EdgeFirewall.Plan fw = EdgeFirewall.plan(git, next, old, r.caddyfile(),
-                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
-        if (!fw.added().isEmpty() || !fw.removed().isEmpty()) {
-            warnings.add("Skup L4 portova Caddyja se mijenja (" + (fw.added().isEmpty() ? ""
-                    : "+" + String.join(", +", fw.added())) + (fw.added().isEmpty() || fw.removed().isEmpty() ? ""
-                    : ", ") + (fw.removed().isEmpty() ? "" : "-" + String.join(", -", fw.removed()))
-                    + "): Caddy se rekreira, pa je HTTP kratko nedostupan");
-        }
-        if (fw.note() != null) warnings.add(fw.note());
-        return fw;
-    }
-
-    /**
-     * Caddy pa (nakon uspjeha) vatrozid edgea koji čeka ({@link EdgeFirewall#applyPending}, skripta iz gita); null
-     * kad je oboje primijenjeno. Neuspio Caddy ostavlja vatrozid na čekanju (watcher ga primjenjuje poslije Caddyja).
-     */
+    /** Caddy pa vatrozid edgea koji čeka ({@link EdgeCaddyChange#apply}); null kad je oboje primijenjeno. */
     private String applyCaddyAndFirewall(ClusterState next, Rendered r, EdgeFirewall.Plan fw) {
-        if (fw.changed()) applyState.setEdgeFirewallPending(true);
-        String err = applyCaddy(next, r);
-        if (err != null) {
-            return applyState.edgeFirewallPending() ? err + "; vatrozid edgea čeka primjenu nakon Caddyja" : err;
-        }
-        if (!applyState.edgeFirewallPending()) return null;
-        String edgeName = next.cluster().edgeNode();
-        try (NodeExecutor ex = executors.forNode(edgeName)) {
-            String fwErr = EdgeFirewall.applyPending(git, ex, edgeName);
-            if (fwErr == null) applyState.setEdgeFirewallPending(false);
-            return fwErr;
-        } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
-        }
+        return edgeCaddy.apply(next, r, next.caddyConfFiles(), fw);
     }
 
     /** Ishod provjere novog L4 porta na edgeu: kršenja, ili upozorenje kad edge nije pročitan. */
@@ -664,25 +630,19 @@ public class ExternalRouteService {
         };
     }
 
-    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes) {}
-
     /**
      * Caddyfile za stanje {@code state} uz ručni dio iz {@code existing}; {@code required} (ruta koja se sprema) mora
      * ući, inače kršenje s razlogom. Zovi unutar {@link RepoLock}.
      */
     private Rendered render(ClusterState state, String required, byte[] existing) {
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>());
         Map<String, String> excluded = new TreeMap<>();
-        List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing,
-                applyState.domainOwners(), excluded);
+        Rendered r = edgeCaddy.render(state, existing, excluded);
         recordExcluded(edgeProblems(), excluded);
-        if (required != null && routes.stream().noneMatch(r -> r.name().equals(required))) {
+        if (required != null && r.routes().stream().noneMatch(x -> x.name().equals(required))) {
             throw new ValidationException(List.of(new Violation("ROUTE_NOT_RENDERABLE", null, "Ruta " + required
                     + " ne može u Caddyfile: " + excluded.getOrDefault(ChangeChecks.ROUTE_OWNER + required, "?"))));
         }
-        return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing),
-                routable, routes);
+        return r;
     }
 
     /**
@@ -699,29 +659,6 @@ public class ExternalRouteService {
         });
     }
 
-    /** Null kad je Caddyfile primijenjen; neuspjeh ponavlja watcher (Caddy na čekanju). */
-    private String applyCaddy(ClusterState state, Rendered r) {
-        ClusterConfig c = state.cluster();
-        NodeConfig edge = state.nodes().get(c.edgeNode());
-        if (edge == null) {
-            applyState.setCaddyPending(true);
-            return "Edge node ne postoji u nodes/: " + c.edgeNode();
-        }
-        DeployResult d;
-        try (NodeExecutor ex = executors.forNode(edge.name())) {
-            d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(), state.caddyConfFiles(),
-                    true);
-        } catch (RuntimeException e) {
-            applyState.setCaddyPending(true);
-            return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
-        }
-        if (!d.ok()) {
-            applyState.setCaddyPending(true);
-            return d.error();
-        }
-        applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable(), r.routes()));
-        return null;
-    }
 
     /**
      * Domena koju već ima stranica u ručnom dijelu {@code caddyfile}; null kad je nema.
@@ -1363,14 +1300,7 @@ public class ExternalRouteService {
 
     /** Fetch i fast-forward; razišla grana se vraća na remote (kao {@link ChangeService}). Zovi unutar RepoLocka. */
     private String sync(String author) {
-        SyncResult s = git.fetchAndFastForward();
-        if (s.diverged()) {
-            SyncResult reset = git.resetToRemote();
-            LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
-                    reset.oldHead(), reset.newHead());
-            audit.record(author, ChangeService.AUDIT_DISCARDED, reset.oldHead());
-        }
-        return git.head();
+        return edgeCaddy.sync(author);
     }
 
     private Optional<String> peerKey(String node) {

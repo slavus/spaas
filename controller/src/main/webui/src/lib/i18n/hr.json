@@ -1583,7 +1583,7 @@
 		"nePretvara": "Ne pretvara se: {razlog}",
 		"pretvaranjeRuta": "Blok {domena} postaje vanjska ruta prema {upstream} (stranica Rute). Blok nestaje iz ručnog dijela u istom commitu.",
 		"pretvaranjeServis": "Servis dobiva domenu {domena}; upstream {upstream} je njegov izloženi kontejner. Blok nestaje iz ručnog dijela u istom commitu.",
-		"gubiSe": "Ove linije spaas ne generira i nestaju: {linije}",
+		"gubiSe": "Ove linije spaas ne generira i nestaju; „Pretvori“ to potvrđuje: {linije}",
 		"imeRute": "Ime rute",
 		"servis": "Servis",
 		"privatna": "Upstream je u privatnoj mreži (dopusti privatnu adresu)",

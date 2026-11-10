@@ -24,7 +24,6 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyfileBlocks.Block;
 import net.slavus.spaas.caddy.CaddyfileBlocks.Kind;
 import net.slavus.spaas.change.ApplyState;
-import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
@@ -36,7 +35,6 @@ import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
-import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -45,12 +43,9 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
-import net.slavus.spaas.repo.SyncResult;
-import net.slavus.spaas.routes.ExternalRoute;
 import net.slavus.spaas.routes.ExternalRouteService;
 import net.slavus.spaas.routes.ExternalRouteService.Saved;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jboss.logging.Logger;
 
 /**
  * Ručni dio Caddyfilea (ispod {@link CaddyfileRenderer#MARKER}) i datoteke koje uvozi ({@code caddy/conf/*}): pregled
@@ -59,8 +54,9 @@ import org.jboss.logging.Logger;
  *
  * <p>Svako spremanje: edge {@link NodeOps} pa RepoLock, {@code expectedHead} (409), provjere prije edgea (raščlanjivanje,
  * globalni blok, domena koju već ima servis ili ruta, doslovne tajne), pa {@code caddy validate} na edgeu nad cijelim
- * novim Caddyfileom i conf datotekama ({@link CaddyApplier#validate}); neispravno → 422 s porukom Caddyja i ništa se ne
- * commita. Zatim commit (izvor GUI), audit i primjena ({@link CaddyApplier#apply}: reload; rekreacija samo kad se
+ * novim Caddyfileom i conf datotekama ({@link CaddyApplier#validate}); neispravno → 422 s porukom Caddyja, a provjera
+ * koja nije došla do Caddyja (Caddy ne radi, edge) → 503 {@link CaddyValidateUnavailableException}; u oba slučaja se
+ * ništa ne commita. Zatim commit (izvor GUI), audit i primjena ({@link CaddyApplier#apply}: reload; rekreacija samo kad se
  * mijenja skup L4 portova).
  */
 @ApplicationScoped
@@ -69,7 +65,6 @@ public class ManualCaddyService {
     static final String AUDIT_MANUAL = "ručni dio Caddyfilea spremljen";
     static final String AUDIT_CONF = "caddy/conf datoteka spremljena";
     static final String AUDIT_CONVERT = "ručni Caddy blok pretvoren";
-    private static final Logger LOG = Logger.getLogger(ManualCaddyService.class);
     /** {@code Caddyfile:12} u poruci Caddyja (nakon micanja privremene putanje). */
     private static final Pattern CADDYFILE_LINE = Pattern.compile("(?<![\\w./-])Caddyfile:(\\d+)");
     /** Direktive koje jednostavan blok smije imati uz {@code reverse_proxy}; spaas ruta ih ne generira. */
@@ -100,20 +95,22 @@ public class ManualCaddyService {
 
     /**
      * {@code to}: {@code route} (vanjska ruta {@code name}, uz {@code via}/{@code peer}/{@code allowPrivate} kao na
-     * stranici Rute) ili {@code service} (servis {@code service} dobiva domenu bloka).
+     * stranici Rute) ili {@code service} (servis {@code service} dobiva domenu bloka). {@code acceptDropped}: korisnik
+     * je potvrdio da linije koje spaas ruta ne generira ({@link Conversion#dropped}) nestaju; bez toga se blok s takvim
+     * linijama ne pretvara.
      */
     public record ConvertRequest(String to, String name, String service, String via, String peer,
-            boolean allowPrivate, String expectedHead) {}
+            boolean allowPrivate, String expectedHead, boolean acceptDropped) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
     private final Audit audit;
-    private final ApplyState applyState;
     private final CaddyApplier caddy;
     private final NodeOps nodeOps;
     private final ChangeService changes;
     private final ExternalRouteService routes;
-    private final Supplier<String> controlKey;
+    /** Sync, iscrtavanje, vatrozid i primjena Caddyja, zajedno s vanjskim rutama. */
+    private final EdgeCaddyChange edgeCaddy;
 
     @Inject
     public ManualCaddyService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
@@ -130,12 +127,11 @@ public class ManualCaddyService {
         this.git = git;
         this.executors = executors;
         this.audit = audit;
-        this.applyState = applyState;
         this.caddy = caddy;
         this.nodeOps = nodeOps;
         this.changes = changes;
         this.routes = routes;
-        this.controlKey = controlKey;
+        this.edgeCaddy = new EdgeCaddyChange(git, executors, audit, applyState, caddy, controlKey);
     }
 
     // ---------------------------------------------------------------- čitanje
@@ -176,8 +172,8 @@ public class ManualCaddyService {
     /** Cijeli ručni dio. */
     public Saved saveManual(String text, String expectedHead, String author) {
         if (text == null) throw new IllegalArgumentException("Nedostaje tekst ručnog dijela");
-        return save(expectedHead, author, (state, manual) -> new Edit(normalize(text), null, null),
-                AUDIT_MANUAL, "caddy: ručni dio Caddyfilea");
+        return save(expectedHead, author, (state, manual) -> new Edit(matchEndings(normalize(text), manual), null,
+                null), AUDIT_MANUAL, "caddy: ručni dio Caddyfilea");
     }
 
     /** Jedan blok ručnog dijela ({@code index} iz {@link #view}); ostatak ostaje bajt po bajt. */
@@ -185,7 +181,7 @@ public class ManualCaddyService {
         if (text == null) throw new IllegalArgumentException("Nedostaje tekst bloka");
         return save(expectedHead, author, (state, manual) -> {
             Block b = block(manual, index);
-            return new Edit(CaddyfileBlocks.replace(manual, b, normalize(text)), null, null);
+            return new Edit(CaddyfileBlocks.replace(manual, b, matchEndings(normalize(text), b.text())), null, null);
         }, AUDIT_MANUAL, "caddy: ručni blok " + (index + 1));
     }
 
@@ -195,8 +191,8 @@ public class ManualCaddyService {
         // ime prije brava: samo postojeće datoteke ispod caddy/conf/, bez izlaska iz direktorija
         RepoLock.run(() -> confFile(ClusterState.load(git), path));
         return save(expectedHead, author, (state, manual) -> {
-            confFile(state, path);
-            return new Edit(manual, path, normalize(text).getBytes(StandardCharsets.UTF_8));
+            String before = new String(confFile(state, path), StandardCharsets.UTF_8);
+            return new Edit(manual, path, matchEndings(normalize(text), before).getBytes(StandardCharsets.UTF_8));
         }, AUDIT_CONF, "caddy: conf/" + path);
     }
 
@@ -207,7 +203,7 @@ public class ManualCaddyService {
             String auditAction, String message) {
         String edgeName = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
         return nodeOps.hold(edgeName, "ručna Caddy konfiguracija", () -> RepoLock.run(() -> {
-            String oldHead = sync(author);
+            String oldHead = edgeCaddy.sync(author);
             if (!Objects.equals(oldHead, expectedHead)) throw new ConflictException(oldHead);
             ClusterState state = ClusterState.load(git);
             byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
@@ -227,34 +223,34 @@ public class ManualCaddyService {
             }
             if (!v.isEmpty()) throw new ValidationException(v);
 
-            Rendered rendered = render(state, CaddyfileBlocks.withManual(e.manual()));
+            EdgeCaddyChange.Rendered rendered = edgeCaddy.render(state, CaddyfileBlocks.withManual(e.manual()),
+                    new HashMap<>());
             byte[] caddyfile = rendered.caddyfile();
             NodeConfig edge = edgeOf(state);
-            String invalid;
+            CaddyApplier.Validation check;
             try (NodeExecutor ex = executors.forNode(edge.name())) {
-                invalid = caddy.validate(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile, conf);
+                check = caddy.validate(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile, conf);
             } catch (RuntimeException ex) {
-                invalid = "Provjera Caddyfilea na edgeu nije uspjela: " + ex.getMessage();
+                check = new CaddyApplier.Validation(CaddyApplier.ValidationKind.UNAVAILABLE,
+                        "Provjera Caddyfilea na edgeu nije uspjela: " + ex.getMessage());
             }
-            if (invalid != null) {
-                boolean unavailable = invalid.startsWith(CaddyApplier.NOT_TAKEN_OVER)
-                        || invalid.startsWith("Provjera Caddyfilea na edgeu nije uspjela");
-                throw new ValidationException(List.of(new Violation(unavailable ? "CADDY_VALIDATE_UNAVAILABLE"
-                        : "CADDYFILE_INVALID", null, (unavailable ? "" : "Caddy odbija konfiguraciju: ")
-                        + withManualLines(invalid, CaddyfileBlocks.manualOffset(caddyfile))
-                        + "; ništa nije spremljeno")));
+            switch (check.kind()) {
+                case VALID -> { }
+                case INVALID -> throw new ValidationException(List.of(new Violation("CADDYFILE_INVALID", null,
+                        "Caddy odbija konfiguraciju: " + withManualLines(check.message(),
+                                CaddyfileBlocks.manualOffset(caddyfile)) + "; ništa nije spremljeno")));
+                case UNAVAILABLE -> throw new CaddyValidateUnavailableException("Caddyfile se ne može provjeriti na "
+                        + edge.name() + ": " + check.message() + "; ništa nije spremljeno");
             }
 
             Map<String, byte[]> writes = new LinkedHashMap<>();
             if (!java.util.Arrays.equals(caddyfile, gitCaddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
             if (confChanged) writes.put(RepoPaths.caddyConfDir() + "/" + e.confPath(), e.confBytes());
             List<String> warnings = new ArrayList<>();
-            EdgeFirewall.Plan fw = EdgeFirewall.plan(git, state, gitCaddyfile, caddyfile,
-                    () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
-            if (fw.note() != null) warnings.add(fw.note());
+            EdgeFirewall.Plan fw = edgeCaddy.firewall(state, caddyfile, writes, warnings);
             String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, author);
             audit.record(author, auditAction, e.confPath() == null ? "Caddyfile" : "caddy/conf/" + e.confPath());
-            String err = apply(state, rendered, conf, fw);
+            String err = edgeCaddy.apply(state, rendered, conf, fw);
             return new Saved(commit, err == null, err, warnings);
         }));
     }
@@ -325,6 +321,11 @@ public class ManualCaddyService {
         Conversion c = analyze(s.block(), s.state());
         if (!c.ok()) {
             throw new ValidationException(List.of(new Violation("CADDY_BLOCK_COMPLEX", null, c.reason())));
+        }
+        if (!c.dropped().isEmpty() && !req.acceptDropped()) {
+            throw new ValidationException(List.of(new Violation("CADDY_DROPPED_NOT_ACCEPTED", null,
+                    "Pretvaranjem nestaju linije koje spaas ruta ne generira: " + String.join("; ", c.dropped())
+                            + ". Potvrdi pretvaranje (acceptDropped) ili ih najprije ukloni iz bloka")));
         }
         String text = s.block().text();
         UnaryOperator<String> remove = manual -> {
@@ -530,6 +531,19 @@ public class ManualCaddyService {
         return text.isEmpty() || text.endsWith("\n") ? text : text + "\n";
     }
 
+    /**
+     * Završeci linija prema postojećem tekstu: GUI šalje {@code \n}, pa tekst koji se razlikuje samo u završecima je
+     * nepromijenjen ({@code existing}), a u datoteci koja je cijela {@code \r\n} nove linije također dobivaju
+     * {@code \r\n}. Mješoviti završeci ostaju kako ih je korisnik poslao.
+     */
+    static String matchEndings(String text, String existing) {
+        if (!existing.contains("\r\n")) return text;
+        String lf = text.replace("\r\n", "\n");
+        if (lf.equals(existing.replace("\r\n", "\n"))) return existing;
+        boolean bareLf = existing.replace("\r\n", "").contains("\n");
+        return bareLf ? text : lf.replace("\n", "\r\n");
+    }
+
     /** {@code Caddyfile:N} iza generiranog dijela dobiva i liniju ručnog dijela. */
     static String withManualLines(String message, int offset) {
         Matcher m = CADDYFILE_LINE.matcher(message);
@@ -550,58 +564,5 @@ public class ManualCaddyService {
             throw new IllegalStateException("Edge node ne postoji u nodes/: " + state.cluster().edgeNode());
         }
         return edge;
-    }
-
-    /** Iscrtani Caddyfile sa servisima i rutama koji su u njemu (vlasnici domena nakon primjene). */
-    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes) {}
-
-    /** Caddyfile iz stanja repoa uz ručni dio iz {@code existing} (isto kao spremanje servisa ili rute). */
-    private Rendered render(ClusterState state, byte[] existing) {
-        Map<String, String> owners = applyState.domainOwners();
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
-                new ChangeChecks.DomainOwnership(owners, Set.of()), new HashMap<>());
-        List<ExternalRoute> rs = ChangeChecks.renderableRoutes(state, routable, existing, owners, new HashMap<>());
-        return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, rs, state.nodes(), existing),
-                routable, rs);
-    }
-
-    /** Caddy pa vatrozid edgea koji čeka; null kad je oboje primijenjeno. Zovi unutar RepoLocka. */
-    private String apply(ClusterState state, Rendered r, Map<String, byte[]> conf, EdgeFirewall.Plan fw) {
-        byte[] caddyfile = r.caddyfile();
-        if (fw.changed()) applyState.setEdgeFirewallPending(true);
-        NodeConfig edge = edgeOf(state);
-        DeployResult d;
-        try (NodeExecutor ex = executors.forNode(edge.name())) {
-            d = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyDir(), caddyfile, conf, true);
-        } catch (RuntimeException e) {
-            applyState.setCaddyPending(true);
-            return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();
-        }
-        if (!d.ok()) {
-            applyState.setCaddyPending(true);
-            return applyState.edgeFirewallPending() ? d.error() + "; vatrozid edgea čeka primjenu nakon Caddyja"
-                    : d.error();
-        }
-        applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable(), r.routes()));
-        if (!applyState.edgeFirewallPending()) return null;
-        try (NodeExecutor ex = executors.forNode(edge.name())) {
-            String fwErr = EdgeFirewall.applyPending(git, ex, edge.name());
-            if (fwErr == null) applyState.setEdgeFirewallPending(false);
-            return fwErr;
-        } catch (RuntimeException e) {
-            return "Vatrozid edgea nije primijenjen: " + e.getMessage();
-        }
-    }
-
-    /** Fetch i fast-forward; razišla grana se vraća na remote (kao {@link ChangeService}). Zovi unutar RepoLocka. */
-    private String sync(String author) {
-        SyncResult s = git.fetchAndFastForward();
-        if (s.diverged()) {
-            SyncResult reset = git.resetToRemote();
-            LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
-                    reset.oldHead(), reset.newHead());
-            audit.record(author, ChangeService.AUDIT_DISCARDED, reset.oldHead());
-        }
-        return git.head();
     }
 }
