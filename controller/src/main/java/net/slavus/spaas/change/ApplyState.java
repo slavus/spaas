@@ -25,6 +25,8 @@ public class ApplyState {
 
     /** Redak u {@code pending_apply} za Caddy; nije valjano ime servisa. */
     static final String CADDY = "__caddy__";
+    /** Redak za vatrozid edgea: skripta edgea s novim L4 portovima čeka primjenu nakon Caddyja. */
+    static final String EDGE_FIREWALL = "__edge_firewall__";
 
     private final DataSource ds;
 
@@ -38,7 +40,23 @@ public class ApplyState {
         Set<String> out = new TreeSet<>();
         query("SELECT service FROM pending_apply", rs -> out.add(rs.getString(1)));
         out.remove(CADDY);
+        out.remove(EDGE_FIREWALL);
         return out;
+    }
+
+    /** Vatrozid edgea (L4 portovi u {@code l4Allow}) čeka primjenu skripte edgea; preživljava restart. */
+    public boolean edgeFirewallPending() {
+        boolean[] found = {false};
+        query("SELECT 1 FROM pending_apply WHERE service = '" + EDGE_FIREWALL + "'", rs -> found[0] = true);
+        return found[0];
+    }
+
+    public void setEdgeFirewallPending(boolean pending) {
+        if (pending) {
+            insertPending(EDGE_FIREWALL);
+        } else {
+            removePending(EDGE_FIREWALL);
+        }
     }
 
     public boolean caddyPending() {

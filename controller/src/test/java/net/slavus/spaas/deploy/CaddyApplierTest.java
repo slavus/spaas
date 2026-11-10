@@ -205,6 +205,154 @@ class CaddyApplierTest {
         assertTrue(ex.commands().isEmpty(), ex.commands().toString());
     }
 
+    // ---- Fix round 1: brave, vraćanje, Caddy ne radi, nedostupni portovi
+
+    @org.junit.jupiter.api.BeforeEach
+    void resetEdgeState() {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+    }
+
+    private RecordingExecutor l4Edge() {
+        return new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY))
+                .seed(ROOT + "/conf/Caddyfile", OLD_CADDYFILE);
+    }
+
+    private static <T> T inOtherThread(java.util.concurrent.Callable<T> c) throws Exception {
+        var f = new java.util.concurrent.FutureTask<>(c);
+        Thread.ofPlatform().start(f);
+        return f.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    @Test
+    void portChangeTakesEdgeNodeOpsAndIsBusyInsideRepoLock() throws Exception {
+        var ops = new net.slavus.spaas.node.NodeOps();
+        var ex = l4Edge();
+        // drugi posao (npr. nadogradnja Caddyja) drži edge
+        assertTrue(inOtherThread(() -> ops.tryClaim("edge", "nadogradnja Caddyja")));
+        DeployResult r = net.slavus.spaas.change.RepoLock.run(() -> new CaddyApplier(ops).apply(ex, "edge",
+                "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of(), true));
+        assertFalse(r.ok());
+        assertTrue(r.error().startsWith(CaddyApplier.BUSY), r.error());
+        assertTrue(ex.writes().isEmpty() && ex.commands().isEmpty(), ex.events().toString());
+        ops.release("edge");
+
+        // bez promjene portova edge brava nije potrebna (reload)
+        assertTrue(inOtherThread(() -> ops.tryClaim("edge", "drugo")));
+        var same = new RecordingExecutor().seed(ROOT + "/compose.yml",
+                compose(net.slavus.spaas.SpaasImages.CADDY, "636:636/tcp"));
+        assertTrue(net.slavus.spaas.change.RepoLock.run(() -> new CaddyApplier(ops).apply(same, "edge", "/srv/spaas",
+                "caddy", l4Caddyfile("tcp/:636"), Map.of(), true)).ok());
+        ops.release("edge");
+
+        // slobodan edge: zauzima ga za primjenu i otpušta
+        assertTrue(net.slavus.spaas.change.RepoLock.run(() -> new CaddyApplier(ops).apply(ex, "edge", "/srv/spaas",
+                "caddy", l4Caddyfile("tcp/:636"), Map.of(), true)).ok());
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
+    void appliesAreSerialisedOnEdgeCaddyLock() throws Exception {
+        var ex = l4Edge();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var finish = new java.util.concurrent.CountDownLatch(1);
+        var slow = new RecordingExecutor().spaasCaddy(ROOT).when(c -> c.contains("caddy validate"), () -> {
+            started.countDown();
+            try {
+                finish.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "", "");
+        });
+        Thread t = Thread.ofPlatform().start(() -> new CaddyApplier().apply(slow, "/srv/spaas", "caddy", CADDYFILE,
+                Map.of()));
+        assertTrue(started.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        // pod RepoLockom se ne čeka: zauzeto, ništa se ne piše
+        DeployResult r = net.slavus.spaas.change.RepoLock.run(() -> new CaddyApplier().apply(ex, "/srv/spaas", "caddy",
+                CADDYFILE, Map.of()));
+        assertFalse(r.ok());
+        assertTrue(r.error().startsWith(CaddyApplier.BUSY), r.error());
+        assertTrue(ex.writes().isEmpty(), ex.writes().toString());
+        finish.countDown();
+        t.join(10_000);
+        // bez RepoLocka čeka i prolazi
+        assertTrue(new CaddyApplier().apply(ex, "/srv/spaas", "caddy", CADDYFILE, Map.of()).ok());
+    }
+
+    @Test
+    void rollbackAlsoFailsRaisesCaddyDownAndWatcherRestartsWithBackoff() {
+        int[] ups = {0};
+        var ex = l4Edge().when(c -> c.contains(" up -d"), () -> {
+            ups[0]++;
+            return ups[0] <= 2 ? new ExecResult(1, "", "container caddy exited (1)") : new ExecResult(0, "", "");
+        });
+        java.time.Instant[] now = {java.time.Instant.parse("2026-11-10T10:00:00Z")};
+        net.slavus.spaas.caddy.EdgeCaddyState.useClock(() -> now[0]);
+        byte[] next = l4Caddyfile("tcp/:636");
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", next, Map.of());
+
+        assertFalse(r.ok());
+        assertTrue(r.error().contains("stari Caddy se nije pokrenuo"), r.error());
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.attention().containsKey("caddy-down"),
+                net.slavus.spaas.caddy.EdgeCaddyState.attention().toString());
+        assertEquals(2, ups[0]);
+
+        // watcher odmah: odgoda još traje, nema novog up
+        assertFalse(new CaddyApplier().apply(ex, "/srv/spaas", "caddy", next, Map.of(), false).ok());
+        assertEquals(2, ups[0]);
+        // nakon odgode watcher pokreće trenutni compose (stari, vraćen) i Caddy radi
+        now[0] = now[0].plus(java.time.Duration.ofMinutes(2));
+        DeployResult again = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", OLD_CADDYFILE_GENERATED, Map.of(),
+                false);
+        assertEquals(3, ups[0], ex.commands().toString());
+        assertTrue(again.ok(), again.error());
+        assertFalse(net.slavus.spaas.caddy.EdgeCaddyState.attention().containsKey("caddy-down"));
+    }
+
+    /** Caddyfile bez L4 (isti skup portova kao vraćeni compose): poslije oporavka samo reload. */
+    private static final byte[] OLD_CADDYFILE_GENERATED = ("{\n}\n\n" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER
+            + "\n").getBytes(StandardCharsets.UTF_8);
+
+    @Test
+    void rollbackRestoresConfFilesToo() {
+        byte[] old = "header X old\n".getBytes(StandardCharsets.UTF_8);
+        int[] ups = {0};
+        var ex = l4Edge().seed(ROOT + "/conf/sites/a.caddy", old)
+                .when(c -> c.contains(" up -d"), () -> ++ups[0] == 1 ? new ExecResult(1, "", "unhealthy")
+                        : new ExecResult(0, "", ""));
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"),
+                Map.of("sites/a.caddy", "header X new\n".getBytes(StandardCharsets.UTF_8),
+                        "b.caddy", "x\n".getBytes(StandardCharsets.UTF_8)));
+        assertFalse(r.ok());
+        assertArrayEquals(old, ex.read(ROOT + "/conf/sites/a.caddy").orElseThrow());
+        assertTrue(ex.commands().contains("rm -f /srv/spaas/caddy/conf/b.caddy"), ex.commands().toString());
+    }
+
+    @Test
+    void portBindFailureMarksOnlyThatListenerUnbindable() {
+        int[] ups = {0};
+        var ex = l4Edge().when(c -> c.contains(" up -d"), () -> ++ups[0] == 1
+                ? new ExecResult(1, "", "Error response from daemon: driver failed programming external connectivity:"
+                        + " Bind for 0.0.0.0:636 failed: port is already allocated")
+                : new ExecResult(0, "", ""));
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636", "udp/:53"),
+                Map.of());
+        assertFalse(r.ok());
+        assertEquals(java.util.Set.of("636/tcp"), net.slavus.spaas.caddy.EdgeCaddyState.unbindable().keySet());
+        net.slavus.spaas.caddy.EdgeCaddyState.retry(java.util.Set.of("636/tcp"));
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.unbindable().isEmpty());
+    }
+
+    @Test
+    void portChangeWithoutCurrentCaddyfileIsRefused() {
+        var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY));
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of());
+        assertFalse(r.ok());
+        assertTrue(ex.commands().stream().noneMatch(c -> c.contains(" up -d") || c.startsWith("mv ")),
+                ex.commands().toString());
+        assertTrue(ex.writes().stream().noneMatch(w -> w.path().endsWith("compose.yml")));
+    }
+
     @Test
     void confFileOutsideConfDirIsRejected() {
         var ex = new RecordingExecutor().spaasCaddy("/srv/spaas/caddy");

@@ -465,7 +465,8 @@ public class CaddyTakeover {
         }
 
         void execute() {
-            if (!backup() || !prepareCaddyfile() || !writeFiles()) {
+            // image prije ičega: produkcijski Caddy se nikad ne zaustavlja zbog imagea koji nedostaje
+            if (!ensureImage() || !backup() || !prepareCaddyfile() || !writeFiles()) {
                 return;
             }
             if (!stopOld() || !startNew() || !checkDomains() || !commit()) {
@@ -502,6 +503,18 @@ public class CaddyTakeover {
                 return true;
             } catch (RuntimeException e) {
                 s.fail(e.getMessage());
+                return false;
+            }
+        }
+
+        /** {@code SpaasImages.CADDY} na edgeu; bez njega se gradi (minute), a neuspjeh prekida prije zaustavljanja. */
+        private boolean ensureImage() {
+            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.CADDY + " na edgeu");
+            try {
+                s.ok(net.slavus.spaas.caddy.CaddyImageUpgrade.ensureImage(ex, job::log));
+                return true;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage() + "; stari Caddy nije zaustavljen, ništa nije promijenjeno");
                 return false;
             }
         }

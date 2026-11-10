@@ -123,8 +123,11 @@ public final class L4Ports {
         if (sni == null) return "nema SNI-ja";
         String d = sni.toLowerCase(Locale.ROOT);
         if (ComposeValidator.isWildcardDomain(d, c)) return null;
-        boolean http = services.stream().anyMatch(s -> d.equalsIgnoreCase(String.valueOf(s.domain())))
-                || routes.stream().anyMatch(r -> !r.isL4() && d.equalsIgnoreCase(String.valueOf(r.domain())));
+        // samo vlasnici koji stvarno dobivaju HTTP stranicu (pa Caddy drži certifikat)
+        boolean http = services.stream().anyMatch(s -> s.isRouted() && s.expose() != null
+                        && d.equalsIgnoreCase(String.valueOf(s.domain())))
+                || routes.stream().anyMatch(r -> !r.isL4() && r.violations().isEmpty()
+                        && d.equalsIgnoreCase(String.valueOf(r.domain())));
         return http ? null : "Caddy nema certifikat za " + sni + ": za terminate SNI mora biti pod *."
                 + c.baseDomain() + " ili domena HTTP rute servisa ili vanjske rute";
     }
@@ -147,6 +150,15 @@ public final class L4Ports {
      */
     public static List<Listener> listeners(ClusterConfig c, List<ServiceSpec> services, List<ExternalRoute> routes,
             Map<String, NodeConfig> nodes, Map<String, String> excluded) {
+        return listeners(c, services, routes, nodes, excluded, Map.of());
+    }
+
+    /**
+     * Kao {@link #listeners(ClusterConfig, List, List, Map, Map)}; ključevi iz {@code blocked} ({@code 636/tcp} →
+     * razlog, {@link #blocked}) se ne iscrtavaju.
+     */
+    public static List<Listener> listeners(ClusterConfig c, List<ServiceSpec> services, List<ExternalRoute> routes,
+            Map<String, NodeConfig> nodes, Map<String, String> excluded, Map<String, String> blocked) {
         NodeConfig edge = nodes.get(c.edgeNode());
         List<Listener> out = new ArrayList<>();
         for (ServiceSpec s : services.stream().sorted(Comparator.comparing(ServiceSpec::name)).toList()) {
@@ -156,7 +168,7 @@ public final class L4Ports {
                 String reason = serviceProblem(s, e, c, nodes, services, routes);
                 Listener l = reason == null ? new Listener(s.name() + "/" + i, e.port(), e.protocol(), tlsOf(e.tls()),
                         lower(e.sni()), e.protocol() + "/" + target(s, e, c, nodes.get(s.node()))) : null;
-                add(out, l, s.name(), reason, edge, excluded);
+                add(out, l, s.name(), reason, edge, excluded, blocked);
             }
         }
         for (ExternalRoute r : routes.stream().filter(ExternalRoute::isL4)
@@ -168,7 +180,7 @@ public final class L4Ports {
                 l = new Listener(ROUTE + r.name(), r.listen(), r.kind(), tlsOf(r.tls()), lower(r.sni()),
                         u.l4Target(r.resolved()));
             }
-            add(out, l, ROUTE + r.name(), reason, edge, excluded);
+            add(out, l, ROUTE + r.name(), reason, edge, excluded, blocked);
         }
         out.sort(Comparator.comparingInt(Listener::port).thenComparing(Listener::protocol)
                 .thenComparing(Listener::owner));
@@ -176,10 +188,13 @@ public final class L4Ports {
     }
 
     private static void add(List<Listener> out, Listener l, String key, String reason, NodeConfig edge,
-            Map<String, String> excluded) {
+            Map<String, String> excluded, Map<String, String> blocked) {
         if (reason == null) {
             List<Violation> e = edgeViolations(l.port(), edge);
             if (!e.isEmpty()) reason = e.get(0).message();
+        }
+        if (reason == null && blocked.containsKey(l.key())) {
+            reason = "port " + l.key() + ": " + blocked.get(l.key());
         }
         if (reason == null) {
             for (Listener o : out) {
@@ -232,6 +247,21 @@ public final class L4Ports {
 
     private static String lower(String s) {
         return s == null ? null : s.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * L4 ključevi koji se ne smiju iscrtati: portovi s kojima ručni dio Caddyfilea ({@code existing}) ima vlastite
+     * stranice ({@code :8080}, {@code a.hr:8443}) i portovi koje Docker na edgeu nije mogao objaviti
+     * ({@link EdgeCaddyState#unbindable}).
+     */
+    public static Map<String, String> blocked(byte[] existingCaddyfile) {
+        Map<String, String> out = new java.util.TreeMap<>();
+        for (int p : CaddyfileRenderer.manualPorts(existingCaddyfile)) {
+            out.put(p + "/tcp", "ručni dio Caddyfilea ima stranicu na tom portu");
+        }
+        EdgeCaddyState.unbindable().forEach((k, r) -> out.putIfAbsent(k, "Docker ga na edgeu nije mogao objaviti ("
+                + r + ")"));
+        return out;
     }
 
     /** Objave u compose datoteci Caddyja ({@code 636:636/tcp}), bez ponavljanja, redom slušatelja. */

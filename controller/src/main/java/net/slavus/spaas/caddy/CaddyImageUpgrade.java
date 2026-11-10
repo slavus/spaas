@@ -1,7 +1,5 @@
 package net.slavus.spaas.caddy;
 
-import static net.slavus.spaas.deploy.ComposeCmd.quote;
-
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.io.IOException;
@@ -48,15 +46,18 @@ public class CaddyImageUpgrade {
     private final NodeExecutors executors;
     private final JobService jobs;
     private final NodeOps ops;
+    private final net.slavus.spaas.change.ApplyState applyState;
     private volatile Status cached;
     private volatile Instant cachedAt = Instant.EPOCH;
 
     @Inject
-    public CaddyImageUpgrade(GitStore git, NodeExecutors executors, JobService jobs, NodeOps ops) {
+    public CaddyImageUpgrade(GitStore git, NodeExecutors executors, JobService jobs, NodeOps ops,
+            net.slavus.spaas.change.ApplyState applyState) {
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
         this.ops = ops;
+        this.applyState = applyState;
     }
 
     private record Edge(String name, String compose) {}
@@ -113,12 +114,37 @@ public class CaddyImageUpgrade {
 
     void run(Job job, Edge e) {
         try (NodeExecutor ex = executors.forNode(e.name())) {
-            upgrade(job, ex, e.compose());
+            if (upgrade(job, ex, e.compose()) && applyState != null && applyState.edgeFirewallPending()
+                    && !applyState.caddyPending()) {
+                // vatrozid koji je čekao Caddy (L4 portovi): posao već drži edge
+                JobStep fw = job.step("Vatrozid edgea (L4 portovi)");
+                String err = EdgeFirewall.applyPending(git, ex, e.name());
+                if (err == null) {
+                    applyState.setEdgeFirewallPending(false);
+                    fw.ok("skripta edgea iz gita primijenjena (--step firewall)");
+                } else {
+                    fw.fail(err);
+                }
+            }
         }
     }
 
-    /** Koraci posla na edgeu; vidljivo za testove. */
-    static void upgrade(Job job, NodeExecutor ex, String composeFile) {
+    /**
+     * Image {@link SpaasImages#CADDY} na edgeu: ako ga nema, build kontekst ({@code images/caddy}) ide u
+     * {@value #IMAGE_DIR} i gradi se tamo (minute). Vraća opis za korak posla; baca kad build ne uspije.
+     */
+    public static String ensureImage(NodeExecutor ex, java.util.function.Consumer<String> log) {
+        if (ex.exec("docker image inspect " + SpaasImages.CADDY + " >/dev/null", TIMEOUT).ok()) return "već postoji";
+        must(ex, "mkdir -p " + IMAGE_DIR, TIMEOUT);
+        ex.write(IMAGE_DIR + "/Dockerfile", resource(), "644");
+        ExecResult b = ex.exec("docker build -t " + SpaasImages.CADDY + " " + IMAGE_DIR, BUILD_TIMEOUT);
+        log.accept(tail(b.stdout() + b.stderr()));
+        if (!b.ok()) throw new IllegalStateException("docker build nije uspio (izlaz " + b.exitCode() + ")");
+        return "izgrađen na edgeu";
+    }
+
+    /** Koraci posla na edgeu; vidljivo za testove. True kad Caddy radi s novim imageom. */
+    static boolean upgrade(Job job, NodeExecutor ex, String composeFile) {
         JobStep read = job.step("Compose spaas Caddyja (" + composeFile + ")");
         byte[] old;
         String text;
@@ -131,59 +157,68 @@ public class CaddyImageUpgrade {
             read.ok("image " + CaddyCompose.image(text));
         } catch (RuntimeException err) {
             read.fail(err.getMessage());
-            return;
+            return false;
         }
         JobStep build = job.step("Image " + SpaasImages.CADDY + " na edgeu");
         try {
-            if (ex.exec("docker image inspect " + SpaasImages.CADDY + " >/dev/null", TIMEOUT).ok()) {
-                build.ok("već postoji");
-            } else {
-                must(ex, "mkdir -p " + IMAGE_DIR, TIMEOUT);
-                ex.write(IMAGE_DIR + "/Dockerfile", resource(), "644");
-                ExecResult b = ex.exec("docker build -t " + SpaasImages.CADDY + " " + IMAGE_DIR, BUILD_TIMEOUT);
-                job.log(tail(b.stdout() + b.stderr()));
-                if (!b.ok()) throw new IllegalStateException("docker build nije uspio (izlaz " + b.exitCode() + ")");
-                build.ok("izgrađen na edgeu");
-            }
+            build.ok(ensureImage(ex, job::log));
         } catch (RuntimeException err) {
             build.fail(err.getMessage());
-            return;
+            return false;
         }
         JobStep up = job.step("Caddy s novim imageom (rekreacija, kratak prekid HTTP-a)");
         if (CaddyCompose.currentImage(text)) {
             up.ok("compose već koristi " + SpaasImages.CADDY);
-            return;
+            return true;
         }
-        String cmd = "docker compose -f " + quote(composeFile) + " up -d --pull never --wait --wait-timeout "
-                + CaddyApplier.WAIT_SECONDS + " caddy";
-        String error;
+        String root = composeFile.substring(0, composeFile.lastIndexOf('/'));
+        // compose i rekreacija samo pod bravom Caddyja edgea (kao primjena Caddyfilea)
+        java.util.concurrent.locks.ReentrantLock lock = EdgeCaddyState.lock(root);
+        lock.lock();
         try {
-            ex.write(composeFile, CaddyCompose.withImage(text, SpaasImages.CADDY).getBytes(StandardCharsets.UTF_8),
-                    "0644");
-            ExecResult r = ex.exec(cmd, UP_TIMEOUT);
-            if (r.ok()) {
-                up.ok("Caddy radi s " + SpaasImages.CADDY + " i zdrav je");
-                return;
+            // compose je možda promijenila primjena dok je build trajao: čita se ponovno pod bravom
+            byte[] current = ex.read(composeFile).orElse(old);
+            text = new String(current, StandardCharsets.UTF_8);
+            old = current;
+            String cmd = CaddyApplier.up(composeFile);
+            String error;
+            try {
+                ex.write(composeFile, CaddyCompose.withImage(text, SpaasImages.CADDY).getBytes(StandardCharsets.UTF_8),
+                        "0644");
+                ExecResult r = ex.exec(cmd, UP_TIMEOUT);
+                if (r.ok()) {
+                    up.ok("Caddy radi s " + SpaasImages.CADDY + " i zdrav je");
+                    EdgeCaddyState.markUp(root);
+                    return true;
+                }
+                error = output(r);
+            } catch (RuntimeException err) {
+                error = err.getMessage();
             }
-            error = (r.stderr().strip().isEmpty() ? r.stdout() : r.stderr()).strip();
-        } catch (RuntimeException err) {
-            error = err.getMessage();
-        }
-        up.fail("Caddy s novim imageom nije postao zdrav: " + error);
-        JobStep back = job.step("Vraćanje starog Caddyja");
-        try {
-            ex.write(composeFile, old, "0644");
-            ExecResult r = ex.exec(cmd, UP_TIMEOUT);
-            if (r.ok()) {
-                back.ok("stari compose vraćen, stari Caddy radi");
-                job.rolledBack();
-            } else {
-                back.fail("stari Caddy se nije pokrenuo: " + r.stderr().strip() + " (provjeri na edgeu: docker compose -f "
-                        + composeFile + " ps)");
+            up.fail("Caddy s novim imageom nije postao zdrav: " + error);
+            JobStep back = job.step("Vraćanje starog Caddyja");
+            try {
+                ex.write(composeFile, old, "0644");
+                ExecResult r = ex.exec(cmd, UP_TIMEOUT);
+                if (r.ok()) {
+                    back.ok("stari compose vraćen, stari Caddy radi");
+                    job.rolledBack();
+                } else {
+                    EdgeCaddyState.markDown(root, "nadogradnja vraćena, ali stari Caddy se nije pokrenuo: " + output(r));
+                    back.fail("stari Caddy se nije pokrenuo: " + output(r) + " (provjeri na edgeu: docker compose -f "
+                            + composeFile + " ps)");
+                }
+            } catch (RuntimeException err) {
+                back.fail(err.getMessage());
             }
-        } catch (RuntimeException err) {
-            back.fail(err.getMessage());
+            return false;
+        } finally {
+            lock.unlock();
         }
+    }
+
+    private static String output(ExecResult r) {
+        return (r.stderr().strip().isEmpty() ? r.stdout() : r.stderr()).strip();
     }
 
     private static void must(NodeExecutor ex, String cmd, Duration timeout) {

@@ -219,13 +219,18 @@ public final class ChangeChecks {
      * koji ulaze u Caddyfile (sa spremljenim servisom), {@code routes} rute.
      */
     public static List<Violation> l4Conflicts(String svc, ServiceSpec spec, ClusterState state,
-            List<ServiceSpec> routable, List<ExternalRoute> routes) {
+            List<ServiceSpec> routable, List<ExternalRoute> routes, byte[] existingCaddyfile) {
         List<Violation> v = new ArrayList<>();
         if (spec.l4Entries().isEmpty()) return v;
         ClusterConfig c = state.cluster();
         NodeConfig edge = state.nodes().get(c.edgeNode());
+        Map<String, String> blocked = L4Ports.blocked(existingCaddyfile);
         for (ServiceSpec.L4 l : spec.l4Entries()) {
             v.addAll(L4Ports.edgeViolations(l.port(), edge));
+            String key = l.port() + "/" + l.protocol();
+            if (blocked.containsKey(key)) {
+                v.add(new Violation("L4_PORT_IN_USE", l.container(), "Port " + key + ": " + blocked.get(key)));
+            }
             if (ExternalRoute.TLS_TERMINATE.equals(l.tls())) {
                 String cert = L4Ports.certificateProblem(l.sni(), c, routable, routes);
                 if (cert != null) v.add(new Violation("L4_SNI_NO_CERT", l.container(), cert));
@@ -311,15 +316,17 @@ public final class ChangeChecks {
      * {@code route:<ime>} ili ime servisa → razlog, iz {@link L4Ports#listeners}.
      */
     public static Map<String, String> l4Excluded(ClusterState state, List<ServiceSpec> routable,
-            List<ExternalRoute> routes) {
+            List<ExternalRoute> routes, byte[] existingCaddyfile) {
         Map<String, String> excluded = new TreeMap<>();
-        L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), excluded);
+        L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), excluded,
+                L4Ports.blocked(existingCaddyfile));
         return excluded;
     }
 
     /** Slušatelji L4 koji ulaze u Caddyfile za stanje {@code state} (za vatrozid edgea i GUI). */
     public static List<L4Ports.Listener> l4Listeners(ClusterState state, List<ServiceSpec> routable,
-            List<ExternalRoute> routes) {
-        return L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), new java.util.HashMap<>());
+            List<ExternalRoute> routes, byte[] existingCaddyfile) {
+        return L4Ports.listeners(state.cluster(), routable, routes, state.nodes(), new java.util.HashMap<>(),
+                L4Ports.blocked(existingCaddyfile));
     }
 }

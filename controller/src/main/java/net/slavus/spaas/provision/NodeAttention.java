@@ -143,6 +143,10 @@ public class NodeAttention implements NodeRemoved {
             // npr. wg-route:<cidr> → vrsta wg-route
             edgeProblems.all().forEach((key, msg) -> out.add(new Issue(
                     key.contains(":") ? key.substring(0, key.indexOf(':')) : key, "warn", msg)));
+            // Caddy ne radi (ni vraćanje nije uspjelo) je kritično; nedostupan L4 port je upozorenje
+            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(
+                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key,
+                    key.equals("caddy-down") ? "error" : "warn", msg)));
         }
         handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {

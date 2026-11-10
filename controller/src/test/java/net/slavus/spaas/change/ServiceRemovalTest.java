@@ -325,6 +325,42 @@ class ServiceRemovalTest {
     }
 
     @Test
+    void deleteServiceWithL4ClosesItsEdgePortInTheSameCommit() throws Exception {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+        remoteCommit(Map.of("nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\norigin: spaas\n"
+                        + "os: {id: debian, version: \"12\", family: debian}\nfirewallAllow: [8080/tcp]\n",
+                "bootstrap/edge.sh", "#!/usr/bin/env bash\n# stara skripta\n"));
+        store.fetchAndFastForward();
+        edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                        + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
+                .seed("/services/caddy/conf/Caddyfile", bytes("{\n}\n"));
+        ServiceSpec spec = new ServiceSpec("n8n", "edge", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
+                null, null, null).withL4(List.of(new ServiceSpec.L4(5433, "tcp", "n8n", 5678, "none", null, null)));
+        ChangeResult r = changes().save(new ChangeRequest("n8n", bytes(COMPOSE), spec,
+                List.of(new EnvEntry("A", "b", false)), "n8n: nov", true, store.head(), "ana", true));
+        assertTrue(r.applied(), r.applyError());
+        assertTrue(remoteText("nodes/edge.yml").contains("l4Allow:\n- 5433/tcp"), remoteText("nodes/edge.yml"));
+        edge.events().clear();
+
+        Job job = runDelete();
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        String node = remoteText("nodes/edge.yml");
+        assertFalse(node.contains("l4Allow") || node.contains("5433"), node);
+        assertTrue(node.contains("8080/tcp"), "port iz revizije ostaje: " + node);
+        JGitStore remote = remote();
+        assertTrue(remote.log(1, "").get(0).message().startsWith("n8n: obrisan"));
+        assertTrue(remote.log(1, "nodes/edge.yml").get(0).message().startsWith("n8n: obrisan"),
+                "isti commit kao brisanje");
+        List<String> commands = edge.commands();
+        int up = indexOf(commands, "up -d --pull never --wait");
+        int fw = indexOf(commands, "--step firewall");
+        assertTrue(up >= 0 && fw > up, commands.toString());
+        assertFalse(applyState.edgeFirewallPending());
+    }
+
+    @Test
     void deleteRecordsDeletedServiceForRetention() {
         createN8n();
 

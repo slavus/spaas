@@ -74,7 +74,7 @@ public class ChangeService {
             BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), new CaddyApplier(), applyState, backupInstaller, busy, nodeOps,
+                new ServiceDeployer(), new CaddyApplier(nodeOps), applyState, backupInstaller, busy, nodeOps,
                 () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                         + net.slavus.spaas.provision.ClusterKeys.CONTROL);
     }
@@ -139,6 +139,11 @@ public class ChangeService {
      */
     public ChangeResult save(ChangeRequest r) {
         busy.checkFree(r.service());
+        if (r.apply() && r.spec() != null && !r.spec().l4Entries().isEmpty()) {
+            // prije brava: novi L4 port ne smije biti zauzet na samom edgeu (Docker ga ne bi mogao objaviti)
+            List<Violation> ports = edgePorts(r.spec());
+            if (!ports.isEmpty()) throw new ValidationException(ports);
+        }
         String node = r.apply() && r.spec() != null ? r.spec().node() : null;
         Saved saved = node == null ? RepoLock.run(() -> doSave(r))
                 : nodeOps.hold(node, "primjena servisa " + r.service(), () -> RepoLock.run(() -> doSave(r)));
@@ -151,6 +156,34 @@ public class ChangeService {
         return result;
     }
 
+    /**
+     * Novi L4 portovi servisa (koje Caddy još ne objavljuje) na edgeu: {@link net.slavus.spaas.caddy.EdgePortCheck}.
+     * Edge koji ne odgovori ne blokira spremanje (Caddy se tada pri zauzetom portu vraća na prethodno stanje).
+     */
+    private List<Violation> edgePorts(ServiceSpec spec) {
+        record Edge(String name, int ssh, String compose, String caddy, Set<String> published) {}
+        try {
+            Edge e = RepoLock.run(() -> {
+                ClusterState s = ClusterState.load(git);
+                NodeConfig n = s.nodes().get(s.cluster().edgeNode());
+                if (n == null) return null;
+                return new Edge(n.name(), n.sshPort() == 0 ? 22 : n.sshPort(),
+                        n.basePath() + "/" + s.cluster().caddyDir() + "/compose.yml", s.cluster().caddyDir() + "-caddy-1",
+                        EdgeFirewall.keys(git.read(RepoPaths.caddyfile()).orElse(null)));
+            });
+            if (e == null) return List.of();
+            List<String> fresh = spec.l4Entries().stream().map(l -> l.port() + "/" + l.protocol())
+                    .filter(k -> !e.published().contains(k)).distinct().toList();
+            if (fresh.isEmpty()) return List.of();
+            try (NodeExecutor ex = executors.forNode(e.name())) {
+                return net.slavus.spaas.caddy.EdgePortCheck.check(ex, e.ssh(), e.compose(), e.caddy(), fresh);
+            }
+        } catch (RuntimeException ex) {
+            LOG.infof("Portovi edgea nisu pročitani za L4 servisa %s: %s", spec.name(), ex.getMessage());
+            return List.of();
+        }
+    }
+
     /** Ishod spremanja pod bravama i vatrozid edgea koji se primjenjuje nakon njih (L4 portovi). */
     private record Saved(ChangeResult result, EdgeFirewall.Plan firewall, String edge) {}
 
@@ -160,20 +193,23 @@ public class ChangeService {
      */
     private ChangeResult withFirewall(Saved s) {
         ChangeResult r = s.result();
-        if (s.firewall() == null || s.firewall().script() == null) return r;
+        if (s.firewall() == null || !applyState.edgeFirewallPending()) return r;
         if (!r.applied()) {
+            // watcher primjenjuje vatrozid kad Caddy bude primijenjen
             return r.applyError() == null ? r : new ChangeResult(r.commit(), false, r.applyError()
-                    + "; vatrozid edgea nije promijenjen (primijeni profil edge noda kad Caddy proradi)", r.warnings());
+                    + "; vatrozid edgea čeka primjenu nakon Caddyja", r.warnings());
         }
         String err;
         try {
             err = nodeOps.hold(s.edge(), "vatrozid edgea (L4 portovi)", () -> {
                 try (NodeExecutor ex = executors.forNode(s.edge())) {
-                    return EdgeFirewall.apply(ex, s.firewall());
+                    String e = EdgeFirewall.applyPending(git, ex, s.edge());
+                    if (e == null) applyState.setEdgeFirewallPending(false);
+                    return e;
                 }
             });
         } catch (RuntimeException e) {
-            err = "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            err = "Vatrozid edgea nije primijenjen (čeka): " + e.getMessage();
         }
         return err == null ? r : new ChangeResult(r.commit(), false, err, r.warnings());
     }
@@ -257,7 +293,12 @@ public class ChangeService {
         byte[] existingCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
                 applyState.domainOwners(), new HashMap<>());
-        List<Violation> l4 = ChangeChecks.l4Conflicts(svc, spec, state, routable, routes);
+        // korisnik mijenja L4 zapise: port koji Docker prije nije mogao objaviti pokušava se opet
+        if (existing == null || !spec.l4Entries().equals(existing.l4Entries())) {
+            net.slavus.spaas.caddy.EdgeCaddyState.retry(new java.util.HashSet<>(spec.l4Entries().stream()
+                    .map(l -> l.port() + "/" + l.protocol()).toList()));
+        }
+        List<Violation> l4 = ChangeChecks.l4Conflicts(svc, spec, state, routable, routes, existingCaddyfile);
         if (!l4.isEmpty()) {
             throw new ValidationException(l4);
         }
@@ -277,6 +318,7 @@ public class ChangeService {
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
         String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author());
+        if (firewall.changed()) applyState.setEdgeFirewallPending(true);
 
         // 7. primjena
         boolean applied = false;
@@ -453,7 +495,8 @@ public class ChangeService {
         }
         DeployResult reloaded;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
-            reloaded = caddy.apply(ex, edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles());
+            reloaded = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles(),
+                    true);
         } catch (RuntimeException e) {
             applyState.setCaddyPending(true);
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();

@@ -1484,7 +1484,8 @@
 		"l4Kontejner": "kontejner",
 		"l4PortKontejnera": "port kontejnera",
 		"l4HostPort": "host port {port} na wg IP-u",
-		"l4Prazno": "Servis nema L4 ruta."
+		"l4Prazno": "Servis nema L4 ruta.",
+		"l4Komentari": "Na ovom (ne-edge) nodeu objave L4 portova na wg IP-u upisuje kontroler, pa se compose.yml servisa pri spremanju zapisuje iznova: komentari i oblikovanje u njemu se gube."
 	},
 	"l4": {
 		"naslov": "L4 rute (TCP/UDP)",

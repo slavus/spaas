@@ -100,12 +100,20 @@ public class ServiceRemoval {
     private final DeletedServices deleted;
     private final Supplier<Instant> now;
 
+    /** Javni ključ kontrolera za skriptu edgea kad brisanje mijenja L4 portove ({@code l4Allow}). */
+    private Supplier<String> controlKey = () -> "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0"
+            + "ZXN0ZXN0ZXN0ZXN0 " + net.slavus.spaas.provision.ClusterKeys.CONTROL;
+
     @Inject
     public ServiceRemoval(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService backups,
             BackupInstaller installer, ApplyState applyState, ServiceBusy busy, NodeOps nodeOps, Audit audit,
-            DeletedServices deleted) {
-        this(git, executors, jobs, backups, installer, applyState, busy, nodeOps, audit, new CaddyApplier(), deleted,
+            DeletedServices deleted,
+            @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+        this(git, executors, jobs, backups, installer, applyState, busy, nodeOps, audit, new CaddyApplier(nodeOps),
+                deleted,
                 Instant::now);
+        this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(java.nio.file.Path.of(keysDir,
+                "id_ed25519")) + " " + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }
 
     /** {@code busy} i {@code nodeOps} moraju biti isti kao u {@link ChangeService}, watcheru i vraćanju backupa. */
@@ -291,6 +299,21 @@ public class ServiceRemoval {
                     return "";
                 });
 
+                // vatrozid edgea (L4 portovi servisa), nakon Caddyja; neuspjeh ostaje na čekanju za watcher
+                if (applyState.edgeFirewallPending() && !applyState.caddyPending()) {
+                    afterCommit(job, "Vatrozid edgea (L4 portovi)", remaining, "vatrozid edgea (čeka)", () -> {
+                        String edgeName = removal.state().cluster().edgeNode();
+                        String err = nodeOps.hold(edgeName, "vatrozid edgea (L4 portovi)", () -> {
+                            try (NodeExecutor edgeEx = executors.forNode(edgeName)) {
+                                return net.slavus.spaas.caddy.EdgeFirewall.applyPending(git, edgeEx, edgeName);
+                            }
+                        });
+                        if (err != null) throw new IllegalStateException(err);
+                        applyState.setEdgeFirewallPending(false);
+                        return "";
+                    });
+                }
+
                 // podaci: mv, nikad brisanje
                 boolean moved = afterCommit(job, "Premještanje _data u " + target, remaining,
                         data + " (nije premješten u " + target + ")", () -> {
@@ -424,9 +447,15 @@ public class ServiceRemoval {
         var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
                 new HashMap<>());
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
-        String commit = CommitPush.run(git, oldHead, Map.of(RepoPaths.caddyfile(), caddyfile),
+        Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
+        writes.put(RepoPaths.caddyfile(), caddyfile);
+        // L4 portovi servisa se zatvaraju u istom commitu (l4Allow i skripta edgea)
+        var fw = net.slavus.spaas.caddy.EdgeFirewall.plan(git, state, existing, caddyfile,
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
+        String commit = CommitPush.run(git, oldHead, writes,
                 Set.of(RepoPaths.serviceDir(svc)), svc + ": obrisan (završni backup " + ts + " čuva se do " + keepUntil
                         + ")", user);
+        if (fw.changed()) applyState.setEdgeFirewallPending(true);
         return new Removal(commit, caddyfile, routable, routes, state);
     }
 
@@ -438,7 +467,8 @@ public class ServiceRemoval {
             return "Edge node ne postoji u nodes/: " + c.edgeNode();
         }
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
-            DeployResult d = caddy.apply(ex, edge.basePath(), c.caddyDir(), r.caddyfile(), r.state().caddyConfFiles());
+            DeployResult d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(),
+                    r.state().caddyConfFiles(), true);
             return d.ok() ? null : d.error();
         } catch (RuntimeException e) {
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + message(e);

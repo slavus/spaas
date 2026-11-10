@@ -46,6 +46,20 @@ class CaddyImageUpgradeTest {
     }
 
     @Test
+    void rollbackFailureReportsStdoutAndMarksCaddyDown() {
+        EdgeCaddyState.reset();
+        var ex = new RecordingExecutor().seed(COMPOSE_PATH, OLD)
+                .when(c -> c.contains(" up -d"), () -> new ExecResult(1, "container caddy-caddy-1 is unhealthy", ""));
+        Job.Snapshot s = run(ex);
+
+        assertEquals(Job.FAILED, s.status(), s.log());
+        assertTrue(s.steps().stream().anyMatch(st -> st.detail() != null
+                && st.detail().contains("container caddy-caddy-1 is unhealthy")), s.steps().toString());
+        assertTrue(EdgeCaddyState.attention().containsKey("caddy-down"), EdgeCaddyState.attention().toString());
+        EdgeCaddyState.reset();
+    }
+
+    @Test
     void unhealthyNewCaddyRestoresOldCompose() {
         int[] ups = {0};
         var ex = new RecordingExecutor().seed(COMPOSE_PATH, OLD)

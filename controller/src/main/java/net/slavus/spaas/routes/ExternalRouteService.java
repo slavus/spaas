@@ -23,6 +23,7 @@ import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeChecks;
@@ -166,7 +167,7 @@ public class ExternalRouteService {
     public ExternalRouteService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             NodeOps nodeOps, WireguardService wireguard,
             @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, audit, applyState, new CaddyApplier(), nodeOps, wireguard,
+        this(git, executors, audit, applyState, new CaddyApplier(nodeOps), nodeOps, wireguard,
                 () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(java.nio.file.Path.of(keysDir, "id_ed25519")) + " "
                         + net.slavus.spaas.provision.ClusterKeys.CONTROL);
     }
@@ -399,7 +400,8 @@ public class ExternalRouteService {
         // Docker mreže edgea: privatni izravni upstream ne smije pogoditi kontejnere (ni kontroler)
         String docker = dockerHit(route, edgeName);
         // L4 port koji na edgeu već sluša drugi proces: upozorenje (Docker bi pri objavi javio zauzet port)
-        List<String> inUse = route.isL4() ? portInUse(edgeName, name, route) : List.of();
+        PortCheck ports = route.isL4() ? portCheck(edgeName, name, route) : new PortCheck(List.of(), List.of());
+        List<String> inUse = ports.warnings();
         return nodeOps.hold(edgeName, "primjena vanjske rute " + name, () -> RepoLock.run(() -> {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
@@ -410,6 +412,7 @@ public class ExternalRouteService {
                 if (!(x.code().equals("UPSTREAM_NOT_PINNED") && !resolution.isEmpty())) v.add(x);
             }
             if (docker != null) v.add(new Violation("UPSTREAM_FORBIDDEN", null, docker));
+            v.addAll(ports.violations());
             if (route.domain() != null) {
                 try {
                     String dup = domainTaken(route, state, git.read(RepoPaths.caddyfile()).orElse(null));
@@ -422,8 +425,10 @@ public class ExternalRouteService {
             ClusterState next = state.withRoute(name, route);
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.route(name), RepoYaml.write(route));
+            // korisnik ponovno sprema L4 rutu: port koji Docker prije nije mogao objaviti pokušava se opet
+            if (route.isL4()) EdgeCaddyState.retry(Set.of(route.listen() + "/" + route.kind()));
             Rendered r = render(next, route.name());
-            if (route.isL4()) l4Taken(name, state, next, r);
+            if (route.isL4()) l4Taken(name, state, next, r, git.read(RepoPaths.caddyfile()).orElse(null));
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>(inUse);
             EdgeFirewall.Plan fw = firewall(next, r, writes, warnings);
@@ -464,10 +469,10 @@ public class ExternalRouteService {
      * L4 ruta mora ući u Caddyfile i ne smije istisnuti slušatelja koji već postoji (sudar porta s drugim servisom
      * ili rutom, rezervirani port edgea, terminate bez certifikata).
      */
-    private static void l4Taken(String name, ClusterState state, ClusterState next, Rendered r) {
+    private static void l4Taken(String name, ClusterState state, ClusterState next, Rendered r, byte[] existing) {
         Map<String, String> excluded = new TreeMap<>();
         List<net.slavus.spaas.caddy.L4Ports.Listener> all = net.slavus.spaas.caddy.L4Ports.listeners(next.cluster(),
-                r.routable(), r.routes(), next.nodes(), excluded);
+                r.routable(), r.routes(), next.nodes(), excluded, net.slavus.spaas.caddy.L4Ports.blocked(existing));
         String own = ChangeChecks.ROUTE_OWNER + name;
         if (excluded.containsKey(own)) {
             throw new ValidationException(List.of(new Violation("L4_PORT_TAKEN", null, "L4 ruta " + name
@@ -505,56 +510,58 @@ public class ExternalRouteService {
         return fw;
     }
 
-    /** Caddy pa (nakon uspjeha) vatrozid edgea; null kad je oboje primijenjeno. */
+    /**
+     * Caddy pa (nakon uspjeha) vatrozid edgea koji čeka ({@link EdgeFirewall#applyPending}, skripta iz gita); null
+     * kad je oboje primijenjeno. Neuspio Caddy ostavlja vatrozid na čekanju (watcher ga primjenjuje poslije Caddyja).
+     */
     private String applyCaddyAndFirewall(ClusterState next, Rendered r, EdgeFirewall.Plan fw) {
+        if (fw.changed()) applyState.setEdgeFirewallPending(true);
         String err = applyCaddy(next, r);
-        if (fw.script() == null) return err;
         if (err != null) {
-            return err + "; vatrozid edgea nije promijenjen (primijeni profil edge noda kad Caddy proradi)";
+            return applyState.edgeFirewallPending() ? err + "; vatrozid edgea čeka primjenu nakon Caddyja" : err;
         }
-        try (NodeExecutor ex = executors.forNode(next.cluster().edgeNode())) {
-            return EdgeFirewall.apply(ex, fw);
+        if (!applyState.edgeFirewallPending()) return null;
+        String edgeName = next.cluster().edgeNode();
+        try (NodeExecutor ex = executors.forNode(edgeName)) {
+            String fwErr = EdgeFirewall.applyPending(git, ex, edgeName);
+            if (fwErr == null) applyState.setEdgeFirewallPending(false);
+            return fwErr;
         } catch (RuntimeException e) {
             return "Vatrozid edgea nije primijenjen: " + e.getMessage();
         }
     }
 
+    /** Ishod provjere novog L4 porta na edgeu: kršenja, ili upozorenje kad edge nije pročitan. */
+    private record PortCheck(List<Violation> violations, List<String> warnings) {}
+
     /**
-     * Upozorenje kad L4 port rute na edgeu već koristi drugi proces ili kontejner (revizija portova, kao pri
-     * preuzimanju servera); spaas Caddy i port koji ruta već drži se ne broje. Najbolji pokušaj.
+     * Novi L4 port rute na samom edgeu ({@link net.slavus.spaas.caddy.EdgePortCheck}): ne smije ga već objavljivati
+     * compose Caddyja izvan L4 bloka, slušati drugi proces ili kontejner, ni biti port sshd-a. Port koji ruta već drži
+     * se ne provjerava; edge koji ne odgovori daje samo upozorenje.
      */
-    private List<String> portInUse(String edgeName, String name, ExternalRoute route) {
-        if (route.listen() == null) return List.of();
-        record Edge(int ssh, String caddy, boolean same) {}
-        Edge e;
+    private PortCheck portCheck(String edgeName, String name, ExternalRoute route) {
+        if (route.listen() == null) return new PortCheck(List.of(), List.of());
+        record Edge(int ssh, String compose, String caddy, boolean same) {}
         try {
-            e = RepoLock.run(() -> {
+            Edge e = RepoLock.run(() -> {
                 ClusterState s = ClusterState.load(git);
                 NodeConfig n = s.nodes().get(edgeName);
                 ExternalRoute old = s.routes().get(name);
                 boolean same = old != null && old.isL4() && Objects.equals(old.listen(), route.listen())
                         && Objects.equals(old.kind(), route.kind());
-                return new Edge(n == null || n.sshPort() == 0 ? 22 : n.sshPort(), s.cluster().caddyDir() + "-caddy-1",
-                        same);
+                String root = (n == null ? "" : n.basePath()) + "/" + s.cluster().caddyDir();
+                return new Edge(n == null || n.sshPort() == 0 ? 22 : n.sshPort(), root + "/compose.yml",
+                        s.cluster().caddyDir() + "-caddy-1", same);
             });
-            if (e.same()) return List.of();
-            net.slavus.spaas.adopt.FirewallAudit.Result audit;
+            if (e.same()) return new PortCheck(List.of(), List.of());
             try (NodeExecutor ex = executors.forNode(edgeName)) {
-                audit = net.slavus.spaas.adopt.FirewallAudit.discover(ex, e.ssh());
+                return new PortCheck(net.slavus.spaas.caddy.EdgePortCheck.check(ex, e.ssh(), e.compose(), e.caddy(),
+                        List.of(route.listen() + "/" + route.kind())), List.of());
             }
-            List<String> out = new ArrayList<>();
-            for (var p : audit.ports()) {
-                boolean hit = p.proto().equals(route.kind()) && p.port() <= route.listen()
-                        && route.listen() <= p.portEnd();
-                if (hit && p.sources().stream().noneMatch(src -> src.contains(e.caddy()))) {
-                    out.add("Port " + route.listen() + "/" + route.kind() + " na edgeu već koristi "
-                            + String.join(", ", p.sources()) + "; Caddy ga neće moći objaviti dok se ne oslobodi");
-                }
-            }
-            return out;
         } catch (RuntimeException ex) {
             LOG.infof("Portovi edgea nisu pročitani za L4 rutu %s: %s", name, ex.getMessage());
-            return List.of();
+            return new PortCheck(List.of(), List.of("Portovi edgea nisu pročitani (" + ex.getMessage() + "); ako je port "
+                    + route.listen() + "/" + route.kind() + " zauzet, Caddy se vraća na prethodno stanje"));
         }
     }
 
@@ -687,7 +694,8 @@ public class ExternalRouteService {
         }
         DeployResult d;
         try (NodeExecutor ex = executors.forNode(edge.name())) {
-            d = caddy.apply(ex, edge.basePath(), c.caddyDir(), r.caddyfile(), state.caddyConfFiles());
+            d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(), state.caddyConfFiles(),
+                    true);
         } catch (RuntimeException e) {
             applyState.setCaddyPending(true);
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + e.getMessage();

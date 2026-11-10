@@ -744,6 +744,9 @@ class ExternalRouteServiceTest {
                 "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
                         + "\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n    networks:\n      - edge\n",
                 List.of()).getBytes(StandardCharsets.UTF_8));
+        // Caddy radi s prethodnim Caddyfileom (rekreacija ga treba za vraćanje)
+        edge.seed(CADDY_ROOT + "/conf/Caddyfile", "{\n}\n".getBytes(StandardCharsets.UTF_8));
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
     }
 
     /** Edge iz čarobnjaka (vatrozid deny) sa skriptom u repou i jednim portom iz revizije u firewallAllow. */
@@ -798,7 +801,10 @@ class ExternalRouteServiceTest {
         assertTrue(caddyfile.contains("\t\ttcp/:636 {\n\t\t\t@l4_r_ldaps tls sni ldap.test.local\n"), caddyfile);
         assertTrue(caddyfile.contains("\t\t\t\ttls\n\t\t\t\tproxy tcp/192.168.1.10:389\n"), caddyfile);
         String node = repo("nodes/edge.yml");
-        assertTrue(node.contains("- 8080/tcp") && node.contains("- 636/tcp"), node);
+        // L4 port je u l4Allow (vlasništvo kontrolera); firewallAllow iz revizije se ne dira
+        assertTrue(node.contains("firewallAllow: [8080/tcp]") || node.contains("firewallAllow:\n- 8080/tcp\n"), node);
+        assertTrue(node.contains("l4Allow:\n- 636/tcp"), node);
+        assertFalse(applyState.edgeFirewallPending(), "vatrozid primijenjen nakon Caddyja");
         String script = repo("bootstrap/edge.sh");
         assertTrue(script.contains("636"), "skripta edgea dopušta 636/tcp");
         // edge: compose objavljuje port, Caddy rekreiran i zdrav, pa vatrozid iz nove skripte
@@ -815,9 +821,46 @@ class ExternalRouteServiceTest {
         // brisanje vraća firewallAllow i compose; ručni port iz revizije ostaje
         var deleted = routes.delete("ldaps", store.head(), "ana");
         assertTrue(deleted.applied(), deleted.applyError());
-        assertTrue(repo("nodes/edge.yml").contains("- 8080/tcp"), repo("nodes/edge.yml"));
+        assertTrue(repo("nodes/edge.yml").contains("8080/tcp"), repo("nodes/edge.yml"));
         assertFalse(repo("nodes/edge.yml").contains("636"), repo("nodes/edge.yml"));
+        assertFalse(repo("nodes/edge.yml").contains("l4Allow"), repo("nodes/edge.yml"));
         assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(edgeFile(CADDY_ROOT + "/compose.yml")));
+    }
+
+    @Test
+    void l4PortUsedOnEdgeByHostDaemonRejectedBeforeCommit() {
+        currentCaddy();
+        edge.when(c -> c.equals(net.slavus.spaas.adopt.FirewallAudit.LISTENERS), () -> new ExecResult(0,
+                "tcp LISTEN 0 4096 0.0.0.0:5432 0.0.0.0:* users:((\"postgres\",pid=10,fd=3))\n", ""));
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.save("baza",
+                l4("tcp", 5432, "192.168.1.20:5432", null, null, head), "ana"));
+        assertTrue(codes(e).contains("L4_PORT_IN_USE"), e.getMessage());
+        assertEquals(head, store.head(), "ništa nije commitano");
+    }
+
+    @Test
+    void bindFailureDropsOnlyThatListenerSoLaterHttpChangesApply() {
+        currentCaddy();
+        int[] ups = {0};
+        edge.when(c -> c.contains(" up -d"), () -> ++ups[0] == 1 ? new ExecResult(1, "",
+                "Error response from daemon: Bind for 0.0.0.0:1883 failed: port is already allocated")
+                : new ExecResult(0, "", ""));
+        var first = routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
+        assertFalse(first.applied());
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.attention().containsKey("l4-unbindable:1883/tcp"),
+                net.slavus.spaas.caddy.EdgeCaddyState.attention().toString());
+
+        // HTTP ruta poslije: Caddyfile bez nedostupnog L4 slušatelja, samo reload (bez nove rekreacije)
+        var http = routes.save("web", direct("web.test.local", "http://198.51.100.9", store.head()), "ana");
+        assertTrue(http.applied(), http.applyError());
+        assertFalse(repo(RepoPaths.caddyfile()).contains("tcp/:1883"), repo(RepoPaths.caddyfile()));
+        assertEquals(2, ups[0], "samo prvi pokušaj i vraćanje: " + edge.commands());
+
+        // ponovno spremanje L4 rute pokušava port opet
+        routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
+        assertTrue(repo(RepoPaths.caddyfile()).contains("tcp/:1883"), repo(RepoPaths.caddyfile()));
+        assertEquals(3, ups[0]);
     }
 
     @Test

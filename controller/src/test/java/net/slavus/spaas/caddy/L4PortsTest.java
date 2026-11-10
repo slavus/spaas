@@ -2,6 +2,7 @@ package net.slavus.spaas.caddy;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -113,6 +114,41 @@ class L4PortsTest {
         assertTrue(excluded.get("bez").contains("hostPort"), excluded.toString());
         assertEquals(List.of("636:636/tcp", "2223:2223/tcp"), L4Ports.publishes(out));
         assertEquals(List.of("636/tcp", "2223/tcp"), List.copyOf(L4Ports.keys(out)));
+    }
+
+    @Test
+    void manualSitePortsAndUnbindablePortsAreBlocked() {
+        EdgeCaddyState.reset();
+        byte[] existing = ("# generirano\n" + CaddyfileRenderer.MARKER + "\n:8080 {\n\trespond ok\n}\n"
+                + "stari.example.org:8443, http://a.example.org:81 {\n\treverse_proxy 192.168.1.5\n}\n"
+                + "(snip) {\n\theader X 1\n}\n# :9999 {\nb.example.org {\n}\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(java.util.Set.of(81, 8080, 8443), CaddyfileRenderer.manualPorts(existing));
+        EdgeCaddyState.markUnbindable(java.util.Set.of("1883/tcp"), "port is already allocated");
+        try {
+            Map<String, String> excluded = new HashMap<>();
+            var out = L4Ports.listeners(C, List.of(), List.of(tcp("web", 8080, "192.168.1.5:80", "none", null),
+                    tcp("mqtt", 1883, "192.168.1.6:1883", "none", null),
+                    tcp("ok", 5432, "192.168.1.7:5432", "none", null)), nodes, excluded, L4Ports.blocked(existing));
+            assertEquals(List.of("route:ok"), out.stream().map(L4Ports.Listener::owner).toList());
+            assertTrue(excluded.get("route:web").contains("ručni dio"), excluded.toString());
+            assertTrue(excluded.get("route:mqtt").contains("nije mogao objaviti"), excluded.toString());
+            // renderer: blokirani port nije u layer4 bloku
+            String rendered = new String(CaddyfileRenderer.render(C, List.of(),
+                    List.of(tcp("mqtt", 1883, "192.168.1.6:1883", "none", null)), nodes, existing),
+                    StandardCharsets.UTF_8);
+            assertFalse(rendered.contains("tcp/:1883"), rendered);
+        } finally {
+            EdgeCaddyState.reset();
+        }
+    }
+
+    @Test
+    void certificateOnlyFromOwnersThatGetAnHttpSite() {
+        var unrouted = new ServiceSpec("web", "edge", Map.of(), "ldap.example.org", null, null, null, List.of());
+        assertNotNull(L4Ports.certificateProblem("ldap.example.org", C, List.of(unrouted), List.of()));
+        var broken = new ExternalRoute("bad", "ldap.example.org", "nije-url", false, ExternalRoute.Via.DIRECT, null,
+                null, null, false);
+        assertNotNull(L4Ports.certificateProblem("ldap.example.org", C, List.of(), List.of(broken)));
     }
 
     @Test

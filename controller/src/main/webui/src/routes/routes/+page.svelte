@@ -91,7 +91,8 @@
 	const l4Routes = $derived((ov?.routes ?? []).filter((r) => r.kind === 'tcp' || r.kind === 'udp'));
 	/** L4 slušatelji servisa (app.yml l4), samo za pregled; uređuju se u Postavkama servisa */
 	const serviceL4 = $derived((ov?.l4 ?? []).filter((l) => !l.owner.startsWith('route:')));
-	const imageOutdated = $derived(ov?.caddyImage != null && !ov.caddyImage.upToDate);
+	/** samo kad je image na edgeu poznat i stariji (nepročitan edge nije razlog za nadogradnju) */
+	const imageOutdated = $derived(ov?.caddyImage?.current != null && !ov.caddyImage.upToDate);
 	const l4Port = $derived(l4Form ? Number(String(l4Form.listen).trim() || NaN) : NaN);
 	const l4Err = $derived(
 		l4Form ? l4Error({ port: l4Port, protocol: l4Form.protocol, tls: l4Form.tls, sni: l4Form.sni }) : null

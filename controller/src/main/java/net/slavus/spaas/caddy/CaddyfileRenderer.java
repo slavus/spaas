@@ -58,7 +58,8 @@ public final class CaddyfileRenderer {
         // spori klijent ne drži vezu otvorenom slanjem zaglavlja (tijela servisa nisu ograničena: uploadi)
         sb.append("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n");
         List<L4Ports.Listener> listeners = L4Ports.listeners(c,
-                services.stream().filter(ServiceSpec::isRouted).toList(), routes, nodes, new java.util.HashMap<>());
+                services.stream().filter(ServiceSpec::isRouted).toList(), routes, nodes, new java.util.HashMap<>(),
+                L4Ports.blocked(existing));
         sb.append(layer4(listeners));
         sb.append("}\n\n");
         sb.append("*.").append(c.baseDomain()).append(" {\n");
@@ -268,6 +269,38 @@ public final class CaddyfileRenderer {
                 if (m.matches()) {
                     String p = m.group(2) + ":" + m.group(2) + "/" + m.group(1);
                     if (!out.contains(p)) out.add(p);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Port na kraju adrese stranice: {@code :8080}, {@code a.hr:8443}, {@code http://a.hr:81}, {@code [::1]:9000}. */
+    private static final java.util.regex.Pattern ADDRESS_PORT =
+            java.util.regex.Pattern.compile("^(?:[a-z]+://)?(?:\\[[0-9a-fA-F:.]*\\]|[^\\s:/]*):([0-9]{1,5})(?:/.*)?$");
+
+    /**
+     * TCP portovi stranica u ručnom dijelu Caddyfilea ({@code existing} iza oznake): retci bez uvlake koji otvaraju
+     * blok ({@code <adrese> {}), adrese odvojene zarezom ili razmakom; snippeti ({@code (ime)}) i komentari se
+     * preskaču. L4 slušatelj na takvom portu bi se sudario s HTTP poslužiteljem Caddyja.
+     */
+    public static java.util.Set<Integer> manualPorts(byte[] existing) {
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
+        if (existing == null) return out;
+        String manual = new String(manualPart(existing), StandardCharsets.UTF_8);
+        for (String raw : manual.split("\n")) {
+            String line = raw.endsWith("\r") ? raw.substring(0, raw.length() - 1) : raw;
+            if (line.isEmpty() || Character.isWhitespace(line.charAt(0)) || line.startsWith("#")
+                    || line.startsWith("(") || line.startsWith("{") || !line.strip().endsWith("{")) {
+                continue;
+            }
+            String addresses = line.strip();
+            addresses = addresses.substring(0, addresses.length() - 1);
+            for (String a : addresses.split("[,\\s]+")) {
+                java.util.regex.Matcher m = ADDRESS_PORT.matcher(a.strip());
+                if (m.matches()) {
+                    int p = Integer.parseInt(m.group(1));
+                    if (p >= 1 && p <= 65535) out.add(p);
                 }
             }
         }

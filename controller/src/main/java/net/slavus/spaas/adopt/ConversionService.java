@@ -118,8 +118,10 @@ public class ConversionService {
             BackupInstaller backupInstaller, NodeOps nodeOps, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
         this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(), 12,
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
                 Duration.ofSeconds(5), backupInstaller, nodeOps);
+        this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
+                + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }
 
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
@@ -804,11 +806,13 @@ public class ConversionService {
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.appYml(svc), appYml);
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            boolean fw = firewallPlan(writes, r.caddyfile());
             Set<String> deletes = new HashSet<>();
             for (String path : List.of(RepoPaths.composeYml(svc), RepoPaths.envAge(svc))) {
                 if (git.read(path).isPresent()) deletes.add(path);
             }
             CommitPush.run(git, git.head(), writes, deletes, svc + ": usklađivanje vraćeno", user);
+            if (fw) applyState.setEdgeFirewallPending(true);
         }
 
         void applyCaddy(JobStep s, Rendered r) {
@@ -1244,7 +1248,10 @@ public class ConversionService {
                     writes.put(RepoPaths.composeYml(svc), managedCompose);
                     writes.put(RepoPaths.caddyfile(), r.caddyfile());
                     writes.putAll(backupSecrets.passwordWrites(svc));
-                    return CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
+                    boolean fw = firewallPlan(writes, r.caddyfile());
+                    String done = CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
+                    if (fw) applyState.setEdgeFirewallPending(true);
+                    return done;
                 });
                 s.ok(commit);
                 if (p.inPlace()) {
@@ -1278,6 +1285,21 @@ public class ConversionService {
      */
     private Rendered render(ClusterState state, ServiceSpec spec, byte[] compose) {
         return render(state, spec, compose, null);
+    }
+
+    /** Javni ključ kontrolera za skriptu edgea (vatrozid L4 portova). */
+    private java.util.function.Supplier<String> controlKey = () -> "ssh-ed25519 "
+            + "AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0 "
+            + net.slavus.spaas.provision.ClusterKeys.CONTROL;
+
+    /**
+     * Vatrozid edgea u istom commitu: ručni dio Caddyfilea se mijenja (stara stranica preuzetog servisa nestaje), pa se
+     * skup L4 slušatelja može promijeniti ({@code l4Allow}). True kad vatrozid čeka primjenu (watcher, nakon Caddyja).
+     */
+    private boolean firewallPlan(Map<String, byte[]> writes, byte[] caddyfile) {
+        return net.slavus.spaas.caddy.EdgeFirewall.plan(git, ClusterState.load(git),
+                git.read(RepoPaths.caddyfile()).orElse(null), caddyfile,
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes).changed();
     }
 
     /** Kao {@link #render(ClusterState, ServiceSpec, byte[])}, s ručnim dijelom iz gita promijenjenim kroz {@code manual}. */

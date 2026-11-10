@@ -311,6 +311,20 @@ class BootstrapRendererTest {
     }
 
     @Test
+    void nodeL4AllowIsAllowedLikeFirewallAllow() {
+        NodeConfig n = adopted(List.of("8080/tcp"));
+        NodeConfig withL4 = new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(),
+                n.labels(), n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), n.os(), n.origin(),
+                n.firewallAllow(), n.hw(), n.dockerVersion(), n.provisioning(), n.provisioningStep(),
+                n.firewallPolicy(), n.updates(), n.backupSshKey(), n.schedulable(), n.scriptStale(),
+                List.of("636/tcp", "5353/udp"));
+        String nft = b64var(BootstrapRenderer.render(all(), Family.DEBIAN, withL4, cluster(List.of()), KEYS),
+                "NFT_B64");
+        assertTrue(nft.contains("ct original proto-dst { 22, 80, 443, 636, 8080 } return"), nft);
+        assertTrue(nft.contains("ct original proto-dst { 443, 5353, 51820 } return"), nft);
+    }
+
+    @Test
     void nodeFirewallAllowMergedIntoAllowedPorts() {
         for (Family f : Family.values()) {
             String s = BootstrapRenderer.render(all(), f, adopted(List.of("8080/tcp", "5353/udp", "443/tcp")),

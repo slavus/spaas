@@ -330,6 +330,8 @@ public final class BootstrapRenderer {
             }
             // portovi postojećih servisa preuzetog servera (revizija vatrozida, Task 7), i rasponi
             for (String a : list(n.firewallAllow())) allow("firewallAllow noda " + node, a, true);
+            // L4 portovi koje drži kontroler (L4 rute kroz Caddy na edgeu)
+            for (String a : list(n.l4Allow())) allow("l4Allow noda " + node, a, false);
             add(tcp, sshPort, sshPort);
             add(udp, WG_PORT, WG_PORT);
         }

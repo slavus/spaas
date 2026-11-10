@@ -351,6 +351,17 @@ describe('stranica Rute', () => {
 		expect(await screen.findByText(/W1/)).toBeInTheDocument();
 	});
 
+	it('nepročitan image Caddyja (edge nedostupan) ne nudi nadogradnju', async () => {
+		stub((method, url) =>
+			method === 'GET' && url === '/api/routes'
+				? json({ ...overview, l4: [], caddyImage: { current: null, wanted: 'spaas/caddy:0.5.0', upToDate: false } })
+				: undefined
+		);
+		render(Page);
+		await screen.findByText('vps.test.local');
+		expect(screen.queryByTestId('caddy-outdated')).toBeNull();
+	});
+
 	it('stari Caddy bez L4 modula: nadogradnja uz potvrdu pokreće posao', async () => {
 		const calls = stub((method, url) => {
 			if (method === 'GET' && url === '/api/routes') {

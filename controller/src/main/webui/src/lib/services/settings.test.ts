@@ -258,6 +258,12 @@ describe('L4 rute u Postavkama', () => {
 		expect(l4RowError(initial.l4[0])).toBeNull();
 	});
 
+	it('na ne-edge nodeu napominje gubitak komentara u composeu', async () => {
+		stub((method, url) => (url === '/api/nodes' ? json([node({ cores: 4, memMb: 8192, diskGb: 40 })]) : undefined));
+		render(ServiceSettings, { service: 'app', detail: withL4, containers, baseDomain: 'test.local', onsaved: () => {} });
+		expect(await screen.findByTestId('l4-komentari')).toBeInTheDocument();
+	});
+
 	it('spremanje koje mijenja L4 portove traži potvrdu rekreacije Caddyja', async () => {
 		const calls = stub((method, url) => {
 			if (url === '/api/nodes') return json([node({ cores: 4, memMb: 8192, diskGb: 40 })]);

@@ -412,6 +412,8 @@ class ServiceSettingsTest {
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
                 "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8));
+        edge.seed("/services/caddy/conf/Caddyfile", "{\n}\n".getBytes(StandardCharsets.UTF_8));
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
     }
 
     private static ServiceSettings.Request l4Request(String head, ServiceSpec.L4... l4) {
@@ -456,6 +458,43 @@ class ServiceSettingsTest {
         assertEquals(List.of(), after.ports("db"));
         assertEquals(List.of("10.10.0.2:18000:5678"), after.ports("n8n"));
         assertFalse(remoteText("caddy/Caddyfile").contains("layer4"), remoteText("caddy/Caddyfile"));
+    }
+
+    @Test
+    void l4PortChangeWhileEdgeBusyLeavesCaddyPendingInsteadOfWaiting() throws Exception {
+        currentCaddy();
+        create("n8n", "n2", "n8n.test.local", COMPOSE);
+        var ops = new net.slavus.spaas.node.NodeOps();
+        var f = new java.util.concurrent.FutureTask<>(() -> ops.tryClaim("edge", "nadogradnja Caddyja"));
+        Thread.ofPlatform().start(f);
+        assertTrue(f.get());
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        ChangeService withOps = new ChangeService(store, node -> node.equals("n2") ? n2 : edge, new Audit() {
+                    @Override
+                    public void record(String user, String action, String object) {}
+                },
+                crypto, age::identity, deployer, new CaddyApplier(ops), applyState);
+
+        ChangeResult r = new ServiceSettings(store, withOps).save("n8n", l4Request(store.head(),
+                l4(5433, "tcp", "db", 5432)), "ana");
+
+        assertFalse(r.applied());
+        assertTrue(r.applyError().startsWith(CaddyApplier.BUSY), r.applyError());
+        assertTrue(applyState.caddyPending(), "watcher ponavlja primjenu Caddyja");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains(" up -d")), edge.commands().toString());
+    }
+
+    @Test
+    void l4PortUsedOnEdgeRejectedForService() {
+        currentCaddy();
+        edge.when(c -> c.equals(net.slavus.spaas.adopt.FirewallAudit.LISTENERS), () -> new ExecResult(0,
+                "tcp LISTEN 0 4096 0.0.0.0:5433 0.0.0.0:* users:((\"postgres\",pid=10,fd=3))\n", ""));
+        create("n8n", "n2", "n8n.test.local", COMPOSE);
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> settings().save("n8n", l4Request(head, l4(5433, "tcp", "db", 5432)), "ana"));
+        assertTrue(e.violations().stream().anyMatch(v -> v.code().equals("L4_PORT_IN_USE")), e.getMessage());
+        assertEquals(head, store.head());
     }
 
     @Test

@@ -101,9 +101,9 @@ public class RouteResource {
                 new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>());
         List<ExternalRoute> renderable = ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners,
                 excluded);
-        ChangeChecks.l4Excluded(state, routable, renderable).forEach((k, v) -> excluded.merge(k, v,
+        ChangeChecks.l4Excluded(state, routable, renderable, s.caddyfile()).forEach((k, v) -> excluded.merge(k, v,
                 (a, b) -> a + "; " + b));
-        List<L4View> l4 = ChangeChecks.l4Listeners(state, routable, renderable).stream()
+        List<L4View> l4 = ChangeChecks.l4Listeners(state, routable, renderable, s.caddyfile()).stream()
                 .map(l -> new L4View(l.key(), l.owner(), l.tls(), l.sni())).toList();
         List<RouteView> rv = state.routes().values().stream()
                 .map(r -> view(state, r, excluded.get(ChangeChecks.ROUTE_OWNER + r.name()))).toList();

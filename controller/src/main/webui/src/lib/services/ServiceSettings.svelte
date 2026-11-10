@@ -300,6 +300,9 @@
 					</div>
 				{/each}
 				<div><Btn onclick={addL4}>{t('servisPostavke.l4Dodaj')}</Btn></div>
+				{#if node && !node.edge && (draft.l4.length > 0 || initial.l4.length > 0)}
+					<div class="note small" data-testid="l4-komentari">{t('servisPostavke.l4Komentari')}</div>
+				{/if}
 				<div class="note info small">{t('l4.prekidUpozorenje')}</div>
 			</div>
 		</div>
