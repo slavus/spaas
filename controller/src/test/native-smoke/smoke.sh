@@ -112,7 +112,6 @@ jq -n --arg compose "$COMPOSE" --arg head "$HEAD" '{
     env: [{key: "WHOAMI_NAME", value: "native-smoke", secret: false}],
     message: "whoami: native smoke",
     apply: true,
-    create: true,
     expectedHead: $head}' > "$WORK/save.json"
 code=$(curl -s -o "$WORK/save-response.json" -w '%{http_code}' -b "$COOKIES" -X PUT \
     -H 'Content-Type: application/json' --data @"$WORK/save.json" "$API/api/services/whoami")

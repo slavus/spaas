@@ -6,7 +6,8 @@ import net.slavus.spaas.secrets.EnvEntry;
 
 /**
  * {@code env[].value == null} zadržava staru vrijednost (tajne); {@code env == null} zadržava cijeli stari .env.
- * {@code create == true} (čarobnjak novog servisa) odbija spremanje ako servis već postoji. {@code env[].secret} je
+ * {@code create == true} se odbija s 422 {@code USE_POST_SERVICES}: novi servis se stvara kroz
+ * {@code POST /api/services}. {@code env[].secret} je
  * ručna oznaka tajne, {@code env[].comment} komentari prije varijable, {@code envFooter} komentari na kraju; maskirani
  * komentari ({@code #KLJUČ=••••}) vraćaju se u izvorni oblik.
  */

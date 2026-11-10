@@ -559,21 +559,35 @@ class ServiceResourceTest {
         assertEquals(current, head());
     }
 
+    /** Stvaranje ide samo kroz POST /api/services (čarobnjak); PUT s create:true se odbija i ništa ne commita. */
     @Test
-    void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
-        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app", "dup.test.local", head()),
+    void putWithCreateIs422PointingToPost() throws Exception {
+        String before = head();
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app", "dup.test.local", before),
                 Map.class));
         req.put("create", true);
         api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+                .then().statusCode(422)
+                .body("violations[0].code", equalTo("USE_POST_SERVICES"))
+                .body("violations[0].message", containsString("POST /api/services"));
+        assertEquals(before, head());
+    }
+
+    @Test
+    void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app2", "dup2.test.local", head()),
+                Map.class));
+        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app2")
                 .then().statusCode(200);
         String after = head();
 
-        req.put("expectedHead", after);
-        req.put("compose", COMPOSE.replace("n8nio/n8n:1.0", "n8nio/n8n:2.0"));
-        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+        Map<String, Object> create = new java.util.HashMap<>(Map.of("name", "dup-app2", "node", "edge",
+                "compose", COMPOSE.replace("n8nio/n8n:1.0", "n8nio/n8n:2.0"), "domain", "dup3.test.local",
+                "expose", Map.of("container", "web", "port", 5678), "message", "dup", "apply", false,
+                "expectedHead", after));
+        api().contentType(ContentType.JSON).body(writeJson(create)).post("/api/services")
                 .then().statusCode(422)
-                .body("violations.code", hasItem("SERVICE_EXISTS"))
-                .body("violations[0].message", containsString("Servis već postoji"));
+                .body("violations.code", hasItem("SERVICE_EXISTS"));
         assertEquals(after, head());
     }
 

@@ -42,6 +42,8 @@ import net.slavus.spaas.change.InitialCredentials;
 import net.slavus.spaas.change.ServiceCreation;
 import net.slavus.spaas.change.ServiceRemoval;
 import net.slavus.spaas.change.ServiceSettings;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.drift.Drift;
@@ -261,9 +263,14 @@ public class ServiceResource {
         if (req == null || req.spec() == null || req.compose() == null) {
             throw new IllegalArgumentException("Nedostaje spec ili compose");
         }
+        if (req.create()) {
+            // jedan put stvaranja: čarobnjak (lozinke, posao nakon instalacije, provjere predloška)
+            throw new ValidationException(List.of(new Violation("USE_POST_SERVICES", null, "Novi servis se stvara"
+                    + " kroz POST /api/services; PUT /api/services/{ime} s create:true nije podržan.")));
+        }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
-                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, req.create(), false,
+                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, false, false,
                 req.envFooter()));
         if (req.apply()) {
             applyStatus.record(name, r.applied());
