@@ -46,12 +46,21 @@ export function fromTagOfJob(title: string): string | null {
 	return /\([^():]+: (\S+) na \S+\)$/.exec(title)?.[1] ?? null;
 }
 
-/** Početci poruka pažnje koje `DELETE …/upgrade/attention` uklanja (UpgradeRuns, nedovršen Postgres major u KeptDirs). */
-const UPGRADE_ATTENTION = ['Nadogradnja ', 'Nova glavna verzija Postgresa nije dovršena'];
+/** Početak poruka pažnje koje `DELETE …/upgrade/attention` uklanja (UpgradeRuns). */
+const UPGRADE_ATTENTION = 'Nadogradnja ';
+/** Početak pažnje nedovršene nove glavne verzije Postgresa ili povratka (KeptDirs, servis ostaje zauzet). */
+const PG_MAJOR_ATTENTION = 'Nova glavna verzija Postgresa ili povratak nije dovršen';
 
 /**
- * Pažnja nadogradnje iz `ServiceSummary.attention` (prekinuta ili neuspjela nadogradnja, nedovršena nova glavna
- * verzija Postgresa). Gumb „Pregledano“ je briše na kontroleru.
+ * Pažnja nadogradnje iz `ServiceSummary.attention` (prekinuta ili neuspjela nadogradnja). Gumb „Pregledano“ je
+ * briše na kontroleru.
  */
 export const upgradeAttention = (attention: string[] | undefined): string[] =>
-	(attention ?? []).filter((a) => UPGRADE_ATTENTION.some((p) => a.startsWith(p)));
+	(attention ?? []).filter((a) => a.startsWith(UPGRADE_ATTENTION));
+
+/**
+ * Pažnja nedovršene nove glavne verzije Postgresa (stari ili trenutni podaci su u `_old/`). Pušta je samo zasebna
+ * potvrda (`DELETE …/upgrade/pg-major`), kad kontroler na nodeu provjeri da je upisani direktorij na mjestu.
+ */
+export const pgMajorAttention = (attention: string[] | undefined): string[] =>
+	(attention ?? []).filter((a) => a.startsWith(PG_MAJOR_ATTENTION));

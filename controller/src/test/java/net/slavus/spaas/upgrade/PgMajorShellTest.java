@@ -146,14 +146,29 @@ class PgMajorShellTest {
     @Test
     void moveRefusesOtherInodeOrExistingTarget() throws Exception {
         Files.createDirectories(old.getParent());
+        // provjere prije preimenovanja: izlaz „sigurno ništa nije premješteno“
         Result r = sh(PostgresMajorUpgrade.move(c, null, "1:2"));
-        assertEquals(PostgresMajorUpgrade.INODE_MISMATCH_EXIT, r.exit(), r.err());
+        assertEquals(PostgresMajorUpgrade.NOT_MOVED_EXIT, r.exit(), r.err());
         assertTrue(Files.exists(data.resolve("PG_VERSION")));
         assertFalse(Files.exists(old));
 
         Files.createDirectories(old);
-        assertEquals(4, sh(PostgresMajorUpgrade.move(c, null, inode(data))).exit());
+        assertEquals(PostgresMajorUpgrade.NOT_MOVED_EXIT, sh(PostgresMajorUpgrade.move(c, null, inode(data))).exit());
         assertTrue(Files.exists(data.resolve("PG_VERSION")));
+    }
+
+    @Test
+    void preflightRefusesCrossMountFromMountinfo() throws Exception {
+        Files.createDirectories(tmp.resolve("backups/app"));
+        // _data/pg je zaseban bind mount istog uređaja: df bi ga u BusyBoxu prijavio kao isti mount
+        Path info = tmp.resolve("mountinfo");
+        Files.writeString(info, "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"
+                + "7 1 8:1 /pg " + data.toRealPath() + " rw - ext4 /dev/sda1 rw\n");
+
+        Result r = sh("SPAAS_MOUNTINFO=" + info + "; export SPAAS_MOUNTINFO; " + preflight());
+
+        assertEquals(DataDirShell.CROSS_MOUNT_EXIT, r.exit(), r.out() + r.err());
+        assertFalse(Files.exists(old));
     }
 
     // ---- povratak ----
@@ -274,6 +289,23 @@ class PgMajorShellTest {
         assertFalse(Files.exists(old));
         assertTrue(Files.exists(data.resolve("PG_VERSION")));
         assertTrue(Files.exists(target.resolve("keep")));
+    }
+
+    @Test
+    void removeScriptFailsClosedAndHonoursCompose() throws Exception {
+        Files.createDirectories(old);
+        // compose.yml servisa montira stari direktorij
+        Files.writeString(base.resolve("app/compose.yml"), "services:\n  db:\n    volumes: [\"./_old/pg.15-" + TS
+                + ":/var/lib/postgresql/data\"]\n");
+        assertEquals(KeptDirs.IN_USE_EXIT, sh(remove(old)).exit());
+        assertTrue(Files.exists(old));
+        Files.writeString(base.resolve("app/compose.yml"), "services: {}\n");
+
+        // docker ne radi: ništa se ne briše
+        Files.writeString(bin.resolve("docker"), "#!/bin/sh\nexit 1\n");
+        Result r = sh(remove(old));
+        assertEquals(1, r.exit(), r.err());
+        assertTrue(Files.exists(old));
     }
 
     @Test

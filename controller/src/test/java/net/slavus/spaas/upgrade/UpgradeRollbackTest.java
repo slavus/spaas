@@ -304,7 +304,7 @@ class UpgradeRollbackTest {
         assertTrue(job.snapshot().log().contains("Snimka nema očekivani Postgres") || job.snapshot().steps().stream()
                 .anyMatch(st -> String.valueOf(st.detail()).contains("Snimka nema očekivani Postgres")),
                 job.snapshot().toString());
-        assertTrue(node.commands().stream().noneMatch(c -> c.contains("rn ")), node.commands().toString());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("rn() {")), node.commands().toString());
         assertTrue(node.writes().isEmpty());
     }
 
@@ -400,7 +400,7 @@ class UpgradeRollbackTest {
         Job job = await(service().start(id, "app", "ana"));
 
         assertEquals(Job.FAILED, job.status());
-        assertTrue(node.commands().stream().noneMatch(c -> c.equals(STOP) || c.contains("rn ")),
+        assertTrue(node.commands().stream().noneMatch(c -> c.equals(STOP) || c.contains("rn() {")),
                 node.commands().toString());
         verify(backups, never()).runSafety(any(), any(), anyString(), anyString());
     }

@@ -39,6 +39,13 @@ public class ErrorMapper {
                 "node", e.node(), "holder", e.holder()));
     }
 
+    /** Nedovršena nova glavna verzija Postgresa nije riješena na nodeu: 409 {@code {code, error, paths}}. */
+    @ServerExceptionMapper
+    public Response pgMajorUnresolved(net.slavus.spaas.upgrade.PgMajorUnresolvedException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code",
+                net.slavus.spaas.upgrade.PgMajorUnresolvedException.CODE, "error", e.getMessage(), "paths", e.paths()));
+    }
+
     /** Katalog predložaka: osvježavanje u tijeku ili promijenjen od pregleda; 409 {@code {code, error}}. */
     @ServerExceptionMapper
     public Response catalogConflict(CatalogConflictException e) {

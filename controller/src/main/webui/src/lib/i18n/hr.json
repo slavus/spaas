@@ -1680,7 +1680,11 @@
 		"log": "log posla",
 		"bezKontejnera": "Servis nema kontejnera s imageom koji se može nadograditi.",
 		"pazanjaNaslov": "Upozorenje nadogradnje",
-		"pregledano": "Pregledano, makni upozorenje"
+		"pregledano": "Pregledano, makni upozorenje",
+		"pgNaslov": "Podaci baze nisu na mjestu",
+		"pgPusti": "Podaci su na mjestu, pusti servis…",
+		"pgPustiPotvrda": "{stanje} Servis {servis} se pušta tek kad kontroler na nodeu provjeri da je upisani direktorij u _data ili da ga u _old više nema; inače ostaje zauzet. Stari direktorij se ne briše automatski. Nastaviti?",
+		"pgPustiDa": "Provjeri i pusti servis"
 	},
 	"registryji": {
 		"naslov": "Registryji imageova",

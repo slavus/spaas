@@ -73,9 +73,7 @@ public class PostgresMajorUpgrade {
     static final int SCRAM_MAJOR = 14;
     /** Najstarija nova verzija: psql 12+ zna {@code VERBOSITY=sqlstate}. */
     public static final int MIN_TARGET_MAJOR = 12;
-    /** Dopuštene greške restorea: superkorisnik i {@code $POSTGRES_DB} već postoje (stvara ih inicijalizacija). */
-    static final Map<String, Integer> ALLOWED_SQLSTATES = Map.of("42710", 1, "42P04", 1);
-    static final int INODE_MISMATCH_EXIT = 6;
+    static final int INODE_MISMATCH_EXIT = DataDirShell.INODE_MISMATCH_EXIT;
     static final Duration SHORT = Duration.ofMinutes(2);
     static final Duration STOP = Duration.ofMinutes(10);
     static final Duration MOVE = Duration.ofMinutes(5);
@@ -89,15 +87,9 @@ public class PostgresMajorUpgrade {
     private static final Pattern OWNER = Pattern.compile("^\\d+(:\\d+)?$");
     private static final Pattern INODE = Pattern.compile("^\\d+:\\d+$");
     private static final Pattern SQLSTATE_COUNT = Pattern.compile("^\\s*(\\d+)\\s+([0-9A-Z]{5})$");
-    /**
-     * Shell funkcija {@code rn <iz> <u>}: preimenovanje bez kopiranja (GNU {@code mv --no-copy}, perl ili python
-     * {@code rename(2)}); tek bez njih obični {@code mv}, čiji se mogući prelazak na kopiranje otkriva provjerom
-     * inodea nakon premještanja.
-     */
-    static final String RENAME_FN = "rn() { if mv --help 2>&1 | grep -q -e --no-copy; then mv --no-copy -T -- \"$1\""
-            + " \"$2\"; elif command -v perl >/dev/null 2>&1; then perl -e 'rename($ARGV[0], $ARGV[1]) or die"
-            + " \"rename: $!\\n\"' \"$1\" \"$2\"; elif command -v python3 >/dev/null 2>&1; then python3 -c 'import os,"
-            + " sys; os.rename(sys.argv[1], sys.argv[2])' \"$1\" \"$2\"; else mv -- \"$1\" \"$2\"; fi; }; ";
+    /** Premještanje nije ni počelo (provjere prije preimenovanja ili neuspjeli {@code rename(2)}): sigurno ništa. */
+    static final int NOT_MOVED_EXIT = DataDirShell.NOT_MOVED_EXIT;
+    static final int RENAME_FAILED_EXIT = DataDirShell.RENAME_FAILED_EXIT;
 
     /**
      * Jedan posao: {@code ex} je otvorena veza s nodeom, {@code dataDir} ime direktorija u {@code _data},
@@ -196,6 +188,11 @@ public class PostgresMajorUpgrade {
             org.jboss.logging.Logger.getLogger(PostgresMajorUpgrade.class)
                     .warnf("Provjera nedovršene nadogradnje %s nije uspjela: %s", svc, e.getMessage());
         }
+    }
+
+    /** Posao pušta servis: s nedovršenim upisima ga predaje čuvaru ({@link KeptDirs#handOver}). Ne baca. */
+    public void handOver(String svc) {
+        kept.handOver(svc);
     }
 
     // ---- provjere bez noda ----
@@ -352,9 +349,11 @@ public class PostgresMajorUpgrade {
         JobStep s = job.step("Provjera direktorija podataka, mjesta na disku i lozinki");
         long dbBytes;
         ClusterInfo info;
+        String initDb;
         try {
             dbBytes = databaseBytes(c.ex(), cmd, k);
             info = clusterInfo(c.ex(), cmd, k);
+            initDb = postgresDb(c.ex(), cmd, k);
         } catch (IllegalStateException e) {
             throw fail(s, e.getMessage());
         }
@@ -426,13 +425,24 @@ public class PostgresMajorUpgrade {
         s.ok("");
         s = job.step("Stari direktorij podataka u _old/");
         try {
-            kept.keep(c.svc(), c.node(), c.oldDir(), KeptDirs.RUNNING, KeptDirs.NEVER, inode);
-            kept.keep(c.svc(), c.node(), c.dumpDir(), KeptDirs.RUNNING, KeptDirs.NEVER);
+            kept.keep(c.svc(), c.node(), c.oldDir(), KeptDirs.RUNNING, KeptDirs.NEVER, inode, KeptDirs.ROLE_OLD,
+                    List.of(inode));
+            kept.keep(c.svc(), c.node(), c.dumpDir(), KeptDirs.RUNNING, KeptDirs.NEVER, null, KeptDirs.ROLE_DUMP,
+                    null);
         } catch (RuntimeException e) {
             throw fail(s, "Upis starog direktorija nije uspio, podaci se ne premještaju: " + message(e));
         }
-        ExecResult mv = c.ex().exec(move(c, owner(c), inode), MOVE);
+        ExecResult mv = c.ex().exec(DataDirShell.bounded(MOVE, move(c, owner(c), inode)), MOVE.plusMinutes(1));
         if (!mv.ok()) {
+            if (mv.exitCode() == NOT_MOVED_EXIT || mv.exitCode() == RENAME_FAILED_EXIT) {
+                // sigurno ništa nije premješteno: povratak samo ponovno pokreće servis sa starim composeom
+                try {
+                    kept.forget(c.node(), c.oldDir());
+                } catch (RuntimeException e) {
+                    job.log("Upis " + c.oldDir() + " nije obrisan: " + message(e));
+                }
+                throw fail(s, "Podaci nisu premješteni: " + tail(mv));
+            }
             throw fail(s, (mv.exitCode() == INODE_MISMATCH_EXIT ? "Premještanje nije bilo preimenovanje (inode se"
                     + " promijenio); " : "Premještanje nije uspjelo: ") + tail(mv));
         }
@@ -465,7 +475,8 @@ public class PostgresMajorUpgrade {
         if (!restore.ok()) throw fail(s, "psql nije uspio (izlaz " + restore.exitCode() + "), vidi " + log);
         ExecResult errors = c.ex().exec(errorSummary(log), SHORT);
         if (!errors.ok()) throw fail(s, "Greške restorea nisu pročitane: " + tail(errors));
-        String unexpected = unexpectedErrors(errors.stdout());
+        String unexpected = unexpectedErrors(errors.stdout(), !"postgres".equals(initDb) && before.containsKey(initDb)
+                ? 1 : 0);
         if (unexpected != null) {
             job.log("Restore: " + unexpected);
             throw fail(s, "Restore je javio neočekivane greške (" + unexpected + "; tekst u " + log + ")");
@@ -504,8 +515,14 @@ public class PostgresMajorUpgrade {
                 + " echo \"total $(grep -c -i -E '(error|fatal|panic)' " + l + ")\"";
     }
 
-    /** Null kad su greške samo dopuštene ({@link #ALLOWED_SQLSTATES}), inače kratak opis (samo kodovi i brojevi). */
-    static String unexpectedErrors(String summary) {
+    /**
+     * Null kad su greške točno očekivane: jedna 42710 (superkorisnik iz dumpa već postoji) i {@code expected42P04}
+     * puta 42P04 (1 kad {@code $POSTGRES_DB} nije {@code postgres} i postojao je u starom klasteru, inače 0); inače
+     * kratak opis (samo kodovi i brojevi). Nedostaje li očekivana greška, restore možda nije ni izveden.
+     */
+    static String unexpectedErrors(String summary, int expected42P04) {
+        Map<String, Integer> expected = Map.of("42710", 1, "42P04", expected42P04);
+        Map<String, Integer> seen = new LinkedHashMap<>();
         int coded = 0;
         int total = -1;
         List<String> bad = new ArrayList<>();
@@ -519,11 +536,27 @@ public class PostgresMajorUpgrade {
             if (!m.matches()) continue;
             int n = Integer.parseInt(m.group(1));
             coded += n;
-            if (n > ALLOWED_SQLSTATES.getOrDefault(m.group(2), 0)) bad.add("SQLSTATE " + m.group(2) + ": " + n);
+            seen.merge(m.group(2), n, Integer::sum);
         }
         if (total < 0) return "sažetak grešaka nije pročitan";
+        seen.forEach((code, n) -> {
+            if (n > expected.getOrDefault(code, 0)) bad.add("SQLSTATE " + code + ": " + n);
+        });
+        expected.forEach((code, n) -> {
+            if (seen.getOrDefault(code, 0) < n) bad.add("očekivani SQLSTATE " + code + " nedostaje");
+        });
         if (total > coded) bad.add((total - coded) + " redaka s greškom bez SQLSTATE koda");
         return bad.isEmpty() ? null : String.join(", ", bad);
+    }
+
+    /** {@code $POSTGRES_DB} kontejnera (zadano {@code $POSTGRES_USER}, pa {@code postgres}); ime nije tajna. */
+    static String postgresDb(NodeExecutor ex, String cmd, String container) {
+        ExecResult r = ex.exec(inContainer(cmd, container, "printf '%s' \"${POSTGRES_DB:-${POSTGRES_USER:-postgres}}\""),
+                SHORT);
+        if (!r.ok() || r.stdout().isBlank()) {
+            throw new IllegalStateException("POSTGRES_DB u " + container + " nije pročitan: " + tail(r));
+        }
+        return r.stdout().strip();
     }
 
     /**
@@ -572,18 +605,26 @@ public class PostgresMajorUpgrade {
                         problem = "upis starog direktorija nema inode; direktoriji se ne diraju";
                         break;
                     }
-                    ExecResult swap = ex.exec(swap(r, inode), MOVE);
+                    ExecResult swap = ex.exec(DataDirShell.bounded(MOVE, swap(r, inode)), MOVE.plusMinutes(1));
                     if (!swap.ok()) {
                         // stari direktorij ostaje gdje jest; nikad se ne spaja, ne prepisuje ni ne upisuje za brisanje
                         problem = "stari direktorij nije vraćen (" + tail(swap) + ")";
+                        // novi direktorij je možda već u -failed- (upisan bez roka, ne briše se)
+                        if (swap.stdout().contains("FAILED_KEPT")) keep(r, r.failedDir(), REASON, KeptDirs.NEVER);
                         break;
                     }
                     swapped = true;
                     failedKept = swap.stdout().contains("FAILED_KEPT");
                     try {
-                        kept.forget(c.node(), c.oldDir());
+                        if (swap.stdout().contains("SOURCE_LEFT")) {
+                            // izvorni je na mjestu, a na putanji starog je nešto drugo (npr. ostatak kopije)
+                            kept.hold(c.svc(), c.node(), c.oldDir(), "na putanji je direktorij s drugim inodeom"
+                                    + " (izvorni podaci su vraćeni u " + c.data() + ")");
+                        } else {
+                            kept.forget(c.node(), c.oldDir());
+                        }
                     } catch (RuntimeException e) {
-                        job.log("Upis " + c.oldDir() + " nije obrisan: " + message(e));
+                        job.log("Upis " + c.oldDir() + " nije ažuriran: " + message(e));
                     }
                 }
                 ex.write(r.base() + "/" + r.svc() + "/compose.yml", r.oldCompose(), "0644");
@@ -600,7 +641,7 @@ public class PostgresMajorUpgrade {
                 }
                 if (!d.ok()) job.log("Upozorenje: " + d.error() + " (ni prije nadogradnje nisu svi bili zdravi)");
                 if (failedKept) keep(r, r.failedDir(), REASON, today().plusDays(KEEP_DAYS));
-                if (recorded || !swapped) keep(r, r.dumpDir(), REASON, today().plusDays(KEEP_DAYS));
+                keep(r, r.dumpDir(), REASON, today().plusDays(KEEP_DAYS));
                 s.ok(recorded ? "servis radi na " + c.fromTag() + " sa starim podacima" + (failedKept ? "; novi"
                         + " direktorij je u " + r.failedDir() + " (čuva se " + KEEP_DAYS + " dana)" : "")
                         : "podaci nisu premješteni; servis radi sa starim composeom");
@@ -633,62 +674,33 @@ public class PostgresMajorUpgrade {
 
     // ---- skripte ----
 
-    /** {@code stat -c %d:%i} putanje (uređaj i inode). */
-    private static String inodeOf(String quoted) {
-        return "\"$(stat -c %d:%i -- " + quoted + ")\"";
-    }
-
-    /** Mount u kojem je putanja ({@code df -P}, šesti stupac; radi i s BusyBoxom). */
-    private static String mountOf(String quoted) {
-        return "\"$(df -P -- " + quoted + " | awk 'NR==2{print $6}')\"";
-    }
-
     /**
-     * Direktorij podataka postoji, nije simbolička veza (ni dio putanje), nije sam mount, na istom je mountu i uređaju
-     * kao {@code _old/} (preimenovanje, ne kopija), cilj u {@code _old/} ne postoji; stvara {@code _old/} i direktorij
-     * dumpa (0700). Ispisuje slobodno mjesto u {@code /backups} i u {@code _data} (KiB), 1 kad su na istom uređaju, i
-     * {@code dev:inode} direktorija podataka.
+     * {@link DataDirShell#dataChecks} (direktorij podataka, isti uređaj i mount kao {@code _old/}), cilj u
+     * {@code _old/} ne postoji; stvara direktorij dumpa (0700). Ispisuje slobodno mjesto u {@code /backups} i u
+     * {@code _data} (KiB), 1 kad su na istom uređaju, i {@code dev:inode} direktorija podataka.
      */
     static String preflight(Context c) {
         String d = quote(c.data());
-        String svcDir = quote(c.base() + "/" + c.svc());
-        String old = quote(c.oldParent());
         String b = quote(c.dumpDir());
-        return "if [ -L " + d + " ] || [ ! -d " + d + " ]; then echo 'ne postoji ili je simbolička veza' >&2; exit 5;"
-                + " fi; "
-                + "if [ -L " + old + " ] || [ -e " + quote(c.oldDir()) + " ]; then echo '_old je simbolička veza ili"
-                + " cilj već postoji' >&2; exit 4; fi; "
-                + "r=\"$(readlink -f -- " + svcDir + ")\"; if [ \"$(readlink -f -- " + d + ")\" != \"$r\"/_data/"
-                + quote(c.dataDir()) + " ]; then echo 'putanja prolazi kroz simboličku vezu' >&2; exit 5; fi; "
-                + "mkdir -p -- " + old + " && mkdir -p -m 700 -- " + b + " || exit 1; "
-                + "if [ -L " + old + " ] || [ ! -d " + old + " ]; then echo '_old nije direktorij' >&2; exit 4; fi; "
-                + "if [ \"$(stat -c %d -- " + d + ")\" != \"$(stat -c %d -- " + old + ")\" ] || [ " + mountOf(d)
-                + " != " + mountOf(old) + " ] || [ " + mountOf(d) + " = \"$(readlink -f -- " + d + ")\" ]; then echo"
-                + " '_data/" + c.dataDir() + " nije na istom mountu kao _old (ili je sam mount); preimenovanje bi"
-                + " kopiralo' >&2; exit 3; fi; "
+        String t = quote(c.oldDir());
+        return DataDirShell.dataChecks(c.base() + "/" + c.svc(), c.dataDir())
+                + "if [ -e " + t + " ] || [ -L " + t + " ]; then echo 'cilj u _old već postoji' >&2; exit 4; fi; "
+                + "mkdir -p -m 700 -- " + b + " || exit 1; "
                 + "fb=\"$(df -Pk -- " + b + " | awk 'NR==2{print $4}')\"; "
                 + "fd=\"$(df -Pk -- " + d + " | awk 'NR==2{print $4}')\"; "
                 + "if [ \"$(stat -c %d -- " + b + ")\" = \"$(stat -c %d -- " + d + ")\" ]; then same=1; else same=0;"
-                + " fi; echo \"$fb $fd $same \"" + inodeOf(d);
+                + " fi; echo \"$fb $fd $same \"" + DataDirShell.inodeOf(d);
     }
 
     /**
-     * Preimenovanje starog direktorija u {@code _old/} (bez kopiranja; {@code inode} se provjerava prije i poslije,
-     * inače izlaz {@value #INODE_MISMATCH_EXIT}) i novi prazni (0700) s vlasnikom.
+     * Preimenovanje starog direktorija u {@code _old/} (samo {@code rename(2)}; {@code inode} se provjerava prije i
+     * poslije) i novi prazni (0700) s vlasnikom. Izlaz {@value #NOT_MOVED_EXIT} (provjera prije preimenovanja) ili
+     * {@value #RENAME_FAILED_EXIT} (preimenovanje nije uspjelo, npr. nema alata ili drugi mount) znači da sigurno
+     * ništa nije premješteno; {@value #INODE_MISMATCH_EXIT} nakon preimenovanja da cilj nije izvorni direktorij.
      */
     static String move(Context c, String owner, String inode) {
-        String d = quote(c.data());
-        String t = quote(c.oldDir());
-        String chown = owner != null ? "chown " + owner + " -- " + d : "chown \"$(stat -c %u:%g -- " + t + ")\" -- " + d;
-        return RENAME_FN
-                + "if [ -L " + d + " ] || [ ! -d " + d + " ] || [ -e " + t + " ] || [ -L " + t + " ]; then echo"
-                + " 'direktorij podataka se promijenio' >&2; exit 4; fi; "
-                + "if [ " + inodeOf(d) + " != " + quote(inode) + " ]; then echo 'direktorij podataka nije onaj"
-                + " provjereni' >&2; exit " + INODE_MISMATCH_EXIT + "; fi; "
-                + "rn " + d + " " + t + " || exit 1; "
-                + "if [ -L " + t + " ] || [ " + inodeOf(t) + " != " + quote(inode) + " ]; then echo 'cilj nema isti"
-                + " inode (kopija umjesto preimenovanja)' >&2; exit " + INODE_MISMATCH_EXIT + "; fi; "
-                + "mkdir -m 700 -- " + d + " && " + chown;
+        return DataDirShell.putAside(c.data(), c.oldDir(), inode) + "; "
+                + DataDirShell.mkEmpty(c.data(), owner, c.oldDir());
     }
 
     /**
@@ -703,23 +715,7 @@ public class PostgresMajorUpgrade {
      * {@code _data/<dir>} mora biti izvorni inode; ispisuje {@code FAILED_KEPT} kad direktorij {@code -failed-} postoji.
      */
     static String swap(Context c, String inode) {
-        String d = quote(c.data());
-        String t = quote(c.oldDir());
-        String failed = quote(c.failedDir());
-        String exp = quote(inode);
-        return RENAME_FN
-                + "if [ -L " + d + " ] || [ -L " + t + " ] || [ -L " + failed + " ]; then echo 'simbolička veza' >&2;"
-                + " exit 5; fi; "
-                + "if [ -e " + d + " ] && [ " + inodeOf(d) + " = " + exp + " ]; then :; else "
-                + "if [ ! -d " + t + " ]; then echo 'stari direktorij nije u _old' >&2; exit 7; fi; "
-                + "if [ " + inodeOf(t) + " != " + exp + " ]; then echo 'u _old nije upisani direktorij (drugi inode)'"
-                + " >&2; exit " + INODE_MISMATCH_EXIT + "; fi; "
-                + "if [ -e " + d + " ]; then if [ -e " + failed + " ]; then echo 'cilj već postoji: " + c.failedDir()
-                + "' >&2; exit 4; fi; rn " + d + " " + failed + " || exit 1; fi; "
-                + "rn " + t + " " + d + " || exit 1; fi; "
-                + "if [ " + inodeOf(d) + " != " + exp + " ]; then echo 'vraćeni direktorij nema upisani inode' >&2;"
-                + " exit " + INODE_MISMATCH_EXIT + "; fi; "
-                + "if [ -e " + failed + " ]; then echo FAILED_KEPT; fi";
+        return DataDirShell.restoreAside(c.data(), c.oldDir(), inode, c.failedDir());
     }
 
     /** Baza → broj tablica, za svaku bazu koja nije predložak. */
@@ -814,23 +810,14 @@ public class PostgresMajorUpgrade {
     }
 
     private static void sleep(Duration d) {
-        if (d.isZero()) return;
-        try {
-            Thread.sleep(d);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        StepSupport.sleep(d);
     }
 
     private static String tail(ExecResult r) {
-        String out = r.stderr().isBlank() ? r.stdout().strip() : r.stderr().strip();
-        if (out.isEmpty()) return "izlaz " + r.exitCode();
-        String[] lines = out.split("\n");
-        String last = lines[lines.length - 1].strip();
-        return last.length() <= 300 ? last : last.substring(0, 300) + "…";
+        return StepSupport.tail(r);
     }
 
     private static String message(RuntimeException e) {
-        return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        return StepSupport.message(e);
     }
 }

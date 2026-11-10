@@ -3,6 +3,7 @@ package net.slavus.spaas.upgrade;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -35,11 +36,13 @@ class KeptDirsTest {
     final NodeOps nodeOps = new NodeOps();
     final net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
     KeptDirs kept;
+    volatile String verdict = "UNSAFE";
 
     @BeforeEach
     void setUp() throws Exception {
         UpgradeTestRepo repo = new UpgradeTestRepo(tmp, Map.of());
         node = new RecordingExecutor()
+                .when(c -> c.contains("echo GONE"), () -> new ExecResult(0, verdict + "\n", ""))
                 // simbolička veza na nodeu: skripta brisanja izlazi s 5 prije rm
                 .when(c -> c.contains("rm -rf") && c.contains(LINK), () -> new ExecResult(5, "", "simbolička veza"));
         kept = new KeptDirs(TestDb.create(tmp.resolve("t.db")), repo.store, n -> node, nodeOps, busy,
@@ -56,26 +59,78 @@ class KeptDirsTest {
         assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
         List<String> attention = kept.attention("web");
         assertEquals(1, attention.size());
-        assertTrue(attention.getFirst().contains(OLD) && attention.getFirst().contains(DUMP)
-                && attention.getFirst().contains("Ne pregazi drift"), attention.getFirst());
+        assertTrue(attention.getFirst().contains("stari podaci u /services/web/_data/pg ili " + OLD)
+                && attention.getFirst().contains("dump u " + DUMP) && attention.getFirst().contains("Ne pregazi drift"),
+                attention.getFirst());
         assertEquals(0, kept.purge());
         assertTrue(node.commands().isEmpty());
 
-        // posao koji radi ne pušta odbacivanje
+        // potvrda mora navesti ime servisa
+        assertThrows(net.slavus.spaas.change.ValidationException.class, () -> kept.releasePgMajor("web", "drugi"));
+
+        // posao koji radi ne pušta servis
         busy.release("web");
         busy.claim("web", "nadogradnja u tijeku");
-        kept.dismiss("web");
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> kept.releasePgMajor("web", "web"));
         assertEquals(KeptDirs.RUNNING, kept.find("edge", OLD).orElseThrow().reason());
         busy.release("web");
-
         assertTrue(kept.guard("web"));
-        kept.dismiss("web");
+
+        // na nodeu stari direktorij nije vraćen: 409, ništa se ne mijenja
+        PgMajorUnresolvedException e = assertThrows(PgMajorUnresolvedException.class,
+                () -> kept.releasePgMajor("web", "web"));
+        assertEquals(List.of(OLD), e.paths());
+        String check = node.commands().stream().filter(c -> c.contains("echo GONE")).findFirst().orElseThrow();
+        assertTrue(check.contains("/services/web/_data/pg") && check.contains("2049:77)"), check);
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
+        assertEquals(KeptDirs.RUNNING, kept.find("edge", OLD).orElseThrow().reason());
+        assertTrue(nodeOps.all().isEmpty());
+
+        // upisani direktorij je opet u _data: servis se pušta, upisi ostaju bez roka s informativnom pažnjom
+        verdict = "BACK";
+        kept.releasePgMajor("web", "web");
         assertTrue(busy.reason("web").isEmpty());
         assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", OLD).orElseThrow().reason());
+        assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", DUMP).orElseThrow().reason());
         assertEquals("2049:77", kept.find("edge", OLD).orElseThrow().inode());
-        assertTrue(kept.attention("web").isEmpty());
+        List<String> info = kept.attention("web");
+        assertEquals(2, info.size(), info.toString());
+        assertTrue(info.stream().allMatch(a -> a.contains("ne briše se automatski")), info.toString());
         assertFalse(kept.guard("web"));
         assertEquals(0, kept.purge());
+    }
+
+    @Test
+    void releasedWhenOldDirGoneAndRoleDecidesCheckAndText() {
+        String aside = "/services/web/_old/pg.16-rollback-20261110-120000";
+        kept.keep("web", "edge", aside, KeptDirs.RUNNING, KeptDirs.NEVER, "1:10", KeptDirs.ROLE_CURRENT,
+                List.of("1:10", "1:20"));
+        assertTrue(kept.guard("web"));
+        String text = kept.attention("web").getFirst();
+        assertTrue(text.contains("trenutni podaci u /services/web/_data/pg ili " + aside), text);
+
+        verdict = "GONE";
+        kept.releasePgMajor("web", "web");
+
+        String check = node.commands().stream().filter(c -> c.contains("echo GONE")).findFirst().orElseThrow();
+        assertTrue(check.contains("1:10|1:20)"), check);
+        assertTrue(kept.find("edge", aside).isEmpty());
+        assertTrue(busy.reason("web").isEmpty());
+    }
+
+    @Test
+    void handOverKeepsServiceBusyWithoutGap() {
+        busy.claim("web", "nadogradnja u tijeku");
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:77");
+
+        kept.handOver("web");
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
+
+        kept.forget("edge", OLD);
+        busy.release("web");
+        busy.claim("web", "nadogradnja u tijeku");
+        kept.handOver("web");
+        assertTrue(busy.reason("web").isEmpty());
     }
 
     @Test

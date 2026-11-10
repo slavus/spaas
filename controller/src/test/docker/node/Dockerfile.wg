@@ -6,7 +6,7 @@ FROM docker:27-dind
 
 # wg i wg-quick se sele u /usr/local/bin: AppArmor profili hosta (npr. openSUSE/Ubuntu `wg-quick`, `wg`) vežu se
 # po putanji /usr/bin/wg* i u privilegiranom kontejneru, a ne dopuštaju busyboxove alate (readlink -> /bin/busybox).
-RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl wireguard-tools bash iproute2 \
+RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl wireguard-tools bash iproute2 perl \
     && mv /usr/bin/wg /usr/bin/wg-quick /usr/local/bin/ \
     && ssh-keygen -A \
     && mkdir -p /root/.ssh \

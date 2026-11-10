@@ -18,6 +18,7 @@
 		fromTagOfJob,
 		majorOf,
 		newestTag,
+		pgMajorAttention,
 		registryStatus,
 		upgradeAttention
 	} from '../upgrade';
@@ -76,6 +77,11 @@
 
 	let dismissing = $state(false);
 	let dismissError = $state<string | null>(null);
+
+	let confirmRelease = $state(false);
+	let releasing = $state(false);
+	let releaseError = $state<string | null>(null);
+	const pgAttention = $derived(pgMajorAttention(attention));
 
 	const current = $derived(options?.containers.find((c) => c.container === container));
 	const upAttention = $derived(upgradeAttention(attention));
@@ -224,6 +230,20 @@
 		}
 	}
 
+	async function release() {
+		confirmRelease = false;
+		releasing = true;
+		releaseError = null;
+		try {
+			await api.releasePgMajor(service, service);
+			await onchanged();
+		} catch (e) {
+			releaseError = describe(e);
+		} finally {
+			releasing = false;
+		}
+	}
+
 	const rolledBackTag = $derived(job ? (startedFrom ?? fromTagOfJob(job.title)) : null);
 </script>
 
@@ -235,6 +255,27 @@
 		{#if dismissError}<div role="alert">{dismissError}</div>{/if}
 	</div>
 {/if}
+
+{#if pgAttention.length > 0}
+	<div class="note bad attn" role="alert">
+		<b>{t('nadogradnja.pgNaslov')}</b>
+		{#each pgAttention as a (a)}<div>{a}</div>{/each}
+		<div class="btns">
+			<Btn variant="danger" disabled={releasing} onclick={() => (confirmRelease = true)}
+				>{t('nadogradnja.pgPusti')}</Btn
+			>
+		</div>
+		{#if releaseError}<div role="alert">{releaseError}</div>{/if}
+	</div>
+{/if}
+
+<Confirm
+	open={confirmRelease}
+	message={t('nadogradnja.pgPustiPotvrda', { servis: service, stanje: pgAttention.join(' ') })}
+	confirmLabel={t('nadogradnja.pgPustiDa')}
+	onconfirm={release}
+	oncancel={() => (confirmRelease = false)}
+/>
 
 {#if running}
 	<div class="gm">

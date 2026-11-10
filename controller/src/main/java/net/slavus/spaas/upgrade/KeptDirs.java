@@ -24,6 +24,8 @@ import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceBusy;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
@@ -67,9 +69,28 @@ public class KeptDirs {
 
     /** Jedan upis; {@code problem} je null dok čišćenje nije odbilo putanju. */
     public record Entry(long id, String service, String node, String path, String reason, LocalDate until,
-            String problem, String inode) {}
+            String problem, String inode, String role, String expect) {
 
-    private static final String COLUMNS = "id, service, node, path, reason, keep_until, problem, inode";
+        /** Uloga; bez upisane uloge {@link #ROLE_OLD}. */
+        public String roleOrDefault() {
+            return role == null ? ROLE_OLD : role;
+        }
+
+        /** Inodeovi koji u {@code _data/<dir>} znače da je posao riješen; bez upisa samo vlastiti. */
+        public List<String> expected() {
+            if (expect == null || expect.isBlank()) return inode == null ? List.of() : List.of(inode);
+            return List.of(expect.split(","));
+        }
+    }
+
+    /** Stari podaci (prije nove glavne verzije ili prije povratka). */
+    public static final String ROLE_OLD = "old-data";
+    /** Trenutni (najnoviji) podaci koje je povratak stavio na stranu. */
+    public static final String ROLE_CURRENT = "current-data";
+    /** Dump nadogradnje. */
+    public static final String ROLE_DUMP = "dump";
+
+    private static final String COLUMNS = "id, service, node, path, reason, keep_until, problem, inode, role, expect";
 
     private final DataSource ds;
     private final GitStore git;
@@ -121,14 +142,138 @@ public class KeptDirs {
     }
 
     /**
-     * Korisnik je riješio nedovršen posao (pažnja „nije dovršena“): upisi {@link #RUNNING} postaju
-     * {@link #INTERRUPTED} (bez roka, ne brišu se) i servis se pušta. Dok posao radi, ne radi ništa.
+     * Posao koji je držao servis predaje ga: s upisima {@link #RUNNING} servis ostaje zauzet razlogom čuvara bez
+     * trenutka u kojem je slobodan ({@link ServiceBusy#replace}); bez njih se pušta. Kad se upisi ne mogu pročitati,
+     * servis ostaje zauzet (sigurnija strana). Ne baca.
      */
-    public void dismiss(String svc) {
-        if (!busy.reason(svc).orElse("").startsWith(GUARD_REASON)) return;
-        update("UPDATE kept_dir SET reason = ?, keep_until = ? WHERE service = ? AND reason = ?", INTERRUPTED,
-                NEVER.toString(), svc, RUNNING);
-        busy.release(svc);
+    public void handOver(String svc) {
+        boolean running;
+        try {
+            running = hasRunning(svc);
+        } catch (RuntimeException e) {
+            LOG.warnf("Upisi nedovršene nadogradnje %s nisu pročitani (%s); servis ostaje zauzet", svc, e.getMessage());
+            running = true;
+        }
+        if (!running) {
+            busy.release(svc);
+        } else if (!busy.replace(svc, GUARD_REASON + "; provjeri pažnju servisa")) {
+            busy.claim(svc, GUARD_REASON + "; provjeri pažnju servisa");
+        }
+    }
+
+    private boolean hasRunning(String svc) {
+        return !query("SELECT " + COLUMNS + " FROM kept_dir WHERE service = ? AND reason = ?", svc, RUNNING).isEmpty();
+    }
+
+    /**
+     * Upisuje direktorij bez roka s problemom (pažnja, nikad se ne briše automatski), npr. putanja na kojoj je
+     * direktorij s drugim inodeom.
+     */
+    public void hold(String svc, String node, String path, String problem) {
+        keep(svc, node, path, PostgresMajorUpgrade.REASON, NEVER);
+        update("UPDATE kept_dir SET problem = ? WHERE node = ? AND path = ?", problem, node, path);
+    }
+
+    /** Ime u {@code _old/}: {@code <dir>.<major>-[<vrsta>-]<ts>}. */
+    private static final Pattern OLD_NAME = Pattern.compile("^(.+)\\.\\d+-(?:[a-z]+-)?\\d{8}-\\d{6}$");
+
+    /**
+     * Korisnik potvrđuje (ime servisa) da je nedovršen posao riješen. Na nodeu se za svaki upis {@link #RUNNING} s
+     * inodeom provjerava da direktorij više ne postoji ili da je upisani direktorij opet u {@code _data/<dir>}; inače
+     * {@link PgMajorUnresolvedException} (409) i ništa se ne mijenja. Nakon provjere upisi nepostojećih putanja se
+     * brišu, ostali postaju {@link #INTERRUPTED} (bez roka, samo informativna pažnja), a servis se pušta.
+     *
+     * @throws ValidationException CONFIRM_MISMATCH
+     * @throws net.slavus.spaas.change.ServiceBusyException servis drži posao (ne čuvar)
+     * @throws net.slavus.spaas.node.NodeBusyException na nodeu radi druga operacija
+     */
+    public void releasePgMajor(String svc, String confirm) {
+        ServiceName.validate(svc);
+        if (!svc.equals(confirm)) {
+            throw new ValidationException(List.of(new Violation("CONFIRM_MISMATCH", null, "Za potvrdu upiši ime"
+                    + " servisa " + svc)));
+        }
+        List<Entry> running = query("SELECT " + COLUMNS + " FROM kept_dir WHERE service = ? AND reason = ? ORDER BY"
+                + " id", svc, RUNNING);
+        String reason = busy.reason(svc).orElse("");
+        if (running.isEmpty()) {
+            if (reason.startsWith(GUARD_REASON)) busy.release(svc);
+            return;
+        }
+        if (!reason.startsWith(GUARD_REASON)) {
+            throw new net.slavus.spaas.change.ServiceBusyException(svc, reason.isEmpty() ? "nadogradnja u tijeku"
+                    : reason);
+        }
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        Map<Entry, String> verdict = new LinkedHashMap<>();
+        Map<String, List<Entry>> byNode = new LinkedHashMap<>();
+        for (Entry e : running) byNode.computeIfAbsent(e.node(), n -> new ArrayList<>()).add(e);
+        for (var n : byNode.entrySet()) {
+            NodeConfig node = state.nodes().get(n.getKey());
+            if (node == null) {
+                n.getValue().forEach(e -> verdict.put(e, "UNSAFE"));
+                continue;
+            }
+            String base = basePath(node, state.cluster());
+            nodeOps.claim(n.getKey(), "provjera nedovršene nadogradnje " + svc);
+            try (NodeExecutor ex = executors.forNode(n.getKey())) {
+                for (Entry e : n.getValue()) {
+                    if (ROLE_DUMP.equals(e.role()) || e.inode() == null && e.path().startsWith("/backups/")) {
+                        verdict.put(e, "KEEP");
+                        continue;
+                    }
+                    String data = dataFor(base, svc, e.path());
+                    List<String> expected = e.expected();
+                    if (data == null || expected.isEmpty()
+                            || !expected.stream().allMatch(i -> INODE_PATTERN.matcher(i).matches())) {
+                        verdict.put(e, "UNSAFE");
+                        continue;
+                    }
+                    ExecResult r = ex.exec(resolvedScript(e.path(), data, expected), Duration.ofMinutes(1));
+                    String out = r.stdout().strip();
+                    verdict.put(e, r.ok() && (out.equals("GONE") || out.equals("BACK")) ? out : "UNSAFE");
+                }
+            } finally {
+                nodeOps.release(n.getKey());
+            }
+        }
+        List<String> unsafe = verdict.entrySet().stream().filter(v -> v.getValue().equals("UNSAFE"))
+                .map(v -> v.getKey().path()).toList();
+        if (!unsafe.isEmpty()) throw new PgMajorUnresolvedException(svc, unsafe);
+        verdict.forEach((e, v) -> {
+            if (v.equals("GONE")) {
+                forget(e.node(), e.path());
+            } else {
+                update("UPDATE kept_dir SET reason = ?, keep_until = ? WHERE id = ?", INTERRUPTED, NEVER.toString(),
+                        Long.toString(e.id()));
+            }
+        });
+        if (busy.reason(svc).orElse("").startsWith(GUARD_REASON)) busy.release(svc);
+        LOG.infof("Servis %s: nedovršena nadogradnja Postgresa riješena (%s)", svc, verdict.values());
+    }
+
+    private static final Pattern INODE_PATTERN = Pattern.compile("^\\d+:\\d+$");
+
+    /** {@code <base>/<svc>/_data/<dir>} za upis {@code <base>/<svc>/_old/<dir>.<major>-…}; null kad ne odgovara. */
+    static String dataFor(String base, String svc, String path) {
+        String prefix = base + "/" + svc + "/_old/";
+        if (!allowed(base, svc, path) || !path.startsWith(prefix)) return null;
+        java.util.regex.Matcher m = OLD_NAME.matcher(path.substring(prefix.length()));
+        return m.matches() ? base + "/" + svc + "/_data/" + m.group(1) : null;
+    }
+
+    /**
+     * Na nodeu: {@code GONE} kad {@code path} ne postoji, {@code BACK} kad je u {@code data} direktorij s jednim od
+     * očekivanih inodeova ({@code expected}), inače {@code UNSAFE}.
+     */
+    static String resolvedScript(String path, String data, List<String> expected) {
+        String p = quote(path);
+        String d = quote(data);
+        StringBuilder alts = new StringBuilder();
+        for (String i : expected) alts.append(alts.isEmpty() ? "" : "|").append(quote(i));
+        return "if [ ! -e " + p + " ] && [ ! -L " + p + " ]; then echo GONE; elif [ -d " + d + " ] && [ ! -L " + d
+                + " ]; then case \"$(stat -c %d:%i -- " + d + ")\" in " + alts + ") echo BACK;; *) echo UNSAFE;; esac;"
+                + " else echo UNSAFE; fi";
     }
 
     /**
@@ -151,11 +296,22 @@ public class KeptDirs {
 
     /** Kao {@link #keep(String, String, String, String, LocalDate)}, s uređajem i inodeom ({@code dev:ino}). */
     public void keep(String svc, String node, String path, String reason, LocalDate until, String inode) {
-        update("INSERT INTO kept_dir (service, node, path, reason, keep_until, created_at, inode) VALUES (?, ?, ?, ?,"
-                + " ?, ?, ?) ON CONFLICT (node, path) DO UPDATE SET service = excluded.service, reason ="
-                + " excluded.reason, keep_until = excluded.keep_until, problem = NULL, inode = COALESCE(excluded.inode,"
-                + " kept_dir.inode)",
-                svc, node, path, reason, until.toString(), clock.instant().toString(), inode);
+        keep(svc, node, path, reason, until, inode, null, null);
+    }
+
+    /**
+     * Upis s ulogom ({@link #ROLE_OLD}, {@link #ROLE_CURRENT}, {@link #ROLE_DUMP}) i inodeovima koji u
+     * {@code _data/<dir>} znače da je nedovršen posao riješen ({@code expect}); null zadržava postojeće.
+     */
+    public void keep(String svc, String node, String path, String reason, LocalDate until, String inode, String role,
+            List<String> expect) {
+        update("INSERT INTO kept_dir (service, node, path, reason, keep_until, created_at, inode, role, expect) VALUES"
+                + " (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (node, path) DO UPDATE SET service = excluded.service,"
+                + " reason = excluded.reason, keep_until = excluded.keep_until, problem = NULL, inode ="
+                + " COALESCE(excluded.inode, kept_dir.inode), role = COALESCE(excluded.role, kept_dir.role), expect ="
+                + " COALESCE(excluded.expect, kept_dir.expect)",
+                svc, node, path, reason, until.toString(), clock.instant().toString(), inode, role,
+                expect == null ? null : String.join(",", expect));
     }
 
     /** Upis putanje na nodeu. */
@@ -182,14 +338,31 @@ public class KeptDirs {
         try {
             List<String> out = new ArrayList<>();
             List<Entry> entries = list(svc);
-            List<String> running = entries.stream().filter(e -> RUNNING.equals(e.reason())).map(Entry::path).toList();
+            List<Entry> running = entries.stream().filter(e -> RUNNING.equals(e.reason())).toList();
             if (!running.isEmpty()) {
-                out.add("Nova glavna verzija Postgresa nije dovršena (posao radi ili je prekinut): stari podaci i dump"
-                        + " su u " + String.join(", ", running) + ". Ne pregazi drift i ne primjenjuj promjene dok"
-                        + " stari direktorij nije vraćen u _data (ili dok nisi provjerio da nova verzija radi s"
-                        + " vraćenim podacima); zatim odbaci pažnju");
+                List<String> parts = new ArrayList<>();
+                for (Entry e : running) {
+                    String p = e.path();
+                    int i = p.indexOf("/_old/");
+                    java.util.regex.Matcher m = i < 0 ? null : OLD_NAME.matcher(p.substring(i + 6));
+                    String data = m != null && m.matches() ? p.substring(0, i) + "/_data/" + m.group(1) : null;
+                    parts.add(switch (e.roleOrDefault()) {
+                        case ROLE_DUMP -> "dump u " + p;
+                        case ROLE_CURRENT -> "trenutni podaci u " + (data == null ? "" : data + " ili ") + p;
+                        default -> e.path().startsWith("/backups/") ? "dump u " + p
+                                : "stari podaci u " + (data == null ? "" : data + " ili ") + p;
+                    });
+                }
+                out.add("Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): "
+                        + String.join("; ", parts) + ". Ne pregazi drift i ne primjenjuj promjene dok direktoriji nisu"
+                        + " na mjestu; servis se pušta tek potvrdom, kad provjera na nodeu pokaže da je upisani"
+                        + " direktorij u _data ili da ga u _old više nema");
             }
             for (Entry e : entries) {
+                if (INTERRUPTED.equals(e.reason()) && e.problem() == null) {
+                    out.add("Stari direktorij " + e.path() + " na nodeu " + e.node() + " ostaje (ne briše se"
+                            + " automatski); ukloni ga ručno kad više ne treba");
+                }
                 if (e.problem() != null) {
                     out.add("Stari direktorij " + e.path() + " na nodeu " + e.node() + " nije obrisan: " + e.problem()
                             + "; provjeri ga i ukloni ručno");
@@ -317,9 +490,16 @@ public class KeptDirs {
                 + " >&2; exit " + SYMLINK_EXIT + "; fi; "
                 + "for x in " + quote(svcData) + "/*; do if [ -L \"$x\" ]; then case \"$(readlink -f -- \"$x\")\" in"
                 + " \"$rp\"|\"$rp\"/*) echo \"$x pokazuje u $rp\" >&2; exit " + IN_USE_EXIT + ";; esac; fi; done; "
-                + "if command -v docker >/dev/null 2>&1; then m=\"$(docker ps -q | xargs -r docker inspect -f"
-                + " '{{range .Mounts}}{{println .Source}}{{end}}')\" || exit 1; for x in $m; do case \"$x\" in"
-                + " \"$rp\"|\"$rp\"/*) echo \"kontejner montira $x\" >&2; exit " + IN_USE_EXIT + ";; esac; done; fi; "
+                + "n=" + quote(path.substring(path.lastIndexOf('/') + 1)) + "; c=" + quote(svcData.endsWith("/_data")
+                        ? svcData.substring(0, svcData.length() - "/_data".length()) + "/compose.yml" : svcData)
+                + "; if [ -f \"$c\" ] && grep -q -F -- \"$n\" \"$c\"; then echo \"compose.yml servisa spominje $n\" >&2;"
+                + " exit " + IN_USE_EXIT + "; fi; "
+                // bez popisa kontejnera (docker ne radi) se ne briše ništa
+                + "ids=\"$(docker ps -q)\" || { echo 'popis kontejnera nije pročitan' >&2; exit 1; }; "
+                + "m=\"$(printf '%s\\n' \"$ids\" | xargs -r docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}')\""
+                + " || { echo 'mountovi kontejnera nisu pročitani' >&2; exit 1; }; "
+                + "for x in $m; do case \"$x\" in \"$rp\"|\"$rp\"/*) echo \"kontejner montira $x\" >&2; exit "
+                + IN_USE_EXIT + ";; esac; done; "
                 + "if awk -v p=\"$rp\" '$5 == p || index($5, p \"/\") == 1 { f = 1 } END { exit f ? 0 : 1 }'"
                 + " /proc/self/mountinfo; then echo 'mount ispod putanje' >&2; exit " + IN_USE_EXIT + "; fi; "
                 + "test ! -L " + p + " || exit " + SYMLINK_EXIT + "; "
@@ -344,7 +524,8 @@ public class KeptDirs {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new Entry(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                            rs.getString(5), LocalDate.parse(rs.getString(6)), rs.getString(7), rs.getString(8)));
+                            rs.getString(5), LocalDate.parse(rs.getString(6)), rs.getString(7), rs.getString(8),
+                            rs.getString(9), rs.getString(10)));
                 }
             }
             return out;

@@ -5,7 +5,7 @@ import { t } from '#lib/i18n/t.ts';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const { default: UpgradeTab } = await import('./UpgradeTab.svelte');
-const { fromTagOfJob, upgradeAttention } = await import('../upgrade');
+const { fromTagOfJob, pgMajorAttention, upgradeAttention } = await import('../upgrade');
 
 type Call = { method: string; url: string; body: unknown };
 
@@ -299,15 +299,38 @@ describe('kartica Nadogradnja', () => {
 	it('helpers', () => {
 		expect(fromTagOfJob('Nadogradnja demo (db: 16-alpine na 17-alpine)')).toBe('16-alpine');
 		expect(fromTagOfJob('Nešto drugo')).toBeNull();
-		expect(
-			upgradeAttention([
-				'Stari direktorij x',
-				'Nadogradnja nije uspjela i povratak nije uspio',
-				'Nova glavna verzija Postgresa nije dovršena (posao radi ili je prekinut)'
-			])
-		).toEqual([
+		const all = [
+			'Stari direktorij x',
 			'Nadogradnja nije uspjela i povratak nije uspio',
-			'Nova glavna verzija Postgresa nije dovršena (posao radi ili je prekinut)'
+			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u y'
+		];
+		expect(upgradeAttention(all)).toEqual(['Nadogradnja nije uspjela i povratak nije uspio']);
+		expect(pgMajorAttention(all)).toEqual([
+			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u y'
 		]);
+	});
+
+	it('pgMajorReleaseNeedsSeparateConfirm', async () => {
+		const calls = stub();
+		const pg =
+			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u' +
+			' /services/demo/_data/pg ili /services/demo/_old/pg.15-20261110-093000.';
+		const onchanged = renderTab({ attention: [pg] });
+		expect(await screen.findByText(pg)).toBeInTheDocument();
+		// „Pregledano“ ga ne nudi; potrebna je zasebna potvrda
+		expect(screen.queryByRole('button', { name: t('nadogradnja.pregledano') })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: t('nadogradnja.pgPusti') }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog.textContent).toContain('/services/demo/_old/pg.15-20261110-093000');
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('nadogradnja.pgPustiDa') }));
+		await waitFor(() =>
+			expect(
+				calls.some(
+					(c) => c.method === 'DELETE' && c.url === '/api/services/demo/upgrade/pg-major?confirm=demo'
+				)
+			).toBe(true)
+		);
+		await waitFor(() => expect(onchanged).toHaveBeenCalled());
 	});
 });

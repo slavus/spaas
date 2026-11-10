@@ -1483,6 +1483,15 @@ export const api = {
 	/** pažnja prekinute ili neuspjele nadogradnje je pregledana i nestaje */
 	dismissUpgradeAttention: (service: string) =>
 		request<void>('DELETE', `/api/services/${enc(service)}/upgrade/attention`),
+	/**
+	 * potvrda da je nedovršena nova glavna verzija Postgresa riješena (ime servisa); kontroler provjerava na nodeu,
+	 * 409 PG_MAJOR_UNRESOLVED kad upisani direktorij nije na mjestu
+	 */
+	releasePgMajor: (service: string, confirm: string) =>
+		request<void>(
+			'DELETE',
+			`/api/services/${enc(service)}/upgrade/pg-major?confirm=${encodeURIComponent(confirm)}`
+		),
 	registries: () => request<RegistryView[]>('GET', '/api/registries'),
 	/** commit cluster.yml i šifriranih vjerodajnica */
 	putRegistry: (host: string, req: RegistryRequest) =>

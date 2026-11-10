@@ -367,9 +367,10 @@ public class UpgradeService {
                         LOG.warnf("Zapis kraja nadogradnje %s nije uspio: %s", svc, e.getMessage());
                     }
                     active.remove(svc, job.id());
-                    busy.release(svc);
-                    // nedovršena nova glavna verzija Postgresa (stari podaci u _old/) drži servis zauzetim
-                    if (t.pgMajor()) pgMajor.guard(svc);
+                    // nedovršena nova glavna verzija Postgresa (stari podaci u _old/) drži servis zauzetim: posao ga
+                    // predaje čuvaru bez trenutka u kojem je slobodan
+                    if (t.pgMajor()) pgMajor.handOver(svc);
+                    else busy.release(svc);
                     nodeOps.release(node);
                 }
             });

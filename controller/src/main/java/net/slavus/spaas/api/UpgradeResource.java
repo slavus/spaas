@@ -93,15 +93,27 @@ public class UpgradeResource {
     }
 
     /**
-     * Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). Nedovršena nova glavna
-     * verzija Postgresa pušta servis (stari direktorij ostaje upisan, bez roka).
+     * Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). Nedovršenu novu glavnu
+     * verziju Postgresa ne dira (za nju je {@code DELETE …/upgrade/pg-major}).
      */
     @DELETE
     @Path("/services/{name}/upgrade/attention")
     public Response dismiss(@PathParam("name") String name) {
         net.slavus.spaas.repo.ServiceName.validate(name);
         runs.dismiss(name);
-        keptDirs.dismiss(name);
+        return Response.noContent().build();
+    }
+
+    /**
+     * Potvrda (ime servisa u {@code confirm}) da je nedovršena nova glavna verzija Postgresa riješena: kontroler na
+     * nodeu provjerava da je upisani direktorij opet u {@code _data} ili da stari više ne postoji, pa pušta servis
+     * (204); inače 409 {@code PG_MAJOR_UNRESOLVED}.
+     */
+    @DELETE
+    @Path("/services/{name}/upgrade/pg-major")
+    public Response releasePgMajor(@PathParam("name") String name,
+            @jakarta.ws.rs.QueryParam("confirm") String confirm) {
+        keptDirs.releasePgMajor(name, confirm);
         return Response.noContent().build();
     }
 

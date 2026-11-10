@@ -29,6 +29,14 @@ public class ServiceBusy {
         busy.remove(svc);
     }
 
+    /**
+     * Zauzeti servis ostaje zauzet s novim razlogom (posao ga predaje čuvaru, bez trenutka u kojem je slobodan); false
+     * kad servis nije zauzet.
+     */
+    public boolean replace(String svc, String reason) {
+        return busy.replace(svc, reason) != null;
+    }
+
     /** Razlog zauzeća ili prazno. */
     public Optional<String> reason(String svc) {
         return Optional.ofNullable(busy.get(svc));
