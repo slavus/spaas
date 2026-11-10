@@ -1,7 +1,9 @@
 <script lang="ts">
 	import {
 		api,
+		ApiError,
 		describe,
+		type Issue,
 		type JobSnapshot,
 		type ServiceDetail,
 		type UpgradeHint,
@@ -32,8 +34,8 @@
 		detail: ServiceDetail;
 		/** oznaka „X dostupan“ s popisa: njen kontejner se nudi prvi */
 		hint?: UpgradeHint | null;
-		/** pažnja servisa (`ServiceSummary.attention`) */
-		attention?: string[];
+		/** pažnja servisa (`ServiceSummary.attention`, s vrstom) */
+		attention?: Issue[];
 		/** način backupa servisa (efektivni) */
 		backupMode: string;
 		/** posao je završio ili je pažnja pregledana: detalj i sažetak se ponovno čitaju */
@@ -75,6 +77,11 @@
 	/** stari tag posla pokrenutog iz ove kartice (za poruku nakon povratka) */
 	let startedFrom = $state<string | null>(null);
 
+	/** praćenje posla je odustalo (posao više ne postoji ili se ne može dohvatiti) */
+	let followError = $state<string | null>(null);
+	/** nakon završenog posla: pregled se ne traži dok se ponuda tagova ne osvježi (stari tag je već primijenjen) */
+	let reloadingOptions = $state(false);
+
 	let dismissing = $state(false);
 	let dismissError = $state<string | null>(null);
 
@@ -85,7 +92,11 @@
 
 	const current = $derived(options?.containers.find((c) => c.container === container));
 	const upAttention = $derived(upgradeAttention(attention));
-	const running = $derived(jobId !== null && (job === null || job.status === 'running'));
+	const running = $derived(
+		jobId !== null && followError === null && (job === null || job.status === 'running')
+	);
+	/** uzastopne greške dohvata posla nakon kojih praćenje odustaje */
+	const MAX_FOLLOW_FAILURES = 10;
 	/** upozorenja koja pokretanje odbija (kontroler vraća 422) */
 	const blocking = $derived(
 		(plan?.warnings ?? []).some((w) => w.code === 'SERVICE_NOT_IN_SYNC' || w.code === 'BACKUP_RUNNING')
@@ -100,6 +111,9 @@
 		if (active && active !== jobId) {
 			jobId = active;
 			job = null;
+			// tuđi posao: stari tag iz naslova, ne iz posla pokrenutog ovdje
+			startedFrom = null;
+			followError = null;
 		}
 	});
 
@@ -135,7 +149,7 @@
 		const mine = ++seq;
 		plan = null;
 		planError = null;
-		if (!req.tag || running) return;
+		if (!req.tag || running || reloadingOptions) return;
 		const timer = setTimeout(() => {
 			api.upgradePlan(service, req).then(
 				(p) => {
@@ -155,22 +169,38 @@
 		if (!id) return;
 		let stop = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let failures = 0;
+		const finish = async () => {
+			reloadingOptions = true;
+			try {
+				await onchanged();
+			} catch {
+				// detalj se osvježi pri sljedećem učitavanju; ishod posla ostaje prikazan
+			}
+			await loadOptions(true);
+			reloadingOptions = false;
+		};
 		const tick = async () => {
 			let snap: JobSnapshot | null = null;
+			let gone = false;
 			try {
 				snap = await api.job(id);
-			} catch {
-				// prolazna greška mreže: sljedeći pokušaj
+				failures = 0;
+			} catch (e) {
+				// poslovi su u memoriji kontrolera: 404 nakon ponovnog pokretanja; ostalo je prolazna greška mreže
+				gone = e instanceof ApiError && e.status === 404;
+				failures++;
 			}
 			if (stop) return;
+			if (gone || failures >= MAX_FOLLOW_FAILURES) {
+				// jobId ostaje (zatečeni activeJob iz starog detalja ga ne pokreće ponovno), praćenje staje
+				followError = t('nadogradnja.posaoNedostupan');
+				await finish();
+				return;
+			}
 			if (snap) job = snap;
 			if (snap && snap.status !== 'running') {
-				try {
-					await onchanged();
-				} catch {
-					// detalj se osvježi pri sljedećem učitavanju; ishod posla ostaje prikazan
-				}
-				await loadOptions(true);
+				await finish();
 				return;
 			}
 			timer = setTimeout(tick, pollMs);
@@ -209,6 +239,7 @@
 			const r = await api.startUpgrade(service, { container, tag, backupBefore, expectedHead: detail.head });
 			startedFrom = from;
 			job = null;
+			followError = null;
 			jobId = r.jobId;
 		} catch (e) {
 			startError = describe(e);
@@ -230,12 +261,13 @@
 		}
 	}
 
-	async function release() {
+	async function release(typed: string) {
 		confirmRelease = false;
 		releasing = true;
 		releaseError = null;
 		try {
-			await api.releasePgMajor(service, service);
+			// ime servisa upisuje korisnik u dijalogu; kontroler ga provjerava (CONFIRM_MISMATCH)
+			await api.releasePgMajor(service, typed);
 			await onchanged();
 		} catch (e) {
 			releaseError = describe(e);
@@ -245,6 +277,31 @@
 	}
 
 	const rolledBackTag = $derived(job ? (startedFrom ?? fromTagOfJob(job.title)) : null);
+
+	/** Stanje zadnje nadogradnje za ovaj posao (`upgrade_run`); null dok detalj ne zna za njega. */
+	const runState = $derived(
+		jobId && detail.lastUpgrade?.job === jobId ? detail.lastUpgrade.state : null
+	);
+
+	/** Potvrda pokretanja: zastoj nove glavne verzije Postgresa i isključen backup se navode izričito. */
+	const startQuestion = $derived(
+		[
+			t('nadogradnja.potvrda', { kontejner: container, servis: service, od: current?.currentTag ?? '', do: tag }),
+			plan?.pgMajor && current?.currentTag
+				? t('nadogradnja.potvrdaPg', {
+						od: majorOf(current.currentTag),
+						do: majorOf(tag),
+						zastoj:
+							plan.downtimeMinutes != null
+								? t('nadogradnja.potvrdaPgZastoj', { n: plan.downtimeMinutes })
+								: t('nadogradnja.potvrdaPgZastojNepoznat')
+					})
+				: null,
+			plan && !plan.backupBefore ? t('nadogradnja.potvrdaBezBackupa') : null
+		]
+			.filter((s) => s !== null)
+			.join(' ')
+	);
 </script>
 
 {#if upAttention.length > 0}
@@ -260,11 +317,14 @@
 	<div class="note bad attn" role="alert">
 		<b>{t('nadogradnja.pgNaslov')}</b>
 		{#each pgAttention as a (a)}<div>{a}</div>{/each}
-		<div class="btns">
-			<Btn variant="danger" disabled={releasing} onclick={() => (confirmRelease = true)}
-				>{t('nadogradnja.pgPusti')}</Btn
-			>
-		</div>
+		{#if !running}
+			<!-- dok posao radi, podaci se još premještaju: puštanje se ne nudi -->
+			<div class="btns">
+				<Btn variant="danger" disabled={releasing} onclick={() => (confirmRelease = true)}
+					>{t('nadogradnja.pgPusti')}</Btn
+				>
+			</div>
+		{/if}
 		{#if releaseError}<div role="alert">{releaseError}</div>{/if}
 	</div>
 {/if}
@@ -273,6 +333,7 @@
 	open={confirmRelease}
 	message={t('nadogradnja.pgPustiPotvrda', { servis: service, stanje: pgAttention.join(' ') })}
 	confirmLabel={t('nadogradnja.pgPustiDa')}
+	typeToConfirm={service}
 	onconfirm={release}
 	oncancel={() => (confirmRelease = false)}
 />
@@ -289,13 +350,25 @@
 		</div>
 	</div>
 {:else}
+	{#if followError}
+		<div class="note outcome" role="status">{followError}</div>
+	{/if}
 	{#if job?.status === 'ok'}
 		<div class="note info outcome" role="status">{t('nadogradnja.gotovo', { naslov: job.title })}</div>
+	{:else if job?.status === 'failed' && runState === 'aborted'}
+		<!-- posao je stao prije ikakve promjene (npr. skripta backupa, servis nije usklađen): nije kvar servisa -->
+		<div class="note outcome" role="status">
+			<b>{t('nadogradnja.nijePokrenuto')}</b>
+			<JobSteps steps={job.steps} />
+			<Code title={t('nadogradnja.log')} text={job.log} />
+		</div>
 	{:else if job?.status === 'rolled-back' || job?.status === 'failed'}
 		<div class="note bad outcome" role="alert">
 			<b>
-				{#if job.status === 'failed'}
+				{#if job.status === 'failed' && runState === 'failed'}
 					{t('nadogradnja.neuspjelo')}
+				{:else if job.status === 'failed'}
+					{t('nadogradnja.neuspjeloNepoznato')}
 				{:else if rolledBackTag}
 					{t('nadogradnja.vracenoNa', { tag: rolledBackTag })}
 				{:else}
@@ -417,12 +490,7 @@
 
 <Confirm
 	open={confirmStart}
-	message={t('nadogradnja.potvrda', {
-		kontejner: container,
-		servis: service,
-		od: current?.currentTag ?? '',
-		do: tag
-	})}
+	message={startQuestion}
 	confirmLabel={t('nadogradnja.potvrdaDa')}
 	onconfirm={start}
 	oncancel={() => (confirmStart = false)}

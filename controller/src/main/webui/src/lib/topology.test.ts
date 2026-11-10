@@ -31,7 +31,7 @@ describe('topologija', () => {
 		const services = [
 			svc('javni', 'n1', { domain: 'x.example.hr' }),
 			svc('drift', 'n1', { state: 'drift' }),
-			svc('backup', 'n1', { attention: ['backup nije uspio'] }),
+			svc('backup', 'n1', { attention: [{ kind: 'backup-failed', severity: 'error', message: 'backup nije uspio' }] }),
 			svc('miran', 'n1')
 		];
 		expect(layout([node('n1')], services, 'exposed').used[0].services.map((s) => s.name)).toEqual(['javni']);

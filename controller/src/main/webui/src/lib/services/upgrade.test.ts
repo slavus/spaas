@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const { default: UpgradeTab } = await import('./UpgradeTab.svelte');
-const { fromTagOfJob, pgMajorAttention, upgradeAttention } = await import('../upgrade');
+const { attentionTab, fromTagOfJob, pgMajorAttention, upgradeAttention } = await import('../upgrade');
 
 type Call = { method: string; url: string; body: unknown };
 
@@ -247,6 +247,99 @@ describe('kartica Nadogradnja', () => {
 		expect(await screen.findByRole('button', { name: t('nadogradnja.pokreni') })).toBeInTheDocument();
 	});
 
+	it('abortedJobIsNeutralFailedRollbackIsAlarm', async () => {
+		const failedJob = (id: string) =>
+			json({
+				id,
+				title: 'Nadogradnja demo (db: 16-alpine na 17-alpine)',
+				status: 'failed',
+				steps: [{ name: 'Skripta backupa', status: 'failed', detail: 'disk pun' }],
+				log: 'LOG-POSLA',
+				startedAt: '2026-11-10T10:00:00Z',
+				finishedAt: '2026-11-10T10:01:00Z'
+			});
+		stub((method, url) => (url.startsWith('/api/jobs/') ? failedJob(url.slice('/api/jobs/'.length)) : undefined));
+		renderTab({
+			detail: { ...DETAIL, activeJob: { id: 'j5', title: 'x' }, lastUpgrade: { job: 'j5', state: 'aborted' } }
+		});
+		expect(await screen.findByText(t('nadogradnja.nijePokrenuto'))).toBeInTheDocument();
+		expect(screen.queryByText(t('nadogradnja.neuspjelo'))).toBeNull();
+		expect(screen.getByText('disk pun')).toBeInTheDocument();
+		cleanup();
+
+		renderTab({
+			detail: { ...DETAIL, activeJob: { id: 'j6', title: 'x' }, lastUpgrade: { job: 'j6', state: 'failed' } }
+		});
+		expect(await screen.findByText(t('nadogradnja.neuspjelo'))).toBeInTheDocument();
+		cleanup();
+
+		// detalj još ne zna za ovaj posao: bez tvrdnje da servis možda ne radi
+		renderTab({
+			detail: { ...DETAIL, activeJob: { id: 'j7', title: 'x' }, lastUpgrade: { job: 'j1', state: 'failed' } }
+		});
+		expect(await screen.findByText(t('nadogradnja.neuspjeloNepoznato'))).toBeInTheDocument();
+	});
+
+	it('jobGoneStopsFollowing', async () => {
+		const calls = stub((method, url) =>
+			url === '/api/jobs/j8' ? new Response(JSON.stringify({ error: 'nema' }), { status: 404 }) : undefined
+		);
+		const onchanged = renderTab({ detail: { ...DETAIL, activeJob: { id: 'j8', title: 'Nadogradnja demo' } } });
+		expect(await screen.findByText(t('nadogradnja.posaoNedostupan'))).toBeInTheDocument();
+		await waitFor(() => expect(onchanged).toHaveBeenCalled());
+		const polls = calls.filter((c) => c.url === '/api/jobs/j8').length;
+		await new Promise((r) => setTimeout(r, 40));
+		expect(calls.filter((c) => c.url === '/api/jobs/j8').length).toBe(polls);
+		// obrazac je opet dostupan
+		expect(await screen.findByRole('button', { name: t('nadogradnja.pokreni') })).toBeInTheDocument();
+	});
+
+	it('jobFollowGivesUpAfterRepeatedErrors', async () => {
+		const calls = stub((method, url) => (url === '/api/jobs/j9' ? new Response('x', { status: 502 }) : undefined));
+		renderTab({ detail: { ...DETAIL, activeJob: { id: 'j9', title: 'Nadogradnja demo' } } });
+		expect(await screen.findByText(t('nadogradnja.posaoNedostupan'))).toBeInTheDocument();
+		expect(calls.filter((c) => c.url === '/api/jobs/j9').length).toBe(10);
+	});
+
+	it('startConfirmNamesPgDowntimeAndMissingBackup', async () => {
+		stub();
+		renderTab();
+		const go = await screen.findByRole('button', { name: t('nadogradnja.pokreni') });
+		await waitFor(() => expect(go).not.toBeDisabled());
+		await fireEvent.click(go);
+		const dialog = screen.getByRole('alertdialog');
+		expect(dialog).toHaveTextContent(
+			t('nadogradnja.potvrdaPg', { od: '16', do: '17', zastoj: t('nadogradnja.potvrdaPgZastoj', { n: 6 }) })
+		);
+		await fireEvent.click(screen.getByRole('button', { name: t('potvrda.odustani') }));
+
+		// manja verzija bez backupa: potvrda to kaže
+		await fireEvent.change(screen.getByLabelText(t('nadogradnja.novaVerzija')), { target: { value: '16.4-alpine' } });
+		const box = screen.getByRole('checkbox', { name: t('nadogradnja.backupKvacica') });
+		await waitFor(() => expect(box).not.toBeDisabled());
+		await fireEvent.click(box);
+		await screen.findByText('KORAK-SA-SERVERA 16.4-alpine');
+		await waitFor(() => expect(go).not.toBeDisabled());
+		await fireEvent.click(go);
+		const second = screen.getByRole('alertdialog');
+		expect(second).toHaveTextContent(t('nadogradnja.potvrdaBezBackupa'));
+		expect(second).not.toHaveTextContent(/nova glavna verzija/);
+	});
+
+	it('pgReleaseHiddenWhileJobRuns', async () => {
+		stub((method, url) =>
+			url === '/api/jobs/j1'
+				? json({ id: 'j1', title: 'Nadogradnja demo', status: 'running', steps: [], log: '', startedAt: '', finishedAt: null })
+				: undefined
+		);
+		renderTab({
+			detail: { ...DETAIL, busy: 'nadogradnja u tijeku', activeJob: { id: 'j1', title: 'Nadogradnja demo' } },
+			attention: [{ kind: 'pg-major-unresolved', severity: 'error', message: 'stari podaci u y' }]
+		});
+		expect(await screen.findByText('stari podaci u y')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('nadogradnja.pgPusti') })).toBeNull();
+	});
+
 	it('blockingWarningDisablesStart', async () => {
 		stub((method, url, body) => {
 			if (url === '/api/services/demo/upgrade/plan') {
@@ -266,7 +359,14 @@ describe('kartica Nadogradnja', () => {
 	it('dismissAttentionCallsDelete', async () => {
 		const calls = stub();
 		const onchanged = renderTab({
-			attention: ['Backup kasni', 'Nadogradnja prekinuta usred posla; provjeri drift i stanje kontejnera (db: a na b)']
+			attention: [
+				{ kind: 'backup-late', severity: 'warn', message: 'Backup kasni' },
+				{
+					kind: 'upgrade-interrupted',
+					severity: 'warn',
+					message: 'Nadogradnja prekinuta usred posla; provjeri drift i stanje kontejnera (db: a na b)'
+				}
+			]
 		});
 		expect(await screen.findByText(/Nadogradnja prekinuta usred posla/)).toBeInTheDocument();
 		expect(screen.queryByText('Backup kasni')).toBeNull();
@@ -299,15 +399,19 @@ describe('kartica Nadogradnja', () => {
 	it('helpers', () => {
 		expect(fromTagOfJob('Nadogradnja demo (db: 16-alpine na 17-alpine)')).toBe('16-alpine');
 		expect(fromTagOfJob('Nešto drugo')).toBeNull();
+		// vrsta odlučuje, ne početak teksta
 		const all = [
-			'Stari direktorij x',
-			'Nadogradnja nije uspjela i povratak nije uspio',
-			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u y'
+			{ kind: 'kept-dir', severity: 'warn', message: 'Nadogradnja: stari direktorij x' },
+			{ kind: 'upgrade-failed', severity: 'error', message: 'povratak nije uspio' },
+			{ kind: 'pg-major-unresolved', severity: 'error', message: 'stari podaci u y' },
+			{ kind: 'move-failed', severity: 'error', message: 'Nadogradnja? ne, premještanje' }
 		];
-		expect(upgradeAttention(all)).toEqual(['Nadogradnja nije uspjela i povratak nije uspio']);
-		expect(pgMajorAttention(all)).toEqual([
-			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u y'
-		]);
+		expect(upgradeAttention(all)).toEqual(['povratak nije uspio']);
+		expect(pgMajorAttention(all)).toEqual(['stari podaci u y']);
+		expect(attentionTab('move-failed')).toBe('postavke');
+		expect(attentionTab('pg-major-unresolved')).toBe('nadogradnja');
+		expect(attentionTab('verify-failed')).toBe('backup');
+		expect(attentionTab('kept-dir')).toBeNull();
 	});
 
 	it('pgMajorReleaseNeedsSeparateConfirm', async () => {
@@ -315,7 +419,7 @@ describe('kartica Nadogradnja', () => {
 		const pg =
 			'Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): stari podaci u' +
 			' /services/demo/_data/pg ili /services/demo/_old/pg.15-20261110-093000.';
-		const onchanged = renderTab({ attention: [pg] });
+		const onchanged = renderTab({ attention: [{ kind: 'pg-major-unresolved', severity: 'error', message: pg }] });
 		expect(await screen.findByText(pg)).toBeInTheDocument();
 		// „Pregledano“ ga ne nudi; potrebna je zasebna potvrda
 		expect(screen.queryByRole('button', { name: t('nadogradnja.pregledano') })).toBeNull();
@@ -323,7 +427,15 @@ describe('kartica Nadogradnja', () => {
 		const dialog = await screen.findByRole('alertdialog');
 		expect(dialog.textContent).toContain('/services/demo/_old/pg.15-20261110-093000');
 		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
-		await fireEvent.click(screen.getByRole('button', { name: t('nadogradnja.pgPustiDa') }));
+		// ime servisa upisuje korisnik; dotad potvrda nije moguća
+		const yes = screen.getByRole('button', { name: t('nadogradnja.pgPustiDa') });
+		expect(yes).toBeDisabled();
+		const field = within(dialog).getByLabelText(t('potvrda.upisi', { ime: 'demo' }));
+		await fireEvent.input(field, { target: { value: 'dem' } });
+		expect(yes).toBeDisabled();
+		await fireEvent.input(field, { target: { value: 'demo' } });
+		expect(yes).not.toBeDisabled();
+		await fireEvent.click(yes);
 		await waitFor(() =>
 			expect(
 				calls.some(

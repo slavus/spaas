@@ -1,5 +1,6 @@
 import type { Drift, Issue, NodeSummary, ServiceSummary } from './api';
 import { t, tn } from './i18n/t';
+import { attentionTab } from './upgrade';
 
 export interface ClusterSummary {
 	nodes: number;
@@ -28,7 +29,8 @@ export function clusterSummary(nodes: NodeSummary[], services: ServiceSummary[],
 }
 
 export interface AttentionItem {
-	kind: 'drift' | 'failed' | 'backup' | 'node' | 'upgrade';
+	/** service: pažnja servisa (backup, nadogradnja, Postgres, stari direktoriji, premještanje) */
+	kind: 'drift' | 'failed' | 'service' | 'node' | 'upgrade';
 	/** servis ili node na koji se stavka odnosi (prazno za zbirnu stavku nadogradnji) */
 	subject: string;
 	/** tekst upozorenja; null za drift i neuspjelu primjenu (tekst je prijevod po vrsti) */
@@ -79,15 +81,17 @@ export function attentionItems(
 				})
 			),
 		...services.flatMap((s) =>
-			(s.attention ?? []).map(
-				(text): AttentionItem => ({
-					kind: 'backup',
+			(s.attention ?? []).map((a): AttentionItem => {
+				// vrsta pažnje vodi na karticu na kojoj se rješava (Nadogradnja, Postavke, Backup)
+				const tab = attentionTab(a.kind);
+				return {
+					kind: 'service',
 					subject: s.name,
-					text,
-					severity: 'warn',
-					href: `/services/${s.name}`
-				})
-			)
+					text: a.message,
+					severity: severity(a.severity),
+					href: `/services/${s.name}${tab ? `?tab=${tab}` : ''}`
+				};
+			})
 		),
 		...Object.entries(nodeIssues)
 			.sort(([a], [b]) => a.localeCompare(b))

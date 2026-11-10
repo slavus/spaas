@@ -2,11 +2,13 @@ package net.slavus.spaas.secrets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -208,6 +210,28 @@ class EnvFileTest {
         assertEquals(List.of("A", "B", "C"), r.env().entries().stream().map(EnvEntry::key).toList());
         assertEquals("dvostruki # x", r.env().entries().get(1).value());
         assertEquals("jednostruki", r.env().entries().get(2).value());
+    }
+
+    @Test
+    void lenientReportsQuotingAndKeepsCommentsAndDirectivesOnRequest() {
+        String src = "# o A\nA=\"${X}\"\n# spaas:secret B\nB='b'\nC=c\n# kraj\n";
+        EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8), true);
+
+        assertEquals(Map.of("A", EnvFile.DOUBLE_QUOTING, "B", EnvFile.SINGLE_QUOTING, "C", EnvFile.RAW_QUOTING),
+                r.quoting());
+        assertEquals("# o A", r.env().entries().get(0).comment());
+        assertTrue(r.env().isSecret("B"));
+        assertEquals("# kraj", r.env().footer());
+        // bez komentara (zadano): kao dosad
+        EnvFile plain = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8)).env();
+        assertNull(plain.entries().get(0).comment());
+        assertFalse(plain.isSecret("B"));
+
+        assertTrue(EnvFile.sameMeaning("obicno", EnvFile.DOUBLE_QUOTING, EnvFile.SINGLE_QUOTING));
+        assertFalse(EnvFile.sameMeaning("${X}", EnvFile.DOUBLE_QUOTING, EnvFile.SINGLE_QUOTING));
+        assertTrue(EnvFile.sameMeaning("${X}", EnvFile.DOUBLE_QUOTING, EnvFile.RAW_QUOTING));
+        assertFalse(EnvFile.sameMeaning("a\\n", EnvFile.DOUBLE_QUOTING, EnvFile.RAW_QUOTING));
+        assertEquals(EnvFile.SINGLE_QUOTING, EnvFile.storedQuoting("${X}"));
     }
 
     @Test

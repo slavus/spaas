@@ -19,10 +19,25 @@ public class ServiceBusy {
     private static final ThreadLocal<Set<String>> OWNED = ThreadLocal.withInitial(HashSet::new);
 
     private final Map<String, String> busy = new ConcurrentHashMap<>();
+    /** Raste pri svakom zauzimanju; {@link #claimedAt} pamti zadnje po servisu (provjera drifta usred posla). */
+    private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
+    private final Map<String, Long> claimedAt = new ConcurrentHashMap<>();
 
     /** False ako je servis već zauzet. */
     public boolean claim(String svc, String reason) {
-        return busy.putIfAbsent(svc, reason) == null;
+        if (busy.putIfAbsent(svc, reason) != null) return false;
+        claimedAt.put(svc, generation.incrementAndGet());
+        return true;
+    }
+
+    /** Trenutna generacija zauzimanja (za {@link #claimedSince}). */
+    public long generation() {
+        return generation.get();
+    }
+
+    /** Je li servis zauzet nakon generacije {@code since} (i možda već pušten). */
+    public boolean claimedSince(String svc, long since) {
+        return claimedAt.getOrDefault(svc, 0L) > since;
     }
 
     public void release(String svc) {

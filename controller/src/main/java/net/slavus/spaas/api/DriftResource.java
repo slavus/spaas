@@ -42,8 +42,11 @@ public class DriftResource {
     @Inject
     ApplyStatus applyStatus;
 
-    /** Tijelo prihvaćanja: {@code files} prazno ili izostavljeno znači sve datoteke. */
-    public record AcceptRequest(List<String> files, Boolean revertUnapplied) {}
+    /**
+     * Tijelo prihvaćanja: {@code files} prazno ili izostavljeno znači sve datoteke; {@code acceptMissingEnv} izričito
+     * prihvaća .env koji na nodeu nedostaje (briše vrijednosti iz gita).
+     */
+    public record AcceptRequest(List<String> files, Boolean revertUnapplied, Boolean acceptMissingEnv) {}
 
     @GET
     public List<Drift> list() {
@@ -75,7 +78,8 @@ public class DriftResource {
         validate(kind, subject);
         boolean revert = revertUnapplied || (body != null && Boolean.TRUE.equals(body.revertUnapplied()));
         Set<String> files = body == null || body.files() == null ? Set.of() : Set.copyOf(body.files());
-        drift.accept(kind, subject, files, revert, user(ctx));
+        boolean missingEnv = body != null && Boolean.TRUE.equals(body.acceptMissingEnv());
+        drift.accept(kind, subject, files, revert, missingEnv, user(ctx));
         return Map.of("commit", String.valueOf(git.head()));
     }
 

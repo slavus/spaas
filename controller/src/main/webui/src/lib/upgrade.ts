@@ -1,4 +1,4 @@
-import type { ContainerUpgradeOptions, ServiceSummary, UpgradeHint, UpgradeOptions } from './api';
+import type { ContainerUpgradeOptions, Issue, ServiceSummary, UpgradeHint, UpgradeOptions } from './api';
 import { t } from './i18n/t';
 import { duration } from './nodes/nodes';
 
@@ -46,21 +46,34 @@ export function fromTagOfJob(title: string): string | null {
 	return /\([^():]+: (\S+) na \S+\)$/.exec(title)?.[1] ?? null;
 }
 
-/** Početak poruka pažnje koje `DELETE …/upgrade/attention` uklanja (UpgradeRuns). */
-const UPGRADE_ATTENTION = 'Nadogradnja ';
-/** Početak pažnje nedovršene nove glavne verzije Postgresa ili povratka (KeptDirs, servis ostaje zauzet). */
-const PG_MAJOR_ATTENTION = 'Nova glavna verzija Postgresa ili povratak nije dovršen';
+/** Vrste pažnje koje `DELETE …/upgrade/attention` uklanja (UpgradeRuns.ATTENTION_KIND, FAILED_KIND). */
+export const UPGRADE_ATTENTION_KINDS = ['upgrade-interrupted', 'upgrade-failed'];
+/** Nedovršena nova glavna verzija Postgresa ili povratak (KeptDirs.PG_MAJOR_KIND, servis ostaje zauzet). */
+export const PG_MAJOR_ATTENTION_KIND = 'pg-major-unresolved';
+/** Prekinuto ili neuspjelo premještanje (MoveRuns); „Pregledano“ je u Postavkama (`DELETE …/move/attention`). */
+export const MOVE_ATTENTION_KINDS = ['move-interrupted', 'move-failed'];
 
 /**
  * Pažnja nadogradnje iz `ServiceSummary.attention` (prekinuta ili neuspjela nadogradnja). Gumb „Pregledano“ je
  * briše na kontroleru.
  */
-export const upgradeAttention = (attention: string[] | undefined): string[] =>
-	(attention ?? []).filter((a) => a.startsWith(UPGRADE_ATTENTION));
+export const upgradeAttention = (attention: Issue[] | undefined): string[] =>
+	(attention ?? []).filter((a) => UPGRADE_ATTENTION_KINDS.includes(a.kind)).map((a) => a.message);
 
 /**
  * Pažnja nedovršene nove glavne verzije Postgresa (stari ili trenutni podaci su u `_old/`). Pušta je samo zasebna
  * potvrda (`DELETE …/upgrade/pg-major`), kad kontroler na nodeu provjeri da je upisani direktorij na mjestu.
  */
-export const pgMajorAttention = (attention: string[] | undefined): string[] =>
-	(attention ?? []).filter((a) => a.startsWith(PG_MAJOR_ATTENTION));
+export const pgMajorAttention = (attention: Issue[] | undefined): string[] =>
+	(attention ?? []).filter((a) => a.kind === PG_MAJOR_ATTENTION_KIND).map((a) => a.message);
+
+/**
+ * Kartica detalja servisa na kojoj se pažnja vrste `kind` rješava: nadogradnja i Postgres na kartici Nadogradnja,
+ * premještanje u Postavkama, backup na kartici Backup; null kad za nju nema posebne kartice.
+ */
+export function attentionTab(kind: string): string | null {
+	if (UPGRADE_ATTENTION_KINDS.includes(kind) || kind === PG_MAJOR_ATTENTION_KIND) return 'nadogradnja';
+	if (MOVE_ATTENTION_KINDS.includes(kind)) return 'postavke';
+	if (/^(backup|verify|maintenance|install)-/.test(kind)) return 'backup';
+	return null;
+}

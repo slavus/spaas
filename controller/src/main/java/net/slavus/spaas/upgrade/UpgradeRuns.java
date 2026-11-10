@@ -68,6 +68,25 @@ public class UpgradeRuns {
                 job);
     }
 
+    /** Posao i stanje zadnje nadogradnje servisa (npr. {@code aborted}: ništa nije promijenjeno). */
+    public record Last(String job, String state) {}
+
+    /** Zadnja nadogradnja servisa, ako je ima; greška baze daje prazno. */
+    public java.util.Optional<Last> last(String service) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT job, state FROM upgrade_run WHERE service = ?"
+                        + " ORDER BY started_at DESC, rowid DESC LIMIT 1")) {
+            ps.setString(1, service);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? java.util.Optional.of(new Last(rs.getString(1), rs.getString(2)))
+                        : java.util.Optional.empty();
+            }
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnf("Čitanje upgrade_run za %s nije uspjelo: %s", service, e.getMessage());
+            return java.util.Optional.empty();
+        }
+    }
+
     /** Korisnik je pregledao servis: pažnja nadogradnji ({@code failed}/{@code interrupted}) nestaje. */
     public void dismiss(String service) {
         update("UPDATE upgrade_run SET state = ? WHERE service = ? AND state IN (?, ?)", DISMISSED, service, FAILED,
@@ -84,6 +103,11 @@ public class UpgradeRuns {
      * se samo bilježi (popis servisa ne smije pasti zbog nje).
      */
     public List<String> attention(String service) {
+        return issues(service).stream().map(net.slavus.spaas.change.Attention::message).toList();
+    }
+
+    /** Kao {@link #attention(String)}, s vrstom ({@link #ATTENTION_KIND}, {@link #FAILED_KIND}) i težinom. */
+    public List<net.slavus.spaas.change.Attention> issues(String service) {
         // samo uspjeh, povratak ili odbacivanje zamjenjuju neuspjeh; kasniji pokušaj koji nije ništa promijenio
         // (aborted) ili još radi ne skriva raniji neuspjeh
         try (Connection c = ds.getConnection();
@@ -98,7 +122,10 @@ public class UpgradeRuns {
                             : FAILED.equals(state) ? FAILED_ATTENTION : null;
                     if (text == null) continue;
                     String detail = rs.getString(2);
-                    return List.of(text + (detail == null || detail.isBlank() ? "" : " (" + detail + ")"));
+                    boolean failed = FAILED.equals(state);
+                    return List.of(new net.slavus.spaas.change.Attention(failed ? FAILED_KIND : ATTENTION_KIND,
+                            failed ? "error" : "warn",
+                            text + (detail == null || detail.isBlank() ? "" : " (" + detail + ")")));
                 }
                 return List.of();
             }

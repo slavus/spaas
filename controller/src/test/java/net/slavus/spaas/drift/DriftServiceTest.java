@@ -226,27 +226,144 @@ class DriftServiceTest extends DriftTestBase {
         assertEquals(List.of(), svc.check(), "sljedeća provjera vidi pravo stanje");
     }
 
-    /** Novi commit dok provjera čita node: rezultat je usporedba sa starim gitom, pa se ne upisuje. */
+    /**
+     * Novi commit dok provjera čita node: rezultat je usporedba sa starim gitom, pa se ne upisuje, nego se provjera
+     * odmah ponavlja nad novim gitom.
+     */
     @Test
-    void headChangeDuringCheckKeepsOldRows() {
-        // node ima compose koji upravo stiže u git: stari git kaže drift, novi ne
+    void headChangeDuringCheckRetriesOnce() {
+        // stari red (drift composea); node ima compose koji upravo stiže u git: stari git kaže drift, novi ne
         byte[] changed = utf8(COMPOSE.replace("1.0", "1.1"));
         node = nodeWith(changed, appBytes, repoEnv.serialize());
+        java.util.concurrent.atomic.AtomicInteger commits = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger moves = new java.util.concurrent.atomic.AtomicInteger();
+        DriftService svc = locked(n -> {
+            if (commits.get() < moves.get()) {
+                try {
+                    commits.incrementAndGet();
+                    remoteCommit(Map.of("services/n8n/compose.yml", changed, "readme-" + commits.get(),
+                            utf8("x")));
+                    store.fetchAndFastForward();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return node;
+        });
+        Drift old = svc.check().getFirst();
+
+        moves.set(1);
+        assertEquals(List.of(), svc.check(), "druga provjera ide nad novim gitom");
+        assertEquals(1, commits.get());
+        assertNull(svc.lastError());
+
+        // HEAD se miče i pri ponovljenoj provjeri: stari red ostaje, greška to kaže
+        node = nodeWith(utf8(COMPOSE.replace("1.0", "1.2")), appBytes, repoEnv.serialize());
+        svc.check();
+        Drift again = svc.list().getFirst();
+        moves.set(3);
+        assertEquals(List.of(again), svc.check());
+        assertEquals(DriftService.HEAD_MOVED, svc.lastError());
+        assertNotEquals(old, again);
+    }
+
+    /** Posao koji počne i završi dok provjera čita node (npr. vraćena nadogradnja): rezultat se ne upisuje. */
+    @Test
+    void jobStartedAndFinishedDuringCheckKeepsOldRow() {
         AtomicBoolean once = new AtomicBoolean();
         DriftService svc = locked(n -> {
-            try {
-                if (once.compareAndSet(false, true)) {
-                    remoteCommit(Map.of("services/n8n/compose.yml", changed));
-                    store.fetchAndFastForward();
-                }
-            } catch (Exception e) {
-                throw new IllegalStateException(e);
+            if (once.compareAndSet(false, true)) {
+                // čitanje vidi compose usred posla, a posao je do upisa već gotov (busy i NodeOps pušteni)
+                NodeExecutor mid = nodeWith(utf8(COMPOSE.replace("1.0", "1.1")), appBytes, repoEnv.serialize());
+                busy.claim("n8n", "nadogradnja u tijeku");
+                busy.release("n8n");
+                return mid;
             }
             return node;
         });
 
         assertEquals(List.of(), svc.check());
         assertEquals(List.of(), svc.list());
+
+        once.set(false);
+        DriftService viaNode = locked(n -> {
+            if (once.compareAndSet(false, true)) {
+                NodeExecutor mid = nodeWith(utf8(COMPOSE.replace("1.0", "1.1")), appBytes, repoEnv.serialize());
+                nodeOps.claim("edge", "nadogradnja");
+                nodeOps.release("edge");
+                return mid;
+            }
+            return node;
+        });
+        assertEquals(List.of(), viaNode.check());
+        assertEquals(List.of(), viaNode.check(), "sljedeća provjera vidi pravo stanje");
+    }
+
+    /** .env s noda u git ide istim čitanjem kao provjera: dvostruki navodnici i export, pa drift nestaje. */
+    @Test
+    void acceptParsesEnvLikeDetection() {
+        byte[] env = "export N8N_HOST=\"drugi.test.local\"\nPHP_SECRET=stara-tajna\n# bilješka\nNOVI=1\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        node = nodeWith(composeBytes, appBytes, env);
+        DriftService svc = locked();
+        assertEquals(1, svc.check().size());
+
+        svc.accept(Drift.SERVICE, "n8n", Set.of(".env"), false, "ana");
+
+        EnvFile git = envOf(remote());
+        assertEquals("drugi.test.local", git.entries().stream().filter(e -> e.key().equals("N8N_HOST")).findFirst()
+                .orElseThrow().value());
+        assertEquals("# bilješka", git.entries().stream().filter(e -> e.key().equals("NOVI")).findFirst()
+                .orElseThrow().comment());
+        assertEquals(List.of(), svc.check(), "prihvaćeni .env više ne odstupa");
+    }
+
+    /** Ključ koji docker compose ne može prenijeti ili kojem bi jednostruki navodnici u gitu promijenili značenje. */
+    @Test
+    void acceptRefusesEnvThatWouldChangeMeaning() {
+        node = nodeWith(composeBytes, appBytes, "N8N_HOST=\"${HOST}\"\nPHP_SECRET=stara-tajna\nLOS=\"it's\"\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        DriftService svc = locked();
+        svc.check();
+        String head = store.head();
+
+        var e = assertThrows(ValidationException.class,
+                () -> svc.accept(Drift.SERVICE, "n8n", Set.of(), false, "ana"));
+
+        assertEquals(Set.of("ENV_INVALID", "ENV_QUOTING"),
+                Set.copyOf(e.violations().stream().map(v -> v.code()).toList()));
+        assertTrue(e.violations().stream().noneMatch(v -> v.message().contains("${HOST}")
+                || v.message().contains("it's")), e.violations().toString());
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void acceptMissingEnvNeedsExplicitFlag() {
+        node = nodeWith(composeBytes, appBytes, null);
+        DriftService svc = locked();
+        assertEquals(List.of(".env"), svc.check().getFirst().files());
+        String head = store.head();
+
+        var e = assertThrows(ValidationException.class,
+                () -> svc.accept(Drift.SERVICE, "n8n", Set.of(), false, "ana"));
+        assertEquals("ENV_MISSING_ON_NODE", e.violations().getFirst().code());
+        assertEquals(head, store.head());
+
+        svc.accept(Drift.SERVICE, "n8n", Set.of(), false, true, "ana");
+        assertEquals(List.of(), envOf(remote()).entries());
+    }
+
+    /** Odabrana datoteka mora biti među onima koje odstupaju (inače bi se usput commitala stanje noda). */
+    @Test
+    void acceptOfFileNotInRowRefused() {
+        node = nodeWith(utf8(COMPOSE.replace("1.0", "1.1")), appBytes, repoEnv.serialize());
+        DriftService svc = locked();
+        svc.check();
+
+        var e = assertThrows(ValidationException.class,
+                () -> svc.accept(Drift.SERVICE, "n8n", Set.of("app.yml"), false, "ana"));
+
+        assertEquals("DRIFT_FILE_UNKNOWN", e.violations().getFirst().code());
     }
 
     /** Bilježi drži li dretva RepoLock pri svakom pozivu prema nodeu. */

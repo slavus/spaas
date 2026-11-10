@@ -179,7 +179,7 @@ public class UpgradeService {
             PostgresMajorUpgrade pgMajor) {
         // HTTPS nakon nadogradnje: do 2 min (24 x 5 s) za spori start aplikacije
         this(git, executors, jobs, nodeOps, busy, tags, credentials, backups, installer, restore, runs, applyState,
-                svc -> drift.find(net.slavus.spaas.drift.Drift.SERVICE, svc).isPresent(),new ServiceDeployer(), 24,
+                svc -> drift.find(net.slavus.spaas.drift.Drift.SERVICE, svc).isPresent(), new ServiceDeployer(), 24,
                 Duration.ofSeconds(5), pgMajor);
     }
 

@@ -241,15 +241,20 @@ public class ServiceResource {
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
                 EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null),
                 busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)
-                        .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null));
+                        .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null),
+                upgradeRuns.last(name).map(l -> new ServiceDetail.LastUpgrade(l.job(), l.state())).orElse(null));
     }
 
     /** Upozorenja backupa, prekinute nadogradnje (pad kontrolera usred posla) i starih direktorija koji se ne brišu. */
-    private List<String> attention(String name, ServiceSpec spec) {
-        List<String> out = new ArrayList<>(spec.isManaged() ? backupStatus.attention(name) : List.of());
-        out.addAll(upgradeRuns.attention(name));
-        out.addAll(keptDirs.attention(name));
-        out.addAll(moveRuns.attention(name));
+    private List<net.slavus.spaas.change.Attention> attention(String name, ServiceSpec spec) {
+        List<net.slavus.spaas.change.Attention> out = new ArrayList<>();
+        if (spec.isManaged()) {
+            backupStatus.issues(name).forEach(i -> out.add(
+                    new net.slavus.spaas.change.Attention(i.kind(), i.severity(), i.message())));
+        }
+        out.addAll(upgradeRuns.issues(name));
+        out.addAll(keptDirs.issues(name));
+        out.addAll(moveRuns.issues(name));
         return out;
     }
 

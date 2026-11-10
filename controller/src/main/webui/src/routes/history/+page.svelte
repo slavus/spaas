@@ -7,6 +7,7 @@
 	import {
 		backupLabel,
 		canRollback,
+		driftActionsBlocked,
 		driftKey,
 		driftTitle,
 		overwriteQuestion,
@@ -161,12 +162,18 @@
 				<Code title={driftPath(d)} meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
 				{#if d.acceptBlocked}
 					<p class="err blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</p>
+				{:else if driftActionsBlocked(d)}
+					<p class="mu blk">{driftActionsBlocked(d)}</p>
 				{/if}
 				<div class="btns acts">
-					<Btn variant="dark" disabled={busy || !!d.acceptBlocked} onclick={() => act(d, 'accept')}
-						>{t('povijest.prihvati')}</Btn
+					<Btn
+						variant="dark"
+						disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)}
+						onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn
 					>
-					<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
+					<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+						>{t('povijest.pregazi')}</Btn
+					>
 				</div>
 				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
 			{:else}

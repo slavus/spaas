@@ -71,6 +71,30 @@ class DriftDetectorTest extends DriftTestBase {
         assertEquals(List.of(), detect());
     }
 
+    /**
+     * Ista vrijednost, a navodnici mijenjaju tumačenje za docker compose ($ se interpolira bez navodnika i u
+     * dvostrukima, \ se obrađuje samo u dvostrukima): drift bez vrijednosti. Bez $ i \ navodnici su samo oblik.
+     */
+    @Test
+    void quotingThatChangesMeaningIsDrift() throws Exception {
+        EnvFile git = new EnvFile(List.of()).with("A", "${X}").with("B", "c:\\d").with("C", "obicno");
+        remoteCommit(Map.of("services/n8n/.env.age", crypto.encrypt(git.serialize(), List.of(age.recipient()))));
+        store.fetchAndFastForward();
+
+        node = nodeWith(composeBytes, appBytes, utf8("A='${X}'\nB='c:\\d'\nC=\"obicno\"\n"));
+        assertEquals(List.of(), detect(), "isti navodnici kao u gitu ili vrijednost bez $ i \\");
+
+        node = nodeWith(composeBytes, appBytes, utf8("A=\"${X}\"\nB=\"c:\\d\"\nC=obicno\n"));
+        Drift d = detect().getFirst();
+        assertEquals("=== .env ===\n~ A" + DriftDetector.QUOTING_CHANGES_MEANING + "\n~ B"
+                + DriftDetector.QUOTING_CHANGES_MEANING + "\n", d.diff());
+        assertFalse(d.diff().contains("${X}"), d.diff());
+
+        node = nodeWith(composeBytes, appBytes, utf8("A=${X}\nB=c:\\d\nC=obicno\n"));
+        assertEquals("=== .env ===\n~ A" + DriftDetector.QUOTING_CHANGES_MEANING + "\n", detect().getFirst().diff(),
+                "bez navodnika se $ interpolira, a \\ ne obrađuje");
+    }
+
     /** Diff .env-a nosi samo oznake i ključeve; tajni ključevi (iz imena ili oznake u .env.age) imaju „(tajna)“. */
     @Test
     void envDiffMarksSecretsNeverValues() throws Exception {

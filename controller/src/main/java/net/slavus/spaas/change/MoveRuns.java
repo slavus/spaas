@@ -100,6 +100,14 @@ public class MoveRuns {
      * samo bilježi.
      */
     public List<String> attention(String service) {
+        return issues(service).stream().map(Attention::message).toList();
+    }
+
+    public static final String INTERRUPTED_KIND = "move-interrupted";
+    public static final String FAILED_KIND = "move-failed";
+
+    /** Kao {@link #attention(String)}, s vrstom ({@link #INTERRUPTED_KIND}, {@link #FAILED_KIND}) i težinom. */
+    public List<Attention> issues(String service) {
         try {
             for (Run r : query("SELECT job, service, source, target, phase, state, detail FROM move_run WHERE service = ?"
                     + " ORDER BY started_at DESC, rowid DESC LIMIT 50", service)) {
@@ -110,8 +118,10 @@ public class MoveRuns {
                     case INTERRUPTED, FAILED -> {
                         String what = INTERRUPTED.equals(r.state()) ? "Premještanje prekinuto usred posla"
                                 : "Premještanje nije uspjelo i povratak nije uspio; servis možda ne radi";
-                        return List.of(what + " (" + r.source() + " na " + r.target() + ", faza " + r.phase() + ")"
-                                + (r.detail() == null || r.detail().isBlank() ? "" : ": " + r.detail()));
+                        boolean failed = FAILED.equals(r.state());
+                        return List.of(new Attention(failed ? FAILED_KIND : INTERRUPTED_KIND, failed ? "error" : "warn",
+                                what + " (" + r.source() + " na " + r.target() + ", faza " + r.phase() + ")"
+                                + (r.detail() == null || r.detail().isBlank() ? "" : ": " + r.detail())));
                     }
                     default -> {
                         // aborted ili running: dalje prema starijima

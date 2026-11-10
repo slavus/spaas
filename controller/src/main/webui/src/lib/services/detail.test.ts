@@ -187,6 +187,24 @@ describe('drift banner', () => {
 		});
 	});
 
+	it('missingEnvNeedsConfirm: .env koji na nodeu nedostaje prihvaća se tek uz potvrdu', async () => {
+		const calls = stub({
+			...DETAIL,
+			drift: { diff: '=== .env ===\ndatoteka nedostaje na nodeu\n', files: ['.env'], acceptBlocked: null }
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftBanner.prihvati') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('driftBanner.envNedostaje', { ime: 'demo' }));
+		expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.envNedostajeDa') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/service/demo/accept')?.body).toEqual({
+			files: [],
+			revertUnapplied: false,
+			acceptMissingEnv: true
+		});
+	});
+
 	it('drift koji se ne može prihvatiti: razlog i onemogućeno prihvaćanje', async () => {
 		stub({ ...DETAIL, drift: { diff: '-a\n+b\n', files: ['compose.yml'], acceptBlocked: 'generirana datoteka' } });
 		render(Page);

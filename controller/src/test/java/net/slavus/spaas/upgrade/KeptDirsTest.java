@@ -62,6 +62,8 @@ class KeptDirsTest {
         assertTrue(attention.getFirst().contains("stari podaci u /services/web/_data/pg ili " + OLD)
                 && attention.getFirst().contains("dump u " + DUMP) && attention.getFirst().contains("Ne pregazi drift"),
                 attention.getFirst());
+        assertEquals(List.of(KeptDirs.PG_MAJOR_KIND), kept.issues("web").stream()
+                .map(net.slavus.spaas.change.Attention::kind).toList());
         assertEquals(0, kept.purge());
         assertTrue(node.commands().isEmpty());
 

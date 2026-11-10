@@ -328,6 +328,8 @@ class UpgradeServiceTest {
         assertEquals(before, repo.remote().head());
         assertTrue(nodeOps.busy("edge").isEmpty());
         assertTrue(runs.attention("app").isEmpty(), "ništa nije promijenjeno: bez pažnje");
+        // GUI razlikuje posao koji ništa nije promijenio od neuspjelog povratka
+        assertEquals(new UpgradeRuns.Last(job.id(), UpgradeRuns.ABORTED), runs.last("app").orElseThrow());
 
         // backup ne uspije, a ni ponovno pokretanje (nova veza): servis možda stoji, to je neuspjeh s pažnjom
         upOldFails = true;
@@ -335,6 +337,9 @@ class UpgradeServiceTest {
         assertEquals(Job.FAILED, job.status());
         assertFalse(runs.attention("app").isEmpty());
         assertTrue(runs.attention("app").getFirst().startsWith(UpgradeRuns.FAILED_ATTENTION));
+        assertEquals(UpgradeRuns.FAILED_KIND, runs.issues("app").getFirst().kind());
+        assertEquals("error", runs.issues("app").getFirst().severity());
+        assertEquals(new UpgradeRuns.Last(job.id(), UpgradeRuns.FAILED), runs.last("app").orElseThrow());
     }
 
     @Test
@@ -618,6 +623,7 @@ class UpgradeServiceTest {
         assertEquals(1, attention.size());
         assertTrue(attention.getFirst().startsWith("Nadogradnja prekinuta usred posla; provjeri drift i stanje"
                 + " kontejnera"), attention.getFirst());
+        assertEquals(UpgradeRuns.ATTENTION_KIND, runs.issues("app").getFirst().kind());
         assertTrue(runs.attention("other").isEmpty());
 
         // sljedeća nadogradnja servisa zamjenjuje pažnju

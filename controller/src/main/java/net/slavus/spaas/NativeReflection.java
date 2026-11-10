@@ -107,6 +107,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     Drift.class,
     net.slavus.spaas.api.DriftResource.AcceptRequest.class,
     net.slavus.spaas.api.dto.ServiceDetail.DriftInfo.class,
+    net.slavus.spaas.api.dto.ServiceDetail.LastUpgrade.class,
+    net.slavus.spaas.change.Attention.class,
     Violation.class,
     ContainerInfo.class,
     ImportRequest.class,

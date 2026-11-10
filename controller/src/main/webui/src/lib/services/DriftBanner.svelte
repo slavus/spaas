@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api, describe } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
-	import { secretKeys } from '#lib/history.ts';
+	import { envMissingOnNode, secretKeys } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -53,11 +53,26 @@
 		}
 	}
 
-	const accept = () =>
+	/** prihvaćanje .env-a koji na nodeu nedostaje čeka izričitu potvrdu (briše vrijednosti iz gita) */
+	let confirmMissingEnv = $state(false);
+	const takesMissingEnv = $derived(
+		envMissingOnNode(diff) && (files.length === 0 || selected.includes('.env'))
+	);
+
+	function accept() {
+		if (takesMissingEnv) {
+			confirmMissingEnv = true;
+			return;
+		}
+		return doAccept(false);
+	}
+
+	const doAccept = (acceptMissingEnv: boolean) =>
 		run(async () => {
+			confirmMissingEnv = false;
 			// sve odabrano: prazan popis (kontroler tada uzima sve datoteke s noda)
 			const chosen = selected.length === files.length ? [] : selected;
-			const r = await api.acceptDrift('service', service, { files: chosen });
+			const r = await api.acceptDrift('service', service, { files: chosen, acceptMissingEnv });
 			return t('driftBanner.prihvaceno', { commit: short(r.commit) });
 		});
 
@@ -107,6 +122,14 @@
 	{#if message}<p class="ok">{message}</p>{/if}
 	{#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
+
+<Confirm
+	open={confirmMissingEnv}
+	message={t('driftBanner.envNedostaje', { ime: service })}
+	confirmLabel={t('driftBanner.envNedostajeDa')}
+	onconfirm={() => doAccept(true)}
+	oncancel={() => (confirmMissingEnv = false)}
+/>
 
 <Confirm
 	open={confirm}

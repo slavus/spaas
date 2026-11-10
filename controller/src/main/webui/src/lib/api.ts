@@ -32,7 +32,11 @@ export interface ServiceSummary {
 	/** not-applied: „Samo commitaj“, commitano a nije primijenjeno */
 	state: 'ok' | 'drift' | 'apply-failed' | 'not-applied';
 	containers: ContainerInfo[];
-	attention?: string[];
+	/**
+	 * pažnja servisa s vrstom (backup-*, verify-*, maintenance-failed, install-failed, upgrade-interrupted,
+	 * upgrade-failed, pg-major-unresolved, kept-dir, move-interrupted, move-failed), težinom i tekstom
+	 */
+	attention?: Issue[];
 	/** kontejner izložen preko Caddyja; null za interni servis */
 	exposed?: string | null;
 	adoption?: 'managed' | 'unmanaged' | 'converting';
@@ -906,6 +910,11 @@ export interface ServiceDetail {
 	busy?: string | null;
 	/** posao nadogradnje koji upravo radi; null kad ga nema */
 	activeJob?: { id: string; title: string } | null;
+	/**
+	 * zadnja nadogradnja iz `upgrade_run`: `aborted` (ništa nije promijenjeno), `failed` (povratak nije uspio),
+	 * `rolled-back`, `ok`, …; null kad je nije bilo
+	 */
+	lastUpgrade?: { job: string; state: string } | null;
 }
 
 /** Tijelo pregleda i pokretanja nadogradnje; `backupBefore` je zadano true. */
@@ -1366,10 +1375,16 @@ export const api = {
 	 * `files`: odabrane datoteke (prazno: sve; za servis ostale ostaju iz gita). `revertUnapplied`: izričito poništava
 	 * commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED). Drift s `acceptBlocked` daje 422 DRIFT_NOT_ACCEPTABLE.
 	 */
-	acceptDrift: (kind: DriftKind, subject: string, opts: { files?: string[]; revertUnapplied?: boolean } = {}) =>
+	acceptDrift: (
+		kind: DriftKind,
+		subject: string,
+		opts: { files?: string[]; revertUnapplied?: boolean; acceptMissingEnv?: boolean } = {}
+	) =>
 		request<{ commit: string }>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/accept`, {
 			files: opts.files ?? [],
-			revertUnapplied: opts.revertUnapplied ?? false
+			revertUnapplied: opts.revertUnapplied ?? false,
+			// .env koji na nodeu nedostaje briše vrijednosti iz gita: samo uz izričitu potvrdu (inače 422)
+			...(opts.acceptMissingEnv ? { acceptMissingEnv: true } : {})
 		}),
 	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
 	overwriteDrift: (kind: DriftKind, subject: string) =>

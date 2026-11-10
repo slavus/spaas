@@ -42,13 +42,34 @@ public class NodeOps {
      * @throws NodeBusyException ako na nodeu već radi druga operacija (poruka je kaže)
      */
     public void claim(String node, String what) {
-        String current = busy.putIfAbsent(node, what);
+        String current = take(node, what);
         if (current != null) throw new NodeBusyException(node, current);
     }
 
     /** Kao {@link #claim(String, String)}, bez iznimke: false ako je node zauzet. Smije se zvati i pod RepoLockom. */
     public boolean tryClaim(String node, String what) {
-        return busy.putIfAbsent(node, what) == null;
+        return take(node, what) == null;
+    }
+
+    /** Raste pri svakom zauzimanju; {@link #claimedAt} pamti zadnje po nodeu (provjera drifta usred operacije). */
+    private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
+    private final Map<String, Long> claimedAt = new ConcurrentHashMap<>();
+
+    /** Null kad je node zauzet ovim pozivom, inače operacija koja ga drži. */
+    private String take(String node, String what) {
+        String current = busy.putIfAbsent(node, what);
+        if (current == null) claimedAt.put(node, generation.incrementAndGet());
+        return current;
+    }
+
+    /** Trenutna generacija zauzimanja (za {@link #claimedSince}). */
+    public long generation() {
+        return generation.get();
+    }
+
+    /** Je li node zauzet nakon generacije {@code since} (i možda već pušten). */
+    public boolean claimedSince(String node, long since) {
+        return claimedAt.getOrDefault(node, 0L) > since;
     }
 
     /**
@@ -64,7 +85,7 @@ public class NodeOps {
         }
         long deadline = System.nanoTime() + wait.toNanos();
         while (true) {
-            String current = busy.putIfAbsent(node, what);
+            String current = take(node, what);
             if (current == null) return;
             if (System.nanoTime() >= deadline) throw new NodeBusyException(node, current);
             try {

@@ -1,7 +1,14 @@
 <script lang="ts">
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { backupLabel, driftKey, driftTitle, overwriteQuestion, sourceLabel } from '#lib/history.ts';
+	import {
+		backupLabel,
+		driftActionsBlocked,
+		driftKey,
+		driftTitle,
+		overwriteQuestion,
+		sourceLabel
+	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -51,12 +58,15 @@
 		<i></i>
 		<p>{driftTitle(d)}</p>
 		<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
-		{#if d.acceptBlocked}<small class="blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</small>{/if}
+		{#if d.acceptBlocked}<small class="blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</small>
+		{:else if driftActionsBlocked(d)}<small class="blk">{driftActionsBlocked(d)}</small>{/if}
 		<div class="btns acts">
-			<Btn variant="dark" disabled={busy || !!d.acceptBlocked} onclick={() => accept(d)}
+			<Btn variant="dark" disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)} onclick={() => accept(d)}
 				>{t('povijest.prihvati')}</Btn
 			>
-			<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
+			<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+				>{t('povijest.pregazi')}</Btn
+			>
 		</div>
 	</div>
 {/each}

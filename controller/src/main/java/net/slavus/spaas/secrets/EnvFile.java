@@ -147,8 +147,40 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
         return lines.isEmpty() ? null : String.join("\n", lines);
     }
 
-    /** Rezultat tolerantnog parsiranja: ono što se moglo prenijeti i poruke o preskočenim redovima. */
-    public record LenientResult(EnvFile env, List<String> skipped) {}
+    /** Vrijednost bez navodnika, u jednostrukim ili u dvostrukim navodnicima ({@link LenientResult#quoting()}). */
+    public static final String RAW_QUOTING = "raw";
+    public static final String SINGLE_QUOTING = "single";
+    public static final String DOUBLE_QUOTING = "double";
+
+    /**
+     * Rezultat tolerantnog parsiranja: ono što se moglo prenijeti, poruke o preskočenim redovima i način navođenja
+     * vrijednosti po ključu ({@link #RAW_QUOTING}, {@link #SINGLE_QUOTING}, {@link #DOUBLE_QUOTING}).
+     */
+    public record LenientResult(EnvFile env, List<String> skipped, Map<String, String> quoting) {
+        public LenientResult(EnvFile env, List<String> skipped) {
+            this(env, skipped, Map.of());
+        }
+    }
+
+    /**
+     * Navodnici kakve {@link #serialize()} zapisuje za vrijednost: bez njih kad je vrijednost „sirova“, inače
+     * jednostruki (docker compose tada ne interpolira {@code $} i ne obrađuje {@code \}).
+     */
+    public static String storedQuoting(String value) {
+        return RAW.matcher(value).matches() ? RAW_QUOTING : SINGLE_QUOTING;
+    }
+
+    /**
+     * Znači li ista vrijednost isto u oba načina navođenja za docker compose: {@code $} se interpolira bez navodnika i
+     * u dvostrukim navodnicima, a {@code \} se obrađuje samo u dvostrukim.
+     */
+    public static boolean sameMeaning(String value, String quoting, String other) {
+        boolean interp = !SINGLE_QUOTING.equals(quoting);
+        boolean interpOther = !SINGLE_QUOTING.equals(other);
+        boolean esc = DOUBLE_QUOTING.equals(quoting);
+        boolean escOther = DOUBLE_QUOTING.equals(other);
+        return !(value.indexOf('$') >= 0 && interp != interpOther) && !(value.indexOf('\\') >= 0 && esc != escOther);
+    }
 
     /**
      * Tolerantno čitanje tuđeg .env-a: prihvaća {@code export KEY=...} i vrijednosti u dvostrukim navodnicima
@@ -156,15 +188,45 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
      * ide u {@code skipped}; poruke imenuju ključ, nikad vrijednost.
      */
     public static LenientResult parseLenient(byte[] content) {
+        return parseLenient(content, false);
+    }
+
+    /**
+     * Kao {@link #parseLenient(byte[])}; uz {@code keepComments} komentari ostaju uz sljedeću varijablu (ili na kraju)
+     * i vrijede oznake {@code # spaas:secret|plain KLJUČ}, kao kod {@link #parse(byte[])}.
+     */
+    public static LenientResult parseLenient(byte[] content, boolean keepComments) {
         List<EnvEntry> out = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        Map<String, String> quoting = new LinkedHashMap<>();
+        Map<String, Boolean> flags = new HashMap<>();
+        List<String> pending = new ArrayList<>();
+        String text = new String(content, StandardCharsets.UTF_8);
+        if (keepComments && text.endsWith("\n")) {
+            text = text.substring(0, text.length() - 1);
+        }
         int lineNo = 0;
-        for (String line : new String(content, StandardCharsets.UTF_8).split("\n", -1)) {
+        for (String line : keepComments && text.isEmpty() ? new String[0] : text.split("\n", -1)) {
             lineNo++;
             if (line.endsWith("\r")) {
                 line = line.substring(0, line.length() - 1);
             }
             String t = line.strip();
+            if (keepComments) {
+                Matcher directive = DIRECTIVE.matcher(t);
+                if (directive.matches()) {
+                    flags.put(directive.group(2), directive.group(1).equals("secret"));
+                    continue;
+                }
+                if (t.isEmpty()) {
+                    pending.add("");
+                    continue;
+                }
+                if (t.startsWith("#")) {
+                    pending.add(line);
+                    continue;
+                }
+            }
             if (t.isEmpty() || t.startsWith("#")) {
                 continue;
             }
@@ -178,19 +240,27 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
                 continue;
             }
             String value = t.substring(eq + 1);
+            String q = RAW_QUOTING;
             if (value.length() >= 2 && value.startsWith("'") && value.endsWith("'")) {
                 value = value.substring(1, value.length() - 1);
+                q = SINGLE_QUOTING;
             } else if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
                 value = value.substring(1, value.length() - 1);
+                q = DOUBLE_QUOTING;
             }
             if (value.indexOf('\'') >= 0) {
                 skipped.add("Varijabla " + key + " preskočena: vrijednost sadrži jednostruki navodnik"
                         + " i ne može se prenijeti");
+                pending.clear();
                 continue;
             }
-            out.add(new EnvEntry(key, value, isSecretKey(key)));
+            boolean secret = flags.getOrDefault(key, isSecretKey(key));
+            out.add(new EnvEntry(key, value, secret, keepComments ? joined(pending) : null));
+            pending.clear();
+            quoting.put(key, q);
         }
-        return new LenientResult(new EnvFile(out), List.copyOf(skipped));
+        return new LenientResult(new EnvFile(out, keepComments ? joined(pending) : null), List.copyOf(skipped),
+                Map.copyOf(quoting));
     }
 
     public byte[] serialize() {

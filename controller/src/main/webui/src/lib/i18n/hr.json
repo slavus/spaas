@@ -280,6 +280,8 @@
 		"nistaOdabrano": "Odaberi barem jednu datoteku; neodabrane ostaju iz gita.",
 		"tajne": "Tajni ključevi ({kljucevi}) navode se bez vrijednosti.",
 		"nijeMoguce": "Ne može se prihvatiti u git: {razlog}",
+		"envNedostaje": "Na nodeu nema .env-a: prihvaćanje briše sve varijable i tajne servisa {ime} iz gita. Nastaviti?",
+		"envNedostajeDa": "Da, obriši .env iz gita",
 		"pregazi": "Pregazi verzijom iz gita",
 		"pregaziPotvrda": "Stanje servisa {ime} na nodeu vratit će se na ono iz gita, a promjene s noda nestaju. Nastaviti?",
 		"pregaziDa": "Pregazi stanje na nodeu",
@@ -320,6 +322,7 @@
 		"driftNode": "node {node} odstupa od profila",
 		"driftNijeUGitu": "otkriveno {kad}, nije u gitu",
 		"nijeMoguce": "Ne može se prihvatiti u git: {razlog}",
+		"vrstaBezAkcija": "Prihvaćanje i pregazivanje ove vrste drifta još se ne radi odavde; riješi ga na nodeu ili u Postavkama.",
 		"pregaziPotvrdaOpce": "Pregaziti „{naslov}“ verzijom iz gita? Ručne izmjene bit će nepovratno izgubljene.",
 		"prazno": "Povijest je prazna.",
 		"odaberi": "Odaberi commit ili drift s popisa.",
@@ -684,7 +687,8 @@
 		"pratiPosao": "Prati posao"
 	},
 	"potvrda": {
-		"odustani": "Odustani"
+		"odustani": "Odustani",
+		"upisi": "Za potvrdu upiši {ime}"
 	},
 	"greska": {
 		"konflikt": "Netko je u međuvremenu promijenio konfiguraciju. Osvježi i ponovi.",
@@ -1717,6 +1721,13 @@
 		"vracenoNa": "Nadogradnja nije uspjela, vraćeno na {tag}.",
 		"vraceno": "Nadogradnja nije uspjela, vraćeno na staru verziju.",
 		"neuspjelo": "Nadogradnja nije uspjela i povratak nije uspio; servis možda ne radi. Provjeri log i stanje kontejnera.",
+		"nijePokrenuto": "Nadogradnja nije izvedena; ništa nije promijenjeno. Razlog je u koracima i logu.",
+		"neuspjeloNepoznato": "Nadogradnja nije uspjela. Provjeri korake, log i stanje servisa.",
+		"posaoNedostupan": "Posao više nije dostupan (kontroler je možda ponovno pokrenut); provjeri Povijest i pažnju servisa.",
+		"potvrdaPg": "Postgres {od} na {do} je nova glavna verzija: servis stoji dok traju dump i vraćanje ({zastoj}).",
+		"potvrdaPgZastoj": "procjena {n} min",
+		"potvrdaPgZastojNepoznat": "trajanje nepoznato",
+		"potvrdaBezBackupa": "Backup prije nadogradnje je isključen: ako i povratak ne uspije, nema snimke za vraćanje.",
 		"log": "log posla",
 		"bezKontejnera": "Servis nema kontejnera s imageom koji se može nadograditi.",
 		"pazanjaNaslov": "Upozorenje nadogradnje",

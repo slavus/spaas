@@ -29,7 +29,7 @@ const SERVICES: ServiceSummary[] = [
 		],
 		exposed: 'n8n'
 	}),
-	svc('wiki', { node: 'n2', backupState: 'failed', attention: ['backup nije uspio'] }),
+	svc('wiki', { node: 'n2', backupState: 'failed', attention: [{ kind: 'backup-failed', severity: 'error', message: 'backup nije uspio' }] }),
 	svc('interni', { domain: null, running: { up: 0, total: 2 } }),
 	svc('ghost', { node: 'n2', domain: 'ghost.example.org', state: 'drift' })
 ];

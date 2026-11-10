@@ -65,8 +65,21 @@ export function secretKeys(diff: string): string[] {
 			inEnv = section[1] === '.env';
 			continue;
 		}
-		const m = /^[~+-] (\S+) \(tajna\)$/.exec(line);
+		const m = /^[~+-] (\S+) \(tajna\)/.exec(line);
 		if (inEnv && m) out.push(m[1]);
 	}
 	return out;
+}
+
+/** Odjeljak .env diffa kaže da .env na nodeu nedostaje (prihvaćanje bi obrisalo vrijednosti iz gita). */
+export function envMissingOnNode(diff: string): boolean {
+	return /(^|\n)=== \.env ===\ndatoteka nedostaje na nodeu(\n|$)/.test(diff);
+}
+
+/**
+ * Razlog zašto drift Caddyja ili noda još nema akcija u Povijesti (Task 11 i 12 ih dodaju); null za drift servisa.
+ * Razlog s kontrolera (`acceptBlocked`) ima prednost.
+ */
+export function driftActionsBlocked(d: Pick<Drift, 'kind'>): string | null {
+	return d.kind === 'service' ? null : t('povijest.vrstaBezAkcija');
 }

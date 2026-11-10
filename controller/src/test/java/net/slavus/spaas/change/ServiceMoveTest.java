@@ -684,6 +684,7 @@ class ServiceMoveTest {
         assertEquals(1, attention.size());
         assertTrue(attention.getFirst().contains("prekinuto") && attention.getFirst().contains("ponovno pokrenut")
                 && attention.getFirst().contains("/opt/app"), attention.getFirst());
+        assertEquals(MoveRuns.INTERRUPTED_KIND, runs.issues("app").getFirst().kind());
         assertTrue(nodeOps.all().isEmpty());
         runs.dismiss("app");
         assertTrue(runs.attention("app").isEmpty());

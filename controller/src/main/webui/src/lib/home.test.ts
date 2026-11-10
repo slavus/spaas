@@ -77,14 +77,14 @@ describe('Pregled klastera', () => {
 		stubApi({
 			nodes: [node('n1')],
 			services: [
-				svc('wiki', { attention: ['backup nije uspio: disk pun'] }),
+				svc('wiki', { attention: [{ kind: 'backup-failed', severity: 'error', message: 'backup nije uspio: disk pun' }] }),
 				svc('ok-servis')
 			],
 			attention: { n1: [{ kind: 'wg-handshake', severity: 'warn', message: 'WireGuard handshake star 5 min' }] }
 		});
 		render(Page);
 		const backup = await screen.findByText(/backup nije uspio: disk pun/);
-		expect(backup.closest('.att')?.querySelector('a')?.getAttribute('href')).toBe('/services/wiki');
+		expect(backup.closest('.att')?.querySelector('a')?.getAttribute('href')).toBe('/services/wiki?tab=backup');
 		const nodeItem = await screen.findByText(/WireGuard handshake star 5 min/);
 		expect(nodeItem.closest('.att')?.querySelector('a')?.getAttribute('href')).toBe('/nodes/n1');
 		// prazno stanje se ne prikazuje kad ima stavki
@@ -98,7 +98,17 @@ describe('Pregled klastera', () => {
 				{ kind: 'caddy', subject: 'edge', node: 'edge', detectedAt: '', diff: '', files: [], acceptBlocked: null },
 				{ kind: 'node', subject: 'n1', node: 'n1', detectedAt: '', diff: '', files: [], acceptBlocked: null }
 			],
-			[svc('f', { state: 'apply-failed' }), svc('w', { attention: ['a', 'b'] })],
+			[
+				svc('f', { state: 'apply-failed' }),
+				svc('w', {
+					attention: [
+						{ kind: 'backup-late', severity: 'warn', message: 'a' },
+						{ kind: 'upgrade-failed', severity: 'error', message: 'b' },
+						{ kind: 'move-interrupted', severity: 'warn', message: 'c' },
+						{ kind: 'kept-dir', severity: 'warn', message: 'd' }
+					]
+				})
+			],
 			{ n1: [{ kind: 'k', severity: 'error', message: 'm' }] }
 		);
 		expect(items.filter((i) => i.kind === 'drift').map((i) => `${i.driftKind}:${i.subject}`)).toEqual([
@@ -111,8 +121,11 @@ describe('Pregled klastera', () => {
 			'drift:/history?drift=caddy/edge',
 			'drift:/history?drift=node/n1',
 			'failed:/services/f',
-			'backup:/services/w',
-			'backup:/services/w',
+			// vrsta pažnje vodi na karticu na kojoj se rješava
+			'service:/services/w?tab=backup',
+			'service:/services/w?tab=nadogradnja',
+			'service:/services/w?tab=postavke',
+			'service:/services/w',
 			'node:/nodes/n1'
 		]);
 	});

@@ -349,8 +349,18 @@ public class KeptDirs {
      * nije smjelo obrisati. Greška baze se samo bilježi.
      */
     public List<String> attention(String svc) {
+        return issues(svc).stream().map(net.slavus.spaas.change.Attention::message).toList();
+    }
+
+    /** Vrsta pažnje nedovršene nove glavne verzije Postgresa (pušta je samo {@link #releasePgMajor}). */
+    public static final String PG_MAJOR_KIND = "pg-major-unresolved";
+    /** Vrsta pažnje starog direktorija koji se ne briše automatski ili nije obrisan. */
+    public static final String KEPT_DIR_KIND = "kept-dir";
+
+    /** Kao {@link #attention(String)}, s vrstom ({@link #PG_MAJOR_KIND}, {@link #KEPT_DIR_KIND}) i težinom. */
+    public List<net.slavus.spaas.change.Attention> issues(String svc) {
         try {
-            List<String> out = new ArrayList<>();
+            List<net.slavus.spaas.change.Attention> out = new ArrayList<>();
             List<Entry> entries = list(svc);
             List<Entry> running = entries.stream().filter(e -> RUNNING.equals(e.reason())).toList();
             if (!running.isEmpty()) {
@@ -367,19 +377,22 @@ public class KeptDirs {
                                 : "stari podaci u " + (data == null ? "" : data + " ili ") + p;
                     });
                 }
-                out.add("Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): "
+                out.add(new net.slavus.spaas.change.Attention(PG_MAJOR_KIND, "error",
+                        "Nova glavna verzija Postgresa ili povratak nije dovršen (posao radi ili je prekinut): "
                         + String.join("; ", parts) + ". Ne pregazi drift i ne primjenjuj promjene dok direktoriji nisu"
                         + " na mjestu; servis se pušta tek potvrdom, kad provjera na nodeu pokaže da je upisani"
-                        + " direktorij u _data ili da ga u _old više nema");
+                        + " direktorij u _data ili da ga u _old više nema"));
             }
             for (Entry e : entries) {
                 if (INTERRUPTED.equals(e.reason()) && e.problem() == null) {
-                    out.add("Stari direktorij " + e.path() + " na nodeu " + e.node() + " ostaje (ne briše se"
-                            + " automatski); ukloni ga ručno kad više ne treba");
+                    out.add(new net.slavus.spaas.change.Attention(KEPT_DIR_KIND, "warn", "Stari direktorij "
+                            + e.path() + " na nodeu " + e.node() + " ostaje (ne briše se automatski); ukloni ga ručno"
+                            + " kad više ne treba"));
                 }
                 if (e.problem() != null) {
-                    out.add("Stari direktorij " + e.path() + " na nodeu " + e.node() + " nije obrisan: " + e.problem()
-                            + "; provjeri ga i ukloni ručno");
+                    out.add(new net.slavus.spaas.change.Attention(KEPT_DIR_KIND, "warn", "Stari direktorij "
+                            + e.path() + " na nodeu " + e.node() + " nije obrisan: " + e.problem()
+                            + "; provjeri ga i ukloni ručno"));
                 }
             }
             return out;

@@ -6,6 +6,7 @@ import {
 	canRollback,
 	driftKey,
 	driftTitle,
+	envMissingOnNode,
 	parseDriftKey,
 	secretKeys,
 	sourceLabel
@@ -106,11 +107,21 @@ describe('povijest', () => {
 		expect(screen.getByText('Caddyfile na edge promijenjen ručno')).toBeTruthy();
 		expect(screen.getByText('node hel10 odstupa od profila')).toBeTruthy();
 		expect(screen.getByText(t('povijest.nijeMoguce', { razlog: caddy.acceptBlocked }))).toBeTruthy();
+		// Caddy i node do Taska 11/12 nemaju akcija: razlog umjesto gumba koji bi dao 422
+		expect(screen.getByText(t('povijest.vrstaBezAkcija'))).toBeTruthy();
 		const accepts = screen.getAllByRole('button', { name: t('povijest.prihvati') });
-		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, false]);
+		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, true]);
+		const overwrites = screen.getAllByRole('button', { name: t('povijest.pregazi') });
+		expect(overwrites.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, true]);
 
-		await fireEvent.click(accepts[2]);
-		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/node/hel10/accept')).toHaveLength(1));
+		await fireEvent.click(accepts[0]);
+		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/service/demo/accept')).toHaveLength(1));
+		expect(calls.some((c) => c.url.startsWith('/api/drift/node/'))).toBe(false);
+		expect(envMissingOnNode('=== .env ===\ndatoteka nedostaje na nodeu\n')).toBe(true);
+		expect(envMissingOnNode('=== compose.yml ===\ndatoteka nedostaje na nodeu\n')).toBe(false);
+		expect(secretKeys('=== .env ===\n~ DB_PASSWORD (tajna) (navodnici mijenjaju tumačenje)\n')).toEqual([
+			'DB_PASSWORD'
+		]);
 	});
 
 	it('prikazuje poslove u tijeku i oznaku izvora', () => {

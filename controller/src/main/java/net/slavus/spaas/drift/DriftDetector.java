@@ -15,6 +15,7 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -37,6 +38,7 @@ public final class DriftDetector {
     static final String ENCRYPTED_DIFFERS = "datoteka se razlikuje; sadrži tajne pa se razlika ne prikazuje";
     static final String LINE_ENDINGS_ONLY = "~ (samo prijelomi redaka)";
     static final String SECRET = " (tajna)";
+    static final String QUOTING_CHANGES_MEANING = " (navodnici mijenjaju tumačenje)";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     private DriftDetector() {}
@@ -147,7 +149,7 @@ public final class DriftDetector {
                 section(out, ".env", MISSING + "\n");
             }
         } else {
-            String keys = keyLines(EnvFile.parseLenient(nodeEnv.get()).env(), gitEnv.orElse(new EnvFile(List.of())));
+            String keys = keyLines(EnvFile.parseLenient(nodeEnv.get(), true), gitEnv.orElse(new EnvFile(List.of())));
             if (!keys.isEmpty()) {
                 section(out, ".env", keys);
             }
@@ -206,26 +208,33 @@ public final class DriftDetector {
         if (actual.isEmpty()) {
             return MISSING + "\n";
         }
-        EnvFile node;
-        List<String> skipped;
+        EnvFile.LenientResult parsed;
         try {
-            EnvFile.LenientResult parsed = EnvFile.parseLenient(actual.get());
-            node = parsed.env();
-            skipped = parsed.skipped();
+            parsed = EnvFile.parseLenient(actual.get(), true);
         } catch (RuntimeException e) {
             return ".env nije moguće parsirati\n";
         }
-        StringBuilder out = new StringBuilder(keyLines(node, expected));
-        skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
+        StringBuilder out = new StringBuilder(keyLines(parsed, expected));
+        parsed.skipped().forEach(msg -> out.append("! ").append(msg).append('\n'));
         return out.toString();
     }
 
     /**
-     * Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti. Tajni ključ (iz imena ili oznake
+     * Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti, a navodnici na nodeu znače isto
+     * kao oni koje spaas zapisuje u git ({@link EnvFile#sameMeaning}). Inače (npr. {@code A='${X}'} prema
+     * {@code A="${X}"}) ključ dobiva {@code (navodnici mijenjaju tumačenje)}. Tajni ključ (iz imena ili oznake
      * {@code # spaas:secret} u gitu ili na nodeu) dobiva {@code (tajna)}.
      */
-    private static String keyLines(EnvFile node, EnvFile expected) {
-        Set<String> changed = node.changedKeys(expected);
+    private static String keyLines(EnvFile.LenientResult parsedNode, EnvFile expected) {
+        EnvFile node = parsedNode.env();
+        Set<String> changed = new java.util.TreeSet<>(node.changedKeys(expected));
+        for (EnvEntry e : node.entries()) {
+            String q = parsedNode.quoting().get(e.key());
+            if (q != null && !changed.contains(e.key())
+                    && !EnvFile.sameMeaning(e.value(), q, EnvFile.storedQuoting(e.value()))) {
+                changed.add(e.key());
+            }
+        }
         Map<String, String> mine = new HashMap<>();
         node.entries().forEach((EnvEntry e) -> mine.put(e.key(), e.value()));
         Map<String, String> git = new HashMap<>();
@@ -237,6 +246,9 @@ public final class DriftDetector {
             out.append(mark).append(' ').append(key);
             if (expected.isSecret(key) || node.isSecret(key)) {
                 out.append(SECRET);
+            }
+            if (Objects.equals(mine.get(key), git.get(key))) {
+                out.append(QUOTING_CHANGES_MEANING);
             }
             out.append('\n');
         }
