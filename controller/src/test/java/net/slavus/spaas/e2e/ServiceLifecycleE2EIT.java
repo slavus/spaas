@@ -541,7 +541,8 @@ class ServiceLifecycleE2EIT {
         int index = view.getList("blocks.addresses").indexOf(List.of("rucno.test.local"));
         assertTrue(index >= 0, view.prettify());
         JsonPath converted = ok(api().body(Map.of("to", "route", "name", "rucno", "via", "direct",
-                "allowPrivate", true, "expectedHead", view.getString("head"), "acceptDropped", false))
+                "allowPrivate", true, "expectedHead", view.getString("head"), "acceptDropped", false,
+                "expectedBlock", view.getString("blocks[" + index + "].sha256")))
                 .post("/api/caddy/manual/blocks/" + index + "/convert"));
         assertNull(converted.getString("applyError"), converted.prettify());
         assertFalse(ok(api().get("/api/caddy/manual")).getString("text").contains("rucno.test.local"));
