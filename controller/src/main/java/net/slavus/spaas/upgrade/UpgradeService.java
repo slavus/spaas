@@ -31,7 +31,6 @@ import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
-import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeEdit;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.Violation;
@@ -76,6 +75,10 @@ import org.jboss.logging.Logger;
  *       veze, sukob s remoteom ili commit nikad ne vraćaju podatke.</li>
  * </ul>
  * Ishod ide u {@code upgrade_run} ({@link UpgradeRuns}); neuspio povratak ostaje kao pažnja servisa.
+ *
+ * <p>Nova glavna verzija Postgresa (backup prije je obavezan): umjesto pokretanja kontejnera radi se dump, stari
+ * direktorij podataka u {@code _old/}, prazni novi i restore ({@link PostgresMajorUpgrade}); povratak tada vraća stari
+ * direktorij i stari image, nikad snimku.
  */
 @ApplicationScoped
 public class UpgradeService {
@@ -83,14 +86,14 @@ public class UpgradeService {
     static final Duration TIMEOUT = Duration.ofMinutes(10);
     static final String NODE_PROJECT = "spaas-node";
     static final String BUSY_REASON = "nadogradnja u tijeku";
-    private static final String BACKUP_LABEL = "spaas.backup";
     private static final String PENDING = "";
     private static final Pattern IMAGE_ID = Pattern.compile("^sha256:[0-9a-f]{64}$");
     private static final Logger LOG = Logger.getLogger(UpgradeService.class);
 
     /** Provjeren zahtjev: servis, kontejner, stari i novi image, compose iz gita i novi compose. */
     private record Target(ClusterState state, ServiceSpec spec, String base, String container, byte[] compose,
-            byte[] newCompose, String fromImage, String toImage, ImageRef from, ImageRef to, boolean pgMajor) {}
+            byte[] newCompose, String fromImage, String toImage, ImageRef from, ImageRef to, boolean pgMajor,
+            String pgDataDir) {}
 
     /** Korak posla nije uspio (naš ishod provjere), za razliku od greške veze s nodeom. */
     static final class StepFailed extends IllegalStateException {
@@ -128,6 +131,8 @@ public class UpgradeService {
         boolean recreated;
         Phase phase = Phase.PREPARE;
         String outcome = UpgradeRuns.ABORTED;
+        /** Nova glavna verzija Postgresa: posao je ušao u {@link PostgresMajorUpgrade#run} (povratak ide kroz nju). */
+        PostgresMajorUpgrade.Context pg;
 
         Run(Job job, Target t, String user) {
             this.job = job;
@@ -159,6 +164,7 @@ public class UpgradeService {
     private final ServiceDeployer snapshot = new ServiceDeployer(d -> {}, Duration.ofSeconds(1), Duration.ZERO);
     private final int httpsAttempts;
     private final Duration httpsDelay;
+    private final PostgresMajorUpgrade pgMajor;
     private final Map<String, String> active = new ConcurrentHashMap<>();
     /** Čekanja prije svakog pokušaja povratka (nova SSH veza); testovi ih skraćuju. */
     volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
@@ -166,11 +172,12 @@ public class UpgradeService {
     @Inject
     public UpgradeService(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             TagCache tags, RegistryCredentials credentials, BackupStatusService backups, BackupInstaller installer,
-            RestoreService restore, UpgradeRuns runs, ApplyState applyState, DriftService drift) {
+            RestoreService restore, UpgradeRuns runs, ApplyState applyState, DriftService drift,
+            PostgresMajorUpgrade pgMajor) {
         // HTTPS nakon nadogradnje: do 2 min (24 x 5 s) za spori start aplikacije
         this(git, executors, jobs, nodeOps, busy, tags, credentials, backups, installer, restore, runs, applyState,
                 svc -> drift.list().stream().anyMatch(d -> d.service().equals(svc)), new ServiceDeployer(), 24,
-                Duration.ofSeconds(5));
+                Duration.ofSeconds(5), pgMajor);
     }
 
     /**
@@ -180,7 +187,8 @@ public class UpgradeService {
     public UpgradeService(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             TagCache tags, RegistryCredentials credentials, BackupStatusService backups, BackupInstaller installer,
             RestoreService restore, UpgradeRuns runs, ApplyState applyState, Predicate<String> drifted,
-            ServiceDeployer deployer, int httpsAttempts, Duration httpsDelay) {
+            ServiceDeployer deployer, int httpsAttempts, Duration httpsDelay, PostgresMajorUpgrade pgMajor) {
+        this.pgMajor = pgMajor;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -211,9 +219,12 @@ public class UpgradeService {
         Target t = resolve(state, svc, container, tag);
         boolean backup = backupBefore || t.pgMajor();
         List<Violation> warnings = new ArrayList<>();
+        Integer downtime = t.pgMajor() ? pgDowntimeMinutes(t) : null;
         if (t.pgMajor()) {
             warnings.add(new Violation("PG_MAJOR", t.container(), "Nova glavna verzija Postgresa (" + t.from().tag()
-                    + " na " + t.to().tag() + ") traži dump i restore baze; zasad nije podržana kroz nadogradnju."));
+                    + " na " + t.to().tag() + ") ide kroz dump i restore baze: servis ne radi"
+                    + (downtime == null ? " dok traje" : " oko " + downtime + " min") + ". Stari direktorij"
+                    + " podataka čuva se " + PostgresMajorUpgrade.KEEP_DAYS + " dana."));
         }
         syncProblem(svc).ifPresent(p -> warnings.add(new Violation("SERVICE_NOT_IN_SYNC", null, p)));
         if (backupRunning(svc)) {
@@ -231,10 +242,21 @@ public class UpgradeService {
                     + " image: podaci koje novi image promijeni (npr. migracija baze) ostaju promijenjeni."));
         }
         return new UpgradePlan(svc, t.container(), t.fromImage(), t.toImage(), backup, t.pgMajor(), t.pgMajor(),
-                steps(t, backup), TextDiff.unified(t.compose(), t.newCompose()), warnings, null);
+                steps(t, backup, downtime), TextDiff.unified(t.compose(), t.newCompose()), warnings, downtime);
     }
 
-    private List<String> steps(Target t, boolean backup) {
+    /** Procjena zastoja iz veličine baza na nodeu; null kad se ne može pročitati. */
+    private Integer pgDowntimeMinutes(Target t) {
+        try (NodeExecutor ex = executors.forNode(t.spec().node())) {
+            return PostgresMajorUpgrade.estimateMinutes(PostgresMajorUpgrade.databaseBytes(ex,
+                    ComposeCmd.of(t.base(), t.spec().name()), t.container()));
+        } catch (RuntimeException e) {
+            LOG.debugf("Veličina baza %s nije pročitana: %s", t.spec().name(), e.getMessage());
+            return null;
+        }
+    }
+
+    private List<String> steps(Target t, boolean backup, Integer downtime) {
         String svc = t.spec().name();
         String k = t.container();
         String cmd = "docker compose";
@@ -250,7 +272,11 @@ public class UpgradeService {
         s.add("Novi compose.yml na nodeu: " + k + " " + t.fromImage() + " na " + t.toImage());
         s.add(cmd + " pull " + k + (t.to().registry().equals(ImageRef.DOCKER_HUB) ? ""
                 : " (vjerodajnice registryja " + t.to().registry() + " samo za taj pull, ako su spremljene)"));
-        s.add(cmd + " up -d " + k + " i čekanje da je spreman");
+        if (t.pgMajor()) {
+            s.addAll(PostgresMajorUpgrade.steps(svc, k, t.pgDataDir(), t.from().tag(), t.to().tag(), downtime));
+        } else {
+            s.add(cmd + " up -d " + k + " i čekanje da je spreman");
+        }
         s.add(cmd + " up -d za ostale kontejnere i čekanje da su spremni");
         if (t.spec().domain() != null) {
             s.add("Provjera https://" + t.spec().domain() + " s edgea (do " + httpsAttempts * httpsDelay.toSeconds()
@@ -258,6 +284,10 @@ public class UpgradeService {
         }
         s.add("Commit „" + svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag() + "“"
                 + (backup ? " s vezom na snimku" : ""));
+        if (t.pgMajor()) {
+            s.add(PostgresMajorUpgrade.rollbackStep(t.pgDataDir(), t.to().tag()));
+            return s;
+        }
         s.add("Ako pull ne uspije: vraća se samo stari compose.yml. Ako pokretanje, zdravlje, HTTPS ili commit ne"
                 + " uspiju: stari compose.yml, " + cmd + " up -d --pull never sa starim imageom i provjera zdravlja"
                 + (backup ? "; ako ni stari image nije zdrav (a servis je prije bio zdrav), vraćanje snimke iz"
@@ -273,7 +303,7 @@ public class UpgradeService {
      * posla.
      *
      * @throws ValidationException SERVICE_UNMANAGED, CONTAINER_UNKNOWN, TAG_NOT_OFFERED, COMPOSE_UNSUPPORTED,
-     *         SERVICE_NOT_IN_SYNC, BACKUP_RUNNING, PG_MAJOR_UNSUPPORTED
+     *         PG_DATA_UNSUPPORTED, SERVICE_NOT_IN_SYNC, BACKUP_RUNNING
      * @throws ConflictException repo se pomaknuo od {@code expectedHead}
      * @throws ServiceBusyException servis je zauzet drugim poslom
      * @throws net.slavus.spaas.node.NodeBusyException na nodeu radi druga operacija
@@ -281,11 +311,8 @@ public class UpgradeService {
     public String start(String svc, String container, String tag, boolean backupBefore, String expectedHead,
             String user) {
         Target first = resolve(RepoLock.run(() -> ClusterState.load(git)), svc, container, tag);
-        if (first.pgMajor()) {
-            throw new ValidationException(List.of(new Violation("PG_MAJOR_UNSUPPORTED", first.container(),
-                    "Nova glavna verzija Postgresa (" + first.from().tag() + " na " + first.to().tag() + ") traži"
-                            + " dump i restore baze; obična nadogradnja imagea ne bi pokrenula bazu.")));
-        }
+        // nova glavna verzija Postgresa: backup prije je obavezan
+        boolean withBackup = backupBefore || first.pgMajor();
         refuseOutOfSync(svc);
         refuseWhileBackupRunning(svc);
         String node = first.spec().node();
@@ -322,7 +349,7 @@ public class UpgradeService {
                     runs.start(svc, job.id(), detail);
                     nodeOps.asOwner(node, () -> busy.asOwner(svc, () -> {
                         run[0] = new Run(job, t, user);
-                        run(run[0], backupBefore);
+                        run(run[0], withBackup || t.pgMajor());
                         return null;
                     }));
                 } finally {
@@ -433,19 +460,23 @@ public class UpgradeService {
             throw invalid("TAG_NOT_OFFERED", container, "Tag " + tag + " nije poznat za " + from.cacheKey()
                     + " (provjeri naziv ili osvježi popis tagova)");
         }
-        ComposeEdit edit = ComposeEdit.of(compose);
-        if (!edit.setImage(container, toImage) || !edit.matchesModel()) {
-            throw invalid("COMPOSE_UNSUPPORTED", container, "Image kontejnera " + container + " nije zapisan u"
-                    + " jednom retku (image: …); promijeni ga na kartici Compose");
+        boolean pgMajor = PostgresMajorUpgrade.applies(cf, container, from.tag(), tag);
+        String pgDataDir = null;
+        if (pgMajor) {
+            pgDataDir = PostgresMajorUpgrade.dataDir(cf, container).orElseThrow(() -> invalid("PG_DATA_UNSUPPORTED",
+                    container, "Nova glavna verzija Postgresa traži podatke kontejnera " + container + " u jednom"
+                            + " direktoriju ./_data/<ime> montiranom na /var/lib/postgresql/data (ili"
+                            + " /var/lib/postgresql), bez PGDATA u composeu"));
         }
-        String label = cf.labels(container).get(BACKUP_LABEL);
-        boolean postgres = label != null ? label.equals(BackupKind.POSTGRES.label())
-                : BackupKind.detect(fromImage, !cf.volumes(container).isEmpty()) == BackupKind.POSTGRES;
-        Optional<Integer> a = TagScheme.major(from.tag());
-        Optional<Integer> b = TagScheme.major(tag);
-        boolean pgMajor = postgres && a.isPresent() && b.isPresent() && !a.get().equals(b.get());
+        ComposeEdit edit = ComposeEdit.of(compose);
+        if (!edit.setImage(container, toImage) || pgMajor && !PostgresMajorUpgrade.editMount(edit, cf, container, tag)
+                || !edit.matchesModel()) {
+            throw invalid("COMPOSE_UNSUPPORTED", container, "Image kontejnera " + container + " nije zapisan u"
+                    + " jednom retku (image: …)" + (pgMajor ? " ili se mount podataka ne može promijeniti" : "")
+                    + "; promijeni ga na kartici Compose");
+        }
         return new Target(state, spec, basePath(node, state.cluster()), container, compose, edit.bytes(), fromImage,
-                toImage, from, ImageRef.parse(toImage), pgMajor);
+                toImage, from, ImageRef.parse(toImage), pgMajor, pgDataDir);
     }
 
     private static ValidationException invalid(String code, String container, String message) {
@@ -492,11 +523,19 @@ public class UpgradeService {
 
                 // 4.-5. pokretanje kontejnera pa ostalih
                 r.phase = Phase.START;
-                s = job.step("Pokretanje " + r.k);
-                r.recreated = true;
-                up(ex, job, s, r.cmd + " up -d " + quote(r.k));
-                ready(ex, s, r.cmd, List.of(r.k));
-                s.ok(r.k + " radi");
+                if (t.pgMajor()) {
+                    // nova glavna verzija Postgresa: dump, stari direktorij u _old/, prazni novi, restore
+                    r.pg = new PostgresMajorUpgrade.Context(ex, job, t.base(), r.svc, r.k, t.pgDataDir(),
+                            t.from().tag(), t.to().tag(), t.newCompose(), r.nodeCompose, t.spec().node(),
+                            pgMajor.newTs());
+                    pgMajor.run(r.pg);
+                } else {
+                    s = job.step("Pokretanje " + r.k);
+                    r.recreated = true;
+                    up(ex, job, s, r.cmd + " up -d " + quote(r.k));
+                    ready(ex, s, r.cmd, List.of(r.k));
+                    s.ok(r.k + " radi");
+                }
 
                 s = job.step("Pokretanje ostalih kontejnera");
                 up(ex, job, s, r.cmd + " up -d");
@@ -513,13 +552,15 @@ public class UpgradeService {
                 r.phase = Phase.COMMIT;
                 commit = commitStep(r);
             } catch (RuntimeException e) {
-                if (r.nodeChanged) rollback(r, e);
+                if (r.pg != null) pgRollback(r);
+                else if (r.nodeChanged) rollback(r, e);
                 throw e;
             } finally {
                 removeMarker(ex, job, marker);
             }
         }
         r.outcome = UpgradeRuns.OK;
+        if (r.pg != null) pgMajor.keepAfterSuccess(r.pg);
         job.log("Nadogradnja gotova: " + r.k + " " + t.fromImage() + " na " + t.toImage() + ", commit " + commit);
         // 8. skripta backupa dobiva novi commit (manifest, imageRefs); izvan RepoLocka, nikad ne baca
         installer.installAfterApply(r.svc);
@@ -709,12 +750,15 @@ public class UpgradeService {
                     + (cf.containers().contains(k) ? cf.image(k) : "kontejner ne postoji") + ")");
         }
         ComposeEdit edit = ComposeEdit.of(current);
-        if (!edit.setImage(k, t.toImage()) || !edit.matchesModel()) {
+        if (!edit.setImage(k, t.toImage()) || t.pgMajor() && !t.pgDataDir().equals(PostgresMajorUpgrade.dataDir(cf, k)
+                .orElse(null)) || t.pgMajor() && !PostgresMajorUpgrade.editMount(edit, cf, k, t.to().tag())
+                || !edit.matchesModel()) {
             throw new UpgradeConflict("image kontejnera " + k + " u gitu se više ne može promijeniti");
         }
         Map<String, String> trailers = new LinkedHashMap<>();
         if (backupTs != null) trailers.put(CommitTrailers.BACKUP, backupTs);
-        trailers.put(CommitTrailers.UPGRADE, CommitTrailers.upgradeValue(k, t.from().tag(), t.to().tag(), false));
+        trailers.put(CommitTrailers.UPGRADE, CommitTrailers.upgradeValue(k, t.from().tag(), t.to().tag(),
+                t.pgMajor()));
         return CommitPush.run(CommitSource.GUI, git, oldHead, Map.of(RepoPaths.composeYml(svc), edit.bytes()),
                 Set.of(), svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag(), user, trailers);
     }
@@ -795,6 +839,24 @@ public class UpgradeService {
             r.outcome = UpgradeRuns.ROLLED_BACK;
         } catch (RuntimeException e) {
             rs.fail("Vraćanje snimke nije uspjelo: " + message(e) + "; snimka " + r.backupTs + " je sačuvana");
+        }
+    }
+
+    /**
+     * Povratak nove glavne verzije Postgresa ({@link PostgresMajorUpgrade#rollback}): stari direktorij podataka i stari
+     * image; snimka se ne vraća (stari direktorij su podaci prije nadogradnje). Ne baca.
+     */
+    private void pgRollback(Run r) {
+        try {
+            if (pgMajor.rollback(r.pg, () -> executors.forNode(r.t.spec().node()), reconnectDelays)) {
+                r.job.rolledBack();
+                r.outcome = UpgradeRuns.ROLLED_BACK;
+            } else {
+                r.outcome = UpgradeRuns.FAILED;
+            }
+        } catch (RuntimeException e) {
+            r.job.log("Povratak nije uspio: " + message(e));
+            r.outcome = UpgradeRuns.FAILED;
         }
     }
 

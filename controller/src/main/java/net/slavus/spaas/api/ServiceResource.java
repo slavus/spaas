@@ -129,6 +129,9 @@ public class ServiceResource {
     net.slavus.spaas.upgrade.UpgradeRuns upgradeRuns;
 
     @Inject
+    net.slavus.spaas.upgrade.KeptDirs keptDirs;
+
+    @Inject
     net.slavus.spaas.jobs.JobService jobs;
 
     @ConfigProperty(name = "spaas.keys-dir")
@@ -234,10 +237,11 @@ public class ServiceResource {
                         .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null));
     }
 
-    /** Upozorenja backupa i prekinute nadogradnje (pad kontrolera usred posla). */
+    /** Upozorenja backupa, prekinute nadogradnje (pad kontrolera usred posla) i starih direktorija koji se ne brišu. */
     private List<String> attention(String name, ServiceSpec spec) {
         List<String> out = new ArrayList<>(spec.isManaged() ? backupStatus.attention(name) : List.of());
         out.addAll(upgradeRuns.attention(name));
+        out.addAll(keptDirs.attention(name));
         return out;
     }
 

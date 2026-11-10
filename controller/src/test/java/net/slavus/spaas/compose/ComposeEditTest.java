@@ -322,4 +322,48 @@ class ComposeEditTest {
         assertFalse(e.setImage("nema", "nginx:1.27"));
         assertEquals(in, text(e));
     }
+
+    @Test
+    void setVolumeChangesOnlyThatEntry() {
+        String flow = """
+                services:
+                  db:
+                    image: postgres:16
+                    volumes: [ "./_data/pg:/var/lib/postgresql/data:Z",./_data/x:/x ]  # baza
+                """;
+        ComposeEdit e = edit(flow);
+        assertTrue(e.setVolume("db", "./_data/pg:/var/lib/postgresql/data:Z", "./_data/pg:/var/lib/postgresql:Z"));
+        assertTrue(e.matchesModel());
+        assertEquals(flow.replace("postgresql/data:Z", "postgresql:Z"), text(e));
+
+        String block = """
+                services:
+                  db:
+                    image: postgres:16
+                    volumes:
+                      - ./_data/conf:/etc/postgresql   # konfiguracija
+                      - './_data/pg:/var/lib/postgresql/data'  # podaci
+                      - ./_data/pg2:/var/lib/postgresql/data2
+                """;
+        e = edit(block);
+        assertTrue(e.setVolume("db", "./_data/pg:/var/lib/postgresql/data", "./_data/pg:/var/lib/postgresql"));
+        assertTrue(e.matchesModel());
+        assertEquals(block.replace("'./_data/pg:/var/lib/postgresql/data'", "'./_data/pg:/var/lib/postgresql'"),
+                text(e));
+
+        // nepoznat zapis, duga sintaksa ili sidro: ništa se ne mijenja
+        assertFalse(edit(block).setVolume("db", "./_data/nema:/x", "./_data/nema:/y"));
+        String long_ = """
+                services:
+                  db:
+                    image: postgres:16
+                    volumes:
+                      - type: bind
+                        source: ./_data/pg
+                        target: /var/lib/postgresql/data
+                """;
+        e = edit(long_);
+        assertFalse(e.setVolume("db", "./_data/pg:/var/lib/postgresql/data", "./_data/pg:/var/lib/postgresql"));
+        assertEquals(long_, text(e));
+    }
 }

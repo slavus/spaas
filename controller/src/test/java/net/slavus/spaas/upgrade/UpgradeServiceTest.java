@@ -210,7 +210,10 @@ class UpgradeServiceTest {
     private UpgradeService service(BackupStatusService b, net.slavus.spaas.repo.GitStore git) {
         UpgradeService s = new UpgradeService(git, n -> node, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
                 installer, restore, runs, applyState, drifted::contains,
-                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), 2, Duration.ZERO);
+                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), 2, Duration.ZERO,
+                new PostgresMajorUpgrade(new KeptDirs(ds, git, n -> node, nodeOps),
+                        new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
+                        java.time.Clock.systemUTC(), 2, Duration.ZERO));
         s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO, Duration.ZERO);
         return s;
     }
@@ -457,7 +460,6 @@ class UpgradeServiceTest {
         assertEquals("CONTAINER_UNKNOWN", code(() -> svc.start("app", "nema", "1.1", true, head, "ana")));
         assertEquals("TAG_NOT_OFFERED", code(() -> svc.start("app", "app", "1.11", true, head, "ana")));
         assertEquals("TAG_NOT_OFFERED", code(() -> svc.start("app", "app", "1.0", true, head, "ana")));
-        assertEquals("PG_MAJOR_UNSUPPORTED", code(() -> svc.start("app", "db", "17-alpine", true, head, "ana")));
         assertThrows(ConflictException.class, () -> svc.start("app", "app", "1.1", true, "stari", "ana"));
         assertTrue(nodeOps.all().isEmpty());
         assertTrue(busy.reason("app").isEmpty());
@@ -482,7 +484,10 @@ class UpgradeServiceTest {
         assertTrue(pg.pgMajor());
         assertTrue(pg.backupForced());
         assertTrue(pg.backupBefore());
-        assertTrue(node.commands().isEmpty());
+        // pregled samo čita veličinu baza (procjena zastoja); ovdje je ne zna, pa procjene nema
+        assertTrue(node.commands().stream().allMatch(c -> c.contains("pg_database_size")), node.commands().toString());
+        assertNull(pg.downtimeMinutes());
+        assertTrue(pg.steps().stream().anyMatch(s -> s.contains("pg_dumpall")), pg.steps().toString());
     }
 
     // ---- vjerodajnice ----
