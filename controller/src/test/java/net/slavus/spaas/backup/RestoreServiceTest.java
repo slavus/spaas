@@ -956,4 +956,111 @@ class RestoreServiceTest {
     private JGitStore remote() {
         return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
     }
+
+    // ---- povratak na stanje prije (UpgradeRollback) ----
+
+    /** Bilježi pozive zamjene direktorija i broj naredbi na nodeu u tom trenutku. */
+    final class FakeLayout implements RestoreRollback.DataLayout {
+        final List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final Map<String, Integer> at = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private void mark(String what) {
+            calls.add(what);
+            at.put(what, commands().size());
+        }
+
+        @Override
+        public void prepare(net.slavus.spaas.node.NodeExecutor ex, Job job, byte[] snapshotCompose) {
+            assertEquals(SNAP_COMPOSE, new String(snapshotCompose, StandardCharsets.UTF_8));
+            mark("prepare");
+        }
+
+        @Override
+        public void awaitInitialized(net.slavus.spaas.node.NodeExecutor ex, Job job, List<String> live) {
+            assertEquals(List.of("db"), live);
+            mark("await");
+        }
+
+        @Override
+        public void done(Job job) {
+            mark("done");
+        }
+
+        @Override
+        public boolean undo(net.slavus.spaas.node.NodeExecutor ex, Job job) {
+            mark("undo");
+            return true;
+        }
+
+        @Override
+        public void released() {
+            mark("released");
+        }
+    }
+
+    private Job.Snapshot rollback(RestoreRollback rb) {
+        String id = service().start("alfa", TS, "all", "inplace", null, "alfa", "ana", rb);
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)), "posao nije završio");
+        return job.snapshot();
+    }
+
+    @Test
+    void rollbackCommitNamesRollbackWithSafetyTrailer() {
+        Job.Snapshot job = rollback(new RestoreRollback("Vraćanje servisa alfa na stanje prije abc1234",
+                "alfa: vraćeno na stanje prije abc1234", "edge", null));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertEquals("Vraćanje servisa alfa na stanje prije abc1234", job.title());
+        CommitInfo head = remote().log(1, null).getFirst();
+        assertEquals("alfa: vraćeno na stanje prije abc1234", head.message().lines().findFirst().orElseThrow());
+        assertEquals("2026-11-10T12:01:00Z", head.backupTs(), "trailer sigurnosne snimke");
+        assertThrows(IllegalArgumentException.class, () -> service().start("alfa", TS, "db", "inplace", null, "alfa",
+                "ana", new RestoreRollback("t", "m", "edge", null)));
+    }
+
+    @Test
+    void rollbackRefusedWhenServiceMovedMeanwhile() {
+        String head = store.head();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "m", "n2", null));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("ROLLBACK_NODE_CHANGED"), job.log());
+        assertEquals(0, safetyRuns.get());
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void rollbackLayoutPreparedAfterStopAndAwaitedBeforeDump() {
+        FakeLayout layout = new FakeLayout();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertEquals(List.of("prepare", "await", "done", "released"), layout.calls);
+        int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int upDb = indexOf(c -> c.equals(CMD + " up -d db"));
+        int dump = indexOf(c -> c.contains("pg_restore"));
+        assertTrue(stop >= 0 && stop < layout.at.get("prepare"), commands().toString());
+        assertTrue(layout.at.get("prepare") <= indexOf(c -> c.contains("rsync -a --delete")), commands().toString());
+        assertTrue(upDb < layout.at.get("await") && layout.at.get("await") <= dump, commands().toString());
+        // dump se ne vraća u trenutni image: bez upozorenja o razlici imagea
+        assertFalse(job.log().contains("Image baze"), job.log());
+    }
+
+    @Test
+    void rollbackLayoutUndoneInsteadOfRestartOnFailure() {
+        FakeLayout layout = new FakeLayout();
+        edge.when(c -> c.contains("pg_restore"), () -> new ExecResult(1, "", "pg_restore: error"));
+        String head = store.head();
+
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.FAILED, job.status());
+        assertEquals(List.of("prepare", "await", "undo", "released"), layout.calls);
+        // nikad obično ponovno pokretanje (na praznom direktoriju)
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " up -d")), commands().toString());
+        assertTrue(job.log().contains("Sigurnosna snimka 2026-11-10T12:01:00Z je sačuvana"), job.log());
+        assertEquals(head, remote().head(), "nema commita");
+    }
 }

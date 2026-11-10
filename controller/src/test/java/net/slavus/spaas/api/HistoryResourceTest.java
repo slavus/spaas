@@ -118,6 +118,21 @@ class HistoryResourceTest {
                 .body("commits[0].upgrade", nullValue());
     }
 
+    /** „Vrati na stanje prije“: commit bez snimke se odbija (422), nepoznat commit je 404, potvrda je obavezna. */
+    @Test
+    void rollbackRefusedWithoutBackup() {
+        git.commit(Map.of("services/hist-rb/ruka.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "ručno", "ana");
+        String id = git.head();
+
+        api().get("/api/history/" + id + "/rollback").then().statusCode(422)
+                .body("violations[0].code", equalTo("ROLLBACK_NO_BACKUP"));
+        api().contentType(ContentType.JSON).body("{\"confirmName\":\"hist-rb\"}")
+                .post("/api/history/" + id + "/rollback").then().statusCode(422)
+                .body("violations[0].code", equalTo("ROLLBACK_NO_BACKUP"));
+        api().get("/api/history/0000000/rollback").then().statusCode(404);
+        api().get("/api/history/xyz/rollback").then().statusCode(422);
+    }
+
     @Test
     void caddyAreaListsOnlyCaddyCommits() {
         git.commit(Map.of("caddy/conf/hist.caddy", "x {\n}\n".getBytes(StandardCharsets.UTF_8)), Set.of(),

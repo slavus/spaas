@@ -97,6 +97,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.UpgradeResource.RegistryRequest.class,
     net.slavus.spaas.api.UpgradeResource.UpgradeRequest.class,
     net.slavus.spaas.upgrade.UpgradePlan.class,
+    net.slavus.spaas.upgrade.RollbackPlan.class,
+    net.slavus.spaas.api.HistoryResource.RollbackRequest.class,
     net.slavus.spaas.api.dto.ServiceDetail.ActiveJob.class,
     CommitInfo.class,
     Drift.class,

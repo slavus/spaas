@@ -801,6 +801,17 @@ export interface RestorePlanView {
 	warnings: string[];
 }
 
+/** Pregled „Vrati na stanje prije“ (GET /api/history/{id}/rollback), kao upgrade/RollbackPlan. */
+export interface RollbackPlan extends RestorePlanView {
+	commit: string;
+	service: string;
+	snapshotTs: string;
+	/** restore: vraćanje snimke; kept-dir: stari direktorij podataka nakon nove glavne verzije Postgresa */
+	method: 'restore' | 'kept-dir';
+	/** kasniji commitovi servisa (najnoviji prvi) koje povratak poništava */
+	laterCommits: CommitInfo[];
+}
+
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
 
 export interface JobStepView {
@@ -1291,6 +1302,9 @@ export const api = {
 	/** commiti koji mijenjaju Caddyfile ili caddy/conf/* */
 	caddyHistory: (limit = 20) => request<Timeline>('GET', `/api/history?limit=${limit}&area=caddy`),
 	diff: (id: string) => request<{ diff: string }>('GET', `/api/history/${enc(id)}`),
+	rollbackPlan: (id: string) => request<RollbackPlan>('GET', `/api/history/${enc(id)}/rollback`),
+	rollback: (id: string, confirmName: string) =>
+		request<{ jobId: string }>('POST', `/api/history/${enc(id)}/rollback`, { confirmName }),
 	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
 	saveCaddyManual: (text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),

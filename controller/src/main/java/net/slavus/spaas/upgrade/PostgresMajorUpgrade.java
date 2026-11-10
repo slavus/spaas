@@ -745,7 +745,7 @@ public class PostgresMajorUpgrade {
     }
 
     /** Nakon {@code up -d}: Postgres prima veze i inicijalizacija praznog klastera je gotova (PID 1 je postgres). */
-    private void waitInitialized(Context c, JobStep s) {
+    void waitInitialized(Context c, JobStep s) {
         String script = "pg_isready -q -U " + USER + " && { [ \"$(cat /proc/1/comm 2>/dev/null)\" = postgres ] ||"
                 + " pg_isready -q -h 127.0.0.1 -U " + USER + "; }";
         String last = "";

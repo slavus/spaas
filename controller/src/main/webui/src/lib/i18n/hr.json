@@ -327,6 +327,7 @@
 		"izvorJob": "posao",
 		"izvorPush": "git push",
 		"backupPrije": "backup {kad} prije promjene",
+		"vratiPrije": "Vrati na stanje prije",
 		"uTijeku": "u tijeku od {kad}",
 		"otvoriServis": "Otvori servis",
 		"izvor": "izvor",
@@ -818,7 +819,18 @@
 		"vrati": "Vrati",
 		"pokrecem": "Pokrećem…",
 		"nodeKopijeSlobodno": "{node} ({n} G slobodno)",
-		"drugiNode": "Kopija na drugom nodeu vraća se iz offsite cilja; izvorni servis se ne dira."
+		"drugiNode": "Kopija na drugom nodeu vraća se iz offsite cilja; izvorni servis se ne dira.",
+		"povratak": {
+			"naslov": "vrati {ime} na stanje prije {commit}",
+			"nacin": "Način",
+			"nacini": {
+				"restore": "vraćanje snimke (podaci i konfiguracija iz snimke)",
+				"kept-dir": "stari direktorij podataka koji je ostao nakon nove glavne verzije Postgresa"
+			},
+			"kasniji": "Povratak poništava i ove kasnije commitove servisa:",
+			"nemaKasnijih": "Nakon ovog commita servis nije mijenjan.",
+			"potvrdaZa": "za potvrdu. Stanje iz snimke postaje novi commit; prije toga radi se sigurnosna snimka trenutnog stanja."
+		}
 	},
 	"backupi": {
 		"mrvice": "klaster {ime}",

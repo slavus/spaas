@@ -448,7 +448,7 @@ public class BackupStatusService {
      * Sigurnosna snimka prije vraćanja (povod {@code safety}): {@code SPAAS_IGNORE_RESTORE_MARKER=1}, jer je vraćanje
      * već zapisalo oznaku. Inače kao {@link #runScript(NodeExecutor, Job, String, String)}.
      */
-    String runSafety(NodeExecutor ex, Job job, String svc, String mode) {
+    public String runSafety(NodeExecutor ex, Job job, String svc, String mode) {
         return runScript(ex, job, svc, mode, true, null, "safety");
     }
 

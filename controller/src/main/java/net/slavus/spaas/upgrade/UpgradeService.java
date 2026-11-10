@@ -411,7 +411,7 @@ public class UpgradeService {
     }
 
     /** Node ne radi ono što je u gitu: drift, „Samo commitaj“ ili primjena s remotea koja čeka. */
-    private Optional<String> syncProblem(String svc) {
+    Optional<String> syncProblem(String svc) {
         if (drifted.test(svc)) {
             return Optional.of("Servis " + svc + " ima drift (node se razlikuje od gita); najprije ga prihvati ili"
                     + " pregazi, pa nadogradi.");

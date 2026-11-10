@@ -338,7 +338,19 @@ public class RestoreService {
      */
     public String start(String svc, String ts, String scope, String target, String copyNode, String confirmName,
             String user) {
+        return start(svc, ts, scope, target, copyNode, confirmName, user, null);
+    }
+
+    /**
+     * Kao {@link #start(String, String, String, String, String, String, String)}; {@code rollback} (ili null) je
+     * povratak na stanje prije commita ({@link RestoreRollback}), samo preko postojećeg s opsegom {@code all}.
+     */
+    public String start(String svc, String ts, String scope, String target, String copyNode, String confirmName,
+            String user, RestoreRollback rollback) {
         ServiceName.validate(svc);
+        if (rollback != null && (!RestorePlan.INPLACE.equals(target) || !RestorePlan.ALL.equals(scope))) {
+            throw new IllegalArgumentException("Povratak na stanje prije vraća cijelu snimku preko postojećeg");
+        }
         if (RestorePlan.INPLACE.equals(target) && !svc.equals(confirmName)) {
             throw new ValidationException(List.of(new Violation("CONFIRM_MISMATCH", null,
                     "Za vraćanje preko postojećeg upiši ime servisa (" + svc + ")")));
@@ -363,12 +375,17 @@ public class RestoreService {
             }
             claimed = p.targetService();
             String nodeToRelease = claimedNode;
-            return jobs.start("Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", " + p.scope() + ", " + p.target()
-                    + ")", user, job -> {
+            String title = rollback != null ? rollback.title() : "Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", "
+                    + p.scope() + ", " + p.target() + ")";
+            return jobs.start(title, user, job -> {
                         try {
-                            nodeOps.asOwner(p.node(), () -> run(p, user, job));
+                            nodeOps.asOwner(p.node(), () -> run(p, user, job, rollback));
                         } finally {
                             busy.release(p.targetService());
+                            if (rollback != null && rollback.layout() != null) {
+                                // nedovršena zamjena direktorija podataka (trajni upis) drži servis zauzetim
+                                rollback.layout().released();
+                            }
                             if (nodeToRelease != null) {
                                 nodeOps.release(nodeToRelease);
                             }
@@ -398,7 +415,17 @@ public class RestoreService {
             boolean create) {}
 
     public void run(RestorePlan p, String user, Job job) {
+        run(p, user, job, null);
+    }
+
+    /**
+     * Posao vraćanja; {@code rollback} (ili null): povratak na stanje prije commita ({@link RestoreRollback}). Uz
+     * {@code layout} servis nakon zaustavljanja dobiva prazni direktorij podataka i compose snimke, a neuspjeh prije
+     * commita vraća trenutni direktorij ({@link RestoreRollback.DataLayout#undo}) umjesto običnog ponovnog pokretanja.
+     */
+    public void run(RestorePlan p, String user, Job job, RestoreRollback rollback) {
         String svc = p.service();
+        RestoreRollback.DataLayout layout = rollback == null ? null : rollback.layout();
         // cilj je već zauzet (start); RepoLock je i barijera: spremanje ili primjena s remotea koja je u tijeku
         // završava prije ovoga, a ona koja čeka bravu nakon nje vidi zauzeće (ChangeService i watcher provjeravaju
         // pod RepoLockom) i odbija se ili odgađa
@@ -407,6 +434,10 @@ public class RestoreService {
         NodeConfig node = state.nodes().get(p.node());
         if (current == null || node == null) {
             throw new IllegalStateException("Servis " + svc + " ili node " + p.node() + " više ne postoji u repou");
+        }
+        if (rollback != null && !rollback.expectedNode().equals(current.node())) {
+            throw new IllegalStateException("ROLLBACK_NODE_CHANGED: servis " + svc + " je u međuvremenu premješten na"
+                    + " node " + current.node() + "; ništa nije promijenjeno");
         }
         String base = basePath(node, state.cluster());
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + p.ts();
@@ -421,6 +452,8 @@ public class RestoreService {
         boolean stopped = false;
         boolean safetyAttempted = false;
         String safetyTs = null;
+        boolean layoutTouched = false;
+        boolean[] committed = {false};
         try (NodeExecutor ex = executors.forNode(p.node())) {
             try {
                 // 1. snimka u radni direktorij
@@ -451,9 +484,10 @@ public class RestoreService {
                 s = job.step("Provjera sadržaja snimke");
                 Snapshot snap = readSnapshot(ex, work, crypto, identity);
                 boolean copy = !p.inplace();
-                Config config = config(p, state, current, snap);
-                // compose u kojem kontejneri cilja rade tijekom vraćanja (kopija: compose snimke)
-                ComposeFile targetCompose = copy ? snap.compose() : ComposeFile.parse(state.compose(svc));
+                Config config = config(p, state, current, snap, rollback);
+                // compose u kojem kontejneri cilja rade tijekom vraćanja (kopija i zamjena direktorija: compose snimke)
+                ComposeFile targetCompose = copy || layout != null ? snap.compose()
+                        : ComposeFile.parse(state.compose(svc));
                 List<String> targetContainers = targetCompose.containers();
                 boolean globals = snap.env() != null && (copy || RestorePlan.ALL.equals(p.scope()));
                 RestoreSteps steps = new RestoreSteps(work, targetDir, cmd, snap.compose(), snap.strategies(),
@@ -468,7 +502,7 @@ public class RestoreService {
                     throw new IllegalStateException(msg);
                 }
                 s.ok(snap.files().size() + " datoteka, " + snap.compose().containers().size() + " kontejnera");
-                if (!copy && config != null) {
+                if (!copy && config != null && layout == null) {
                     imageWarnings(snap.compose(), ComposeFile.parse(state.compose(svc)))
                             .forEach(w -> job.log("Upozorenje: " + w));
                 }
@@ -485,7 +519,7 @@ public class RestoreService {
                 // 4. sigurnosna snimka (zaobilazi oznaku) ili kopija
                 if (copy) {
                     s = job.step("Kreiranje kopije " + p.targetService());
-                    save(job, s, config, user);
+                    save(job, s, config, user, Map.of(), committed);
                     s.ok("bez domene, na nodeu " + p.node());
                 } else {
                     safetyAttempted = true;
@@ -500,6 +534,13 @@ public class RestoreService {
                 stopped = true;
                 must(job, s, ex.exec(cmd + " stop", TIMEOUT), "docker compose stop nije uspio");
                 s.ok("");
+
+                // 5a. snimka druge glavne verzije Postgresa: trenutni direktorij na stranu, prazni i compose snimke
+                if (layout != null) {
+                    refreshMarker(ex, job, marker);
+                    layoutTouched = true;
+                    layout.prepare(ex, job, snap.composeBytes());
+                }
 
                 // 6. datoteke
                 String filesShell = steps.filesShell();
@@ -527,6 +568,9 @@ public class RestoreService {
                         if (!ready.ok()) {
                             fail(s, "Baze nisu spremne: " + ready.error());
                         }
+                        if (layout != null) {
+                            layout.awaitInitialized(ex, job, live);
+                        }
                         mustInNode(ex, job, s, steps.liveDbShell(), TIMEOUT, "Vraćanje dumpova nije uspjelo");
                     }
                     s.ok("");
@@ -536,7 +580,9 @@ public class RestoreService {
                 if (!copy && config != null) {
                     s = job.step("Vraćanje konfiguracije");
                     refreshMarker(ex, job, marker);
-                    String commit = save(job, s, config, user);
+                    Map<String, String> trailers = rollback != null && safetyTs != null
+                            ? Map.of(net.slavus.spaas.repo.CommitTrailers.BACKUP, safetyTs) : Map.of();
+                    String commit = save(job, s, config, user, trailers, committed);
                     s.ok("commit " + commit);
                 } else {
                     s = job.step("Pokretanje i provjera zdravlja");
@@ -549,9 +595,16 @@ public class RestoreService {
                     s.ok("svi kontejneri rade");
                 }
                 stopped = false;
+                if (layout != null) {
+                    layout.done(job);
+                }
                 job.log("Vraćanje gotovo: " + p.targetService() + " iz snimke " + iso(p.ts()));
             } catch (RuntimeException e) {
-                if (stopped) {
+                if (layoutTouched && !committed[0]) {
+                    // trenutni direktorij podataka i compose natrag (nikad pokretanje na praznom direktoriju)
+                    layout.undo(ex, job);
+                    logSafety(job, p, safetyTs);
+                } else if (stopped) {
                     recover(ex, job, p, cmd, safetyTs);
                 }
                 throw e;
@@ -623,7 +676,8 @@ public class RestoreService {
      * trenutni ako ga snimka nema). Inplace s opsegom {@code all} vraća compose.yml, app.yml (node ostaje trenutni)
      * i {@code .env} iz snimke ({@code .env} ostaje trenutni ako ga snimka nema).
      */
-    private Config config(RestorePlan p, ClusterState state, ServiceSpec current, Snapshot snap) {
+    private Config config(RestorePlan p, ClusterState state, ServiceSpec current, Snapshot snap,
+            RestoreRollback rollback) {
         String svc = p.service();
         if (!p.inplace()) {
             ServiceSpec s = snap.spec();
@@ -641,7 +695,7 @@ public class RestoreService {
         ServiceSpec spec = new ServiceSpec(s.name(), current.node(), s.labels(), s.domain(), s.expose(), s.hostPort(),
                 s.backup(), s.admins(), current.adoption(), s.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
-                svc + ": vraćen backup od " + iso(p.ts()), false);
+                rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
     }
 
     /** Ista pravila kao spremanje ({@link ChangeService}), prije ikakve promjene. */
@@ -660,8 +714,12 @@ public class RestoreService {
         return out;
     }
 
-    /** Commit (i primjena) kroz ChangeService; autor je korisnik koji je pokrenuo vraćanje. */
-    private String save(Job job, JobStep s, Config c, String user) {
+    /**
+     * Commit (i primjena) kroz ChangeService; autor je korisnik koji je pokrenuo vraćanje. {@code committed[0]} je
+     * true čim commit postoji (i kad primjena nije uspjela).
+     */
+    private String save(Job job, JobStep s, Config c, String user, Map<String, String> trailers,
+            boolean[] committed) {
         String head = RepoLock.run(() -> {
             git.fetchAndFastForward();
             return git.head();
@@ -672,11 +730,12 @@ public class RestoreService {
             // ne-edge nodeu dodjeljuje ChangeService pod istim RepoLockom kao commit (nema kasnog duplikata)
             r = busy.asOwner(c.service(), () -> changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(),
                     c.env() == null ? null : c.env().entries(), c.message(), true, head, user, c.create(),
-                    c.create(), c.env() == null ? null : c.env().footer())));
+                    c.create(), c.env() == null ? null : c.env().footer(), trailers)));
         } catch (RuntimeException e) {
             fail(s, "Commit nije uspio: " + e.getMessage());
             throw e;
         }
+        committed[0] = true;
         job.log("commit " + r.commit());
         if (!r.applied()) {
             fail(s, "Commit " + r.commit() + " je pushan, ali primjena nije uspjela: " + r.applyError());
@@ -703,6 +762,10 @@ public class RestoreService {
         } catch (RuntimeException e) {
             s.fail("docker compose up -d nije uspio: " + e.getMessage());
         }
+        logSafety(job, p, safetyTs);
+    }
+
+    private static void logSafety(Job job, RestorePlan p, String safetyTs) {
         job.log(safetyTs == null ? "Vraćanje nije uspjelo nakon zaustavljanja servisa " + p.service() + "."
                 : "Vraćanje nije uspjelo nakon zaustavljanja servisa " + p.service() + ". Sigurnosna snimka "
                         + safetyTs + " je sačuvana: vrati je (preko postojećeg, opseg all) ako servis ne radi"

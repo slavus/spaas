@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
-import { backupLabel, sourceLabel } from '#lib/history.ts';
+import { backupLabel, canRollback, sourceLabel } from '#lib/history.ts';
 import { when } from '#lib/format.ts';
 import HistoryCompact from '#lib/HistoryCompact.svelte';
 
-vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+const { goto } = vi.hoisted(() => ({ goto: vi.fn() }));
+vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/history') } }));
 
 const { default: HistoryPage } = await import('../routes/history/+page.svelte');
@@ -104,5 +105,70 @@ describe('povijest', () => {
 
 		render(HistoryCompact, { commits: [withBackup, plain], drifts: [], running: [], onchanged: () => {} });
 		expect(screen.getAllByText(label, { exact: false })).toHaveLength(3);
+	});
+
+	it('rollbackButtonOnlyWithBackup: gumb samo uz snimku, dijalog navodi kasnije commitove i traži ime', async () => {
+		const ts = '2026-11-10T09:00:00Z';
+		const withBackup = {
+			...commit('gui', 'demo'),
+			message: 'demo: db 15-alpine na 16-alpine',
+			backupTs: ts,
+			upgrade: { container: 'db', from: '15-alpine', to: '16-alpine', pgMajor: true }
+		};
+		const plain = { ...commit('gui', 'demo'), id: 'b'.repeat(40), shortId: 'bbbbbbb', message: 'obično', backupTs: null };
+		const noService = { ...commit('gui', null), id: 'c'.repeat(40), shortId: 'ccccccc', message: 'klaster', backupTs: ts };
+		expect(canRollback(withBackup)).toBe(true);
+		expect(canRollback(plain)).toBe(false);
+		expect(canRollback(noService)).toBe(false);
+
+		const calls: { method: string; url: string; body: unknown }[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init: RequestInit) => {
+				const method = init?.method ?? 'GET';
+				calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
+				let body: unknown = {};
+				if (url.startsWith('/api/history?')) body = { commits: [withBackup, plain], running: [] };
+				else if (url === '/api/drift') body = [];
+				else if (url.endsWith('/rollback') && method === 'GET')
+					body = {
+						commit: withBackup.id,
+						service: 'demo',
+						snapshotTs: ts,
+						method: 'kept-dir',
+						laterCommits: [{ ...plain, message: 'demo: kasnija izmjena' }],
+						steps: ['Sigurnosna snimka trenutnog stanja'],
+						warnings: ['Promjene podataka nakon 2026-11-10T09:00:00Z se gube.']
+					};
+				else if (url.endsWith('/rollback')) body = { jobId: 'j9' };
+				else if (url.startsWith('/api/history/')) body = { diff: '' };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		render(HistoryPage);
+		const button = await screen.findByRole('button', { name: t('povijest.vratiPrije') });
+		await fireEvent.click(button);
+
+		const dialog = await screen.findByRole('dialog');
+		expect(dialog.textContent).toContain(t('vracanje.povratak.naslov', { ime: 'demo', commit: 'aaaaaaa' }));
+		await waitFor(() => expect(dialog.textContent).toContain('demo: kasnija izmjena'));
+		expect(dialog.textContent).toContain(t('vracanje.povratak.nacini.kept-dir'));
+		expect(dialog.textContent).toContain('Promjene podataka nakon 2026-11-10T09:00:00Z se gube.');
+		// bez izbora opsega i cilja; bez upisanog imena nema pokretanja
+		expect(screen.queryByRole('radiogroup')).toBeNull();
+		const go = screen.getByRole('button', { name: t('vracanje.vrati') }) as HTMLButtonElement;
+		expect(go.disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText(t('vracanje.potvrdaPolje')), { target: { value: 'demo' } });
+		expect(go.disabled).toBe(false);
+		await fireEvent.click(go);
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/j9'));
+		const post = calls.find((c) => c.method === 'POST');
+		expect(post?.url).toBe(`/api/history/${withBackup.id}/rollback`);
+		expect(post?.body).toEqual({ confirmName: 'demo' });
+
+		// commit bez snimke nema gumba
+		await fireEvent.click(screen.getAllByRole('button', { name: t('potvrda.odustani') })[0]);
+		await fireEvent.click(screen.getByText('obično'));
+		await waitFor(() => expect(screen.queryByRole('button', { name: t('povijest.vratiPrije') })).toBeNull());
 	});
 });

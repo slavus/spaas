@@ -3,7 +3,8 @@
 	import { page } from '$app/state';
 	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { backupLabel, sourceLabel } from '#lib/history.ts';
+	import RestoreDialog from '#lib/backup/RestoreDialog.svelte';
+	import { backupLabel, canRollback, sourceLabel } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -23,6 +24,8 @@
 	let busy = $state(false);
 	/** drift čije pregazivanje čeka potvrdu */
 	let confirmOverwrite = $state<Drift | null>(null);
+	/** commit za koji je otvoren dijalog „Vrati na stanje prije“ */
+	let rollbackFor = $state<CommitInfo | null>(null);
 
 	onMount(() => {
 		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
@@ -154,14 +157,30 @@
 					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
 					>{#if c.backupTs}, {backupLabel(c)}{/if}
 				</p>
-				{#if c.service}
-					<p class="acts"><a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a></p>
+				{#if c.service || canRollback(c)}
+					<div class="btns acts">
+						{#if c.service}<a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a>{/if}
+						{#if canRollback(c)}
+							<Btn variant="dark" onclick={() => (rollbackFor = c)}>{t('povijest.vratiPrije')}</Btn>
+						{/if}
+					</div>
 				{/if}
 				<Code title={c.paths.join(', ') || t('povijest.datoteke')} meta={c.shortId} text={diff} diff />
 			{/if}
 		</div>
 	</div>
 </div>
+
+{#if rollbackFor && rollbackFor.service && rollbackFor.backupTs}
+	<RestoreDialog
+		service={rollbackFor.service}
+		node=""
+		nodes={[]}
+		ts={rollbackFor.backupTs}
+		rollback={{ commit: rollbackFor.id, shortId: rollbackFor.shortId }}
+		onclose={() => (rollbackFor = null)}
+	/>
+{/if}
 
 <Confirm
 	open={confirmOverwrite !== null}
