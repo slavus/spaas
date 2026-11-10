@@ -33,7 +33,7 @@
 		node.memTotalMb != null && node.memAvailableMb != null ? node.memTotalMb - node.memAvailableMb : null
 	);
 	const sevLed = { error: 'err', warn: 'warn', info: 'off' } as const;
-	const stateLed = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
+	const stateLed = { ok: 'ok', drift: 'drift', 'apply-failed': 'err', 'not-applied': 'drift' } as const;
 
 	async function resume() {
 		busy = true;

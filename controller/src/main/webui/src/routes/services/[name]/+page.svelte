@@ -82,7 +82,7 @@
 	let abortError = $state<string | null>(null);
 
 	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
-	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
+	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err', 'not-applied': 'drift' } as const;
 
 	$effect(() => {
 		load(name);
