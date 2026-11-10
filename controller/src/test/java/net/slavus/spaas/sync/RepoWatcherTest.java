@@ -630,6 +630,141 @@ class RepoWatcherTest {
         assertFalse(caddy.contains("@beta"), caddy);
     }
 
+    // ---- završni popravci: pažnja iscrtavanja, l4Allow nakon pusha, „samo commitaj“, neispravan ručni dio
+
+    /** Spaas Caddy s L4 modulom i edge s vatrozidom deny i skriptom u gitu. */
+    private void l4Edge() throws Exception {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+        edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                        + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
+                .seed("/services/caddy/conf/Caddyfile", utf8("{\n}\n"));
+        remoteCommit(Map.of("nodes/edge.yml", utf8("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\norigin: spaas\n"
+                        + "os: {id: debian, version: \"12\", family: debian}\nfirewallAllow: [8080/tcp]\n"),
+                "bootstrap/edge.sh", utf8("#!/usr/bin/env bash\n# stara skripta\n")));
+    }
+
+    private static byte[] specWithL4(String name, int port) {
+        return RepoYaml.write(new ServiceSpec(name, "edge", null, null, null, null, null, null).withL4(List.of(
+                new ServiceSpec.L4(port, "tcp", name, 5432, "none", null, null))));
+    }
+
+    /** Pažnja edgea watchera (WireguardService bez edgea). */
+    net.slavus.spaas.wg.EdgeProblems problems;
+
+    private RepoWatcher withProblems(RepoWatcher w) {
+        CountingWireguard wg = new CountingWireguard();
+        w.setWireguard(wg);
+        problems = wg.edgeProblems();
+        return w;
+    }
+
+    @Test
+    void pushExclusionsStayInEdgeProblemsUntilFixed() throws Exception {
+        l4Edge();
+        // alfa i beta traže isti L4 port (beta izostavljen), gama ima domenu ručne stranice (izostavljen)
+        remoteCommit(Map.of(
+                "services/alfa/app.yml", specWithL4("alfa", 5433),
+                "services/alfa/compose.yml", utf8(edgeCompose("alfa")),
+                "services/beta/app.yml", specWithL4("beta", 5433),
+                "services/beta/compose.yml", utf8(edgeCompose("beta")),
+                "services/gama/app.yml", specWithDomain("gama", "gama.test.local"),
+                "services/gama/compose.yml", utf8(edgeCompose("gama")),
+                "caddy/Caddyfile", utf8("# caddy\n" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER
+                        + "\ngama.test.local {\n\trespond ok\n}\n")));
+        RepoWatcher w = withProblems(watcher());
+        w.sync();
+
+        Map<String, String> p = problems.all();
+        assertTrue(p.get("svc-excluded:gama").contains("ručni blok"), p.toString());
+        assertTrue(p.get("l4:beta").contains("5433/tcp"), p.toString());
+        // sljedeći krugovi (bez promjena) ne brišu pažnju: lastError se svakim krugom računa iznova, ovo ne
+        w.sync();
+        w.sync();
+        assertEquals(p.keySet().stream().filter(k -> k.startsWith("svc-excluded:") || k.startsWith("l4:")).toList(),
+                problems.all().keySet().stream().filter(k -> k.startsWith("svc-excluded:") || k.startsWith("l4:"))
+                        .toList());
+
+        // ispravak pushom: pažnja nestaje
+        remoteCommit(Map.of("services/beta/app.yml", specWithL4("beta", 5434),
+                "services/gama/app.yml", specWithDomain("gama", "gama2.test.local")));
+        w.sync();
+        assertTrue(problems.all().keySet().stream().noneMatch(k -> k.startsWith("svc-excluded:")
+                || k.startsWith("l4:")), problems.all().toString());
+    }
+
+    @Test
+    void pushedL4PortsAreWrittenToL4AllowByFollowUpCommit() throws Exception {
+        l4Edge();
+        remoteCommit(Map.of("services/alfa/app.yml", specWithL4("alfa", 5433),
+                "services/alfa/compose.yml", utf8(edgeCompose("alfa"))));
+        RepoWatcher w = withProblems(watcher());
+        w.sync();
+
+        JGitStore remote = new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+        String node = new String(remote.read("nodes/edge.yml").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(node.contains("l4Allow:\n- 5433/tcp"), node);
+        assertTrue(node.contains("8080/tcp"), node);
+        var last = remote.log(1, "").get(0);
+        assertTrue(last.message().startsWith(RepoWatcher.L4_ALLOW_MESSAGE), last.message());
+        assertTrue(last.paths().containsAll(List.of("nodes/edge.yml", "bootstrap/edge.sh")), last.paths().toString());
+        List<String> cmds = edge.commands();
+        int up = -1;
+        int fw = -1;
+        for (int i = 0; i < cmds.size(); i++) {
+            if (up < 0 && cmds.get(i).contains("up -d --pull never --wait")) up = i;
+            if (cmds.get(i).contains("--step firewall")) fw = i;
+        }
+        assertTrue(up >= 0 && fw > up, "vatrozid nakon Caddyja: " + cmds);
+        assertFalse(applyState.edgeFirewallPending());
+
+        // idući krug: nema razlike ni novog commita, pažnja l4-drift nestaje
+        String head = remote.head();
+        w.sync();
+        remote.fetchAndFastForward();
+        assertEquals(head, remote.head());
+        assertNull(problems.all().get("l4-drift"), problems.all().toString());
+    }
+
+    @Test
+    void commitOnlyFirewallWaitsForNextCaddyApply() throws Exception {
+        l4Edge();
+        RepoWatcher w = settledWatcher();
+        // „Samo commitaj“ s novim l4Allow: watcher ne primjenjuje vatrozid dok Caddy ne primijeni git
+        applyState.setEdgeFirewallPendingAfterCaddy();
+        w.sync();
+        w.sync();
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--step firewall")), edge.commands().toString());
+        assertTrue(applyState.edgeFirewallPending());
+        assertFalse(applyState.edgeFirewallReady());
+
+        // sljedeća primjena Caddyja (npr. push rute) pušta vatrozid
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy v2\n")));
+        w.sync();
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--step firewall")), edge.commands().toString());
+        assertFalse(applyState.edgeFirewallPending());
+    }
+
+    @Test
+    void unparsableManualPartIsNotAppliedAndIsEdgeProblem() throws Exception {
+        RepoWatcher w = settledWatcher();
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy\n" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER
+                + "\nnedovrsen.example.org {\n\trespond ok\n")));
+        withProblems(w);
+        w.sync();
+
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("caddy validate")), edge.commands().toString());
+        assertTrue(applyState.caddyPending(), "primjena čeka ispravak");
+        assertTrue(w.lastError().contains("ne može raščlaniti"), w.lastError());
+        assertTrue(problems.all().get("caddyfile-manual").contains("ne može raščlaniti"), problems.all().toString());
+
+        remoteCommit(Map.of("caddy/Caddyfile", utf8("# caddy\n" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER
+                + "\nnedovrsen.example.org {\n\trespond ok\n}\n")));
+        w.sync();
+        assertFalse(applyState.caddyPending());
+        assertNull(problems.all().get("caddyfile-manual"));
+    }
+
     @Test
     void ambiguousDuplicateDomainWithoutOwnerGoesToAlphabeticallyFirstAndNamesBoth() throws Exception {
         remoteCommit(Map.of(

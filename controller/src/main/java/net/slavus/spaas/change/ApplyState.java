@@ -41,6 +41,7 @@ public class ApplyState {
         query("SELECT service FROM pending_apply", rs -> out.add(rs.getString(1)));
         out.remove(CADDY);
         out.remove(EDGE_FIREWALL);
+        out.remove(EDGE_FIREWALL_WAIT);
         return out;
     }
 
@@ -56,7 +57,33 @@ public class ApplyState {
             insertPending(EDGE_FIREWALL);
         } else {
             removePending(EDGE_FIREWALL);
+            removePending(EDGE_FIREWALL_WAIT);
         }
+    }
+
+    /** Redak: vatrozid edgea čeka da Caddy primijeni commit (spremljen kao „Samo commitaj“). */
+    static final String EDGE_FIREWALL_WAIT = "__edge_firewall_wait__";
+
+    /**
+     * „Samo commitaj“ s novim {@code l4Allow}: vatrozid edgea čeka, ali tek nakon sljedeće uspješne primjene Caddyja
+     * ({@link #caddyApplied}), da ne zatvori port koji Caddy još poslužuje.
+     */
+    public void setEdgeFirewallPendingAfterCaddy() {
+        insertPending(EDGE_FIREWALL);
+        insertPending(EDGE_FIREWALL_WAIT);
+    }
+
+    /** Vatrozid edgea čeka, a Caddy je primijenio git: watcher ga smije primijeniti. */
+    public boolean edgeFirewallReady() {
+        boolean[] waiting = {false};
+        query("SELECT 1 FROM pending_apply WHERE service = '" + EDGE_FIREWALL_WAIT + "'", rs -> waiting[0] = true);
+        return edgeFirewallPending() && !waiting[0] && !caddyPending();
+    }
+
+    /** Nakon uspješne primjene Caddyja: vlasnici domena ({@link #replaceDomainOwners}) i vatrozid više ne čeka Caddy. */
+    public void caddyApplied(Map<String, String> owners) {
+        replaceDomainOwners(owners);
+        removePending(EDGE_FIREWALL_WAIT);
     }
 
     public boolean caddyPending() {

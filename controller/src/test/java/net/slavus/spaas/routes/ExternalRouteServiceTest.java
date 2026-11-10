@@ -74,6 +74,7 @@ class ExternalRouteServiceTest {
     @BeforeEach
     void setUp() throws Exception {
         ExternalRouteService.forgetEdgeFacts();
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
         applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -925,7 +926,67 @@ class ExternalRouteServiceTest {
         var saved = routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, store.head()), "ana");
         assertFalse(saved.applied());
         assertTrue(saved.applyError().startsWith(CaddyApplier.IMAGE_OUTDATED), saved.applyError());
-        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("caddy validate")), edge.commands().toString());
+        assertTrue(repo("caddy/Caddyfile").contains("tcp/:1883"), "L4 ostaje u gitu za nadogradnju");
+        // HTTP dio Caddyfilea je primijenjen bez layer4 (stari image ga ne zna), bez rekreacije Caddyja
+        String live = new String(edge.read(CADDY_ROOT + "/conf/Caddyfile.new").orElseThrow(), StandardCharsets.UTF_8);
+        assertFalse(live.contains("layer4"), live);
+        assertTrue(live.contains("stari.example.org"), live);
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains(" up -d")), edge.commands().toString());
+        assertFalse(applyState.caddyPending(), "ponavljanje ne pomaže dok se Caddy ne nadogradi");
+
+        // edge je sada poznat kao stari: nova L4 ruta se odbija prije commita
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.save("dns",
+                l4("udp", 5353, "192.168.1.20:53", null, null, head), "ana"));
+        assertTrue(codes(e).contains("L4_IMAGE_OUTDATED"), e.getMessage());
+        assertEquals(head, store.head());
+        // HTTP ruta i dalje prolazi i primjenjuje se
+        var http = routes.save("nas", direct("nas.test.local", "http://198.51.100.7", store.head()), "ana");
+        assertTrue(http.applied(), http.applyError());
+    }
+
+    @Test
+    void httpRouteDeleteRefusedWhileOtherL4TerminateNeedsItsCertificate() {
+        currentCaddy();
+        var nas = routes.save("nas", direct("nas.example.org", "http://198.51.100.7", store.head()), "ana");
+        assertTrue(nas.applied(), nas.applyError());
+        var ldaps = routes.save("ldaps", l4("tcp", 636, "192.168.1.20:389", "terminate", "nas.example.org",
+                store.head()), "ana");
+        assertTrue(ldaps.applied(), ldaps.applyError());
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.delete("nas", head, "ana"));
+        assertEquals(List.of(net.slavus.spaas.caddy.L4ListenerGuard.CODE), codes(e));
+        assertTrue(e.getMessage().contains("636/tcp L4 rute ldaps") && e.getMessage().contains("certifikat"),
+                e.getMessage());
+        assertEquals(head, store.head());
+        // i promjena domene rute bi maknula certifikat
+        ValidationException moved = assertThrows(ValidationException.class, () -> routes.save("nas",
+                direct("nas2.example.org", "http://198.51.100.7", head), "ana"));
+        assertEquals(List.of(net.slavus.spaas.caddy.L4ListenerGuard.CODE), codes(moved));
+
+        // vlasnik L4 slušatelja ga smije obrisati, a onda i HTTP rutu
+        assertNotNull(routes.delete("ldaps", head, "ana").commit());
+        assertNotNull(routes.delete("nas", store.head(), "ana").commit());
+    }
+
+    @Test
+    void refusedL4SaveKeepsUnbindablePortMarked() {
+        currentCaddy();
+        net.slavus.spaas.caddy.EdgeCaddyState.markUnbindable(Set.of("1883/tcp"), "port is already allocated");
+        String head = store.head();
+        // terminate bez certifikata se odbija tek pri iscrtavanju (nakon ponovnog pokušaja porta)
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.save("mqtt",
+                l4("tcp", 1883, "192.168.1.20:8883", "terminate", "nema.example.org", head), "ana"));
+        assertTrue(e.getMessage().contains("certifikat"), e.getMessage());
+        assertEquals(head, store.head());
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.unbindable().containsKey("1883/tcp"),
+                "odbijeno spremanje ne briše oznaku nedostupnog porta");
+        // ispravno spremanje pokušava port ponovno
+        var ok = routes.save("mqtt", l4("tcp", 1883, "192.168.1.20:1883", null, null, head), "ana");
+        assertTrue(ok.applied(), ok.applyError());
+        assertFalse(net.slavus.spaas.caddy.EdgeCaddyState.unbindable().containsKey("1883/tcp"));
     }
 
     @Test

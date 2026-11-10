@@ -363,4 +363,26 @@ class CaddyfileRendererTest {
         assertTrue(out.contains("proxy tcp/203.0.113.7:5432"), out);
         assertFalse(out.contains("db.example.org"), out);
     }
+
+    @Test
+    void withoutLayer4DropsOnlyTheGlobalLayer4Option() {
+        byte[] existing = (MARKER + "\nx.example.org {\n\tlayer4 {\n\t}\n}\n").getBytes(StandardCharsets.UTF_8);
+        var web = svc("web", "n1", "web.apps.example.hr", null);
+        byte[] plain = CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(web), nodes,
+                existing);
+        byte[] l4 = CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(web),
+                List.of(l4("mqtt", "tcp", 1883, "192.168.1.20:1883", null, null)), nodes, existing);
+        assertTrue(str(l4).contains("\tlayer4 {"));
+        // bez layer4 je bajt po bajt isti kao Caddyfile bez L4 ruta (ručni dio s riječju layer4 ostaje)
+        assertArrayEquals(plain, CaddyfileRenderer.withoutLayer4(l4));
+        assertArrayEquals(plain, CaddyfileRenderer.withoutLayer4(plain));
+        assertEquals(List.of(), CaddyfileRenderer.l4Publishes(CaddyfileRenderer.withoutLayer4(l4)));
+    }
+
+    @Test
+    void manualPortsReadMultiLineAddressLists() {
+        byte[] existing = (MARKER + "\na.example.org:8443,\n\t:7000 {\n\trespond ok\n}\n"
+                + "c.example.org:9001 d.example.org:9002 {\n}\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(java.util.Set.of(7000, 8443, 9001, 9002), CaddyfileRenderer.manualPorts(existing));
+    }
 }

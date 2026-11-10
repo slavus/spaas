@@ -77,22 +77,89 @@ public final class EdgeCaddyState {
         return Map.copyOf(UNBINDABLE_KEYS);
     }
 
-    static void markUnbindable(Set<String> keys, String reason) {
+    /** Docker nije mogao objaviti ove L4 ključeve ({@link CaddyApplier}; javno za testove spremanja). */
+    public static void markUnbindable(Set<String> keys, String reason) {
         keys.forEach(k -> UNBINDABLE_KEYS.put(k, reason));
     }
 
-    /** Korisnik ponovno sprema L4 rutu s ovim portovima: pokušava se opet objaviti. */
-    public static void retry(Set<String> keys) {
-        keys.forEach(UNBINDABLE_KEYS::remove);
+    /**
+     * Korisnik ponovno sprema L4 rutu s ovim portovima: pokušava se opet objaviti. Vraća maknute zapise, da ih
+     * spremanje koje se ipak odbije prije commita vrati ({@link #restore}).
+     */
+    public static Map<String, String> retry(Set<String> keys) {
+        Map<String, String> removed = new TreeMap<>();
+        keys.forEach(k -> {
+            String r = UNBINDABLE_KEYS.remove(k);
+            if (r != null) removed.put(k, r);
+        });
+        return removed;
     }
 
-    /** Pažnja edgea: {@code caddy-down} (kritično) i {@code l4-unbindable:<ključ>}. */
+    /** Vraća zapise koje je maknuo {@link #retry} (spremanje odbijeno prije commita). */
+    public static void restore(Map<String, String> removed) {
+        removed.forEach(UNBINDABLE_KEYS::putIfAbsent);
+    }
+
+    /** Image Caddyja bez modula {@code layer4} po direktoriju (zadnja primjena ili čitanje composea). */
+    private static final Map<String, NoL4> NO_L4 = new ConcurrentHashMap<>();
+    static final String NO_L4_KEY = "caddy-no-l4";
+
+    /** Edge pokreće {@code image} bez L4 modula; {@code keys} su L4 ključevi koji zato nisu primijenjeni. */
+    record NoL4(String image, Set<String> keys) {}
+
+    static void markNoL4(String root, String image, Set<String> keys) {
+        NO_L4.put(root, new NoL4(image, Set.copyOf(keys)));
+    }
+
+    static void clearNoL4(String root) {
+        NO_L4.remove(root);
+    }
+
+    /** Image pročitan iz composea (status nadogradnje): bez L4 modula se pamti, s njim se zaboravlja. */
+    static void noteImage(String root, String image) {
+        if (CaddyCompose.imageHasL4(image)) NO_L4.remove(root);
+        else NO_L4.putIfAbsent(root, new NoL4(image, Set.of()));
+    }
+
+    /** Image edgea bez L4 modula (poznat iz zadnje primjene ili statusa nadogradnje), prazno kad nije poznat. */
+    public static java.util.Optional<String> noL4Image() {
+        return NO_L4.values().stream().map(NoL4::image).findFirst();
+    }
+
+    /** Broj primjena Caddyfilea (svaki pokušaj), da watcher zna kad ponovno izračunati pažnju iscrtavanja. */
+    private static final java.util.concurrent.atomic.AtomicLong GENERATION = new java.util.concurrent.atomic.AtomicLong();
+    /** sha256 zadnjeg uspješno primijenjenog Caddyfilea po direktoriju (prije micanja {@code layer4}). */
+    private static final Map<String, String> APPLIED = new ConcurrentHashMap<>();
+
+    static void applied(String root, String sha) {
+        if (sha == null) APPLIED.remove(root);
+        else APPLIED.put(root, sha);
+        GENERATION.incrementAndGet();
+    }
+
+    public static long generation() {
+        return GENERATION.get();
+    }
+
+    /** Je li Caddyfile sa sha256 {@code sha} zadnji uspješno primijenjen na nekom edgeu. */
+    public static boolean lastApplied(String sha) {
+        return APPLIED.containsValue(sha);
+    }
+
+    /** Pažnja edgea: {@code caddy-down} (kritično), {@code l4-unbindable:<ključ>} i {@code caddy-no-l4}. */
     public static Map<String, String> attention() {
         Map<String, String> out = new TreeMap<>();
         DOWN_BY_ROOT.forEach((root, d) -> out.put(DOWN, "Caddy ne radi (" + root + "): " + d.message()
                 + "; kontroler ga ponovno pokreće (pokušaj " + d.attempts() + ")"));
         UNBINDABLE_KEYS.forEach((k, r) -> out.put(UNBINDABLE + k, "L4 port " + k + " nije objavljen (" + r
                 + "), pa nije u Caddyfileu; oslobodi port na edgeu i ponovno spremi rutu"));
+        NO_L4.forEach((root, n) -> {
+            if (!n.keys().isEmpty()) {
+                out.put(NO_L4_KEY, "Caddy na edgeu (" + n.image() + ") nema L4 modul: L4 slušatelji "
+                        + String.join(", ", new java.util.TreeSet<>(n.keys())) + " nisu primijenjeni (HTTP rute "
+                        + "jesu); pokreni nadogradnju Caddyja na stranici Rute");
+            }
+        });
         return out;
     }
 
@@ -111,6 +178,8 @@ public final class EdgeCaddyState {
         FAILED_PORT_CHANGES.clear();
         DOWN_BY_ROOT.clear();
         UNBINDABLE_KEYS.clear();
+        NO_L4.clear();
+        APPLIED.clear();
         clock = Instant::now;
     }
 }

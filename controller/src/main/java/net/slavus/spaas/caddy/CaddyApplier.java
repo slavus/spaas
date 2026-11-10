@@ -133,15 +133,37 @@ public final class CaddyApplier {
                     + e.getMessage());
         }
         String composeText = new String(composeBytes, StandardCharsets.UTF_8);
+        String sha = sha256(caddyfile);
         List<String> wantedPorts = new java.util.ArrayList<>(CaddyfileRenderer.l4Publishes(caddyfile));
         wantedPorts.sort(java.util.Comparator.<String>comparingInt(p -> Integer.parseInt(p.substring(0, p.indexOf(':'))))
                 .thenComparing(p -> p));
         List<String> publishedPorts = CaddyCompose.l4Ports(composeText);
-        if (!wantedPorts.isEmpty() && !CaddyCompose.currentImage(composeText)) {
-            return new DeployResult(false, log.toString(), IMAGE_OUTDATED + " (" + CaddyCompose.image(composeText)
-                    + ", treba " + net.slavus.spaas.SpaasImages.CADDY + "): pokreni nadogradnju Caddyja na stranici "
-                    + "Rute, pa se L4 rute primjenjuju");
+        String notice = "";
+        if (!wantedPorts.isEmpty() && !CaddyCompose.hasL4(composeText)) {
+            // stari image bez modula layer4: HTTP dio se i dalje primjenjuje, L4 slušatelji čekaju nadogradnju
+            String image = CaddyCompose.image(composeText);
+            Set<String> keys = new LinkedHashSet<>();
+            wantedPorts.forEach(p -> keys.add(p.substring(p.indexOf(':') + 1)));
+            EdgeCaddyState.markNoL4(root, image, keys);
+            notice = IMAGE_OUTDATED + " (" + image + ", treba spaas/caddy:" + CaddyCompose.L4_SINCE + " ili noviji): L4 "
+                    + "slušatelji " + String.join(", ", keys) + " nisu primijenjeni, HTTP rute jesu; pokreni nadogradnju "
+                    + "Caddyja na stranici Rute, pa se L4 rute primjenjuju";
+            caddyfile = CaddyfileRenderer.withoutLayer4(caddyfile);
+            wantedPorts = List.of();
+        } else if (CaddyCompose.hasL4(composeText) || wantedPorts.isEmpty()) {
+            EdgeCaddyState.clearNoL4(root);
         }
+        DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, log, conf, next,
+                current, composeFile, compose, composeBytes, composeText, wantedPorts, publishedPorts);
+        EdgeCaddyState.applied(root, result.ok() ? sha : null);
+        if (result.ok() && !notice.isEmpty()) return new DeployResult(true, result.log(), notice);
+        return result;
+    }
+
+    private DeployResult applyChecked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,
+            Map<String, byte[]> confFiles, boolean userInitiated, StringBuilder log, String conf, String next,
+            String current, String composeFile, String compose, byte[] composeBytes, String composeText,
+            List<String> wantedPorts, List<String> publishedPorts) {
 
         // Caddy koji ne radi (ni vraćanje nije uspjelo): najprije trenutni compose, automatski uz odgodu
         EdgeCaddyState.Down down = EdgeCaddyState.down(root);

@@ -9,6 +9,21 @@ import org.junit.jupiter.api.Test;
 class CaddyComposeTest {
 
     @Test
+    void layer4CapableImagesByTagNotEquality() {
+        for (String yes : List.of(net.slavus.spaas.SpaasImages.CADDY, "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
+                "spaas/caddy:0.6.0", "spaas/caddy:1.0", "ghcr.io/x/spaas/caddy:0.7.1", "spaas/caddy:v0.5.0")) {
+            assertTrue(CaddyCompose.imageHasL4(yes), yes);
+        }
+        for (String no : List.of("spaas/caddy", "spaas/caddy:0.4.9", "spaas/caddy:latest",
+                "spaas/caddy@sha256:abcd", "caddy:2.8")) {
+            assertFalse(CaddyCompose.imageHasL4(no), no);
+        }
+        assertFalse(CaddyCompose.imageHasL4(null));
+        assertTrue(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy:0.6.0 # novi\n"));
+        assertFalse(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy\n"));
+    }
+
+    @Test
     void blockReplacedAndEverythingElseByteForByte() throws Exception {
         String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
         String with = CaddyCompose.withL4Ports(deploy, List.of("636:636/tcp", "53:53/udp"));

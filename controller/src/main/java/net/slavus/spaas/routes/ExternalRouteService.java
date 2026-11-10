@@ -437,24 +437,41 @@ public class ExternalRouteService {
                     v.add(new Violation("CADDYFILE_MANUAL_INVALID", null, e.getMessage()));
                 }
             }
+            if (route.isL4()) {
+                ExternalRoute old = state.routes().get(name);
+                boolean changed = old == null || !old.isL4() || old.listen() == null
+                        || !old.listen().equals(route.listen()) || !String.valueOf(old.kind()).equals(route.kind());
+                EdgeCaddyState.noL4Image().filter(i -> changed).ifPresent(i -> v.add(ChangeChecks.l4ImageOutdated(i)));
+            }
             if (!v.isEmpty()) throw new ValidationException(v);
             ClusterState next = state.withRoute(name, route);
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.route(name), RepoYaml.write(route));
-            // korisnik ponovno sprema L4 rutu: port koji Docker prije nije mogao objaviti pokušava se opet
-            if (route.isL4()) EdgeCaddyState.retry(Set.of(route.listen() + "/" + route.kind()));
-            Rendered r = render(next, route.name(), existing);
-            if (route.isL4()) l4Taken(name, state, next, r, existing);
-            writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            // korisnik ponovno sprema L4 rutu: port koji Docker prije nije mogao objaviti pokušava se opet (vraća se
+            // ako se spremanje odbije prije commita)
+            Map<String, String> retried = route.isL4()
+                    ? EdgeCaddyState.retry(Set.of(route.listen() + "/" + route.kind())) : Map.of();
+            String commit;
+            Rendered r;
             List<String> warnings = new ArrayList<>(inUse);
-            EdgeFirewall.Plan fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
-            String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
-                    "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain())
-                            + (manualEdit == null ? "" : " (iz ručnog dijela Caddyfilea)"),
-                    author);
+            EdgeFirewall.Plan fw;
+            try {
+                r = render(next, route.name(), existing);
+                if (route.isL4()) l4Taken(name, state, next, r, existing);
+                edgeCaddy.guardListeners(state, gitCaddyfile, r, Set.of(ChangeChecks.ROUTE_OWNER + name));
+                writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                fw = edgeCaddy.firewall(next, r.caddyfile(), writes, warnings);
+                commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(),
+                        "rute: " + name + " → " + (route.isL4() ? route.listen() + "/" + route.kind() : route.domain())
+                                + (manualEdit == null ? "" : " (iz ručnog dijela Caddyfilea)"),
+                        author);
+            } catch (RuntimeException e) {
+                EdgeCaddyState.restore(retried);
+                throw e;
+            }
             audit.record(author, AUDIT_ROUTE, name + " " + (route.isL4() ? route.listen() + "/" + route.kind()
                     : route.domain()));
-            String err = applyCaddyAndFirewall(next, r, fw);
+            String err = edgeCaddy.apply(next, r, next.caddyConfFiles(), fw, route.isL4());
             return new Saved(commit, err == null, err, warnings);
         }));
     }
@@ -469,7 +486,10 @@ public class ExternalRouteService {
             ClusterState state = ClusterState.load(git);
             if (git.read(RepoPaths.route(name)).isEmpty()) throw new NotFoundException("Ruta ne postoji: " + name);
             ClusterState next = state.withRoute(name, null);
-            Rendered r = render(next, null, git.read(RepoPaths.caddyfile()).orElse(null));
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            Rendered r = render(next, null, gitCaddyfile);
+            // npr. terminate drugog vlasnika čiji SNI treba certifikat domene ove rute
+            edgeCaddy.guardListeners(state, gitCaddyfile, r, Set.of(ChangeChecks.ROUTE_OWNER + name));
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
             List<String> warnings = new ArrayList<>();
@@ -510,7 +530,7 @@ public class ExternalRouteService {
 
     /** Caddy pa vatrozid edgea koji čeka ({@link EdgeCaddyChange#apply}); null kad je oboje primijenjeno. */
     private String applyCaddyAndFirewall(ClusterState next, Rendered r, EdgeFirewall.Plan fw) {
-        return edgeCaddy.apply(next, r, next.caddyConfFiles(), fw);
+        return edgeCaddy.apply(next, r, next.caddyConfFiles(), fw, false);
     }
 
     /** Ishod provjere novog L4 porta na edgeu: kršenja, ili upozorenje kad edge nije pročitan. */

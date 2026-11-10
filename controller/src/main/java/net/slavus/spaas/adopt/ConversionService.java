@@ -468,7 +468,7 @@ public class ConversionService {
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
             Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir(),
-                    remoteEdge == null ? ex : remoteEdge, edge.basePath());
+                    remoteEdge == null ? ex : remoteEdge, edge);
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
             boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
@@ -533,7 +533,7 @@ public class ConversionService {
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
             new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyDir(),
-                    remoteEdge == null ? ex : remoteEdge, edge.basePath()).execute();
+                    remoteEdge == null ? ex : remoteEdge, edge).execute();
         }
     }
 
@@ -598,11 +598,13 @@ public class ConversionService {
         final String caddyDir;
         final NodeExecutor edgeEx;
         final String edgeBase;
+        /** Ime edge noda: promjena L4 portova Caddyja ga zauzima ({@link NodeOps}). */
+        final String edgeName;
         /** Override s izvornim anonimnim volumenima, ako ga povratak piše; ide u izvorni {@code up -d}. */
         String extraComposeFile;
 
         Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir, NodeExecutor edgeEx,
-                String edgeBase) {
+                EdgeNode edge) {
             this.job = job;
             this.ex = ex;
             this.svc = svc;
@@ -610,7 +612,8 @@ public class ConversionService {
             this.base = base;
             this.caddyDir = caddyDir;
             this.edgeEx = edgeEx;
-            this.edgeBase = edgeBase;
+            this.edgeBase = edge.basePath();
+            this.edgeName = edge.name();
         }
 
         /**
@@ -656,11 +659,11 @@ public class ConversionService {
             }
             if (applyCaddy && withoutRoute != null) {
                 try {
-                    DeployResult r = caddy.apply(edgeEx, edgeBase, caddyDir, withoutRoute.caddyfile(),
-                            withoutRoute.conf());
+                    DeployResult r = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, withoutRoute.caddyfile(),
+                            withoutRoute.conf(), true);
                     job.log(r.log());
                     if (r.ok()) {
-                        applyState.replaceDomainOwners(withoutRoute.owners());
+                        applyState.caddyApplied(withoutRoute.owners());
                     } else {
                         errors.add("Caddy: " + r.error());
                     }
@@ -822,13 +825,14 @@ public class ConversionService {
         }
 
         void applyCaddy(JobStep s, Rendered r) {
-            DeployResult d = caddy.apply(edgeEx, edgeBase, caddyDir, r.caddyfile(), r.conf());
+            DeployResult d = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, r.caddyfile(), r.conf(), true);
             job.log(d.log());
             if (!d.ok()) {
                 s.fail(d.error());
                 throw new StepFailed();
             }
-            applyState.replaceDomainOwners(r.owners());
+            if (!d.error().isEmpty()) job.log(d.error());
+            applyState.caddyApplied(r.owners());
         }
 
         boolean attempt(JobStep s, Runnable body) {
@@ -912,8 +916,8 @@ public class ConversionService {
         private boolean envExisted = true;
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
-                String caddyDir, NodeExecutor edgeEx, String edgeBase) {
-            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edgeBase);
+                String caddyDir, NodeExecutor edgeEx, EdgeNode edge) {
+            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edge);
             this.p = p;
             this.original = original;
             this.originalCmd = ComposeCmd.forAdopted(original.adoption());
@@ -1317,6 +1321,8 @@ public class ConversionService {
         if (manual != null) {
             existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
         }
+        // ručni dio koji se ne može raščlaniti bi izostavio sve vanjske rute: Caddyfile se ne mijenja
+        ChangeChecks.requireManualParsable(existing);
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                 name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>(),

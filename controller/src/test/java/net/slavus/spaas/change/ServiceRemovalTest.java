@@ -361,6 +361,39 @@ class ServiceRemovalTest {
     }
 
     @Test
+    void deleteRefusedWhenOtherServicesL4TerminateNeedsItsDomain() {
+        net.slavus.spaas.caddy.EdgeCaddyState.reset();
+        edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                        + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
+                .seed("/services/caddy/conf/Caddyfile", bytes("{\n}\n"));
+        // n8n ima vlastitu domenu (Caddy drži njezin certifikat), ldap terminira TLS s tim SNI-jem
+        ServiceSpec n8n = new ServiceSpec("n8n", "edge", null, "n8n.drugi.hr", new ServiceSpec.Expose("n8n", 5678),
+                null, null, null);
+        assertTrue(changes().save(new ChangeRequest("n8n", bytes(COMPOSE), n8n, List.of(new EnvEntry("A", "b",
+                false)), "n8n: nov", true, store.head(), "ana", true)).applied());
+        ServiceSpec ldap = new ServiceSpec("ldap", "edge", null, null, null, null, null, null).withL4(List.of(
+                new ServiceSpec.L4(636, "tcp", "n8n", 389, "terminate", "n8n.drugi.hr", null)));
+        ChangeResult r = changes().save(new ChangeRequest("ldap", bytes(COMPOSE), ldap, List.of(new EnvEntry("A", "b",
+                false)), "ldap: nov", true, store.head(), "ana", true));
+        assertTrue(r.applied(), r.applyError());
+        assertTrue(remoteText("caddy/Caddyfile").contains("tls sni n8n.drugi.hr"), remoteText("caddy/Caddyfile"));
+        String head = store.head();
+        edge.events().clear();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> removal().delete("n8n", "n8n", "ana"));
+
+        assertEquals(List.of(net.slavus.spaas.caddy.L4ListenerGuard.CODE),
+                e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.getMessage().contains("636/tcp") && e.getMessage().contains("ldap")
+                && e.getMessage().contains("certifikat"), e.getMessage());
+        assertEquals(head, store.head(), "ništa nije commitano");
+        assertFalse(has(edge.commands(), " down"), "servis nije zaustavljen: " + edge.commands());
+        assertTrue(jobs.running().isEmpty(), "posao brisanja nije ni pokrenut");
+        assertTrue(busy.reason("n8n").isEmpty() && nodeOps.busy("edge").isEmpty(), "brave su otpuštene");
+    }
+
+    @Test
     void deleteRecordsDeletedServiceForRetention() {
         createN8n();
 

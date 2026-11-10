@@ -275,18 +275,70 @@ public final class CaddyfileRenderer {
         return out;
     }
 
+    /**
+     * Caddyfile bez globalne opcije {@code layer4} generiranog dijela (Caddy bez L4 modula je ne zna); ostatak ostaje
+     * bajt po bajt. Bez {@code layer4}: isti niz.
+     */
+    public static byte[] withoutLayer4(byte[] caddyfile) {
+        byte[] open = "\n\tlayer4 {\n".getBytes(StandardCharsets.UTF_8);
+        byte[] close = "\n\t}\n".getBytes(StandardCharsets.UTF_8);
+        int marker = indexOf(caddyfile, ("\n" + MARKER).getBytes(StandardCharsets.UTF_8), 0);
+        int start = indexOf(caddyfile, open, 0);
+        if (start < 0 || marker >= 0 && start > marker) return caddyfile;
+        int end = indexOf(caddyfile, close, start + open.length - 1);
+        if (end < 0) return caddyfile;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(caddyfile, 0, start + 1);
+        int from = end + close.length;
+        out.write(caddyfile, from, caddyfile.length - from);
+        return out.toByteArray();
+    }
+
+    private static int indexOf(byte[] data, byte[] pattern, int from) {
+        outer:
+        for (int i = Math.max(0, from); i <= data.length - pattern.length; i++) {
+            for (int j = 0; j < pattern.length; j++) if (data[i + j] != pattern[j]) continue outer;
+            return i;
+        }
+        return -1;
+    }
+
     /** Port na kraju adrese stranice: {@code :8080}, {@code a.hr:8443}, {@code http://a.hr:81}, {@code [::1]:9000}. */
     private static final java.util.regex.Pattern ADDRESS_PORT =
             java.util.regex.Pattern.compile("^(?:[a-z]+://)?(?:\\[[0-9a-fA-F:.]*\\]|[^\\s:/]*):([0-9]{1,5})(?:/.*)?$");
 
     /**
-     * TCP portovi stranica u ručnom dijelu Caddyfilea ({@code existing} iza oznake): retci bez uvlake koji otvaraju
-     * blok ({@code <adrese> {}), adrese odvojene zarezom ili razmakom; snippeti ({@code (ime)}) i komentari se
-     * preskaču. L4 slušatelj na takvom portu bi se sudario s HTTP poslužiteljem Caddyja.
+     * TCP portovi stranica u ručnom dijelu Caddyfilea ({@code existing} iza oznake), iz adresa stranica koje daje
+     * {@link CaddyfileBlocks#parse} (i popis adresa kroz više redaka, {@code a.hr:8443,\n:9000 {}); snippeti i
+     * komentari se preskaču. L4 slušatelj na takvom portu bi se sudario s HTTP poslužiteljem Caddyja. Ručni dio koji
+     * se ne može raščlaniti: retci bez uvlake koji otvaraju blok (spremanje ga ionako odbija).
      */
     public static java.util.Set<Integer> manualPorts(byte[] existing) {
         java.util.Set<Integer> out = new java.util.TreeSet<>();
         if (existing == null) return out;
+        List<CaddyfileBlocks.Block> blocks;
+        try {
+            blocks = CaddyfileBlocks.parse(new String(manualPart(existing), StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException e) {
+            return lineManualPorts(existing);
+        }
+        for (CaddyfileBlocks.Block b : blocks) {
+            if (b.kind() != CaddyfileBlocks.Kind.SITE) continue;
+            for (String a : b.addresses()) addPort(a, out);
+        }
+        return out;
+    }
+
+    private static void addPort(String address, java.util.Set<Integer> out) {
+        java.util.regex.Matcher m = ADDRESS_PORT.matcher(address.strip());
+        if (m.matches()) {
+            int p = Integer.parseInt(m.group(1));
+            if (p >= 1 && p <= 65535) out.add(p);
+        }
+    }
+
+    private static java.util.Set<Integer> lineManualPorts(byte[] existing) {
+        java.util.Set<Integer> out = new java.util.TreeSet<>();
         String manual = new String(manualPart(existing), StandardCharsets.UTF_8);
         for (String raw : manual.split("\n")) {
             String line = raw.endsWith("\r") ? raw.substring(0, raw.length() - 1) : raw;
@@ -296,13 +348,7 @@ public final class CaddyfileRenderer {
             }
             String addresses = line.strip();
             addresses = addresses.substring(0, addresses.length() - 1);
-            for (String a : addresses.split("[,\\s]+")) {
-                java.util.regex.Matcher m = ADDRESS_PORT.matcher(a.strip());
-                if (m.matches()) {
-                    int p = Integer.parseInt(m.group(1));
-                    if (p >= 1 && p <= 65535) out.add(p);
-                }
-            }
+            for (String a : addresses.split("[,\\s]+")) addPort(a, out);
         }
         return out;
     }

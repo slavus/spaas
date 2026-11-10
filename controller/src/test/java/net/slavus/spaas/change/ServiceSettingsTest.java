@@ -538,6 +538,72 @@ class ServiceSettingsTest {
         assertEquals(h2, store.head());
     }
 
+    @Test
+    void domainChangeRefusedWhenOtherServicesL4TerminateNeedsTheOldDomain() {
+        currentCaddy();
+        create("web", "edge", "web.drugi.hr", COMPOSE);
+        create("ldap", "edge", "ldap.test.local", COMPOSE);
+        ChangeResult l4 = settings().save("ldap", l4Request(store.head(),
+                new ServiceSpec.L4(636, "tcp", "db", 389, "terminate", "web.drugi.hr", null)), "ana");
+        assertTrue(l4.applied(), l4.applyError());
+        assertTrue(remoteText("caddy/Caddyfile").contains("tls sni web.drugi.hr"), remoteText("caddy/Caddyfile"));
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("web",
+                request("web2.drugi.hr", "n8n", 5678, Map.of(), head), "ana"));
+
+        assertEquals(List.of(net.slavus.spaas.caddy.L4ListenerGuard.CODE),
+                e.violations().stream().map(Violation::code).toList());
+        assertTrue(e.getMessage().contains("636/tcp servisa ldap"), e.getMessage());
+        assertTrue(e.getMessage().contains("certifikat za web.drugi.hr"), e.getMessage());
+        assertEquals(head, remote().head());
+        // vlasnik može mijenjati vlastiti slušatelj (ovdje ga ukloniti), pa domena web servisa smije dalje
+        assertTrue(settings().save("ldap", new ServiceSettings.Request(null, null, Map.of(), head, List.of()), "ana")
+                .applied());
+        assertTrue(settings().save("web", request("web2.drugi.hr", "n8n", 5678, Map.of(), store.head()), "ana")
+                .applied());
+    }
+
+    @Test
+    void commitOnlyWithL4LeavesEdgeFirewallWaitingForCaddy() throws Exception {
+        currentCaddy();
+        remoteCommit(Map.of("nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\norigin: spaas\n"
+                        + "os: {id: debian, version: \"12\", family: debian}\nhw: {cores: 4, memMb: 8192}\n",
+                "bootstrap/edge.sh", "#!/usr/bin/env bash\n# stara skripta\n"));
+        store.fetchAndFastForward();
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        ServiceSpec spec = RepoYaml.read(store.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class)
+                .withL4(List.of(l4(5433, "tcp", "db", 5432)));
+        edge.events().clear();
+
+        ChangeResult r = changes().save(new ChangeRequest("n8n", store.read("services/n8n/compose.yml").orElseThrow(),
+                spec, null, "n8n: L4", false, store.head(), "ana"));
+
+        assertFalse(r.applied());
+        assertTrue(remoteText("nodes/edge.yml").contains("l4Allow:\n- 5433/tcp"), remoteText("nodes/edge.yml"));
+        // vatrozid čeka, ali tek nakon primjene Caddyja (Caddy još poslužuje stari skup portova)
+        assertTrue(applyState.edgeFirewallPending());
+        assertFalse(applyState.edgeFirewallReady());
+        assertFalse(applyState.caddyPending(), "„Samo commitaj“ ne primjenjuje ni Caddy");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--step firewall") || c.contains("caddy ")),
+                edge.commands().toString());
+    }
+
+    @Test
+    void saveRefusedWhileManualCaddyfilePartIsUnparsable() throws Exception {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+        remoteCommit(Map.of("caddy/Caddyfile", "# caddy\n" + net.slavus.spaas.caddy.CaddyfileRenderer.MARKER
+                + "\nnedovrsen.example.org {\n\trespond ok\n"));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> settings().save("n8n",
+                request("novi.test.local", "n8n", 5678, Map.of(), head), "ana"));
+
+        assertEquals(List.of("CADDYFILE_MANUAL_INVALID"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, remote().head());
+    }
+
     /** Commits and pushes files through an independent clone. */
     private String remoteCommit(Map<String, String> files) throws Exception {
         Path dir = tmp.resolve("other-" + clones.incrementAndGet());

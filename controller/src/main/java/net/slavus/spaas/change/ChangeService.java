@@ -304,25 +304,45 @@ public class ChangeService {
         if (inManual != null) {
             throw new ValidationException(List.of(inManual));
         }
+        ChangeChecks.requireManualParsable(existingCaddyfile);
+        boolean l4Changed = existing == null || !spec.l4Entries().equals(existing.l4Entries());
+        if (l4Changed && !spec.l4Entries().isEmpty()) {
+            net.slavus.spaas.caddy.EdgeCaddyState.noL4Image().ifPresent(image -> {
+                throw new ValidationException(List.of(ChangeChecks.l4ImageOutdated(image)));
+            });
+        }
+        // korisnik mijenja L4 zapise: port koji Docker prije nije mogao objaviti pokušava se opet (vraća se ako se
+        // spremanje odbije prije commita)
+        Map<String, String> retried = l4Changed ? net.slavus.spaas.caddy.EdgeCaddyState.retry(
+                new java.util.HashSet<>(spec.l4Entries().stream().map(l -> l.port() + "/" + l.protocol()).toList()))
+                : Map.of();
         // ručni dio nakon izmjene: servis čiju (nepromijenjenu) domenu drži ručna stranica ne dobiva generiranu rutu
         Map<String, String> notRouted = new HashMap<>();
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(svc) ? compose : state.compose(name),
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), notRouted,
-                existingCaddyfile);
-        List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
-                applyState.domainOwners(), new HashMap<>());
-        // korisnik mijenja L4 zapise: port koji Docker prije nije mogao objaviti pokušava se opet
-        if (existing == null || !spec.l4Entries().equals(existing.l4Entries())) {
-            net.slavus.spaas.caddy.EdgeCaddyState.retry(new java.util.HashSet<>(spec.l4Entries().stream()
-                    .map(l -> l.port() + "/" + l.protocol()).toList()));
+        List<ServiceSpec> routable;
+        List<ExternalRoute> routes;
+        byte[] caddyfile;
+        try {
+            routable = ChangeChecks.renderable(state, services,
+                    name -> name.equals(svc) ? compose : state.compose(name),
+                    new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), notRouted,
+                    existingCaddyfile);
+            Map<String, String> excluded = new HashMap<>(notRouted);
+            routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile, applyState.domainOwners(),
+                    excluded);
+            List<Violation> l4 = ChangeChecks.l4Conflicts(svc, spec, state, routable, routes, existingCaddyfile);
+            if (!l4.isEmpty()) {
+                throw new ValidationException(l4);
+            }
+            // L4 slušatelj drugog vlasnika (npr. terminate sa SNI-jem stare domene ovog servisa) ne nestaje tiho
+            net.slavus.spaas.caddy.L4ListenerGuard.check(
+                    net.slavus.spaas.caddy.L4ListenerGuard.current(state, gitCaddyfile, applyState.domainOwners()),
+                    net.slavus.spaas.caddy.L4ListenerGuard.of(state, routable, routes, existingCaddyfile, excluded),
+                    Set.of(svc));
+            caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existingCaddyfile);
+        } catch (RuntimeException e) {
+            net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
+            throw e;
         }
-        List<Violation> l4 = ChangeChecks.l4Conflicts(svc, spec, state, routable, routes, existingCaddyfile);
-        if (!l4.isEmpty()) {
-            throw new ValidationException(l4);
-        }
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(),
-                existingCaddyfile);
         writes.put(RepoPaths.caddyfile(), caddyfile);
         // L4 portovi edgea: firewallAllow i skripta edgea u istom commitu
         EdgeFirewall.Plan firewall = EdgeFirewall.plan(git, state, gitCaddyfile, caddyfile,
@@ -340,16 +360,30 @@ public class ChangeService {
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
-        String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author());
-        if (firewall.changed()) applyState.setEdgeFirewallPending(true);
+        String commit;
+        try {
+            commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author());
+        } catch (RuntimeException e) {
+            net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
+            throw e;
+        }
+        if (firewall.changed()) {
+            // „Samo commitaj“ ne primjenjuje Caddy: vatrozid čeka sljedeću primjenu Caddyja, da ne zatvori port koji
+            // Caddy još poslužuje (ni ne otvori port prije slušatelja)
+            if (r.apply()) applyState.setEdgeFirewallPending(true);
+            else applyState.setEdgeFirewallPendingAfterCaddy();
+        }
 
         // 7. primjena
         boolean applied = false;
         String applyError = null;
         if (r.apply()) {
-            applyError = apply(spec, node, state, compose, appYml, env, caddyfile);
+            String[] notice = {null};
+            applyError = apply(spec, node, state, compose, appYml, env, caddyfile, notice);
             if (applyError == null) {
-                applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable, routes));
+                applyState.caddyApplied(ChangeChecks.routeOwners(routable, routes));
+                // Caddy bez L4 modula: HTTP je primijenjen, a L4 zapisi ovog servisa čekaju nadogradnju Caddyja
+                if (notice[0] != null && !spec.l4Entries().isEmpty()) applyError = notice[0];
             }
             applied = applyError == null;
             if (applied) {
@@ -500,7 +534,7 @@ public class ChangeService {
 
     /** Vraća null kad je sve primijenjeno, inače poruku greške. */
     private String apply(ServiceSpec spec, NodeConfig node, ClusterState state, byte[] compose, byte[] appYml,
-            EnvFile env, byte[] caddyfile) {
+            EnvFile env, byte[] caddyfile, String[] notice) {
         DeployResult deployed;
         try (NodeExecutor ex = executors.forNode(spec.node())) {
             deployed = deployer.deploy(ex, node.basePath(), spec, compose, appYml, env);
@@ -529,6 +563,7 @@ public class ChangeService {
             applyState.setCaddyPending(true);
             return reloaded.error();
         }
+        if (!reloaded.error().isEmpty()) notice[0] = reloaded.error();
         return null;
     }
 }

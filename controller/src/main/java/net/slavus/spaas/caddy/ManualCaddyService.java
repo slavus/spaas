@@ -225,6 +225,8 @@ public class ManualCaddyService {
 
             EdgeCaddyChange.Rendered rendered = edgeCaddy.render(state, CaddyfileBlocks.withManual(e.manual()),
                     new HashMap<>());
+            // nova ručna stranica na portu L4 rute (npr. :7000 {) ne smije tiho istisnuti tog slušatelja
+            edgeCaddy.guardListeners(state, gitCaddyfile, rendered, Set.of());
             byte[] caddyfile = rendered.caddyfile();
             NodeConfig edge = edgeOf(state);
             CaddyApplier.Validation check;

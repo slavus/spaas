@@ -195,14 +195,45 @@ class CaddyApplierTest {
     }
 
     @Test
-    void layer4OnOldImageRefusedBeforeAnyChange() {
+    void layer4OnOldImageAppliesHttpWithoutLayer4AndNotes() {
         var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose("spaas/caddy"));
-        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of());
+        byte[] caddyfile = l4Caddyfile("tcp/:636");
+        DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", caddyfile, Map.of());
 
-        assertFalse(r.ok());
+        // HTTP dio se primjenjuje (reload, bez rekreacije), L4 čeka nadogradnju Caddyja
+        assertTrue(r.ok(), r.error());
         assertTrue(r.error().startsWith(CaddyApplier.IMAGE_OUTDATED), r.error());
-        assertTrue(ex.writes().isEmpty(), ex.writes().toString());
-        assertTrue(ex.commands().isEmpty(), ex.commands().toString());
+        assertTrue(r.error().contains("636/tcp"), r.error());
+        String written = new String(ex.writes().get(0).content(), StandardCharsets.UTF_8);
+        assertFalse(written.contains("layer4"), written);
+        assertTrue(written.startsWith("{\n\tadmin localhost:2019\n}\n"), written);
+        assertTrue(ex.commands().stream().anyMatch(c -> c.contains("caddy reload")), ex.commands().toString());
+        assertTrue(ex.commands().stream().noneMatch(c -> c.contains(" up -d")), ex.commands().toString());
+        assertTrue(ex.writes().stream().noneMatch(w -> w.path().endsWith("compose.yml")));
+        assertEquals(java.util.Optional.of("spaas/caddy"), net.slavus.spaas.caddy.EdgeCaddyState.noL4Image());
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.attention().get("caddy-no-l4").contains("636/tcp"));
+
+        // isti Caddyfile na imageu s L4 modulom: L4 se primjenjuje, napomena nestaje
+        ex.seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY)).seed(ROOT + "/conf/Caddyfile",
+                OLD_CADDYFILE);
+        DeployResult upgraded = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", caddyfile, Map.of());
+        assertTrue(upgraded.ok(), upgraded.error());
+        assertEquals("", upgraded.error());
+        assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.noL4Image().isEmpty());
+        assertNull(net.slavus.spaas.caddy.EdgeCaddyState.attention().get("caddy-no-l4"));
+    }
+
+    @Test
+    void newerTaggedImageStillHasLayer4() {
+        // budući tag (npr. 0.6.0) i stariji 0.5.x s L4 modulom: L4 se primjenjuje, bez IMAGE_OUTDATED
+        for (String image : List.of("spaas/caddy:0.6.0", "spaas/caddy:0.5.1", "registry.local/spaas/caddy:1.0")) {
+            net.slavus.spaas.caddy.EdgeCaddyState.reset();
+            var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(image, "636:636/tcp"));
+            DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of());
+            assertTrue(r.ok(), image + ": " + r.error());
+            assertEquals("", r.error(), image);
+            assertTrue(new String(ex.writes().get(0).content(), StandardCharsets.UTF_8).contains("layer4"), image);
+        }
     }
 
     // ---- Fix round 1: brave, vraćanje, Caddy ne radi, nedostupni portovi

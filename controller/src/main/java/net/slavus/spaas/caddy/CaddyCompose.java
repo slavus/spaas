@@ -177,10 +177,39 @@ public final class CaddyCompose {
         return (m.group(2) == null ? "" : m.group(2)) + "spaas/caddy" + (m.group(3) == null ? "" : m.group(3));
     }
 
-    /** Pokreće li compose trenutni image ({@link SpaasImages#CADDY}, s L4 modulom). */
+    /** Pokreće li compose trenutni image ({@link SpaasImages#CADDY}). */
     public static boolean currentImage(String compose) {
         String i = image(compose);
         return i != null && i.equals(SpaasImages.CADDY);
+    }
+
+    /** Prvi tag {@code spaas/caddy} s modulom {@code layer4} (plan 5). */
+    public static final String L4_SINCE = "0.5.0";
+    private static final Pattern TAG = Pattern.compile("spaas/caddy:v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?([-+][^\\s]*)?$");
+
+    /** Ima li Caddy iz composea modul {@code layer4} ({@link #imageHasL4}). */
+    public static boolean hasL4(String compose) {
+        return imageHasL4(image(compose));
+    }
+
+    /**
+     * Ima li image modul {@code layer4}: {@link SpaasImages#CADDY} ili {@code spaas/caddy} s tagom
+     * {@value #L4_SINCE} ili novijim (i nakon budućeg povećanja taga stariji image s L4 i dalje radi). Bez taga
+     * (image prije plana 5), s digestom ili nepoznatim tagom: ne.
+     */
+    public static boolean imageHasL4(String image) {
+        if (image == null) return false;
+        if (image.equals(SpaasImages.CADDY) || image.endsWith("/" + SpaasImages.CADDY)) return true;
+        Matcher m = TAG.matcher(image);
+        if (!m.find()) return false;
+        int[] v = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
+                m.group(3) == null ? 0 : Integer.parseInt(m.group(3))};
+        String[] since = L4_SINCE.split("\\.");
+        for (int i = 0; i < 3; i++) {
+            int s = Integer.parseInt(since[i]);
+            if (v[i] != s) return v[i] > s;
+        }
+        return true;
     }
 
     /** Compose s imageom {@code image} umjesto dosadašnjeg {@code spaas/caddy[:tag]}. */

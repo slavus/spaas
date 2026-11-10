@@ -228,6 +228,39 @@ public final class ChangeChecks {
                 + "Postavke → Caddy ili ga ukloni iz ručnog dijela.");
     }
 
+    /**
+     * Ručni dio Caddyfilea ({@code existing}) koji se ne može raščlaniti: poruka, inače null. Iscrtavanje uz takav dio
+     * izostavlja sve vanjske rute ({@link #renderableRoutes}), pa se ni spremanje ni primjena s remotea ne rade.
+     */
+    public static String manualProblem(byte[] existing) {
+        try {
+            CaddyTakeover.manualDomains(existing);
+            return null;
+        } catch (IllegalArgumentException e) {
+            return e.getMessage();
+        }
+    }
+
+    /**
+     * Spremanje iz GUI-ja uz ručni dio koji se ne može raščlaniti bi iscrtalo Caddyfile bez ijedne vanjske rute.
+     *
+     * @throws ValidationException {@code CADDYFILE_MANUAL_INVALID}
+     */
+    public static void requireManualParsable(byte[] existing) {
+        String problem = manualProblem(existing);
+        if (problem != null) {
+            throw new ValidationException(List.of(new Violation("CADDYFILE_MANUAL_INVALID", null, problem
+                    + ". Caddyfile bi ostao bez vanjskih ruta, pa ništa nije spremljeno; najprije ispravi ručni dio u "
+                    + "Postavke → Caddy")));
+        }
+    }
+
+    /** Novi L4 zapis dok edge pokreće Caddy bez L4 modula ({@code image}). */
+    public static Violation l4ImageOutdated(String image) {
+        return new Violation("L4_IMAGE_OUTDATED", null, "Caddy na edgeu (" + image + ") nema L4 modul, pa se L4 ruta ne "
+                + "bi primijenila; najprije pokreni nadogradnju Caddyja na stranici Rute");
+    }
+
     /** HTTP {@code hostPort} i host portovi L4 zapisa servisa (bez null). */
     private static List<Integer> hostPortsOf(ServiceSpec s) {
         List<Integer> out = new ArrayList<>();
@@ -262,14 +295,20 @@ public final class ChangeChecks {
         if (!v.isEmpty()) return v;
         List<ServiceSpec> others = routable.stream().filter(s -> !s.name().equals(svc)).toList();
         List<L4Ports.Listener> existing = L4Ports.listeners(c, others, routes, state.nodes(), new java.util.HashMap<>());
-        Map<String, String> ownExcluded = new TreeMap<>();
-        for (L4Ports.Listener mine : L4Ports.listeners(c, List.of(spec), List.of(), state.nodes(), ownExcluded)) {
+        for (L4Ports.Listener mine : L4Ports.listeners(c, List.of(spec), List.of(), state.nodes(), new TreeMap<>())) {
             for (L4Ports.Listener o : existing) {
                 String clash = L4Ports.clash(mine, o);
                 if (clash != null) v.add(new Violation("L4_PORT_TAKEN", null, "L4 ruta servisa " + svc + ": " + clash));
             }
         }
-        ownExcluded.values().forEach(r -> v.add(new Violation("L4_PORT_TAKEN", null, r)));
+        if (!v.isEmpty()) return v;
+        // ostali razlozi izostavljanja (vlastiti zapisi koji se sudaraju, hostPort, …) uz sve servise i rute, jer
+        // certifikat za terminate može biti domena drugog servisa ili rute
+        List<ServiceSpec> withSpec = new ArrayList<>(others);
+        withSpec.add(spec);
+        Map<String, String> excluded = new TreeMap<>();
+        L4Ports.listeners(c, withSpec, routes, state.nodes(), excluded);
+        if (excluded.containsKey(svc)) v.add(new Violation("L4_PORT_TAKEN", null, excluded.get(svc)));
         return v;
     }
 

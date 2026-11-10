@@ -30,8 +30,12 @@ public final class EdgeCaddyChange {
 
     private static final Logger LOG = Logger.getLogger(EdgeCaddyChange.class);
 
-    /** Iscrtani Caddyfile sa servisima i rutama koji su u njemu (vlasnici domena nakon primjene). */
-    public record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes) {}
+    /**
+     * Iscrtani Caddyfile sa servisima i rutama koji su u njemu (vlasnici domena nakon primjene) i L4 slušateljima
+     * ({@link L4ListenerGuard}).
+     */
+    public record Rendered(byte[] caddyfile, List<ServiceSpec> routable, List<ExternalRoute> routes,
+            L4ListenerGuard.Snapshot l4) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -66,14 +70,29 @@ public final class EdgeCaddyChange {
     /**
      * Caddyfile za stanje {@code state} uz ručni dio iz {@code existing} (isto kao spremanje servisa); razlozi
      * izostavljenih vanjskih ruta idu u {@code excludedRoutes} ({@link ChangeChecks#renderableRoutes}).
+     *
+     * @throws net.slavus.spaas.change.ValidationException {@code CADDYFILE_MANUAL_INVALID}: ručni dio se ne može
+     *     raščlaniti (iscrtavanje bi izostavilo sve vanjske rute)
      */
     public Rendered render(ClusterState state, byte[] existing, Map<String, String> excludedRoutes) {
+        ChangeChecks.requireManualParsable(existing);
         Map<String, String> owners = applyState.domainOwners();
+        Map<String, String> excluded = new HashMap<>();
         List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
-                new ChangeChecks.DomainOwnership(owners, Set.of()), new HashMap<>(), existing);
+                new ChangeChecks.DomainOwnership(owners, Set.of()), excluded, existing);
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing, owners, excludedRoutes);
+        excluded.putAll(excludedRoutes);
         return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing),
-                routable, routes);
+                routable, routes, L4ListenerGuard.of(state, routable, routes, existing, excluded));
+    }
+
+    /**
+     * {@link L4ListenerGuard}: L4 slušatelj koji je u Caddyfileu repoa ({@code before}, {@code gitCaddyfile}), a nije
+     * u {@code after}, odbija spremanje (422 {@value L4ListenerGuard#CODE}) osim kad mu je vlasnik u {@code edited}.
+     */
+    public void guardListeners(ClusterState before, byte[] gitCaddyfile, Rendered after, Set<String> edited) {
+        L4ListenerGuard.check(L4ListenerGuard.current(before, gitCaddyfile, applyState.domainOwners()), after.l4(),
+                edited);
     }
 
     /**
@@ -101,23 +120,35 @@ public final class EdgeCaddyChange {
      * čekanju (watcher ponavlja), a vatrozid čeka Caddy.
      */
     public String apply(ClusterState state, Rendered r, Map<String, byte[]> conf, EdgeFirewall.Plan fw) {
+        return apply(state, r, conf, fw, false);
+    }
+
+    /**
+     * Kao {@link #apply(ClusterState, Rendered, Map, EdgeFirewall.Plan)}; {@code l4Required}: spremanje je L4 ruta, pa
+     * Caddy bez L4 modula ({@link CaddyApplier#IMAGE_OUTDATED}: HTTP primijenjen, L4 nije) vraća tu napomenu kao
+     * grešku primjene. Inače je napomena samo pažnja edgea.
+     */
+    public String apply(ClusterState state, Rendered r, Map<String, byte[]> conf, EdgeFirewall.Plan fw,
+            boolean l4Required) {
         if (fw.changed()) applyState.setEdgeFirewallPending(true);
-        String err = applyCaddy(state, r, conf);
+        String[] notice = {null};
+        String err = applyCaddy(state, r, conf, notice);
         if (err != null) {
             return applyState.edgeFirewallPending() ? err + "; vatrozid edgea čeka primjenu nakon Caddyja" : err;
         }
-        if (!applyState.edgeFirewallPending()) return null;
+        String skipped = l4Required ? notice[0] : null;
+        if (!applyState.edgeFirewallPending()) return skipped;
         String edgeName = state.cluster().edgeNode();
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             String fwErr = EdgeFirewall.applyPending(git, ex, edgeName);
             if (fwErr == null) applyState.setEdgeFirewallPending(false);
-            return fwErr;
+            return fwErr == null ? skipped : fwErr;
         } catch (RuntimeException e) {
             return "Vatrozid edgea nije primijenjen: " + e.getMessage();
         }
     }
 
-    private String applyCaddy(ClusterState state, Rendered r, Map<String, byte[]> conf) {
+    private String applyCaddy(ClusterState state, Rendered r, Map<String, byte[]> conf, String[] notice) {
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         if (edge == null) {
             applyState.setCaddyPending(true);
@@ -134,7 +165,8 @@ public final class EdgeCaddyChange {
             applyState.setCaddyPending(true);
             return d.error();
         }
-        applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable(), r.routes()));
+        applyState.caddyApplied(ChangeChecks.routeOwners(r.routable(), r.routes()));
+        if (!d.error().isEmpty()) notice[0] = d.error();
         return null;
     }
 }

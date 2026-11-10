@@ -39,8 +39,11 @@ public class CaddyImageUpgrade {
     private static final Duration UP_TIMEOUT = Duration.ofSeconds(CaddyApplier.WAIT_SECONDS + 60);
     private static final Duration STATUS_TTL = Duration.ofSeconds(60);
 
-    /** Image Caddyja na edgeu: trenutni (iz composea, null kad compose nije spaas Caddy) i traženi. */
-    public record Status(String current, String wanted, boolean upToDate) {}
+    /**
+     * Image Caddyja na edgeu: trenutni (iz composea, null kad compose nije spaas Caddy) i traženi; {@code l4}: trenutni
+     * ima modul {@code layer4} ({@link CaddyCompose#imageHasL4}), pa L4 rute rade i bez nadogradnje na traženi.
+     */
+    public record Status(String current, String wanted, boolean upToDate, boolean l4) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -82,10 +85,13 @@ public class CaddyImageUpgrade {
                 current = ex.read(e.compose()).map(b -> CaddyCompose.image(new String(b, StandardCharsets.UTF_8)))
                         .orElse(null);
             }
+            // image bez L4 modula: novo L4 spremanje se odbija prije commita (L4_IMAGE_OUTDATED)
+            if (current != null) EdgeCaddyState.noteImage(root(e.compose()), current);
         } catch (RuntimeException e) {
             current = null;
         }
-        s = new Status(current, SpaasImages.CADDY, SpaasImages.CADDY.equals(current));
+        s = new Status(current, SpaasImages.CADDY, SpaasImages.CADDY.equals(current),
+                CaddyCompose.imageHasL4(current));
         cached = s;
         cachedAt = Instant.now();
         return s;
@@ -112,10 +118,16 @@ public class CaddyImageUpgrade {
         }
     }
 
+    private static String root(String composeFile) {
+        return composeFile.substring(0, composeFile.lastIndexOf('/'));
+    }
+
     void run(Job job, Edge e) {
         try (NodeExecutor ex = executors.forNode(e.name())) {
-            if (upgrade(job, ex, e.compose()) && applyState != null && applyState.edgeFirewallPending()
-                    && !applyState.caddyPending()) {
+            if (!upgrade(job, ex, e.compose())) return;
+            // posao drži edge (NodeOps): primjena s promjenom L4 portova ga ne zauzima ponovno
+            if (applyState != null) ops.asOwner(e.name(), () -> applyFromGit(job, ex, e));
+            if (applyState != null && applyState.edgeFirewallReady()) {
                 // vatrozid koji je čekao Caddy (L4 portovi): posao već drži edge
                 JobStep fw = job.step("Vatrozid edgea (L4 portovi)");
                 String err = EdgeFirewall.applyPending(git, ex, e.name());
@@ -126,6 +138,40 @@ public class CaddyImageUpgrade {
                     fw.fail(err);
                 }
             }
+        }
+    }
+
+    /**
+     * Nakon nadogradnje: Caddyfile iscrtan iz gita (kao watcher) se primjenjuje, pa L4 slušatelji koji su čekali L4
+     * modul ({@link CaddyApplier#IMAGE_OUTDATED}) odmah rade; neuspjeh ostavlja Caddy na čekanju (watcher ponavlja).
+     */
+    private void applyFromGit(Job job, NodeExecutor ex, Edge e) {
+        JobStep s = job.step("Caddyfile iz gita (i L4 rute)");
+        try {
+            CaddyApplier applier = new CaddyApplier(ops);
+            EdgeCaddyChange change = new EdgeCaddyChange(git, executors, null, applyState, applier, () -> "");
+            record Snap(ClusterState state, EdgeCaddyChange.Rendered rendered) {}
+            Snap snap = RepoLock.run(() -> {
+                ClusterState state = ClusterState.load(git);
+                return new Snap(state, change.render(state,
+                        git.read(net.slavus.spaas.repo.RepoPaths.caddyfile()).orElse(null), new java.util.HashMap<>()));
+            });
+            NodeConfig edge = snap.state().nodes().get(e.name());
+            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + e.name());
+            net.slavus.spaas.deploy.DeployResult d = applier.apply(ex, edge.name(), edge.basePath(),
+                    snap.state().cluster().caddyDir(), snap.rendered().caddyfile(), snap.state().caddyConfFiles(), true);
+            job.log(d.log());
+            if (!d.ok()) {
+                applyState.setCaddyPending(true);
+                s.fail(d.error() + "; primjena se ponavlja automatski");
+                return;
+            }
+            applyState.setCaddyPending(false);
+            applyState.caddyApplied(net.slavus.spaas.change.ChangeChecks.routeOwners(snap.rendered().routable(),
+                    snap.rendered().routes()));
+            s.ok(d.error().isEmpty() ? "Caddyfile iz gita primijenjen" : d.error());
+        } catch (RuntimeException err) {
+            s.fail(err.getMessage());
         }
     }
 
@@ -167,11 +213,12 @@ public class CaddyImageUpgrade {
             return false;
         }
         JobStep up = job.step("Caddy s novim imageom (rekreacija, kratak prekid HTTP-a)");
+        String root = root(composeFile);
         if (CaddyCompose.currentImage(text)) {
             up.ok("compose već koristi " + SpaasImages.CADDY);
+            EdgeCaddyState.clearNoL4(root);
             return true;
         }
-        String root = composeFile.substring(0, composeFile.lastIndexOf('/'));
         // compose i rekreacija samo pod bravom Caddyja edgea (kao primjena Caddyfilea)
         java.util.concurrent.locks.ReentrantLock lock = EdgeCaddyState.lock(root);
         lock.lock();
@@ -189,6 +236,7 @@ public class CaddyImageUpgrade {
                 if (r.ok()) {
                     up.ok("Caddy radi s " + SpaasImages.CADDY + " i zdrav je");
                     EdgeCaddyState.markUp(root);
+                    EdgeCaddyState.clearNoL4(root);
                     return true;
                 }
                 error = output(r);

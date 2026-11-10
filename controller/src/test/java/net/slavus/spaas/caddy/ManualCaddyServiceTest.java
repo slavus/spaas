@@ -86,10 +86,12 @@ class ManualCaddyServiceTest {
     final AtomicInteger clones = new AtomicInteger();
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     ManualCaddyService manual;
+    ExternalRouteService routes;
 
     @BeforeEach
     void setUp() throws Exception {
         ExternalRouteService.forgetEdgeFacts();
+        EdgeCaddyState.reset();
         applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -151,8 +153,7 @@ class ManualCaddyServiceTest {
         ChangeService changes = new ChangeService(store, n -> edge, audit, crypto, age::identity, deployer,
                 new CaddyApplier(), applyState, null, new net.slavus.spaas.change.ServiceBusy(), ops);
         WireguardService wg = new WireguardService(store, n -> edge, audit);
-        ExternalRouteService routes = new ExternalRouteService(store, n -> edge, audit, applyState,
-                new CaddyApplier(), ops, wg);
+        routes = new ExternalRouteService(store, n -> edge, audit, applyState, new CaddyApplier(), ops, wg);
         return new ManualCaddyService(store, n -> edge, audit, applyState, new CaddyApplier(), ops, changes, routes,
                 () -> "ssh-ed25519 AAAA test");
     }
@@ -194,6 +195,32 @@ class ManualCaddyServiceTest {
     private List<String> validateCommands() {
         return edge.commands().stream().filter(c -> c.contains("caddy validate") && c.contains(".spaas-validate"))
                 .toList();
+    }
+
+    @Test
+    void manualSiteOnL4RoutePortRefusedInsteadOfDroppingTheRoute() {
+        var mqtt = routes.save("mqtt", new ExternalRouteService.RouteRequest(null, "192.168.1.20:7000", false, "direct",
+                null, null, null, true, store.head(), "tcp", 7000, null, null), "ana");
+        assertNotNull(mqtt.commit(), mqtt.applyError());
+        assertTrue(repo("caddy/Caddyfile").contains("tcp/:7000"), repo("caddy/Caddyfile"));
+        String head = store.head();
+
+        // nova ručna stranica :7000 bi blokirala port L4 rute (Caddy ne može oboje): odbija se, ništa se ne commita
+        ValidationException e = assertThrows(ValidationException.class, () -> manual.saveManual(manualPart()
+                + "\n:7000 {\n\trespond \"ok\"\n}\n", head, "ana"));
+        assertEquals(List.of(L4ListenerGuard.CODE), codes(e));
+        assertTrue(e.getMessage().contains("7000/tcp L4 rute mqtt") && e.getMessage().contains("ručni dio"),
+                e.getMessage());
+        assertEquals(head, store.head());
+        assertTrue(validateCommands().isEmpty(), "odbijeno prije edgea");
+        // ista stranica kroz višelinijski popis adresa također
+        ValidationException multi = assertThrows(ValidationException.class, () -> manual.saveManual(manualPart()
+                + "\na.example.org,\n\t:7000 {\n\trespond \"ok\"\n}\n", head, "ana"));
+        assertEquals(List.of(L4ListenerGuard.CODE), codes(multi));
+        // drugi port je u redu
+        var ok = manual.saveManual(manualPart() + "\n:7001 {\n\trespond \"ok\"\n}\n", head, "ana");
+        assertNotNull(ok.commit());
+        assertTrue(repo("caddy/Caddyfile").contains("tcp/:7000"), repo("caddy/Caddyfile"));
     }
 
     @Test

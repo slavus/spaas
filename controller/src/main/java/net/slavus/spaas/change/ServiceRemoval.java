@@ -161,6 +161,8 @@ public class ServiceRemoval {
                             : "Preuzeti servis koji nije usklađen ne briše se nego otpušta: miče se iz gita, a"
                                     + " izvorni projekt radi dalje.")));
         }
+        // prije završnog backupa i zaustavljanja: brisanje koje bi se pri commitu odbilo ne smije ni krenuti
+        RepoLock.run(() -> without(ClusterState.load(git), svc));
         busy.checkFree(svc);
         String node = spec.node();
         nodeOps.claimWaiting(node, "brisanje servisa " + svc);
@@ -295,7 +297,7 @@ public class ServiceRemoval {
                         applyState.setCaddyPending(true);
                         throw new IllegalStateException(caddyError + "; primjena Caddyfilea se ponavlja automatski");
                     }
-                    applyState.replaceDomainOwners(ChangeChecks.routeOwners(removal.routable(), removal.routes()));
+                    applyState.caddyApplied(ChangeChecks.routeOwners(removal.routable(), removal.routes()));
                     return "";
                 });
 
@@ -426,6 +428,32 @@ public class ServiceRemoval {
                 : t.url().replaceAll("/+$", "") + "/spaas/" + svc;
     }
 
+    /** Servisi i rute Caddyfilea bez servisa {@code svc}, uz Caddyfile repoa. */
+    private record Without(byte[] existing, List<ServiceSpec> routable,
+            List<net.slavus.spaas.routes.ExternalRoute> routes) {}
+
+    /**
+     * Iscrtavanje bez servisa {@code svc}, uz provjere prije brisanja: ručni dio Caddyfilea se mora moći raščlaniti, a
+     * L4 slušatelj drugog vlasnika ne smije nestati ({@link net.slavus.spaas.caddy.L4ListenerGuard}, npr. terminate sa
+     * SNI-jem domene ovog servisa). Zovi unutar RepoLocka.
+     *
+     * @throws ValidationException {@code CADDYFILE_MANUAL_INVALID} ili {@code L4_LISTENER_LOST}
+     */
+    private Without without(ClusterState state, String svc) {
+        Map<String, ServiceSpec> services = new HashMap<>(state.services());
+        services.remove(svc);
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        ChangeChecks.requireManualParsable(existing);
+        Map<String, String> excluded = new HashMap<>();
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), excluded, existing);
+        var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(), excluded);
+        net.slavus.spaas.caddy.L4ListenerGuard.check(
+                net.slavus.spaas.caddy.L4ListenerGuard.current(state, existing, applyState.domainOwners()),
+                net.slavus.spaas.caddy.L4ListenerGuard.of(state, routable, routes, existing, excluded), Set.of(svc));
+        return new Without(existing, routable, routes);
+    }
+
     private Removal commitRemoval(String svc, String ts, LocalDate keepUntil, String user) {
         SyncResult sync = git.fetchAndFastForward();
         if (sync.diverged()) {
@@ -439,13 +467,10 @@ public class ServiceRemoval {
         if (!state.services().containsKey(svc)) {
             throw new IllegalStateException("Servis " + svc + " više nije u repou");
         }
-        Map<String, ServiceSpec> services = new HashMap<>(state.services());
-        services.remove(svc);
-        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>(), existing);
-        var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
-                new HashMap<>());
+        Without without = without(state, svc);
+        byte[] existing = without.existing();
+        List<ServiceSpec> routable = without.routable();
+        var routes = without.routes();
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
         Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
         writes.put(RepoPaths.caddyfile(), caddyfile);
