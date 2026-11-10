@@ -115,6 +115,34 @@ class EnvHistoryTest {
         assertEquals("ivo", history.forService("app").get("A").author());
     }
 
+    /** Commit koji ne dira .env.age servisa (drugi servis, compose) ne poništava zapamćenu povijest. */
+    @Test
+    void cachedByLastCommitTouchingTheEnvNotByHead() {
+        commitEnv("A=1\n", "ana");
+        EnvHistory history = history(200);
+        Map<String, EnvHistory.KeyChange> first = history.forService("app");
+        int reads = decrypted.size();
+
+        git.commit(Map.of("services/other/app.yml", "name: other\n".getBytes(StandardCharsets.UTF_8),
+                "services/app/compose.yml", "services: {}\n".getBytes(StandardCharsets.UTF_8)), Set.of(), "x", "x");
+
+        assertSame(first, history.forService("app"));
+        assertEquals(reads, decrypted.size(), "HEAD se pomaknuo, a .env.age servisa nije: bez dešifriranja");
+    }
+
+    /** Ključ koji se ne može dešifrirati je greška, ne prazna povijest (GUI bi inače pisao „starije“). */
+    @Test
+    void decryptErrorIsAnErrorNotEmptyHistory() {
+        commitEnv("A=1\n", "ana");
+        EnvHistory broken = new EnvHistory(git, cipher -> {
+            throw new IllegalStateException("age: no identity matched any of the recipients");
+        }, 200);
+
+        EnvHistory.UnreadableException e = org.junit.jupiter.api.Assertions.assertThrows(
+                EnvHistory.UnreadableException.class, () -> broken.forService("app"));
+        assertTrue(e.getMessage().contains("dešifrirati"), e.getMessage());
+    }
+
     @Test
     void serviceWithoutEnvHasEmptyHistory() {
         git.commit(Map.of("README", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "x", "x");

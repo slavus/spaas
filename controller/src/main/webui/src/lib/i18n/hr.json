@@ -125,6 +125,7 @@
 		"envNespremljeno": "nespremljeno",
 		"envPromjenaKada": "{kada}, {autor}",
 		"envStarije": "starije",
+		"envPovijestNepoznata": "nepoznato",
 		"envNacin": "Način prikaza",
 		"envTablica": "Tablica",
 		"envTekst": "Tekst",

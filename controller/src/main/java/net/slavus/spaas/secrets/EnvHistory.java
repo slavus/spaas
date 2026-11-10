@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.GitStore;
@@ -21,19 +22,30 @@ import net.slavus.spaas.repo.RepoPaths;
  * promijenio). Čita do {@code cap} zadnjih commitova koji diraju {@code services/<svc>/.env.age}, dešifrira svaku
  * verziju na kontroleru i uspoređuje sažetke vrijednosti po ključu. Ni vrijednosti ni sažeci ne izlaze iz ove klase:
  * rezultat su samo ključevi, vrijeme i autor commita. Ključ koji se nije mijenjao unutar {@code cap} commitova nema
- * unos (starije se ne čita). Rezultat se pamti po servisu dok se HEAD ne promijeni.
+ * unos (starije se ne čita). Rezultat se pamti po servisu dok se ne pojavi nov commit koji dira njegov
+ * {@code .env.age}; izračun za jedan servis ne čeka druge.
  */
 public class EnvHistory {
 
     /** Zadnja promjena vrijednosti ključa: vrijeme i autor commita; nikad vrijednost. */
     public record KeyChange(Instant time, String author) {}
 
-    private record Cached(String head, Map<String, KeyChange> result) {}
+    /** Verzija .env.age se ne može dešifrirati (ključ kontrolera, oštećena datoteka): povijest nije poznata. */
+    public static final class UnreadableException extends IllegalStateException {
+        public UnreadableException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /** {@code envCommit}: zadnji commit koji dira .env.age servisa (null kad ga nema). */
+    private record Cached(String envCommit, Map<String, KeyChange> result) {}
 
     private final GitStore git;
     private final UnaryOperator<byte[]> decrypt;
     private final int cap;
-    private final Map<String, Cached> cache = new HashMap<>();
+    private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    /** jedan izračun po servisu u isto vrijeme; različiti servisi se ne čekaju */
+    private final Map<String, Object> locks = new ConcurrentHashMap<>();
 
     public EnvHistory(GitStore git, UnaryOperator<byte[]> decrypt, int cap) {
         this.git = git;
@@ -41,15 +53,23 @@ public class EnvHistory {
         this.cap = cap;
     }
 
-    public synchronized Map<String, KeyChange> forService(String svc) {
-        String head = git.head();
-        Cached c = cache.get(svc);
-        if (c != null && Objects.equals(c.head(), head)) {
-            return c.result();
+    /**
+     * Zadnja promjena po ključu. Pamti se dok se ne pojavi nov commit koji dira {@code .env.age} servisa.
+     *
+     * @throws UnreadableException verzija .env.age se ne može dešifrirati (povijest nije poznata, nije prazna)
+     */
+    public Map<String, KeyChange> forService(String svc) {
+        synchronized (locks.computeIfAbsent(svc, k -> new Object())) {
+            List<CommitInfo> last = git.log(1, RepoPaths.envAge(svc));
+            String envCommit = last.isEmpty() ? null : last.get(0).id();
+            Cached c = cache.get(svc);
+            if (c != null && Objects.equals(c.envCommit(), envCommit)) {
+                return c.result();
+            }
+            Map<String, KeyChange> result = envCommit == null ? Map.of() : compute(svc);
+            cache.put(svc, new Cached(envCommit, result));
+            return result;
         }
-        Map<String, KeyChange> result = compute(svc);
-        cache.put(svc, new Cached(head, result));
-        return result;
     }
 
     private Map<String, KeyChange> compute(String svc) {
@@ -86,17 +106,25 @@ public class EnvHistory {
         if (cipher.isEmpty()) {
             return out;
         }
+        byte[] plain;
+        try {
+            plain = decrypt.apply(cipher.get());
+        } catch (RuntimeException ex) {
+            // ključ kontrolera ili oštećena datoteka: bez toga bi povijest izgledala prazna („starije“)
+            throw new UnreadableException(".env.age se ne može dešifrirati, pa povijest promjena nije poznata: "
+                    + ex.getMessage(), ex);
+        }
         try {
             MessageDigest sha = MessageDigest.getInstance("SHA-256");
-            for (EnvEntry e : EnvFile.parse(decrypt.apply(cipher.get())).entries()) {
+            for (EnvEntry e : EnvFile.parse(plain).entries()) {
                 out.put(e.key(), java.util.HexFormat.of().formatHex(
                         sha.digest(e.value().getBytes(StandardCharsets.UTF_8))));
             }
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex);
         } catch (RuntimeException ex) {
-            // neispravna stara verzija (ručna izmjena): tretira se kao prazna, promjena pada na sljedeći commit
-            return out;
+            // neispravan sadržaj stare verzije (ručna izmjena): tretira se kao prazna, promjena pada na sljedeći commit
+            return new HashMap<>();
         }
         return out;
     }

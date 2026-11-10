@@ -57,6 +57,8 @@
 	/** greške teksta prikazuju se tek kad se tekst pokuša primijeniti (prelazak u tablicu, spremanje) */
 	let showTextErrors = $state(false);
 	let history = $state<Record<string, EnvKeyChange>>({});
+	/** povijest se nije mogla pročitati (npr. .env.age se ne dešifrira); null kad je u redu */
+	let historyError = $state<string | null>(null);
 	let generated = $state<string | null>(null);
 
 	let importing = $state(false);
@@ -67,8 +69,15 @@
 		const n = service;
 		void head;
 		api.envHistory(n).then(
-			(h) => (history = h),
-			() => (history = {})
+			(h) => {
+				history = h;
+				historyError = null;
+			},
+			(e: unknown) => {
+				// povijest nije poznata: ne smije izgledati kao „starije“
+				history = {};
+				historyError = e instanceof Error && e.message ? e.message : t('servis.envPovijestNepoznata');
+			}
 		);
 	});
 
@@ -94,7 +103,8 @@
 		if (valueChanged || r.secret !== before.secret || r.comment !== (before.comment ?? null))
 			return t('servis.envNespremljeno');
 		const h = history[r.key];
-		return h ? t('servis.envPromjenaKada', { kada: when(h.time), autor: h.author }) : t('servis.envStarije');
+		if (h) return t('servis.envPromjenaKada', { kada: when(h.time), autor: h.author });
+		return historyError ? t('servis.envPovijestNepoznata') : t('servis.envStarije');
 	}
 
 	function add(secret: boolean) {
@@ -375,6 +385,7 @@ services/{service}/.env.age
 /services/{service}/.env</pre>
 		</Code>
 		<div class="note info">{t('servis.envPovijestOpis')}</div>
+		{#if historyError}<div class="note bad" role="alert">{historyError}</div>{/if}
 	</div>
 </div>
 

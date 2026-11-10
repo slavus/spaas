@@ -105,6 +105,23 @@ describe('kartica .env', () => {
 		);
 	});
 
+	it('povijest koja se ne može pročitati je greška, ne „starije“', async () => {
+		stub();
+		const base = globalThis.fetch;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) =>
+				url === '/api/services/demo/env-history'
+					? json({ error: 'Greška na kontroleru: .env.age se ne može dešifrirati' }, 500)
+					: base(url, init)
+			)
+		);
+		await openEnv();
+		expect(await screen.findByText(/\.env\.age se ne može dešifrirati/)).toBeInTheDocument();
+		expect(screen.queryByText(t('servis.envStarije'))).not.toBeInTheDocument();
+		expect(screen.getAllByText(t('servis.envPovijestNepoznata')).length).toBeGreaterThan(0);
+	});
+
 	it('isprazni: skrivena tajna se izričito sprema kao prazna; prazno u tekstu zadržava staru', async () => {
 		const calls = stub();
 		await openEnv();
