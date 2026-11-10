@@ -77,6 +77,17 @@ describe('Popis servisa', () => {
 		expect(screen.getAllByText('0/2').length).toBe(1);
 	});
 
+	it('samo commitan servis koji nikad nije primijenjen je „nije primijenjen“, ne „zaustavljen“', async () => {
+		const novi = svc('novi', { state: 'not-applied', running: { up: 0, total: 0 } });
+		expect(names(filterServices([novi], { ...emptyFilter(), state: 'stopped' }))).toEqual([]);
+
+		stubApi([novi]);
+		render(Page);
+		const row = (await screen.findByRole('link', { name: 'novi' })).closest('tr') as HTMLElement;
+		expect(within(row).getByText(t('stanje.not-applied'))).toBeTruthy();
+		expect(within(row).queryByText(t('stanje.stopped'))).toBeNull();
+	});
+
 	it('listMakesNoPerServiceRequests: jedan zahtjev za cijeli popis, bez zahtjeva po servisu', async () => {
 		const urls = stubApi(SERVICES);
 		render(Page);

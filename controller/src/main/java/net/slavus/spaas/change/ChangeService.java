@@ -225,6 +225,12 @@ public class ChangeService {
                 applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
             }
             applied = applyError == null;
+            if (applied) {
+                applyState.clearCommitOnly(svc);
+            }
+        } else {
+            // „Samo commitaj“: razlika prema nodeu je namjerna, ne ručna izmjena na nodeu
+            applyState.markCommitOnly(svc, commit);
         }
 
         // 8. audit

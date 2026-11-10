@@ -4,7 +4,8 @@ import java.util.List;
 import net.slavus.spaas.deploy.ContainerStatusCache;
 
 /**
- * {@code state}: ok | drift | apply-failed. {@code attention}: upozorenja za GUI (backup nije uspio, kasni,
+ * {@code state}: ok | drift | apply-failed | not-applied („Samo commitaj“: commitano, nije primijenjeno).
+ * {@code attention}: upozorenja za GUI (backup nije uspio, kasni,
  * instalacija backupa nije uspjela). {@code exposed}: kontejner izložen preko Caddyja (null za interni servis);
  * {@code adoption}: managed | unmanaged | converting (topologija na Pregledu). {@code backupMode}: način backupa iz
  * {@code app.yml} (null = zadani). {@code backupState}: ok | running | failed | none, {@code backupProgress}

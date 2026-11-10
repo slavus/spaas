@@ -34,6 +34,7 @@ import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.deploy.ContainerStatusCache;
 import net.slavus.spaas.deploy.ServiceActions;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
@@ -86,6 +87,9 @@ public class ServiceResource {
 
     @Inject
     InitialCredentials initialCredentials;
+
+    @Inject
+    ApplyState applyState;
 
     @Inject
     ServiceRemoval removal;
@@ -152,9 +156,12 @@ public class ServiceResource {
         ClusterState state = ClusterState.load(git);
         Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
         Set<String> pending = watcher.pendingServices();
+        Set<String> commitOnly = applyState.commitOnlyServices();
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
-            String s = drifted.contains(name) ? "drift"
+            // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
+            String s = commitOnly.contains(name) ? "not-applied"
+                    : drifted.contains(name) ? "drift"
                     : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
             BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
                     : new BackupStatusService.BackupState("none", null);
@@ -204,7 +211,7 @@ public class ServiceResource {
                 drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
                         .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
-                EnvFile.maskComment(envFile.footer(), envFile));
+                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null));
     }
 
     /**

@@ -21,7 +21,8 @@
 		'backup-failed': 'warn',
 		'backup-running': 'ok',
 		degraded: 'warn',
-		stopped: 'off'
+		stopped: 'off',
+		'not-applied': 'drift'
 	};
 	const chip: Partial<Record<StateKey, 'ghost' | 'drift' | 'primary'>> = {
 		drift: 'drift',
@@ -29,7 +30,8 @@
 		'backup-failed': 'primary',
 		'backup-running': 'primary',
 		stopped: 'ghost',
-		degraded: 'drift'
+		degraded: 'drift',
+		'not-applied': 'drift'
 	};
 
 	function label(s: ServiceSummary, k: StateKey): string {

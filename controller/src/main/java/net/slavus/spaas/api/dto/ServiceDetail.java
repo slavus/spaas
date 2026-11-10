@@ -17,10 +17,13 @@ import net.slavus.spaas.secrets.EnvEntry;
  *
  * <p>{@code env[].comment} i {@code envFooter} (komentari na kraju .env-a) dolaze s maskiranim vrijednostima tajni
  * ({@code #KLJUČ=••••}).
+ *
+ * <p>{@code unappliedCommit}: commit spremljen s „Samo commitaj“ koji još nije primijenjen (null kad ga nema); tada je
+ * {@code drift} očekivan i GUI nudi „Primijeni“ umjesto prihvaćanja stanja noda.
  */
 public record ServiceDetail(ServiceSpec spec, String compose, List<EnvEntry> env, String head,
         Map<String, String> sources, String caddySnippet, List<String> diskTree, BackupStatusService.LastBackup lastBackup,
-        DriftInfo drift, String appYml, String envFooter) {
+        DriftInfo drift, String appYml, String envFooter, String unappliedCommit) {
 
     public record DriftInfo(String diff) {}
 }

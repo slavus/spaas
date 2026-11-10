@@ -329,6 +329,7 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 applyState.removePending(svc);
+                applyState.clearCommitOnly(svc);
                 applied.add(svc);
             }
         }

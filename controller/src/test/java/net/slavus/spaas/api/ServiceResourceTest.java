@@ -134,12 +134,14 @@ class ServiceResourceTest {
                 .body("spec.expose.container", equalTo("web"))
                 .body("compose", equalTo(COMPOSE))
                 .body("env.key", hasItem("N8N_HOST"))
-                .body("env.find { it.key == 'N8N_HOST' }.value", equalTo("rt.test.local"));
+                .body("env.find { it.key == 'N8N_HOST' }.value", equalTo("rt.test.local"))
+                // spremljeno bez primjene („Samo commitaj“): commitano, nije primijenjeno
+                .body("unappliedCommit", equalTo(commit));
 
         api().get("/api/services").then().statusCode(200)
                 .body("find { it.name == 'rt-app' }.node", equalTo("edge"))
                 .body("find { it.name == 'rt-app' }.domain", equalTo("rt.test.local"))
-                .body("find { it.name == 'rt-app' }.state", equalTo("ok"))
+                .body("find { it.name == 'rt-app' }.state", equalTo("not-applied"))
                 .body("find { it.name == 'rt-app' }.containers.name", hasItem("db"))
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.backup",
                         equalTo("postgres"))

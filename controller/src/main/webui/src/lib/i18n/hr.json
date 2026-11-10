@@ -76,6 +76,7 @@
 		"ok": "u redu",
 		"drift": "drift",
 		"apply-failed": "primjena pala",
+		"not-applied": "nije primijenjen",
 		"stopped": "zaustavljen",
 		"degraded": "ne rade svi",
 		"backup-failed": "backup nije uspio",
@@ -181,6 +182,17 @@
 		"pregaziDa": "Pregazi stanje na nodeu",
 		"prihvaceno": "Prihvaćeno u git kao {commit}.",
 		"pregazeno": "Servis je ponovno primijenjen iz gita."
+	},
+	"nijePrimijenjen": {
+		"naslov": "Commitano, nije primijenjeno ({commit})",
+		"opis": "Promjena je spremljena sa „Samo commitaj“: u gitu je, a na nodeu još radi staro stanje (ili servisa na nodeu još nema). Razlika ispod je očekivana.",
+		"primijeni": "Primijeni",
+		"razlika": "git prema nodeu",
+		"vrati": "Prihvati stanje noda (poništava commit)",
+		"vratiPotvrda": "Stanje s noda postat će novi commit i poništiti neprimijenjeni commit {commit} servisa {ime}. Nastaviti?",
+		"vratiDa": "Da, poništi commit",
+		"primijenjeno": "Servis je primijenjen iz gita.",
+		"vraceno": "Stanje noda je commitano kao {commit}."
 	},
 	"backupBanner": {
 		"naslov": "Zadnji backup nije uspio",

@@ -29,7 +29,8 @@ export interface ServiceSummary {
 	name: string;
 	node: string;
 	domain: string | null;
-	state: 'ok' | 'drift' | 'apply-failed';
+	/** not-applied: „Samo commitaj“, commitano a nije primijenjeno */
+	state: 'ok' | 'drift' | 'apply-failed' | 'not-applied';
 	containers: ContainerInfo[];
 	attention?: string[];
 	/** kontejner izložen preko Caddyja; null za interni servis */
@@ -597,6 +598,8 @@ export interface ServiceDetail {
 	appYml?: string | null;
 	/** komentari iza zadnje varijable .env-a (maskirani kao `comment`) */
 	envFooter?: string | null;
+	/** commit spremljen sa „Samo commitaj“ koji još nije primijenjen; null kad ga nema */
+	unappliedCommit?: string | null;
 }
 
 export interface LastBackup {
@@ -981,7 +984,12 @@ export const api = {
 		),
 	diff: (id: string) => request<{ diff: string }>('GET', `/api/history/${enc(id)}`),
 	drift: () => request<Drift[]>('GET', '/api/drift'),
-	acceptDrift: (service: string) => request<{ commit: string }>('POST', `/api/drift/${enc(service)}/accept`),
+	/** revertUnapplied: izričito poništava commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED) */
+	acceptDrift: (service: string, revertUnapplied = false) =>
+		request<{ commit: string }>(
+			'POST',
+			`/api/drift/${enc(service)}/accept${revertUnapplied ? '?revertUnapplied=true' : ''}`
+		),
 	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>

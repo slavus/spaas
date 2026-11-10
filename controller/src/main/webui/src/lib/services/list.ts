@@ -13,15 +13,27 @@ export const emptyFilter = (): ServiceFilter => ({ node: '', state: '', q: '' })
 
 export const isFiltered = (f: ServiceFilter): boolean => !!(f.node || f.state || f.q.trim());
 
-/** Nijedan kontejner ne radi (poznato iz predmemorije stanja; bez podatka servis se ne smatra zaustavljenim). */
+/**
+ * Nijedan kontejner ne radi (poznato iz predmemorije stanja; bez podatka servis se ne smatra zaustavljenim).
+ * Samo commitan servis („nije primijenjen“) nije zaustavljen: na nodeu ga možda još nikad nije ni bilo.
+ */
 export function isStopped(s: ServiceSummary): boolean {
-	return !!s.running && s.running.up === 0;
+	return s.state !== 'not-applied' && !!s.running && s.running.up === 0;
 }
 
 /** Stanje za stupac i LED: što je najvažnije za admina (greška i posao u tijeku ispred zaustavljenosti). */
-export type StateKey = 'apply-failed' | 'drift' | 'backup-running' | 'backup-failed' | 'stopped' | 'degraded' | 'ok';
+export type StateKey =
+	| 'not-applied'
+	| 'apply-failed'
+	| 'drift'
+	| 'backup-running'
+	| 'backup-failed'
+	| 'stopped'
+	| 'degraded'
+	| 'ok';
 
 export function stateKey(s: ServiceSummary): StateKey {
+	if (s.state === 'not-applied') return 'not-applied';
 	if (s.state === 'apply-failed') return 'apply-failed';
 	if (s.state === 'drift') return 'drift';
 	if (s.backupState === 'running') return 'backup-running';

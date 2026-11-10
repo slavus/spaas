@@ -23,6 +23,7 @@
 	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
 	import DiskTree from '#lib/services/DiskTree.svelte';
 	import DriftBanner from '#lib/services/DriftBanner.svelte';
+	import NotAppliedBanner from '#lib/services/NotAppliedBanner.svelte';
 	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
 	import EnvEditor from '#lib/services/EnvEditor.svelte';
 	import { short } from '#lib/format.ts';
@@ -263,7 +264,15 @@
 {#if loadError}
 	<div class="note bad" role="alert">{loadError}</div>
 {:else if detail}
-	{#if detail.drift}
+	{#if detail.unappliedCommit}
+		<!-- „Samo commitaj“: razlika je očekivana; prihvaćanje stanja noda ne smije tiho poništiti commit -->
+		<NotAppliedBanner
+			service={name}
+			commit={detail.unappliedCommit}
+			diff={detail.drift?.diff ?? null}
+			onresolved={refreshDetail}
+		/>
+	{:else if detail.drift}
 		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
 	{/if}
 	{#if detail.lastBackup?.status === 'failed' && !adoption}

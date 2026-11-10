@@ -27,6 +27,7 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.CommitSource;
@@ -153,6 +154,27 @@ public class DriftService {
      * za spremanje servisa (ValidationException, ništa se ne commita).
      */
     public void accept(String svc, String user) {
+        accept(svc, user, false);
+    }
+
+    /**
+     * Kao {@link #accept(String, String)}; servis s commitom koji je samo commitan („Samo commitaj“) prihvaća se samo uz
+     * {@code revertUnapplied}, jer stanje noda poništava taj commit (inače 422 {@code COMMIT_NOT_APPLIED}).
+     */
+    public void accept(String svc, String user, boolean revertUnapplied) {
+        ApplyState applyState = new ApplyState(ds);
+        Optional<String> unapplied = applyState.commitOnly(svc);
+        if (unapplied.isPresent() && !revertUnapplied) {
+            throw new ValidationException(List.of(new Violation("COMMIT_NOT_APPLIED", null, "Servis " + svc
+                    + " ima commit " + unapplied.get().substring(0, Math.min(7, unapplied.get().length()))
+                    + " koji je samo commitan i još nije primijenjen; prihvaćanje stanja noda bi ga poništilo."
+                    + " Primijeni ga ili izričito potvrdi poništavanje.")));
+        }
+        acceptNode(svc, user);
+        applyState.clearCommitOnly(svc);
+    }
+
+    private void acceptNode(String svc, String user) {
         RepoLock.run(() -> {
             git.fetchAndFastForward();
             String oldHead = git.head();
@@ -232,6 +254,12 @@ public class DriftService {
                 throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + r.error());
             }
             delete(svc);
+            ApplyState applyState = new ApplyState(ds);
+            if (applyState.commitOnly(svc).isPresent()) {
+                // „Primijeni“ za samo commitan servis: i Caddyfile iz tog commita još nije primijenjen
+                applyState.setCaddyPending(true);
+                applyState.clearCommitOnly(svc);
+            }
             audit.record(user, AUDIT_OVERWRITE, svc);
         });
     }

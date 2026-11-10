@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
@@ -362,6 +363,18 @@ class ChangeServiceTest {
         assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
         assertFalse(caddy.contains("@beta"), caddy);
         assertTrue(caddy.contains("n8n.test.local"), caddy);
+    }
+
+    /** „Samo commitaj“ ostavlja trajnu oznaku „commitano, nije primijenjeno“; uspješna primjena je briše. */
+    @Test
+    void commitOnlyIsMarkedNotAppliedUntilApplied() {
+        ChangeResult r = service(store).save(request(COMPOSE, env("x"), false, store.head()));
+
+        assertEquals(java.util.Optional.of(r.commit()), applyState.commitOnly("n8n"));
+        assertEquals(Set.of("n8n"), applyState.commitOnlyServices());
+
+        service(store).save(request(COMPOSE, env("y"), true, store.head()));
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
     }
 
     @Test

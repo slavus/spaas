@@ -17,7 +17,8 @@ import javax.sql.DataSource;
 
 /**
  * Trajno stanje primjene u SQLiteu: što je s remotea stiglo a još nije primijenjeno ({@code pending_apply}) i
- * koji servis posjeduje rutu za domenu ({@code domain_owner}). Preživljava restart kontrolera.
+ * koji servis posjeduje rutu za domenu ({@code domain_owner}), te servisi s commitom koji je namjerno samo commitan
+ * („Samo commitaj“, {@code commit_only}). Preživljava restart kontrolera.
  */
 @ApplicationScoped
 public class ApplyState {
@@ -65,6 +66,31 @@ public class ApplyState {
         } else {
             removePending(CADDY);
         }
+    }
+
+    /** „Samo commitaj“: commit servisa namjerno nije primijenjen (zamjenjuje stariju oznaku istog servisa). */
+    public void markCommitOnly(String service, String commit) {
+        update("INSERT OR REPLACE INTO commit_only(service, commit_id, marked_at) VALUES (?, ?, ?)", service, commit,
+                Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());
+    }
+
+    /** Commit koji je samo commitan i još nije primijenjen; prazno kad ga nema. */
+    public java.util.Optional<String> commitOnly(String service) {
+        String[] found = {null};
+        query("SELECT commit_id FROM commit_only WHERE service = ?", rs -> found[0] = rs.getString(1), service);
+        return java.util.Optional.ofNullable(found[0]);
+    }
+
+    /** Servisi s commitom koji još nije primijenjen. */
+    public Set<String> commitOnlyServices() {
+        Set<String> out = new TreeSet<>();
+        query("SELECT service FROM commit_only", rs -> out.add(rs.getString(1)));
+        return out;
+    }
+
+    /** Servis je primijenjen (ili obrisan): oznaka „commitano, nije primijenjeno“ više ne vrijedi. */
+    public void clearCommitOnly(String service) {
+        update("DELETE FROM commit_only WHERE service = ?", service);
     }
 
     /** Domena (mala slova) → servis koji je zadnji uspješno primijenio rutu za nju. */
@@ -117,12 +143,15 @@ public class ApplyState {
         void accept(ResultSet rs) throws SQLException;
     }
 
-    private void query(String sql, RowHandler h) {
-        try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement(sql);
-                ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                h.accept(rs);
+    private void query(String sql, RowHandler h, String... args) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setString(i + 1, args[i]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    h.accept(rs);
+                }
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Čitanje stanja primjene nije uspjelo", e);

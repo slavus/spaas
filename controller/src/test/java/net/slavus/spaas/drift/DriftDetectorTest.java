@@ -96,12 +96,8 @@ class DriftDetectorTest {
         node = nodeWith(composeBytes, appBytes, repoEnv.serialize());
         audits = new ArrayList<>();
 
-        ds = new SQLiteDataSource();
-        ds.setUrl("jdbc:sqlite:" + tmp.resolve("t.db"));
-        try (var c = ds.getConnection(); var st = c.createStatement()) {
-            st.execute("CREATE TABLE drift (service TEXT, node TEXT, detected_at TEXT, diff TEXT,"
-                    + " PRIMARY KEY (service, node))");
-        }
+        // sve migracije: drift i stanje primjene (oznaka „samo commitaj“)
+        ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
     }
 
     private static byte[] utf8(String s) {
@@ -261,6 +257,41 @@ class DriftDetectorTest {
         assertEquals(List.of(), svc.list());
         assertEquals(List.of("ana|drift prihvaćen|n8n"), audits);
         assertEquals(List.of(), detect());
+    }
+
+    /**
+     * „Samo commitaj“: razlika noda je commit koji još nije primijenjen. Prihvaćanje stanja noda bi ga tiho poništilo,
+     * pa traži izričitu potvrdu; „Pregazi“ (primijeni) briše oznaku.
+     */
+    @Test
+    void acceptOfCommitOnlyServiceNeedsExplicitRevertAndOverwriteClearsMarker() {
+        driftNode();
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+        String head = store.head();
+
+        var e = assertThrows(net.slavus.spaas.change.ValidationException.class, () -> svc.accept("n8n", "ana"));
+        assertEquals("COMMIT_NOT_APPLIED", e.violations().get(0).code());
+        assertEquals(head, store.head());
+
+        svc.overwrite("n8n", "ana");
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
+    }
+
+    @Test
+    void acceptWithExplicitRevertClearsCommitOnlyMarker() {
+        driftNode();
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+
+        svc.accept("n8n", "ana", true);
+
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
+        assertEquals("n8n: prihvaćena ručna izmjena s edge", remote().log(1, null).get(0).message());
     }
 
     @Test

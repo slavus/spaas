@@ -121,6 +121,25 @@ describe('drift banner', () => {
 		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(true));
 	});
 
+	it('samo commitano: „commitano, nije primijenjeno“, glavna akcija je Primijeni, prihvaćanje traži potvrdu', async () => {
+		const unapplied = { ...drifted, unappliedCommit: 'abc1234def5678' };
+		const calls = stub(unapplied);
+		render(Page);
+		expect(await screen.findByText(t('nijePrimijenjen.naslov', { commit: 'abc1234' }))).toBeInTheDocument();
+		// nije običan drift banner (prihvaćanje bi tiho poništilo commit)
+		expect(screen.queryByText(t('driftBanner.naslov'))).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.primijeni') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(true));
+
+		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.vrati') }));
+		expect(calls.some((c) => c.url.startsWith('/api/drift/demo/accept'))).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.vratiDa') }));
+		await waitFor(() =>
+			expect(calls.some((c) => c.url === '/api/drift/demo/accept?revertUnapplied=true')).toBe(true)
+		);
+	});
+
 	it('bez drifta nema bannera', async () => {
 		stub(DETAIL);
 		render(Page);
