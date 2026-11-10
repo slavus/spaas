@@ -48,10 +48,28 @@ class TagSchemeTest {
                 TagScheme.newer("16.4-alpine3.20", List.of("16.4-alpine3.21", "16.4-alpine3.19")));
     }
 
+    /** S pre-releasea se nude kasniji pre-releasei iste obitelji i GA istih brojeva (zadnji, najnoviji). */
     @Test
     void preReleaseAllowedWhenCurrentIsPreRelease() {
-        assertEquals(List.of(new Candidate("2.0.0-rc2", Kind.PATCH)),
-                TagScheme.newer("2.0.0-rc1", List.of("2.0.0-rc2", "2.0.0-rc0", "2.0.0")));
+        assertEquals(List.of(new Candidate("2.0.0-rc2", Kind.PATCH), new Candidate("2.0.0", Kind.PATCH)),
+                TagScheme.newer("2.0.0-rc1", List.of("2.0.0-rc2", "2.0.0-rc0", "2.0.0", "2.0.1", "v2.0.0",
+                        "2.0.0-alpine")));
+        assertEquals(List.of(new Candidate("v3.1.0", Kind.PATCH)),
+                TagScheme.newer("v3.1.0-beta.2", List.of("v3.1.0", "3.1.0")));
+    }
+
+    /**
+     * Oznaka pre-releasea je cijela riječ: {@code rc} u {@code windowsservercore} ni {@code dev} u {@code devel} nisu
+     * pre-release, pa se s njih ne nudi „GA“ bez sufiksa.
+     */
+    @Test
+    void preReleaseMatchesWholeWords() {
+        assertEquals(List.of(new Candidate("1.22-windowsservercore", Kind.MINOR)),
+                TagScheme.newer("1.21-windowsservercore", List.of("1.21", "1.22-windowsservercore")));
+        assertEquals(List.of(new Candidate("12.4-devel", Kind.MINOR)),
+                TagScheme.newer("12.3-devel", List.of("12.3", "12.4-devel")));
+        assertEquals(List.of(new Candidate("1.22", Kind.PATCH)), TagScheme.newer("1.22-RC.1", List.of("1.22", "1.21")));
+        assertEquals(List.of(new Candidate("1.22", Kind.PATCH)), TagScheme.newer("1.22rc1", List.of("1.22")));
     }
 
     @Test

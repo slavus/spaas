@@ -5,14 +5,17 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Usporedba tagova imageova. Tag je {@code [v]broj(.broj){0,3}sufiks}; kandidat za
  * nadogradnju ima isti prefiks, istu preciznost i istu obitelj sufiksa (sufiks u kojem
- * su brojevi zamijenjeni s {@code #}), pa {@code 16-alpine} ne predlaže {@code 17-bookworm}.
+ * su brojevi zamijenjeni s {@code #}), pa {@code 16-alpine} ne predlaže {@code 17-bookworm}. Iznimka: s pre-releasea
+ * ({@code 2.0.0-rc1}) se nudi i konačno izdanje istih brojeva bez sufiksa ({@code 2.0.0}).
  */
 public final class TagScheme {
 
@@ -25,8 +28,10 @@ public final class TagScheme {
     private static final int MAX_TAG = 128;
     private static final Pattern TAG = Pattern.compile("^(v?)(\\d{1,9}(?:\\.\\d{1,9}){0,3})(.*)$");
     private static final Pattern DIGITS = Pattern.compile("\\d+");
-    private static final Pattern PRE_RELEASE =
-            Pattern.compile("(?i)rc|beta|alpha|dev|nightly|snapshot|preview|edge");
+    private static final Pattern WORD = Pattern.compile("[A-Za-z]+");
+    /** Riječi (nizovi slova) sufiksa koje znače pre-release; {@code windowsservercore} i {@code devel} to nisu. */
+    private static final Set<String> PRE_RELEASE =
+            Set.of("rc", "beta", "alpha", "dev", "nightly", "snapshot", "preview", "edge");
 
     private TagScheme() {}
 
@@ -57,6 +62,12 @@ public final class TagScheme {
             Version v = pv.get();
             if (!v.prefix().equals(c.prefix())) continue;
             if (v.numbers().size() != c.numbers().size()) continue;
+            if (curPre && isGaOf(v, c)) {
+                // s 2.0.0-rc1 na 2.0.0: isti brojevi, bez sufiksa
+                found.add(v);
+                names.add(t);
+                continue;
+            }
             if (!v.family().equals(c.family())) continue;
             if (!curPre && isPreRelease(v.suffix())) continue;
             if (compare(v, c) <= 0) continue;
@@ -65,7 +76,7 @@ public final class TagScheme {
         }
         List<Integer> order = new ArrayList<>();
         for (int i = 0; i < found.size(); i++) order.add(i);
-        order.sort(Comparator.comparing(found::get, TagScheme::compare));
+        order.sort(Comparator.comparing(found::get, TagScheme::compareCandidates));
         List<Candidate> out = new ArrayList<>();
         for (int i : order) out.add(new Candidate(names.get(i), kind(c, found.get(i))));
         return List.copyOf(out);
@@ -77,7 +88,27 @@ public final class TagScheme {
     }
 
     private static boolean isPreRelease(String suffix) {
-        return PRE_RELEASE.matcher(suffix).find();
+        Matcher m = WORD.matcher(suffix);
+        while (m.find()) {
+            if (PRE_RELEASE.contains(m.group().toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    /** Konačno izdanje pre-releasea {@code pre}: isti prefiks i brojevi, prazan sufiks. */
+    private static boolean isGaOf(Version v, Version pre) {
+        return v.suffix().isEmpty() && v.numbers().equals(pre.numbers());
+    }
+
+    /** Kao {@link #compare}, ali GA istih brojeva dolazi nakon njihovih pre-releasea. */
+    private static int compareCandidates(Version a, Version b) {
+        int r = compareLists(a.numbers().stream().map(Integer::longValue).toList(),
+                b.numbers().stream().map(Integer::longValue).toList());
+        if (r != 0) return r;
+        boolean aGa = a.suffix().isEmpty();
+        boolean bGa = b.suffix().isEmpty();
+        if (aGa != bGa) return aGa ? 1 : -1;
+        return compare(a, b);
     }
 
     private static Kind kind(Version from, Version to) {
