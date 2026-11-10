@@ -101,6 +101,17 @@ class CaddyfileRendererTest {
         assertTrue(out.endsWith(MARKER + "\n"), out);
     }
 
+    /** Webhook kontrolera: tijelo najviše 1 MiB već na Caddyju (kao u kontroleru), zaglavlja u 10 s. */
+    @Test
+    void spaasHostLimitsWebhookBodyAndHeaderReadTime() {
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, null));
+        String spaas = out.substring(out.indexOf("handle @spaas {"), out.indexOf("reverse_proxy spaas-controller-1"));
+        assertTrue(spaas.contains("request_body /api/webhook/* {\n\t\t\tmax_size 1MiB\n\t\t}"), out);
+        assertTrue(out.contains("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n"), out);
+        // globalne opcije su u prvom bloku, prije web bloka
+        assertTrue(out.indexOf("read_header") < out.indexOf("*.apps.example.hr {"), out);
+    }
+
     @Test
     void preservesManualSectionByteForByte() {
         String manual = "\tstari.example.hr {\r\n\t\trespond \"čćžšđ ✓\"\r\n\t}\r\n\n  bez-novog-retka";

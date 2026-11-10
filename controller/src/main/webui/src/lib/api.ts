@@ -278,9 +278,18 @@ export interface RollingRequest extends UpdateRequest {
 }
 
 /** webhook za push u repo; tajna se vraća samo pri stvaranju ili zamjeni */
+export interface WebhookDelivery {
+	at: string;
+	/** accepted | coalesced (prihvaćene), rejected (odbijena) */
+	result: string;
+}
+
 export interface WebhookStatus {
 	enabled: boolean;
-	lastDelivery: { at: string; result: string } | null;
+	/** tajna postoji, ali webhook ne radi (npr. ne može se dešifrirati) */
+	error: string | null;
+	lastAccepted: WebhookDelivery | null;
+	lastRejected: WebhookDelivery | null;
 }
 
 export interface ClusterKey {

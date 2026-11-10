@@ -1225,12 +1225,14 @@
 		"iskljuciDa": "Da, isključi",
 		"iskljuceno": "Webhook je isključen ({commit}).",
 		"spremljeno": "Tajna je spremljena u secrets/webhook.age ({commit}).",
-		"zadnja": "Zadnja isporuka",
-		"nikad": "još nije bilo poziva (od pokretanja kontrolera)",
+		"zadnjaPrihvacena": "Zadnja prihvaćena",
+		"zadnjaOdbijena": "Zadnja odbijena",
+		"nikad": "još nije bilo (od pokretanja kontrolera)",
+		"greska": "Webhook ne radi: {poruka}. Zamijeni tajnu ili ga isključi.",
 		"ishod": {
-			"accepted": "prihvaćena, sinkronizacija pokrenuta",
-			"rejected": "odbijena: neispravan potpis",
-			"rateLimited": "odbijena: više od jednog poziva u sekundi"
+			"accepted": "sinkronizacija pokrenuta",
+			"coalesced": "unutar sekunde od prethodne, spojena u sljedeći krug",
+			"rejected": "neispravan potpis"
 		}
 	},
 	"katalog": {

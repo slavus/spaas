@@ -12,6 +12,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.WithTestResource;
@@ -19,7 +20,10 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import net.slavus.spaas.api.ApiTestResource;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
@@ -36,14 +40,29 @@ class WebhookResourceTest {
     @InjectMock
     RepoWatcher watcher;
 
+    /** Vrijeme za ograničenje (1/s): svaki test kreće 10 s nakon prethodnog, bez spavanja. */
+    @InjectMock
+    WebhookClock clock;
+
+    static final AtomicLong NOW = new AtomicLong(TimeUnit.SECONDS.toNanos(1000));
+
     @Inject
     GitStore git;
+
+    @Inject
+    WebhookService service;
 
     String token;
     String secret;
 
+    private static void advance() {
+        NOW.addAndGet(TimeUnit.SECONDS.toNanos(10));
+    }
+
     @BeforeEach
-    void setUp() throws InterruptedException {
+    void setUp() {
+        advance();
+        when(clock.nanoTime()).thenAnswer(i -> NOW.get());
         token = given().contentType(ContentType.JSON)
                 .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
                 .post("/api/auth/login").then().statusCode(204)
@@ -52,7 +71,6 @@ class WebhookResourceTest {
                 .body("commit", not(nullValue()))
                 .extract().path("secret");
         clearInvocations(watcher);
-        Thread.sleep(1100); // ograničenje (1/s) iz prethodnog testa ističe
     }
 
     private RequestSpecification api() {
@@ -87,7 +105,7 @@ class WebhookResourceTest {
         verify(watcher, never()).sync();
         api().get("/api/webhook").then().statusCode(200)
                 .body("enabled", equalTo(true))
-                .body("lastDelivery.result", equalTo("rejected"));
+                .body("lastRejected.result", equalTo("rejected"));
 
         // 401 ne troši ograničenje: ispravan poziv odmah nakon njih prolazi
         hook().header("X-Hub-Signature-256", sig(secret, BODY)).post(HOOK).then().statusCode(202);
@@ -117,16 +135,16 @@ class WebhookResourceTest {
         verify(watcher, never()).sync(); // nikad sinkrono u HTTP zahtjevu
         api().get("/api/webhook").then().statusCode(200)
                 .body("enabled", equalTo(true))
-                .body("lastDelivery.result", equalTo("accepted"))
-                .body("lastDelivery.at", not(nullValue()));
+                .body("lastAccepted.result", equalTo("accepted"))
+                .body("lastAccepted.at", not(nullValue()));
     }
 
     @Test
-    void giteaAndGitlabFormatsAccepted() throws InterruptedException {
+    void giteaAndGitlabFormatsAccepted() {
         hook().header("X-Gitea-Signature", sig(secret, BODY).substring(7)).post(HOOK).then().statusCode(202);
-        Thread.sleep(1100);
+        advance();
         hook().header("X-Gitlab-Token", secret).post(HOOK).then().statusCode(202);
-        Thread.sleep(1100);
+        advance();
         // GitHub šalje i form-urlencoded tijelo; potpis je nad sirovim bajtovima
         String form = "payload=%7B%22ref%22%3A%22main%22%7D";
         given().contentType("application/x-www-form-urlencoded; charset=utf-8").body(form)
@@ -140,7 +158,12 @@ class WebhookResourceTest {
         hook().header("X-Hub-Signature-256", sig(secret, BODY)).post(HOOK).then().statusCode(429);
         hook().header("X-Gitlab-Token", secret).post(HOOK).then().statusCode(429);
         verify(watcher, times(1)).syncNow();
-        api().get("/api/webhook").then().statusCode(200).body("lastDelivery.result", equalTo("rateLimited"));
+        // ispravan poziv unutar sekunde nije izgubljen: spaja se u sljedeći krug
+        verify(watcher, times(2)).syncSoon();
+        api().get("/api/webhook").then().statusCode(200).body("lastAccepted.result", equalTo("coalesced"));
+        advance();
+        hook().header("X-Hub-Signature-256", sig(secret, BODY)).post(HOOK).then().statusCode(202);
+        verify(watcher, times(2)).syncNow();
     }
 
     @Test
@@ -149,6 +172,48 @@ class WebhookResourceTest {
         given().contentType(ContentType.JSON).body(big).header("X-Hub-Signature-256", sig(secret, big))
                 .post(HOOK).then().statusCode(413);
         verify(watcher, never()).syncNow();
+    }
+
+    /** Tijelo bez Content-Length (chunked) preko granice: 413 nakon čitanja najviše granice + 1 bajta. */
+    @Test
+    void chunkedBodyOverLimitRejected() {
+        byte[] big = new byte[1024 * 1024 + 1];
+        java.util.Arrays.fill(big, (byte) 'x');
+        given().contentType(ContentType.JSON).body(new ByteArrayInputStream(big))
+                .header("X-Hub-Signature-256", sig(secret, new String(big, StandardCharsets.UTF_8)))
+                .filter((req, res, ctx) -> {
+                    assertFalse(req.getHeaders().hasHeaderWithName("Content-Length"), "zahtjev mora biti chunked");
+                    return ctx.next(req, res);
+                })
+                .post(HOOK).then().statusCode(413);
+        // isto tijelo ispod granice prolazi
+        String ok = "x".repeat(1024);
+        given().contentType(ContentType.JSON).body(new ByteArrayInputStream(ok.getBytes(StandardCharsets.UTF_8)))
+                .header("X-Hub-Signature-256", sig(secret, ok)).post(HOOK).then().statusCode(202);
+        verify(watcher, times(1)).syncNow();
+    }
+
+    /** Tajna koja se ne može dešifrirati: 503 bez detalja; stanje je „uključen“ s greškom (GUI nudi zamjenu). */
+    @Test
+    void undecryptableSecretIs503WithoutDetails() throws Exception {
+        git.commit(java.util.Map.of(RepoPaths.webhookSecret(), "nije age".getBytes(StandardCharsets.UTF_8)),
+                java.util.Set.of(), "test: pokvarena tajna", "test");
+        git.push();
+        try {
+            service.refresh();
+            String body = hook().header("X-Hub-Signature-256", sig(secret, BODY)).post(HOOK).then().statusCode(503)
+                    .extract().asString();
+            assertEquals("{\"error\":\"Webhook trenutno nije dostupan\"}", body);
+            verify(watcher, never()).syncNow();
+            api().get("/api/webhook").then().statusCode(200)
+                    .body("enabled", equalTo(true))
+                    .body("error", equalTo("tajna se ne može dešifrirati"));
+        } finally {
+            // zamjena popravlja
+            secret = api().post("/api/webhook/secret").then().statusCode(200).extract().path("secret");
+        }
+        hook().header("X-Hub-Signature-256", sig(secret, BODY)).post(HOOK).then().statusCode(202);
+        api().get("/api/webhook").then().statusCode(200).body("error", nullValue());
     }
 
     @Test

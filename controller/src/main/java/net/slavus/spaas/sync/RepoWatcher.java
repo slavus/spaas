@@ -11,7 +11,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.time.Duration;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
@@ -62,6 +66,14 @@ public class RepoWatcher {
     private final AtomicBoolean running = new AtomicBoolean();
     /** Traženo je još jedno usklađivanje (spaja se u jedan krug). */
     private final AtomicBoolean again = new AtomicBoolean();
+    /** {@link #syncSoon()} je već zakazao odgođeni krug. */
+    private final AtomicBoolean soonScheduled = new AtomicBoolean();
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private volatile Executor async = r -> Thread.ofVirtual().name("spaas-sync-now").start(r);
+    private volatile Consumer<Duration> sleeper = RepoWatcher::sleep;
+
+    /** Odgoda kruga za ograničeni poziv webhooka (jednako prozoru ograničenja). */
+    static final Duration SOON_DELAY = Duration.ofSeconds(1);
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
@@ -100,6 +112,11 @@ public class RepoWatcher {
         this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, busy, nodeOps, true);
     }
 
+    /** Za testove spajanja krugova (krug je nadjačan): bez repoa i noda. */
+    RepoWatcher(boolean enabled) {
+        this(null, null, null, null, null, null, null, null, new ServiceBusy(), new NodeOps(), enabled);
+    }
+
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
             ServiceBusy busy, NodeOps nodeOps, boolean enabled) {
@@ -136,16 +153,59 @@ public class RepoWatcher {
         }
     }
 
+    /** Prati li kontroler remote (bez {@code spaas.repo-url} nema usklađivanja ni webhooka). */
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    /** Poziva se nakon svakog kruga iz rasporeda ili {@link #syncNow()} (npr. osvježavanje tajne webhooka). */
+    public void onSynced(Runnable listener) {
+        listeners.add(listener);
+    }
+
     /**
      * Sinkronizacija izvan rasporeda (webhook): krug se pokreće u pozadini i poziv se odmah vraća. Ako krug (iz
      * rasporeda ili webhooka) već radi, samo se označi da nakon njega treba još jedan; više takvih poziva daje
      * jedan krug, a dva kruga nikad ne rade paralelno.
      */
     public void syncNow() {
+        if (!enabled) {
+            return;
+        }
         again.set(true);
         if (running.compareAndSet(false, true)) {
-            Thread.ofVirtual().name("spaas-sync-now").start(this::drain);
+            async.execute(this::drain);
         }
+    }
+
+    /**
+     * Kao {@link #syncNow()}, ali bez trenutnog pokretanja: ako krug radi, zahtjev se spaja s njim; inače se jedan
+     * krug pokreće nakon {@link #SOON_DELAY} (ograničeni pozivi webhooka se tako ne gube).
+     */
+    public void syncSoon() {
+        if (!enabled) {
+            return;
+        }
+        again.set(true);
+        if (running.get() || !soonScheduled.compareAndSet(false, true)) {
+            return; // krug koji radi ponovno provjerava zahtjev prije otpuštanja; odgođeni je već zakazan
+        }
+        async.execute(() -> {
+            try {
+                sleeper.accept(SOON_DELAY);
+            } finally {
+                soonScheduled.set(false);
+            }
+            if (again.get() && running.compareAndSet(false, true)) {
+                drain();
+            }
+        });
+    }
+
+    /** Za testove: pozadinski zadaci i čekanje odgode bez stvarnih dretvi. */
+    void async(Executor executor, Consumer<Duration> sleep) {
+        this.async = executor;
+        this.sleeper = sleep;
     }
 
     /** Pozivatelj drži {@link #running}; vrti krugove dok ima zahtjeva, pa ga otpušta. */
@@ -154,12 +214,31 @@ public class RepoWatcher {
             try {
                 while (again.getAndSet(false)) {
                     sync();
+                    notifyListeners();
                 }
             } finally {
                 running.set(false);
             }
             // zahtjev stigao između zadnje provjere i otpuštanja: preuzmi ga, osim ako ga je preuzeo netko drugi
         } while (again.get() && running.compareAndSet(false, true));
+    }
+
+    private void notifyListeners() {
+        for (Runnable l : listeners) {
+            try {
+                l.run();
+            } catch (RuntimeException e) {
+                LOG.warn("Slušatelj nakon usklađivanja nije uspio", e);
+            }
+        }
+    }
+
+    private static void sleep(Duration d) {
+        try {
+            Thread.sleep(d);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */

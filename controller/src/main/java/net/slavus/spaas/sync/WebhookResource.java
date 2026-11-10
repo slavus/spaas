@@ -41,9 +41,6 @@ public class WebhookResource {
             @HeaderParam("X-Hub-Signature-256") String hubSignature256,
             @HeaderParam("X-Gitea-Signature") String giteaSignature,
             @HeaderParam("X-Gitlab-Token") String gitlabToken) throws IOException {
-        if (!webhook.enabled()) {
-            return error(Response.Status.NOT_FOUND, "Webhook nije uključen");
-        }
         if (tooLarge(contentLength)) {
             return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
         }
@@ -54,9 +51,12 @@ public class WebhookResource {
         }
         return switch (webhook.handle(body, hubSignature256, giteaSignature, gitlabToken)) {
             case DISABLED -> error(Response.Status.NOT_FOUND, "Webhook nije uključen");
+            // detalji (errorId) su samo u logu kontrolera
+            case UNAVAILABLE -> error(Response.Status.SERVICE_UNAVAILABLE, "Webhook trenutno nije dostupan");
             case REJECTED -> Response.status(Response.Status.UNAUTHORIZED).entity(UNAUTHORIZED).build();
             case RATE_LIMITED -> Response.status(429).header("Retry-After", "1")
-                    .entity(Map.of("error", "Previše poziva webhooka, pokušaj za sekundu")).build();
+                    .entity(Map.of("error", "Previše poziva webhooka; promjena se dohvaća u sljedećem krugu"))
+                    .build();
             case ACCEPTED -> Response.accepted(Map.of("status", "sinkronizacija pokrenuta")).build();
         };
     }

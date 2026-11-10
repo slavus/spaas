@@ -6,10 +6,11 @@
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
+	import { session } from '#lib/session.svelte.ts';
 	import { deliveryLabel, webhookUrl } from '#lib/webhook.ts';
 
-	/** Webhook za push u repo: URL, tajna (prikazuje se samo jednom) i zadnja isporuka. */
-	const url = webhookUrl(location.origin);
+	/** Webhook za push u repo: URL, tajna (prikazuje se samo jednom) i zadnje isporuke. */
+	const url = $derived(webhookUrl(session.status?.baseDomain, location.origin));
 
 	let status = $state<WebhookStatus | null>(null);
 	let error = $state<string | null>(null);
@@ -110,16 +111,22 @@
 			</div>
 		{/if}
 
-		<div class="field">
-			<span class="lbl">{t('webhook.zadnja')}</span>
-			<div class="row">
-				{#if status.lastDelivery}
-					<span>{when(status.lastDelivery.at)} · {deliveryLabel(status.lastDelivery.result)}</span>
-				{:else}
-					<span class="mu">{t('webhook.nikad')}</span>
-				{/if}
+		{#if status.error}
+			<div class="note bad msg" role="alert">{t('webhook.greska', { poruka: status.error })}</div>
+		{/if}
+
+		{#each [{ label: t('webhook.zadnjaPrihvacena'), d: status.lastAccepted }, { label: t('webhook.zadnjaOdbijena'), d: status.lastRejected }] as row (row.label)}
+			<div class="field">
+				<span class="lbl">{row.label}</span>
+				<div class="row">
+					{#if row.d}
+						<span>{when(row.d.at)} · {deliveryLabel(row.d.result)}</span>
+					{:else}
+						<span class="mu">{t('webhook.nikad')}</span>
+					{/if}
+				</div>
 			</div>
-		</div>
+		{/each}
 
 		<div class="btns">
 			{#if status.enabled}

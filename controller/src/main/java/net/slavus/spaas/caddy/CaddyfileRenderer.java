@@ -32,7 +32,9 @@ public final class CaddyfileRenderer {
         StringBuilder sb = new StringBuilder();
         sb.append("# spaas: generirano iz gita. Ne uređuj iznad linije \"").append(MARKER).append("\".\n");
         sb.append("{\n\temail ").append(c.acmeEmail()).append("\n");
-        sb.append("\tadmin localhost:2019\n\tmetrics {\n\t\tper_host\n\t}\n}\n\n");
+        sb.append("\tadmin localhost:2019\n\tmetrics {\n\t\tper_host\n\t}\n");
+        // spori klijent ne drži vezu otvorenom slanjem zaglavlja (tijela servisa nisu ograničena: uploadi)
+        sb.append("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n}\n\n");
         sb.append("*.").append(c.baseDomain()).append(" {\n");
         if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
             sb.append("\ttls internal\n");
@@ -40,7 +42,9 @@ public final class CaddyfileRenderer {
             sb.append("\ttls {\n\t\tdns ").append(c.dnsProvider()).append(" {env.DNS_API_TOKEN}\n\t}\n");
         }
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
-        sb.append("\thandle @spaas {\n\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
+        // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)
+        sb.append("\thandle @spaas {\n\t\trequest_body /api/webhook/* {\n\t\t\tmax_size 1MiB\n\t\t}\n");
+        sb.append("\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
         List<ServiceSpec> routed = services.stream()
                 .filter(ServiceSpec::isRouted)
                 .filter(s -> s.domain() != null)
