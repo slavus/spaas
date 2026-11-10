@@ -8,7 +8,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -22,10 +26,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import net.slavus.spaas.auth.TestAudit;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.testsupport.TestDb;
 import net.slavus.spaas.upgrade.RegistryClient.TagList;
@@ -212,7 +219,67 @@ class UpgradeCheckServiceTest {
         verify(client, times(4)).listTags(any(), any(), anyBoolean());
 
         assertThrows(ServiceNotFoundException.class, () -> svc.refreshService("nema"));
-        assertThrows(IllegalArgumentException.class, () -> svc.refreshService("legacy"));
+        ValidationException unmanaged = assertThrows(ValidationException.class, () -> svc.refreshService("legacy"));
+        assertEquals("SERVICE_UNMANAGED", unmanaged.violations().getFirst().code());
+    }
+
+    /** Host imagea pisan velikim slovima nalazi zapis {@code insecure} iz cluster.yml (mala slova). */
+    @Test
+    void insecureLookupIsNormalized() throws Exception {
+        UpgradeTestRepo other = new UpgradeTestRepo(tmp.resolve("other"), Map.of(
+                "cluster.yml", UpgradeTestRepo.CLUSTER + "registries:\n  - host: reg.example.hr\n    insecure: true\n",
+                "services/priv/app.yml", "name: priv\nnode: edge\n",
+                "services/priv/compose.yml", "services:\n  web:\n    image: Reg.Example.HR/team/web:1.0\n"));
+        UpgradeCheckService s = new UpgradeCheckService(other.store, client,
+                new RegistryCredentials(other.store, new JaggedAgeCrypto(), () -> other.age.identity(), TestAudit.of(ds)),
+                cache, now::get, d -> {}, Runnable::run, true);
+        when(client.listTags(any(), any(), anyBoolean())).thenReturn(new TagList.Ok(List.of("1.0")));
+        s.refreshAll();
+        verify(client).listTags(argThat(r -> r.repository().equals("team/web")), eq(Optional.empty()), eq(true));
+    }
+
+    /**
+     * Kandidati za popis servisa se pamte po (repozitorij, zadnji dohvat, tag): drugi poziv ne čita tagove ponovno,
+     * novi dohvat daje nove kandidate. Greška predmemorije ne ruši popis (bez oznaka).
+     */
+    @Test
+    void hintsMemoizedAndSurviveCacheFailure() {
+        TagCache spy = spy(cache);
+        UpgradeCheckService s = new UpgradeCheckService(repo.store, client, creds, spy, now::get, d -> {},
+                Runnable::run, true);
+        spy.store("ghcr.io/owner/app", new TagList.Ok(List.of("1.0", "1.1")), now.get());
+        ClusterState state = ClusterState.load(repo.store);
+        clearInvocations(spy);
+        assertEquals("1.1", s.hints(state).get("app").tag());
+        assertEquals("1.1", s.hints(state).get("app").tag());
+        verify(spy, times(1)).get("ghcr.io/owner/app");
+
+        now.set(now.get().plusSeconds(60));
+        spy.store("ghcr.io/owner/app", new TagList.Ok(List.of("1.0", "1.1", "1.2")), now.get());
+        assertEquals("1.2", s.hints(state).get("app").tag());
+
+        doThrow(new IllegalStateException("Čitanje predmemorije tagova nije uspjelo")).when(spy).stamps();
+        assertEquals(Map.of(), s.hints(state));
+    }
+
+    /** {@code refreshAll} briše retke repozitorija koje više nijedan usklađen servis ne koristi. */
+    @Test
+    void refreshAllPurgesUnusedRepos() {
+        cache.store("docker.io/library/stari", new TagList.Ok(List.of("1")), now.get());
+        when(client.listTags(any(), any(), anyBoolean())).thenReturn(new TagList.Ok(List.of("1")));
+        svc.refreshAll();
+        assertTrue(cache.get("docker.io/library/stari").isEmpty());
+        assertTrue(cache.get("ghcr.io/owner/app").isPresent());
+        assertTrue(cache.get("docker.io/library/redis").isPresent());
+    }
+
+    @Test
+    void shutdownStopsBackgroundExecutor() {
+        ExecutorService ex = Executors.newSingleThreadExecutor();
+        UpgradeCheckService s = new UpgradeCheckService(repo.store, client, creds, cache, now::get, d -> {}, ex,
+                true);
+        s.shutdown();
+        assertTrue(ex.isShutdown());
     }
 
     @Test

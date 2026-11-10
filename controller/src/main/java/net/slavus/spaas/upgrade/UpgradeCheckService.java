@@ -1,6 +1,7 @@
 package net.slavus.spaas.upgrade;
 
 import io.quarkus.scheduler.Scheduled;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Duration;
@@ -14,13 +15,17 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceName;
@@ -62,6 +67,11 @@ public class UpgradeCheckService {
 
     private record Target(String cacheKey, ImageRef ref, Optional<Creds> creds, boolean insecure) {}
 
+    /** Ključ zapamćenih kandidata; {@code fetchedAt} se mijenja sa svakim uspjelim dohvatom. */
+    private record HintKey(String cacheKey, Instant fetchedAt, String currentTag) {}
+
+    private static final int MEMO_MAX = 2000;
+
     private final GitStore git;
     private final RegistryClient client;
     private final RegistryCredentials credentials;
@@ -73,6 +83,7 @@ public class UpgradeCheckService {
     private final Object fetchLock = new Object();
     private final Map<String, Instant> lastRequest = new HashMap<>();
     private final Set<String> refreshing = ConcurrentHashMap.newKeySet();
+    private final Map<HintKey, List<Candidate>> memo = new ConcurrentHashMap<>();
 
     @Inject
     public UpgradeCheckService(GitStore git, RegistryClient client, RegistryCredentials credentials, TagCache cache,
@@ -92,6 +103,12 @@ public class UpgradeCheckService {
         this.sleeper = sleeper;
         this.background = background;
         this.enabled = enabled;
+    }
+
+    /** Zaustavlja pozadinsko osvježavanje pri gašenju kontrolera. */
+    @PreDestroy
+    void shutdown() {
+        if (background instanceof ExecutorService es) es.shutdownNow();
     }
 
     private static void sleep(Duration d) {
@@ -120,6 +137,8 @@ public class UpgradeCheckService {
                     .map(Map.Entry::getKey).toList();
             return targets(state, managed);
         });
+        // retci imageova koje više nijedan usklađen servis ne koristi
+        cache.retain(targets.stream().map(Target::cacheKey).collect(Collectors.toSet()));
         fetch(targets, true);
     }
 
@@ -136,8 +155,8 @@ public class UpgradeCheckService {
             ServiceSpec spec = state.services().get(svc);
             if (spec == null) throw new ServiceNotFoundException(svc);
             if (!spec.isManaged()) {
-                throw new IllegalArgumentException("Servis " + svc + " nije usklađen; nove verzije se provjeravaju"
-                        + " samo za usklađene servise");
+                throw new ValidationException(List.of(new Violation("SERVICE_UNMANAGED", null, "Servis " + svc
+                        + " nije usklađen; nove verzije se provjeravaju samo za usklađene servise")));
             }
             return targets(state, List.of(svc));
         });
@@ -194,26 +213,61 @@ public class UpgradeCheckService {
         return h == null ? Optional.empty() : Optional.of(new Candidate(h.tag(), h.kind()));
     }
 
-    /** Najnovija verzija po usklađenom servisu (servisi bez kandidata nisu u mapi); jednim čitanjem predmemorije. */
+    /**
+     * Najnovija verzija po usklađenom servisu (servisi bez kandidata nisu u mapi). Popis servisa ovo zove na svakom
+     * zahtjevu, pa se kandidati pamte po (repozitorij, zadnji uspjeli dohvat, tag) i tagovi se čitaju tek kad stigne
+     * novi popis. Greška predmemorije ne ruši popis servisa: tada nema oznaka.
+     */
     public Map<String, UpgradeHint> hints(ClusterState state) {
-        Map<String, TagCache.Entry> entries = cache.all();
-        Map<String, UpgradeHint> out = new LinkedHashMap<>();
-        state.services().forEach((name, spec) -> {
-            if (!spec.isManaged()) return;
-            List<ContainerOptions> opts = containerOptions(state.compose(name), entries);
-            String main = spec.expose() == null ? null : spec.expose().container();
-            List<ContainerOptions> ordered = new ArrayList<>();
-            opts.stream().filter(o -> o.container().equals(main)).forEach(ordered::add);
-            opts.stream().filter(o -> !o.container().equals(main)).forEach(ordered::add);
-            for (ContainerOptions o : ordered) {
-                if (!o.newer().isEmpty()) {
-                    Candidate c = o.newer().getLast();
-                    out.put(name, new UpgradeHint(o.container(), c.tag(), c.kind()));
+        try {
+            Map<String, Instant> stamps = cache.stamps();
+            Map<String, UpgradeHint> out = new LinkedHashMap<>();
+            state.services().forEach((name, spec) -> {
+                if (!spec.isManaged() || state.compose(name) == null) return;
+                ComposeFile f;
+                try {
+                    f = ComposeFile.parse(state.compose(name));
+                } catch (RuntimeException e) {
                     return;
                 }
-            }
-        });
-        return out;
+                String main = spec.expose() == null ? null : spec.expose().container();
+                List<String> ordered = new ArrayList<>();
+                f.containers().stream().filter(c -> c.equals(main)).forEach(ordered::add);
+                f.containers().stream().filter(c -> !c.equals(main)).forEach(ordered::add);
+                for (String c : ordered) {
+                    List<Candidate> newer = memoNewer(f.image(c), stamps);
+                    if (!newer.isEmpty()) {
+                        Candidate last = newer.getLast();
+                        out.put(name, new UpgradeHint(c, last.tag(), last.kind()));
+                        return;
+                    }
+                }
+            });
+            return out;
+        } catch (RuntimeException e) {
+            LOG.warnf("Oznake novih verzija nisu pročitane: %s", e.getMessage());
+            return Map.of();
+        }
+    }
+
+    private List<Candidate> memoNewer(String image, Map<String, Instant> stamps) {
+        ImageRef ref;
+        try {
+            ref = ImageRef.parse(image);
+        } catch (IllegalArgumentException e) {
+            return List.of();
+        }
+        if (!checkable(ref)) return List.of();
+        Instant at = stamps.get(ref.cacheKey());
+        if (at == null) return List.of();
+        HintKey key = new HintKey(ref.cacheKey(), at, ref.tag());
+        List<Candidate> hit = memo.get(key);
+        if (hit != null) return hit;
+        List<Candidate> newer = cache.get(ref.cacheKey()).map(e -> TagScheme.newer(ref.tag(), e.tags()))
+                .orElse(List.of());
+        if (memo.size() >= MEMO_MAX) memo.clear();
+        memo.put(key, newer);
+        return newer;
     }
 
     private List<ContainerOptions> containerOptions(byte[] compose, Map<String, TagCache.Entry> entries) {
@@ -273,7 +327,7 @@ public class UpgradeCheckService {
                 }
                 if (!checkable(ref) || out.containsKey(ref.cacheKey())) continue;
                 Optional<Creds> creds = credsByHost.computeIfAbsent(ref.registry(), credentials::get);
-                ClusterConfig.Registry reg = state.cluster().registry(ref.registry());
+                ClusterConfig.Registry reg = state.cluster().registry(RegistryCredentials.normalizeHost(ref.registry()));
                 out.put(ref.cacheKey(), new Target(ref.cacheKey(), ref, creds, reg != null && reg.insecure()));
             }
         }

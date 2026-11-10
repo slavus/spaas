@@ -93,9 +93,13 @@ public record ClusterConfig(
      */
     public record Registry(String host, boolean insecure) {}
 
-    /** Postavke registryja ili null kad host nema zapis. */
+    /**
+     * Postavke registryja ili null kad host nema zapis. Host se uspoređuje bez obzira na velika i mala slova (ručno
+     * upisan {@code cluster.yml}); Docker Hub alias pozivatelj normalizira ({@code RegistryCredentials.normalizeHost}).
+     */
     public Registry registry(String host) {
-        return registries.stream().filter(r -> r.host().equals(host)).findFirst().orElse(null);
+        if (host == null) return null;
+        return registries.stream().filter(r -> r.host().equalsIgnoreCase(host)).findFirst().orElse(null);
     }
 
     /**
