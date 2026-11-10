@@ -348,6 +348,17 @@ public class BackupStatusService {
      * {@code last.json} nakon izvođenja kaže {@code ok} s novijim {@code ts} nego prije; zatim se stanje sinkronizira.
      */
     public String run(String svc, String user) {
+        return run(svc, user, "manual");
+    }
+
+    /**
+     * Kao {@link #run(String, String)}, s povodom snimke {@code reason} (manual; verify kad provjera vraćanja nema
+     * lokalnu snimku).
+     */
+    public String run(String svc, String user, String reason) {
+        if (!REASONS.contains(reason)) {
+            throw new IllegalArgumentException("Nepoznat povod snimke: " + reason);
+        }
         ServiceName.validate(svc);
         ServiceSpec spec = ClusterState.load(git).services().get(svc);
         if (spec == null) {
@@ -364,7 +375,7 @@ public class BackupStatusService {
         try {
             return jobs.start("Backup " + svc, user, job -> {
                 try {
-                    runJob(job, svc, node);
+                    runJob(job, svc, node, reason);
                 } finally {
                     if (claim) nodeOps.release(node);
                 }
@@ -389,16 +400,16 @@ public class BackupStatusService {
         boolean claim = !nodeOps.owns(node);
         if (claim) nodeOps.claimWaiting(node, "prvi backup " + svc);
         try {
-            runJob(job, svc, node);
+            runJob(job, svc, node, "manual");
         } finally {
             if (claim) nodeOps.release(node);
         }
     }
 
-    private void runJob(Job job, String svc, String node) {
+    private void runJob(Job job, String svc, String node, String reason) {
         running.add(svc);
         try (NodeExecutor ex = executors.forNode(node)) {
-            runScript(ex, job, svc, null);
+            runScript(ex, job, svc, null, false, null, reason);
         } finally {
             running.remove(svc);
             try {
@@ -416,28 +427,6 @@ public class BackupStatusService {
      */
     String runScript(NodeExecutor ex, Job job, String svc, String mode) {
         return runScript(ex, job, svc, mode, false, null, "manual");
-    }
-
-    /**
-     * Snimka za provjeru vraćanja (povod {@code verify}) kad servis nema potpunu lokalnu snimku. Backup može
-     * zaustaviti kontejnere, pa drži node dok traje (osim ako ga pozivatelj već drži); stanje se zatim sinkronizira.
-     * Baca kad backup nije uspio.
-     */
-    public String runForVerify(NodeExecutor ex, Job job, String svc, String node) {
-        boolean claim = !nodeOps.owns(node);
-        if (claim) nodeOps.claimWaiting(node, "snimka za provjeru vraćanja " + svc);
-        running.add(svc);
-        try {
-            return runScript(ex, job, svc, null, false, null, "verify");
-        } finally {
-            running.remove(svc);
-            if (claim) nodeOps.release(node);
-            try {
-                sync(svc);
-            } catch (RuntimeException e) {
-                LOG.warn("Sinkronizacija stanja backupa nakon snimke za provjeru nije uspjela", e);
-            }
-        }
     }
 
     /**

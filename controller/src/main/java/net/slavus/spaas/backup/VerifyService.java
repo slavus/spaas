@@ -485,9 +485,16 @@ public class VerifyService {
         JobStep s = job.step("Zadnja lokalna snimka");
         String ts = latestLocal(ex, svc);
         if (ts == null) {
-            // nema lokalne snimke (npr. novi servis): prvo snimka s povodom verify, pa provjera nje
-            s.ok("nema lokalne snimke: nova snimka za provjeru");
-            status.runForVerify(ex, job, svc, state.services().get(svc).node());
+            // nema lokalne snimke (npr. novi servis): prvo snimka s povodom verify (vlastiti posao backupa, drži
+            // node), pa provjera nje; ako snimka ne uspije, vidi se kao neuspjeli backup, a provjera se preskače
+            String backupJob = status.run(svc, job.user(), "verify");
+            s.ok("nema lokalne snimke: snimka za provjeru, posao " + backupJob);
+            Job b = jobs.get(backupJob).orElse(null);
+            if (b != null && !b.await(BackupStatusService.RUN_TIMEOUT)) {
+                job.log("Snimka za provjeru nije završila na vrijeme (posao " + backupJob + ")");
+            } else if (b != null && !Job.OK.equals(b.status())) {
+                job.log("Snimka za provjeru nije uspjela (posao " + backupJob + ")");
+            }
             s = job.step("Zadnja lokalna snimka");
             ts = latestLocal(ex, svc);
         }

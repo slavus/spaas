@@ -376,9 +376,10 @@ class BackupResourceTest {
         assertFalse(edge.commands().stream().anyMatch(c -> c.contains(" up -d")), edge.commands().toString());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("rm -rf -- /services/.verify/bk-ver")),
                 edge.commands().toString());
-        // preskakanje (nema snimke) nije neuspjeh provjere
-        api().get("/api/backups").then().statusCode(200)
-                .body("find { it.service == 'bk-ver' }.attention.size()", equalTo(0));
+        // bez lokalne snimke provjera prvo pokrene snimku s povodom verify (lažni node je ne može napraviti);
+        // preskakanje nije neuspjeh provjere, a neuspjela snimka se vidi kao neuspjeli backup
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("SPAAS_REASON=verify")), edge.commands().toString());        api().get("/api/backups").then().statusCode(200)
+                .body("find { it.service == 'bk-ver' }.issues.kind", not(org.hamcrest.Matchers.hasItem("verify-failed")));
     }
 
     @Test
