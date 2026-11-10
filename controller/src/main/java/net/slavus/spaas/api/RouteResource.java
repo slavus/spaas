@@ -64,7 +64,7 @@ public class RouteResource {
 
     /** {@code handshakeAge}: sekunde od zadnjeg handshakea s edgeom, null kad ga nema; {@code usedBy}: rute. */
     public record PeerView(String name, String publicKey, String ip, List<String> subnets, String endpoint,
-            Integer keepalive, Long handshakeAge, List<String> usedBy) {}
+            Integer keepalive, Long handshakeAge, List<String> usedBy, boolean allowPublic) {}
 
     /** {@code handshakeError}: edge se nije mogao pročitati (starosti handshakea tada nema). */
     public record Overview(String head, String baseDomain, String edgeNode, List<RouteView> routes,
@@ -173,7 +173,8 @@ public class RouteResource {
         List<String> usedBy = state.routes().values().stream()
                 .filter(r -> r.via() == ExternalRoute.Via.WG && p.name().equals(r.peer()))
                 .map(ExternalRoute::name).sorted().toList();
-        return new PeerView(p.name(), p.publicKey(), p.ip(), p.subnets(), p.endpoint(), p.keepalive(), age, usedBy);
+        return new PeerView(p.name(), p.publicKey(), p.ip(), p.subnets(), p.endpoint(), p.keepalive(), age, usedBy,
+                p.publicAllowed());
     }
 
     private static String author(ContainerRequestContext ctx) {

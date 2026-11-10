@@ -8,6 +8,7 @@
 		download,
 		handshakeLabel,
 		headersText,
+		keepaliveValue,
 		keyGenSupported,
 		parseHeaders,
 		parseSubnets,
@@ -56,7 +57,9 @@
 		existingKey: string;
 		subnets: string;
 		endpoint: string;
-		keepalive: string;
+		/** input type=number daje broj; prazno polje je prazan tekst */
+		keepalive: string | number | null;
+		allowPublic: boolean;
 	}
 
 	let routeForm = $state<RouteForm | null>(null);
@@ -128,7 +131,8 @@
 			existingKey: '',
 			subnets: '',
 			endpoint: '',
-			keepalive: '25'
+			keepalive: 25,
+			allowPublic: false
 		};
 	}
 
@@ -142,7 +146,8 @@
 			existingKey: p.publicKey,
 			subnets: p.subnets.join('\n'),
 			endpoint: p.endpoint ?? '',
-			keepalive: p.keepalive === null ? '' : String(p.keepalive)
+			keepalive: p.keepalive,
+			allowPublic: p.allowPublic ?? false
 		};
 	}
 
@@ -188,12 +193,13 @@
 		const f = peerForm;
 		if (!f) return;
 		start();
-		const input = {
-			subnets: parseSubnets(f.subnets),
-			endpoint: f.endpoint.trim() || null,
-			keepalive: f.keepalive.trim() === '' ? null : Number(f.keepalive)
-		};
 		try {
+			const input = {
+				subnets: parseSubnets(f.subnets),
+				endpoint: f.endpoint.trim() || null,
+				keepalive: keepaliveValue(f.keepalive),
+				allowPublic: f.allowPublic
+			};
 			if (f.key === 'keep') {
 				const r = await api.savePeer(f.name.trim(), {
 					publicKey: f.existingKey,
@@ -518,6 +524,17 @@
 					<div class="field">
 						<label for="p-subnets">{t('rute.podmreze')}<small>{t('rute.podmrezePomoc')}</small></label>
 						<textarea id="p-subnets" rows="2" bind:value={peerForm.subnets}></textarea>
+					</div>
+					<div class="field">
+						<span class="lbl"></span>
+						<div>
+							<label class="check"
+								><input type="checkbox" bind:checked={peerForm.allowPublic} />{t('rute.javnePodmreze')}</label
+							>
+							{#if peerForm.allowPublic}
+								<div class="note bad warn" role="alert">{t('rute.javnePodmrezeUpozorenje')}</div>
+							{/if}
+						</div>
 					</div>
 					<div class="field">
 						<label for="p-endpoint">{t('rute.endpoint')}<small>{t('rute.endpointPomoc')}</small></label>

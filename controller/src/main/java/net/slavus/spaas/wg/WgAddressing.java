@@ -49,6 +49,11 @@ public final class WgAddressing {
             return (ip & mask()) == network;
         }
 
+        /** Je li cijela mreža {@code o} unutar ove. */
+        public boolean contains(Cidr o) {
+            return o.prefix >= prefix && contains(o.network);
+        }
+
         /** Dijele li dvije mreže ijednu adresu. */
         public boolean overlaps(Cidr o) {
             int m = mask(Math.min(prefix, o.prefix));

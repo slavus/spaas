@@ -56,6 +56,17 @@ class NodeAttentionTest {
     }
 
     @Test
+    void edgeProblemsAreEdgeAttention() {
+        net.slavus.spaas.wg.EdgeProblems problems = new net.slavus.spaas.wg.EdgeProblems();
+        attention.setEdgeProblems(problems);
+        problems.set("wg-route:192.168.5.0/24", "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu");
+        var all = attention.all();
+        assertTrue(all.get("edge").contains(new NodeAttention.Issue("wg-route", "warn",
+                "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu")), all.get("edge").toString());
+        assertTrue(all.get("n1").stream().noneMatch(i -> i.kind().equals("wg-route")));
+    }
+
+    @Test
     void profileDriftIsAttention() {
         f.node("n1").seed(ProfileDriftService.SHA_FILE, (NodesFixture.sha256(f.repo("bootstrap/n1.sh")) + "\n")
                 .getBytes(StandardCharsets.UTF_8));

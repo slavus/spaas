@@ -59,7 +59,7 @@ public class NodeAttention implements NodeRemoved {
      * Javni WG ključevi nodeova (bez edgea) i razlozi zastarjelih skripti ({@link StaleScript}) iz jedne snimke repoa.
      */
     private record Peers(List<String> nodes, Map<String, String> keys, Map<String, String> staleScripts,
-            List<String> noPeerKey) {}
+            List<String> noPeerKey, String edge) {}
 
     private final GitStore git;
     private final ProfileDriftService drift;
@@ -67,6 +67,13 @@ public class NodeAttention implements NodeRemoved {
     private final Iterable<OsUpdateHints> hints;
     Supplier<Instant> now = Instant::now;
     private Handshakes cache;
+    private volatile net.slavus.spaas.wg.EdgeProblems edgeProblems = new net.slavus.spaas.wg.EdgeProblems();
+
+    /** Problemi edgea (vanjski peerovi, rute, sinkronizacija WireGuarda) kao pažnja edge noda. */
+    @Inject
+    void setEdgeProblems(net.slavus.spaas.wg.EdgeProblems edgeProblems) {
+        this.edgeProblems = edgeProblems;
+    }
 
     @Inject
     public NodeAttention(GitStore git, ProfileDriftService drift, WireguardService wireguard,
@@ -132,6 +139,11 @@ public class NodeAttention implements NodeRemoved {
                     + "WireGuard pripreme noda"));
         }
         out.addAll(drift.attention(node));
+        if (node.equals(peers.edge())) {
+            // npr. wg-route:<cidr> → vrsta wg-route
+            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(
+                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key, "warn", msg)));
+        }
         handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {
@@ -168,7 +180,7 @@ public class NodeAttention implements NodeRemoved {
                 // sinkronizacija edgea takav node preskače (bez ključa peer bi pokvario wg0.conf)
                 if (pub.isEmpty() && edgeWg && state.nodes().get(n).wgIp() != null) noPeerKey.add(n);
             }
-            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale, List.copyOf(noPeerKey));
+            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale, List.copyOf(noPeerKey), edge);
         });
     }
 

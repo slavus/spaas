@@ -170,6 +170,52 @@ class RepoWatcherTest {
         assertNull(w.lastError());
     }
 
+    /** syncEdge koji samo broji pozive i pamti je li RepoLock bio držan. */
+    static final class CountingWireguard extends net.slavus.spaas.wg.WireguardService {
+        int calls;
+        boolean underRepoLock;
+        RuntimeException fail;
+
+        CountingWireguard() {
+            super(null, null, null);
+        }
+
+        @Override
+        public void syncEdge() {
+            calls++;
+            underRepoLock |= net.slavus.spaas.change.RepoLock.heldByCurrentThread();
+            if (fail != null) throw fail;
+        }
+    }
+
+    @Test
+    void externalPeerPushSyncsEdgeAfterRepoLock() throws Exception {
+        RepoWatcher w = watcher();
+        CountingWireguard wg = new CountingWireguard();
+        w.setWireguard(wg);
+        w.sync();
+        // nakon starta jednom (peer je mogao doći dok kontroler nije radio)
+        assertEquals(1, wg.calls);
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+        w.sync();
+        assertEquals(1, wg.calls, "promjena servisa ne dira WireGuard");
+
+        remoteCommit(Map.of("wireguard/external/nas.yml", utf8("name: nas\n")));
+        wg.fail = new IllegalStateException("edge nedostupan");
+        w.sync();
+        assertEquals(2, wg.calls);
+        assertFalse(wg.underRepoLock, "syncEdge se zove nakon otpuštanja RepoLocka");
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("edge nedostupan"), w.lastError());
+        // neuspjeh se ponavlja u sljedećem krugu
+        wg.fail = null;
+        w.sync();
+        assertEquals(3, wg.calls);
+        assertNull(w.lastError());
+        w.sync();
+        assertEquals(3, wg.calls);
+    }
+
     @Test
     void busyServiceIsDeferredUntilReleased() throws Exception {
         net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();

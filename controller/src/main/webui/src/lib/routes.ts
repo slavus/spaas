@@ -57,7 +57,7 @@ export function deviceConfig(c: DeviceConfig): string {
 		`Address = ${c.ip}/32\n\n` +
 		'[Peer]\n' +
 		`PublicKey = ${c.edgePublicKey}\n` +
-		`Endpoint = ${c.edgeEndpoint}:${WG_PORT}\n` +
+		`Endpoint = ${c.edgeEndpoint.includes(':') ? `[${c.edgeEndpoint}]` : c.edgeEndpoint}:${WG_PORT}\n` +
 		`AllowedIPs = ${c.edgeIp}/32\n`;
 	if (c.keepalive) out += `PersistentKeepalive = ${c.keepalive}\n`;
 	return out;
@@ -67,6 +67,15 @@ export interface PeerInput {
 	subnets: string[];
 	endpoint: string | null;
 	keepalive: number | null;
+	/** javne podmreže iza peera (inače samo privatne) */
+	allowPublic: boolean;
+}
+
+/** Keepalive iz polja (input type=number daje broj, prazno polje prazan tekst ili null). */
+export function keepaliveValue(v: string | number | null | undefined): number | null {
+	if (v === null || v === undefined) return null;
+	const s = String(v).trim();
+	return s === '' ? null : Number(s);
 }
 
 export interface CreatedPeer {
@@ -93,6 +102,7 @@ export async function createPeer(
 		subnets: input.subnets,
 		endpoint: input.endpoint,
 		keepalive: input.keepalive,
+		allowPublic: input.allowPublic,
 		expectedHead
 	});
 	const config = deviceConfig({

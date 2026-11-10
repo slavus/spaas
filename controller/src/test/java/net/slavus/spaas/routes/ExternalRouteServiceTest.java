@@ -108,7 +108,15 @@ class ExternalRouteServiceTest {
                 .when(c -> c.equals("ip -4 route show"), () -> new ExecResult(0,
                         "default via 203.0.113.254 dev eth0\n203.0.113.0/24 dev eth0 proto kernel scope link\n"
                                 + "10.10.0.0/24 dev wg0 proto kernel scope link src 10.10.0.1\n"
-                                + "192.168.5.0/24 dev wg0 scope link\n", ""));
+                                + "192.168.5.0/24 dev wg0 scope link\n"
+                                + "192.168.80.0/24 via 192.168.81.1 dev eth0\n"
+                                + "10.0.0.0/8 dev eth3 scope link\n", ""))
+                .when(c -> c.equals("ip -4 -o addr show"), () -> new ExecResult(0,
+                        "1: lo    inet 127.0.0.1/8 scope host lo\n"
+                                + "2: eth0    inet 203.0.113.1/24 brd 203.0.113.255 scope global eth0\n"
+                                + "3: eth1    inet 192.168.60.2/24 brd 192.168.60.255 scope global eth1\n", ""))
+                .seed("/etc/resolv.conf", "# resolv\nnameserver 192.168.50.53\noptions edns0\n"
+                        .getBytes(StandardCharsets.UTF_8));
         routes = service();
     }
 
@@ -409,10 +417,12 @@ class ExternalRouteServiceTest {
                 "203.0.113.128/25", "0.0.0.0/0", "192.168.7.1/24", "nije-cidr")) {
             ValidationException e = assertThrows(ValidationException.class, () -> routes.savePeer("nas",
                     new ExternalRouteService.PeerRequest(NAS_PUB, List.of(bad), null, null, head), "ana"), bad);
-            assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP") || codes(e).contains("PEER_SUBNET_INVALID"),
-                    bad + " " + e.getMessage());
+            assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP") || codes(e).contains("PEER_SUBNET_INVALID")
+                    || codes(e).contains("PEER_SUBNET_PUBLIC"), bad + " " + e.getMessage());
         }
         assertEquals(head, store.head());
+        // docker mreže edgea čitaju se jednom (keš), ne pri svakom spremanju
+        assertEquals(1, edge.commands().stream().filter(c -> c.contains("docker network inspect")).count());
         nasPeer(List.of("192.168.7.0/24"));
         ValidationException other = assertThrows(ValidationException.class, () -> routes.savePeer("cam",
                 new ExternalRouteService.PeerRequest(CAM_PUB, List.of("192.168.7.128/25"), null, null,
@@ -423,8 +433,50 @@ class ExternalRouteServiceTest {
         ValidationException key = assertThrows(ValidationException.class, () -> routes.savePeer("cam",
                 new ExternalRouteService.PeerRequest(NAS_PUB, List.of(), null, null, store.head()), "ana"));
         assertTrue(codes(key).contains("PEER_KEY_DUPLICATE"), key.getMessage());
-        // docker mreže edgea čitaju se jednom (keš), ne pri svakom spremanju
-        assertEquals(1, edge.commands().stream().filter(c -> c.contains("docker network inspect")).count());
+    }
+
+    private ValidationException peerRejected(String subnet, boolean allowPublic) {
+        return assertThrows(ValidationException.class, () -> routes.savePeer("nas",
+                new ExternalRouteService.PeerRequest(NAS_PUB, List.of(subnet), null, null, store.head(),
+                        allowPublic), "ana"), subnet);
+    }
+
+    @Test
+    void peerSubnetMustBePrivateAndNotContainInfrastructure() {
+        String head = store.head();
+        assertTrue(codes(peerRejected("8.8.8.0/24", false)).contains("PEER_SUBNET_PUBLIC"));
+        // privatna podmreža najviše /16, javna najviše /24
+        assertTrue(codes(peerRejected("10.0.0.0/12", false)).contains("PEER_SUBNET_INVALID"));
+        assertTrue(codes(peerRejected("198.51.0.0/16", true)).contains("PEER_SUBNET_INVALID"));
+        // nikad: loopback, link-local, multicast, rezervirano (ni uz allowPublic)
+        for (String never : List.of("127.0.0.0/24", "169.254.169.0/24", "224.0.0.0/24", "255.255.255.0/24")) {
+            assertTrue(codes(peerRejected(never, true)).contains("PEER_SUBNET_FORBIDDEN"), never);
+        }
+        // adresa edgea, druga adresa edgea, gateway edgea, DNS resolver edgea
+        for (String infra : List.of("203.0.113.0/24", "192.168.60.0/24", "192.168.81.0/24", "192.168.50.0/24")) {
+            ValidationException e = peerRejected(infra, true);
+            assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP"), infra + " " + e.getMessage());
+        }
+        assertEquals(head, store.head());
+        // endpoint drugog peera
+        routes.savePeer("cam", new ExternalRouteService.PeerRequest(CAM_PUB, List.of(), "192.168.70.9:51820", null,
+                store.head()), "ana");
+        ValidationException ep = peerRejected("192.168.70.0/24", false);
+        assertTrue(codes(ep).contains("PEER_SUBNET_OVERLAP") && ep.getMessage().contains("cam"), ep.getMessage());
+        // javna podmreža izričito dopuštena
+        var ok = routes.savePeer("nas", new ExternalRouteService.PeerRequest(NAS_PUB, List.of("198.51.100.0/24"),
+                null, null, store.head(), true), "ana");
+        assertTrue(ok.peer().allowPublic());
+        assertTrue(repo(RepoPaths.wgExternal("nas")).contains("allowPublic: true"));
+    }
+
+    @Test
+    void edgeRouteOverlappingWgSubnetButNotOnWg0StillCounts() {
+        // 10.0.0.0/8 na eth3 sadrži i wgSubnet; izuzimaju se samo rute na wg0 unutar wgSubnet
+        ValidationException e = peerRejected("10.20.0.0/16", false);
+        assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP") && e.getMessage().contains("10.0.0.0/8"), e.getMessage());
+        // ruta na wg0 koja nije vlastita (bez proto spaasa) također
+        assertTrue(codes(peerRejected("192.168.5.0/24", false)).contains("PEER_SUBNET_OVERLAP"));
     }
 
     @Test

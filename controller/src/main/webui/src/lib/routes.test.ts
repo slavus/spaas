@@ -101,7 +101,11 @@ describe('vanjski peer', () => {
 				return json(peerSaved(sentKey));
 			}
 		});
-		const r = await createPeer('nas', { subnets: ['192.168.7.0/24'], endpoint: null, keepalive: 25 }, 'h1');
+		const r = await createPeer(
+			'nas',
+			{ subnets: ['192.168.7.0/24'], endpoint: null, keepalive: 25, allowPublic: false },
+			'h1'
+		);
 		expect(r.privateKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
 		expect(sentKey).toMatch(/^[A-Za-z0-9+/]{43}=$/);
 		expect(sentKey).not.toBe(r.privateKey);
@@ -111,6 +115,7 @@ describe('vanjski peer', () => {
 			subnets: ['192.168.7.0/24'],
 			endpoint: null,
 			keepalive: 25,
+			allowPublic: false,
 			expectedHead: 'h1'
 		});
 		for (const c of calls) {
@@ -146,7 +151,7 @@ describe('vanjski peer', () => {
 	it('zalijepljen javni ključ: konfiguracija bez privatnog ključa (upisuje ga korisnik)', async () => {
 		const own = 'O'.repeat(43) + '=';
 		const calls = stub((method) => (method === 'PUT' ? json(peerSaved(own)) : undefined));
-		const r = await createPeer('nas', { subnets: [], endpoint: null, keepalive: null }, 'h1', own);
+		const r = await createPeer('nas', { subnets: [], endpoint: null, keepalive: null, allowPublic: false }, 'h1', own);
 		expect(JSON.parse(calls[0].body).publicKey).toBe(own);
 		expect(r.privateKey).toBeNull();
 		expect(r.config).toContain('PrivateKey = <');
@@ -236,6 +241,43 @@ describe('stranica Rute', () => {
 		for (const c of calls) expect(c.body).not.toContain(priv);
 		expect(screen.getByRole('button', { name: t('rute.preuzmi') })).toBeInTheDocument();
 		expect(screen.getByText(t('rute.jednom'))).toBeInTheDocument();
+	});
+
+	it('izmjena peera: keepalive kao broj, postojeći ključ, bez konfiguracije', async () => {
+		const calls = stub((method, url) => {
+			if (method === 'GET' && url === '/api/routes') return json(overview);
+			if (method === 'PUT' && url === '/api/wg/external/kamera')
+				return json({ ...peerSaved('K'.repeat(43) + '='), peer: { ...peerSaved('').peer, name: 'kamera' } });
+		});
+		render(Page);
+		await screen.findByText('vps.test.local');
+		const row = screen.getByText('kamera').closest('tr')!;
+		await fireEvent.click(within(row).getByRole('button', { name: t('rute.uredi') }));
+		const ka = screen.getByLabelText(t('rute.keepalive'));
+		await fireEvent.input(ka, { target: { value: '30' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiPeer') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect(JSON.parse(calls.find((c) => c.method === 'PUT')!.body)).toEqual({
+			publicKey: 'K'.repeat(43) + '=',
+			subnets: [],
+			endpoint: null,
+			keepalive: 30,
+			allowPublic: false,
+			expectedHead: 'h1'
+		});
+		expect(screen.queryByTestId('wg-config')).toBeNull();
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('IPv6 adresa edgea u Endpointu ide u uglate zagrade', () => {
+		const c = deviceConfig({
+			privateKey: 'P'.repeat(43) + '=',
+			ip: '10.10.0.7',
+			edgePublicKey: EDGE_PUB,
+			edgeEndpoint: '2001:db8::1',
+			edgeIp: '10.10.0.1'
+		});
+		expect(c).toContain('Endpoint = [2001:db8::1]:51820\n');
 	});
 
 	it('preskakanje provjere TLS-a samo za https, uz upozorenje', async () => {

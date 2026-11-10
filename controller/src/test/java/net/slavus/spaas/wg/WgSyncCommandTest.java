@@ -1,6 +1,7 @@
 package net.slavus.spaas.wg;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -84,6 +85,31 @@ class WgSyncCommandTest {
         String after = r[1];
         assertTrue(after.startsWith(pub + "\n" + WgConfig.PORT + "\n"), after);
         assertTrue(after.contains(peerA) && after.contains(peerB), after);
+    }
+
+    @Test
+    void edgeTableOffAndRoutePostUpAreStrippedForSyncconf() throws Exception {
+        String pub = keyPair("wg0.key");
+        String peerA = keyPair("a.key");
+        String ext = keyPair("x.key");
+        String conf = WgConfig.edge("10.10.0.1", SUBNET, List.of(new WgConfig.Peer("node-a", peerA, "10.10.0.2")),
+                List.of(new ExternalPeer("nas", ext, "10.10.0.50", List.of("10.10.0.50/32", "192.168.5.0/24"), null,
+                        25, null)),
+                List.of("192.168.5.0/24"));
+        assertTrue(conf.contains("Table = off\n"), conf);
+        assertTrue(conf.contains("PostUp = ip -4 route replace 192.168.5.0/24 dev %i proto "
+                + WireguardService.ROUTE_PROTO + " || true\n"), conf);
+        writeConf(conf);
+
+        // wg-quick strip izbacuje Table i sve PostUp linije, pa ih syncconf ne vidi
+        String stripped = exec(wgQuick + " strip " + dir.resolve("wg0.conf"));
+        assertFalse(stripped.contains("Table") || stripped.contains("PostUp") || stripped.contains("route"), stripped);
+        String after = syncOnLiveInterface()[1];
+        assertTrue(after.startsWith(pub + "\n" + WgConfig.PORT + "\n"), after);
+        assertTrue(after.contains(peerA) && after.contains(ext), after);
+        String allowed = exec("ip link add wg0 type wireguard; wg setconf wg0 <(" + wgQuick + " strip "
+                + dir.resolve("wg0.conf") + "); wg show wg0 allowed-ips");
+        assertTrue(allowed.contains("10.10.0.50/32 192.168.5.0/24"), allowed);
     }
 
     @Test

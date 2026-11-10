@@ -15,6 +15,8 @@ import java.util.regex.Pattern;
 public final class WgConfig {
 
     public static final int PORT = 51820;
+    /** Oznaka ({@code ip route ... proto}) ruta koje spaas drži na wg0 edgea za podmreže iza vanjskih peerova. */
+    public static final String ROUTE_PROTO = "177";
     private static final Pattern PUBLIC_KEY = Pattern.compile("^[A-Za-z0-9+/]{43}=$");
     private static final Pattern HOST = Pattern.compile(
             "^(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+)$");
@@ -33,14 +35,37 @@ public final class WgConfig {
      * svoja adresa i podmreže iza njega, po želji {@code Endpoint} i {@code PersistentKeepalive}.
      */
     public static String edge(String edgeIp, String subnet, List<Peer> peers, List<ExternalPeer> external) {
+        return edge(edgeIp, subnet, peers, external, List.of());
+    }
+
+    /**
+     * {@code routed}: podmreže iza vanjskih peerova koje dobivaju rutu na wg0 (one koje runtime nije preskočio). Edge
+     * ima {@code Table = off}, pa wg-quick pri podizanju ne dodaje rute sam (ni ne pada na „File exists“), nego ih
+     * dodaju {@code PostUp} linije s istom oznakom {@code proto} kao runtime ({@code WireguardService}); boot i runtime
+     * tako imaju iste rute. {@code wg-quick strip} izbacuje {@code Table} i {@code PostUp}, pa ih {@code syncconf} ne
+     * vidi.
+     */
+    public static String edge(String edgeIp, String subnet, List<Peer> peers, List<ExternalPeer> external,
+            List<String> routed) {
         WgAddressing.Subnet s = WgAddressing.parseSubnet(subnet);
         requireEdgeIp(edgeIp, s);
+        Set<String> allowedRoutes = new HashSet<>();
+        external.forEach(p -> allowedRoutes.addAll(p.subnets()));
         StringBuilder sb = new StringBuilder();
         sb.append("# Generirao spaas. Ne uređivati ručno.\n");
         sb.append("[Interface]\n");
         sb.append("Address = ").append(edgeIp).append('/').append(s.prefix()).append('\n');
         sb.append("ListenPort = ").append(PORT).append('\n');
+        sb.append("Table = off\n");
         sb.append(POST_UP).append('\n');
+        for (String r : routed) {
+            if (!allowedRoutes.contains(r)) {
+                throw new IllegalArgumentException("Ruta " + r + " nije podmreža vanjskog peera");
+            }
+            WgAddressing.parseCidr(r, ExternalPeer.MIN_SUBNET_PREFIX);
+            sb.append("PostUp = ip -4 route replace ").append(r).append(" dev %i proto ").append(ROUTE_PROTO)
+                    .append(" || true\n");
+        }
         Set<String> names = new HashSet<>();
         Set<Integer> ips = new HashSet<>();
         Set<String> keys = new HashSet<>();

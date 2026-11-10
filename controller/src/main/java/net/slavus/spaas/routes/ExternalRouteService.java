@@ -78,9 +78,9 @@ public class ExternalRouteService {
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(20);
     /** Koliko dugo vrijede Docker mreže i rute edgea pročitane za provjeru podmreža. */
     static final Duration EDGE_NETWORKS_TTL = Duration.ofMinutes(10);
-    static final String DOCKER_NETWORKS =
-            "docker network ls -q | xargs -r docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'";
+    static final String DOCKER_NETWORKS = WireguardService.DOCKER_NETWORKS;
     static final String EDGE_ROUTES = "ip -4 route show";
+    static final String EDGE_ADDRESSES = "ip -4 -o addr show";
     static final int MIN_PASSWORD = 8;
     /** bcrypt uzima samo prva 72 bajta lozinke. */
     static final int MAX_PASSWORD_BYTES = 72;
@@ -101,9 +101,17 @@ public class ExternalRouteService {
     /** Odgovor dosega: samo HTTP kod ili vrsta greške ({@code dns}, {@code connect}, {@code timeout}, {@code tls}…). */
     public record Probe(Integer httpCode, String error) {}
 
-    /** {@code subnets}: podmreže iza peera (bez njegove adrese). */
+    /**
+     * {@code subnets}: podmreže iza peera (bez njegove adrese); javne samo uz {@code allowPublic}
+     * ({@link ExternalPeer#subnetProblem}).
+     */
     public record PeerRequest(String publicKey, List<String> subnets, String endpoint, Integer keepalive,
-            String expectedHead) {}
+            String expectedHead, boolean allowPublic) {
+        public PeerRequest(String publicKey, List<String> subnets, String endpoint, Integer keepalive,
+                String expectedHead) {
+            this(publicKey, subnets, endpoint, keepalive, expectedHead, false);
+        }
+    }
 
     /** Što preglednik treba za {@code wg0.conf} uređaja: edge je jedini peer. */
     public record PeerSaved(ExternalPeer peer, String edgePublicKey, String edgeEndpoint, String edgeIp,
@@ -111,7 +119,12 @@ public class ExternalRouteService {
 
     private record EdgeRoute(WgAddressing.Cidr cidr, String dev) {}
 
-    private record EdgeNetworks(Instant at, List<String> docker, List<EdgeRoute> routes) {}
+    /**
+     * Mreža edgea za provjeru podmreža i upstreamova: Docker mreže, rute, vlastite adrese, gatewayi (via) i DNS
+     * resolveri iz {@code /etc/resolv.conf}.
+     */
+    private record EdgeNetworks(Instant at, List<String> docker, List<EdgeRoute> routes, List<String> addresses,
+            List<String> gateways, List<String> resolvers) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -565,11 +578,19 @@ public class ExternalRouteService {
         }
         List<WgAddressing.Cidr> parsed = new ArrayList<>();
         for (String s : subnets) {
+            WgAddressing.Cidr c;
             try {
-                parsed.add(WgAddressing.parseCidr(s, ExternalPeer.MIN_SUBNET_PREFIX));
+                c = WgAddressing.parseCidr(s, ExternalPeer.MIN_SUBNET_PREFIX);
             } catch (IllegalArgumentException e) {
                 early.add(new Violation("PEER_SUBNET_INVALID", null, "Podmreža " + s + ": " + e.getMessage()
-                        + " (npr. 192.168.5.0/24, prefiks " + ExternalPeer.MIN_SUBNET_PREFIX + "–32)"));
+                        + " (npr. 192.168.5.0/24)"));
+                continue;
+            }
+            ExternalPeer.SubnetProblem p = ExternalPeer.subnetProblem(c, req.allowPublic());
+            if (p != null) {
+                early.add(new Violation(p.code(), null, p.message()));
+            } else {
+                parsed.add(c);
             }
         }
         if (endpoint != null && !ExternalPeer.isValidEndpoint(endpoint)) {
@@ -579,8 +600,22 @@ public class ExternalRouteService {
             early.add(new Violation("PEER_KEEPALIVE_INVALID", null, "Keepalive mora biti 0–65535 s"));
         }
         if (!early.isEmpty()) throw new ValidationException(early);
-        String edgeName = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
+        record Pre(String edge, Set<String> hosts) {}
+        Pre pre = RepoLock.run(() -> {
+            ClusterState s = ClusterState.load(git);
+            Set<String> hosts = new LinkedHashSet<>();
+            s.nodes().values().forEach(n -> {
+                if (n.address() != null) hosts.add(n.address());
+            });
+            s.externalPeers().values().forEach(o -> {
+                if (!o.name().equals(name) && o.endpoint() != null) hosts.add(ExternalPeer.endpointHost(o.endpoint()));
+            });
+            return new Pre(s.cluster().edgeNode(), hosts);
+        });
+        String edgeName = pre.edge();
         EdgeNetworks edgeNets = parsed.isEmpty() ? null : networks(edgeName);
+        // adrese nodeova i endpointa drugih peerova (imena se razrješavaju izvan RepoLocka)
+        Map<String, List<String>> resolved = parsed.isEmpty() ? Map.of() : resolveAll(pre.hosts());
 
         record Committed(ExternalPeer peer, String edgePub, String edgeAddress, String edgeIp, String commit) {}
         return nodeOps.hold(edgeName, "vanjski WireGuard peer " + name, () -> {
@@ -625,18 +660,33 @@ public class ExternalRouteService {
                         if (overlaps(d, p)) v.add(overlap(p, "Docker mrežom edgea " + d));
                     }
                     for (EdgeRoute r : edgeNets.routes()) {
-                        boolean own = "wg0".equals(r.dev()) && existing != null
-                                && existing.subnets().contains(r.cidr().toString());
-                        if (!own && !r.cidr().overlaps(wg) && r.cidr().overlaps(p)) {
+                        // izuzete su samo rute na wg0: one unutar wgSubnet i vlastite rute ovog peera
+                        boolean own = "wg0".equals(r.dev()) && (wg.contains(r.cidr())
+                                || existing != null && existing.subnets().contains(r.cidr().toString()));
+                        if (!own && r.cidr().overlaps(p)) {
                             v.add(overlap(p, "rutom edgea " + r.cidr() + (r.dev() == null ? "" : " (" + r.dev() + ")")));
                         }
+                    }
+                    infraHit(p, "adresu edgea", edgeNets.addresses()).ifPresent(v::add);
+                    infraHit(p, "gateway edgea", edgeNets.gateways()).ifPresent(v::add);
+                    infraHit(p, "DNS resolver edgea", edgeNets.resolvers()).ifPresent(v::add);
+                    for (NodeConfig n : state.nodes().values()) {
+                        infraHit(p, "adresu noda " + n.name(), resolved.getOrDefault(n.address(), List.of()))
+                                .ifPresent(v::add);
+                    }
+                    for (ExternalPeer o : state.externalPeers().values()) {
+                        if (o.name().equals(name) || o.endpoint() == null) continue;
+                        infraHit(p, "endpoint vanjskog peera " + o.name(),
+                                resolved.getOrDefault(ExternalPeer.endpointHost(o.endpoint()), List.of()))
+                                .ifPresent(v::add);
                     }
                 }
                 String ip = existing != null && existing.ip() != null && !usedIps.contains(existing.ip())
                         ? existing.ip() : WgAddressing.allocate(wgSubnet, usedIps);
                 List<String> allowed = new ArrayList<>(List.of(ip + "/32"));
                 parsed.forEach(p -> allowed.add(p.toString()));
-                ExternalPeer peer = new ExternalPeer(name, publicKey, ip, allowed, endpoint, req.keepalive());
+                ExternalPeer peer = new ExternalPeer(name, publicKey, ip, allowed, endpoint, req.keepalive(),
+                        req.allowPublic() ? Boolean.TRUE : null);
                 v.addAll(routesLosingPeer(state, peer));
                 if (v.isEmpty()) {
                     String problem = peer.problem(wgSubnet);
@@ -700,6 +750,35 @@ public class ExternalRouteService {
         return v;
     }
 
+    /** Kršenje kad podmreža sadrži neku od adresa ({@code what} opisuje čije su). */
+    private static Optional<Violation> infraHit(WgAddressing.Cidr subnet, String what, List<String> addresses) {
+        for (String a : addresses) {
+            if (WgAddressing.isIpv4(a) && subnet.contains(WgAddressing.address(a))) {
+                return Optional.of(overlap(subnet, what + " " + a + " (promet prema njoj otišao bi peeru)"));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** IPv4 adrese hostova: literal ostaje, ime se razrješava na kontroleru; nerazrješivo ime nema adresa. */
+    static Map<String, List<String>> resolveAll(Set<String> hosts) {
+        Map<String, List<String>> out = new HashMap<>();
+        for (String h : hosts) {
+            if (WgAddressing.isIpv4(h)) {
+                out.put(h, List.of(h));
+                continue;
+            }
+            try {
+                out.put(h, java.util.Arrays.stream(java.net.InetAddress.getAllByName(h))
+                        .filter(a -> a instanceof java.net.Inet4Address).map(java.net.InetAddress::getHostAddress)
+                        .toList());
+            } catch (java.net.UnknownHostException | SecurityException e) {
+                LOG.debugf("%s se ne razrješava: %s", h, e.getMessage());
+            }
+        }
+        return out;
+    }
+
     private static Violation overlap(WgAddressing.Cidr subnet, String with) {
         return new Violation("PEER_SUBNET_OVERLAP", null, "Podmreža " + subnet + " preklapa se s " + with);
     }
@@ -733,13 +812,30 @@ public class ExternalRouteService {
         }
         ExecResult docker;
         ExecResult routes;
+        ExecResult addrs;
+        Optional<byte[]> resolv;
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             docker = ex.exec(DOCKER_NETWORKS, TIMEOUT);
             routes = ex.exec(EDGE_ROUTES, TIMEOUT);
+            addrs = ex.exec(EDGE_ADDRESSES, TIMEOUT);
+            resolv = ex.read("/etc/resolv.conf");
         }
-        if (!docker.ok() || !routes.ok()) {
-            throw new IllegalStateException("Docker mreže i rute edgea nisu pročitane: "
-                    + (docker.ok() ? routes.stderr() : docker.stderr()).strip());
+        if (!docker.ok() || !routes.ok() || !addrs.ok()) {
+            throw new IllegalStateException("Docker mreže, rute i adrese edgea nisu pročitane: "
+                    + (!docker.ok() ? docker.stderr() : !routes.ok() ? routes.stderr() : addrs.stderr()).strip());
+        }
+        List<String> addresses = new ArrayList<>();
+        java.util.regex.Matcher am = java.util.regex.Pattern.compile("\\binet (\\d{1,3}(?:\\.\\d{1,3}){3})/")
+                .matcher(addrs.stdout());
+        while (am.find()) addresses.add(am.group(1));
+        List<String> gateways = new ArrayList<>();
+        java.util.regex.Matcher gm = java.util.regex.Pattern.compile("\\bvia (\\d{1,3}(?:\\.\\d{1,3}){3})\\b")
+                .matcher(routes.stdout());
+        while (gm.find()) gateways.add(gm.group(1));
+        List<String> resolvers = new ArrayList<>();
+        for (String line : resolv.map(b -> new String(b, StandardCharsets.UTF_8)).orElse("").split("\n")) {
+            String[] t = line.strip().split("\\s+");
+            if (t.length >= 2 && t[0].equals("nameserver") && WgAddressing.isIpv4(t[1])) resolvers.add(t[1]);
         }
         List<String> nets = new ArrayList<>();
         for (String t : docker.stdout().split("\\s+")) {
@@ -760,7 +856,8 @@ public class ExternalRouteService {
                 // npr. "unreachable", "blackhole": bez odredišta za usporedbu
             }
         }
-        EdgeNetworks n = new EdgeNetworks(now.get(), List.copyOf(nets), List.copyOf(rs));
+        EdgeNetworks n = new EdgeNetworks(now.get(), List.copyOf(nets), List.copyOf(rs), List.copyOf(addresses),
+                List.copyOf(gateways), List.copyOf(resolvers));
         synchronized (edgeNetworks) {
             edgeNetworks.put(edgeName, n);
         }

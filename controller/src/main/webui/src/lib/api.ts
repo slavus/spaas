@@ -306,6 +306,7 @@ export interface PeerView {
 	/** sekunde od zadnjeg handshakea s edgeom; null: nije ga bilo */
 	handshakeAge: number | null;
 	usedBy: string[];
+	allowPublic?: boolean;
 }
 
 export interface RoutesOverview {
@@ -337,6 +338,8 @@ export interface PeerRequest {
 	subnets: string[];
 	endpoint: string | null;
 	keepalive: number | null;
+	/** javne podmreže iza peera samo izričito */
+	allowPublic: boolean;
 	expectedHead: string | null;
 }
 
@@ -347,6 +350,7 @@ export interface ExternalPeer {
 	allowedIps: string[];
 	endpoint: string | null;
 	keepalive: number | null;
+	allowPublic?: boolean | null;
 }
 
 export interface PeerSaved {

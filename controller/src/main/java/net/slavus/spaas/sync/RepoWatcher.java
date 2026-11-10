@@ -38,6 +38,7 @@ import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.secrets.AgeCrypto;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -62,6 +63,13 @@ public class RepoWatcher {
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
     private volatile String lastError;
+    /** Null: bez WireGuarda (testovi koji ga ne trebaju). */
+    private volatile WireguardService wireguard;
+    /**
+     * {@code wireguard/external/} se promijenio s remotea (ili kontroler je upravo krenuo): edge treba
+     * {@code syncEdge} nakon otpuštanja RepoLocka. Ostaje postavljen dok sinkronizacija ne uspije.
+     */
+    private final AtomicBoolean wgDirty = new AtomicBoolean(true);
     /** Krug iz rasporeda ili {@link #syncNow()} upravo radi. */
     private final AtomicBoolean running = new AtomicBoolean();
     /** Traženo je još jedno usklađivanje (spaja se u jedan krug). */
@@ -131,6 +139,12 @@ public class RepoWatcher {
         this.crypto = crypto;
         this.identity = identity;
         this.enabled = enabled;
+    }
+
+    /** Vanjski WireGuard peerovi gurnuti u git stižu na edge kroz {@link WireguardService#syncEdge}. */
+    @Inject
+    public void setWireguard(WireguardService wireguard) {
+        this.wireguard = wireguard;
     }
 
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
@@ -252,6 +266,18 @@ public class RepoWatcher {
                 LOG.warn(lastError, e);
             }
         });
+        WireguardService wg = wireguard;
+        if (wg != null && wgDirty.getAndSet(false)) {
+            // izvan RepoLocka (redoslijed brava edgeLock pa RepoLock); greška ide u lastError i pažnju edgea
+            try {
+                wg.syncEdge();
+            } catch (RuntimeException e) {
+                wgDirty.set(true);
+                String err = "WireGuard vanjskih peerova nije sinkroniziran: " + e.getMessage();
+                LOG.warn(err, e);
+                lastError = lastError == null ? err : lastError + "; " + err;
+            }
+        }
         if (backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
             // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
@@ -271,7 +297,9 @@ public class RepoWatcher {
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
-            if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
+            if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
+                wgDirty.set(true);
+            } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
                     || p.startsWith(RepoPaths.routesDir() + "/")) {
                 caddyFile = true;
             } else if (p.startsWith(SERVICES)) {

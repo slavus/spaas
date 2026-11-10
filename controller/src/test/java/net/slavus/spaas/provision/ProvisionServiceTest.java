@@ -147,7 +147,7 @@ class ProvisionServiceTest {
                     "if systemctl", "bash -c 'wg syncconf", "docker compose -f", "docker inspect -f",
                     "[ \"$(hostname)\"", "crontab ", "docker network inspect edge",
                     // rute na wg0 za podmreže vanjskih peerova (syncEdge)
-                    "ip -4 route show dev wg0 proto ")) {
+                    "ip -4 route show table ")) {
                 ex.when(c -> c.startsWith(allowed), () -> ok(""));
             }
             // nova SSH sesija nakon reloada sshd-a
