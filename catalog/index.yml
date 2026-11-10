@@ -2,6 +2,8 @@
 # Predlošci u ovom direktoriju NISU ugrađeni u kontroler; ugrađeni su samo garage i openldap.
 # version: verzija formata indexa (kontroler podržava 1).
 # status: stable (provjeren na pravom nodeu) ili draft (najbolji pokušaj, treba ga isprobati).
+#   Predložak koji tajnu predaje kao argument naredbe (postInstall, npr. gitea --password) ostaje draft:
+#   argv je vidljiv u popisu procesa noda (CatalogDraftsTest.templateWithSecretOnPostInstallArgvIsNeverStable).
 # sha256: kontroler odbija unos čija se datoteka ne podudara; nakon izmjene predloška: sha256sum templates/<id>/*.yml
 name: spaas-catalog
 version: 1

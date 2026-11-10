@@ -292,7 +292,8 @@ public class BackupStatusService {
         }
         ResticMaintenance.attention(ds, svc).forEach(m -> out.add(new Issue("maintenance-failed", "error", m)));
         VerifyService.attention(ds, svc, s -> VerifyService.enabledInRepo(git, s))
-                .forEach(m -> out.add(new Issue("verify-failed", "error", m)));
+                .forEach(m -> out.add(m.startsWith(VerifyService.SKIPPED_ATTENTION)
+                        ? new Issue("verify-skipped", "warn", m) : new Issue("verify-failed", "error", m)));
         return out;
     }
 

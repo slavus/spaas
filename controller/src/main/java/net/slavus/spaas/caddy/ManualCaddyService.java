@@ -81,8 +81,9 @@ public class ManualCaddyService {
         }
     }
 
+    /** {@code sha256}: sažetak teksta bloka; spremanje i pretvaranje bloka ga šalju natrag ({@link BlockChangedException}). */
     public record BlockView(int index, String kind, List<String> addresses, String text, int startLine, int endLine,
-            Conversion conversion) {}
+            Conversion conversion, String sha256) {}
 
     /**
      * {@code text}: ručni dio, {@code blocks}: prazno uz {@code parseError}; {@code generatedPreview}: generirani dio
@@ -97,10 +98,10 @@ public class ManualCaddyService {
      * {@code to}: {@code route} (vanjska ruta {@code name}, uz {@code via}/{@code peer}/{@code allowPrivate} kao na
      * stranici Rute) ili {@code service} (servis {@code service} dobiva domenu bloka). {@code acceptDropped}: korisnik
      * je potvrdio da linije koje spaas ruta ne generira ({@link Conversion#dropped}) nestaju; bez toga se blok s takvim
-     * linijama ne pretvara.
+     * linijama ne pretvara. {@code expectedBlock}: {@link BlockView#sha256} bloka koji je korisnik pregledao.
      */
     public record ConvertRequest(String to, String name, String service, String via, String peer,
-            boolean allowPrivate, String expectedHead, boolean acceptDropped) {}
+            boolean allowPrivate, String expectedHead, boolean acceptDropped, String expectedBlock) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -148,7 +149,7 @@ public class ManualCaddyService {
             for (int i = 0; i < parsed.size(); i++) {
                 Block b = parsed.get(i);
                 blocks.add(new BlockView(i, b.kind().name(), b.addresses(), b.text(), b.startLine(), b.endLine(),
-                        analyze(b, s.state())));
+                        analyze(b, s.state()), blockSha256(b.text())));
             }
         } catch (IllegalArgumentException e) {
             parseError = e.getMessage();
@@ -176,11 +177,20 @@ public class ManualCaddyService {
                 null), AUDIT_MANUAL, "caddy: ručni dio Caddyfilea");
     }
 
-    /** Jedan blok ručnog dijela ({@code index} iz {@link #view}); ostatak ostaje bajt po bajt. */
-    public Saved saveBlock(int index, String text, String expectedHead, String author) {
+    /**
+     * Jedan blok ručnog dijela ({@code index} iz {@link #view}); ostatak ostaje bajt po bajt. {@code expectedBlock}:
+     * {@link BlockView#sha256} bloka koji je korisnik uređivao.
+     *
+     * @throws BlockChangedException blok na tom indeksu više nije taj (409 {@value BlockChangedException#CODE})
+     */
+    public Saved saveBlock(int index, String text, String expectedBlock, String expectedHead, String author) {
         if (text == null) throw new IllegalArgumentException("Nedostaje tekst bloka");
+        if (expectedBlock == null || expectedBlock.isBlank()) {
+            throw new IllegalArgumentException("Nedostaje sažetak bloka koji se uređuje (expectedBlock)");
+        }
         return save(expectedHead, author, (state, manual) -> {
             Block b = block(manual, index);
+            if (!blockSha256(b.text()).equals(expectedBlock)) throw new BlockChangedException(index);
             return new Edit(CaddyfileBlocks.replace(manual, b, matchEndings(normalize(text), b.text())), null, null);
         }, AUDIT_MANUAL, "caddy: ručni blok " + (index + 1));
     }
@@ -302,6 +312,16 @@ public class ManualCaddyService {
         return v;
     }
 
+    /** sha256 (hex) teksta bloka, kako ga vraća {@link #view}. */
+    public static String blockSha256(String text) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     // ---------------------------------------------------------------- pretvaranje
 
     /**
@@ -318,7 +338,11 @@ public class ManualCaddyService {
             if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
             ClusterState state = ClusterState.load(git);
             String manual = CaddyfileBlocks.manualPart(git.read(RepoPaths.caddyfile()).orElse(null));
-            return new Snap(state, block(manual, index));
+            Block b = block(manual, index);
+            if (req.expectedBlock() == null || !blockSha256(b.text()).equals(req.expectedBlock())) {
+                throw new BlockChangedException(index);
+            }
+            return new Snap(state, b);
         });
         Conversion c = analyze(s.block(), s.state());
         if (!c.ok()) {
@@ -332,7 +356,7 @@ public class ManualCaddyService {
         String text = s.block().text();
         UnaryOperator<String> remove = manual -> {
             Block b = block(manual, index);
-            if (!b.text().equals(text)) throw new ConflictException(git.head());
+            if (!b.text().equals(text)) throw new BlockChangedException(index);
             return CaddyfileBlocks.remove(manual, b);
         };
         List<String> notes = new ArrayList<>();

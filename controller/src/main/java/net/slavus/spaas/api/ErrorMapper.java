@@ -45,6 +45,13 @@ public class ErrorMapper {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", e.code(), "error", e.getMessage()));
     }
 
+    /** Ručni Caddy blok se promijenio otkad ga je korisnik otvorio: 409 {@code {code: BLOCK_CHANGED, error}}. */
+    @ServerExceptionMapper
+    public Response blockChanged(net.slavus.spaas.caddy.BlockChangedException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.caddy.BlockChangedException.CODE, "error", e.getMessage()));
+    }
+
     /** Provjera Caddy konfiguracije na edgeu nije izvršena (Caddy ne radi, edge): 503 {@code {code, error}}. */
     @ServerExceptionMapper
     public Response caddyUnavailable(CaddyValidateUnavailableException e) {

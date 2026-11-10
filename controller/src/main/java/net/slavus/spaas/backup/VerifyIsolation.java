@@ -62,24 +62,8 @@ final class VerifyIsolation {
                             + " originalom ili hostom");
                 }
             }
-            String nm = c.field(k, "network_mode");
-            if (nm != null && (nm.equals("host") || nm.startsWith("container:"))) {
-                out.add("network_mode: " + nm + where + " nije izoliran od originala");
-            }
-            for (String key : List.of("pid", "ipc", "uts", "userns_mode")) {
-                String v = c.field(k, key);
-                if (v != null && (v.equals("host") || v.startsWith("container:"))) {
-                    out.add(key + ": " + v + where + " nije izoliran od hosta ili originala");
-                }
-            }
-            if (c.field(k, "volumes_from") != null) {
-                out.add("volumes_from" + where + " bi kopiji dao tuđe volumene");
-            }
-            if (isTrue(c.field(k, "privileged"))) {
-                out.add("privileged: true" + where + " nije dopušten u kopiji za provjeru");
-            }
-            if (c.field(k, "devices") != null) {
-                out.add("devices" + where + " nisu dopušteni u kopiji za provjeru (uređaji hosta)");
+            for (String p : net.slavus.spaas.compose.HostAccess.problems(c, k)) {
+                out.add(p + where + " nije dopušteno u kopiji za provjeru: nije izolirana od hosta ili originala");
             }
             for (String f : c.envFiles(k)) {
                 if (!safeRelative(f)) {

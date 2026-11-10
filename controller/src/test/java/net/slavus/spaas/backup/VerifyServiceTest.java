@@ -228,6 +228,38 @@ class VerifyServiceTest {
         assertTrue(job.log().contains(ISO), job.log());
     }
 
+    /**
+     * Zakazana provjera (korisnik spaas) bez lokalne snimke ne pokreće backup (app-stop bi zaustavio servis u
+     * subotu ujutro): preskače se, a servis dobiva upozorenje dok ručna provjera ne uspije.
+     */
+    @Test
+    void scheduledVerifyWithoutLocalSnapshotSkipsWithAttentionInsteadOfBackup() throws Exception {
+        listing = "";
+        String id = service().start("alfa", VerifyService.SCHEDULER_USER);
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("SPAAS_REASON=verify")),
+                edge.commands().toString());
+        assertTrue(job.snapshot().log().contains("Preskočeno"), job.snapshot().log());
+        BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds), jobs,
+                () -> now);
+        assertTrue(status.attention("alfa").stream().anyMatch(a -> a.contains("nema lokalne snimke")),
+                status.attention("alfa").toString());
+
+        // ručna provjera i dalje radi snimku s povodom verify; uspjeh briše upozorenje
+        edge.when(c -> c.contains("SPAAS_REASON=verify"), () -> {
+            listing = TS + "\n";
+            edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"" + ISO + "\",\"status\":\"ok\"}"));
+            return new ExecResult(0, "", "");
+        });
+        now = now.plusSeconds(60);
+        assertEquals(Job.OK, verify().status());
+        assertTrue(status.attention("alfa").stream().noneMatch(a -> a.contains("nema lokalne snimke")),
+                status.attention("alfa").toString());
+    }
+
     @Test
     void failureRaisesAttentionAndStillCleansUp() throws Exception {
         insertSnapshotRow(ISO);

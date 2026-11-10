@@ -184,6 +184,11 @@ class ManualCaddyServiceTest {
         return store.read(path).map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
     }
 
+    /** sha256 bloka {@code index} iz trenutnog pregleda. */
+    private String blockSha(int index) {
+        return manual.view().blocks().get(index).sha256();
+    }
+
     private String manualPart() {
         return CaddyfileBlocks.manualPart(store.read(RepoPaths.caddyfile()).orElseThrow());
     }
@@ -235,7 +240,7 @@ class ManualCaddyServiceTest {
 
         ManualCaddyService.BlockView php = v.blocks().get(2);
         ExternalRouteService.Saved s = manual.saveBlock(php.index(),
-                "php.example.org {\n\trespond \"uskoro\"\n}\n", v.head(), "ana");
+                "php.example.org {\n\trespond \"uskoro\"\n}\n", php.sha256(), v.head(), "ana");
 
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         assertEquals(MANUAL.replace("\troot * /srv/php\n\tphp_fastcgi php:9000\n", "\trespond \"uskoro\"\n"),
@@ -309,7 +314,8 @@ class ManualCaddyServiceTest {
                 () -> new ExecResult(1, "", "mkdir: No space left on device"));
 
         CaddyValidateUnavailableException e = assertThrows(CaddyValidateUnavailableException.class,
-                () -> manual.saveBlock(2, "php.example.org {\n\trespond x\n}\n", head, "ana"));
+                () -> manual.saveBlock(2, "php.example.org {\n\trespond x\n}\n", blockSha(2), head,
+                        "ana"));
 
         assertTrue(e.getMessage().contains("No space left"), e.getMessage());
         assertEquals(head, store.head(), "ništa nije commitano");
@@ -382,8 +388,8 @@ class ManualCaddyServiceTest {
         assertNull(manual.saveManual(MANUAL, head, "ana").commit());
         assertEquals(head, store.head());
 
-        ExternalRouteService.Saved s = manual.saveBlock(2, "php.example.org {\n\trespond \"uskoro\"\n}\n", head,
-                "ana");
+        ExternalRouteService.Saved s = manual.saveBlock(2, "php.example.org {\n\trespond \"uskoro\"\n}\n",
+                blockSha(2), head, "ana");
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         String expected = MANUAL.replace("\troot * /srv/php\n\tphp_fastcgi php:9000\n", "\trespond \"uskoro\"\n")
                 .replace("\n", "\r\n");
@@ -423,14 +429,14 @@ class ManualCaddyServiceTest {
 
         // linije koje nestaju (encode) traže izričitu potvrdu
         ValidationException unconfirmed = assertThrows(ValidationException.class, () -> manual.convert(1,
-                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, v.head(), false),
+                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, v.head(), false, v.blocks().get(1).sha256()),
                 "ana"));
         assertEquals(List.of("CADDY_DROPPED_NOT_ACCEPTED"), codes(unconfirmed));
         assertTrue(unconfirmed.getMessage().contains("encode gzip"), unconfirmed.getMessage());
         assertEquals(v.head(), store.head());
 
         ExternalRouteService.Saved s = manual.convert(1, new ManualCaddyService.ConvertRequest("route", "stari", null,
-                "direct", null, true, v.head(), true), "ana");
+                "direct", null, true, v.head(), true, v.blocks().get(1).sha256()), "ana");
 
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         String yml = repo(RepoPaths.route("stari"));
@@ -444,6 +450,30 @@ class ManualCaddyServiceTest {
         assertEquals("route:stari", applyState.domainOwners().get("stari.example.org"));
     }
 
+    /**
+     * Blok na indeksu nije više onaj koji je korisnik otvorio (npr. nakon 409 i ponovnog učitavanja je drugi blok na
+     * tom mjestu): spremanje i pretvaranje se odbijaju s BLOCK_CHANGED, ništa se ne commita.
+     */
+    @Test
+    void blockSaveAndConvertRefuseADifferentBlockAtTheSameIndex() {
+        ManualCaddyService.View v = manual.view();
+        String stari = v.blocks().get(1).sha256();
+        String php = v.blocks().get(2).sha256();
+        assertEquals(ManualCaddyService.blockSha256(v.blocks().get(1).text()), stari);
+        String head = store.head();
+
+        BlockChangedException e = assertThrows(BlockChangedException.class, () -> manual.saveBlock(2,
+                "php.example.org {\n\trespond x\n}\n", stari, head, "ana"));
+        assertTrue(e.getMessage().contains("3"), e.getMessage());
+        assertThrows(BlockChangedException.class, () -> manual.convert(1, new ManualCaddyService.ConvertRequest(
+                "route", "stari", null, "direct", null, true, head, true, php), "ana"));
+        assertThrows(BlockChangedException.class, () -> manual.convert(1, new ManualCaddyService.ConvertRequest(
+                "route", "stari", null, "direct", null, true, head, true, null), "ana"));
+        assertThrows(IllegalArgumentException.class, () -> manual.saveBlock(2, "x {\n}\n", null, head, "ana"));
+        assertEquals(head, store.head());
+        assertEquals(MANUAL, manualPart());
+    }
+
     @Test
     void complexBlockRefusesConversionWithReason() {
         ManualCaddyService.View v = manual.view();
@@ -454,7 +484,8 @@ class ManualCaddyServiceTest {
         assertFalse(v.blocks().get(4).conversion().ok());
 
         ValidationException e = assertThrows(ValidationException.class, () -> manual.convert(2,
-                new ManualCaddyService.ConvertRequest("route", "php", null, "direct", null, false, v.head(), true), "ana"));
+                new ManualCaddyService.ConvertRequest("route", "php", null, "direct", null, false, v.head(), true,
+                        v.blocks().get(2).sha256()), "ana"));
         assertEquals(List.of("CADDY_BLOCK_COMPLEX"), codes(e));
         assertTrue(e.getMessage().contains("php_fastcgi"), e.getMessage());
         assertEquals(v.head(), store.head());
@@ -488,7 +519,7 @@ class ManualCaddyServiceTest {
         assertEquals(List.of("beta"), c.services());
 
         ExternalRouteService.Saved s = manual.convert(3, new ManualCaddyService.ConvertRequest("service", null, "beta",
-                null, null, false, v.head(), false), "ana");
+                null, null, false, v.head(), false, v.blocks().get(3).sha256()), "ana");
 
         assertTrue(s.applied(), String.valueOf(s.applyError()));
         List<CommitInfo> log = store.log(2, null);
@@ -511,12 +542,14 @@ class ManualCaddyServiceTest {
         ManualCaddyService.View v = manual.view();
         // stari.example.org ide na 192.168.1.5:80, a beta izlaže beta-web-1:8080
         ValidationException e = assertThrows(ValidationException.class, () -> manual.convert(1,
-                new ManualCaddyService.ConvertRequest("service", null, "beta", null, null, false, v.head(), true), "ana"));
+                new ManualCaddyService.ConvertRequest("service", null, "beta", null, null, false, v.head(), true,
+                        v.blocks().get(1).sha256()), "ana"));
         assertEquals(List.of("CADDY_UPSTREAM_MISMATCH"), codes(e));
         assertTrue(e.getMessage().contains("beta-web-1:8080"), e.getMessage());
         // servis koji već ima drugu domenu
         ValidationException other = assertThrows(ValidationException.class, () -> manual.convert(3,
-                new ManualCaddyService.ConvertRequest("service", null, "alfa", null, null, false, v.head(), false), "ana"));
+                new ManualCaddyService.ConvertRequest("service", null, "alfa", null, null, false, v.head(), false,
+                        v.blocks().get(3).sha256()), "ana"));
         assertEquals(List.of("CADDY_SERVICE_HAS_DOMAIN"), codes(other));
         assertEquals(v.head(), store.head());
     }
@@ -553,7 +586,8 @@ class ManualCaddyServiceTest {
         assertNull(same.commit(), "bez promjene nema commita");
         assertEquals(head, store.head());
         assertThrows(ConflictException.class, () -> manual.convert(1,
-                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, "0".repeat(40), true),
+                new ManualCaddyService.ConvertRequest("route", "stari", null, "direct", null, true, "0".repeat(40), true,
+                        blockSha(1)),
                 "ana"));
         assertThrows(ConflictException.class, () -> manual.saveConf("sites/extra.caddy", "x {\n}\n", "0".repeat(40),
                 "ana"));

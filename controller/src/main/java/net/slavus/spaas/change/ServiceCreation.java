@@ -202,6 +202,8 @@ public class ServiceCreation {
         if (node != null) {
             placementWarnings(node, p, compose, warnings);
             previousService(svc, node, warnings);
+            String data = leftoverData(svc, node, state);
+            if (data != null) warnings.add(new Warning(DATA_NOT_EMPTY, dataMessage(svc, data), true));
         }
 
         String caddyDiff = "";
@@ -254,6 +256,11 @@ public class ServiceCreation {
                     + p.template().id() + " je nacrt iz kataloga; potvrdi „koristi nacrt“ za stvaranje servisa.")));
         }
         String svc = p.spec().name();
+        NodeConfig target = p.spec().node() == null ? null : state.nodes().get(p.spec().node());
+        String data = target == null ? null : leftoverData(svc, target, state);
+        if (data != null) {
+            throw new ValidationException(List.of(new Violation(DATA_NOT_EMPTY, null, dataMessage(svc, data))));
+        }
         // prije commita: greška u predlošku ne smije doći nakon što su tajne već commitane
         List<ServiceDeployer.ExecStep> post = p.template() == null ? List.of()
                 : TemplateRenderer.postInstallSteps(p.template(), svc, p.domain(), state.cluster().baseDomain());
@@ -316,6 +323,15 @@ public class ServiceCreation {
             Template used = exposed || t.expose() == null ? t : withoutExpose(t);
             TemplateRenderer.Rendered rendered = TemplateRenderer.render(used, svc,
                     used.expose() == null ? null : domain, state.cluster().baseDomain());
+            if (templates.fromCatalog(r.template())) {
+                // predložak iz kataloga (i nakon ručne izmjene u repou): bez pristupa hostu, hookovi samo u kontejneru
+                List<String> problems = net.slavus.spaas.templates.CatalogPolicy.problems(t,
+                        net.slavus.spaas.compose.ComposeFile.parse(rendered.compose()));
+                if (!problems.isEmpty()) {
+                    throw new ValidationException(problems.stream()
+                            .map(m -> new Violation("TEMPLATE_CATALOG_POLICY", null, m)).toList());
+                }
+            }
             ServiceSpec a = rendered.appSpec();
             byte[] compose = used.expose() == null ? noEdge(rendered.compose()) : rendered.compose();
             ServiceSpec spec = new ServiceSpec(svc, r.node(), a.labels(), a.domain(), a.expose(), null, a.backup(),
@@ -394,6 +410,32 @@ public class ServiceCreation {
                     + " MB (zbroj limita kontejnera: " + limits + " MB). Odaberi node s više RAM-a ili smanji limite.",
                     false));
         }
+    }
+
+    static final String DATA_NOT_EMPTY = "DATA_DIR_NOT_EMPTY";
+
+    /**
+     * {@code <base>/<svc>/_data} na ciljnom nodeu koji nije prazan (npr. ostatak obrisanog servisa ili servisa iz
+     * drugog predloška): novi servis bi ga preuzeo s novim tajnama (baza sa starom lozinkom). Vraća putanju ili null
+     * (prazan, ne postoji ili node ne odgovara: tada stvaranje ionako ne uspije na primjeni).
+     */
+    private String leftoverData(String svc, NodeConfig node, ClusterState state) {
+        String base = node.basePath() != null && !node.basePath().isBlank() ? node.basePath()
+                : state.cluster().basePath();
+        String dir = base + "/" + svc + "/_data";
+        try (NodeExecutor ex = executors.forNode(node.name())) {
+            ExecResult r = ex.exec("ls -A " + ComposeCmd.quote(dir) + " 2>/dev/null | head -n 1", CHECK_TIMEOUT);
+            return r.ok() && !r.stdout().isBlank() ? dir : null;
+        } catch (RuntimeException e) {
+            LOG.debugf("Provjera %s na %s nije uspjela: %s", dir, node.name(), e.getMessage());
+            return null;
+        }
+    }
+
+    private static String dataMessage(String svc, String dir) {
+        return "Na nodeu već postoje podaci u " + dir + " (ostatak prijašnjeg servisa " + svc + "?). Novi servis bi ih"
+                + " preuzeo s novim lozinkama. Odaberi drugo ime ili drugi node, ili najprije premjesti ili obriši taj"
+                + " direktorij na nodeu.";
     }
 
     /** Ime obrisanog servisa: završna snimka, restic lozinka ili lokalni backupi i dalje postoje. */

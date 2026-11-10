@@ -17,6 +17,8 @@ import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ServiceBusy;
+import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
@@ -58,15 +60,26 @@ public class DeletedServicePurge {
     private final NodeOps nodeOps;
     private final Audit audit;
     private final Supplier<Instant> now;
+    private final ServiceBusy busy;
 
     @Inject
     public DeletedServicePurge(GitStore git, NodeExecutors executors, JobService jobs, ResticMaintenance restic,
-            DeletedServices deleted, NodeOps nodeOps, Audit audit) {
-        this(git, executors, jobs, restic, deleted, nodeOps, audit, Instant::now);
+            DeletedServices deleted, NodeOps nodeOps, Audit audit, ServiceBusy busy) {
+        this(git, executors, jobs, restic, deleted, nodeOps, audit, Instant::now, busy);
     }
 
     public DeletedServicePurge(GitStore git, NodeExecutors executors, JobService jobs, ResticMaintenance restic,
             DeletedServices deleted, NodeOps nodeOps, Audit audit, Supplier<Instant> now) {
+        this(git, executors, jobs, restic, deleted, nodeOps, audit, now, new ServiceBusy());
+    }
+
+    /**
+     * {@code busy}: ime servisa je zauzeto za vrijeme trajnog brisanja, pa novi servis istog imena (koji bi dijelio
+     * restic repozitorij i lozinku) ne može nastati dok posao radi ({@code ChangeService} ga odbija, 409).
+     */
+    public DeletedServicePurge(GitStore git, NodeExecutors executors, JobService jobs, ResticMaintenance restic,
+            DeletedServices deleted, NodeOps nodeOps, Audit audit, Supplier<Instant> now, ServiceBusy busy) {
+        this.busy = busy;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -116,18 +129,34 @@ public class DeletedServicePurge {
                     "Završna snimka servisa " + svc + " čuva se do " + e.keepUntil() + "; trajno brisanje je moguće"
                             + " od sljedećeg dana.")));
         }
-        nodeOps.claimWaiting(e.node(), "trajno brisanje backupa " + svc);
+        String reason = "trajno brisanje backupa " + svc;
+        if (!busy.claim(svc, reason)) {
+            throw new ServiceBusyException(svc, busy.reason(svc).orElse(reason));
+        }
+        boolean started = false;
         try {
-            return jobs.start("Trajno brisanje backupa servisa " + svc, user, job -> {
-                try {
-                    nodeOps.asOwner(e.node(), () -> run(job, e, includeData, user));
-                } finally {
-                    nodeOps.release(e.node());
-                }
-            });
-        } catch (RuntimeException ex) {
-            nodeOps.release(e.node());
-            throw ex;
+            // nakon zauzimanja imena (pod RepoLockom): stvaranje istog imena je ili već commitano ili će biti odbijeno
+            if (liveServices().contains(svc)) {
+                throw new ServiceNotFoundException(svc);
+            }
+            nodeOps.claimWaiting(e.node(), reason);
+            try {
+                String id = jobs.start("Trajno brisanje backupa servisa " + svc, user, job -> {
+                    try {
+                        nodeOps.asOwner(e.node(), () -> run(job, e, includeData, user));
+                    } finally {
+                        nodeOps.release(e.node());
+                        busy.release(svc);
+                    }
+                });
+                started = true;
+                return id;
+            } catch (RuntimeException ex) {
+                nodeOps.release(e.node());
+                throw ex;
+            }
+        } finally {
+            if (!started) busy.release(svc);
         }
     }
 
@@ -135,12 +164,20 @@ public class DeletedServicePurge {
         String svc = e.service();
         boolean ok = true;
 
+        // prethodni pokušaj je već obrisao lozinku (commit trajnog brisanja), a nije završio npr. zbog noda
+        String purgeCommit = RepoLock.run(() -> git.read(RepoPaths.resticPassword(svc)).isPresent() ? null
+                : previousPurgeCommit(svc));
+        boolean nodeGone = RepoLock.run(() -> !ClusterState.load(git).nodes().containsKey(e.node()));
+
         // 1. offsite snimke; bez njihova brisanja lozinka ostaje
         JobStep s = job.step(e.repository() == null ? "Offsite repozitorij (nema)"
                 : "Brisanje svih snimki iz " + e.repository());
         boolean offsiteGone;
         if (e.repository() == null) {
             s.ok("servis nije imao offsite cilj");
+            offsiteGone = true;
+        } else if (purgeCommit != null) {
+            s.ok("već obrisane: lozinku je obrisao commit " + shortId(purgeCommit) + " prethodnog trajnog brisanja");
             offsiteGone = true;
         } else {
             try {
@@ -157,17 +194,22 @@ public class DeletedServicePurge {
         // 2. lokalne snimke na nodeu
         s = job.step(includeData ? "Brisanje lokalnih snimki i premještenih podataka u /backups/" + svc
                 : "Brisanje lokalnih snimki u /backups/" + svc + " (final-*-data ostaje)");
-        try (NodeExecutor ex = executors.forNode(e.node())) {
-            ExecResult r = ex.exec(localPurge(svc, includeData), TIMEOUT);
-            if (r.ok()) {
-                s.ok("");
-            } else {
-                s.fail((r.stderr().isBlank() ? r.stdout() : r.stderr()).strip());
+        if (nodeGone) {
+            // node je napustio klaster: do njegovog diska kontroler više ne dolazi
+            s.ok("preskočeno: node " + e.node() + " više nije u klasteru; lokalne snimke na njemu nisu dostupne");
+        } else {
+            try (NodeExecutor ex = executors.forNode(e.node())) {
+                ExecResult r = ex.exec(localPurge(svc, includeData), TIMEOUT);
+                if (r.ok()) {
+                    s.ok("");
+                } else {
+                    s.fail((r.stderr().isBlank() ? r.stdout() : r.stderr()).strip());
+                    ok = false;
+                }
+            } catch (RuntimeException ex) {
+                s.fail(message(ex));
                 ok = false;
             }
-        } catch (RuntimeException ex) {
-            s.fail(message(ex));
-            ok = false;
         }
 
         // 3. lozinka repozitorija iz gita
@@ -175,6 +217,8 @@ public class DeletedServicePurge {
         if (!offsiteGone) {
             s.fail("preskočeno: offsite snimke nisu obrisane, bez lozinke bi ostale nečitljive");
             ok = false;
+        } else if (purgeCommit != null) {
+            s.ok("već obrisana commitom " + shortId(purgeCommit));
         } else {
             try {
                 String commit = RepoLock.run(() -> {
@@ -182,10 +226,13 @@ public class DeletedServicePurge {
                     if (ClusterState.load(git).services().containsKey(svc)) {
                         throw new IllegalStateException("Servis " + svc + " ponovno postoji u gitu; lozinka ostaje");
                     }
+                    if (git.read(RepoPaths.resticPassword(svc)).isEmpty()) {
+                        return null; // već obrisana (npr. drugi kontroler ili ručno nakon brisanja snimki)
+                    }
                     return CommitPush.run(git, git.head(), Map.of(), Set.of(RepoPaths.resticPassword(svc)),
-                            svc + ": trajno obrisan backup", user);
+                            svc + PURGE_MESSAGE, user);
                 });
-                s.ok("commit " + commit.substring(0, Math.min(7, commit.length())));
+                s.ok(commit == null ? "lozinke već nema u gitu" : "commit " + shortId(commit));
             } catch (RuntimeException ex) {
                 s.fail(message(ex));
                 ok = false;
@@ -214,6 +261,21 @@ public class DeletedServicePurge {
                 + (includeData ? "for s in \"$d\"/final-*-data; do if [ -e \"$s\" ]; then rm -rf -- \"$s\"; fi; done; "
                         : "")
                 + "rmdir -- \"$d\" 2>/dev/null || true";
+    }
+
+    /** Poruka commita koji briše lozinku: {@code <svc>: trajno obrisan backup}. */
+    static final String PURGE_MESSAGE = ": trajno obrisan backup";
+
+    /** Zadnji commit koji je dirao lozinku servisa, ako je to commit trajnog brisanja; inače null. Pod RepoLockom. */
+    private String previousPurgeCommit(String svc) {
+        List<net.slavus.spaas.repo.CommitInfo> log = git.log(1, RepoPaths.resticPassword(svc));
+        if (log.isEmpty()) return null;
+        net.slavus.spaas.repo.CommitInfo c = log.getFirst();
+        return c.message() != null && c.message().strip().equals(svc + PURGE_MESSAGE) ? c.id() : null;
+    }
+
+    private static String shortId(String commit) {
+        return commit.substring(0, Math.min(7, commit.length()));
     }
 
     private static String message(RuntimeException e) {

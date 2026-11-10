@@ -209,7 +209,8 @@ class ServiceCreationTest {
         assertTrue(remote().read("services/demo/app.yml").isEmpty());
         // ništa se ne zapisuje ni ne pokreće na nodeovima (samo provjera starih backupa)
         assertTrue(n2.writes().isEmpty() && edge.writes().isEmpty());
-        assertTrue(n2.commands().stream().allMatch(c -> c.startsWith("test -e /backups/")), n2.commands().toString());
+        assertTrue(n2.commands().stream().allMatch(c -> c.startsWith("test -e /backups/")
+                || c.startsWith("ls -A /services/demo/_data")), n2.commands().toString());
 
         // compose za izabrani node: na ne-edge nodeu objava na wg IP-u umjesto mreže edge
         assertTrue(p.compose().contains("10.10.0.2:18000:3000"), p.compose());
@@ -399,6 +400,68 @@ class ServiceCreationTest {
                 "nocred.test.local", new ServiceSpec.Expose("app", 3000), false, "m", false, store.head());
 
         assertTrue(creation().create(r, "ana").credentials().isEmpty());
+    }
+
+    /**
+     * Neprazan {@code _data} na ciljnom nodeu (npr. ostatak obrisanog servisa): novi servis bi preuzeo stare podatke s
+     * novim tajnama, pa pregled to blokira, a stvaranje se odbija bez commita.
+     */
+    @Test
+    void leftoverDataDirOnTargetNodeBlocksCreation() {
+        n2 = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""))
+                .when("test -e /backups/", new ExecResult(1, "", ""))
+                .when("ls -A /services/demo/_data", new ExecResult(0, "db\n", ""));
+        String head = store.head();
+
+        ServiceCreation.Preview p = creation().preview(template("demo", "n2", "demo.test.local", true));
+        assertTrue(p.warnings().stream().anyMatch(w -> w.code().equals("DATA_DIR_NOT_EMPTY") && w.blocking()),
+                p.warnings().toString());
+        ValidationException e = assertThrows(ValidationException.class, () -> creation().create(
+                withHead(template("demo", "n2", "demo.test.local", true), head, false, false), "ana"));
+        assertEquals("DATA_DIR_NOT_EMPTY", e.violations().get(0).code());
+        assertTrue(e.violations().get(0).message().contains("/services/demo/_data"), e.violations().get(0).message());
+        assertEquals(head, remote().head());
+
+        // prazan ili nepostojeći direktorij: bez upozorenja
+        n2 = new RecordingExecutor().when("ps --format json", new ExecResult(0, PS, ""))
+                .when("test -e /backups/", new ExecResult(1, "", ""));
+        assertFalse(codes(creation().preview(template("demo", "n2", "demo.test.local", true)))
+                .contains("DATA_DIR_NOT_EMPTY"));
+    }
+
+    /**
+     * Predložak iz kataloga ({@code .source.yml}), i kad je poslije izmijenjen u repou, ne smije dobiti pristup hostu
+     * ni hook izvan {@code docker compose exec -T}: stvaranje se odbija bez commita.
+     */
+    @Test
+    void catalogTemplateWithHostAccessIsRefusedAtCreation() throws Exception {
+        remoteCommit(Map.of("templates/demo/.source.yml", """
+                catalog: main
+                url: https://example.com/catalog.git
+                ref: v1
+                commit: 0123456789012345678901234567890123456789
+                version: "1"
+                status: stable
+                sha256: {template.yml: a, compose.yml: b}
+                """, "templates/demo/compose.yml", TEMPLATE_COMPOSE.replace("    restart: unless-stopped\n    volumes: [\"./_data/app:/data\"]",
+                "    restart: unless-stopped\n    privileged: true\n    volumes: [\"./_data/app:/data\"]")));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class, () -> creation().create(
+                withHead(template("demo", "n2", "demo.test.local", true), head, false, false), "ana"));
+        assertEquals("TEMPLATE_CATALOG_POLICY", e.violations().get(0).code());
+        assertTrue(e.violations().get(0).message().contains("privileged"), e.violations().get(0).message());
+        assertEquals(head, remote().head());
+
+        // isti compose kao vlastiti predložak (bez .source.yml) admin je sam napisao: pravila kataloga ne vrijede
+        remoteCommit(Map.of("templates/vlastiti/template.yml", TEMPLATE, "templates/vlastiti/compose.yml",
+                TEMPLATE_COMPOSE.replace("    restart: unless-stopped\n    volumes: [\"./_data/app:/data\"]",
+                        "    restart: unless-stopped\n    cap_add: [NET_ADMIN]\n    volumes: [\"./_data/app:/data\"]")));
+        store.fetchAndFastForward();
+        ServiceCreation.Request own = new ServiceCreation.Request("vlastiti", null, null, "vlastiti", "n2",
+                "vlastiti.test.local", new ServiceSpec.Expose("app", 3000), false, "m", false, store.head());
+        assertNotNull(creation().create(own, "ana").commit());
     }
 
     /** Nacrt iz kataloga: stvaranje traži izričito „koristi nacrt“, inače se ništa ne commita. */

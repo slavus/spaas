@@ -141,6 +141,26 @@ public final class EdgeFirewall {
     }
 
     /**
+     * Vatrozid koji čeka nakon primjene Caddyja, izvan RepoLocka: drži {@code NodeOps} edgea (čeka bravu) i primjenjuje
+     * {@link #applyPending}; uspjeh briše oznaku čekanja. Null kad je primijenjen, inače poruka. Pozivatelj provjerava
+     * da vatrozid čeka ({@code ApplyState#edgeFirewallPending} odmah nakon vlastite primjene Caddyja).
+     */
+    public static String applyPendingHeld(GitStore git, net.slavus.spaas.change.NodeExecutors executors,
+            net.slavus.spaas.node.NodeOps nodeOps, net.slavus.spaas.change.ApplyState applyState, String edgeName) {
+        try {
+            return nodeOps.hold(edgeName, "vatrozid edgea (L4 portovi)", () -> {
+                try (NodeExecutor ex = executors.forNode(edgeName)) {
+                    String e = applyPending(git, ex, edgeName);
+                    if (e == null) applyState.setEdgeFirewallPending(false);
+                    return e;
+                }
+            });
+        } catch (RuntimeException e) {
+            return "Vatrozid edgea nije primijenjen (čeka): " + e.getMessage();
+        }
+    }
+
+    /**
      * Skripta edgea iz gita (u trenutku primjene) na edge ({@value ProvisionService#SCRIPT}) i korak vatrozida.
      * Null kad je uspjelo ili nema skripte; inače poruka. Zovi dok se drži {@code NodeOps} edgea.
      */

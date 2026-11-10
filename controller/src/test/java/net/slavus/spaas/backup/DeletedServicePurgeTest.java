@@ -114,13 +114,17 @@ class DeletedServicePurgeTest {
     }
 
     private DeletedServicePurge purge(Instant now) {
+        return purge(now, new net.slavus.spaas.change.ServiceBusy());
+    }
+
+    private DeletedServicePurge purge(Instant now, net.slavus.spaas.change.ServiceBusy busy) {
         net.slavus.spaas.change.NodeExecutors executors = n -> n.equals("edge") ? edge : n2;
         ResticMaintenance restic = new ResticMaintenance(store, executors, ds, jobs, crypto, age::identity, () -> now);
         restic.tempNames = () -> TMP_NAME;
         return new DeletedServicePurge(store, executors, jobs, restic, deleted, nodeOps, new Audit() {
             @Override
             public void record(String user, String action, String object) {}
-        }, () -> now);
+        }, () -> now, busy);
     }
 
     private Job await(String id) {
@@ -200,5 +204,79 @@ class DeletedServicePurgeTest {
         assertEquals(List.of(), purge(AFTER).list());
         assertTrue(deleted.get("stari").isEmpty());
         assertThrows(ServiceNotFoundException.class, () -> purge(AFTER).purge("stari", "stari", false, null, "ana"));
+    }
+
+    /**
+     * Ime je zauzeto dok trajno brisanje radi: novi servis istog imena dijelio bi restic repozitorij čije se snimke
+     * upravo brišu ({@code ChangeService.save} zove {@code busy.checkFree} i odbija ga s 409).
+     */
+    @Test
+    void purgeReservesServiceNameWhileRunning() throws Exception {
+        java.util.concurrent.CountDownLatch inRestic = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        edge = new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, "/dev/shm/" + TMP_NAME + "\n", ""))
+                .when(c -> c.contains("/spaas/stari ") && c.endsWith(" snapshots --json"), () -> {
+            inRestic.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "[]", "");
+        });
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        DeletedServicePurge p = purge(AFTER, busy);
+
+        String id = p.purge("stari", "stari", false, null, "ana");
+        assertTrue(inRestic.await(30, java.util.concurrent.TimeUnit.SECONDS));
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> busy.checkFree("stari"));
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class,
+                () -> p.purge("stari", "stari", false, null, "ana"));
+        go.countDown();
+        Job job = await(id);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertTrue(busy.reason("stari").isEmpty());
+    }
+
+    /** Odbijeno trajno brisanje (npr. prerano) ne ostavlja ime zauzetim. */
+    @Test
+    void refusedPurgeReleasesName() {
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        assertThrows(ValidationException.class,
+                () -> purge(Instant.parse("2026-11-15T23:00:00Z"), busy).purge("stari", "stari", false, null, "ana"));
+        assertTrue(busy.reason("stari").isEmpty());
+    }
+
+    /**
+     * Prvi pokušaj obriše offsite snimke i lozinku, a lokalni korak ne uspije; node zatim napusti klaster. Ponovni
+     * pokušaj ne traži lozinku (offsite je već obrisan, commit trajnog brisanja postoji) i preskače lokalni korak.
+     */
+    @Test
+    void purgeFinishesAfterPasswordIsGoneAndNodeLeftCluster() throws Exception {
+        n2.when(c -> c.contains("/backups/stari"), () -> new ExecResult(1, "", "ssh: no route to host\n"));
+        Job first = await(purge(AFTER).purge("stari", "stari", false, null, "ana"));
+        assertEquals(Job.FAILED, first.status());
+        store.fetchAndFastForward();
+        assertTrue(store.read(RepoPaths.resticPassword("stari")).isEmpty());
+        assertTrue(deleted.get("stari").isPresent());
+
+        try (Git g = Git.open(seed.toFile())) {
+            g.pull().setRemote("origin").setRemoteBranchName("main").call();
+            g.rm().addFilepattern("nodes/n2.yml").call();
+            PersonIdent who = new PersonIdent("seed", "seed@x");
+            g.commit().setMessage("n2 napustio klaster").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+        int edgeBefore = edge.commands().size();
+        int n2Before = n2.commands().size();
+
+        Job second = await(purge(AFTER).purge("stari", "stari", false, null, "ana"));
+
+        assertEquals(Job.OK, second.status(), second.snapshot().toString());
+        assertEquals(edgeBefore, edge.commands().size(), "restic se ne zove bez lozinke");
+        assertEquals(n2Before, n2.commands().size(), "node izvan klastera se ne dira");
+        assertTrue(deleted.get("stari").isEmpty());
     }
 }

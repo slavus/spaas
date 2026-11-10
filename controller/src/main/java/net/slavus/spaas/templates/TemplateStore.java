@@ -40,7 +40,8 @@ public class TemplateStore {
     /**
      * Stavka popisa; {@code error} je postavljen ako je predložak iz repoa neispravan (tada su ostala polja prazna).
      * {@code catalog}, {@code version} i {@code status} (stable/draft) su iz {@code .source.yml} predloška
-     * vendoranog iz kataloga; null za ugrađene i vlastite predloške.
+     * vendoranog iz kataloga; null za ugrađene i vlastite predloške. {@code backupHooks}: backup hookovi
+     * ({@code pre: …}, {@code post: …}) koji se izvode kao root na nodeu.
      */
     public record Info(
             String id,
@@ -55,7 +56,8 @@ public class TemplateStore {
             String catalog,
             String version,
             String status,
-            boolean requiresDomain) {}
+            boolean requiresDomain,
+            List<String> backupHooks) {}
 
     private final GitStore git;
 
@@ -85,10 +87,11 @@ public class TemplateStore {
                 inRepo = repoFiles(id).isPresent();
                 Template t = get(id);
                 out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null,
-                        containers(t), builtin, inRepo, null, catalog, version, status, t.requiresDomain()));
+                        containers(t), builtin, inRepo, null, catalog, version, status, t.requiresDomain(),
+                        CatalogPolicy.hooks(t)));
             } catch (IllegalStateException e) {
                 out.add(new Info(id, id, null, 0, false, List.of(), builtin, true, e.getMessage(), catalog, version,
-                        status, false));
+                        status, false, List.of()));
             }
         }
         return out;
@@ -132,15 +135,36 @@ public class TemplateStore {
         }
     }
 
-    /** Predložak vendoran iz kataloga kao nacrt ({@code status: draft} u {@code .source.yml}). */
+    /**
+     * Predložak vendoran iz kataloga kao nacrt ({@code status: draft} u {@code .source.yml}). Neispravan
+     * {@code .source.yml} se smatra nacrtom (zatvoreno: podrijetlo se ne može provjeriti).
+     */
     public boolean isDraft(String id) {
-        CatalogIndex.Pin pin = ServiceName.isValid(id) ? pin(id) : null;
-        return pin != null && "draft".equals(pin.status());
+        if (!ServiceName.isValid(id)) return false;
+        Optional<byte[]> b = sourceFile(id);
+        if (b.isEmpty()) return false;
+        try {
+            return "draft".equals(CatalogIndex.Pin.parse(b.get()).status());
+        } catch (RuntimeException e) {
+            return true;
+        }
+    }
+
+    /**
+     * Predložak iz kataloga: u repou ima {@code .source.yml} (i kad nije ispravan), pa za njega vrijede pravila
+     * {@link CatalogPolicy}.
+     */
+    public boolean fromCatalog(String id) {
+        return ServiceName.isValid(id) && sourceFile(id).isPresent();
+    }
+
+    private Optional<byte[]> sourceFile(String id) {
+        return RepoLock.run(() -> git.read(DIR + "/" + id + "/" + CatalogIndex.Pin.FILE));
     }
 
     /** Podrijetlo predloška vendoranog iz kataloga; null ako ga nema ili {@code .source.yml} nije ispravan. */
     private CatalogIndex.Pin pin(String id) {
-        Optional<byte[]> b = RepoLock.run(() -> git.read(DIR + "/" + id + "/" + CatalogIndex.Pin.FILE));
+        Optional<byte[]> b = sourceFile(id);
         if (b.isEmpty()) {
             return null;
         }

@@ -107,6 +107,38 @@ class CatalogDraftsTest {
         }
     }
 
+    /**
+     * Sjeme kataloga i ugrađeni predlošci prolaze pravila za predloške iz kataloga (bez pristupa hostu, hookovi samo
+     * {@code docker compose exec -T}).
+     */
+    @Test
+    void draftsAndBuiltinsPassCatalogPolicy() {
+        List<Template> all = new ArrayList<>(drafts());
+        TemplateStore.BUILTIN.forEach(id -> all.add(TemplateStore.builtin(id)));
+        for (Template t : all) {
+            TemplateRenderer.Rendered r = TemplateRenderer.render(t, "svc", "svc.example.com", "example.com");
+            assertEquals(List.of(), CatalogPolicy.problems(t, ComposeFile.parse(r.compose())), t.id());
+        }
+    }
+
+    /**
+     * Tajna kao argument naredbe postInstall (npr. {@code gitea admin user create --password}) vidljiva je u popisu
+     * procesa noda dok naredba radi: takav predložak ostaje nacrt dok ne prijeđe na čitanje iz env-a/datoteke.
+     */
+    @Test
+    void templateWithSecretOnPostInstallArgvIsNeverStable() {
+        for (JsonNode e : index().get("entries")) {
+            Template t = load(e);
+            boolean secretOnArgv = t.postInstall().stream()
+                    .anyMatch(p -> p.command().stream().anyMatch(a -> a.contains("${secret:")));
+            if (secretOnArgv) {
+                assertEquals("draft", e.get("status").asText(), t.id() + ": tajna na argv postInstalla");
+            }
+        }
+        assertTrue(draft("gitea").postInstall().get(0).command().contains("${secret:ADMIN_PASSWORD}"),
+                "gitea je primjer: kad prestane, ovaj test treba novi primjer");
+    }
+
     @Test
     void noPubliclyClaimableInstallers() {
         Template gitea = draft("gitea");

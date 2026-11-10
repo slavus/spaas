@@ -51,15 +51,18 @@ public class DriftResource {
         return Map.of("commit", String.valueOf(git.head()));
     }
 
-    /** Servis se ponovno primjenjuje iz gita; nema novog commita. */
+    /**
+     * Servis se ponovno primjenjuje iz gita; nema novog commita. {@code applyError}: servis je primijenjen, a Caddyfile
+     * ili vatrozid edgea (samo commitan servis) nisu (ponavljaju se automatski).
+     */
     @POST
     @Path("/{service}/overwrite")
     public Map<String, String> overwrite(@PathParam("service") String service,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(service);
-        drift.overwrite(service, user(ctx));
+        String applyError = drift.overwrite(service, user(ctx));
         applyStatus.record(service, true);
-        return Map.of();
+        return applyError == null ? Map.of() : Map.of("applyError", applyError);
     }
 
     private static String user(ContainerRequestContext ctx) {

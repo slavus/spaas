@@ -236,6 +236,11 @@ public final class ComposeFile {
         return stringList(service(c).get("env_file"));
     }
 
+    /** Polje kontejnera kakvo jest (tekst, popis, mapa) ili null ako ga nema. */
+    public Object raw(String c, String key) {
+        return service(c).get(key);
+    }
+
     /** Polje kontejnera kao tekst (npr. {@code network_mode}; popis kao {@code [a, b]}) ili null ako ga nema. */
     public String field(String c, String key) {
         Object v = service(c).get(key);

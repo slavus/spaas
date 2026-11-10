@@ -208,18 +208,7 @@ public class ChangeService {
             return r.applyError() == null ? r : new ChangeResult(r.commit(), false, r.applyError()
                     + "; vatrozid edgea čeka primjenu nakon Caddyja", r.warnings());
         }
-        String err;
-        try {
-            err = nodeOps.hold(s.edge(), "vatrozid edgea (L4 portovi)", () -> {
-                try (NodeExecutor ex = executors.forNode(s.edge())) {
-                    String e = EdgeFirewall.applyPending(git, ex, s.edge());
-                    if (e == null) applyState.setEdgeFirewallPending(false);
-                    return e;
-                }
-            });
-        } catch (RuntimeException e) {
-            err = "Vatrozid edgea nije primijenjen (čeka): " + e.getMessage();
-        }
+        String err = EdgeFirewall.applyPendingHeld(git, executors, nodeOps, applyState, s.edge());
         return err == null ? r : new ChangeResult(r.commit(), false, err, r.warnings());
     }
 

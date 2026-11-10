@@ -216,6 +216,21 @@ class TemplateStoreTest {
         assertEquals(3, store.list().size());
     }
 
+    /** Neispravan {@code .source.yml}: podrijetlo se ne može provjeriti, pa je predložak nacrt (zatvoreno) i iz kataloga. */
+    @Test
+    void unparsableSourceYmlCountsAsDraftFromCatalog() {
+        putRepo("moj-servis", "name: Moj\ndescription: Vlastiti\n", "services:\n  a:\n    image: x/y:1.0\n");
+        assertFalse(store.isDraft("moj-servis"));
+        assertFalse(store.fromCatalog("moj-servis"));
+
+        git.commit(Map.of("templates/moj-servis/.source.yml", utf8("ovo: [nije pin")), Set.of(), "pin", "test");
+
+        assertTrue(store.isDraft("moj-servis"));
+        assertTrue(store.fromCatalog("moj-servis"));
+        assertFalse(store.isDraft("garage"));
+        assertFalse(store.fromCatalog("garage"));
+    }
+
     @Test
     void invalidRepoTemplateIsReportedNotHidden() {
         putRepo("garage", "name: G\ndescription: d\nbogus: 1\n", "services: {}\n");

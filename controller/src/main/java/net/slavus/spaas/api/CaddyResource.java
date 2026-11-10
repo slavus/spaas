@@ -29,6 +29,9 @@ public class CaddyResource {
 
     public record TextRequest(String text, String expectedHead) {}
 
+    /** {@code expectedBlock}: {@code sha256} bloka iz pregleda; drugačiji blok na tom indeksu daje 409 BLOCK_CHANGED. */
+    public record BlockRequest(String text, String expectedHead, String expectedBlock) {}
+
     public record ConfRequest(String path, String text, String expectedHead) {}
 
     @GET
@@ -48,10 +51,10 @@ public class CaddyResource {
     @PUT
     @Path("/manual/blocks/{index}")
     @Consumes(MediaType.APPLICATION_JSON)
-    public ExternalRouteService.Saved saveBlock(@PathParam("index") int index, TextRequest req,
+    public ExternalRouteService.Saved saveBlock(@PathParam("index") int index, BlockRequest req,
             @Context ContainerRequestContext ctx) {
         if (req == null) throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
-        return manual.saveBlock(index, req.text(), req.expectedHead(), author(ctx));
+        return manual.saveBlock(index, req.text(), req.expectedBlock(), req.expectedHead(), author(ctx));
     }
 
     @POST

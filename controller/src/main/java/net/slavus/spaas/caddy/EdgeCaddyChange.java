@@ -148,7 +148,12 @@ public final class EdgeCaddyChange {
         }
     }
 
-    private String applyCaddy(ClusterState state, Rendered r, Map<String, byte[]> conf, String[] notice) {
+    /**
+     * Samo Caddy, bez vatrozida (pozivatelj ga primjenjuje nakon brava, {@link EdgeFirewall#applyPendingHeld}). Null kad
+     * je primijenjen (vlasnici domena ažurirani, oznaka čekanja vatrozida obrisana), inače greška, a Caddy ostaje na
+     * čekanju. Napomena primjene ({@link CaddyApplier#IMAGE_OUTDATED}) ide u {@code notice[0]}.
+     */
+    public String applyCaddy(ClusterState state, Rendered r, Map<String, byte[]> conf, String[] notice) {
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         if (edge == null) {
             applyState.setCaddyPending(true);

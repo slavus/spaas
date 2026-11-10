@@ -141,10 +141,12 @@ public class CatalogService {
     /**
      * Diff predloška u repou prema katalogu. Potvrda vendoranja šalje natrag {@code head} ({@code expectedHead}) i
      * {@code catalogCommit}; {@code sha256} su datoteke kataloga koje će biti vendorane; {@code replacesCatalog} je
-     * katalog iz kojeg je predložak sada (traži izričitu zamjenu).
+     * katalog iz kojeg je predložak sada (traži izričitu zamjenu); {@code backupHooks} su hookovi predloška
+     * ({@link CatalogPolicy#hooks}), koji se izvode kao root na nodeu.
      */
     public record Diff(String catalog, String id, String installedVersion, String version, String status,
-            String head, String catalogCommit, Map<String, String> sha256, String replacesCatalog, String diff) {}
+            String head, String catalogCommit, Map<String, String> sha256, String replacesCatalog, String diff,
+            List<String> backupHooks) {}
 
     /** Učitan unos: datoteke iz kataloga i predložak, ili greška. */
     private record Loaded(CatalogIndex.Entry entry, Map<String, byte[]> files, Template template, String error) {}
@@ -813,7 +815,10 @@ public class CatalogService {
                 : String.join("; ", problems));
     }
 
-    /** Ista provjera kao za ugrađene predloške: iscrtani compose kroz {@link ComposeValidator} i pinani imagei. */
+    /**
+     * Ista provjera kao za ugrađene predloške (iscrtani compose kroz {@link ComposeValidator} i pinani imagei) uz
+     * pravila za predloške iz kataloga ({@link CatalogPolicy}: bez pristupa hostu, hookovi samo u kontejneru).
+     */
     private static List<String> composeProblems(Template t, ClusterConfig cluster) {
         String base = cluster.baseDomain() == null ? "example.com" : cluster.baseDomain();
         List<String> out = new ArrayList<>();
@@ -833,6 +838,7 @@ public class CatalogService {
                     out.add(c + ": image mora imati verziju (tag, ne latest) ili digest: " + image);
                 }
             }
+            out.addAll(CatalogPolicy.problems(t, compose));
         } catch (RuntimeException ex) {
             out.add(String.valueOf(ex.getMessage()));
         }
@@ -970,7 +976,8 @@ public class CatalogService {
             CatalogIndex.Pin pin = repo.pin();
             return new Diff(s.name(), id, pin == null ? null : pin.version(), l.entry().version(),
                     l.entry().status(), git.head(), u.commit(), l.entry().sha256(),
-                    pin != null && !pin.catalog().equals(s.name()) ? pin.catalog() : null, out.toString());
+                    pin != null && !pin.catalog().equals(s.name()) ? pin.catalog() : null, out.toString(),
+                    CatalogPolicy.hooks(l.template()));
         });
     }
 
