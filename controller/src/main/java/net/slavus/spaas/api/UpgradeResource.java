@@ -18,6 +18,8 @@ import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.upgrade.RegistryCredentials;
 import net.slavus.spaas.upgrade.UpgradeCheckService;
+import net.slavus.spaas.upgrade.UpgradePlan;
+import net.slavus.spaas.upgrade.UpgradeService;
 
 /**
  * Nove verzije imageova servisa (samo iz predmemorije; osvježavanje ide u pozadini) i registryji s vjerodajnicama.
@@ -32,6 +34,12 @@ public class UpgradeResource {
 
     @Inject
     RegistryCredentials registries;
+
+    @Inject
+    UpgradeService upgrades;
+
+    /** Tijelo nadogradnje kontejnera; {@code backupBefore} je zadano true. */
+    public record UpgradeRequest(String container, String tag, Boolean backupBefore, String expectedHead) {}
 
     /** Tijelo {@code PUT /api/registries/{host}}: prazna lozinka zadržava postojeću. */
     public record RegistryRequest(String username, String password, boolean insecure) {
@@ -53,6 +61,29 @@ public class UpgradeResource {
     public Response refresh(@PathParam("name") String name) {
         checks.refreshService(name);
         return Response.accepted(Map.of("refreshing", true)).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** Pregled nadogradnje kontejnera bez promjene; 422 za nedopušten zahtjev. */
+    @POST
+    @Path("/services/{name}/upgrade/plan")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public UpgradePlan plan(@PathParam("name") String name, UpgradeRequest req) {
+        UpgradeRequest r = req == null ? new UpgradeRequest(null, null, null, null) : req;
+        return upgrades.plan(name, r.container(), r.tag(), r.backupBefore() == null || r.backupBefore());
+    }
+
+    /**
+     * Pokreće posao nadogradnje: {@code {jobId}}. 422 (SERVICE_UNMANAGED, CONTAINER_UNKNOWN, TAG_NOT_OFFERED,
+     * BACKUP_RUNNING...), 409 kad se repo pomaknuo od {@code expectedHead}, NODE_BUSY ili SERVICE_BUSY.
+     */
+    @POST
+    @Path("/services/{name}/upgrade")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> upgrade(@PathParam("name") String name, UpgradeRequest req,
+            @Context ContainerRequestContext ctx) {
+        UpgradeRequest r = req == null ? new UpgradeRequest(null, null, null, null) : req;
+        return Map.of("jobId", upgrades.start(name, r.container(), r.tag(),
+                r.backupBefore() == null || r.backupBefore(), r.expectedHead(), user(ctx)));
     }
 
     @GET

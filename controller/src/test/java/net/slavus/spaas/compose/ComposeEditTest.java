@@ -282,4 +282,44 @@ class ComposeEditTest {
         assertFalse(e.setLimits("nema", "2", "128M"));
         assertFalse(e.addNetwork("a", "edge"));
     }
+
+    @Test
+    void setImageKeepsComments() {
+        String in = """
+                # servis
+                services:
+                  app:
+                    image: "ghcr.io/o/app:1.0"   # glavni
+                    restart: unless-stopped
+                  db:
+                    # baza
+                    image: postgres:16-alpine
+                    volumes: ["./_data/db:/var/lib/postgresql/data"]
+                """;
+        ComposeEdit e = edit(in);
+
+        assertTrue(e.setImage("db", "postgres:16.4-alpine"));
+        assertTrue(e.setImage("app", "ghcr.io/o/app:1.1"));
+
+        assertEquals(in.replace("postgres:16-alpine", "postgres:16.4-alpine")
+                .replace("\"ghcr.io/o/app:1.0\"", "\"ghcr.io/o/app:1.1\""), text(e));
+    }
+
+    @Test
+    void setImageRefusesUnknownOrAnchored() {
+        String in = """
+                x-img: &img nginx:1.25
+                services:
+                  a:
+                    image: *img
+                  b:
+                    build: .
+                """;
+        ComposeEdit e = edit(in);
+
+        assertFalse(e.setImage("a", "nginx:1.27"));
+        assertFalse(e.setImage("b", "nginx:1.27"));
+        assertFalse(e.setImage("nema", "nginx:1.27"));
+        assertEquals(in, text(e));
+    }
 }

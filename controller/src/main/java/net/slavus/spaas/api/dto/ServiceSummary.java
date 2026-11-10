@@ -12,8 +12,10 @@ import net.slavus.spaas.upgrade.UpgradeCheckService;
  * {@code app.yml} (null = zadani). {@code backupState}: ok | running | failed | none, {@code backupProgress}
  * postotak dok backup traje (null kad nije poznat). {@code running}: kontejneri koji rade, iz predmemorije koja se
  * osvježava u pozadini (null dok nije poznato). {@code upgrade}: najnovija verzija iz predmemorije tagova
- * ({@code {container, tag, kind}}, null kad je nema ili servis nije usklađen).
+ * ({@code {container, tag, kind}}, null kad je nema ili servis nije usklađen). {@code busy}: razlog zauzeća servisa
+ * dugotrajnim poslom (npr. „nadogradnja u tijeku“), null kad nije zauzet.
  */
 public record ServiceSummary(String name, String node, String domain, String state, List<ContainerInfo> containers,
         List<String> attention, String exposed, String adoption, String backupMode, String backupState,
-        Integer backupProgress, ContainerStatusCache.Running running, UpgradeCheckService.UpgradeHint upgrade) {}
+        Integer backupProgress, ContainerStatusCache.Running running, UpgradeCheckService.UpgradeHint upgrade,
+        String busy) {}

@@ -20,10 +20,16 @@ import net.slavus.spaas.secrets.EnvEntry;
  *
  * <p>{@code unappliedCommit}: commit spremljen s „Samo commitaj“ koji još nije primijenjen (null kad ga nema); tada je
  * {@code drift} očekivan i GUI nudi „Primijeni“ umjesto prihvaćanja stanja noda.
+ *
+ * <p>{@code busy}: razlog zauzeća servisa dugotrajnim poslom (null kad nije zauzet); {@code activeJob}: posao
+ * nadogradnje koji radi za servis (null kad ga nema), da GUI prikaže korake uživo.
  */
 public record ServiceDetail(ServiceSpec spec, String compose, List<EnvEntry> env, String head,
         Map<String, String> sources, String caddySnippet, List<String> diskTree, BackupStatusService.LastBackup lastBackup,
-        DriftInfo drift, String appYml, String envFooter, String unappliedCommit) {
+        DriftInfo drift, String appYml, String envFooter, String unappliedCommit,
+        String busy, ActiveJob activeJob) {
 
     public record DriftInfo(String diff) {}
+
+    public record ActiveJob(String id, String title) {}
 }

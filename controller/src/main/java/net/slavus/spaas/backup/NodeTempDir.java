@@ -18,7 +18,7 @@ import org.jboss.logging.Logger;
  * može preuzeti postojeći direktorij, a brisanje zna putanju i kad stvaranje nije uspjelo. Dijele ga održavanje
  * restica ({@link ResticMaintenance}) i vraćanje kopije na drugi node ({@link RestoreService}).
  */
-final class NodeTempDir {
+public final class NodeTempDir {
 
     static final Duration TIMEOUT = Duration.ofSeconds(60);
     /** Mogući roditelji privremenog direktorija, redom (RAM pa disk). */
@@ -30,20 +30,20 @@ final class NodeTempDir {
     private NodeTempDir() {}
 
     /** {@code spaas-<kind>.<32 hex>}. */
-    static String randomName(String kind) {
+    public static String randomName(String kind) {
         byte[] b = new byte[16];
         RANDOM.nextBytes(b);
         return "spaas-" + kind + "." + HexFormat.of().formatHex(b);
     }
 
-    static void validate(String name) {
+    public static void validate(String name) {
         if (name == null || !NAME.matcher(name).matches()) {
             throw new IllegalStateException("Neispravno ime privremenog direktorija: " + name);
         }
     }
 
     /** Stvara direktorij ({@code umask 077}, {@code mkdir -m 700}) i vraća njegovu putanju. */
-    static String create(NodeExecutor ex, String name, String where) {
+    public static String create(NodeExecutor ex, String name, String where) {
         validate(name);
         ExecResult r = ex.exec("umask 077 && for b in " + String.join(" ", PARENTS) + "; do"
                 + " if mkdir -m 700 \"$b\"/" + name + " 2>/dev/null; then echo \"$b\"/" + name + "; exit 0; fi;"
@@ -57,7 +57,7 @@ final class NodeTempDir {
     }
 
     /** Briše direktorij pod svim mogućim roditeljima; neuspjeh se samo logira. Ne baca. */
-    static void remove(NodeExecutor ex, String name, String where) {
+    public static void remove(NodeExecutor ex, String name, String where) {
         if (name == null || !NAME.matcher(name).matches()) {
             return;
         }

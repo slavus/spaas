@@ -110,6 +110,32 @@ public final class ComposeEdit {
         return true;
     }
 
+    /**
+     * Vrijednost {@code image:} kontejnera (u istom retku); navodnici i komentar retka ostaju. Image u bloku, sa
+     * sidrom ili aliasom, ili kontejner bez {@code image:} vraća false.
+     */
+    public boolean setImage(String container, String image) {
+        Block c = container(container);
+        Block k = c == null ? null : child(c, "image");
+        Map<String, Object> m = modelMap(model, "services", container);
+        if (k == null || m == null || image == null || image.isBlank() || anchored(lines.get(k.line()))
+                || firstContent(k.line() + 1, k.end()) >= 0) {
+            return false;
+        }
+        String[] vc = splitComment(k.rest());
+        String value = vc[0].strip();
+        if (value.isEmpty() || value.startsWith("[") || value.startsWith("{")) {
+            return false;
+        }
+        char q = value.charAt(0);
+        String quoted = (q == '"' || q == '\'') && value.length() >= 2 && value.charAt(value.length() - 1) == q
+                ? q + image + q : image;
+        String trail = vc[0].substring(vc[0].stripTrailing().length());
+        lines.set(k.line(), k.head() + lead(vc[0]) + quoted + trail + vc[1]);
+        m.put("image", image);
+        return true;
+    }
+
     /** Mreža iz {@code networks} kontejnera (popis u jednom retku, popis u bloku ili mapa). */
     public boolean removeNetwork(String container, String network) {
         Block nets = networksOf(container);

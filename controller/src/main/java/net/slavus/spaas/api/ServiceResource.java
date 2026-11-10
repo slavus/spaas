@@ -119,6 +119,18 @@ public class ServiceResource {
     @Inject
     UpgradeCheckService upgradeChecks;
 
+    @Inject
+    net.slavus.spaas.change.ServiceBusy busy;
+
+    @Inject
+    net.slavus.spaas.upgrade.UpgradeService upgrades;
+
+    @Inject
+    net.slavus.spaas.upgrade.UpgradeRuns upgradeRuns;
+
+    @Inject
+    net.slavus.spaas.jobs.JobService jobs;
+
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
@@ -162,7 +174,7 @@ public class ServiceResource {
         Set<String> pending = watcher.pendingServices();
         Set<String> commitOnly = applyState.commitOnlyServices();
         // samo iz predmemorije tagova; popis nikad ne čeka na registry
-        Map<String, UpgradeCheckService.UpgradeHint> upgrades = upgradeChecks.hints(state);
+        Map<String, UpgradeCheckService.UpgradeHint> upgradeHints = upgradeChecks.hints(state);
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
             // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
@@ -172,11 +184,11 @@ public class ServiceResource {
             BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
                     : new BackupStatusService.BackupState("none", null);
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
-                    spec.isManaged() ? backupStatus.attention(name) : List.of(),
+                    attention(name, spec),
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
-                    containerStatus.running(name), upgrades.get(name)));
+                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null)));
         });
         return out;
     }
@@ -217,7 +229,16 @@ public class ServiceResource {
                 drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
                         .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
-                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null));
+                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null),
+                busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)
+                        .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null));
+    }
+
+    /** Upozorenja backupa i prekinute nadogradnje (pad kontrolera usred posla). */
+    private List<String> attention(String name, ServiceSpec spec) {
+        List<String> out = new ArrayList<>(spec.isManaged() ? backupStatus.attention(name) : List.of());
+        out.addAll(upgradeRuns.attention(name));
+        return out;
     }
 
     /**
