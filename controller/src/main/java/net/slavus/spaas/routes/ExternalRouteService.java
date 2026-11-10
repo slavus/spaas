@@ -169,6 +169,11 @@ public class ExternalRouteService {
             return v;
         }
         if (r.via() == ExternalRoute.Via.WG) {
+            String never = u.ipv4() ? never(WgAddressing.address(u.host())) : null;
+            if (never != null) {
+                v.add(new Violation("UPSTREAM_FORBIDDEN", null, "Upstream " + r.upstream() + " nije dopušten: "
+                        + never));
+            }
             ExternalPeer peer = r.peer() == null ? null : state.externalPeers().get(r.peer());
             if (peer == null) {
                 if (v.stream().noneMatch(x -> x.code().equals("PEER_NOT_FOUND"))) {
@@ -180,12 +185,45 @@ public class ExternalRouteService {
             }
         } else if (r.via() == ExternalRoute.Via.DIRECT) {
             String reason = forbidden(u, state, r.allowPrivate());
+            if (reason == null && u.hostname() && ExternalRoute.isIpLiteral(r.resolved())) {
+                reason = forbiddenAddress(r.resolved(), state, r.allowPrivate());
+                if (reason != null) reason = "adresa " + r.resolved() + ": " + reason;
+            }
+            if (reason == null && r.allowPrivate()) {
+                String ip = u.hostname() ? r.resolved() : u.host();
+                String net = ip == null ? null : knownDockerNetworks.stream().filter(n -> containsAddress(n, ip))
+                        .findFirst().orElse(null);
+                if (net != null) reason = dockerReason(ip, net);
+            }
             if (reason != null) {
                 v.add(new Violation("UPSTREAM_FORBIDDEN", null, "Upstream " + r.upstream() + " nije dopušten: "
                         + reason));
             }
         }
         return v;
+    }
+
+    /**
+     * Docker mreže edgea zadnji put pročitane ({@link #networks}); njima se pri svakom iscrtavanju Caddyfilea
+     * ponovno provjeravaju i rute gurnute mimo kontrolera. Statično jer je {@link #violations} statična provjera
+     * koju zovu svi pisci Caddyfilea.
+     */
+    private static volatile List<String> knownDockerNetworks = List.of();
+
+    private static String dockerReason(String ip, String net) {
+        return "adresa " + ip + " je u Docker mreži edgea " + net + " (kontejneri, uključujući kontroler)";
+    }
+
+    /** Razlog zašto adresa ({@code ip}) nije dopuštena kao izravan upstream ili null. */
+    static String forbiddenAddress(String ip, ClusterState state, boolean allowPrivate) {
+        String host = ip.contains(":") ? ExternalRoute.canonicalIpv6(ip) : ip;
+        return forbidden(new ExternalRoute.Upstream("http", host, null), state, allowPrivate);
+    }
+
+    /** Za IPv4 iz raspona koji nikad nisu upstream (ni kroz WireGuard): razlog, inače null. */
+    private static String never(int ip) {
+        return NEVER_V4.stream().anyMatch(x -> x.contains(ip))
+                ? "loopback, link-local (metapodaci), multicast ili rezervirana adresa" : null;
     }
 
     private static boolean insidePeer(ExternalRoute.Upstream u, ExternalPeer peer) {
@@ -226,9 +264,8 @@ public class ExternalRouteService {
         }
         if (u.ipv4()) {
             int ip = WgAddressing.address(host);
-            if (NEVER_V4.stream().anyMatch(x -> x.contains(ip))) {
-                return "loopback, link-local (metapodaci), multicast ili rezervirana adresa";
-            }
+            String never = never(ip);
+            if (never != null) return never;
             if (c.wgSubnet() != null && WgAddressing.isValidSubnet(c.wgSubnet())
                     && WgAddressing.subnet(c.wgSubnet()).contains(ip)) {
                 return "adresa iz WireGuard podmreže klastera; za uređaj kroz WireGuard odaberi način wg i peer";
@@ -282,18 +319,30 @@ public class ExternalRouteService {
         if (req == null) throw new IllegalArgumentException("Nedostaje ruta");
         String edgeName = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
         ExternalRoute.BasicAuth auth = basicAuth(name, req.basicAuth(), edgeName);
-        ExternalRoute route = build(name, req, auth);
+        ExternalRoute built = build(name, req, auth);
+        // ime hosta se razrješava u Caddy kontejneru na edgeu (isti resolver kao Caddy) i adresa se zakucava
+        List<Violation> resolution = new ArrayList<>();
+        ExternalRoute route = pin(built, edgeName, resolution);
         // Docker mreže edgea: privatni izravni upstream ne smije pogoditi kontejnere (ni kontroler)
         String docker = dockerHit(route, edgeName);
         return nodeOps.hold(edgeName, "primjena vanjske rute " + name, () -> RepoLock.run(() -> {
             String oldHead = sync(author);
             if (!Objects.equals(oldHead, req.expectedHead())) throw new ConflictException(oldHead);
             ClusterState state = ClusterState.load(git);
-            List<Violation> v = violations(route, state);
+            List<Violation> v = new ArrayList<>(resolution);
+            for (Violation x : violations(route, state)) {
+                // nezakucano ime već ima razlog iz razrješavanja
+                if (!(x.code().equals("UPSTREAM_NOT_PINNED") && !resolution.isEmpty())) v.add(x);
+            }
             if (docker != null) v.add(new Violation("UPSTREAM_FORBIDDEN", null, docker));
-            String dup = route.domain() == null ? null
-                    : domainTaken(route, state, git.read(RepoPaths.caddyfile()).orElse(null));
-            if (dup != null) v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
+            if (route.domain() != null) {
+                try {
+                    String dup = domainTaken(route, state, git.read(RepoPaths.caddyfile()).orElse(null));
+                    if (dup != null) v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
+                } catch (IllegalArgumentException e) {
+                    v.add(new Violation("CADDYFILE_MANUAL_INVALID", null, e.getMessage()));
+                }
+            }
             if (!v.isEmpty()) throw new ValidationException(v);
             ClusterState next = state.withRoute(name, route);
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
@@ -333,17 +382,19 @@ public class ExternalRouteService {
      */
     public Probe probe(String name) {
         requireName(name, "ROUTE_NAME_INVALID", "Ime rute");
-        record Target(String edge, String url) {}
+        record Target(String edge, ExternalRoute route, boolean valid) {}
         Target t = RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
             ExternalRoute r = state.routes().get(name);
             if (r == null) throw new NotFoundException("Ruta ne postoji: " + name);
-            String url = ExternalRoute.parseUpstream(r.upstream()).url();
-            return new Target(state.cluster().edgeNode(), url);
+            // ruta gurnuta mimo kontrolera prolazi iste provjere prije nego edge išta pozove
+            return new Target(state.cluster().edgeNode(), r, violations(r, state).isEmpty());
         });
+        if (!t.valid()) return new Probe(null, "invalid");
+        ExternalRoute.Upstream u = ExternalRoute.parseUpstream(t.route().upstream());
         ExecResult res;
         try (NodeExecutor ex = executors.forNode(t.edge())) {
-            res = ex.exec(probeCommand(t.url()), PROBE_TIMEOUT);
+            res = ex.exec(probeCommand(u, u.hostname() ? t.route().resolved() : null), PROBE_TIMEOUT);
         } catch (RuntimeException e) {
             return new Probe(null, "edge");
         }
@@ -355,13 +406,24 @@ public class ExternalRouteService {
         return new Probe(null, curlError(res.exitCode()));
     }
 
-    /** {@code url} je kanonski ({@link ExternalRoute.Upstream#url}): bez navodnika i razmaka, uvijek u navodnicima. */
-    static String probeCommand(String url) {
-        if (!url.equals(ExternalRoute.parseUpstream(url).url()) || url.contains("'")) {
+    /** Varijable proxyja koje curl inače poštuje; doseg ide izravno s edgea, kao Caddy. */
+    private static final String NO_PROXY_ENV = "env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY"
+            + " -u ALL_PROXY -u all_proxy";
+
+    /**
+     * URL je kanonski ({@link ExternalRoute.Upstream#url}, bez navodnika i razmaka) i uvijek u navodnicima. {@code -q}
+     * (prvi argument) isključuje {@code ~/.curlrc}; {@code pinned}: ime ide na adresu koju koristi i Caddy
+     * ({@code --resolve}).
+     */
+    static String probeCommand(ExternalRoute.Upstream u, String pinned) {
+        String url = u.url();
+        if (url.contains("'") || pinned != null && !ExternalRoute.isIpLiteral(pinned)) {
             throw new IllegalArgumentException("Upstream nije kanonski: " + url);
         }
-        return "curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --proto '=http,https' --max-redirs 0 '"
-                + url + "'";
+        String resolve = pinned == null ? "" : " --resolve '" + u.host() + ":" + u.effectivePort() + ":"
+                + (pinned.contains(":") ? "[" + ExternalRoute.canonicalIpv6(pinned) + "]" : pinned) + "'";
+        return NO_PROXY_ENV + " curl -q -sk -o /dev/null -w '%{http_code}' --max-time 5 --proto '=http,https'"
+                + " --max-redirs 0" + resolve + " '" + url + "'";
     }
 
     /** Vrsta greške po izlaznom kodu curla (https://curl.se/libcurl/c/libcurl-errors.html). */
@@ -389,12 +451,27 @@ public class ExternalRouteService {
         Map<String, String> excluded = new TreeMap<>();
         List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existing,
                 applyState.domainOwners(), excluded);
+        recordExcluded(edgeProblems(), excluded);
         if (required != null && routes.stream().noneMatch(r -> r.name().equals(required))) {
             throw new ValidationException(List.of(new Violation("ROUTE_NOT_RENDERABLE", null, "Ruta " + required
                     + " ne može u Caddyfile: " + excluded.getOrDefault(ChangeChecks.ROUTE_OWNER + required, "?"))));
         }
         return new Rendered(CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing),
                 routable, routes);
+    }
+
+    /**
+     * Rute izostavljene iz Caddyfilea ({@code route:<ime>} → razlog, iz {@link ChangeChecks#renderableRoutes}) kao
+     * pažnja edgea; prethodne se brišu.
+     */
+    public static void recordExcluded(net.slavus.spaas.wg.EdgeProblems problems, Map<String, String> excluded) {
+        problems.clearPrefix(PROBLEM_EXCLUDED);
+        excluded.forEach((key, reason) -> {
+            if (key.startsWith(ChangeChecks.ROUTE_OWNER)) {
+                problems.set(key, "Vanjska ruta " + key.substring(ChangeChecks.ROUTE_OWNER.length())
+                        + " nije u Caddyfileu: " + reason);
+            }
+        });
     }
 
     /** Null kad je Caddyfile primijenjen; neuspjeh ponavlja watcher (Caddy na čekanju). */
@@ -484,7 +561,7 @@ public class ExternalRouteService {
                     + MIN_PASSWORD + " do " + MAX_PASSWORD_BYTES + " bajta, bez novih redova")));
         }
         ExternalRoute.BasicAuth probe = new ExternalRoute.BasicAuth(user, "$2a$14$" + "a".repeat(53));
-        List<Violation> v = new ExternalRoute(name, "x.hr", "http://x.hr", false, ExternalRoute.Via.DIRECT, null,
+        List<Violation> v = new ExternalRoute(name, "x.hr", "http://192.0.2.1", false, ExternalRoute.Via.DIRECT, null,
                 null, probe, false).violations();
         if (!v.isEmpty()) throw new ValidationException(v);
         return new ExternalRoute.BasicAuth(user, hashOnEdge(edgeName, password));
@@ -512,7 +589,7 @@ public class ExternalRouteService {
         return hash;
     }
 
-    /** Za izravan privatni upstream: razlog ako je adresa u Docker mreži edgea, inače null. */
+    /** Za izravan privatni upstream: razlog ako je adresa (ili zakucana adresa imena) u Docker mreži edgea. */
     private String dockerHit(ExternalRoute route, String edgeName) {
         if (route.via() != ExternalRoute.Via.DIRECT || !route.allowPrivate()) return null;
         ExternalRoute.Upstream u;
@@ -521,14 +598,149 @@ public class ExternalRouteService {
         } catch (IllegalArgumentException e) {
             return null;
         }
-        if (!u.ipv4() && !u.ipv6()) return null;
+        String ip = u.hostname() ? route.resolved() : u.host();
+        if (ip == null) return null;
         for (String net : networks(edgeName).docker()) {
-            if (containsAddress(net, u.host())) {
-                return "Upstream " + route.upstream() + " je u Docker mreži edgea " + net
-                        + " (kontejneri, uključujući kontroler)";
+            if (containsAddress(net, ip)) {
+                return "Upstream " + route.upstream() + " nije dopušten: " + dockerReason(ip, net);
             }
         }
         return null;
+    }
+
+    /**
+     * Za izravan upstream s imenom hosta: razrješavanje u Caddy kontejneru na edgeu; svaka adresa mora biti
+     * dopuštena (i izvan Docker mreža edgea), a zakucava se postojeća adresa ako je još među njima, inače prva IPv4
+     * (ili prva). Kršenja idu u {@code out}.
+     */
+    private ExternalRoute pin(ExternalRoute route, String edgeName, List<Violation> out) {
+        ExternalRoute.Upstream u;
+        try {
+            u = ExternalRoute.parseUpstream(route.upstream());
+        } catch (IllegalArgumentException e) {
+            return route;
+        }
+        if (route.via() != ExternalRoute.Via.DIRECT || !u.hostname()) return route.withResolved(null);
+        List<String> ips = resolveInCaddy(edgeName, u.host());
+        if (ips.isEmpty()) {
+            out.add(new Violation("UPSTREAM_UNRESOLVED", null, "Ime " + u.host()
+                    + " se ne razrješava u Caddy kontejneru na edgeu"));
+            return route;
+        }
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        List<String> docker = route.allowPrivate() ? networks(edgeName).docker() : List.of();
+        for (String ip : ips) {
+            String reason = forbiddenAddress(ip, state, route.allowPrivate());
+            if (reason == null) {
+                reason = docker.stream().filter(n -> containsAddress(n, ip)).findFirst()
+                        .map(n -> dockerReason(ip, n)).orElse(null);
+            }
+            if (reason != null) {
+                out.add(new Violation("UPSTREAM_FORBIDDEN", null, "Upstream " + route.upstream()
+                        + " se razrješava na " + ip + ", što nije dopušteno: " + reason));
+            }
+        }
+        if (!out.isEmpty()) return route;
+        ExternalRoute old = state.routes().get(route.name());
+        String keep = old != null && route.upstream().equals(old.upstream()) && ips.contains(old.resolved())
+                ? old.resolved() : null;
+        String pinned = keep != null ? keep
+                : ips.stream().filter(WgAddressing::isIpv4).findFirst().orElse(ips.get(0));
+        return route.withResolved(pinned);
+    }
+
+    /**
+     * Adrese imena iz Caddy kontejnera na edgeu ({@code getent ahosts}, isti resolver i /etc/hosts kao Caddy);
+     * prazno kad se ime ne razrješava. Ime je već provjereno ({@link ExternalRoute#parseUpstream}).
+     */
+    List<String> resolveInCaddy(String edgeName, String host) {
+        if (!host.matches("^[a-z0-9.-]{1,253}$")) throw new IllegalArgumentException("Neispravno ime: " + host);
+        String root = RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            NodeConfig edge = state.nodes().get(edgeName);
+            if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + edgeName);
+            return edge.basePath() + "/" + state.cluster().caddyDir();
+        });
+        ExecResult r;
+        try (NodeExecutor ex = executors.forNode(edgeName)) {
+            r = ex.exec("docker compose -f " + quote(root + "/compose.yml") + " exec -T caddy getent ahosts '"
+                    + host + "'", TIMEOUT);
+        }
+        if (r.exitCode() == 2) return List.of();
+        if (!r.ok()) {
+            throw new IllegalStateException("Razrješavanje " + host + " u Caddy kontejneru nije uspjelo (izlaz "
+                    + r.exitCode() + ")");
+        }
+        LinkedHashSet<String> ips = new LinkedHashSet<>();
+        for (String line : r.stdout().split("\n")) {
+            String[] t = line.strip().split("\\s+");
+            if (t.length == 0 || t[0].isEmpty()) continue;
+            if (WgAddressing.isIpv4(t[0])) ips.add(t[0]);
+            else if (ExternalRoute.ipv6Bytes(t[0]) != null) ips.add(ExternalRoute.canonicalIpv6(t[0]));
+        }
+        return List.copyOf(ips);
+    }
+
+    /** Zajednička pažnja edgea (rute izostavljene iz Caddyfilea, promijenjen DNS upstreama). */
+    public net.slavus.spaas.wg.EdgeProblems edgeProblems() {
+        return wireguard.edgeProblems();
+    }
+
+    static final String PROBLEM_DNS = "route-dns:";
+    static final String PROBLEM_EXCLUDED = "route:";
+
+    /**
+     * Ponovno razrješavanje zakucanih imena (svakih 6 h): adresa koja više nije među razriješenima ili nova
+     * nedopuštena adresa postaje pažnja edgea; zakucana adresa se ne mijenja sama (promjena ide kroz spremanje).
+     */
+    @io.quarkus.scheduler.Scheduled(every = "6h", delayed = "10m",
+            concurrentExecution = io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP)
+    void scheduledRecheck() {
+        try {
+            recheckResolutions();
+        } catch (RuntimeException e) {
+            LOG.warn("Ponovno razrješavanje upstreamova vanjskih ruta nije uspjelo", e);
+        }
+    }
+
+    public void recheckResolutions() {
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        String edgeName = state.cluster().edgeNode();
+        Set<String> seen = new java.util.HashSet<>();
+        for (ExternalRoute r : state.routes().values()) {
+            ExternalRoute.Upstream u;
+            try {
+                u = ExternalRoute.parseUpstream(r.upstream());
+            } catch (IllegalArgumentException e) {
+                continue;
+            }
+            if (r.via() != ExternalRoute.Via.DIRECT || !u.hostname() || r.resolved() == null) continue;
+            seen.add(PROBLEM_DNS + r.name());
+            List<String> ips;
+            try {
+                ips = resolveInCaddy(edgeName, u.host());
+            } catch (RuntimeException e) {
+                edgeProblems().set(PROBLEM_DNS + r.name(), "Ruta " + r.name() + ": " + u.host()
+                        + " nije ponovno razriješen: " + e.getMessage());
+                continue;
+            }
+            String bad = ips.stream().map(ip -> {
+                String reason = forbiddenAddress(ip, state, r.allowPrivate());
+                return reason == null ? null : ip + " nije dopušten (" + reason + ")";
+            }).filter(Objects::nonNull).findFirst().orElse(null);
+            if (bad != null) {
+                edgeProblems().set(PROBLEM_DNS + r.name(), "Ruta " + r.name() + ": " + u.host()
+                        + " se sada razrješava na " + bad + "; Caddy i dalje ide na " + r.resolved());
+            } else if (!ips.contains(r.resolved())) {
+                edgeProblems().set(PROBLEM_DNS + r.name(), "Ruta " + r.name() + ": " + u.host()
+                        + " se sada razrješava na " + String.join(", ", ips) + ", a Caddy ide na zakucanu "
+                        + r.resolved() + "; provjeri i ponovno spremi rutu");
+            } else {
+                edgeProblems().clear(PROBLEM_DNS + r.name());
+            }
+        }
+        edgeProblems().all().keySet().stream().filter(k -> k.startsWith(PROBLEM_DNS) && !seen.contains(k))
+                .forEach(edgeProblems()::clear);
     }
 
     /** IPv4 ili IPv6 CIDR sadrži adresu. */
@@ -858,6 +1070,7 @@ public class ExternalRouteService {
         }
         EdgeNetworks n = new EdgeNetworks(now.get(), List.copyOf(nets), List.copyOf(rs), List.copyOf(addresses),
                 List.copyOf(gateways), List.copyOf(resolvers));
+        knownDockerNetworks = n.docker();
         synchronized (edgeNetworks) {
             edgeNetworks.put(edgeName, n);
         }

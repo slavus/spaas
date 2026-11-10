@@ -165,16 +165,26 @@ public final class CaddyfileRenderer {
                     .append(' ').append(r.basicAuth().hash()).append('\n').append(indent).append("}\n");
         }
         Map<String, String> headers = r.headers() == null ? Map.of() : new TreeMap<>(r.headers());
-        sb.append(indent).append("reverse_proxy ").append(r.upstream());
-        if (headers.isEmpty() && !r.tlsSkipVerify()) {
+        ExternalRoute.Upstream u = ExternalRoute.parseUpstream(r.upstream());
+        // ime hosta: Caddy ide na adresu provjerenu pri spremanju (DNS kasnije ne može preusmjeriti rutu), a ime
+        // ostaje u Host i SNI
+        boolean pinned = u.hostname();
+        sb.append(indent).append("reverse_proxy ").append(pinned ? u.pinnedUrl(r.resolved()) : u.url());
+        boolean serverName = pinned && u.https();
+        if (headers.isEmpty() && !r.tlsSkipVerify() && !pinned) {
             return sb.append('\n').toString();
         }
         sb.append(" {\n");
+        if (pinned) {
+            sb.append(indent).append("\theader_up Host ").append(u.hostHeader()).append('\n');
+        }
         headers.forEach((k, v) -> sb.append(indent).append("\theader_up ").append(k).append(" \"").append(v)
                 .append("\"\n"));
-        if (r.tlsSkipVerify()) {
-            sb.append(indent).append("\ttransport http {\n").append(indent).append("\t\ttls_insecure_skip_verify\n")
-                    .append(indent).append("\t}\n");
+        if (r.tlsSkipVerify() || serverName) {
+            sb.append(indent).append("\ttransport http {\n");
+            if (serverName) sb.append(indent).append("\t\ttls_server_name ").append(u.host()).append('\n');
+            if (r.tlsSkipVerify()) sb.append(indent).append("\t\ttls_insecure_skip_verify\n");
+            sb.append(indent).append("\t}\n");
         }
         return sb.append(indent).append("}\n").toString();
     }

@@ -101,8 +101,14 @@ public final class ChangeChecks {
         routable.stream().filter(s -> s.domain() != null)
                 .forEach(s -> taken.put(s.domain().toLowerCase(java.util.Locale.ROOT), "servis " + s.name()));
         taken.put(("spaas." + state.cluster().baseDomain()).toLowerCase(java.util.Locale.ROOT), "kontroler");
-        CaddyTakeover.manualDomains(existing).forEach(d -> taken.putIfAbsent(d, "ručni dio Caddyfilea"));
         List<ExternalRoute> ordered = new ArrayList<>(state.routes().values());
+        try {
+            CaddyTakeover.manualDomains(existing).forEach(d -> taken.putIfAbsent(d, "ručni dio Caddyfilea"));
+        } catch (IllegalArgumentException e) {
+            // sudar s ručnom stranicom se ne može isključiti: nijedna vanjska ruta ne ulazi (servisi ostaju)
+            ordered.forEach(r -> excluded.put(ROUTE_OWNER + r.name(), e.getMessage()));
+            return List.of();
+        }
         // zabilježeni vlasnik prvi, pa abecedno
         ordered.sort(java.util.Comparator.<ExternalRoute, Boolean>comparing(r -> !(ROUTE_OWNER + r.name())
                 .equals(recorded.get(String.valueOf(r.domain()).toLowerCase(java.util.Locale.ROOT))))

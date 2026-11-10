@@ -150,7 +150,7 @@ export function handshakeLabel(age: number | null | undefined): string {
 	return t('rute.handshakeH', { n: Math.floor(age / 3600) });
 }
 
-const PROBE_ERRORS = ['dns', 'connect', 'timeout', 'tls', 'no-response', 'edge', 'error'];
+const PROBE_ERRORS = ['dns', 'connect', 'timeout', 'tls', 'no-response', 'edge', 'invalid', 'error'];
 
 export function probeLabel(p: ProbeResult): string {
 	if (p.httpCode !== null) return t('rute.dosegKod', { kod: p.httpCode });

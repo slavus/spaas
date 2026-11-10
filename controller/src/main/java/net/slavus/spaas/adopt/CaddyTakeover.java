@@ -1054,13 +1054,16 @@ public class CaddyTakeover {
 
     /**
      * Domene stranica u ručnom dijelu Caddyfilea (iza {@link CaddyfileRenderer#MARKER}), mala slova; prazno kad
-     * ručnog dijela nema ili se ne može raščlaniti.
+     * ručnog dijela nema.
+     *
+     * @throws IllegalArgumentException kad se ručni dio ne može raščlaniti (sudar domena se tada ne može isključiti)
      */
     public static List<String> manualDomains(byte[] caddyfile) {
         try {
             return Caddyfile.parse(ManualCaddyfile.manualPart(caddyfile)).domains();
         } catch (RuntimeException e) {
-            return List.of();
+            throw new IllegalArgumentException("Ručni dio Caddyfilea (ispod oznake „" + CaddyfileRenderer.MARKER
+                    + "“) se ne može raščlaniti: " + e.getMessage(), e);
         }
     }
 

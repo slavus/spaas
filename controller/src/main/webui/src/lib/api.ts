@@ -293,6 +293,8 @@ export interface RouteView {
 	snippet: string | null;
 	/** zašto ruta nije u Caddyfileu; null kad jest */
 	excluded: string | null;
+	/** adresa imena hosta provjerena na edgeu pri spremanju (Caddy ide na nju) */
+	resolved?: string | null;
 }
 
 /** WireGuard peer izvan klastera; privatni ključ nikad nije na kontroleru */

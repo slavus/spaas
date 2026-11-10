@@ -316,6 +316,7 @@
 								<td>{r.domain}</td>
 								<td>
 									<code>{r.upstream}</code>
+									{#if r.resolved}<span class="mu">{t('rute.zakucano', { adresa: r.resolved })}</span>{/if}
 									{#if r.tlsSkipVerify}<Chip variant="drift">{t('rute.tlsSkip')}</Chip>{/if}
 									{#if r.excluded}<div class="err">{t('rute.izostavljena', { razlog: r.excluded })}</div>{/if}
 									{#if probes[r.name]}<div class="mu">{probes[r.name]}</div>{/if}

@@ -58,9 +58,11 @@
 			"tls": "TLS greška",
 			"no-response": "nema HTTP odgovora",
 			"edge": "edge nedostupan",
+			"invalid": "ruta ne prolazi provjere (nije u Caddyfileu)",
 			"error": "greška"
 		},
 		"izostavljena": "nije u Caddyfileu: {razlog}",
+		"zakucano": "→ {adresa} (provjereno na edgeu)",
 		"caddy": "Caddy",
 		"spremljeno": "Spremljeno ({commit}).",
 		"nijePrimijenjeno": "Commitano ({commit}), ali primjena nije uspjela: {greska}",

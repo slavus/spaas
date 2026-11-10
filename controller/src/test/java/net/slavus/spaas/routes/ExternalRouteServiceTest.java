@@ -117,8 +117,26 @@ class ExternalRouteServiceTest {
                                 + "3: eth1    inet 192.168.60.2/24 brd 192.168.60.255 scope global eth1\n", ""))
                 .seed("/etc/resolv.conf", "# resolv\nnameserver 192.168.50.53\noptions edns0\n"
                         .getBytes(StandardCharsets.UTF_8));
+        dns.put("vps.example.org", List.of("198.51.100.20"));
+        edge.when(c -> {
+            if (!c.contains("getent ahosts")) return false;
+            lastGetent = c;
+            return true;
+        }, () -> {
+            String host = lastGetent.substring(lastGetent.lastIndexOf("ahosts ") + 7).replace("'", "").strip();
+            List<String> ips = dns.get(host);
+            if (ips == null) return new ExecResult(2, "", "");
+            StringBuilder sb = new StringBuilder();
+            ips.forEach(ip -> sb.append(ip).append("   STREAM ").append(host).append("\n").append(ip)
+                    .append("   DGRAM  \n"));
+            return new ExecResult(0, sb.toString(), "");
+        });
         routes = service();
     }
+
+    /** Odgovori getent ahosts u Caddy kontejneru na edgeu (ime → adrese). */
+    final Map<String, List<String>> dns = new java.util.concurrent.ConcurrentHashMap<>();
+    volatile String lastGetent;
 
     private ExternalRouteService service() {
         Audit audit = new Audit() {
@@ -301,7 +319,8 @@ class ExternalRouteServiceTest {
         assertTrue(codes(assertThrows(ValidationException.class, () -> routes.save("r1", skipHttp, "ana")))
                 .contains("TLS_SKIP_VERIFY_HTTP"));
         for (Map<String, String> bad : List.of(Map.of("X-A", "{env.DNS_API_TOKEN}"), Map.of("X-A", "a\"b"),
-                Map.of("X A", "b"), Map.of("X-A", "a\nb"))) {
+                Map.of("X A", "b"), Map.of("X-A", "a\nb"), Map.of("Host", "evil.hr"), Map.of("host", "x"),
+                Map.of("-X", "1"))) {
             var req = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.7", false, "direct",
                     null, bad, null, false, head);
             assertTrue(codes(assertThrows(ValidationException.class, () -> routes.save("r1", req, "ana")))
@@ -311,9 +330,131 @@ class ExternalRouteServiceTest {
                 "direct", null, Map.of("X-Real-Host", "{host}", "X-Env", "prod"), null, false, head);
         assertTrue(routes.save("r1", ok, "ana").applied());
         String caddyfile = repo(RepoPaths.caddyfile());
-        assertTrue(caddyfile.contains("\t\treverse_proxy https://vps.example.org:8443 {\n"
+        assertTrue(caddyfile.contains("\t\treverse_proxy https://198.51.100.20:8443 {\n"
+                + "\t\t\theader_up Host vps.example.org:8443\n"
                 + "\t\t\theader_up X-Env \"prod\"\n\t\t\theader_up X-Real-Host \"{host}\"\n"
-                + "\t\t\ttransport http {\n\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n"), caddyfile);
+                + "\t\t\ttransport http {\n\t\t\t\ttls_server_name vps.example.org\n"
+                + "\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n"), caddyfile);
+    }
+
+    @Test
+    void hostnameUpstreamResolvedInCaddyContainerAndPinned() {
+        routes.save("r1", direct("r1.test.local", "http://vps.example.org", store.head()), "ana");
+        String getent = edge.commands().stream().filter(c -> c.contains("getent ahosts")).findFirst().orElseThrow();
+        assertEquals("docker compose -f /services/caddy/compose.yml exec -T caddy getent ahosts 'vps.example.org'",
+                getent);
+        assertTrue(repo(RepoPaths.route("r1")).contains("resolved: 198.51.100.20"), repo(RepoPaths.route("r1")));
+        assertTrue(repo(RepoPaths.caddyfile()).contains("reverse_proxy http://198.51.100.20:80 {\n"
+                + "\t\t\theader_up Host vps.example.org\n"), repo(RepoPaths.caddyfile()));
+    }
+
+    @Test
+    void hostnameResolvingToForbiddenOrDockerAddressRejected() {
+        String head = store.head();
+        dns.put("meta.example.org", List.of("198.51.100.30", "169.254.169.254"));
+        ValidationException meta = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("r1.test.local", "http://meta.example.org", head), "ana"));
+        assertTrue(codes(meta).contains("UPSTREAM_FORBIDDEN") && meta.getMessage().contains("169.254.169.254"),
+                meta.getMessage());
+        dns.put("lan.example.org", List.of("192.168.1.20"));
+        ValidationException lan = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("r1.test.local", "http://lan.example.org", head), "ana"));
+        assertTrue(codes(lan).contains("UPSTREAM_FORBIDDEN"), lan.getMessage());
+        // uz allowPrivate LAN smije, ali ne Docker mreža edgea (kontejneri, kontroler)
+        dns.put("ctl.example.org", List.of("172.18.0.5"));
+        var ctl = new ExternalRouteService.RouteRequest("r1.test.local", "http://ctl.example.org:8080", false,
+                "direct", null, null, null, true, head);
+        ValidationException docker = assertThrows(ValidationException.class, () -> routes.save("r1", ctl, "ana"));
+        assertTrue(codes(docker).contains("UPSTREAM_FORBIDDEN") && docker.getMessage().contains("Docker"),
+                docker.getMessage());
+        ValidationException unknown = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("r1.test.local", "http://nema.example.org", head), "ana"));
+        assertTrue(codes(unknown).contains("UPSTREAM_UNRESOLVED"), unknown.getMessage());
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void wgUpstreamInNeverRangeRejectedEvenIfPeerCoversIt() throws Exception {
+        // peer gurnut mimo kontrolera s loopbackom u allowedIps
+        remoteCommit(Map.of("wireguard/external/los.yml", """
+                name: los
+                publicKey: %s
+                ip: 10.10.0.40
+                allowedIps: [10.10.0.40/32, 127.0.0.0/24]
+                allowPublic: true
+                """.formatted(NAS_PUB)));
+        store.fetchAndFastForward();
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> routes.save("r1", viaWg("r1.test.local", "http://127.0.0.5:80", "los", store.head()), "ana"));
+        assertTrue(codes(e).contains("UPSTREAM_FORBIDDEN"), e.getMessage());
+    }
+
+    @Test
+    void pushedRoutesRevalidatedWhenRendering() throws Exception {
+        // Docker mreže edgea u kešu (čita ih spremanje s allowPrivate)
+        routes.save("r0", new ExternalRouteService.RouteRequest("r0.test.local", "http://192.168.1.10", false,
+                "direct", null, null, null, true, store.head()), "ana");
+        remoteCommit(Map.of(
+                "routes/meta.yml", """
+                        name: meta
+                        domain: meta.test.local
+                        upstream: http://meta.example.org
+                        via: direct
+                        resolved: 169.254.169.254
+                        """,
+                "routes/nepin.yml", """
+                        name: nepin
+                        domain: nepin.test.local
+                        upstream: http://nepin.example.org
+                        via: direct
+                        """,
+                "routes/kont.yml", """
+                        name: kont
+                        domain: kont.test.local
+                        upstream: http://172.18.0.5:8080
+                        via: direct
+                        allowPrivate: true
+                        """));
+        store.fetchAndFastForward();
+        var state = net.slavus.spaas.change.ClusterState.load(store);
+        Map<String, String> excluded = new java.util.TreeMap<>();
+        var rendered = net.slavus.spaas.change.ChangeChecks.renderableRoutes(state, List.of(),
+                store.read(RepoPaths.caddyfile()).orElse(null), Map.of(), excluded);
+        assertEquals(List.of("r0"), rendered.stream().map(ExternalRoute::name).toList());
+        assertEquals(Set.of("route:meta", "route:nepin", "route:kont"), excluded.keySet());
+    }
+
+    @Test
+    void recheckFlagsChangedResolution() {
+        routes.save("r1", direct("r1.test.local", "http://vps.example.org", store.head()), "ana");
+        routes.recheckResolutions();
+        assertTrue(routes.edgeProblems().all().keySet().stream().noneMatch(k -> k.startsWith("route-dns:")));
+        dns.put("vps.example.org", List.of("198.51.100.99"));
+        routes.recheckResolutions();
+        String msg = routes.edgeProblems().all().get("route-dns:r1");
+        assertNotNull(msg, routes.edgeProblems().all().toString());
+        assertTrue(msg.contains("198.51.100.99") && msg.contains("198.51.100.20"), msg);
+        dns.put("vps.example.org", List.of("169.254.169.254"));
+        routes.recheckResolutions();
+        assertTrue(routes.edgeProblems().all().get("route-dns:r1").contains("nije dopušten"),
+                routes.edgeProblems().all().toString());
+    }
+
+    @Test
+    void unparsableManualCaddyfileIsReportedNotIgnored() throws Exception {
+        remoteCommit(Map.of("caddy/Caddyfile", "# --- ručno ---\n{\n\tdebug\n"));
+        store.fetchAndFastForward();
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana"));
+        assertTrue(codes(e).contains("CADDYFILE_MANUAL_INVALID"), e.getMessage());
+    }
+
+    @Test
+    void ipv6UpstreamStoredCanonical() {
+        routes.save("r1", direct("r1.test.local", "http://[2001:DB8:0:0::5]:8080", store.head()), "ana");
+        assertEquals("http://[2001:db8::5]:8080",
+                net.slavus.spaas.change.ClusterState.load(store).routes().get("r1").upstream(),
+                repo(RepoPaths.route("r1")));
     }
 
     @Test
@@ -371,19 +512,35 @@ class ExternalRouteServiceTest {
     @Test
     void probeRunsFixedCurlOnEdgeAndReturnsOnlyCode() {
         routes.save("r1", direct("r1.test.local", "https://vps.example.org:8443", store.head()), "ana");
-        edge.when(c -> c.startsWith("curl "), () -> new ExecResult(0, "302", ""));
+        edge.when(c -> c.contains(" curl "), () -> new ExecResult(0, "302", ""));
         ExternalRouteService.Probe p = routes.probe("r1");
         assertEquals(302, p.httpCode());
         assertNull(p.error());
-        String curl = edge.commands().stream().filter(c -> c.startsWith("curl ")).findFirst().orElseThrow();
-        assertEquals("curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --proto '=http,https' --max-redirs 0 "
-                + "'https://vps.example.org:8443'", curl);
+        String curl = edge.commands().stream().filter(c -> c.contains(" curl ")).findFirst().orElseThrow();
+        // bez proxyja iz okoline i bez ~/.curlrc (-q prvi), na adresu koju koristi i Caddy
+        assertEquals("env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u all_proxy"
+                + " curl -q -sk -o /dev/null -w '%{http_code}' --max-time 5 --proto '=http,https' --max-redirs 0"
+                + " --resolve 'vps.example.org:8443:198.51.100.20' 'https://vps.example.org:8443'", curl);
+    }
+
+    @Test
+    void probeRevalidatesRouteBeforeCurl() throws Exception {
+        remoteCommit(Map.of("routes/meta.yml", """
+                name: meta
+                domain: meta.test.local
+                upstream: http://169.254.169.254
+                via: direct
+                """));
+        store.fetchAndFastForward();
+        ExternalRouteService.Probe p = routes.probe("meta");
+        assertEquals("invalid", p.error());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("curl")));
     }
 
     @Test
     void probeErrorIsOnlyAClass() {
         routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana");
-        edge.when(c -> c.startsWith("curl "), () -> new ExecResult(28, "000", "curl: (28) secret details"));
+        edge.when(c -> c.contains(" curl "), () -> new ExecResult(28, "000", "curl: (28) secret details"));
         ExternalRouteService.Probe p = routes.probe("r1");
         assertNull(p.httpCode());
         assertEquals("timeout", p.error());

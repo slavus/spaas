@@ -237,11 +237,46 @@ class CaddyfileRendererTest {
                 ExternalRoute.Via.DIRECT, null, Map.of("X-A", "\"\n}\nevil.hr {"), null, false);
         var badDomain = new ExternalRoute("domena", "a b.hr", "http://1.2.3.4", false,
                 ExternalRoute.Via.DIRECT, null, null, null, false);
+        // ime hosta bez adrese provjerene na edgeu, zaglavlje Host i ime zaglavlja koje počinje crticom
+        var unpinned = new ExternalRoute("nepin", "np.apps.example.hr", "http://vps.example.org", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var host = new ExternalRoute("host", "h.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("Host", "evil.hr"), null, false);
+        var dash = new ExternalRoute("crtica", "c.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("-X", "1"), null, false);
         var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(),
-                List.of(evil, badHeader, badDomain), nodes, null));
+                List.of(evil, badHeader, badDomain, unpinned, host, dash), nodes, null));
         assertFalse(out.contains("evil"), out);
         assertFalse(out.contains("route_"), out);
         assertFalse(out.contains("a b.hr"), out);
+    }
+
+    @Test
+    void pinnedHostnameUpstreamRendersAddressWithHostAndServerName() {
+        var https = new ExternalRoute("vps", "vps.apps.example.hr", "https://vps.example.org:8443", true,
+                ExternalRoute.Via.DIRECT, null, Map.of("X-A", "1"), null, false, "198.51.100.20");
+        var http = new ExternalRoute("stari", "stari.drugi.hr", "http://old.example.org", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false, "2001:db8::7");
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(),
+                List.of(https, http), nodes, null));
+        // Caddy ide na adresu provjerenu pri spremanju, ne razrješava ime sam (DNS ne može preusmjeriti rutu)
+        assertTrue(out.contains("\t\treverse_proxy https://198.51.100.20:8443 {\n"
+                + "\t\t\theader_up Host vps.example.org:8443\n"
+                + "\t\t\theader_up X-A \"1\"\n"
+                + "\t\t\ttransport http {\n\t\t\t\ttls_server_name vps.example.org\n"
+                + "\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n"), out);
+        assertTrue(out.contains("stari.drugi.hr {\n\ttls internal\n\treverse_proxy http://[2001:db8::7]:80 {\n"
+                + "\t\theader_up Host old.example.org\n\t}\n}\n"), out);
+        assertFalse(out.contains("old.example.org:80"), out);
+    }
+
+    @Test
+    void ipv6UpstreamIsCanonicalisedOnRender() {
+        var r = new ExternalRoute("v6", "v6.apps.example.hr", "http://[2001:DB8:0:0:0:0:0:5]:8080", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(), List.of(r),
+                nodes, null));
+        assertTrue(out.contains("reverse_proxy http://[2001:db8::5]:8080\n"), out);
     }
 
     @Test

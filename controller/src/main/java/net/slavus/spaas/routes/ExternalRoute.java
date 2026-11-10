@@ -25,7 +25,24 @@ import net.slavus.spaas.wg.WgAddressing;
  * podmreža i kontroler nikad nisu dopušteni.
  */
 public record ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
-        Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate) {
+        Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate, String resolved) {
+
+    /** Ruta bez zakucane adrese (upstream je IP adresa). */
+    public ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
+            Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate) {
+        this(name, domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate, null);
+    }
+
+    /** Ista ruta sa zakucanom adresom upstreama (null: bez). */
+    public ExternalRoute withResolved(String ip) {
+        return new ExternalRoute(name, domain, upstream, tlsSkipVerify, via, peer, headers, basicAuth, allowPrivate,
+                ip);
+    }
+
+    /** Je li {@code s} IPv4 ili IPv6 literal (bez DNS upita). */
+    public static boolean isIpLiteral(String s) {
+        return WgAddressing.isIpv4(s) || ipv6Bytes(s) != null;
+    }
 
     public enum Via {
         DIRECT,
@@ -58,12 +75,33 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         public String url() {
             return scheme + "://" + (ipv6() ? "[" + host + "]" : host) + (port == null ? "" : ":" + port);
         }
+
+        /** Ime hosta (nije IP adresa): Caddy ide na adresu zakucanu pri spremanju ({@code resolved}). */
+        public boolean hostname() {
+            return !ipv4() && !ipv6();
+        }
+
+        public int effectivePort() {
+            return port != null ? port : https() ? 443 : 80;
+        }
+
+        /** {@code Host} prema upstreamu: ime, s portom samo kad nije zadani za shemu. */
+        public String hostHeader() {
+            return host + (port != null && port != (https() ? 443 : 80) ? ":" + port : "");
+        }
+
+        /** URL na zakucanu adresu {@code ip} s izričitim portom. */
+        public String pinnedUrl(String ip) {
+            String canonical = ip.contains(":") ? canonicalIpv6(ip) : ip;
+            return scheme + "://" + (ip.contains(":") ? "[" + canonical + "]" : canonical) + ":" + effectivePort();
+        }
     }
 
     private static final Pattern UPSTREAM = Pattern.compile(
             "^(https?)://(\\[[0-9a-fA-F:.]{2,45}\\]|[A-Za-z0-9.-]{1,253})(?::(\\d{1,5}))?/?$");
     private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$");
-    private static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+    /** Počinje slovom ili brojkom (ime s crticom na početku Caddy bi čitao kao brisanje zaglavlja). */
+    private static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$");
     /** Vidljivi ASCII bez navodnika, kose crte i vitičastih zagrada (Caddy placeholderi, npr. {env.*}). */
     private static final Pattern HEADER_VALUE = Pattern.compile("^[\\x20-\\x7E&&[^\"\\\\{}]]{0,256}$");
     /** Placeholderi zahtjeva koji smiju biti cijela vrijednost zaglavlja; ništa iz okoline kontrolera ni Caddyja. */
@@ -118,12 +156,39 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         }
     }
 
-    private static String canonicalIpv6(String literal) {
-        try {
-            return InetAddress.getByName(literal).getHostAddress().toLowerCase(Locale.ROOT);
-        } catch (UnknownHostException e) {
-            throw new IllegalArgumentException("Neispravna IPv6 adresa: " + literal);
+    /** Kanonski IPv6 zapis (RFC 5952): mala slova, bez vodećih nula, najdulji niz nula (≥ 2 grupe) kao {@code ::}. */
+    static String canonicalIpv6(String literal) {
+        byte[] b = ipv6Bytes(literal);
+        if (b == null) throw new IllegalArgumentException("Neispravna IPv6 adresa: " + literal);
+        int[] g = new int[8];
+        for (int i = 0; i < 8; i++) g[i] = ((b[2 * i] & 0xff) << 8) | (b[2 * i + 1] & 0xff);
+        int bestStart = -1;
+        int bestLen = 0;
+        for (int i = 0; i < 8; ) {
+            if (g[i] != 0) {
+                i++;
+                continue;
+            }
+            int j = i;
+            while (j < 8 && g[j] == 0) j++;
+            if (j - i > bestLen) {
+                bestStart = i;
+                bestLen = j - i;
+            }
+            i = j;
         }
+        if (bestLen < 2) bestStart = -1;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            if (i == bestStart) {
+                sb.append("::");
+                i += bestLen - 1;
+                continue;
+            }
+            if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ':') sb.append(':');
+            sb.append(Integer.toHexString(g[i]));
+        }
+        return sb.toString();
     }
 
     /** Wildcard-bazna, vlastita ili višerazinska domena rute; mala slova kao kod servisa. */
@@ -151,13 +216,14 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
         }
         Upstream u = null;
         try {
+            // Caddyfile dobiva kanonski zapis iz raščlanjenih dijelova, pa nekanonski (ali ispravan) zapis ne smeta
             u = parseUpstream(upstream);
-            if (!u.url().equals(upstream)) {
-                v.add(new Violation("UPSTREAM_INVALID", null, "Upstream nije u kanonskom zapisu: " + upstream
-                        + " (očekivano " + u.url() + ")"));
-            }
         } catch (IllegalArgumentException e) {
             v.add(new Violation("UPSTREAM_INVALID", null, e.getMessage()));
+        }
+        if (u != null && u.hostname() && !isIpLiteral(resolved)) {
+            v.add(new Violation("UPSTREAM_NOT_PINNED", null, "Upstream " + upstream + " nema adresu provjerenu na"
+                    + " edgeu (resolved); spremi rutu iz GUI-ja da se ime razriješi i provjeri"));
         }
         if (via == null) {
             v.add(new Violation("VIA_INVALID", null, "Način pristupa mora biti direct ili wg"));
@@ -175,7 +241,10 @@ public record ExternalRoute(String name, String domain, String upstream, boolean
             headers.forEach((k, val) -> {
                 if (k == null || !HEADER_NAME.matcher(k).matches()) {
                     v.add(new Violation("HEADER_INVALID", null,
-                            "Ime zaglavlja: slova, brojke i crtice (" + k + ")"));
+                            "Ime zaglavlja: slova, brojke i crtice, na početku slovo ili brojka (" + k + ")"));
+                } else if (k.equalsIgnoreCase("Host")) {
+                    v.add(new Violation("HEADER_INVALID", null,
+                            "Zaglavlje Host postavlja spaas (ime upstreama); ne može se mijenjati"));
                 } else if (!isValidHeaderValue(val)) {
                     v.add(new Violation("HEADER_INVALID", null, "Vrijednost zaglavlja " + k + " smije imati samo"
                             + " vidljive znakove bez navodnika, kose crte i vitičastih zagrada, ili točno jedan od "

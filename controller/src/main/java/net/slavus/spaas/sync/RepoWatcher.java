@@ -415,6 +415,11 @@ public class RepoWatcher {
         Map<String, String> excludedRoutes = new TreeMap<>();
         var routes = ChangeChecks.renderableRoutes(state, valid, existing, ownership.recorded(), excludedRoutes);
         excludedRoutes.forEach((route, err) -> errors.add(route + ": izostavljena iz Caddyfilea: " + err));
+        WireguardService wg = wireguard;
+        if (wg != null) {
+            // ruta gurnuta mimo kontrolera koja ne prolazi provjere (npr. adresa u Docker mreži) je pažnja edgea
+            net.slavus.spaas.routes.ExternalRouteService.recordExcluded(wg.edgeProblems(), excludedRoutes);
+        }
         byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing);
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             DeployResult r = caddy.apply(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile,

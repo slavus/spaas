@@ -60,7 +60,7 @@ public class RouteResource {
      */
     public record RouteView(String name, String domain, String upstream, boolean tlsSkipVerify, String via,
             String peer, Map<String, String> headers, String basicAuthUser, boolean allowPrivate, String snippet,
-            String excluded) {}
+            String excluded, String resolved) {}
 
     /** {@code handshakeAge}: sekunde od zadnjeg handshakea s edgeom, null kad ga nema; {@code usedBy}: rute. */
     public record PeerView(String name, String publicKey, String ip, List<String> subnets, String endpoint,
@@ -75,19 +75,18 @@ public class RouteResource {
     @GET
     @Path("/routes")
     public Overview overview() {
-        record Snapshot(String head, ClusterState state, Map<String, String> excluded) {}
-        Snapshot s = RepoLock.run(() -> {
-            ClusterState state = ClusterState.load(git);
-            Map<String, String> excluded = new TreeMap<>();
-            List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
-                    new ChangeChecks.DomainOwnership(applyState.domainOwners(), java.util.Set.of()), new HashMap<>());
-            ChangeChecks.renderableRoutes(state, routable, git.read(RepoPaths.caddyfile()).orElse(null),
-                    applyState.domainOwners(), excluded);
-            return new Snapshot(git.head(), state, excluded);
-        });
+        // pod RepoLockom samo čitanje snimke; provjere servisa i ruta rade na nepromjenjivoj snimci izvan brave
+        record Snapshot(String head, ClusterState state, byte[] caddyfile) {}
+        Snapshot s = RepoLock.run(() -> new Snapshot(git.head(), ClusterState.load(git),
+                git.read(RepoPaths.caddyfile()).orElse(null)));
         ClusterState state = s.state();
+        Map<String, String> owners = applyState.domainOwners();
+        Map<String, String> excluded = new TreeMap<>();
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
+                new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>());
+        ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners, excluded);
         List<RouteView> rv = state.routes().values().stream()
-                .map(r -> view(state, r, s.excluded().get(ChangeChecks.ROUTE_OWNER + r.name()))).toList();
+                .map(r -> view(state, r, excluded.get(ChangeChecks.ROUTE_OWNER + r.name()))).toList();
         Map<String, String> keys = new LinkedHashMap<>();
         state.externalPeers().values().forEach(p -> {
             if (p.publicKey() != null) keys.put(p.name(), p.publicKey());
@@ -141,8 +140,12 @@ public class RouteResource {
     @Path("/wg/external/{name}")
     public PeerView peer(@PathParam("name") String name) {
         ServiceName.validate(name);
-        return peers().stream().filter(p -> p.name().equals(name)).findFirst()
-                .orElseThrow(() -> new NotFoundException("Vanjski peer ne postoji: " + name));
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        ExternalPeer p = state.externalPeers().get(name);
+        if (p == null) throw new NotFoundException("Vanjski peer ne postoji: " + name);
+        NodeAttention.HandshakeView hs = p.publicKey() == null ? new NodeAttention.HandshakeView(Map.of(), null)
+                : attention.externalHandshakes(Map.of(name, p.publicKey()));
+        return view(state, p, hs.ages().get(name));
     }
 
     /** Samo javni ključ; odgovor nosi javni ključ i adresu edgea za {@code wg0.conf} koji slaže preglednik. */
@@ -166,7 +169,7 @@ public class RouteResource {
         return new RouteView(r.name(), r.domain(), r.upstream(), r.tlsSkipVerify(),
                 r.via() == null ? null : r.via().yamlValue(), r.peer(), r.headers(),
                 r.basicAuth() == null ? null : r.basicAuth().user(), r.allowPrivate(),
-                CaddyfileRenderer.routeSnippet(state.cluster(), r), excluded);
+                CaddyfileRenderer.routeSnippet(state.cluster(), r), excluded, r.resolved());
     }
 
     private static PeerView view(ClusterState state, ExternalPeer p, Long age) {
