@@ -41,8 +41,10 @@
 
 	const applyGit = () =>
 		run(async () => {
-			await api.overwriteDrift(service);
-			return t('nijePrimijenjen.primijenjeno');
+			const r = await api.overwriteDrift(service);
+			return r?.applyError
+				? t('nijePrimijenjen.primijenjenoCaddyCeka', { greska: r.applyError })
+				: t('nijePrimijenjen.primijenjeno');
 		});
 
 	function revert() {

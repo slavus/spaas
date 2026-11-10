@@ -245,7 +245,7 @@
 	</div>
 	{#if detail}
 		<div class="meta">
-			{#if detail.spec.domain}<b>{detail.spec.domain}</b>, {/if}
+			{#if detail.spec.domain}<b>{detail.spec.domain}</b>,{:else}<span class="mu">{t('servis.metaInterni')}</span>,{/if}
 			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
 			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
@@ -276,7 +276,7 @@
 		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
 	{/if}
 	{#if detail.lastBackup?.status === 'failed' && !adoption}
-		<BackupBanner lastBackup={detail.lastBackup} />
+		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
 	{/if}
 	<Tabs {tabs} bind:active={tab}>
 		{#if adoption}

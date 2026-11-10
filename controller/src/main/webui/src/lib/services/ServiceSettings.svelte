@@ -131,11 +131,13 @@
 			busy = false;
 			return;
 		}
-		// spremljeno je; nacrt postaje nova osnova
+		// spremljeno je; nacrt postaje nova osnova, a commit spremanja novi HEAD i kad ponovno učitavanje ne uspije
+		// (inače bi sljedeće spremanje dobilo 409 i ponovno poslalo već spremljenu razliku)
+		initial = structuredClone($state.snapshot(draft));
+		if (result.commit) head = result.commit;
 		try {
 			const fresh = await api.service(service);
 			head = fresh.head;
-			initial = structuredClone($state.snapshot(draft));
 			onsaved(fresh);
 		} catch {
 			// detalj će se osvježiti pri sljedećem učitavanju

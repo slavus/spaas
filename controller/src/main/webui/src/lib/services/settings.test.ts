@@ -104,6 +104,27 @@ describe('settingsRequest', () => {
 		expect(settingsRequest(draft, initial, 'test.local', 'abc1234').domain).toBe('');
 	});
 
+	it('interni servis ne dobiva izloženi kontejner iz zadanih vrijednosti obrasca', () => {
+		const internal: ServiceDetail = { ...detail, spec: { name: 'db', node: 'n1', domain: null, expose: null } };
+		const initial = initialSettings(internal, containers, 'test.local');
+		const limitsOnly = structuredClone(initial);
+		limitsOnly.limits.web.memoryMb = 1024;
+		expect(settingsRequest(limitsOnly, initial, 'test.local', 'h').expose).toBeNull();
+
+		// izričita promjena kontejnera ili porta šalje izloženi kontejner
+		expect(settingsRequest({ ...structuredClone(initial), port: 8080 }, initial, 'test.local', 'h').expose).toEqual({
+			container: 'web',
+			port: 8080
+		});
+		expect(
+			settingsRequest({ ...structuredClone(initial), container: 'db' }, initial, 'test.local', 'h').expose
+		).toEqual({ container: 'db', port: 80 });
+		// servis koji dobiva domenu treba izloženi kontejner
+		expect(
+			settingsRequest({ ...structuredClone(initial), domainInput: 'db' }, initial, 'test.local', 'h').expose
+		).toEqual({ container: 'web', port: 80 });
+	});
+
 	it('vlastita domena se šalje cijela i nikad joj se ne dodaje bazna', () => {
 		for (const d of ['www.drugi.hr', 'a.b.test.local', 'test.local']) {
 			const i = initialSettings({ ...detail, spec: { ...detail.spec, domain: d } }, containers, 'test.local');
@@ -151,6 +172,34 @@ describe('rebaseSettings', () => {
 });
 
 describe('ServiceSettings', () => {
+	it('neuspjelo učitavanje nakon spremanja: sljedeće spremanje šalje commit spremanja kao HEAD i samo novu razliku', async () => {
+		let puts = 0;
+		const calls = stub((method, url) => {
+			if (url === '/api/nodes') return json([node({ cores: 2, memMb: 4096, diskGb: 50 })]);
+			if (method === 'PUT') {
+				puts++;
+				return json({ commit: puts === 1 ? 'def5678' : 'fed8765', applied: true, applyError: null });
+			}
+			if (url === '/api/services/app') return json({ error: 'nedostupno' }, 503);
+			return undefined;
+		});
+		render(ServiceSettings, { service: 'app', detail, containers, baseDomain: 'test.local', onsaved: vi.fn() });
+		const mem = (await screen.findByLabelText(t('servisPostavke.memorijaZa', { kontejner: 'web' }))) as HTMLInputElement;
+		const save = screen.getByRole('button', { name: t('servisPostavke.spremi') }) as HTMLButtonElement;
+		await fireEvent.input(mem, { target: { value: '1024' } });
+		await fireEvent.click(save);
+		await waitFor(() => expect(calls.filter((c) => c.url === '/api/services/app').length).toBe(1));
+		await waitFor(() => expect(save.disabled).toBe(true)); // nacrt je nova osnova
+
+		await fireEvent.input(mem, { target: { value: '2048' } });
+		await fireEvent.click(save);
+		await waitFor(() => expect(puts).toBe(2));
+		expect(calls.filter((c) => c.method === 'PUT')[1].body).toMatchObject({
+			expectedHead: 'def5678',
+			limits: { web: { cpus: 1, memoryMb: 2048 } }
+		});
+	});
+
 	it('sprema kroz PUT /settings i klizači prate node', async () => {
 		const calls = stub((method, url) => {
 			if (url === '/api/nodes') return json([node({ cores: 2, memMb: 4096, diskGb: 50 })]);

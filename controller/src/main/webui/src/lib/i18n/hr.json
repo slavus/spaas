@@ -178,6 +178,7 @@
 	"servis": {
 		"mrvice": "servisi / {ime}",
 		"metaNa": "na",
+		"metaInterni": "interni (bez domene)",
 		"metaKontejnera": "{n} kontejnera",
 		"karticaPregled": "Pregled",
 		"karticaCompose": "Compose",
@@ -284,6 +285,7 @@
 		"vratiPotvrda": "Stanje s noda postat će novi commit i poništiti neprimijenjeni commit {commit} servisa {ime}. Nastaviti?",
 		"vratiDa": "Da, poništi commit",
 		"primijenjeno": "Servis je primijenjen iz gita.",
+		"primijenjenoCaddyCeka": "Servis je primijenjen iz gita, ali Caddyfile ili vatrozid edgea nisu: {greska}. Primjena se ponavlja automatski.",
 		"vraceno": "Stanje noda je commitano kao {commit}."
 	},
 	"backupBanner": {
@@ -326,6 +328,7 @@
 		"izvorNapomena": "Izvor je oznaka (trailer) u poruci commita: informativan je i svatko s pravom pusha ga može napisati, pa nije revizijski zapis. Za to služi audit kontrolera."
 	},
 	"novi": {
+		"hookovi": "Backup hookovi predloška (izvršava se kao root na nodeu):",
 		"predlozakInstalaterJavan": "Odmah otvori https://{domena} i dovrši instalaciju; do tada je instalator javan.",
 		"naslov": "Novi servis",
 		"mrvice": "servisi / novi",
@@ -395,7 +398,7 @@
 		"posaoNakon": "posao nakon instalacije",
 		"posaoTraje": "HTTPS, naredbe predloška i prvi backup idu kao posao; lozinke su već prikazane i ne ovise o njemu.",
 		"odgovorIzgubljen": "Ako je servis ipak stvoren, lozinke se mogu preuzeti još jednom (unutar 15 minuta).",
-		"preuzmiLozinke": "Preuzmi lozinke"
+		"preuzmiLozinke": "Preuzmi lozinke (ako je servis stvoren)"
 	},
 	"nodeovi": {
 		"zauzet": "radi: {op}",
@@ -1348,6 +1351,7 @@
 		}
 	},
 	"katalog": {
+		"hookovi": "Backup hookovi predloška (izvršava se kao root na nodeu) — provjeri ih prije vendoranja:",
 		"opis": "Katalozi predložaka su javni git repozitoriji (HTTPS). Povjerenje se veže uz pinani commit u cluster.yml, ne uz ime taga: tag se pri prvom dohvatu pina na svoj commit, a ako se poslije pomakne, katalog se ne mijenja dok novi commit ne prihvatiš. Zato je najsigurnije pinati izravno na commit. Predložak iz kataloga čarobnjak ne vidi dok ga ne instaliraš: tada se kopira u repo klastera (templates/<id>/) commitom, pa servisi ne ovise o dostupnosti kataloga. Nadogradnja predloška ne mijenja postojeće servise.",
 		"pinan": "pinan na {commit}",
 		"nijePinan": "još nije pinan (pina se pri prvom dohvatu)",
@@ -1517,6 +1521,8 @@
 		"potvrdaRekreacije": "Spremanje mijenja skup L4 portova Caddyja ({promjena}): Caddy kontejner se rekreira, pa je HTTP za sve servise kratko nedostupan. Nastaviti?",
 		"potvrdaDa": "Nastavi (kratak prekid)",
 		"vatrozidOdgoden": "Vatrozid edge noda {edge} je odgođen (preuzeti server prije revizije vatrozida): L4 portovi se ne upisuju u firewallAllow. Ako server ima vlastiti vatrozid, propusti ih ručno.",
+		"drugaSlika": "Caddy na edgeu ({trenutna}) nije image koji spaas očekuje ({nova}), ali ima L4 modul, pa L4 rute rade. Nadogradnja nije potrebna.",
+		"izostavljeniServisi": "L4 zapisi ovih servisa (ili dio njih) nisu u Caddyfileu:",
 		"staraSlika": "Caddy na edgeu ({trenutna}) nema L4 modul. L4 rute se spremaju u git, ali se ne primjenjuju dok se Caddy ne nadogradi na {nova}.",
 		"nadogradi": "Nadogradi Caddy",
 		"nadogradnjaPotvrda": "Nadogradnja gradi image {nova} na edgeu (ako ga nema, nekoliko minuta) i rekreira Caddy, pa je HTTP kratko nedostupan. Ako novi Caddy ne proradi, vraća se stari. Pokrenuti?",
@@ -1566,6 +1572,11 @@
 		"potvrdi": "Otpusti servis"
 	},
 	"caddy": {
+		"blokPromijenjen": "Ručni dio se u međuvremenu promijenio i blok {broj} više nije isti; uređivanje je zatvoreno, pa ništa nije prepisano. Otvori blok ponovno.",
+		"blokIsti": "Ručni dio se u međuvremenu promijenio, ali blok koji uređuješ je isti; spremi ponovno.",
+		"zastarjelo": "Ručni dio (ili datoteka) se promijenio otkad si ga otvorio. Tvoj tekst je sačuvan, ali spremanjem prepisuješ tuđe izmjene. Pregledaj trenutnu verziju i potvrdi.",
+		"ipakSpremi": "Ipak spremi moju verziju",
+		"ucitajNovu": "Odbaci moje i učitaj novu verziju",
 		"naslov": "Ručni dio Caddyfilea",
 		"opis": "Ovaj dio uređuješ ručno; spaas ga ne dira. To je sve ispod oznake „# --- ručno ---“ u caddy/Caddyfile (npr. konfiguracija preuzetog Caddyja). Prije spremanja Caddy na edgeu provjerava cijeli novi Caddyfile; neispravna izmjena se ne sprema.",
 		"postupno": "Jednostavan blok (jedna domena, jedan reverse_proxy) možeš pretvoriti u vanjsku rutu ili vezati na servis: blok tada nestaje iz ručnog dijela i spaas ga generira.",

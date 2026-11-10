@@ -446,6 +446,8 @@ export interface CaddyBlock {
 	startLine: number;
 	endLine: number;
 	conversion: CaddyConversion;
+	/** sha256 teksta bloka; spremanje i pretvaranje ga šalju natrag (409 BLOCK_CHANGED ako blok više nije taj) */
+	sha256: string;
 }
 
 /** Postavke → Caddy: ručni dio (ispod `# --- ručno ---`), generirani dio samo za čitanje, caddy/conf datoteke */
@@ -469,6 +471,8 @@ export interface CaddyConvertRequest {
 	expectedHead: string;
 	/** potvrda da linije koje spaas ruta ne generira (`conversion.dropped`) nestaju; bez nje 422 */
 	acceptDropped: boolean;
+	/** `sha256` bloka koji se pretvara */
+	expectedBlock: string;
 }
 
 /** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error, udp); TCP: `open` */
@@ -720,7 +724,7 @@ export interface BackupSummary {
 }
 
 export interface BackupIssue {
-	/** backup-failed | backup-late | install-failed | maintenance-failed | verify-failed */
+	/** backup-failed | backup-late | install-failed | maintenance-failed | verify-failed | verify-skipped */
 	kind: string;
 	severity: 'error' | 'warn';
 	message: string;
@@ -827,7 +831,8 @@ export interface SaveRequest {
 export interface SettingsRequest {
 	/** samo kad se mijenja; prazan tekst uklanja domenu */
 	domain?: string;
-	expose: { container: string; port: number };
+	/** null: izloženi kontejner ostaje kakav jest (interni servis ga nema) */
+	expose: { container: string; port: number } | null;
 	limits: Record<string, { cpus: number; memoryMb: number }>;
 	expectedHead: string;
 	/** samo kad se mijenjaju; prazan popis uklanja L4 rute */
@@ -908,6 +913,8 @@ export interface TemplateInfo {
 	status: string | null;
 	/** predložak koristi ${domain}: ne može se stvoriti bez „Izloži“ */
 	requiresDomain: boolean;
+	/** backup hookovi (`pre: …`, `post: …`); izvršavaju se kao root na nodeu */
+	backupHooks?: string[];
 }
 
 /** GET /api/templates/{id}: predložak s referencama na tajne (nikad generirane vrijednosti). */
@@ -1026,6 +1033,8 @@ export interface CatalogDiff {
 	/** predložak je sada iz ovog drugog kataloga: zamjena traži izričitu potvrdu */
 	replacesCatalog: string | null;
 	diff: string;
+	/** backup hookovi predloška (`pre: …`, `post: …`); izvršavaju se kao root na nodeu */
+	backupHooks?: string[];
 }
 
 export interface VendorRequest {
@@ -1190,8 +1199,8 @@ export const api = {
 	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
 	saveCaddyManual: (text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),
-	saveCaddyBlock: (index: number, text: string, expectedHead: string) =>
-		request<RouteSaved>('PUT', `/api/caddy/manual/blocks/${index}`, { text, expectedHead }),
+	saveCaddyBlock: (index: number, text: string, expectedBlock: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', `/api/caddy/manual/blocks/${index}`, { text, expectedHead, expectedBlock }),
 	convertCaddyBlock: (index: number, req: CaddyConvertRequest) =>
 		request<RouteSaved>('POST', `/api/caddy/manual/blocks/${index}/convert`, req),
 	caddyConf: (path: string) => request<{ path: string; text: string }>('GET', `/api/caddy/conf?path=${enc(path)}`),
@@ -1204,7 +1213,9 @@ export const api = {
 			'POST',
 			`/api/drift/${enc(service)}/accept${revertUnapplied ? '?revertUnapplied=true' : ''}`
 		),
-	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
+	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
+	overwriteDrift: (service: string) =>
+		request<{ applyError?: string }>('POST', `/api/drift/${enc(service)}/overwrite`),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),

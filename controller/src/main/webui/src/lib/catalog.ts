@@ -44,14 +44,32 @@ export function entryState(e: CatalogEntry, catalog: string): EntryState {
 	return 'available';
 }
 
-/** Čeka da posao završi (osvježavanje kataloga); vraća završni status. */
-export async function waitForJob(id: string, intervalMs = 1000): Promise<JobStatus> {
+/**
+ * Čeka da posao završi (osvježavanje kataloga); vraća završni status. `signal` (npr. napuštena stranica) prekida
+ * čekanje bez daljnjih upita: obećanje se odbija s `AbortError`.
+ */
+export async function waitForJob(id: string, intervalMs = 1000, signal?: AbortSignal): Promise<JobStatus> {
+	const aborted = () => new DOMException('Čekanje posla je prekinuto', 'AbortError');
 	for (;;) {
+		if (signal?.aborted) throw aborted();
 		const job = await api.job(id);
 		if (job.status !== 'running') return job.status;
-		await new Promise((r) => setTimeout(r, intervalMs));
+		await new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(() => {
+				signal?.removeEventListener('abort', onAbort);
+				resolve();
+			}, intervalMs);
+			const onAbort = () => {
+				clearTimeout(timer);
+				reject(aborted());
+			};
+			signal?.addEventListener('abort', onAbort, { once: true });
+		});
 	}
 }
+
+/** Greška prekinutog čekanja (`waitForJob` sa `signal`). */
+export const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
 /** Ključ poruke zašto se unos ne može vendorati ili null. */
 export function vendorBlocked(e: CatalogEntry, allowDraft: boolean): string | null {

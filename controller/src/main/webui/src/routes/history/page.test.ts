@@ -16,7 +16,8 @@ function stubApi(calls: Call[]) {
 			const method = init?.method ?? 'GET';
 			calls.push({ method, url });
 			let body: unknown = null;
-			if (url.startsWith('/api/history')) body = { commits: [], running: [] };
+			if (url.startsWith('/api/history'))
+				body = { commits: [], running: [{ jobId: 'job-1', title: 'Backup demo', startedAt: '2026-11-08T10:00:00Z' }] };
 			else if (url === '/api/drift')
 				body = [{ service: 'demo', node: 'edge', detectedAt: '2026-11-08T10:00:00Z', diff: '-a\n+b\n' }];
 			else if (url === '/api/status')
@@ -57,5 +58,12 @@ describe('povijest', () => {
 
 		await waitFor(() => expect(overwrites(calls)).toHaveLength(1));
 		expect(overwrites(calls)[0].url).toBe('/api/drift/demo/overwrite');
+	});
+
+	it('posao u tijeku vodi na stranicu posla', async () => {
+		stubApi([]);
+		render(Page);
+		const link = await screen.findByRole('link', { name: /Backup demo/ });
+		expect(link).toHaveAttribute('href', '/jobs/job-1');
 	});
 });

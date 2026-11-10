@@ -241,7 +241,9 @@ export function validPort(port: number | null | undefined): boolean {
 
 /**
  * Tijelo PUT /settings: `domain` samo kad se mijenja (prazan tekst uklanja domenu) i samo limiti koji su
- * promijenjeni.
+ * promijenjeni. `expose` samo kad korisnik mijenja izloženi kontejner ili port, ili servis ima (ili dobiva) domenu;
+ * inače null (backend zadržava postojeći), pa interni servis ne dobiva izloženi kontejner iz zadanih vrijednosti
+ * obrasca (prvi kontejner, port 80).
  */
 export function settingsRequest(
 	draft: SettingsDraft,
@@ -249,12 +251,13 @@ export function settingsRequest(
 	baseDomain: string,
 	expectedHead: string
 ): SettingsRequest {
+	const domain = draftDomain(draft, baseDomain);
+	const exposeChanged = draft.container !== initial.container || draft.port !== initial.port;
 	const out: SettingsRequest = {
-		expose: { container: draft.container, port: draft.port },
+		expose: exposeChanged || domain !== null ? { container: draft.container, port: draft.port } : null,
 		limits: changedLimits(draft, initial),
 		expectedHead
 	};
-	const domain = draftDomain(draft, baseDomain);
 	if (domain !== draftDomain(initial, baseDomain)) out.domain = domain ?? '';
 	if (l4Changed(draft, initial)) out.l4 = draft.l4.map(l4Entry);
 	return out;

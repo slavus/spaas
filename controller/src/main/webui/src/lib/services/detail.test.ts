@@ -94,11 +94,45 @@ describe('pregled servisa', () => {
 		);
 	});
 
+	it('poveznica bannera otvara karticu Backup i kad adresa već ima ?tab=backup', async () => {
+		// sadržaj kartice Backup nije predmet testa: njezini upiti ne uspijevaju
+		stub({ ...DETAIL, lastBackup: { status: 'failed', error: 'restic: disk pun', ts: '2026-11-09T01:00:00Z' } }, (m, u) =>
+			u.includes('backup') ? json({ error: 'nije u testu' }, 503) : undefined
+		);
+		render(Page);
+		await screen.findByText(/restic: disk pun/);
+		expect(screen.getByRole('tab', { name: t('backup.kartica') })).toHaveAttribute('aria-selected', 'false');
+		await fireEvent.click(screen.getByRole('link', { name: t('backupBanner.otvori') }));
+		expect(screen.getByRole('tab', { name: t('backup.kartica') })).toHaveAttribute('aria-selected', 'true');
+	});
+
+	it('servis bez domene je u zaglavlju interni', async () => {
+		stub({ ...DETAIL, spec: { ...DETAIL.spec, domain: null, expose: null }, caddySnippet: null });
+		render(Page);
+		await screen.findByText('_data/web');
+		expect(screen.getByText(t('servis.metaInterni'))).toBeInTheDocument();
+	});
+
 	it('uspješan backup ne prikazuje banner', async () => {
 		stub({ ...DETAIL, lastBackup: { status: 'ok', error: null, ts: '2026-11-09T01:00:00Z' } });
 		render(Page);
 		await screen.findByText('_data/web');
 		expect(screen.queryByText(t('backupBanner.naslov'))).toBeNull();
+	});
+});
+
+describe('Primijeni samo commitanog servisa', () => {
+	it('greška Caddyja nakon primjene servisa vidi se uz poruku', async () => {
+		stub({ ...DETAIL, drift: null, unappliedCommit: 'abc1234def5678' }, (m, u) =>
+			m === 'POST' && u === '/api/drift/demo/overwrite'
+				? json({ applyError: 'NOT_TAKEN_OVER: Caddy nije preuzet' })
+				: undefined
+		);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('nijePrimijenjen.primijeni') }));
+		expect(
+			await screen.findByText(t('nijePrimijenjen.primijenjenoCaddyCeka', { greska: 'NOT_TAKEN_OVER: Caddy nije preuzet' }))
+		).toBeInTheDocument();
 	});
 });
 
@@ -131,6 +165,9 @@ describe('drift banner', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.primijeni') }));
 		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(true));
+
+		// servis je primijenjen, a Caddyfile čeka: poruka to kaže
+		await screen.findByText(t('nijePrimijenjen.primijenjeno'));
 
 		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.vrati') }));
 		expect(calls.some((c) => c.url.startsWith('/api/drift/demo/accept'))).toBe(false);

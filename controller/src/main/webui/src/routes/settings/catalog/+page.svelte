@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { api, describe, type CatalogDiff, type CatalogEntry, type CatalogSourceView } from '#lib/api.ts';
-	import { entryState, sourceProblem, vendorBlocked, waitForJob } from '#lib/catalog.ts';
+	import { entryState, isAbort, sourceProblem, vendorBlocked, waitForJob } from '#lib/catalog.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -43,6 +44,10 @@
 		load();
 	});
 
+	/** napuštena stranica prekida čekanje poslova osvježavanja (bez daljnjih upita) */
+	const leaving = new AbortController();
+	onDestroy(() => leaving.abort());
+
 	async function load() {
 		try {
 			sources = await api.catalogs();
@@ -60,7 +65,7 @@
 			if (done) message = done;
 			await load();
 		} catch (e) {
-			error = describe(e);
+			if (!isAbort(e)) error = describe(e);
 		} finally {
 			busy = false;
 		}
@@ -95,13 +100,13 @@
 	/** osvježavanje je posao na kontroleru: čeka se kraj, a greške su uz izvore u popisu */
 	async function refreshAll() {
 		await run(async () => {
-			await waitForJob((await api.refreshCatalogs()).jobId);
+			await waitForJob((await api.refreshCatalogs()).jobId, 1000, leaving.signal);
 		});
 	}
 
 	async function refreshOne(n: string) {
 		await run(async () => {
-			await waitForJob((await api.refreshCatalog(n)).jobId);
+			await waitForJob((await api.refreshCatalog(n)).jobId, 1000, leaving.signal);
 		});
 	}
 
@@ -111,7 +116,7 @@
 		if (!r) return;
 		await run(async () => {
 			await api.pinCatalog(r.name, r.commit);
-			await waitForJob((await api.refreshCatalog(r.name)).jobId);
+			await waitForJob((await api.refreshCatalog(r.name)).jobId, 1000, leaving.signal);
 		}, t('katalog.pinPrihvacen', { ime: r.name, commit: short(r.commit) }));
 	}
 
@@ -303,6 +308,12 @@
 				</p>
 				{#if diff}
 					<p class="mu">{t('katalog.dijalogCommit', { commit: diff.catalogCommit.slice(0, 12) })}</p>
+					{#if (diff.backupHooks ?? []).length > 0}
+						<div class="note" data-testid="vendor-hooks">
+							<b>{t('katalog.hookovi')}</b>
+							<ul>{#each diff.backupHooks ?? [] as h (h)}<li><code>{h}</code></li>{/each}</ul>
+						</div>
+					{/if}
 					<Code title={`templates/${target.entry.id}/`} meta={short(diff.head)} text={diff.diff || t('katalog.bezRazlike')} diff />
 					{#if diff.replacesCatalog}
 						<label class="check">

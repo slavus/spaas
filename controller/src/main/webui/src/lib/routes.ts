@@ -105,9 +105,11 @@ export async function createPeer(
 	name: string,
 	input: PeerInput,
 	expectedHead: string | null,
-	pastedPublicKey?: string
+	pastedPublicKey?: string,
+	/** već generiran par (ponovni pokušaj nakon 409 ne mijenja ključ) */
+	keyPair?: KeyPair
 ): Promise<CreatedPeer> {
-	const pair = pastedPublicKey ? null : await generateKeyPair();
+	const pair = pastedPublicKey ? null : (keyPair ?? (await generateKeyPair()));
 	const publicKey = pair ? pair.publicKey : pastedPublicKey!.trim();
 	const saved = await api.savePeer(name, {
 		publicKey,

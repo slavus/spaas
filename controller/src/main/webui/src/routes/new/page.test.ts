@@ -28,7 +28,8 @@ const TEMPLATES = [
 		catalog: 'main',
 		version: '1',
 		status: 'draft',
-		requiresDomain: true
+		requiresDomain: true,
+		backupHooks: ['pre: docker compose exec -T gitea gitea dump']
 	},
 	{
 		id: 'openldap',
@@ -82,6 +83,14 @@ const FOLLOW_UP = {
 	finishedAt: null
 };
 
+/** GET /api/templates/gitea: zadano odmah; test utrke ga odgađa */
+let giteaDetail: () => Promise<unknown> = async () => ({
+	id: 'gitea',
+	name: 'Gitea',
+	expose: { container: 'gitea', port: 3000 },
+	notes: null
+});
+
 /** POST /api/services: odgovor (zadano CREATED) ili greška mreže */
 let createResponse: () => Response | Promise<Response> = () => new Response(JSON.stringify(CREATED), { status: 200 });
 
@@ -115,7 +124,9 @@ function stubApi(
 			} else if (url === '/api/templates') {
 				body = TEMPLATES;
 			} else if (url === '/api/templates/gitea') {
-				body = { id: 'gitea', name: 'Gitea', expose: { container: 'gitea', port: 3000 }, notes: null };
+				body = await giteaDetail();
+			} else if (url === '/api/templates/openldap') {
+				body = { id: 'openldap', name: 'OpenLDAP', expose: null, notes: null, firstRunWarning: false };
 			} else if (url === '/api/import') {
 				body = { compose: 'services: {}\n', env: [], exposedContainer: null, exposedPort: null, notes: [] };
 			} else if (url === '/api/services/preview') {
@@ -138,6 +149,7 @@ afterEach(() => {
 	// stanje sesije je zajedničko modulu: svaki test učitava svoje
 	session.status = null;
 	createResponse = () => new Response(JSON.stringify(CREATED), { status: 200 });
+	giteaDetail = async () => ({ id: 'gitea', name: 'Gitea', expose: { container: 'gitea', port: 3000 }, notes: null });
 });
 
 const next = () => screen.getByRole('button', { name: t('novi.dalje') });
@@ -309,5 +321,59 @@ describe('novi servis', () => {
 		await waitFor(() => expect(calls.some((c) => c.url === '/api/dns/check?domain=git.example.org')).toBe(true), {
 			timeout: 2000
 		});
+	});
+
+	it('backup hookovi predloška prikazani su kao naredbe koje se izvode kao root na nodeu', async () => {
+		stubApi([]);
+		render(Page);
+		await waitFor(() => expect(screen.getByText('Gitea')).toBeInTheDocument());
+		await fireEvent.click(screen.getByText('Gitea'));
+		await fireEvent.click(next());
+		const hooks = screen.getByTestId('template-hooks');
+		expect(hooks).toHaveTextContent(t('novi.hookovi'));
+		expect(hooks).toHaveTextContent('pre: docker compose exec -T gitea gitea dump');
+	});
+
+	it('kasni odgovor prethodno izabranog predloška ne prepisuje novi izbor', async () => {
+		let release: () => void = () => {};
+		giteaDetail = () =>
+			new Promise((r) => {
+				release = () =>
+					r({ id: 'gitea', name: 'Gitea', expose: { container: 'gitea', port: 3000 }, notes: null, firstRunWarning: true });
+			});
+		stubApi([]);
+		render(Page);
+		await waitFor(() => expect(screen.getByText('Gitea')).toBeInTheDocument());
+		await fireEvent.click(screen.getByText('Gitea'));
+		await fireEvent.click(screen.getByText('OpenLDAP'));
+		await waitFor(() => expect(next()).not.toBeDisabled());
+		release();
+		await new Promise((r) => setTimeout(r, 0));
+		await fireEvent.click(next());
+		await typeName('ldap');
+		expect(screen.queryByText(t('novi.predlozakInstalaterJavan', { domena: '…' }), { exact: false })).toBeNull();
+		expect(screen.queryByTestId('template-hooks')).toBeNull();
+		expect(screen.getByLabelText(new RegExp(t('novi.izlozi')))).toBeDisabled();
+	});
+
+	it('zauzet servis ili node (409): bez ponovnog učitavanja i bez preuzimanja lozinki', async () => {
+		stubApi([]);
+		createResponse = () =>
+			new Response(JSON.stringify({ code: 'SERVICE_BUSY', error: 'Servis git je zauzet: trajno brisanje backupa git' }), {
+				status: 409
+			});
+		render(Page);
+		await waitFor(() => expect(screen.getByText('OpenLDAP')).toBeInTheDocument());
+		await fireEvent.click(screen.getByText('OpenLDAP'));
+		await fireEvent.click(next());
+		await typeName('git');
+		await fireEvent.click(next());
+		await fireEvent.click(next());
+		await waitFor(() => expect(screen.getByText(t('novi.stvori'))).toBeInTheDocument());
+		await fireEvent.click(screen.getByText(t('novi.stvori')).closest('button')!);
+
+		expect(await screen.findByText(/trajno brisanje backupa git/)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('servis.ucitajNovo') })).toBeNull();
+		expect(screen.queryByRole('button', { name: t('novi.preuzmiLozinke') })).toBeNull();
 	});
 });

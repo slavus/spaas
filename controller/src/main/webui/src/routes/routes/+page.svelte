@@ -1,15 +1,17 @@
 <script lang="ts">
-	import { api, describe, type PeerView, type RouteView, type RoutesOverview } from '#lib/api.ts';
+	import { api, ConflictError, describe, type PeerView, type RouteView, type RoutesOverview } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { copyText } from '#lib/nodes/nodes.ts';
 	import {
 		createPeer,
 		download,
+		generateKeyPair,
 		handshakeLabel,
 		headersText,
 		InputError,
 		keepaliveValue,
+		type KeyPair,
 		keyGenSupported,
 		parseHeaders,
 		parseSubnets,
@@ -63,6 +65,8 @@
 		/** input type=number daje broj; prazno polje je prazan tekst */
 		keepalive: string | number | null;
 		allowPublic: boolean;
+		/** par generiran pri prvom pokušaju; nakon 409 se ponovno koristi (isti javni ključ) */
+		pair: KeyPair | null;
 	}
 
 	interface L4Form {
@@ -91,8 +95,16 @@
 	const l4Routes = $derived((ov?.routes ?? []).filter((r) => r.kind === 'tcp' || r.kind === 'udp'));
 	/** L4 slušatelji servisa (app.yml l4), samo za pregled; uređuju se u Postavkama servisa */
 	const serviceL4 = $derived((ov?.l4 ?? []).filter((l) => !l.owner.startsWith('route:')));
-	/** samo kad je image na edgeu poznat i stariji (nepročitan edge nije razlog za nadogradnju) */
-	const imageOutdated = $derived(ov?.caddyImage?.current != null && !ov.caddyImage.upToDate);
+	/**
+	 * samo kad je image na edgeu poznat (nepročitan edge nije razlog za nadogradnju): bez L4 modula je upozorenje, a
+	 * noviji ili drugačiji image s L4 modulom samo napomena
+	 */
+	const imageNoL4 = $derived(
+		ov?.caddyImage?.current != null && !ov.caddyImage.upToDate && ov.caddyImage.l4 !== true
+	);
+	const imageOther = $derived(ov?.caddyImage?.current != null && !ov.caddyImage.upToDate && ov.caddyImage.l4 === true);
+	/** servisi čiji L4 zapisi (ili dio njih) nisu u Caddyfileu, s razlogom */
+	const l4Excluded = $derived(Object.entries(ov?.l4Excluded ?? {}).sort(([a], [b]) => a.localeCompare(b)));
 	const l4Port = $derived(l4Form ? Number(String(l4Form.listen).trim() || NaN) : NaN);
 	const l4Err = $derived(
 		l4Form ? l4Error({ port: l4Port, protocol: l4Form.protocol, tls: l4Form.tls, sni: l4Form.sni }) : null
@@ -233,7 +245,7 @@
 			l4Form = null;
 			await load();
 		} catch (e) {
-			error = describe(e);
+			await failed(e);
 		} finally {
 			busy = false;
 		}
@@ -264,7 +276,8 @@
 			subnets: '',
 			endpoint: '',
 			keepalive: 25,
-			allowPublic: false
+			allowPublic: false,
+			pair: null
 		};
 	}
 
@@ -280,7 +293,8 @@
 			subnets: p.subnets.join('\n'),
 			endpoint: p.endpoint ?? '',
 			keepalive: p.keepalive,
-			allowPublic: p.allowPublic ?? false
+			allowPublic: p.allowPublic ?? false,
+			pair: null
 		};
 	}
 
@@ -298,6 +312,16 @@
 			? t('rute.nijePrimijenjeno', { commit: short(r.commit), greska: r.applyError })
 			: t(ok, { commit: short(r.commit) });
 		message = [base, ...(r.warnings ?? [])].join(' ');
+	}
+
+	/** Greška spremanja; 409 (HEAD se pomaknuo) učitava pregled ponovno, a otvoren obrazac ostaje s unosom. */
+	async function failed(e: unknown) {
+		error = e instanceof InputError ? e.message : describe(e);
+		if (e instanceof ConflictError) {
+			const shown = error;
+			await load();
+			error = shown;
+		}
 	}
 
 	async function saveRoute() {
@@ -320,7 +344,7 @@
 			routeForm = null;
 			await load();
 		} catch (e) {
-			error = describe(e);
+			await failed(e);
 		} finally {
 			busy = false;
 		}
@@ -345,11 +369,13 @@
 				});
 				outcome(r, 'rute.spremljeno');
 			} else {
+				if (f.key === 'generate' && !f.pair) f.pair = await generateKeyPair();
 				const r = await createPeer(
 					f.name.trim(),
 					input,
 					ov?.head ?? null,
-					f.key === 'paste' ? f.publicKey : undefined
+					f.key === 'paste' ? f.publicKey : undefined,
+					f.key === 'generate' ? (f.pair ?? undefined) : undefined
 				);
 				created = { name: r.saved.peer.name, config: r.config };
 				copied = false;
@@ -358,7 +384,7 @@
 			peerForm = null;
 			await load();
 		} catch (e) {
-			error = e instanceof InputError ? e.message : describe(e);
+			await failed(e);
 		} finally {
 			busy = false;
 		}
@@ -391,7 +417,7 @@
 			outcome(r, 'rute.obrisano');
 			await load();
 		} catch (e) {
-			error = describe(e);
+			await failed(e);
 		} finally {
 			busy = false;
 		}
@@ -590,12 +616,28 @@
 		{/if}
 
 		<Panel legend={t('l4.naslov')} sub={t('l4.opis')}>
-			{#if imageOutdated && ov.caddyImage}
+			{#if imageNoL4 && ov.caddyImage}
 				<div class="note bad msg" role="alert" data-testid="caddy-outdated">
 					{t('l4.staraSlika', { trenutna: ov.caddyImage.current ?? '?', nova: ov.caddyImage.wanted })}
 					<div class="btns">
 						<Btn variant="dark" disabled={busy} onclick={() => (confirmUpgrade = true)}>{t('l4.nadogradi')}</Btn>
 					</div>
+				</div>
+			{:else if imageOther && ov.caddyImage}
+				<div class="note info msg" data-testid="caddy-other-image">
+					{t('l4.drugaSlika', { trenutna: ov.caddyImage.current ?? '?', nova: ov.caddyImage.wanted })}
+				</div>
+			{/if}
+			{#if l4Excluded.length > 0}
+				<div class="note bad msg" data-testid="l4-excluded">
+					<b>{t('l4.izostavljeniServisi')}</b>
+					<ul>
+						{#each l4Excluded as [svc, why] (svc)}
+							<li>
+								<a href={`/services/${encodeURIComponent(svc)}`}>{svc}</a>: {why}
+							</li>
+						{/each}
+					</ul>
 				</div>
 			{/if}
 			{#if ov.edgeFirewallPolicy === 'deferred'}

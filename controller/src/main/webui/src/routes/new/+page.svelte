@@ -3,8 +3,8 @@
 	import { pollJob } from '#lib/adopt.ts';
 	import {
 		api,
+		ApiError,
 		ConflictError,
-		ValidationError,
 		type EnvEntry,
 		type ImportResponse,
 		type JobSnapshot,
@@ -145,10 +145,13 @@
 		allowDraft = false;
 		if (id === CUSTOM) return;
 		try {
-			detail = await api.template(id);
-			expose = detail.expose !== null;
+			const d = await api.template(id);
+			// korisnik je u međuvremenu izabrao drugi predložak: stariji odgovor ne smije prepisati izbor
+			if (source !== id) return;
+			detail = d;
+			expose = d.expose !== null;
 		} catch (e) {
-			templatesError = e;
+			if (source === id) templatesError = e;
 		}
 	}
 
@@ -223,6 +226,16 @@
 			busy = false;
 		}
 	}
+
+	/** 409 jer se HEAD pomaknuo (ne zauzet servis ili node): ponovno učitavanje stanja pomaže */
+	const staleHead = $derived(saveError instanceof ConflictError && saveError.code === null);
+	/**
+	 * Ishod stvaranja nije poznat (mreža, istek, 5xx): servis je možda stvoren, pa se lozinke mogu preuzeti. Odgovor
+	 * 4xx znači da ništa nije commitano.
+	 */
+	const outcomeUnknown = $derived(
+		saveError !== null && !(saveError instanceof ApiError && saveError.status < 500)
+	);
 
 	/** odgovor na stvaranje izgubljen (mreža, istek): lozinke se mogu preuzeti još jednom */
 	async function recoverCredentials() {
@@ -417,6 +430,12 @@
 					})}
 			{#if detail?.firstRunWarning}<b class="fr">{t('novi.predlozakInstalaterJavan', { domena: domain ?? '…' })}</b>{/if}
 		</div>
+		{#if source !== CUSTOM && (chosen?.backupHooks ?? []).length > 0}
+			<div class="note" data-testid="template-hooks">
+				<b>{t('novi.hookovi')}</b>
+				<ul>{#each chosen?.backupHooks ?? [] as h (h)}<li><code>{h}</code></li>{/each}</ul>
+			</div>
+		{/if}
 	</div>
 {:else if step === 3}
 	<Panel legend={t('novi.korak3')}>
@@ -516,9 +535,9 @@
 					</div>
 					<div class="stack fb">
 						<SaveFeedback result={null} error={saveError} />
-						{#if saveError instanceof ConflictError}
+						{#if staleHead}
 							<Btn onclick={refreshStatus}>{t('servis.ucitajNovo')}</Btn>
-						{:else if saveError && !(saveError instanceof ValidationError) && !recovered}
+						{:else if outcomeUnknown && !recovered}
 							<p class="mu">{t('novi.odgovorIzgubljen')}</p>
 							<Btn onclick={recoverCredentials}>{t('novi.preuzmiLozinke')}</Btn>
 							<SaveFeedback result={null} error={recoverError} />

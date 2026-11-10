@@ -20,6 +20,7 @@ function block(over: Partial<CaddyBlock>): CaddyBlock {
 		startLine: 1,
 		endLine: 1,
 		conversion: { ok: false, reason: null, domain: null, upstream: null, dropped: [], services: [] },
+		sha256: `sha-${over.index ?? 0}-${(over.text ?? '').length}`,
 		...over
 	};
 }
@@ -152,7 +153,11 @@ describe('Postavke → Caddy', () => {
 		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
 		const put = calls.find((c) => c.method === 'PUT')!;
 		expect(put.url).toBe('/api/caddy/manual/blocks/2');
-		expect(put.body).toEqual({ text: 'php.example.org {\n\trespond ok\n}\n', expectedHead: HEAD });
+		expect(put.body).toEqual({
+			text: 'php.example.org {\n\trespond ok\n}\n',
+			expectedHead: HEAD,
+			expectedBlock: MANUAL.blocks[2].sha256
+		});
 		await screen.findByText(t('caddy.spremljeno', { commit: 'bbbbbbb' }));
 	});
 
@@ -177,7 +182,8 @@ describe('Postavke → Caddy', () => {
 			via: 'direct',
 			allowPrivate: true,
 			expectedHead: HEAD,
-			acceptDropped: true
+			acceptDropped: true,
+			expectedBlock: MANUAL.blocks[1].sha256
 		});
 	});
 
@@ -215,5 +221,108 @@ describe('Postavke → Caddy', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: t('caddy.urediCijeli') }));
 		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
 		expect((await screen.findByRole('alert')).textContent).toContain('ručni dio, linija 3');
+	});
+
+	/** 409 pa ponovno učitavanje: drugi blok na istom indeksu zatvara uređivanje (ne prepisuje se) */
+	it('closes block editing after a conflict when the block at that index changed', async () => {
+		const moved: CaddyManual = {
+			...MANUAL,
+			head: 'd'.repeat(40),
+			blocks: [MANUAL.blocks[0], MANUAL.blocks[1], block({ index: 2, text: 'novi.example.org {\n}\n', addresses: ['novi.example.org'] })]
+		};
+		let reloaded = false;
+		const calls = stub((m, u) => {
+			if (m === 'PUT') {
+				reloaded = true;
+				return json({ error: 'HEAD se pomaknuo', currentHead: 'd'.repeat(40) }, 409);
+			}
+			if (m === 'GET' && u === '/api/caddy/manual' && reloaded) return json(moved);
+			return api(m, u);
+		});
+		render(Page);
+		await screen.findByText('php.example.org');
+		await fireEvent.click(screen.getAllByRole('button', { name: t('caddy.uredi') })[2]);
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		expect((await screen.findByRole('alert')).textContent).toContain(t('caddy.blokPromijenjen', { broj: 3 }));
+		expect(screen.queryByRole('textbox', { name: 'php.example.org' })).toBeNull();
+		expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+	});
+
+	it('keeps block editing after a conflict when the block is unchanged and sends the new head', async () => {
+		const newer: CaddyManual = { ...MANUAL, head: 'e'.repeat(40) };
+		let puts = 0;
+		const calls = stub((m, u) => {
+			if (m === 'PUT') {
+				puts++;
+				if (puts === 1) return json({ error: 'HEAD se pomaknuo', currentHead: newer.head }, 409);
+				return json({ commit: 'f'.repeat(40), applied: true, applyError: null, warnings: [] });
+			}
+			if (m === 'GET' && u === '/api/caddy/manual' && puts > 0) return json(newer);
+			return api(m, u);
+		});
+		render(Page);
+		await screen.findByText('php.example.org');
+		await fireEvent.click(screen.getAllByRole('button', { name: t('caddy.uredi') })[2]);
+		const area = screen.getByRole('textbox', { name: 'php.example.org' });
+		await fireEvent.input(area, { target: { value: 'php.example.org {\n\trespond ok\n}\n' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		expect((await screen.findByRole('alert')).textContent).toContain(t('caddy.blokIsti'));
+		const kept = screen.getByRole('textbox', { name: 'php.example.org' }) as HTMLTextAreaElement;
+		expect(kept.value).toBe('php.example.org {\n\trespond ok\n}\n');
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		await waitFor(() => expect(puts).toBe(2));
+		expect(calls.filter((c) => c.method === 'PUT')[1].body).toMatchObject({ expectedHead: newer.head });
+	});
+
+	it('closes conversion after BLOCK_CHANGED', async () => {
+		const moved: CaddyManual = {
+			...MANUAL,
+			blocks: [MANUAL.blocks[0], { ...MANUAL.blocks[1], text: 'stari.example.org {\n\trespond x\n}\n' }, MANUAL.blocks[2]]
+		};
+		let posted = false;
+		stub((m, u) => {
+			if (m === 'POST') {
+				posted = true;
+				return json({ code: 'BLOCK_CHANGED', error: 'Ručni blok 2 se promijenio' }, 409);
+			}
+			if (m === 'GET' && u === '/api/caddy/manual' && posted) return json(moved);
+			return api(m, u);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('caddy.pretvoriURutu') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.pretvori') }));
+		expect((await screen.findByRole('alert')).textContent).toContain(t('caddy.blokPromijenjen', { broj: 2 }));
+		expect(screen.queryByRole('button', { name: t('caddy.pretvori') })).toBeNull();
+	});
+
+	it('keeps the whole-manual draft after a conflict but asks for explicit confirmation', async () => {
+		const newer: CaddyManual = { ...MANUAL, head: 'e'.repeat(40), text: MANUAL.text + '# tuđe\n' };
+		let puts = 0;
+		const calls = stub((m, u) => {
+			if (m === 'PUT') {
+				puts++;
+				if (puts === 1) return json({ error: 'HEAD se pomaknuo', currentHead: newer.head }, 409);
+				return json({ commit: 'f'.repeat(40), applied: true, applyError: null, warnings: [] });
+			}
+			if (m === 'GET' && u === '/api/caddy/manual' && puts > 0) return json(newer);
+			return api(m, u);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('caddy.urediCijeli') }));
+		const area = screen.getByRole('textbox', { name: t('caddy.cijeli') });
+		await fireEvent.input(area, { target: { value: 'moje\n' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		expect((await screen.findByRole('alert')).textContent).toContain(t('caddy.zastarjelo'));
+		expect((screen.getByRole('textbox', { name: t('caddy.cijeli') }) as HTMLTextAreaElement).value).toBe('moje\n');
+		expect(screen.queryByRole('button', { name: t('caddy.spremi') })).toBeNull();
+		expect(puts).toBe(1);
+
+		// odbacivanje učitava tuđu verziju
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.ucitajNovu') }));
+		expect((screen.getByRole('textbox', { name: t('caddy.cijeli') }) as HTMLTextAreaElement).value).toBe(newer.text);
+		await fireEvent.input(screen.getByRole('textbox', { name: t('caddy.cijeli') }), { target: { value: 'moje\n' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
+		await waitFor(() => expect(puts).toBe(2));
+		expect(calls.filter((c) => c.method === 'PUT')[1].body).toEqual({ text: 'moje\n', expectedHead: newer.head });
 	});
 });

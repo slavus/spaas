@@ -6,7 +6,7 @@ import type { CatalogEntry } from '#lib/api.ts';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/settings/catalog'), params: {} } }));
 
-const { entryState, sourceProblem, vendorBlocked } = await import('./catalog');
+const { entryState, sourceProblem, vendorBlocked, waitForJob } = await import('./catalog');
 const { api } = await import('./api');
 const { default: Page } = await import('../routes/settings/catalog/+page.svelte');
 
@@ -150,6 +150,7 @@ describe('Postavke → Katalog', () => {
 				catalogCommit: CATALOG_COMMIT,
 				sha256: { 'template.yml': 'a'.repeat(64), 'compose.yml': 'b'.repeat(64) },
 				replacesCatalog: id === 'tudi' ? 'drugi' : null,
+				backupHooks: id === 'demo' ? ['pre: docker compose exec -T web nginx -s quit'] : [],
 				diff: '--- a/templates/demo/compose.yml\n+++ b/templates/demo/compose.yml\n-    image: nginx:1.27.0\n+    image: nginx:1.27.1\n'
 			});
 		}
@@ -184,6 +185,10 @@ describe('Postavke → Katalog', () => {
 		expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(false);
 
 		expect(dialog).toHaveTextContent(CATALOG_COMMIT.slice(0, 12));
+		// hookovi se izvode kao root na nodeu: istaknuti prije potvrde
+		const hooks = within(dialog).getByTestId('vendor-hooks');
+		expect(hooks).toHaveTextContent(t('katalog.hookovi'));
+		expect(hooks).toHaveTextContent('pre: docker compose exec -T web nginx -s quit');
 
 		await fireEvent.click(within(dialog).getByRole('button', { name: t('katalog.primijeni') }));
 		await waitFor(() => expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(true));
@@ -244,5 +249,23 @@ describe('Postavke → Katalog', () => {
 		await fireEvent.click(apply);
 		await waitFor(() => expect(calls.some((c) => c.url.endsWith('/vendor'))).toBe(true));
 		expect(vendorBody(calls)).toMatchObject({ allowDraft: true, expectedCatalogCommit: CATALOG_COMMIT });
+	});
+});
+
+describe('čekanje posla', () => {
+	it('signal prekida čekanje bez daljnjih upita', async () => {
+		const calls = stub((m, u) =>
+			u === '/api/jobs/j9'
+				? json({ id: 'j9', title: 't', status: 'running', steps: [], log: '', startedAt: 'x', finishedAt: null })
+				: undefined
+		);
+		const stop = new AbortController();
+		const waiting = waitForJob('j9', 5, stop.signal);
+		await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+		stop.abort();
+		await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+		const n = calls.length;
+		await new Promise((r) => setTimeout(r, 30));
+		expect(calls.length).toBe(n);
 	});
 });

@@ -25,13 +25,21 @@
 	let warnings = $state<string[]>([]);
 	let busy = $state(false);
 
-	/** što se uređuje: blok (indeks), cijeli ručni dio ili conf datoteka */
-	type Editing = { kind: 'block'; index: number } | { kind: 'all' } | { kind: 'conf'; path: string };
+	/**
+	 * što se uređuje: blok (indeks i tekst kakav je bio pri otvaranju, sha256 ide u zahtjev), cijeli ručni dio ili
+	 * conf datoteka
+	 */
+	type Editing =
+		| { kind: 'block'; index: number; text: string; sha256: string }
+		| { kind: 'all' }
+		| { kind: 'conf'; path: string };
 	let editing = $state<Editing | null>(null);
 	let draft = $state('');
+	/** cijeli ručni dio ili conf datoteka promijenjeni su nakon otvaranja: spremanje traži izričitu potvrdu */
+	let stale = $state(false);
 
-	/** otvoren obrazac pretvaranja */
-	let converting = $state<{ index: number; to: 'route' | 'service' } | null>(null);
+	/** otvoren obrazac pretvaranja (blok kakav je bio pri otvaranju) */
+	let converting = $state<{ index: number; to: 'route' | 'service'; text: string; sha256: string } | null>(null);
 	let convName = $state('');
 	let convService = $state('');
 	let convPrivate = $state(false);
@@ -59,13 +67,15 @@
 	function editBlock(b: CaddyBlock) {
 		reset();
 		converting = null;
-		editing = { kind: 'block', index: b.index };
+		stale = false;
+		editing = { kind: 'block', index: b.index, text: b.text, sha256: b.sha256 };
 		draft = b.text;
 	}
 
 	function editAll() {
 		reset();
 		converting = null;
+		stale = false;
 		editing = { kind: 'all' };
 		draft = data?.text ?? '';
 	}
@@ -75,6 +85,7 @@
 		converting = null;
 		try {
 			const c = await api.caddyConf(path);
+			stale = false;
 			editing = { kind: 'conf', path };
 			draft = c.text;
 		} catch (e) {
@@ -85,7 +96,7 @@
 	function startConvert(b: CaddyBlock, to: 'route' | 'service') {
 		reset();
 		editing = null;
-		converting = { index: b.index, to };
+		converting = { index: b.index, to, text: b.text, sha256: b.sha256 };
 		convName = routeName(b.conversion.domain);
 		convService = b.conversion.services[0] ?? '';
 		convPrivate = false;
@@ -103,18 +114,55 @@
 			converting = null;
 			await load();
 		} catch (e) {
-			error = e instanceof ValidationError ? e.violations.map((v) => v.message).join('\n') : describe(e);
-			if (e instanceof ConflictError) await load();
+			if (e instanceof ConflictError) await afterConflict();
+			else error = e instanceof ValidationError ? e.violations.map((v) => v.message).join('\n') : describe(e);
 		} finally {
 			busy = false;
 		}
+	}
+
+	/** blok na indeksu nakon ponovnog učitavanja, samo ako mu je tekst isti kao pri otvaranju */
+	const sameBlock = (index: number, text: string) => data?.blocks.find((b) => b.index === index)?.text === text;
+
+	/**
+	 * 409 (HEAD se pomaknuo ili BLOCK_CHANGED): ponovno učitavanje, a obrazac bloka ostaje otvoren samo ako je na tom
+	 * indeksu isti blok (inače bi spremanje prepisalo drugi blok). Cijeli ručni dio i conf datoteka zadržavaju tekst,
+	 * ali spremanje traži izričitu potvrdu.
+	 */
+	async function afterConflict() {
+		await load();
+		const e = editing;
+		const c = converting;
+		if (e?.kind === 'block' || c) {
+			const index = e?.kind === 'block' ? e.index : c!.index;
+			const text = e?.kind === 'block' ? e.text : c!.text;
+			if (sameBlock(index, text)) {
+				error = t('caddy.blokIsti');
+			} else {
+				editing = null;
+				converting = null;
+				error = t('caddy.blokPromijenjen', { broj: index + 1 });
+			}
+		} else if (e) {
+			stale = true;
+			error = t('caddy.zastarjelo');
+		}
+	}
+
+	async function discardStale() {
+		const e = editing;
+		stale = false;
+		reset();
+		if (e?.kind === 'all') draft = data?.text ?? '';
+		else if (e?.kind === 'conf') await editConf(e.path);
 	}
 
 	function save() {
 		const e = editing;
 		const head = data?.head ?? '';
 		if (!e) return;
-		if (e.kind === 'block') run(() => api.saveCaddyBlock(e.index, draft, head));
+		stale = false;
+		if (e.kind === 'block') run(() => api.saveCaddyBlock(e.index, draft, e.sha256, head));
 		else if (e.kind === 'all') run(() => api.saveCaddyManual(draft, head));
 		else run(() => api.saveCaddyConf(e.path, draft, head));
 	}
@@ -133,7 +181,8 @@
 				via: c.to === 'route' ? 'direct' : null,
 				allowPrivate: c.to === 'route' && convPrivate,
 				expectedHead: head,
-				acceptDropped: dropped.length > 0
+				acceptDropped: dropped.length > 0,
+				expectedBlock: c.sha256
 			})
 		);
 	}
@@ -147,8 +196,11 @@
 		<textarea class="ed" spellcheck="false" aria-label={label} disabled={busy} bind:value={draft}></textarea>
 	</div>
 	<div class="btns acts">
-		<Btn variant="primary" disabled={busy} onclick={save}>{busy ? t('caddy.spremam') : t('caddy.spremi')}</Btn>
-		<Btn disabled={busy} onclick={() => (editing = null)}>{t('caddy.odustani')}</Btn>
+		<Btn variant={stale ? 'danger' : 'primary'} disabled={busy} onclick={save}
+			>{busy ? t('caddy.spremam') : stale ? t('caddy.ipakSpremi') : t('caddy.spremi')}</Btn
+		>
+		{#if stale}<Btn disabled={busy} onclick={discardStale}>{t('caddy.ucitajNovu')}</Btn>{/if}
+		<Btn disabled={busy} onclick={() => ((editing = null), (stale = false))}>{t('caddy.odustani')}</Btn>
 	</div>
 {/snippet}
 

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
+import { day } from '#lib/format.ts';
 
 const goto = vi.fn();
 vi.mock('$app/navigation', () => ({ goto }));
@@ -58,7 +59,7 @@ describe('DeletedServices', () => {
 		render(DeletedServices);
 
 		expect(await screen.findByText(t('obrisani.spremno'))).toBeInTheDocument();
-		expect(screen.getByText(t('obrisani.cuvaSeDo', { datum: '2026-12-08' }))).toBeInTheDocument();
+		expect(screen.getByText(t('obrisani.cuvaSeDo', { datum: day('2026-12-08') }))).toBeInTheDocument();
 		const buttons = screen.getAllByRole('button', { name: t('obrisani.trajnoObrisi') });
 		expect(buttons).toHaveLength(1);
 		await fireEvent.click(buttons[0]);

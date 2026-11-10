@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { api, describe, type DeletedService } from '../api';
-	import { when } from '../format';
+	import { day, when } from '../format';
 	import { t } from '../i18n/t';
 	import Btn from '../ui/Btn.svelte';
 	import Panel from '../ui/Panel.svelte';
@@ -95,7 +95,7 @@
 									· {t('obrisani.samoLokalno')}</span
 								>{/if}</td>
 						<td>
-							{#if r.purgeable}{t('obrisani.spremno')}{:else}{t('obrisani.cuvaSeDo', { datum: r.keepUntil })}{/if}
+							{#if r.purgeable}{t('obrisani.spremno')}{:else}{t('obrisani.cuvaSeDo', { datum: day(r.keepUntil) })}{/if}
 						</td>
 						<td class="act">
 							{#if r.purgeable}<Btn variant="danger" onclick={() => open(r)}>{t('obrisani.trajnoObrisi')}</Btn>{/if}

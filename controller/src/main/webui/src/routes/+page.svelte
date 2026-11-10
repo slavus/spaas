@@ -9,7 +9,7 @@
 		type NodeSummary,
 		type ServiceSummary
 	} from '#lib/api.ts';
-		import HistoryCompact from '#lib/HistoryCompact.svelte';
+	import HistoryCompact from '#lib/HistoryCompact.svelte';
 	import { attentionItems, clusterSummary, type AttentionItem } from '#lib/home.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { gb } from '#lib/nodes/nodes.ts';

@@ -112,11 +112,11 @@
 			</button>
 		{/each}
 		{#each running as r (r.jobId)}
-			<div class="cmt now">
+			<a class="cmt now" href="/jobs/{encodeURIComponent(r.jobId)}">
 				<i></i>
 				<p>{r.title}</p>
 				<small>{t('povijest.uTijeku', { kad: when(r.startedAt) })}</small>
-			</div>
+			</a>
 		{/each}
 		{#each commits as c (c.id)}
 			<button type="button" class="cmt" class:sel={isSel(selected, 'c:' + c.id)} onclick={() => selectCommit(c)}>

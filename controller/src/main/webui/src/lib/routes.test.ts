@@ -251,6 +251,66 @@ describe('stranica Rute', () => {
 		expect(screen.getByText(t('rute.jednom'))).toBeInTheDocument();
 	});
 
+	it('409 pri spremanju peera: pregled se učita ponovno, obrazac ostaje, a ponovni pokušaj šalje isti ključ', async () => {
+		const keys: string[] = [];
+		let routesGets = 0;
+		const calls = stub((method, url, body) => {
+			if (method === 'GET' && url === '/api/routes') {
+				routesGets++;
+				return json({ ...overview, head: routesGets > 1 ? 'h2' : 'h1' });
+			}
+			if (method === 'PUT' && url === '/api/wg/external/nas') {
+				keys.push(JSON.parse(body).publicKey);
+				if (keys.length === 1) return json({ error: 'HEAD se pomaknuo', currentHead: 'h2' }, 409);
+				return json(peerSaved(keys[keys.length - 1]));
+			}
+		});
+		render(Page);
+		await screen.findByText('vps.test.local');
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.noviPeer') }));
+		await fireEvent.input(screen.getByLabelText(t('rute.imePeera')), { target: { value: 'nas' } });
+		await fireEvent.input(screen.getByLabelText(label('rute.podmreze')), { target: { value: '192.168.7.0/24' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiPeer') }));
+		await waitFor(() => expect(routesGets).toBe(2));
+		expect((screen.getByLabelText(t('rute.imePeera')) as HTMLInputElement).value).toBe('nas');
+		expect(await screen.findByText(/HEAD se pomaknuo/)).toBeInTheDocument();
+		await waitFor(() => expect(screen.getByRole('button', { name: t('rute.spremiPeer') })).not.toBeDisabled());
+
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiPeer') }));
+		await screen.findByTestId('wg-config');
+		expect(keys).toHaveLength(2);
+		expect(keys[1]).toBe(keys[0]);
+		expect(JSON.parse(calls.filter((c) => c.method === 'PUT')[1].body).expectedHead).toBe('h2');
+	});
+
+	it('409 pri spremanju rute: obrazac ostaje s unosom i novim HEAD-om', async () => {
+		let routesGets = 0;
+		const calls = stub((method, url) => {
+			if (method === 'GET' && url === '/api/routes') {
+				routesGets++;
+				return json({ ...overview, head: routesGets > 1 ? 'h2' : 'h1' });
+			}
+			if (method === 'PUT' && url === '/api/routes/novi') {
+				return calls.filter((c) => c.method === 'PUT').length === 1
+					? json({ error: 'HEAD se pomaknuo', currentHead: 'h2' }, 409)
+					: json({ commit: 'c9', applied: true, applyError: null, warnings: [] });
+			}
+		});
+		render(Page);
+		await screen.findByText('vps.test.local');
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.novaRuta') }));
+		await fireEvent.input(screen.getByLabelText(t('rute.ime')), { target: { value: 'novi' } });
+		await fireEvent.input(screen.getByLabelText(label('rute.domena')), { target: { value: 'novi.test.local' } });
+		await fireEvent.input(screen.getByLabelText(label('rute.upstream')), { target: { value: 'http://198.51.100.9' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiRutu') }));
+		await waitFor(() => expect(routesGets).toBe(2));
+		expect((screen.getByLabelText(label('rute.domena')) as HTMLInputElement).value).toBe('novi.test.local');
+		await waitFor(() => expect(screen.getByRole('button', { name: t('rute.spremiRutu') })).not.toBeDisabled());
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiRutu') }));
+		await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2));
+		expect(JSON.parse(calls.filter((c) => c.method === 'PUT')[1].body).expectedHead).toBe('h2');
+	});
+
 	it('izmjena peera: keepalive kao broj, postojeći ključ, bez konfiguracije', async () => {
 		const calls = stub((method, url) => {
 			if (method === 'GET' && url === '/api/routes') return json(overview);
@@ -376,6 +436,26 @@ describe('stranica Rute', () => {
 		const dialog = await screen.findByRole('alertdialog');
 		await fireEvent.click(within(dialog).getByRole('button', { name: t('l4.nadogradi') }));
 		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/routes/caddy-image')).toBe(true));
+	});
+
+	it('image s L4 modulom koji nije očekivani: samo napomena, bez nadogradnje; izostavljeni L4 servisi su popisani', async () => {
+		stub((method, url) =>
+			method === 'GET' && url === '/api/routes'
+				? json({
+						...overview,
+						l4: [],
+						caddyImage: { current: 'spaas/caddy:0.6.0', wanted: 'spaas/caddy:0.5.0', upToDate: false, l4: true },
+						l4Excluded: { ldap: 'port 636/tcp je zauzet na edgeu' }
+					})
+				: undefined
+		);
+		render(Page);
+		await screen.findByText('vps.test.local');
+		expect(screen.queryByTestId('caddy-outdated')).toBeNull();
+		expect(screen.getByTestId('caddy-other-image')).toBeInTheDocument();
+		const ex = screen.getByTestId('l4-excluded');
+		expect(within(ex).getByRole('link', { name: 'ldap' })).toHaveAttribute('href', '/services/ldap');
+		expect(ex.textContent).toContain('port 636/tcp je zauzet na edgeu');
 	});
 
 	it('preskakanje provjere TLS-a samo za https, uz upozorenje', async () => {
