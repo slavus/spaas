@@ -209,6 +209,30 @@ public class ExternalRouteService {
      * koju zovu svi pisci Caddyfilea.
      */
     private static volatile List<String> knownDockerNetworks = List.of();
+    /** Adrese edgea ({@code ip -4 addr} i razriješena adresa noda) iz zadnjeg čitanja mreže edgea. */
+    private static volatile List<String> knownEdgeAddresses = List.of();
+
+    /** Zaboravlja zapamćene činjenice o edgeu (testovi, da jedan ne vidi mrežu drugoga). */
+    static void forgetEdgeFacts() {
+        knownDockerNetworks = List.of();
+        knownEdgeAddresses = List.of();
+        WireguardService.rememberEdgeResolvers(List.of());
+    }
+
+    /** Pri startu kontrolera jedno čitanje mreže edgea u pozadini (najbolji pokušaj), za provjeru gurnutih ruta. */
+    void onStart(@jakarta.enterprise.event.Observes io.quarkus.runtime.StartupEvent ev) {
+        Thread.ofVirtual().name("spaas-edge-networks").start(this::warmUp);
+    }
+
+    /** Čita Docker mreže, adrese i resolvere edgea u keš; greška se samo bilježi. */
+    public void warmUp() {
+        try {
+            String edge = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
+            if (edge != null && !edge.isBlank()) networks(edge);
+        } catch (RuntimeException e) {
+            LOG.infof("Mreža edgea nije pročitana pri startu: %s", e.getMessage());
+        }
+    }
 
     private static String dockerReason(String ip, String net) {
         return "adresa " + ip + " je u Docker mreži edgea " + net + " (kontejneri, uključujući kontroler)";
@@ -259,7 +283,7 @@ public class ExternalRouteService {
         ClusterConfig c = state.cluster();
         NodeConfig edge = state.nodes().get(c.edgeNode());
         String host = u.host();
-        if (edge != null && host.equalsIgnoreCase(String.valueOf(edge.address()))) {
+        if (edge != null && host.equalsIgnoreCase(String.valueOf(edge.address())) || knownEdgeAddresses.contains(host)) {
             return "adresa edge noda (kontroler i Caddy)";
         }
         if (u.ipv4()) {
@@ -286,6 +310,18 @@ public class ExternalRouteService {
             if ((zero && (b[15] == 0 || b[15] == 1)) || mapped || (b[0] & 0xff) == 0xff
                     || ((b[0] & 0xff) == 0xfe && (b[1] & 0xc0) == 0x80)) {
                 return "loopback, link-local, multicast ili IPv4-mapirana adresa";
+            }
+            // NAT64 (64:ff9b::/96) i 6to4 (2002::/16) nose IPv4 adresu: vrijede ista pravila kao za nju
+            String embedded = null;
+            boolean nat64 = b[0] == 0 && (b[1] & 0xff) == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;
+            for (int i = 4; i < 12 && nat64; i++) nat64 = b[i] == 0;
+            if (nat64) embedded = (b[12] & 0xff) + "." + (b[13] & 0xff) + "." + (b[14] & 0xff) + "." + (b[15] & 0xff);
+            if ((b[0] & 0xff) == 0x20 && (b[1] & 0xff) == 0x02) {
+                embedded = (b[2] & 0xff) + "." + (b[3] & 0xff) + "." + (b[4] & 0xff) + "." + (b[5] & 0xff);
+            }
+            if (embedded != null) {
+                String reason = forbidden(new ExternalRoute.Upstream("http", embedded, null), state, allowPrivate);
+                if (reason != null) return "ugrađena IPv4 adresa " + embedded + ": " + reason;
             }
             boolean ula = (b[0] & 0xfe) == 0xfc;
             boolean siteLocal = (b[0] & 0xff) == 0xfe && (b[1] & 0xc0) == 0xc0;
@@ -706,6 +742,11 @@ public class ExternalRouteService {
     public void recheckResolutions() {
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
         String edgeName = state.cluster().edgeNode();
+        try {
+            networks(edgeName); // svježe Docker mreže (iz keša dok vrijede)
+        } catch (RuntimeException e) {
+            LOG.infof("Mreža edgea nije pročitana za provjeru ruta: %s", e.getMessage());
+        }
         Set<String> seen = new java.util.HashSet<>();
         for (ExternalRoute r : state.routes().values()) {
             ExternalRoute.Upstream u;
@@ -724,8 +765,13 @@ public class ExternalRouteService {
                         + " nije ponovno razriješen: " + e.getMessage());
                 continue;
             }
+            List<String> docker = knownDockerNetworks;
             String bad = ips.stream().map(ip -> {
                 String reason = forbiddenAddress(ip, state, r.allowPrivate());
+                if (reason == null && r.allowPrivate()) {
+                    reason = docker.stream().filter(n -> containsAddress(n, ip)).findFirst()
+                            .map(n -> dockerReason(ip, n)).orElse(null);
+                }
                 return reason == null ? null : ip + " nije dopušten (" + reason + ")";
             }).filter(Objects::nonNull).findFirst().orElse(null);
             if (bad != null) {
@@ -822,6 +868,7 @@ public class ExternalRouteService {
             s.externalPeers().values().forEach(o -> {
                 if (!o.name().equals(name) && o.endpoint() != null) hosts.add(ExternalPeer.endpointHost(o.endpoint()));
             });
+            if (endpoint != null) hosts.add(ExternalPeer.endpointHost(endpoint));
             return new Pre(s.cluster().edgeNode(), hosts);
         });
         String edgeName = pre.edge();
@@ -885,6 +932,11 @@ public class ExternalRouteService {
                     for (NodeConfig n : state.nodes().values()) {
                         infraHit(p, "adresu noda " + n.name(), resolved.getOrDefault(n.address(), List.of()))
                                 .ifPresent(v::add);
+                    }
+                    if (endpoint != null) {
+                        // vlastiti endpoint u vlastitoj podmreži: tunel bi išao sam u sebe
+                        infraHit(p, "vlastiti endpoint",
+                                resolved.getOrDefault(ExternalPeer.endpointHost(endpoint), List.of())).ifPresent(v::add);
                     }
                     for (ExternalPeer o : state.externalPeers().values()) {
                         if (o.name().equals(name) || o.endpoint() == null) continue;
@@ -1071,6 +1123,14 @@ public class ExternalRouteService {
         EdgeNetworks n = new EdgeNetworks(now.get(), List.copyOf(nets), List.copyOf(rs), List.copyOf(addresses),
                 List.copyOf(gateways), List.copyOf(resolvers));
         knownDockerNetworks = n.docker();
+        List<String> edgeAddrs = new ArrayList<>(addresses);
+        String edgeAddress = RepoLock.run(() -> {
+            NodeConfig edge = ClusterState.load(git).nodes().get(edgeName);
+            return edge == null ? null : edge.address();
+        });
+        if (edgeAddress != null) edgeAddrs.addAll(WireguardService.resolveIpv4(edgeAddress));
+        knownEdgeAddresses = List.copyOf(edgeAddrs);
+        WireguardService.rememberEdgeResolvers(n.resolvers());
         synchronized (edgeNetworks) {
             edgeNetworks.put(edgeName, n);
         }

@@ -97,7 +97,7 @@ class WgSyncCommandTest {
                         25, null)),
                 List.of("192.168.5.0/24"));
         assertTrue(conf.contains("Table = off\n"), conf);
-        assertTrue(conf.contains("PostUp = ip -4 route replace 192.168.5.0/24 dev %i proto "
+        assertTrue(conf.contains("PostUp = ip -4 route add 192.168.5.0/24 dev %i proto "
                 + WireguardService.ROUTE_PROTO + " || true\n"), conf);
         writeConf(conf);
 

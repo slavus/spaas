@@ -39,7 +39,7 @@ public final class WgConfig {
     }
 
     /**
-     * {@code routed}: podmreže iza vanjskih peerova koje dobivaju rutu na wg0 (one koje runtime nije preskočio). Edge
+     * {@code routed}: podmreže iza vanjskih peerova koje dobivaju rutu na wg0 (one koje je runtime stvarno postavio). Edge
      * ima {@code Table = off}, pa wg-quick pri podizanju ne dodaje rute sam (ni ne pada na „File exists“), nego ih
      * dodaju {@code PostUp} linije s istom oznakom {@code proto} kao runtime ({@code WireguardService}); boot i runtime
      * tako imaju iste rute. {@code wg-quick strip} izbacuje {@code Table} i {@code PostUp}, pa ih {@code syncconf} ne
@@ -63,7 +63,8 @@ public final class WgConfig {
                 throw new IllegalArgumentException("Ruta " + r + " nije podmreža vanjskog peera");
             }
             WgAddressing.parseCidr(r, ExternalPeer.MIN_SUBNET_PREFIX);
-            sb.append("PostUp = ip -4 route replace ").append(r).append(" dev %i proto ").append(ROUTE_PROTO)
+            // add, ne replace: ni pri podizanju se ne preuzima tuđa ruta (postojeća samo ostaje, || true)
+            sb.append("PostUp = ip -4 route add ").append(r).append(" dev %i proto ").append(ROUTE_PROTO)
                     .append(" || true\n");
         }
         Set<String> names = new HashSet<>();

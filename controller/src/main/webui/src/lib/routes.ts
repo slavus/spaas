@@ -71,11 +71,23 @@ export interface PeerInput {
 	allowPublic: boolean;
 }
 
-/** Keepalive iz polja (input type=number daje broj, prazno polje prazan tekst ili null). */
+/** Neispravan unos u obrascu: poruka je već na hrvatskom i prikazuje se kakva jest. */
+export class InputError extends Error {}
+
+/**
+ * Keepalive iz polja (input type=number daje broj, prazno polje prazan tekst ili null): cijeli broj 0–65535 ili null.
+ *
+ * @throws InputError za sve drugo (npr. „abc“, 2.5, NaN)
+ */
 export function keepaliveValue(v: string | number | null | undefined): number | null {
 	if (v === null || v === undefined) return null;
 	const s = String(v).trim();
-	return s === '' ? null : Number(s);
+	if (s === '') return null;
+	const n = Number(s);
+	if (!/^\d+$/.test(s) || !Number.isInteger(n) || n < 0 || n > 65535) {
+		throw new InputError(t('rute.keepaliveNeispravan'));
+	}
+	return n;
 }
 
 export interface CreatedPeer {

@@ -5,8 +5,16 @@ import { t } from '#lib/i18n/t.ts';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/routes'), params: {} } }));
 
-const { createPeer, deviceConfig, generateKeyPair, handshakeLabel, parseHeaders, parseSubnets, probeLabel } =
-	await import('./routes');
+const {
+	createPeer,
+	deviceConfig,
+	generateKeyPair,
+	handshakeLabel,
+	keepaliveValue,
+	parseHeaders,
+	parseSubnets,
+	probeLabel
+} = await import('./routes');
 const { default: Page } = await import('../routes/routes/+page.svelte');
 
 type Call = { method: string; url: string; body: string };
@@ -267,6 +275,27 @@ describe('stranica Rute', () => {
 		});
 		expect(screen.queryByTestId('wg-config')).toBeNull();
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('keepalive koji nije broj je greška unosa, ne NaN ni null', async () => {
+		expect(keepaliveValue('25')).toBe(25);
+		expect(keepaliveValue(25)).toBe(25);
+		expect(keepaliveValue('')).toBeNull();
+		expect(keepaliveValue(null)).toBeNull();
+		expect(() => keepaliveValue('abc')).toThrow(t('rute.keepaliveNeispravan'));
+		expect(() => keepaliveValue('2.5')).toThrow(t('rute.keepaliveNeispravan'));
+		expect(() => keepaliveValue(Number.NaN)).toThrow(t('rute.keepaliveNeispravan'));
+
+		const calls = stub((method, url) => (method === 'GET' && url === '/api/routes' ? json(overview) : undefined));
+		render(Page);
+		await screen.findByText('vps.test.local');
+		const row = screen.getByText('kamera').closest('tr')!;
+		await fireEvent.click(within(row).getByRole('button', { name: t('rute.uredi') }));
+		// polje je tekst: „abc“ stiže do provjere (number polje bi ga tiho pretvorilo u prazno)
+		await fireEvent.input(screen.getByLabelText(t('rute.keepalive')), { target: { value: 'abc' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('rute.spremiPeer') }));
+		await waitFor(() => expect(document.body.textContent).toContain(t('rute.keepaliveNeispravan')));
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
 	});
 
 	it('IPv6 adresa edgea u Endpointu ide u uglate zagrade', () => {

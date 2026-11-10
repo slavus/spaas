@@ -76,6 +76,7 @@
 		"endpoint": "Endpoint uređaja",
 		"endpointPomoc": "Po želji host:port, kad edge treba sam inicirati vezu",
 		"keepalive": "Keepalive (s)",
+		"keepaliveNeispravan": "Keepalive mora biti cijeli broj sekundi od 0 do 65535 (ili prazno).",
 		"kljuc": "Ključ",
 		"kljucGeneriraj": "Generiraj u pregledniku",
 		"kljucZalijepi": "Zalijepi javni ključ",

@@ -227,14 +227,14 @@ public class WireguardService {
     }
 
     private void syncEdgeLocked() {
-        Optional<EdgeConfig> target = RepoLock.run(() -> {
+        Optional<Snapshot> target = RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
             String edgeName = edgeName(state);
             if (!state.nodes().containsKey(edgeName)) {
                 throw new IllegalStateException("Edge node " + edgeName + " iz cluster.yml ne postoji u nodes/");
             }
             if (peerKey(edgeName).isEmpty()) {
-                return Optional.<EdgeConfig>empty();
+                return Optional.<Snapshot>empty();
             }
             String subnet = state.cluster().wgSubnet();
             List<WgConfig.Peer> peers = new ArrayList<>();
@@ -252,25 +252,102 @@ public class WireguardService {
                 keys.add(key.get());
                 ips.add(n.wgIp());
             }
-            List<String> nodeAddresses = state.nodes().values().stream().map(NodeConfig::address)
-                    .filter(WgAddressing::isIpv4).toList();
-            List<ExternalPeer> external = usableExternal(state, subnet, keys, ips, nodeAddresses, problems);
-            return Optional.of(new EdgeConfig(edgeName, WgAddressing.edgeIp(subnet), subnet, peers, external));
+            return Optional.of(new Snapshot(edgeName, subnet, peers, keys, ips, state));
         });
         if (target.isEmpty()) return;
-        EdgeConfig t = target.get();
+        Snapshot s = target.get();
+        // izvan RepoLocka: razrješavanje imena nodeova i endpointa (snimka stanja je nepromjenjiva)
+        List<ExternalPeer> external = usableExternal(s.state(), s.subnet(), s.keys(), s.ips(), infrastructure(s.state()),
+                problems);
+        EdgeConfig t = new EdgeConfig(s.edge(), WgAddressing.edgeIp(s.subnet()), s.subnet(), s.peers(), external);
         try (NodeExecutor ex = executors.forNode(t.node())) {
             List<String> wanted = t.external().stream().flatMap(p -> p.subnets().stream()).toList();
             RoutePlan plan = planRoutes(ex, wanted);
             List<String> routed = new ArrayList<>(plan.replace());
             routed.addAll(plan.add());
             apply(ex, WgConfig.edge(t.edgeIp(), t.subnet(), t.peers(), t.external(), routed));
-            applyRoutes(ex, plan);
+            Set<String> skipped = applyRoutes(ex, plan);
+            if (!skipped.isEmpty()) {
+                // boot ne smije dodati rutu koju runtime nije postavio; PostUp nije u syncconf, dovoljan je zapis
+                routed.removeAll(skipped);
+                ex.write(CONF, WgConfig.edge(t.edgeIp(), t.subnet(), t.peers(), t.external(), routed)
+                        .getBytes(StandardCharsets.UTF_8), "600");
+            }
             problems.clear(PROBLEM_SYNC);
         } catch (RuntimeException e) {
             problems.set(PROBLEM_SYNC, "WireGuard na edgeu nije sinkroniziran: " + e.getMessage());
             throw e;
         }
+    }
+
+    /** Razlog ako podmreža sadrži neku od adresa (opis → adrese), inače null. */
+    private static String infraHit(WgAddressing.Cidr c, String subnet, Map<String, List<String>> addresses) {
+        for (var e : addresses.entrySet()) {
+            for (String a : e.getValue()) {
+                if (WgAddressing.isIpv4(a) && c.contains(WgAddressing.address(a))) {
+                    return "podmreža " + subnet + " sadrži " + e.getKey() + " " + a;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Stanje za sinkronizaciju edgea pročitano pod RepoLockom. */
+    private record Snapshot(String edge, String subnet, List<WgConfig.Peer> peers, Set<String> keys, Set<String> ips,
+            ClusterState state) {}
+
+    /** Adrese koje podmreža iza peera ne smije sadržavati, s opisom (npr. „adresu noda n2“) → IPv4 adrese. */
+    private record Infra(Map<String, List<String>> addresses, Map<String, List<String>> endpoints) {}
+
+    /**
+     * Razrješava imena noda i endpointe vanjskih peerova ({@link #resolver}) i dodaje DNS resolvere edgea zapamćene
+     * pri zadnjem čitanju mreže edgea ({@link #rememberEdgeResolvers}).
+     */
+    private Infra infrastructure(ClusterState state) {
+        Map<String, List<String>> addresses = new LinkedHashMap<>();
+        if (state.externalPeers().isEmpty()) return new Infra(addresses, Map.of()); // bez DNS upita
+        for (NodeConfig n : state.nodes().values()) {
+            if (n.address() != null) addresses.put("adresu noda " + n.name(), lookup(n.address()));
+        }
+        if (!knownEdgeResolvers.isEmpty()) addresses.put("DNS resolver edgea", knownEdgeResolvers);
+        Map<String, List<String>> endpoints = new LinkedHashMap<>();
+        for (ExternalPeer p : state.externalPeers().values()) {
+            if (p.endpoint() != null && ExternalPeer.isValidEndpoint(p.endpoint())) {
+                endpoints.put(p.name(), lookup(ExternalPeer.endpointHost(p.endpoint())));
+            }
+        }
+        return new Infra(addresses, endpoints);
+    }
+
+    private List<String> lookup(String host) {
+        if (WgAddressing.isIpv4(host)) return List.of(host);
+        try {
+            return resolver.apply(host);
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+    }
+
+    /** Razrješavanje imena hosta u IPv4 adrese (u testovima zamjenjivo). */
+    java.util.function.Function<String, List<String>> resolver = WireguardService::resolveIpv4;
+
+    /** IPv4 adrese imena (literal ostaje); prazno kad se ne razrješava. */
+    public static List<String> resolveIpv4(String host) {
+        if (WgAddressing.isIpv4(host)) return List.of(host);
+        try {
+            return java.util.Arrays.stream(java.net.InetAddress.getAllByName(host))
+                    .filter(a -> a instanceof java.net.Inet4Address).map(java.net.InetAddress::getHostAddress)
+                    .distinct().toList();
+        } catch (java.net.UnknownHostException | SecurityException e) {
+            return List.of();
+        }
+    }
+
+    /** DNS resolveri edgea ({@code /etc/resolv.conf}) iz zadnjeg čitanja mreže edgea (spremanje peera ili rute). */
+    private static volatile List<String> knownEdgeResolvers = List.of();
+
+    public static void rememberEdgeResolvers(List<String> resolvers) {
+        knownEdgeResolvers = List.copyOf(resolvers);
     }
 
     /** Što napraviti s rutama na wg0: zamijeniti vlastite, dodati nove, obrisati vlastite viška. */
@@ -319,16 +396,20 @@ public class WireguardService {
     private RoutePlan planRoutes(NodeExecutor ex, List<String> wanted) {
         problems.clearPrefix(PROBLEM_ROUTE);
         List<Route> main = parseRoutes(read(ex, ROUTES_MAIN));
-        List<Route> foreign = new ArrayList<>(main.stream().filter(r -> !r.own()).toList());
+        // ruta na wg0 s točno traženim odredištem (npr. wg-quick ju je dodao pri bootu sa starom konfiguracijom) se
+        // preuzima kao vlastita (replace dobiva oznaku proto); briše se samo ono što ima našu oznaku
+        java.util.function.Predicate<Route> adoptable = r -> r.own()
+                || "wg0".equals(r.dev()) && wanted.contains(r.dst().toString());
+        List<Route> foreign = new ArrayList<>(main.stream().filter(adoptable.negate()).toList());
         List<String> docker = new ArrayList<>();
         if (!wanted.isEmpty()) {
-            foreign.addAll(parseRoutes(read(ex, ROUTES_LOCAL)).stream().filter(r -> !r.own()).toList());
+            foreign.addAll(parseRoutes(read(ex, ROUTES_LOCAL)).stream().filter(adoptable.negate()).toList());
             for (String tok : read(ex, DOCKER_NETWORKS).split("\\s+")) {
                 if (tok.contains("/") && !tok.contains(":")) docker.add(tok);
             }
         }
         Set<String> own = new java.util.LinkedHashSet<>();
-        main.stream().filter(Route::own).forEach(r -> own.add(r.dst().toString()));
+        main.stream().filter(adoptable).forEach(r -> own.add(r.dst().toString()));
         List<String> replace = new ArrayList<>();
         List<String> add = new ArrayList<>();
         for (String w : wanted) {
@@ -354,12 +435,17 @@ public class WireguardService {
                 add.add(w);
             }
         }
-        List<String> delete = own.stream().filter(o -> !wanted.contains(o)).toList();
+        List<String> delete = main.stream().filter(Route::own).map(r -> r.dst().toString())
+                .filter(o -> !wanted.contains(o)).distinct().toList();
         return new RoutePlan(replace, add, delete);
     }
 
-    /** Provodi plan; {@code add} koji javi „File exists“ se preskače uz pažnju (tuđa ruta koja nije bila vidljiva). */
-    private void applyRoutes(NodeExecutor ex, RoutePlan plan) {
+    /**
+     * Provodi plan; {@code add} koji javi „File exists“ se preskače uz pažnju (tuđa ruta koja nije bila vidljiva).
+     * Vraća preskočene podmreže.
+     */
+    private Set<String> applyRoutes(NodeExecutor ex, RoutePlan plan) {
+        Set<String> skipped = new java.util.LinkedHashSet<>();
         for (String c : plan.replace()) {
             must(ex, "ip -4 route replace " + c + " dev wg0 proto " + WgConfig.ROUTE_PROTO);
         }
@@ -370,6 +456,7 @@ public class WireguardService {
                 String msg = "Podmreža " + c + " iza vanjskog peera nema rutu na edgeu: ruta već postoji";
                 LOG.warn(msg);
                 problems.set(PROBLEM_ROUTE + c, msg);
+                skipped.add(c);
                 continue;
             }
             throw new IllegalStateException("Ruta " + c + " na wg0 nije dodana: " + r.stderr().strip());
@@ -377,6 +464,7 @@ public class WireguardService {
         for (String c : plan.delete()) {
             must(ex, "ip -4 route del " + c + " dev wg0 proto " + WgConfig.ROUTE_PROTO);
         }
+        return skipped;
     }
 
     private static String read(NodeExecutor ex, String command) {
@@ -393,7 +481,7 @@ public class WireguardService {
      * preskaču uz upozorenje, da jedan loš peer ne pokvari tunele svih nodeova.
      */
     private static List<ExternalPeer> usableExternal(ClusterState state, String subnet, Set<String> keys,
-            Set<String> ips, List<String> nodeAddresses, EdgeProblems problems) {
+            Set<String> ips, Infra infra, EdgeProblems problems) {
         problems.clearPrefix(PROBLEM_PEER);
         List<ExternalPeer> out = new ArrayList<>();
         List<WgAddressing.Cidr> subnets = new ArrayList<>();
@@ -408,12 +496,15 @@ public class WireguardService {
                         problem = "podmreža " + s + " preklapa se s drugim vanjskim peerom";
                         break;
                     }
-                    String node = nodeAddresses.stream().filter(a -> c.contains(WgAddressing.address(a)))
-                            .findFirst().orElse(null);
-                    if (node != null) {
-                        problem = "podmreža " + s + " sadrži adresu noda " + node;
-                        break;
+                    problem = infraHit(c, s, infra.addresses());
+                    if (problem != null) break;
+                    for (var e : infra.endpoints().entrySet()) {
+                        String what = e.getKey().equals(p.name()) ? "vlastiti endpoint"
+                                : "endpoint vanjskog peera " + e.getKey();
+                        problem = infraHit(c, s, Map.of(what, e.getValue()));
+                        if (problem != null) break;
                     }
+                    if (problem != null) break;
                 }
             }
             if (problem != null) {

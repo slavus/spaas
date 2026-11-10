@@ -8,6 +8,7 @@
 		download,
 		handshakeLabel,
 		headersText,
+		InputError,
 		keepaliveValue,
 		keyGenSupported,
 		parseHeaders,
@@ -221,7 +222,7 @@
 			peerForm = null;
 			await load();
 		} catch (e) {
-			error = describe(e);
+			error = e instanceof InputError ? e.message : describe(e);
 		} finally {
 			busy = false;
 		}
@@ -543,7 +544,8 @@
 					</div>
 					<div class="field">
 						<label for="p-keepalive">{t('rute.keepalive')}</label>
-						<input id="p-keepalive" type="number" min="0" max="65535" bind:value={peerForm.keepalive} />
+						<!-- tekst, ne number: preglednik bi „abc“ tiho pretvorio u prazno; provjera je u keepaliveValue -->
+						<input id="p-keepalive" type="text" inputmode="numeric" bind:value={peerForm.keepalive} />
 					</div>
 					<div class="btns">
 						<Btn variant="primary" type="submit" disabled={busy}>{t('rute.spremiPeer')}</Btn>

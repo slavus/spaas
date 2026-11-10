@@ -73,6 +73,7 @@ class ExternalRouteServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        ExternalRouteService.forgetEdgeFacts();
         applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -447,6 +448,67 @@ class ExternalRouteServiceTest {
         ValidationException e = assertThrows(ValidationException.class,
                 () -> routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana"));
         assertTrue(codes(e).contains("CADDYFILE_MANUAL_INVALID"), e.getMessage());
+    }
+
+    @Test
+    void peerOwnEndpointInsideOwnSubnetRejected() {
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.savePeer("nas",
+                new ExternalRouteService.PeerRequest(NAS_PUB, List.of("192.168.70.0/24"), "192.168.70.9:51820", null,
+                        store.head()), "ana"));
+        assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP") && e.getMessage().contains("192.168.70.9"),
+                e.getMessage());
+    }
+
+    @Test
+    void dockerNetworksReadAtStartupForPushedRoutes() throws Exception {
+        remoteCommit(Map.of("routes/kont.yml", """
+                name: kont
+                domain: kont.test.local
+                upstream: http://172.18.0.5:8080
+                via: direct
+                allowPrivate: true
+                """));
+        store.fetchAndFastForward();
+        routes.warmUp();
+        var state = net.slavus.spaas.change.ClusterState.load(store);
+        Map<String, String> excluded = new java.util.TreeMap<>();
+        var rendered = net.slavus.spaas.change.ChangeChecks.renderableRoutes(state, List.of(),
+                store.read(RepoPaths.caddyfile()).orElse(null), Map.of(), excluded);
+        assertTrue(rendered.isEmpty(), rendered.toString());
+        assertTrue(excluded.get("route:kont").contains("Docker"), excluded.toString());
+    }
+
+    @Test
+    void recheckIncludesDockerNetworks() {
+        dns.put("lan.example.org", List.of("192.168.1.20"));
+        routes.save("r1", new ExternalRouteService.RouteRequest("r1.test.local", "http://lan.example.org", false,
+                "direct", null, null, null, true, store.head()), "ana");
+        routes.recheckResolutions();
+        assertNull(routes.edgeProblems().all().get("route-dns:r1"));
+        dns.put("lan.example.org", List.of("172.18.0.9"));
+        routes.recheckResolutions();
+        String msg = routes.edgeProblems().all().get("route-dns:r1");
+        assertNotNull(msg);
+        assertTrue(msg.contains("Docker"), msg);
+    }
+
+    @Test
+    void edgeOwnAddressesAndEmbeddedV4InIpv6Forbidden() {
+        // druga adresa edgea (ip -4 addr), i uz allowPrivate
+        routes.save("r0", new ExternalRouteService.RouteRequest("r0.test.local", "http://192.168.1.10", false,
+                "direct", null, null, null, true, store.head()), "ana");
+        var own = new ExternalRouteService.RouteRequest("r1.test.local", "http://192.168.60.2:8080", false,
+                "direct", null, null, null, true, store.head());
+        ValidationException e = assertThrows(ValidationException.class, () -> routes.save("r1", own, "ana"));
+        assertTrue(codes(e).contains("UPSTREAM_FORBIDDEN"), e.getMessage());
+        // NAT64 i 6to4 s ugrađenom zabranjenom IPv4 adresom
+        for (String bad : List.of("http://[64:ff9b::a9fe:a9fe]", "http://[2002:7f00:1::1]")) {
+            ValidationException v = assertThrows(ValidationException.class,
+                    () -> routes.save("r2", direct("r2.test.local", bad, store.head()), "ana"), bad);
+            assertTrue(codes(v).contains("UPSTREAM_FORBIDDEN"), bad + " " + v.getMessage());
+        }
+        assertTrue(routes.save("r3", direct("r3.test.local", "http://[64:ff9b::c633:6407]", store.head()), "ana")
+                .applied());
     }
 
     @Test
