@@ -280,7 +280,7 @@ public class RegistryClient {
         }
         if (!realmAllowed(registry.getHost(), realmUri.getHost())) {
             throw new Stop(new TagList.Failed("realm tokena registryja " + host + " (" + realmUri.getHost()
-                    + ") je na unutarnjoj adresi na kojoj registry nije; ne spajam se"));
+                    + ") nije dopušten: unutarnja adresa na kojoj registry nije ili host koji se ne razrješava"));
         }
         StringBuilder q = new StringBuilder();
         if (params.containsKey("service")) q.append("service=").append(enc(params.get("service")));
