@@ -222,7 +222,7 @@ class UpgradeServiceTest {
                 }, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
                 installer, restore, runs, applyState, drifted::contains,
                 new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), 2, Duration.ZERO,
-                new PostgresMajorUpgrade(new KeptDirs(ds, git, n -> node, nodeOps),
+                new PostgresMajorUpgrade(new KeptDirs(ds, git, n -> node, nodeOps, busy),
                         new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
                         java.time.Clock.systemUTC(), 2, Duration.ZERO));
         s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO, Duration.ZERO);

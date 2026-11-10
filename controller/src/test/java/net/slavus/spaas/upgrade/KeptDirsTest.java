@@ -33,6 +33,7 @@ class KeptDirsTest {
     @TempDir Path tmp;
     RecordingExecutor node;
     final NodeOps nodeOps = new NodeOps();
+    final net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
     KeptDirs kept;
 
     @BeforeEach
@@ -41,8 +42,50 @@ class KeptDirsTest {
         node = new RecordingExecutor()
                 // simbolička veza na nodeu: skripta brisanja izlazi s 5 prije rm
                 .when(c -> c.contains("rm -rf") && c.contains(LINK), () -> new ExecResult(5, "", "simbolička veza"));
-        kept = new KeptDirs(TestDb.create(tmp.resolve("t.db")), repo.store, n -> node, nodeOps,
+        kept = new KeptDirs(TestDb.create(tmp.resolve("t.db")), repo.store, n -> node, nodeOps, busy,
                 Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC));
+    }
+
+    @Test
+    void unfinishedPgMajorKeepsServiceBusyAfterRestartAndIsNeverPurged() {
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:77");
+        kept.keep("web", "edge", DUMP, KeptDirs.RUNNING, KeptDirs.NEVER);
+
+        // kontroler se ponovno pokreće: servis ostaje zauzet (pregazivanje drifta, primjena i spremanje se odbijaju)
+        kept.onStart(null);
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
+        List<String> attention = kept.attention("web");
+        assertEquals(1, attention.size());
+        assertTrue(attention.getFirst().contains(OLD) && attention.getFirst().contains(DUMP)
+                && attention.getFirst().contains("Ne pregazi drift"), attention.getFirst());
+        assertEquals(0, kept.purge());
+        assertTrue(node.commands().isEmpty());
+
+        // posao koji radi ne pušta odbacivanje
+        busy.release("web");
+        busy.claim("web", "nadogradnja u tijeku");
+        kept.dismiss("web");
+        assertEquals(KeptDirs.RUNNING, kept.find("edge", OLD).orElseThrow().reason());
+        busy.release("web");
+
+        assertTrue(kept.guard("web"));
+        kept.dismiss("web");
+        assertTrue(busy.reason("web").isEmpty());
+        assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", OLD).orElseThrow().reason());
+        assertEquals("2049:77", kept.find("edge", OLD).orElseThrow().inode());
+        assertTrue(kept.attention("web").isEmpty());
+        assertFalse(kept.guard("web"));
+        assertEquals(0, kept.purge());
+    }
+
+    @Test
+    void dirInUseIsNotDeleted() {
+        node.when(c -> c.contains("rm -rf") && c.contains(OLD), () -> new ExecResult(8, "", "kontejner montira"));
+        kept.keep("web", "edge", OLD, "pg-major", EXPIRED);
+
+        assertEquals(0, kept.purge());
+
+        assertEquals(KeptDirs.IN_USE, kept.list("web").getFirst().problem());
     }
 
     private List<String> removals() {
@@ -62,15 +105,17 @@ class KeptDirsTest {
 
         List<String> rm = removals();
         assertEquals(3, rm.size(), rm.toString());
-        assertTrue(rm.stream().anyMatch(c -> c.endsWith("rm -rf --one-file-system -- " + OLD)), rm.toString());
-        assertTrue(rm.stream().anyMatch(c -> c.endsWith("rm -rf --one-file-system -- " + DUMP)), rm.toString());
-        // prije brisanja: ni putanja ni dio ispod korijena nije simbolička veza
+        assertTrue(rm.stream().anyMatch(c -> c.contains("rm -rf --one-file-system -- " + OLD + ";")), rm.toString());
+        assertTrue(rm.stream().anyMatch(c -> c.contains("rm -rf --one-file-system -- " + DUMP + ";")), rm.toString());
+        // prije brisanja: ni putanja ni dio ispod korijena nije simbolička veza, i nije u upotrebi
         String old = rm.stream().filter(c -> c.contains(OLD)).findFirst().orElseThrow();
         assertTrue(old.startsWith("if [ -L " + OLD + " ]; then"), old);
-        assertTrue(old.contains("readlink -f -- /services)") && old.contains("\"$r\"/web/_old/pg.15-"), old);
-        assertTrue(old.contains("test ! -L " + OLD + " && rm -rf"), old);
-        assertTrue(rm.stream().noneMatch(c -> c.contains("/etc") || c.contains("_data") || c.contains(FRESH)),
-                rm.toString());
+        assertTrue(old.contains("readlink -f -- /services)") && old.contains("rp=\"$r\"/web/_old/pg.15-"), old);
+        assertTrue(old.contains("for x in /services/web/_data/*;") && old.contains("docker inspect")
+                && old.contains("/proc/self/mountinfo"), old);
+        assertTrue(old.contains("test ! -L " + OLD + " || exit 5;"), old);
+        assertTrue(rm.stream().noneMatch(c -> c.contains("/etc") || c.contains("-- /services/web/_data/pg")
+                || c.contains(FRESH)), rm.toString());
 
         List<KeptDirs.Entry> left = kept.list("web");
         assertEquals(List.of("/services/web/_old/../../etc", "/services/web/_data/pg", LINK, FRESH),

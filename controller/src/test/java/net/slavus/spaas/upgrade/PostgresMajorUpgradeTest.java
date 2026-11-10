@@ -2,6 +2,7 @@ package net.slavus.spaas.upgrade;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -73,6 +74,7 @@ class PostgresMajorUpgradeTest {
     static final String DATA = "/services/app/_data/pg";
     static final String OLD = "/services/app/_old/pg.15-" + TS;
     static final String DUMP_DIR = "/backups/app/upgrade-" + TS;
+    static final String FAILED = "/services/app/_old/pg.16-failed-" + TS;
     static final String STOP_ALL = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " stop");
     static final String UP = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " up -d");
     static final String UP_OLD = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " up -d --pull never");
@@ -89,12 +91,25 @@ class PostgresMajorUpgradeTest {
     UpgradeRuns runs;
     final NodeOps nodeOps = new NodeOps();
     final ServiceBusy busy = new ServiceBusy();
+    static final String INODE = "2049:77";
+    static final String ALLOWED_ERRORS = "      1 42710\n      1 42P04\ntotal 2\n";
     volatile boolean restored;
     volatile boolean moved;
     volatile String after = BEFORE;
     volatile boolean emptyDump;
-    volatile String free = "100000000000 100000000000 1";
-    volatile String restoreErrors = "";
+    /** KiB u /backups i _data, isti uređaj, dev:inode direktorija podataka. */
+    volatile String free = "100000000 100000000 1 " + INODE;
+    volatile String restoreErrors = ALLOWED_ERRORS;
+    volatile int md5Roles;
+    volatile String newDataDir = "/var/lib/postgresql/data";
+    volatile String oldDataDir = "/var/lib/postgresql/data";
+    volatile ExecResult swapResult = new ExecResult(0, "FAILED_KEPT\n", "");
+    volatile boolean oldUnhealthyAfterSwap;
+    volatile boolean swapped;
+    /** Koliko puta još puca veza (naredba baca) za naredbe koje odgovaraju {@link #dropOn}. */
+    final java.util.concurrent.atomic.AtomicInteger drops = new java.util.concurrent.atomic.AtomicInteger();
+    volatile Predicate<String> dropOn = c -> false;
+    final java.util.concurrent.atomic.AtomicInteger opened = new java.util.concurrent.atomic.AtomicInteger();
 
     void init(String compose) throws Exception {
         repo = new UpgradeTestRepo(tmp, Map.of("services/app/app.yml", APP, "services/app/compose.yml", compose));
@@ -104,8 +119,12 @@ class PostgresMajorUpgradeTest {
                 "18-alpine")), Instant.now());
         node = new RecordingExecutor()
                 .seed(COMPOSE_PATH, bytes(compose))
+                .when(c -> dropOn.test(c) && drops.getAndUpdate(n -> Math.max(0, n - 1)) > 0, () -> {
+                    throw new IllegalStateException("SSH veza prekinuta");
+                })
                 .when(c -> c.contains("ps --format json"), () -> new ExecResult(0,
-                        "{\"Service\":\"app\",\"State\":\"running\",\"Health\":\"\"}\n"
+                        "{\"Service\":\"app\",\"State\":\"" + (swapped && oldUnhealthyAfterSwap ? "exited" : "running")
+                                + "\",\"Health\":\"\"}\n"
                                 + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"\"}\n", ""))
                 .when(c -> c.contains("xargs -r docker inspect") || c.startsWith("docker image inspect"),
                         () -> new ExecResult(0, "sha256:" + "a".repeat(64) + "\n", ""))
@@ -116,7 +135,9 @@ class PostgresMajorUpgradeTest {
                 })
                 .when(c -> c.startsWith("curl "), () -> new ExecResult(0, "200", ""))
                 .when(c -> c.contains("pg_database_size"), () -> new ExecResult(0, "4000000000\n", ""))
-                .when(c -> c.contains("df -PB1"), () -> new ExecResult(0, free + "\n", ""))
+                .when(c -> c.contains("pg_authid"), () -> new ExecResult(0, md5Roles + "|0|"
+                        + (moved ? newDataDir : oldDataDir) + "\n", ""))
+                .when(c -> c.contains("df -Pk"), () -> new ExecResult(0, free + "\n", ""))
                 .when(c -> c.contains("datistemplate"), () -> new ExecResult(0, restored ? after : BEFORE, ""))
                 .when(c -> c.contains("cluster dump complete"), () -> emptyDump ? new ExecResult(1, "", "")
                         : new ExecResult(0, "123456\n", ""))
@@ -124,9 +145,11 @@ class PostgresMajorUpgradeTest {
                     restored = true;
                     return new ExecResult(0, "", "");
                 })
-                .when(c -> c.contains("(error|fatal)"), () -> new ExecResult(0, restoreErrors, ""))
-                .when(c -> c.contains("echo MOVED"), () -> new ExecResult(0, moved ? "MOVED\n" : "", ""))
-                .when(c -> c.contains("FAILED_KEPT"), () -> new ExecResult(0, "FAILED_KEPT\n", ""))
+                .when(c -> c.contains("uniq -c"), () -> new ExecResult(0, restoreErrors, ""))
+                .when(c -> c.contains("FAILED_KEPT"), () -> {
+                    swapped = swapResult.ok();
+                    return swapResult;
+                })
                 .when(c -> c.contains("mkdir -m 700 -- " + DATA), () -> {
                     moved = true;
                     return new ExecResult(0, "", "");
@@ -135,7 +158,7 @@ class PostgresMajorUpgradeTest {
             @Override
             public void record(String user, String action, String object) {}
         });
-        kept = new KeptDirs(ds, repo.store, n -> node, nodeOps, CLOCK);
+        kept = new KeptDirs(ds, repo.store, n -> node, nodeOps, busy, CLOCK);
         runs = new UpgradeRuns(ds);
     }
 
@@ -147,7 +170,10 @@ class PostgresMajorUpgradeTest {
         RegistryCredentials credentials = mock(RegistryCredentials.class);
         when(credentials.get(anyString())).thenReturn(Optional.empty());
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
-        UpgradeService s = new UpgradeService(repo.store, n -> node, jobs, nodeOps, busy, new TagCache(ds),
+        UpgradeService s = new UpgradeService(repo.store, n -> {
+            opened.incrementAndGet();
+            return node;
+        }, jobs, nodeOps, busy, new TagCache(ds),
                 credentials, backups, installer, mock(RestoreService.class), runs, new ApplyState(ds), svc -> false,
                 deployer, 2, Duration.ZERO, new PostgresMajorUpgrade(kept, deployer, CLOCK, 3, Duration.ZERO));
         s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO);
@@ -216,7 +242,7 @@ class PostgresMajorUpgradeTest {
         int script = index(cmds, c -> c.equals(SCRIPT), 0);
         int pull = index(cmds, c -> c.equals(RegistryPull.bounded(java.time.Duration.ofSeconds(1800), CMD + " pull db")), script);
         int size = index(cmds, c -> c.contains("pg_database_size"), pull);
-        int preflight = index(cmds, c -> c.contains("df -PB1"), size);
+        int preflight = index(cmds, c -> c.contains("df -Pk"), size);
         int stopApp = index(cmds, c -> c.equals(RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " stop app")), preflight);
         int listBefore = index(cmds, c -> c.contains("datistemplate"), stopApp);
         // 4 GB: dump i restore smiju trajati 75 min (15 min po GB + 15)
@@ -224,14 +250,14 @@ class PostgresMajorUpgradeTest {
                 + " exec -T db sh -c 'pg_dumpall -U \"${POSTGRES_USER:-postgres}\"'") + " > " + DUMP_DIR + "/dumpall.sql"), listBefore);
         int check = index(cmds, c -> c.contains("cluster dump complete"), dump);
         int stop = index(cmds, c -> c.equals(STOP_ALL), check);
-        int mv = index(cmds, c -> c.contains("mv -T -- " + DATA + " " + OLD + " && mkdir -m 700 -- " + DATA
-                + " && chown 999 -- " + DATA), stop);
+        // preimenovanje uz provjeru inodea prije i poslije, pa novi prazni direktorij s vlasnikom iz labele
+        int mv = index(cmds, c -> c.contains("!= " + INODE + " ]; then") && c.contains("rn " + DATA + " " + OLD
+                + " || exit 1; ") && c.endsWith("mkdir -m 700 -- " + DATA + " && chown 999 -- " + DATA), stop);
         int up = index(cmds, c -> c.equals(UP_DB), mv);
         int ready = index(cmds, c -> c.contains("pg_isready"), up);
-        int restore = index(cmds, c -> c.contains("psql -q -v ON_ERROR_STOP=0") && c.endsWith(" < " + DUMP_DIR
-                + "/dumpall.sql > " + DUMP_DIR + "/restore.log"), ready);
-        int errors = index(cmds, c -> c.contains("(error|fatal)") && c.endsWith(" < " + DUMP_DIR + "/restore.log"),
-                restore);
+        int restore = index(cmds, c -> c.contains("psql -q -v ON_ERROR_STOP=0 -v VERBOSITY=sqlstate")
+                && c.endsWith(" < " + DUMP_DIR + "/dumpall.sql > " + DUMP_DIR + "/restore.log"), ready);
+        int errors = index(cmds, c -> c.contains("uniq -c") && c.contains(DUMP_DIR + "/restore.log"), restore);
         int listAfter = index(cmds, c -> c.contains("datistemplate"), errors);
         int upAll = index(cmds, c -> c.equals(UP), listAfter);
         int curl = index(cmds, c -> c.startsWith("curl "), upAll);
@@ -255,7 +281,12 @@ class PostgresMajorUpgradeTest {
         String compose = COMPOSE.replace("postgres:15-alpine", "postgres:16-alpine")
                 .replace("    labels:\n      spaas.owner: \"999\"\n", "");
         init(compose);
-        UpgradePlan plan = service().plan("app", "db", "18-alpine", true);
+        newDataDir = "/var/lib/postgresql/18/docker";
+        UpgradeService svc = service();
+        UpgradePlan plan = svc.plan("app", "db", "18-alpine", true);
+        // pregled se otvara često: veličina i lozinke se čitaju s noda jednom u minuti
+        svc.plan("app", "db", "18-alpine", true);
+        assertEquals(1, node.commands().stream().filter(c -> c.contains("pg_database_size")).count());
         assertTrue(plan.composeDiff().contains("+      - ./_data/pg:/var/lib/postgresql\n"), plan.composeDiff());
         assertEquals(6, plan.downtimeMinutes());
         assertTrue(plan.steps().stream().anyMatch(s -> s.contains("/var/lib/postgresql (image 18+)")),
@@ -285,32 +316,42 @@ class PostgresMajorUpgradeTest {
         assertTrue(job.snapshot().log().contains("nedostaje: app"), job.snapshot().log());
         List<String> cmds = node.commands();
         int restore = index(cmds, c -> c.contains("ON_ERROR_STOP=0"), 0);
-        int probe = index(cmds, c -> c.contains("echo MOVED"), restore);
-        int stop = index(cmds, c -> c.equals(STOP_ALL), probe);
-        String failed = "/services/app/_old/pg.16-failed-" + TS;
-        int swap = index(cmds, c -> c.contains("mv -T -- " + DATA + " " + failed) && c.contains("mv -T -- " + OLD
-                + " " + DATA), stop);
+        int stop = index(cmds, c -> c.equals(STOP_ALL), restore);
+        int swap = index(cmds, c -> c.contains("rn " + DATA + " " + FAILED) && c.contains("rn " + OLD + " " + DATA)
+                && c.contains(INODE), stop);
         int up = index(cmds, c -> c.equals(UP_OLD), swap);
-        assertTrue(restore > 0 && probe > 0 && stop > 0 && swap > 0 && up > 0, String.join("\n", cmds));
+        assertTrue(restore > 0 && stop > 0 && swap > 0 && up > 0, String.join("\n", cmds));
         // stari compose prije pokretanja, bez commita
         assertEquals(COMPOSE, nodeCompose());
         assertEquals(before, repo.remote().head());
-        assertTrue(kept.list("app").stream().anyMatch(e -> e.path().equals(failed)
+        assertTrue(kept.list("app").stream().anyMatch(e -> e.path().equals(FAILED)
                 && e.until().equals(LocalDate.of(2026, 11, 17))));
         assertTrue(kept.list("app").stream().noneMatch(e -> e.path().equals(OLD)));
+        assertTrue(kept.list("app").stream().noneMatch(e -> e.reason().equals(KeptDirs.RUNNING)));
         assertTrue(runs.attention("app").isEmpty());
+        assertTrue(busy.reason("app").isEmpty());
     }
 
     @Test
     void unexpectedRestoreErrorRollsBack() throws Exception {
         init(COMPOSE);
-        restoreErrors = "psql:<stdin>:40: ERROR:  relation \"x\" already exists\n";
+        restoreErrors = "      1 42710\n      1 42P04\n      2 42P07\ntotal 5\n";
 
         Job job = run("16-alpine");
 
         assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
-        assertTrue(job.snapshot().log().contains("relation \"x\" already exists"), job.snapshot().log());
-        assertTrue(node.commands().stream().anyMatch(c -> c.contains("mv -T -- " + OLD + " " + DATA)));
+        // u log posla idu samo kodovi i brojevi, nikad tekst greške (može sadržavati podatke)
+        assertTrue(job.snapshot().log().contains("SQLSTATE 42P07: 2, 1 redaka s greškom bez SQLSTATE koda"),
+                job.snapshot().log());
+        assertTrue(node.commands().stream().anyMatch(c -> c.contains("rn " + OLD + " " + DATA)));
+    }
+
+    @Test
+    void restoreErrorSummaryAllowsOnlyExpectedCodes() {
+        assertNull(PostgresMajorUpgrade.unexpectedErrors(ALLOWED_ERRORS));
+        assertNull(PostgresMajorUpgrade.unexpectedErrors("total 0\n"));
+        assertEquals("SQLSTATE 42710: 2", PostgresMajorUpgrade.unexpectedErrors("      2 42710\ntotal 2\n"));
+        assertEquals("sažetak grešaka nije pročitan", PostgresMajorUpgrade.unexpectedErrors(""));
     }
 
     @Test
@@ -320,28 +361,129 @@ class PostgresMajorUpgradeTest {
 
         Job job = run("16-alpine");
 
-        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        // ništa nije premješteno: ishod aborted, bez pažnje i bez zauzeća
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
         List<String> cmds = node.commands();
         assertTrue(cmds.stream().noneMatch(c -> c.equals(STOP_ALL) || c.contains(" stop db")), cmds.toString());
-        assertTrue(cmds.stream().noneMatch(c -> c.contains("mv -T")), cmds.toString());
+        assertTrue(cmds.stream().noneMatch(c -> c.contains("rn ")), cmds.toString());
         // ostali kontejneri se ponovno pokreću sa starim composeom
         assertEquals(COMPOSE, nodeCompose());
         assertTrue(cmds.contains(UP_OLD), cmds.toString());
         assertTrue(kept.list("app").stream().noneMatch(e -> e.path().startsWith("/services/")));
+        assertTrue(runs.attention("app").isEmpty());
+        assertTrue(busy.reason("app").isEmpty());
     }
 
     @Test
     void lowDiskSpaceTouchesNothing() throws Exception {
         init(COMPOSE);
-        free = "5000000000 5000000000 1";
+        free = "5000000 5000000 1 " + INODE;
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("Premalo mjesta"), job.snapshot().log());
+        List<String> cmds = node.commands();
+        assertTrue(cmds.stream().noneMatch(c -> c.contains(" stop") || c.contains("pg_dumpall") || c.contains("rn ")),
+                cmds.toString());
+    }
+
+    @Test
+    void md5PasswordsRefusedForScramTarget() throws Exception {
+        init(COMPOSE);
+        md5Roles = 2;
+        UpgradePlan plan = service().plan("app", "db", "16-alpine", true);
+        assertTrue(plan.warnings().stream().anyMatch(v -> v.code().equals("PG_MD5_PASSWORDS")), plan.warnings()
+                .toString());
+        assertTrue(plan.warnings().stream().anyMatch(v -> v.code().equals("PG_CONFIG")));
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("2 uloga ima lozinku md5"), job.snapshot().log());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains(" stop") || c.contains("pg_dumpall")));
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void pgdataOutsideMountRefused() throws Exception {
+        init(COMPOSE);
+        // PGDATA iz .env: podaci nisu u montiranom _data/pg
+        oldDataDir = "/srv/pgdata";
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("data_directory /srv/pgdata nije ispod mounta"), job.snapshot().log());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains(" stop") || c.contains("pg_dumpall")));
+    }
+
+    @Test
+    void failedSwapLeavesDataAndKeepsServiceBusy() throws Exception {
+        init(COMPOSE);
+        after = "postgres\t0\n";
+        swapResult = new ExecResult(6, "", "u _old nije upisani direktorij (drugi inode)");
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        int swap = index(cmds, c -> c.contains("FAILED_KEPT"), 0);
+        assertTrue(swap > 0, cmds.toString());
+        // bez vraćenog direktorija servis se ne pokreće
+        assertEquals(-1, index(cmds, c -> c.equals(UP_OLD), swap), cmds.toString());
+        // upis prije premještanja (s inodeom) ostaje: pažnja i zauzet servis
+        KeptDirs.Entry old = kept.find("edge", OLD).orElseThrow();
+        assertEquals(KeptDirs.RUNNING, old.reason());
+        assertEquals(INODE, old.inode());
+        assertEquals(KeptDirs.NEVER, old.until());
+        assertTrue(kept.list("app").stream().noneMatch(e -> e.path().equals(FAILED)));
+        assertTrue(kept.attention("app").stream().anyMatch(a -> a.contains(OLD) && a.contains(DUMP_DIR)),
+                kept.attention("app").toString());
+        assertTrue(busy.reason("app").orElse("").startsWith(KeptDirs.GUARD_REASON), busy.reason("app").toString());
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> busy.checkFree("app"));
+        assertEquals(1, runs.attention("app").size());
+
+        // korisnik je riješio stanje: upis ostaje bez roka, servis je slobodan
+        kept.dismiss("app");
+        assertTrue(busy.reason("app").isEmpty());
+        assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", OLD).orElseThrow().reason());
+        assertTrue(kept.attention("app").isEmpty());
+    }
+
+    @Test
+    void sshDropMidJobRollsBackOverFreshConnection() throws Exception {
+        init(COMPOSE);
+        // veza puca na up -d svih kontejnera, pa još jednom na stopu u prvom pokušaju povratka
+        dropOn = c -> c.equals(UP) || c.equals(STOP_ALL) && restored;
+        drops.set(2);
 
         Job job = run("16-alpine");
 
         assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
-        assertTrue(job.snapshot().log().contains("Premalo mjesta"), job.snapshot().log());
         List<String> cmds = node.commands();
-        assertTrue(cmds.stream().noneMatch(c -> c.contains(" stop") || c.contains("pg_dumpall") || c.contains("mv -T")),
-                cmds.toString());
+        assertEquals(1, cmds.stream().filter(c -> c.contains("FAILED_KEPT")).count(), cmds.toString());
+        assertTrue(cmds.contains(UP_OLD));
+        assertTrue(opened.get() >= 3, "nova veza za povratak: " + opened.get());
+        assertTrue(kept.list("app").stream().noneMatch(e -> e.reason().equals(KeptDirs.RUNNING)));
+    }
+
+    @Test
+    void unhealthyOldImageAfterSwapIsFailedAndNothingScheduled() throws Exception {
+        init(COMPOSE);
+        after = "postgres\t0\n";
+        oldUnhealthyAfterSwap = true;
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(node.commands().contains(UP_OLD));
+        // podaci su vraćeni; novi direktorij i dump ostaju bez roka (ne brišu se automatski)
+        assertTrue(kept.find("edge", OLD).isEmpty());
+        assertEquals(KeptDirs.NEVER, kept.find("edge", FAILED).orElseThrow().until());
+        assertEquals(KeptDirs.NEVER, kept.find("edge", DUMP_DIR).orElseThrow().until());
+        assertTrue(busy.reason("app").isEmpty());
+        assertEquals(1, runs.attention("app").size());
     }
 
     @Test

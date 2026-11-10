@@ -134,6 +134,8 @@ public class UpgradeService {
         String outcome = UpgradeRuns.ABORTED;
         /** Nova glavna verzija Postgresa: posao je ušao u {@link PostgresMajorUpgrade#run} (povratak ide kroz nju). */
         PostgresMajorUpgrade.Context pg;
+        /** Povratak nove glavne verzije Postgresa: podaci nisu bili premješteni (ishod {@code aborted}). */
+        boolean pgNothingMoved;
 
         Run(Job job, Target t, String user) {
             this.job = job;
@@ -220,12 +222,22 @@ public class UpgradeService {
         Target t = resolve(state, svc, container, tag);
         boolean backup = backupBefore || t.pgMajor();
         List<Violation> warnings = new ArrayList<>();
-        Integer downtime = t.pgMajor() ? pgDowntimeMinutes(t) : null;
+        PostgresMajorUpgrade.PlanInfo pg = t.pgMajor() ? pgPlanInfo(t) : PostgresMajorUpgrade.PlanInfo.UNKNOWN;
+        Integer downtime = pg.minutes();
         if (t.pgMajor()) {
             warnings.add(new Violation("PG_MAJOR", t.container(), "Nova glavna verzija Postgresa (" + t.from().tag()
                     + " na " + t.to().tag() + ") ide kroz dump i restore baze: servis ne radi"
                     + (downtime == null ? " dok traje" : " oko " + downtime + " min") + ". Stari direktorij"
                     + " podataka čuva se " + PostgresMajorUpgrade.KEEP_DAYS + " dana."));
+            warnings.add(new Violation("PG_CONFIG", t.container(), "Novi klaster počinje sa zadanim postgresql.conf"
+                    + " i pg_hba.conf; izmjene u direktoriju podataka i postavke iz ALTER SYSTEM"
+                    + (pg.systemSettings() == null ? "" : " (ovdje " + pg.systemSettings() + ")") + " se ne"
+                    + " prenose, ostaju u _old/."));
+            if (pg.md5Roles() != null && pg.md5Roles() > 0
+                    && PostgresMajorUpgrade.major(tag) >= PostgresMajorUpgrade.SCRAM_MAJOR) {
+                warnings.add(new Violation("PG_MD5_PASSWORDS", t.container(),
+                        PostgresMajorUpgrade.md5Message(pg.md5Roles(), tag) + " Nadogradnja se odbija dok je tako."));
+            }
         }
         syncProblem(svc).ifPresent(p -> warnings.add(new Violation("SERVICE_NOT_IN_SYNC", null, p)));
         if (backupRunning(svc)) {
@@ -246,15 +258,10 @@ public class UpgradeService {
                 steps(t, backup, downtime), TextDiff.unified(t.compose(), t.newCompose()), warnings, downtime);
     }
 
-    /** Procjena zastoja iz veličine baza na nodeu; null kad se ne može pročitati. */
-    private Integer pgDowntimeMinutes(Target t) {
-        try (NodeExecutor ex = executors.forNode(t.spec().node())) {
-            return PostgresMajorUpgrade.estimateMinutes(PostgresMajorUpgrade.databaseBytes(ex,
-                    ComposeCmd.of(t.base(), t.spec().name()), t.container()));
-        } catch (RuntimeException e) {
-            LOG.debugf("Veličina baza %s nije pročitana: %s", t.spec().name(), e.getMessage());
-            return null;
-        }
+    /** Procjena zastoja i lozinke md5 s noda (kratko zapamćeno); nepoznato kad se ne može pročitati. */
+    private PostgresMajorUpgrade.PlanInfo pgPlanInfo(Target t) {
+        return pgMajor.planInfo(t.spec().name(), t.container(), () -> executors.forNode(t.spec().node()),
+                ComposeCmd.of(t.base(), t.spec().name()));
     }
 
     private List<String> steps(Target t, boolean backup, Integer downtime) {
@@ -361,6 +368,8 @@ public class UpgradeService {
                     }
                     active.remove(svc, job.id());
                     busy.release(svc);
+                    // nedovršena nova glavna verzija Postgresa (stari podaci u _old/) drži servis zauzetim
+                    if (t.pgMajor()) pgMajor.guard(svc);
                     nodeOps.release(node);
                 }
             });
@@ -380,6 +389,7 @@ public class UpgradeService {
      */
     private static String outcome(Run r) {
         if (r == null) return UpgradeRuns.ABORTED;
+        if (r.pgNothingMoved) return UpgradeRuns.ABORTED;
         if (UpgradeRuns.ABORTED.equals(r.outcome) && (r.nodeChanged || r.pg != null)) return UpgradeRuns.FAILED;
         return r.outcome;
     }
@@ -478,6 +488,10 @@ public class UpgradeService {
                     container, "Nova glavna verzija Postgresa traži podatke kontejnera " + container + " u jednom"
                             + " direktoriju ./_data/<ime> montiranom na /var/lib/postgresql/data (ili"
                             + " /var/lib/postgresql), bez PGDATA u composeu"));
+            if (PostgresMajorUpgrade.major(tag) < PostgresMajorUpgrade.MIN_TARGET_MAJOR) {
+                throw invalid("PG_MAJOR_UNSUPPORTED", container, "Nova glavna verzija Postgresa mora biti "
+                        + PostgresMajorUpgrade.MIN_TARGET_MAJOR + " ili novija (provjera restorea po SQLSTATE kodu)");
+            }
         }
         ComposeEdit edit = ComposeEdit.of(compose);
         if (!edit.setImage(container, toImage) || pgMajor && !PostgresMajorUpgrade.editMount(edit, cf, container, tag)
@@ -902,11 +916,15 @@ public class UpgradeService {
      */
     private void pgRollback(Run r) {
         try {
-            if (pgMajor.rollback(r.pg, () -> executors.forNode(r.t.spec().node()), reconnectDelays)) {
-                r.job.rolledBack();
-                r.outcome = UpgradeRuns.ROLLED_BACK;
-            } else {
-                r.outcome = UpgradeRuns.FAILED;
+            switch (pgMajor.rollback(r.pg, () -> executors.forNode(r.t.spec().node()), reconnectDelays,
+                    r.baselineHealthy)) {
+                case ROLLED_BACK -> {
+                    r.job.rolledBack();
+                    r.outcome = UpgradeRuns.ROLLED_BACK;
+                }
+                // podaci nisu premješteni, servis radi sa starim composeom: kao da posao nije ni krenuo
+                case NOTHING_MOVED -> r.pgNothingMoved = true;
+                case FAILED -> r.outcome = UpgradeRuns.FAILED;
             }
         } catch (RuntimeException e) {
             r.job.log("Povratak nije uspio: " + message(e));

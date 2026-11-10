@@ -41,6 +41,9 @@ public class UpgradeResource {
     @Inject
     net.slavus.spaas.upgrade.UpgradeRuns runs;
 
+    @Inject
+    net.slavus.spaas.upgrade.KeptDirs keptDirs;
+
     /** Tijelo nadogradnje kontejnera; {@code backupBefore} je zadano true. */
     public record UpgradeRequest(String container, String tag, Boolean backupBefore, String expectedHead) {}
 
@@ -89,12 +92,16 @@ public class UpgradeResource {
                 r.backupBefore() == null || r.backupBefore(), r.expectedHead(), user(ctx)));
     }
 
-    /** Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). */
+    /**
+     * Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). Nedovršena nova glavna
+     * verzija Postgresa pušta servis (stari direktorij ostaje upisan, bez roka).
+     */
     @DELETE
     @Path("/services/{name}/upgrade/attention")
     public Response dismiss(@PathParam("name") String name) {
         net.slavus.spaas.repo.ServiceName.validate(name);
         runs.dismiss(name);
+        keptDirs.dismiss(name);
         return Response.noContent().build();
     }
 
