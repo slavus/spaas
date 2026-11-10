@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import net.slavus.spaas.adopt.DomainProbe;
@@ -26,6 +25,9 @@ import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.jobs.JobStep;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -73,16 +75,24 @@ public class ServiceCreation {
     public record Preview(String compose, List<EnvKey> envKeys, String caddyDiff, List<String> backupSteps,
             List<String> installSteps, List<Warning> warnings) {}
 
-    /** Korak nakon primjene (HTTPS, postInstall, prvi backup). */
+    /** Korak nakon primjene (HTTPS, postInstall, prvi backup) koji nije izveden, s razlogom. */
     public record Step(String name, boolean ok, String detail) {}
 
     /**
-     * Ishod stvaranja. {@code credentials} su generirane lozinke administratora, prikazuju se samo jednom.
-     * {@code backupJobId} je posao prvog backupa (null kad nije pokrenut).
+     * Ishod stvaranja, odmah nakon commita i primjene. {@code credentials} su generirane lozinke administratora
+     * (prikazuju se jednom; još jednom ih daje {@link InitialCredentials}). {@code jobId} je posao nakon instalacije
+     * (HTTPS, postInstall, prvi backup) koji čarobnjak prati; null kad servis nije primijenjen, a tada
+     * {@code steps} kažu zašto koraci nisu izvedeni.
      */
     public record Created(String commit, boolean applied, String applyError, List<Violation> warnings,
             List<EnvEntry> credentials, String notes, boolean firstRunWarning, String domain, List<Step> steps,
-            String backupJobId) {}
+            String jobId) {}
+
+    /** Prvi backup unutar posla nakon instalacije: (posao, servis); baca kad backup nije uspio. */
+    @FunctionalInterface
+    public interface FirstBackup {
+        void run(Job job, String svc);
+    }
 
     /** RAM noda u MB (null kad nije poznat). */
     public record NodeMemory(Long totalMb, Long availableMb) {}
@@ -103,28 +113,31 @@ public class ServiceCreation {
     private final Audit audit;
     private final Function<String, NodeMemory> memory;
     private final Predicate<String> deleted;
-    private final BiFunction<String, String, String> firstBackup;
+    private final JobService jobs;
+    private final FirstBackup firstBackup;
+    private final InitialCredentials initialCredentials;
     private final int httpsAttempts;
     private final Duration httpsDelay;
 
     @Inject
     public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
             ApplyState applyState, Audit audit, NodeService nodes, DeletedServices deletedServices,
-            BackupStatusService backups) {
+            BackupStatusService backups, JobService jobs, InitialCredentials initialCredentials) {
         this(git, changes, templates, executors, applyState, new ServiceDeployer(), audit, n -> {
             NodeService.Memory m = nodes.cachedMemory(n);
             return new NodeMemory(m.totalMb(), m.availableMb());
-        }, svc -> deletedServices.get(svc).isPresent(), backups::run, 5, Duration.ofSeconds(3));
+        }, svc -> deletedServices.get(svc).isPresent(), jobs, backups::runInJob, initialCredentials, 5,
+                Duration.ofSeconds(3));
     }
 
     /**
-     * {@code firstBackup}: (servis, korisnik) → id posla backupa; {@code httpsAttempts} i {@code httpsDelay}: provjera
-     * HTTPS-a s edgea ({@code curl -sk --resolve}).
+     * {@code firstBackup}: prvi backup unutar posla nakon instalacije; {@code httpsAttempts} i {@code httpsDelay}:
+     * provjera HTTPS-a s edgea ({@code curl -sk --resolve}).
      */
     public ServiceCreation(GitStore git, ChangeService changes, TemplateStore templates, NodeExecutors executors,
             ApplyState applyState, ServiceDeployer deployer, Audit audit, Function<String, NodeMemory> memory,
-            Predicate<String> deleted, BiFunction<String, String, String> firstBackup, int httpsAttempts,
-            Duration httpsDelay) {
+            Predicate<String> deleted, JobService jobs, FirstBackup firstBackup,
+            InitialCredentials initialCredentials, int httpsAttempts, Duration httpsDelay) {
         this.git = git;
         this.changes = changes;
         this.templates = templates;
@@ -134,7 +147,9 @@ public class ServiceCreation {
         this.audit = audit;
         this.memory = memory;
         this.deleted = deleted;
+        this.jobs = jobs;
         this.firstBackup = firstBackup;
+        this.initialCredentials = initialCredentials;
         this.httpsAttempts = httpsAttempts;
         this.httpsDelay = httpsDelay;
     }
@@ -218,8 +233,10 @@ public class ServiceCreation {
     }
 
     /**
-     * Stvara servis ({@code create}: odbija postojeće ime), uz primjenu: HTTPS s edgea, {@code postInstall} i prvi
-     * backup. Neuspjeh tih koraka ne poništava commit; vidi se u {@link Created#steps()}.
+     * Stvara servis ({@code create}: odbija postojeće ime) i vraća se odmah nakon commita i primjene, s lozinkama.
+     * HTTPS s edgea, {@code postInstall} i prvi backup idu u jedan posao ({@link Created#jobId()}); njihov neuspjeh ne
+     * poništava commit i vidi se u koracima posla. Lozinke se još jednom mogu preuzeti kroz
+     * {@link InitialCredentials}.
      *
      * @throws ValidationException TEMPLATE_DRAFT bez {@code allowDraft}, ili kršenja pravila iz {@link ChangeService}
      */
@@ -238,31 +255,41 @@ public class ServiceCreation {
         ChangeResult cr = changes.save(new ChangeRequest(svc, p.compose(), p.spec(), p.env().entries(), message,
                 r.apply(), r.expectedHead(), author, true));
 
+        Template t = p.template();
+        List<EnvEntry> credentials = credentials(t, p.env());
+        // prije bilo kakvog daljnjeg rada: izgubljen odgovor ne smije značiti izgubljenu lozinku
+        initialCredentials.put(svc, author, credentials);
+
         List<Step> steps = new ArrayList<>();
-        String backupJob = null;
+        String jobId = null;
         if (!cr.applied()) {
             String why = r.apply() ? "primjena nije uspjela" : "servis nije primijenjen (samo commit)";
             if (p.domain() != null) steps.add(new Step("HTTPS", false, "nije provjeren: " + why));
             if (!post.isEmpty()) steps.add(new Step("postInstall", false, "nije izveden: " + why));
             steps.add(new Step("prvi backup", false, "nije pokrenut: " + why));
         } else {
-            if (p.domain() != null) {
-                steps.add(https(state, p.domain()));
-            }
-            if (!post.isEmpty()) {
-                steps.add(postInstall(state, p, post, author));
-            }
-            try {
-                backupJob = firstBackup.apply(svc, author);
-                steps.add(new Step("prvi backup", true, "posao " + backupJob));
-            } catch (RuntimeException e) {
-                LOG.warnf("Prvi backup servisa %s nije pokrenut: %s", svc, e.getMessage());
-                steps.add(new Step("prvi backup", false, "nije pokrenut: " + e.getMessage()));
-            }
+            jobId = jobs.start("Dovršetak instalacije " + svc, author, job -> afterInstall(job, state, p, post, author));
         }
-        Template t = p.template();
-        return new Created(cr.commit(), cr.applied(), cr.applyError(), cr.warnings(), credentials(t, p.env()),
-                t == null ? null : t.notes(), t != null && t.firstRunWarning(), p.domain(), steps, backupJob);
+        return new Created(cr.commit(), cr.applied(), cr.applyError(), cr.warnings(), credentials,
+                t == null ? null : t.notes(), t != null && t.firstRunWarning(), p.domain(), steps, jobId);
+    }
+
+    /** Posao nakon instalacije: HTTPS, postInstall, prvi backup; neuspio korak ne preskače sljedeće. */
+    private void afterInstall(Job job, ClusterState state, Prepared p, List<ServiceDeployer.ExecStep> post,
+            String author) {
+        String svc = p.spec().name();
+        if (p.domain() != null) {
+            JobStep s = job.step("HTTPS");
+            Step r = https(state, p.domain());
+            if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
+        }
+        if (!post.isEmpty()) {
+            JobStep s = job.step("postInstall");
+            Step r = postInstall(state, p, post, author);
+            if (r.ok()) s.ok(r.detail()); else s.fail(r.detail());
+        }
+        // greška backupa završava posao kao neuspio (JobService), s porukom u logu posla
+        firstBackup.run(job, svc);
     }
 
     /** Iscrtava predložak (svježe tajne) ili uzima pregledani compose; domena samo za izloženi servis. */

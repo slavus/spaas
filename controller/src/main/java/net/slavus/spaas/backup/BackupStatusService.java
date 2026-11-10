@@ -366,6 +366,26 @@ public class BackupStatusService {
         }
     }
 
+    /**
+     * Ručni backup kao dio postojećeg posla (prvi backup nakon instalacije novog servisa): isto kao {@link #run}, ali
+     * u pozivateljevu poslu i niti; čeka i drži node dok traje. Baca kad backup nije uspio.
+     */
+    public void runInJob(Job job, String svc) {
+        ServiceName.validate(svc);
+        ServiceSpec spec = ClusterState.load(git).services().get(svc);
+        if (spec == null) {
+            throw new ServiceNotFoundException(svc);
+        }
+        String node = spec.node();
+        boolean claim = !nodeOps.owns(node);
+        if (claim) nodeOps.claimWaiting(node, "prvi backup " + svc);
+        try {
+            runJob(job, svc, node);
+        } finally {
+            if (claim) nodeOps.release(node);
+        }
+    }
+
     private void runJob(Job job, String svc, String node) {
         running.add(svc);
         try (NodeExecutor ex = executors.forNode(node)) {

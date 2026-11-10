@@ -229,8 +229,14 @@ class ServiceResourceTest {
                 .body("credentials[0].key", equalTo("LDAP_INIT_ROOT_USER_PW"));
         String pw = created.path("credentials[0].value");
         assertEquals(32, pw.length());
+        created.then().body("jobId", nullValue());
         // poslije se lozinka više ne vraća
         assertFalse(api().get("/api/services/ldap-wz").asString().contains(pw));
+        // izgubljen odgovor: lozinke se mogu preuzeti još jednom, pa više ne
+        api().get("/api/services/ldap-wz/initial-credentials").then().statusCode(200)
+                .body("credentials[0].key", equalTo("LDAP_INIT_ROOT_USER_PW"))
+                .body("credentials[0].value", equalTo(pw));
+        api().get("/api/services/ldap-wz/initial-credentials").then().statusCode(404);
         // isto ime ponovno: 422
         req.put("expectedHead", head());
         api().contentType(ContentType.JSON).body(json.writeValueAsString(req)).post("/api/services")

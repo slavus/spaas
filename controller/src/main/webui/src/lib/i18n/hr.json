@@ -282,7 +282,10 @@
 		"lozinke": "generirane lozinke administratora",
 		"lozinkaJednom": "Prikazuju se samo sada. Poslije su samo šifrirane u .env.age i GUI ih više ne prikazuje: spremi ih u upravitelj lozinki.",
 		"napomene": "napomene predloška",
-		"posaoBackupa": "posao prvog backupa"
+		"posaoNakon": "posao nakon instalacije",
+		"posaoTraje": "HTTPS, naredbe predloška i prvi backup idu kao posao; lozinke su već prikazane i ne ovise o njemu.",
+		"odgovorIzgubljen": "Ako je servis ipak stvoren, lozinke se mogu preuzeti još jednom (unutar 15 minuta).",
+		"preuzmiLozinke": "Preuzmi lozinke"
 	},
 	"nodeovi": {
 		"zauzet": "radi: {op}",

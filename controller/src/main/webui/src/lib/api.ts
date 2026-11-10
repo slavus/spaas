@@ -750,8 +750,10 @@ export interface WizardCreated {
 	notes: string | null;
 	firstRunWarning: boolean;
 	domain: string | null;
+	/** koraci koji nisu izvedeni jer servis nije primijenjen (s razlogom) */
 	steps: { name: string; ok: boolean; detail: string }[];
-	backupJobId: string | null;
+	/** posao nakon instalacije (HTTPS, postInstall, prvi backup); null kad servis nije primijenjen */
+	jobId: string | null;
 }
 
 /** Unos kataloga predložaka (CatalogService.EntryView). */
@@ -981,6 +983,9 @@ export const api = {
 	servicePreview: (req: WizardRequest) => request<WizardPreview>('POST', '/api/services/preview', req),
 	/** stvaranje servisa iz čarobnjaka (commit, primjena, HTTPS, postInstall, prvi backup) */
 	createService: (req: WizardRequest) => request<WizardCreated>('POST', '/api/services', req),
+	/** lozinke novog servisa još jednom (isti korisnik, 15 min), ako se odgovor na stvaranje izgubio; inače 404 */
+	initialCredentials: (service: string) =>
+		request<{ credentials: EnvEntry[] }>('GET', `/api/services/${enc(service)}/initial-credentials`),
 	/** bez hostKey samo otisak; s potvrđenim otiskom i prijava ključem kontrolera (distribucija, hardver) */
 	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
 		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),

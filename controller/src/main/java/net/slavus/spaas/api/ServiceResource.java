@@ -38,6 +38,7 @@ import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.InitialCredentials;
 import net.slavus.spaas.change.ServiceCreation;
 import net.slavus.spaas.change.ServiceRemoval;
 import net.slavus.spaas.change.ServiceSettings;
@@ -80,6 +81,9 @@ public class ServiceResource {
 
     @Inject
     ServiceCreation creation;
+
+    @Inject
+    InitialCredentials initialCredentials;
 
     @Inject
     ServiceRemoval removal;
@@ -280,9 +284,10 @@ public class ServiceResource {
     }
 
     /**
-     * Stvaranje servisa iz čarobnjaka (predložak ili compose): commit, primjena, provjera HTTPS-a, {@code postInstall}
-     * i prvi backup kao posao. Generirane lozinke administratora vraćaju se samo u ovom odgovoru. 422 SERVICE_EXISTS,
-     * TEMPLATE_DRAFT (nacrt bez „koristi nacrt“) i ostala kršenja pravila; 409 kad se HEAD pomaknuo.
+     * Stvaranje servisa iz čarobnjaka (predložak ili compose): odgovor stiže nakon commita i primjene, s generiranim
+     * lozinkama administratora i {@code jobId} posla koji zatim provjerava HTTPS, izvodi {@code postInstall} i prvi
+     * backup. Lozinke se još jednom mogu preuzeti kroz {@code GET /services/{n}/initial-credentials}. 422
+     * SERVICE_EXISTS, TEMPLATE_DRAFT (nacrt bez „koristi nacrt“) i ostala kršenja pravila; 409 kad se HEAD pomaknuo.
      */
     @POST
     @jakarta.ws.rs.Path("/services")
@@ -294,6 +299,23 @@ public class ServiceResource {
             applyStatus.record(req.name().strip(), r.applied());
         }
         return r;
+    }
+
+    /**
+     * Početne lozinke novog servisa ako se odgovor na stvaranje izgubio: samo za korisnika koji je stvorio servis,
+     * jednom i najviše 15 minuta nakon stvaranja; zatim 404.
+     */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/initial-credentials")
+    public Map<String, List<EnvEntry>> initialCredentials(@PathParam("name") String name,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        List<EnvEntry> found = initialCredentials.take(name, author)
+                .orElseThrow(() -> new NotFoundException("Početne lozinke servisa " + name
+                        + " više nisu dostupne (preuzete, istekle ili restart kontrolera); nalaze se u .env.age"));
+        audit.record(author, "početne lozinke preuzete", name);
+        return Map.of("credentials", found);
     }
 
     /**

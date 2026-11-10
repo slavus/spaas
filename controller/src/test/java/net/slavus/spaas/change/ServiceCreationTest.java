@@ -15,6 +15,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.repo.JGitStore;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -148,12 +150,35 @@ class ServiceCreationTest {
                 new CaddyApplier(), applyState);
         return new ServiceCreation(store, changes, new TemplateStore(store), executors, applyState, deployer, audit,
                 n -> memory.getOrDefault(n, new ServiceCreation.NodeMemory(null, null)), deleted::contains,
-                (svc, user) -> {
-                    // prvi backup tek kad je servis primijenjen na nodeu
+                jobService, (job, svc) -> {
+                    // prvi backup tek kad je servis primijenjen na nodeu, u istom poslu kao HTTPS i postInstall
                     assertTrue(n2.commands().stream().anyMatch(c -> c.contains("up -d --remove-orphans")));
-                    backups.add(svc + "|" + user);
-                    return "job-1";
-                }, 2, Duration.ZERO);
+                    try {
+                        if (!backupGate.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                            throw new IllegalStateException("backupGate");
+                        }
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                    backups.add(svc + "|" + job.user());
+                    job.step("Backup").ok("snimka");
+                }, initialCredentials, 2, Duration.ZERO);
+    }
+
+    /** prvi backup čeka dok test ne otvori vrata (zadano otvorena) */
+    volatile java.util.concurrent.CountDownLatch backupGate = new java.util.concurrent.CountDownLatch(0);
+    final InitialCredentials initialCredentials = new InitialCredentials(java.time.Clock.systemUTC());
+    final JobService jobService = new JobService(new Audit() {
+        @Override
+        public void record(String user, String action, String object) {
+            audits.add(user + "|" + action + "|" + object);
+        }
+    });
+
+    private Job finished(String id) {
+        Job job = jobService.get(id).orElseThrow(() -> new AssertionError("nema posla " + id));
+        assertTrue(job.await(Duration.ofSeconds(10)), "posao nije završio");
+        return job;
     }
 
     private static ServiceCreation.Request template(String name, String node, String domain, boolean expose) {
@@ -281,32 +306,56 @@ class ServiceCreationTest {
                 dup.warnings().toString());
     }
 
+    /**
+     * Lozinke ne ovise o dugom zahtjevu: odgovor stiže odmah nakon commita i primjene, a HTTPS, postInstall i prvi
+     * backup su jedan posao koji čarobnjak prati.
+     */
     @Test
     void firstBackupStartedAfterInstall() {
+        backupGate = new java.util.concurrent.CountDownLatch(1);
         ServiceCreation.Created r = creation().create(
                 withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
 
+        // odgovor je tu dok prvi backup još čeka
         assertTrue(r.applied(), r.applyError());
+        assertNotNull(r.jobId());
+        assertEquals(1, r.credentials().size());
+        assertTrue(backups.isEmpty());
+        assertEquals(Job.RUNNING, jobService.get(r.jobId()).orElseThrow().status());
+
+        backupGate.countDown();
+        Job job = finished(r.jobId());
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
         assertEquals(List.of("demo|ana"), backups);
-        assertEquals("job-1", r.backupJobId());
+        assertEquals(List.of("HTTPS", "postInstall", "Backup"),
+                job.snapshot().steps().stream().map(Job.StepView::name).toList());
         // redoslijed: chown novih direktorija prije pulla, baza prije ostalih, HTTPS s edgea, pa postInstall
         List<String> cmds = n2.commands();
         assertTrue(cmds.indexOf(cmds.stream().filter(c -> c.contains("chown 999:999")).findFirst().orElseThrow())
                 < cmds.indexOf(cmds.stream().filter(c -> c.endsWith(" pull")).findFirst().orElseThrow()), cmds.toString());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--resolve demo.test.local:443:127.0.0.1")),
                 edge.commands().toString());
-        assertEquals(List.of("HTTPS", "postInstall", "prvi backup"),
-                r.steps().stream().map(ServiceCreation.Step::name).toList());
-        assertTrue(r.steps().stream().allMatch(ServiceCreation.Step::ok), r.steps().toString());
 
-        // bez primjene: nema postInstalla ni prvog backupa, a koraci kažu zašto
+        // bez primjene: nema posla, a koraci kažu zašto
         backups.clear();
         ServiceCreation.Created plain = creation().create(
                 withHead(template("demo2", "n2", "demo2.test.local", true), store.head(), false, false), "ana");
         assertFalse(plain.applied());
         assertTrue(backups.isEmpty());
-        assertNull(plain.backupJobId());
+        assertNull(plain.jobId());
+        assertEquals(List.of("HTTPS", "postInstall", "prvi backup"),
+                plain.steps().stream().map(ServiceCreation.Step::name).toList());
         assertTrue(plain.steps().stream().noneMatch(ServiceCreation.Step::ok), plain.steps().toString());
+    }
+
+    /** Izgubljen odgovor nije koban: lozinke se mogu preuzeti jednom (isti korisnik, 15 min). */
+    @Test
+    void credentialsCanBeRetrievedOnceAfterCreate() {
+        ServiceCreation.Created r = creation().create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), false, false), "ana");
+
+        assertEquals(r.credentials(), initialCredentials.take("demo", "ana").orElseThrow());
+        assertTrue(initialCredentials.take("demo", "ana").isEmpty());
     }
 
     /** Generirana lozinka admina samo jednom u odgovoru; nikad u naredbenom retku na nodeu ni u auditu. */
@@ -314,6 +363,7 @@ class ServiceCreationTest {
     void createFromTemplateShowsAdminCredentialsOnceAndKeepsThemOffTheNodeCommandLine() {
         ServiceCreation.Created r = creation().create(
                 withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        Job job = finished(r.jobId());
 
         assertEquals(1, r.credentials().size(), r.credentials().toString());
         EnvEntry admin = r.credentials().get(0);
@@ -333,7 +383,7 @@ class ServiceCreationTest {
                 assertTrue(n2.commands().stream().noneMatch(c -> c.contains(e.value())), e.key());
                 assertTrue(edge.commands().stream().noneMatch(c -> c.contains(e.value())), e.key());
                 assertTrue(audits.stream().noneMatch(a -> a.contains(e.value())), e.key());
-                assertTrue(r.steps().stream().noneMatch(s -> s.detail().contains(e.value())), e.key());
+                assertFalse(job.snapshot().toString().contains(e.value()), e.key());
             }
         }
     }

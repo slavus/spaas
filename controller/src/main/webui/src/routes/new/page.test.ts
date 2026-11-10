@@ -63,13 +63,25 @@ const CREATED = {
 	notes: 'Administrator je admin.',
 	firstRunWarning: true,
 	domain: 'git.test.local',
-	steps: [
-		{ name: 'HTTPS', ok: true, detail: 'https://git.test.local: 200' },
-		{ name: 'postInstall', ok: true, detail: '1 naredbi' },
-		{ name: 'prvi backup', ok: true, detail: 'posao j1' }
-	],
-	backupJobId: 'j1'
+	steps: [],
+	jobId: 'j1'
 };
+
+const FOLLOW_UP = {
+	id: 'j1',
+	title: 'Dovršetak instalacije git',
+	status: 'running',
+	steps: [
+		{ name: 'HTTPS', status: 'ok', detail: 'https://git.test.local: 200' },
+		{ name: 'postInstall', status: 'running', detail: '' }
+	],
+	log: '',
+	startedAt: '2026-11-10T10:00:00Z',
+	finishedAt: null
+};
+
+/** POST /api/services: odgovor (zadano CREATED) ili greška mreže */
+let createResponse: () => Response | Promise<Response> = () => new Response(JSON.stringify(CREATED), { status: 200 });
 
 function stubApi(
 	calls: Call[],
@@ -108,7 +120,11 @@ function stubApi(
 				const req = JSON.parse(String(init.body)) as { template: string | null };
 				body = req.template === 'gitea' ? PREVIEW : { ...PREVIEW, warnings: [] };
 			} else if (url === '/api/services' && method === 'POST') {
-				body = CREATED;
+				return createResponse();
+			} else if (url === '/api/jobs/j1') {
+				body = FOLLOW_UP;
+			} else if (url === '/api/services/git/initial-credentials') {
+				body = { credentials: CREATED.credentials };
 			}
 			return new Response(JSON.stringify(body), { status: 200 });
 		})
@@ -119,6 +135,7 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 	// stanje sesije je zajedničko modulu: svaki test učitava svoje
 	session.status = null;
+	createResponse = () => new Response(JSON.stringify(CREATED), { status: 200 });
 });
 
 const next = () => screen.getByRole('button', { name: t('novi.dalje') });
@@ -246,7 +263,31 @@ describe('novi servis', () => {
 		expect(screen.getByText(t('novi.lozinkaJednom'))).toBeInTheDocument();
 		expect(screen.getByText(t('novi.predlozakInstalaterJavan', { domena: 'git.test.local' }))).toBeInTheDocument();
 		expect(screen.getByText('Administrator je admin.')).toBeInTheDocument();
-		expect(screen.getByRole('link', { name: t('novi.posaoBackupa') })).toHaveAttribute('href', '/jobs/j1');
+		// HTTPS, postInstall i prvi backup: jedan posao koji ekran rezultata prati
+		expect(screen.getByRole('link', { name: t('novi.posaoNakon') })).toHaveAttribute('href', '/jobs/j1');
+		await waitFor(() => expect(screen.getByText('https://git.test.local: 200')).toBeInTheDocument());
+		expect(screen.getByText('postInstall')).toBeInTheDocument();
+	});
+
+	it('izgubljen odgovor na stvaranje: lozinke se preuzimaju još jednom', async () => {
+		const calls: Call[] = [];
+		stubApi(calls);
+		createResponse = () => Promise.reject(new TypeError('Failed to fetch'));
+		render(Page);
+
+		await waitFor(() => expect(screen.getByText('OpenLDAP')).toBeInTheDocument());
+		await fireEvent.click(screen.getByText('OpenLDAP'));
+		await fireEvent.click(next());
+		await typeName('git');
+		await fireEvent.click(next());
+		await fireEvent.click(next());
+		await waitFor(() => expect(screen.getByText(t('novi.stvori'))).toBeInTheDocument());
+		await fireEvent.click(screen.getByText(t('novi.stvori')).closest('button')!);
+
+		const recover = await screen.findByRole('button', { name: t('novi.preuzmiLozinke') });
+		await fireEvent.click(recover);
+		await waitFor(() => expect(screen.getByText('Lozinka1234567890abcdefghijklmno')).toBeInTheDocument());
+		expect(calls.some((c) => c.url === '/api/services/git/initial-credentials')).toBe(true);
 	});
 
 	it('vlastita domena: upozorenje za DNS u koraku Osnovno', async () => {

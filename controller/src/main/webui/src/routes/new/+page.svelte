@@ -1,9 +1,13 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
+	import { pollJob } from '#lib/adopt.ts';
 	import {
 		api,
 		ConflictError,
+		ValidationError,
+		type EnvEntry,
 		type ImportResponse,
+		type JobSnapshot,
 		type NodeSummary,
 		type TemplateDetail,
 		type TemplateInfo,
@@ -61,6 +65,14 @@
 	let result = $state<WizardCreated | null>(null);
 	let saveError = $state<unknown>(null);
 	let busy = $state(false);
+	/** posao nakon instalacije (HTTPS, postInstall, prvi backup) koji ekran rezultata prati */
+	let followUp = $state<JobSnapshot | null>(null);
+	let stopFollow: (() => void) | null = null;
+	/** lozinke preuzete ponovno nakon izgubljenog odgovora */
+	let recovered = $state<EnvEntry[] | null>(null);
+	let recoverError = $state<unknown>(null);
+
+	onDestroy(() => stopFollow?.());
 
 	const base = $derived(session.status?.baseDomain ?? '');
 	const chosen = $derived(templates?.find((x) => x.id === source) ?? null);
@@ -190,6 +202,10 @@
 		busy = true;
 		result = null;
 		saveError = null;
+		recovered = null;
+		recoverError = null;
+		stopFollow?.();
+		followUp = null;
 		try {
 			result = await api.createService({
 				...request(),
@@ -197,6 +213,7 @@
 				apply,
 				expectedHead: session.status?.head ?? null
 			});
+			if (result.jobId) stopFollow = pollJob(result.jobId, api.job, (j) => (followUp = j));
 			await refreshStatus();
 		} catch (e) {
 			saveError = e;
@@ -204,7 +221,30 @@
 			busy = false;
 		}
 	}
+
+	/** odgovor na stvaranje izgubljen (mreža, istek): lozinke se mogu preuzeti još jednom */
+	async function recoverCredentials() {
+		recoverError = null;
+		try {
+			recovered = (await api.initialCredentials(name.trim())).credentials;
+		} catch (e) {
+			recoverError = e;
+		}
+	}
 </script>
+
+{#snippet credentialsPanel(credentials: EnvEntry[])}
+	<Panel legend={t('novi.lozinke')}>
+		<div class="note">{t('novi.lozinkaJednom')}</div>
+		{#each credentials as c (c.key)}
+			<div class="att">
+				<span></span>
+				<code>{c.key}</code>
+				<code class="pw">{c.value}</code>
+			</div>
+		{/each}
+	</Panel>
+{/snippet}
 
 {#snippet numbered(lines: string[])}
 	<ol class="lines">
@@ -469,6 +509,13 @@
 						<SaveFeedback result={null} error={saveError} />
 						{#if saveError instanceof ConflictError}
 							<Btn onclick={refreshStatus}>{t('servis.ucitajNovo')}</Btn>
+						{:else if saveError && !(saveError instanceof ValidationError) && !recovered}
+							<p class="mu">{t('novi.odgovorIzgubljen')}</p>
+							<Btn onclick={recoverCredentials}>{t('novi.preuzmiLozinke')}</Btn>
+							<SaveFeedback result={null} error={recoverError} />
+						{/if}
+						{#if recovered}
+							{@render credentialsPanel(recovered)}
 						{/if}
 					</div>
 				</Panel>
@@ -492,27 +539,31 @@
 					</p>
 					<SaveFeedback {result} error={null} />
 					<h3>{t('novi.nakonInstalacije')}</h3>
-					<JobSteps steps={result.steps.map((s) => ({ name: s.name, status: s.ok ? 'ok' : 'failed', detail: s.detail }))} />
+					{#if result.jobId}
+						{#if followUp}
+							<JobSteps steps={followUp.steps} />
+							{#if followUp.status === 'running'}
+								<p class="mu">{t('novi.posaoTraje')}</p>
+							{/if}
+						{:else}
+							<p class="mu">{t('novi.posaoTraje')}</p>
+						{/if}
+					{:else}
+						<JobSteps
+							steps={result.steps.map((s) => ({ name: s.name, status: s.ok ? 'ok' : 'failed', detail: s.detail }))}
+						/>
+					{/if}
 					<div class="btns row">
 						<Btn variant="dark" href="/services/{name.trim()}">{t('novi.otvori')}</Btn>
-						{#if result.backupJobId}
-							<a class="u" href="/jobs/{result.backupJobId}">{t('novi.posaoBackupa')}</a>
+						{#if result.jobId}
+							<a class="u" href="/jobs/{result.jobId}">{t('novi.posaoNakon')}</a>
 						{/if}
 					</div>
 				</Panel>
 			</div>
 			<div class="stack">
 				{#if result.credentials.length > 0}
-					<Panel legend={t('novi.lozinke')}>
-						<div class="note">{t('novi.lozinkaJednom')}</div>
-						{#each result.credentials as c (c.key)}
-							<div class="att">
-								<span></span>
-								<code>{c.key}</code>
-								<code class="pw">{c.value}</code>
-							</div>
-						{/each}
-					</Panel>
+					{@render credentialsPanel(result.credentials)}
 				{/if}
 				{#if result.notes}
 					<Panel legend={t('novi.napomene')}><p class="notes-text">{result.notes}</p></Panel>
