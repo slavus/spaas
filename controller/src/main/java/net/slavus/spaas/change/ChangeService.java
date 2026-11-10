@@ -24,6 +24,7 @@ import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
@@ -213,7 +214,7 @@ public class ChangeService {
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
-        String commit = CommitPush.run(git, oldHead, writes, Set.of(), message, r.author());
+        String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author());
 
         // 7. primjena
         boolean applied = false;

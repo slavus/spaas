@@ -207,7 +207,14 @@
 		"prihvaceno": "Stanje noda je commitano kao {commit}.",
 		"pregazeno": "Servis {servis} ponovno je primijenjen iz gita.",
 		"gitVsNode": "git vs {node}",
-		"datoteke": "datoteke"
+		"datoteke": "datoteke",
+		"izvorGui": "GUI",
+		"izvorDrift": "drift",
+		"izvorJob": "posao",
+		"izvorPush": "git push",
+		"uTijeku": "u tijeku od {kad}",
+		"otvoriServis": "Otvori servis",
+		"izvor": "izvor"
 	},
 	"novi": {
 		"predlozakInstalaterJavan": "Odmah otvori https://{domena} i dovrši instalaciju; do tada je instalator javan.",

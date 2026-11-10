@@ -628,6 +628,21 @@ export interface CommitInfo {
 	author: string;
 	time: string;
 	paths: string[];
+	/** gui, drift, job ili push (commit bez traileru) */
+	source: string;
+	/** servis čije su datoteke promijenjene; null ako nijedan ili više njih */
+	service: string | null;
+}
+
+export interface RunningJob {
+	jobId: string;
+	title: string;
+	startedAt: string;
+}
+
+export interface Timeline {
+	commits: CommitInfo[];
+	running: RunningJob[];
 }
 
 export interface Drift {
@@ -930,7 +945,7 @@ export const api = {
 	releaseService: (name: string) => request<{ commit: string }>('POST', `/api/services/${enc(name)}/release`),
 	dnsCheck: (domain: string) => request<DnsCheck>('GET', `/api/dns/check?domain=${enc(domain)}`),
 	history: (limit = 50, service?: string) =>
-		request<CommitInfo[]>(
+		request<Timeline>(
 			'GET',
 			`/api/history?limit=${limit}${service ? `&service=${enc(service)}` : ''}`
 		),

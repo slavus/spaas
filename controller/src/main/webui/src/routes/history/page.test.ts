@@ -16,7 +16,7 @@ function stubApi(calls: Call[]) {
 			const method = init?.method ?? 'GET';
 			calls.push({ method, url });
 			let body: unknown = null;
-			if (url.startsWith('/api/history')) body = [];
+			if (url.startsWith('/api/history')) body = { commits: [], running: [] };
 			else if (url === '/api/drift')
 				body = [{ service: 'demo', node: 'edge', detectedAt: '2026-11-08T10:00:00Z', diff: '-a\n+b\n' }];
 			else if (url === '/api/status')

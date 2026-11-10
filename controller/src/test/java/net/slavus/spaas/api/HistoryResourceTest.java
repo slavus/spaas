@@ -1,0 +1,116 @@
+package net.slavus.spaas.api;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.quarkus.test.InjectMock;
+import io.quarkus.test.common.WithTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
+import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+@QuarkusTest
+@WithTestResource(ApiTestResource.class)
+class HistoryResourceTest {
+
+    private static final String COMPOSE = ServiceResourceTest.COMPOSE;
+
+    @InjectMock
+    NodeExecutors executors;
+
+    @Inject
+    ObjectMapper json;
+
+    @Inject
+    GitStore git;
+
+    @Inject
+    JobService jobs;
+
+    String token;
+
+    @BeforeEach
+    void login() {
+        Mockito.when(executors.forNode(Mockito.anyString()))
+                .thenReturn(new RecordingExecutor().spaasCaddy("/services/caddy"));
+        token = given().contentType(ContentType.JSON)
+                .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
+                .post("/api/auth/login").then().statusCode(204)
+                .extract().cookie("spaas_session");
+    }
+
+    private RequestSpecification api() {
+        return given().cookie("spaas_session", token);
+    }
+
+    @Test
+    void guiCommitHasSourceTrailer() throws Exception {
+        String head = api().get("/api/head").then().extract().path("head");
+        String body = json.writeValueAsString(Map.of(
+                "spec", Map.of("name", "hist-app", "node", "edge", "domain", "hist.test.local",
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", List.of(Map.of("key", "N8N_HOST", "value", "hist.test.local", "secret", false),
+                        Map.of("key", "POSTGRES_PASSWORD", "value", "SuperTajna-9871", "secret", true)),
+                "message", "hist-app: test",
+                "apply", false,
+                "expectedHead", head));
+        api().contentType(ContentType.JSON).body(body).put("/api/services/hist-app").then().statusCode(200);
+
+        api().get("/api/history?limit=5&service=hist-app").then().statusCode(200)
+                .body("commits[0].source", equalTo("gui"))
+                .body("commits[0].message", equalTo("hist-app: test"))
+                .body("commits[0].message", not(containsString("Spaas-Source")));
+    }
+
+    @Test
+    void pushedCommitIsGitPush() {
+        git.commit(Map.of("services/hist-push/ruka.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "ručni commit", "ana");
+
+        api().get("/api/history?limit=1").then().statusCode(200)
+                .body("commits[0].message", equalTo("ručni commit"))
+                .body("commits[0].source", equalTo("push"))
+                .body("commits[0].service", equalTo("hist-push"));
+    }
+
+    @Test
+    void runningJobsListed() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        String id = jobs.start("sporo-brisanje", "admin", job -> {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            api().get("/api/history?limit=1").then().statusCode(200)
+                    .body("running.jobId", hasItem(id))
+                    .body("running.find { it.jobId == '" + id + "' }.title", equalTo("sporo-brisanje"))
+                    .body("running.find { it.jobId == '" + id + "' }.startedAt", notNullValue());
+        } finally {
+            release.countDown();
+        }
+        jobs.get(id).orElseThrow().await(java.time.Duration.ofSeconds(5));
+        api().get("/api/history?limit=1").then().body("running.jobId", not(hasItem(id)));
+    }
+}

@@ -3,12 +3,13 @@
 	import {
 		api,
 		type CommitInfo,
+		type RunningJob,
 		type Drift,
 		type Issue,
 		type NodeSummary,
 		type ServiceSummary
 	} from '#lib/api.ts';
-	import { when } from '#lib/format.ts';
+		import HistoryCompact from '#lib/HistoryCompact.svelte';
 	import { attentionItems, clusterSummary, type AttentionItem } from '#lib/home.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { gb } from '#lib/nodes/nodes.ts';
@@ -24,6 +25,7 @@
 	let drifts = $state<Drift[]>([]);
 	let nodeIssues = $state<Record<string, Issue[]>>({});
 	let history = $state<CommitInfo[]>([]);
+	let running = $state<RunningJob[]>([]);
 	let error = $state<string | null>(null);
 
 	const items = $derived(attentionItems(drifts, services, nodeIssues));
@@ -34,22 +36,26 @@
 		return i.severity === 'error' ? 'err' : 'warn';
 	}
 
+	async function load() {
+		try {
+			const [svc, dr, tl, nd] = await Promise.all([api.services(), api.drift(), api.history(8), api.nodes()]);
+			services = svc;
+			drifts = dr;
+			history = tl.commits;
+			running = tl.running;
+			nodes = nd;
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		}
+	}
+
 	onMount(async () => {
 		// pažnja nodeova ne smije srušiti Pregled (čita edge iz keša)
 		api.attention().then(
 			(a) => (nodeIssues = a ?? {}),
 			() => (nodeIssues = {})
 		);
-		try {
-			[services, drifts, history, nodes] = await Promise.all([
-				api.services(),
-				api.drift(),
-				api.history(8),
-				api.nodes()
-			]);
-		} catch (e) {
-			error = e instanceof Error ? e.message : String(e);
-		}
+		await load();
 	});
 </script>
 
@@ -115,16 +121,7 @@
 			{/each}
 		</Panel>
 		<Panel legend={t('pregled.povijest')}>
-			{#if history.length === 0}
-				<p class="mu">{t('povijest.prazno')}</p>
-			{/if}
-			{#each history as c, i (c.id)}
-				<a class="cmt" class:now={i === 0} href="/history?commit={c.id}">
-					<i></i>
-					<p>{c.message}</p>
-					<small>{c.shortId}, {when(c.time)}, {c.author}</small>
-				</a>
-			{/each}
+			<HistoryCompact commits={history} {drifts} {running} onchanged={load} />
 			{#snippet foot()}<a class="u" href="/history">{t('pregled.povijestSve')}</a>{/snippet}
 		</Panel>
 	</div>

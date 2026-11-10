@@ -152,10 +152,10 @@ class ServiceResourceTest {
                 .body("find { it.name == 'rt-app' }.backupMode", nullValue());
 
         api().get("/api/history?limit=5&service=rt-app").then().statusCode(200)
-                .body("[0].id", equalTo(commit))
-                .body("[0].message", equalTo("rt-app: test"))
-                .body("[0].author", equalTo("admin"))
-                .body("[0].paths", hasItem("services/rt-app/app.yml"));
+                .body("commits[0].id", equalTo(commit))
+                .body("commits[0].message", equalTo("rt-app: test"))
+                .body("commits[0].author", equalTo("admin"))
+                .body("commits[0].paths", hasItem("services/rt-app/app.yml"));
         api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
     }
 
@@ -415,7 +415,7 @@ class ServiceResourceTest {
                 .body("N8N_HOST.author", equalTo("admin"))
                 .body("N8N_HOST.time", notNullValue())
                 .body("POSTGRES_PASSWORD.time", notNullValue());
-        assertEquals(api().get("/api/history?limit=1&service=eh-app").then().extract().path("[0].time").toString(),
+        assertEquals(api().get("/api/history?limit=1&service=eh-app").then().extract().path("commits[0].time").toString(),
                 h.then().extract().path("N8N_HOST.time").toString());
         assertEquals(second, head());
         assertFalse(h.asString().contains(PASSWORD), h.asString());
@@ -450,7 +450,7 @@ class ServiceResourceTest {
                 .body("spec.domain", equalTo("set2.test.local"))
                 .body("compose", containsString("cpus: \"0.5\""));
         api().get("/api/history?limit=1&service=set-app").then().statusCode(200)
-                .body("[0].message", equalTo("set-app: postavke (domena, limiti)"));
+                .body("commits[0].message", equalTo("set-app: postavke (domena, limiti)"));
     }
 
     @Test

@@ -30,7 +30,7 @@ function stubApi(data: {
 			if (url === '/api/nodes') body = data.nodes;
 			else if (url === '/api/services') body = data.services;
 			else if (url === '/api/drift') body = data.drifts ?? [];
-			else if (url.startsWith('/api/history')) body = [];
+			else if (url.startsWith('/api/history')) body = { commits: [], running: [] };
 			else if (url === '/api/attention/nodes') body = data.attention ?? {};
 			return new Response(JSON.stringify(body), { status: 200 });
 		})

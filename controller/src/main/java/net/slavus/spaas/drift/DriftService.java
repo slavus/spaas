@@ -29,6 +29,7 @@ import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
@@ -196,7 +197,7 @@ public class DriftService {
             }
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(nodeEnv.serialize(), Recipients.read(git)));
 
-            CommitPush.run(git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+            CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
             delete(svc);
             audit.record(user, AUDIT_ACCEPT, svc);
         });
@@ -264,7 +265,7 @@ public class DriftService {
         } else if (git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
             deletes.add(RepoPaths.adoptedEnvAge(svc));
         }
-        CommitPush.run(git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+        CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
         delete(svc);
         audit.record(user, AUDIT_ACCEPT, svc);
     }
