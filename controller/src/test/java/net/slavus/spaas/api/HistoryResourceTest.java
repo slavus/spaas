@@ -92,6 +92,32 @@ class HistoryResourceTest {
                 .body("commits[0].service", equalTo("hist-push"));
     }
 
+    /** Commit posla s trailerima backupa i nadogradnje: povijest ih vraća kao backupTs i upgrade. */
+    @Test
+    void commitCarriesBackupAndUpgrade() {
+        Map<String, String> trailers = new java.util.LinkedHashMap<>();
+        trailers.put("Spaas-Backup", "2026-11-10T03:03:00Z");
+        trailers.put("Spaas-Upgrade", "web 1.0 1.1");
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(
+                net.slavus.spaas.repo.CommitSource.JOB, git, git.head(),
+                Map.of("services/hist-up/ruka.txt", "x".getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "hist-up: nadogradnja web 1.0 → 1.1", "spaas", trailers));
+
+        api().get("/api/history?limit=1").then().statusCode(200)
+                .body("commits[0].message", equalTo("hist-up: nadogradnja web 1.0 → 1.1"))
+                .body("commits[0].source", equalTo("job"))
+                .body("commits[0].backupTs", equalTo("2026-11-10T03:03:00Z"))
+                .body("commits[0].upgrade.container", equalTo("web"))
+                .body("commits[0].upgrade.from", equalTo("1.0"))
+                .body("commits[0].upgrade.to", equalTo("1.1"))
+                .body("commits[0].upgrade.pgMajor", equalTo(false));
+        // obični commit nema ni jedno ni drugo
+        git.commit(Map.of("services/hist-up/ruka.txt", "y".getBytes(StandardCharsets.UTF_8)), Set.of(), "ručno", "ana");
+        api().get("/api/history?limit=1").then().statusCode(200)
+                .body("commits[0].backupTs", nullValue())
+                .body("commits[0].upgrade", nullValue());
+    }
+
     @Test
     void caddyAreaListsOnlyCaddyCommits() {
         git.commit(Map.of("caddy/conf/hist.caddy", "x {\n}\n".getBytes(StandardCharsets.UTF_8)), Set.of(),

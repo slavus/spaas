@@ -24,8 +24,32 @@ public enum CommitSource {
 
     /** Poruka s trailerom na kraju; PUSH se ne zapisuje. */
     public String tag(String message) {
-        if (this == PUSH) return message;
-        return message.strip() + "\n\n" + TRAILER + ": " + value();
+        return tag(message, java.util.Map.of());
+    }
+
+    private static final java.util.regex.Pattern EXTRA_KEY = java.util.regex.Pattern.compile("^Spaas-[A-Z][A-Za-z]*$");
+
+    /**
+     * Poruka s dodatnim trailerima ({@code Spaas-Backup}, {@code Spaas-Upgrade}...) prije {@value #TRAILER}, redom iz
+     * mape. Ključ mora biti {@code Spaas-<Riječ>} (ne {@value #TRAILER}), a vrijednost jedan redak.
+     */
+    public String tag(String message, java.util.Map<String, String> extra) {
+        StringBuilder sb = new StringBuilder(message.strip()).append("\n\n");
+        for (var e : extra.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (k == null || !EXTRA_KEY.matcher(k).matches() || k.equals(TRAILER)) {
+                throw new IllegalArgumentException("Neispravan trailer commita: " + k);
+            }
+            if (v == null || v.isBlank() || v.indexOf('\n') >= 0 || v.indexOf('\r') >= 0) {
+                throw new IllegalArgumentException("Neispravna vrijednost traileru " + k);
+            }
+            sb.append(k).append(": ").append(v.strip()).append('\n');
+        }
+        if (this == PUSH) {
+            return extra.isEmpty() ? message : sb.toString().stripTrailing();
+        }
+        return sb.append(TRAILER).append(": ").append(value()).toString();
     }
 
     /** Nepoznata ili odsutna vrijednost je {@link #PUSH}. */

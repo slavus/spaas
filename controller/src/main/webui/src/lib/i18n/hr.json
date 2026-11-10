@@ -324,6 +324,7 @@
 		"izvorDrift": "drift",
 		"izvorJob": "posao",
 		"izvorPush": "git push",
+		"backupPrije": "backup {kad} prije promjene",
 		"uTijeku": "u tijeku od {kad}",
 		"otvoriServis": "Otvori servis",
 		"izvor": "izvor",
@@ -784,8 +785,11 @@
 			"manual": "ručno",
 			"final": "završna",
 			"safety": "sigurnosna",
-			"verify": "provjera"
+			"verify": "provjera",
+			"upgrade": "prije nadogradnje",
+			"move": "prije premještanja"
 		},
+		"snimkaImage": "Image",
 		"osvjezavanjePalo": "Plan je spremljen, ali ponovno učitavanje nije uspjelo. Osvježi stranicu prije daljnjih izmjena.",
 		"prikaziShell": "bash"
 	},

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { sourceLabel } from '#lib/history.ts';
+	import { backupLabel, sourceLabel } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -70,7 +70,8 @@
 		<p>{c.message}</p>
 		<small>
 			{short(c.id)}, {when(c.time)}, {c.author}
-			<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
+			<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+			>{#if c.backupTs}, {backupLabel(c)}{/if}
 		</small>
 	</a>
 {/each}

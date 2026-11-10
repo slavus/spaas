@@ -24,8 +24,18 @@ public final class CommitPush {
      */
     public static String run(CommitSource source, GitStore git, String oldHead, Map<String, byte[]> writes,
             Set<String> deletes, String message, String author) {
+        return run(source, git, oldHead, writes, deletes, message, author, Map.of());
+    }
+
+    /**
+     * Kao {@link #run(CommitSource, GitStore, String, Map, Set, String, String)}, s dodatnim trailerima prije
+     * {@code Spaas-Source} (npr. {@code Spaas-Backup}, {@code Spaas-Upgrade}; {@link CommitSource#tag(String, Map)}).
+     */
+    public static String run(CommitSource source, GitStore git, String oldHead, Map<String, byte[]> writes,
+            Set<String> deletes, String message, String author, Map<String, String> trailers) {
+        String tagged = source.tag(message, trailers);
         try {
-            String commit = git.commit(writes, deletes, source.tag(message), author);
+            String commit = git.commit(writes, deletes, tagged, author);
             git.push();
             return commit;
         } catch (PushRejectedException e) {

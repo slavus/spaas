@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { sourceLabel } from '#lib/history.ts';
+	import { backupLabel, sourceLabel } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -124,7 +124,8 @@
 				<p>{c.message}</p>
 				<small
 					>{c.shortId}, {when(c.time)}, {c.author}
-					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span></small
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+						>{#if c.backupTs}, {backupLabel(c)}{/if}</small
 				>
 			</button>
 		{/each}
@@ -150,7 +151,8 @@
 				<p class="mu sub">
 					{c.shortId}, {when(c.time)}, {c.author},
 					{t('povijest.izvor')}:
-					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+					>{#if c.backupTs}, {backupLabel(c)}{/if}
 				</p>
 				{#if c.service}
 					<p class="acts"><a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a></p>

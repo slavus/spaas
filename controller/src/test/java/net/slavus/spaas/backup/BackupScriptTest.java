@@ -1029,6 +1029,67 @@ class BackupScriptTest {
         assertEquals(0, proc.exitValue(), out);
     }
 
+    /**
+     * Snimka prije premještanja ({@code SPAAS_LEAVE_STOPPED=1}, full-stop): nakon kopije servis ostaje zaustavljen,
+     * ni korak pokretanja ni trap ga ne pokreću. Uspjeh briše {@code .stopped} (stanje drži kontroler); neuspjeh
+     * nakon zaustavljanja ostavlja popis, da sljedeći backup ili entrypoint servis ipak pokrenu ako kontroler stane.
+     */
+    @Test
+    void leaveStoppedDoesNotRestart() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1",
+                "SPAAS_REASON", "move")), Files.readString(tmp.resolve("out.log")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        assertEquals("ok", last().get("status").asText());
+        assertEquals("move", JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile())
+                .get("reason").asText());
+
+        // neuspjela hladna kopija (drugi rsync) nakon zaustavljanja: trap ne pokreće
+        Files.delete(log);
+        Files.deleteIfExists(Path.of(log + ".rsync"));
+        Thread.sleep(1100);
+        assertTrue(run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1", "SPAAS_REASON", "move",
+                "RSYNC_24_ON", "2")) != 0);
+        calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(Files.exists(backups.resolve("web/.stopped")));
+        assertTrue(Files.readString(tmp.resolve("out.log")).contains("ostaju zaustavljeni"),
+                Files.readString(tmp.resolve("out.log")));
+    }
+
+    @Test
+    void leaveStoppedRequiresFullStop() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        for (Map<String, String> env : List.of(Map.of("SPAAS_LEAVE_STOPPED", "1"),
+                Map.of("SPAAS_LEAVE_STOPPED", "1", "SPAAS_MODE", "online"))) {
+            int rc = run(script, env);
+            assertTrue(rc != 0, env.toString());
+            assertEquals("failed", last().get("status").asText());
+            assertTrue(last().get("error").asText().contains("SPAAS_LEAVE_STOPPED"), last().toString());
+            assertFalse(Files.exists(log) && Files.readString(log).contains(" stop"), "ništa se ne zaustavlja");
+            assertTrue(snapshots().stream().noneMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")));
+        }
+    }
+
+    /** Manifest nosi image s tagom iz composea po kontejneru ({@code imageRefs}); povod upgrade se prihvaća. */
+    @Test
+    void manifestHasImageRefs() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("SPAAS_REASON", "upgrade")), Files.readString(tmp.resolve("out.log")));
+        JsonNode m = JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile());
+        assertEquals("upgrade", m.get("reason").asText());
+        assertEquals(Map.of("db", "postgres:17", "app", "gitea/gitea:1.22", "worker", "busybox:1.36"),
+                JSON.convertValue(m.get("imageRefs"), Map.class));
+    }
+
     private static boolean dockerAvailable() {
         try {
             Process p = new ProcessBuilder("docker", "info").redirectErrorStream(true).start();

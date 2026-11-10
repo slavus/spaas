@@ -151,9 +151,14 @@ public final class BackupPlanner {
         return "running=\"$(" + x.cmd + " ps --services --status running)\"\nSTOPPED=()\n";
     }
 
-    /** Pokreće zaustavljene; tek nakon uspjeha briše popis {@code .stopped} ({@link BackupScript#STOPPED_FILE}). */
+    /**
+     * Pokreće zaustavljene; tek nakon uspjeha briše popis {@code .stopped} ({@link BackupScript#STOPPED_FILE}). Uz
+     * {@code SPAAS_LEAVE_STOPPED} (samo full-stop) servis ostaje zaustavljen, a popis se briše: dalje vodi kontroler.
+     */
     private static String startShell(Ctx x) {
-        return "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
+        return "if [ -n \"$LEAVE_STOPPED\" ]; then\n"
+                + "  log \"Servis ostaje zaustavljen (SPAAS_LEAVE_STOPPED)\"\n"
+                + "elif [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
                 + "  " + x.cmd + " start \"${STOPPED[@]}\"\n"
                 + "fi\n"
                 + "STOPPED=()\n"
@@ -368,9 +373,17 @@ public final class BackupPlanner {
         String containers = x.containers.stream().map(ComposeCmd::quote).collect(Collectors.joining(" "));
         Map<String, String> strategies = new LinkedHashMap<>();
         x.containers.forEach(k -> strategies.put(k, x.strategy(k).label()));
+        // image s tagom kako piše u composeu (za oznaku „prije nadogradnje“ i vraćanje na stari tag)
+        Map<String, String> imageRefs = new LinkedHashMap<>();
+        x.containers.forEach(k -> {
+            String image = x.compose.image(k);
+            if (image != null) imageRefs.put(k, image);
+        });
         String strategiesJson;
+        String imageRefsJson;
         try {
             strategiesJson = JSON.writeValueAsString(strategies);
+            imageRefsJson = JSON.writeValueAsString(imageRefs);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
@@ -402,9 +415,10 @@ public final class BackupPlanner {
                 + ") | jq -Rs --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\""
                 + " --arg reason \"$REASON\" \\\n"
                 + "      --argjson images \"$IMAGES\" --argjson strategies " + quote(strategiesJson)
+                + " --argjson imageRefs " + quote(imageRefsJson)
                 + " --argjson sizeBytes \"$SIZE_BYTES\" \\\n"
                 + "      '{service: $service, ts: $ts, commit: $commit, mode: $mode, reason: $reason, images: $images,"
-                + " strategies: $strategies,\n"
+                + " imageRefs: $imageRefs, strategies: $strategies,\n"
                 + "        files: (split(\"\\u0000\") | map(select(. != \"\")) | map(\n"
                 + "          if test(\"^[0-9a-f]{64}\\t.\"; \"s\") then {key: .[65:], value: .[0:64]}\n"
                 + "          else error(\"neispravan zapis kontrolnog zbroja: \" + .) end) | from_entries),\n"

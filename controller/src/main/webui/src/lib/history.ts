@@ -1,4 +1,11 @@
+import type { CommitInfo } from '#lib/api.ts';
+import { when } from '#lib/format.ts';
 import { t } from '#lib/i18n/t.ts';
+
+/** „backup <vrijeme> prije promjene“ za commit uz koji je snimka (mockup `c.bk`); null kad snimke nema. */
+export function backupLabel(c: Pick<CommitInfo, 'backupTs'>): string | null {
+	return c.backupTs ? t('povijest.backupPrije', { kad: when(c.backupTs) }) : null;
+}
 
 /** Oznaka izvora commita; nepoznato (i commit bez traileru) je git push. */
 export function sourceLabel(source: string): string {

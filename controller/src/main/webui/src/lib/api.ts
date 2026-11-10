@@ -746,10 +746,12 @@ export interface Snapshot {
 	/** local | offsite | both */
 	location: string;
 	verified: boolean;
-	/** schedule | manual | final | safety | verify; null za snimke starijih manifesta i neuspjele pokušaje */
+	/** schedule | manual | final | safety | verify | upgrade | move; null za starije manifeste i neuspjele pokušaje */
 	reason?: string | null;
 	/** online | app-stop | full-stop */
 	mode?: string | null;
+	/** kontejner → image s tagom iz composea u trenutku snimke; prazno kod starijih snimki */
+	images?: Record<string, string>;
 }
 
 /** running dok backup traje (i kad ga je pokrenuo cron); percent null kad napredak nije poznat */
@@ -919,6 +921,10 @@ export interface CommitInfo {
 	source: string;
 	/** servis čije su datoteke promijenjene; null ako nijedan ili više njih */
 	service: string | null;
+	/** snimka napravljena prije ove promjene (trailer Spaas-Backup); null kad je nema */
+	backupTs?: string | null;
+	/** nadogradnja kontejnera (trailer Spaas-Upgrade); null kad nije nadogradnja */
+	upgrade?: { container: string; from: string; to: string; pgMajor: boolean } | null;
 }
 
 export interface RunningJob {

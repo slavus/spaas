@@ -504,6 +504,59 @@ class BackupStatusServiceTest {
         assertTrue(s.log().contains("disk pun"), s.log());
     }
 
+    /** Snimka prije nadogradnje: način servisa, povod upgrade; image po kontejneru iz manifesta ide u tablicu. */
+    @Test
+    void upgradeReasonStored() throws Exception {
+        String last = "/backups/alfa/last.json";
+        String ts = "2026-11-10T11:59:00Z";
+        String upgradeRun = "docker exec -e SPAAS_REASON=upgrade spaas-node /etc/spaas/backup/alfa.sh";
+        edge.when(c -> c.equals(upgradeRun), () -> {
+            edge.seed(last, bytes("{\"ts\":\"" + ts + "\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5,"
+                    + "\"reason\":\"upgrade\"}"));
+            return new ExecResult(0, "", "");
+        });
+        nodeOut = nodeOutput("{\"ts\":\"" + ts + "\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[{\"ts\":\"" + ts + "\",\"sizeBytes\":5,\"commit\":\"c9\",\"reason\":\"upgrade\",\"mode\":\"app-stop\","
+                        + "\"imageRefs\":{\"app\":\"ghcr.io/x/app:1.0\",\"db\":\"postgres:16\"},\"complete\":1}]",
+                CRONTAB);
+        java.util.concurrent.atomic.AtomicReference<String> got = new java.util.concurrent.atomic.AtomicReference<>();
+
+        Job.Snapshot s = finished(jobs.start("nadogradnja alfa", "ana",
+                job -> got.set(status.runForUpgrade(edge, job, "alfa"))));
+
+        assertEquals("ok", s.status(), s.log());
+        assertEquals(ts, got.get());
+        assertTrue(edge.commands().contains(upgradeRun), edge.commands().toString());
+        status.sync("alfa");
+        BackupStatusService.Snapshot snap = status.snapshots("alfa").getFirst();
+        assertEquals("upgrade", snap.reason());
+        assertEquals(Map.of("app", "ghcr.io/x/app:1.0", "db", "postgres:16"), snap.images());
+        assertTrue(BackupStatusService.readCommand(List.of("alfa")).contains("imageRefs"));
+        // stari manifesti nemaju imageRefs: prazna mapa, ne null
+        nodeOut = nodeOutput("{\"ts\":\"" + ts + "\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[" + snap(ts, 5, "c9") + "]", CRONTAB);
+        status.sync("alfa");
+        assertEquals(Map.of(), status.snapshots("alfa").getFirst().images());
+    }
+
+    /** Snimka prije premještanja: full-stop, servis ostaje zaustavljen, mimo oznake vraćanja, povod move. */
+    @Test
+    void moveBackupLeavesServiceStopped() throws Exception {
+        String last = "/backups/alfa/last.json";
+        String moveRun = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1 -e SPAAS_LEAVE_STOPPED=1"
+                + " -e SPAAS_REASON=move spaas-node /etc/spaas/backup/alfa.sh";
+        edge.when(c -> c.equals(moveRun), () -> {
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"failed\",\"durationSec\":2,"
+                    + "\"sizeBytes\":0,\"error\":\"disk pun\"}"));
+            return new ExecResult(1, "", "");
+        });
+        Job.Snapshot s = finished(jobs.start("premještanje alfa", "ana",
+                job -> status.runForMove(edge, job, "alfa")));
+        assertEquals("failed", s.status());
+        assertTrue(s.log().contains("disk pun"), s.log());
+        assertTrue(edge.commands().contains(moveRun), edge.commands().toString());
+    }
+
     @Test
     void manualRunRejectsUnknownOrUnmanagedService() {
         assertThrows(net.slavus.spaas.change.ServiceNotFoundException.class, () -> status.run("nema", "ana"));
