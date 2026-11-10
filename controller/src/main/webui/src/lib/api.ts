@@ -277,6 +277,12 @@ export interface RollingRequest extends UpdateRequest {
 	parallel: 1 | 2 | 4;
 }
 
+/** webhook za push u repo; tajna se vraća samo pri stvaranju ili zamjeni */
+export interface WebhookStatus {
+	enabled: boolean;
+	lastDelivery: { at: string; result: string } | null;
+}
+
 export interface ClusterKey {
 	name: string;
 	key: string;
@@ -1006,6 +1012,11 @@ export const api = {
 	unban: (node: string, jail: string, ip: string) =>
 		request<void>('POST', `/api/nodes/${enc(node)}/fail2ban/unban`, { jail, ip }),
 	fail2banConfig: (node: string) => request<Fail2banConfig>('GET', `/api/nodes/${enc(node)}/fail2ban/config`),
+	webhook: () => request<WebhookStatus>('GET', '/api/webhook'),
+	/** nova tajna (i zamjena): tekst tajne je samo u ovom odgovoru */
+	rotateWebhookSecret: () => request<{ secret: string; commit: string }>('POST', '/api/webhook/secret'),
+	/** briše tajnu; bez tijela (204) kad tajne nije ni bilo */
+	disableWebhook: () => request<{ commit: string } | null>('DELETE', '/api/webhook/secret'),
 	clusterKeys: () => request<ClusterKey[]>('GET', '/api/cluster/ssh-keys'),
 	clusterKey: (name: string) => request<ClusterKey>('GET', `/api/cluster/ssh-keys/${enc(name)}`),
 	putClusterKey: (name: string, key: string) => request<KeyChange>('PUT', `/api/cluster/ssh-keys/${enc(name)}`, { key }),

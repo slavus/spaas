@@ -87,4 +87,9 @@ public final class RepoPaths {
     public static String backupAdmin() {
         return "secrets/backup-admin.age";
     }
+
+    /** Šifrirana tajna webhooka za push u repo; bez nje je webhook isključen. */
+    public static String webhookSecret() {
+        return "secrets/webhook.age";
+    }
 }

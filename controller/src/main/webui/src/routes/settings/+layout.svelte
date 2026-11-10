@@ -11,7 +11,8 @@
 		{ href: '/settings/backup', label: t('postavke.karticaBackup') },
 		{ href: '/settings/profiles', label: t('postavke.karticaProfili') },
 		{ href: '/settings/keys', label: t('postavke.karticaKljucevi') },
-		{ href: '/settings/catalog', label: t('postavke.karticaKatalog') }
+		{ href: '/settings/catalog', label: t('postavke.karticaKatalog') },
+		{ href: '/settings/git', label: t('postavke.karticaGit') }
 	];
 	const active = $derived(tabs.find((x) => page.url.pathname.startsWith(x.href))?.href ?? tabs[0].href);
 </script>

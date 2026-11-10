@@ -11,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
@@ -57,6 +58,10 @@ public class RepoWatcher {
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
     private volatile String lastError;
+    /** Krug iz rasporeda ili {@link #syncNow()} upravo radi. */
+    private final AtomicBoolean running = new AtomicBoolean();
+    /** Traženo je još jedno usklađivanje (spaja se u jedan krug). */
+    private final AtomicBoolean again = new AtomicBoolean();
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
@@ -124,8 +129,37 @@ public class RepoWatcher {
     @Scheduled(every = "60s", delayed = "30s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSync() {
         if (enabled) {
-            sync();
+            again.set(true);
+            if (running.compareAndSet(false, true)) {
+                drain(); // na dretvi rasporeda
+            }
         }
+    }
+
+    /**
+     * Sinkronizacija izvan rasporeda (webhook): krug se pokreće u pozadini i poziv se odmah vraća. Ako krug (iz
+     * rasporeda ili webhooka) već radi, samo se označi da nakon njega treba još jedan; više takvih poziva daje
+     * jedan krug, a dva kruga nikad ne rade paralelno.
+     */
+    public void syncNow() {
+        again.set(true);
+        if (running.compareAndSet(false, true)) {
+            Thread.ofVirtual().name("spaas-sync-now").start(this::drain);
+        }
+    }
+
+    /** Pozivatelj drži {@link #running}; vrti krugove dok ima zahtjeva, pa ga otpušta. */
+    private void drain() {
+        do {
+            try {
+                while (again.getAndSet(false)) {
+                    sync();
+                }
+            } finally {
+                running.set(false);
+            }
+            // zahtjev stigao između zadnje provjere i otpuštanja: preuzmi ga, osim ako ga je preuzeo netko drugi
+        } while (again.get() && running.compareAndSet(false, true));
     }
 
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */

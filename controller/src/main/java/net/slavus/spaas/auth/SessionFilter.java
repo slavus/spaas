@@ -11,13 +11,15 @@ import jakarta.ws.rs.ext.Provider;
 import java.util.Map;
 import java.util.Optional;
 
-/** Štiti sve /api/* osim prijave; SPA, statika i /q/* prolaze bez sesije. */
+/** Štiti sve /api/* osim prijave i {@value #WEBHOOK_PATH} (POST); SPA, statika i /q/* prolaze bez sesije. */
 @Provider
 @PreMatching
 public class SessionFilter implements ContainerRequestFilter {
 
     public static final String COOKIE = "spaas_session";
     public static final String USER_PROPERTY = "spaas.username";
+    /** Webhook za push u repo: bez sesije, provjera potpisa u {@code WebhookResource}. */
+    public static final String WEBHOOK_PATH = "/api/webhook/git";
 
     @Inject
     SessionStore sessions;
@@ -29,6 +31,10 @@ public class SessionFilter implements ContainerRequestFilter {
             path = "/" + path;
         }
         if (!(path.equals("/api") || path.startsWith("/api/")) || path.equals("/api/auth/login")) {
+            return;
+        }
+        // webhook se provjerava potpisom; točno ta putanja i metoda, ne prefiks (upravljanje tajnom traži sesiju)
+        if (path.equals(WEBHOOK_PATH) && "POST".equals(ctx.getMethod())) {
             return;
         }
         Cookie cookie = ctx.getCookies().get(COOKIE);

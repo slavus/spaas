@@ -1,0 +1,102 @@
+package net.slavus.spaas.sync;
+
+import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Map;
+import net.slavus.spaas.auth.SessionFilter;
+
+/**
+ * {@code POST /api/webhook/git} je jedina putanja koja prolazi bez sesije ({@link SessionFilter#WEBHOOK_PATH});
+ * upravljanje tajnom i stanje traže prijavu.
+ */
+@Path("/api/webhook")
+@Produces(MediaType.APPLICATION_JSON)
+public class WebhookResource {
+
+    /** Najveće tijelo poziva (GitHub šalje do 25 MB, ali push događaji su mali; ionako se ništa ne čita iz njih). */
+    static final int MAX_BODY = 1024 * 1024;
+
+    private static final Map<String, String> UNAUTHORIZED = Map.of("error", "Poziv webhooka nije potpisan ispravno");
+
+    @Inject
+    WebhookService webhook;
+
+    @POST
+    @Path("/git")
+    @Consumes(MediaType.WILDCARD)
+    public Response receive(InputStream in,
+            @HeaderParam("Content-Length") String contentLength,
+            @HeaderParam("X-Hub-Signature-256") String hubSignature256,
+            @HeaderParam("X-Gitea-Signature") String giteaSignature,
+            @HeaderParam("X-Gitlab-Token") String gitlabToken) throws IOException {
+        if (!webhook.enabled()) {
+            return error(Response.Status.NOT_FOUND, "Webhook nije uključen");
+        }
+        if (tooLarge(contentLength)) {
+            return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
+        }
+        // sirovi bajtovi, prije ikakvog parsiranja: potpis je nad točno ovim tijelom
+        byte[] body = in == null ? new byte[0] : in.readNBytes(MAX_BODY + 1);
+        if (body.length > MAX_BODY) {
+            return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
+        }
+        return switch (webhook.handle(body, hubSignature256, giteaSignature, gitlabToken)) {
+            case DISABLED -> error(Response.Status.NOT_FOUND, "Webhook nije uključen");
+            case REJECTED -> Response.status(Response.Status.UNAUTHORIZED).entity(UNAUTHORIZED).build();
+            case RATE_LIMITED -> Response.status(429).header("Retry-After", "1")
+                    .entity(Map.of("error", "Previše poziva webhooka, pokušaj za sekundu")).build();
+            case ACCEPTED -> Response.accepted(Map.of("status", "sinkronizacija pokrenuta")).build();
+        };
+    }
+
+    @GET
+    public WebhookService.Status status() {
+        return webhook.status();
+    }
+
+    /** Nova tajna (i zamjena postojeće): {@code {secret, commit}}; tajna se nikad više ne prikazuje. */
+    @POST
+    @Path("/secret")
+    public WebhookService.Rotated rotate(@Context ContainerRequestContext ctx) {
+        return webhook.rotate(user(ctx));
+    }
+
+    /** Isključuje webhook (briše tajnu): {@code {commit}}, ili 204 kad tajne nije ni bilo. */
+    @DELETE
+    @Path("/secret")
+    public Response disable(@Context ContainerRequestContext ctx) {
+        String commit = webhook.disable(user(ctx));
+        return commit == null ? Response.noContent().build() : Response.ok(Map.of("commit", commit)).build();
+    }
+
+    private static boolean tooLarge(String contentLength) {
+        if (contentLength == null) {
+            return false;
+        }
+        try {
+            return Long.parseLong(contentLength.strip()) > MAX_BODY;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private static Response error(Response.Status status, String message) {
+        return Response.status(status).entity(Map.of("error", message)).build();
+    }
+
+    private static String user(ContainerRequestContext ctx) {
+        return String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+    }
+}

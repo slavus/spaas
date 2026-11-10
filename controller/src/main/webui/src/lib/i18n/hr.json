@@ -867,6 +867,7 @@
 		"karticaProfili": "Profili nodeova",
 		"karticaKljucevi": "SSH ključevi",
 		"karticaKatalog": "Katalog",
+		"karticaGit": "Git",
 		"tipSftpUpozorenje": "SFTP",
 		"sftpOtisakPrije": "Otisak treba dohvatiti i potvrditi prije spremanja.",
 		"sftpKljuceviNodeova": "SSH ključevi backupa",
@@ -1199,6 +1200,35 @@
 		"potvrdaZamjene": "Ključ {ime} već postoji. Zamjena opoziva stari ključ: posao ga uklanja sa svih nodeova i upisuje novi, pa se stari ključ više ne može prijaviti. Zamijeniti?",
 		"potvrdaZamjeneDa": "Da, zamijeni",
 		"nema": "Nema ključeva."
+	},
+	"webhook": {
+		"naslov": "Webhook za push u repo",
+		"opis": "Nakon pusha u repo klastera kontroler odmah dohvaća remote i primjenjuje promjene, umjesto da čeka sljedeću provjeru (svakih 60 s). U GitHubu i Gitei dodaj webhook za push s ovim URL-om i tajnom (content type svejedno, potpis X-Hub-Signature-256). U GitLabu tajnu upiši kao Secret token.",
+		"url": "URL",
+		"kopiraj": "Kopiraj",
+		"kopirano": "Kopirano.",
+		"kopiranjeNeRadi": "Preglednik ne dopušta kopiranje; označi i kopiraj ručno.",
+		"stanje": "Stanje",
+		"ukljucen": "uključen",
+		"iskljucen": "isključen (nema tajne)",
+		"tajna": "Tajna",
+		"jednom": "Tajna se prikazuje samo sada. Spremi je u postavke webhooka; kasnije se može samo zamijeniti novom.",
+		"generiraj": "Generiraj tajnu",
+		"zamijeni": "Zamijeni tajnu",
+		"zamjenaPotvrda": "Nova tajna odmah zamjenjuje staru: webhook s postojećom tajnom dobiva 401 dok je ne promijeniš i kod pošiljatelja. Nastaviti?",
+		"zamjenaDa": "Da, zamijeni",
+		"iskljuci": "Isključi webhook",
+		"iskljuciPotvrda": "Isključiti webhook? Tajna se briše iz repoa, a promjene s remotea dohvaća samo periodična provjera.",
+		"iskljuciDa": "Da, isključi",
+		"iskljuceno": "Webhook je isključen ({commit}).",
+		"spremljeno": "Tajna je spremljena u secrets/webhook.age ({commit}).",
+		"zadnja": "Zadnja isporuka",
+		"nikad": "još nije bilo poziva (od pokretanja kontrolera)",
+		"ishod": {
+			"accepted": "prihvaćena, sinkronizacija pokrenuta",
+			"rejected": "odbijena: neispravan potpis",
+			"rateLimited": "odbijena: više od jednog poziva u sekundi"
+		}
 	},
 	"katalog": {
 		"opis": "Katalozi predložaka su javni git repozitoriji (HTTPS). Povjerenje se veže uz pinani commit u cluster.yml, ne uz ime taga: tag se pri prvom dohvatu pina na svoj commit, a ako se poslije pomakne, katalog se ne mijenja dok novi commit ne prihvatiš. Zato je najsigurnije pinati izravno na commit. Predložak iz kataloga čarobnjak ne vidi dok ga ne instaliraš: tada se kopira u repo klastera (templates/<id>/) commitom, pa servisi ne ovise o dostupnosti kataloga. Nadogradnja predloška ne mijenja postojeće servise.",
