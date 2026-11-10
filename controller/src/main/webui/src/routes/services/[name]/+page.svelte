@@ -15,6 +15,8 @@
 	} from '#lib/api.ts';
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
 	import BackupTab from '#lib/backup/BackupTab.svelte';
+	import { effectiveMode } from '#lib/backup/backup.ts';
+	import UpgradeTab from '#lib/services/UpgradeTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
 	import ServiceLogs from '#lib/ServiceLogs.svelte';
 	import { role } from '#lib/topology.ts';
@@ -220,6 +222,7 @@
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'compose', label: t('servis.karticaCompose') },
 					{ id: 'env', label: t('servis.karticaEnv') },
+					{ id: 'nadogradnja', label: t('nadogradnja.kartica') },
 					{ id: 'backup', label: t('backup.kartica') },
 					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
 					{ id: 'postavke', label: t('servisPostavke.kartica') }
@@ -242,6 +245,7 @@
 			{name}
 			{#if adoption?.state === 'unmanaged'}<Chip variant="drift">{t('preuzet.nijeUskladen')}</Chip>{/if}
 			{#if adoption?.state === 'converting'}<Chip variant="primary">{t('preuzet.uTijeku')}</Chip>{/if}
+			{#if detail?.busy}<Chip variant="primary">{detail.busy}</Chip>{/if}
 		</h1>
 	</div>
 	{#if detail}
@@ -283,6 +287,10 @@
 		/>
 	{:else if detail.drift}
 		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
+	{/if}
+	{#if detail.busy && tab !== 'nadogradnja'}
+		<!-- spremanje na ostalim karticama kontroler odbija (409 SERVICE_BUSY) dok posao traje -->
+		<div class="note" role="status">{t('nadogradnja.zauzet', { razlog: detail.busy })}</div>
 	{/if}
 	{#if detail.lastBackup?.status === 'failed' && !adoption}
 		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
@@ -416,6 +424,17 @@
 				onsave={() => save('compose')}
 				{feedback}
 			/>
+		{:else if tab === 'nadogradnja'}
+			{#key name}
+				<UpgradeTab
+					service={name}
+					{detail}
+					hint={summary?.upgrade ?? null}
+					attention={summary?.attention ?? []}
+					backupMode={effectiveMode(detail.spec.backup)}
+					onchanged={refreshDetail}
+				/>
+			{/key}
 		{:else if tab === 'backup'}
 			{#key name}
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />

@@ -185,6 +185,19 @@ describe('drift banner', () => {
 	});
 });
 
+describe('kartica Nadogradnja na detalju', () => {
+	it('između .env i Backupa; zauzet servis ima oznaku u zaglavlju i napomenu', async () => {
+		stub({ ...DETAIL, busy: 'nadogradnja u tijeku', activeJob: null });
+		render(Page);
+		await screen.findByText('_data/web');
+		const names = screen.getAllByRole('tab').map((x) => x.textContent?.trim());
+		expect(names.indexOf(t('nadogradnja.kartica'))).toBe(names.indexOf(t('servis.karticaEnv')) + 1);
+		expect(names.indexOf(t('backup.kartica'))).toBe(names.indexOf(t('nadogradnja.kartica')) + 1);
+		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('nadogradnja u tijeku');
+		expect(screen.getByText(t('nadogradnja.zauzet', { razlog: 'nadogradnja u tijeku' }))).toBeInTheDocument();
+	});
+});
+
 describe('Compose kartica', () => {
 	async function openCompose() {
 		render(Page);

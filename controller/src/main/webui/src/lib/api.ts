@@ -45,6 +45,8 @@ export interface ServiceSummary {
 	running?: { up: number; total: number } | null;
 	/** najnovija verzija iz predmemorije tagova registryja; null kad je nema */
 	upgrade?: UpgradeHint | null;
+	/** razlog zauzeća dugotrajnim poslom (npr. „nadogradnja u tijeku“); null kad je slobodan */
+	busy?: string | null;
 }
 
 export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
@@ -860,6 +862,39 @@ export interface ServiceDetail {
 	envFooter?: string | null;
 	/** commit spremljen sa „Samo commitaj“ koji još nije primijenjen; null kad ga nema */
 	unappliedCommit?: string | null;
+	/** razlog zauzeća servisa (npr. „nadogradnja u tijeku“); spremanje se tada odbija s 409 SERVICE_BUSY */
+	busy?: string | null;
+	/** posao nadogradnje koji upravo radi; null kad ga nema */
+	activeJob?: { id: string; title: string } | null;
+}
+
+/** Tijelo pregleda i pokretanja nadogradnje; `backupBefore` je zadano true. */
+export interface UpgradeRequest {
+	container: string;
+	tag: string;
+	backupBefore: boolean;
+	/** samo za pokretanje: HEAD repoa koji je korisnik vidio (409 kad se pomaknuo) */
+	expectedHead?: string;
+}
+
+/**
+ * Pregled nadogradnje s kontrolera (ništa nije promijenjeno). Koraci i diff se nikad ne računaju u pregledniku.
+ * `warnings`: PG_MAJOR, SERVICE_NOT_IN_SYNC, BACKUP_RUNNING, DOWNGRADE, NO_BACKUP.
+ */
+export interface UpgradePlan {
+	service: string;
+	container: string;
+	fromImage: string;
+	toImage: string;
+	backupBefore: boolean;
+	/** Postgres nova glavna verzija: backup je obavezan */
+	backupForced: boolean;
+	pgMajor: boolean;
+	steps: string[];
+	composeDiff: string;
+	warnings: Violation[];
+	/** procjena zastoja u minutama; null kad je zastoj kratak ili nepoznat */
+	downtimeMinutes: number | null;
 }
 
 export interface LastBackup {
@@ -1425,6 +1460,15 @@ export const api = {
 	upgrades: (service: string) => request<UpgradeOptions>('GET', `/api/services/${enc(service)}/upgrades`),
 	refreshUpgrades: (service: string) =>
 		request<{ refreshing: boolean }>('POST', `/api/services/${enc(service)}/upgrades/refresh`),
+	/** koraci, diff composea i upozorenja; 422 za nedopušten zahtjev */
+	upgradePlan: (service: string, req: UpgradeRequest) =>
+		request<UpgradePlan>('POST', `/api/services/${enc(service)}/upgrade/plan`, req),
+	/** posao nadogradnje; 422 (TAG_NOT_OFFERED, SERVICE_NOT_IN_SYNC, BACKUP_RUNNING…), 409 HEAD, NODE_BUSY, SERVICE_BUSY */
+	startUpgrade: (service: string, req: UpgradeRequest) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/upgrade`, req),
+	/** pažnja prekinute ili neuspjele nadogradnje je pregledana i nestaje */
+	dismissUpgradeAttention: (service: string) =>
+		request<void>('DELETE', `/api/services/${enc(service)}/upgrade/attention`),
 	registries: () => request<RegistryView[]>('GET', '/api/registries'),
 	/** commit cluster.yml i šifriranih vjerodajnica */
 	putRegistry: (host: string, req: RegistryRequest) =>

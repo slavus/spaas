@@ -1,5 +1,6 @@
-import type { ServiceSummary, UpgradeHint } from './api';
+import type { ContainerUpgradeOptions, ServiceSummary, UpgradeHint, UpgradeOptions } from './api';
 import { t } from './i18n/t';
+import { duration } from './nodes/nodes';
 
 /** Tag skraćen kao u mockupu: dulji od 20 znakova postaje 18 znakova i „…“. */
 export const shortTag = (tag: string): string => (tag.length > 20 ? `${tag.slice(0, 18)}…` : tag);
@@ -10,3 +11,47 @@ export function upgradeLabel(hint: UpgradeHint): string {
 }
 
 export const hasUpgrade = (s: ServiceSummary): boolean => !!s.upgrade;
+
+/** Najnoviji kandidat kontejnera (popis je uzlazan) ili '' kad novijih nema. */
+export const newestTag = (c: ContainerUpgradeOptions | undefined): string => c?.newer.at(-1)?.tag ?? '';
+
+/**
+ * Kontejner koji kartica Nadogradnja prvo nudi: onaj iz oznake „X dostupan“, inače prvi s novijim tagom, inače prvi.
+ */
+export function defaultContainer(options: UpgradeOptions, hint: UpgradeHint | null | undefined): string {
+	const cs = options.containers;
+	const fromHint = hint ? cs.find((c) => c.container === hint.container && c.newer.length > 0) : undefined;
+	return (fromHint ?? cs.find((c) => c.newer.length > 0) ?? cs[0])?.container ?? '';
+}
+
+/** Glavna verzija iz taga za tekst upozorenja (`16-alpine` → `16`); cijeli tag kad ne počinje brojem. */
+export const majorOf = (tag: string): string => /^v?(\d+)/.exec(tag)?.[1] ?? tag;
+
+/** Stanje predmemorije tagova: greška registryja (tagovi su zadnji poznati), zadnja provjera ili još ništa. */
+export function registryStatus(c: ContainerUpgradeOptions, now: number = Date.now()): string {
+	const age = c.checkedAt ? duration((now - new Date(c.checkedAt).getTime()) / 1000) : null;
+	if (c.error) {
+		return age
+			? t('nadogradnja.registryGreska', { greska: c.error, prije: age })
+			: t('nadogradnja.registryGreskaNikad', { greska: c.error });
+	}
+	return age ? t('nadogradnja.zadnjaProvjera', { prije: age }) : t('nadogradnja.nijeProvjereno');
+}
+
+/**
+ * Stari tag iz naslova posla nadogradnje („Nadogradnja svc (k: a na b)“), za poruku nakon povratka kad je posao
+ * pokrenut iz druge kartice preglednika; null kad naslov nije tog oblika.
+ */
+export function fromTagOfJob(title: string): string | null {
+	return /\([^():]+: (\S+) na \S+\)$/.exec(title)?.[1] ?? null;
+}
+
+/** Početci poruka pažnje koje `DELETE …/upgrade/attention` uklanja (UpgradeRuns, nedovršen Postgres major u KeptDirs). */
+const UPGRADE_ATTENTION = ['Nadogradnja ', 'Nova glavna verzija Postgresa nije dovršena'];
+
+/**
+ * Pažnja nadogradnje iz `ServiceSummary.attention` (prekinuta ili neuspjela nadogradnja, nedovršena nova glavna
+ * verzija Postgresa). Gumb „Pregledano“ je briše na kontroleru.
+ */
+export const upgradeAttention = (attention: string[] | undefined): string[] =>
+	(attention ?? []).filter((a) => UPGRADE_ATTENTION.some((p) => a.startsWith(p)));

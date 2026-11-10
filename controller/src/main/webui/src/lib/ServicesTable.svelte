@@ -73,7 +73,10 @@
 					<td>{#if s.domain}{s.domain}{:else}<span class="mu">{t('servisi.bezDomene')}</span>{/if}</td>
 					<td class="mu">{s.backupMode ?? '—'}</td>
 					<td>
-						{#if chip[k]}
+						{#if s.busy}
+							<!-- dugotrajni posao (npr. „nadogradnja u tijeku“) je važniji od ostalih oznaka -->
+							<Chip variant="primary">{s.busy}</Chip>
+						{:else if chip[k]}
 							<Chip variant={chip[k]}>{label(s, k)}</Chip>
 						{:else if s.upgrade}
 							<!-- kao u mockupu: nova verzija se ističe samo kad je servis inače u redu -->
