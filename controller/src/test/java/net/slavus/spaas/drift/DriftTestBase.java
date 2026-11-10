@@ -1,0 +1,190 @@
+package net.slavus.spaas.drift;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.io.TempDir;
+import org.sqlite.SQLiteDataSource;
+
+/** Zajednička priprema testova drifta: remote s klasterom, nodeom edge i servisom n8n te node s istim datotekama. */
+abstract class DriftTestBase {
+
+    static final String COMPOSE = """
+            services:
+              n8n:
+                image: n8nio/n8n:1.0
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                labels:
+                  spaas.backup: none
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+            networks:
+              internal: {}
+            """;
+
+    static final String PS = "{\"Service\":\"n8n\",\"State\":\"running\",\"Health\":\"\"}\n";
+    static final String DIR = "/services/n8n/";
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    AgeKeys.KeyPair age;
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final AtomicInteger clones = new AtomicInteger();
+    RecordingExecutor node;
+    List<String> audits;
+    SQLiteDataSource ds;
+    byte[] composeBytes;
+    byte[] appBytes;
+    EnvFile repoEnv;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        composeBytes = COMPOSE.getBytes(StandardCharsets.UTF_8);
+        appBytes = RepoYaml.write(new ServiceSpec("n8n", "edge", null, null, null, null, null, null));
+        repoEnv = new EnvFile(List.of()).with("N8N_HOST", "n8n.test.local").with("PHP_SECRET", "stara-tajna");
+        remoteCommit(Map.of(
+                "cluster.yml", utf8("""
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        """),
+                "nodes/edge.yml", utf8("""
+                        name: edge
+                        address: 127.0.0.1
+                        hostKey: SHA256:x
+                        """),
+                "cluster/recipients.txt", utf8(age.recipient() + "\n"),
+                "services/n8n/compose.yml", composeBytes,
+                "services/n8n/app.yml", appBytes,
+                "services/n8n/.env.age", crypto.encrypt(repoEnv.serialize(), List.of(age.recipient()))));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+
+        node = nodeWith(composeBytes, appBytes, repoEnv.serialize());
+        audits = new ArrayList<>();
+
+        // sve migracije: drift i stanje primjene (oznaka „samo commitaj“)
+        ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
+    }
+
+    static byte[] utf8(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    static String sha(byte[] b) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+    }
+
+    /** Node s datotekama servisa; sha256sum odgovara kao pravi alat (nedostajuće datoteke samo u stderr). */
+    RecordingExecutor nodeWith(byte[] compose, byte[] app, byte[] env) {
+        RecordingExecutor ex = new RecordingExecutor();
+        if (compose != null) ex.write(DIR + "compose.yml", compose, "644");
+        if (app != null) ex.write(DIR + "app.yml", app, "644");
+        if (env != null) ex.write(DIR + ".env", env, "600");
+        ex.events().clear();
+        ex.when(c -> c.startsWith("sha256sum "), () -> {
+            StringBuilder out = new StringBuilder();
+            StringBuilder err = new StringBuilder();
+            for (String f : List.of("compose.yml", "app.yml", ".env")) {
+                var b = ex.read(DIR + f);
+                try {
+                    if (b.isPresent()) out.append(sha(b.get())).append("  ").append(DIR).append(f).append('\n');
+                    else err.append("sha256sum: ").append(DIR).append(f).append(": No such file or directory\n");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+            return new ExecResult(err.isEmpty() ? 0 : 1, out.toString(), err.toString());
+        });
+        ex.when(" ps --format json", new ExecResult(0, PS, ""));
+        return ex;
+    }
+
+    Audit recordingAudit() {
+        return new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                audits.add(user + "|" + action + "|" + object);
+            }
+        };
+    }
+
+    static ServiceDeployer fastDeployer() {
+        return new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+    }
+
+    DriftService service() {
+        return service(n -> node);
+    }
+
+    DriftService service(net.slavus.spaas.change.NodeExecutors executors) {
+        return new DriftService(store, executors, recordingAudit(), ds, crypto, age::identity, fastDeployer());
+    }
+
+    List<Drift> detect() {
+        return DriftDetector.check(ClusterState.load(store), n -> node, crypto, age.identity());
+    }
+
+    String remoteCommit(Map<String, byte[]> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            String id = g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call().name();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+            return id;
+        }
+    }
+
+    JGitStore remote() {
+        return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+    }
+
+    void driftNode() {
+        String changed = COMPOSE.replace("memory: 512M", "memory: 6144M");
+        EnvFile env = repoEnv.with("PHP_SECRET", "nova-tajna-123");
+        node = nodeWith(utf8(changed), appBytes, env.serialize());
+    }
+}

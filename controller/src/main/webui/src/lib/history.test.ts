@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
-import { backupLabel, canRollback, sourceLabel } from '#lib/history.ts';
+import {
+	backupLabel,
+	canRollback,
+	driftKey,
+	driftTitle,
+	parseDriftKey,
+	secretKeys,
+	sourceLabel
+} from '#lib/history.ts';
 import { when } from '#lib/format.ts';
 import HistoryCompact from '#lib/HistoryCompact.svelte';
 
@@ -13,7 +21,15 @@ const { default: HistoryPage } = await import('../routes/history/+page.svelte');
 
 type Call = { method: string; url: string };
 
-const drift = { service: 'demo', node: 'edge', detectedAt: '2026-11-08T10:00:00Z', diff: '-a\n+b\n' };
+const drift = {
+	kind: 'service' as const,
+	subject: 'demo',
+	node: 'edge',
+	detectedAt: '2026-11-08T10:00:00Z',
+	diff: '-a\n+b\n',
+	files: ['compose.yml'],
+	acceptBlocked: null
+};
 
 function stub(calls: Call[]) {
 	vi.stubGlobal(
@@ -53,14 +69,48 @@ describe('povijest', () => {
 		render(HistoryCompact, { commits: [commit('gui', 'demo')], drifts: [drift], running: [], onchanged });
 
 		await fireEvent.click(screen.getByRole('button', { name: t('povijest.prihvati') }));
-		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/demo/accept')).toHaveLength(1));
+		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/service/demo/accept')).toHaveLength(1));
 		expect(onchanged).toHaveBeenCalled();
 
 		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregazi') }));
 		expect(screen.getByRole('alertdialog')).toBeTruthy();
 		expect(calls.filter((c) => c.url.endsWith('/overwrite'))).toHaveLength(0);
 		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
-		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/demo/overwrite')).toHaveLength(1));
+		await waitFor(() =>
+			expect(calls.filter((c) => c.url === '/api/drift/service/demo/overwrite')).toHaveLength(1)
+		);
+	});
+
+	it('driftAllKindsTitled: naslov po vrsti, drift koji se ne može prihvatiti nema aktivno prihvaćanje', async () => {
+		const caddy = {
+			...drift,
+			kind: 'caddy' as const,
+			subject: 'edge',
+			files: ['Caddyfile'],
+			acceptBlocked: 'generirani dio se iscrtava iz app.yml i ruta'
+		};
+		const nodeDrift = { ...drift, kind: 'node' as const, subject: 'hel10', node: 'hel10', files: ['sysctl/x'] };
+		expect(driftTitle(caddy)).toBe('Caddyfile na edge promijenjen ručno');
+		expect(driftTitle(nodeDrift)).toBe('node hel10 odstupa od profila');
+		expect(driftTitle(drift)).toBe(t('povijest.drift', { servis: 'demo', node: 'edge' }));
+		expect(driftKey(caddy)).toBe('caddy/edge');
+		expect(parseDriftKey('demo')).toBe('service/demo');
+		expect(parseDriftKey('node/hel10')).toBe('node/hel10');
+		expect(secretKeys('=== compose.yml ===\n+ A (tajna)\n=== .env ===\n~ DB_PASSWORD (tajna)\n+ B\n')).toEqual([
+			'DB_PASSWORD'
+		]);
+
+		const calls: Call[] = [];
+		stub(calls);
+		render(HistoryCompact, { commits: [], drifts: [drift, caddy, nodeDrift], running: [], onchanged: () => {} });
+		expect(screen.getByText('Caddyfile na edge promijenjen ručno')).toBeTruthy();
+		expect(screen.getByText('node hel10 odstupa od profila')).toBeTruthy();
+		expect(screen.getByText(t('povijest.nijeMoguce', { razlog: caddy.acceptBlocked }))).toBeTruthy();
+		const accepts = screen.getAllByRole('button', { name: t('povijest.prihvati') });
+		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, false]);
+
+		await fireEvent.click(accepts[2]);
+		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/node/hel10/accept')).toHaveLength(1));
 	});
 
 	it('prikazuje poslove u tijeku i oznaku izvora', () => {

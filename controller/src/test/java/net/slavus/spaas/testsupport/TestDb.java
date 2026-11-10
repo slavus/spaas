@@ -21,7 +21,7 @@ public final class TestDb {
                     "V11__backup_snapshot_reason.sql", "V12__commit_only.sql",
                     "V13__backup_snapshot_ts_index.sql", "V14__registry_tags.sql", "V15__snapshot_images.sql",
                     "V16__upgrade_run.sql", "V17__kept_dir.sql", "V18__kept_dir_inode.sql", "V19__kept_dir_role.sql",
-                    "V20__move_run.sql")) {
+                    "V20__move_run.sql", "V21__drift_kinds.sql")) {
                 String ddl;
                 try (InputStream in = TestDb.class.getResourceAsStream("/db/migration/" + m)) {
                     ddl = new String(in.readAllBytes(), StandardCharsets.UTF_8);

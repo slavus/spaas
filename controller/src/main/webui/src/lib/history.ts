@@ -1,4 +1,4 @@
-import type { CommitInfo } from '#lib/api.ts';
+import type { CommitInfo, Drift } from '#lib/api.ts';
 import { when } from '#lib/format.ts';
 import { t } from '#lib/i18n/t.ts';
 
@@ -24,4 +24,49 @@ export function sourceLabel(source: string): string {
 		default:
 			return t('povijest.izvorPush');
 	}
+}
+
+/** Naslov drifta po vrsti: „demo: ručna izmjena na edge“, „Caddyfile na edge promijenjen ručno“, „node x odstupa…“. */
+export function driftTitle(d: Pick<Drift, 'kind' | 'subject' | 'node'>): string {
+	switch (d.kind) {
+		case 'caddy':
+			return t('povijest.driftCaddy', { node: d.node || d.subject });
+		case 'node':
+			return t('povijest.driftNode', { node: d.subject });
+		default:
+			return t('povijest.drift', { servis: d.subject, node: d.node });
+	}
+}
+
+/** Ključ drifta (i vrijednost `?drift=` u adresi Povijesti): `<vrsta>/<predmet>`. */
+export function driftKey(d: Pick<Drift, 'kind' | 'subject'>): string {
+	return `${d.kind}/${d.subject}`;
+}
+
+/** `?drift=` iz adrese: `<vrsta>/<predmet>` ili samo ime servisa (stare poveznice). */
+export function parseDriftKey(value: string): string {
+	return value.includes('/') ? value : `service/${value}`;
+}
+
+/** Potvrda pregazivanja: za servis kao dosad, za Caddy i node s naslovom drifta. */
+export function overwriteQuestion(d: Pick<Drift, 'kind' | 'subject' | 'node'>): string {
+	return d.kind === 'service'
+		? t('povijest.pregaziPotvrda', { servis: d.subject, node: d.node })
+		: t('povijest.pregaziPotvrdaOpce', { naslov: driftTitle(d) });
+}
+
+/** Tajni ključevi iz odjeljka .env diffa (redovi `~ KLJUČ (tajna)`), za napomenu uz kvačicu. */
+export function secretKeys(diff: string): string[] {
+	const out: string[] = [];
+	let inEnv = false;
+	for (const line of diff.split('\n')) {
+		const section = /^=== (.+) ===$/.exec(line);
+		if (section) {
+			inEnv = section[1] === '.env';
+			continue;
+		}
+		const m = /^[~+-] (\S+) \(tajna\)$/.exec(line);
+		if (inEnv && m) out.push(m[1]);
+	}
+	return out;
 }

@@ -170,7 +170,7 @@ public class ServiceMove {
             ChangeService changes, RestoreService restore, BackupStatusService backups, BackupInstaller installer,
             KeptDirs kept, MoveRuns runs, ApplyState applyState, DriftService drift, NodeService nodes) {
         this(git, executors, jobs, nodeOps, busy, changes, restore, backups, installer, kept, runs, applyState,
-                svc -> drift.list().stream().anyMatch(d -> d.service().equals(svc)), n -> {
+                svc -> drift.find(net.slavus.spaas.drift.Drift.SERVICE, svc).isPresent(), n -> {
                     NodeService.Memory m = nodes.cachedMemory(n);
                     return new ServiceCreation.NodeMemory(m.totalMb(), m.availableMb());
                 }, new ServiceDeployer(), 24, Duration.ofSeconds(5));

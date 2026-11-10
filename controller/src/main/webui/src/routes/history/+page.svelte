@@ -4,7 +4,15 @@
 	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import RestoreDialog from '#lib/backup/RestoreDialog.svelte';
-	import { backupLabel, canRollback, sourceLabel } from '#lib/history.ts';
+	import {
+		backupLabel,
+		canRollback,
+		driftKey,
+		driftTitle,
+		overwriteQuestion,
+		parseDriftKey,
+		sourceLabel
+	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -31,13 +39,14 @@
 		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
 	});
 
-	async function reload(commitId: string | null, driftService: string | null) {
+	async function reload(commitId: string | null, driftParam: string | null) {
 		try {
 			const [tl, dr] = await Promise.all([api.history(100), api.drift()]);
 			commits = tl.commits;
 			running = tl.running;
 			drifts = dr;
-			const d = driftService ? drifts.find((x) => x.service === driftService) : undefined;
+			const wanted = driftParam ? parseDriftKey(driftParam) : null;
+			const d = wanted ? drifts.find((x) => driftKey(x) === wanted) : undefined;
 			const c = commitId ? commits.find((x) => x.id.startsWith(commitId)) : undefined;
 			if (d) selectDrift(d);
 			else if (c) await selectCommit(c);
@@ -73,12 +82,12 @@
 		info = null;
 		try {
 			if (action === 'accept') {
-				const r = await api.acceptDrift(d.service);
+				const r = await api.acceptDrift(d.kind, d.subject);
 				info = t('povijest.prihvaceno', { commit: short(r.commit) });
 				await reload(r.commit, null);
 			} else {
-				await api.overwriteDrift(d.service);
-				info = t('povijest.pregazeno', { servis: d.service });
+				await api.overwriteDrift(d.kind, d.subject);
+				info = t('povijest.pregazeno', { servis: d.subject });
 				await reload(null, null);
 			}
 			await refreshStatus();
@@ -90,7 +99,14 @@
 	}
 
 	const isSel = (s: Selection, key: string) =>
-		s !== null && (s.kind === 'drift' ? 'd:' + s.drift.service : 'c:' + s.commit.id) === key;
+		s !== null && (s.kind === 'drift' ? 'd:' + driftKey(s.drift) : 'c:' + s.commit.id) === key;
+
+	/** Naslov koda drifta: direktorij servisa, Caddyfile ili datoteka noda. */
+	function driftPath(d: Drift): string {
+		if (d.kind === 'caddy') return 'Caddyfile';
+		if (d.kind === 'node') return `nodes/${d.subject}.yml`;
+		return `services/${d.subject}/`;
+	}
 </script>
 
 <div class="ph"><h1>{t('povijest.naslov')}</h1><div class="meta">{t('povijest.grana')} <b>main</b></div></div>
@@ -107,10 +123,10 @@
 		{#if commits.length === 0 && drifts.length === 0 && running.length === 0}
 			<p class="mu">{t('povijest.prazno')}</p>
 		{/if}
-		{#each drifts as d (d.service)}
-			<button type="button" class="cmt drift" class:sel={isSel(selected, 'd:' + d.service)} onclick={() => selectDrift(d)}>
+		{#each drifts as d (driftKey(d))}
+			<button type="button" class="cmt drift" class:sel={isSel(selected, 'd:' + driftKey(d))} onclick={() => selectDrift(d)}>
 				<i></i>
-				<p>{t('povijest.drift', { servis: d.service, node: d.node })}</p>
+				<p>{driftTitle(d)}</p>
 				<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
 			</button>
 		{/each}
@@ -140,11 +156,16 @@
 				<p class="mu">{t('povijest.odaberi')}</p>
 			{:else if selected.kind === 'drift'}
 				{@const d = selected.drift}
-				<h2>{t('povijest.drift', { servis: d.service, node: d.node })}</h2>
+				<h2>{driftTitle(d)}</h2>
 				<p class="mu sub">{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</p>
-				<Code title="services/{d.service}/" meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
+				<Code title={driftPath(d)} meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
+				{#if d.acceptBlocked}
+					<p class="err blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</p>
+				{/if}
 				<div class="btns acts">
-					<Btn variant="dark" disabled={busy} onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn>
+					<Btn variant="dark" disabled={busy || !!d.acceptBlocked} onclick={() => act(d, 'accept')}
+						>{t('povijest.prihvati')}</Btn
+					>
 					<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
 				</div>
 				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
@@ -185,7 +206,7 @@
 <Confirm
 	open={confirmOverwrite !== null}
 	message={confirmOverwrite
-		? t('povijest.pregaziPotvrda', { servis: confirmOverwrite.service, node: confirmOverwrite.node })
+		? overwriteQuestion(confirmOverwrite)
 		: ''}
 	confirmLabel={t('povijest.pregaziDa')}
 	onconfirm={() => {
@@ -231,6 +252,10 @@
 
 	.hint {
 		font-size: 12px;
+		margin-top: 12px;
+	}
+
+	.blk {
 		margin-top: 12px;
 	}
 </style>

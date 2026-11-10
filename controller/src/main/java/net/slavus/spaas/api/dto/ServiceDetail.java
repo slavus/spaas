@@ -29,7 +29,8 @@ public record ServiceDetail(ServiceSpec spec, String compose, List<EnvEntry> env
         DriftInfo drift, String appYml, String envFooter, String unappliedCommit,
         String busy, ActiveJob activeJob) {
 
-    public record DriftInfo(String diff) {}
+    /** {@code files}: odjeljci diffa (za prihvaćanje po datoteci); {@code acceptBlocked}: razlog ili null. */
+    public record DriftInfo(String diff, List<String> files, String acceptBlocked) {}
 
     public record ActiveJob(String id, String title) {}
 }

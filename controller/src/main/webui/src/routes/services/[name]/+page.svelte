@@ -286,7 +286,13 @@
 			onresolved={refreshDetail}
 		/>
 	{:else if detail.drift}
-		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
+		<DriftBanner
+			service={name}
+			diff={detail.drift.diff}
+			files={detail.drift.files ?? []}
+			acceptBlocked={detail.drift.acceptBlocked ?? null}
+			onresolved={refreshDetail}
+		/>
 	{/if}
 	{#if detail.busy && tab !== 'nadogradnja'}
 		<!-- spremanje na ostalim karticama kontroler odbija (409 SERVICE_BUSY) dok posao traje -->

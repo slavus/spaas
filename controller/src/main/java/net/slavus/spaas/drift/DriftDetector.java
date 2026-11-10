@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
@@ -34,6 +35,8 @@ public final class DriftDetector {
 
     static final String MISSING = "datoteka nedostaje na nodeu";
     static final String ENCRYPTED_DIFFERS = "datoteka se razlikuje; sadrži tajne pa se razlika ne prikazuje";
+    static final String LINE_ENDINGS_ONLY = "~ (samo prijelomi redaka)";
+    static final String SECRET = " (tajna)";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     private DriftDetector() {}
@@ -52,6 +55,12 @@ public final class DriftDetector {
 
     /** Servisi bez compose.yml se preskaču. Greška na jednom servisu/nodeu ne prekida provjeru ostalih. */
     public static Result checkAll(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity) {
+        return checkAll(s, ex, age, identity, svc -> false);
+    }
+
+    /** Kao {@link #checkAll(ClusterState, NodeExecutors, AgeCrypto, String)}; servisi iz {@code skip} se ne čitaju. */
+    public static Result checkAll(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity,
+            Predicate<String> skip) {
         List<Drift> out = new ArrayList<>();
         Map<String, String> errors = new LinkedHashMap<>();
         for (Map.Entry<String, ServiceSpec> e : s.services().entrySet()) {
@@ -60,7 +69,7 @@ public final class DriftDetector {
             byte[] compose = s.compose(svc);
             NodeConfig node = s.nodes().get(spec.node());
             boolean adopted = ComposeCmd.isAdopted(spec);
-            if ((compose == null && !adopted) || node == null) {
+            if ((compose == null && !adopted) || node == null || skip.test(svc)) {
                 continue;
             }
             try {
@@ -99,7 +108,11 @@ public final class DriftDetector {
             section(out, "app.yml", textDiff(nx, app, "app.yml", expected.app()));
         }
         if (differs(actual, env, expectedEnv)) {
-            section(out, ".env", envDiff(nx, env, expected.env()));
+            // drugačiji bajtovi s istim ključevima i vrijednostima (redoslijed, navodnici, CRLF) nisu drift
+            String body = envDiff(nx, env, expected.env());
+            if (!body.isEmpty()) {
+                section(out, ".env", body);
+            }
         }
         return out.toString();
     }
@@ -176,6 +189,10 @@ public final class DriftDetector {
         List<String> a = lines(expected == null ? new byte[0] : expected);
         List<String> b = lines(actual.get());
         List<String> unified = UnifiedDiffUtils.generateUnifiedDiff(label, label, a, DiffUtils.diff(a, b), 3);
+        if (unified.isEmpty()) {
+            // isti redovi, a bajtovi se razlikuju: CRLF ili (ne)postojeći zadnji prijelom retka
+            return LINE_ENDINGS_ONLY + "\n";
+        }
         return String.join("\n", unified) + "\n";
     }
 
@@ -200,13 +217,13 @@ public final class DriftDetector {
         }
         StringBuilder out = new StringBuilder(keyLines(node, expected));
         skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
-        if (out.isEmpty()) {
-            out.append("~ (samo oblik zapisa, ključevi su isti)\n");
-        }
         return out.toString();
     }
 
-    /** Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti. */
+    /**
+     * Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti. Tajni ključ (iz imena ili oznake
+     * {@code # spaas:secret} u gitu ili na nodeu) dobiva {@code (tajna)}.
+     */
     private static String keyLines(EnvFile node, EnvFile expected) {
         Set<String> changed = node.changedKeys(expected);
         Map<String, String> mine = new HashMap<>();
@@ -217,7 +234,11 @@ public final class DriftDetector {
         StringBuilder out = new StringBuilder();
         for (String key : changed) {
             String mark = !git.containsKey(key) ? "+" : !mine.containsKey(key) ? "-" : "~";
-            out.append(mark).append(' ').append(key).append('\n');
+            out.append(mark).append(' ').append(key);
+            if (expected.isSecret(key) || node.isSecret(key)) {
+                out.append(SECRET);
+            }
+            out.append('\n');
         }
         return out.toString();
     }

@@ -35,6 +35,8 @@ export interface AttentionItem {
 	text: string | null;
 	/** node na kojem je drift (samo za vrstu drift) */
 	node?: string;
+	/** vrsta drifta (samo za vrstu drift): servis, Caddyfile edgea ili node */
+	driftKind?: Drift['kind'];
 	severity: 'info' | 'warn' | 'error';
 	href: string;
 }
@@ -56,11 +58,13 @@ export function attentionItems(
 		...drifts.map(
 			(d): AttentionItem => ({
 				kind: 'drift',
-				subject: d.service,
+				// Caddy: edge na kojem je Caddyfile; servis i node: sam predmet
+				subject: d.kind === 'caddy' ? d.node || d.subject : d.subject,
 				text: null,
 				node: d.node,
+				driftKind: d.kind,
 				severity: 'warn',
-				href: `/history?drift=${d.service}`
+				href: `/history?drift=${d.kind}/${encodeURIComponent(d.subject)}`
 			})
 		),
 		...services

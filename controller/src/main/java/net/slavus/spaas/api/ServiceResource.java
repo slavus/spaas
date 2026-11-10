@@ -179,7 +179,8 @@ public class ServiceResource {
     @jakarta.ws.rs.Path("/services")
     public List<ServiceSummary> list() {
         ClusterState state = ClusterState.load(git);
-        Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
+        Set<String> drifted = drift.list().stream().map(Drift::service).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
         Set<String> pending = watcher.pendingServices();
         Set<String> commitOnly = applyState.commitOnlyServices();
         // samo iz predmemorije tagova; popis nikad ne čeka na registry
@@ -235,8 +236,8 @@ public class ServiceResource {
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
                 git.head(), sources, managed ? snippet(state, spec) : null,
                 managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
-                drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
-                        .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
+                drift.find(Drift.SERVICE, name)
+                        .map(d -> new ServiceDetail.DriftInfo(d.diff(), d.files(), d.acceptBlocked())).orElse(null),
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
                 EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null),
                 busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)

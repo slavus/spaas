@@ -1,6 +1,7 @@
 package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.QueryParam;
@@ -13,15 +14,24 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.drift.Drift;
 import net.slavus.spaas.drift.DriftService;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceName;
 
+/**
+ * Drift svih vrsta ({@code service}, {@code caddy}, {@code node}): popis, prihvaćanje u git i pregazivanje. Stari
+ * putovi {@code /api/drift/{service}/accept|overwrite} ostaju kao alias za vrstu {@code service}.
+ */
 @Path("/api/drift")
 @Produces(MediaType.APPLICATION_JSON)
 public class DriftResource {
+
+    /** Predmet drifta Caddyja ili noda: ime noda. */
+    private static final Pattern SUBJECT = Pattern.compile("[a-z0-9][a-z0-9-]{0,62}");
 
     @Inject
     DriftService drift;
@@ -31,6 +41,9 @@ public class DriftResource {
 
     @Inject
     ApplyStatus applyStatus;
+
+    /** Tijelo prihvaćanja: {@code files} prazno ili izostavljeno znači sve datoteke. */
+    public record AcceptRequest(List<String> files, Boolean revertUnapplied) {}
 
     @GET
     public List<Drift> list() {
@@ -46,8 +59,23 @@ public class DriftResource {
     public Map<String, String> accept(@PathParam("service") String service,
             @QueryParam("revertUnapplied") @DefaultValue("false") boolean revertUnapplied,
             @Context ContainerRequestContext ctx) {
-        ServiceName.validate(service);
-        drift.accept(service, user(ctx), revertUnapplied);
+        return accept(Drift.SERVICE, service, revertUnapplied, null, ctx);
+    }
+
+    /**
+     * Prihvaćanje drifta vrste {@code kind}: {@code files} bira datoteke (za servis ostale ostaju iz gita), a drift s
+     * {@code acceptBlocked} daje 422 {@code DRIFT_NOT_ACCEPTABLE} s razlogom.
+     */
+    @POST
+    @Path("/{kind}/{subject}/accept")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> accept(@PathParam("kind") String kind, @PathParam("subject") String subject,
+            @QueryParam("revertUnapplied") @DefaultValue("false") boolean revertUnapplied, AcceptRequest body,
+            @Context ContainerRequestContext ctx) {
+        validate(kind, subject);
+        boolean revert = revertUnapplied || (body != null && Boolean.TRUE.equals(body.revertUnapplied()));
+        Set<String> files = body == null || body.files() == null ? Set.of() : Set.copyOf(body.files());
+        drift.accept(kind, subject, files, revert, user(ctx));
         return Map.of("commit", String.valueOf(git.head()));
     }
 
@@ -59,10 +87,30 @@ public class DriftResource {
     @Path("/{service}/overwrite")
     public Map<String, String> overwrite(@PathParam("service") String service,
             @Context ContainerRequestContext ctx) {
-        ServiceName.validate(service);
-        String applyError = drift.overwrite(service, user(ctx));
-        applyStatus.record(service, true);
+        return overwrite(Drift.SERVICE, service, ctx);
+    }
+
+    @POST
+    @Path("/{kind}/{subject}/overwrite")
+    public Map<String, String> overwrite(@PathParam("kind") String kind, @PathParam("subject") String subject,
+            @Context ContainerRequestContext ctx) {
+        validate(kind, subject);
+        String applyError = drift.overwrite(kind, subject, user(ctx));
+        if (Drift.SERVICE.equals(kind)) {
+            applyStatus.record(subject, true);
+        }
         return applyError == null ? Map.of() : Map.of("applyError", applyError);
+    }
+
+    private static void validate(String kind, String subject) {
+        if (!Drift.KINDS.contains(kind)) {
+            throw new IllegalArgumentException("Nepoznata vrsta drifta: " + kind);
+        }
+        if (Drift.SERVICE.equals(kind)) {
+            ServiceName.validate(subject);
+        } else if (!SUBJECT.matcher(subject).matches()) {
+            throw new IllegalArgumentException("Neispravan predmet drifta: " + subject);
+        }
     }
 
     private static String user(ContainerRequestContext ctx) {

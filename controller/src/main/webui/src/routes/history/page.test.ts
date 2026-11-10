@@ -19,7 +19,17 @@ function stubApi(calls: Call[]) {
 			if (url.startsWith('/api/history'))
 				body = { commits: [], running: [{ jobId: 'job-1', title: 'Backup demo', startedAt: '2026-11-08T10:00:00Z' }] };
 			else if (url === '/api/drift')
-				body = [{ service: 'demo', node: 'edge', detectedAt: '2026-11-08T10:00:00Z', diff: '-a\n+b\n' }];
+				body = [
+					{
+						kind: 'service',
+						subject: 'demo',
+						node: 'edge',
+						detectedAt: '2026-11-08T10:00:00Z',
+						diff: '-a\n+b\n',
+						files: ['compose.yml'],
+						acceptBlocked: null
+					}
+				];
 			else if (url === '/api/status')
 				body = { head: 'h', repoError: null, driftError: null, cluster: 'c', baseDomain: 'x', nodes: [] };
 			return new Response(body === null ? null : JSON.stringify(body), { status: body === null ? 204 : 200 });
@@ -57,7 +67,7 @@ describe('povijest', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
 
 		await waitFor(() => expect(overwrites(calls)).toHaveLength(1));
-		expect(overwrites(calls)[0].url).toBe('/api/drift/demo/overwrite');
+		expect(overwrites(calls)[0].url).toBe('/api/drift/service/demo/overwrite');
 	});
 
 	it('posao u tijeku vodi na stranicu posla', async () => {

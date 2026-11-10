@@ -889,7 +889,7 @@ export interface ServiceDetail {
 	/** zadnji pokušaj backupa; null dok ga nije bilo */
 	lastBackup?: LastBackup | null;
 	/** razlika gita i noda; null kad je usklađeno */
-	drift?: { diff: string } | null;
+	drift?: { diff: string; files?: string[]; acceptBlocked?: string | null } | null;
 	/** app.yml iz gita, za prikaz samo za čitanje */
 	appYml?: string | null;
 	/** komentari iza zadnje varijable .env-a (maskirani kao `comment`) */
@@ -1010,11 +1010,21 @@ export interface Timeline {
 	running: RunningJob[];
 }
 
+/** Vrsta drifta: servis na nodeu, Caddyfile na edgeu ili node prema profilu. */
+export type DriftKind = 'service' | 'caddy' | 'node';
+
 export interface Drift {
-	service: string;
+	kind: DriftKind;
+	/** servis (service), edge (caddy) ili node (node) */
+	subject: string;
 	node: string;
 	detectedAt: string;
+	/** odjeljci `=== ime ===`; .env samo s ključevima, nikad vrijednostima */
 	diff: string;
+	/** imena odjeljaka diffa (datoteke ili stavke), za prihvaćanje po datoteci */
+	files: string[];
+	/** razlog zašto se drift ne može prihvatiti u git; null kad može */
+	acceptBlocked: string | null;
 }
 
 export interface ImportResponse {
@@ -1344,15 +1354,18 @@ export const api = {
 	saveCaddyConf: (path: string, text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/conf', { path, text, expectedHead }),
 	drift: () => request<Drift[]>('GET', '/api/drift'),
-	/** revertUnapplied: izričito poništava commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED) */
-	acceptDrift: (service: string, revertUnapplied = false) =>
-		request<{ commit: string }>(
-			'POST',
-			`/api/drift/${enc(service)}/accept${revertUnapplied ? '?revertUnapplied=true' : ''}`
-		),
+	/**
+	 * `files`: odabrane datoteke (prazno: sve; za servis ostale ostaju iz gita). `revertUnapplied`: izričito poništava
+	 * commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED). Drift s `acceptBlocked` daje 422 DRIFT_NOT_ACCEPTABLE.
+	 */
+	acceptDrift: (kind: DriftKind, subject: string, opts: { files?: string[]; revertUnapplied?: boolean } = {}) =>
+		request<{ commit: string }>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/accept`, {
+			files: opts.files ?? [],
+			revertUnapplied: opts.revertUnapplied ?? false
+		}),
 	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
-	overwriteDrift: (service: string) =>
-		request<{ applyError?: string }>('POST', `/api/drift/${enc(service)}/overwrite`),
+	overwriteDrift: (kind: DriftKind, subject: string) =>
+		request<{ applyError?: string }>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/overwrite`),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),

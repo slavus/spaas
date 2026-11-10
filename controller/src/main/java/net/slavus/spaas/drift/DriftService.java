@@ -12,11 +12,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 import net.slavus.spaas.auth.Audit;
@@ -80,6 +84,10 @@ public class DriftService {
     /** Null: bez instalacije backupa nakon primjene. */
     private final BackupInstaller backupInstaller;
     private volatile String lastError;
+    /** Raste pri svakom prihvaćanju, pregazivanju i upisu reda; {@link #touched} pamti zadnju po predmetu. */
+    private final AtomicLong rowVersion = new AtomicLong();
+    private final Map<String, Long> touched = new ConcurrentHashMap<>();
+    static final String NOT_ACCEPTABLE = "DRIFT_NOT_ACCEPTABLE";
 
     @Inject
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, ServiceBusy busy,
@@ -146,36 +154,65 @@ public class DriftService {
     }
 
     /**
-     * Provjerava sve servise i zamjenjuje sadržaj tablice {@code drift} rezultatom. Za servise koji se nisu
-     * mogli provjeriti ostaju stari redovi, a greška ide u {@link #lastError()}.
+     * Provjerava sve servise i zamjenjuje redove drifta servisa rezultatom (ostale vrste ostaju). Stanje gita se
+     * učitava pod RepoLockom, čitanje nodeova ide izvan njega, a upis opet pod njim. Stari red ostaje za servis koji
+     * se nije mogao provjeriti (greška ide u {@link #lastError()}), koji je zauzet ({@link ServiceBusy}) ili mu je node
+     * zauzet ({@link NodeOps}) na početku ili na kraju provjere, i za servis čiji je drift u međuvremenu prihvaćen ili
+     * pregažen. Ako se git za vrijeme čitanja promijenio, ne upisuje se ništa (usporedba je sa starim stanjem).
+     *
+     * @return svi redovi drifta nakon provjere
      */
     public List<Drift> check() {
+        Start start = RepoLock.run(() -> new Start(ClusterState.load(git), git.head(), rowVersion.get()));
+        ClusterState state = start.state();
+        Set<String> skipped = new HashSet<>();
+        state.services().forEach((svc, spec) -> {
+            if (busyNow(svc, spec.node())) skipped.add(svc);
+        });
+        DriftDetector.Result r = DriftDetector.checkAll(state, executors, crypto, identity.get(), skipped::contains);
         return RepoLock.run(() -> {
-            ClusterState state = ClusterState.load(git);
-            DriftDetector.Result r = DriftDetector.checkAll(state, executors, crypto, identity.get());
             List<Drift> previous = list();
-            Map<String, Instant> since = new HashMap<>();
-            previous.forEach(d -> since.put(d.service() + "/" + d.node(), d.detectedAt()));
-            List<Drift> out = new ArrayList<>();
-            for (Drift d : r.drifts()) {
-                out.add(new Drift(d.service(), d.node(),
-                        since.getOrDefault(d.service() + "/" + d.node(), d.detectedAt()), d.diff()));
+            if (!Objects.equals(start.head(), git.head())) {
+                return previous;
             }
-            previous.stream().filter(d -> r.errors().containsKey(d.service())).forEach(out::add);
-            replaceAll(out);
+            Map<String, Drift> old = new HashMap<>();
+            previous.stream().filter(d -> Drift.SERVICE.equals(d.kind())).forEach(d -> old.put(d.subject(), d));
+            Set<String> keep = new HashSet<>(skipped);
+            keep.addAll(r.errors().keySet());
+            state.services().forEach((svc, spec) -> {
+                if (busyNow(svc, spec.node()) || touched.getOrDefault(key(Drift.SERVICE, svc), 0L) > start.version()) {
+                    keep.add(svc);
+                }
+            });
+            List<Drift> rows = new ArrayList<>();
+            for (Drift d : r.drifts()) {
+                if (keep.contains(d.subject())) continue;
+                Drift before = old.get(d.subject());
+                rows.add(before != null && Objects.equals(before.node(), d.node()) ? d.since(before.detectedAt()) : d);
+            }
+            keep.stream().map(old::get).filter(Objects::nonNull).forEach(rows::add);
+            replaceKind(Drift.SERVICE, rows);
             lastError = r.errors().isEmpty() ? null : String.join("; ", r.errors().values());
-            return out;
+            return list();
         });
     }
 
+    /** Stanje na početku provjere: git, njegov HEAD i verzija redova (za prihvaćanja i pregazivanja usput). */
+    private record Start(ClusterState state, String head, long version) {}
+
+    private boolean busyNow(String svc, String node) {
+        return busy.reason(svc).isPresent() || (node != null && nodeOps.busy(node).isPresent());
+    }
+
+    /** Svi redovi drifta, po vrsti i predmetu. */
     public List<Drift> list() {
         List<Drift> out = new ArrayList<>();
         try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement(
-                        "SELECT service, node, detected_at, diff FROM drift ORDER BY service, node");
+                PreparedStatement ps = c.prepareStatement("SELECT kind, subject, node, detected_at, diff, files,"
+                        + " accept_blocked FROM drift ORDER BY kind, subject");
                 ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
-                out.add(new Drift(rs.getString(1), rs.getString(2), Instant.parse(rs.getString(3)), rs.getString(4)));
+                out.add(row(rs));
             }
         } catch (SQLException e) {
             throw new IllegalStateException("Čitanje drifta nije uspjelo", e);
@@ -183,12 +220,34 @@ public class DriftService {
         return out;
     }
 
+    /** Red drifta {@code kind}/{@code subject}, ako postoji. */
+    public Optional<Drift> find(String kind, String subject) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT kind, subject, node, detected_at, diff, files,"
+                        + " accept_blocked FROM drift WHERE kind = ? AND subject = ?")) {
+            ps.setString(1, kind);
+            ps.setString(2, subject);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(row(rs)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje drifta nije uspjelo", e);
+        }
+    }
+
+    private static Drift row(ResultSet rs) throws SQLException {
+        String files = rs.getString(6);
+        return new Drift(rs.getString(1), rs.getString(2), rs.getString(3), Instant.parse(rs.getString(4)),
+                rs.getString(5), files == null ? null : files.isEmpty() ? List.of() : List.of(files.split("\n")),
+                rs.getString(7));
+    }
+
     /**
      * Datoteke s noda postaju commit u gitu; .env se ponovno šifrira. Prije commita vrijede ista pravila kao
      * za spremanje servisa (ValidationException, ništa se ne commita).
      */
     public void accept(String svc, String user) {
-        accept(svc, user, false);
+        accept(Drift.SERVICE, svc, Set.of(), false, user);
     }
 
     /**
@@ -196,6 +255,27 @@ public class DriftService {
      * {@code revertUnapplied}, jer stanje noda poništava taj commit (inače 422 {@code COMMIT_NOT_APPLIED}).
      */
     public void accept(String svc, String user, boolean revertUnapplied) {
+        accept(Drift.SERVICE, svc, Set.of(), revertUnapplied, user);
+    }
+
+    /**
+     * Prihvaća drift u git. Red s {@code acceptBlocked} daje 422 {@code DRIFT_NOT_ACCEPTABLE} s razlogom. Za servis:
+     * prazan {@code files} znači sve datoteke; inače se s noda uzimaju samo navedene, a ostale ostaju iz gita, i
+     * pravila spremanja (preCheck, compose, .env) vrijede za tu kombinaciju. Djelomično prihvaćen drift ostaje s
+     * preostalim datotekama. Zauzet servis daje 409 {@code SERVICE_BUSY}.
+     */
+    public void accept(String kind, String subject, Set<String> files, boolean revertUnapplied, String user) {
+        requireKind(kind);
+        Set<String> selected = files == null ? Set.of() : Set.copyOf(files);
+        Optional<String> blocked = find(kind, subject).map(Drift::acceptBlocked);
+        if (blocked.isPresent()) {
+            throw new ValidationException(List.of(new Violation(NOT_ACCEPTABLE, null,
+                    "Drift " + subject + " se ne može prihvatiti u git: " + blocked.get())));
+        }
+        if (!Drift.SERVICE.equals(kind)) {
+            throw unsupported(kind);
+        }
+        String svc = subject;
         Optional<String> unapplied = applyState.commitOnly(svc);
         if (unapplied.isPresent() && !revertUnapplied) {
             throw new ValidationException(List.of(new Violation("COMMIT_NOT_APPLIED", null, "Servis " + svc
@@ -203,12 +283,57 @@ public class DriftService {
                     + " koji je samo commitan i još nije primijenjen; prihvaćanje stanja noda bi ga poništilo."
                     + " Primijeni ga ili izričito potvrdi poništavanje.")));
         }
-        acceptNode(svc, user);
-        applyState.clearCommitOnly(svc);
+        // posao koji drži servis (nadogradnja, premještanje, vraćanje) mijenja node; njegovo stanje nije za git
+        busy.checkFree(svc);
+        boolean all = acceptNode(svc, selected, user);
+        if (all) {
+            // djelomično prihvaćanje ne poništava cijeli samo commitan commit
+            applyState.clearCommitOnly(svc);
+        }
     }
 
-    private void acceptNode(String svc, String user) {
-        RepoLock.run(() -> {
+    /** Pregazivanje drifta vrste {@code kind}; za servis {@link #overwrite(String, String)}. */
+    public String overwrite(String kind, String subject, String user) {
+        requireKind(kind);
+        if (!Drift.SERVICE.equals(kind)) {
+            throw unsupported(kind);
+        }
+        return overwrite(subject, user);
+    }
+
+    private static void requireKind(String kind) {
+        if (!Drift.KINDS.contains(kind)) {
+            throw new IllegalArgumentException("Nepoznata vrsta drifta: " + kind);
+        }
+    }
+
+    private static ValidationException unsupported(String kind) {
+        return new ValidationException(List.of(new Violation("DRIFT_KIND_UNSUPPORTED", null,
+                "Drift vrste " + kind + " se još ne prihvaća ni pregazuje odavde.")));
+    }
+
+    /** Datoteke servisa koje drift uspoređuje, redom. */
+    static final List<String> SERVICE_FILES = List.of("compose.yml", "app.yml", ".env");
+
+    /** Odabrane datoteke iz {@code known} (prazno: sve); nepoznata daje 422 {@code DRIFT_FILE_UNKNOWN}. */
+    private static List<String> take(List<String> known, Set<String> selected) {
+        for (String f : selected) {
+            if (!known.contains(f)) {
+                throw new ValidationException(List.of(new Violation("DRIFT_FILE_UNKNOWN", null,
+                        "Datoteka " + f + " nije dio drifta servisa (" + String.join(", ", known) + ")")));
+            }
+        }
+        return selected.isEmpty() ? known : known.stream().filter(selected::contains).toList();
+    }
+
+    private static String acceptMessage(String svc, NodeConfig node, List<String> taken, List<String> known) {
+        String msg = svc + ": prihvaćena ručna izmjena s " + node.name();
+        return taken.size() == known.size() ? msg : msg + " (" + String.join(", ", taken) + ")";
+    }
+
+    /** Vraća jesu li prihvaćene sve datoteke servisa. */
+    private boolean acceptNode(String svc, Set<String> selected, String user) {
+        return RepoLock.run(() -> {
             git.fetchAndFastForward();
             String oldHead = git.head();
             ClusterState state = ClusterState.load(git);
@@ -218,18 +343,21 @@ public class DriftService {
                 throw new IllegalStateException("Node ne postoji u nodes/: " + current.node());
             }
             if (ComposeCmd.isAdopted(current)) {
-                acceptAdopted(state, svc, current, node, oldHead, user);
-                return;
+                return acceptAdopted(svc, current, node, oldHead, selected, user);
             }
             String dir = node.basePath() + "/" + svc + "/";
+            List<String> taken = take(SERVICE_FILES, selected);
 
-            byte[] compose;
-            byte[] appYml;
-            byte[] env;
+            byte[] compose = state.compose(svc);
+            byte[] appYml = state.appYml(svc);
+            byte[] env = null;
             try (NodeExecutor ex = executors.forNode(current.node())) {
-                compose = require(ex, dir + "compose.yml");
-                appYml = require(ex, dir + "app.yml");
-                env = ex.read(dir + ".env").orElse(new byte[0]);
+                if (taken.contains("compose.yml")) compose = require(ex, dir + "compose.yml");
+                if (taken.contains("app.yml")) appYml = require(ex, dir + "app.yml");
+                if (taken.contains(".env")) env = ex.read(dir + ".env").orElse(new byte[0]);
+            }
+            if (compose == null || appYml == null) {
+                throw new IllegalStateException("Servis " + svc + " nema compose.yml ili app.yml u repou");
             }
             ServiceSpec spec;
             try {
@@ -241,21 +369,40 @@ public class DriftService {
             NodeConfig target = ChangeChecks.preCheck(svc, spec, state);
             ChangeChecks.validateCompose(compose, spec, state, target);
 
-            Map<String, byte[]> writes = new LinkedHashMap<>();
-            writes.put(RepoPaths.composeYml(svc), compose);
-            writes.put(RepoPaths.appYml(svc), appYml);
-            EnvFile nodeEnv;
-            try {
-                nodeEnv = EnvFile.parse(env);
-            } catch (EnvFile.InvalidEntryException e) {
-                throw ValidationException.envInvalid(e);
+            EnvFile nodeEnv = null;
+            if (env != null) {
+                try {
+                    nodeEnv = EnvFile.parse(env);
+                } catch (EnvFile.InvalidEntryException e) {
+                    throw ValidationException.envInvalid(e);
+                }
             }
-            writes.put(RepoPaths.envAge(svc), crypto.encrypt(nodeEnv.serialize(), Recipients.read(git)));
 
-            CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
-            delete(svc);
+            Map<String, byte[]> writes = new LinkedHashMap<>();
+            if (taken.contains("compose.yml")) writes.put(RepoPaths.composeYml(svc), compose);
+            if (taken.contains("app.yml")) writes.put(RepoPaths.appYml(svc), appYml);
+            if (nodeEnv != null) {
+                writes.put(RepoPaths.envAge(svc), crypto.encrypt(nodeEnv.serialize(), Recipients.read(git)));
+            }
+
+            CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, Set.of(),
+                    acceptMessage(svc, node, taken, SERVICE_FILES), user);
+            boolean all = taken.size() == SERVICE_FILES.size();
+            resolved(svc, taken, all);
             audit.record(user, AUDIT_ACCEPT, svc);
+            return all;
         });
+    }
+
+    /** Nakon prihvaćanja: red se briše ili (djelomično) ostaje bez prihvaćenih datoteka. */
+    private void resolved(String svc, List<String> taken, boolean all) {
+        Optional<Drift> left = all ? Optional.empty()
+                : find(Drift.SERVICE, svc).map(d -> d.without(Set.copyOf(taken)));
+        if (left.isPresent()) {
+            store(left.get());
+        } else {
+            delete(Drift.SERVICE, svc);
+        }
     }
 
     /**
@@ -319,7 +466,7 @@ public class DriftService {
                 throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + r.error());
             }
         }
-        delete(svc);
+        delete(Drift.SERVICE, svc);
         String caddyError = null;
         boolean caddyApplied = false;
         if (applyState.commitOnly(svc).isPresent()) {
@@ -356,16 +503,24 @@ public class DriftService {
     /**
      * Preuzeti servis: datoteke iz {@code sourceDir} na nodeu postaju {@code services/<svc>/source/}, a .env se
      * ponovno šifrira. Pravila iz spec 7 ne vrijede, pa nema validacije. Bez .env-a na nodeu briše se .env.age.
+     * {@code selected} kao kod upravljanog servisa (prazno: sve compose datoteke i .env). Vraća je li prihvaćeno sve.
      */
-    private void acceptAdopted(ClusterState state, String svc, ServiceSpec spec, NodeConfig node, String oldHead,
-            String user) {
+    private boolean acceptAdopted(String svc, ServiceSpec spec, NodeConfig node, String oldHead,
+            Set<String> selected, String user) {
         ServiceSpec.Adoption a = spec.adoption();
+        List<String> known = new ArrayList<>(a.composeFiles() == null ? List.of() : a.composeFiles());
+        known.add(".env");
+        List<String> taken = take(List.copyOf(known), selected);
         Map<String, byte[]> writes = new LinkedHashMap<>();
-        Set<String> deletes = new java.util.HashSet<>();
+        Set<String> deletes = new HashSet<>();
         List<String> recipients = Recipients.read(git);
-        Optional<byte[]> env;
+        Optional<byte[]> env = Optional.empty();
         try (NodeExecutor ex = executors.forNode(spec.node())) {
-            for (String f : a.composeFiles()) {
+            for (String f : taken) {
+                if (f.equals(".env")) {
+                    env = ex.read(a.sourceDir() + "/.env");
+                    continue;
+                }
                 byte[] content = require(ex, a.sourceDir() + "/" + f);
                 // doslovne tajne nikad u git kao tekst: takva datoteka ide šifrirana, a druga inačica nestaje
                 boolean secret = !ComposeSecrets.literalSecretKeys(content).isEmpty();
@@ -374,17 +529,19 @@ public class DriftService {
                 writes.put(keep, secret ? crypto.encrypt(content, recipients) : content);
                 if (git.read(drop).isPresent()) deletes.add(drop);
             }
-            env = ex.read(a.sourceDir() + "/.env");
         }
         if (env.isPresent()) {
             byte[] plain = EnvFile.parseLenient(env.get()).env().serialize();
             writes.put(RepoPaths.adoptedEnvAge(svc), crypto.encrypt(plain, recipients));
-        } else if (git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
+        } else if (taken.contains(".env") && git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
             deletes.add(RepoPaths.adoptedEnvAge(svc));
         }
-        CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
-        delete(svc);
+        CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, deletes, acceptMessage(svc, node, taken, known),
+                user);
+        boolean all = taken.size() == known.size();
+        resolved(svc, taken, all);
         audit.record(user, AUDIT_ACCEPT, svc);
+        return all;
     }
 
     /**
@@ -425,18 +582,19 @@ public class DriftService {
         return ex.read(path).orElseThrow(() -> new IllegalStateException("Na nodeu nedostaje " + path));
     }
 
-    private void replaceAll(List<Drift> drifts) {
+    private static final String INSERT = "INSERT OR REPLACE INTO drift(kind, subject, node, detected_at, diff, files,"
+            + " accept_blocked) VALUES (?,?,?,?,?,?,?)";
+
+    /** Zamjenjuje sve redove vrste {@code kind} (provjera); ostale vrste ostaju. */
+    private void replaceKind(String kind, List<Drift> drifts) {
         try (Connection c = ds.getConnection()) {
             c.setAutoCommit(false);
-            try (PreparedStatement del = c.prepareStatement("DELETE FROM drift");
-                    PreparedStatement ins = c.prepareStatement(
-                            "INSERT INTO drift(service, node, detected_at, diff) VALUES (?,?,?,?)")) {
+            try (PreparedStatement del = c.prepareStatement("DELETE FROM drift WHERE kind = ?");
+                    PreparedStatement ins = c.prepareStatement(INSERT)) {
+                del.setString(1, kind);
                 del.executeUpdate();
                 for (Drift d : drifts) {
-                    ins.setString(1, d.service());
-                    ins.setString(2, d.node());
-                    ins.setString(3, d.detectedAt().toString());
-                    ins.setString(4, d.diff());
+                    bind(ins, d);
                     ins.executeUpdate();
                 }
                 c.commit();
@@ -449,13 +607,47 @@ public class DriftService {
         }
     }
 
-    private void delete(String svc) {
+    /**
+     * Upisuje ili zamjenjuje jedan red (djelomično prihvaćanje, drift Caddyja i noda). Kao prihvaćanje i
+     * pregazivanje označava predmet promijenjenim, pa ga provjera koja je počela prije ne prepisuje.
+     */
+    void store(Drift d) {
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(INSERT)) {
+            bind(ps, d);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Zapis drifta nije uspio", e);
+        }
+        touch(d.kind(), d.subject());
+    }
+
+    private static void bind(PreparedStatement ps, Drift d) throws SQLException {
+        ps.setString(1, d.kind());
+        ps.setString(2, d.subject());
+        ps.setString(3, d.node());
+        ps.setString(4, d.detectedAt().toString());
+        ps.setString(5, d.diff());
+        ps.setString(6, String.join("\n", d.files()));
+        ps.setString(7, d.acceptBlocked());
+    }
+
+    private void delete(String kind, String subject) {
         try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement("DELETE FROM drift WHERE service = ?")) {
-            ps.setString(1, svc);
+                PreparedStatement ps = c.prepareStatement("DELETE FROM drift WHERE kind = ? AND subject = ?")) {
+            ps.setString(1, kind);
+            ps.setString(2, subject);
             ps.executeUpdate();
         } catch (SQLException e) {
             throw new IllegalStateException("Brisanje drifta nije uspjelo", e);
         }
+        touch(kind, subject);
+    }
+
+    private void touch(String kind, String subject) {
+        touched.put(key(kind, subject), rowVersion.incrementAndGet());
+    }
+
+    private static String key(String kind, String subject) {
+        return kind + "/" + subject;
     }
 }

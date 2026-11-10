@@ -93,12 +93,23 @@ describe('Pregled klastera', () => {
 
 	it('attentionItems: svi izvori, redoslijed drift, neuspjelo, backup, node', () => {
 		const items = attentionItems(
-			[{ service: 'd', node: 'n1', detectedAt: '', diff: '' }],
+			[
+				{ kind: 'service', subject: 'd', node: 'n1', detectedAt: '', diff: '', files: [], acceptBlocked: null },
+				{ kind: 'caddy', subject: 'edge', node: 'edge', detectedAt: '', diff: '', files: [], acceptBlocked: null },
+				{ kind: 'node', subject: 'n1', node: 'n1', detectedAt: '', diff: '', files: [], acceptBlocked: null }
+			],
 			[svc('f', { state: 'apply-failed' }), svc('w', { attention: ['a', 'b'] })],
 			{ n1: [{ kind: 'k', severity: 'error', message: 'm' }] }
 		);
+		expect(items.filter((i) => i.kind === 'drift').map((i) => `${i.driftKind}:${i.subject}`)).toEqual([
+			'service:d',
+			'caddy:edge',
+			'node:n1'
+		]);
 		expect(items.map((i) => `${i.kind}:${i.href}`)).toEqual([
-			'drift:/history?drift=d',
+			'drift:/history?drift=service/d',
+			'drift:/history?drift=caddy/edge',
+			'drift:/history?drift=node/n1',
 			'failed:/services/f',
 			'backup:/services/w',
 			'backup:/services/w',

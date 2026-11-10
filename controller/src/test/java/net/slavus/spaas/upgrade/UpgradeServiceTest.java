@@ -51,7 +51,6 @@ import net.slavus.spaas.testsupport.TestDb;
 import net.slavus.spaas.upgrade.RegistryClient.TagList;
 import net.slavus.spaas.upgrade.RegistryCredentials.Creds;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.InOrder;
@@ -556,10 +555,57 @@ class UpgradeServiceTest {
 
     // ---- drift i pad kontrolera ----
 
+    /**
+     * Provjera drifta usred nadogradnje: na nodeu je već novi compose, a commita još nema. Servis je zauzet, pa se
+     * drift ne prijavljuje; nakon commita ga nema ni po pravoj usporedbi.
+     */
     @Test
-    @Disabled("DriftService preskače zauzete servise tek od Taska 10 (busyServiceSkippedByDriftCheck); test se"
-            + " aktivira ondje")
-    void driftCheckDuringUpgradeReportsNothing() {}
+    void driftCheckDuringUpgradeReportsNothing() throws Exception {
+        node.seed("/services/app/app.yml", bytes(APP)).seed("/services/app/.env", new byte[0]);
+        node.when(c -> c.startsWith("sha256sum "), () -> {
+            StringBuilder out = new StringBuilder();
+            for (String p : node.commands().getLast().substring("sha256sum ".length()).split(" ")) {
+                node.read(p).ifPresent(b -> out.append(sha256(b)).append("  ").append(p).append('\n'));
+            }
+            return new ExecResult(0, out.toString(), "");
+        });
+        net.slavus.spaas.drift.DriftService drift = new net.slavus.spaas.drift.DriftService(repo.store, n -> node,
+                new Audit() {
+                    @Override
+                    public void record(String user, String action, String object) {}
+                }, ds, new net.slavus.spaas.secrets.JaggedAgeCrypto(), repo.age::identity, new ServiceDeployer(),
+                busy, nodeOps);
+        assertEquals(List.of(), drift.check(), "prije nadogradnje nema drifta");
+        AtomicReference<List<net.slavus.spaas.drift.Drift>> during = new AtomicReference<>();
+        AtomicReference<String> composeDuring = new AtomicReference<>();
+        onPull.set(() -> {
+            composeDuring.set(new String(node.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8));
+            // druga dretva, kao zakazana provjera
+            Thread t = new Thread(() -> during.set(drift.check()));
+            t.start();
+            try {
+                t.join(10_000);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        });
+
+        Job job = run(false);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(composeDuring.get().contains("app:1.1"), composeDuring.get());
+        assertEquals(List.of(), during.get());
+        assertEquals(List.of(), drift.list());
+        assertEquals(List.of(), drift.check(), "nakon commita git i node se slažu");
+    }
+
+    private static String sha256(byte[] b) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(b));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
 
     @Test
     void interruptedUpgradeBecomesAttention() {

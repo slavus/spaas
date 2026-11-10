@@ -113,7 +113,9 @@
 					<span>
 						{#if i.subject}<b>{i.subject}</b>{/if}
 						<span class="mu">
-							{#if i.kind === 'drift'}{t('pregled.drift', { node: i.node ?? '' })}
+							{#if i.kind === 'drift' && i.driftKind === 'caddy'}{t('pregled.driftCaddy')}
+							{:else if i.kind === 'drift' && i.driftKind === 'node'}{t('pregled.driftNode')}
+							{:else if i.kind === 'drift'}{t('pregled.drift', { node: i.node ?? '' })}
 							{:else if i.kind === 'failed'}{t('pregled.neuspjelo')}
 							{:else}{i.text}{/if}
 						</span>

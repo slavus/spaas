@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { backupLabel, sourceLabel } from '#lib/history.ts';
+	import { backupLabel, driftKey, driftTitle, overwriteQuestion, sourceLabel } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -34,25 +34,28 @@
 		}
 	}
 
-	const accept = (d: Drift) => act(() => api.acceptDrift(d.service));
+	const accept = (d: Drift) => act(() => api.acceptDrift(d.kind, d.subject));
 
 	function overwrite() {
 		const d = confirmOverwrite;
 		confirmOverwrite = null;
-		if (d) return act(() => api.overwriteDrift(d.service));
+		if (d) return act(() => api.overwriteDrift(d.kind, d.subject));
 	}
 </script>
 
 {#if commits.length === 0 && drifts.length === 0 && running.length === 0}
 	<p class="mu">{t('povijest.prazno')}</p>
 {/if}
-{#each drifts as d (d.service)}
+{#each drifts as d (driftKey(d))}
 	<div class="cmt drift">
 		<i></i>
-		<p>{t('povijest.drift', { servis: d.service, node: d.node })}</p>
+		<p>{driftTitle(d)}</p>
 		<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
+		{#if d.acceptBlocked}<small class="blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</small>{/if}
 		<div class="btns acts">
-			<Btn variant="dark" disabled={busy} onclick={() => accept(d)}>{t('povijest.prihvati')}</Btn>
+			<Btn variant="dark" disabled={busy || !!d.acceptBlocked} onclick={() => accept(d)}
+				>{t('povijest.prihvati')}</Btn
+			>
 			<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
 		</div>
 	</div>
@@ -80,7 +83,7 @@
 <Confirm
 	open={confirmOverwrite !== null}
 	message={confirmOverwrite
-		? t('povijest.pregaziPotvrda', { servis: confirmOverwrite.service, node: confirmOverwrite.node })
+		? overwriteQuestion(confirmOverwrite)
 		: ''}
 	confirmLabel={t('povijest.pregaziDa')}
 	onconfirm={overwrite}
@@ -90,6 +93,10 @@
 <style>
 	.acts {
 		margin-top: 8px;
+	}
+
+	.blk {
+		display: block;
 	}
 
 	.src {
