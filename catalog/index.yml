@@ -11,19 +11,19 @@ entries:
     status: draft
     path: templates/nextcloud
     sha256:
-      template.yml: 3c23300fa66f847d66d5f11c20d15eca1b60f1e78a14ac4714a6623d51e97479
+      template.yml: 091e79af208f023258cf60fae54b18fedd975329614e01f059fa910555503cd9
       compose.yml: cd9ce3c190b3ec178eca3c46db2900c448f7542d015093301f73041f24e94392
   - id: gitea
     version: 28.3.0
     status: draft
     path: templates/gitea
     sha256:
-      template.yml: f73cf66319eb12654492e62aa87988a3cfa8bd32740e94717aa2af3b36c0601e
+      template.yml: c6a0765f6d0bd2363a3bfca89638aac018760f5add716e06953cbbaba75061e8
       compose.yml: 2e02b17bebcf492debc14f8c985bd7fc2c49fed12a0303c704e77febf2dc6549
   - id: opencloud
     version: 7.2.4
     status: draft
     path: templates/opencloud
     sha256:
-      template.yml: 3c987f9829b0ef7ef0e1b0694270552c9b4a53e0b8cab23cd1c98cad2ea11e1b
+      template.yml: fd87ad12e0d990134f06c751069607d646fb1a367db0fd7721f77e33744eb195
       compose.yml: fa5ea5bc4406015a649478f06351812975b01e3e479cea3057b1aa4fff613cc3

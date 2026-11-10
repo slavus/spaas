@@ -9,6 +9,7 @@ env:
   LDAP_INIT_ROOT_USER_DN: uid=admin,${baseDn}
   LDAP_INIT_ROOT_USER_PW: ${secret:LDAP_ADMIN_PASSWORD}
   LDAP_INIT_ALLOW_ANONYMOUS_ROOT_DSE: "false"
+credentials: [LDAP_INIT_ROOT_USER_PW]
 minMemoryMb: 128
 notes: >-
   LDAP (port 389) sluša samo na internoj mreži ovog servisa i nije objavljen. Administrator je uid=admin pod baznim DN-om

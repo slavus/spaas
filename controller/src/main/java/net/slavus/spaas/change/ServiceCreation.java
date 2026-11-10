@@ -50,8 +50,9 @@ import org.jboss.logging.Logger;
  * pa ostali, health check, Caddy reload); nakon primjene slijede provjera HTTPS-a s edgea, naredbe predloška
  * ({@code postInstall}) i prvi backup kao posao.
  *
- * <p>Tajne predloška generira kontroler pri stvaranju; pregled ih ne vraća. Lozinke administratora (tajne s
- * {@code ADMIN} u imenu) vraćaju se samo jednom, u odgovoru na stvaranje; poslije su samo u {@code .env.age}.
+ * <p>Tajne predloška generira kontroler pri stvaranju; pregled ih ne vraća. Lozinke koje predložak navodi u
+ * {@code credentials} vraćaju se u odgovoru na stvaranje i još jednom kroz {@link InitialCredentials}; poslije su samo
+ * u {@code .env.age}.
  */
 @ApplicationScoped
 public class ServiceCreation {
@@ -343,7 +344,7 @@ public class ServiceCreation {
 
     private static Template withoutExpose(Template t) {
         return new Template(t.id(), t.name(), t.description(), null, t.backup(), t.secrets(), t.env(), t.minMemoryMb(),
-                t.firstRunWarning(), t.notes(), t.postInstall(), t.compose());
+                t.firstRunWarning(), t.notes(), t.postInstall(), t.credentials(), t.compose());
     }
 
     private static byte[] noEdge(byte[] compose) {
@@ -465,7 +466,7 @@ public class ServiceCreation {
         return new Step("postInstall", r.ok(), r.ok() ? steps.size() + " naredbi" : r.error());
     }
 
-    /** Generirane lozinke administratora: env ključevi čija je vrijednost tajna s {@code ADMIN} u imenu. */
+    /** Generirane lozinke koje predložak navodi u {@code credentials} (env ključevi), s vrijednostima iz novog .env. */
     private static List<EnvEntry> credentials(Template t, EnvFile env) {
         if (t == null) {
             return List.of();
@@ -473,11 +474,11 @@ public class ServiceCreation {
         Map<String, String> values = new HashMap<>();
         env.entries().forEach(e -> values.put(e.key(), e.value()));
         List<EnvEntry> out = new ArrayList<>();
-        Template.secretEnvKeys(t.env()).forEach((secret, key) -> {
-            if (secret.contains("ADMIN") && values.get(key) != null) {
+        for (String key : t.credentials()) {
+            if (values.get(key) != null) {
                 out.add(new EnvEntry(key, values.get(key), true));
             }
-        });
+        }
         return out;
     }
 }

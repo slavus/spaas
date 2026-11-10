@@ -264,6 +264,7 @@
 		"izloziOpis": "HTTPS ruta preko Caddyja",
 		"izloziNema": "Predložak nema izloženi kontejner: servis je dostupan samo unutar svoje mreže.",
 		"izloziUvoz": "U composeu nema kontejnera s portom, pa servis nema rutu.",
+		"izloziObavezno": "Predložak koristi domenu (npr. za adrese u konfiguraciji), pa se servis uvijek izlaže.",
 		"domenaObavezna": "Izloženi servis treba poddomenu ili domenu.",
 		"sazetakPredlozak": "Servis {ime} dobiva jedan compose.yml s {n} kontejnera iz predloška {predlozak}. Baza je unutar servisa i nije dostupna drugim servisima ni izvana.",
 		"sazetakVlastiti": "Servis {ime} dobiva tvoj compose.yml prilagođen pravilima (volumeni u _data, mreže, limiti, labele backupa).",

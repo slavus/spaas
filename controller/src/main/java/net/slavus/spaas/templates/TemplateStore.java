@@ -54,7 +54,8 @@ public class TemplateStore {
             String error,
             String catalog,
             String version,
-            String status) {}
+            String status,
+            boolean requiresDomain) {}
 
     private final GitStore git;
 
@@ -84,10 +85,10 @@ public class TemplateStore {
                 inRepo = repoFiles(id).isPresent();
                 Template t = get(id);
                 out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null,
-                        containers(t), builtin, inRepo, null, catalog, version, status));
+                        containers(t), builtin, inRepo, null, catalog, version, status, t.requiresDomain()));
             } catch (IllegalStateException e) {
                 out.add(new Info(id, id, null, 0, false, List.of(), builtin, true, e.getMessage(), catalog, version,
-                        status));
+                        status, false));
             }
         }
         return out;

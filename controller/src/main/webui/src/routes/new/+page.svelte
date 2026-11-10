@@ -85,7 +85,9 @@
 				: null
 			: (detail?.expose ?? null)
 	);
-	const exposed = $derived(expose && exposable !== null);
+	/** predložak koristi ${domain}: bez domene se ne može stvoriti, pa „Izloži“ ostaje uključen */
+	const domainRequired = $derived(source !== CUSTOM && chosen?.requiresDomain === true && exposable !== null);
+	const exposed = $derived((expose || domainRequired) && exposable !== null);
 	const domain = $derived(exposed ? wizardDomain(subdomain || name, base) : null);
 	const problem = $derived(nameProblem(name, existing));
 	const sourceReady = $derived(source === CUSTOM ? imported !== null : source !== null && detail !== null);
@@ -371,11 +373,18 @@
 				<label for="ex">{t('novi.izlozi')}<small>{t('novi.izloziOpis')}</small></label>
 				<div>
 					<label class="check">
-						<input id="ex" type="checkbox" bind:checked={expose} disabled={exposable === null} />
+						<input
+							id="ex"
+							type="checkbox"
+							bind:checked={expose}
+							disabled={exposable === null || domainRequired}
+						/>
 						{#if exposable}<code>{exposable.container}:{exposable.port}</code>{/if}
 					</label>
 					{#if exposable === null}
 						<p class="mu hint">{source === CUSTOM ? t('novi.izloziUvoz') : t('novi.izloziNema')}</p>
+					{:else if domainRequired}
+						<p class="mu hint">{t('novi.izloziObavezno')}</p>
 					{/if}
 				</div>
 			</div>

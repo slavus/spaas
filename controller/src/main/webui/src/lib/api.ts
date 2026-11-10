@@ -701,6 +701,8 @@ export interface TemplateInfo {
 	version: string | null;
 	/** stable | draft (vendorano iz kataloga) */
 	status: string | null;
+	/** predložak koristi ${domain}: ne može se stvoriti bez „Izloži“ */
+	requiresDomain: boolean;
 }
 
 /** GET /api/templates/{id}: predložak s referencama na tajne (nikad generirane vrijednosti). */

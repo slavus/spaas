@@ -13,6 +13,7 @@ env:
   PROXY_HTTP_ADDR: 0.0.0.0:9200
   # opencloud init stvara admina s ovom lozinkom pri prvom startu, pa nema javnog instalatera
   IDM_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+credentials: [IDM_ADMIN_PASSWORD]
 minMemoryMb: 1024
 notes: >-
   Nacrt: konfiguracija nije isprobana na pravom nodeu. Prijava je admin s lozinkom iz IDM_ADMIN_PASSWORD (.env).

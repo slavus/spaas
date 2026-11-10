@@ -1,6 +1,7 @@
 package net.slavus.spaas.templates;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,6 +30,9 @@ import net.slavus.spaas.secrets.EnvFile;
  * znaka (npr. Garage {@code rpc_secret}), ostale su 32 znaka {@code [A-Za-z0-9]}. U {@code env} i {@code compose}
  * smiju biti oznake {@code ${name}} i {@code ${domain}}; tajna se u {@code env} navodi samo kao {@code ${secret:KEY}}
  * i nikad nije u compose datoteci, jer ona ide u git u čistom tekstu.
+ *
+ * <p>{@code credentials} su env ključevi s generiranom tajnom koje čarobnjak jednom prikaže (npr. lozinka
+ * administratora); ostale tajne se nikad ne prikazuju.
  */
 public record Template(
         String id,
@@ -42,6 +46,7 @@ public record Template(
         boolean firstRunWarning,
         String notes,
         List<PostInstall> postInstall,
+        List<String> credentials,
         String compose) {
 
     /** Izloženi kontejner; bez njega (npr. samostalna baza) servis nema domenu ni mrežu edge. */
@@ -68,7 +73,8 @@ public record Template(
             Integer minMemoryMb,
             Boolean firstRunWarning,
             String notes,
-            List<PostInstall> postInstall) {}
+            List<PostInstall> postInstall,
+            List<String> credentials) {}
 
     private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -81,6 +87,7 @@ public record Template(
     private static final Pattern CONTROL = Pattern.compile("\\p{Cntrl}");
     private static final Set<String> SHELLS = Set.of("sh", "bash", "ash", "dash", "zsh", "ksh", "fish");
     private static final Set<String> MODES = Set.of("online", "app-stop", "full-stop");
+    private static final String DOMAIN = "${domain}";
 
     /** Imena tajni bez sufiksa {@code :hex}. */
     @JsonIgnore
@@ -101,6 +108,19 @@ public record Template(
             }
         });
         return out;
+    }
+
+    /**
+     * Predložak koristi {@code ${domain}} (env, compose ili naredbe nakon instalacije), pa se ne može stvoriti bez
+     * domene: čarobnjak ne dopušta isključiti „Izloži“.
+     */
+    @JsonProperty("requiresDomain")
+    public boolean requiresDomain() {
+        if (compose.contains(DOMAIN) || env.values().stream().anyMatch(v -> v != null && v.contains(DOMAIN))) {
+            return true;
+        }
+        return postInstall.stream().filter(p -> p != null && p.command() != null)
+                .anyMatch(p -> p.command().stream().anyMatch(a -> a != null && a.contains(DOMAIN)));
     }
 
     public boolean isHex(String secretKey) {
@@ -141,7 +161,9 @@ public record Template(
         }
         Template t = new Template(id, d.name(), d.description(), d.expose(), backup, secrets,
                 Collections.unmodifiableMap(env), minMemory, Boolean.TRUE.equals(d.firstRunWarning()), d.notes(),
-                Collections.unmodifiableList(post), compose);
+                Collections.unmodifiableList(post),
+                d.credentials() == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(d.credentials())),
+                compose);
         t.validate();
         return t;
     }
@@ -247,6 +269,12 @@ public record Template(
                                 + " (KLJUČ: ${secret:" + m.group(1) + "}): naredba je čita iz okoline kontejnera");
                     }
                 }
+            }
+        }
+        for (String c : credentials) {
+            String v = c == null ? null : env.get(c);
+            if (v == null || !SECRET_REF.matcher(v).find()) {
+                problems.add("credentials: " + c + " mora biti env ključ s generiranom tajnom (${secret:KEY})");
             }
         }
         for (String s : declared) {

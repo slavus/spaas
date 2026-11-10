@@ -21,4 +21,5 @@ env:
   NEXTCLOUD_TRUSTED_DOMAINS: ${domain}
   OVERWRITEHOST: ${domain}
   OVERWRITEPROTOCOL: https
+credentials: [NEXTCLOUD_ADMIN_PASSWORD]
 minMemoryMb: 2048

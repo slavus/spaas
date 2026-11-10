@@ -274,6 +274,39 @@ class TemplateStoreTest {
         rejects("name: T\ndescription: d\nsecrets: [S]\n", COMPOSE + "    environment: {A: '${secret:S}'}\n", "compose.yml");
     }
 
+    /** Lozinke koje čarobnjak prikaže jednom navodi predložak izričito, kao env ključeve s generiranom tajnom. */
+    @Test
+    void credentialsAreExplicitSecretEnvKeys() {
+        Template t = Template.parse("t1", utf8("""
+                name: T
+                description: d
+                secrets: [ROOT_PW, ADMIN_TOKEN]
+                env: {APP_ROOT_PW: '${secret:ROOT_PW}', APP_ADMIN_TOKEN: '${secret:ADMIN_TOKEN}'}
+                credentials: [APP_ROOT_PW]
+                """), utf8(COMPOSE));
+        assertEquals(List.of("APP_ROOT_PW"), t.credentials());
+        assertEquals(List.of(), Template.parse("t2", utf8("name: T\ndescription: d\n"), utf8(COMPOSE)).credentials());
+        rejects("name: T\ndescription: d\ncredentials: [NEMA]\n", COMPOSE, "NEMA");
+        rejects("name: T\ndescription: d\nenv: {URL: x}\ncredentials: [URL]\n", COMPOSE, "URL");
+
+        assertEquals(List.of("GARAGE_ADMIN_TOKEN"), store.get("garage").credentials());
+        assertEquals(List.of("LDAP_INIT_ROOT_USER_PW"), store.get("openldap").credentials());
+    }
+
+    /** {@code ${domain}} u env, composeu ili naredbama: predložak se ne može stvoriti bez domene (bez „Izloži“). */
+    @Test
+    void requiresDomainIsDerivedFromDomainPlaceholder() {
+        assertFalse(Template.parse("t1", utf8("name: T\ndescription: d\n"), utf8(COMPOSE)).requiresDomain());
+        assertTrue(Template.parse("t2", utf8("name: T\ndescription: d\nenv: {URL: 'https://${domain}/'}\n"),
+                utf8(COMPOSE)).requiresDomain());
+        assertTrue(Template.parse("t3", utf8("name: T\ndescription: d\n"),
+                utf8(COMPOSE + "    environment: {HOST: '${domain}'}\n")).requiresDomain());
+        assertTrue(store.get("garage").requiresDomain());
+        assertFalse(store.get("openldap").requiresDomain());
+        assertTrue(store.list().stream().filter(i -> i.id().equals("garage")).findFirst().orElseThrow()
+                .requiresDomain());
+    }
+
     @Test
     void validMinimalTemplateParses() {
         Template t = Template.parse("t1", utf8("name: T\ndescription: d\n"), utf8(COMPOSE));

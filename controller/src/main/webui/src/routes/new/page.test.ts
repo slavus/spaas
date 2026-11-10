@@ -27,7 +27,8 @@ const TEMPLATES = [
 		error: null,
 		catalog: 'main',
 		version: '1',
-		status: 'draft'
+		status: 'draft',
+		requiresDomain: true
 	},
 	{
 		id: 'openldap',
@@ -41,7 +42,8 @@ const TEMPLATES = [
 		error: null,
 		catalog: null,
 		version: null,
-		status: null
+		status: null,
+		requiresDomain: false
 	}
 ];
 
@@ -235,6 +237,9 @@ describe('novi servis', () => {
 		// ime i poddomena predloženi iz predloška, izlaganje uključeno
 		expect((screen.getByLabelText(new RegExp(t('novi.ime'))) as HTMLInputElement).value).toBe('gitea');
 		expect(screen.getByLabelText(new RegExp(t('novi.izlozi')))).toBeChecked();
+		// predložak koristi ${domain}: bez domene se ne može stvoriti, pa se „Izloži“ ne može isključiti
+		expect(screen.getByLabelText(new RegExp(t('novi.izlozi')))).toBeDisabled();
+		expect(screen.getByText(t('novi.izloziObavezno'))).toBeInTheDocument();
 		await typeName('git');
 		await fireEvent.input(screen.getByLabelText(new RegExp(t('novi.poddomena'))), { target: { value: 'git' } });
 		await fireEvent.click(next());

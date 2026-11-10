@@ -10,6 +10,7 @@ env:
   GARAGE_RPC_SECRET: ${secret:GARAGE_RPC_SECRET}
   GARAGE_ADMIN_TOKEN: ${secret:GARAGE_ADMIN_TOKEN}
   GARAGE_METRICS_TOKEN: ${secret:GARAGE_METRICS_TOKEN}
+credentials: [GARAGE_ADMIN_TOKEN]
 minMemoryMb: 256
 notes: >-
   Nakon prvog starta Garage nema raspored (layout) i ne prima podatke. Izvedi na nodeu u direktoriju servisa:

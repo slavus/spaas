@@ -45,6 +45,7 @@ class ServiceCreationTest {
               POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
               DEMO_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
               DEMO_URL: https://${domain}/
+            credentials: [DEMO_ADMIN_PASSWORD]
             minMemoryMb: 1024
             firstRunWarning: true
             notes: Administrator je admin.
@@ -386,6 +387,18 @@ class ServiceCreationTest {
                 assertFalse(job.snapshot().toString().contains(e.value()), e.key());
             }
         }
+    }
+
+    /** Prikazuju se samo lozinke koje predložak navodi u {@code credentials}, ne svaka tajna s ADMIN u imenu. */
+    @Test
+    void onlyDeclaredCredentialsAreShown() throws Exception {
+        remoteCommit(Map.of("templates/nocred/template.yml", TEMPLATE.replace("credentials: [DEMO_ADMIN_PASSWORD]\n", ""),
+                "templates/nocred/compose.yml", TEMPLATE_COMPOSE));
+        store.fetchAndFastForward();
+        ServiceCreation.Request r = new ServiceCreation.Request("nocred", null, null, "nocred", "n2",
+                "nocred.test.local", new ServiceSpec.Expose("app", 3000), false, "m", false, store.head());
+
+        assertTrue(creation().create(r, "ana").credentials().isEmpty());
     }
 
     /** Nacrt iz kataloga: stvaranje traži izričito „koristi nacrt“, inače se ništa ne commita. */
