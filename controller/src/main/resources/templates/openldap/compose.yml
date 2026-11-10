@@ -9,8 +9,10 @@ services:
     networks: [internal]
     labels:
       spaas.backup: files
+    # anonimni Root DSE je isključen (prazan odgovor s kodom 0), pa zdravlje dokazuje prijava administratora;
+    # lozinka dolazi iz okoline kontejnera (env_file) kroz printf (ugrađena naredba ljuske), nikad u argumentima
     healthcheck:
-      test: ["CMD", "ldapsearch", "-x", "-H", "ldap://localhost:389", "-s", "base", "-b", "", "namingContexts"]
+      test: ["CMD-SHELL", "printf %s \"$$LDAP_INIT_ROOT_USER_PW\" | ldapwhoami -x -H ldap://localhost:389 -D \"$$LDAP_INIT_ROOT_USER_DN\" -y /dev/stdin"]
       interval: 10s
       timeout: 5s
       retries: 12

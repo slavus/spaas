@@ -15,6 +15,12 @@ services:
     networks: [internal, edge]
     labels:
       spaas.backup: files
+    # image nema ljusku; /garage status se spaja preko RPC-a s tajnom iz okoline kontejnera (GARAGE_RPC_SECRET)
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 256M}
