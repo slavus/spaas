@@ -71,8 +71,11 @@ public class ContainerStatusCache {
     public void refresh() {
         ClusterState state = ClusterState.load(git);
         Map<String, List<ServiceSpec>> byNode = new TreeMap<>();
-        state.services().values().forEach(s -> byNode.computeIfAbsent(s.node(), k -> new java.util.ArrayList<>()).add(s));
+        state.services().values().stream()
+                .filter(s -> s.node() != null)
+                .forEach(s -> byNode.computeIfAbsent(s.node(), k -> new java.util.ArrayList<>()).add(s));
         byService.keySet().retainAll(state.services().keySet());
+        state.services().values().stream().filter(s -> s.node() == null).forEach(s -> byService.remove(s.name()));
         byNode.forEach((node, specs) -> {
             if (nodeOps.busy(node).isPresent()) {
                 return;
@@ -90,8 +93,9 @@ public class ContainerStatusCache {
         });
     }
 
+    /** Isto ime projekta kao {@link ComposeCmd}: izvorni projekt samo dok je servis neusklađen, inače ime servisa. */
     private static String project(ServiceSpec s) {
-        return s.adoption() != null && s.adoption().project() != null ? s.adoption().project() : s.name();
+        return ComposeCmd.isAdopted(s) ? s.adoption().project() : s.name();
     }
 
     /** projekt → {radi, ukupno} */

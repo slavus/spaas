@@ -107,6 +107,29 @@ class ContainerStatusCacheTest {
     }
 
     @Test
+    void convertedServiceIsLookedUpByItsOwnName() {
+        // nakon pretvorbe servis radi kao compose projekt svojeg imena; adoption.project ostaje samo kao trag
+        put(new ServiceSpec("conv", "edge", null, null, null, null, null, null, new ServiceSpec.Adoption(
+                ServiceSpec.Adoption.State.MANAGED, "/opt/conv", "conv_src", List.of("c.yml"), List.of())));
+        edge = new RecordingExecutor().when("docker ps -a", new ExecResult(0, PS
+                + "{\"State\":\"running\",\"Labels\":\"com.docker.compose.project=conv\"}\n", ""));
+
+        cache.refresh();
+
+        assertEquals(new ContainerStatusCache.Running(1, 1), cache.running("conv"));
+    }
+
+    @Test
+    void serviceWithoutNodeIsSkipped() {
+        put(new ServiceSpec("bez-noda", null, null, null, null, null, null, null));
+
+        cache.refresh();
+
+        assertNull(cache.running("bez-noda"));
+        assertEquals(new ContainerStatusCache.Running(1, 2), cache.running("web"));
+    }
+
+    @Test
     void refreshNeverClaimsNode() {
         cache.refresh();
         assertTrue(ops.busy("edge").isEmpty());
