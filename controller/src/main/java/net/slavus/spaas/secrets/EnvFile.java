@@ -27,7 +27,7 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
     private static final Pattern DIRECTIVE = Pattern.compile("^# spaas:(secret|plain) ([A-Za-z_][A-Za-z0-9_]*)$");
     /** {@code KLJUČ=vrijednost} bilo gdje u komentaru; vrijednost do razmaka ili u navodnicima */
     private static final Pattern COMMENT_ASSIGNMENT =
-            Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)(\\s*=\\s*)('[^']*'?|\"[^\"]*\"?|\\S+)");
+            Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)([ \\t]*=[ \\t]*)('[^'\\r\\n]*'?|\"[^\"\\r\\n]*\"?|\\S+)");
     /** zamjena za vrijednost tajne u komentaru koji ide u preglednik */
     public static final String MASK = "••••";
 

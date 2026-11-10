@@ -179,6 +179,26 @@ class EnvFileTest {
         assertEquals("#DB_PASSWORD=nova", EnvFile.unmaskComment("#DB_PASSWORD=nova", old));
     }
 
+    /** Nezatvoren navodnik u zakomentiranoj tajni ne smije progutati sljedeće retke komentara. */
+    @Test
+    void unclosedQuoteInCommentedSecretStaysOnItsLine() {
+        EnvFile old = EnvFile.parse("""
+                #DB_PASSWORD='tajna1
+                #TZ=Europe/Zagreb
+                #API_TOKEN="tok
+                # obična bilješka
+                DB_PASSWORD=tajna2
+                """.getBytes(StandardCharsets.UTF_8));
+        String masked = EnvFile.maskComment(old.entries().get(0).comment(), old);
+
+        assertEquals("""
+                #DB_PASSWORD=••••
+                #TZ=Europe/Zagreb
+                #API_TOKEN=••••
+                # obična bilješka""", masked);
+        assertEquals(old.entries().get(0).comment(), EnvFile.unmaskComment(masked, old));
+    }
+
     @Test
     void lenientAcceptsExportAndDoubleQuotes() {
         String src = "export A=1\nB=\"dvostruki # x\"\nexport C='jednostruki'\n";
