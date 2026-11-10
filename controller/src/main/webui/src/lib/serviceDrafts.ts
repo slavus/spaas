@@ -46,7 +46,7 @@ export function envForSave(rows: EnvRow[]): EnvEntry[] {
 		.filter((r) => r.key.trim() !== '')
 		.map((r) => ({
 			key: r.key.trim(),
-			value: r.hidden && r.value === '' ? null : r.value,
+			value: r.hidden && r.value === '' && !r.cleared ? null : r.value,
 			secret: r.secret,
 			comment: r.comment
 		}));

@@ -13,6 +13,8 @@ export interface EnvRow {
 	comment: string | null;
 	/** kvačica „tajna“ ručno postavljena; dok nije, nov redak prati zadanu oznaku iz imena */
 	touched?: boolean;
+	/** „isprazni“: skrivena tajna se sprema kao prazna (inače prazno znači „zadrži staru“) */
+	cleared?: boolean;
 }
 
 /** oznaka skrivene tajne u tekstnom načinu i u komentarima s kontrolera */
@@ -93,7 +95,7 @@ export function rowsToText(rows: EnvRow[], footer: string | null): string {
 	for (const r of rows) {
 		if (r.comment !== null) lines.push(...r.comment.split('\n'));
 		if (r.secret !== isSecretKey(r.key)) lines.push(`# spaas:${r.secret ? 'secret' : 'plain'} ${r.key}`);
-		lines.push(`${r.key}=${r.hidden && r.value === '' ? MASK : quote(r.value)}`);
+		lines.push(`${r.key}=${r.hidden && r.value === '' && !r.cleared ? MASK : quote(r.value)}`);
 	}
 	if (footer !== null) lines.push(...footer.split('\n'));
 	return lines.length ? lines.join('\n') + '\n' : '';
@@ -225,13 +227,16 @@ export function textToRows(text: string, base: EnvRow[]): TextResult {
 			invalid.push({ line: e.line, kind: 'mask', key: e.key });
 			continue;
 		}
+		// prazno kod skrivene tajne zadržava staru vrijednost, osim ako je redak već izričito ispražnjen
+		const cleared = hidden && e.value === '' && before?.cleared === true;
 		rows.push({
 			key: e.key,
 			value: hidden && e.value === MASK ? '' : e.value,
 			secret: e.secret ?? isSecretKey(e.key),
 			existing: before?.existing ?? false,
 			hidden,
-			comment: e.comment
+			comment: e.comment,
+			...(cleared ? { cleared } : {})
 		});
 	}
 	invalid.sort((a, b) => a.line - b.line);

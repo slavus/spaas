@@ -105,6 +105,27 @@ describe('kartica .env', () => {
 		);
 	});
 
+	it('isprazni: skrivena tajna se izričito sprema kao prazna; prazno u tekstu zadržava staru', async () => {
+		const calls = stub();
+		await openEnv();
+		await fireEvent.click(await screen.findByRole('button', { name: t('servis.envTekst') }));
+		// opis tekstnog načina kaže da prazno KLJUČ= zadržava staru vrijednost i upućuje na „isprazni“
+		expect(screen.getByText(t('servis.envTekstOpis'))).toBeInTheDocument();
+		expect(t('servis.envTekstOpis')).toContain(t('servis.envIsprazni'));
+		const text = screen.getByRole('textbox', { name: '.env' }) as HTMLTextAreaElement;
+		await fireEvent.input(text, { target: { value: '# baza\nDB_HOST=db\nDB_PASSWORD=\n# kraj\n' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servis.envTablica') }));
+
+		const row = screen.getByText('DB_PASSWORD').closest('tr')!;
+		await fireEvent.click(within(row).getByRole('button', { name: t('servis.envIsprazni') }));
+		expect(within(row).getByText(t('servis.envIspraznjena'))).toBeInTheDocument();
+
+		await fireEvent.click(screen.getByRole('button', { name: t('servis.spremi') }));
+		await waitFor(() => expect(saves(calls)).toHaveLength(1));
+		const body = saves(calls)[0].body as { env: { key: string; value: string | null }[] };
+		expect(body.env[1]).toEqual({ key: 'DB_PASSWORD', value: '', secret: true, comment: null });
+	});
+
 	it('uvoz zalijepljenog .env pokazuje pregled prije primjene', async () => {
 		stub();
 		await openEnv();

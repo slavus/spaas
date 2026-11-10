@@ -90,7 +90,7 @@
 	function changedLabel(r: EnvRow): string {
 		const before = loaded.find((e) => e.key === r.key);
 		if (!r.existing || !before) return t('servis.envNovo');
-		const valueChanged = r.hidden ? r.value !== '' : r.value !== (before.value ?? '');
+		const valueChanged = r.hidden ? r.value !== '' || r.cleared === true : r.value !== (before.value ?? '');
 		if (valueChanged || r.secret !== before.secret || r.comment !== (before.comment ?? null))
 			return t('servis.envNespremljeno');
 		const h = history[r.key];
@@ -262,6 +262,9 @@
 									{#if row.hidden && !row.secret && row.value === ''}
 										<p class="hint">{t('servis.envTajnaTrebaVrijednost')}</p>
 									{/if}
+									{#if row.cleared && row.value === ''}
+										<p class="hint">{t('servis.envIspraznjena')}</p>
+									{/if}
 								</td>
 								<td class="flag">
 									<label class="check">
@@ -277,6 +280,20 @@
 								<td class="acts">
 									{#if row.secret}
 										<button type="button" class="u act" onclick={() => generate(row)}>{t('servis.envGeneriraj')}</button>
+									{/if}
+									{#if row.hidden && row.cleared}
+										<button type="button" class="u act" onclick={() => (row.cleared = false)}
+											>{t('servis.envVratiStaru')}</button
+										>
+									{:else if row.hidden}
+										<button
+											type="button"
+											class="u act"
+											onclick={() => {
+												row.value = '';
+												row.cleared = true;
+											}}>{t('servis.envIsprazni')}</button
+										>
 									{/if}
 									<button type="button" class="u act" onclick={() => rows.splice(i, 1)}>{t('servis.envUkloni')}</button>
 								</td>

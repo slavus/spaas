@@ -51,6 +51,7 @@ describe('serviceDrafts', () => {
 		const base = { existing: true, hidden: false, comment: null };
 		const rows: EnvRow[] = [
 			{ ...base, key: 'DB_PASSWORD', value: '', secret: true, hidden: true },
+			{ ...base, key: 'OLD_TOKEN', value: '', secret: true, hidden: true, cleared: true },
 			{ ...base, key: 'API_TOKEN', value: 'nova', secret: true, hidden: true },
 			{ ...base, key: 'HOST', value: '', secret: false, comment: '# domaćin' },
 			{ ...base, key: 'KEYCLOAK_HOSTNAME', value: 'auth', secret: false, existing: false },
@@ -60,6 +61,8 @@ describe('serviceDrafts', () => {
 		];
 		expect(envForSave(rows)).toEqual([
 			{ key: 'DB_PASSWORD', value: null, secret: true, comment: null },
+			// „isprazni“: izričito prazna vrijednost, ne zadržavanje stare
+			{ key: 'OLD_TOKEN', value: '', secret: true, comment: null },
 			{ key: 'API_TOKEN', value: 'nova', secret: true, comment: null },
 			{ key: 'HOST', value: '', secret: false, comment: '# domaćin' },
 			{ key: 'KEYCLOAK_HOSTNAME', value: 'auth', secret: false, comment: null },
