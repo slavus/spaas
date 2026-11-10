@@ -392,6 +392,11 @@ public final class BackupScript {
                 esac
                 CURRENT_STEP="završetak"
                 write_last ok "" "${SIZE_BYTES:-0}"
+                if [ -n "$LEAVE_STOPPED" ]; then
+                  # tek uz ok: do tada popis zaustavljenih štiti servis ako kontroler stane
+                  rm -f -- "$STOPPED_FILE"
+                  STOPPED=()
+                fi
                 log "Backup gotov: $SNAP"
                 """);
         return sb.toString();

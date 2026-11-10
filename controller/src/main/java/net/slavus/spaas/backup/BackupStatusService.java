@@ -470,6 +470,10 @@ public class BackupStatusService {
     /**
      * Snimka prije nadogradnje (povod {@code upgrade}), u načinu servisa; servis se nakon nje pokreće kao i inače.
      * Vraća {@code ts} snimke; baca ako backup nije uspio, kao {@link #runFinal}. Pozivatelj drži bravu noda.
+     * <p>
+     * Kad baci (i kad skripta nije ni krenula, npr. stara skripta odbije povod), pozivatelj u {@code finally} mora
+     * servis vratiti u rad ({@code <cmd> up -d} sa starim composeom): trap skripte pokreće samo kontejnere koje je
+     * sam zaustavio, a SSH prekid ili istek vremena ne prolaze kroz njega.
      */
     public String runForUpgrade(NodeExecutor ex, Job job, String svc) {
         return runScript(ex, job, svc, null, false, null, "upgrade", false);
@@ -479,6 +483,12 @@ public class BackupStatusService {
      * Snimka prije premještanja (povod {@code move}): full-stop, a servis nakon kopije ostaje zaustavljen
      * ({@code SPAAS_LEAVE_STOPPED=1}), da se podaci više ne mijenjaju; zaobilazi oznaku vraćanja. Vraća {@code ts};
      * baca ako backup nije uspio. O ponovnom pokretanju (izvor ili cilj) odlučuje pozivatelj.
+     * <p>
+     * Ugovor pozivatelja: na svaki izuzetak servis se u {@code finally} ponovno pokreće na izvoru, a dok servis stoji
+     * stanje „zaustavljen zbog premještanja“ mora biti zapisano (npr. red posla u SQLiteu), da ga kontroler nakon
+     * pada vrati u rad. Skripta uz {@code SPAAS_LEAVE_STOPPED} na neuspjeh ostavlja {@code /backups/<svc>/.stopped}
+     * (sljedeći backup ili entrypoint pokreću te kontejnere), a briše ga tek zajedno sa zapisom {@code ok} u
+     * last.json; nakon uspjeha je servis zaustavljen bez tog popisa i odgovornost je samo kontrolerova.
      */
     public String runForMove(NodeExecutor ex, Job job, String svc) {
         return runScript(ex, job, svc, BackupPlanner.FULL_STOP, true, null, "move", true);

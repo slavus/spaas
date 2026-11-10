@@ -60,7 +60,12 @@ class BackupScriptTest {
               *"ps --services --status running"*) printf '%b' "${RUNNING:-db\\napp\\nworker\\n}" ;;
               *"config --services"*) printf '%b' "${SERVICES:-db\\napp\\nworker\\n}" ;;
               *"ps -a --services"*) printf '%b' "${CONTAINERS:-db\\napp\\nworker\\n}" ;;
+              *" ps -a -q "*)
+                if [ "${NO_CID:-}" != "${!#}" ]; then
+                  echo "cid-${!#}"
+                fi ;;
               *" ps -q "*) echo cid123 ;;
+              *"{{.Config.Image}}"*) c="${!#}"; echo "runtime/${c#cid-}:2" ;;
               *"redis-cli BGSAVE"*) echo "${REDIS_BGSAVE-Background saving started}" ;;
               *"redis-cli LASTSAVE"*)
                 if [ -n "${REDIS_LASTSAVE+x}" ]; then
@@ -112,6 +117,10 @@ class BackupScriptTest {
     private static final String RESTIC_SHIM = """
             #!/usr/bin/env bash
             echo "restic $* repo=$RESTIC_REPOSITORY pass=$RESTIC_PASSWORD_FILE key=${AWS_ACCESS_KEY_ID:-}" >> "$SHIM_LOG"
+            # $RESTIC_FAIL: slanje snimke (restic backup) ne uspijeva
+            if [ -n "${RESTIC_FAIL:-}" ] && [ "${1:-}" = "backup" ]; then
+              exit 1
+            fi
             exit 0
             """;
 
@@ -1078,16 +1087,49 @@ class BackupScriptTest {
         }
     }
 
-    /** Manifest nosi image s tagom iz composea po kontejneru ({@code imageRefs}); povod upgrade se prihvaća. */
+    /**
+     * Manifest nosi image s tagom po kontejneru ({@code imageRefs}), pročitan s kontejnera u trenutku snimke
+     * ({@code .Config.Image}, i zaustavljenog); kontejner kojeg nema dobiva image iz composea. Povod upgrade se
+     * prihvaća.
+     */
     @Test
     void manifestHasImageRefs() throws Exception {
         assumeTools();
         Path script = prepare(plan("online", null, List.of(), List.of()));
-        assertEquals(0, run(script, Map.of("SPAAS_REASON", "upgrade")), Files.readString(tmp.resolve("out.log")));
+        assertEquals(0, run(script, Map.of("SPAAS_REASON", "upgrade", "NO_CID", "worker")),
+                Files.readString(tmp.resolve("out.log")));
         JsonNode m = JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile());
         assertEquals("upgrade", m.get("reason").asText());
-        assertEquals(Map.of("db", "postgres:17", "app", "gitea/gitea:1.22", "worker", "busybox:1.36"),
+        assertEquals(Map.of("db", "runtime/db:2", "app", "runtime/app:2", "worker", "busybox:1.36"),
                 JSON.convertValue(m.get("imageRefs"), Map.class));
+        assertEquals("sha256:img", m.get("images").get("app").get("id").asText());
+    }
+
+    /**
+     * {@code SPAAS_LEAVE_STOPPED}: kasni neuspjeh (offsite restic, nakon koraka pokretanja i manifesta) ostavlja
+     * {@code .stopped}, pa servis ne ostaje zaustavljen bez zapisa; briše se tek zajedno s {@code ok} u last.json.
+     */
+    @Test
+    void leaveStoppedOffsiteFailureKeepsStoppedList() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        assertTrue(run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1", "SPAAS_REASON", "move",
+                "RESTIC_FAIL", "1")) != 0, Files.readString(tmp.resolve("out.log")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("restic backup"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(Files.exists(backups.resolve("web/.stopped")), "popis zaustavljenih ostaje");
+        assertEquals("db\napp\nworker\n", Files.readString(backups.resolve("web/.stopped")));
+
+        // uspjeh: popis nestaje tek s ok
+        Files.delete(log);
+        Files.deleteIfExists(Path.of(log + ".rsync"));
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1",
+                "SPAAS_REASON", "move")), Files.readString(tmp.resolve("out.log")));
+        assertEquals("ok", last().get("status").asText());
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
     }
 
     private static boolean dockerAvailable() {
