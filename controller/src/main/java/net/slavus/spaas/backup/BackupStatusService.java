@@ -46,18 +46,19 @@ import org.jboss.logging.Logger;
  * {@code backup_snapshot}. Offsite stanje dolazi iz {@code restic snapshots} najviše jednom na sat po servisu.
  *
  * <p>Zadnji {@code last.json} i interval rasporeda drže se u memoriji (obnavljaju se pri svakoj sinkronizaciji);
- * neuspjeli pokušaj je u tablici samo dok je zadnji, jer neuspjeli backup nema manifest.
+ * neuspjeli backup nema manifest, pa je u tablici iz {@code last.json} i ostaje {@value #FAILED_KEPT_DAYS} dana.
+ * {@code progress.json} (backup u tijeku, i kad ga je pokrenuo cron) čita se istom naredbom.
  */
 @ApplicationScoped
 public class BackupStatusService {
 
-    static final String RUN_COMMAND_PREFIX = "docker exec " + BackupInstaller.NODE_PROJECT + " "
-            + BackupInstaller.ETC_BACKUP + "/";
     static final Duration RUN_TIMEOUT = Duration.ofHours(6);
     static final Duration READ_TIMEOUT = Duration.ofMinutes(2);
     static final Duration RESTIC_TIMEOUT = Duration.ofMinutes(10);
     static final Duration OFFSITE_EVERY = Duration.ofHours(1);
     static final Duration DEFAULT_INTERVAL = Duration.ofHours(24);
+    /** Koliko dana neuspjeli pokušaj ostaje u tablici snimki nakon što ga pregazi sljedeći backup. */
+    static final int FAILED_KEPT_DAYS = 7;
     static final String OK = "ok";
     static final String FAILED = "failed";
 
@@ -72,7 +73,10 @@ public class BackupStatusService {
 
     /** Redak {@code backup_snapshot}; {@code verified} je 1 nakon provjere vraćanjem. */
     public record Snapshot(String ts, String status, Long sizeBytes, Long durationSec, String commit,
-            String location, boolean verified) {}
+            String location, boolean verified, String reason, String mode) {}
+
+    /** Broj uspješnih i neuspješnih backupa u zadnja 24 h (svi usklađeni servisi). */
+    public record Last24h(int ok, int failed) {}
 
     /**
      * Sažetak servisa za {@code GET /api/backups}. {@code backup} je sekcija iz {@code app.yml} kako je zapisana
@@ -82,7 +86,7 @@ public class BackupStatusService {
      */
     public record Summary(String service, String node, String lastStatus, String lastTs, String lastOkTs,
             int snapshots, boolean offsite, List<String> attention, ServiceSpec.Backup backup, boolean verify,
-            List<Issue> issues) {}
+            List<Issue> issues, BackupState state) {}
 
     /**
      * Upozorenje za GUI. {@code kind}: backup-failed | backup-late | install-failed | maintenance-failed |
@@ -95,12 +99,15 @@ public class BackupStatusService {
 
     /**
      * Stanje backupa za popis servisa: {@code ok | running | failed | none}. {@code percent} je napredak dok backup
-     * traje, a null kad nije poznat (skripta na nodeu ne zapisuje napredak).
+     * traje, a null kad nije poznat (korak koji ga ne mjeri).
      */
     public record BackupState(String state, Integer percent) {}
 
     /** Sadržaj {@code last.json}. */
     record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
+
+    /** Sadržaj svježeg {@code progress.json}: backup radi na nodeu (i kad ga je pokrenuo cron). */
+    record Progress(String phase, Integer percent) {}
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -111,6 +118,7 @@ public class BackupStatusService {
     private final NodeOps nodeOps;
     private final ReentrantLock syncLock = new ReentrantLock();
     private final Map<String, LastRun> last = new ConcurrentHashMap<>();
+    private final Map<String, Progress> progress = new ConcurrentHashMap<>();
     private final Map<String, Duration> intervals = new ConcurrentHashMap<>();
     private final Map<String, Instant> offsiteChecked = new ConcurrentHashMap<>();
     /** servisi čiji ručni backup trenutno radi na nodeu */
@@ -170,8 +178,9 @@ public class BackupStatusService {
 
     /** Stanje za popis servisa: backup u tijeku, zadnji pokušaj (ok / failed) ili none dok ga nije bilo. */
     public BackupState state(String svc) {
-        if (running.contains(svc)) {
-            return new BackupState("running", null);
+        Progress p = progress.get(svc);
+        if (running.contains(svc) || p != null) {
+            return new BackupState("running", p == null ? null : p.percent());
         }
         LastRun l = last.get(svc);
         if (l == null) {
@@ -196,9 +205,41 @@ public class BackupStatusService {
             List<Issue> issues = issues(spec.name());
             out.add(new Summary(spec.name(), spec.node(), l == null ? null : l.status(), l == null ? null : l.ts(),
                     lastOk, (int) snaps.stream().filter(s -> OK.equals(s.status())).count(), offsite,
-                    issues.stream().map(Issue::message).toList(), spec.backup(), verifyEnabled(state, spec), issues));
+                    issues.stream().map(Issue::message).toList(), spec.backup(), verifyEnabled(state, spec), issues,
+                    state(spec.name())));
         }
         return out;
+    }
+
+    /**
+     * Uspješni i neuspješni backupi servisa iz tablice u zadnja 24 h. Neuspjeli pokušaj ostaje u tablici
+     * {@value #FAILED_KEPT_DAYS} dana ({@link #store}), pa ga ne briše sljedeći uspješan backup.
+     */
+    public Last24h last24h() {
+        java.util.Set<String> managed = new java.util.HashSet<>();
+        ClusterState.load(git).services().values().stream().filter(ServiceSpec::isManaged)
+                .forEach(s -> managed.add(s.name()));
+        Instant from = now.get().minus(Duration.ofHours(24));
+        int ok = 0;
+        int failed = 0;
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT service, ts, status FROM backup_snapshot");
+                ResultSet rs = ps.executeQuery()) {
+            while (rs.next()) {
+                Instant ts = parseInstant(rs.getString(2));
+                if (!managed.contains(rs.getString(1)) || ts == null || ts.isBefore(from)) {
+                    continue;
+                }
+                if (OK.equals(rs.getString(3))) {
+                    ok++;
+                } else if (FAILED.equals(rs.getString(3))) {
+                    failed++;
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje snimki backupa nije uspjelo", e);
+        }
+        return new Last24h(ok, failed);
     }
 
     /** Neispravan compose ili {@code backup.verify} ne smije srušiti pregled: tada se provjera prikazuje uključenom. */
@@ -345,15 +386,15 @@ public class BackupStatusService {
      * Ne sinkronizira stanje (pozivatelj zove {@link #sync(String)}).
      */
     String runScript(NodeExecutor ex, Job job, String svc, String mode) {
-        return runScript(ex, job, svc, mode, false);
+        return runScript(ex, job, svc, mode, false, null, "manual");
     }
 
     /**
-     * Kao {@link #runScript(NodeExecutor, Job, String, String)}; {@code ignoreRestoreMarker} postavlja
-     * {@code SPAAS_IGNORE_RESTORE_MARKER=1} (sigurnosna snimka vraćanja koje je već zapisalo oznaku).
+     * Sigurnosna snimka prije vraćanja (povod {@code safety}): {@code SPAAS_IGNORE_RESTORE_MARKER=1}, jer je vraćanje
+     * već zapisalo oznaku. Inače kao {@link #runScript(NodeExecutor, Job, String, String)}.
      */
-    String runScript(NodeExecutor ex, Job job, String svc, String mode, boolean ignoreRestoreMarker) {
-        return runScript(ex, job, svc, mode, ignoreRestoreMarker, null);
+    String runSafety(NodeExecutor ex, Job job, String svc, String mode) {
+        return runScript(ex, job, svc, mode, true, null, "safety");
     }
 
     /**
@@ -368,11 +409,12 @@ public class BackupStatusService {
         if (keepUntil == null || !keepUntil.matches("\\d{8}")) {
             throw new IllegalArgumentException("keepUntil mora biti YYYYMMDD: " + keepUntil);
         }
-        return runScript(ex, job, svc, BackupPlanner.FULL_STOP, true, keepUntil);
+        return runScript(ex, job, svc, BackupPlanner.FULL_STOP, true, keepUntil, "final");
     }
 
+    /** @param reason povod snimke ({@code SPAAS_REASON}): manual | final | safety | verify */
     private String runScript(NodeExecutor ex, Job job, String svc, String mode, boolean ignoreRestoreMarker,
-            String keepUntil) {
+            String keepUntil, String reason) {
         ServiceName.validate(svc);
         if (mode != null && !BackupPlanner.MODES.contains(mode)) {
             throw new IllegalArgumentException("Nepoznat način backupa: " + mode);
@@ -381,11 +423,10 @@ public class BackupStatusService {
         var run = job.step(mode == null ? "Izvođenje skripte backupa" : "Izvođenje skripte backupa (način " + mode + ")");
         String env = (mode == null ? "" : "-e SPAAS_MODE=" + mode + " ")
                 + (ignoreRestoreMarker ? "-e SPAAS_IGNORE_RESTORE_MARKER=1 " : "")
-                + (keepUntil == null ? "" : "-e SPAAS_KEEP_UNTIL=" + keepUntil + " ");
-        String command = env.isEmpty()
-                ? RUN_COMMAND_PREFIX + svc + ".sh"
-                : "docker exec " + env + BackupInstaller.NODE_PROJECT + " " + BackupInstaller.ETC_BACKUP + "/" + svc
-                        + ".sh";
+                + (keepUntil == null ? "" : "-e SPAAS_KEEP_UNTIL=" + keepUntil + " ")
+                + "-e SPAAS_REASON=" + reason + " ";
+        String command = "docker exec " + env + BackupInstaller.NODE_PROJECT + " " + BackupInstaller.ETC_BACKUP + "/"
+                + svc + ".sh";
         ExecResult r = ex.exec(command, RUN_TIMEOUT);
         String output = (r.stdout() + r.stderr()).strip();
         if (!output.isEmpty()) {
@@ -459,7 +500,7 @@ public class BackupStatusService {
         }
     }
 
-    private record NodeSvc(LastRun last, Map<String, Snapshot> local) {}
+    private record NodeSvc(LastRun last, Map<String, Snapshot> local, Progress progress) {}
 
     private void syncNode(ClusterState state, String node, List<String> svcs) {
         try (NodeExecutor ex = executors.forNode(node)) {
@@ -484,6 +525,11 @@ public class BackupStatusService {
                 } else {
                     last.put(svc, n.last());
                 }
+                if (n.progress() == null) {
+                    progress.remove(svc);
+                } else {
+                    progress.put(svc, n.progress());
+                }
                 store(svc, n, offsite(ex, svc, target));
             }
         } catch (RuntimeException e) {
@@ -497,12 +543,21 @@ public class BackupStatusService {
                 + "  d=/backups/$s\n"
                 + "  last=$(jq -c . \"$d/last.json\" 2>/dev/null) || last=null\n"
                 + "  [ -n \"$last\" ] || last=null\n"
+                // backup u tijeku (i kad ga je pokrenuo cron): progress.json koji skripta osvježava; stariji od
+                // 10 min (backup prekinut bez čišćenja) se ne računa
+                + "  prog=null\n"
+                + "  if [ -n \"$(find \"$d\"/progress.json -mmin -10 2>/dev/null)\" ]; then\n"
+                + "    prog=$(jq -c 'select(type == \"object\") | {phase, percent}' \"$d/progress.json\""
+                + " 2>/dev/null) || prog=null\n"
+                + "    [ -n \"$prog\" ] || prog=null\n"
+                + "  fi\n"
                 + "  snaps=$(for f in \"$d\"/*/manifest.json; do\n"
                 + "    [ -f \"$f\" ] && jq -c 'select(type == \"object\" and .ts != null)"
-                + " | {ts, sizeBytes, commit, complete: 1}' \"$f\" 2>/dev/null\n"
+                + " | {ts, sizeBytes, commit, reason, mode, complete: 1}' \"$f\" 2>/dev/null\n"
                 + "  done | jq -cs . 2>/dev/null) || snaps=\n"
                 + "  [ -n \"$snaps\" ] || snaps='[]'\n"
-                + "  printf '{\"service\":\"%s\",\"last\":%s,\"snapshots\":%s}\\n' \"$s\" \"$last\" \"$snaps\"\n"
+                + "  printf '{\"service\":\"%s\",\"last\":%s,\"progress\":%s,\"snapshots\":%s}\\n'"
+                + " \"$s\" \"$last\" \"$prog\" \"$snaps\"\n"
                 + "done\n"
                 + "jq -Rs '{crontab: .}' " + BackupInstaller.CRONTAB + " 2>/dev/null"
                 + " || echo '{\"crontab\":\"\"}'\n";
@@ -542,11 +597,21 @@ public class BackupStatusService {
                 if (s.hasNonNull("ts") && s.path("complete").asInt() == 1) {
                     String ts = s.get("ts").asText();
                     local.put(ts, new Snapshot(ts, OK, longOrNull(s, "sizeBytes"), null,
-                            s.hasNonNull("commit") ? s.get("commit").asText() : null, "local", false));
+                            s.hasNonNull("commit") ? s.get("commit").asText() : null, "local", false,
+                            text(s, "reason"), text(s, "mode")));
                 }
             }
         }
-        return new NodeSvc(l, local);
+        JsonNode p = n.get("progress");
+        Progress progress = p != null && p.isObject()
+                ? new Progress(text(p, "phase"), p.path("percent").canConvertToInt() && p.hasNonNull("percent")
+                        ? p.get("percent").asInt() : null)
+                : null;
+        return new NodeSvc(l, local, progress);
+    }
+
+    private static String text(JsonNode n, String field) {
+        return n.hasNonNull(field) ? n.get(field).asText() : null;
     }
 
     private static LastRun lastRun(JsonNode n) {
@@ -623,7 +688,7 @@ public class BackupStatusService {
         Map<String, Snapshot> local = new LinkedHashMap<>(n.local());
         if (n.last() != null && FAILED.equals(n.last().status()) && !local.containsKey(n.last().ts())) {
             local.put(n.last().ts(), new Snapshot(n.last().ts(), FAILED, n.last().sizeBytes(),
-                    n.last().durationSec(), null, "local", false));
+                    n.last().durationSec(), null, "local", false, null, null));
         }
         Map<String, Snapshot> merged = new TreeMap<>();
         for (Snapshot s : local.values()) {
@@ -636,14 +701,24 @@ public class BackupStatusService {
             }
             boolean both = offsite.contains(s.ts()) && OK.equals(s.status());
             merged.put(s.ts(), new Snapshot(s.ts(), s.status(), s.sizeBytes(), dur, s.commit(),
-                    both ? "both" : "local", old != null && old.verified()));
+                    both ? "both" : "local", old != null && old.verified(), s.reason(), s.mode()));
         }
         for (String ts : offsite) {
             if (!merged.containsKey(ts)) {
                 Snapshot old = existing.get(ts);
                 merged.put(ts, new Snapshot(ts, OK, old == null ? null : old.sizeBytes(),
                         old == null ? null : old.durationSec(), old == null ? null : old.commit(), "offsite",
-                        old != null && old.verified()));
+                        old != null && old.verified(), old == null ? null : old.reason(),
+                        old == null ? null : old.mode()));
+            }
+        }
+        // neuspjeli pokušaji koje je pregazio sljedeći backup ostaju neko vrijeme (sažetak zadnja 24 h ih broji)
+        Instant keepFrom = now.get().minus(Duration.ofDays(FAILED_KEPT_DAYS));
+        for (Snapshot old : existing.values()) {
+            Instant ts = parseInstant(old.ts());
+            if (FAILED.equals(old.status()) && !merged.containsKey(old.ts()) && ts != null
+                    && !ts.isBefore(keepFrom)) {
+                merged.put(old.ts(), old);
             }
         }
         replaceRows(svc, merged.values());
@@ -655,13 +730,13 @@ public class BackupStatusService {
         Map<String, Snapshot> out = new LinkedHashMap<>();
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT ts, status, size_bytes, duration_sec, \"commit\","
-                        + " location, verified FROM backup_snapshot WHERE service = ? ORDER BY ts")) {
+                        + " location, verified, reason, mode FROM backup_snapshot WHERE service = ? ORDER BY ts")) {
             ps.setString(1, svc);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.put(rs.getString(1), new Snapshot(rs.getString(1), rs.getString(2),
                             nullableLong(rs, 3), nullableLong(rs, 4), rs.getString(5), rs.getString(6),
-                            rs.getInt(7) != 0));
+                            rs.getInt(7) != 0, rs.getString(8), rs.getString(9)));
                 }
             }
         } catch (SQLException e) {
@@ -680,7 +755,8 @@ public class BackupStatusService {
             c.setAutoCommit(false);
             try (PreparedStatement del = c.prepareStatement("DELETE FROM backup_snapshot WHERE service = ?");
                     PreparedStatement ins = c.prepareStatement("INSERT INTO backup_snapshot(service, ts, status,"
-                            + " size_bytes, duration_sec, \"commit\", location, verified) VALUES (?,?,?,?,?,?,?,?)")) {
+                            + " size_bytes, duration_sec, \"commit\", location, verified, reason, mode)"
+                            + " VALUES (?,?,?,?,?,?,?,?,?,?)")) {
                 del.setString(1, svc);
                 del.executeUpdate();
                 for (Snapshot s : rows) {
@@ -692,6 +768,8 @@ public class BackupStatusService {
                     ins.setString(6, s.commit());
                     ins.setString(7, s.location());
                     ins.setInt(8, s.verified() ? 1 : 0);
+                    ins.setString(9, s.reason());
+                    ins.setString(10, s.mode());
                     ins.executeUpdate();
                 }
                 c.commit();

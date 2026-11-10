@@ -494,6 +494,109 @@ describe('stranica Backupi', () => {
 	});
 });
 
+describe('povod snimke, sažetak 24 h, isključen cilj', () => {
+	const summary = (over: Record<string, unknown> = {}) => ({
+		service: 'demo',
+		node: 'edge',
+		lastStatus: 'ok',
+		lastTs: '2026-11-10T03:00:00Z',
+		lastOkTs: '2026-11-10T03:00:00Z',
+		snapshots: 1,
+		offsite: false,
+		attention: [],
+		issues: [],
+		backup: null,
+		verify: false,
+		state: { state: 'ok', percent: null },
+		...over
+	});
+
+	it('tablica snimki prikazuje povod i način, a stare snimke bez njih crticu', async () => {
+		stub((method, url) => {
+			if (method === 'GET' && url === '/api/backup/target') return json(null);
+			if (url === '/api/services/demo/backup-plan') return json(PLAN);
+			if (url === '/api/services/demo/backups')
+				return json([
+					{ ts: '2026-11-10T03:00:00Z', status: 'ok', sizeBytes: 2048, durationSec: 12, commit: 'abcdef1234', location: 'local', verified: false, reason: 'manual', mode: 'app-stop' },
+					{ ts: '2026-11-09T03:00:00Z', status: 'ok', sizeBytes: 1024, durationSec: 9, commit: 'abcdef1234', location: 'local', verified: false, reason: null, mode: null }
+				]);
+			return undefined;
+		});
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
+		const head = await screen.findByRole('columnheader', { name: t('backup.povod') });
+		expect(head).toBeInTheDocument();
+		expect(screen.getByRole('columnheader', { name: t('backup.nacin') })).toBeInTheDocument();
+		const rows = within(head.closest('table')!).getAllByRole('row');
+		expect(rows[1]).toHaveTextContent(t('backup.povodi.manual'));
+		expect(rows[1]).toHaveTextContent('app-stop');
+		expect(rows[2]).not.toHaveTextContent(t('backup.povodi.manual'));
+	});
+
+	it('meta pokazuje zadnja 24 h, backup u tijeku s postotkom i redak generički', async () => {
+		stub((method, url) => {
+			if (url === '/api/backups')
+				return json([
+					summary({ service: 'a', state: { state: 'running', percent: 42 } }),
+					summary({ service: 'b', state: { state: 'running', percent: null } }),
+					summary({ service: 'c' })
+				]);
+			if (url === '/api/backups/last24h') return json({ ok: 5, failed: 2 });
+			if (url === '/api/services') return json([]);
+			if (url === '/api/backup/target') return json(null);
+			return undefined;
+		});
+		render(BackupsPage);
+		expect(await screen.findByText(t('backupi.zadnja24', { ok: 5, failed: 2 }))).toBeInTheDocument();
+		const a = screen.getByRole('link', { name: 'a' }).closest('tr')!;
+		const b = screen.getByRole('link', { name: 'b' }).closest('tr')!;
+		const c = screen.getByRole('link', { name: 'c' }).closest('tr')!;
+		expect(a).toHaveTextContent(t('backupi.utijekuPct', { n: 42 }));
+		expect(b).toHaveTextContent(t('backupi.utijeku'));
+		expect(b).not.toHaveTextContent('%');
+		expect(c).not.toHaveTextContent(t('backupi.utijeku'));
+		expect(screen.getByText(t('backupi.tablica.generic.naziv'))).toBeInTheDocument();
+	});
+
+	it('bez sažetka (greška čitanja) stranica se i dalje prikazuje', async () => {
+		stub((method, url) => {
+			if (url === '/api/backups') return json([summary()]);
+			if (url === '/api/backups/last24h') return json({ error: 'x' }, 500);
+			if (url === '/api/services') return json([]);
+			if (url === '/api/backup/target') return json(null);
+			return undefined;
+		});
+		render(BackupsPage);
+		expect(await screen.findByRole('link', { name: 'demo' })).toBeInTheDocument();
+		expect(screen.queryByText(/24 h/)).toBeNull();
+	});
+
+	it('isključivanje offsitea traži potvrdu, šalje DELETE i vraća stranicu u stanje bez cilja', async () => {
+		let removed = false;
+		const calls = stub((method, url) => {
+			if (url === '/api/backup/target' && method === 'GET')
+				return removed
+					? json(null)
+					: json({ type: 's3', url: 's3:https://s3.example/b', defaults: KEEP, offsiteInCluster: false });
+			if (url === '/api/backup/target' && method === 'DELETE') {
+				removed = true;
+				return json({ commit: 'c9', jobId: 'jt' });
+			}
+			if (url === '/api/nodes') return json([]);
+			if (url === '/api/backup/node-credentials') return json({});
+			if (url === '/api/backup/admin-credentials') return json({ keys: [] });
+			return undefined;
+		});
+		render(SettingsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('postavke.iskljuci') }));
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		expect(screen.getByText(t('postavke.iskljuciOpis'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('postavke.iskljuciDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/backup/target')).toBe(true));
+		expect(await screen.findByText(t('postavke.bezCilja'))).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('postavke.iskljuci') })).toBeNull();
+	});
+});
+
 describe('pomoćne funkcije', () => {
 	it('setBackupLabel mijenja samo zadani kontejner i čuva komentare', () => {
 		const out = setBackupLabel(COMPOSE, 'web', 'none');

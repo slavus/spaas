@@ -70,7 +70,7 @@ class ServiceRemovalTest {
     /** NOW + 30 dana */
     static final String KEEP_UNTIL = "20261209";
     static final String FINAL = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1"
-            + " -e SPAAS_KEEP_UNTIL=" + KEEP_UNTIL + " spaas-node /etc/spaas/backup/n8n.sh";
+            + " -e SPAAS_KEEP_UNTIL=" + KEEP_UNTIL + " -e SPAAS_REASON=final spaas-node /etc/spaas/backup/n8n.sh";
     static final String SNAP_TS = "20261109T100500Z";
     static final String CMD = "docker compose -f /services/n8n/compose.yml --project-name n8n";
     static final String MARKER = "/backups/n8n/.restore-running";

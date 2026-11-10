@@ -84,6 +84,35 @@ class BackupResourceTest {
                 .then().statusCode(200);
     }
 
+    /**
+     * Cilj „isključeno“ miče {@code backup} iz {@code cluster.yml} (ostalo ostaje); skripte se ponovno instaliraju bez
+     * offsitea, a lokalni backupi i dalje rade ({@code BackupScriptTest.modeOverrideAndNoTargetSkipsOffsite}).
+     * Ponovljeno micanje bez cilja ne radi ništa (204, bez commita).
+     */
+    @Test
+    void targetOffKeepsLocalBackups() {
+        api().body(Map.of("type", "s3", "url", S3)).put("/api/backup/target").then().statusCode(200);
+        String head;
+        try {
+            String commit = api().delete("/api/backup/target").then().statusCode(200)
+                    .body("jobId", not(nullValue())).extract().path("commit");
+
+            head = git.head();
+            assertEquals(commit, head);
+            assertEquals("backup: cilj isključen", git.log(1, null).get(0).message());
+            api().get("/api/backup/target").then().statusCode(204);
+            ClusterConfig c = ClusterState.load(git).cluster();
+            assertEquals(null, c.backup());
+            assertEquals("test", c.name());
+            assertEquals("edge", c.edgeNode());
+
+            api().delete("/api/backup/target").then().statusCode(204);
+            assertEquals(head, git.head());
+        } finally {
+            api().body(Map.of("type", "s3", "url", S3)).put("/api/backup/target").then().statusCode(200);
+        }
+    }
+
     static final String SFTP_HOST_KEY =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
@@ -241,7 +270,7 @@ class BackupResourceTest {
         api().post("/api/services/nema-ga/backups/run").then().statusCode(404);
         // POST bez tijela vraća id posla; skripta na (lažnom) nodeu zapiše noviji last.json
         var edge = new net.slavus.spaas.testsupport.RecordingExecutor();
-        edge.when(c -> c.equals("docker exec spaas-node /etc/spaas/backup/bk-stat.sh"), () -> {
+        edge.when(c -> c.equals("docker exec -e SPAAS_REASON=manual spaas-node /etc/spaas/backup/bk-stat.sh"), () -> {
             edge.seed("/backups/bk-stat/last.json", ("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\","
                     + "\"durationSec\":3,\"sizeBytes\":7}").getBytes(StandardCharsets.UTF_8));
             return new net.slavus.spaas.node.ExecResult(0, "", "");

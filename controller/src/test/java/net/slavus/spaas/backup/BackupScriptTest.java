@@ -50,6 +50,9 @@ class BackupScriptTest {
               printf 'B\\n' > "$MUTATE_FILE"
               touch -d "@$m" "$MUTATE_FILE"
             fi
+            if [ -n "${PROBE_PROGRESS:-}" ] && [ -f "$SPAAS_BACKUPS/web/progress.json" ]; then
+              cat "$SPAAS_BACKUPS/web/progress.json" >> "$SHIM_LOG.progress"
+            fi
             case "$*" in
               *"pg_database"*) printf '%b' "${PG_DATABASES:-app\\n}" ;;
               *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
@@ -84,6 +87,13 @@ class BackupScriptTest {
             if [ "${RSYNC_24_ON:-}" = "$n" ]; then
               PATH="${PATH#*:}" rsync "$@"
               exit 24
+            fi
+            # $PROBE_PROGRESS: nakon kopiranja ostaje dovoljno dugo da skripta zapiše napredak, pa ga bilježi
+            if [ -n "${PROBE_PROGRESS:-}" ]; then
+              PATH="${PATH#*:}" rsync "$@"
+              sleep 2.5
+              cat "$SPAAS_BACKUPS/web/progress.json" >> "$SHIM_LOG.progress"
+              exit 0
             fi
             PATH="${PATH#*:}" exec rsync "$@"
             """;
@@ -352,6 +362,68 @@ class BackupScriptTest {
         assertFalse(names.contains("20200103T000000Z"), names.toString());
         assertFalse(Files.readString(log).lines().filter(l -> l.startsWith("restic backup"))
                 .reduce((a, b) -> b).orElseThrow().contains("keep-until"));
+    }
+
+    /** Povod snimke ({@code SPAAS_REASON}) ulazi u manifest; zadano je {@code schedule}. */
+    @Test
+    void manifestCarriesReason() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertEquals(0, run(script, Map.of()));
+        assertEquals("schedule", JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile())
+                .get("reason").asText());
+
+        for (String reason : List.of("manual", "final", "safety", "verify")) {
+            Thread.sleep(1100); // ime snimke je vrijeme s točnošću do sekunde
+            assertEquals(0, run(script, Map.of("SPAAS_REASON", reason)), reason);
+            JsonNode m = JSON.readTree(snapshots().getLast().resolve("manifest.json").toFile());
+            assertEquals(reason, m.get("reason").asText());
+        }
+    }
+
+    @Test
+    void unknownReasonFailsBackupWithoutSnapshot() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        int rc = run(script, Map.of("SPAAS_REASON", "x; rm -rf /"));
+
+        assertTrue(rc != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("SPAAS_REASON"), last().toString());
+        assertTrue(snapshots().stream().noneMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")));
+    }
+
+    /**
+     * {@code progress.json} postoji dok backup traje (korak, a tijekom rsynca i postotak iz bajtova kopije prema
+     * {@code du} izvora) i nestaje na kraju, uspješnom ili ne, da popis servisa ne prikaže završeni backup kao tekući.
+     */
+    @Test
+    void progressMarkerShowsPhaseAndPercentAndDisappears() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertEquals(0, run(script, Map.of("PROBE_PROGRESS", "1", "SPAAS_PROGRESS_EVERY", "1")));
+
+        List<String> seen = Files.readAllLines(Path.of(log + ".progress"));
+        assertFalse(seen.isEmpty());
+        boolean percent = false;
+        for (String l : seen) {
+            JsonNode n = JSON.readTree(l);
+            assertFalse(n.get("phase").asText().isBlank(), l);
+            if (n.has("percent")) {
+                percent = true;
+                assertTrue(n.get("percent").asInt() >= 0 && n.get("percent").asInt() <= 99, l);
+            }
+        }
+        assertTrue(percent, "postotak tijekom rsynca: " + seen);
+        assertFalse(Files.exists(backups.resolve("web/progress.json")));
+
+        Files.delete(Path.of(log + ".progress"));
+        assertTrue(run(script, Map.of("FAIL_ON", "pg_dump -Fc")) != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertFalse(Files.exists(backups.resolve("web/progress.json")));
     }
 
     @Test

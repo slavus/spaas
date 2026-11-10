@@ -490,7 +490,7 @@ public class RestoreService {
                 } else {
                     safetyAttempted = true;
                     job.log("Sigurnosna snimka trenutnog stanja (full-stop)");
-                    safetyTs = status.runScript(ex, job, svc, BackupPlanner.FULL_STOP, true);
+                    safetyTs = status.runSafety(ex, job, svc, BackupPlanner.FULL_STOP);
                     job.log("Sigurnosna snimka: " + safetyTs);
                 }
 

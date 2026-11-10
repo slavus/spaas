@@ -659,6 +659,14 @@
 		"vrati": "vrati",
 		"vratiSnimku": "vrati snimku od {vrijeme}",
 		"nijeUspio": "nije uspio",
+		"povod": "Povod",
+		"povodi": {
+			"schedule": "raspored",
+			"manual": "ručno",
+			"final": "završna",
+			"safety": "sigurnosna",
+			"verify": "provjera"
+		},
 		"osvjezavanjePalo": "Plan je spremljen, ali ponovno učitavanje nije uspjelo. Osvježi stranicu prije daljnjih izmjena.",
 		"prikaziShell": "bash"
 	},
@@ -692,6 +700,9 @@
 		"naslov": "Backupi",
 		"meta": "{n} servisa s backupom",
 		"metaPazi": "{n} treba pažnju",
+		"zadnja24": "zadnja 24 h: {ok} uspješnih, {failed} neuspješnih",
+		"utijeku": "u tijeku",
+		"utijekuPct": "u tijeku {n}%",
 		"bezCilja": "Offsite cilj nije postavljen.",
 		"bezCiljaOpis": "Snimke ostaju samo na nodeovima.",
 		"postavi": "postavi cilj",
@@ -749,6 +760,13 @@
 				"backup": "rsync -a u data/",
 				"vracanje": "rsync -a --delete natrag",
 				"online": "ovisi o načinu"
+			},
+			"generic": {
+				"naziv": "generički",
+				"po": "nepoznato",
+				"backup": "stop servisa i hladna kopija cijelog _data",
+				"vracanje": "zamjena _data",
+				"online": "ne"
 			},
 			"none": {
 				"po": "worker, cache",
@@ -812,6 +830,10 @@
 		"nijeOffsite": "Backup u istom klasteru nije offsite: ako klaster nestane, nestaju i backupi. Za stvarnu zaštitu treba cilj izvan klastera.",
 		"ciljFoot": "promjena cilja ponovno instalira skripte svih servisa",
 		"spremiCilj": "Spremi cilj",
+		"iskljuci": "isključi offsite",
+		"iskljuciOpis": "Cilj se miče iz cluster.yml: lokalni backupi i dalje rade, ali se ništa ne šalje offsite. Repozitoriji na starom cilju se ne diraju.",
+		"iskljuciDa": "Isključi",
+		"iskljucenoFoot": "isključeno: {commit}",
 		"spremljeno": "spremljeno ({commit})",
 		"retencija": "zadana retencija",
 		"retencijaPod": "kad servis nema svoju",

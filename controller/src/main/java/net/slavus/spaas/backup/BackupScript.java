@@ -15,6 +15,9 @@ import net.slavus.spaas.deploy.ComposeCmd;
  * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način;
  * {@code SPAAS_IGNORE_RESTORE_MARKER} (neprazno) zaobilazi oznaku vraćanja (sigurnosna snimka samog vraćanja);
  * {@code SPAAS_KEEP_UNTIL} (YYYYMMDD) označava završnu snimku ({@link #KEEP_UNTIL_FILE});
+ * {@code SPAAS_REASON} (schedule|manual|final|safety|verify, zadano schedule) je povod snimke u manifestu;
+ * {@code progress.json} ({@code ts}, {@code phase}, neobavezno {@code percent}) postoji dok backup traje
+ * ({@code SPAAS_PROGRESS_EVERY} sekundi je razmak osvježavanja postotka, zadano 5);
  * {@code SPAAS_BACKUPS} i {@code SPAAS_ETC} (zadano {@code /backups} i {@code /etc/spaas}) postoje zbog testova.
  */
 public final class BackupScript {
@@ -66,7 +69,12 @@ public final class BackupScript {
                         ETC="${SPAAS_ETC:-/etc/spaas}"
                         MODE="${SPAAS_MODE:-$PLANNED_MODE}"
                         KEEP_UNTIL="${SPAAS_KEEP_UNTIL:-}"
+                        REASON="${SPAAS_REASON:-schedule}"
+                        PROGRESS_EVERY="${SPAAS_PROGRESS_EVERY:-5}"
                         SVC_DIR="$BACKUPS/$SVC"
+                        PROGRESS_FILE="$SVC_DIR/progress.json"
+                        HEARTBEAT_PID=""
+                        WATCH_PID=""
                         """)
                 .append("STOPPED_FILE=\"$SVC_DIR/").append(STOPPED_FILE).append("\"\n")
                 .append("""
@@ -101,6 +109,42 @@ public final class BackupScript {
                           mv -f "$SVC_DIR/.last.tmp" "$SVC_DIR/last.json"
                         }
 
+                        # progress <korak> [postotak]: oznaka backupa u tijeku ($PROGRESS_FILE). Čita je sinkronizacija
+                        # stanja u kontroleru (popis servisa pokazuje "u tijeku", s postotkom kad je poznat). Pogreška
+                        # pri pisanju nikad ne ruši backup.
+                        progress() {
+                          local tmp="$SVC_DIR/.progress.$BASHPID.tmp"
+                          jq -nc --arg ts "$TS_ISO" --arg phase "$1" --arg pct "${2:-}" \\
+                              '{ts: $ts, phase: $phase} + (if $pct == "" then {} else {percent: ($pct | tonumber)} end)' \\
+                              > "$tmp" 2>/dev/null && mv -f "$tmp" "$PROGRESS_FILE" || true
+                        }
+
+                        # Oznaka vrijedi dok joj je mtime svjež: srce kuca (touch) dok god skripta živi, pa oznaka koju
+                        # ostavi SIGKILL zastari sama. Pozadinski procesi ne drže flock (fd 9) ni izlaz.
+                        start_heartbeat() {
+                          local parent=$$
+                          (
+                            exec 9>&- </dev/null >/dev/null 2>&1
+                            while kill -0 "$parent" 2>/dev/null; do
+                              sleep 30
+                              touch -c -- "$PROGRESS_FILE" 2>/dev/null || true
+                            done
+                          ) &
+                          HEARTBEAT_PID=$!
+                        }
+
+                        stop_watchers() {
+                          local p
+                          for p in "$HEARTBEAT_PID" "$WATCH_PID"; do
+                            if [ -n "$p" ]; then
+                              kill "$p" 2>/dev/null || true
+                              wait "$p" 2>/dev/null || true
+                            fi
+                          done
+                          HEARTBEAT_PID=""
+                          WATCH_PID=""
+                        }
+
                         # Popis kontejnera koje backup zaustavlja, atomski i prije zaustavljanja: ako backup prekine
                         # SIGKILL, restart noda ili obnova spaas-node, pokreće ih sljedeći backup (i entrypoint).
                         remember_stopped() {
@@ -116,13 +160,33 @@ public final class BackupScript {
                         # rsync izmijenjenu datoteku piše kao novu i preimenuje je, pa se starija
                         # snimka ne mijenja (zato ovdje nikad opcija za pisanje na mjestu).
                         snap_rsync() {
-                          local src="$1" rel="$2" link=()
+                          local src="$1" rel="$2" link=() rc=0 parent=$$ total_kb
                           shift 2
                           if [ -n "$PREV" ] && [ -d "$PREV/data/$rel" ]; then
                             link=("--link-dest=$PREV/data/$rel")
                           fi
                           mkdir -p "$SNAP/data/$rel"
-                          rsync -a --delete "${link[@]}" "$@" "$src" "$SNAP/data/$rel"
+                          # napredak: du kopije prema du izvora (tvrde poveznice se broje kao datoteke), najviše 99 %
+                          total_kb="$(dir_kb "$src")"
+                          if [ "$total_kb" -gt 0 ]; then
+                            (
+                              exec 9>&- </dev/null >/dev/null 2>&1
+                              while kill -0 "$parent" 2>/dev/null; do
+                                sleep "$PROGRESS_EVERY"
+                                done_kb="$(dir_kb "$SNAP/data/$rel")"
+                                pct=$(( done_kb * 100 / total_kb ))
+                                progress "$CURRENT_STEP" "$(( pct > 99 ? 99 : pct ))"
+                              done
+                            ) &
+                            WATCH_PID=$!
+                          fi
+                          rsync -a --delete "${link[@]}" "$@" "$src" "$SNAP/data/$rel" || rc=$?
+                          if [ -n "$WATCH_PID" ]; then
+                            kill "$WATCH_PID" 2>/dev/null || true
+                            wait "$WATCH_PID" 2>/dev/null || true
+                            WATCH_PID=""
+                          fi
+                          return "$rc"
                         }
 
                         # dir_kb <direktorij>...: zbroj du -sk postojećih direktorija u KiB
@@ -164,6 +228,8 @@ public final class BackupScript {
                 .append("    run_post_hooks || log \"Post hookovi nisu uspjeli\"\n")
                 .append("  fi\n")
                 .append("""
+                          stop_watchers
+                          rm -f -- "$PROGRESS_FILE" "$SVC_DIR"/.progress.*.tmp
                           if [ "$rc" -ne 0 ]; then
                             if [ "$SNAP_CREATED" -eq 1 ] && [ "$COMPLETE" -eq 0 ]; then
                               rm -rf -- "$SNAP"
@@ -185,6 +251,7 @@ public final class BackupScript {
                     if (!postEmitted) {
                         sb.append("  CURRENT_STEP='Post hookovi'\n");
                         sb.append("  log \"$CURRENT_STEP\"\n");
+                        sb.append("  progress \"$CURRENT_STEP\"\n");
                         sb.append("  run_post_hooks\n");
                         postEmitted = true;
                     }
@@ -192,6 +259,7 @@ public final class BackupScript {
                 }
                 sb.append("  CURRENT_STEP=").append(quote(s.description())).append('\n');
                 sb.append("  log \"$CURRENT_STEP\"\n");
+                sb.append("  progress \"$CURRENT_STEP\"\n");
                 sb.append(indent(s.shell(), "  ")).append('\n');
             }
             sb.append("}\n\n");
@@ -218,6 +286,14 @@ public final class BackupScript {
                     exit 1
                   fi
                 fi
+                case "$REASON" in
+                  schedule|manual|final|safety|verify) ;;
+                  *)
+                    log "Neispravan SPAAS_REASON (očekivano schedule, manual, final, safety ili verify)"
+                    write_last failed "neispravan SPAAS_REASON (očekivano schedule, manual, final, safety ili verify)"
+                    exit 1
+                    ;;
+                esac
                 """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
         // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
         // Ime koje više nije servis s kontejnerom (uklonjen iz composea) bi inače zauvijek rušilo pokretanje, pa se
@@ -269,6 +345,8 @@ public final class BackupScript {
                 trap 'exit 130' INT
                 trap 'exit 143' TERM
 
+                progress "priprema"
+                start_heartbeat
                 mkdir "$SNAP"
                 SNAP_CREATED=1
                 mkdir "$SNAP/config" "$SNAP/db" "$SNAP/data"

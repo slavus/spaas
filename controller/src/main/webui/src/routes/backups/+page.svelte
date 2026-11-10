@@ -15,6 +15,8 @@
 	let target = $state<BackupTarget | null>(null);
 	let error = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
+	/** sažetak zadnja 24 h; null dok nije učitan ili ako čitanje ne uspije (stranica radi i bez njega) */
+	let last24 = $state<{ ok: number; failed: number } | null>(null);
 
 	$effect(() => {
 		load();
@@ -23,10 +25,16 @@
 	async function load() {
 		error = null;
 		try {
-			const [b, s, tgt] = await Promise.all([api.backups(), api.services(), api.backupTarget()]);
+			const [b, s, tgt, l24] = await Promise.all([
+				api.backups(),
+				api.services(),
+				api.backupTarget(),
+				api.backupsLast24h().catch(() => null)
+			]);
 			rows = [...b].sort((x, y) => x.service.localeCompare(y.service));
 			services = Object.fromEntries(s.map((x) => [x.name, x]));
 			target = tgt;
+			last24 = l24 && typeof l24.ok === 'number' && typeof l24.failed === 'number' ? l24 : null;
 		} catch (e) {
 			error = describe(e);
 		}
@@ -56,7 +64,7 @@
 		return (services[name]?.containers ?? []).filter((c) => c.backup !== 'none').map((c) => ({ c: c.name, s: c.backup }));
 	}
 
-	const strategies = ['postgres', 'mariadb', 'redis', 'sqlite', 'files', 'none'] as const;
+	const strategies = ['postgres', 'mariadb', 'redis', 'sqlite', 'files', 'generic', 'none'] as const;
 </script>
 
 <div class="ph">
@@ -67,7 +75,7 @@
 	{#if rows}
 		<div class="meta">
 			{t('backupi.meta', { n: rows.length })}{#if attention.length > 0},
-				<b class="bad-t">{t('backupi.metaPazi', { n: attention.length })}</b>{/if}
+				<b class="bad-t">{t('backupi.metaPazi', { n: attention.length })}</b>{/if}{#if last24}, <span>{t('backupi.zadnja24', last24)}</span>{/if}
 		</div>
 	{/if}
 </div>
@@ -133,7 +141,10 @@
 									</span>
 								</td>
 								<td>
-									{#if r.lastStatus === 'failed'}
+									{#if r.state?.state === 'running'}
+										<span class="run-t">{r.state.percent != null ? t('backupi.utijekuPct', { n: r.state.percent }) : t('backupi.utijeku')}</span>
+										{#if r.lastOkTs}<div class="mu tiny">{t('backupi.zadnjiUspjesan', { kada: when(r.lastOkTs) })}</div>{/if}
+									{:else if r.lastStatus === 'failed'}
 										<span class="bad-t">{t('backup.nijeUspio')}</span>
 										<div class="mu tiny">{when(r.lastTs)}</div>
 									{:else if r.lastStatus === 'skipped'}
@@ -182,7 +193,7 @@
 				<tbody>
 					{#each strategies as s (s)}
 						<tr>
-							<td><b>{s}</b></td>
+							<td><b>{s === 'generic' ? t('backupi.tablica.generic.naziv') : s}</b></td>
 							<td class="mu">{t(`backupi.tablica.${s}.po`)}</td>
 							{#each ['backup', 'vracanje'] as col (col)}
 								<td>{#if s === 'none'}<span class="mu">—</span>{:else}<code>{t(`backupi.tablica.${s}.${col}`)}</code>{/if}</td>
@@ -234,6 +245,7 @@
 		width: 24px;
 	}
 
+	.run-t,
 	.skip-t {
 		color: var(--ink);
 		font-style: italic;

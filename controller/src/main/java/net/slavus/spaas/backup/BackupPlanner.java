@@ -399,10 +399,11 @@ public final class BackupPlanner {
                 + "    h=\"$(sha256sum < \"$f\")\"\n"
                 + "    printf '%s\\t%s\\0' \"${h%% *}\" \"${f#./}\"\n"
                 + "  done\n"
-                + ") | jq -Rs --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\" \\\n"
+                + ") | jq -Rs --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\""
+                + " --arg reason \"$REASON\" \\\n"
                 + "      --argjson images \"$IMAGES\" --argjson strategies " + quote(strategiesJson)
                 + " --argjson sizeBytes \"$SIZE_BYTES\" \\\n"
-                + "      '{service: $service, ts: $ts, commit: $commit, mode: $mode, images: $images,"
+                + "      '{service: $service, ts: $ts, commit: $commit, mode: $mode, reason: $reason, images: $images,"
                 + " strategies: $strategies,\n"
                 + "        files: (split(\"\\u0000\") | map(select(. != \"\")) | map(\n"
                 + "          if test(\"^[0-9a-f]{64}\\t.\"; \"s\") then {key: .[65:], value: .[0:64]}\n"

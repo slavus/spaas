@@ -53,6 +53,8 @@
 	let hostKeyFp = $state<string | null>(null);
 	/** prune briše snimke izvan retencije: traži se potvrda u stranici */
 	let confirmPrune = $state(false);
+	/** isključivanje offsitea traži potvrdu u stranici */
+	let confirmOff = $state(false);
 
 	$effect(() => {
 		load();
@@ -153,6 +155,27 @@
 			});
 			targetMsg = t('postavke.spremljeno', { commit: short(r.commit) });
 			targetJob = r.jobId;
+		} catch (e) {
+			targetError = describe(e);
+		} finally {
+			targetBusy = false;
+		}
+	}
+
+	/** „isključeno“: miče cilj iz cluster.yml; lokalni backupi rade dalje */
+	async function turnOff() {
+		confirmOff = false;
+		targetBusy = true;
+		targetMsg = null;
+		targetJob = null;
+		targetError = null;
+		try {
+			const r = await api.removeBackupTarget();
+			adopt(null);
+			if (r) {
+				targetMsg = t('postavke.iskljucenoFoot', { commit: short(r.commit) });
+				targetJob = r.jobId;
+			}
 		} catch (e) {
 			targetError = describe(e);
 		} finally {
@@ -261,6 +284,24 @@
 				</div>
 				{#if inCluster}
 					<div class="note bad" role="note">{t('postavke.nijeOffsite')}</div>
+				{/if}
+				{#if saved}
+					<div class="field">
+						<span class="flabel">{t('postavke.iskljuci')}</span>
+						<div class="off">
+							{#if confirmOff}
+								<div class="note bad">
+									{t('postavke.iskljuciOpis')}
+									<div class="btns">
+										<Btn variant="danger" disabled={targetBusy} onclick={turnOff}>{t('postavke.iskljuciDa')}</Btn>
+										<Btn onclick={() => (confirmOff = false)}>{t('potvrda.odustani')}</Btn>
+									</div>
+								</div>
+							{:else}
+								<Btn disabled={targetBusy} onclick={() => (confirmOff = true)}>{t('postavke.iskljuci')}</Btn>
+							{/if}
+						</div>
+					</div>
 				{/if}
 				{#snippet foot()}
 					<span

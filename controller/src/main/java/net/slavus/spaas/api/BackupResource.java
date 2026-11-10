@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -85,6 +86,17 @@ public class BackupResource {
         return Map.of("commit", commit, "jobId", installJobs.all(author(ctx)));
     }
 
+    /** Cilj „isključeno“: 204 kad cilja nije ni bilo, inače commit i posao ponovne instalacije skripti. */
+    @DELETE
+    @Path("/backup/target")
+    public Response deleteTarget(@Context ContainerRequestContext ctx) {
+        String commit = backup.removeTarget(author(ctx));
+        if (commit == null) {
+            return Response.noContent().build();
+        }
+        return Response.ok(Map.of("commit", commit, "jobId", installJobs.all(author(ctx)))).build();
+    }
+
     public record ProbeRequest(String url) {}
 
     /**
@@ -141,6 +153,13 @@ public class BackupResource {
     @Path("/backups")
     public List<BackupStatusService.Summary> summaries() {
         return status.summaries();
+    }
+
+    /** Broj uspješnih i neuspješnih backupa u zadnja 24 h, za meta redak stranice Backupi. */
+    @GET
+    @Path("/backups/last24h")
+    public BackupStatusService.Last24h last24h() {
+        return status.last24h();
     }
 
     /** Trajno brisanje backupa obrisanog servisa; {@code confirmData} treba samo uz {@code includeData}. */

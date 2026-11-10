@@ -475,6 +475,16 @@ export interface Snapshot {
 	/** local | offsite | both */
 	location: string;
 	verified: boolean;
+	/** schedule | manual | final | safety | verify; null za snimke starijih manifesta i neuspjele pokušaje */
+	reason?: string | null;
+	/** online | app-stop | full-stop */
+	mode?: string | null;
+}
+
+/** running dok backup traje (i kad ga je pokrenuo cron); percent null kad napredak nije poznat */
+export interface BackupRunState {
+	state: 'ok' | 'running' | 'failed' | 'none';
+	percent: number | null;
 }
 
 export interface BackupSummary {
@@ -490,6 +500,7 @@ export interface BackupSummary {
 	verify: boolean;
 	/** ista upozorenja kao `attention`, s vrstom i težinom */
 	issues: BackupIssue[];
+	state?: BackupRunState;
 }
 
 export interface BackupIssue {
@@ -1033,6 +1044,8 @@ export const api = {
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */
 	putBackupTarget: (target: BackupTarget) => request<{ commit: string; jobId: string }>('PUT', '/api/backup/target', target),
+	/** cilj „isključeno“: miče backup iz cluster.yml; null (204) kad cilja nije ni bilo */
+	removeBackupTarget: () => request<{ commit: string; jobId: string } | null>('DELETE', '/api/backup/target'),
 	/** host ključ SFTP cilja bez prijave; korisnik potvrđuje otisak, hostKey ide u sftpHostKey */
 	probeBackupTarget: (url: string) =>
 		request<{ fingerprint: string; hostKey: string }>('POST', '/api/backup/target/probe', { url }),
@@ -1048,6 +1061,8 @@ export const api = {
 			env
 		}),
 	backups: () => request<BackupSummary[]>('GET', '/api/backups'),
+	/** uspješni i neuspješni backupi u zadnja 24 h */
+	backupsLast24h: () => request<{ ok: number; failed: number }>('GET', '/api/backups/last24h'),
 	snapshots: (service: string) => request<Snapshot[]>('GET', `/api/services/${enc(service)}/backups`),
 	backupPlan: (service: string) => request<BackupPlan>('GET', `/api/services/${enc(service)}/backup-plan`),
 	runBackup: (service: string) => request<{ jobId: string }>('POST', `/api/services/${enc(service)}/backups/run`),
