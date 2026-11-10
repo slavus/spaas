@@ -20,6 +20,13 @@ import java.util.Set;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.caddy.EdgeCaddyChange;
+import net.slavus.spaas.caddy.EdgeFirewall;
+import net.slavus.spaas.change.ServiceBusy;
+import net.slavus.spaas.change.ServiceBusyException;
+import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.CommitPush;
@@ -27,8 +34,10 @@ import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ServiceNotFoundException;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
@@ -64,23 +73,45 @@ public class DriftService {
     private final Supplier<String> identity;
     private final ServiceDeployer deployer;
     private final boolean enabled;
+    private final ServiceBusy busy;
+    private final NodeOps nodeOps;
+    private final CaddyApplier caddy;
+    private final ApplyState applyState;
+    /** Null: bez instalacije backupa nakon primjene. */
+    private final BackupInstaller backupInstaller;
     private volatile String lastError;
 
     @Inject
-    public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds,
+    public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, ServiceBusy busy,
+            NodeOps nodeOps, BackupInstaller backupInstaller,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, audit, ds, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
-                new ServiceDeployer(), repoUrl.filter(u -> !u.isBlank()).isPresent());
+                new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
+                repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer) {
-        this(git, executors, audit, ds, crypto, identity, deployer, true);
+        this(git, executors, audit, ds, crypto, identity, deployer, new ServiceBusy(), new NodeOps());
+    }
+
+    public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, ServiceBusy busy, NodeOps nodeOps) {
+        this(git, executors, audit, ds, crypto, identity, deployer, busy, nodeOps, new CaddyApplier(nodeOps), null,
+                true);
+    }
+
+    /** {@code caddy}: primjena Caddyfilea za „Primijeni“ samo commitanog servisa. */
+    public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
+            Supplier<String> identity, ServiceDeployer deployer, ServiceBusy busy, NodeOps nodeOps,
+            CaddyApplier caddy) {
+        this(git, executors, audit, ds, crypto, identity, deployer, busy, nodeOps, caddy, null, true);
     }
 
     private DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
-            Supplier<String> identity, ServiceDeployer deployer, boolean enabled) {
+            Supplier<String> identity, ServiceDeployer deployer, ServiceBusy busy, NodeOps nodeOps,
+            CaddyApplier caddy, BackupInstaller backupInstaller, boolean enabled) {
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -89,6 +120,11 @@ public class DriftService {
         this.identity = identity;
         this.deployer = deployer;
         this.enabled = enabled;
+        this.busy = busy;
+        this.nodeOps = nodeOps;
+        this.caddy = caddy;
+        this.applyState = new ApplyState(ds);
+        this.backupInstaller = backupInstaller;
     }
 
     @Scheduled(every = "5m", delayed = "1m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -152,6 +188,26 @@ public class DriftService {
      * za spremanje servisa (ValidationException, ništa se ne commita).
      */
     public void accept(String svc, String user) {
+        accept(svc, user, false);
+    }
+
+    /**
+     * Kao {@link #accept(String, String)}; servis s commitom koji je samo commitan („Samo commitaj“) prihvaća se samo uz
+     * {@code revertUnapplied}, jer stanje noda poništava taj commit (inače 422 {@code COMMIT_NOT_APPLIED}).
+     */
+    public void accept(String svc, String user, boolean revertUnapplied) {
+        Optional<String> unapplied = applyState.commitOnly(svc);
+        if (unapplied.isPresent() && !revertUnapplied) {
+            throw new ValidationException(List.of(new Violation("COMMIT_NOT_APPLIED", null, "Servis " + svc
+                    + " ima commit " + unapplied.get().substring(0, Math.min(7, unapplied.get().length()))
+                    + " koji je samo commitan i još nije primijenjen; prihvaćanje stanja noda bi ga poništilo."
+                    + " Primijeni ga ili izričito potvrdi poništavanje.")));
+        }
+        acceptNode(svc, user);
+        applyState.clearCommitOnly(svc);
+    }
+
+    private void acceptNode(String svc, String user) {
         RepoLock.run(() -> {
             git.fetchAndFastForward();
             String oldHead = git.head();
@@ -196,28 +252,60 @@ public class DriftService {
             }
             writes.put(RepoPaths.envAge(svc), crypto.encrypt(nodeEnv.serialize(), Recipients.read(git)));
 
-            CommitPush.run(git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+            CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, Set.of(), svc + ": prihvaćena ručna izmjena s " + node.name(), user);
             delete(svc);
             audit.record(user, AUDIT_ACCEPT, svc);
         });
     }
 
-    /** Servis se ponovno primjenjuje iz gita. */
-    public void overwrite(String svc, String user) {
-        RepoLock.run(() -> {
-            git.fetchAndFastForward();
-            ClusterState state = ClusterState.load(git);
-            ServiceSpec spec = requireService(state, svc);
-            NodeConfig node = state.nodes().get(spec.node());
-            if (ComposeCmd.isAdopted(spec)) {
-                if (node == null) {
-                    throw new IllegalStateException("Node ne postoji u nodes/: " + spec.node());
-                }
-                overwriteAdopted(state, svc, spec, node);
-                delete(svc);
-                audit.record(user, AUDIT_OVERWRITE, svc);
-                return;
+    /**
+     * Servis se ponovno primjenjuje iz gita; vraća null ili grešku primjene Caddyja/vatrozida edgea (servis je tada
+     * primijenjen, a Caddy čeka watcher). Kao spremanje servisa ({@code ChangeService#save}) drži node servisa
+     * ({@link NodeOps}, prije RepoLocka) i odbija zauzet servis, pa se ne preklapa s vraćanjem backupa, brisanjem ni
+     * završnim backupom koji zaustavlja servis. Servis koji je samo commitan („Primijeni“) dobiva i Caddyfile iz gita
+     * odmah, a vatrozid edgea koji čeka (L4 portovi) ide nakon brava, pod bravom edgea.
+     *
+     * @throws ServiceBusyException dok je servis zauzet (409)
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija (409 NODE_BUSY)
+     */
+    public String overwrite(String svc, String user) {
+        busy.checkFree(svc);
+        String node = RepoLock.run(() -> requireService(ClusterState.load(git), svc).node());
+        Overwritten o = node == null ? RepoLock.run(() -> doOverwrite(svc, user, null))
+                : nodeOps.hold(node, "pregazivanje drifta servisa " + svc,
+                        () -> RepoLock.run(() -> doOverwrite(svc, user, node)));
+        String err = o.caddyError();
+        if (o.caddyApplied() && applyState.edgeFirewallReady()) {
+            err = EdgeFirewall.applyPendingHeld(git, executors, nodeOps, applyState, o.edge());
+        }
+        if (backupInstaller != null && !o.adopted()) {
+            // kao nakon spremanja: skripta i raspored backupa prate primijenjeni app.yml; greška ne ruši primjenu
+            backupInstaller.installAfterApply(svc);
+        }
+        return err;
+    }
+
+    /** Ishod pod bravama: greška Caddyja (null), je li Caddy primijenjen i ime edgea za vatrozid. */
+    private record Overwritten(String caddyError, boolean caddyApplied, String edge, boolean adopted) {}
+
+    private Overwritten doOverwrite(String svc, String user, String expectedNode) {
+        // ponovno pod bravama: servis je mogao biti zauzet dok je ovo čekalo
+        busy.checkFree(svc);
+        git.fetchAndFastForward();
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec spec = requireService(state, svc);
+        if (expectedNode != null && !expectedNode.equals(spec.node())) {
+            throw new IllegalStateException("Servis " + svc + " je u međuvremenu premješten na " + spec.node()
+                    + "; pokušaj ponovno");
+        }
+        NodeConfig node = state.nodes().get(spec.node());
+        boolean adopted = ComposeCmd.isAdopted(spec);
+        if (adopted) {
+            if (node == null) {
+                throw new IllegalStateException("Node ne postoji u nodes/: " + spec.node());
             }
+            overwriteAdopted(state, svc, spec, node);
+        } else {
             byte[] compose = state.compose(svc);
             if (node == null || compose == null) {
                 throw new IllegalStateException("Servis " + svc + " nema node ili compose.yml u repou");
@@ -230,9 +318,39 @@ public class DriftService {
             if (!r.ok()) {
                 throw new IllegalStateException("Primjena na " + node.name() + " nije uspjela: " + r.error());
             }
-            delete(svc);
-            audit.record(user, AUDIT_OVERWRITE, svc);
-        });
+        }
+        delete(svc);
+        String caddyError = null;
+        boolean caddyApplied = false;
+        if (applyState.commitOnly(svc).isPresent()) {
+            // „Primijeni“ za samo commitan servis: ni Caddyfile iz tog commita još nije primijenjen
+            caddyError = applyCaddyFromGit(state, spec);
+            caddyApplied = caddyError == null;
+            applyState.clearCommitOnly(svc);
+        }
+        audit.record(user, AUDIT_OVERWRITE, svc);
+        return new Overwritten(caddyError, caddyApplied, state.cluster().edgeNode(), adopted);
+    }
+
+    /**
+     * Caddyfile iscrtan iz gita (kao watcher i nadogradnja Caddyja) na edge; null kad je primijenjen. Neuspjeh ostavlja
+     * Caddy na čekanju (watcher ponavlja). Caddy bez L4 modula: HTTP je primijenjen, a napomena je greška samo kad
+     * servis ima L4 zapise (kao spremanje servisa).
+     */
+    private String applyCaddyFromGit(ClusterState state, ServiceSpec spec) {
+        EdgeCaddyChange change = new EdgeCaddyChange(git, executors, audit, applyState, caddy, () -> "");
+        try {
+            EdgeCaddyChange.Rendered r = change.render(state, git.read(RepoPaths.caddyfile()).orElse(null),
+                    new HashMap<>());
+            String[] notice = {null};
+            String err = change.applyCaddy(state, r, state.caddyConfFiles(), notice);
+            if (err != null) return err;
+            applyState.setCaddyPending(false);
+            return notice[0] != null && !spec.l4Entries().isEmpty() ? notice[0] : null;
+        } catch (RuntimeException e) {
+            applyState.setCaddyPending(true);
+            return "Caddyfile nije primijenjen (ponavlja se automatski): " + e.getMessage();
+        }
     }
 
     /**
@@ -264,7 +382,7 @@ public class DriftService {
         } else if (git.read(RepoPaths.adoptedEnvAge(svc)).isPresent()) {
             deletes.add(RepoPaths.adoptedEnvAge(svc));
         }
-        CommitPush.run(git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
+        CommitPush.run(CommitSource.DRIFT, git, oldHead, writes, deletes, svc + ": prihvaćena ručna izmjena s " + node.name(), user);
         delete(svc);
         audit.record(user, AUDIT_ACCEPT, svc);
     }

@@ -241,6 +241,39 @@ class CaddyTakeoverTest {
     }
 
     @Test
+    void missingCaddyImageIsBuiltBeforeOldCaddyStops() {
+        node.when("docker image inspect " + net.slavus.spaas.SpaasImages.CADDY, new ExecResult(1, "", "No such image"));
+        node.when("--resolve b.example.com", new ExecResult(0, "308", ""));
+        node.when("curl ", new ExecResult(0, "200", ""));
+        CaddyTakeover t = takeover();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        List<String> cmds = node.commands();
+        int build = indexOf(cmds, "docker build -t " + net.slavus.spaas.SpaasImages.CADDY);
+        int stop = indexOf(cmds, "docker compose -p old stop proxy");
+        assertTrue(build >= 0 && stop > build, cmds.toString());
+    }
+
+    @Test
+    void failedImageBuildNeverStopsProductionCaddy() {
+        node.when("docker image inspect " + net.slavus.spaas.SpaasImages.CADDY, new ExecResult(1, "", "No such image"));
+        node.when("docker build", new ExecResult(1, "", "network unreachable"));
+        CaddyTakeover t = takeover();
+        String before = store.head();
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("failed", s.status(), s.log());
+        List<String> cmds = node.commands();
+        assertEquals(-1, indexOf(cmds, " stop "), cmds.toString());
+        assertEquals(-1, indexOf(cmds, "docker update"), cmds.toString());
+        assertTrue(node.writes().stream().noneMatch(w -> w.path().endsWith("/compose.yml")), node.writes().toString());
+        assertEquals(before, store.head());
+    }
+
+    @Test
     void successCommitsAfterAllDomainsAnswer() {
         node.when("--resolve b.example.com", new ExecResult(0, "308", ""));
         node.when("curl ", new ExecResult(0, "200", ""));
@@ -581,5 +614,11 @@ class CaddyTakeoverTest {
         ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
         JsonNode expected = yaml.readTree(Files.readAllBytes(Path.of("../deploy/edge/caddy/compose.yml")));
         assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", List.of())));
+        // L4 portove kontroler upisuje u označeni blok (CaddyApplier), uz isti image kao deploy compose
+        String text = str(CaddyTakeover.caddyCompose("caddy", List.of(), List.of("8080:8080"), List.of()));
+        assertTrue(text.contains("image: " + net.slavus.spaas.SpaasImages.CADDY + "\n"), text);
+        assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(text));
+        assertEquals(List.of("636:636/tcp"), net.slavus.spaas.caddy.CaddyCompose.l4Ports(
+                net.slavus.spaas.caddy.CaddyCompose.withL4Ports(text, List.of("636:636/tcp"))));
     }
 }

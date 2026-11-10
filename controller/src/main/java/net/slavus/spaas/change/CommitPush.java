@@ -2,6 +2,7 @@ package net.slavus.spaas.change;
 
 import java.util.Map;
 import java.util.Set;
+import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.PushRejectedException;
 
@@ -10,11 +11,21 @@ public final class CommitPush {
 
     private CommitPush() {}
 
-    /** @throws ConflictException ako remote odbije push; lokalni commit je tada poništen */
+    /** Commit pozadinskog posla ({@link CommitSource#JOB}); GUI i drift prosljeđuju izvor izravno. */
     public static String run(GitStore git, String oldHead, Map<String, byte[]> writes, Set<String> deletes,
             String message, String author) {
+        return run(CommitSource.JOB, git, oldHead, writes, deletes, message, author);
+    }
+
+    /**
+     * Poruka dobiva trailer {@code Spaas-Source}.
+     *
+     * @throws ConflictException ako remote odbije push; lokalni commit je tada poništen
+     */
+    public static String run(CommitSource source, GitStore git, String oldHead, Map<String, byte[]> writes,
+            Set<String> deletes, String message, String author) {
         try {
-            String commit = git.commit(writes, deletes, message, author);
+            String commit = git.commit(writes, deletes, source.tag(message), author);
             git.push();
             return commit;
         } catch (PushRejectedException e) {

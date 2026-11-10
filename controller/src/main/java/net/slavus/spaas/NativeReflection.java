@@ -11,6 +11,7 @@ import net.slavus.spaas.api.dto.SaveResponse;
 import net.slavus.spaas.api.dto.ServiceDetail;
 import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.AuthResource;
+import net.slavus.spaas.change.ServiceSettings;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.drift.Drift;
 import net.slavus.spaas.osupdate.NodeUpdateJob;
@@ -49,6 +50,42 @@ import net.slavus.spaas.secrets.EnvEntry;
     Profile.FileSpec.class,
     ProfileStore.Violation.class,
     EnvEntry.class,
+    // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
+    net.slavus.spaas.routes.ExternalRoute.class,
+    net.slavus.spaas.routes.ExternalRoute.Via.class,
+    net.slavus.spaas.routes.ExternalRoute.BasicAuth.class,
+    net.slavus.spaas.wg.ExternalPeer.class,
+    net.slavus.spaas.routes.ExternalRouteService.RouteRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.BasicAuthRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.PeerRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.PeerSaved.class,
+    net.slavus.spaas.routes.ExternalRouteService.Saved.class,
+    net.slavus.spaas.routes.ExternalRouteService.Probe.class,
+    // L4 rute (Task 11b): app.yml l4, stanje imagea Caddyja i L4 slušatelji u pregledu ruta
+    ServiceSpec.L4.class,
+    net.slavus.spaas.caddy.CaddyImageUpgrade.Status.class,
+    net.slavus.spaas.api.RouteResource.L4View.class,
+    net.slavus.spaas.api.RouteResource.JobStarted.class,
+    // vrijednost mape u odgovoru GET /api/services/{n}/env-history
+    net.slavus.spaas.secrets.EnvHistory.KeyChange.class,
+    // predlošci servisa: template.yml se čita Jacksonom, a Template i popis idu u odgovor
+    net.slavus.spaas.templates.Template.class,
+    net.slavus.spaas.templates.Template.Expose.class,
+    net.slavus.spaas.templates.Template.Backup.class,
+    net.slavus.spaas.templates.Template.PostInstall.class,
+    net.slavus.spaas.templates.TemplateStore.Info.class,
+    net.slavus.spaas.templates.TemplateStore.Container.class,
+    // katalozi predložaka: izvori u cluster.yml, index.yml/.source.yml (Jackson) i odgovori API-ja
+    net.slavus.spaas.templates.CatalogSource.class,
+    net.slavus.spaas.templates.CatalogIndex.Pin.class,
+    net.slavus.spaas.templates.CatalogService.SourceView.class,
+    net.slavus.spaas.templates.CatalogService.EntryView.class,
+    net.slavus.spaas.templates.CatalogService.Diff.class,
+    net.slavus.spaas.api.TemplateResource.SourceRequest.class,
+    net.slavus.spaas.api.TemplateResource.VendorRequest.class,
+    net.slavus.spaas.api.TemplateResource.PinRequest.class,
+    // tolerantno čitanje unosa catalogs u cluster.yml (Jackson instancira deserializer)
+    net.slavus.spaas.templates.CatalogSource.Lenient.class,
     CommitInfo.class,
     Drift.class,
     Violation.class,
@@ -59,6 +96,16 @@ import net.slavus.spaas.secrets.EnvEntry;
     SaveResponse.class,
     ServiceDetail.class,
     ServiceSummary.class,
+    // kartica Postavke: tijelo PUT /services/{n}/settings s ugniježđenim limitima
+    ServiceSettings.Request.class,
+    ServiceSettings.Limit.class,
+    net.slavus.spaas.change.ServiceCreation.Request.class,
+    net.slavus.spaas.change.ServiceCreation.Preview.class,
+    net.slavus.spaas.change.ServiceCreation.EnvKey.class,
+    net.slavus.spaas.change.ServiceCreation.Warning.class,
+    net.slavus.spaas.change.ServiceCreation.Step.class,
+    net.slavus.spaas.change.ServiceCreation.Created.class,
+    net.slavus.spaas.dns.DnsCheck.Result.class,
     AuthResource.LoginRequest.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
     FirewallAudit.Port.class,
@@ -88,6 +135,10 @@ import net.slavus.spaas.secrets.EnvEntry;
 }, classNames = {
     // napredak plana restarta u prozoru (JSON u SQLiteu), paketno privatan
     "net.slavus.spaas.osupdate.RebootPlans$Progress",
+    // oblik template.yml, privatan zapis u Template
+    "net.slavus.spaas.templates.Template$Doc",
+    // unos index.yml kataloga, privatan zapis u CatalogIndex
+    "net.slavus.spaas.templates.CatalogIndex$EntryDoc",
     // net.i2p EdDSA JCA provider (MINA SSHD ga registrira za Ed25519); JCA instancira servise refleksijom
     "net.i2p.crypto.eddsa.EdDSASecurityProvider",
     "net.i2p.crypto.eddsa.KeyFactory",

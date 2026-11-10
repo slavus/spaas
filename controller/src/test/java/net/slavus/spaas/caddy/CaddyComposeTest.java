@@ -1,0 +1,108 @@
+package net.slavus.spaas.caddy;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+class CaddyComposeTest {
+
+    @Test
+    void layer4CapableImagesByTagNotEquality() {
+        for (String yes : List.of(net.slavus.spaas.SpaasImages.CADDY, "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
+                "spaas/caddy:0.6.0", "spaas/caddy:1.0", "ghcr.io/x/spaas/caddy:0.7.1", "spaas/caddy:v0.5.0")) {
+            assertTrue(CaddyCompose.imageHasL4(yes), yes);
+        }
+        for (String no : List.of("spaas/caddy", "spaas/caddy:0.4.9", "spaas/caddy:latest",
+                "spaas/caddy@sha256:abcd", "caddy:2.8")) {
+            assertFalse(CaddyCompose.imageHasL4(no), no);
+        }
+        assertFalse(CaddyCompose.imageHasL4(null));
+        assertTrue(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy:0.6.0 # novi\n"));
+        assertFalse(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy\n"));
+    }
+
+    @Test
+    void blockReplacedAndEverythingElseByteForByte() throws Exception {
+        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
+        String with = CaddyCompose.withL4Ports(deploy, List.of("636:636/tcp", "53:53/udp"));
+        assertEquals(List.of("636:636/tcp", "53:53/udp"), CaddyCompose.l4Ports(with));
+        // natrag na prazan blok: isti bajtovi kao izvorna datoteka
+        assertEquals(deploy, CaddyCompose.withL4Ports(with, List.of()));
+        assertEquals(deploy.replace("      # spaas-l4: početak (portovi L4 ruta, generira kontroler)\n"
+                + "      # spaas-l4: kraj\n", ""), strip(with));
+    }
+
+    private static String strip(String compose) {
+        StringBuilder sb = new StringBuilder();
+        boolean in = false;
+        for (String l : compose.split("\n", -1)) {
+            if (l.strip().equals(CaddyCompose.BEGIN)) in = true;
+            else if (l.strip().equals(CaddyCompose.END)) in = false;
+            else if (!in) sb.append(l).append('\n');
+        }
+        return sb.substring(0, sb.length() - 1);
+    }
+
+    @Test
+    void takeoverComposeWithExtraPortsMountsAndNetworks() {
+        // oblik iz CaddyTakeover.caddyCompose: dodatni port, mount i mreža starog Caddyja, blok bez L4 portova
+        String text = "name: spaas-caddy\n\nservices:\n  caddy:\n    image: spaas/caddy:0.5.0\n"
+                + "    restart: unless-stopped\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n"
+                + "      - \"443:443/udp\"\n      - \"8080:8080\"\n      " + CaddyCompose.BEGIN + "\n      "
+                + CaddyCompose.END + "\n    env_file: .env\n    volumes:\n      - ./conf:/etc/caddy\n"
+                + "      - \"caddy_config:/srv/old:ro\"\n    networks:\n      - edge\n      - \"old_net\"\n\n"
+                + "networks:\n  edge:\n    external: true\n  \"old_net\":\n    external: true\n";
+        assertArrayEquals(text.getBytes(StandardCharsets.UTF_8), CaddyCompose.withL4Ports(
+                CaddyCompose.withL4Ports(text, List.of("1:1/tcp")), List.of()).getBytes(StandardCharsets.UTF_8));
+        String with = CaddyCompose.withL4Ports(text, List.of("2222:2222/tcp"));
+        assertEquals(List.of("2222:2222/tcp"), CaddyCompose.l4Ports(with));
+        assertTrue(with.contains("      - \"8080:8080\"\n"), with);
+        assertTrue(with.contains("\"old_net\""), with);
+        assertTrue(with.contains("caddy_config:/srv/old:ro"), with);
+        // ostali portovi (bez L4 bloka): portovi starog Caddyja
+        assertTrue(CaddyCompose.ports(with).containsAll(List.of("80:80", "443:443", "443:443/udp", "8080:8080",
+                "2222:2222/tcp")), CaddyCompose.ports(with).toString());
+    }
+
+    @Test
+    void composeWithoutBlockGetsItAtEndOfPortsList() {
+        String old = "services:\n  caddy:\n    image: spaas/caddy  # stari\n    ports:\n      - \"80:80\"\n"
+                + "      # https\n      - \"443:443\"\n    volumes:\n      - ./conf:/etc/caddy\n";
+        String with = CaddyCompose.withL4Ports(old, List.of("636:636/tcp"));
+        assertEquals("services:\n  caddy:\n    image: spaas/caddy  # stari\n    ports:\n      - \"80:80\"\n"
+                + "      # https\n      - \"443:443\"\n      " + CaddyCompose.BEGIN + "\n      - \"636:636/tcp\"\n      "
+                + CaddyCompose.END + "\n    volumes:\n      - ./conf:/etc/caddy\n", with);
+    }
+
+    @Test
+    void sameIndentListItemsKeepTheirIndent() {
+        String compact = "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports:\n    - \"80:80\"\n"
+                + "    - 443:443\n    networks:\n    - edge\n";
+        String with = CaddyCompose.withL4Ports(compact, List.of("636:636/tcp"));
+        assertTrue(with.contains("    - 443:443\n    " + CaddyCompose.BEGIN + "\n    - \"636:636/tcp\"\n    "
+                + CaddyCompose.END + "\n    networks:\n"), with);
+        assertEquals(List.of("80:80", "443:443", "636:636/tcp"), CaddyCompose.ports(with));
+    }
+
+    @Test
+    void longSyntaxPortsAreReadAndBlockGoesAfterThem() {
+        String longSyntax = "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports:\n      - target: 80\n"
+                + "        published: \"80\"\n      - target: 53\n        published: 5353\n        protocol: udp\n"
+                + "    restart: unless-stopped\n";
+        assertEquals(List.of("80:80", "5353:53/udp"), CaddyCompose.ports(longSyntax));
+        String with = CaddyCompose.withL4Ports(longSyntax, List.of("636:636/tcp"));
+        assertTrue(with.contains("        protocol: udp\n      " + CaddyCompose.BEGIN + "\n"), with);
+        assertTrue(with.endsWith("    restart: unless-stopped\n"), with);
+    }
+
+    @Test
+    void flowStylePortsAreRefused() {
+        String flow = "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports: [\"80:80\", \"443:443\"]\n";
+        assertThrows(IllegalArgumentException.class, () -> CaddyCompose.withL4Ports(flow, List.of("636:636/tcp")));
+        assertThrows(IllegalArgumentException.class, () -> CaddyCompose.withL4Ports(
+                "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports:\n      - \"80:80\"\n",
+                List.of("636:636/tcp\n- 22:22")));
+    }
+}

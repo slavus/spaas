@@ -1,0 +1,47 @@
+# Garage čita konfiguraciju iz /etc/garage.toml. Datoteka je ovdje kao compose config s ugrađenim sadržajem, jer
+# kontroler na node zapisuje samo compose.yml, app.yml i .env. Tajne (rpc_secret, admin_token, metrics_token)
+# nisu u njoj: Garage ih čita iz varijabli okoline GARAGE_RPC_SECRET, GARAGE_ADMIN_TOKEN i GARAGE_METRICS_TOKEN.
+services:
+  garage:
+    image: dxflrs/garage:v2.5.0
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - "./_data/meta:/var/lib/garage/meta"
+      - "./_data/data:/var/lib/garage/data"
+    configs:
+      - source: garage_toml
+        target: /etc/garage.toml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+    # image nema ljusku; /garage status se spaja preko RPC-a s tajnom iz okoline kontejnera (GARAGE_RPC_SECRET)
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+configs:
+  garage_toml:
+    content: |
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "lmdb"
+      replication_factor = 1
+      rpc_bind_addr = "[::]:3901"
+      rpc_public_addr = "127.0.0.1:3901"
+
+      [s3_api]
+      s3_region = "garage"
+      api_bind_addr = "[::]:3900"
+      root_domain = ".${domain}"
+
+      [admin]
+      api_bind_addr = "[::]:3903"
+networks:
+  internal: {}
+  edge:
+    external: true

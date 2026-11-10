@@ -2,19 +2,34 @@ package net.slavus.spaas.secrets;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Nepromjenjiv .env sadržaj; čuva redoslijed unosa. */
-public record EnvFile(List<EnvEntry> entries) {
+/**
+ * Nepromjenjiv .env sadržaj; čuva redoslijed unosa, komentare (uz varijablu koju prethode, {@code footer} iza zadnje)
+ * i ručnu oznaku tajne.
+ *
+ * <p>Ručna oznaka tajne zapisuje se samo kad se razlikuje od zadane iz imena, kao red {@code # spaas:secret KLJUČ}
+ * ili {@code # spaas:plain KLJUČ} neposredno prije varijable. Tako živi u šifriranom {@code .env.age} uz vrijednost
+ * (jedan izvor, isti commit, ključevi ostaju šifrirani), a docker compose taj red čita kao komentar.
+ */
+public record EnvFile(List<EnvEntry> entries, String footer) {
 
     private static final Pattern RAW = Pattern.compile("^[A-Za-z0-9_./:@+-]*$");
     private static final Pattern KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Pattern DIRECTIVE = Pattern.compile("^# spaas:(secret|plain) ([A-Za-z_][A-Za-z0-9_]*)$");
+    /** {@code KLJUČ=vrijednost} bilo gdje u komentaru; vrijednost do razmaka ili u navodnicima */
+    private static final Pattern COMMENT_ASSIGNMENT =
+            Pattern.compile("([A-Za-z_][A-Za-z0-9_]*)([ \\t]*=[ \\t]*)('[^'\\r\\n]*'?|\"[^\"\\r\\n]*\"?|\\S+)");
+    /** zamjena za vrijednost tajne u komentaru koji ide u preglednik */
+    public static final String MASK = "••••";
 
     /** Neispravan ključ ili vrijednost; poruka (hrvatski) imenuje ključ. */
     public static final class InvalidEntryException extends IllegalArgumentException {
@@ -34,6 +49,34 @@ public record EnvFile(List<EnvEntry> entries) {
         entries = List.copyOf(entries);
         for (EnvEntry e : entries) {
             check(e.key(), e.value());
+            checkComment(e.key(), e.comment());
+        }
+        checkComment(null, footer);
+    }
+
+    public EnvFile(List<EnvEntry> entries) {
+        this(entries, null);
+    }
+
+    /**
+     * Komentar smije imati samo prazne redove i redove s {@code #}: inače bi se kroz komentar mogla podmetnuti
+     * varijabla. Ni direktiva {@code # spaas:...} ne smije doći kroz komentar (oznaka tajne ide kroz {@code secret}).
+     */
+    private static void checkComment(String key, String comment) {
+        if (comment == null) {
+            return;
+        }
+        String where = key == null ? "na kraju .env-a" : "uz varijablu " + key;
+        if (comment.indexOf('\r') >= 0) {
+            throw new InvalidEntryException(key, "Komentar " + where + " ne smije sadržavati znak \\r");
+        }
+        for (String line : comment.split("\n", -1)) {
+            if (!line.isBlank() && !line.stripLeading().startsWith("#")) {
+                throw new InvalidEntryException(key, "Komentar " + where + " smije imati samo redove koji počinju s #");
+            }
+            if (DIRECTIVE.matcher(line.strip()).matches()) {
+                throw new InvalidEntryException(key, "Komentar " + where + " ne smije sadržavati red # spaas:");
+            }
         }
     }
 
@@ -57,11 +100,27 @@ public record EnvFile(List<EnvEntry> entries) {
 
     public static EnvFile parse(byte[] content) {
         List<EnvEntry> out = new ArrayList<>();
-        for (String line : new String(content, StandardCharsets.UTF_8).split("\n", -1)) {
+        Map<String, Boolean> flags = new HashMap<>();
+        List<String> pending = new ArrayList<>();
+        String text = new String(content, StandardCharsets.UTF_8);
+        if (text.endsWith("\n")) {
+            text = text.substring(0, text.length() - 1);
+        }
+        for (String line : text.isEmpty() ? new String[0] : text.split("\n", -1)) {
             if (line.endsWith("\r")) {
                 line = line.substring(0, line.length() - 1);
             }
-            if (line.isBlank() || line.stripLeading().startsWith("#")) {
+            Matcher directive = DIRECTIVE.matcher(line.strip());
+            if (directive.matches()) {
+                flags.put(directive.group(2), directive.group(1).equals("secret"));
+                continue;
+            }
+            if (line.isBlank()) {
+                pending.add("");
+                continue;
+            }
+            if (line.stripLeading().startsWith("#")) {
+                pending.add(line);
                 continue;
             }
             int eq = line.indexOf('=');
@@ -73,9 +132,19 @@ public record EnvFile(List<EnvEntry> entries) {
             if (value.length() >= 2 && value.startsWith("'") && value.endsWith("'")) {
                 value = value.substring(1, value.length() - 1);
             }
-            out.add(new EnvEntry(key, value, isSecretKey(key)));
+            out.add(new EnvEntry(key, value, isSecretKey(key), joined(pending)));
+            pending.clear();
         }
-        return new EnvFile(out);
+        List<EnvEntry> flagged = out.stream()
+                .map(e -> flags.containsKey(e.key())
+                        ? new EnvEntry(e.key(), e.value(), flags.get(e.key()), e.comment())
+                        : e)
+                .toList();
+        return new EnvFile(flagged, joined(pending));
+    }
+
+    private static String joined(List<String> lines) {
+        return lines.isEmpty() ? null : String.join("\n", lines);
     }
 
     /** Rezultat tolerantnog parsiranja: ono što se moglo prenijeti i poruke o preskočenim redovima. */
@@ -127,35 +196,101 @@ public record EnvFile(List<EnvEntry> entries) {
     public byte[] serialize() {
         StringBuilder sb = new StringBuilder();
         for (EnvEntry e : entries) {
+            if (e.comment() != null) {
+                sb.append(e.comment()).append('\n');
+            }
+            if (e.secret() != isSecretKey(e.key())) {
+                sb.append("# spaas:").append(e.secret() ? "secret " : "plain ").append(e.key()).append('\n');
+            }
             String v = e.value();
             sb.append(e.key()).append('=');
             sb.append(RAW.matcher(v).matches() ? v : "'" + v + "'");
             sb.append('\n');
         }
+        if (footer != null) {
+            sb.append(footer).append('\n');
+        }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
+    /** Nova vrijednost; postojeća varijabla zadržava mjesto, komentar i ručnu oznaku tajne. */
     public EnvFile with(String key, String value) {
         check(key, value);
         List<EnvEntry> out = new ArrayList<>(entries);
-        EnvEntry next = new EnvEntry(key, value, isSecretKey(key));
         for (int i = 0; i < out.size(); i++) {
-            if (out.get(i).key().equals(key)) {
-                out.set(i, next);
-                return new EnvFile(out);
+            EnvEntry e = out.get(i);
+            if (e.key().equals(key)) {
+                out.set(i, new EnvEntry(key, value, e.secret(), e.comment()));
+                return new EnvFile(out, footer);
             }
         }
-        out.add(next);
-        return new EnvFile(out);
+        out.add(new EnvEntry(key, value, isSecretKey(key)));
+        return new EnvFile(out, footer);
     }
 
     public EnvFile without(String key) {
-        return new EnvFile(entries.stream().filter(e -> !e.key().equals(key)).toList());
+        return new EnvFile(entries.stream().filter(e -> !e.key().equals(key)).toList(), footer);
     }
 
+    /** Je li ključ tajna u ovom .env-u: ručna oznaka postojeće varijable, inače zadana iz imena. */
+    public boolean isSecret(String key) {
+        return entries.stream().filter(e -> e.key().equals(key)).findFirst()
+                .map(EnvEntry::secret).orElseGet(() -> isSecretKey(key));
+    }
+
+    /**
+     * Komentar za preglednik: vrijednost svake dodjele tajne u komentaru ({@code #DB_PASSWORD=stara}) zamijenjena je s
+     * {@link #MASK}, jer GUI nikad ne dobiva vrijednosti tajni. Tajna je po {@link #isSecret} ovog .env-a.
+     */
+    public static String maskComment(String comment, EnvFile file) {
+        if (comment == null) {
+            return null;
+        }
+        Matcher m = COMMENT_ASSIGNMENT.matcher(comment);
+        StringBuilder out = new StringBuilder();
+        while (m.find()) {
+            String replacement = file.isSecret(m.group(1)) ? m.group(1) + m.group(2) + MASK : m.group();
+            m.appendReplacement(out, Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(out);
+        return out.toString();
+    }
+
+    /**
+     * Obrnuto od {@link #maskComment}: red komentara iz preglednika koji je jednak maskiranom redu starog .env-a vraća
+     * se u izvorni oblik, pa spremanje ne briše zakomentirane tajne. Ostali redovi ostaju kako su poslani.
+     */
+    public static String unmaskComment(String comment, EnvFile old) {
+        if (comment == null) {
+            return null;
+        }
+        Map<String, String> originals = new HashMap<>();
+        List<String> oldComments = new ArrayList<>();
+        old.entries().forEach(e -> oldComments.add(e.comment()));
+        oldComments.add(old.footer());
+        for (String c : oldComments) {
+            if (c == null) {
+                continue;
+            }
+            for (String line : c.split("\n", -1)) {
+                String masked = maskComment(line, old);
+                if (!masked.equals(line)) {
+                    originals.putIfAbsent(masked, line);
+                }
+            }
+        }
+        List<String> out = new ArrayList<>();
+        for (String line : comment.split("\n", -1)) {
+            out.add(originals.getOrDefault(line, line));
+        }
+        return String.join("\n", out);
+    }
+
+    /** PASS, SECRET, KEY ili TOKEN u imenu (spec 7), ili kratica PW na kraju ({@code LDAP_..._PW}, {@code MYSQL_PWD}). */
     public static boolean isSecretKey(String key) {
         String k = key.toUpperCase(Locale.ROOT);
-        return k.contains("PASS") || k.contains("SECRET") || k.contains("KEY") || k.contains("TOKEN");
+        return k.contains("PASS") || k.contains("SECRET") || k.contains("KEY") || k.contains("TOKEN")
+                || k.equals("PW") || k.endsWith("_PW") || k.endsWith("_PWD");
     }
 
     /** Ključevi koji su dodani, uklonjeni ili im se vrijednost razlikuje. */

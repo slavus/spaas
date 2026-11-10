@@ -96,12 +96,8 @@ class DriftDetectorTest {
         node = nodeWith(composeBytes, appBytes, repoEnv.serialize());
         audits = new ArrayList<>();
 
-        ds = new SQLiteDataSource();
-        ds.setUrl("jdbc:sqlite:" + tmp.resolve("t.db"));
-        try (var c = ds.getConnection(); var st = c.createStatement()) {
-            st.execute("CREATE TABLE drift (service TEXT, node TEXT, detected_at TEXT, diff TEXT,"
-                    + " PRIMARY KEY (service, node))");
-        }
+        // sve migracije: drift i stanje primjene (oznaka „samo commitaj“)
+        ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
     }
 
     private static byte[] utf8(String s) {
@@ -263,6 +259,41 @@ class DriftDetectorTest {
         assertEquals(List.of(), detect());
     }
 
+    /**
+     * „Samo commitaj“: razlika noda je commit koji još nije primijenjen. Prihvaćanje stanja noda bi ga tiho poništilo,
+     * pa traži izričitu potvrdu; „Pregazi“ (primijeni) briše oznaku.
+     */
+    @Test
+    void acceptOfCommitOnlyServiceNeedsExplicitRevertAndOverwriteClearsMarker() {
+        driftNode();
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+        String head = store.head();
+
+        var e = assertThrows(net.slavus.spaas.change.ValidationException.class, () -> svc.accept("n8n", "ana"));
+        assertEquals("COMMIT_NOT_APPLIED", e.violations().get(0).code());
+        assertEquals(head, store.head());
+
+        svc.overwrite("n8n", "ana");
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
+    }
+
+    @Test
+    void acceptWithExplicitRevertClearsCommitOnlyMarker() {
+        driftNode();
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+
+        svc.accept("n8n", "ana", true);
+
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
+        assertEquals("n8n: prihvaćena ručna izmjena s edge", remote().log(1, null).get(0).message());
+    }
+
     @Test
     void overwriteRedeploys() {
         driftNode();
@@ -278,6 +309,88 @@ class DriftDetectorTest {
         assertArrayEquals(repoEnv.serialize(), node.read(DIR + ".env").orElseThrow());
         assertEquals(List.of(), svc.list());
         assertEquals(List.of("ana|drift pregažen|n8n"), audits);
+    }
+
+    /** „Pregazi“ dok servis vraća backup (ili ga briše): compose up bi se preklopio s poslom koji drži servis. */
+    @Test
+    void overwriteRefusedWhileServiceIsBusy() {
+        driftNode();
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        busy.claim("n8n", "vraćanje backupa");
+        DriftService svc = new DriftService(store, n -> node, new Audit() { @Override public void record(String u, String a, String o) {} }, ds, crypto, age::identity,
+                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), busy,
+                new net.slavus.spaas.node.NodeOps());
+        svc.check();
+
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> svc.overwrite("n8n", "ana"));
+
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("up -d")), node.commands().toString());
+        assertEquals(1, svc.list().size());
+    }
+
+    /** Pregazivanje drži node servisa (NodeOps) za vrijeme compose upa; zauzet node odbija s NODE_BUSY. */
+    @Test
+    void overwriteHoldsServiceNodeAndRefusesBusyNode() {
+        driftNode();
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        ops.requestWait = Duration.ofMillis(20);
+        List<String> heldDuringUp = new ArrayList<>();
+        node.when(c -> c.contains("up -d"), () -> {
+            heldDuringUp.add(ops.busy("edge").orElse("-"));
+            return new ExecResult(0, "", "");
+        });
+        DriftService svc = new DriftService(store, n -> node, new Audit() { @Override public void record(String u, String a, String o) {} }, ds, crypto, age::identity,
+                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
+                new net.slavus.spaas.change.ServiceBusy(), ops);
+        svc.check();
+
+        ops.claim("edge", "restart noda");
+        assertThrows(net.slavus.spaas.node.NodeBusyException.class, () -> svc.overwrite("n8n", "ana"));
+        assertTrue(heldDuringUp.isEmpty(), heldDuringUp.toString());
+        ops.release("edge");
+
+        assertNull(svc.overwrite("n8n", "ana"));
+        assertEquals(List.of("pregazivanje drifta servisa n8n"), heldDuringUp);
+        assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    /**
+     * „Primijeni“ samo commitanog servisa primjenjuje i Caddyfile iz gita odmah (ne čeka watcher, kojeg bez
+     * spaas.repo-url nema), a Caddy ne ostaje na čekanju.
+     */
+    @Test
+    void overwriteOfCommitOnlyServiceAppliesCaddyfileImmediately() {
+        driftNode();
+        node.spaasCaddy("/services/caddy");
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+
+        assertNull(svc.overwrite("n8n", "ana"));
+
+        assertTrue(node.writes().stream().anyMatch(w -> w.path().equals("/services/caddy/conf/Caddyfile.new")),
+                node.writes().toString());
+        assertTrue(node.commands().stream().anyMatch(c -> c.contains("caddy reload")), node.commands().toString());
+        assertFalse(applyState.caddyPending());
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
+    }
+
+    /** Caddy koji se ne može primijeniti: servis je primijenjen, greška se vraća, a Caddy ostaje watcheru. */
+    @Test
+    void overwriteOfCommitOnlyServiceReportsCaddyFailureAndLeavesItPending() {
+        driftNode();
+        net.slavus.spaas.change.ApplyState applyState = new net.slavus.spaas.change.ApplyState(ds);
+        applyState.markCommitOnly("n8n", store.head());
+        DriftService svc = service();
+        svc.check();
+
+        String err = svc.overwrite("n8n", "ana");
+
+        assertNotNull(err);
+        assertTrue(applyState.caddyPending());
+        assertTrue(node.commands().stream().anyMatch(c -> c.contains("up -d")), node.commands().toString());
+        assertTrue(applyState.commitOnly("n8n").isEmpty());
     }
 
     @Test

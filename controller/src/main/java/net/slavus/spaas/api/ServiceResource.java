@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.NotFoundException;
@@ -19,6 +20,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import net.slavus.spaas.api.dto.ContainerInfo;
 import net.slavus.spaas.api.dto.SaveRequest;
@@ -28,11 +31,20 @@ import net.slavus.spaas.api.dto.ServiceSummary;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.caddy.CaddyfileRenderer;
+import net.slavus.spaas.deploy.ContainerStatusCache;
 import net.slavus.spaas.deploy.ServiceActions;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ChangeResult;
 import net.slavus.spaas.change.ChangeService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.InitialCredentials;
+import net.slavus.spaas.change.ServiceCreation;
+import net.slavus.spaas.change.ServiceRemoval;
+import net.slavus.spaas.change.ServiceSettings;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.drift.Drift;
@@ -42,6 +54,8 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvEntry;
+import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.secrets.EnvHistory;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.sync.RepoWatcher;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -51,12 +65,34 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class ServiceResource {
 
     private static final String BACKUP_LABEL = "spaas.backup";
+    /** izvor bind mounta {@code ./_data/<dir>[/...]:...}; prva razina je direktorij u stablu */
+    private static final Pattern DATA_MOUNT = Pattern.compile("^\\./_data/([^/:]+)");
+    /** koliko se zadnjih commitova .env.age čita za stupac „Promijenjeno“ */
+    static final int ENV_HISTORY_DEPTH = 200;
+
+    /** povijest .env-a s pamćenjem po HEAD-u; zajednička za sve instance resursa (git i ključ su isti) */
+    private static EnvHistory envHistory;
 
     @Inject
     GitStore git;
 
     @Inject
     ChangeService changes;
+
+    @Inject
+    ServiceSettings settings;
+
+    @Inject
+    ServiceCreation creation;
+
+    @Inject
+    InitialCredentials initialCredentials;
+
+    @Inject
+    ApplyState applyState;
+
+    @Inject
+    ServiceRemoval removal;
 
     @Inject
     DriftService drift;
@@ -69,6 +105,9 @@ public class ServiceResource {
 
     @Inject
     ServiceActions actions;
+
+    @Inject
+    ContainerStatusCache containerStatus;
 
     @Inject
     Audit audit;
@@ -117,14 +156,21 @@ public class ServiceResource {
         ClusterState state = ClusterState.load(git);
         Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
         Set<String> pending = watcher.pendingServices();
+        Set<String> commitOnly = applyState.commitOnlyServices();
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
-            String s = drifted.contains(name) ? "drift"
+            // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
+            String s = commitOnly.contains(name) ? "not-applied"
+                    : drifted.contains(name) ? "drift"
                     : applyStatus.failed(name) || pending.contains(name) ? "apply-failed" : "ok";
+            BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
+                    : new BackupStatusService.BackupState("none", null);
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
                     spec.isManaged() ? backupStatus.attention(name) : List.of(),
                     spec.expose() == null ? null : spec.expose().container(),
-                    spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue()));
+                    spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
+                    spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
+                    containerStatus.running(name)));
         });
         return out;
     }
@@ -139,9 +185,11 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         byte[] compose = state.compose(name);
-        List<EnvEntry> env = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")))
-                .entries().stream()
-                .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret()))
+        EnvFile envFile = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+        // vrijednosti tajni ne izlaze ni iz varijabli ni iz komentara
+        List<EnvEntry> env = envFile.entries().stream()
+                .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret(),
+                        EnvFile.maskComment(e.comment(), envFile)))
                 .toList();
         Map<String, String> sources = new java.util.LinkedHashMap<>();
         if (spec.adoption() != null && spec.adoption().composeFiles() != null) {
@@ -156,8 +204,74 @@ public class ServiceResource {
                 }
             }
         }
+        boolean managed = spec.isManaged();
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
-                git.head(), sources);
+                git.head(), sources, managed ? snippet(state, spec) : null,
+                managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
+                drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
+                        .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
+                state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
+                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null));
+    }
+
+    /**
+     * Kartica .env, stupac „Promijenjeno“: {@code {KLJUČ: {time, author}}} zadnje promjene vrijednosti, iz povijesti
+     * gita (dešifrira se na kontroleru). Nikad vrijednosti ni njihovi sažeci; ključ bez promjene u zadnjih
+     * {@value #ENV_HISTORY_DEPTH} commitova .env.age nema unos.
+     */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/env-history")
+    public Map<String, EnvHistory.KeyChange> envHistory(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        if (!ClusterState.load(git).services().containsKey(name)) {
+            throw new NotFoundException();
+        }
+        return envHistory().forService(name);
+    }
+
+    private EnvHistory envHistory() {
+        synchronized (ServiceResource.class) {
+            if (envHistory == null) {
+            JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+            String identity = AgeKeys.load(Path.of(keysDir, "age.key"));
+                envHistory = new EnvHistory(git, cipher -> crypto.decrypt(cipher, identity), ENV_HISTORY_DEPTH);
+            }
+            return envHistory;
+        }
+    }
+
+    /**
+     * Dio Caddyfilea servisa: HTTP ruta i L4 slušatelji (u globalnom bloku {@code layer4}); null kad servis nema
+     * nijedno.
+     */
+    private static String snippet(net.slavus.spaas.change.ClusterState state, ServiceSpec spec) {
+        String http = CaddyfileRenderer.snippet(state.cluster(), spec, state.nodes());
+        String l4 = CaddyfileRenderer.l4Snippet(state.cluster(), spec, state.nodes());
+        if (l4 == null) return http;
+        String block = "# globalni blok, layer4 { … }\n" + l4;
+        return http == null ? block : http + "\n" + block;
+    }
+
+    /** Putanje u direktoriju servisa: datoteke u gitu i podaci ({@code _data/<dir>}) iz bind mountova composea. */
+    private static List<String> diskTree(byte[] compose) {
+        List<String> out = new ArrayList<>(List.of("compose.yml", "app.yml", ".env"));
+        if (compose == null) {
+            return out;
+        }
+        try {
+            ComposeFile f = ComposeFile.parse(compose);
+            for (String c : f.containers()) {
+                for (String v : f.volumes(c)) {
+                    Matcher m = DATA_MOUNT.matcher(v);
+                    if (m.find() && !out.contains("_data/" + m.group(1))) {
+                        out.add("_data/" + m.group(1));
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // neispravan compose: stablo ostaje samo s datotekama servisa
+        }
+        return out;
     }
 
     @PUT
@@ -168,13 +282,115 @@ public class ServiceResource {
         if (req == null || req.spec() == null || req.compose() == null) {
             throw new IllegalArgumentException("Nedostaje spec ili compose");
         }
+        if (req.create()) {
+            // jedan put stvaranja: čarobnjak (lozinke, posao nakon instalacije, provjere predloška)
+            throw new ValidationException(List.of(new Violation("USE_POST_SERVICES", null, "Novi servis se stvara"
+                    + " kroz POST /api/services; PUT /api/services/{ime} s create:true nije podržan.")));
+        }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
-                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, req.create()));
+                req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, false, false,
+                req.envFooter()));
         if (req.apply()) {
             applyStatus.record(name, r.applied());
         }
-        return new SaveResponse(r.commit(), r.applied(), r.applyError());
+        return SaveResponse.of(r);
+    }
+
+    /**
+     * Korak Pregled čarobnjaka: {@code {template|compose, name, node, domain, expose}} →
+     * {@code {compose, envKeys, caddyDiff, backupSteps, installSteps, warnings}}. Ništa se ne commita; tajne predloška
+     * se ne vraćaju. {@code compose} je pregledani compose iz {@code /api/import}.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/preview")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ServiceCreation.Preview preview(ServiceCreation.Request req) {
+        return creation.preview(req);
+    }
+
+    /**
+     * Stvaranje servisa iz čarobnjaka (predložak ili compose): odgovor stiže nakon commita i primjene, s generiranim
+     * lozinkama administratora i {@code jobId} posla koji zatim provjerava HTTPS, izvodi {@code postInstall} i prvi
+     * backup. Lozinke se još jednom mogu preuzeti kroz {@code GET /services/{n}/initial-credentials}. 422
+     * SERVICE_EXISTS, TEMPLATE_DRAFT (nacrt bez „koristi nacrt“) i ostala kršenja pravila; 409 kad se HEAD pomaknuo.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public ServiceCreation.Created create(ServiceCreation.Request req, @Context ContainerRequestContext ctx) {
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        ServiceCreation.Created r = creation.create(req, author);
+        if (req.apply()) {
+            applyStatus.record(req.name().strip(), r.applied());
+        }
+        return r;
+    }
+
+    /**
+     * Početne lozinke novog servisa ako se odgovor na stvaranje izgubio: samo za korisnika koji je stvorio servis,
+     * jednom i najviše 15 minuta nakon stvaranja; zatim 404.
+     */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/initial-credentials")
+    public Map<String, List<EnvEntry>> initialCredentials(@PathParam("name") String name,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        List<EnvEntry> found = initialCredentials.take(name, author)
+                .orElseThrow(() -> new NotFoundException("Početne lozinke servisa " + name
+                        + " više nisu dostupne (preuzete, istekle ili restart kontrolera); nalaze se u .env.age"));
+        audit.record(author, "početne lozinke preuzete", name);
+        return Map.of("credentials", found);
+    }
+
+    /**
+     * Kartica Postavke: domena, izloženi kontejner i limiti; mijenjaju se {@code app.yml} i limiti u composeu (komentari
+     * ostaju), a spremanje je uvijek s primjenom. Neusklađen preuzeti servis: 422 {@code SERVICE_UNMANAGED}.
+     * {@code domain} izostavljen (null) ostavlja domenu, prazan tekst je uklanja.
+     */
+    @PUT
+    @jakarta.ws.rs.Path("/services/{name}/settings")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public SaveResponse saveSettings(@PathParam("name") String name, ServiceSettings.Request req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        ChangeResult r = settings.save(name, req, author);
+        applyStatus.record(name, r.applied());
+        return SaveResponse.of(r);
+    }
+
+    /** Potvrda brisanja: točno ime servisa. */
+    public record DeleteRequest(String confirmName) {}
+
+    /**
+     * Brisanje usklađenog servisa kao posao ({@link ServiceRemoval}): završni backup (čuva se 30 dana), {@code down}
+     * bez {@code -v}, commit bez {@code services/<n>/} i rute, Caddy reload, {@code _data} premješten u
+     * {@code /backups/<n>/}. 200 {@code {jobId}}; 422 CONFIRM_MISMATCH ili SERVICE_UNMANAGED, 409 dok je servis ili
+     * node zauzet.
+     */
+    @DELETE
+    @jakarta.ws.rs.Path("/services/{name}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> delete(@PathParam("name") String name, DeleteRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", removal.delete(name, req == null ? null : req.confirmName(), author));
+    }
+
+    /**
+     * Otpuštanje preuzetog servisa koji nije usklađen: miče ga iz gita, izvorni projekt na nodeu radi dalje.
+     * 200 {@code {commit}}; 422 SERVICE_MANAGED ili SERVICE_CONVERTING.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/release")
+    @Consumes(MediaType.WILDCARD)
+    public Map<String, String> release(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("commit", removal.release(name, author));
     }
 
     /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */
@@ -219,7 +435,8 @@ public class ServiceResource {
             for (String c : f.containers()) {
                 String label = f.labels(c).get(BACKUP_LABEL);
                 String detected = BackupKind.detect(f.image(c), !f.volumes(c).isEmpty()).label();
-                out.add(new ContainerInfo(c, f.image(c), label != null ? label : detected, detected));
+                out.add(new ContainerInfo(c, f.image(c), label != null ? label : detected, detected, f.cpusLimit(c),
+                        f.memoryLimitMb(c)));
             }
             return out;
         } catch (RuntimeException e) {

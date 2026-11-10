@@ -1,7 +1,9 @@
 package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
+import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -35,24 +37,32 @@ public class DriftResource {
         return drift.list();
     }
 
-    /** Stanje noda postaje commit; odgovor nosi taj commit. */
+    /**
+     * Stanje noda postaje commit; odgovor nosi taj commit. Servis s commitom koji je samo commitan prihvaća se samo uz
+     * {@code ?revertUnapplied=true} (inače 422 {@code COMMIT_NOT_APPLIED}), jer to poništava taj commit.
+     */
     @POST
     @Path("/{service}/accept")
-    public Map<String, String> accept(@PathParam("service") String service, @Context ContainerRequestContext ctx) {
+    public Map<String, String> accept(@PathParam("service") String service,
+            @QueryParam("revertUnapplied") @DefaultValue("false") boolean revertUnapplied,
+            @Context ContainerRequestContext ctx) {
         ServiceName.validate(service);
-        drift.accept(service, user(ctx));
+        drift.accept(service, user(ctx), revertUnapplied);
         return Map.of("commit", String.valueOf(git.head()));
     }
 
-    /** Servis se ponovno primjenjuje iz gita; nema novog commita. */
+    /**
+     * Servis se ponovno primjenjuje iz gita; nema novog commita. {@code applyError}: servis je primijenjen, a Caddyfile
+     * ili vatrozid edgea (samo commitan servis) nisu (ponavljaju se automatski).
+     */
     @POST
     @Path("/{service}/overwrite")
     public Map<String, String> overwrite(@PathParam("service") String service,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(service);
-        drift.overwrite(service, user(ctx));
+        String applyError = drift.overwrite(service, user(ctx));
         applyStatus.record(service, true);
-        return Map.of();
+        return applyError == null ? Map.of() : Map.of("applyError", applyError);
     }
 
     private static String user(ContainerRequestContext ctx) {

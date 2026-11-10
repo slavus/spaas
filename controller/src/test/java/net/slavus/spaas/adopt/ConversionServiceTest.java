@@ -326,6 +326,17 @@ class ConversionServiceTest {
     }
 
     @Test
+    void unparsableManualPartRefusesPlanInsteadOfKeepingManualSite() throws Exception {
+        // ručna stranica domene ostala bi uz generiranu rutu: plan se odbija, ništa se ne preskače tiho
+        remoteCommit(Map.of("caddy/Caddyfile", bytes("# spaas\n# --- ručno ---\napp.test.local {\n\trespond ok\n")));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class, this::plan);
+        assertEquals("CADDYFILE_MANUAL_INVALID", e.violations().get(0).code());
+        assertTrue(e.getMessage().contains("nije zatvoren"), e.getMessage());
+    }
+
+    @Test
     void requiresUnmanagedService() throws Exception {
         ServiceSpec managed = new ServiceSpec("app", "edge", null, null, null, null, null, null);
         remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(managed)));
@@ -1199,7 +1210,9 @@ class ConversionServiceTest {
         ConversionPlan p = service().plan("app", null, "web", 80);
 
         String notes = String.join("\n", p.notes());
-        assertTrue(notes.contains("DOMAIN_OUTSIDE_BASE") && notes.contains("test.local"), notes);
+        // vlastite domene su dopuštene (Task 1): bilješka više ne kaže da domena izvan bazne mora ostati bez rute
+        assertFalse(notes.contains("DOMAIN_OUTSIDE_BASE"), notes);
+        assertTrue(notes.contains("vlastita domena") && notes.contains("test.local"), notes);
         assertTrue(notes.contains("www.drugi.hr") && notes.contains("app-web-1") && notes.contains("poslužuje"), notes);
         assertEquals(Map.of("myapp-web", "app-web-1"), p.upstreamRenames());
     }

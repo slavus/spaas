@@ -43,7 +43,7 @@ class BackupStatusServiceTest {
             networks:
               internal: {}
             """;
-    static final String RUN = "docker exec spaas-node /etc/spaas/backup/alfa.sh";
+    static final String RUN = "docker exec -e SPAAS_REASON=manual spaas-node /etc/spaas/backup/alfa.sh";
     static final Instant NOW = Instant.parse("2026-11-10T12:00:00Z");
 
     @TempDir Path tmp;
@@ -213,6 +213,112 @@ class BackupStatusServiceTest {
         assertEquals(List.of(T1, T2), rows("alfa").stream().map(Row::ts).toList());
     }
 
+    /** Povod i način snimke dolaze iz manifesta; stari manifesti ih nemaju. */
+    @Test
+    void snapshotsCarryReasonAndMode() throws Exception {
+        String withReason = "{\"ts\":\"" + T2 + "\",\"sizeBytes\":2000,\"commit\":\"c2\",\"reason\":\"manual\","
+                + "\"mode\":\"app-stop\",\"complete\":1}";
+        nodeOut = nodeOutput(OK_T2, "[" + snap(T1, 1000, "c1") + "," + withReason + "]", CRONTAB);
+
+        status.sync();
+
+        List<BackupStatusService.Snapshot> s = status.snapshots("alfa");
+        assertEquals("manual", s.get(0).reason());
+        assertEquals("app-stop", s.get(0).mode());
+        assertNull(s.get(1).reason());
+        assertNull(s.get(1).mode());
+        assertTrue(BackupStatusService.readCommand(List.of("alfa")).contains("reason"));
+        // i nakon ponovne sinkronizacije bez offsitea (offsite se čita najviše jednom na sat) ostaje
+        now = NOW.plus(Duration.ofMinutes(10));
+        status.sync();
+        assertEquals("manual", status.snapshots("alfa").get(0).reason());
+    }
+
+    /**
+     * Zadnja 24 h: uspješne i neuspješne snimke. Neuspjeh ostaje u tablici i nakon sljedećeg uspješnog backupa
+     * (inače bi ga sažetak izgubio), a starije od 24 h se ne broji.
+     */
+    @Test
+    void last24hCounts() throws Exception {
+        String failed = "{\"ts\":\"2026-11-10T08:03:00Z\",\"status\":\"failed\",\"durationSec\":5,\"sizeBytes\":0,"
+                + "\"error\":\"disk pun\"}";
+        nodeOut = nodeOutput(failed, "[" + snap(T1, 1000, "c1") + "," + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+        assertEquals(new BackupStatusService.Last24h(1, 1), status.last24h());
+
+        String okLater = "2026-11-10T11:03:00Z";
+        nodeOut = nodeOutput("{\"ts\":\"" + okLater + "\",\"status\":\"ok\",\"durationSec\":5,\"sizeBytes\":9}",
+                "[" + snap(T1, 1000, "c1") + "," + snap(T2, 2000, "c2") + "," + snap(okLater, 9, "c3") + "]",
+                CRONTAB);
+        status.sync();
+        assertEquals(new BackupStatusService.Last24h(2, 1), status.last24h());
+
+        // sutradan ujutro: T2 (03:03 prošlog dana) i neuspjeh (08:03) izlaze iz prozora
+        now = Instant.parse("2026-11-11T09:00:00Z");
+        assertEquals(new BackupStatusService.Last24h(1, 0), status.last24h());
+        // neuspjesi stariji od tjedan dana se brišu pri sinkronizaciji
+        now = Instant.parse("2026-11-20T09:00:00Z");
+        status.sync();
+        assertTrue(rows("alfa").stream().noneMatch(r -> r.status().equals("failed")));
+    }
+
+    /** Neuspjeli pokušaj u tablici snimki nosi povod i način iz {@code last.json}; nepoznat povod se ne prenosi. */
+    @Test
+    void failedAttemptCarriesReasonAndModeFromLastJson() throws Exception {
+        String failed = "{\"ts\":\"2026-11-10T08:03:00Z\",\"status\":\"failed\",\"durationSec\":5,\"sizeBytes\":0,"
+                + "\"error\":\"disk pun\",\"reason\":\"manual\",\"mode\":\"app-stop\"}";
+        nodeOut = nodeOutput(failed, "[" + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+
+        BackupStatusService.Snapshot f = status.snapshots("alfa").stream()
+                .filter(s -> s.status().equals("failed")).findFirst().orElseThrow();
+        assertEquals("manual", f.reason());
+        assertEquals("app-stop", f.mode());
+
+        String odd = failed.replace("2026-11-10T08:03:00Z", "2026-11-10T09:03:00Z").replace("manual", "<b>x</b>");
+        nodeOut = nodeOutput(odd, "[" + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+        assertNull(status.snapshots("alfa").stream().filter(s -> s.ts().equals("2026-11-10T09:03:00Z"))
+                .findFirst().orElseThrow().reason());
+    }
+
+    /** Sažetak 24 h ne čita cijelu tablicu: upit je ograničen po {@code ts} i koristi indeks. */
+    @Test
+    void last24hQueryUsesTsIndex() throws Exception {
+        try (var c = ds.getConnection(); var ps = c.prepareStatement("EXPLAIN QUERY PLAN " + BackupStatusService.LAST_24H_SQL)) {
+            ps.setString(1, "2026-11-09T09:00:00Z");
+            StringBuilder plan = new StringBuilder();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) plan.append(rs.getString(4)).append('\n');
+            }
+            assertTrue(plan.toString().contains("INDEX backup_snapshot_ts"), plan.toString());
+        }
+    }
+
+    /** Backup pokrenut cronom (kontroler ga ne vodi) vidi se iz {@code progress.json} u sinkronizaciji. */
+    @Test
+    void cronStartedBackupShowsRunningWithPercent() throws Exception {
+        String progress = ",\"progress\":{\"phase\":\"Kopiranje datoteka\",\"percent\":42}";
+        nodeOut = nodeOutput(OK_T2, "[" + snap(T2, 2000, "c2") + "]", CRONTAB).replace("}\n{\"crontab",
+                progress + "}\n{\"crontab");
+        status.sync();
+        assertEquals(new BackupStatusService.BackupState("running", 42), status.state("alfa"));
+        assertEquals(new BackupStatusService.BackupState("running", 42),
+                status.summaries().getFirst().state());
+
+        // bez postotka (korak koji ga ne mjeri): samo u tijeku
+        nodeOut = nodeOutput(OK_T2, "[" + snap(T2, 2000, "c2") + "]", CRONTAB).replace("}\n{\"crontab",
+                ",\"progress\":{\"phase\":\"Pre hook\"}}\n{\"crontab");
+        status.sync();
+        assertEquals(new BackupStatusService.BackupState("running", null), status.state("alfa"));
+
+        nodeOut = nodeOutput(OK_T2, "[" + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+        assertEquals(new BackupStatusService.BackupState("ok", null), status.state("alfa"));
+        String cmd = BackupStatusService.readCommand(List.of("alfa"));
+        assertTrue(cmd.contains("progress.json"), cmd);
+    }
+
     @Test
     void snapshotsRetiredByRetentionDisappear() throws Exception {
         nodeOut = nodeOutput("null", "[" + snap(T1, 1, "c1") + "," + snap(T2, 2, "c2") + "]", CRONTAB);
@@ -353,6 +459,28 @@ class BackupStatusServiceTest {
         assertEquals("ok", s.status(), s.log());
         assertEquals(List.of("ručni backup alfa"), seen);
         assertTrue(ops.busy("edge").isEmpty());
+    }
+
+    @Test
+    void listStateIsNoneOkFailedAndRunningWhileManualBackupRuns() throws Exception {
+        assertEquals(new BackupStatusService.BackupState("none", null), status.state("alfa"));
+        String last = "/backups/alfa/last.json";
+        java.util.List<BackupStatusService.BackupState> seen = new java.util.ArrayList<>();
+        runBehavior = () -> {
+            seen.add(status.state("alfa"));
+            edge.seed(last, bytes("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,"
+                    + "\"sizeBytes\":5}"));
+            return new ExecResult(0, "gotovo", "");
+        };
+        nodeOut = nodeOutput("{\"ts\":\"2026-11-10T11:59:00Z\",\"status\":\"ok\",\"durationSec\":9,\"sizeBytes\":5}",
+                "[" + snap("2026-11-10T11:59:00Z", 5, "c9") + "]", CRONTAB);
+
+        assertEquals("ok", finished(status.run("alfa", "ana")).status());
+
+        // dok skripta radi, napredak nije poznat (skripta ga ne zapisuje)
+        assertEquals(List.of(new BackupStatusService.BackupState("running", null)), seen);
+        assertEquals(new BackupStatusService.BackupState("ok", null), status.state("alfa"));
+        assertEquals(new BackupStatusService.BackupState("none", null), status.state("nema"));
     }
 
     @Test

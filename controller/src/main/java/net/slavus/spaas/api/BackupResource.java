@@ -2,6 +2,7 @@ package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
@@ -20,6 +21,7 @@ import net.slavus.spaas.backup.BackupPlan;
 import net.slavus.spaas.backup.BackupPlanner;
 import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.backup.BackupTargetService;
+import net.slavus.spaas.backup.DeletedServicePurge;
 import net.slavus.spaas.backup.ResticMaintenance;
 import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
@@ -63,6 +65,9 @@ public class BackupResource {
     VerifyService verify;
 
     @Inject
+    DeletedServicePurge purge;
+
+    @Inject
     GitStore git;
 
     /** 204 dok cilj nije postavljen. */
@@ -79,6 +84,17 @@ public class BackupResource {
         String commit = backup.putTarget(target, author(ctx));
         // skripte svih servisa nose adresu cilja; instalacija ide u posao
         return Map.of("commit", commit, "jobId", installJobs.all(author(ctx)));
+    }
+
+    /** Cilj „isključeno“: 204 kad cilja nije ni bilo, inače commit i posao ponovne instalacije skripti. */
+    @DELETE
+    @Path("/backup/target")
+    public Response deleteTarget(@Context ContainerRequestContext ctx) {
+        String commit = backup.removeTarget(author(ctx));
+        if (commit == null) {
+            return Response.noContent().build();
+        }
+        return Response.ok(Map.of("commit", commit, "jobId", installJobs.all(author(ctx)))).build();
     }
 
     public record ProbeRequest(String url) {}
@@ -137,6 +153,37 @@ public class BackupResource {
     @Path("/backups")
     public List<BackupStatusService.Summary> summaries() {
         return status.summaries();
+    }
+
+    /** Broj uspješnih i neuspješnih backupa u zadnja 24 h, za meta redak stranice Backupi. */
+    @GET
+    @Path("/backups/last24h")
+    public BackupStatusService.Last24h last24h() {
+        return status.last24h();
+    }
+
+    /** Trajno brisanje backupa obrisanog servisa; {@code confirmData} treba samo uz {@code includeData}. */
+    public record PurgeRequest(String confirmName, boolean includeData, String confirmData) {}
+
+    /** Obrisani servisi čija se završna snimka čuva ili je spremna za trajno brisanje ({@code purgeable}). */
+    @GET
+    @Path("/backups/deleted")
+    public List<DeletedServicePurge.View> deleted() {
+        return purge.list();
+    }
+
+    /**
+     * Trajno brisanje backupa obrisanog servisa nakon isteka čuvanja: offsite snimke, lokalne snimke i restic lozinka
+     * (final-*-data samo uz {@code includeData}). 200 {@code {jobId}}; 422 CONFIRM_MISMATCH, CONFIRM_DATA_MISMATCH,
+     * PURGE_TOO_EARLY; 404 nepoznat obrisani servis.
+     */
+    @POST
+    @Path("/backups/deleted/{name}/purge")
+    public Map<String, String> purgeDeleted(@PathParam("name") String name, PurgeRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        PurgeRequest r = req == null ? new PurgeRequest(null, false, null) : req;
+        return Map.of("jobId", purge.purge(name, r.confirmName(), r.includeData(), r.confirmData(), author(ctx)));
     }
 
     /** Pokreće backup odmah; 200 {@code {jobId}}, tijek je na {@code /api/jobs/{id}}. */

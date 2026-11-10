@@ -12,7 +12,9 @@ import net.slavus.spaas.repo.ServiceSpec;
 public final class ComposeValidator {
 
     private static final String DATA_PREFIX = "./_data/";
-    private static final Pattern HOSTNAME = Pattern.compile("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$");
+    /** RFC 1123: oznake 1–63 znaka (mala slova, brojke, crtica ne na rubu), vršna domena slovima; bez zamjenskog *. */
+    private static final Pattern HOSTNAME =
+            Pattern.compile("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$");
     private static final Pattern CONTAINER = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9_.-]*$");
 
     private ComposeValidator() {}
@@ -20,6 +22,28 @@ public final class ComposeValidator {
     /** Domena koja smije ući u Caddyfile: mala slova, brojke, crtice, bez razmaka i posebnih znakova. */
     public static boolean isValidDomain(String domain) {
         return domain != null && domain.length() <= 253 && HOSTNAME.matcher(domain).matches();
+    }
+
+    /**
+     * Upozorenja koja ne blokiraju spremanje: domena izvan {@code *.<bazna domena>} (vlastita domena) dobiva vlastiti
+     * blok u Caddyfileu i certifikat preko HTTP-01/TLS-ALPN, pa njezin DNS mora pokazivati na edge node.
+     */
+    public static List<Violation> warnings(ServiceSpec spec, ClusterConfig c) {
+        String domain = spec.domain();
+        if (domain == null || !isValidDomain(domain) || domain.endsWith("." + c.baseDomain())) {
+            return List.of();
+        }
+        return List.of(new Violation("DOMAIN_OUTSIDE_BASE", null, "Domena " + domain + " nije pod *."
+                + c.baseDomain() + ": Caddy za nju traži vlastiti certifikat (HTTP-01/TLS-ALPN), pa DNS za " + domain
+                + " mora pokazivati na edge node (" + c.edgeNode() + "). Dok ne pokazuje, certifikat neće biti izdan."));
+    }
+
+    /** Domena s rutom u wildcard bloku {@code *.<bazna>}: točno jedna oznaka ispod bazne domene. */
+    public static boolean isWildcardDomain(String domain, ClusterConfig c) {
+        String suffix = "." + c.baseDomain();
+        return domain != null && domain.endsWith(suffix)
+                && domain.length() > suffix.length()
+                && domain.substring(0, domain.length() - suffix.length()).indexOf('.') < 0;
     }
 
     /** Ime kontejnera koje smije ući u Caddyfile (upstream). */
@@ -65,9 +89,13 @@ public final class ComposeValidator {
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
         boolean remoteWg = isRemoteWg(c, node);
+        java.util.Set<String> l4Containers = new java.util.HashSet<>();
+        spec.l4Entries().forEach(l -> l4Containers.add(l.container()));
+        out.addAll(l4Violations(f, spec, c, node));
 
         for (String name : f.containers()) {
             boolean isExposed = name.equals(exposed);
+            boolean isL4 = l4Containers.contains(name);
 
             if (f.service(name).containsKey("extends")) {
                 out.add(new Violation("COMPOSE_EXTENDS", name,
@@ -94,7 +122,8 @@ public final class ComposeValidator {
             }
 
             for (String p : f.ports(name)) {
-                if (!(isExposed && (isAllowedWgPort(p, spec, c, node, isEdge) || isOriginalPort(p, spec)))) {
+                if (!(isExposed && (isAllowedWgPort(p, spec, c, node, isEdge) || isOriginalPort(p, spec)))
+                        && !(remoteWg && l4Publishes(spec, node, name).contains(p))) {
                     out.add(new Violation("PUBLIC_PORT", name, "Objavljeni port nije dopušten: " + p));
                 }
             }
@@ -120,9 +149,12 @@ public final class ComposeValidator {
                     }
                 }
             } else {
-                if (!isExposed && nets.contains("edge")) {
+                if (!isExposed && !isL4 && nets.contains("edge")) {
                     out.add(new Violation("EDGE_ON_NON_EXPOSED", name,
-                            "Samo izloženi kontejner smije biti na mreži edge"));
+                            "Samo izloženi kontejner i kontejneri L4 ruta smiju biti na mreži edge"));
+                }
+                if (isL4 && !nets.contains("edge")) {
+                    out.add(new Violation("L4_NOT_ON_EDGE", name, "Kontejner L4 rute nije na mreži edge"));
                 }
                 if (isExposed && spec.domain() != null && !nets.contains("edge")) {
                     out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
@@ -159,9 +191,6 @@ public final class ComposeValidator {
             if (!isValidDomain(domain)) {
                 out.add(new Violation("DOMAIN_INVALID", null,
                         "Domena nije ispravno ime hosta (mala slova, brojke, crtice i točke): " + domain));
-            } else if (!domain.endsWith("." + c.baseDomain())) {
-                out.add(new Violation("DOMAIN_OUTSIDE_BASE", null,
-                        "Domena mora završavati na ." + c.baseDomain() + ": " + domain));
             } else if (domain.equals("spaas." + c.baseDomain())) {
                 out.add(new Violation("DOMAIN_RESERVED", null, "Domena " + domain + " rezervirana je za kontroler"));
             }
@@ -174,6 +203,53 @@ public final class ComposeValidator {
             int port = spec.expose().port();
             if (port < 1 || port > 65535) {
                 out.add(new Violation("EXPOSE_PORT_INVALID", null, "Port mora biti između 1 i 65535: " + port));
+            }
+        }
+        return out;
+    }
+
+    /** Objava L4 zapisa na wg IP-u noda: {@code <wgIp>:<hostPort>:<containerPort>} (UDP sa {@code /udp}). */
+    public static String l4WgPublish(NodeConfig node, ServiceSpec.L4 l) {
+        return node.wgIp() + ":" + l.hostPort() + ":" + l.containerPort() + ("udp".equals(l.protocol()) ? "/udp" : "");
+    }
+
+    private static List<String> l4Publishes(ServiceSpec spec, NodeConfig node, String container) {
+        if (node.wgIp() == null) return List.of();
+        return spec.l4Entries().stream().filter(l -> container.equals(l.container()) && l.hostPort() != null)
+                .map(l -> l4WgPublish(node, l)).toList();
+    }
+
+    /**
+     * L4 zapisi servisa: polja ({@code L4Ports.entryViolations}), kontejner u composeu, port kontejnera, jedinstven
+     * port i protokol unutar servisa, a na ne-edge nodeu host port i objava na wg IP-u.
+     */
+    private static List<Violation> l4Violations(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node) {
+        List<Violation> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (ServiceSpec.L4 l : spec.l4Entries()) {
+            out.addAll(net.slavus.spaas.caddy.L4Ports.entryViolations(l.port(), l.protocol(), l.tls(), l.sni(),
+                    l.container()));
+            if (!isValidContainerName(l.container()) || !f.containers().contains(l.container())) {
+                out.add(new Violation("L4_CONTAINER_MISSING", null, "Kontejner L4 rute ne postoji u compose.yml: "
+                        + l.container()));
+                continue;
+            }
+            if (l.containerPort() < 1 || l.containerPort() > 65535) {
+                out.add(new Violation("L4_PORT_INVALID", l.container(), "Port kontejnera mora biti 1–65535: "
+                        + l.containerPort()));
+            }
+            if (!seen.add(l.port() + "/" + l.protocol())) {
+                out.add(new Violation("L4_PORT_TAKEN", l.container(), "Port " + l.port() + "/" + l.protocol()
+                        + " je u servisu naveden više puta"));
+            }
+            if (isRemoteWg(c, node)) {
+                if (node.wgIp() == null || l.hostPort() == null) {
+                    out.add(new Violation("L4_NOT_PUBLISHED_ON_WG", l.container(), "L4 ruta na nodeu " + node.name()
+                            + " treba wg IP noda i hostPort u app.yml"));
+                } else if (!f.ports(l.container()).contains(l4WgPublish(node, l))) {
+                    out.add(new Violation("L4_NOT_PUBLISHED_ON_WG", l.container(), "Kontejner mora objaviti "
+                            + l4WgPublish(node, l) + " da bi ga Caddy na edge nodeu dosegao"));
+                }
             }
         }
         return out;

@@ -11,6 +11,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.time.Duration;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
@@ -33,6 +38,7 @@ import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.secrets.AgeCrypto;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -57,15 +63,36 @@ public class RepoWatcher {
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
     private volatile String lastError;
+    /** Null: bez WireGuarda (testovi koji ga ne trebaju). */
+    private volatile WireguardService wireguard;
+    /**
+     * {@code wireguard/external/} se promijenio s remotea (ili kontroler je upravo krenuo): edge treba
+     * {@code syncEdge} nakon otpuštanja RepoLocka. Ostaje postavljen dok sinkronizacija ne uspije.
+     */
+    private final AtomicBoolean wgDirty = new AtomicBoolean(true);
+    /** Krug iz rasporeda ili {@link #syncNow()} upravo radi. */
+    private final AtomicBoolean running = new AtomicBoolean();
+    /** Traženo je još jedno usklađivanje (spaja se u jedan krug). */
+    private final AtomicBoolean again = new AtomicBoolean();
+    /** {@link #syncSoon()} je već zakazao odgođeni krug. */
+    private final AtomicBoolean soonScheduled = new AtomicBoolean();
+    private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private volatile Executor async = r -> Thread.ofVirtual().name("spaas-sync-now").start(r);
+    private volatile Consumer<Duration> sleeper = RepoWatcher::sleep;
+
+    /** Odgoda kruga za ograničeni poziv webhooka (jednako prozoru ograničenja). */
+    static final Duration SOON_DELAY = Duration.ofSeconds(1);
 
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, new ServiceDeployer(), new CaddyApplier(), new JaggedAgeCrypto(),
+        this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new JaggedAgeCrypto(),
                 () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller, busy, nodeOps,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
+        this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
+                + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }
 
     public RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
@@ -95,6 +122,11 @@ public class RepoWatcher {
         this(git, executors, deployer, caddy, crypto, identity, applyState, backupInstaller, busy, nodeOps, true);
     }
 
+    /** Za testove spajanja krugova (krug je nadjačan): bez repoa i noda. */
+    RepoWatcher(boolean enabled) {
+        this(null, null, null, null, null, null, null, null, new ServiceBusy(), new NodeOps(), enabled);
+    }
+
     private RepoWatcher(GitStore git, NodeExecutors executors, ServiceDeployer deployer, CaddyApplier caddy,
             AgeCrypto crypto, Supplier<String> identity, ApplyState applyState, BackupInstaller backupInstaller,
             ServiceBusy busy, NodeOps nodeOps, boolean enabled) {
@@ -111,6 +143,12 @@ public class RepoWatcher {
         this.enabled = enabled;
     }
 
+    /** Vanjski WireGuard peerovi gurnuti u git stižu na edge kroz {@link WireguardService#syncEdge}. */
+    @Inject
+    public void setWireguard(WireguardService wireguard) {
+        this.wireguard = wireguard;
+    }
+
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
     public String lastError() {
         return lastError;
@@ -124,7 +162,127 @@ public class RepoWatcher {
     @Scheduled(every = "60s", delayed = "30s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSync() {
         if (enabled) {
-            sync();
+            again.set(true);
+            if (running.compareAndSet(false, true)) {
+                drain(); // na dretvi rasporeda
+            }
+        }
+    }
+
+    /** Prati li kontroler remote (bez {@code spaas.repo-url} nema usklađivanja ni webhooka). */
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    /** Poziva se nakon svakog kruga iz rasporeda ili {@link #syncNow()} (npr. osvježavanje tajne webhooka). */
+    public void onSynced(Runnable listener) {
+        listeners.add(listener);
+    }
+
+    /**
+     * Sinkronizacija izvan rasporeda (webhook): krug se pokreće u pozadini i poziv se odmah vraća. Ako krug (iz
+     * rasporeda ili webhooka) već radi, samo se označi da nakon njega treba još jedan; više takvih poziva daje
+     * jedan krug, a dva kruga nikad ne rade paralelno.
+     */
+    public void syncNow() {
+        if (!enabled) {
+            return;
+        }
+        again.set(true);
+        if (running.compareAndSet(false, true)) {
+            async.execute(this::drain);
+        }
+    }
+
+    /**
+     * Kao {@link #syncNow()}, ali bez trenutnog pokretanja: ako krug radi, zahtjev se spaja s njim; inače se jedan
+     * krug pokreće nakon {@link #SOON_DELAY} (ograničeni pozivi webhooka se tako ne gube).
+     */
+    public void syncSoon() {
+        if (!enabled) {
+            return;
+        }
+        again.set(true);
+        if (running.get() || !soonScheduled.compareAndSet(false, true)) {
+            return; // krug koji radi ponovno provjerava zahtjev prije otpuštanja; odgođeni je već zakazan
+        }
+        async.execute(() -> {
+            try {
+                sleeper.accept(SOON_DELAY);
+            } finally {
+                soonScheduled.set(false);
+            }
+            if (again.get() && running.compareAndSet(false, true)) {
+                drain();
+            }
+        });
+    }
+
+    /** Za testove: pozadinski zadaci i čekanje odgode bez stvarnih dretvi. */
+    void async(Executor executor, Consumer<Duration> sleep) {
+        this.async = executor;
+        this.sleeper = sleep;
+    }
+
+    /** Pozivatelj drži {@link #running}; vrti krugove dok ima zahtjeva, pa ga otpušta. */
+    private void drain() {
+        do {
+            try {
+                while (again.getAndSet(false)) {
+                    sync();
+                    notifyListeners();
+                }
+            } finally {
+                running.set(false);
+            }
+            // zahtjev stigao između zadnje provjere i otpuštanja: preuzmi ga, osim ako ga je preuzeo netko drugi
+        } while (again.get() && running.compareAndSet(false, true));
+    }
+
+    private void notifyListeners() {
+        for (Runnable l : listeners) {
+            try {
+                l.run();
+            } catch (RuntimeException e) {
+                LOG.warn("Slušatelj nakon usklađivanja nije uspio", e);
+            }
+        }
+    }
+
+    private static void sleep(Duration d) {
+        try {
+            Thread.sleep(d);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /**
+     * Vatrozid edgea koji čeka (L4 portovi, {@code l4Allow}), kad je Caddy primijenjen: izvan RepoLocka, uz edge
+     * {@link NodeOps} bez čekanja (zauzet edge: idući krug). Skripta je ona iz gita u trenutku primjene.
+     */
+    private void drainEdgeFirewall() {
+        // „Samo commitaj“: vatrozid čeka i sljedeću primjenu Caddyja (edgeFirewallReady)
+        if (applyState == null || !applyState.edgeFirewallReady() || git == null) return;
+        String edge;
+        try {
+            edge = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (edge == null || !nodeOps.tryClaim(edge, "vatrozid edgea (L4 portovi)")) return;
+        try (NodeExecutor ex = executors.forNode(edge)) {
+            String err = net.slavus.spaas.caddy.EdgeFirewall.applyPending(git, ex, edge);
+            if (err == null) {
+                applyState.setEdgeFirewallPending(false);
+            } else {
+                lastError = lastError == null ? err : lastError + "; " + err;
+            }
+        } catch (RuntimeException e) {
+            String err = "Vatrozid edgea nije primijenjen: " + e.getMessage();
+            lastError = lastError == null ? err : lastError + "; " + err;
+        } finally {
+            nodeOps.release(edge);
         }
     }
 
@@ -139,6 +297,20 @@ public class RepoWatcher {
                 LOG.warn(lastError, e);
             }
         });
+        WireguardService wg = wireguard;
+        if (wg != null && wgDirty.getAndSet(false)) {
+            // izvan RepoLocka (redoslijed brava edgeLock pa RepoLock); greška ide u lastError i pažnju edgea
+            try {
+                wg.syncEdge();
+            } catch (RuntimeException e) {
+                wgDirty.set(true);
+                String err = "WireGuard vanjskih peerova nije sinkroniziran: " + e.getMessage();
+                LOG.warn(err, e);
+                lastError = lastError == null ? err : lastError + "; " + err;
+            }
+        }
+        fixL4Allow();
+        drainEdgeFirewall();
         if (backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
             // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
@@ -158,7 +330,10 @@ public class RepoWatcher {
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
-            if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")) {
+            if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
+                wgDirty.set(true);
+            } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
+                    || p.startsWith(RepoPaths.routesDir() + "/")) {
                 caddyFile = true;
             } else if (p.startsWith(SERVICES)) {
                 String rest = p.substring(SERVICES.length());
@@ -176,11 +351,12 @@ public class RepoWatcher {
 
         Set<String> toApply = new TreeSet<>(applyState.pendingServices());
         boolean caddyChanged = applyState.caddyPending();
-        if (toApply.isEmpty() && !caddyChanged) {
-            return null;
-        }
         ChangeChecks.DomainOwnership ownership = new ChangeChecks.DomainOwnership(applyState.domainOwners(),
                 appYmlChanged);
+        if (toApply.isEmpty() && !caddyChanged) {
+            refreshProblems(ownership);
+            return null;
+        }
 
         ClusterState state = ClusterState.load(git);
         List<String> errors = new ArrayList<>();
@@ -216,6 +392,7 @@ public class RepoWatcher {
                 errors.add(svc + ": " + err);
             } else {
                 applyState.removePending(svc);
+                applyState.clearCommitOnly(svc);
                 applied.add(svc);
             }
         }
@@ -248,9 +425,95 @@ public class RepoWatcher {
         }
     }
 
+    /** Ključevi pažnje edgea koje watcher drži prema zadnjem iscrtavanju (brišu se i postavljaju svakim). */
+    static final String PROBLEM_SVC_EXCLUDED = "svc-excluded:";
+    static final String PROBLEM_L4 = "l4:";
+    static final String PROBLEM_L4_DRIFT = "l4-drift";
+    static final String PROBLEM_MANUAL = "caddyfile-manual";
+
+    /**
+     * Iscrtavanje Caddyfilea iz gita: servisi i rute koji ulaze, razlozi izostavljanja (servisi, rute, L4 zapisi),
+     * razlike {@code l4Allow} edgea (deny) i greška ručnog dijela (null kad se može raščlaniti).
+     */
+    private record Render(byte[] caddyfile, List<ServiceSpec> valid, List<net.slavus.spaas.routes.ExternalRoute> routes,
+            Map<String, String> excluded, Map<String, String> excludedRoutes, Map<String, String> l4Excluded,
+            List<String> drift, String manualProblem) {}
+
+    /** Render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje. */
+    private Render render(ClusterState state, NodeConfig edge, ChangeChecks.DomainOwnership ownership) {
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        Map<String, String> excluded = new TreeMap<>();
+        List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, ownership,
+                excluded, existing);
+        Map<String, String> excludedRoutes = new TreeMap<>();
+        var routes = ChangeChecks.renderableRoutes(state, valid, existing, ownership.recorded(), excludedRoutes);
+        // L4 zapis gurnut mimo kontrolera koji se sudara s drugim (ili traži rezerviran port) se izostavlja
+        Map<String, String> l4 = ChangeChecks.l4Excluded(state, valid, routes, existing);
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing);
+        List<String> drift = new ArrayList<>();
+        if (edge != null && NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) {
+            // push mimo kontrolera ne mijenja l4Allow edgea; nakon primjene ga watcher ispravlja commitom (fixL4Allow)
+            var d = net.slavus.spaas.caddy.EdgeFirewall.drift(edge, caddyfile);
+            if (!d.missing().isEmpty()) {
+                drift.add("L4 portovi " + String.join(", ", d.missing()) + " nisu u l4Allow edge noda (promjena "
+                        + "pushom); kontroler ih upisuje nakon primjene Caddyja, ili spremi L4 rutu iz GUI-ja");
+            }
+            if (!d.extra().isEmpty()) {
+                drift.add("l4Allow edge noda drži portove " + String.join(", ", d.extra()) + " bez L4 rute "
+                        + "(promjena pushom): vatrozid ih i dalje propušta dok ih kontroler ne makne iz nodes/"
+                        + edge.name() + ".yml");
+            }
+        }
+        return new Render(caddyfile, valid, routes, excluded, excludedRoutes, l4, drift,
+                ChangeChecks.manualProblem(existing));
+    }
+
+    /**
+     * Razlozi iscrtavanja kao pažnja edgea (GUI): rute ({@code route:}), servisi ({@value #PROBLEM_SVC_EXCLUDED}), L4
+     * zapisi ({@value #PROBLEM_L4}), {@value #PROBLEM_L4_DRIFT} i {@value #PROBLEM_MANUAL}; prethodne se brišu.
+     */
+    private void record(Render r) {
+        l4Drift = !r.drift().isEmpty();
+        WireguardService wg = wireguard;
+        if (wg == null) return;
+        net.slavus.spaas.wg.EdgeProblems p = wg.edgeProblems();
+        // ruta gurnuta mimo kontrolera koja ne prolazi provjere (npr. adresa u Docker mreži) je pažnja edgea
+        net.slavus.spaas.routes.ExternalRouteService.recordExcluded(p, r.excludedRoutes());
+        p.clearPrefix(PROBLEM_SVC_EXCLUDED);
+        r.excluded().forEach((svc, err) -> p.set(PROBLEM_SVC_EXCLUDED + svc, "Servis " + svc
+                + " je izostavljen iz Caddyfilea: " + err));
+        p.clearPrefix(PROBLEM_L4);
+        r.l4Excluded().forEach((owner, err) -> p.set(PROBLEM_L4 + owner, (owner.startsWith(ChangeChecks.ROUTE_OWNER)
+                ? "L4 ruta " + owner.substring(ChangeChecks.ROUTE_OWNER.length()) : "L4 zapis servisa " + owner)
+                + " nije u Caddyfileu: " + err));
+        if (r.drift().isEmpty()) p.clear(PROBLEM_L4_DRIFT);
+        else p.set(PROBLEM_L4_DRIFT, String.join("; ", r.drift()));
+        if (r.manualProblem() == null) p.clear(PROBLEM_MANUAL);
+        else p.set(PROBLEM_MANUAL, r.manualProblem() + "; Caddyfile se ne primjenjuje dok se ručni dio ne ispravi "
+                + "(Postavke → Caddy)");
+    }
+
+    /** Generacija primjena Caddyfilea ({@link net.slavus.spaas.caddy.EdgeCaddyState#generation}) zadnje pažnje. */
+    private volatile long problemsAt = -1;
+    /** Zadnje iscrtavanje je imalo razliku {@code l4Allow} edgea ({@link #fixL4Allow}). */
+    private volatile boolean l4Drift;
+
+    /**
+     * Krug bez primjene: pažnja iscrtavanja se ponovno izračuna kad je Caddyfile od tada primijenjen (npr. spremanje iz
+     * GUI-ja ispravilo izostavljen servis), da ne ostane zastarjela.
+     */
+    private void refreshProblems(ChangeChecks.DomainOwnership ownership) {
+        long g = net.slavus.spaas.caddy.EdgeCaddyState.generation();
+        if (wireguard == null || g == problemsAt) return;
+        ClusterState state = ClusterState.load(git);
+        record(render(state, state.nodes().get(state.cluster().edgeNode()), ownership));
+        problemsAt = g;
+    }
+
     /**
      * Caddyfile se rendera samo od ispravnih servisa, da jedan neispravan app.yml ne sruši rute svih ostalih.
-     * Izostavljeni servis koji nije u {@code reported} dodaje se u {@code errors}.
+     * Izostavljeni servis koji nije u {@code reported} dodaje se u {@code errors}. Ručni dio koji se ne može
+     * raščlaniti: ništa se ne primjenjuje (Caddyfile bi ostao bez vanjskih ruta).
      */
     private String applyCaddy(ClusterState state, Set<String> reported, List<String> errors,
             ChangeChecks.DomainOwnership ownership) {
@@ -259,27 +522,113 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
-        Map<String, String> excluded = new TreeMap<>();
-        List<ServiceSpec> valid = ChangeChecks.renderable(state, state.services(), state::compose, ownership,
-                excluded);
-        excluded.forEach((svc, err) -> {
+        Render rr = render(state, edge, ownership);
+        record(rr);
+        rr.excluded().forEach((svc, err) -> {
             if (!reported.contains(svc)) {
                 errors.add(svc + ": izostavljen iz Caddyfilea: " + err);
             }
         });
-        // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, state.nodes(),
-                git.read(RepoPaths.caddyfile()).orElse(null));
+        rr.excludedRoutes().forEach((route, err) -> errors.add(route + ": izostavljena iz Caddyfilea: " + err));
+        rr.l4Excluded().forEach((owner, err) -> errors.add(owner + ": L4 izostavljen iz Caddyfilea: " + err));
+        errors.addAll(rr.drift());
+        if (rr.manualProblem() != null) {
+            return rr.manualProblem() + "; Caddyfile nije primijenjen (bio bi bez vanjskih ruta)";
+        }
         try (NodeExecutor ex = executors.forNode(edgeName)) {
-            DeployResult r = caddy.apply(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile,
-                    state.caddyConfFiles());
+            // automatski pokušaj: neuspjela promjena L4 portova (rekreacija Caddyja) se ne ponavlja svakim krugom
+            DeployResult r = caddy.apply(ex, edge.name(), edge.basePath(), state.cluster().caddyDir(), rr.caddyfile(),
+                    state.caddyConfFiles(), false);
+            problemsAt = net.slavus.spaas.caddy.EdgeCaddyState.generation();
             if (r.ok()) {
-                applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid));
+                applyState.caddyApplied(ChangeChecks.routeOwners(rr.valid(), rr.routes()));
+                if (!r.error().isEmpty()) errors.add(r.error());
                 return null;
             }
             return r.error();
         } catch (RuntimeException e) {
             return "primjena na " + edge.name() + " nije uspjela: " + e.getMessage();
+        }
+    }
+
+    /** Javni ključ kontrolera za skriptu edgea (commit {@code l4Allow}, {@link #fixL4Allow}). */
+    private volatile Supplier<String> controlKey = () -> "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0"
+            + "ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0 " + net.slavus.spaas.provision.ClusterKeys.CONTROL;
+
+    void setControlKey(Supplier<String> key) {
+        this.controlKey = key;
+    }
+
+    static final String L4_ALLOW_MESSAGE = "edge: l4Allow prema L4 rutama iz pusha";
+
+    /**
+     * Push mimo kontrolera promijenio je skup L4 slušatelja, a edge ima {@code firewallPolicy: deny}: kad je
+     * Caddyfile iz gita primijenjen (isti sha256), kontroler commita {@code l4Allow} i skriptu edgea (izvor GUI, kao
+     * spremanje L4 rute) i primjenjuje vatrozid. Izvan RepoLocka, uz edge {@link NodeOps} bez čekanja (zauzet edge:
+     * idući krug); pod RepoLockom se ne čeka ni na što.
+     */
+    private void fixL4Allow() {
+        if (!l4Drift || applyState == null || git == null || applyState.caddyPending()) return;
+        String edge;
+        try {
+            edge = RepoLock.run(() -> {
+                ClusterState s = ClusterState.load(git);
+                NodeConfig n = s.nodes().get(s.cluster().edgeNode());
+                if (n == null || !NodeConfig.FIREWALL_DENY.equals(n.effectiveFirewallPolicy())) return null;
+                Render r = render(s, n, new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()));
+                return r.drift().isEmpty() || r.manualProblem() != null ? null : n.name();
+            });
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (edge == null || !nodeOps.tryClaim(edge, "l4Allow edgea nakon pusha")) return;
+        try {
+            boolean committed = RepoLock.run(() -> {
+                SyncResult s = git.fetchAndFastForward();
+                if (s.diverged()) return false;
+                ClusterState state = ClusterState.load(git);
+                NodeConfig n = state.nodes().get(edge);
+                if (n == null || !edge.equals(state.cluster().edgeNode())) return false;
+                Render r = render(state, n, new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()));
+                // samo za Caddyfile koji Caddy stvarno poslužuje (novi push: idući krug ga najprije primjenjuje)
+                if (r.drift().isEmpty() || !net.slavus.spaas.caddy.EdgeCaddyState.lastApplied(sha256(r.caddyfile()))) {
+                    return false;
+                }
+                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+                Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
+                if (!java.util.Arrays.equals(gitCaddyfile, r.caddyfile())) writes.put(RepoPaths.caddyfile(), r.caddyfile());
+                var fw = net.slavus.spaas.caddy.EdgeFirewall.plan(git, state, gitCaddyfile, r.caddyfile(),
+                        () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes);
+                if (!fw.changed()) {
+                    if (fw.note() != null) LOG.warn("l4Allow edgea nije ispravljen: " + fw.note());
+                    return false;
+                }
+                net.slavus.spaas.change.CommitPush.run(net.slavus.spaas.repo.CommitSource.GUI, git, git.head(), writes,
+                        Set.of(), L4_ALLOW_MESSAGE, "spaas");
+                applyState.setEdgeFirewallPending(true);
+                return true;
+            });
+            if (!committed) return;
+            try (NodeExecutor ex = executors.forNode(edge)) {
+                String err = net.slavus.spaas.caddy.EdgeFirewall.applyPending(git, ex, edge);
+                if (err == null) applyState.setEdgeFirewallPending(false);
+                else lastError = lastError == null ? err : lastError + "; " + err;
+            }
+            problemsAt = -1; // l4-drift nestaje idućim krugom
+        } catch (RuntimeException e) {
+            String err = "l4Allow edgea nije ispravljen: " + e.getMessage();
+            LOG.warn(err, e);
+            lastError = lastError == null ? err : lastError + "; " + err;
+        } finally {
+            nodeOps.release(edge);
+        }
+    }
+
+    private static String sha256(byte[] b) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(b));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

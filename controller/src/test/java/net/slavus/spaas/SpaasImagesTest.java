@@ -32,6 +32,24 @@ class SpaasImagesTest {
         assertEquals(true, compose.contains("${SPAAS_NODE_IMAGE:-" + SpaasImages.NODE + "}"), compose);
     }
 
+    /**
+     * Edge gradi {@code spaas/caddy} samo kad taga nema (nadogradnja Caddyja), pa izmjena u {@code images/caddy} bez
+     * novog taga ne bi stigla na edge. Kad pukne: povećaj {@link SpaasImages#CADDY} i upiši novi hash.
+     */
+    @Test
+    void caddyImageContextChangeRequiresNewTag() throws Exception {
+        assertEquals(SpaasImages.CADDY_CONTEXT_SHA256, contextHash(Path.of("..", "images", "caddy")),
+                "images/caddy je promijenjen: povećaj SpaasImages.CADDY i ažuriraj SpaasImages.CADDY_CONTEXT_SHA256");
+    }
+
+    @Test
+    void edgeCaddyComposeUsesCurrentTag() throws IOException {
+        String compose = Files.readString(Path.of("..", "deploy", "edge", "caddy", "compose.yml"));
+        assertEquals(true, compose.contains("image: " + SpaasImages.CADDY + "\n"), compose);
+        assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(compose), "prazan blok L4 portova");
+        assertEquals(true, compose.contains(net.slavus.spaas.caddy.CaddyCompose.BEGIN), compose);
+    }
+
     /** sha256 nad {@code <relativna putanja>\0<sadržaj>\0} svih datoteka, sortiranih po putanji. */
     static String contextHash(Path dir) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");

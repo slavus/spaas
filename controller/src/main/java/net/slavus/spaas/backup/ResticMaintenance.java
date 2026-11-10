@@ -2,6 +2,7 @@ package net.slavus.spaas.backup;
 
 import static net.slavus.spaas.deploy.ComposeCmd.quote;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,6 +14,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -46,7 +50,10 @@ import org.jboss.logging.Logger;
 
 /**
  * Održavanje restic repozitorija svakog usklađenog servisa s restic lozinkom: tjedno {@code restic check
- * --read-data-subset=5%}, mjesečno {@code restic forget ... --prune} po pravilima čuvanja.
+ * --read-data-subset=5%}, mjesečno {@code restic forget ... --prune} po pravilima čuvanja. Završna snimka (oznake
+ * {@code spaas-final} i {@code keep-until-<datum>}, {@link BackupScript#KEEP_UNTIL_FILE}) ostaje do tog datuma, a
+ * zatim joj se skida {@code spaas-final}. Repozitorij obrisanog servisa ({@link DeletedServices}) održava se do isteka
+ * čuvanja; nakon toga čeka trajno brisanje ({@link DeletedServicePurge}, {@link #forgetAll}).
  *
  * <p>Izvodi se s kontrolera na edge nodeu ({@code cluster.yml: edgeNode}) u jednokratnom kontejneru
  * {@link SpaasImages#NODE}. Administratorske vjerodajnice ({@code secrets/backup-admin.age}) i lozinka repozitorija
@@ -80,6 +87,8 @@ public class ResticMaintenance {
     static final String NO_ADMIN = "administratorske vjerodajnice backupa nisu postavljene";
 
     private static final Logger LOG = Logger.getLogger(ResticMaintenance.class);
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
     /**
      * restic < 0.17 nema poseban izlazni kod za nepostojeći repozitorij, a savjet „Is there a repository…“ ispiše
      * uz svaku grešku otvaranja configa (i uz 403), pa treba i oznaka nepostojanja i izostanak oznake pristupa.
@@ -99,6 +108,7 @@ public class ResticMaintenance {
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
     private final Supplier<Instant> now;
+    private final DeletedServices deleted;
     private final ReentrantLock runLock = new ReentrantLock();
     /** Ime privremenog direktorija na edge nodeu; nasumično, testovi ga fiksiraju. */
     Supplier<String> tempNames = ResticMaintenance::randomTempName;
@@ -119,6 +129,7 @@ public class ResticMaintenance {
         this.crypto = crypto;
         this.identity = identity;
         this.now = now;
+        this.deleted = new DeletedServices(ds);
     }
 
     @Scheduled(cron = "0 0 4 ? * SUN", timeZone = "UTC", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -172,6 +183,83 @@ public class ResticMaintenance {
         }
     }
 
+    /**
+     * Trajno brisanje ({@link DeletedServicePurge}): sve snimke iz repozitorija {@code repo} obrisanog servisa
+     * ({@code restic snapshots}, pa {@code forget --prune <id>...}, radi i sa starijim resticom bez
+     * {@code --unsafe-allow-remove-all}). Isti način kao održavanje: na edge nodeu, administratorske vjerodajnice i
+     * lozinka samo u privremenim datotekama. Nepostojeći repozitorij nije greška.
+     *
+     * @param job posao za log ili null
+     * @return broj obrisanih snimki
+     * @throws IllegalStateException ako brisanje ne uspije (poruka bez tajni)
+     */
+    public int forgetAll(String svc, String repo, Job job) {
+        runLock.lock();
+        try {
+            Inputs in = RepoLock.run(() -> {
+                ClusterState state = ClusterState.load(git);
+                byte[] cipher = git.read(RepoPaths.resticPassword(svc)).orElseThrow(() -> new IllegalStateException(
+                        "Nema restic lozinke servisa " + svc + " (" + RepoPaths.resticPassword(svc) + ")"));
+                return new Inputs(state.cluster().edgeNode(), git.read(RepoPaths.backupAdmin()).orElse(null),
+                        SftpTarget.isSftp(repo), List.of(new Svc(svc, repo, cipher, null)));
+            });
+            if (in.adminCreds() == null && !in.sftp()) {
+                throw new IllegalStateException(NO_ADMIN);
+            }
+            if (in.edgeNode() == null || in.edgeNode().isBlank()) {
+                throw new IllegalStateException("edge node nije postavljen u cluster.yml");
+            }
+            Svc s = in.services().get(0);
+            String name = tempNames.get();
+            NodeTempDir.validate(name);
+            EnvFile admin = in.adminCreds() == null ? new EnvFile(List.of())
+                    : EnvFile.parse(crypto.decrypt(in.adminCreds(), identity.get()));
+            List<String> secrets = new ArrayList<>(admin.entries().stream().map(EnvEntry::value).toList());
+            byte[] password = crypto.decrypt(s.passwordCipher(), identity.get());
+            secrets.add(new String(password, StandardCharsets.UTF_8).strip());
+            try (NodeExecutor ex = executors.forNode(in.edgeNode())) {
+                try {
+                    String dir = NodeTempDir.create(ex, name, "edge nodeu");
+                    ex.write(dir + "/env", dockerEnvFile(admin), "600");
+                    ex.write(dir + "/pass", password, "600");
+                    ExecResult l = ex.exec(resticRun(dir, s, "snapshots --json"), TIMEOUT);
+                    if (!l.ok()) {
+                        if (repositoryMissing(l.exitCode(), output(l))) {
+                            return 0;
+                        }
+                        throw new IllegalStateException("restic snapshots: " + summary(redact(output(l), secrets)));
+                    }
+                    List<String> ids = new ArrayList<>();
+                    for (JsonNode n : JSON.readTree(l.stdout().isBlank() ? "[]" : l.stdout())) {
+                        String id = n.path("id").asText("");
+                        if (!id.matches("[0-9a-f]{6,64}")) {
+                            throw new IllegalStateException("restic snapshots: neočekivan id snimke");
+                        }
+                        ids.add(id);
+                    }
+                    if (ids.isEmpty()) {
+                        return 0;
+                    }
+                    ExecResult f = ex.exec(resticRun(dir, s, "forget --prune " + String.join(" ", ids)), TIMEOUT);
+                    String out = truncate(redact(output(f), secrets));
+                    if (job != null) {
+                        job.log(out);
+                    }
+                    if (!f.ok()) {
+                        throw new IllegalStateException("restic forget: " + summary(out));
+                    }
+                    return ids.size();
+                } catch (java.io.IOException e) {
+                    throw new IllegalStateException("restic snapshots: izlaz nije JSON", e);
+                } finally {
+                    NodeTempDir.remove(ex, name, "edge nodeu");
+                }
+            }
+        } finally {
+            runLock.unlock();
+        }
+    }
+
     // ---- ulazi iz gita ----
 
     record Svc(String name, String repo, byte[] passwordCipher, ServiceSpec.Keep keep) {}
@@ -194,6 +282,14 @@ public class ResticMaintenance {
             }
             git.read(RepoPaths.resticPassword(s.name())).ifPresent(cipher -> services.add(
                     new Svc(s.name(), base + s.name(), cipher, keep(s, target.defaults()))));
+        }
+        // obrisani servisi: repozitorij (iz vremena brisanja) se održava dok se završna snimka čuva
+        LocalDate today = LocalDate.ofInstant(now.get(), ZoneOffset.UTC);
+        for (DeletedServices.Entry d : deleted.list(state.services().keySet())) {
+            if (d.repository() != null && !d.expired(today)) {
+                git.read(RepoPaths.resticPassword(d.service())).ifPresent(cipher -> services.add(
+                        new Svc(d.service(), d.repository(), cipher, target.defaults())));
+            }
         }
         return new Inputs(state.cluster().edgeNode(), git.read(RepoPaths.backupAdmin()).orElse(null),
                 SftpTarget.isSftp(target.url()), List.copyOf(services));
@@ -257,8 +353,9 @@ public class ResticMaintenance {
             byte[] password = crypto.decrypt(svc.passwordCipher(), identity.get());
             secrets.add(new String(password, StandardCharsets.UTF_8).strip());
             ex.write(dir + "/pass", password, "600");
+            Outcome pre = kind == Kind.PRUNE ? expireFinal(ex, dir, svc) : new Outcome(true, "");
             ExecResult r = ex.exec(command(kind, dir, svc), TIMEOUT);
-            output = (r.stdout().strip() + "\n" + r.stderr().strip()).strip();
+            output = (pre.output() + "\n" + r.stdout().strip() + "\n" + r.stderr().strip()).strip();
             if (!r.ok() && repositoryMissing(r.exitCode(), output) && !hasOffsiteSnapshot(svc.name())) {
                 // stara greška iste vrste ne smije ostati kao upozorenje
                 deleteRows(svc.name(), kind);
@@ -267,7 +364,7 @@ public class ResticMaintenance {
                 }
                 return;
             }
-            ok = r.ok();
+            ok = r.ok() && pre.ok();
             if (!ok && output.isEmpty()) {
                 output = "restic je izašao s kodom " + r.exitCode();
             }
@@ -300,14 +397,80 @@ public class ResticMaintenance {
     static String command(Kind kind, String dir, Svc svc) {
         String restic = switch (kind) {
             case CHECK -> "check --read-data-subset=5%";
-            // snimke servisa imaju različite putanje (/backups/<svc>/<ts>), pa se grupiraju po oznaci servisa
-            case PRUNE -> "forget --group-by tags --keep-daily " + svc.keep().daily() + " --keep-weekly "
-                    + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + " --prune";
+            // repozitorij je po servisu, a snimke imaju različite putanje (/backups/<svc>/<ts>) i završna snimka
+            // dodatne oznake: jedna grupa (--group-by ''), da završna snimka nakon isteka ide pod ista pravila;
+            // dok ima oznaku spaas-final (skida je expireFinal kad prođe njezin datum), forget je čuva
+            case PRUNE -> "forget --group-by '' --keep-daily " + svc.keep().daily() + " --keep-weekly "
+                    + svc.keep().weekly() + " --keep-monthly " + svc.keep().monthly() + " --keep-tag "
+                    + BackupScript.FINAL_TAG + " --prune";
         };
+        return resticRun(dir, svc, restic);
+    }
+
+    /** {@code restic -r <repo> <args>} u jednokratnom kontejneru, bez ijedne tajne u naredbi. */
+    static String resticRun(String dir, Svc svc, String args) {
         return "docker run --rm --pull never --env-file " + quote(dir + "/env") + " -v " + quote(dir + "/pass:/p:ro")
                 + " -e RESTIC_PASSWORD_FILE=/p" + RestoreSteps.sshMount(svc.repo()) + " " + SpaasImages.NODE
                 + " restic" + SftpTarget.resticOption(svc.repo()) + " -r " + quote(svc.repo())
-                + " --retry-lock " + RETRY_LOCK + " " + restic;
+                + " --retry-lock " + RETRY_LOCK + " " + args;
+    }
+
+    /** Ishod pomoćnog koraka održavanja. */
+    private record Outcome(boolean ok, String output) {}
+
+    /**
+     * Prije forgeta: sa završnih snimki ({@value BackupScript#FINAL_TAG}) čiji je {@code keep-until-<datum>} prošao
+     * (UTC) skida se {@value BackupScript#FINAL_TAG}, pa ih forget dalje tretira kao obične snimke. Lokalna oznaka
+     * {@link BackupScript#KEEP_UNTIL_FILE} u snimci ostaje (retencija na nodeu sama gleda datum).
+     */
+    private Outcome expireFinal(NodeExecutor ex, String dir, Svc svc) {
+        ExecResult l = ex.exec(resticRun(dir, svc, "snapshots --tag " + BackupScript.FINAL_TAG + " --json"), TIMEOUT);
+        if (!l.ok()) {
+            return new Outcome(false, output(l));
+        }
+        LocalDate today = LocalDate.ofInstant(now.get(), ZoneOffset.UTC);
+        java.util.Set<String> expired = new java.util.TreeSet<>();
+        try {
+            for (JsonNode s : JSON.readTree(l.stdout().isBlank() ? "[]" : l.stdout())) {
+                for (JsonNode t : s.path("tags")) {
+                    String d = keepUntilDate(t.asText());
+                    if (d != null && LocalDate.parse(d, DateTimeFormatter.BASIC_ISO_DATE).isBefore(today)) {
+                        expired.add(d);
+                    }
+                }
+            }
+        } catch (java.io.IOException e) {
+            return new Outcome(false, "Popis završnih snimki nije čitljiv: " + e.getMessage());
+        }
+        StringBuilder log = new StringBuilder();
+        for (String d : expired) {
+            ExecResult t = ex.exec(resticRun(dir, svc, "tag --tag " + BackupScript.FINAL_TAG + ","
+                    + BackupScript.KEEP_TAG_PREFIX + d + " --remove " + BackupScript.FINAL_TAG), TIMEOUT);
+            if (!t.ok()) {
+                return new Outcome(false, (log + output(t)).strip());
+            }
+            log.append("Završna snimka (čuvana do ").append(d).append(") ide pod uobičajena pravila\n");
+        }
+        return new Outcome(true, log.toString().strip());
+    }
+
+    /** {@code YYYYMMDD} iz oznake {@code keep-until-<datum>} (ispravan datum) ili null. */
+    private static String keepUntilDate(String tag) {
+        if (!tag.startsWith(BackupScript.KEEP_TAG_PREFIX)) {
+            return null;
+        }
+        String d = tag.substring(BackupScript.KEEP_TAG_PREFIX.length());
+        try {
+            LocalDate.parse(d, DateTimeFormatter.BASIC_ISO_DATE);
+            return d.matches("\\d{8}") ? d : null;
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
+    }
+
+    private static String output(ExecResult r) {
+        String out = (r.stdout().strip() + "\n" + r.stderr().strip()).strip();
+        return out.isEmpty() ? "restic je izašao s kodom " + r.exitCode() : out;
     }
 
     /** {@code docker run --env-file} uzima vrijednost doslovno (bez navodnika), pa se ne koristi EnvFile.serialize. */

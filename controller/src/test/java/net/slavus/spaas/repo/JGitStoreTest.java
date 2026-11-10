@@ -63,6 +63,17 @@ class JGitStoreTest {
     }
 
     @Test
+    void logPathFilterMatchesWholeSegments() {
+        byte[] x = "x".getBytes(StandardCharsets.UTF_8);
+        String conf = store.commit(Map.of("caddy/conf/a.caddy", x), Set.of(), "conf", "ana");
+        store.commit(Map.of("caddyx/b.txt", x), Set.of(), "slicno ime", "ana");
+        store.commit(Map.of("caddy.txt", x), Set.of(), "datoteka", "ana");
+        String file = store.commit(Map.of("caddy/Caddyfile", x), Set.of(), "caddyfile", "ana");
+
+        assertEquals(java.util.List.of(file, conf), store.log(10, "caddy").stream().map(CommitInfo::id).toList());
+    }
+
+    @Test
     void noChangeCommitReturnsHead() {
         String head = store.head();
         assertEquals(head, store.commit(Map.of("README", "hi".getBytes(StandardCharsets.UTF_8)), Set.of(), "m", "ana"));

@@ -10,6 +10,9 @@ public interface GitStore {
 
     Optional<byte[]> read(String path);
 
+    /** Datoteka kakva je bila u commitu {@code commit}; prazno ako je tada nije bilo. */
+    Optional<byte[]> readAt(String commit, String path);
+
     /** Names of the direct children of {@code dir}. */
     List<String> list(String dir);
 

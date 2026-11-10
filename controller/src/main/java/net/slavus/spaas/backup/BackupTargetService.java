@@ -36,6 +36,7 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
 public class BackupTargetService {
 
     static final String AUDIT_TARGET = "backup cilj promijenjen";
+    static final String AUDIT_TARGET_OFF = "backup cilj isključen";
     static final String AUDIT_CREDENTIALS = "backup vjerodajnice promijenjene";
 
     private final GitStore git;
@@ -71,6 +72,27 @@ public class BackupTargetService {
             String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), RepoYaml.write(root)),
                     Set.of(), "backup: cilj", author);
             audit.record(author, AUDIT_TARGET, t.type());
+            return commit;
+        });
+    }
+
+    /**
+     * Cilj „isključeno“: miče {@code backup} iz {@code cluster.yml}. Lokalni backupi i dalje rade, samo se preskače
+     * offsite (skripte se ponovno instaliraju bez cilja; održavanje i stanje offsitea se preskaču). Repozitoriji na
+     * starom cilju se ne diraju.
+     *
+     * @return hash commita ili null kad cilja nije ni bilo (ništa se ne commita)
+     */
+    public String removeTarget(String author) {
+        return RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+            if (root.remove("backup") == null) {
+                return null;
+            }
+            String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), RepoYaml.write(root)),
+                    Set.of(), "backup: cilj isključen", author);
+            audit.record(author, AUDIT_TARGET_OFF, "isključeno");
             return commit;
         });
     }

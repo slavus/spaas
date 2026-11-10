@@ -1,0 +1,18 @@
+name: OpenLDAP
+description: Imenik (LDAP) bez domene, samo na internoj mreži servisa
+backup:
+  mode: app-stop
+secrets: [LDAP_ADMIN_PASSWORD]
+env:
+  LDAP_INIT_ORG_DN: ${baseDn}
+  LDAP_INIT_ORG_NAME: ${name}
+  LDAP_INIT_ROOT_USER_DN: uid=admin,${baseDn}
+  LDAP_INIT_ROOT_USER_PW: ${secret:LDAP_ADMIN_PASSWORD}
+  LDAP_INIT_ALLOW_ANONYMOUS_ROOT_DSE: "false"
+credentials: [LDAP_INIT_ROOT_USER_PW]
+minMemoryMb: 128
+notes: >-
+  LDAP (port 389) sluša samo na internoj mreži ovog servisa i nije objavljen. Administrator je uid=admin pod baznim DN-om
+  (dc komponente klastera, npr. dc=apps,dc=example,dc=hr); lozinka je u .env kao LDAP_INIT_ROOT_USER_PW. LDAP_INIT_*
+  varijable vrijede samo pri prvom pokretanju; health check se prijavljuje kao administrator s LDAP_INIT_ROOT_USER_PW,
+  pa pri promjeni lozinke administratora u LDAP-u promijeni i nju u .env. Backup zaustavlja servis (app-stop) i kopira _data, pa je baza konzistentna.

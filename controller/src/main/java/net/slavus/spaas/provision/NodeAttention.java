@@ -59,7 +59,7 @@ public class NodeAttention implements NodeRemoved {
      * Javni WG ključevi nodeova (bez edgea) i razlozi zastarjelih skripti ({@link StaleScript}) iz jedne snimke repoa.
      */
     private record Peers(List<String> nodes, Map<String, String> keys, Map<String, String> staleScripts,
-            List<String> noPeerKey) {}
+            List<String> noPeerKey, String edge) {}
 
     private final GitStore git;
     private final ProfileDriftService drift;
@@ -67,6 +67,13 @@ public class NodeAttention implements NodeRemoved {
     private final Iterable<OsUpdateHints> hints;
     Supplier<Instant> now = Instant::now;
     private Handshakes cache;
+    private volatile net.slavus.spaas.wg.EdgeProblems edgeProblems = new net.slavus.spaas.wg.EdgeProblems();
+
+    /** Problemi edgea (vanjski peerovi, rute, sinkronizacija WireGuarda) kao pažnja edge noda. */
+    @Inject
+    void setEdgeProblems(net.slavus.spaas.wg.EdgeProblems edgeProblems) {
+        this.edgeProblems = edgeProblems;
+    }
 
     @Inject
     public NodeAttention(GitStore git, ProfileDriftService drift, WireguardService wireguard,
@@ -102,6 +109,20 @@ public class NodeAttention implements NodeRemoved {
         return new HandshakeView(ages, null);
     }
 
+    /**
+     * Starosti handshakea vanjskih WireGuard peerova (ime → javni ključ) iz istog keša (jedno čitanje edgea), u
+     * sekundama; null znači da handshakea nema.
+     */
+    public HandshakeView externalHandshakes(Map<String, String> keys) {
+        if (keys.isEmpty()) return new HandshakeView(Map.of(), null);
+        Handshakes h = cached();
+        if (h.error() != null) return new HandshakeView(Map.of(), h.error());
+        Map<String, Long> ages = new LinkedHashMap<>();
+        keys.forEach((name, key) -> ages.put(name, h.ages().getOrDefault(key, Optional.empty())
+                .map(Duration::toSeconds).orElse(null)));
+        return new HandshakeView(ages, null);
+    }
+
     public List<Issue> issues(String node) {
         Peers peers = peers();
         if (!peers.nodes().contains(node)) throw new NotFoundException("Node ne postoji: " + node);
@@ -118,6 +139,15 @@ public class NodeAttention implements NodeRemoved {
                     + "WireGuard pripreme noda"));
         }
         out.addAll(drift.attention(node));
+        if (node.equals(peers.edge())) {
+            // npr. wg-route:<cidr> → vrsta wg-route
+            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(
+                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key, "warn", msg)));
+            // Caddy ne radi (ni vraćanje nije uspjelo) je kritično; nedostupan L4 port je upozorenje
+            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(
+                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key,
+                    key.equals("caddy-down") ? "error" : "warn", msg)));
+        }
         handshake(peers.keys().get(node)).ifPresent(out::add);
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {
@@ -154,7 +184,7 @@ public class NodeAttention implements NodeRemoved {
                 // sinkronizacija edgea takav node preskače (bez ključa peer bi pokvario wg0.conf)
                 if (pub.isEmpty() && edgeWg && state.nodes().get(n).wgIp() != null) noPeerKey.add(n);
             }
-            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale, List.copyOf(noPeerKey));
+            return new Peers(List.copyOf(state.nodes().keySet()), keys, stale, List.copyOf(noPeerKey), edge);
         });
     }
 

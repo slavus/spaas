@@ -134,24 +134,115 @@ class ServiceResourceTest {
                 .body("spec.expose.container", equalTo("web"))
                 .body("compose", equalTo(COMPOSE))
                 .body("env.key", hasItem("N8N_HOST"))
-                .body("env.find { it.key == 'N8N_HOST' }.value", equalTo("rt.test.local"));
+                .body("env.find { it.key == 'N8N_HOST' }.value", equalTo("rt.test.local"))
+                // spremljeno bez primjene („Samo commitaj“): commitano, nije primijenjeno
+                .body("unappliedCommit", equalTo(commit));
 
         api().get("/api/services").then().statusCode(200)
                 .body("find { it.name == 'rt-app' }.node", equalTo("edge"))
                 .body("find { it.name == 'rt-app' }.domain", equalTo("rt.test.local"))
-                .body("find { it.name == 'rt-app' }.state", equalTo("ok"))
+                .body("find { it.name == 'rt-app' }.state", equalTo("not-applied"))
                 .body("find { it.name == 'rt-app' }.containers.name", hasItem("db"))
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.backup",
                         equalTo("postgres"))
                 .body("find { it.name == 'rt-app' }.containers.find { it.name == 'db' }.detected",
-                        equalTo("postgres"));
+                        equalTo("postgres"))
+                // popis ne radi SSH: stanje kontejnera dolazi iz predmemorije (još nije osvježena), backup iz stanja
+                .body("find { it.name == 'rt-app' }.running", nullValue())
+                .body("find { it.name == 'rt-app' }.backupState", equalTo("none"))
+                .body("find { it.name == 'rt-app' }.backupProgress", nullValue())
+                .body("find { it.name == 'rt-app' }.backupMode", nullValue());
 
         api().get("/api/history?limit=5&service=rt-app").then().statusCode(200)
-                .body("[0].id", equalTo(commit))
-                .body("[0].message", equalTo("rt-app: test"))
-                .body("[0].author", equalTo("admin"))
-                .body("[0].paths", hasItem("services/rt-app/app.yml"));
+                .body("commits[0].id", equalTo(commit))
+                .body("commits[0].message", equalTo("rt-app: test"))
+                .body("commits[0].author", equalTo("admin"))
+                .body("commits[0].paths", hasItem("services/rt-app/app.yml"));
         api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
+    }
+
+    @Test
+    void detailContainsCaddySnippetAndDiskTree() throws Exception {
+        api().contentType(ContentType.JSON).body(body("sn-app", "sn-app.test.local", head()))
+                .put("/api/services/sn-app").then().statusCode(200);
+        api().contentType(ContentType.JSON).body(body("sn-own", "sn.example.org", head()))
+                .put("/api/services/sn-own").then().statusCode(200);
+
+        Response wild = api().get("/api/services/sn-app");
+        wild.then().statusCode(200)
+                .body("appYml", containsString("name: sn-app"))
+                .body("diskTree", hasItem("compose.yml"))
+                .body("diskTree", hasItem("app.yml"))
+                .body("diskTree", hasItem(".env"))
+                .body("diskTree", hasItem("_data/web"))
+                .body("diskTree", hasItem("_data/db"))
+                .body("drift", nullValue())
+                .body("lastBackup", nullValue());
+        String wildSnippet = wild.path("caddySnippet");
+        assertTrue(wildSnippet.contains("@sn-app host sn-app.test.local"), wildSnippet);
+        assertTrue(wildSnippet.contains("reverse_proxy"), wildSnippet);
+        assertFalse(wildSnippet.contains("sn-own"), wildSnippet);
+
+        String ownSnippet = api().get("/api/services/sn-own").path("caddySnippet");
+        assertTrue(ownSnippet.startsWith("sn.example.org {"), ownSnippet);
+        assertTrue(ownSnippet.contains("reverse_proxy"), ownSnippet);
+        // nijedna vrijednost iz .env-a ne ulazi u novi dio odgovora
+        assertFalse(wild.asString().contains(PASSWORD), wild.asString());
+    }
+
+    @Test
+    void detailWithoutDomainHasNoCaddySnippet() throws Exception {
+        Map<String, Object> req = Map.of(
+                "spec", Map.of("name", "sn-nodom", "node", "edge"),
+                "compose", COMPOSE.replace("networks: [internal, edge]", "networks: [internal]")
+                        .replace("  edge:\n    external: true\n", ""),
+                "env", List.of(Map.of("key", "POSTGRES_PASSWORD", "value", PASSWORD, "secret", true)),
+                "message", "sn: bez domene", "apply", false, "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/sn-nodom").then().statusCode(200);
+        api().get("/api/services/sn-nodom").then().statusCode(200)
+                .body("caddySnippet", nullValue())
+                .body("diskTree", hasItem("_data/db"));
+    }
+
+    /** Pregled čarobnjaka ne commita i ne vraća tajne; stvaranje iz predloška vraća lozinku admina jednom. */
+    @Test
+    void wizardPreviewDoesNotCommitAndCreateReturnsCredentialsOnce() throws Exception {
+        String before = head();
+        Map<String, Object> req = new java.util.HashMap<>(Map.of("template", "openldap", "name", "ldap-wz",
+                "node", "edge"));
+        Response preview = api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .post("/api/services/preview");
+        preview.then().statusCode(200)
+                .body("envKeys.key", hasItem("LDAP_INIT_ROOT_USER_PW"))
+                .body("envKeys.find { it.key == 'LDAP_INIT_ROOT_USER_PW' }.secret", equalTo(true))
+                .body("installSteps", not(empty()))
+                .body("caddyDiff", equalTo(""));
+        assertFalse(preview.asString().contains("\"value\""), preview.asString());
+        assertEquals(before, head());
+
+        req.put("message", "ldap-wz: novi servis");
+        req.put("apply", false);
+        req.put("expectedHead", before);
+        Response created = api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .post("/api/services");
+        created.then().statusCode(200)
+                .body("commit", notNullValue())
+                .body("credentials[0].key", equalTo("LDAP_INIT_ROOT_USER_PW"));
+        String pw = created.path("credentials[0].value");
+        assertEquals(32, pw.length());
+        created.then().body("jobId", nullValue());
+        // poslije se lozinka više ne vraća
+        assertFalse(api().get("/api/services/ldap-wz").asString().contains(pw));
+        // izgubljen odgovor: lozinke se mogu preuzeti još jednom, pa više ne
+        api().get("/api/services/ldap-wz/initial-credentials").then().statusCode(200)
+                .body("credentials[0].key", equalTo("LDAP_INIT_ROOT_USER_PW"))
+                .body("credentials[0].value", equalTo(pw));
+        api().get("/api/services/ldap-wz/initial-credentials").then().statusCode(404);
+        // isto ime ponovno: 422
+        req.put("expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req)).post("/api/services")
+                .then().statusCode(422).body("violations[0].code", equalTo("SERVICE_EXISTS"));
     }
 
     @Test
@@ -229,6 +320,237 @@ class ServiceResourceTest {
         assertEquals(PASSWORD, env.get(0).value());
     }
 
+    private String envSave(String name, String domain, List<Map<String, Object>> env, String footer)
+            throws Exception {
+        Map<String, Object> req = new java.util.HashMap<>(Map.of(
+                "spec", Map.of("name", name, "node", "edge", "domain", domain,
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", env,
+                "message", name + ": env",
+                "apply", false,
+                "expectedHead", head()));
+        if (footer != null) {
+            req.put("envFooter", footer);
+        }
+        return json.writeValueAsString(req);
+    }
+
+    private static Map<String, Object> entry(String key, String value, boolean secret, String comment) {
+        Map<String, Object> m = new java.util.HashMap<>();
+        m.put("key", key);
+        m.put("value", value);
+        m.put("secret", secret);
+        m.put("comment", comment);
+        return m;
+    }
+
+    @Test
+    void envKeepsCommentsManualFlagsAndMasksCommentedSecrets() throws Exception {
+        api().contentType(ContentType.JSON).body(body("cm-app", "cm.test.local", head()))
+                .put("/api/services/cm-app").then().statusCode(200);
+        List<Map<String, Object>> env = List.of(
+                entry("N8N_HOST", "cm.test.local", false, "# domena\n#POSTGRES_PASSWORD=" + PASSWORD),
+                entry("POSTGRES_PASSWORD", null, true, null),
+                entry("KEYCLOAK_HOSTNAME", "auth.test.local", false, null),
+                entry("SMTP_LOGIN", "ana-tajna-prijava", true, ""));
+        api().contentType(ContentType.JSON).body(envSave("cm-app", "cm.test.local", env, "# kraj"))
+                .put("/api/services/cm-app").then().statusCode(200);
+
+        Response detail = api().get("/api/services/cm-app");
+        detail.then().statusCode(200)
+                .body("env.key", equalTo(List.of("N8N_HOST", "POSTGRES_PASSWORD", "KEYCLOAK_HOSTNAME", "SMTP_LOGIN")))
+                .body("env[0].comment", equalTo("# domena\n#POSTGRES_PASSWORD=••••"))
+                .body("env[2].secret", equalTo(false))
+                .body("env[2].value", equalTo("auth.test.local"))
+                .body("env[3].secret", equalTo(true))
+                .body("env[3].value", nullValue())
+                .body("env[3].comment", equalTo(""))
+                .body("envFooter", equalTo("# kraj"));
+        assertFalse(detail.asString().contains(PASSWORD), detail.asString());
+        assertFalse(detail.asString().contains("ana-tajna-prijava"), detail.asString());
+
+        // ponovno spremanje maskiranog komentara ne briše zakomentiranu tajnu u .env.age
+        List<Map<String, Object>> again = List.of(
+                entry("N8N_HOST", "cm.test.local", false, "# domena\n#POSTGRES_PASSWORD=••••"),
+                entry("POSTGRES_PASSWORD", null, true, null),
+                entry("KEYCLOAK_HOSTNAME", "auth.test.local", false, null),
+                entry("SMTP_LOGIN", null, true, ""));
+        api().contentType(ContentType.JSON).body(envSave("cm-app", "cm.test.local", again, "# kraj"))
+                .put("/api/services/cm-app").then().statusCode(200);
+        List<EnvEntry> stored = ClusterState.load(git).env("cm-app", new JaggedAgeCrypto(),
+                AgeKeys.load(java.nio.file.Path.of(keysDir, "age.key"))).entries();
+        assertEquals("# domena\n#POSTGRES_PASSWORD=" + PASSWORD, stored.get(0).comment());
+        assertEquals("ana-tajna-prijava", stored.get(3).value());
+        assertTrue(stored.get(3).secret());
+    }
+
+    @Test
+    void secretTurnedPlainNeedsNewValueAndDuplicatesAreRejected() throws Exception {
+        api().contentType(ContentType.JSON).body(body("dg-app", "dg.test.local", head()))
+                .put("/api/services/dg-app").then().statusCode(200);
+
+        // stara vrijednost tajne ne smije postati čitljiva samo skidanjem oznake
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(entry("POSTGRES_PASSWORD", null, false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(422)
+                .body("violations[0].code", equalTo("ENV_SECRET_NEEDS_VALUE"));
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(
+                        entry("A", "1", false, null), entry("A", "2", false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(422)
+                .body("violations[0].code", equalTo("ENV_DUPLICATE_KEY"));
+        api().contentType(ContentType.JSON)
+                .body(envSave("dg-app", "dg.test.local", List.of(entry("POSTGRES_PASSWORD", "nova", false, null)), null))
+                .put("/api/services/dg-app").then().statusCode(200);
+        api().get("/api/services/dg-app").then().statusCode(200)
+                .body("env[0].secret", equalTo(false))
+                .body("env[0].value", equalTo("nova"));
+    }
+
+    @Test
+    void envHistoryReturnsTimesNeverValues() throws Exception {
+        api().contentType(ContentType.JSON).body(body("eh-app", "eh.test.local", head()))
+                .put("/api/services/eh-app").then().statusCode(200);
+        api().contentType(ContentType.JSON).body(envSave("eh-app", "eh.test.local", List.of(
+                entry("N8N_HOST", "eh2.test.local", false, null),
+                entry("POSTGRES_PASSWORD", null, true, null)), null))
+                .put("/api/services/eh-app").then().statusCode(200);
+        String second = head();
+
+        Response h = api().get("/api/services/eh-app/env-history");
+        h.then().statusCode(200)
+                .body("N8N_HOST.author", equalTo("admin"))
+                .body("N8N_HOST.time", notNullValue())
+                .body("POSTGRES_PASSWORD.time", notNullValue());
+        assertEquals(api().get("/api/history?limit=1&service=eh-app").then().extract().path("commits[0].time").toString(),
+                h.then().extract().path("N8N_HOST.time").toString());
+        assertEquals(second, head());
+        assertFalse(h.asString().contains(PASSWORD), h.asString());
+        assertFalse(h.asString().contains("eh2.test.local"), h.asString());
+        api().get("/api/services/nema-ga/env-history").then().statusCode(404);
+    }
+
+    @Test
+    void settingsPutChangesDomainAndListShowsLimits() throws Exception {
+        // postavke se uvijek primjenjuju: deploy čeka da kontejneri rade
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor()
+                .spaasCaddy("/services/caddy").when("ps --format json", new net.slavus.spaas.node.ExecResult(0, """
+                        {"Service":"web","State":"running","Health":""}
+                        {"Service":"db","State":"running","Health":""}
+                        """, "")));
+        api().contentType(ContentType.JSON).body(body("set-app", "set.test.local", head()))
+                .put("/api/services/set-app").then().statusCode(200);
+        api().get("/api/services").then().statusCode(200)
+                .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.cpus", equalTo(1))
+                .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.memoryMb", equalTo(512));
+
+        Map<String, Object> req = Map.of("domain", "set2.test.local",
+                "expose", Map.of("container", "web", "port", 5678),
+                "limits", Map.of("db", Map.of("cpus", 0.5, "memoryMb", 256)),
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/set-app/settings").then().statusCode(200)
+                .body("commit", notNullValue())
+                .body("warnings", empty());
+
+        api().get("/api/services/set-app").then().statusCode(200)
+                .body("spec.domain", equalTo("set2.test.local"))
+                .body("compose", containsString("cpus: \"0.5\""));
+        api().get("/api/history?limit=1&service=set-app").then().statusCode(200)
+                .body("commits[0].message", equalTo("set-app: postavke (domena, limiti)"));
+    }
+
+    @Test
+    void dnsCheckRejectsInvalidDomainAndAnswersForValidOne() {
+        api().get("/api/dns/check?domain=*.drugi.hr").then().statusCode(422);
+        // .invalid ne postoji (RFC 2606); odgovor je i tada 200 s razlogom, upozorenje nije greška
+        api().get("/api/dns/check?domain=nepostoji.invalid").then().statusCode(200)
+                .body("domain", equalTo("nepostoji.invalid"))
+                .body("pointsToEdge", equalTo(false));
+    }
+
+    @Test
+    void settingsWithEmptyPortIs422() throws Exception {
+        api().contentType(ContentType.JSON).body(body("port-app", "port.test.local", head()))
+                .put("/api/services/port-app").then().statusCode(200);
+        java.util.Map<String, Object> expose = new java.util.HashMap<>();
+        expose.put("container", "web");
+        expose.put("port", null);
+        Map<String, Object> req = Map.of("expose", expose, "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/port-app/settings").then().statusCode(422)
+                .body("violations.code", hasItem("EXPOSE_PORT_INVALID"));
+    }
+
+    @Test
+    void settingsOfUnmanagedServiceIs422() throws Exception {
+        git.commit(Map.of("services/preuzet-set/app.yml", """
+                name: preuzet-set
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/x, project: x, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+        git.push();
+        Map<String, Object> req = Map.of("domain", "x.test.local", "expose", Map.of("container", "web", "port", 80),
+                "expectedHead", head());
+        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
+                .put("/api/services/preuzet-set/settings").then().statusCode(422)
+                .body("violations.code", hasItem("SERVICE_UNMANAGED"));
+    }
+
+    @Test
+    void deleteNeedsExactNameAndRunsAsJob() throws Exception {
+        api().contentType(ContentType.JSON).body(body("del-app", "del.test.local", head()))
+                .put("/api/services/del-app").then().statusCode(200);
+        String before = head();
+
+        api().contentType(ContentType.JSON).body("{\"confirmName\":\"Del-app\"}").delete("/api/services/del-app")
+                .then().statusCode(422).body("violations.code", hasItem("CONFIRM_MISMATCH"));
+        api().contentType(ContentType.JSON).body("{}").delete("/api/services/del-app")
+                .then().statusCode(422).body("violations.code", hasItem("CONFIRM_MISMATCH"));
+        assertEquals(before, head());
+
+        // lažni node nema last.json, pa završni backup ne uspije i ništa se ne briše
+        String jobId = api().contentType(ContentType.JSON).body("{\"confirmName\":\"del-app\"}")
+                .delete("/api/services/del-app").then().statusCode(200).body("jobId", notNullValue())
+                .extract().path("jobId");
+        String status = "running";
+        for (int i = 0; i < 200 && status.equals("running"); i++) {
+            Thread.sleep(50);
+            status = api().get("/api/jobs/" + jobId).then().statusCode(200).extract().path("status");
+        }
+        assertEquals("failed", status);
+        assertEquals(before, head());
+        api().get("/api/services/del-app").then().statusCode(200);
+    }
+
+    @Test
+    void deletedServicesListAndPurgeOfUnknownIs404() {
+        api().get("/api/backups/deleted").then().statusCode(200).body("service", not(hasItem("del-app")));
+        api().contentType(ContentType.JSON).body("{\"confirmName\":\"nema-ga\"}")
+                .post("/api/backups/deleted/nema-ga/purge").then().statusCode(404);
+    }
+
+    @Test
+    void releaseRemovesUnmanagedServiceFromGit() throws Exception {
+        git.commit(Map.of("services/preuzet-rel/app.yml", """
+                name: preuzet-rel
+                node: edge
+                adoption: {state: unmanaged, sourceDir: /apps/x, project: x, composeFiles: [compose.yml]}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(), "preuzet", "test");
+        git.push();
+
+        String commit = api().post("/api/services/preuzet-rel/release").then().statusCode(200)
+                .body("commit", notNullValue()).extract().path("commit");
+
+        assertEquals(commit, head());
+        api().get("/api/services/preuzet-rel").then().statusCode(404);
+        api().contentType(ContentType.JSON).body(body("rel-managed", "relm.test.local", head()))
+                .put("/api/services/rel-managed").then().statusCode(200);
+        api().post("/api/services/rel-managed/release").then().statusCode(422)
+                .body("violations.code", hasItem("SERVICE_MANAGED"));
+    }
+
     @Test
     void staleHeadIs409() throws Exception {
         String current = head();
@@ -239,21 +561,35 @@ class ServiceResourceTest {
         assertEquals(current, head());
     }
 
+    /** Stvaranje ide samo kroz POST /api/services (čarobnjak); PUT s create:true se odbija i ništa ne commita. */
     @Test
-    void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
-        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app", "dup.test.local", head()),
+    void putWithCreateIs422PointingToPost() throws Exception {
+        String before = head();
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app", "dup.test.local", before),
                 Map.class));
         req.put("create", true);
         api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+                .then().statusCode(422)
+                .body("violations[0].code", equalTo("USE_POST_SERVICES"))
+                .body("violations[0].message", containsString("POST /api/services"));
+        assertEquals(before, head());
+    }
+
+    @Test
+    void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
+        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app2", "dup2.test.local", head()),
+                Map.class));
+        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app2")
                 .then().statusCode(200);
         String after = head();
 
-        req.put("expectedHead", after);
-        req.put("compose", COMPOSE.replace("n8nio/n8n:1.0", "n8nio/n8n:2.0"));
-        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app")
+        Map<String, Object> create = new java.util.HashMap<>(Map.of("name", "dup-app2", "node", "edge",
+                "compose", COMPOSE.replace("n8nio/n8n:1.0", "n8nio/n8n:2.0"), "domain", "dup3.test.local",
+                "expose", Map.of("container", "web", "port", 5678), "message", "dup", "apply", false,
+                "expectedHead", after));
+        api().contentType(ContentType.JSON).body(writeJson(create)).post("/api/services")
                 .then().statusCode(422)
-                .body("violations.code", hasItem("SERVICE_EXISTS"))
-                .body("violations[0].message", containsString("Servis već postoji"));
+                .body("violations.code", hasItem("SERVICE_EXISTS"));
         assertEquals(after, head());
     }
 

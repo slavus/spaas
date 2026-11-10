@@ -1,0 +1,25 @@
+name: Nextcloud
+description: Datoteke i suradnja
+expose:
+  container: app
+  port: 80
+backup:
+  mode: app-stop
+  pre:
+    - docker compose exec -T -u www-data app php occ maintenance:mode --on
+  post:
+    - docker compose exec -T -u www-data app php occ maintenance:mode --off
+secrets: [DB_PASSWORD, ADMIN_PASSWORD]
+env:
+  POSTGRES_USER: nextcloud
+  POSTGRES_DB: nextcloud
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  POSTGRES_HOST: db
+  REDIS_HOST: redis
+  NEXTCLOUD_ADMIN_USER: admin
+  NEXTCLOUD_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  NEXTCLOUD_TRUSTED_DOMAINS: ${domain}
+  OVERWRITEHOST: ${domain}
+  OVERWRITEPROTOCOL: https
+credentials: [NEXTCLOUD_ADMIN_PASSWORD]
+minMemoryMb: 2048

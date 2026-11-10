@@ -71,6 +71,28 @@ public final class RepoPaths {
         return "wireguard/peers/" + node + ".pub";
     }
 
+    /** Vanjske rute kroz Caddy ({@code routes/<ime>.yml}). */
+    public static String routesDir() {
+        return "routes";
+    }
+
+    /** Vanjska ruta: domena prema upstreamu izvan klastera. */
+    public static String route(String name) {
+        ServiceName.validate(name);
+        return routesDir() + "/" + name + ".yml";
+    }
+
+    /** WireGuard peerovi izvan klastera (uređaji, stari serveri). */
+    public static String wgExternalDir() {
+        return "wireguard/external";
+    }
+
+    /** Vanjski WireGuard peer: javni ključ, adresa i podmreže iza njega (privatni ključ nikad nije u repou). */
+    public static String wgExternal(String name) {
+        ServiceName.validate(name);
+        return wgExternalDir() + "/" + name + ".yml";
+    }
+
     /** Šifrirana lozinka restic repozitorija servisa. */
     public static String resticPassword(String svc) {
         ServiceName.validate(svc);
@@ -86,5 +108,10 @@ public final class RepoPaths {
     /** Šifrirane administratorske vjerodajnice backup cilja; nikad ne idu na node. */
     public static String backupAdmin() {
         return "secrets/backup-admin.age";
+    }
+
+    /** Šifrirana tajna webhooka za push u repo; bez nje je webhook isključen. */
+    public static String webhookSecret() {
+        return "secrets/webhook.age";
     }
 }

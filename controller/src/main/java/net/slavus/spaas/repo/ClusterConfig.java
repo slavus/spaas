@@ -4,8 +4,12 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Locale;
+import net.slavus.spaas.templates.CatalogSource;
 
-/** {@code adminIps}: IP adrese ili CIDR-ovi admina (npr. fail2ban ih ne blokira); prazno ako nisu navedeni. */
+/**
+ * {@code adminIps}: IP adrese ili CIDR-ovi admina (npr. fail2ban ih ne blokira); prazno ako nisu navedeni.
+ * {@code catalogs}: izvori kataloga predložaka ({@link CatalogSource}); prazno dok se ne dodaju.
+ */
 public record ClusterConfig(
         String name,
         String baseDomain,
@@ -21,7 +25,15 @@ public record ClusterConfig(
         int hostPortStart,
         CaddyState caddy,
         BackupTarget backup,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CatalogSource> catalogs) {
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup, List<String> adminIps) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, null);
+    }
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
@@ -58,6 +70,9 @@ public record ClusterConfig(
             }
         }
         adminIps = List.copyOf(adminIps);
+        // izvori kataloga se ovdje ne provjeravaju (CatalogSource#validate pri izmjeni i dohvatu): ručno pokvaren
+        // unos prikazuje se uz katalog, a ne ruši učitavanje cijelog klastera
+        catalogs = catalogs == null ? List.of() : catalogs.stream().filter(java.util.Objects::nonNull).toList();
     }
 
     /**

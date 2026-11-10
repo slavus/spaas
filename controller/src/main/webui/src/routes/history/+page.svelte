@@ -1,8 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { api, type CommitInfo, type Drift } from '#lib/api.ts';
+	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
+	import { sourceLabel } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -14,6 +15,7 @@
 
 	let commits = $state<CommitInfo[]>([]);
 	let drifts = $state<Drift[]>([]);
+	let running = $state<RunningJob[]>([]);
 	let selected = $state<Selection>(null);
 	let diff = $state('');
 	let error = $state<string | null>(null);
@@ -28,7 +30,10 @@
 
 	async function reload(commitId: string | null, driftService: string | null) {
 		try {
-			[commits, drifts] = await Promise.all([api.history(100), api.drift()]);
+			const [tl, dr] = await Promise.all([api.history(100), api.drift()]);
+			commits = tl.commits;
+			running = tl.running;
+			drifts = dr;
 			const d = driftService ? drifts.find((x) => x.service === driftService) : undefined;
 			const c = commitId ? commits.find((x) => x.id.startsWith(commitId)) : undefined;
 			if (d) selectDrift(d);
@@ -96,7 +101,7 @@
 
 <div class="gh">
 	<Panel legend={t('povijest.commiti')}>
-		{#if commits.length === 0 && drifts.length === 0}
+		{#if commits.length === 0 && drifts.length === 0 && running.length === 0}
 			<p class="mu">{t('povijest.prazno')}</p>
 		{/if}
 		{#each drifts as d (d.service)}
@@ -106,11 +111,21 @@
 				<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
 			</button>
 		{/each}
-		{#each commits as c, i (c.id)}
-			<button type="button" class="cmt" class:now={i === 0} class:sel={isSel(selected, 'c:' + c.id)} onclick={() => selectCommit(c)}>
+		{#each running as r (r.jobId)}
+			<a class="cmt now" href="/jobs/{encodeURIComponent(r.jobId)}">
+				<i></i>
+				<p>{r.title}</p>
+				<small>{t('povijest.uTijeku', { kad: when(r.startedAt) })}</small>
+			</a>
+		{/each}
+		{#each commits as c (c.id)}
+			<button type="button" class="cmt" class:sel={isSel(selected, 'c:' + c.id)} onclick={() => selectCommit(c)}>
 				<i></i>
 				<p>{c.message}</p>
-				<small>{c.shortId}, {when(c.time)}, {c.author}</small>
+				<small
+					>{c.shortId}, {when(c.time)}, {c.author}
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span></small
+				>
 			</button>
 		{/each}
 	</Panel>
@@ -132,7 +147,14 @@
 			{:else}
 				{@const c = selected.commit}
 				<h2>{c.message}</h2>
-				<p class="mu sub">{c.shortId}, {when(c.time)}, {c.author}</p>
+				<p class="mu sub">
+					{c.shortId}, {when(c.time)}, {c.author},
+					{t('povijest.izvor')}:
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
+				</p>
+				{#if c.service}
+					<p class="acts"><a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a></p>
+				{/if}
 				<Code title={c.paths.join(', ') || t('povijest.datoteke')} meta={c.shortId} text={diff} diff />
 			{/if}
 		</div>
@@ -177,6 +199,13 @@
 
 	.acts {
 		margin-top: 18px;
+	}
+
+	.src {
+		border: 1px solid var(--ink);
+		padding: 0 4px;
+		margin-left: 4px;
+		font-size: 10.5px;
 	}
 
 	.hint {

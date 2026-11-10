@@ -137,11 +137,16 @@ public class JGitStore implements GitStore {
 
     @Override
     public synchronized Optional<byte[]> read(String path) {
+        return readAt(Constants.HEAD, path);
+    }
+
+    @Override
+    public synchronized Optional<byte[]> readAt(String commit, String path) {
         try {
-            ObjectId head = repo.resolve(Constants.HEAD);
-            if (head == null) return Optional.empty();
+            ObjectId id = repo.resolve(commit);
+            if (id == null) return Optional.empty();
             try (RevWalk rw = new RevWalk(repo);
-                    TreeWalk tw = TreeWalk.forPath(repo, path, rw.parseCommit(head).getTree())) {
+                    TreeWalk tw = TreeWalk.forPath(repo, path, rw.parseCommit(id).getTree())) {
                 if (tw == null || tw.isSubtree()) return Optional.empty();
                 return Optional.of(repo.open(tw.getObjectId(0)).getBytes());
             }
@@ -317,6 +322,18 @@ public class JGitStore implements GitStore {
         }
     }
 
+    private static final String TRAILER_PREFIX = CommitSource.TRAILER + ": ";
+
+    /** Vrijednost traileru iz zadnje linije poruke; null ako je nema. */
+    private static String trailerValue(String message) {
+        String last = message.substring(message.lastIndexOf('\n') + 1).strip();
+        return last.startsWith(TRAILER_PREFIX) ? last.substring(TRAILER_PREFIX.length()) : null;
+    }
+
+    private static String withoutTrailer(String message) {
+        return message.substring(0, Math.max(0, message.lastIndexOf('\n') + 1)).strip();
+    }
+
     @Override
     public synchronized List<CommitInfo> log(int limit, String pathPrefix) {
         try {
@@ -327,9 +344,13 @@ public class JGitStore implements GitStore {
             List<CommitInfo> out = new ArrayList<>();
             for (RevCommit c : cmd.call()) {
                 ObjectId parent = c.getParentCount() > 0 ? c.getParent(0) : null;
-                out.add(new CommitInfo(c.name(), c.name().substring(0, 7), c.getFullMessage().strip(),
+                List<String> paths = changedPaths(parent, c);
+                String message = c.getFullMessage().strip();
+                String trailer = trailerValue(message);
+                if (trailer != null) message = withoutTrailer(message);
+                out.add(new CommitInfo(c.name(), c.name().substring(0, 7), message,
                         c.getAuthorIdent().getName(), Instant.ofEpochSecond(c.getCommitTime()),
-                        changedPaths(parent, c)));
+                        paths, CommitSource.parse(trailer), CommitInfo.serviceOf(paths)));
             }
             return out;
         } catch (GitAPIException e) {

@@ -10,6 +10,7 @@ import net.slavus.spaas.repo.ClusterConfig.Network;
 import net.slavus.spaas.repo.ClusterConfig.TlsMode;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.routes.ExternalRoute;
 import org.junit.jupiter.api.Test;
 
 class CaddyfileRendererTest {
@@ -101,6 +102,17 @@ class CaddyfileRendererTest {
         assertTrue(out.endsWith(MARKER + "\n"), out);
     }
 
+    /** Webhook kontrolera: tijelo najviše 1 MiB već na Caddyju (kao u kontroleru), zaglavlja u 10 s. */
+    @Test
+    void spaasHostLimitsWebhookBodyAndHeaderReadTime() {
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, null));
+        String spaas = out.substring(out.indexOf("handle @spaas {"), out.indexOf("reverse_proxy spaas-controller-1"));
+        assertTrue(spaas.contains("request_body /api/webhook/* {\n\t\t\tmax_size 1MiB\n\t\t}"), out);
+        assertTrue(out.contains("\tservers {\n\t\ttimeouts {\n\t\t\tread_header 10s\n\t\t}\n\t}\n"), out);
+        // globalne opcije su u prvom bloku, prije web bloka
+        assertTrue(out.indexOf("read_header") < out.indexOf("*.apps.example.hr {"), out);
+    }
+
     @Test
     void preservesManualSectionByteForByte() {
         String manual = "\tstari.example.hr {\r\n\t\trespond \"čćžšđ ✓\"\r\n\t}\r\n\n  bez-novog-retka";
@@ -146,10 +158,231 @@ class CaddyfileRendererTest {
     }
 
     @Test
+    void customAndMultiLabelDomainsGetOwnSiteBlocks() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("vlastita", "n1", "www.drugi.hr", null),
+                        svc("dublja", "n2", "a.b.apps.example.hr", 18003),
+                        svc("obicna", "n1", "obicna.apps.example.hr", null)),
+                nodes, null));
+        int start = out.indexOf("*.apps.example.hr {");
+        String wildcard = out.substring(start, out.indexOf("\n}\n", start) + 3);
+        assertTrue(wildcard.contains("@obicna host obicna.apps.example.hr"), wildcard);
+        assertFalse(wildcard.contains("drugi.hr") || wildcard.contains("a.b.apps"), wildcard);
+        // vlastiti blok: isti reverse_proxy, certifikat automatski (HTTP-01/TLS-ALPN), bez DNS izazova
+        assertTrue(out.contains("""
+                a.b.apps.example.hr {
+                \treverse_proxy 10.10.0.2:18003
+                }
+                """), out);
+        assertTrue(out.contains("""
+                www.drugi.hr {
+                \treverse_proxy vlastita-web-1:3000
+                }
+                """), out);
+        assertTrue(out.indexOf("a.b.apps.example.hr {") < out.indexOf("www.drugi.hr {"), "redoslijed po imenu servisa");
+        assertTrue(out.indexOf("www.drugi.hr {") < out.lastIndexOf(MARKER), out);
+        assertEquals(1, out.split("dns cloudflare", -1).length - 1, "DNS izazov samo za wildcard");
+    }
+
+    @Test
+    void customDomainInInternalTlsMode() {
+        var out = str(CaddyfileRenderer.render(
+                cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                List.of(svc("vlastita", "n1", "www.drugi.hr", null)), nodes, null));
+        assertTrue(out.contains("www.drugi.hr {\n\ttls internal\n\treverse_proxy vlastita-web-1:3000\n}\n"), out);
+    }
+
+    @Test
+    void externalRouteRendersCaddyBlock() {
+        var plain = new ExternalRoute("stari-vps", "vps.apps.example.hr", "http://198.51.100.7:8080", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var full = new ExternalRoute("nas", "nas.drugi.hr", "https://192.168.7.20:5001", true, ExternalRoute.Via.WG,
+                "kucni-nas", new java.util.TreeMap<>(Map.of("X-B", "2", "X-A", "{upstream_hostport}")),
+                new ExternalRoute.BasicAuth("ana", "$2a$14$" + "a".repeat(53)), false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("obicna", "n1", "obicna.apps.example.hr", null)), List.of(plain, full), nodes,
+                (MARKER + "\nrucno.hr {\n\trespond 200\n}\n").getBytes(StandardCharsets.UTF_8)));
+        int start = out.indexOf("*.apps.example.hr {");
+        String wildcard = out.substring(start, out.indexOf("\n}\n", start) + 3);
+        // ruta pod baznom domenom: matcher u wildcard bloku (prefiks route_ ne može se sudariti s imenom servisa)
+        assertTrue(wildcard.contains("\t@route_stari-vps host vps.apps.example.hr\n"
+                + "\thandle @route_stari-vps {\n\t\treverse_proxy http://198.51.100.7:8080\n\t}\n"), wildcard);
+        assertTrue(wildcard.indexOf("@obicna") < wildcard.indexOf("@route_stari-vps"), wildcard);
+        assertTrue(wildcard.indexOf("@route_stari-vps") < wildcard.indexOf("handle {\n\t\tabort"), wildcard);
+        // vlastita domena: svoj blok s basic_auth, zaglavljima i preskakanjem provjere TLS-a
+        assertTrue(out.contains("""
+                nas.drugi.hr {
+                \tbasic_auth {
+                \t\tana $2a$14$%s
+                \t}
+                \treverse_proxy https://192.168.7.20:5001 {
+                \t\theader_up X-A "{upstream_hostport}"
+                \t\theader_up X-B "2"
+                \t\ttransport http {
+                \t\t\ttls_insecure_skip_verify
+                \t\t}
+                \t}
+                }
+                """.formatted("a".repeat(53))), out);
+        assertTrue(out.indexOf("nas.drugi.hr {") < out.lastIndexOf(MARKER), out);
+        assertTrue(out.endsWith(MARKER + "\nrucno.hr {\n\trespond 200\n}\n"), out);
+    }
+
+    @Test
+    void unrenderableExternalRoutesAreSkipped() {
+        var evil = new ExternalRoute("zlo", "x.apps.example.hr", "http://1.2.3.4\n}\nevil.hr {", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var badHeader = new ExternalRoute("zaglavlje", "z.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("X-A", "\"\n}\nevil.hr {"), null, false);
+        var badDomain = new ExternalRoute("domena", "a b.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        // ime hosta bez adrese provjerene na edgeu, zaglavlje Host i ime zaglavlja koje počinje crticom
+        var unpinned = new ExternalRoute("nepin", "np.apps.example.hr", "http://vps.example.org", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var host = new ExternalRoute("host", "h.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("Host", "evil.hr"), null, false);
+        var dash = new ExternalRoute("crtica", "c.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("-X", "1"), null, false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(),
+                List.of(evil, badHeader, badDomain, unpinned, host, dash), nodes, null));
+        assertFalse(out.contains("evil"), out);
+        assertFalse(out.contains("route_"), out);
+        assertFalse(out.contains("a b.hr"), out);
+    }
+
+    @Test
+    void pinnedHostnameUpstreamRendersAddressWithHostAndServerName() {
+        var https = new ExternalRoute("vps", "vps.apps.example.hr", "https://vps.example.org:8443", true,
+                ExternalRoute.Via.DIRECT, null, Map.of("X-A", "1"), null, false, "198.51.100.20");
+        var http = new ExternalRoute("stari", "stari.drugi.hr", "http://old.example.org", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false, "2001:db8::7");
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(),
+                List.of(https, http), nodes, null));
+        // Caddy ide na adresu provjerenu pri spremanju, ne razrješava ime sam (DNS ne može preusmjeriti rutu)
+        assertTrue(out.contains("\t\treverse_proxy https://198.51.100.20:8443 {\n"
+                + "\t\t\theader_up Host vps.example.org:8443\n"
+                + "\t\t\theader_up X-A \"1\"\n"
+                + "\t\t\ttransport http {\n\t\t\t\ttls_server_name vps.example.org\n"
+                + "\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n"), out);
+        assertTrue(out.contains("stari.drugi.hr {\n\ttls internal\n\treverse_proxy http://[2001:db8::7]:80 {\n"
+                + "\t\theader_up Host old.example.org\n\t}\n}\n"), out);
+        assertFalse(out.contains("old.example.org:80"), out);
+    }
+
+    @Test
+    void ipv6UpstreamIsCanonicalisedOnRender() {
+        var r = new ExternalRoute("v6", "v6.apps.example.hr", "http://[2001:DB8:0:0:0:0:0:5]:8080", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(), List.of(r),
+                nodes, null));
+        assertTrue(out.contains("reverse_proxy http://[2001:db8::5]:8080\n"), out);
+    }
+
+    @Test
     void wireguardRemoteUpstream() {
         var out = str(CaddyfileRenderer.render(
                 cluster(TlsMode.DNS, Network.WIREGUARD),
                 List.of(svc("remote", "n2", "r.apps.example.hr", 18007)), nodes, null));
         assertTrue(out.contains("reverse_proxy 10.10.0.2:18007"), out);
+    }
+
+    // ---- L4 (Task 11b)
+
+    private static ExternalRoute l4(String name, String kind, int listen, String upstream, String tls, String sni) {
+        return ExternalRoute.l4(name, kind, listen, upstream, tls, sni, ExternalRoute.Via.DIRECT, null, true);
+    }
+
+    /** Generirani globalni blok do prvog praznog retka. */
+    private static String global(String out) {
+        return out.substring(0, out.indexOf("\n}\n") + 3);
+    }
+
+    @Test
+    void layer4BlockRenderedForTcpAndUdp() {
+        var git = svc("git", "n2", null, null).withL4(List.of(
+                new ServiceSpec.L4(2223, "tcp", "gitea", 22, "none", null, 20001)));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(git),
+                List.of(l4("dns", "udp", 53, "[2001:db8::53]:53", "none", null),
+                        l4("mqtt", "tcp", 1883, "192.168.1.20:1883", null, null)),
+                nodes, null));
+        String g = global(out);
+        assertTrue(g.contains("\tlayer4 {\n"), g);
+        assertTrue(g.contains("\t\ttcp/:2223 {\n\t\t\troute {\n\t\t\t\tproxy tcp/10.10.0.2:20001\n\t\t\t}\n\t\t}\n"), g);
+        assertTrue(g.contains("\t\tudp/:53 {\n\t\t\troute {\n\t\t\t\tproxy udp/[2001:db8::53]:53\n\t\t\t}\n\t\t}\n"), g);
+        assertTrue(g.contains("\t\ttcp/:1883 {"), g);
+        // redoslijed po portu, stabilno
+        assertTrue(g.indexOf("udp/:53") < g.indexOf("tcp/:1883") && g.indexOf("tcp/:1883") < g.indexOf("tcp/:2223"),
+                g);
+        assertEquals(List.of("53:53/udp", "1883:1883/tcp", "2223:2223/tcp"),
+                CaddyfileRenderer.l4Publishes(out.getBytes(StandardCharsets.UTF_8)));
+        // bez L4 ruta nema bloka
+        var plain = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), nodes, null));
+        assertFalse(plain.contains("layer4"), plain);
+        assertEquals(List.of(), CaddyfileRenderer.l4Publishes(plain.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void ldapsTerminateRoutesToLdap389() {
+        var ldap = svc("ldap", "n1", null, null).withL4(List.of(
+                new ServiceSpec.L4(636, "tcp", "slapd", 389, "terminate", "ldap.apps.example.hr", null)));
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(ldap), nodes, null));
+        assertTrue(global(out).contains("\t\ttcp/:636 {\n"
+                + "\t\t\t@l4_s_ldap_0 tls sni ldap.apps.example.hr\n"
+                + "\t\t\troute @l4_s_ldap_0 {\n"
+                + "\t\t\t\ttls\n"
+                + "\t\t\t\tproxy tcp/ldap-slapd-1:389\n"
+                + "\t\t\t}\n\t\t}\n"), out);
+    }
+
+    @Test
+    void passthroughSharesPortBySni() {
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), List.of(
+                l4("aa", "tcp", 8443, "192.168.1.5:443", "passthrough", "a.example.org"),
+                l4("bb", "tcp", 8443, "192.168.1.6:443", "passthrough", "b.example.org"),
+                l4("dup", "tcp", 8443, "192.168.1.7:443", "none", null)), nodes, null));
+        String g = global(out);
+        assertEquals(1, g.split("tcp/:8443 \\{", -1).length - 1, g);
+        assertTrue(g.contains("\t\t\t@l4_r_aa tls sni a.example.org\n\t\t\troute @l4_r_aa {\n"
+                + "\t\t\t\tproxy tcp/192.168.1.5:443\n\t\t\t}\n"), g);
+        assertTrue(g.contains("@l4_r_bb tls sni b.example.org"), g);
+        assertFalse(g.contains("192.168.1.7"), "sudar porta se ne iscrtava: " + g);
+        assertFalse(g.contains("\t\t\t\ttls\n"), "passthrough ne dešifrira: " + g);
+        // isječak za GUI
+        assertEquals("tcp/:8443 {\n\t@l4_r_aa tls sni a.example.org\n\troute @l4_r_aa {\n"
+                + "\t\tproxy tcp/192.168.1.5:443\n\t}\n}\n", CaddyfileRenderer.routeSnippet(
+                        cluster(TlsMode.DNS, Network.WIREGUARD),
+                        l4("aa", "tcp", 8443, "192.168.1.5:443", "passthrough", "a.example.org")));
+    }
+
+    @Test
+    void pinnedL4HostnameRendersAddress() {
+        var r = l4("db", "tcp", 5432, "db.example.org:5432", "none", null).withResolved("203.0.113.7");
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(), List.of(r), nodes,
+                null));
+        assertTrue(out.contains("proxy tcp/203.0.113.7:5432"), out);
+        assertFalse(out.contains("db.example.org"), out);
+    }
+
+    @Test
+    void withoutLayer4DropsOnlyTheGlobalLayer4Option() {
+        byte[] existing = (MARKER + "\nx.example.org {\n\tlayer4 {\n\t}\n}\n").getBytes(StandardCharsets.UTF_8);
+        var web = svc("web", "n1", "web.apps.example.hr", null);
+        byte[] plain = CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(web), nodes,
+                existing);
+        byte[] l4 = CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD), List.of(web),
+                List.of(l4("mqtt", "tcp", 1883, "192.168.1.20:1883", null, null)), nodes, existing);
+        assertTrue(str(l4).contains("\tlayer4 {"));
+        // bez layer4 je bajt po bajt isti kao Caddyfile bez L4 ruta (ručni dio s riječju layer4 ostaje)
+        assertArrayEquals(plain, CaddyfileRenderer.withoutLayer4(l4));
+        assertArrayEquals(plain, CaddyfileRenderer.withoutLayer4(plain));
+        assertEquals(List.of(), CaddyfileRenderer.l4Publishes(CaddyfileRenderer.withoutLayer4(l4)));
+    }
+
+    @Test
+    void manualPortsReadMultiLineAddressLists() {
+        byte[] existing = (MARKER + "\na.example.org:8443,\n\t:7000 {\n\trespond ok\n}\n"
+                + "c.example.org:9001 d.example.org:9002 {\n}\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(java.util.Set.of(7000, 8443, 9001, 9002), CaddyfileRenderer.manualPorts(existing));
     }
 }

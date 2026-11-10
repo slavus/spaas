@@ -465,7 +465,8 @@ public class CaddyTakeover {
         }
 
         void execute() {
-            if (!backup() || !prepareCaddyfile() || !writeFiles()) {
+            // image prije ičega: produkcijski Caddy se nikad ne zaustavlja zbog imagea koji nedostaje
+            if (!ensureImage() || !backup() || !prepareCaddyfile() || !writeFiles()) {
                 return;
             }
             if (!stopOld() || !startNew() || !checkDomains() || !commit()) {
@@ -502,6 +503,18 @@ public class CaddyTakeover {
                 return true;
             } catch (RuntimeException e) {
                 s.fail(e.getMessage());
+                return false;
+            }
+        }
+
+        /** {@code SpaasImages.CADDY} na edgeu; bez njega se gradi (minute), a neuspjeh prekida prije zaustavljanja. */
+        private boolean ensureImage() {
+            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.CADDY + " na edgeu");
+            try {
+                s.ok(net.slavus.spaas.caddy.CaddyImageUpgrade.ensureImage(ex, job::log));
+                return true;
+            } catch (RuntimeException e) {
+                s.fail(e.getMessage() + "; stari Caddy nije zaustavljen, ništa nije promijenjeno");
                 return false;
             }
         }
@@ -560,7 +573,8 @@ public class CaddyTakeover {
         private boolean startNew() {
             JobStep s = job.step("Pokretanje spaas Caddyja");
             return attempt(s, () -> {
-                must(s, composeCmd + " up -d", UP_TIMEOUT);
+                // image se gradi na edgeu (nadogradnja Caddyja), nikad ne povlači s registryja
+                must(s, composeCmd + " up -d --pull never", UP_TIMEOUT);
                 must(s, composeCmd + " exec -T caddy caddy validate --config /etc/caddy/Caddyfile"
                         + " --adapter caddyfile", TIMEOUT);
                 s.ok("pokrenut i Caddyfile valjan");
@@ -738,7 +752,11 @@ public class CaddyTakeover {
 
         private byte[] render(ClusterState st) {
             byte[] existing = (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
-            return CaddyfileRenderer.render(st.cluster(), List.copyOf(st.services().values()), st.nodes(), existing);
+            List<net.slavus.spaas.repo.ServiceSpec> services = List.copyOf(st.services().values());
+            var routes = net.slavus.spaas.change.ChangeChecks.renderableRoutes(st,
+                    services.stream().filter(net.slavus.spaas.repo.ServiceSpec::isRouted).toList(), existing,
+                    Map.of(), new java.util.HashMap<>());
+            return CaddyfileRenderer.render(st.cluster(), services, routes, st.nodes(), existing);
         }
 
         private void put(String path, byte[] content, String mode) {
@@ -858,11 +876,15 @@ public class CaddyTakeover {
         sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
         sb.append("name: ").append(dir).append("\n\n");
-        sb.append("services:\n  caddy:\n    image: spaas/caddy\n    restart: unless-stopped\n");
+        sb.append("services:\n  caddy:\n    image: ").append(net.slavus.spaas.SpaasImages.CADDY)
+                .append("\n    restart: unless-stopped\n");
         sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
         for (String p : extraPorts) {
             sb.append("      - \"").append(p).append("\"\n");
         }
+        // portovi L4 ruta: CaddyApplier ih drži u ovom bloku
+        sb.append("      ").append(net.slavus.spaas.caddy.CaddyCompose.BEGIN).append("\n      ")
+                .append(net.slavus.spaas.caddy.CaddyCompose.END).append('\n');
         sb.append("    env_file: .env # DNS_API_TOKEN=<API token DNS providera>\n");
         sb.append("    volumes:\n      - ./conf:/etc/caddy\n      - ./_data/data:/data\n      - ./_data/config:/config\n");
         List<String> volumes = new ArrayList<>();
@@ -953,6 +975,11 @@ public class CaddyTakeover {
      * nikad vrijednost.
      */
     static List<Violation> literalSecrets(String file, String text) {
+        return literalSecrets(file, text, "pa ponovno pokreni preuzimanje");
+    }
+
+    /** Kao {@link #literalSecrets(String, String)}, s uputom {@code next} na kraju poruke (što dalje). */
+    public static List<Violation> literalSecrets(String file, String text, String next) {
         List<Violation> out = new ArrayList<>();
         List<String> lines = Caddyfile.splitLines(text);
         for (int i = 0; i < lines.size(); i++) {
@@ -973,7 +1000,7 @@ public class CaddyTakeover {
                 if (arg.length() >= 6) {
                     out.add(new Violation("SECRET_IN_CADDYFILE", null, "Doslovna tajna u " + file + ":" + (i + 1)
                             + " (" + t.get(0) + "); zamijeni je placeholderom {env.IME} i upiši vrijednost u .env"
-                            + " spaas Caddyja, pa ponovno pokreni preuzimanje"));
+                            + " spaas Caddyja, " + next));
                     break;
                 }
             }
@@ -1046,6 +1073,21 @@ public class CaddyTakeover {
     private static String output(ExecResult r) {
         String err = r.stderr() == null ? "" : r.stderr().strip();
         return err.isEmpty() ? (r.stdout() == null ? "" : r.stdout().strip()) : err;
+    }
+
+    /**
+     * Domene stranica u ručnom dijelu Caddyfilea (iza {@link CaddyfileRenderer#MARKER}), mala slova; prazno kad
+     * ručnog dijela nema.
+     *
+     * @throws IllegalArgumentException kad se ručni dio ne može raščlaniti (sudar domena se tada ne može isključiti)
+     */
+    public static List<String> manualDomains(byte[] caddyfile) {
+        try {
+            return net.slavus.spaas.caddy.CaddyfileBlocks.domains(ManualCaddyfile.manualPart(caddyfile));
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("Ručni dio Caddyfilea (ispod oznake „" + CaddyfileRenderer.MARKER
+                    + "“) se ne može raščlaniti: " + e.getMessage(), e);
+        }
     }
 
     private static ValidationException violation(String code, String message) {
@@ -1212,16 +1254,7 @@ public class CaddyTakeover {
         }
 
         static String domain(String addr) {
-            String a = addr.strip();
-            int scheme = a.indexOf("://");
-            if (scheme >= 0) a = a.substring(scheme + 3);
-            int slash = a.indexOf('/');
-            if (slash >= 0) a = a.substring(0, slash);
-            if (a.startsWith("[")) return null;
-            int colon = a.lastIndexOf(':');
-            if (colon >= 0) a = a.substring(0, colon);
-            if (a.isEmpty() || a.contains("*") || a.contains("{") || a.contains("\"")) return null;
-            return a.toLowerCase(Locale.ROOT);
+            return net.slavus.spaas.caddy.CaddyfileBlocks.domain(addr);
         }
 
         private static int blockEnd(List<String> lines, int start) {

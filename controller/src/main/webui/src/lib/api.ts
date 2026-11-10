@@ -20,18 +20,29 @@ export interface ContainerInfo {
 	backup: string;
 	/** strategija prepoznata po imageu i volumenima */
 	detected?: string;
+	/** deploy.resources.limits iz composea; null kad ih nema ili se ne mogu pročitati */
+	cpus?: number | null;
+	memoryMb?: number | null;
 }
 
 export interface ServiceSummary {
 	name: string;
 	node: string;
 	domain: string | null;
-	state: 'ok' | 'drift' | 'apply-failed';
+	/** not-applied: „Samo commitaj“, commitano a nije primijenjeno */
+	state: 'ok' | 'drift' | 'apply-failed' | 'not-applied';
 	containers: ContainerInfo[];
 	attention?: string[];
 	/** kontejner izložen preko Caddyja; null za interni servis */
 	exposed?: string | null;
 	adoption?: 'managed' | 'unmanaged' | 'converting';
+	/** način backupa iz app.yml; null = zadani */
+	backupMode?: string | null;
+	backupState?: 'ok' | 'running' | 'failed' | 'none';
+	/** postotak dok backup traje; null kad nije poznat */
+	backupProgress?: number | null;
+	/** kontejneri koji rade, iz pozadinske predmemorije (bez SSH-a u zahtjevu); null dok nije poznato */
+	running?: { up: number; total: number } | null;
 }
 
 /** Stanje kontejnera na nodeu (docker compose ps). */
@@ -52,6 +63,21 @@ export interface ServiceSpec {
 	backup?: BackupSettings | null;
 	admins?: string[] | null;
 	adoption?: Adoption | null;
+	/** L4 rute servisa (TCP/UDP kroz Caddy) */
+	l4?: L4Entry[] | null;
+}
+
+export type L4Tls = 'none' | 'terminate' | 'passthrough';
+
+/** `app.yml l4:` zapis; `hostPort` dodjeljuje kontroler (servis na ne-edge nodeu) */
+export interface L4Entry {
+	port: number;
+	protocol: 'tcp' | 'udp';
+	container: string;
+	containerPort: number;
+	tls: L4Tls;
+	sni: string | null;
+	hostPort?: number | null;
 }
 
 /** Bez `adoption` servis je `managed`. */
@@ -267,6 +293,210 @@ export interface RollingRequest extends UpdateRequest {
 	parallel: 1 | 2 | 4;
 }
 
+/** vanjska ruta kroz Caddy (routes/<ime>.yml); hash basic autha se ne šalje */
+export interface RouteView {
+	name: string;
+	/** null za L4 rutu */
+	domain: string | null;
+	upstream: string;
+	tlsSkipVerify: boolean;
+	via: 'direct' | 'wg';
+	peer: string | null;
+	headers: Record<string, string> | null;
+	basicAuthUser: string | null;
+	allowPrivate: boolean;
+	/** blok rute u Caddyfileu; null kad ruta ima neispravna polja */
+	snippet: string | null;
+	/** zašto ruta nije u Caddyfileu; null kad jest */
+	excluded: string | null;
+	/** adresa imena hosta provjerena na edgeu pri spremanju (Caddy ide na nju) */
+	resolved?: string | null;
+	/** null ili 'http': HTTP ruta; 'tcp'/'udp': L4 ruta (bez domene, port na edgeu `listen`) */
+	kind?: 'http' | 'tcp' | 'udp' | null;
+	listen?: number | null;
+	tls?: L4Tls | null;
+	sni?: string | null;
+}
+
+/** L4 slušatelj u Caddyfileu: `key` 636/tcp, `owner` route:<ime> ili <servis>/<i> */
+export interface L4View {
+	key: string;
+	owner: string;
+	tls: L4Tls;
+	sni: string | null;
+}
+
+/** image Caddyja na edgeu: bez `upToDate` L4 rute se ne primjenjuju dok se Caddy ne nadogradi */
+export interface CaddyImageStatus {
+	current: string | null;
+	wanted: string;
+	upToDate: boolean;
+	/** trenutni image ima L4 modul (spaas/caddy:0.5.0 ili noviji), pa L4 rute rade i bez nadogradnje */
+	l4?: boolean;
+}
+
+/** WireGuard peer izvan klastera; privatni ključ nikad nije na kontroleru */
+export interface PeerView {
+	name: string;
+	publicKey: string;
+	ip: string;
+	subnets: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+	/** sekunde od zadnjeg handshakea s edgeom; null: nije ga bilo */
+	handshakeAge: number | null;
+	usedBy: string[];
+	allowPublic?: boolean;
+}
+
+export interface RoutesOverview {
+	head: string | null;
+	baseDomain: string | null;
+	edgeNode: string | null;
+	routes: RouteView[];
+	peers: PeerView[];
+	/** edge se nije mogao pročitati za handshake */
+	handshakeError: string | null;
+	l4?: L4View[];
+	caddyImage?: CaddyImageStatus | null;
+	/** politika vatrozida edgea: deny (L4 portovi idu u firewallAllow), allow ili deferred */
+	edgeFirewallPolicy?: 'deny' | 'allow' | 'deferred' | null;
+	/** servis → zašto njegovi L4 zapisi (ili dio njih) nisu u Caddyfileu */
+	l4Excluded?: Record<string, string>;
+}
+
+export interface RouteRequest {
+	/** HTTP: domena; L4: null */
+	domain: string | null;
+	upstream: string;
+	tlsSkipVerify: boolean;
+	via: 'direct' | 'wg';
+	peer: string | null;
+	headers: Record<string, string> | null;
+	/** password null zadržava postojeći hash za istog korisnika */
+	basicAuth: { user: string; password: string | null } | null;
+	allowPrivate: boolean;
+	expectedHead: string | null;
+	kind?: 'http' | 'tcp' | 'udp';
+	listen?: number | null;
+	tls?: L4Tls | null;
+	sni?: string | null;
+}
+
+/** samo javni ključ; privatni ostaje u pregledniku */
+export interface PeerRequest {
+	publicKey: string;
+	subnets: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+	/** javne podmreže iza peera samo izričito */
+	allowPublic: boolean;
+	expectedHead: string | null;
+}
+
+export interface ExternalPeer {
+	name: string;
+	publicKey: string;
+	ip: string;
+	allowedIps: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+	allowPublic?: boolean | null;
+}
+
+export interface PeerSaved {
+	peer: ExternalPeer;
+	edgePublicKey: string;
+	/** javna adresa edgea (Endpoint u wg0.conf uređaja, port 51820) */
+	edgeEndpoint: string;
+	edgeIp: string;
+	commit: string;
+	applyError: string | null;
+}
+
+export interface RouteSaved {
+	commit: string;
+	applied: boolean;
+	applyError: string | null;
+	/** npr. rekreacija Caddyja zbog novog skupa L4 portova, odgođen vatrozid edgea, port zauzet na edgeu */
+	warnings?: string[];
+}
+
+/** može li se ručni Caddy blok pretvoriti u rutu ili domenu servisa */
+export interface CaddyConversion {
+	ok: boolean;
+	/** zašto ne (složen blok, više adresa, …) */
+	reason: string | null;
+	domain: string | null;
+	upstream: string | null;
+	/** linije koje spaas ruta ne generira i nestaju (encode, header) */
+	dropped: string[];
+	/** servisi čiji je izloženi kontejner upravo upstream bloka */
+	services: string[];
+}
+
+export type CaddyBlockKind = 'GLOBAL' | 'SNIPPET' | 'SITE' | 'IMPORT' | 'COMMENT' | 'OTHER';
+
+/** blok ručnog dijela Caddyfilea; linije su 1-based unutar ručnog dijela */
+export interface CaddyBlock {
+	index: number;
+	kind: CaddyBlockKind;
+	addresses: string[];
+	text: string;
+	startLine: number;
+	endLine: number;
+	conversion: CaddyConversion;
+	/** sha256 teksta bloka; spremanje i pretvaranje ga šalju natrag (409 BLOCK_CHANGED ako blok više nije taj) */
+	sha256: string;
+}
+
+/** Postavke → Caddy: ručni dio (ispod `# --- ručno ---`), generirani dio samo za čitanje, caddy/conf datoteke */
+export interface CaddyManual {
+	head: string;
+	text: string;
+	blocks: CaddyBlock[];
+	parseError: string | null;
+	generatedPreview: string;
+	confFiles: string[];
+	lineOffset: number;
+}
+
+export interface CaddyConvertRequest {
+	to: 'route' | 'service';
+	name?: string | null;
+	service?: string | null;
+	via?: string | null;
+	peer?: string | null;
+	allowPrivate: boolean;
+	expectedHead: string;
+	/** potvrda da linije koje spaas ruta ne generira (`conversion.dropped`) nestaju; bez nje 422 */
+	acceptDropped: boolean;
+	/** `sha256` bloka koji se pretvara */
+	expectedBlock: string;
+}
+
+/** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error, udp); TCP: `open` */
+export interface ProbeResult {
+	httpCode: number | null;
+	error: string | null;
+	open?: boolean | null;
+}
+
+/** webhook za push u repo; tajna se vraća samo pri stvaranju ili zamjeni */
+export interface WebhookDelivery {
+	at: string;
+	/** accepted | coalesced (prihvaćene), rejected (odbijena) */
+	result: string;
+}
+
+export interface WebhookStatus {
+	enabled: boolean;
+	/** tajna postoji, ali webhook ne radi (npr. ne može se dešifrirati) */
+	error: string | null;
+	lastAccepted: WebhookDelivery | null;
+	lastRejected: WebhookDelivery | null;
+}
+
 export interface ClusterKey {
 	name: string;
 	key: string;
@@ -418,6 +648,16 @@ export interface BackupSettings {
 	post?: string[] | null;
 }
 
+/** Obrisani servis čija se završna snimka čuva do `keepUntil` (uključivo); `purgeable` kad je čuvanje isteklo. */
+export interface DeletedService {
+	service: string;
+	node: string;
+	repository: string | null;
+	finalTs: string;
+	keepUntil: string;
+	purgeable: boolean;
+}
+
 export interface BackupTarget {
 	type: string | null;
 	url: string;
@@ -455,6 +695,16 @@ export interface Snapshot {
 	/** local | offsite | both */
 	location: string;
 	verified: boolean;
+	/** schedule | manual | final | safety | verify; null za snimke starijih manifesta i neuspjele pokušaje */
+	reason?: string | null;
+	/** online | app-stop | full-stop */
+	mode?: string | null;
+}
+
+/** running dok backup traje (i kad ga je pokrenuo cron); percent null kad napredak nije poznat */
+export interface BackupRunState {
+	state: 'ok' | 'running' | 'failed' | 'none';
+	percent: number | null;
 }
 
 export interface BackupSummary {
@@ -470,10 +720,11 @@ export interface BackupSummary {
 	verify: boolean;
 	/** ista upozorenja kao `attention`, s vrstom i težinom */
 	issues: BackupIssue[];
+	state?: BackupRunState;
 }
 
 export interface BackupIssue {
-	/** backup-failed | backup-late | install-failed | maintenance-failed | verify-failed */
+	/** backup-failed | backup-late | install-failed | maintenance-failed | verify-failed | verify-skipped */
 	kind: string;
 	severity: 'error' | 'warn';
 	message: string;
@@ -515,11 +766,21 @@ export interface ActionResult {
 	output: string;
 }
 
-/** Za tajne je `value` u odgovoru uvijek null; u zahtjevu null znači "zadrži staru vrijednost". */
+/**
+ * Za tajne je `value` u odgovoru uvijek null; u zahtjevu null znači "zadrži staru vrijednost". `secret` je ručna
+ * oznaka. `comment`: redovi komentara prije varijable; vrijednosti tajni u njima dolaze maskirane (`#KLJUČ=••••`).
+ */
 export interface EnvEntry {
 	key: string;
 	value: string | null;
 	secret: boolean;
+	comment?: string | null;
+}
+
+/** Zadnja promjena vrijednosti ključa .env-a (nikad vrijednost). */
+export interface EnvKeyChange {
+	time: string;
+	author: string;
 }
 
 export interface ServiceDetail {
@@ -529,6 +790,27 @@ export interface ServiceDetail {
 	head: string;
 	/** izvorne compose datoteke preuzetog servisa (ime → sadržaj); prazno za ostale */
 	sources?: Record<string, string>;
+	/** dio Caddyfilea servisa; null bez rute */
+	caddySnippet?: string | null;
+	/** putanje u direktoriju servisa (compose.yml, app.yml, .env, _data/<dir>), bez sadržaja */
+	diskTree?: string[];
+	/** zadnji pokušaj backupa; null dok ga nije bilo */
+	lastBackup?: LastBackup | null;
+	/** razlika gita i noda; null kad je usklađeno */
+	drift?: { diff: string } | null;
+	/** app.yml iz gita, za prikaz samo za čitanje */
+	appYml?: string | null;
+	/** komentari iza zadnje varijable .env-a (maskirani kao `comment`) */
+	envFooter?: string | null;
+	/** commit spremljen sa „Samo commitaj“ koji još nije primijenjen; null kad ga nema */
+	unappliedCommit?: string | null;
+}
+
+export interface LastBackup {
+	/** ok | failed */
+	status: string;
+	error: string | null;
+	ts: string | null;
 }
 
 export interface SaveRequest {
@@ -536,6 +818,8 @@ export interface SaveRequest {
 	compose: string;
 	/** null zadržava cijeli stari .env */
 	env: EnvEntry[] | null;
+	/** komentari na kraju .env-a; vrijedi samo uz `env` */
+	envFooter?: string | null;
 	message: string;
 	apply: boolean;
 	expectedHead: string | null;
@@ -543,10 +827,34 @@ export interface SaveRequest {
 	create?: boolean;
 }
 
+/** Kartica Postavke: uvijek s primjenom; `limits` samo za kontejnere čiji se limit mijenja. */
+export interface SettingsRequest {
+	/** samo kad se mijenja; prazan tekst uklanja domenu */
+	domain?: string;
+	/** null: izloženi kontejner ostaje kakav jest (interni servis ga nema) */
+	expose: { container: string; port: number } | null;
+	limits: Record<string, { cpus: number; memoryMb: number }>;
+	expectedHead: string;
+	/** samo kad se mijenjaju; prazan popis uklanja L4 rute */
+	l4?: L4Entry[];
+}
+
 export interface SaveResponse {
 	commit: string;
 	applied: boolean;
 	applyError: string | null;
+	/** upozorenja koja nisu spriječila spremanje (npr. DNS vlastite domene) */
+	warnings?: Violation[];
+}
+
+/** GET /api/dns/check: pokazuju li A/AAAA zapisi domene na edge node. */
+export interface DnsCheck {
+	domain: string;
+	addresses: string[];
+	edgeAddresses: string[];
+	pointsToEdge: boolean;
+	/** zašto adresa nema (ime ne postoji, resolver nije odgovorio) */
+	error: string | null;
 }
 
 export interface CommitInfo {
@@ -556,6 +864,21 @@ export interface CommitInfo {
 	author: string;
 	time: string;
 	paths: string[];
+	/** gui, drift, job ili push (commit bez traileru) */
+	source: string;
+	/** servis čije su datoteke promijenjene; null ako nijedan ili više njih */
+	service: string | null;
+}
+
+export interface RunningJob {
+	jobId: string;
+	title: string;
+	startedAt: string;
+}
+
+export interface Timeline {
+	commits: CommitInfo[];
+	running: RunningJob[];
 }
 
 export interface Drift {
@@ -571,6 +894,154 @@ export interface ImportResponse {
 	exposedContainer: string | null;
 	exposedPort: number | null;
 	notes: string[];
+}
+
+/** Predložak za čarobnjak (TemplateStore.Info); `error` za neispravan predložak iz repoa. */
+export interface TemplateInfo {
+	id: string;
+	name: string;
+	description: string | null;
+	minMemoryMb: number;
+	exposed: boolean;
+	containers: { name: string; image: string; backup: string | null }[];
+	builtin: boolean;
+	inRepo: boolean;
+	error: string | null;
+	catalog: string | null;
+	version: string | null;
+	/** stable | draft (vendorano iz kataloga) */
+	status: string | null;
+	/** predložak koristi ${domain}: ne može se stvoriti bez „Izloži“ */
+	requiresDomain: boolean;
+	/** backup hookovi (`pre: …`, `post: …`); izvršavaju se kao root na nodeu */
+	backupHooks?: string[];
+}
+
+/** GET /api/templates/{id}: predložak s referencama na tajne (nikad generirane vrijednosti). */
+export interface TemplateDetail {
+	id: string;
+	name: string;
+	description: string | null;
+	expose: { container: string; port: number } | null;
+	minMemoryMb: number;
+	firstRunWarning: boolean;
+	notes: string | null;
+}
+
+/**
+ * Čarobnjak novog servisa: `template` (id) ili `compose` (pregledani compose iz /api/import, uz `env`).
+ * `expose` null: bez rute i domene. `allowDraft`: izričito „koristi nacrt“.
+ */
+export interface WizardRequest {
+	template: string | null;
+	compose: string | null;
+	env: EnvEntry[] | null;
+	name: string;
+	node: string;
+	domain: string | null;
+	expose: { container: string; port: number } | null;
+	allowDraft: boolean;
+	message?: string;
+	apply?: boolean;
+	expectedHead?: string | null;
+}
+
+export interface WizardWarning {
+	code: string;
+	message: string;
+	/** stvaranje će biti odbijeno dok se uzrok ne ukloni */
+	blocking: boolean;
+}
+
+/** POST /api/services/preview: ništa se ne commita; ključevi .env bez vrijednosti. */
+export interface WizardPreview {
+	compose: string;
+	envKeys: { key: string; secret: boolean }[];
+	caddyDiff: string;
+	backupSteps: string[];
+	installSteps: string[];
+	warnings: WizardWarning[];
+}
+
+/** POST /api/services: `credentials` (lozinke administratora) su u odgovoru samo jednom. */
+export interface WizardCreated {
+	commit: string;
+	applied: boolean;
+	applyError: string | null;
+	warnings: Violation[];
+	credentials: EnvEntry[];
+	notes: string | null;
+	firstRunWarning: boolean;
+	domain: string | null;
+	/** koraci koji nisu izvedeni jer servis nije primijenjen (s razlogom) */
+	steps: { name: string; ok: boolean; detail: string }[];
+	/** posao nakon instalacije (HTTPS, postInstall, prvi backup); null kad servis nije primijenjen */
+	jobId: string | null;
+}
+
+/** Unos kataloga predložaka (CatalogService.EntryView). */
+export interface CatalogEntry {
+	id: string;
+	version: string | null;
+	/** stable | draft */
+	status: string | null;
+	name: string | null;
+	description: string | null;
+	builtin: boolean;
+	/** verzija vendorana u repo klastera (.source.yml) */
+	installedVersion: string | null;
+	/** katalog iz kojeg je vendorana */
+	installedFrom: string | null;
+	updateAvailable: boolean;
+	/** datoteke u repou izmijenjene nakon vendoranja */
+	modified: boolean;
+	/** vendoran iz istog url/ref, ali iz drugog commita (tag je ponovno pinan) */
+	commitMismatch: boolean;
+	/** u repou je istoimeni vlastiti predložak (ne prepisuje se) */
+	localTemplate: boolean;
+	/** zašto se unos ne može koristiti */
+	error: string | null;
+}
+
+export interface CatalogSourceView {
+	name: string;
+	url: string;
+	ref: string;
+	/** sidro povjerenja iz cluster.yml; null dok tag nije prvi put dohvaćen */
+	pinnedCommit: string | null;
+	/** dohvaćeni commit; null dok katalog nije dohvaćen za ovaj url/ref/pin */
+	commit: string | null;
+	fetchedAt: string | null;
+	error: string | null;
+	/** tag se pomaknuo na ovaj commit; prihvaća se izričito (pinCatalog) */
+	movedTo: string | null;
+	entries: CatalogEntry[];
+}
+
+export interface CatalogDiff {
+	catalog: string;
+	id: string;
+	installedVersion: string | null;
+	version: string;
+	status: string;
+	/** HEAD repoa za potvrdu (expectedHead) */
+	head: string;
+	/** commit kataloga za potvrdu (expectedCatalogCommit) */
+	catalogCommit: string;
+	/** sha256 datoteka kataloga koje će biti vendorane */
+	sha256: Record<string, string>;
+	/** predložak je sada iz ovog drugog kataloga: zamjena traži izričitu potvrdu */
+	replacesCatalog: string | null;
+	diff: string;
+	/** backup hookovi predloška (`pre: …`, `post: …`); izvršavaju se kao root na nodeu */
+	backupHooks?: string[];
+}
+
+export interface VendorRequest {
+	allowDraft: boolean;
+	expectedHead: string;
+	expectedCatalogCommit: string;
+	replaceCatalog: boolean;
 }
 
 export interface Violation {
@@ -701,19 +1172,64 @@ export const api = {
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),
 	save: (name: string, req: SaveRequest) => request<SaveResponse>('PUT', `/api/services/${enc(name)}`, req),
+	/** stupac „Promijenjeno“ kartice .env: ključ → zadnja promjena (samo vrijeme i autor) */
+	envHistory: (name: string) =>
+		request<Record<string, EnvKeyChange>>('GET', `/api/services/${enc(name)}/env-history`),
+	saveSettings: (name: string, req: SettingsRequest) =>
+		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
+	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
+	deleteService: (name: string, confirmName: string) =>
+		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
+	/** obrisani servisi: čuvanje završne snimke i spremnost za trajno brisanje */
+	deletedServices: () => request<DeletedService[]>('GET', '/api/backups/deleted'),
+	/** trajno brisanje backupa obrisanog servisa; `confirmData` (ime) samo uz `includeData` */
+	purgeDeleted: (name: string, req: { confirmName: string; includeData: boolean; confirmData?: string }) =>
+		request<{ jobId: string }>('POST', `/api/backups/deleted/${enc(name)}/purge`, req),
+	/** preuzet, neusklađen servis izlazi iz gita; izvorni projekt na nodeu radi dalje */
+	releaseService: (name: string) => request<{ commit: string }>('POST', `/api/services/${enc(name)}/release`),
+	dnsCheck: (domain: string) => request<DnsCheck>('GET', `/api/dns/check?domain=${enc(domain)}`),
 	history: (limit = 50, service?: string) =>
-		request<CommitInfo[]>(
+		request<Timeline>(
 			'GET',
 			`/api/history?limit=${limit}${service ? `&service=${enc(service)}` : ''}`
 		),
+	/** commiti koji mijenjaju Caddyfile ili caddy/conf/* */
+	caddyHistory: (limit = 20) => request<Timeline>('GET', `/api/history?limit=${limit}&area=caddy`),
 	diff: (id: string) => request<{ diff: string }>('GET', `/api/history/${enc(id)}`),
+	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
+	saveCaddyManual: (text: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),
+	saveCaddyBlock: (index: number, text: string, expectedBlock: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', `/api/caddy/manual/blocks/${index}`, { text, expectedHead, expectedBlock }),
+	convertCaddyBlock: (index: number, req: CaddyConvertRequest) =>
+		request<RouteSaved>('POST', `/api/caddy/manual/blocks/${index}/convert`, req),
+	caddyConf: (path: string) => request<{ path: string; text: string }>('GET', `/api/caddy/conf?path=${enc(path)}`),
+	saveCaddyConf: (path: string, text: string, expectedHead: string) =>
+		request<RouteSaved>('PUT', '/api/caddy/conf', { path, text, expectedHead }),
 	drift: () => request<Drift[]>('GET', '/api/drift'),
-	acceptDrift: (service: string) => request<{ commit: string }>('POST', `/api/drift/${enc(service)}/accept`),
-	overwriteDrift: (service: string) => request<void>('POST', `/api/drift/${enc(service)}/overwrite`),
+	/** revertUnapplied: izričito poništava commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED) */
+	acceptDrift: (service: string, revertUnapplied = false) =>
+		request<{ commit: string }>(
+			'POST',
+			`/api/drift/${enc(service)}/accept${revertUnapplied ? '?revertUnapplied=true' : ''}`
+		),
+	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
+	overwriteDrift: (service: string) =>
+		request<{ applyError?: string }>('POST', `/api/drift/${enc(service)}/overwrite`),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),
 	nodes: () => request<NodeSummary[]>('GET', '/api/nodes'),
+	/** predlošci za čarobnjak (ugrađeni i iz repoa, uključujući vendorane iz kataloga) */
+	templates: () => request<TemplateInfo[]>('GET', '/api/templates'),
+	template: (id: string) => request<TemplateDetail>('GET', `/api/templates/${enc(id)}`),
+	/** korak Pregled čarobnjaka; ništa se ne commita */
+	servicePreview: (req: WizardRequest) => request<WizardPreview>('POST', '/api/services/preview', req),
+	/** stvaranje servisa iz čarobnjaka (commit, primjena, HTTPS, postInstall, prvi backup) */
+	createService: (req: WizardRequest) => request<WizardCreated>('POST', '/api/services', req),
+	/** lozinke novog servisa još jednom (isti korisnik, 15 min), ako se odgovor na stvaranje izgubio; inače 404 */
+	initialCredentials: (service: string) =>
+		request<{ credentials: EnvEntry[] }>('GET', `/api/services/${enc(service)}/initial-credentials`),
 	/** bez hostKey samo otisak; s potvrđenim otiskom i prijava ključem kontrolera (distribucija, hardver) */
 	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
 		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),
@@ -745,6 +1261,22 @@ export const api = {
 	unban: (node: string, jail: string, ip: string) =>
 		request<void>('POST', `/api/nodes/${enc(node)}/fail2ban/unban`, { jail, ip }),
 	fail2banConfig: (node: string) => request<Fail2banConfig>('GET', `/api/nodes/${enc(node)}/fail2ban/config`),
+	// vanjske rute i WireGuard peerovi izvan klastera
+	routes: () => request<RoutesOverview>('GET', '/api/routes'),
+	saveRoute: (name: string, req: RouteRequest) => request<RouteSaved>('PUT', `/api/routes/${enc(name)}`, req),
+	deleteRoute: (name: string, expectedHead: string | null) =>
+		request<RouteSaved>('DELETE', `/api/routes/${enc(name)}`, { expectedHead }),
+	probeRoute: (name: string) => request<ProbeResult>('POST', `/api/routes/${enc(name)}/probe`),
+	/** posao: image spaas/caddy s L4 modulom na edgeu, rekreacija Caddyja */
+	upgradeCaddy: () => request<{ jobId: string }>('POST', '/api/routes/caddy-image'),
+	savePeer: (name: string, req: PeerRequest) => request<PeerSaved>('PUT', `/api/wg/external/${enc(name)}`, req),
+	deletePeer: (name: string, expectedHead: string | null) =>
+		request<RouteSaved>('DELETE', `/api/wg/external/${enc(name)}`, { expectedHead }),
+	webhook: () => request<WebhookStatus>('GET', '/api/webhook'),
+	/** nova tajna (i zamjena): tekst tajne je samo u ovom odgovoru */
+	rotateWebhookSecret: () => request<{ secret: string; commit: string }>('POST', '/api/webhook/secret'),
+	/** briše tajnu; bez tijela (204) kad tajne nije ni bilo */
+	disableWebhook: () => request<{ commit: string } | null>('DELETE', '/api/webhook/secret'),
 	clusterKeys: () => request<ClusterKey[]>('GET', '/api/cluster/ssh-keys'),
 	clusterKey: (name: string) => request<ClusterKey>('GET', `/api/cluster/ssh-keys/${enc(name)}`),
 	putClusterKey: (name: string, key: string) => request<KeyChange>('PUT', `/api/cluster/ssh-keys/${enc(name)}`, { key }),
@@ -783,6 +1315,8 @@ export const api = {
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */
 	putBackupTarget: (target: BackupTarget) => request<{ commit: string; jobId: string }>('PUT', '/api/backup/target', target),
+	/** cilj „isključeno“: miče backup iz cluster.yml; null (204) kad cilja nije ni bilo */
+	removeBackupTarget: () => request<{ commit: string; jobId: string } | null>('DELETE', '/api/backup/target'),
 	/** host ključ SFTP cilja bez prijave; korisnik potvrđuje otisak, hostKey ide u sftpHostKey */
 	probeBackupTarget: (url: string) =>
 		request<{ fingerprint: string; hostKey: string }>('POST', '/api/backup/target/probe', { url }),
@@ -798,6 +1332,8 @@ export const api = {
 			env
 		}),
 	backups: () => request<BackupSummary[]>('GET', '/api/backups'),
+	/** uspješni i neuspješni backupi u zadnja 24 h */
+	backupsLast24h: () => request<{ ok: number; failed: number }>('GET', '/api/backups/last24h'),
 	snapshots: (service: string) => request<Snapshot[]>('GET', `/api/services/${enc(service)}/backups`),
 	backupPlan: (service: string) => request<BackupPlan>('GET', `/api/services/${enc(service)}/backup-plan`),
 	runBackup: (service: string) => request<{ jobId: string }>('POST', `/api/services/${enc(service)}/backups/run`),
@@ -807,5 +1343,22 @@ export const api = {
 		request<RestorePlanView>('POST', `/api/services/${enc(service)}/restore/plan`, req),
 	restore: (service: string, req: RestoreRequest) =>
 		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/restore`, req),
-	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`)
+	maintenance: (kind: 'check' | 'prune') => request<{ jobId: string }>('POST', `/api/backup/maintenance/${kind}`),
+	// katalozi predložaka
+	catalogs: () => request<CatalogSourceView[]>('GET', '/api/templates/catalogs'),
+	/** dodaje ili mijenja izvor: commit cluster.yml */
+	putCatalogSource: (name: string, url: string, ref: string) =>
+		request<{ commit: string }>('PUT', `/api/templates/catalogs/${enc(name)}`, { url, ref }),
+	removeCatalogSource: (name: string) => request<{ commit: string }>('DELETE', `/api/templates/catalogs/${enc(name)}`),
+	/** dohvat s interneta kao posao; greška je uz izvor u popisu; 409 CATALOG_BUSY dok dohvat traje */
+	refreshCatalogs: () => request<JobRef>('POST', '/api/templates/catalogs/refresh'),
+	refreshCatalog: (name: string) => request<JobRef>('POST', `/api/templates/catalogs/${enc(name)}/refresh`),
+	/** izričito prihvaća novi commit pomaknutog taga (commit cluster.yml) */
+	pinCatalog: (name: string, commit: string) =>
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/pin`, { commit }),
+	catalogDiff: (name: string, id: string) =>
+		request<CatalogDiff>('GET', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/diff`),
+	/** vendoranje u templates/<id>/ (i nadogradnja); HEAD i commit kataloga iz diffa su potvrda */
+	vendorCatalogTemplate: (name: string, id: string, req: VendorRequest) =>
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req)
 };

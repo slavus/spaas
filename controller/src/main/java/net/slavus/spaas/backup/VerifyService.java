@@ -121,6 +121,10 @@ public class VerifyService {
     static final String OK = "ok";
     static final String FAILED = "failed";
     static final String SKIPPED = "skipped";
+    /** Početak poruke preskočene zakazane provjere bez lokalne snimke (upozorenje servisa, {@link #attention}). */
+    static final String NO_LOCAL_SNAPSHOT = "Nema lokalne snimke";
+    /** Početak upozorenja za preskočenu zakazanu provjeru (vrsta {@code verify-skipped}). */
+    static final String SKIPPED_ATTENTION = "zakazana provjera vraćanja preskočena";
     static final int KEEP_ROWS = 20;
     static final Duration JOB_WAIT = Duration.ofHours(8);
     static final long DISK_MARGIN = 1024L * 1024 * 1024;
@@ -484,6 +488,27 @@ public class VerifyService {
         // 1. zadnja potpuna lokalna snimka (manifest.json se zapisuje zadnji), tvrda kopija u skriveni direktorij
         JobStep s = job.step("Zadnja lokalna snimka");
         String ts = latestLocal(ex, svc);
+        if (ts == null && SCHEDULER_USER.equals(job.user())) {
+            // zakazana provjera ne pokreće backup sama (zaustavljanje servisa u neočekivano vrijeme): preskače se,
+            // a servis dobiva upozorenje dok provjera ili backup ne uspiju
+            s.ok("nema lokalne snimke, zakazana provjera ne pokreće backup");
+            throw new SkippedException(NO_LOCAL_SNAPSHOT + ": servis " + svc + " nema lokalnu snimku na nodeu, pa"
+                    + " zakazana provjera vraćanja nije pokrenula backup; pokreni backup ili provjeru ručno", true);
+        }
+        if (ts == null) {
+            // ručna provjera bez lokalne snimke (npr. novi servis): prvo snimka s povodom verify (vlastiti posao backupa, drži
+            // node), pa provjera nje; ako snimka ne uspije, vidi se kao neuspjeli backup, a provjera se preskače
+            String backupJob = status.run(svc, job.user(), "verify");
+            s.ok("nema lokalne snimke: snimka za provjeru, posao " + backupJob);
+            Job b = jobs.get(backupJob).orElse(null);
+            if (b != null && !b.await(BackupStatusService.RUN_TIMEOUT)) {
+                job.log("Snimka za provjeru nije završila na vrijeme (posao " + backupJob + ")");
+            } else if (b != null && !Job.OK.equals(b.status())) {
+                job.log("Snimka za provjeru nije uspjela (posao " + backupJob + ")");
+            }
+            s = job.step("Zadnja lokalna snimka");
+            ts = latestLocal(ex, svc);
+        }
         if (ts == null) {
             s.ok("nema lokalne snimke, provjera se preskače");
             throw new SkippedException("Servis " + svc + " nema potpunu lokalnu snimku na nodeu, provjera vraćanja"
@@ -723,7 +748,10 @@ public class VerifyService {
 
     // ---- tablica ----
 
-    /** Upozorenje servisa: zadnja provjera (ne računajući preskočene) nije uspjela, a provjera je uključena. */
+    /**
+     * Upozorenje servisa: zadnja provjera (ne računajući preskočene) nije uspjela, ili je zadnja zakazana provjera
+     * preskočena jer nema lokalne snimke; samo dok je provjera uključena.
+     */
     public List<String> attention(String svc) {
         return attention(ds, svc, s -> enabledInRepo(git, s));
     }
@@ -734,8 +762,18 @@ public class VerifyService {
      */
     static List<String> attention(DataSource ds, String svc, Predicate<String> enabled) {
         try (Connection c = ds.getConnection();
+                PreparedStatement last = c.prepareStatement("SELECT status, output FROM backup_verify WHERE service = ?"
+                        + " ORDER BY ts DESC LIMIT 1");
                 PreparedStatement ps = c.prepareStatement("SELECT status, output FROM backup_verify WHERE service = ?"
                         + " AND status <> '" + SKIPPED + "' ORDER BY ts DESC LIMIT 1")) {
+            last.setString(1, svc);
+            try (ResultSet rs = last.executeQuery()) {
+                // zadnja zakazana provjera je preskočena jer nema lokalne snimke: ne smije proći nezapaženo
+                if (rs.next() && SKIPPED.equals(rs.getString(1)) && rs.getString(2) != null
+                        && rs.getString(2).startsWith(NO_LOCAL_SNAPSHOT) && enabled.test(svc)) {
+                    return List.of(SKIPPED_ATTENTION + ": nema lokalne snimke (pokreni backup)");
+                }
+            }
             ps.setString(1, svc);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next() && FAILED.equals(rs.getString(1)) && enabled.test(svc)) {

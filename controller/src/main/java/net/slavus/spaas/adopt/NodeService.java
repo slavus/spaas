@@ -95,6 +95,16 @@ public class NodeService {
         }).toList();
     }
 
+    /** RAM noda iz keša /proc/meminfo (bez čekanja SSH-a); null dok nije pročitan. */
+    public Long cachedMemTotalMb(String node) {
+        return memory().peek(node).totalMb();
+    }
+
+    /** Ukupni i slobodni RAM noda iz keša /proc/meminfo (bez čekanja SSH-a); {@link Memory#UNKNOWN} dok nije pročitan. */
+    public Memory cachedMemory(String node) {
+        return memory().peek(node);
+    }
+
     private MemoryCache memory() {
         MemoryCache m = memory;
         if (m == null) {
@@ -178,6 +188,12 @@ public class NodeService {
             }
             refresh(nodes);
             return out;
+        }
+
+        /** Keširana memorija jednog noda (i istekla), bez osvježavanja i bez izbacivanja ostalih nodeova. */
+        Memory peek(String node) {
+            Entry e = cache.get(node);
+            return e == null ? Memory.UNKNOWN : e.memory();
         }
 
         Set<String> cachedNodes() {

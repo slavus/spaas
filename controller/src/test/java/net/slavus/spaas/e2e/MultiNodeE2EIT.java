@@ -416,7 +416,7 @@ class MultiNodeE2EIT {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
         String dir = BASE + "/caddy";
         try (NodeExecutor ex = executors.forNode("edge")) {
-            exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 spaas/caddy");
+            exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
             exec(ex, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             ex.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             ex.write(dir + "/.env", new byte[0], "0600");

@@ -5,11 +5,13 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import net.slavus.spaas.caddy.CaddyValidateUnavailableException;
 import net.slavus.spaas.change.ConflictException;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.node.NodeBusyException;
+import net.slavus.spaas.templates.CatalogConflictException;
 import org.jboss.logging.Logger;
 import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
@@ -35,6 +37,26 @@ public class ErrorMapper {
     public Response nodeBusy(NodeBusyException e) {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "NODE_BUSY", "error", e.getMessage(),
                 "node", e.node(), "holder", e.holder()));
+    }
+
+    /** Katalog predložaka: osvježavanje u tijeku ili promijenjen od pregleda; 409 {@code {code, error}}. */
+    @ServerExceptionMapper
+    public Response catalogConflict(CatalogConflictException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", e.code(), "error", e.getMessage()));
+    }
+
+    /** Ručni Caddy blok se promijenio otkad ga je korisnik otvorio: 409 {@code {code: BLOCK_CHANGED, error}}. */
+    @ServerExceptionMapper
+    public Response blockChanged(net.slavus.spaas.caddy.BlockChangedException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.caddy.BlockChangedException.CODE, "error", e.getMessage()));
+    }
+
+    /** Provjera Caddy konfiguracije na edgeu nije izvršena (Caddy ne radi, edge): 503 {@code {code, error}}. */
+    @ServerExceptionMapper
+    public Response caddyUnavailable(CaddyValidateUnavailableException e) {
+        return json(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(),
+                Map.of("code", CaddyValidateUnavailableException.CODE, "error", e.getMessage()));
     }
 
     @ServerExceptionMapper

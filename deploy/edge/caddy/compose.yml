@@ -1,15 +1,18 @@
 # Caddy na edge nodeu (/services/caddy). Caddyfile generira kontroler u ./conf/Caddyfile.
 # Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.
+# Portove L4 ruta (TCP/UDP) kontroler upisuje u označeni blok ispod; promjena tog skupa rekreira kontejner.
 name: caddy
 
 services:
   caddy:
-    image: spaas/caddy
+    image: spaas/caddy:0.5.0
     restart: unless-stopped
     ports:
       - "80:80"
       - "443:443"
       - "443:443/udp"
+      # spaas-l4: početak (portovi L4 ruta, generira kontroler)
+      # spaas-l4: kraj
     env_file: .env # DNS_API_TOKEN=<Hetzner Cloud API token>
     volumes:
       - ./conf:/etc/caddy

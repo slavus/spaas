@@ -15,10 +15,17 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
 import net.slavus.spaas.secrets.EnvFile;
+import net.slavus.spaas.routes.ExternalRoute;
+import net.slavus.spaas.wg.ExternalPeer;
+import org.jboss.logging.Logger;
 
-/** Snimka stanja klastera iz trenutnog HEAD-a repoa (cluster.yml, nodes/*.yml, services/*). */
+/**
+ * Snimka stanja klastera iz trenutnog HEAD-a repoa (cluster.yml, nodes/*.yml, services/*, routes/*.yml,
+ * wireguard/external/*.yml).
+ */
 public final class ClusterState {
 
+    private static final Logger LOG = Logger.getLogger(ClusterState.class);
     private static final String NODES_DIR = "nodes";
     private static final String SERVICES_DIR = "services";
     private static final String YML = ".yml";
@@ -35,10 +42,17 @@ public final class ClusterState {
     private final Map<String, byte[]> caddyConf;
     /** Datoteke ispod {@code profiles/} po relativnom imenu (npr. {@code base.yml}, {@code hooks/x.sh}). */
     private final Map<String, byte[]> profiles;
+    /** Vanjske rute ({@code routes/<ime>.yml}) po imenu. */
+    private final Map<String, ExternalRoute> routes;
+    /** WireGuard peerovi izvan klastera ({@code wireguard/external/<ime>.yml}) po imenu. */
+    private final Map<String, ExternalPeer> externalPeers;
 
     private ClusterState(ClusterConfig cluster, Map<String, NodeConfig> nodes, Map<String, ServiceSpec> services,
             Map<String, byte[]> composes, Map<String, byte[]> appYmls, Map<String, byte[]> envs,
-            Map<String, byte[]> adoptedFiles, Map<String, byte[]> caddyConf, Map<String, byte[]> profiles) {
+            Map<String, byte[]> adoptedFiles, Map<String, byte[]> caddyConf, Map<String, byte[]> profiles,
+            Map<String, ExternalRoute> routes, Map<String, ExternalPeer> externalPeers) {
+        this.routes = Collections.unmodifiableMap(routes);
+        this.externalPeers = Collections.unmodifiableMap(externalPeers);
         this.cluster = cluster;
         this.nodes = Collections.unmodifiableMap(nodes);
         this.services = Collections.unmodifiableMap(services);
@@ -113,7 +127,37 @@ public final class ClusterState {
         collect(git, RepoPaths.caddyConfDir(), "", caddyConf);
         Map<String, byte[]> profiles = new TreeMap<>();
         collect(git, RepoPaths.profilesDir(), "", profiles);
-        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf, profiles);
+        Map<String, ExternalRoute> routes = named(git, RepoPaths.routesDir(), ExternalRoute.class,
+                ExternalRoute::name);
+        Map<String, ExternalPeer> peers = named(git, RepoPaths.wgExternalDir(), ExternalPeer.class,
+                ExternalPeer::name);
+        return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf, profiles,
+                routes, peers);
+    }
+
+    /**
+     * {@code <dir>/<ime>.yml} po imenu. Datoteka s neispravnim imenom, YAML-om ili imenom koje ne odgovara datoteci se
+     * preskače uz upozorenje u logu: vanjska ruta ili peer gurnut mimo kontrolera ne smije srušiti cijeli klaster.
+     */
+    private static <T> Map<String, T> named(GitStore git, String dir, Class<T> type,
+            java.util.function.Function<T, String> name) {
+        Map<String, T> out = new TreeMap<>();
+        for (String file : git.list(dir)) {
+            if (!file.endsWith(YML)) continue;
+            String n = file.substring(0, file.length() - YML.length());
+            String path = dir + "/" + file;
+            try {
+                ServiceName.validate(n);
+                T value = RepoYaml.read(git.read(path).orElseThrow(), type);
+                if (!n.equals(name.apply(value))) {
+                    throw new IllegalArgumentException("ime u datoteci ne odgovara imenu datoteke");
+                }
+                out.put(n, value);
+            } catch (RuntimeException e) {
+                LOG.warnf("%s se preskače: %s", path, e.getMessage());
+            }
+        }
+        return out;
     }
 
     /** Rekurzivno skuplja datoteke direktorija repoa po imenu relativnom na početni direktorij. */
@@ -154,7 +198,8 @@ public final class ClusterState {
                 n.updates(),
                 n.backupSshKey(),
                 n.schedulable(),
-                n.scriptStale());
+                n.scriptStale(),
+                n.l4Allow());
     }
 
     private static <T> T parse(byte[] yaml, Class<T> type, String path) {
@@ -257,7 +302,26 @@ public final class ClusterState {
         if (yaml == null) p.remove(name + YML);
         else p.put(name + YML, yaml.clone());
         return new ClusterState(cluster, new TreeMap<>(nodes), new TreeMap<>(services), composes, appYmls, envs,
-                adoptedFiles, caddyConf, p);
+                adoptedFiles, caddyConf, p, routes, externalPeers);
+    }
+
+    /** Ista snimka s rutom {@code name} zamijenjenom s {@code route} (null: bez rute), za Caddyfile prije commita. */
+    public ClusterState withRoute(String name, ExternalRoute route) {
+        Map<String, ExternalRoute> r = new TreeMap<>(routes);
+        if (route == null) r.remove(name);
+        else r.put(name, route);
+        return new ClusterState(cluster, new TreeMap<>(nodes), new TreeMap<>(services), composes, appYmls, envs,
+                adoptedFiles, caddyConf, profiles, r, externalPeers);
+    }
+
+    /** Vanjske rute iz {@code routes/} po imenu (neispravne datoteke su preskočene). */
+    public Map<String, ExternalRoute> routes() {
+        return routes;
+    }
+
+    /** WireGuard peerovi izvan klastera iz {@code wireguard/external/} po imenu (neispravne datoteke su preskočene). */
+    public Map<String, ExternalPeer> externalPeers() {
+        return externalPeers;
     }
 
     /** Ista snimka s nodeom {@code node} (novi ili zamijenjen), za iscrtavanje skripte prije commita. */
@@ -265,7 +329,7 @@ public final class ClusterState {
         Map<String, NodeConfig> n = new TreeMap<>(nodes);
         n.put(node.name(), node);
         return new ClusterState(cluster, n, new TreeMap<>(services), composes, appYmls, envs, adoptedFiles, caddyConf,
-                profiles);
+                profiles, routes, externalPeers);
     }
 
     /** Šifrirani .env.age ili null ako ga nema. */

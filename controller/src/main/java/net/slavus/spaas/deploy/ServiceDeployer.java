@@ -6,11 +6,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import net.slavus.spaas.compose.BackupKind;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
@@ -29,24 +31,41 @@ public final class ServiceDeployer {
     }
 
     private static final String DATA_PREFIX = "./_data/";
+    /** Vlasnik novog {@code _data/<dir>} kontejnera (spec 7: npr. 999 za postgres). */
+    public static final String OWNER_LABEL = "spaas.owner";
+    private static final Pattern OWNER = Pattern.compile("^[0-9]{1,10}(:[0-9]{1,10})?$");
     private static final Set<String> DB_KINDS = Set.of(
             BackupKind.POSTGRES.label(), BackupKind.MARIADB.label(), BackupKind.REDIS.label());
     private static final Duration CMD_TIMEOUT = Duration.ofMinutes(10);
+    private static final Duration DB_WAIT = Duration.ofSeconds(180);
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final Sleeper sleeper;
     private final Duration pollInterval;
     private final Duration waitTimeout;
+    private final Duration dbWaitTimeout;
 
     public ServiceDeployer() {
-        this(ServiceDeployer::realSleep, Duration.ofSeconds(2), Duration.ofSeconds(120));
+        this(ServiceDeployer::realSleep, Duration.ofSeconds(2), Duration.ofSeconds(120), DB_WAIT);
     }
 
     public ServiceDeployer(Sleeper sleeper, Duration pollInterval, Duration waitTimeout) {
+        this(sleeper, pollInterval, waitTimeout, waitTimeout);
+    }
+
+    public ServiceDeployer(Sleeper sleeper, Duration pollInterval, Duration waitTimeout, Duration dbWaitTimeout) {
         this.sleeper = sleeper;
         this.pollInterval = pollInterval;
         this.waitTimeout = waitTimeout;
+        this.dbWaitTimeout = dbWaitTimeout;
     }
+
+    /**
+     * Naredba nakon instalacije ({@code postInstall} predloška): {@code script} je POSIX sh skripta koja se izvodi
+     * u kontejneru ({@code docker compose exec -T [-u user] container sh -c script}). Tajne se u skripti navode
+     * samo kao reference na varijable okoline kontejnera ({@code "$KLJUČ"} iz {@code .env}), nikad doslovno.
+     */
+    public record ExecStep(String container, String user, String script) {}
 
     private static void realSleep(Duration d) {
         try {
@@ -86,17 +105,14 @@ public final class ServiceDeployer {
         }
 
         // 5. baze prve
-        List<String> dbs = cf.containers().stream()
-                .filter(c -> cf.labels(c).containsKey("spaas.backup")
-                        && DB_KINDS.contains(cf.labels(c).get("spaas.backup")))
-                .toList();
+        List<String> dbs = databases(cf);
         if (!dbs.isEmpty()) {
             List<String> quoted = dbs.stream().map(ComposeCmd::quote).toList();
             r = run(ex, cmd + " up -d " + String.join(" ", quoted), log);
             if (!r.ok()) {
                 return fail(log, r);
             }
-            DeployResult w = waitReady(ex, cmd, dbs, log);
+            DeployResult w = waitReady(ex, cmd, dbs, dbWaitTimeout, log);
             if (!w.ok()) {
                 return w;
             }
@@ -109,7 +125,70 @@ public final class ServiceDeployer {
         }
 
         // 7. čekanje
-        return waitReady(ex, cmd, cf.containers(), log);
+        return waitReady(ex, cmd, cf.containers(), waitTimeout, log);
+    }
+
+    /**
+     * Naredbe nakon instalacije ({@code postInstall}), redom, nakon što je servis zdrav; prva neuspjela zaustavlja
+     * ostale. Svaka vrijednost iz {@code redact} (tajne servisa) u logu i poruci greške postaje {@code ***}, za
+     * slučaj da je program u kontejneru ispiše.
+     */
+    public DeployResult postInstall(NodeExecutor ex, String basePath, String svc, List<ExecStep> steps,
+            Collection<String> redact) {
+        String cmd = ComposeCmd.of(basePath, svc);
+        StringBuilder log = new StringBuilder();
+        for (ExecStep s : steps) {
+            String exec = cmd + " exec -T" + (s.user() == null ? "" : " -u " + quote(s.user())) + " "
+                    + quote(s.container()) + " sh -c " + quote(s.script());
+            ExecResult r = run(ex, exec, log);
+            if (!r.ok()) {
+                DeployResult f = fail(log, r);
+                return new DeployResult(false, redact(f.log(), redact), redact(f.error(), redact));
+            }
+        }
+        return new DeployResult(true, redact(log.toString(), redact), "");
+    }
+
+    private static String redact(String text, Collection<String> secrets) {
+        String out = text;
+        for (String s : secrets) {
+            if (s != null && !s.isEmpty()) {
+                out = out.replace(s, "***");
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Koraci instalacije za pregled u čarobnjaku, istim redom i s istim direktorijima kao {@link #deploy}
+     * (bez provjera i čekanja koja se ne mogu unaprijed prikazati).
+     */
+    public static List<String> installSteps(String basePath, ServiceSpec spec, byte[] compose) {
+        String dir = basePath + "/" + spec.name();
+        ComposeFile cf = ComposeFile.parse(compose);
+        DataDirs d = dataDirs(cf, dir);
+        List<String> out = new ArrayList<>();
+        out.add("mkdir -p " + String.join(" ", d.plain()));
+        d.owned().forEach((path, owner) -> out.add("mkdir -p " + path + " && chown " + owner + " " + path));
+        out.add("compose.yml, app.yml i .env (0600) u " + quote(dir));
+        if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
+            out.add("docker network create edge (ako ne postoji)");
+        }
+        out.add("docker compose pull");
+        List<String> dbs = databases(cf);
+        if (!dbs.isEmpty()) {
+            out.add("docker compose up -d " + String.join(" ", dbs) + ", čekaj healthy (do " + DB_WAIT.toSeconds()
+                    + " s)");
+        }
+        out.add("docker compose up -d, čekaj da su svi kontejneri spremni (health check)");
+        return out;
+    }
+
+    private static List<String> databases(ComposeFile cf) {
+        return cf.containers().stream()
+                .filter(c -> cf.labels(c).containsKey("spaas.backup")
+                        && DB_KINDS.contains(cf.labels(c).get("spaas.backup")))
+                .toList();
     }
 
     /**
@@ -133,31 +212,24 @@ public final class ServiceDeployer {
             }
         }
 
-        // 1. direktoriji: ./_data/<dir>; dublja putanja može biti bind datoteka (./_data/<dir>/<datoteka>), pa se
-        // stvara samo njezin roditelj, a ostatak po potrebi stvara docker
-        List<String> dirs = new ArrayList<>();
-        dirs.add(quote(dir));
-        for (String c : cf.containers()) {
-            for (String v : cf.volumes(c)) {
-                if (v.startsWith(DATA_PREFIX)) {
-                    int colon = v.indexOf(':');
-                    String rel = (colon < 0 ? v : v.substring(0, colon)).substring(2);
-                    while (rel.endsWith("/")) {
-                        rel = rel.substring(0, rel.length() - 1);
-                    }
-                    if (rel.indexOf('/', "_data/".length()) > 0) {
-                        rel = rel.substring(0, rel.lastIndexOf('/'));
-                    }
-                    String q = quote(dir + "/" + rel);
-                    if (!dirs.contains(q)) {
-                        dirs.add(q);
-                    }
-                }
-            }
+        // 1. direktoriji: ./_data/<dir>; novi direktorij kontejnera s labelom spaas.owner dobiva vlasnika prije prvog
+        // starta (npr. 999:999 za postgres), a postojeći se ne dira
+        DataDirs d;
+        try {
+            d = dataDirs(cf, dir);
+        } catch (IllegalArgumentException e) {
+            return new DeployResult(false, "", e.getMessage());
         }
-        ExecResult r = run(ex, "mkdir -p " + String.join(" ", dirs), log);
+        ExecResult r = run(ex, "mkdir -p " + String.join(" ", d.plain()), log);
         if (!r.ok()) {
             return fail(log, r);
+        }
+        for (Map.Entry<String, String> o : d.owned().entrySet()) {
+            r = run(ex, "test -e " + o.getKey() + " || { mkdir -p " + o.getKey() + " && chown " + o.getValue() + " "
+                    + o.getKey() + "; }", log);
+            if (!r.ok()) {
+                return fail(log, r);
+            }
         }
 
         // 2. datoteke
@@ -171,15 +243,58 @@ public final class ServiceDeployer {
         return new DeployResult(true, log.toString(), "");
     }
 
+    /** {@code plain}: citirani direktoriji za {@code mkdir -p}; {@code owned}: citirani direktorij → vlasnik. */
+    private record DataDirs(List<String> plain, Map<String, String> owned) {}
+
+    /**
+     * Direktorij servisa i {@code ./_data/<dir>} iz volumena; dublja putanja može biti bind datoteka
+     * ({@code ./_data/<dir>/<datoteka>}), pa se stvara samo njezin roditelj, a ostatak po potrebi stvara docker.
+     *
+     * @throws IllegalArgumentException kad {@code spaas.owner} nije {@code uid} ili {@code uid:gid}
+     */
+    private static DataDirs dataDirs(ComposeFile cf, String dir) {
+        Set<String> plain = new LinkedHashSet<>();
+        Map<String, String> owned = new LinkedHashMap<>();
+        plain.add(quote(dir));
+        for (String c : cf.containers()) {
+            String owner = cf.labels(c).get(OWNER_LABEL);
+            if (owner != null && !OWNER.matcher(owner).matches()) {
+                throw new IllegalArgumentException("Labela " + OWNER_LABEL + " kontejnera " + c
+                        + " mora biti uid ili uid:gid (brojevi): " + owner);
+            }
+            for (String v : cf.volumes(c)) {
+                if (v.startsWith(DATA_PREFIX)) {
+                    int colon = v.indexOf(':');
+                    String rel = (colon < 0 ? v : v.substring(0, colon)).substring(2);
+                    while (rel.endsWith("/")) {
+                        rel = rel.substring(0, rel.length() - 1);
+                    }
+                    if (rel.indexOf('/', "_data/".length()) > 0) {
+                        rel = rel.substring(0, rel.lastIndexOf('/'));
+                    }
+                    String q = quote(dir + "/" + rel);
+                    if (owner != null) {
+                        owned.putIfAbsent(q, owner);
+                    } else {
+                        plain.add(q);
+                    }
+                }
+            }
+        }
+        plain.removeAll(owned.keySet());
+        return new DataDirs(List.copyOf(plain), owned);
+    }
+
     /**
      * Čeka da su kontejneri {@code expected} pokrenuti (i zdravi ako imaju health check), najviše vrijeme čekanja
      * ovog deployera. {@code cmd} je prefiks {@link ComposeCmd#of}.
      */
     public DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected) {
-        return waitReady(ex, cmd, expected, new StringBuilder());
+        return waitReady(ex, cmd, expected, waitTimeout, new StringBuilder());
     }
 
-    private DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected, StringBuilder log) {
+    private DeployResult waitReady(NodeExecutor ex, String cmd, List<String> expected, Duration waitTimeout,
+            StringBuilder log) {
         Duration elapsed = Duration.ZERO;
         while (true) {
             ExecResult r = run(ex, cmd + " ps --format json", log);

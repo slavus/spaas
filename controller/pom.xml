@@ -163,6 +163,14 @@
                     <include>entrypoint.sh</include>
                 </includes>
             </resource>
+            <!-- build kontekst spaas/caddy (L4 modul): gradi se na edgeu pri nadogradnji Caddyja (CaddyImageUpgrade) -->
+            <resource>
+                <directory>${project.basedir}/../images/caddy</directory>
+                <targetPath>images/caddy</targetPath>
+                <includes>
+                    <include>Dockerfile</include>
+                </includes>
+            </resource>
         </resources>
         <plugins>
             <plugin>

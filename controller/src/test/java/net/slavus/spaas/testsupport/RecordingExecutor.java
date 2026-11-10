@@ -32,6 +32,8 @@ public final class RecordingExecutor implements NodeExecutor {
     private final List<Rule> rules = new ArrayList<>();
     private final Map<String, byte[]> files = new HashMap<>();
     private final List<String> reads = new ArrayList<>();
+    /** Naredba → stdin, za naredbe pozvane s nepraznim stdinom. */
+    private final List<Map.Entry<String, byte[]>> stdins = new ArrayList<>();
     private final List<String> unknown = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile boolean strict;
 
@@ -81,6 +83,11 @@ public final class RecordingExecutor implements NodeExecutor {
         return events.stream().filter(e -> !e.isWrite()).map(Event::command).toList();
     }
 
+    /** Naredbe s nepraznim stdinom i taj stdin, redom. */
+    public List<Map.Entry<String, byte[]>> stdins() {
+        return List.copyOf(stdins);
+    }
+
     /** Putanje svih {@link #read} poziva, redom. */
     public List<String> reads() {
         return reads;
@@ -98,6 +105,9 @@ public final class RecordingExecutor implements NodeExecutor {
     @Override
     public ExecResult exec(String command, byte[] stdin, Duration timeout) {
         events.add(new Event(command, null, null, null));
+        if (stdin != null && stdin.length > 0) {
+            stdins.add(Map.entry(command, stdin.clone()));
+        }
         for (Rule r : rules) {
             if (r.match().test(command)) {
                 return r.result().get();

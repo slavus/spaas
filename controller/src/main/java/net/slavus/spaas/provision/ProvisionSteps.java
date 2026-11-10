@@ -367,7 +367,7 @@ final class ProvisionSteps {
         return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(), n.wgIp(), n.labels(),
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), os, n.origin(), n.firewallAllow(), hw,
                 dockerVersion, provisioning, provisioningStep, n.firewallPolicy(), n.updates(), n.backupSshKey(),
-                n.schedulable(), n.scriptStale());
+                n.schedulable(), n.scriptStale(), n.l4Allow());
     }
 
     private static void must(NodeExecutor ex, String command, Duration timeout) {

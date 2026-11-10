@@ -50,6 +50,9 @@ class BackupScriptTest {
               printf 'B\\n' > "$MUTATE_FILE"
               touch -d "@$m" "$MUTATE_FILE"
             fi
+            if [ -n "${PROBE_PROGRESS:-}" ] && [ -f "$SPAAS_BACKUPS/web/progress.json" ]; then
+              cat "$SPAAS_BACKUPS/web/progress.json" >> "$SHIM_LOG.progress"
+            fi
             case "$*" in
               *"pg_database"*) printf '%b' "${PG_DATABASES:-app\\n}" ;;
               *"pg_dump -Fc"*) echo "$*" | sed 's/.* sh /DUMP /' ;;
@@ -84,6 +87,14 @@ class BackupScriptTest {
             if [ "${RSYNC_24_ON:-}" = "$n" ]; then
               PATH="${PATH#*:}" rsync "$@"
               exit 24
+            fi
+            # $PROBE_PROGRESS: ispiše redak napretka kao rsync --info=progress2 (37 %), ostaje dovoljno dugo da skripta
+            # zapiše napredak, pa ga bilježi
+            if [ -n "${PROBE_PROGRESS:-}" ]; then
+              printf '        1,024  37%%    1.00MB/s    0:00:01 (xfr#1, to-chk=2/3)\\r'
+              sleep 2.5
+              cat "$SPAAS_BACKUPS/web/progress.json" >> "$SHIM_LOG.progress"
+              PATH="${PATH#*:}" exec rsync "$@"
             fi
             PATH="${PATH#*:}" exec rsync "$@"
             """;
@@ -209,7 +220,8 @@ class BackupScriptTest {
         int dump = s.indexOf("pg_dump -Fc", fn);
         int manifest = s.indexOf("sha256sum", fn);
         int prune = s.indexOf("KEEP_LOCAL ))", fn);
-        int restic = s.indexOf("restic backup \"$SNAP\" --tag web --host \"$NODE\" --retry-lock 30m\n", fn);
+        int restic = s.indexOf("restic backup \"$SNAP\" --tag web ${KEEP_UNTIL:+--tag spaas-final --tag \"keep-until-$KEEP_UNTIL\"}"
+                + " --host \"$NODE\" --retry-lock 30m\n", fn);
         int fnEnd = s.indexOf("\n}\n", fn);
         assertTrue(fn > 0 && fn < dump && dump < manifest && manifest < prune && prune < restic && restic < fnEnd, s);
         int lock = s.indexOf("flock -n 9");
@@ -304,6 +316,179 @@ class BackupScriptTest {
         assertTrue(calls.contains("restic backup " + snap + " --tag web --host n1 --retry-lock 30m"
                 + " repo=s3:https://s3.example.hr/b/spaas/web pass=" + etc + "/restic/web.pass key=nodekey"), calls);
         assertTrue(calls.contains("sh -c pg_dump -Fc -U \"$POSTGRES_USER\" -d \"$1\" sh app"), calls);
+    }
+
+    /**
+     * Završna snimka (brisanje servisa, {@code SPAAS_KEEP_UNTIL}): oznaka {@link BackupScript#KEEP_UNTIL_FILE} je u
+     * snimci i u manifestu, restic dobiva oznaku {@code keep-until-<datum>}, a lokalna retencija ne broji ni ne briše
+     * snimku s oznakom koja još vrijedi. Snimka s isteklom oznakom ide pod uobičajenu retenciju.
+     */
+    @Test
+    void finalSnapshotSurvivesRetention() throws Exception {
+        assumeTools();
+        // KEEP_LOCAL = 2
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        Path svcDir = backups.resolve("web");
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z", "20200103T000000Z", "20200104T000000Z")) {
+            Files.createDirectories(svcDir.resolve(ts));
+            Files.writeString(svcDir.resolve(ts).resolve("manifest.json"), "{}");
+        }
+        Files.writeString(svcDir.resolve("20200101T000000Z/.keep-until"), "29991231\n"); // vrijedi
+        Files.writeString(svcDir.resolve("20200102T000000Z/.keep-until"), "20200201\n"); // istekla
+        // podaci obrisanog servisa (bez manifesta) nisu snimka
+        Files.createDirectories(svcDir.resolve("final-20200101T000000Z-data/files"));
+
+        int rc = run(script, Map.of("SPAAS_KEEP_UNTIL", "29991230"));
+
+        assertEquals(0, rc, Files.readString(tmp.resolve("out.log")));
+        List<String> names = snapshots().stream().map(p -> p.getFileName().toString()).toList();
+        assertEquals(5, names.size(), names.toString());
+        assertEquals(List.of("20200101T000000Z", "20200103T000000Z", "20200104T000000Z"), names.subList(0, 3));
+        assertEquals("final-20200101T000000Z-data", names.get(4));
+        Path snap = svcDir.resolve(names.get(3));
+        assertEquals("29991230\n", Files.readString(snap.resolve(".keep-until")));
+        JsonNode files = JSON.readTree(snap.resolve("manifest.json").toFile()).get("files");
+        assertEquals(sha256("29991230\n"), files.get(".keep-until").asText(), files.toString());
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("restic backup " + snap + " --tag web --tag spaas-final --tag keep-until-29991230"
+                + " --host n1"), calls);
+        assertEquals("ok", last().get("status").asText());
+
+        // sljedeći redovni backup (bez oznake) i dalje čuva obje završne snimke; snimka je po sekundi
+        Thread.sleep(1100);
+        rc = run(script, Map.of());
+        assertEquals(0, rc, Files.readString(tmp.resolve("out.log")));
+        names = snapshots().stream().map(p -> p.getFileName().toString()).toList();
+        assertTrue(names.contains("20200101T000000Z") && names.contains(snap.getFileName().toString()), names.toString());
+        assertFalse(names.contains("20200103T000000Z"), names.toString());
+        assertFalse(Files.readString(log).lines().filter(l -> l.startsWith("restic backup"))
+                .reduce((a, b) -> b).orElseThrow().contains("keep-until"));
+    }
+
+    /** Povod snimke ({@code SPAAS_REASON}) ulazi u manifest; zadano je {@code schedule}. */
+    @Test
+    void manifestCarriesReason() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertEquals(0, run(script, Map.of()));
+        assertEquals("schedule", JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile())
+                .get("reason").asText());
+
+        for (String reason : List.of("manual", "final", "safety", "verify")) {
+            Thread.sleep(1100); // ime snimke je vrijeme s točnošću do sekunde
+            assertEquals(0, run(script, Map.of("SPAAS_REASON", reason)), reason);
+            JsonNode m = JSON.readTree(snapshots().getLast().resolve("manifest.json").toFile());
+            assertEquals(reason, m.get("reason").asText());
+        }
+    }
+
+    /** Neuspjeli pokušaj nema manifest, pa povod i način nosi {@code last.json}. */
+    @Test
+    void failedAttemptRecordsReasonAndModeInLastJson() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertTrue(run(script, Map.of("FAIL_ON", "pg_dump -Fc", "SPAAS_REASON", "manual")) != 0);
+
+        assertEquals("failed", last().get("status").asText());
+        assertEquals("manual", last().get("reason").asText(), last().toString());
+        assertEquals("online", last().get("mode").asText(), last().toString());
+    }
+
+    @Test
+    void unknownReasonFailsBackupWithoutSnapshot() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        int rc = run(script, Map.of("SPAAS_REASON", "x; rm -rf /"));
+
+        assertTrue(rc != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("SPAAS_REASON"), last().toString());
+        assertTrue(snapshots().stream().noneMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")));
+    }
+
+    /**
+     * {@code progress.json} postoji dok backup traje (korak, a tijekom rsynca i postotak iz bajtova kopije prema
+     * {@code du} izvora) i nestaje na kraju, uspješnom ili ne, da popis servisa ne prikaže završeni backup kao tekući.
+     */
+    @Test
+    void progressMarkerShowsPhaseAndPercentAndDisappears() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertEquals(0, run(script, Map.of("PROBE_PROGRESS", "1", "SPAAS_PROGRESS_EVERY", "1")));
+
+        List<String> seen = Files.readAllLines(Path.of(log + ".progress"));
+        assertFalse(seen.isEmpty());
+        boolean percent = false;
+        for (String l : seen) {
+            JsonNode n = JSON.readTree(l);
+            assertFalse(n.get("phase").asText().isBlank(), l);
+            if (n.has("percent")) {
+                percent = true;
+                assertTrue(n.get("percent").asInt() >= 0 && n.get("percent").asInt() <= 99, l);
+            }
+        }
+        assertTrue(percent, "postotak tijekom rsynca: " + seen);
+        // postotak je rsyncov (--info=progress2), ne du kopije prema du izvora
+        assertTrue(seen.stream().anyMatch(l -> l.contains("\"percent\":37")), seen.toString());
+        assertFalse(Files.exists(backups.resolve("web/progress.json")));
+
+        Files.delete(Path.of(log + ".progress"));
+        assertTrue(run(script, Map.of("FAIL_ON", "pg_dump -Fc")) != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertFalse(Files.exists(backups.resolve("web/progress.json")));
+    }
+
+    /**
+     * Dok su kontejneri zaustavljeni nema {@code du} preko izvora ni kopije: napredak čita rsyncov
+     * {@code --info=progress2}, a čitač radi pod {@code nice}/{@code ionice} i piše najčešće svakih 30 s.
+     */
+    @Test
+    void noDuWhileServiceIsStoppedAndWatcherIsNiced() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        Path bin = tmp.resolve("bin");
+        shim(bin.resolve("du"), """
+                #!/usr/bin/env bash
+                echo "du $*" >> "$SHIM_LOG"
+                PATH="${PATH#*:}" exec du "$@"
+                """);
+        for (String tool : List.of("renice", "ionice")) {
+            shim(bin.resolve(tool), "#!/usr/bin/env bash\necho \"" + tool + " $*\" >> \"$SHIM_LOG\"\nexit 0\n");
+        }
+
+        assertEquals(0, run(script, Map.of("PROBE_PROGRESS", "1", "SPAAS_PROGRESS_EVERY", "1")),
+                Files.readString(tmp.resolve("out.log")));
+
+        List<String> calls = Files.readAllLines(log);
+        int stop = indexOf(calls, l -> l.startsWith("docker") && l.contains(" stop"));
+        int start = indexOf(calls, l -> l.startsWith("docker") && l.contains(" start"));
+        assertTrue(stop >= 0 && start > stop, calls.toString());
+        for (String l : calls.subList(stop, start)) {
+            assertFalse(l.startsWith("du "), "du dok je servis zaustavljen: " + calls);
+        }
+        assertTrue(calls.stream().filter(l -> l.startsWith("rsync ")).allMatch(l -> l.contains("--info=progress2")),
+                calls.toString());
+        assertTrue(calls.stream().anyMatch(l -> l.startsWith("renice -n 19")), calls.toString());
+        assertTrue(calls.stream().anyMatch(l -> l.startsWith("ionice -c 3")), calls.toString());
+        assertTrue(Files.readString(script).contains("PROGRESS_EVERY=\"${SPAAS_PROGRESS_EVERY:-30}\""));
+    }
+
+    @Test
+    void invalidKeepUntilFailsBackup() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        int rc = run(script, Map.of("SPAAS_KEEP_UNTIL", "2026-12-09; rm -rf /"));
+
+        assertTrue(rc != 0);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("SPAAS_KEEP_UNTIL"), last().toString());
+        assertFalse(Files.exists(backups.resolve("web")) && snapshots().stream()
+                .anyMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")), "nema snimke");
     }
 
     /**

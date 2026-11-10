@@ -1,16 +1,16 @@
 package net.slavus.spaas.adopt;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import net.slavus.spaas.caddy.CaddyfileBlocks;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 
 /**
  * Ručni dio Caddyfilea (iza oznake {@link CaddyfileRenderer#MARKER}) kod usklađivanja: uklanjanje ručne stranice za
  * domenu koju preuzima generirana ruta i prepisivanje upstreamova {@code reverse_proxy} na nova imena kontejnera.
- * Raščlanjuje se istim tokenima kao kod preuzimanja Caddyja ({@link CaddyTakeover.Caddyfile}); sve ostalo ostaje
- * bajt po bajt.
+ * Blokove raščlanjuje zajednički parser {@link CaddyfileBlocks} (isti kao uređivanje ručnog dijela u GUI-ju); sve
+ * ostalo ostaje bajt po bajt.
  */
 final class ManualCaddyfile {
 
@@ -21,30 +21,20 @@ final class ManualCaddyfile {
 
     /** Tekst iza linije s oznakom; bez oznake cijela datoteka (kao {@link CaddyfileRenderer}). */
     static String manualPart(byte[] caddyfile) {
-        if (caddyfile == null) {
-            return "";
-        }
-        String text = new String(caddyfile, StandardCharsets.UTF_8);
-        StringBuilder manual = new StringBuilder();
-        boolean afterMarker = false;
-        for (String line : CaddyTakeover.Caddyfile.splitLines(text)) {
-            if (afterMarker) {
-                manual.append(line);
-            } else if (stripEol(line).equals(CaddyfileRenderer.MARKER)) {
-                afterMarker = true;
-            }
-        }
-        return afterMarker ? manual.toString() : text;
+        return CaddyfileBlocks.manualPart(caddyfile);
     }
 
     /** {@code existing} za {@link CaddyfileRenderer#render} s danim ručnim dijelom. */
     static byte[] withManual(String manual) {
-        return (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
+        return CaddyfileBlocks.withManual(manual);
     }
 
     /**
      * Bez stranice za {@code domain}: blok kojem je to jedina adresa nestaje (s praznom linijom iza njega), a iz bloka
      * s više adresa uklanja se samo ta adresa.
+     *
+     * @throws IllegalArgumentException ručni dio se ne može raščlaniti (i za {@link #upstreams} i
+     *     {@link #rewriteUpstreams} s nepraznim {@code renames})
      */
     static String removeSite(String manual, String domain) {
         List<String> lines = CaddyTakeover.Caddyfile.splitLines(manual);
@@ -70,6 +60,11 @@ final class ManualCaddyfile {
         }
         for (int i = pos; i < lines.size(); i++) out.add(lines.get(i));
         return String.join("", out);
+    }
+
+    /** @throws IllegalArgumentException ručni dio se ne može raščlaniti (poruka za korisnika) */
+    static void requireParsable(String manual) {
+        blocks(CaddyTakeover.Caddyfile.splitLines(manual));
     }
 
     /** Upstreamovi {@code reverse_proxy} i {@code to} redom pojavljivanja (bez placeholdera). */
@@ -110,55 +105,31 @@ final class ManualCaddyfile {
 
     // ---- raščlanjivanje ----
 
-    /** Blok na vrhu: linije {@code start..end}, zaglavlje do linije {@code headerEnd} (s tokenom {@code {}). */
-    private record Block(int start, int headerEnd, int end, List<String> header) {
-        List<String> addresses() {
-            List<String> out = new ArrayList<>();
-            for (String t : header) {
-                for (String a : t.split(",")) {
-                    if (!a.isBlank()) out.add(a.strip());
-                }
-            }
-            return out;
-        }
+    /**
+     * Stranica ili snippet na vrhu ({@link CaddyfileBlocks}): linije {@code start..end} (0-based), zaglavlje do
+     * linije {@code headerEnd} (s tokenom {@code {}).
+     */
+    private record Block(int start, int headerEnd, int end, List<String> addresses, boolean snippet) {}
 
-        boolean snippet() {
-            return !header.isEmpty() && header.get(0).startsWith("(");
-        }
-    }
-
+    /**
+     * Blokovi sa zagradama iz zajedničkog parsera.
+     *
+     * @throws IllegalArgumentException ručni dio se ne može raščlaniti: uklanjanje stranice i prepisivanje
+     *     upstreamova se ne smiju tiho preskočiti (ručna stranica bi ostala uz generiranu, ili vodila na staro ime)
+     */
     private static List<Block> blocks(List<String> lines) {
+        List<CaddyfileBlocks.Block> parsed;
+        try {
+            parsed = CaddyfileBlocks.parse(String.join("", lines));
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Ručni dio Caddyfilea (ispod oznake „" + CaddyfileRenderer.MARKER
+                    + "“) se ne može raščlaniti: " + e.getMessage() + "; ispravi ga u Postavke → Caddy", e);
+        }
         List<Block> out = new ArrayList<>();
-        int depth = 0;
-        int start = -1;
-        List<String> pending = new ArrayList<>();
-        int headerEnd = -1;
-        List<String> header = null;
-        for (int i = 0; i < lines.size(); i++) {
-            List<String> t = CaddyTakeover.Caddyfile.tokens(lines.get(i));
-            if (depth == 0 && !t.isEmpty()) {
-                if (start < 0) start = i;
-                int open = t.indexOf("{");
-                if (open >= 0) {
-                    pending.addAll(t.subList(0, open));
-                    header = List.copyOf(pending);
-                    headerEnd = i;
-                    pending.clear();
-                } else if (t.get(t.size() - 1).endsWith(",")) {
-                    pending.addAll(t);
-                } else {
-                    pending.clear();
-                    start = -1;
-                }
-            }
-            for (String tok : t) {
-                if (tok.equals("{")) depth++;
-                else if (tok.equals("}")) depth = Math.max(0, depth - 1);
-            }
-            if (depth == 0 && header != null) {
-                out.add(new Block(start, headerEnd, i, header));
-                header = null;
-                start = -1;
+        for (CaddyfileBlocks.Block b : parsed) {
+            if (b.kind() == CaddyfileBlocks.Kind.SITE || b.kind() == CaddyfileBlocks.Kind.SNIPPET) {
+                out.add(new Block(b.startLine() - 1, b.headerEndLine() - 1, b.endLine() - 1, b.addresses(),
+                        b.kind() == CaddyfileBlocks.Kind.SNIPPET));
             }
         }
         return out;
@@ -227,10 +198,5 @@ final class ManualCaddyfile {
 
     private static String eol(String line) {
         return line.endsWith("\r\n") ? "\r\n" : line.endsWith("\n") ? "\n" : "";
-    }
-
-    private static String stripEol(String line) {
-        String l = line.endsWith("\n") ? line.substring(0, line.length() - 1) : line;
-        return l.endsWith("\r") ? l.substring(0, l.length() - 1) : l;
     }
 }

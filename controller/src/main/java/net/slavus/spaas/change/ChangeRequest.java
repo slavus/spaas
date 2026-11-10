@@ -13,6 +13,8 @@ import net.slavus.spaas.secrets.EnvEntry;
  * bez njega): novi servis bez domene na ne-edge nodeu ipak dobiva {@code hostPort} iz {@code HostPorts} pod
  * RepoLockom i objavu izloženog kontejnera na wg IP-u (kopija vraćanja backupa). {@code hostPort} iz {@code spec} se
  * nikad ne uzima.
+ *
+ * <p>{@code envFooter} su komentari iza zadnje varijable; vrijedi samo uz {@code env != null} (null: bez njih).
  */
 public record ChangeRequest(
         String service,
@@ -24,7 +26,13 @@ public record ChangeRequest(
         String expectedHead,
         String author,
         boolean create,
-        boolean publishWithoutDomain) {
+        boolean publishWithoutDomain,
+        String envFooter) {
+
+    public ChangeRequest(String service, byte[] compose, ServiceSpec spec, List<EnvEntry> env, String message,
+            boolean apply, String expectedHead, String author, boolean create, boolean publishWithoutDomain) {
+        this(service, compose, spec, env, message, apply, expectedHead, author, create, publishWithoutDomain, null);
+    }
 
     public ChangeRequest(String service, byte[] compose, ServiceSpec spec, List<EnvEntry> env, String message,
             boolean apply, String expectedHead, String author, boolean create) {

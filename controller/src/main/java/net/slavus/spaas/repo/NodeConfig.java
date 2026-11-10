@@ -56,7 +56,22 @@ public record NodeConfig(
         Updates updates,
         String backupSshKey,
         Boolean schedulable,
-        String scriptStale) {
+        String scriptStale,
+        List<String> l4Allow) {
+
+    /**
+     * Bez {@code l4Allow}: L4 portovi edgea ({@code port/tcp|udp}) koje vatrozidu dodaje kontroler (L4 rute kroz Caddy).
+     * Odvojeni su od {@code firewallAllow} (portovi iz revizije i ručni), pa uklanjanje L4 rute zatvara samo svoj port.
+     */
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates, String backupSshKey, Boolean schedulable, String scriptStale) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                backupSshKey, schedulable, scriptStale, null);
+    }
 
     public static final String ORIGIN_SPAAS = "spaas";
     public static final String ORIGIN_ADOPTED = "adopted";

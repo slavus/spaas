@@ -394,7 +394,7 @@ public class RestoreService {
             Map<String, String> strategies, Set<String> files) {}
 
     /** Konfiguracija koja se commita (kopija ili inplace s opsegom all), ili null. */
-    private record Config(String service, byte[] compose, ServiceSpec spec, List<EnvEntry> env, String message,
+    private record Config(String service, byte[] compose, ServiceSpec spec, EnvFile env, String message,
             boolean create) {}
 
     public void run(RestorePlan p, String user, Job job) {
@@ -490,7 +490,7 @@ public class RestoreService {
                 } else {
                     safetyAttempted = true;
                     job.log("Sigurnosna snimka trenutnog stanja (full-stop)");
-                    safetyTs = status.runScript(ex, job, svc, BackupPlanner.FULL_STOP, true);
+                    safetyTs = status.runSafety(ex, job, svc, BackupPlanner.FULL_STOP);
                     job.log("Sigurnosna snimka: " + safetyTs);
                 }
 
@@ -630,7 +630,7 @@ public class RestoreService {
             ServiceSpec spec = new ServiceSpec(p.targetService(), p.node(), s.labels(), null, s.expose(), null,
                     s.backup(), s.admins(), null);
             EnvFile env = snap.env() != null ? snap.env() : state.env(svc, crypto, identity.get());
-            return new Config(p.targetService(), snap.compose().isolatedCopy().toYaml(), spec, env.entries(),
+            return new Config(p.targetService(), snap.compose().isolatedCopy().toYaml(), spec, env,
                     p.targetService() + ": kopija backupa " + svc + " od " + iso(p.ts()), true);
         }
         if (!RestorePlan.ALL.equals(p.scope())) {
@@ -639,8 +639,8 @@ public class RestoreService {
         ServiceSpec s = snap.spec();
         // node i stanje preuzimanja su trenutni (gdje servis radi i da je usklađen), ostalo je iz snimke
         ServiceSpec spec = new ServiceSpec(s.name(), current.node(), s.labels(), s.domain(), s.expose(), s.hostPort(),
-                s.backup(), s.admins(), current.adoption());
-        return new Config(svc, snap.composeBytes(), spec, snap.env() == null ? null : snap.env().entries(),
+                s.backup(), s.admins(), current.adoption(), s.l4());
+        return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 svc + ": vraćen backup od " + iso(p.ts()), false);
     }
 
@@ -671,7 +671,8 @@ public class RestoreService {
             // servis je zauzet ovim vraćanjem; samo ovaj posao ga smije spremiti. Kopija (create): host port na
             // ne-edge nodeu dodjeljuje ChangeService pod istim RepoLockom kao commit (nema kasnog duplikata)
             r = busy.asOwner(c.service(), () -> changes.save(new ChangeRequest(c.service(), c.compose(), c.spec(),
-                    c.env(), c.message(), true, head, user, c.create(), c.create())));
+                    c.env() == null ? null : c.env().entries(), c.message(), true, head, user, c.create(),
+                    c.create(), c.env() == null ? null : c.env().footer())));
         } catch (RuntimeException e) {
             fail(s, "Commit nije uspio: " + e.getMessage());
             throw e;

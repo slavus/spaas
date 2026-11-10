@@ -78,10 +78,10 @@ class RestoreServiceTest {
     static final String WORK = "/backups/alfa/.restore-" + TS;
     static final String CMD = "docker compose -f /services/alfa/compose.yml --project-name alfa";
     static final String COPY_CMD = "docker compose -f /services/alfa-restore/compose.yml --project-name alfa-restore";
-    static final String SAFETY = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1 spaas-node"
-            + " /etc/spaas/backup/alfa.sh";
-    static final String SAFETY_WITHOUT_BYPASS = "docker exec -e SPAAS_MODE=full-stop spaas-node"
-            + " /etc/spaas/backup/alfa.sh";
+    static final String SAFETY = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1"
+            + " -e SPAAS_REASON=safety spaas-node /etc/spaas/backup/alfa.sh";
+    static final String SAFETY_WITHOUT_BYPASS = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_REASON=safety"
+            + " spaas-node /etc/spaas/backup/alfa.sh";
 
     @TempDir Path tmp;
     String remoteUrl;

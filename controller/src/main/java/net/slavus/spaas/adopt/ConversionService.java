@@ -118,8 +118,10 @@ public class ConversionService {
             BackupInstaller backupInstaller, NodeOps nodeOps, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
         this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(), 12,
+                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
                 Duration.ofSeconds(5), backupInstaller, nodeOps);
+        this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
+                + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }
 
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
@@ -317,6 +319,12 @@ public class ConversionService {
     @SuppressWarnings("unchecked")
     private static Map<String, String> manualRoutes(String manual, String dom, String svc, String project,
             Normalized n, String exposed, String baseDomain, List<String> notes) {
+        try {
+            ManualCaddyfile.requireParsable(manual);
+        } catch (IllegalArgumentException e) {
+            // bez raščlanjenog ručnog dijela ručna stranica domene ne bi nestala, ni upstreamovi dobili nova imena
+            throw violation("CADDYFILE_MANUAL_INVALID", e.getMessage());
+        }
         String remaining = manual;
         if (dom != null) {
             remaining = ManualCaddyfile.removeSite(manual, dom);
@@ -353,9 +361,9 @@ public class ConversionService {
             }
         }
         if (dom == null) {
-            notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu. Domena izvan *." + baseDomain
-                    + " ne može biti generirana ruta (DOMAIN_OUTSIDE_BASE): takav servis se usklađuje bez domene,"
-                    + " a njegova ručna ruta u Caddyfileu ga i dalje poslužuje.");
+            notes.add("Servis se usklađuje bez domene, pa nema generiranu rutu; njegova ručna ruta u Caddyfileu ga i"
+                    + " dalje poslužuje. Domena može biti poddomena od " + baseDomain + " ili vlastita domena (vlastiti"
+                    + " blok u Caddyfileu i certifikat; DNS mora pokazivati na edge).");
             served.forEach((site, container) -> notes.add("Ručna ruta " + site + " i nakon usklađivanja poslužuje"
                     + " servis (kontejner " + container + " na mreži edge)."));
         }
@@ -460,7 +468,7 @@ public class ConversionService {
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
             Ops ops = new Ops(job, ex, svc, user, node.basePath(), state.cluster().caddyDir(),
-                    remoteEdge == null ? ex : remoteEdge, edge.basePath());
+                    remoteEdge == null ? ex : remoteEdge, edge);
             JobStep s = job.step("Povratak na izvorni projekt");
             ExecResult ps = ops.exec("docker compose -p " + quote(svc) + " ps -a -q", TIMEOUT);
             boolean hasContainers = ps.ok() && !ps.stdout().isBlank();
@@ -525,7 +533,7 @@ public class ConversionService {
         try (NodeExecutor ex = executors.forNode(spec.node());
                 NodeExecutor remoteEdge = edge.isNode(node) ? null : executors.forNode(edge.name())) {
             new Run(p, user, job, ex, node.basePath(), spec, state.cluster().caddyDir(),
-                    remoteEdge == null ? ex : remoteEdge, edge.basePath()).execute();
+                    remoteEdge == null ? ex : remoteEdge, edge).execute();
         }
     }
 
@@ -590,11 +598,13 @@ public class ConversionService {
         final String caddyDir;
         final NodeExecutor edgeEx;
         final String edgeBase;
+        /** Ime edge noda: promjena L4 portova Caddyja ga zauzima ({@link NodeOps}). */
+        final String edgeName;
         /** Override s izvornim anonimnim volumenima, ako ga povratak piše; ide u izvorni {@code up -d}. */
         String extraComposeFile;
 
         Ops(Job job, NodeExecutor ex, String svc, String user, String base, String caddyDir, NodeExecutor edgeEx,
-                String edgeBase) {
+                EdgeNode edge) {
             this.job = job;
             this.ex = ex;
             this.svc = svc;
@@ -602,7 +612,8 @@ public class ConversionService {
             this.base = base;
             this.caddyDir = caddyDir;
             this.edgeEx = edgeEx;
-            this.edgeBase = edgeBase;
+            this.edgeBase = edge.basePath();
+            this.edgeName = edge.name();
         }
 
         /**
@@ -648,11 +659,11 @@ public class ConversionService {
             }
             if (applyCaddy && withoutRoute != null) {
                 try {
-                    DeployResult r = caddy.apply(edgeEx, edgeBase, caddyDir, withoutRoute.caddyfile(),
-                            withoutRoute.conf());
+                    DeployResult r = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, withoutRoute.caddyfile(),
+                            withoutRoute.conf(), true);
                     job.log(r.log());
                     if (r.ok()) {
-                        applyState.replaceDomainOwners(ChangeChecks.routeOwners(withoutRoute.routable()));
+                        applyState.caddyApplied(withoutRoute.owners());
                     } else {
                         errors.add("Caddy: " + r.error());
                     }
@@ -804,21 +815,24 @@ public class ConversionService {
             Map<String, byte[]> writes = new LinkedHashMap<>();
             writes.put(RepoPaths.appYml(svc), appYml);
             writes.put(RepoPaths.caddyfile(), r.caddyfile());
+            boolean fw = firewallPlan(writes, r.caddyfile());
             Set<String> deletes = new HashSet<>();
             for (String path : List.of(RepoPaths.composeYml(svc), RepoPaths.envAge(svc))) {
                 if (git.read(path).isPresent()) deletes.add(path);
             }
             CommitPush.run(git, git.head(), writes, deletes, svc + ": usklađivanje vraćeno", user);
+            if (fw) applyState.setEdgeFirewallPending(true);
         }
 
         void applyCaddy(JobStep s, Rendered r) {
-            DeployResult d = caddy.apply(edgeEx, edgeBase, caddyDir, r.caddyfile(), r.conf());
+            DeployResult d = caddy.apply(edgeEx, edgeName, edgeBase, caddyDir, r.caddyfile(), r.conf(), true);
             job.log(d.log());
             if (!d.ok()) {
                 s.fail(d.error());
                 throw new StepFailed();
             }
-            applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable()));
+            if (!d.error().isEmpty()) job.log(d.error());
+            applyState.caddyApplied(r.owners());
         }
 
         boolean attempt(JobStep s, Runnable body) {
@@ -902,8 +916,8 @@ public class ConversionService {
         private boolean envExisted = true;
 
         Run(ConversionPlan p, String user, Job job, NodeExecutor ex, String base, ServiceSpec original,
-                String caddyDir, NodeExecutor edgeEx, String edgeBase) {
-            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edgeBase);
+                String caddyDir, NodeExecutor edgeEx, EdgeNode edge) {
+            super(job, ex, p.service(), user, base, caddyDir, edgeEx, edge);
             this.p = p;
             this.original = original;
             this.originalCmd = ComposeCmd.forAdopted(original.adoption());
@@ -1244,7 +1258,10 @@ public class ConversionService {
                     writes.put(RepoPaths.composeYml(svc), managedCompose);
                     writes.put(RepoPaths.caddyfile(), r.caddyfile());
                     writes.putAll(backupSecrets.passwordWrites(svc));
-                    return CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
+                    boolean fw = firewallPlan(writes, r.caddyfile());
+                    String done = CommitPush.run(git, git.head(), writes, Set.of(), svc + ": usklađen", user);
+                    if (fw) applyState.setEdgeFirewallPending(true);
+                    return done;
                 });
                 s.ok(commit);
                 if (p.inPlace()) {
@@ -1265,7 +1282,12 @@ public class ConversionService {
     }
 
     /** Caddyfile s rutama i servisi koji su u njemu (za vlasnike domena). */
-    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable, Map<String, byte[]> conf) {}
+    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable,
+            List<net.slavus.spaas.routes.ExternalRoute> routes, Map<String, byte[]> conf) {
+        Map<String, String> owners() {
+            return ChangeChecks.routeOwners(routable, routes);
+        }
+    }
 
     /**
      * Caddyfile za stanje u kojem servis ima {@code spec}; {@code compose} je compose s kojim se servis provjerava
@@ -1275,20 +1297,40 @@ public class ConversionService {
         return render(state, spec, compose, null);
     }
 
+    /** Javni ključ kontrolera za skriptu edgea (vatrozid L4 portova). */
+    private java.util.function.Supplier<String> controlKey = () -> "ssh-ed25519 "
+            + "AAAAC3NzaC1lZDI1NTE5AAAAIEJzZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0ZXN0 "
+            + net.slavus.spaas.provision.ClusterKeys.CONTROL;
+
+    /**
+     * Vatrozid edgea u istom commitu: ručni dio Caddyfilea se mijenja (stara stranica preuzetog servisa nestaje), pa se
+     * skup L4 slušatelja može promijeniti ({@code l4Allow}). True kad vatrozid čeka primjenu (watcher, nakon Caddyja).
+     */
+    private boolean firewallPlan(Map<String, byte[]> writes, byte[] caddyfile) {
+        return net.slavus.spaas.caddy.EdgeFirewall.plan(git, ClusterState.load(git),
+                git.read(RepoPaths.caddyfile()).orElse(null), caddyfile,
+                () -> net.slavus.spaas.provision.ClusterKeys.authorizedKeys(git, controlKey.get()), writes).changed();
+    }
+
     /** Kao {@link #render(ClusterState, ServiceSpec, byte[])}, s ručnim dijelom iz gita promijenjenim kroz {@code manual}. */
     private Rendered render(ClusterState state, ServiceSpec spec, byte[] compose,
             java.util.function.UnaryOperator<String> manual) {
         Map<String, ServiceSpec> services = new TreeMap<>(state.services());
         services.put(spec.name(), spec);
-        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
-                name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
-                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>());
         byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
         if (manual != null) {
             existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
         }
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(), existing);
-        return new Rendered(caddyfile, routable, state.caddyConfFiles());
+        // ručni dio koji se ne može raščlaniti bi izostavio sve vanjske rute: Caddyfile se ne mijenja
+        ChangeChecks.requireManualParsable(existing);
+        List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
+                name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name),
+                new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(spec.name())), new HashMap<>(),
+                existing);
+        var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
+                new HashMap<>());
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
+        return new Rendered(caddyfile, routable, routes, state.caddyConfFiles());
     }
 
     /** Korak je već označen kao neuspio. */
@@ -1809,7 +1851,7 @@ public class ConversionService {
             Integer hostPort, ServiceSpec.Adoption.State state, List<String> originalPorts) {
         ServiceSpec.Adoption a = s.adoption();
         return new ServiceSpec(s.name(), s.node(), s.labels(), domain, expose, hostPort, s.backup(), s.admins(),
-                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts));
+                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts), s.l4());
     }
 
     /** {@code <roditelj basePath>/backups/adopt/<svc>/<UTC vrijeme>}. */

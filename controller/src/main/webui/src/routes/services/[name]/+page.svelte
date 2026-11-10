@@ -7,6 +7,7 @@
 		ConflictError,
 		describe,
 		type ActionResult,
+		type ContainerInfo,
 		type EnvEntry,
 		type SaveResponse,
 		type ServiceDetail,
@@ -16,11 +17,22 @@
 	import BackupTab from '#lib/backup/BackupTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
 	import ServiceLogs from '#lib/ServiceLogs.svelte';
+	import { role } from '#lib/topology.ts';
+	import BackupBanner from '#lib/services/BackupBanner.svelte';
+	import BackupNow from '#lib/services/BackupNow.svelte';
+	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
+	import DiskTree from '#lib/services/DiskTree.svelte';
+	import DriftBanner from '#lib/services/DriftBanner.svelte';
+	import NotAppliedBanner from '#lib/services/NotAppliedBanner.svelte';
+	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
+	import EnvEditor from '#lib/services/EnvEditor.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import ServiceControls from '#lib/ServiceControls.svelte';
+	import ServiceRelease from '#lib/services/ServiceRelease.svelte';
+	import ServiceSettings from '#lib/services/ServiceSettings.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -48,9 +60,11 @@
 		if (q) tab = q;
 	});
 
-	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envMessage: '' });
+	let drafts = $state<Drafts>({ compose: '', composeMessage: '', envRows: [], envFooter: null, envMessage: '' });
 
 	let busy = $state(false);
+	/** Compose kartica: commit i push bez primjene na nodeu */
+	let commitOnly = $state(false);
 	let result = $state<SaveResponse | null>(null);
 	let saveError = $state<unknown>(null);
 	/** nakon 409: učitavanje nove verzije zamjenjuje nacrt, pa se prvo traži potvrda */
@@ -68,7 +82,7 @@
 	let abortError = $state<string | null>(null);
 
 	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
-	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err' } as const;
+	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err', 'not-applied': 'drift' } as const;
 
 	$effect(() => {
 		load(name);
@@ -109,15 +123,22 @@
 	 */
 	async function save(kind: DraftKind) {
 		if (!detail) return;
-		const req: { compose: string; env: EnvEntry[] | null; message: string } =
+		// „Samo commitaj“ vrijedi samo za Compose karticu; .env se uvijek primjenjuje
+		const apply = !(kind === 'compose' && commitOnly);
+		const req: { compose: string; env: EnvEntry[] | null; envFooter?: string | null; message: string } =
 			kind === 'compose'
 				? { compose: drafts.compose, env: null, message: drafts.composeMessage }
-				: { compose: detail.compose, env: envForSave(drafts.envRows), message: drafts.envMessage };
+				: {
+						compose: detail.compose,
+						env: envForSave(drafts.envRows),
+						envFooter: drafts.envFooter,
+						message: drafts.envMessage
+					};
 		busy = true;
 		result = null;
 		saveError = null;
 		try {
-			result = await api.save(name, { spec: detail.spec, ...req, apply: true, expectedHead: detail.head });
+			result = await api.save(name, { spec: detail.spec, ...req, apply, expectedHead: detail.head });
 			const fresh = await api.service(name);
 			detail = fresh;
 			drafts = afterSave(drafts, fresh, kind);
@@ -159,8 +180,10 @@
 		await refreshStatus();
 	}
 
-	/** Plan backupa je spremljen (app.yml, možda i labele u composeu): nacrt composea prati git ako nije mijenjan. */
-	async function onBackupSaved(fresh: ServiceDetail) {
+	/**
+	 * Kartica Backup ili Postavke spremila je app.yml (i možda compose): nacrt composea prati git ako nije mijenjan.
+	 */
+	async function onTabSaved(fresh: ServiceDetail) {
 		const composeUntouched = detail !== null && drafts.compose === detail.compose;
 		detail = fresh;
 		if (composeUntouched) drafts = afterSave(drafts, fresh, 'compose');
@@ -172,12 +195,17 @@
 		}
 	}
 
-	function addEnvRow() {
-		drafts.envRows.push({ key: '', value: '', secret: false, existing: false });
+	/** Drift banner je riješen: ponovno se čita servis (nacrt composea se ne dira ako nije mijenjan). */
+	async function refreshDetail() {
+		await onTabSaved(await api.service(name));
 	}
 
-	function removeEnvRow(i: number) {
-		drafts.envRows.splice(i, 1);
+	/** Limiti iz composea ("0,5 CPU, 256 MB"); null znači da ih compose nema. */
+	function limitText(c: ContainerInfo): string {
+		const parts: string[] = [];
+		if (c.cpus != null) parts.push(t('servisPostavke.cpuOznaka', { n: String(Math.round(c.cpus * 100) / 100).replace('.', ',') }));
+		if (c.memoryMb != null) parts.push(t('servisPostavke.memorijaOznaka', { n: c.memoryMb }));
+		return parts.length ? parts.join(', ') : t('servis.bezLimita');
 	}
 
 	const tabs = $derived(
@@ -192,7 +220,8 @@
 					{ id: 'compose', label: t('servis.karticaCompose') },
 					{ id: 'env', label: t('servis.karticaEnv') },
 					{ id: 'backup', label: t('backup.kartica') },
-					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
+					{ id: 'postavke', label: t('servisPostavke.kartica') }
 				]
 	);
 </script>
@@ -216,20 +245,39 @@
 	</div>
 	{#if detail}
 		<div class="meta">
-			{#if detail.spec.domain}<b>{detail.spec.domain}</b>, {/if}
-			{t('servis.meta', { node: detail.spec.node, n: summary?.containers.length ?? 0 })}
+			{#if detail.spec.domain}<b>{detail.spec.domain}</b>,{:else}<span class="mu">{t('servis.metaInterni')}</span>,{/if}
+			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
+			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
 	{/if}
 </div>
 
 <!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; kontroler ih i odbija -->
 {#if detail && adoption?.state !== 'converting'}
-	<div class="controls"><ServiceControls service={name} /></div>
+	<div class="controls">
+		<ServiceControls service={name} />
+		<!-- backup postoji samo za usklađene servise -->
+		{#if !adoption}<BackupNow service={name} />{/if}
+	</div>
 {/if}
 
 {#if loadError}
 	<div class="note bad" role="alert">{loadError}</div>
 {:else if detail}
+	{#if detail.unappliedCommit}
+		<!-- „Samo commitaj“: razlika je očekivana; prihvaćanje stanja noda ne smije tiho poništiti commit -->
+		<NotAppliedBanner
+			service={name}
+			commit={detail.unappliedCommit}
+			diff={detail.drift?.diff ?? null}
+			onresolved={refreshDetail}
+		/>
+	{:else if detail.drift}
+		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
+	{/if}
+	{#if detail.lastBackup?.status === 'failed' && !adoption}
+		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
+	{/if}
 	<Tabs {tabs} bind:active={tab}>
 		{#if adoption}
 			{#if tab === 'pregled'}
@@ -254,9 +302,11 @@
 						<p class="mu desc">{t('preuzet.opis')}</p>
 						<!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; i kontroler ih odbija -->
 						{#if adoption.state === 'unmanaged'}
+							<p class="mu desc">{t('servisPostavke.neuskladen')}</p>
 							<div class="btns">
 								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
 							</div>
+							{#if !wizard}<ServiceRelease service={name} project={adoption.project} />{/if}
 						{/if}
 						{#if adoption.state === 'converting'}
 							{#if convertJob}
@@ -316,6 +366,7 @@
 							<tr>
 								<th>{t('servis.kontejneri')}</th>
 								<th>{t('servis.slika')}</th>
+								<th>{t('servis.limiti')}</th>
 								<th>{t('servis.backup')}</th>
 							</tr>
 						</thead>
@@ -324,9 +375,11 @@
 								<tr>
 									<td>
 										<b>{c.name}</b>
+										<Chip variant="ghost">{t(`servis.uloga.${role(c, detail.spec.expose?.container)}`)}</Chip>
 										{#if detail.spec.expose?.container === c.name}<Chip variant="dark">{t('servis.izlozen')}</Chip>{/if}
 									</td>
 									<td>{c.image}</td>
+									<td>{limitText(c)}</td>
 									<td><Chip variant="ghost">{c.backup}</Chip></td>
 								</tr>
 							{/each}
@@ -334,90 +387,55 @@
 					</table>
 				</div>
 			</div>
-		{:else if tab === 'compose'}
-			<div class="gm">
-				<Code
-					title="services/{name}/compose.yml"
-					meta={dirty ? t('servis.izmijenjeno') : t('servis.bezIzmjena')}
-				>
-					<textarea class="ed" spellcheck="false" aria-label="compose.yml" bind:value={drafts.compose}></textarea>
-				</Code>
-				<div class="side">
-					<div class="note info">{t('servis.composeOpis')}</div>
-					<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
-					<input id="cmsg" type="text" bind:value={drafts.composeMessage} />
-					<div class="btns">
-						<Btn variant="primary" disabled={busy || !drafts.composeMessage.trim()} onclick={() => save('compose')}
-							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
-						>
-					</div>
-					{@render feedback()}
+			<div class="g2 below">
+				<div>
+					{#if detail.caddySnippet}<CaddySnippet snippet={detail.caddySnippet} />{/if}
+				</div>
+				<div>
+					{#if detail.diskTree?.length}<DiskTree paths={detail.diskTree} />{/if}
 				</div>
 			</div>
+		{:else if tab === 'compose'}
+			<ComposeEditor
+				service={name}
+				bind:compose={drafts.compose}
+				bind:message={drafts.composeMessage}
+				bind:commitOnly
+				{dirty}
+				{busy}
+				appYml={detail.appYml}
+				onsave={() => save('compose')}
+				{feedback}
+			/>
 		{:else if tab === 'backup'}
 			{#key name}
-				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onBackupSaved} />
+				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
 			{/key}
 		{:else if tab === 'logovi'}
 			<ServiceLogs service={name} />
+		{:else if tab === 'postavke'}
+			{#key name}
+				<ServiceSettings
+					service={name}
+					{detail}
+					containers={summary?.containers ?? []}
+					baseDomain={session.status?.baseDomain ?? ''}
+					onsaved={onTabSaved}
+				/>
+			{/key}
 		{:else}
-			<div class="gm">
-				<div>
-					<p class="mu desc">{t('servis.envOpis')}</p>
-					{#if drafts.envRows.length === 0}
-						<p class="empty">{t('servis.envPrazno')}</p>
-					{:else}
-						<table class="tight env">
-							<thead>
-								<tr>
-									<th>{t('servis.envKljuc')}</th>
-									<th>{t('servis.envVrijednost')}</th>
-									<th></th>
-								</tr>
-							</thead>
-							<tbody>
-								{#each drafts.envRows as row, i (i)}
-									<tr>
-										<td>
-											{#if row.existing}
-												<code>{row.key}</code>
-											{:else}
-												<input type="text" aria-label={t('servis.envKljuc')} bind:value={row.key} />
-											{/if}
-											{#if row.secret}<Chip variant="ghost">{t('servis.envTajna')}</Chip>{/if}
-										</td>
-										<td>
-											{#if row.secret && row.existing}
-												<input
-													type="password"
-													autocomplete="new-password"
-													placeholder={t('servis.tajnaSkrivena')}
-													aria-label={row.key}
-													bind:value={row.value}
-												/>
-											{:else}
-												<input type="text" aria-label={row.key || t('servis.envVrijednost')} bind:value={row.value} />
-											{/if}
-										</td>
-										<td><button type="button" class="u rm" onclick={() => removeEnvRow(i)}>{t('servis.envUkloni')}</button></td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					{/if}
-					<div class="btns add"><Btn onclick={addEnvRow}>{t('servis.envDodaj')}</Btn></div>
-				</div>
-				<div class="side">
-					<label class="lbl" for="emsg">{t('servis.porukaCommita')}</label>
-					<input id="emsg" type="text" bind:value={drafts.envMessage} />
-					<div class="btns">
-						<Btn variant="primary" disabled={busy || !drafts.envMessage.trim()} onclick={() => save('env')}
-							>{busy ? t('servis.spremam') : t('servis.spremi')}</Btn
-						>
-					</div>
-					{@render feedback()}
-				</div>
-			</div>
+			<EnvEditor
+				service={name}
+				node={detail.spec.node}
+				head={detail.head}
+				loaded={detail.env}
+				bind:rows={drafts.envRows}
+				bind:footer={drafts.envFooter}
+				bind:message={drafts.envMessage}
+				{busy}
+				onsave={() => save('env')}
+				{feedback}
+			/>
 		{/if}
 	</Tabs>
 {/if}
@@ -444,6 +462,14 @@
 <style>
 	.controls {
 		margin: -6px 0 18px;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.below {
+		margin-top: 24px;
 	}
 
 	h1 :global(.led) {
@@ -491,44 +517,8 @@
 		align-content: start;
 	}
 
-	.lbl {
-		font-weight: 700;
-		margin-bottom: -6px;
-	}
-
-	textarea.ed {
-		display: block;
-		width: 100%;
-		border: 0;
-		min-height: 520px;
-	}
-
 	.desc {
 		font-size: 12.5px;
 		margin-bottom: 10px;
-	}
-
-	.env td {
-		vertical-align: middle;
-	}
-
-	.env td:first-child {
-		white-space: nowrap;
-		width: 34%;
-	}
-
-	.env td :global(.chip) {
-		margin-left: 6px;
-	}
-
-	.rm {
-		background: none;
-		border: 0;
-		font-size: 12px;
-		color: var(--mu);
-	}
-
-	.add {
-		margin-top: 14px;
 	}
 </style>

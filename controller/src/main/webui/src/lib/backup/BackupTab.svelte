@@ -410,6 +410,8 @@
 				<tr>
 					<th class="w-led"></th>
 					<th>{t('backup.vrijeme')}</th>
+					<th>{t('backup.povod')}</th>
+					<th>{t('backup.nacin')}</th>
 					<th>{t('backup.velicina')}</th>
 					<th>{t('backup.trajanje')}</th>
 					<th>{t('backup.commit')}</th>
@@ -424,6 +426,11 @@
 					<tr>
 						<td><Led state={ok ? 'ok' : 'err'} title={s.status} /></td>
 						<td><time datetime={s.ts}>{when(s.ts)}</time></td>
+						<td class="mu">
+							{#if !ok}<span class="bad-t">{t('backup.neuspjeliPokusaj')}</span>{#if s.reason}, {/if}{/if}
+							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}—{/if}
+						</td>
+						<td class="mu">{s.mode ?? '—'}</td>
 						<td>{ok ? bytes(s.sizeBytes) : '—'}</td>
 						<td class="mu">{duration(s.durationSec)}</td>
 						<td class="mu"><code>{short(s.commit) || '—'}</code></td>

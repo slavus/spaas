@@ -3,6 +3,7 @@ package net.slavus.spaas.jobs;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,6 +43,16 @@ public class JobService {
     public Optional<Job> get(String id) {
         synchronized (jobs) {
             return Optional.ofNullable(jobs.get(id));
+        }
+    }
+
+    /** Poslovi koji još traju, od najstarijeg. */
+    public List<Job.Snapshot> running() {
+        synchronized (jobs) {
+            return jobs.values().stream()
+                    .filter(j -> Job.RUNNING.equals(j.status()))
+                    .map(Job::snapshot)
+                    .toList();
         }
     }
 

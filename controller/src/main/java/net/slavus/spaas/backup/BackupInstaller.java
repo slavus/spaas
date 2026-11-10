@@ -219,6 +219,31 @@ public class BackupInstaller {
         nodes.forEach(this::installNode);
     }
 
+    /**
+     * Nakon brisanja servisa: s noda miče redak crontaba (prvo, da raspored ne pokrene skriptu koje nema), skriptu
+     * {@code /etc/spaas/backup/<svc>.sh}, {@code /etc/spaas/backup/<svc>/} ({@code env.age}) i lozinku
+     * {@code /etc/spaas/restic/<svc>.pass}. Snimke u {@code /backups/<svc>/} i lozinka u gitu ostaju (završna snimka
+     * mora ostati čitljiva). Ne drži RepoLock.
+     *
+     * @throws IllegalStateException ako uklanjanje na nodeu ne uspije
+     */
+    public void uninstallService(String nodeName, String svc) {
+        ServiceName.validate(svc);
+        ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
+        lock.lock();
+        try (NodeExecutor ex = executors.forNode(nodeName)) {
+            Map<String, String> lines = readCrontab(ex);
+            if (lines.remove(svc) != null) {
+                writeCrontab(ex, nodeName, lines);
+            }
+            must(ex, "rm -rf -- " + quote(ETC_BACKUP + "/" + svc + ".sh") + " " + quote(ETC_BACKUP + "/" + svc) + " "
+                    + quote(ETC_RESTIC + "/" + svc + ".pass"));
+        } finally {
+            lock.unlock();
+        }
+        errors.remove(svc);
+    }
+
     // ---- ulazi iz gita (pod RepoLockom) ----
 
     /** Lozinke za usklađene servise noda koji je još nemaju (iz vremena prije backupa); svaka je zaseban commit. */

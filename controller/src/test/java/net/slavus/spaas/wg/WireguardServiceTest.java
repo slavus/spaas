@@ -410,6 +410,277 @@ class WireguardServiceTest {
         assertThrows(IllegalStateException.class, () -> wg.handshakeAge("n2"));
     }
 
+    static final String EXT_PUB = "X".repeat(43) + "=";
+
+    private void commitExternal(String name, String yml) {
+        RepoLock.run(() -> CommitPush.run(store, store.head(),
+                Map.of(RepoPaths.wgExternal(name), yml.getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "test: vanjski peer " + name, "test"));
+    }
+
+    @Test
+    void externalPeerAddedWithoutRestartingInterface() {
+        setupEdgeAndN2();
+        int before = ex("edge").commands().size();
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                keepalive: 25
+                """.formatted(EXT_PUB));
+        wg.syncEdge();
+
+        String edgeConf = nodes.get("edge").conf();
+        assertTrue(edgeConf.contains("# vanjski: nas\n[Peer]\nPublicKey = " + EXT_PUB
+                + "\nAllowedIPs = 10.10.0.50/32, 192.168.5.0/24\nPersistentKeepalive = 25\n"), edgeConf);
+        // peer noda ostaje
+        assertTrue(edgeConf.contains("AllowedIPs = 10.10.0.2/32"), edgeConf);
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        assertTrue(after.contains(SYNC), after.toString());
+        assertFalse(after.contains(ENABLE), after.toString());
+        for (String c : after) {
+            assertFalse(c.contains("wg-quick down") || c.contains("wg-quick up") || c.contains("restart")
+                    || c.contains("stop") || c.contains("ip link set") || c.contains("ip link del"), c);
+        }
+        // syncconf ne dodaje rute: nova podmreža iza peera dobiva rutu na wg0 (add, oznaka proto spaasa)
+        assertTrue(after.contains("ip -4 route add 192.168.5.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        assertFalse(after.stream().anyMatch(c -> c.startsWith("ip -4 route replace")), after.toString());
+        // boot = runtime: wg-quick ne dira tablicu ruta, rute dolaze iz PostUp
+        assertTrue(edgeConf.contains("Table = off\n"), edgeConf);
+        // boot: add (ne replace), da ni pri podizanju ne preuzme tuđu rutu
+        assertTrue(edgeConf.contains("PostUp = ip -4 route add 192.168.5.0/24 dev %i proto "
+                + WireguardService.ROUTE_PROTO + " || true\n"), edgeConf);
+        assertFalse(edgeConf.contains("PostUp = ip -4 route replace"), edgeConf);
+        // ostali nodeovi se ne diraju
+        assertFalse(ex("n2").commands().stream().anyMatch(c -> c.contains("192.168.5.0")));
+        assertTrue(wg.edgeProblems().all().isEmpty(), wg.edgeProblems().all().toString());
+    }
+
+    private static final String MAIN = "ip -4 route show table main";
+    private static final String LOCAL = "ip -4 route show table local";
+
+    @Test
+    void removedExternalSubnetLosesOnlyItsOwnRoute() {
+        setupEdgeAndN2();
+        ex("edge").when(c -> c.equals(MAIN), () -> new ExecResult(0,
+                "default via 203.0.113.254 dev eth0\n"
+                        + "192.168.5.0/24 dev wg0 proto 177 scope link\n"
+                        + "192.168.9.0/24 dev wg0 proto 177 scope link\n"
+                        + "192.168.10.0/24 dev wg0 scope link\n", ""));
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                """.formatted(EXT_PUB));
+        int before = ex("edge").commands().size();
+        wg.syncEdge();
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        // vlastita ruta: replace; vlastita koje više nema: del; tuđa (bez proto 177) se ne dira
+        assertTrue(after.contains("ip -4 route replace 192.168.5.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        assertTrue(after.contains("ip -4 route del 192.168.9.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        assertFalse(after.stream().anyMatch(c -> c.contains("192.168.10.0")), after.toString());
+        assertFalse(after.stream().anyMatch(c -> c.startsWith("ip -4 route del 192.168.5.0/24")), after.toString());
+    }
+
+    @Test
+    void wg0RouteWithSameDestinationIsAdoptedAfterReboot() {
+        // edge podignut sa starom konfiguracijom: wg-quick je dodao rutu (proto boot) za AllowedIPs
+        setupEdgeAndN2();
+        ex("edge").when(c -> c.equals(MAIN), () -> new ExecResult(0,
+                "192.168.5.0/24 dev wg0 proto boot scope link\n", ""));
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                """.formatted(EXT_PUB));
+        int before = ex("edge").commands().size();
+        wg.syncEdge();
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        assertTrue(after.contains("ip -4 route replace 192.168.5.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        assertTrue(wg.edgeProblems().all().isEmpty(), wg.edgeProblems().all().toString());
+    }
+
+    @Test
+    void subnetsContainingResolversEndpointsOrNodeHostnamesAreSkipped() {
+        setupEdgeAndN2();
+        WireguardService.rememberEdgeResolvers(List.of("192.168.50.53"));
+        wg.resolver = host -> host.equals("n9.example.org") ? List.of("192.168.90.7") : List.of();
+        RepoLock.run(() -> CommitPush.run(store, store.head(), Map.of(RepoPaths.nodeYml("n9"),
+                "name: n9\naddress: n9.example.org\nhostKey: SHA256:q\n".getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "test: n9", "test"));
+        try {
+            commitExternal("dns", """
+                    name: dns
+                    publicKey: %s
+                    ip: 10.10.0.50
+                    allowedIps: [10.10.0.50/32, 192.168.50.0/24]
+                    """.formatted(EXT_PUB));
+            commitExternal("cvor", """
+                    name: cvor
+                    publicKey: %s
+                    ip: 10.10.0.51
+                    allowedIps: [10.10.0.51/32, 192.168.90.0/24]
+                    """.formatted("Y".repeat(43) + "="));
+            // vlastiti endpoint u vlastitoj podmreži: tunel bi išao sam u sebe
+            commitExternal("petlja", """
+                    name: petlja
+                    publicKey: %s
+                    ip: 10.10.0.52
+                    allowedIps: [10.10.0.52/32, 192.168.70.0/24]
+                    endpoint: 192.168.70.9:51820
+                    """.formatted("Z".repeat(43) + "="));
+            // tuđi endpoint (peer petlja) u podmreži
+            commitExternal("tudji", """
+                    name: tudji
+                    publicKey: %s
+                    ip: 10.10.0.53
+                    allowedIps: [10.10.0.53/32, 192.168.70.0/25]
+                    """.formatted("W".repeat(43) + "="));
+            wg.syncEdge();
+            String edgeConf = nodes.get("edge").conf();
+            for (String p : List.of("dns", "cvor", "petlja", "tudji")) {
+                assertFalse(edgeConf.contains("# vanjski: " + p), p + "\n" + edgeConf);
+                assertTrue(wg.edgeProblems().all().containsKey("wg-peer:" + p), wg.edgeProblems().all().toString());
+            }
+        } finally {
+            WireguardService.rememberEdgeResolvers(List.of());
+        }
+    }
+
+    @Test
+    void wantedSubnetOverlappingForeignRouteOrDockerIsSkippedWithAttention() {
+        setupEdgeAndN2();
+        ex("edge").when(c -> c.equals(MAIN), () -> new ExecResult(0,
+                "192.168.5.0/24 dev eth1 proto kernel scope link src 192.168.5.2\n", ""));
+        ex("edge").when(c -> c.equals(LOCAL), () -> new ExecResult(0,
+                "local 192.168.6.1 dev eth2 proto kernel scope host src 192.168.6.1\n", ""));
+        ex("edge").when(c -> c.contains("docker network inspect"),
+                () -> new ExecResult(0, "172.18.0.0/16 fd00::/64 \n192.168.7.0/24 \n", ""));
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24, 192.168.6.0/24, 192.168.7.0/25, 192.168.8.0/24]
+                """.formatted(EXT_PUB));
+        int before = ex("edge").commands().size();
+        wg.syncEdge();
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        for (String skipped : List.of("192.168.5.0/24", "192.168.6.0/24", "192.168.7.0/25")) {
+            assertFalse(after.stream().anyMatch(c -> c.startsWith("ip -4 route") && c.contains(skipped)),
+                    after.toString());
+            assertTrue(wg.edgeProblems().all().containsKey("wg-route:" + skipped),
+                    wg.edgeProblems().all().toString());
+        }
+        assertTrue(after.contains("ip -4 route add 192.168.8.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        // boot ne smije postaviti rutu koju runtime preskače
+        String edgeConf = nodes.get("edge").conf();
+        assertFalse(edgeConf.contains("PostUp = ip -4 route add 192.168.5.0/24"), edgeConf);
+        assertTrue(edgeConf.contains("PostUp = ip -4 route add 192.168.8.0/24"), edgeConf);
+    }
+
+    @Test
+    void addFileExistsIsSkippedNotFatal() {
+        setupEdgeAndN2();
+        ex("edge").when(c -> c.startsWith("ip -4 route add 192.168.5.0/24"),
+                () -> new ExecResult(2, "", "RTNETLINK answers: File exists\n"));
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                """.formatted(EXT_PUB));
+        wg.syncEdge();
+        assertTrue(wg.edgeProblems().all().containsKey("wg-route:192.168.5.0/24"),
+                wg.edgeProblems().all().toString());
+        // preskočena ruta nema ni PostUp: konfiguracija se ponovno zapisuje sa stvarno primijenjenim rutama
+        String edgeConf = nodes.get("edge").conf();
+        assertFalse(edgeConf.contains("192.168.5.0/24 dev %i"), edgeConf);
+        assertTrue(edgeConf.contains("AllowedIPs = 10.10.0.50/32, 192.168.5.0/24"), edgeConf);
+    }
+
+    @Test
+    void publicOrUnsafeSubnetPushedViaGitIsSkipped() {
+        setupEdgeAndN2();
+        commitExternal("javni", """
+                name: javni
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 8.8.8.0/24]
+                """.formatted(EXT_PUB));
+        commitExternal("siroki", """
+                name: siroki
+                publicKey: %s
+                ip: 10.10.0.51
+                allowedIps: [10.10.0.51/32, 10.0.0.0/8]
+                """.formatted("Y".repeat(43) + "="));
+        commitExternal("loop", """
+                name: loop
+                publicKey: %s
+                ip: 10.10.0.52
+                allowedIps: [10.10.0.52/32, 127.0.0.0/24]
+                allowPublic: true
+                """.formatted("Z".repeat(43) + "="));
+        commitExternal("ok-javni", """
+                name: ok-javni
+                publicKey: %s
+                ip: 10.10.0.53
+                allowedIps: [10.10.0.53/32, 198.51.100.0/24]
+                allowPublic: true
+                """.formatted("W".repeat(43) + "="));
+        wg.syncEdge();
+        String edgeConf = nodes.get("edge").conf();
+        assertFalse(edgeConf.contains("# vanjski: javni"), edgeConf);
+        assertFalse(edgeConf.contains("# vanjski: siroki"), edgeConf);
+        assertFalse(edgeConf.contains("# vanjski: loop"), edgeConf);
+        assertTrue(edgeConf.contains("# vanjski: ok-javni"), edgeConf);
+        assertTrue(wg.edgeProblems().all().containsKey("wg-peer:javni"), wg.edgeProblems().all().toString());
+    }
+
+    @Test
+    void subnetContainingNodeAddressIsSkipped() {
+        // n2 ima adresu 203.0.113.2: javna podmreža koja je sadrži bi otela promet prema nodeu
+        setupEdgeAndN2();
+        commitExternal("otmica", """
+                name: otmica
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 203.0.113.0/24]
+                allowPublic: true
+                """.formatted(EXT_PUB));
+        wg.syncEdge();
+        assertFalse(nodes.get("edge").conf().contains("# vanjski: otmica"));
+    }
+
+    @Test
+    void invalidExternalPeerIsSkippedNotFatal() {
+        setupEdgeAndN2();
+        // adresa noda n2 i ključ edgea: takav peer bi pokvario wg0.conf
+        commitExternal("los", """
+                name: los
+                publicKey: %s
+                ip: 10.10.0.2
+                allowedIps: [10.10.0.2/32]
+                """.formatted(EXT_PUB));
+        commitExternal("dupli", """
+                name: dupli
+                publicKey: %s
+                ip: 10.10.0.60
+                allowedIps: [10.10.0.60/32]
+                """.formatted(EDGE_PUB));
+        wg.syncEdge();
+        String edgeConf = nodes.get("edge").conf();
+        assertFalse(edgeConf.contains("vanjski"), edgeConf);
+        assertTrue(edgeConf.contains("AllowedIPs = 10.10.0.2/32"), edgeConf);
+    }
+
     @Test
     void missingEdgeNodeIsExplicitError() {
         RepoLock.run(() -> CommitPush.run(store, store.head(), Map.of(RepoPaths.clusterYml(), """
