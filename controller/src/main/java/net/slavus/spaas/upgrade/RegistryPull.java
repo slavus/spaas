@@ -24,9 +24,12 @@ import net.slavus.spaas.upgrade.RegistryCredentials.Creds;
 public final class RegistryPull {
 
     static final Duration TIMEOUT = Duration.ofMinutes(30);
+    /** Zaostali direktoriji vjerodajnica (pad kontrolera ili SSH-a usred pulla) stariji od ovoga se brišu. */
+    static final int STALE_MINUTES = 60;
     /** Ključ Docker Huba u {@code auths} (kako ga piše {@code docker login}). */
     static final String DOCKER_HUB_AUTH = "https://index.docker.io/v1/";
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(RegistryPull.class);
 
     private RegistryPull() {}
 
@@ -41,7 +44,7 @@ public final class RegistryPull {
 
     static void pull(NodeExecutor ex, String cmd, String container, ImageRef ref, Optional<Creds> creds,
             JobStep step, Supplier<String> names) {
-        String pull = cmd + " pull " + quote(container);
+        String pull = bounded(TIMEOUT, cmd + " pull " + quote(container));
         String error;
         if (creds.isEmpty()) {
             error = run(ex, pull, null);
@@ -50,6 +53,7 @@ public final class RegistryPull {
             String where = "nodeu (pull " + container + ")";
             String secret = auth(creds.get());
             try {
+                sweepStale(ex);
                 String dir = NodeTempDir.create(ex, name, where);
                 ex.write(dir + "/config.json", config(ref, secret), "600");
                 error = run(ex, "DOCKER_CONFIG=" + quote(dir) + " " + pull, secret);
@@ -68,9 +72,28 @@ public final class RegistryPull {
         step.ok(ref.name() + (ref.tag() == null ? "" : ":" + ref.tag()));
     }
 
+    /**
+     * Naredba koju node sam prekida nakon {@code limit} ({@code timeout -k 30}), da istek čekanja na kontroleru ne
+     * ostavi naredbu da radi dalje dok posao već vraća staro stanje.
+     */
+    public static String bounded(Duration limit, String command) {
+        return "timeout -k 30 " + limit.toSeconds() + " " + command;
+    }
+
+    /** Briše zaostale {@code spaas-registry.*} direktorije (samo strogi uzorak imena, bez simboličkih veza). */
+    static void sweepStale(NodeExecutor ex) {
+        try {
+            ExecResult r = ex.exec("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-registry.*' -mmin +"
+                    + STALE_MINUTES + " -exec rm -rf -- {} +", Duration.ofSeconds(60));
+            if (!r.ok()) LOG.debugf("Čišćenje zaostalih vjerodajnica registryja: %s", r.stderr().strip());
+        } catch (RuntimeException e) {
+            LOG.debugf("Čišćenje zaostalih vjerodajnica registryja nije uspjelo: %s", e.getMessage());
+        }
+    }
+
     /** Null kad je naredba uspjela, inače zadnji redak izlaza. */
     private static String run(NodeExecutor ex, String command, String secret) {
-        ExecResult r = ex.exec(command, TIMEOUT);
+        ExecResult r = ex.exec(command, TIMEOUT.plusMinutes(1));
         if (r.ok()) return null;
         String out = (r.stderr().isBlank() ? r.stdout() : r.stderr()).strip();
         String[] lines = out.isEmpty() ? new String[] {"izlaz " + r.exitCode()} : out.split("\n");

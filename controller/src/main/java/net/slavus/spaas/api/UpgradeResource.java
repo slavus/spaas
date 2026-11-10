@@ -38,6 +38,9 @@ public class UpgradeResource {
     @Inject
     UpgradeService upgrades;
 
+    @Inject
+    net.slavus.spaas.upgrade.UpgradeRuns runs;
+
     /** Tijelo nadogradnje kontejnera; {@code backupBefore} je zadano true. */
     public record UpgradeRequest(String container, String tag, Boolean backupBefore, String expectedHead) {}
 
@@ -84,6 +87,15 @@ public class UpgradeResource {
         UpgradeRequest r = req == null ? new UpgradeRequest(null, null, null, null) : req;
         return Map.of("jobId", upgrades.start(name, r.container(), r.tag(),
                 r.backupBefore() == null || r.backupBefore(), r.expectedHead(), user(ctx)));
+    }
+
+    /** Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). */
+    @DELETE
+    @Path("/services/{name}/upgrade/attention")
+    public Response dismiss(@PathParam("name") String name) {
+        net.slavus.spaas.repo.ServiceName.validate(name);
+        runs.dismiss(name);
+        return Response.noContent().build();
     }
 
     @GET

@@ -486,9 +486,8 @@ public class ServiceCreation {
     }
 
     private Step https(ClusterState state, String domain) {
-        return HttpsProbe.check(executors, state, domain, httpsAttempts, httpsDelay)
-                .map(problem -> new Step("HTTPS", false, problem))
-                .orElseGet(() -> new Step("HTTPS", true, "https://" + domain + " odgovara"));
+        HttpsProbe.Result r = HttpsProbe.check(executors, state, domain, httpsAttempts, httpsDelay);
+        return new Step("HTTPS", r instanceof HttpsProbe.Ok, r.message());
     }
 
     /** Tajne su u skripti samo kao {@code "$KLJUČ"}; izlaz naredbe prolazi kroz redakciju svih tajni servisa. */

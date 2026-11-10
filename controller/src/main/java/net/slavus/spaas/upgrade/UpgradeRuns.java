@@ -14,19 +14,26 @@ import javax.sql.DataSource;
 import org.jboss.logging.Logger;
 
 /**
- * Tablica {@code upgrade_run}: posao nadogradnje upisuje red na početku ({@code running}) i zatvara ga na kraju
- * ({@code done}). Red koji je {@code running} pri pokretanju kontrolera znači da je kontroler pao usred posla: postaje
- * {@code interrupted}, a servis dobiva pažnju {@value #ATTENTION_KIND} dok ga sljedeća nadogradnja ne zamijeni novim
- * redom.
+ * Tablica {@code upgrade_run}: posao nadogradnje upisuje red na početku ({@code running}) i zatvara ga ishodom
+ * ({@code ok}, {@code rolled-back}, {@code aborted}: ništa nije promijenjeno, {@code failed}: povratak nije uspio i
+ * servis možda ne radi). Red koji je {@code running} pri pokretanju kontrolera znači da je kontroler pao usred posla:
+ * postaje {@code interrupted}. Za {@code failed} i {@code interrupted} servis ima pažnju dok je korisnik ne odbaci
+ * ({@link #dismiss}) ili je sljedeća nadogradnja ne zamijeni novim redom.
  */
 @ApplicationScoped
 public class UpgradeRuns {
 
     public static final String RUNNING = "running";
-    public static final String DONE = "done";
+    public static final String OK = "ok";
+    public static final String ROLLED_BACK = "rolled-back";
+    public static final String ABORTED = "aborted";
+    public static final String FAILED = "failed";
     public static final String INTERRUPTED = "interrupted";
+    public static final String DISMISSED = "dismissed";
     public static final String ATTENTION_KIND = "upgrade-interrupted";
+    public static final String FAILED_KIND = "upgrade-failed";
     static final String ATTENTION = "Nadogradnja prekinuta usred posla; provjeri drift i stanje kontejnera";
+    static final String FAILED_ATTENTION = "Nadogradnja nije uspjela i povratak nije uspio; servis možda ne radi";
     private static final Logger LOG = Logger.getLogger(UpgradeRuns.class);
 
     private final DataSource ds;
@@ -52,9 +59,19 @@ public class UpgradeRuns {
                 job, service, Instant.now().toString(), RUNNING, detail);
     }
 
-    /** Kraj posla (uspjeh, povratak ili greška). */
-    public void done(String job) {
-        update("UPDATE upgrade_run SET state = ?, finished_at = ? WHERE job = ?", DONE, Instant.now().toString(), job);
+    /** Kraj posla s ishodom ({@link #OK}, {@link #ROLLED_BACK}, {@link #ABORTED}, {@link #FAILED}). */
+    public void done(String job, String outcome) {
+        if (!List.of(OK, ROLLED_BACK, ABORTED, FAILED).contains(outcome)) {
+            throw new IllegalArgumentException("Nepoznat ishod nadogradnje: " + outcome);
+        }
+        update("UPDATE upgrade_run SET state = ?, finished_at = ? WHERE job = ?", outcome, Instant.now().toString(),
+                job);
+    }
+
+    /** Korisnik je pregledao servis: pažnja zadnje nadogradnje ({@code failed}/{@code interrupted}) nestaje. */
+    public void dismiss(String service) {
+        update("UPDATE upgrade_run SET state = ? WHERE service = ? AND state IN (?, ?)", DISMISSED, service, FAILED,
+                INTERRUPTED);
     }
 
     /** Pri pokretanju kontrolera: svi {@code running} redovi postaju {@code interrupted}; vraća njihov broj. */
@@ -62,19 +79,26 @@ public class UpgradeRuns {
         return update("UPDATE upgrade_run SET state = ? WHERE state = ?", INTERRUPTED, RUNNING);
     }
 
-    /** Pažnja servisa: zadnja nadogradnja je prekinuta padom kontrolera. */
+    /**
+     * Pažnja servisa: zadnja nadogradnja je prekinuta padom kontrolera ili nije uspjela ni vratiti stanje. Greška baze
+     * se samo bilježi (popis servisa ne smije pasti zbog nje).
+     */
     public List<String> attention(String service) {
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT state, detail FROM upgrade_run WHERE service = ?"
                         + " ORDER BY started_at DESC, rowid DESC LIMIT 1")) {
             ps.setString(1, service);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next() || !INTERRUPTED.equals(rs.getString(1))) return List.of();
+                if (!rs.next()) return List.of();
+                String state = rs.getString(1);
+                String text = INTERRUPTED.equals(state) ? ATTENTION : FAILED.equals(state) ? FAILED_ATTENTION : null;
+                if (text == null) return List.of();
                 String detail = rs.getString(2);
-                return List.of(ATTENTION + (detail == null || detail.isBlank() ? "" : " (" + detail + ")"));
+                return List.of(text + (detail == null || detail.isBlank() ? "" : " (" + detail + ")"));
             }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Čitanje upgrade_run nije uspjelo", e);
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnf("Čitanje upgrade_run za %s nije uspjelo: %s", service, e.getMessage());
+            return List.of();
         }
     }
 

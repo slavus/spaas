@@ -63,8 +63,11 @@ class RegistryPullTest {
                     cfg.path("auths").path("ghcr.io").path("auth").asText());
 
             List<String> cmds = ex.commands();
-            int pull = indexOf(cmds, "DOCKER_CONFIG=" + DIR + " " + CMD + " pull app");
+            int pull = indexOf(cmds, "DOCKER_CONFIG=" + DIR + " timeout -k 30 1800 " + CMD + " pull app");
             int rm = indexOf(cmds, "rm -rf -- /dev/shm/" + NAME + " /tmp/" + NAME);
+            // zaostali direktoriji vjerodajnica (pad usred pulla) brišu se prije novog
+            assertTrue(cmds.getFirst().startsWith("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-registry.*'"
+                    + " -mmin +60"), cmds.toString());
             assertTrue(pull >= 0 && rm > pull, cmds.toString());
             String b64 = cfg.path("auths").path("ghcr.io").path("auth").asText();
             for (String c : cmds) {
@@ -85,7 +88,7 @@ class RegistryPullTest {
         RecordingExecutor pub = node(false);
         Job job = run(pub, ImageRef.parse("postgres:16"), Optional.empty());
         assertEquals(Job.OK, job.status());
-        assertEquals(List.of(CMD + " pull app"), pub.commands());
+        assertEquals(List.of("timeout -k 30 1800 " + CMD + " pull app"), pub.commands());
         assertTrue(pub.writes().isEmpty());
     }
 

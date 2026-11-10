@@ -6,17 +6,21 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.backup.BackupScript;
 import net.slavus.spaas.backup.BackupStatusService;
 import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
+import net.slavus.spaas.change.ApplyState;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.ConflictException;
@@ -34,6 +38,7 @@ import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ComposeCmd;
 import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.drift.DriftService;
 import net.slavus.spaas.jobs.Job;
 import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.jobs.JobStep;
@@ -41,6 +46,7 @@ import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
+import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.CommitTrailers;
 import net.slavus.spaas.repo.GitStore;
@@ -53,15 +59,23 @@ import net.slavus.spaas.repo.TextDiff;
 import org.jboss.logging.Logger;
 
 /**
- * Nadogradnja jednog kontejnera na novi tag (spec 12) kao posao: backup prije (u načinu servisa), oznaka za raspored
- * backupa, novi {@code compose.yml} na nodeu, pull (privremeni {@code DOCKER_CONFIG} za privatni registry), pokretanje
- * kontejnera pa ostalih, provjera HTTPS-a i na kraju commit pod {@link RepoLock} s trailerima {@code Spaas-Backup} i
+ * Nadogradnja jednog kontejnera na novi tag (spec 12) kao posao: provjera da node radi ono što je u gitu (compose,
+ * zdravlje, ID starog imagea, HTTPS), backup prije (u načinu servisa), oznaka za raspored backupa, novi
+ * {@code compose.yml} na nodeu, pull (privremeni {@code DOCKER_CONFIG} za privatni registry), pokretanje kontejnera pa
+ * ostalih, provjera HTTPS-a i na kraju commit pod {@link RepoLock} s trailerima {@code Spaas-Backup} i
  * {@code Spaas-Upgrade}.
  *
  * <p>Posao drži {@link NodeOps} noda i {@link ServiceBusy} servisa cijelo vrijeme (redoslijed NodeOps → RepoLock;
- * pod RepoLockom se ne čeka na node). Kad pull, pokretanje, zdravlje, HTTPS ili commit ne uspiju, na node se vraća
- * compose iz gita ({@code up -d}, zdravlje); ako ni stari image nije zdrav, a backup prije postoji, vraća se ta snimka
- * (inplace, opseg all) unutar istog posla. Posao tada završava kao {@link Job#ROLLED_BACK}, bez commita nadogradnje.
+ * pod RepoLockom se ne čeka na node). Povratak (svježa SSH veza, uz ponovne pokušaje):
+ * <ul>
+ *   <li>prije ponovnog stvaranja kontejnera (npr. pull nije uspio) samo se vraća stari {@code compose.yml};</li>
+ *   <li>nakon njega stari compose, provjera da je stari image (po ID-u) još na nodeu, {@code up -d --pull never} i
+ *       zdravlje;</li>
+ *   <li>snimka iz backupa prije vraća se samo kad je servis prije nadogradnje bio zdrav, novi image nije prošao
+ *       pokretanje ili HTTPS, stari image je potvrđen, {@code up -d} je uspio, a stari image ipak nije zdrav. Greška
+ *       veze, sukob s remoteom ili commit nikad ne vraćaju podatke.</li>
+ * </ul>
+ * Ishod ide u {@code upgrade_run} ({@link UpgradeRuns}); neuspio povratak ostaje kao pažnja servisa.
  */
 @ApplicationScoped
 public class UpgradeService {
@@ -70,11 +84,62 @@ public class UpgradeService {
     static final String NODE_PROJECT = "spaas-node";
     static final String BUSY_REASON = "nadogradnja u tijeku";
     private static final String BACKUP_LABEL = "spaas.backup";
+    private static final String PENDING = "";
+    private static final Pattern IMAGE_ID = Pattern.compile("^sha256:[0-9a-f]{64}$");
     private static final Logger LOG = Logger.getLogger(UpgradeService.class);
 
     /** Provjeren zahtjev: servis, kontejner, stari i novi image, compose iz gita i novi compose. */
     private record Target(ClusterState state, ServiceSpec spec, String base, String container, byte[] compose,
             byte[] newCompose, String fromImage, String toImage, ImageRef from, ImageRef to, boolean pgMajor) {}
+
+    /** Korak posla nije uspio (naš ishod provjere), za razliku od greške veze s nodeom. */
+    static final class StepFailed extends IllegalStateException {
+        StepFailed(String msg) {
+            super(msg);
+        }
+    }
+
+    /** Git se u međuvremenu promijenio tako da commit nadogradnje nije moguć. */
+    static final class UpgradeConflict extends IllegalStateException {
+        UpgradeConflict(String why) {
+            super("UPGRADE_CONFLICT: " + why + "; nadogradnja se vraća");
+        }
+    }
+
+    /** Dokle je posao došao kad je pukao. */
+    private enum Phase { PREPARE, PULL, START, HTTPS, COMMIT }
+
+    /** Stanje jednog posla. */
+    private static final class Run {
+        final Job job;
+        final Target t;
+        final String user;
+        final String svc;
+        final String k;
+        final String cmd;
+        final String composePath;
+        final List<String> all;
+        String backupTs;
+        byte[] nodeCompose;
+        boolean baselineHealthy;
+        boolean httpsBaselineOk;
+        String oldImageId;
+        boolean nodeChanged;
+        boolean recreated;
+        Phase phase = Phase.PREPARE;
+        String outcome = UpgradeRuns.ABORTED;
+
+        Run(Job job, Target t, String user) {
+            this.job = job;
+            this.t = t;
+            this.user = user;
+            this.svc = t.spec().name();
+            this.k = t.container();
+            this.cmd = ComposeCmd.of(t.base(), svc);
+            this.composePath = t.base() + "/" + svc + "/compose.yml";
+            this.all = ComposeFile.parse(t.compose()).containers();
+        }
+    }
 
     private final GitStore git;
     private final NodeExecutors executors;
@@ -87,24 +152,35 @@ public class UpgradeService {
     private final BackupInstaller installer;
     private final RestoreService restore;
     private final UpgradeRuns runs;
+    private final ApplyState applyState;
+    private final Predicate<String> drifted;
     private final ServiceDeployer deployer;
+    /** Jedno čitanje stanja kontejnera (zdravlje prije nadogradnje), bez čekanja. */
+    private final ServiceDeployer snapshot = new ServiceDeployer(d -> {}, Duration.ofSeconds(1), Duration.ZERO);
     private final int httpsAttempts;
     private final Duration httpsDelay;
     private final Map<String, String> active = new ConcurrentHashMap<>();
+    /** Čekanja prije svakog pokušaja povratka (nova SSH veza); testovi ih skraćuju. */
+    volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
 
     @Inject
     public UpgradeService(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             TagCache tags, RegistryCredentials credentials, BackupStatusService backups, BackupInstaller installer,
-            RestoreService restore, UpgradeRuns runs) {
-        this(git, executors, jobs, nodeOps, busy, tags, credentials, backups, installer, restore, runs,
-                new ServiceDeployer(), 5, Duration.ofSeconds(3));
+            RestoreService restore, UpgradeRuns runs, ApplyState applyState, DriftService drift) {
+        // HTTPS nakon nadogradnje: do 2 min (24 x 5 s) za spori start aplikacije
+        this(git, executors, jobs, nodeOps, busy, tags, credentials, backups, installer, restore, runs, applyState,
+                svc -> drift.list().stream().anyMatch(d -> d.service().equals(svc)), new ServiceDeployer(), 24,
+                Duration.ofSeconds(5));
     }
 
-    /** {@code busy} i {@code nodeOps} moraju biti isti kao u ChangeService i watcheru. */
+    /**
+     * {@code busy} i {@code nodeOps} moraju biti isti kao u ChangeService i watcheru; {@code drifted}: servis ima
+     * prijavljen drift (node se razlikuje od gita).
+     */
     public UpgradeService(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             TagCache tags, RegistryCredentials credentials, BackupStatusService backups, BackupInstaller installer,
-            RestoreService restore, UpgradeRuns runs, ServiceDeployer deployer, int httpsAttempts,
-            Duration httpsDelay) {
+            RestoreService restore, UpgradeRuns runs, ApplyState applyState, Predicate<String> drifted,
+            ServiceDeployer deployer, int httpsAttempts, Duration httpsDelay) {
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -116,6 +192,8 @@ public class UpgradeService {
         this.installer = installer;
         this.restore = restore;
         this.runs = runs;
+        this.applyState = applyState;
+        this.drifted = drifted;
         this.deployer = deployer;
         this.httpsAttempts = httpsAttempts;
         this.httpsDelay = httpsDelay;
@@ -137,9 +215,16 @@ public class UpgradeService {
             warnings.add(new Violation("PG_MAJOR", t.container(), "Nova glavna verzija Postgresa (" + t.from().tag()
                     + " na " + t.to().tag() + ") traži dump i restore baze; zasad nije podržana kroz nadogradnju."));
         }
+        syncProblem(svc).ifPresent(p -> warnings.add(new Violation("SERVICE_NOT_IN_SYNC", null, p)));
         if (backupRunning(svc)) {
             warnings.add(new Violation("BACKUP_RUNNING", null, "Backup servisa " + svc + " upravo radi; nadogradnja"
                     + " čeka da završi (pokušaj ponovno za koju minutu)."));
+        }
+        if (TagScheme.parse(tag).isPresent() && TagScheme.parse(t.from().tag()).isPresent()
+                && TagScheme.newer(t.from().tag(), List.of(tag)).isEmpty()) {
+            warnings.add(new Violation("DOWNGRADE", t.container(), "Tag " + tag + " nije noviji od trenutnog "
+                    + t.from().tag() + ": to je povratak na stariju verziju ili druga grana. Starija verzija možda"
+                    + " ne zna pročitati podatke koje je zapisala novija."));
         }
         if (!backup) {
             warnings.add(new Violation("NO_BACKUP", null, "Bez backupa prije nadogradnje povratak vraća samo stari"
@@ -154,25 +239,29 @@ public class UpgradeService {
         String k = t.container();
         String cmd = "docker compose";
         List<String> s = new ArrayList<>();
+        s.add("Provjera da compose.yml na nodeu " + t.spec().node() + " odgovara gitu, stanje kontejnera i ID"
+                + " trenutnog imagea " + k + (t.spec().domain() == null ? "" : ", HTTPS prije nadogradnje"));
         if (backup) {
             s.add("Instalacija trenutne skripte backupa i backup servisa " + svc + " u njegovom načinu (povod"
                     + " nadogradnja)");
         }
         s.add("Oznaka za raspored backupa (" + BackupScript.RESTORE_MARKER + "), da zakazani backup ne krene usred"
                 + " nadogradnje");
-        s.add("Novi compose.yml na nodeu " + t.spec().node() + ": " + k + " " + t.fromImage() + " na "
-                + t.toImage());
+        s.add("Novi compose.yml na nodeu: " + k + " " + t.fromImage() + " na " + t.toImage());
         s.add(cmd + " pull " + k + (t.to().registry().equals(ImageRef.DOCKER_HUB) ? ""
                 : " (vjerodajnice registryja " + t.to().registry() + " samo za taj pull, ako su spremljene)"));
         s.add(cmd + " up -d " + k + " i čekanje da je spreman");
         s.add(cmd + " up -d za ostale kontejnere i čekanje da su spremni");
         if (t.spec().domain() != null) {
-            s.add("Provjera https://" + t.spec().domain() + " s edgea");
+            s.add("Provjera https://" + t.spec().domain() + " s edgea (do " + httpsAttempts * httpsDelay.toSeconds()
+                    + " s); odlučuje o povratku samo ako je HTTPS radio prije nadogradnje");
         }
         s.add("Commit „" + svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag() + "“"
                 + (backup ? " s vezom na snimku" : ""));
-        s.add("Ako bilo što od pulla do commita ne uspije: stari compose.yml na nodeu, up -d i provjera zdravlja"
-                + (backup ? "; ako ni stari image nije zdrav, vraćanje snimke iz prvog koraka" : "")
+        s.add("Ako pull ne uspije: vraća se samo stari compose.yml. Ako pokretanje, zdravlje, HTTPS ili commit ne"
+                + " uspiju: stari compose.yml, " + cmd + " up -d --pull never sa starim imageom i provjera zdravlja"
+                + (backup ? "; ako ni stari image nije zdrav (a servis je prije bio zdrav), vraćanje snimke iz"
+                        + " backupa prije" : "")
                 + ", bez commita");
         return s;
     }
@@ -184,7 +273,7 @@ public class UpgradeService {
      * posla.
      *
      * @throws ValidationException SERVICE_UNMANAGED, CONTAINER_UNKNOWN, TAG_NOT_OFFERED, COMPOSE_UNSUPPORTED,
-     *         BACKUP_RUNNING, PG_MAJOR_UNSUPPORTED
+     *         SERVICE_NOT_IN_SYNC, BACKUP_RUNNING, PG_MAJOR_UNSUPPORTED
      * @throws ConflictException repo se pomaknuo od {@code expectedHead}
      * @throws ServiceBusyException servis je zauzet drugim poslom
      * @throws net.slavus.spaas.node.NodeBusyException na nodeu radi druga operacija
@@ -197,10 +286,12 @@ public class UpgradeService {
                     "Nova glavna verzija Postgresa (" + first.from().tag() + " na " + first.to().tag() + ") traži"
                             + " dump i restore baze; obična nadogradnja imagea ne bi pokrenula bazu.")));
         }
+        refuseOutOfSync(svc);
         refuseWhileBackupRunning(svc);
         String node = first.spec().node();
         nodeOps.claimWaiting(node, "nadogradnja " + svc + " (" + first.container() + ")");
         boolean claimed = false;
+        boolean registered = false;
         try {
             if (!busy.claim(svc, BUSY_REASON)) {
                 throw new ServiceBusyException(svc, busy.reason(svc).orElse("zauzet"));
@@ -218,19 +309,25 @@ public class UpgradeService {
             if (!node.equals(t.spec().node())) {
                 throw new ConflictException(git.head());
             }
+            refuseOutOfSync(svc);
             refuseWhileBackupRunning(svc);
             String detail = t.container() + ": " + t.from().tag() + " na " + t.to().tag();
-            return jobs.start("Nadogradnja " + svc + " (" + detail + ")", user, job -> {
+            // posao je vidljiv kao aktivan čim start vrati id (GUI odmah prati korake)
+            active.put(svc, PENDING);
+            registered = true;
+            String id = jobs.start("Nadogradnja " + svc + " (" + detail + ")", user, job -> {
+                active.put(svc, job.id());
+                Run[] run = {null};
                 try {
-                    active.put(svc, job.id());
                     runs.start(svc, job.id(), detail);
                     nodeOps.asOwner(node, () -> busy.asOwner(svc, () -> {
-                        run(job, t, backupBefore, user);
+                        run[0] = new Run(job, t, user);
+                        run(run[0], backupBefore);
                         return null;
                     }));
                 } finally {
                     try {
-                        runs.done(job.id());
+                        runs.done(job.id(), run[0] == null ? UpgradeRuns.ABORTED : run[0].outcome);
                     } catch (RuntimeException e) {
                         LOG.warnf("Zapis kraja nadogradnje %s nije uspio: %s", svc, e.getMessage());
                     }
@@ -239,7 +336,10 @@ public class UpgradeService {
                     nodeOps.release(node);
                 }
             });
+            active.replace(svc, PENDING, id);
+            return id;
         } catch (RuntimeException e) {
+            if (registered) active.remove(svc, PENDING);
             if (claimed) busy.release(svc);
             nodeOps.release(node);
             throw e;
@@ -248,7 +348,7 @@ public class UpgradeService {
 
     /** Posao nadogradnje koji trenutno radi za servis. */
     public Optional<String> activeJob(String svc) {
-        return Optional.ofNullable(active.get(svc));
+        return Optional.ofNullable(active.get(svc)).filter(id -> !id.equals(PENDING));
     }
 
     private boolean backupRunning(String svc) {
@@ -260,6 +360,28 @@ public class UpgradeService {
             throw new ValidationException(List.of(new Violation("BACKUP_RUNNING", null, "Backup servisa " + svc
                     + " upravo radi; nadogradnja čeka backup. Pokušaj ponovno kad završi.")));
         }
+    }
+
+    /** Node ne radi ono što je u gitu: drift, „Samo commitaj“ ili primjena s remotea koja čeka. */
+    private Optional<String> syncProblem(String svc) {
+        if (drifted.test(svc)) {
+            return Optional.of("Servis " + svc + " ima drift (node se razlikuje od gita); najprije ga prihvati ili"
+                    + " pregazi, pa nadogradi.");
+        }
+        if (applyState.commitOnly(svc).isPresent()) {
+            return Optional.of("Servis " + svc + " ima commitanu, a neprimijenjenu promjenu; najprije je primijeni.");
+        }
+        if (applyState.pendingServices().contains(svc)) {
+            return Optional.of("Primjena servisa " + svc + " s remotea još čeka ili nije uspjela; najprije je"
+                    + " dovrši.");
+        }
+        return Optional.empty();
+    }
+
+    private void refuseOutOfSync(String svc) {
+        syncProblem(svc).ifPresent(p -> {
+            throw new ValidationException(List.of(new Violation("SERVICE_NOT_IN_SYNC", null, p)));
+        });
     }
 
     // ---- provjere ----
@@ -336,79 +458,189 @@ public class UpgradeService {
 
     // ---- posao ----
 
-    private void run(Job job, Target t, boolean backupBefore, String user) {
-        String svc = t.spec().name();
-        String k = t.container();
-        String cmd = ComposeCmd.of(t.base(), svc);
-        String composePath = t.base() + "/" + svc + "/compose.yml";
-        List<String> all = ComposeFile.parse(t.compose()).containers();
-        String marker = "/backups/" + svc + "/" + BackupScript.RESTORE_MARKER;
+    private void run(Run r, boolean backupBefore) {
+        Job job = r.job;
+        Target t = r.t;
+        String marker = "/backups/" + r.svc + "/" + BackupScript.RESTORE_MARKER;
+        String commit;
         try (NodeExecutor ex = executors.forNode(t.spec().node())) {
+            // 0. node radi ono što je u gitu; zdravlje, ID starog imagea i HTTPS prije ikakve promjene
+            prepare(ex, r);
+
             // 1. backup prije: ništa još nije promijenjeno, pa neuspjeh samo završava posao
-            String backupTs = backupBefore ? backupBefore(ex, job, svc, cmd) : null;
+            if (backupBefore) r.backupTs = backupBefore(ex, job, r.svc, r.cmd);
 
             // 2. oznaka: zakazani backup ne kreće usred nadogradnje
             JobStep s = job.step("Oznaka nadogradnje za raspored backupa");
-            ExecResult mr = inNode(ex, "mkdir -p -- " + quote("/backups/" + svc) + " && touch -- " + quote(marker));
+            ExecResult mr = inNode(ex, "mkdir -p -- " + quote("/backups/" + r.svc) + " && touch -- " + quote(marker));
             if (!mr.ok()) fail(s, "Oznaka nije zapisana: " + tail(mr));
             s.ok(marker);
 
-            boolean nodeChanged = false;
-            String commit;
             try {
-                // 3.-4. novi compose na nodeu, pull, pokretanje kontejnera
+                // 3. novi compose na nodeu i pull (kontejneri još rade sa starim imageom)
                 s = job.step("Novi compose.yml na nodeu");
-                nodeChanged = true;
-                ex.write(composePath, t.newCompose(), "0644");
-                s.ok(k + ": " + t.fromImage() + " na " + t.toImage());
+                r.nodeChanged = true;
+                ex.write(r.composePath, t.newCompose(), "0644");
+                s.ok(r.k + ": " + t.fromImage() + " na " + t.toImage());
 
+                r.phase = Phase.PULL;
                 s = job.step("Dohvat imagea " + t.toImage());
-                // insecure (HTTP) registry nikad ne dobiva vjerodajnice, ni preko docker pulla
                 String registry = t.to().registry();
-                RegistryPull.pull(ex, cmd, k, t.to(),
+                // insecure (HTTP) registry nikad ne dobiva vjerodajnice, ni preko docker pulla
+                RegistryPull.pull(ex, r.cmd, r.k, t.to(),
                         credentials.insecure(registry) ? Optional.empty() : credentials.get(registry), s);
 
-                s = job.step("Pokretanje " + k);
-                up(ex, job, s, cmd + " up -d " + quote(k));
-                ready(ex, s, cmd, List.of(k));
-                s.ok(k + " radi");
+                // 4.-5. pokretanje kontejnera pa ostalih
+                r.phase = Phase.START;
+                s = job.step("Pokretanje " + r.k);
+                r.recreated = true;
+                up(ex, job, s, r.cmd + " up -d " + quote(r.k));
+                ready(ex, s, r.cmd, List.of(r.k));
+                s.ok(r.k + " radi");
 
-                // 5. ostali kontejneri (ovisnosti o novom kontejneru)
                 s = job.step("Pokretanje ostalih kontejnera");
-                up(ex, job, s, cmd + " up -d");
-                ready(ex, s, cmd, all);
+                up(ex, job, s, r.cmd + " up -d");
+                ready(ex, s, r.cmd, r.all);
                 s.ok("svi kontejneri rade");
 
-                // 6. HTTPS
+                // 6. HTTPS: odlučuje o povratku samo ako je radio prije nadogradnje
                 if (t.spec().domain() != null) {
-                    s = job.step("Provjera HTTPS-a");
-                    Optional<String> problem = HttpsProbe.check(executors, t.state(), t.spec().domain(),
-                            httpsAttempts, httpsDelay);
-                    if (problem.isPresent()) fail(s, problem.get());
-                    s.ok("https://" + t.spec().domain() + " odgovara");
+                    r.phase = Phase.HTTPS;
+                    https(r);
                 }
 
                 // 7. commit pod RepoLockom (vlasnik brava ne čeka sam sebe; na node se ovdje ne čeka)
-                s = job.step("Commit");
-                JobStep cs = s;
-                String ts = backupTs;
-                try {
-                    commit = RepoLock.run(() -> commit(t, ts, user));
-                } catch (RuntimeException e) {
-                    fail(cs, "Commit nije uspio: " + message(e));
-                    throw e;
-                }
-                s.ok(commit);
+                r.phase = Phase.COMMIT;
+                commit = commitStep(r);
             } catch (RuntimeException e) {
-                if (nodeChanged) rollback(ex, job, t, cmd, composePath, all, backupTs, user);
+                if (r.nodeChanged) rollback(r, e);
                 throw e;
             } finally {
                 removeMarker(ex, job, marker);
             }
-            job.log("Nadogradnja gotova: " + k + " " + t.fromImage() + " na " + t.toImage() + ", commit " + commit);
         }
+        r.outcome = UpgradeRuns.OK;
+        job.log("Nadogradnja gotova: " + r.k + " " + t.fromImage() + " na " + t.toImage() + ", commit " + commit);
         // 8. skripta backupa dobiva novi commit (manifest, imageRefs); izvan RepoLocka, nikad ne baca
-        installer.installAfterApply(svc);
+        installer.installAfterApply(r.svc);
+    }
+
+    /**
+     * Compose na nodeu mora biti točno onaj iz gita (inače bi nadogradnja tiho primijenila drift ili neprimijenjen
+     * commit, a povratak vratio nešto što nije radilo). Bilježi zdravlje, ID trenutnog imagea i HTTPS prije promjena.
+     */
+    private void prepare(NodeExecutor ex, Run r) {
+        JobStep s = r.job.step("Stanje servisa na nodeu");
+        byte[] onNode = ex.read(r.composePath).orElse(null);
+        if (onNode == null || !Arrays.equals(onNode, r.t.compose())) {
+            fail(s, "SERVICE_NOT_IN_SYNC: compose.yml na nodeu " + (onNode == null ? "ne postoji"
+                    : "se razlikuje od gita (drift ili neprimijenjena promjena)") + "; najprije uskladi servis."
+                    + " Ništa nije promijenjeno.");
+        }
+        r.nodeCompose = onNode;
+        DeployResult health = snapshot.waitReady(ex, r.cmd, r.all);
+        r.baselineHealthy = health.ok();
+        r.oldImageId = imageId(ex, r.cmd, r.k);
+        if (!r.baselineHealthy) {
+            r.job.log("Upozorenje: servis već prije nadogradnje nije zdrav (" + health.error() + "); snimka se pri"
+                    + " neuspjehu neće automatski vraćati.");
+        }
+        if (r.oldImageId == null) {
+            r.job.log("Upozorenje: ID trenutnog imagea " + r.k + " nije pročitan; snimka se pri neuspjehu neće"
+                    + " automatski vraćati.");
+        }
+        if (r.t.spec().domain() != null) {
+            HttpsProbe.Result h = HttpsProbe.check(executors, r.t.state(), r.t.spec().domain(), 2, httpsDelay);
+            r.httpsBaselineOk = h instanceof HttpsProbe.Ok;
+            if (!r.httpsBaselineOk) {
+                r.job.log("Upozorenje: prije nadogradnje " + h.message() + "; HTTPS neće odlučivati o povratku.");
+            }
+        }
+        s.ok((r.baselineHealthy ? "kontejneri rade" : "kontejneri nisu svi zdravi")
+                + (r.oldImageId == null ? "" : ", image " + r.oldImageId.substring(0, 19)));
+    }
+
+    /** ID imagea kontejnera koji trenutno radi ({@code sha256:…}) ili null. */
+    private static String imageId(NodeExecutor ex, String cmd, String k) {
+        try {
+            ExecResult r = ex.exec(cmd + " ps -q " + quote(k) + " | head -n 1 | xargs -r docker inspect -f"
+                    + " '{{.Image}}'", Duration.ofMinutes(1));
+            String id = r.stdout().strip();
+            return r.ok() && IMAGE_ID.matcher(id).matches() ? id : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private void https(Run r) {
+        String domain = r.t.spec().domain();
+        JobStep s = r.job.step("Provjera HTTPS-a");
+        if (!r.httpsBaselineOk) {
+            HttpsProbe.Result h = HttpsProbe.check(executors, r.t.state(), domain, 1, Duration.ZERO);
+            s.ok("upozorenje: " + h.message() + " (ni prije nadogradnje nije radio, ne odlučuje o povratku)");
+            return;
+        }
+        HttpsProbe.Result h = HttpsProbe.check(executors, r.t.state(), domain, httpsAttempts, httpsDelay);
+        switch (h) {
+            case HttpsProbe.Ok ok -> s.ok(ok.message());
+            case HttpsProbe.BadStatus bad -> fail(s, bad.message());
+            case HttpsProbe.Unreachable u -> {
+                // greška veze s edgeom ne govori ništa o servisu: nadogradnja ostaje
+                r.job.log("Upozorenje: " + u.message());
+                s.ok("upozorenje: " + u.message());
+            }
+        }
+    }
+
+    /**
+     * Commit; ako push pukne nejasno (ne odbijanje), provjerava je li remote ipak primio commit nadogradnje, da se
+     * uspjela nadogradnja ne vrati, a watcher kasnije ne primijeni novi image.
+     */
+    private String commitStep(Run r) {
+        JobStep s = r.job.step("Commit");
+        try {
+            String commit = RepoLock.run(() -> commit(r.t, r.backupTs, r.user));
+            s.ok(commit);
+            return commit;
+        } catch (ConflictException | UpgradeConflict e) {
+            fail(s, "Commit nije uspio: " + message(e));
+            throw e;
+        } catch (RuntimeException e) {
+            Optional<String> landed;
+            try {
+                landed = RepoLock.run(() -> landed(r.t));
+            } catch (RuntimeException check) {
+                landed = Optional.empty();
+            }
+            if (landed.isPresent()) {
+                r.job.log("Push je javio grešku (" + message(e) + "), ali remote ima commit nadogradnje "
+                        + landed.get());
+                s.ok(landed.get());
+                return landed.get();
+            }
+            fail(s, "Commit nije uspio: " + message(e));
+            throw e;
+        }
+    }
+
+    /** Remote HEAD servisa je commit ove nadogradnje (isti kontejner i tagovi, novi image u composeu). */
+    private Optional<String> landed(Target t) {
+        git.fetchAndFastForward();
+        String svc = t.spec().name();
+        List<CommitInfo> log = git.log(1, RepoPaths.serviceDir(svc));
+        if (log.isEmpty()) return Optional.empty();
+        CommitInfo.UpgradeInfo u = log.getFirst().upgrade();
+        byte[] compose = git.read(RepoPaths.composeYml(svc)).orElse(null);
+        if (u == null || compose == null || !u.container().equals(t.container()) || !u.from().equals(t.from().tag())
+                || !u.to().equals(t.to().tag())) {
+            return Optional.empty();
+        }
+        try {
+            return t.toImage().equals(ComposeFile.parse(compose).image(t.container()))
+                    ? Optional.of(log.getFirst().id()) : Optional.empty();
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
     }
 
     /**
@@ -444,7 +676,7 @@ public class UpgradeService {
     private static void ensureRunning(NodeExecutor ex, Job job, String cmd) {
         JobStep s = job.step("Pokretanje servisa nakon neuspjelog backupa");
         try {
-            ExecResult r = ex.exec(cmd + " up -d", TIMEOUT);
+            ExecResult r = ex.exec(RegistryPull.bounded(TIMEOUT, cmd + " up -d --pull never"), TIMEOUT.plusMinutes(1));
             if (r.ok()) s.ok("servis radi sa starim imageom"); else s.fail("up -d nije uspio: " + tail(r));
         } catch (RuntimeException e) {
             s.fail("up -d nije uspio: " + message(e));
@@ -457,28 +689,28 @@ public class UpgradeService {
         String k = t.container();
         SyncResult sync = git.fetchAndFastForward();
         if (sync.diverged()) {
-            throw conflict("lokalna grana se razišla s remoteom");
+            throw new UpgradeConflict("lokalna grana se razišla s remoteom");
         }
         String oldHead = git.head();
         ClusterState now = ClusterState.load(git);
         ServiceSpec spec = now.services().get(svc);
         byte[] current = now.compose(svc);
         if (spec == null || !spec.isManaged() || !t.spec().node().equals(spec.node()) || current == null) {
-            throw conflict("servis " + svc + " je u gitu u međuvremenu obrisan, premješten ili preuzet");
+            throw new UpgradeConflict("servis " + svc + " je u gitu u međuvremenu obrisan, premješten ili preuzet");
         }
         ComposeFile cf;
         try {
             cf = ComposeFile.parse(current);
         } catch (RuntimeException e) {
-            throw conflict("compose.yml u gitu se više ne može pročitati");
+            throw new UpgradeConflict("compose.yml u gitu se više ne može pročitati");
         }
         if (!cf.containers().contains(k) || !t.fromImage().equals(cf.image(k))) {
-            throw conflict("image kontejnera " + k + " u gitu je u međuvremenu promijenjen ("
+            throw new UpgradeConflict("image kontejnera " + k + " u gitu je u međuvremenu promijenjen ("
                     + (cf.containers().contains(k) ? cf.image(k) : "kontejner ne postoji") + ")");
         }
         ComposeEdit edit = ComposeEdit.of(current);
         if (!edit.setImage(k, t.toImage()) || !edit.matchesModel()) {
-            throw conflict("image kontejnera " + k + " u gitu se više ne može promijeniti");
+            throw new UpgradeConflict("image kontejnera " + k + " u gitu se više ne može promijeniti");
         }
         Map<String, String> trailers = new LinkedHashMap<>();
         if (backupTs != null) trailers.put(CommitTrailers.BACKUP, backupTs);
@@ -487,56 +719,131 @@ public class UpgradeService {
                 Set.of(), svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag(), user, trailers);
     }
 
-    private static IllegalStateException conflict(String why) {
-        return new IllegalStateException("UPGRADE_CONFLICT: " + why + "; nadogradnja se vraća");
+    // ---- povratak ----
+
+    /** Ishod jednog pokušaja povratka. */
+    private enum Back { DONE, HEALTH_FAILED, NO_RESTORE }
+
+    /**
+     * Povratak preko nove SSH veze (do {@link #reconnectDelays} pokušaja). Prije ponovnog stvaranja kontejnera samo
+     * stari compose; inače stari compose, potvrđen stari image, {@code up -d --pull never} i zdravlje. Snimka se
+     * vraća samo kad {@link #restoreAllowed}, stari image je potvrđen po ID-u, {@code up -d} je uspio, a zdravlje
+     * nije prošlo. Ishod upisuje u {@link Run#outcome}; ne baca.
+     */
+    private void rollback(Run r, RuntimeException cause) {
+        Job job = r.job;
+        JobStep s = job.step("Povratak na " + r.t.fromImage());
+        boolean[] verified = {false};
+        String problem = null;
+        Back result = null;
+        for (Duration wait : reconnectDelays) {
+            sleep(wait);
+            try (NodeExecutor ex = executors.forNode(r.t.spec().node())) {
+                ex.write(r.composePath, r.nodeCompose, "0644");
+                if (!r.recreated) {
+                    s.ok("stari compose.yml vraćen na node; kontejneri nisu dirani i rade sa starim imageom");
+                    job.rolledBack();
+                    r.outcome = UpgradeRuns.ROLLED_BACK;
+                    return;
+                }
+                String missing = ensureOldImage(ex, r, verified);
+                if (missing != null) {
+                    problem = missing;
+                    result = Back.NO_RESTORE;
+                    break;
+                }
+                ExecResult up = ex.exec(RegistryPull.bounded(TIMEOUT, r.cmd + " up -d --pull never"),
+                        TIMEOUT.plusMinutes(1));
+                logOutput(job, up);
+                if (!up.ok()) {
+                    problem = "up -d nije uspio: " + tail(up);
+                    result = Back.NO_RESTORE;
+                    break;
+                }
+                DeployResult d = deployer.waitReady(ex, r.cmd, r.all);
+                if (d.ok()) {
+                    s.ok("servis radi na " + r.t.fromImage() + ", bez commita");
+                    job.rolledBack();
+                    r.outcome = UpgradeRuns.ROLLED_BACK;
+                    return;
+                }
+                problem = "stari image nije zdrav: " + d.error();
+                result = Back.HEALTH_FAILED;
+                break;
+            } catch (RuntimeException e) {
+                // veza s nodeom: novi pokušaj s novom vezom; snimka se zbog toga nikad ne vraća
+                problem = "veza s nodeom: " + message(e);
+                job.log("Povratak: " + problem);
+            }
+        }
+        s.fail("Povratak nije uspio: " + problem);
+        r.outcome = UpgradeRuns.FAILED;
+        String why = result == Back.HEALTH_FAILED ? restoreBlocker(r, cause, verified[0]) : "povratak nije došao do"
+                + " provjere zdravlja starog imagea";
+        if (why != null) {
+            job.log("Snimka se ne vraća automatski (" + why + "). Servis " + r.svc + " možda ne radi: provjeri"
+                    + " kontejnere na nodeu " + r.t.spec().node()
+                    + (r.backupTs == null ? "." : "; snimka " + r.backupTs + " je sačuvana za ručno vraćanje."));
+            return;
+        }
+        JobStep rs = job.step("Vraćanje snimke " + r.backupTs);
+        try {
+            RestorePlan p = restore.plan(r.svc, r.backupTs, RestorePlan.ALL, RestorePlan.INPLACE, null);
+            restore.run(p, r.user, job);
+            rs.ok("servis vraćen na snimku prije nadogradnje");
+            job.rolledBack();
+            r.outcome = UpgradeRuns.ROLLED_BACK;
+        } catch (RuntimeException e) {
+            rs.fail("Vraćanje snimke nije uspjelo: " + message(e) + "; snimka " + r.backupTs + " je sačuvana");
+        }
+    }
+
+    /** Null kad se snimka smije vratiti, inače razlog. */
+    private static String restoreBlocker(Run r, RuntimeException cause, boolean oldImageVerified) {
+        if (r.backupTs == null) return "nema backupa prije nadogradnje";
+        if (!(cause instanceof StepFailed) || (r.phase != Phase.START && r.phase != Phase.HTTPS)) {
+            return "nadogradnja nije pala na pokretanju ni HTTPS-u novog imagea, nego: " + message(cause);
+        }
+        if (!r.baselineHealthy) return "servis ni prije nadogradnje nije bio zdrav";
+        if (!oldImageVerified) return "stari image nije potvrđen po ID-u";
+        return null;
     }
 
     /**
-     * Stari compose iz gita na node, {@code up -d}, zdravlje; ako ni stari image nije zdrav, a backup prije postoji,
-     * vraćanje te snimke (inplace, all) u istom poslu, kao vlasnik brava. Uspjeh označava posao kao vraćen.
+     * Stari image mora biti onaj koji je radio prije (po ID-u): tag koji u međuvremenu pokazuje na drugi image
+     * ponovno se veže na stari ID ({@code docker tag}). Null kad je u redu (ili ID nije poznat, tada
+     * {@code verified} ostaje false), inače poruka; tada se {@code up -d} ne radi (ne smije povući drugi sadržaj).
      */
-    private void rollback(NodeExecutor ex, Job job, Target t, String cmd, String composePath, List<String> all,
-            String backupTs, String user) {
-        String svc = t.spec().name();
-        JobStep s = job.step("Povratak na " + t.fromImage());
-        String problem;
+    private static String ensureOldImage(NodeExecutor ex, Run r, boolean[] verified) {
+        if (r.oldImageId == null) return null;
+        ExecResult cur = ex.exec("docker image inspect -f '{{.Id}}' " + quote(r.t.fromImage()), Duration.ofMinutes(1));
+        if (cur.ok() && cur.stdout().strip().equals(r.oldImageId)) {
+            verified[0] = true;
+            return null;
+        }
+        ExecResult has = ex.exec("docker image inspect -f '{{.Id}}' " + quote(r.oldImageId), Duration.ofMinutes(1));
+        if (!has.ok() || !has.stdout().strip().equals(r.oldImageId)) {
+            return "stari image " + r.oldImageId + " više nije na nodeu; ponovni pull taga " + r.t.fromImage()
+                    + " mogao bi dati drugi sadržaj, pa se ne radi";
+        }
+        ExecResult tag = ex.exec("docker tag " + quote(r.oldImageId) + " " + quote(r.t.fromImage()),
+                Duration.ofMinutes(1));
+        if (!tag.ok()) return "docker tag starog imagea nije uspio: " + tail(tag);
+        verified[0] = true;
+        return null;
+    }
+
+    private static void sleep(Duration d) {
+        if (d.isZero()) return;
         try {
-            ex.write(composePath, t.compose(), "0644");
-            ExecResult r = ex.exec(cmd + " up -d", TIMEOUT);
-            logOutput(job, r);
-            if (!r.ok()) {
-                problem = "up -d nije uspio: " + tail(r);
-            } else {
-                DeployResult d = deployer.waitReady(ex, cmd, all);
-                problem = d.ok() ? null : d.error();
-            }
-        } catch (RuntimeException e) {
-            problem = message(e);
-        }
-        if (problem == null) {
-            s.ok("servis radi na " + t.fromImage() + ", bez commita");
-            job.rolledBack();
-            return;
-        }
-        s.fail("Stari image nije zdrav: " + problem);
-        if (backupTs == null) {
-            job.log("Servis " + svc + " ne radi ispravno ni na " + t.fromImage() + ", a backupa prije nadogradnje"
-                    + " nema: provjeri kontejnere na nodeu " + t.spec().node() + ".");
-            return;
-        }
-        JobStep r = job.step("Vraćanje snimke " + backupTs);
-        try {
-            RestorePlan p = restore.plan(svc, backupTs, RestorePlan.ALL, RestorePlan.INPLACE, null);
-            restore.run(p, user, job);
-            r.ok("servis vraćen na snimku prije nadogradnje");
-            job.rolledBack();
-        } catch (RuntimeException e) {
-            r.fail("Vraćanje snimke nije uspjelo: " + message(e) + "; snimka " + backupTs + " je sačuvana");
+            Thread.sleep(d);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
     private static void up(NodeExecutor ex, Job job, JobStep s, String command) {
-        ExecResult r = ex.exec(command, TIMEOUT);
+        ExecResult r = ex.exec(RegistryPull.bounded(TIMEOUT, command), TIMEOUT.plusMinutes(1));
         logOutput(job, r);
         if (!r.ok()) fail(s, command.substring(command.indexOf(" up ") + 1) + " nije uspio: " + tail(r));
     }
@@ -552,7 +859,8 @@ public class UpgradeService {
             if (!r.ok()) job.log("Brisanje oznake " + marker + " nije uspjelo (raspored je preskače nakon "
                     + BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES / 60 + " h): " + tail(r));
         } catch (RuntimeException e) {
-            job.log("Brisanje oznake " + marker + " nije uspjelo: " + message(e));
+            job.log("Brisanje oznake " + marker + " nije uspjelo (raspored je preskače nakon "
+                    + BackupScript.RESTORE_MARKER_MAX_AGE_MINUTES / 60 + " h): " + message(e));
         }
     }
 
@@ -563,7 +871,7 @@ public class UpgradeService {
 
     private static void fail(JobStep s, String msg) {
         s.fail(msg);
-        throw new IllegalStateException(msg);
+        throw new StepFailed(msg);
     }
 
     private static void logOutput(Job job, ExecResult r) {

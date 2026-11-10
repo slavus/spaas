@@ -91,6 +91,11 @@ class UpgradeServiceTest {
     static final String SCRIPT = "docker exec -e SPAAS_REASON=upgrade spaas-node /etc/spaas/backup/app.sh";
     static final String BACKUP_TS = "2026-11-10T09:00:00Z";
     static final String PASSWORD = "Registry-Tajna-77";
+    static final String PULL = "timeout -k 30 1800 " + CMD + " pull app";
+    static final String UP_APP = "timeout -k 30 600 " + CMD + " up -d app";
+    static final String UP = "timeout -k 30 600 " + CMD + " up -d";
+    static final String UP_OLD = "timeout -k 30 600 " + CMD + " up -d --pull never";
+    static final String OLD_ID = "sha256:" + "a".repeat(64);
 
     @TempDir Path tmp;
     UpgradeTestRepo repo;
@@ -107,6 +112,16 @@ class UpgradeServiceTest {
     volatile boolean newUnhealthy;
     volatile boolean oldUnhealthy;
     volatile boolean scriptThrows;
+    volatile boolean baselineUnhealthy;
+    volatile boolean oldImageGone;
+    volatile boolean upAppThrows;
+    volatile boolean pullFails;
+    volatile boolean tagMoved;
+    volatile boolean httpsThrows;
+    volatile String httpsBefore = "200";
+    volatile String httpsAfter = "200";
+    final Set<String> drifted = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    net.slavus.spaas.change.ApplyState applyState;
     final AtomicReference<Runnable> onPull = new AtomicReference<>(() -> {});
 
     @BeforeEach
@@ -118,7 +133,7 @@ class UpgradeServiceTest {
                 "services/legacy/compose.yml", "services:\n  web:\n    image: nginx:1.25\n"));
         ds = TestDb.create(tmp.resolve("t.db"));
         TagCache cache = new TagCache(ds);
-        cache.store("ghcr.io/owner/app", new TagList.Ok(List.of("1.0", "1.1", "2.0")), Instant.now());
+        cache.store("ghcr.io/owner/app", new TagList.Ok(List.of("0.9", "1.0", "1.1", "2.0")), Instant.now());
         cache.store("docker.io/library/postgres", new TagList.Ok(List.of("16-alpine", "16.4-alpine", "17-alpine")),
                 Instant.now());
         node = new RecordingExecutor()
@@ -126,16 +141,27 @@ class UpgradeServiceTest {
                 .when(c -> c.contains("mkdir -m 700"), () -> new ExecResult(0, "/dev/shm/" + lastTempName() + "\n", ""))
                 .when(c -> c.contains(" pull app"), () -> {
                     onPull.get().run();
-                    return new ExecResult(0, "", "");
+                    return pullFails ? new ExecResult(1, "", "manifest unknown") : new ExecResult(0, "", "");
                 })
                 .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, ps(), ""))
+                .when(c -> c.contains("xargs -r docker inspect"), () -> new ExecResult(0, OLD_ID + "\n", ""))
+                .when(c -> tagMoved && c.equals("docker image inspect -f '{{.Id}}' ghcr.io/owner/app:1.0"),
+                        () -> new ExecResult(0, "sha256:" + "b".repeat(64) + "\n", ""))
+                .when(c -> c.startsWith("docker image inspect"), () -> oldImageGone
+                        ? new ExecResult(1, "", "No such image") : new ExecResult(0, OLD_ID + "\n", ""))
+                .when(c -> upAppThrows && c.equals(UP_APP), () -> {
+                    throw new IllegalStateException("SSH veza prekinuta");
+                })
                 .when(c -> c.equals(SCRIPT), () -> {
                     if (scriptThrows) throw new IllegalStateException("SSH veza prekinuta");
                     node.seed("/backups/app/last.json", bytes("{\"ts\":\"" + BACKUP_TS
                             + "\",\"status\":\"ok\",\"durationSec\":3,\"sizeBytes\":7}"));
                     return new ExecResult(0, "", "");
                 })
-                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, "200", ""));
+                .when(c -> c.startsWith("curl "), () -> {
+                    if (httpsThrows && composeWritten()) throw new IllegalStateException("edge ne odgovara");
+                    return new ExecResult(0, composeWritten() ? httpsAfter : httpsBefore, "");
+                });
         jobs = new JobService(new Audit() {
             @Override
             public void record(String user, String action, String object) {}
@@ -148,6 +174,12 @@ class UpgradeServiceTest {
         credentials = mock(RegistryCredentials.class);
         when(credentials.get(anyString())).thenReturn(Optional.empty());
         runs = new UpgradeRuns(ds);
+        applyState = new net.slavus.spaas.change.ApplyState(ds);
+    }
+
+    /** Je li posao već zapisao compose na node (nakon toga vrijedi stanje „nakon“). */
+    private boolean composeWritten() {
+        return node.writes().stream().anyMatch(e -> e.path().equals(COMPOSE_PATH));
     }
 
     /** Ime privremenog direktorija iz zadnje naredbe {@code mkdir -m 700 "$b"/<ime>}. */
@@ -162,7 +194,7 @@ class UpgradeServiceTest {
     private String ps() {
         String onNode = new String(node.read(COMPOSE_PATH).orElse(new byte[0]), StandardCharsets.UTF_8);
         boolean upgraded = onNode.contains("app:1.1");
-        boolean appDown = upgraded ? newUnhealthy : oldUnhealthy;
+        boolean appDown = upgraded ? newUnhealthy : composeWritten() ? oldUnhealthy : baselineUnhealthy;
         return "{\"Service\":\"app\",\"State\":\"" + (appDown ? "exited" : "running") + "\",\"Health\":\"\"}\n"
                 + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"\"}\n";
     }
@@ -172,9 +204,15 @@ class UpgradeServiceTest {
     }
 
     private UpgradeService service(BackupStatusService b) {
-        return new UpgradeService(repo.store, n -> node, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
-                installer, restore, runs, new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
-                1, Duration.ZERO);
+        return service(b, repo.store);
+    }
+
+    private UpgradeService service(BackupStatusService b, net.slavus.spaas.repo.GitStore git) {
+        UpgradeService s = new UpgradeService(git, n -> node, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
+                installer, restore, runs, applyState, drifted::contains,
+                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), 2, Duration.ZERO);
+        s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO, Duration.ZERO);
+        return s;
     }
 
     private Job run(boolean backupBefore) {
@@ -214,9 +252,9 @@ class UpgradeServiceTest {
         List<String> cmds = node.commands().stream().map(ShellCommands::unwrap).toList();
         int script = index(cmds, c -> c.equals(SCRIPT), 0);
         int marker = index(cmds, c -> c.contains("touch -- /backups/app/.restore-running"), script);
-        int pull = index(cmds, c -> c.equals(CMD + " pull app"), marker);
-        int upApp = index(cmds, c -> c.equals(CMD + " up -d app"), pull);
-        int upAll = index(cmds, c -> c.equals(CMD + " up -d"), upApp);
+        int pull = index(cmds, c -> c.equals(PULL), marker);
+        int upApp = index(cmds, c -> c.equals(UP_APP), pull);
+        int upAll = index(cmds, c -> c.equals(UP), upApp);
         int curl = index(cmds, c -> c.startsWith("curl ") && c.contains("app.test.local"), upAll);
         int rmMarker = index(cmds, c -> c.contains("rm -f -- /backups/app/.restore-running"), curl);
         assertTrue(script >= 0 && marker > 0 && pull > 0 && upApp > 0 && upAll > 0 && curl > 0 && rmMarker > 0,
@@ -271,7 +309,7 @@ class UpgradeServiceTest {
         job = run(true);
         assertEquals(Job.FAILED, job.status());
         List<String> cmds = node.commands();
-        assertTrue(cmds.contains(CMD + " up -d"), cmds.toString());
+        assertTrue(cmds.contains(UP_OLD), cmds.toString());
         assertTrue(cmds.stream().noneMatch(c -> c.contains(" pull ")), cmds.toString());
         assertTrue(node.writes().isEmpty());
         assertEquals(before, repo.remote().head());
@@ -295,7 +333,7 @@ class UpgradeServiceTest {
         int lastWrite = node.events().lastIndexOf(writes.getLast());
         List<String> after = node.events().subList(lastWrite, node.events().size()).stream()
                 .filter(e -> !e.isWrite()).map(RecordingExecutor.Event::command).toList();
-        assertEquals(CMD + " up -d", after.getFirst(), cmds.toString());
+        assertTrue(after.contains(UP_OLD), cmds.toString());
         assertEquals(before, repo.remote().head());
         verify(restore, never()).run(any(), anyString(), any());
         assertTrue(node.commands().stream().anyMatch(c -> c.contains("rm -f -- /backups/app/.restore-running")));
@@ -357,6 +395,8 @@ class UpgradeServiceTest {
         });
         UpgradeService svc = service();
         String id = svc.start("app", "app", "1.1", false, repo.store.head(), "ana");
+        // aktivan čim start vrati id (GUI odmah prati posao)
+        assertEquals(Optional.of(id), svc.activeJob("app"));
         assertTrue(inPull.await(10, TimeUnit.SECONDS));
         assertEquals(Optional.of(id), svc.activeJob("app"));
         assertNotNull(seen.get(0));
@@ -503,5 +543,271 @@ class UpgradeServiceTest {
         Job job = run(false);
         assertEquals(Job.OK, job.status(), job.snapshot().log());
         assertTrue(runs.attention("app").isEmpty());
+    }
+
+    // ---- fix round 1: povratak bez gubitka podataka ----
+
+    /** Radna kopija s pushom koji se može odbiti ili puknuti nakon što ga je remote primio. */
+    final java.util.concurrent.atomic.AtomicBoolean pushRejected = new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.concurrent.atomic.AtomicBoolean pushLandsThenThrows =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private net.slavus.spaas.repo.GitStore flakyGit() {
+        JGitStore store = repo.store;
+        return new net.slavus.spaas.repo.GitStore() {
+            public String head() { return store.head(); }
+            public Optional<byte[]> read(String path) { return store.read(path); }
+            public Optional<byte[]> readAt(String commit, String path) { return store.readAt(commit, path); }
+            public List<String> list(String dir) { return store.list(dir); }
+            public String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
+                return store.commit(writes, deletes, message, author);
+            }
+            public void push() throws net.slavus.spaas.repo.PushRejectedException {
+                if (pushRejected.get()) throw new net.slavus.spaas.repo.PushRejectedException("remote odbio push");
+                store.push();
+                if (pushLandsThenThrows.get()) throw new IllegalStateException("veza prekinuta nakon pusha");
+            }
+            public net.slavus.spaas.repo.SyncResult fetchAndFastForward() { return store.fetchAndFastForward(); }
+            public net.slavus.spaas.repo.SyncResult resetToRemote() { return store.resetToRemote(); }
+            public List<String> drainRemoteChanges() { return store.drainRemoteChanges(); }
+            public void resetHard(String commit) { store.resetHard(commit); }
+            public List<CommitInfo> log(int limit, String pathPrefix) { return store.log(limit, pathPrefix); }
+            public String diff(String commit) { return store.diff(commit); }
+        };
+    }
+
+    private Job run(UpgradeService svc, boolean backupBefore) {
+        Job job = jobs.get(svc.start("app", "app", "1.1", backupBefore, repo.store.head(), "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(20)), "posao nije završio");
+        return job;
+    }
+
+    @Test
+    void failedRollbackBecomesAttention() {
+        newUnhealthy = true;
+        oldUnhealthy = true;
+
+        Job job = run(false);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        List<String> attention = runs.attention("app");
+        assertEquals(1, attention.size());
+        assertTrue(attention.getFirst().startsWith(UpgradeRuns.FAILED_ATTENTION), attention.getFirst());
+        runs.dismiss("app");
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void sshDropDuringUpThenNoRestore() {
+        upAppThrows = true;
+        oldUnhealthy = true;
+
+        Job job = run(true);
+
+        verify(restore, never()).run(any(), anyString(), any());
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(node.commands().contains(UP_OLD), node.commands().toString());
+        assertFalse(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void pullFailureNeverRestores() {
+        pullFails = true;
+        oldUnhealthy = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        verify(restore, never()).plan(anyString(), anyString(), anyString(), anyString(), any());
+        List<String> cmds = node.commands();
+        assertTrue(cmds.stream().noneMatch(c -> c.contains(" up -d")), cmds.toString());
+        assertEquals(COMPOSE, new String(node.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8));
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void oldImageMissingNoRestore() {
+        newUnhealthy = true;
+        oldUnhealthy = true;
+        oldImageGone = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        verify(restore, never()).run(any(), anyString(), any());
+        assertFalse(node.commands().contains(UP_OLD), node.commands().toString());
+        assertEquals(1, node.commands().stream().filter(c -> c.contains(" pull app")).count());
+        assertTrue(job.snapshot().log().contains("više nije na nodeu"), job.snapshot().log());
+    }
+
+    @Test
+    void retaggedOldImageIsVerifiedAndRestoreAllowed() {
+        newUnhealthy = true;
+        oldUnhealthy = true;
+        // tag je u međuvremenu povučen ponovno (drugi sadržaj), ali stari image je još na nodeu po ID-u
+        tagMoved = true;
+        RestorePlan plan = new RestorePlan("app", "20261110T090000Z", "all", "inplace", "edge", "edge", "app", null,
+                List.of(), List.of());
+        when(restore.plan("app", BACKUP_TS, "all", "inplace", null)).thenReturn(plan);
+
+        Job job = run(true);
+
+        List<String> cmds = node.commands();
+        int tag = cmds.indexOf("docker tag " + OLD_ID + " ghcr.io/owner/app:1.0");
+        assertTrue(tag >= 0 && cmds.indexOf(UP_OLD) > tag, cmds.toString());
+        verify(restore).run(eq(plan), eq("ana"), any(Job.class));
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+    }
+
+    @Test
+    void baselineUnhealthyNeverRestores() {
+        baselineUnhealthy = true;
+        newUnhealthy = true;
+        oldUnhealthy = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        verify(restore, never()).run(any(), anyString(), any());
+        assertTrue(job.snapshot().log().contains("ni prije nadogradnje nije bio zdrav"), job.snapshot().log());
+    }
+
+    @Test
+    void restoreFailureIsFailed() {
+        newUnhealthy = true;
+        oldUnhealthy = true;
+        RestorePlan plan = new RestorePlan("app", "20261110T090000Z", "all", "inplace", "edge", "edge", "app", null,
+                List.of(), List.of());
+        when(restore.plan("app", BACKUP_TS, "all", "inplace", null)).thenReturn(plan);
+        org.mockito.Mockito.doThrow(new IllegalStateException("sha256 se ne slaže")).when(restore)
+                .run(any(), anyString(), any());
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertFalse(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void httpsFailureRollsBack() {
+        String before = repo.store.head();
+        httpsAfter = "502";
+
+        Job job = run(true);
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        assertEquals(before, repo.remote().head());
+        assertTrue(node.commands().contains(UP_OLD));
+    }
+
+    @Test
+    void edgeUnreachableDoesNotRollBack() {
+        httpsThrows = true;
+
+        Job job = run(false);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(remoteCompose().contains("app:1.1"));
+        assertTrue(job.snapshot().log().contains("Upozorenje"), job.snapshot().log());
+    }
+
+    @Test
+    void baselineFailingDoesNotRollBack() {
+        httpsBefore = "502";
+        httpsAfter = "502";
+
+        Job job = run(false);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(remoteCompose().contains("app:1.1"));
+    }
+
+    @Test
+    void pushConflictRollsBackWithoutRestore() {
+        String before = repo.store.head();
+        pushRejected.set(true);
+        oldUnhealthy = false;
+
+        Job job = run(service(backups, flakyGit()), true);
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        assertEquals(before, repo.remote().head());
+        assertEquals(COMPOSE, new String(node.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8));
+        verify(restore, never()).run(any(), anyString(), any());
+    }
+
+    @Test
+    void pushConflictWithUnhealthyOldNeverRestores() {
+        pushRejected.set(true);
+        oldUnhealthy = true;
+
+        Job job = run(service(backups, flakyGit()), true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        verify(restore, never()).run(any(), anyString(), any());
+    }
+
+    @Test
+    void ambiguousPushThatLandedIsSuccess() {
+        pushLandsThenThrows.set(true);
+
+        Job job = run(service(backups, flakyGit()), false);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(remoteCompose().contains("app:1.1"));
+        assertFalse(node.commands().contains(UP_OLD), node.commands().toString());
+    }
+
+    @Test
+    void runsStartFailureTouchesNothing() {
+        runs = new UpgradeRuns(ds) {
+            @Override
+            public void start(String service, String job, String detail) {
+                throw new IllegalStateException("baza zaključana");
+            }
+        };
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(node.commands().isEmpty(), node.commands().toString());
+        assertTrue(node.writes().isEmpty());
+        assertTrue(nodeOps.busy("edge").isEmpty());
+        assertTrue(busy.reason("app").isEmpty());
+    }
+
+    @Test
+    void outOfSyncServiceIsRefused() {
+        UpgradeService svc = service();
+        String head = repo.store.head();
+        drifted.add("app");
+        assertEquals("SERVICE_NOT_IN_SYNC", code(() -> svc.start("app", "app", "1.1", true, head, "ana")));
+        assertTrue(svc.plan("app", "app", "1.1", true).warnings().stream()
+                .anyMatch(v -> v.code().equals("SERVICE_NOT_IN_SYNC")));
+        drifted.clear();
+        applyState.markCommitOnly("app", "abc");
+        assertEquals("SERVICE_NOT_IN_SYNC", code(() -> svc.start("app", "app", "1.1", true, head, "ana")));
+        applyState.clearCommitOnly("app");
+        applyState.addPending(List.of("app"), false);
+        assertEquals("SERVICE_NOT_IN_SYNC", code(() -> svc.start("app", "app", "1.1", true, head, "ana")));
+        applyState.removePending("app");
+        assertTrue(node.commands().isEmpty());
+
+        // node ima drugi compose nego git (drift još nije prijavljen): posao staje prije ičega
+        node.seed(COMPOSE_PATH, bytes(COMPOSE.replace("restart", "x") + "# ručno\n"));
+        Job job = run(true);
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().log().contains("SERVICE_NOT_IN_SYNC"), job.snapshot().log());
+        assertTrue(node.writes().isEmpty());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("/etc/spaas/backup/")));
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void downgradeIsWarnedInPlan() {
+        UpgradePlan p = service().plan("app", "app", "0.9", true);
+        assertTrue(p.warnings().stream().anyMatch(v -> v.code().equals("DOWNGRADE")), p.warnings().toString());
+        assertTrue(service().plan("app", "app", "1.1", true).warnings().stream()
+                .noneMatch(v -> v.code().equals("DOWNGRADE")));
     }
 }
