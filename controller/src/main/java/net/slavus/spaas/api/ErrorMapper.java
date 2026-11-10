@@ -59,6 +59,15 @@ public class ErrorMapper {
                 Map.of("code", CaddyValidateUnavailableException.CODE, "error", e.getMessage()));
     }
 
+    /** Ručno osvježavanje tagova prečesto: 429 {@code {code: REFRESH_TOO_SOON, error}} i {@code Retry-After}. */
+    @ServerExceptionMapper
+    public Response refreshTooSoon(net.slavus.spaas.upgrade.RefreshTooSoonException e) {
+        return Response.status(429).type(MediaType.APPLICATION_JSON)
+                .header("Retry-After", Math.max(1, e.retryAfter().toSeconds()))
+                .entity(Map.of("code", net.slavus.spaas.upgrade.RefreshTooSoonException.CODE, "error", e.getMessage()))
+                .build();
+    }
+
     @ServerExceptionMapper
     public Response validation(ValidationException e) {
         return json(422, Map.of("violations", e.violations()));

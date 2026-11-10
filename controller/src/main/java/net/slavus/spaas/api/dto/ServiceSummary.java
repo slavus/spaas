@@ -2,6 +2,7 @@ package net.slavus.spaas.api.dto;
 
 import java.util.List;
 import net.slavus.spaas.deploy.ContainerStatusCache;
+import net.slavus.spaas.upgrade.UpgradeCheckService;
 
 /**
  * {@code state}: ok | drift | apply-failed | not-applied („Samo commitaj“: commitano, nije primijenjeno).
@@ -10,8 +11,9 @@ import net.slavus.spaas.deploy.ContainerStatusCache;
  * {@code adoption}: managed | unmanaged | converting (topologija na Pregledu). {@code backupMode}: način backupa iz
  * {@code app.yml} (null = zadani). {@code backupState}: ok | running | failed | none, {@code backupProgress}
  * postotak dok backup traje (null kad nije poznat). {@code running}: kontejneri koji rade, iz predmemorije koja se
- * osvježava u pozadini (null dok nije poznato).
+ * osvježava u pozadini (null dok nije poznato). {@code upgrade}: najnovija verzija iz predmemorije tagova
+ * ({@code {container, tag, kind}}, null kad je nema ili servis nije usklađen).
  */
 public record ServiceSummary(String name, String node, String domain, String state, List<ContainerInfo> containers,
         List<String> attention, String exposed, String adoption, String backupMode, String backupState,
-        Integer backupProgress, ContainerStatusCache.Running running) {}
+        Integer backupProgress, ContainerStatusCache.Running running, UpgradeCheckService.UpgradeHint upgrade) {}

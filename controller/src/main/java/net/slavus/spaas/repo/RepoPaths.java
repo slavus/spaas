@@ -110,6 +110,23 @@ public final class RepoPaths {
         return "secrets/backup-admin.age";
     }
 
+    /** Host registryja: oznake DNS-a (mala slova, brojke, crtica) i neobavezni port. */
+    private static final java.util.regex.Pattern REGISTRY_HOST = java.util.regex.Pattern.compile(
+            "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$");
+
+    /** Je li host registryja ispravan (već normaliziran na mala slova). */
+    public static boolean isRegistryHost(String host) {
+        return host != null && host.length() <= 253 && REGISTRY_HOST.matcher(host).matches();
+    }
+
+    /** Šifrirane vjerodajnice registryja ({@code USERNAME=}, {@code PASSWORD=}); {@code :} porta postaje {@code _}. */
+    public static String registryCreds(String host) {
+        if (!isRegistryHost(host)) {
+            throw new IllegalArgumentException("Neispravan host registryja: " + host);
+        }
+        return "secrets/registry/" + host.replace(':', '_') + ".age";
+    }
+
     /** Šifrirana tajna webhooka za push u repo; bez nje je webhook isključen. */
     public static String webhookSecret() {
         return "secrets/webhook.age";

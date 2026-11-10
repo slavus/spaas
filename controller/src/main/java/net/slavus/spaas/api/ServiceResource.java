@@ -58,6 +58,7 @@ import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.EnvHistory;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.sync.RepoWatcher;
+import net.slavus.spaas.upgrade.UpgradeCheckService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 @jakarta.ws.rs.Path("/api")
@@ -115,6 +116,9 @@ public class ServiceResource {
     @Inject
     BackupStatusService backupStatus;
 
+    @Inject
+    UpgradeCheckService upgradeChecks;
+
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
@@ -157,6 +161,8 @@ public class ServiceResource {
         Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
         Set<String> pending = watcher.pendingServices();
         Set<String> commitOnly = applyState.commitOnlyServices();
+        // samo iz predmemorije tagova; popis nikad ne čeka na registry
+        Map<String, UpgradeCheckService.UpgradeHint> upgrades = upgradeChecks.hints(state);
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
             // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
@@ -170,7 +176,7 @@ public class ServiceResource {
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
-                    containerStatus.running(name)));
+                    containerStatus.running(name), upgrades.get(name)));
         });
         return out;
     }

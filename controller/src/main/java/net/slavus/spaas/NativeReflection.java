@@ -86,6 +86,15 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.TemplateResource.PinRequest.class,
     // tolerantno čitanje unosa catalogs u cluster.yml (Jackson instancira deserializer)
     net.slavus.spaas.templates.CatalogSource.Lenient.class,
+    // registryji u cluster.yml i odgovori nadogradnji (predmemorija tagova, opcije, oznaka u popisu servisa)
+    ClusterConfig.Registry.class,
+    net.slavus.spaas.upgrade.RegistryCredentials.RegistryView.class,
+    net.slavus.spaas.upgrade.TagScheme.Candidate.class,
+    net.slavus.spaas.upgrade.TagScheme.Kind.class,
+    net.slavus.spaas.upgrade.UpgradeCheckService.Options.class,
+    net.slavus.spaas.upgrade.UpgradeCheckService.ContainerOptions.class,
+    net.slavus.spaas.upgrade.UpgradeCheckService.UpgradeHint.class,
+    net.slavus.spaas.api.UpgradeResource.RegistryRequest.class,
     CommitInfo.class,
     Drift.class,
     Violation.class,
