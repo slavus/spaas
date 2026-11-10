@@ -33,7 +33,7 @@ public final class HttpsProbe {
         }
     }
 
-    /** Provjera se nije mogla izvesti (npr. SSH do edgea): o servisu ne govori ništa. */
+    /** Do edgea se nije moglo spojiti (SSH veza ili prijava): o servisu ne govori ništa. */
     public record Unreachable(String domain, String error) implements Result {
         @Override
         public String message() {
@@ -43,13 +43,22 @@ public final class HttpsProbe {
 
     private HttpsProbe() {}
 
-    /** Ne baca. */
+    /**
+     * Samo greška spajanja ili prijave na edge je {@link Unreachable}; greška tijekom same provjere (npr. naredba nije
+     * završila u roku) znači da servis ne odgovara ({@link BadStatus} {@code 000}). Ne baca.
+     */
     public static Result check(NodeExecutors ex, ClusterState state, String domain, int attempts, Duration delay) {
-        try (NodeExecutor edge = ex.forNode(state.cluster().edgeNode())) {
+        NodeExecutor edge;
+        try {
+            edge = ex.forNode(state.cluster().edgeNode());
+        } catch (RuntimeException e) {
+            return new Unreachable(domain, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
+        try (edge) {
             String code = DomainProbe.probe(edge, domain, 443, attempts, delay);
             return DomainProbe.accepted(code) ? new Ok(domain, code) : new BadStatus(domain, code);
         } catch (RuntimeException e) {
-            return new Unreachable(domain, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            return new BadStatus(domain, "000");
         }
     }
 }

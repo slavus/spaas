@@ -91,10 +91,10 @@ class UpgradeServiceTest {
     static final String SCRIPT = "docker exec -e SPAAS_REASON=upgrade spaas-node /etc/spaas/backup/app.sh";
     static final String BACKUP_TS = "2026-11-10T09:00:00Z";
     static final String PASSWORD = "Registry-Tajna-77";
-    static final String PULL = "timeout -k 30 1800 " + CMD + " pull app";
-    static final String UP_APP = "timeout -k 30 600 " + CMD + " up -d app";
-    static final String UP = "timeout -k 30 600 " + CMD + " up -d";
-    static final String UP_OLD = "timeout -k 30 600 " + CMD + " up -d --pull never";
+    static final String PULL = RegistryPull.bounded(Duration.ofMinutes(30), CMD + " pull app");
+    static final String UP_APP = RegistryPull.bounded(Duration.ofMinutes(10), CMD + " up -d app");
+    static final String UP = RegistryPull.bounded(Duration.ofMinutes(10), CMD + " up -d");
+    static final String UP_OLD = RegistryPull.bounded(Duration.ofMinutes(10), CMD + " up -d --pull never");
     static final String OLD_ID = "sha256:" + "a".repeat(64);
 
     @TempDir Path tmp;
@@ -117,6 +117,9 @@ class UpgradeServiceTest {
     volatile boolean upAppThrows;
     volatile boolean pullFails;
     volatile boolean tagMoved;
+    volatile boolean edgeConnectFails;
+    volatile boolean upOldFails;
+    volatile boolean dbOneShot;
     volatile boolean httpsThrows;
     volatile String httpsBefore = "200";
     volatile String httpsAfter = "200";
@@ -144,6 +147,9 @@ class UpgradeServiceTest {
                     return pullFails ? new ExecResult(1, "", "manifest unknown") : new ExecResult(0, "", "");
                 })
                 .when(c -> c.contains("ps --format json"), () -> new ExecResult(0, ps(), ""))
+                .when(c -> c.contains("ps -a --format json"), () -> new ExecResult(0, dbOneShot
+                        ? "{\"Service\":\"db\",\"State\":\"exited\",\"ExitCode\":0}\n" : "", ""))
+                .when(c -> upOldFails && c.equals(UP_OLD), () -> new ExecResult(1, "", "docker ne odgovara"))
                 .when(c -> c.contains("xargs -r docker inspect"), () -> new ExecResult(0, OLD_ID + "\n", ""))
                 .when(c -> tagMoved && c.equals("docker image inspect -f '{{.Id}}' ghcr.io/owner/app:1.0"),
                         () -> new ExecResult(0, "sha256:" + "b".repeat(64) + "\n", ""))
@@ -196,7 +202,7 @@ class UpgradeServiceTest {
         boolean upgraded = onNode.contains("app:1.1");
         boolean appDown = upgraded ? newUnhealthy : composeWritten() ? oldUnhealthy : baselineUnhealthy;
         return "{\"Service\":\"app\",\"State\":\"" + (appDown ? "exited" : "running") + "\",\"Health\":\"\"}\n"
-                + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"\"}\n";
+                + (dbOneShot ? "" : "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"\"}\n");
     }
 
     private UpgradeService service() {
@@ -208,7 +214,12 @@ class UpgradeServiceTest {
     }
 
     private UpgradeService service(BackupStatusService b, net.slavus.spaas.repo.GitStore git) {
-        UpgradeService s = new UpgradeService(git, n -> node, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
+        UpgradeService s = new UpgradeService(git, n -> {
+                    if (edgeConnectFails && composeWritten()) {
+                        throw new IllegalStateException("SSH povezivanje na edge nije uspjelo");
+                    }
+                    return node;
+                }, jobs, nodeOps, busy, new TagCache(ds), credentials, b,
                 installer, restore, runs, applyState, drifted::contains,
                 new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), 2, Duration.ZERO,
                 new PostgresMajorUpgrade(new KeptDirs(ds, git, n -> node, nodeOps),
@@ -317,6 +328,25 @@ class UpgradeServiceTest {
         assertTrue(node.writes().isEmpty());
         assertEquals(before, repo.remote().head());
         assertTrue(nodeOps.busy("edge").isEmpty());
+        assertTrue(runs.attention("app").isEmpty(), "ništa nije promijenjeno: bez pažnje");
+
+        // backup ne uspije, a ni ponovno pokretanje (nova veza): servis možda stoji, to je neuspjeh s pažnjom
+        upOldFails = true;
+        job = run(true);
+        assertEquals(Job.FAILED, job.status());
+        assertFalse(runs.attention("app").isEmpty());
+        assertTrue(runs.attention("app").getFirst().startsWith(UpgradeRuns.FAILED_ATTENTION));
+    }
+
+    @Test
+    void oneShotInitContainerIsNotAwaited() {
+        dbOneShot = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("Jednokratni kontejneri koji su uspješno završili ne čekaju se: db"),
+                job.snapshot().log());
     }
 
     // ---- povratak ----
@@ -598,6 +628,12 @@ class UpgradeServiceTest {
         List<String> attention = runs.attention("app");
         assertEquals(1, attention.size());
         assertTrue(attention.getFirst().startsWith(UpgradeRuns.FAILED_ATTENTION), attention.getFirst());
+
+        // kasniji pokušaj koji ništa ne promijeni (skripta backupa se ne instalira) ne skriva neuspjeh
+        when(installer.errors()).thenReturn(Map.of("app", "disk pun"));
+        assertEquals(Job.FAILED, run(true).status());
+        assertEquals(attention, runs.attention("app"));
+
         runs.dismiss("app");
         assertTrue(runs.attention("app").isEmpty());
     }
@@ -707,13 +743,27 @@ class UpgradeServiceTest {
 
     @Test
     void edgeUnreachableDoesNotRollBack() {
-        httpsThrows = true;
+        // spajanje na edge ne uspije: provjera ne govori ništa o servisu
+        edgeConnectFails = true;
 
         Job job = run(false);
 
         assertEquals(Job.OK, job.status(), job.snapshot().log());
         assertTrue(remoteCompose().contains("app:1.1"));
         assertTrue(job.snapshot().log().contains("Upozorenje"), job.snapshot().log());
+    }
+
+    @Test
+    void hungServiceRollsBack() {
+        // novi image prihvati vezu i ne odgovori: naredba provjere pukne na edgeu, to je „ne odgovara“
+        httpsThrows = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.ROLLED_BACK, job.status(), job.snapshot().log());
+        assertTrue(node.commands().contains(UP_OLD));
+        assertTrue(node.commands().stream().filter(c -> c.startsWith("curl "))
+                .allMatch(c -> c.endsWith(" --max-time 20")), node.commands().toString());
     }
 
     @Test

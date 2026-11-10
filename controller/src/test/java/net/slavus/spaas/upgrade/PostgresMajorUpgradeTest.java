@@ -73,10 +73,10 @@ class PostgresMajorUpgradeTest {
     static final String DATA = "/services/app/_data/pg";
     static final String OLD = "/services/app/_old/pg.15-" + TS;
     static final String DUMP_DIR = "/backups/app/upgrade-" + TS;
-    static final String STOP_ALL = "timeout -k 30 600 " + CMD + " stop";
-    static final String UP = "timeout -k 30 600 " + CMD + " up -d";
-    static final String UP_OLD = "timeout -k 30 600 " + CMD + " up -d --pull never";
-    static final String UP_DB = "timeout -k 30 600 " + CMD + " up -d --no-deps db";
+    static final String STOP_ALL = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " stop");
+    static final String UP = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " up -d");
+    static final String UP_OLD = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " up -d --pull never");
+    static final String UP_DB = RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " up -d --no-deps db");
     static final String BEFORE = "app\t3\npostgres\t0\n";
     static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-10T09:30:00Z"), ZoneOffset.UTC);
 
@@ -214,14 +214,14 @@ class PostgresMajorUpgradeTest {
         assertEquals(Job.OK, job.status(), job.snapshot().log());
         List<String> cmds = node.commands();
         int script = index(cmds, c -> c.equals(SCRIPT), 0);
-        int pull = index(cmds, c -> c.equals("timeout -k 30 1800 " + CMD + " pull db"), script);
+        int pull = index(cmds, c -> c.equals(RegistryPull.bounded(java.time.Duration.ofSeconds(1800), CMD + " pull db")), script);
         int size = index(cmds, c -> c.contains("pg_database_size"), pull);
         int preflight = index(cmds, c -> c.contains("df -PB1"), size);
-        int stopApp = index(cmds, c -> c.equals("timeout -k 30 600 " + CMD + " stop app"), preflight);
+        int stopApp = index(cmds, c -> c.equals(RegistryPull.bounded(java.time.Duration.ofSeconds(600), CMD + " stop app")), preflight);
         int listBefore = index(cmds, c -> c.contains("datistemplate"), stopApp);
         // 4 GB: dump i restore smiju trajati 75 min (15 min po GB + 15)
-        int dump = index(cmds, c -> c.equals("umask 077 && timeout -k 30 4500 " + CMD + " exec -T db sh -c"
-                + " 'pg_dumpall -U \"${POSTGRES_USER:-postgres}\"' > " + DUMP_DIR + "/dumpall.sql"), listBefore);
+        int dump = index(cmds, c -> c.equals("umask 077 && " + RegistryPull.bounded(java.time.Duration.ofSeconds(4500), CMD
+                + " exec -T db sh -c 'pg_dumpall -U \"${POSTGRES_USER:-postgres}\"'") + " > " + DUMP_DIR + "/dumpall.sql"), listBefore);
         int check = index(cmds, c -> c.contains("cluster dump complete"), dump);
         int stop = index(cmds, c -> c.equals(STOP_ALL), check);
         int mv = index(cmds, c -> c.contains("mv -T -- " + DATA + " " + OLD + " && mkdir -m 700 -- " + DATA

@@ -63,7 +63,8 @@ class RegistryPullTest {
                     cfg.path("auths").path("ghcr.io").path("auth").asText());
 
             List<String> cmds = ex.commands();
-            int pull = indexOf(cmds, "DOCKER_CONFIG=" + DIR + " timeout -k 30 1800 " + CMD + " pull app");
+            int pull = indexOf(cmds, RegistryPull.bounded(RegistryPull.TIMEOUT, "DOCKER_CONFIG=" + DIR + " ",
+                    CMD + " pull app"));
             int rm = indexOf(cmds, "rm -rf -- /dev/shm/" + NAME + " /tmp/" + NAME);
             // zaostali direktoriji vjerodajnica (pad usred pulla) brišu se prije novog
             assertTrue(cmds.getFirst().startsWith("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-registry.*'"
@@ -88,11 +89,17 @@ class RegistryPullTest {
         RecordingExecutor pub = node(false);
         Job job = run(pub, ImageRef.parse("postgres:16"), Optional.empty());
         assertEquals(Job.OK, job.status());
-        assertEquals(List.of("timeout -k 30 1800 " + CMD + " pull app"), pub.commands());
+        assertEquals(List.of(RegistryPull.bounded(RegistryPull.TIMEOUT, CMD + " pull app")), pub.commands());
         assertTrue(pub.writes().isEmpty());
     }
 
     private static int indexOf(List<String> cmds, String cmd) {
         return cmds.indexOf(cmd);
+    }
+
+    @Test
+    void boundedFallsBackWithoutTimeoutKill() {
+        assertEquals("if timeout -k 1 1 true >/dev/null 2>&1; then A=b timeout -k 30 600 docker x; else A=b docker x;"
+                + " fi", RegistryPull.bounded(Duration.ofMinutes(10), "A=b ", "docker x"));
     }
 }

@@ -68,7 +68,7 @@ public class UpgradeRuns {
                 job);
     }
 
-    /** Korisnik je pregledao servis: pažnja zadnje nadogradnje ({@code failed}/{@code interrupted}) nestaje. */
+    /** Korisnik je pregledao servis: pažnja nadogradnji ({@code failed}/{@code interrupted}) nestaje. */
     public void dismiss(String service) {
         update("UPDATE upgrade_run SET state = ? WHERE service = ? AND state IN (?, ?)", DISMISSED, service, FAILED,
                 INTERRUPTED);
@@ -84,17 +84,23 @@ public class UpgradeRuns {
      * se samo bilježi (popis servisa ne smije pasti zbog nje).
      */
     public List<String> attention(String service) {
+        // samo uspjeh, povratak ili odbacivanje zamjenjuju neuspjeh; kasniji pokušaj koji nije ništa promijenio
+        // (aborted) ili još radi ne skriva raniji neuspjeh
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT state, detail FROM upgrade_run WHERE service = ?"
-                        + " ORDER BY started_at DESC, rowid DESC LIMIT 1")) {
+                        + " ORDER BY started_at DESC, rowid DESC LIMIT 50")) {
             ps.setString(1, service);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) return List.of();
-                String state = rs.getString(1);
-                String text = INTERRUPTED.equals(state) ? ATTENTION : FAILED.equals(state) ? FAILED_ATTENTION : null;
-                if (text == null) return List.of();
-                String detail = rs.getString(2);
-                return List.of(text + (detail == null || detail.isBlank() ? "" : " (" + detail + ")"));
+                while (rs.next()) {
+                    String state = rs.getString(1);
+                    if (OK.equals(state) || ROLLED_BACK.equals(state) || DISMISSED.equals(state)) return List.of();
+                    String text = INTERRUPTED.equals(state) ? ATTENTION
+                            : FAILED.equals(state) ? FAILED_ATTENTION : null;
+                    if (text == null) continue;
+                    String detail = rs.getString(2);
+                    return List.of(text + (detail == null || detail.isBlank() ? "" : " (" + detail + ")"));
+                }
+                return List.of();
             }
         } catch (SQLException | RuntimeException e) {
             LOG.warnf("Čitanje upgrade_run za %s nije uspjelo: %s", service, e.getMessage());

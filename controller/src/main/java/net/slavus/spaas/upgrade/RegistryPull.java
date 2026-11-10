@@ -44,10 +44,10 @@ public final class RegistryPull {
 
     static void pull(NodeExecutor ex, String cmd, String container, ImageRef ref, Optional<Creds> creds,
             JobStep step, Supplier<String> names) {
-        String pull = bounded(TIMEOUT, cmd + " pull " + quote(container));
+        String pull = cmd + " pull " + quote(container);
         String error;
         if (creds.isEmpty()) {
-            error = run(ex, pull, null);
+            error = run(ex, bounded(TIMEOUT, pull), null);
         } else {
             String name = names.get();
             String where = "nodeu (pull " + container + ")";
@@ -56,7 +56,7 @@ public final class RegistryPull {
                 sweepStale(ex);
                 String dir = NodeTempDir.create(ex, name, where);
                 ex.write(dir + "/config.json", config(ref, secret), "600");
-                error = run(ex, "DOCKER_CONFIG=" + quote(dir) + " " + pull, secret);
+                error = run(ex, bounded(TIMEOUT, "DOCKER_CONFIG=" + quote(dir) + " ", pull), secret);
             } catch (RuntimeException e) {
                 error = redact(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), secret,
                         creds.get().password());
@@ -74,10 +74,18 @@ public final class RegistryPull {
 
     /**
      * Naredba koju node sam prekida nakon {@code limit} ({@code timeout -k 30}), da istek čekanja na kontroleru ne
-     * ostavi naredbu da radi dalje dok posao već vraća staro stanje.
+     * ostavi naredbu da radi dalje dok posao već vraća staro stanje. {@code timeout} iz coreutilsa i BusyBoxa
+     * (1.37 na E2E nodeovima) razumije {@code -k}; gdje ga nema ili ne razumije {@code -k}, naredba se izvodi bez
+     * njega (rok i dalje drži kontroler).
      */
     public static String bounded(Duration limit, String command) {
-        return "timeout -k 30 " + limit.toSeconds() + " " + command;
+        return bounded(limit, "", command);
+    }
+
+    /** Kao {@link #bounded(Duration, String)}, s varijablama okoline ({@code envPrefix}, npr. {@code A=b }). */
+    public static String bounded(Duration limit, String envPrefix, String command) {
+        return "if timeout -k 1 1 true >/dev/null 2>&1; then " + envPrefix + "timeout -k 30 " + limit.toSeconds()
+                + " " + command + "; else " + envPrefix + command + "; fi";
     }
 
     /** Briše zaostale {@code spaas-registry.*} direktorije (samo strogi uzorak imena, bez simboličkih veza). */

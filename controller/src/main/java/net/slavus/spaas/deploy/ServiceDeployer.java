@@ -349,6 +349,22 @@ public final class ServiceDeployer {
         return out;
     }
 
+    /**
+     * Compose servisi koji su u izlazu {@code docker compose ps -a --format json} završili sami i uspješno
+     * ({@code State} exited, {@code ExitCode} 0), npr. jednokratni init kontejneri.
+     */
+    public static List<String> exitedCleanly(String psAllStdout) {
+        if (psAllStdout == null || psAllStdout.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        parsePs(psAllStdout).forEach((name, n) -> {
+            if (n.path("State").asText("").equals("exited") && n.path("ExitCode").isInt()
+                    && n.path("ExitCode").asInt() == 0) {
+                out.add(name);
+            }
+        });
+        return out;
+    }
+
     /** Podržava JSON polje i JSON objekt po retku (noviji compose). Ključ je ime servisa. */
     private static Map<String, JsonNode> parsePs(String stdout) {
         List<JsonNode> nodes = new ArrayList<>();

@@ -121,7 +121,8 @@ public class UpgradeService {
         final String k;
         final String cmd;
         final String composePath;
-        final List<String> all;
+        /** Kontejneri čije se zdravlje čeka (bez jednokratnih koji su prije nadogradnje uspješno završili). */
+        List<String> all;
         String backupTs;
         byte[] nodeCompose;
         boolean baselineHealthy;
@@ -354,7 +355,7 @@ public class UpgradeService {
                     }));
                 } finally {
                     try {
-                        runs.done(job.id(), run[0] == null ? UpgradeRuns.ABORTED : run[0].outcome);
+                        runs.done(job.id(), outcome(run[0]));
                     } catch (RuntimeException e) {
                         LOG.warnf("Zapis kraja nadogradnje %s nije uspio: %s", svc, e.getMessage());
                     }
@@ -371,6 +372,16 @@ public class UpgradeService {
             nodeOps.release(node);
             throw e;
         }
+    }
+
+    /**
+     * Ishod za {@code upgrade_run}: posao koji je promijenio node, a nije završio uspjehom ni povratkom (npr. Error
+     * usred koraka), je {@code failed}, ne {@code aborted}.
+     */
+    private static String outcome(Run r) {
+        if (r == null) return UpgradeRuns.ABORTED;
+        if (UpgradeRuns.ABORTED.equals(r.outcome) && (r.nodeChanged || r.pg != null)) return UpgradeRuns.FAILED;
+        return r.outcome;
     }
 
     /** Posao nadogradnje koji trenutno radi za servis. */
@@ -499,7 +510,7 @@ public class UpgradeService {
             prepare(ex, r);
 
             // 1. backup prije: ništa još nije promijenjeno, pa neuspjeh samo završava posao
-            if (backupBefore) r.backupTs = backupBefore(ex, job, r.svc, r.cmd);
+            if (backupBefore) r.backupTs = backupBefore(ex, r);
 
             // 2. oznaka: zakazani backup ne kreće usred nadogradnje
             JobStep s = job.step("Oznaka nadogradnje za raspored backupa");
@@ -579,6 +590,7 @@ public class UpgradeService {
                     + " Ništa nije promijenjeno.");
         }
         r.nodeCompose = onNode;
+        excludeOneShots(ex, r);
         DeployResult health = snapshot.waitReady(ex, r.cmd, r.all);
         r.baselineHealthy = health.ok();
         r.oldImageId = imageId(ex, r.cmd, r.k);
@@ -599,6 +611,28 @@ public class UpgradeService {
         }
         s.ok((r.baselineHealthy ? "kontejneri rade" : "kontejneri nisu svi zdravi")
                 + (r.oldImageId == null ? "" : ", image " + r.oldImageId.substring(0, 19)));
+    }
+
+    /**
+     * Jednokratni kontejneri (bez {@code restart} ili {@code restart: "no"}) koji su prije nadogradnje uspješno
+     * završili ne čekaju se kao „spremni“: inače bi servis s init kontejnerom uvijek bio nezdrav. Kontejner koji se
+     * nadograđuje se uvijek čeka.
+     */
+    private static void excludeOneShots(NodeExecutor ex, Run r) {
+        List<String> done;
+        try {
+            ExecResult ps = ex.exec(r.cmd + " ps -a --format json", Duration.ofMinutes(1));
+            done = ps.ok() ? ServiceDeployer.exitedCleanly(ps.stdout()) : List.of();
+        } catch (RuntimeException e) {
+            return;
+        }
+        ComposeFile cf = ComposeFile.parse(r.t.compose());
+        List<String> oneShots = done.stream().filter(c -> r.all.contains(c) && !c.equals(r.k))
+                .filter(c -> cf.restart(c) == null || cf.restart(c).equals("no") || cf.restart(c).equals("false"))
+                .toList();
+        if (oneShots.isEmpty()) return;
+        r.all = r.all.stream().filter(c -> !oneShots.contains(c)).toList();
+        r.job.log("Jednokratni kontejneri koji su uspješno završili ne čekaju se: " + String.join(", ", oneShots));
     }
 
     /** ID imagea kontejnera koji trenutno radi ({@code sha256:…}) ili null. */
@@ -688,7 +722,9 @@ public class UpgradeService {
      * Instalira trenutnu skriptu backupa (starija ne prihvaća povod {@code upgrade}) i radi backup u načinu servisa.
      * Ako bilo što ne uspije, servis se pokreće sa starim composeom (koji je još na nodeu) i posao završava.
      */
-    private String backupBefore(NodeExecutor ex, Job job, String svc, String cmd) {
+    private String backupBefore(NodeExecutor ex, Run r) {
+        Job job = r.job;
+        String svc = r.svc;
         JobStep s = job.step("Instalacija skripte backupa");
         installer.installService(svc);
         String error = installer.errors().get(svc);
@@ -701,7 +737,10 @@ public class UpgradeService {
             job.log("Backup prije nadogradnje: " + ts);
             return ts;
         } catch (RuntimeException e) {
-            ensureRunning(ex, job, cmd);
+            if (!ensureRunning(r)) {
+                // servis je možda ostao zaustavljen (način stop): to nije „ništa nije promijenjeno“
+                r.outcome = UpgradeRuns.FAILED;
+            }
             throw new IllegalStateException("Backup prije nadogradnje nije uspio, nadogradnja nije krenula: "
                     + message(e), e);
         } finally {
@@ -713,15 +752,30 @@ public class UpgradeService {
         }
     }
 
-    /** Nakon neuspjelog backupa: {@code up -d} sa starim composeom, da servis ne ostane zaustavljen. Ne baca. */
-    private static void ensureRunning(NodeExecutor ex, Job job, String cmd) {
-        JobStep s = job.step("Pokretanje servisa nakon neuspjelog backupa");
-        try {
-            ExecResult r = ex.exec(RegistryPull.bounded(TIMEOUT, cmd + " up -d --pull never"), TIMEOUT.plusMinutes(1));
-            if (r.ok()) s.ok("servis radi sa starim imageom"); else s.fail("up -d nije uspio: " + tail(r));
-        } catch (RuntimeException e) {
-            s.fail("up -d nije uspio: " + message(e));
+    /**
+     * Nakon neuspjelog backupa: {@code up -d} sa starim composeom preko nove SSH veze (stara je možda pala), uz
+     * ponovne pokušaje, da servis ne ostane zaustavljen. False kad nije uspjelo; ne baca.
+     */
+    private boolean ensureRunning(Run r) {
+        JobStep s = r.job.step("Pokretanje servisa nakon neuspjelog backupa");
+        String problem = null;
+        for (Duration wait : reconnectDelays) {
+            sleep(wait);
+            try (NodeExecutor ex = executors.forNode(r.t.spec().node())) {
+                ExecResult up = ex.exec(RegistryPull.bounded(TIMEOUT, r.cmd + " up -d --pull never"),
+                        TIMEOUT.plusMinutes(1));
+                if (up.ok()) {
+                    s.ok("servis radi sa starim imageom");
+                    return true;
+                }
+                problem = tail(up);
+                break;
+            } catch (RuntimeException e) {
+                problem = "veza s nodeom: " + message(e);
+            }
         }
+        s.fail("up -d nije uspio: " + problem);
+        return false;
     }
 
     /** Commit nadogradnje; zovi pod RepoLockom. Image u gitu promijenjen u međuvremenu je UPGRADE_CONFLICT. */
