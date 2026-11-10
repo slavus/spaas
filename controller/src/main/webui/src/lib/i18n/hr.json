@@ -135,7 +135,8 @@
 		"povijestSve": "cijela povijest",
 		"pogledaj": "pogledaj",
 		"topologija": "topologija",
-		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera"
+		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera",
+		"nadogradnje": "{n} servisa ima noviju verziju"
 	},
 	"servisi": {
 		"naslov": "Servisi",
@@ -160,7 +161,8 @@
 			"attention": "treba pažnju",
 			"internal": "interni",
 			"stopped": "zaustavljen",
-			"backupFailed": "backup nije uspio"
+			"backupFailed": "backup nije uspio",
+			"upgrade": "ima nadogradnju"
 		},
 		"kontejneriRade": "kontejnera radi"
 	},
@@ -986,6 +988,7 @@
 		"karticaKatalog": "Katalog",
 		"karticaGit": "Git",
 		"karticaCaddy": "Caddy",
+		"karticaRegistryji": "Registryji",
 		"tipSftpUpozorenje": "SFTP",
 		"sftpOtisakPrije": "Otisak treba dohvatiti i potvrditi prije spremanja.",
 		"sftpKljuceviNodeova": "SSH ključevi backupa",
@@ -1617,5 +1620,36 @@
 			"COMMENT": "komentar",
 			"OTHER": "ostalo"
 		}
+	},
+	"nadogradnja": {
+		"dostupan": "{tag} dostupan",
+		"gumb": "Nadogradi",
+		"gumbTitle": "Nova verzija: {tag} (kontejner {kontejner})"
+	},
+	"registryji": {
+		"naslov": "Registryji imageova",
+		"opis": "Tagovi novih verzija dohvaćaju se s kontrolera. Javni registryji (Docker Hub, ghcr.io) ne trebaju zapis; za privatne upiši korisnika i lozinku ili token. Vjerodajnice se šifrirane spremaju u git (secrets/registry/) i nikad se ne prikazuju.",
+		"prazno": "Nema zapisanih registryja: koriste se javni registryji bez prijave.",
+		"host": "Host",
+		"hostPrimjer": "ghcr.io ili registry.example.hr:5000",
+		"vjerodajnice": "Vjerodajnice",
+		"imaVjerodajnice": "spremljene",
+		"nemaVjerodajnica": "bez prijave",
+		"insecureOznaka": "HTTP (insecure)",
+		"korisnik": "Korisnik",
+		"lozinka": "Lozinka ili token",
+		"lozinkaZadrzi": "prazno: ostaje spremljena lozinka",
+		"lozinkaNova": "lozinka ili token za čitanje",
+		"insecure": "Registry bez HTTPS-a (insecure)",
+		"insecureUpozorenje": "Bez HTTPS-a promet nije šifriran. Vjerodajnice se takvom registryju ne šalju, pa radi samo javni registry na lokalnoj mreži.",
+		"dodaj": "Dodaj registry",
+		"uredi": "Uredi",
+		"obrisi": "Obriši",
+		"obrisiPotvrda": "Obrisati registry {host} i njegove vjerodajnice iz gita?",
+		"obrisiPotvrdi": "Obriši registry",
+		"spremi": "Spremi",
+		"odustani": "Odustani",
+		"spremljeno": "Spremljeno ({commit}).",
+		"obrisano": "Obrisano ({commit})."
 	}
 }

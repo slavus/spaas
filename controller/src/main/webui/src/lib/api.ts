@@ -43,6 +43,57 @@ export interface ServiceSummary {
 	backupProgress?: number | null;
 	/** kontejneri koji rade, iz pozadinske predmemorije (bez SSH-a u zahtjevu); null dok nije poznato */
 	running?: { up: number; total: number } | null;
+	/** najnovija verzija iz predmemorije tagova registryja; null kad je nema */
+	upgrade?: UpgradeHint | null;
+}
+
+export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
+
+/** Najnovija dostupna verzija servisa (glavni kontejner prvi). */
+export interface UpgradeHint {
+	container: string;
+	tag: string;
+	kind: UpgradeKind;
+}
+
+export interface UpgradeCandidate {
+	tag: string;
+	kind: UpgradeKind;
+}
+
+/** Noviji tagovi kontejnera, samo iz predmemorije kontrolera. */
+export interface ContainerUpgradeOptions {
+	container: string;
+	image: string;
+	/** null kad je image zakucan digestom ili se ne može pročitati */
+	currentTag: string | null;
+	/** uzlazno, najnoviji zadnji */
+	newer: UpgradeCandidate[];
+	/** zadnja greška registryja (tagovi su tada zadnji poznati) */
+	error: string | null;
+	/** zadnji uspjeli dohvat tagova; null dok ga nije bilo */
+	checkedAt: string | null;
+	postgres: boolean;
+}
+
+export interface UpgradeOptions {
+	containers: ContainerUpgradeOptions[];
+	/** ručno osvježavanje je u tijeku (dohvat ide u pozadini) */
+	refreshing: boolean;
+}
+
+/** Registry za Postavke: lozinka se nikad ne vraća. */
+export interface RegistryView {
+	host: string;
+	insecure: boolean;
+	hasCredentials: boolean;
+}
+
+/** Prazna lozinka zadržava postojeću; prazni korisnik i lozinka ostavljaju vjerodajnice kakve jesu. */
+export interface RegistryRequest {
+	username: string;
+	password: string;
+	insecure: boolean;
 }
 
 /** Stanje kontejnera na nodeu (docker compose ps). */
@@ -1360,5 +1411,14 @@ export const api = {
 		request<CatalogDiff>('GET', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/diff`),
 	/** vendoranje u templates/<id>/ (i nadogradnja); HEAD i commit kataloga iz diffa su potvrda */
 	vendorCatalogTemplate: (name: string, id: string, req: VendorRequest) =>
-		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req)
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req),
+	// nadogradnje: tagovi samo iz predmemorije; osvježavanje ide u pozadini (429 REFRESH_TOO_SOON prečesto)
+	upgrades: (service: string) => request<UpgradeOptions>('GET', `/api/services/${enc(service)}/upgrades`),
+	refreshUpgrades: (service: string) =>
+		request<{ refreshing: boolean }>('POST', `/api/services/${enc(service)}/upgrades/refresh`),
+	registries: () => request<RegistryView[]>('GET', '/api/registries'),
+	/** commit cluster.yml i šifriranih vjerodajnica */
+	putRegistry: (host: string, req: RegistryRequest) =>
+		request<{ commit: string }>('PUT', `/api/registries/${enc(host)}`, req),
+	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`)
 };

@@ -31,8 +31,10 @@
 	const items = $derived(attentionItems(drifts, services, nodeIssues));
 	const sum = $derived(clusterSummary(nodes, services, items.length));
 
-	function led(i: AttentionItem): 'drift' | 'err' | 'warn' {
+	function led(i: AttentionItem): 'drift' | 'err' | 'warn' | 'ok' {
 		if (i.kind === 'drift') return 'drift';
+		// nova verzija nije problem: zelena LED kao u mockupu
+		if (i.kind === 'upgrade') return 'ok';
 		return i.severity === 'error' ? 'err' : 'warn';
 	}
 
@@ -109,7 +111,7 @@
 				<div class="att">
 					<Led state={led(i)} />
 					<span>
-						<b>{i.subject}</b>
+						{#if i.subject}<b>{i.subject}</b>{/if}
 						<span class="mu">
 							{#if i.kind === 'drift'}{t('pregled.drift', { node: i.node ?? '' })}
 							{:else if i.kind === 'failed'}{t('pregled.neuspjelo')}

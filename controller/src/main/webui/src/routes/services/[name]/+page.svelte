@@ -27,6 +27,7 @@
 	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
 	import EnvEditor from '#lib/services/EnvEditor.svelte';
 	import { short } from '#lib/format.ts';
+	import { upgradeLabel } from '#lib/upgrade.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
@@ -249,6 +250,14 @@
 			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
 			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
+		{#if summary?.upgrade && !adoption}
+			{@const up = summary.upgrade}
+			<span class="sp"></span>
+			<span title={t('nadogradnja.gumbTitle', { tag: up.tag, kontejner: up.container })}>
+				<Chip variant="dark">{upgradeLabel(up)}</Chip>
+			</span>
+			<Btn variant="primary" onclick={() => (tab = 'nadogradnja')}>{t('nadogradnja.gumb')}</Btn>
+		{/if}
 	{/if}
 </div>
 

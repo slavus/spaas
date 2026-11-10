@@ -105,4 +105,26 @@ describe('Pregled klastera', () => {
 			'node:/nodes/n1'
 		]);
 	});
+
+	it('attentionCountsUpgrades: jedna stavka za sve servise s novom verzijom, zelena LED', async () => {
+		const up = { container: 'app', tag: '2.0', kind: 'MAJOR' as const };
+		const services = [svc('a', { upgrade: up }), svc('b', { upgrade: up }), svc('c', { upgrade: null })];
+		const items = attentionItems([], services, {});
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({
+			kind: 'upgrade',
+			severity: 'info',
+			text: t('pregled.nadogradnje', { n: 2 }),
+			href: '/services?filter=upgrade'
+		});
+		expect(t('pregled.nadogradnje', { n: 2 })).toBe('2 servisa ima noviju verziju');
+		expect(attentionItems([], [svc('c')], {})).toEqual([]);
+
+		stubApi({ nodes: [node('n1')], services });
+		render(Page);
+		const line = await screen.findByText('2 servisa ima noviju verziju');
+		const att = line.closest('.att') as HTMLElement;
+		expect(att.querySelector('.led.ok')).not.toBeNull();
+		expect(att.querySelector('a')?.getAttribute('href')).toBe('/services?filter=upgrade');
+	});
 });

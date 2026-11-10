@@ -3,6 +3,7 @@
 	import type { ServiceSummary } from './api';
 	import { t } from './i18n/t';
 	import { containerLabel, stateKey, type StateKey } from './services/list';
+	import { upgradeLabel } from './upgrade';
 	import Chip from './ui/Chip.svelte';
 	import Led from './ui/Led.svelte';
 
@@ -74,6 +75,9 @@
 					<td>
 						{#if chip[k]}
 							<Chip variant={chip[k]}>{label(s, k)}</Chip>
+						{:else if s.upgrade}
+							<!-- kao u mockupu: nova verzija se ističe samo kad je servis inače u redu -->
+							<Chip variant="dark">{upgradeLabel(s.upgrade)}</Chip>
 						{:else}
 							<span class="mu">{t('stanje.ok')}</span>
 						{/if}

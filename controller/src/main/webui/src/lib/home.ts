@@ -1,4 +1,5 @@
 import type { Drift, Issue, NodeSummary, ServiceSummary } from './api';
+import { t } from './i18n/t';
 
 export interface ClusterSummary {
 	nodes: number;
@@ -27,8 +28,8 @@ export function clusterSummary(nodes: NodeSummary[], services: ServiceSummary[],
 }
 
 export interface AttentionItem {
-	kind: 'drift' | 'failed' | 'backup' | 'node';
-	/** servis ili node na koji se stavka odnosi */
+	kind: 'drift' | 'failed' | 'backup' | 'node' | 'upgrade';
+	/** servis ili node na koji se stavka odnosi (prazno za zbirnu stavku nadogradnji) */
 	subject: string;
 	/** tekst upozorenja; null za drift i neuspjelu primjenu (tekst je prijevod po vrsti) */
 	text: string | null;
@@ -39,7 +40,8 @@ export interface AttentionItem {
 }
 
 /**
- * Sve što treba pažnju, redom: drift, neuspjela primjena, upozorenja backupa po servisu, stavke nodeova (Task 8).
+ * Sve što treba pažnju, redom: drift, neuspjela primjena, upozorenja backupa po servisu, stavke nodeova (Task 8) i
+ * na kraju jedna zbirna stavka „N servisa ima noviju verziju“ (info, vodi na filtrirani popis).
  * Servis s driftom ili neuspjelom primjenom i dalje navodi svoja upozorenja backupa.
  */
 export function attentionItems(
@@ -48,6 +50,8 @@ export function attentionItems(
 	nodeIssues: Record<string, Issue[]>
 ): AttentionItem[] {
 	const severity = (s: string): AttentionItem['severity'] => (s === 'error' || s === 'warn' ? s : 'info');
+	// isti skup kao filter ?filter=upgrade, da broj odgovara popisu
+	const upgrades = services.filter((s) => !!s.upgrade).length;
 	return [
 		...drifts.map(
 			(d): AttentionItem => ({
@@ -93,6 +97,17 @@ export function attentionItems(
 						href: `/nodes/${node}`
 					})
 				)
-			)
+			),
+		...(upgrades > 0
+			? [
+					{
+						kind: 'upgrade',
+						subject: '',
+						text: t('pregled.nadogradnje', { n: upgrades }),
+						severity: 'info',
+						href: '/services?filter=upgrade'
+					} satisfies AttentionItem
+				]
+			: [])
 	];
 }
