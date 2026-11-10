@@ -262,6 +262,39 @@ class BackupStatusServiceTest {
         assertTrue(rows("alfa").stream().noneMatch(r -> r.status().equals("failed")));
     }
 
+    /** Neuspjeli pokušaj u tablici snimki nosi povod i način iz {@code last.json}; nepoznat povod se ne prenosi. */
+    @Test
+    void failedAttemptCarriesReasonAndModeFromLastJson() throws Exception {
+        String failed = "{\"ts\":\"2026-11-10T08:03:00Z\",\"status\":\"failed\",\"durationSec\":5,\"sizeBytes\":0,"
+                + "\"error\":\"disk pun\",\"reason\":\"manual\",\"mode\":\"app-stop\"}";
+        nodeOut = nodeOutput(failed, "[" + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+
+        BackupStatusService.Snapshot f = status.snapshots("alfa").stream()
+                .filter(s -> s.status().equals("failed")).findFirst().orElseThrow();
+        assertEquals("manual", f.reason());
+        assertEquals("app-stop", f.mode());
+
+        String odd = failed.replace("2026-11-10T08:03:00Z", "2026-11-10T09:03:00Z").replace("manual", "<b>x</b>");
+        nodeOut = nodeOutput(odd, "[" + snap(T2, 2000, "c2") + "]", CRONTAB);
+        status.sync();
+        assertNull(status.snapshots("alfa").stream().filter(s -> s.ts().equals("2026-11-10T09:03:00Z"))
+                .findFirst().orElseThrow().reason());
+    }
+
+    /** Sažetak 24 h ne čita cijelu tablicu: upit je ograničen po {@code ts} i koristi indeks. */
+    @Test
+    void last24hQueryUsesTsIndex() throws Exception {
+        try (var c = ds.getConnection(); var ps = c.prepareStatement("EXPLAIN QUERY PLAN " + BackupStatusService.LAST_24H_SQL)) {
+            ps.setString(1, "2026-11-09T09:00:00Z");
+            StringBuilder plan = new StringBuilder();
+            try (var rs = ps.executeQuery()) {
+                while (rs.next()) plan.append(rs.getString(4)).append('\n');
+            }
+            assertTrue(plan.toString().contains("INDEX backup_snapshot_ts"), plan.toString());
+        }
+    }
+
     /** Backup pokrenut cronom (kontroler ga ne vodi) vidi se iz {@code progress.json} u sinkronizaciji. */
     @Test
     void cronStartedBackupShowsRunningWithPercent() throws Exception {

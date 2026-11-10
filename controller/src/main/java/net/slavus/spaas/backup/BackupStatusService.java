@@ -103,8 +103,12 @@ public class BackupStatusService {
      */
     public record BackupState(String state, Integer percent) {}
 
-    /** Sadržaj {@code last.json}. */
-    record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error) {}
+    /** Sadržaj {@code last.json}; {@code reason} i {@code mode} su null kod starih skripti ili nepoznate vrijednosti. */
+    record LastRun(String ts, String status, Long durationSec, Long sizeBytes, String error, String reason,
+            String mode) {}
+
+    /** Povodi snimke koje skripta prihvaća ({@code SPAAS_REASON}); drugo se ne prenosi u GUI. */
+    static final java.util.Set<String> REASONS = java.util.Set.of("schedule", "manual", "final", "safety", "verify");
 
     /** Sadržaj svježeg {@code progress.json}: backup radi na nodeu (i kad ga je pokrenuo cron). */
     record Progress(String phase, Integer percent) {}
@@ -215,6 +219,9 @@ public class BackupStatusService {
      * Uspješni i neuspješni backupi servisa iz tablice u zadnja 24 h. Neuspjeli pokušaj ostaje u tablici
      * {@value #FAILED_KEPT_DAYS} dana ({@link #store}), pa ga ne briše sljedeći uspješan backup.
      */
+    /** Snimke i neuspjeli pokušaji od {@code ?} (ISO, UTC) naovamo; ograničeno indeksom {@code backup_snapshot_ts}. */
+    static final String LAST_24H_SQL = "SELECT service, ts, status FROM backup_snapshot WHERE ts >= ?";
+
     public Last24h last24h() {
         java.util.Set<String> managed = new java.util.HashSet<>();
         ClusterState.load(git).services().values().stream().filter(ServiceSpec::isManaged)
@@ -222,18 +229,20 @@ public class BackupStatusService {
         Instant from = now.get().minus(Duration.ofHours(24));
         int ok = 0;
         int failed = 0;
-        try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT service, ts, status FROM backup_snapshot");
-                ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-                Instant ts = parseInstant(rs.getString(2));
-                if (!managed.contains(rs.getString(1)) || ts == null || ts.isBefore(from)) {
-                    continue;
-                }
-                if (OK.equals(rs.getString(3))) {
-                    ok++;
-                } else if (FAILED.equals(rs.getString(3))) {
-                    failed++;
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(LAST_24H_SQL)) {
+            // ts je ISO u UTC sa sekundama (2026-11-10T08:03:00Z), pa se po njemu može uspoređivati kao tekst
+            ps.setString(1, from.truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Instant ts = parseInstant(rs.getString(2));
+                    if (!managed.contains(rs.getString(1)) || ts == null || ts.isBefore(from)) {
+                        continue;
+                    }
+                    if (OK.equals(rs.getString(3))) {
+                        ok++;
+                    } else if (FAILED.equals(rs.getString(3))) {
+                        failed++;
+                    }
                 }
             }
         } catch (SQLException e) {
@@ -407,6 +416,28 @@ public class BackupStatusService {
      */
     String runScript(NodeExecutor ex, Job job, String svc, String mode) {
         return runScript(ex, job, svc, mode, false, null, "manual");
+    }
+
+    /**
+     * Snimka za provjeru vraćanja (povod {@code verify}) kad servis nema potpunu lokalnu snimku. Backup može
+     * zaustaviti kontejnere, pa drži node dok traje (osim ako ga pozivatelj već drži); stanje se zatim sinkronizira.
+     * Baca kad backup nije uspio.
+     */
+    public String runForVerify(NodeExecutor ex, Job job, String svc, String node) {
+        boolean claim = !nodeOps.owns(node);
+        if (claim) nodeOps.claimWaiting(node, "snimka za provjeru vraćanja " + svc);
+        running.add(svc);
+        try {
+            return runScript(ex, job, svc, null, false, null, "verify");
+        } finally {
+            running.remove(svc);
+            if (claim) nodeOps.release(node);
+            try {
+                sync(svc);
+            } catch (RuntimeException e) {
+                LOG.warn("Sinkronizacija stanja backupa nakon snimke za provjeru nije uspjela", e);
+            }
+        }
     }
 
     /**
@@ -618,7 +649,7 @@ public class BackupStatusService {
                     String ts = s.get("ts").asText();
                     local.put(ts, new Snapshot(ts, OK, longOrNull(s, "sizeBytes"), null,
                             s.hasNonNull("commit") ? s.get("commit").asText() : null, "local", false,
-                            text(s, "reason"), text(s, "mode")));
+                            reason(s), mode(s)));
                 }
             }
         }
@@ -639,7 +670,18 @@ public class BackupStatusService {
             return null;
         }
         return new LastRun(n.get("ts").asText(), n.get("status").asText(), longOrNull(n, "durationSec"),
-                longOrNull(n, "sizeBytes"), n.hasNonNull("error") ? n.get("error").asText() : null);
+                longOrNull(n, "sizeBytes"), n.hasNonNull("error") ? n.get("error").asText() : null, reason(n),
+                mode(n));
+    }
+
+    private static String reason(JsonNode n) {
+        String r = text(n, "reason");
+        return r != null && REASONS.contains(r) ? r : null;
+    }
+
+    private static String mode(JsonNode n) {
+        String m = text(n, "mode");
+        return m != null && BackupPlanner.MODES.contains(m) ? m : null;
     }
 
     private static Long longOrNull(JsonNode n, String field) {
@@ -708,7 +750,7 @@ public class BackupStatusService {
         Map<String, Snapshot> local = new LinkedHashMap<>(n.local());
         if (n.last() != null && FAILED.equals(n.last().status()) && !local.containsKey(n.last().ts())) {
             local.put(n.last().ts(), new Snapshot(n.last().ts(), FAILED, n.last().sizeBytes(),
-                    n.last().durationSec(), null, "local", false, null, null));
+                    n.last().durationSec(), null, "local", false, n.last().reason(), n.last().mode()));
         }
         Map<String, Snapshot> merged = new TreeMap<>();
         for (Snapshot s : local.values()) {

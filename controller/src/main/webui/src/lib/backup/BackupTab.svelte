@@ -426,7 +426,10 @@
 					<tr>
 						<td><Led state={ok ? 'ok' : 'err'} title={s.status} /></td>
 						<td><time datetime={s.ts}>{when(s.ts)}</time></td>
-						<td class="mu">{s.reason ? t(`backup.povodi.${s.reason}`) : '—'}</td>
+						<td class="mu">
+							{#if !ok}<span class="bad-t">{t('backup.neuspjeliPokusaj')}</span>{#if s.reason}, {/if}{/if}
+							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}—{/if}
+						</td>
 						<td class="mu">{s.mode ?? '—'}</td>
 						<td>{ok ? bytes(s.sizeBytes) : '—'}</td>
 						<td class="mu">{duration(s.durationSec)}</td>

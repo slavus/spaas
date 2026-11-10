@@ -383,6 +383,19 @@ class BackupScriptTest {
         }
     }
 
+    /** Neuspjeli pokušaj nema manifest, pa povod i način nosi {@code last.json}. */
+    @Test
+    void failedAttemptRecordsReasonAndModeInLastJson() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+
+        assertTrue(run(script, Map.of("FAIL_ON", "pg_dump -Fc", "SPAAS_REASON", "manual")) != 0);
+
+        assertEquals("failed", last().get("status").asText());
+        assertEquals("manual", last().get("reason").asText(), last().toString());
+        assertEquals("online", last().get("mode").asText(), last().toString());
+    }
+
     @Test
     void unknownReasonFailsBackupWithoutSnapshot() throws Exception {
         assumeTools();

@@ -210,6 +210,24 @@ class VerifyServiceTest {
         assertTrue(job.log().contains(ISO), job.log());
     }
 
+    /** Bez lokalne snimke provjera prvo napravi snimku s povodom {@code verify}, pa provjeri nju. */
+    @Test
+    void withoutLocalSnapshotVerifyTakesOneWithReasonVerify() throws Exception {
+        listing = "";
+        edge.when(c -> c.contains("SPAAS_REASON=verify"), () -> {
+            listing = TS + "\n";
+            edge.seed("/backups/alfa/last.json", bytes("{\"ts\":\"" + ISO + "\",\"status\":\"ok\"}"));
+            return new ExecResult(0, "", "");
+        });
+
+        Job.Snapshot job = verify();
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.startsWith("docker exec ") && c.contains("SPAAS_REASON=verify")
+                && c.endsWith("/alfa.sh")), edge.commands().toString());
+        assertTrue(job.log().contains(ISO), job.log());
+    }
+
     @Test
     void failureRaisesAttentionAndStillCleansUp() throws Exception {
         insertSnapshotRow(ISO);

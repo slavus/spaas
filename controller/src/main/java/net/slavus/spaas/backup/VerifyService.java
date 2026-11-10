@@ -485,6 +485,13 @@ public class VerifyService {
         JobStep s = job.step("Zadnja lokalna snimka");
         String ts = latestLocal(ex, svc);
         if (ts == null) {
+            // nema lokalne snimke (npr. novi servis): prvo snimka s povodom verify, pa provjera nje
+            s.ok("nema lokalne snimke: nova snimka za provjeru");
+            status.runForVerify(ex, job, svc, state.services().get(svc).node());
+            s = job.step("Zadnja lokalna snimka");
+            ts = latestLocal(ex, svc);
+        }
+        if (ts == null) {
             s.ok("nema lokalne snimke, provjera se preskače");
             throw new SkippedException("Servis " + svc + " nema potpunu lokalnu snimku na nodeu, provjera vraćanja"
                     + " je preskočena", true);

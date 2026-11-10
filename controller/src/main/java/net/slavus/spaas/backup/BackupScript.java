@@ -100,9 +100,12 @@ public final class BackupScript {
                           local status="$1" error="${2:-}" size="${3:-0}" dur
                           dur=$(( $(date +%s) - STARTED ))
                           mkdir -p "$SVC_DIR"
+                          # povod i način: neuspjeli pokušaj nema manifest, pa ih tablica snimki čita odavde
                           jq -n --arg ts "$TS_ISO" --arg status "$status" --argjson durationSec "$dur" \\
                               --argjson sizeBytes "$size" --arg error "$error" --arg recovered "$RECOVERED" \\
-                              '{ts: $ts, status: $status, durationSec: $durationSec, sizeBytes: $sizeBytes}
+                              --arg reason "$REASON" --arg mode "$MODE" \\
+                              '{ts: $ts, status: $status, durationSec: $durationSec, sizeBytes: $sizeBytes,
+                                reason: $reason, mode: $mode}
                                + (if $error == "" then {} else {error: $error} end)
                                + (if $recovered == "" then {} else {recovered: ($recovered | split(" "))} end)' \\
                               > "$SVC_DIR/.last.tmp"

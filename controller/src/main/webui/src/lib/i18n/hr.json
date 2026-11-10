@@ -680,6 +680,7 @@
 		"vrati": "vrati",
 		"vratiSnimku": "vrati snimku od {vrijeme}",
 		"nijeUspio": "nije uspio",
+		"neuspjeliPokusaj": "neuspjeli pokušaj",
 		"povod": "Povod",
 		"povodi": {
 			"schedule": "raspored",

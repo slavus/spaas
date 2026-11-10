@@ -532,6 +532,27 @@ describe('povod snimke, sažetak 24 h, isključen cilj', () => {
 		expect(rows[2]).not.toHaveTextContent(t('backup.povodi.manual'));
 	});
 
+	it('neuspjeli pokušaj je jasno označen, s povodom i načinom kad su poznati', async () => {
+		stub((method, url) => {
+			if (method === 'GET' && url === '/api/backup/target') return json(null);
+			if (url === '/api/services/demo/backup-plan') return json(PLAN);
+			if (url === '/api/services/demo/backups')
+				return json([
+					{ ts: '2026-11-10T08:00:00Z', status: 'failed', sizeBytes: 0, durationSec: 3, commit: null, location: 'local', verified: false, reason: 'manual', mode: 'online' },
+					{ ts: '2026-11-09T08:00:00Z', status: 'failed', sizeBytes: 0, durationSec: 3, commit: null, location: 'local', verified: false, reason: null, mode: null }
+				]);
+			return undefined;
+		});
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
+		const head = await screen.findByRole('columnheader', { name: t('backup.povod') });
+		const rows = within(head.closest('table')!).getAllByRole('row');
+		expect(rows[1]).toHaveTextContent(t('backup.neuspjeliPokusaj'));
+		expect(rows[1]).toHaveTextContent(t('backup.povodi.manual'));
+		expect(rows[1]).toHaveTextContent('online');
+		// stara skripta: bez povoda, ali i dalje jasno neuspjeli pokušaj, ne crtica
+		expect(rows[2]).toHaveTextContent(t('backup.neuspjeliPokusaj'));
+	});
+
 	it('meta pokazuje zadnja 24 h, backup u tijeku s postotkom i redak generički', async () => {
 		stub((method, url) => {
 			if (url === '/api/backups')
