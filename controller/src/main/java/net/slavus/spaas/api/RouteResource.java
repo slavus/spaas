@@ -76,11 +76,12 @@ public class RouteResource {
     /**
      * {@code handshakeError}: edge se nije mogao pročitati (starosti handshakea tada nema). {@code l4}: L4 slušatelji
      * u Caddyfileu (rute i servisi), {@code caddyImage}: image Caddyja na edgeu, {@code edgeFirewallPolicy}: politika
-     * vatrozida edgea ({@code deny|allow|deferred}).
+     * vatrozida edgea ({@code deny|allow|deferred}), {@code l4Excluded}: servis → zašto njegovi L4 zapisi (ili dio
+     * njih) nisu u Caddyfileu (L4 rute imaju razlog u {@link RouteView#excluded}).
      */
     public record Overview(String head, String baseDomain, String edgeNode, List<RouteView> routes,
             List<PeerView> peers, String handshakeError, List<L4View> l4, CaddyImageUpgrade.Status caddyImage,
-            String edgeFirewallPolicy) {}
+            String edgeFirewallPolicy, Map<String, String> l4Excluded) {}
 
     /** Odgovor na pokretanje posla. */
     public record JobStarted(String jobId) {}
@@ -101,8 +102,11 @@ public class RouteResource {
                 new ChangeChecks.DomainOwnership(owners, java.util.Set.of()), new HashMap<>(), s.caddyfile());
         List<ExternalRoute> renderable = ChangeChecks.renderableRoutes(state, routable, s.caddyfile(), owners,
                 excluded);
-        ChangeChecks.l4Excluded(state, routable, renderable, s.caddyfile()).forEach((k, v) -> excluded.merge(k, v,
-                (a, b) -> a + "; " + b));
+        Map<String, String> l4Services = new TreeMap<>();
+        ChangeChecks.l4Excluded(state, routable, renderable, s.caddyfile()).forEach((k, v) -> {
+            if (k.startsWith(ChangeChecks.ROUTE_OWNER)) excluded.merge(k, v, (a, b) -> a + "; " + b);
+            else l4Services.put(k, v);
+        });
         List<L4View> l4 = ChangeChecks.l4Listeners(state, routable, renderable, s.caddyfile()).stream()
                 .map(l -> new L4View(l.key(), l.owner(), l.tls(), l.sni())).toList();
         List<RouteView> rv = state.routes().values().stream()
@@ -116,7 +120,7 @@ public class RouteResource {
                 .map(p -> view(state, p, hs.ages().get(p.name()))).toList();
         net.slavus.spaas.repo.NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
         return new Overview(s.head(), state.cluster().baseDomain(), state.cluster().edgeNode(), rv, pv, hs.error(), l4,
-                caddyImage.status(), edge == null ? null : edge.effectiveFirewallPolicy());
+                caddyImage.status(), edge == null ? null : edge.effectiveFirewallPolicy(), l4Services);
     }
 
     /** Posao nadogradnje Caddyja na edgeu ({@link CaddyImageUpgrade}); 409 NODE_BUSY dok edge radi drugo. */

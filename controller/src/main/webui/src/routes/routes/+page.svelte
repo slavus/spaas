@@ -142,7 +142,7 @@
 		routeForm = {
 			editing: true,
 			name: r.name,
-			domain: r.domain,
+			domain: r.domain ?? '',
 			upstream: r.upstream,
 			via: r.via,
 			peer: r.peer ?? '',
@@ -480,7 +480,7 @@
 									<button
 										type="button"
 										class="link"
-										onclick={() => (confirm = { kind: 'route', name: r.name, domain: r.domain })}
+										onclick={() => (confirm = { kind: 'route', name: r.name, domain: r.domain ?? undefined })}
 										>{t('rute.obrisi')}</button
 									>
 								</td>

@@ -296,7 +296,8 @@ export interface RollingRequest extends UpdateRequest {
 /** vanjska ruta kroz Caddy (routes/<ime>.yml); hash basic autha se ne šalje */
 export interface RouteView {
 	name: string;
-	domain: string;
+	/** null za L4 rutu */
+	domain: string | null;
 	upstream: string;
 	tlsSkipVerify: boolean;
 	via: 'direct' | 'wg';
@@ -330,6 +331,8 @@ export interface CaddyImageStatus {
 	current: string | null;
 	wanted: string;
 	upToDate: boolean;
+	/** trenutni image ima L4 modul (spaas/caddy:0.5.0 ili noviji), pa L4 rute rade i bez nadogradnje */
+	l4?: boolean;
 }
 
 /** WireGuard peer izvan klastera; privatni ključ nikad nije na kontroleru */
@@ -358,6 +361,8 @@ export interface RoutesOverview {
 	caddyImage?: CaddyImageStatus | null;
 	/** politika vatrozida edgea: deny (L4 portovi idu u firewallAllow), allow ili deferred */
 	edgeFirewallPolicy?: 'deny' | 'allow' | 'deferred' | null;
+	/** servis → zašto njegovi L4 zapisi (ili dio njih) nisu u Caddyfileu */
+	l4Excluded?: Record<string, string>;
 }
 
 export interface RouteRequest {
