@@ -33,18 +33,31 @@
 		(selected?.warnings ?? []).filter((w) => SOFT_WARNINGS.includes(w.code)).map((w) => w.message)
 	);
 	const minutes = $derived(downtimeMinutes(options?.downtimeSeconds));
-	const canOpen = $derived(selected !== null && blockers.length === 0);
+	const problems = $derived(options?.problems ?? []);
+	const canOpen = $derived(selected !== null && blockers.length === 0 && problems.length === 0);
 	const canMove = $derived(!busy && confirmName === service && canOpen);
 
-	$effect(() => {
-		const svc = service;
-		options = null;
+	function load(svc: string) {
 		loadError = null;
 		api.moveOptions(svc).then(
 			(o) => (options = o),
 			(e) => (loadError = describe(e))
 		);
+	}
+
+	$effect(() => {
+		options = null;
+		load(service);
 	});
+
+	async function dismiss() {
+		try {
+			await api.dismissMoveAttention(service);
+			load(service);
+		} catch (e) {
+			loadError = describe(e);
+		}
+	}
 
 	function show() {
 		confirmName = '';
@@ -102,6 +115,13 @@
 			</select>
 		{/if}
 		{#if options?.note}<div class="note small">{options.note}</div>{/if}
+		{#each options?.attention ?? [] as a (a)}
+			<div class="note bad small att" role="alert">
+				<span>{a}</span>
+				<Btn onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
+			</div>
+		{/each}
+		{#each problems as p (p.code)}<div class="note bad small" role="alert">{p.message}</div>{/each}
 		{#each blockers as b (b)}<div class="note bad small" role="alert">{b}</div>{/each}
 		{#each soft as w (w)}<div class="note warn small">{w}</div>{/each}
 		<div class="foot">
@@ -125,6 +145,14 @@
 					<li>{t('servisPremjestanje.korakCaddy', { cilj: selected.node })}</li>
 					<li>{t('servisPremjestanje.korakGasenje', { izvor: node })}</li>
 				</ul>
+				{#if (options?.requirements ?? []).length > 0}
+					<div class="note info small">
+						<b>{t('servisPremjestanje.zahtjevi')}</b>
+						<ul class="req">
+							{#each options?.requirements ?? [] as r (r)}<li>{r}</li>{/each}
+						</ul>
+					</div>
+				{/if}
 				<p class="small">
 					{minutes != null ? t('servisPremjestanje.zastoj', { min: minutes }) : t('servisPremjestanje.zastojNepoznat')}.
 					{t('servisPremjestanje.povratak', { izvor: node })}
@@ -232,6 +260,17 @@
 
 	.err {
 		margin-top: 12px;
+	}
+
+	.att {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 10px;
+	}
+
+	.req {
+		margin: 4px 0 0 18px;
 	}
 
 	.btns {

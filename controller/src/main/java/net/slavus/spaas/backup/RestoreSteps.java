@@ -111,6 +111,16 @@ public final class RestoreSteps {
                 + "mkdir -p -- " + quote(parent) + "\n"
                 + "restic" + SftpTarget.resticOption(repository) + " -r " + quote(repository) + " restore "
                 + restoreArgs(svc, snapDir, work);
+        return withTempCreds(repository, tmpDir, script);
+    }
+
+    /** Provjera čitanja repozitorija ({@code restic cat config}) s istim privremenim vjerodajnicama, bez promjene. */
+    public static String probeResticWithTempCreds(String repository, String tmpDir) {
+        return withTempCreds(repository, tmpDir, "set -euo pipefail\nrestic" + SftpTarget.resticOption(repository)
+                + " -r " + quote(repository) + " cat config >/dev/null && echo 'repozitorij čitljiv'");
+    }
+
+    private static String withTempCreds(String repository, String tmpDir, String script) {
         return "docker run --rm --pull never --env-file " + quote(tmpDir + "/env") + " -v "
                 + quote(tmpDir + "/pass:/p:ro") + " -e RESTIC_PASSWORD_FILE=/p -v " + BackupInstaller.BACKUPS + ":"
                 + BackupInstaller.BACKUPS + sshMount(repository) + " " + net.slavus.spaas.SpaasImages.NODE

@@ -119,6 +119,8 @@ class ServiceMoveTest {
     static final String ADMIN_SECRET = "admin-tajna-brisanje-777";
     static final String NODE_KEY = "NODE-A-KLJUC-555";
     static final String NODE_SECRET = "node-a-tajna-555";
+    static final String READER_KEY = "READER-KLJUC-333";
+    static final String READER_SECRET = "reader-samo-citanje-333";
     static final String RESTIC_PASSWORD = "app-restic-lozinka-777";
     static final String INODE = "2049:77";
 
@@ -150,6 +152,15 @@ class ServiceMoveTest {
     volatile int resticExit;
     volatile boolean targetExists;
     volatile String httpsAfter = "200";
+    volatile int probeExit;
+    volatile boolean revertDeployFails;
+    volatile boolean reloadFails;
+    volatile boolean sourceDownFails;
+    /** ChangeService.save: broj sukoba s remoteom prije pravog spremanja. */
+    volatile int conflicts;
+    /** ChangeService.save baca grešku pusha jednom, a dohvat remotea nakon nje ne uspijeva. */
+    volatile boolean pushLost;
+    volatile boolean gitFails;
     volatile CountDownLatch scriptGate;
     volatile CountDownLatch inScript;
     int clones;
@@ -176,6 +187,8 @@ class ServiceMoveTest {
                 Map.entry(RepoPaths.resticPassword("app"), encrypt(RESTIC_PASSWORD)),
                 Map.entry(RepoPaths.nodeBackupCreds("alfa"), encrypt("AWS_ACCESS_KEY_ID=" + NODE_KEY
                         + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n")),
+                Map.entry(RepoPaths.backupReader(), encrypt("AWS_ACCESS_KEY_ID=" + READER_KEY
+                        + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n")),
                 Map.entry(RepoPaths.backupAdmin(), encrypt("AWS_ACCESS_KEY_ID=" + ADMIN_KEY
                         + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n"))));
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
@@ -200,6 +213,10 @@ class ServiceMoveTest {
                 .when(c -> c.contains(".spaas-moved") && !c.contains("rn() {"), () -> new ExecResult(0, INODE + "\n",
                         ""))
                 .when(c -> c.startsWith("du -sb"), () -> new ExecResult(0, "4000000000\n", ""))
+                .when(c -> revertDeployFails && c.equals(SRC_CMD + " up -d --remove-orphans"),
+                        () -> new ExecResult(1, "", "pull nije uspio"))
+                .when(c -> sourceDownFails && c.contains(SRC_CMD + " down"), () -> new ExecResult(1, "",
+                        "docker ne odgovara"))
                 .when("ps --format json", new ExecResult(0, PS, ""));
         a = new RecordingExecutor()
                 .when(c -> c.contains("[ -e /opt/app ]") && c.contains("exit 0; else exit 1"),
@@ -208,12 +225,19 @@ class ServiceMoveTest {
                 .when(c -> c.contains("restic") && c.contains(" restore "), () -> new ExecResult(resticExit, "",
                         resticExit == 0 ? "" : "Fatal: unable to open repository"))
                 .when(c -> c.contains("jq -e"), () -> new ExecResult(0, "ok 7", ""))
+                .when(c -> c.contains("cat config"), () -> new ExecResult(probeExit, "",
+                        probeExit == 0 ? "" : "Fatal: unable to open config file: Access Denied"))
                 .when(c -> c.contains(".spaas-moved") && !c.contains("rn() {"), () -> new ExecResult(0, INODE + "\n",
                         ""))
                 .when("ps --format json", new ExecResult(0, PS, ""));
         seedSnapshot();
         edge = new RecordingExecutor().spaasCaddy("/services/caddy")
-                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, deployedOnA() ? httpsAfter : "200", ""));
+                .when(c -> reloadFails && c.contains("reload --config"), () -> new ExecResult(1, "", "caddy ne odgovara"))
+                .when(c -> c.startsWith("curl "), () -> {
+                    String code = deployedOnA() ? httpsAfter : "200";
+                    if (code.equals("502")) reloadFailsAfterHttps();
+                    return new ExecResult(0, code, "");
+                });
         jobs = new JobService(new Audit() {
             @Override
             public void record(String user, String action, String object) {}
@@ -297,6 +321,15 @@ class ServiceMoveTest {
         public void close() {}
     }
 
+    volatile boolean reloadFailsOnRevert;
+
+    private void reloadFailsAfterHttps() {
+        if (reloadFailsOnRevert) reloadFails = true;
+        if (revertDeployFailsOnRevert) revertDeployFails = true;
+    }
+
+    volatile boolean revertDeployFailsOnRevert;
+
     private ServiceMove service() {
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         Audit audit = new Audit() {
@@ -304,15 +337,34 @@ class ServiceMoveTest {
             public void record(String user, String action, String object) {}
         };
         ChangeService changes = new ChangeService(store, executors(), audit, crypto, age::identity, deployer,
-                new CaddyApplier(nodeOps), applyState, installer, busy, nodeOps);
+                new CaddyApplier(nodeOps), applyState, installer, busy, nodeOps) {
+            @Override
+            public ChangeResult save(ChangeRequest r) {
+                if (conflicts > 0) {
+                    conflicts--;
+                    throw new ConflictException("drugi-commit");
+                }
+                if (pushLost) {
+                    pushLost = false;
+                    gitFails = true;
+                    throw new IllegalStateException("push: veza prekinuta");
+                }
+                return super.save(r);
+            }
+        };
         RestoreService restore = new RestoreService(store, executors(), jobs, changes, backups, busy, nodeOps, crypto,
                 age::identity, deployer);
         restore.tempNames = () -> TMP_NAME;
-        ServiceMove m = new ServiceMove(store, executors(), jobs, nodeOps, busy, changes, restore, backups, installer,
+        net.slavus.spaas.repo.GitStore git = org.mockito.Mockito.spy(store);
+        org.mockito.Mockito.doAnswer(inv -> {
+            if (gitFails) throw new IllegalStateException("remote nedostupan");
+            return inv.callRealMethod();
+        }).when(git).fetchAndFastForward();
+        ServiceMove m = new ServiceMove(git, executors(), jobs, nodeOps, busy, changes, restore, backups, installer,
                 kept, runs, applyState, svc -> false,
                 n -> n.equals("alfa") ? new ServiceCreation.NodeMemory(4096L, 3000L) : n.equals("edge")
                         ? new ServiceCreation.NodeMemory(2048L, 500L) : new ServiceCreation.NodeMemory(null, null),
-                deployer, 2, Duration.ZERO);
+                deployer, new CaddyApplier(nodeOps), 2, Duration.ZERO);
         m.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO);
         return m;
     }
@@ -462,7 +514,7 @@ class ServiceMoveTest {
         int fetch = at(c -> c.startsWith("alfa: ") && c.contains(" restore "));
         int clean = at(c -> c.startsWith("alfa: ") && c.contains("rm -rf -- /opt/app"));
         int up = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
-        assertTrue(script >= 0 && script < fetch && fetch < clean && clean < up, timeline.toString());
+        assertTrue(script >= 0 && script < fetch && fetch < up && up < clean, timeline.toString());
         assertEquals(head, remote().head(), "bez commita");
         assertEquals("beta", remoteSpec().node());
         assertTrue(at(c -> c.startsWith("beta: ") && c.contains(" down")) < 0, "izvor se ne gasi");
@@ -558,7 +610,8 @@ class ServiceMoveTest {
 
         assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
         for (String c : a.commands()) {
-            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, RESTIC_PASSWORD, NODE_KEY, NODE_SECRET)) {
+            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, RESTIC_PASSWORD, NODE_KEY, NODE_SECRET, READER_KEY,
+                    READER_SECRET)) {
                 assertFalse(c.contains(secret), "tajna u naredbi: " + c);
             }
         }
@@ -569,7 +622,7 @@ class ServiceMoveTest {
         RecordingExecutor.Event env = a.writes().stream().filter(w -> w.path().equals(TMP + "/env")).findFirst()
                 .orElseThrow();
         assertEquals("600", env.mode());
-        assertEquals("AWS_ACCESS_KEY_ID=" + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n",
+        assertEquals("AWS_ACCESS_KEY_ID=" + READER_KEY + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n",
                 new String(env.content(), StandardCharsets.UTF_8));
         assertTrue(a.commands().stream().anyMatch(c -> c.contains("rm -rf -- " + TMP)), "privremeni direktorij obrisan");
     }
@@ -634,6 +687,194 @@ class ServiceMoveTest {
         assertTrue(nodeOps.all().isEmpty());
         runs.dismiss("app");
         assertTrue(runs.attention("app").isEmpty());
+    }
+
+    // ---- fix round 1 ----
+
+    /** I4: cilj ne može čitati repozitorij: otkriva se prije zaustavljanja izvora, ništa se ne mijenja. */
+    @Test
+    void targetThatCannotReadRepositoryRefusedBeforeSourceStops() {
+        probeExit = 1;
+
+        Job job = move();
+
+        assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("MOVE_TARGET_CANNOT_READ"), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("Ništa nije promijenjeno"), job.snapshot().log());
+        assertTrue(at(c -> c.equals("beta: " + SCRIPT)) < 0, "izvor nije zaustavljen: " + timeline);
+        int probe = at(c -> c.startsWith("alfa: ") && c.contains("cat config"));
+        assertTrue(probe >= 0, timeline.toString());
+        assertTrue(a.commands().stream().anyMatch(c -> c.contains("rm -rf -- " + TMP)), "privremeni direktorij obrisan");
+        assertTrue(runs.attention("app").isEmpty(), "ništa nije promijenjeno: bez pažnje");
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    /** I5: bez vjerodajnica za čitanje premještanje se odbija prije posla (nikad administratorske). */
+    @Test
+    void moveWithoutReaderKeyRejected() throws Exception {
+        deleteRemote(RepoPaths.backupReader());
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().start("app", "alfa", "app", "ana"));
+
+        assertEquals("BACKUP_READER_MISSING", e.violations().getFirst().code());
+        assertTrue(timeline.isEmpty(), timeline.toString());
+        ServiceMove.MoveOptions o = service().options("app");
+        assertEquals("BACKUP_READER_MISSING", o.problems().getFirst().code());
+    }
+
+    /** I2: primjena povratka padne prije Caddyja: izvor se pokreće izravno, Caddy iz gita, pa tek onda gašenje cilja. */
+    @Test
+    void revertApplyFailureStartsSourceRoutesCaddyThenStopsTarget() {
+        httpsAfter = "502";
+        revertDeployFailsOnRevert = true;
+
+        Job job = move();
+
+        assertEquals(Job.ROLLED_BACK, job.snapshot().status(), job.snapshot().log());
+        assertEquals("beta", remoteSpec().node());
+        int up = lastAt(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        int caddy = lastAt(c -> c.startsWith("edge: write /services/caddy/"));
+        int down = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        assertTrue(up >= 0 && caddy > up && down > caddy, timeline.toString());
+        assertFalse(applyState.caddyPending());
+    }
+
+    /** I2: ni Caddy ne uspije: cilj ostaje upaljen (promet ide na njega), ishod failed s pažnjom. */
+    @Test
+    void revertCaddyFailureKeepsTargetUpWithAttention() {
+        httpsAfter = "502";
+        revertDeployFailsOnRevert = true;
+        reloadFailsOnRevert = true;
+
+        Job job = move();
+
+        assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
+        assertTrue(at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down")) < 0, timeline.toString());
+        assertTrue(applyState.caddyPending());
+        List<String> attention = runs.attention("app");
+        assertEquals(1, attention.size(), attention.toString());
+        assertTrue(attention.getFirst().contains("Caddy ruta nije vraćena"), attention.getFirst());
+    }
+
+    /** I1: push javi grešku, a remote se ne može pročitati: cilj se ne briše, izvor se pokreće, pažnja. */
+    @Test
+    void unknownCommitStateNeverDeletesTargetData() {
+        pushLost = true;
+
+        Job job = move();
+
+        assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
+        assertTrue(at(c -> c.startsWith("alfa: ") && c.contains("rm -rf -- /opt/app")) < 0, timeline.toString());
+        assertTrue(at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never")) >= 0,
+                timeline.toString());
+        assertTrue(runs.attention("app").getFirst().contains("stanje commita nepoznato"), runs.attention("app")
+                .toString());
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    /** I6: nepovezan commit na remoteu prije spremanja: ponovni pokušaj, a ne povratak. */
+    @Test
+    void conflictBeforeCommitIsRetried() {
+        conflicts = 1;
+        String head = remote().head();
+
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        assertEquals(head, remote().log(5, "services/app/").get(1).id(), "jedan commit premještanja");
+        assertEquals("alfa", remoteSpec().node());
+    }
+
+    /** Izvor se ne može počistiti: premještanje uspije, a izvor ostaje upisan kao pažnja (kontejneri, restart). */
+    @Test
+    void sourceCleanupFailureIsHeldAsAttention() {
+        sourceDownFails = true;
+
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        assertEquals("alfa", remoteSpec().node());
+        KeptDirs.Entry held = kept.find("beta", "/srv/app").orElseThrow();
+        assertNotNull(held.problem());
+        assertTrue(held.problem().contains("restart: always"), held.problem());
+        assertTrue(kept.attention("app").stream().anyMatch(t -> t.contains("/srv/app")), kept.attention("app")
+                .toString());
+    }
+
+    /** I3a: pad nakon pusha commita, usred primjene: izvor ostaje zaustavljen, commit se nudi za primjenu. */
+    @Test
+    void interruptedAfterCommitMarksCommitForApply() throws Exception {
+        ServiceSpec moved = new ServiceSpec("app", "alfa", null, "app.test.local", new ServiceSpec.Expose("web", 80),
+                18000, null, null);
+        remoteCommit(Map.of("services/app/app.yml", RepoYaml.write(moved)));
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.TARGET);
+
+        service().reconcile();
+
+        assertTrue(b.commands().stream().noneMatch(c -> c.contains(" up -d")), b.commands().toString());
+        assertTrue(applyState.commitOnly("app").isPresent(), "commit čeka primjenu");
+        assertTrue(runs.attention("app").getFirst().contains("primijeni"), runs.attention("app").toString());
+    }
+
+    /** I3b: pad nakon commita povratka: cilj ide u down (bez -v) prije pokretanja izvora. */
+    @Test
+    void interruptedAfterRevertStopsTargetBeforeStartingSource() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.COMMITTED);
+
+        service().reconcile();
+
+        int down = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        int up = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        assertTrue(down >= 0 && up > down, timeline.toString());
+        assertTrue(at(c -> c.contains(" down -v")) < 0);
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    /** Pregled: zahtjevi cilja, problemi klastera, veličina podataka zapamćena (jedan du za dva otvaranja). */
+    @Test
+    void optionsShowRequirementsAndCacheDataSize() {
+        ServiceMove m = service();
+        ServiceMove.MoveOptions o = m.options("app");
+        m.options("app");
+
+        assertTrue(o.problems().isEmpty(), o.problems().toString());
+        assertTrue(o.requirements().stream().anyMatch(r -> r.contains(RepoPaths.backupReader())), o.requirements()
+                .toString());
+        assertEquals(1, b.commands().stream().filter(c -> c.startsWith("du -sb")).count());
+    }
+
+    /** Premještanje s edge noda: mreža edge nestaje i s L4 kontejnera (na wg nodeu ih objavljuje host port). */
+    @Test
+    void movedComposeOffEdgeDropsEdgeNetwork() {
+        ClusterState state = ClusterState.load(store);
+        ServiceSpec onEdge = new ServiceSpec("app", "edge", null, "app.test.local", new ServiceSpec.Expose("web", 80),
+                null, null, null);
+        String compose = COMPOSE.replace("    ports: [\"10.10.0.2:18000:80\"]\n", "").replace("networks: [internal]\n"
+                + "    volumes: [\"./_data/db", "networks: [internal, edge]\n    volumes: [\"./_data/db")
+                .replace("networks: [internal]\n", "networks: [internal, edge]\n")
+                + "  edge:\n    external: true\n";
+        ComposeFile out = ComposeFile.parse(ServiceMove.movedCompose(state, onEdge, bytes(compose),
+                state.nodes().get("alfa")));
+        assertFalse(out.networks("web").contains("edge"));
+        assertFalse(out.networks("db").contains("edge"));
+    }
+
+    private void deleteRemote(String path) throws Exception {
+        Path dir = tmp.resolve("other-" + clones++);
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            g.rm().addFilepattern(path).call();
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("brisanje").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
     }
 
     // ---- pomoćno ----

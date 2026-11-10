@@ -105,6 +105,16 @@ public final class RepoPaths {
         return "secrets/backup/" + node + ".age";
     }
 
+    /**
+     * Šifrirane vjerodajnice klastera samo za čitanje backup cilja (S3 GetObject/ListBucket na {@code spaas/*}, rest
+     * bez pisanja): idu samo privremeno na ciljni node pri dohvatu snimke s drugog noda (kopija na drugi node,
+     * premještanje). Nije pod {@code secrets/backup/}, gdje bi se sudarile s vjerodajnicama noda imena
+     * {@code reader}.
+     */
+    public static String backupReader() {
+        return "secrets/backup-reader.age";
+    }
+
     /** Šifrirane administratorske vjerodajnice backup cilja; nikad ne idu na node. */
     public static String backupAdmin() {
         return "secrets/backup-admin.age";

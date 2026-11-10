@@ -993,6 +993,8 @@
 		"vjerodajniceOpis": "Ključ po nodeu, ograničen na prefikse njegovih servisa. Vrijednosti se ne prikazuju; spremanje zamjenjuje sve ključeve noda.",
 		"adminVjerodajnice": "admin vjerodajnice",
 		"adminOpis": "Ključ s pravom brisanja za check i prune. Ostaje na kontroleru i nikad ne ide na nodeove.",
+		"citacVjerodajnice": "vjerodajnice za čitanje",
+		"citacOpis": "Ključ koji smije samo čitati (npr. S3 GetObject i ListBucket na spaas/*, rest-server korisnik bez pisanja). Ide privremeno na ciljni node kad se snimka vraća kao kopija na drugi node ili kad se servis premješta; bez njega se to odbija. Za SFTP se koristi ključ ciljnog noda.",
 		"spremljeniKljucevi": "spremljeno:",
 		"nema": "ništa",
 		"imeKljuca": "ime ključa",
@@ -1583,7 +1585,9 @@
 		"zaPotvrdu": "za potvrdu.",
 		"potvrdaPolje": "Ime servisa za potvrdu premještanja",
 		"potvrdi": "Premjesti sada",
-		"pokrecem": "Pokrećem…"
+		"pokrecem": "Pokrećem…",
+		"zahtjevi": "Ciljni node treba:",
+		"pregledano": "Pregledano"
 	},
 	"servisBrisanje": {
 		"legenda": "brisanje",

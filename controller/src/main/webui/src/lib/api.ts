@@ -833,6 +833,12 @@ export interface MoveOptions {
 	downtimeSeconds: number | null;
 	candidates: MoveCandidate[];
 	note: string | null;
+	/** priječe svako premještanje (npr. BACKUP_READER_MISSING, MOVE_NEEDS_OFFSITE) */
+	problems: Violation[];
+	/** što ciljni node treba (vjerodajnice za čitanje i pisanje) */
+	requirements: string[];
+	/** pažnja prekinutog ili neuspjelog premještanja (odbacuje se s „Pregledano“) */
+	attention: string[];
 }
 
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
@@ -1321,6 +1327,8 @@ export const api = {
 		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
 	/** pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om */
 	moveOptions: (name: string) => request<MoveOptions>('GET', `/api/services/${enc(name)}/move`),
+	/** pažnja prekinutog ili neuspjelog premještanja je pregledana */
+	dismissMoveAttention: (name: string) => request<void>('DELETE', `/api/services/${enc(name)}/move/attention`),
 	/** premještanje na drugi node kao posao; `confirmName` mora biti točno ime */
 	moveService: (name: string, node: string, confirmName: string) =>
 		request<{ jobId: string }>('POST', `/api/services/${enc(name)}/move`, { node, confirmName }),
@@ -1474,6 +1482,10 @@ export const api = {
 	allNodeCredentials: () => request<Record<string, string[]>>('GET', '/api/backup/node-credentials'),
 	/** vjerodajnice: GET vraća samo imena ključeva, PUT zamjenjuje sve */
 	adminCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/admin-credentials'),
+	/** vjerodajnice klastera samo za čitanje: dohvat snimke na drugom nodeu (kopija, premještanje) */
+	readerCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/reader-credentials'),
+	putReaderCredentials: (env: Record<string, string>) =>
+		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/reader-credentials', { env }),
 	putAdminCredentials: (env: Record<string, string>) =>
 		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/admin-credentials', { env }),
 	nodeCredentials: (node: string) => request<{ keys: string[] }>('GET', `/api/nodes/${enc(node)}/backup-credentials`),

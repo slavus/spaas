@@ -325,6 +325,32 @@ describe('postavke backupa', () => {
 		expect([...document.querySelectorAll('input')].some((i) => i.value === SECRET)).toBe(false);
 	});
 
+	it('vjerodajnice za čitanje (kopija na drugi node, premještanje) se samo upisuju', async () => {
+		const calls = stub((method, url) => {
+			if (url === '/api/backup/reader-credentials' && method === 'PUT')
+				return json({ commit: 'c3', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] });
+			if (url === '/api/backup/reader-credentials') return json({ keys: [] });
+			if (url === '/api/backup/target' && method === 'GET')
+				return json({ type: 's3', url: 's3:https://s3.example/b', defaults: { local: 3, daily: 7, weekly: 4, monthly: 6 }, offsiteInCluster: false });
+			if (url === '/api/backup/node-credentials') return json({});
+			if (url === '/api/nodes') return json([]);
+			if (url === '/api/backup/admin-credentials') return json({ keys: [] });
+			return undefined;
+		});
+		render(SettingsPage);
+		const form = await screen.findByRole('group', { name: t('postavke.citacVjerodajnice') });
+		expect(screen.getByText(t('postavke.citacOpis'))).toBeInTheDocument();
+		const inputs = within(form).getAllByLabelText(/AWS_/) as HTMLInputElement[];
+		for (const i of inputs) await fireEvent.input(i, { target: { value: SECRET } });
+		await fireEvent.click(within(form).getByRole('button', { name: t('postavke.spremiVjerodajnice') }));
+
+		await waitFor(() =>
+			expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/backup/reader-credentials')).toBe(true)
+		);
+		expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/backup/admin-credentials')).toBe(false);
+		expect(document.body.innerHTML).not.toContain(SECRET);
+	});
+
 	it('zadana retencija šalje vrijednosti klizača uz postojeći cilj', async () => {
 		const calls = settingsApi();
 		render(SettingsPage);

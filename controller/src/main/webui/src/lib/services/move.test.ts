@@ -17,6 +17,9 @@ const OPTIONS: MoveOptions = {
 	dataBytes: 4_000_000_000,
 	downtimeSeconds: 360,
 	note: null,
+	problems: [],
+	requirements: ['Vjerodajnice za čitanje (secrets/backup-reader.age) moraju moći čitati spaas/app'],
+	attention: [],
 	candidates: [
 		{ node: 'n1', availableMb: 3072, reservedMb: 512, totalMb: 4096, fits: true, warnings: [] },
 		{
@@ -140,6 +143,56 @@ describe('ServiceMove', () => {
 
 		expect(await screen.findByText(/već postoji \/srv\/app/)).toBeInTheDocument();
 		expect(goto).not.toHaveBeenCalled();
+	});
+});
+
+describe('ServiceMove, fix round 1', () => {
+	it('problem klastera (nema vjerodajnica za čitanje) priječi premještanje', async () => {
+		stub((method, url) =>
+			url === '/api/services/app/move'
+				? json({
+						...OPTIONS,
+						problems: [{ code: 'BACKUP_READER_MISSING', container: null, message: 'Vjerodajnice za čitanje nisu postavljene' }]
+					})
+				: undefined
+		);
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n1' } });
+
+		expect(screen.getByRole('alert')).toHaveTextContent('Vjerodajnice za čitanje nisu postavljene');
+		expect((screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }) as HTMLButtonElement).disabled).toBe(
+			true
+		);
+	});
+
+	it('dijalog navodi što ciljni node treba', async () => {
+		stub((method, url) => (url === '/api/services/app/move' ? json(OPTIONS) : undefined));
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n1' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }));
+
+		expect(screen.getByText(OPTIONS.requirements[0])).toBeInTheDocument();
+	});
+
+	it('pažnja prijašnjeg premještanja se odbacuje s „Pregledano“', async () => {
+		let dismissed = false;
+		const calls = stub((method, url) => {
+			if (url === '/api/services/app/move/attention' && method === 'DELETE') {
+				dismissed = true;
+				return new Response(null, { status: 204 });
+			}
+			if (url === '/api/services/app/move')
+				return json({ ...OPTIONS, attention: dismissed ? [] : ['Premještanje prekinuto usred posla (n3 na n1)'] });
+			return undefined;
+		});
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		expect(await screen.findByText('Premještanje prekinuto usred posla (n3 na n1)')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.pregledano') }));
+
+		await waitFor(() => expect(screen.queryByText('Premještanje prekinuto usred posla (n3 na n1)')).toBeNull());
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
 	});
 });
 

@@ -201,6 +201,8 @@ class RestoreServiceTest {
     static final String ADMIN_KEY = "ADMIN-KLJUC-777";
     static final String ADMIN_SECRET = "admin-tajna-brisanje-777";
     static final String ALFA_PASSWORD = "alfa-restic-lozinka-777";
+    static final String READER_KEY = "READER-KLJUC-333";
+    static final String READER_SECRET = "reader-samo-citanje-333";
     RecordingExecutor n2 = new RecordingExecutor();
 
     private void crossNodeSetup(int resticExit) throws Exception {
@@ -215,7 +217,9 @@ class RestoreServiceTest {
                         new ServiceSpec.Expose("web", 80), 18000, null, null)),
                 net.slavus.spaas.repo.RepoPaths.backupAdmin(), encrypt("AWS_ACCESS_KEY_ID=" + ADMIN_KEY
                         + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n"),
-                net.slavus.spaas.repo.RepoPaths.resticPassword("alfa"), encrypt(ALFA_PASSWORD)));
+                net.slavus.spaas.repo.RepoPaths.resticPassword("alfa"), encrypt(ALFA_PASSWORD),
+                net.slavus.spaas.repo.RepoPaths.backupReader(), encrypt("AWS_ACCESS_KEY_ID=" + READER_KEY
+                        + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n")));
         store.fetchAndFastForward();
         n2 = new RecordingExecutor()
                 .when("mkdir -m 700", new ExecResult(0, TMP + "\n", ""))
@@ -285,11 +289,16 @@ class RestoreServiceTest {
                 writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8));
             }
         }
-        assertEquals("AWS_ACCESS_KEY_ID=" + ADMIN_KEY + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n",
+        // samo vjerodajnice za čitanje, nikad administratorske (pravo brisanja) na nodeu
+        assertEquals("AWS_ACCESS_KEY_ID=" + READER_KEY + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n",
                 writes.get(TMP + "/env"));
         assertEquals(ALFA_PASSWORD, writes.get(TMP + "/pass"));
+        for (RecordingExecutor.Event w : n2.writes()) {
+            String content = new String(w.content(), StandardCharsets.UTF_8);
+            assertFalse(content.contains(ADMIN_KEY) || content.contains(ADMIN_SECRET), "admin ključ u " + w.path());
+        }
         for (String c : java.util.stream.Stream.concat(n2.commands().stream(), commands().stream()).toList()) {
-            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, ALFA_PASSWORD)) {
+            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, READER_KEY, READER_SECRET, ALFA_PASSWORD)) {
                 assertFalse(c.contains(secret), "tajna u naredbi: " + c);
             }
         }
@@ -401,7 +410,7 @@ class RestoreServiceTest {
      * commita, izvor se ne dira.
      */
     @Test
-    void restoreOntoRestoresOnlyDataWithNodeCredentials() throws Exception {
+    void restoreOntoRestoresOnlyDataWithReaderCredentials() throws Exception {
         moveSetup();
         String head = remote().head();
         RestoreService s = service();
@@ -420,10 +429,11 @@ class RestoreServiceTest {
         assertTrue(n2.commands().get(fetch).contains("--target " + MOVE_WORK), n2.commands().get(fetch));
         Map<String, String> writes = new java.util.HashMap<>();
         n2.writes().forEach(w -> writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8)));
-        assertEquals("AWS_ACCESS_KEY_ID=" + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n",
+        assertEquals("AWS_ACCESS_KEY_ID=" + READER_KEY + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n",
                 writes.get(TMP + "/env"));
         for (String w : writes.values()) {
-            assertFalse(w.contains(ADMIN_KEY) || w.contains(ADMIN_SECRET), "administratorski ključ na cilju");
+            assertFalse(w.contains(ADMIN_KEY) || w.contains(ADMIN_SECRET) || w.contains(NODE_SECRET),
+                    "administratorski ključ ili ključ noda na cilju");
         }
         ComposeFile written = ComposeFile.parse(bytes(writes.get("/srv/alfa/compose.yml")));
         assertTrue(written.ports("web").isEmpty());
@@ -436,6 +446,33 @@ class RestoreServiceTest {
                 + n2.commands());
         assertTrue(commands().isEmpty(), "izvor se ne dira: " + commands());
         assertEquals(head, remote().head(), "nema commita");
+    }
+
+    /** Bez vjerodajnica za čitanje kopija na drugi node i premještanje se odbijaju; administratorske se nikad ne šalju. */
+    @Test
+    void crossNodeWithoutReaderIsRefusedNeverFallsBackToAdmin() throws Exception {
+        moveSetup();
+        Path dir = tmp.resolve("rm-reader");
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            g.rm().addFilepattern(net.slavus.spaas.repo.RepoPaths.backupReader()).call();
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("bez čitača").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+
+        ValidationException copy = assertThrows(ValidationException.class,
+                () -> service().plan("alfa", TS, "all", "copy", "n2"));
+        assertEquals("BACKUP_READER_MISSING", copy.violations().getFirst().code());
+        assertTrue(copy.violations().getFirst().message().contains("Postavke"), copy.violations().toString());
+        ValidationException move = assertThrows(ValidationException.class,
+                () -> service().planMove("alfa", ISO, "n2"));
+        assertEquals("BACKUP_READER_MISSING", move.violations().getFirst().code());
+        assertTrue(n2.commands().isEmpty() && commands().isEmpty());
     }
 
     static final String SFTP = "sftp:u123456@u123456.your-storagebox.de:/spaas";

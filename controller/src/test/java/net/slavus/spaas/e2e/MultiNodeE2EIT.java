@@ -97,6 +97,9 @@ class MultiNodeE2EIT {
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
     private static final String ADMIN_REST_USER = "spaas-admin";
     private static final String ADMIN_REST_PASSWORD = "rest-admin-tajna-2e9b7c41";
+    /** Vjerodajnice za čitanje: kopija na drugi node nikad ne dobiva administratorske. */
+    private static final String READER_REST_USER = "spaas-reader";
+    private static final String READER_REST_PASSWORD = "rest-reader-tajna-6a1f0d93";
     private static final String NOTE = "bilješka s n2\n";
     private static final String LOOP_LOG = "/root/loop.log";
 
@@ -171,6 +174,7 @@ class MultiNodeE2EIT {
                                 + " && create_user " + restUser("n2") + " " + restPassword("n2")
                                 + " && create_user " + restUser("n3") + " " + restPassword("n3")
                                 + " && create_user " + ADMIN_REST_USER + " " + ADMIN_REST_PASSWORD
+                                + " && create_user " + READER_REST_USER + " " + READER_REST_PASSWORD
                                 + " && exec /entrypoint.sh"))
                 .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(1)));
         var image = new ImageFromDockerfile("spaas-e2e-wg-node", false)
@@ -243,6 +247,8 @@ class MultiNodeE2EIT {
         targets.putTarget(new ClusterConfig.BackupTarget(null, restUrl, null, false), "e2e");
         targets.putAdminCredentials(Map.of("RESTIC_REST_USERNAME", ADMIN_REST_USER,
                 "RESTIC_REST_PASSWORD", ADMIN_REST_PASSWORD), "e2e");
+        targets.putReaderCredentials(Map.of("RESTIC_REST_USERNAME", READER_REST_USER,
+                "RESTIC_REST_PASSWORD", READER_REST_PASSWORD), "e2e");
         putNodeCredentials("edge");
         putNodeCredentials("n2");
         installer.installAll();

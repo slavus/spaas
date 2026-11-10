@@ -210,10 +210,8 @@ public class RestoreService {
                                 + ", a offsite cilj backupa nije postavljen");
             }
             repository = t.url().replaceAll("/+$", "") + "/spaas/" + svc;
-            if (crossNode && !SftpTarget.isSftp(t.url())
-                    && RepoLock.run(() -> git.read(RepoPaths.backupAdmin()).isEmpty())) {
-                throw new IllegalArgumentException("Kopija na drugom nodeu čita repozitorij servisa " + svc
-                        + " administratorskim vjerodajnicama backupa, a one nisu postavljene");
+            if (crossNode && !SftpTarget.isSftp(t.url()) && !hasReader()) {
+                throw readerMissing();
             }
             NodeConfig tn = state.nodes().get(targetNode);
             if (crossNode && SftpTarget.isSftp(t.url()) && (tn.backupSshKey() == null || tn.backupSshKey().isBlank())) {
@@ -333,10 +331,11 @@ public class RestoreService {
     /**
      * Plan premještanja ({@link RestorePlan#MOVE}): snimka {@code ts} servisa {@code svc} iz restica servisa na
      * ciljnom nodeu {@code targetNode}, u {@code <base>/<svc>} tog noda. Nodeovi nemaju SSH jedan prema drugom, pa
-     * snimka uvijek ide kroz offsite cilj; ciljni node je čita svojim vjerodajnicama backupa
-     * ({@code secrets/backup/<node>.age}; za SFTP svojim ključem), nikad administratorskim. Ne dira nodeove.
+     * snimka uvijek ide kroz offsite cilj; ciljni node je čita vjerodajnicama klastera samo za čitanje
+     * ({@link RepoPaths#backupReader()}; za SFTP svojim ključem), nikad administratorskim. Ne dira nodeove.
      *
-     * @throws ValidationException MOVE_NEEDS_OFFSITE kad offsite cilja nema
+     * @throws ValidationException MOVE_NEEDS_OFFSITE kad offsite cilja nema, BACKUP_READER_MISSING bez vjerodajnica
+     *         za čitanje, MOVE_TARGET_NO_BACKUP_CREDS kad SFTP ključa ciljnog noda nema
      * @throws IllegalArgumentException isti ili nepostojeći node, servis koji nije usklađen
      */
     public RestorePlan planMove(String svc, String ts, String targetNode) {
@@ -364,25 +363,55 @@ public class RestoreService {
         }
         NodeConfig tn = state.nodes().get(targetNode);
         if (SftpTarget.isSftp(t.url()) && (tn.backupSshKey() == null || tn.backupSshKey().isBlank())) {
-            throw new IllegalArgumentException("Na nodeu " + targetNode + " backup još nije instaliran (nema SSH"
-                    + " ključa backupa): pokreni instalaciju backupa na nodeu i dodaj njegov ključ na SFTP"
-                    + " poslužitelj, pa ponovi premještanje");
+            throw new ValidationException(List.of(new Violation("MOVE_TARGET_NO_BACKUP_CREDS", null, "Na nodeu "
+                    + targetNode + " backup još nije instaliran (nema SSH ključa backupa): pokreni instalaciju backupa"
+                    + " na nodeu i dodaj njegov ključ na SFTP poslužitelj, pa ponovi premještanje")));
+        }
+        if (!SftpTarget.isSftp(t.url()) && !hasReader()) {
+            throw readerMissing();
         }
         String repository = t.url().replaceAll("/+$", "") + "/spaas/" + svc;
         List<String> steps = List.of(
                 "Dohvat snimke " + iso(dirTs) + " iz resticovog repozitorija " + repository + " na nodeu " + targetNode
-                        + " (vjerodajnice backupa tog noda, u privremenom direktoriju)",
+                        + " (vjerodajnice za čitanje, u privremenom direktoriju)",
                 "Provjera sha256 svih datoteka iz manifesta; neslaganje prekida premještanje prije ikakve promjene",
                 "Podaci u " + basePath(tn, state.cluster()) + "/" + svc + " na nodeu " + targetNode + ": datoteke"
                         + " (rsync), baze (pokreću se samo za restore dumpa, pa zaustavljaju); aplikacija se ne"
                         + " pokreće");
-        List<String> warnings = new ArrayList<>();
-        if (!SftpTarget.isSftp(t.url())) {
-            warnings.add("Vjerodajnice backupa noda " + targetNode + " moraju moći čitati repozitorij spaas/" + svc
-                    + " (i ubuduće pisati u njega, jer backup servisa nakon premještanja ide s tog noda).");
-        }
+        List<String> warnings = new ArrayList<>(moveRequirements(svc, targetNode, t.url()));
         return new RestorePlan(svc, dirTs, RestorePlan.ALL, RestorePlan.MOVE, targetNode, spec.node(), svc,
                 repository, steps, warnings);
+    }
+
+    /** Poruka kad vjerodajnica za čitanje nema (kopija na drugi node, premještanje). */
+    public static final String READER_MISSING = "Vjerodajnice za čitanje backupa (" + RepoPaths.backupReader()
+            + ") nisu postavljene. Snimka se na drugi node dohvaća samo ključem koji smije čitati (npr. S3 GetObject i"
+            + " ListBucket na spaas/*), nikad administratorskim; unesi ga u Postavke → Backup → vjerodajnice za"
+            + " čitanje.";
+
+    /** Jesu li postavljene vjerodajnice za čitanje backupa ({@link RepoPaths#backupReader()}). */
+    public boolean hasReader() {
+        return RepoLock.run(() -> git.read(RepoPaths.backupReader()).isPresent());
+    }
+
+    private static ValidationException readerMissing() {
+        return new ValidationException(List.of(new Violation("BACKUP_READER_MISSING", null, READER_MISSING)));
+    }
+
+    /** Što ciljni node treba za premještanje (za pregled i dijalog); {@code targetNode} null: bilo koji cilj. */
+    public static List<String> moveRequirements(String svc, String targetNode, String url) {
+        String who = targetNode == null ? "ciljnog noda" : "noda " + targetNode;
+        List<String> out = new ArrayList<>();
+        if (SftpTarget.isSftp(url)) {
+            out.add("SFTP ključ " + who + " mora moći čitati spaas/" + svc + " (provjerava se prije zaustavljanja"
+                    + " servisa) i nakon premještanja pisati u njega.");
+        } else {
+            out.add("Vjerodajnice za čitanje (" + RepoPaths.backupReader() + ") moraju moći čitati spaas/" + svc
+                    + "; provjerava se s " + who + " prije zaustavljanja servisa.");
+            out.add("Vjerodajnice backupa " + who + " moraju nakon premještanja moći pisati u spaas/" + svc
+                    + ", jer backup servisa ide s tog noda.");
+        }
+        return out;
     }
 
     /**
@@ -966,13 +995,49 @@ public class RestoreService {
     }
 
     /**
-     * Kopija na drugom nodeu: snimka iz restic repozitorija servisa, resticom na ciljnom nodeu. Lozinka repozitorija
-     * i vjerodajnice za čitanje (administratorske za S3/rest; za SFTP prazno, vrijedi ključ ciljnog noda) idu samo u
-     * datoteke 0600 u privremenom direktoriju 0700 s imenom s kontrolera, koji se briše u {@code finally} odmah nakon
-     * dohvata (kao u {@link ResticMaintenance}); ništa tajno nije u naredbi ni u logu.
+     * Snimka iz restic repozitorija servisa, resticom na ciljnom nodeu (kopija na drugi node i premještanje): lozinka
+     * repozitorija i vjerodajnice za čitanje ({@link RepoPaths#backupReader()}: samo čitanje, za S3/rest; za SFTP
+     * prazno, vrijedi ključ ciljnog noda) idu samo u datoteke 0600 u privremenom direktoriju 0700 s imenom s
+     * kontrolera, koji se briše u {@code finally} odmah nakon dohvata; ništa tajno nije u naredbi ni u logu.
+     * Administratorske vjerodajnice (pravo brisanja) nikad ne idu na node.
      */
     private void fetchWithTempCreds(NodeExecutor ex, Job job, JobStep s, RestorePlan p, String snapDir, String work) {
-        String svc = p.service();
+        String error = withTempCreds(ex, job, p.service(), p.node(), p.repository(),
+                dir -> RestoreSteps.fetchResticWithTempCreds(p.repository(), p.service(), snapDir, work, dir));
+        if (error != null) {
+            fail(s, "Snimka " + iso(p.ts()) + " nije pripremljena: " + error);
+        }
+    }
+
+    /**
+     * Prije premještanja, dok izvor još radi: ciljni node čita repozitorij servisa ({@code restic cat config}) istim
+     * privremenim vjerodajnicama kao dohvat snimke. Baca s porukom kad ne može (ništa nije promijenjeno).
+     */
+    public void probeRead(String svc, String targetNode, Job job) {
+        ServiceName.validate(svc);
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        ClusterConfig.BackupTarget t = state.cluster().backup();
+        if (t == null || t.url() == null || t.url().isBlank()) {
+            throw new IllegalStateException("Offsite cilj backupa nije postavljen");
+        }
+        String repository = t.url().replaceAll("/+$", "") + "/spaas/" + svc;
+        JobStep s = job.step("Provjera čitanja repozitorija " + repository + " s noda " + targetNode);
+        String error;
+        try (NodeExecutor ex = executors.forNode(targetNode)) {
+            error = withTempCreds(ex, job, svc, targetNode, repository,
+                    dir -> RestoreSteps.probeResticWithTempCreds(repository, dir));
+        }
+        if (error != null) {
+            fail(s, "MOVE_TARGET_CANNOT_READ: node " + targetNode + " ne može čitati " + repository + " (" + error
+                    + "). Provjeri vjerodajnice za čitanje backupa (Postavke → Backup)" + (SftpTarget.isSftp(t.url())
+                            ? " i SFTP ključ noda " + targetNode : "") + ". Ništa nije promijenjeno.");
+        }
+        s.ok("node " + targetNode + " čita repozitorij");
+    }
+
+    /** Vraća null ili poruku greške (bez tajni). */
+    private String withTempCreds(NodeExecutor ex, Job job, String svc, String node, String repository,
+            java.util.function.Function<String, String> command) {
         record Secrets(byte[] password, byte[] env, List<String> values) {}
         Secrets secrets;
         String name = tempNames.get();
@@ -981,34 +1046,26 @@ public class RestoreService {
             Secrets read = RepoLock.run(() -> {
                 byte[] pass = git.read(RepoPaths.resticPassword(svc)).orElseThrow(() -> new IllegalStateException(
                         "Servis " + svc + " nema restic lozinku (" + RepoPaths.resticPassword(svc) + ")"));
-                // premještanje: vjerodajnice ciljnog noda (koje će ionako pisati u repozitorij servisa), nikad
-                // administratorske s pravom brisanja
-                byte[] admin = SftpTarget.isSftp(p.repository()) ? null : p.move()
-                        ? git.read(RepoPaths.nodeBackupCreds(p.node())).orElseThrow(() -> new IllegalStateException(
-                                "Node " + p.node() + " nema vjerodajnica backupa ("
-                                        + RepoPaths.nodeBackupCreds(p.node()) + "); unesi ih na kartici Backup"))
-                        : git.read(RepoPaths.backupAdmin())
-                                .orElseThrow(() -> new IllegalStateException(ResticMaintenance.NO_ADMIN));
-                return new Secrets(pass, admin, List.of());
+                byte[] reader = SftpTarget.isSftp(repository) ? null : git.read(RepoPaths.backupReader())
+                        .orElseThrow(() -> new IllegalStateException(READER_MISSING));
+                return new Secrets(pass, reader, List.of());
             });
             byte[] password = crypto.decrypt(read.password(), identity.get());
-            EnvFile admin = read.env() == null ? new EnvFile(List.of())
+            EnvFile reader = read.env() == null ? new EnvFile(List.of())
                     : EnvFile.parse(crypto.decrypt(read.env(), identity.get()));
-            List<String> values = new ArrayList<>(admin.entries().stream().map(EnvEntry::value).toList());
+            List<String> values = new ArrayList<>(reader.entries().stream().map(EnvEntry::value).toList());
             values.add(new String(password, java.nio.charset.StandardCharsets.UTF_8).strip());
-            secrets = new Secrets(password, ResticMaintenance.dockerEnvFile(admin), values);
+            secrets = new Secrets(password, ResticMaintenance.dockerEnvFile(reader), values);
         } catch (RuntimeException e) {
-            fail(s, "Snimka " + iso(p.ts()) + " nije pripremljena: " + e.getMessage());
-            return;
+            return e.getMessage();
         }
-        String where = "nodeu " + p.node();
+        String where = "nodeu " + node;
         String error = null;
         try {
             String dir = NodeTempDir.create(ex, name, where);
             ex.write(dir + "/env", secrets.env(), "600");
             ex.write(dir + "/pass", secrets.password(), "600");
-            ExecResult r = ex.exec(RestoreSteps.fetchResticWithTempCreds(p.repository(), svc, snapDir, work, dir),
-                    TIMEOUT);
+            ExecResult r = ex.exec(command.apply(dir), TIMEOUT);
             String out = ResticMaintenance.redact((r.stdout().strip() + "\n" + r.stderr().strip()).strip(),
                     secrets.values());
             if (!out.isEmpty()) {
@@ -1024,9 +1081,7 @@ public class RestoreService {
         } finally {
             NodeTempDir.remove(ex, name, where);
         }
-        if (error != null) {
-            fail(s, "Snimka " + iso(p.ts()) + " nije pripremljena: " + error);
-        }
+        return error;
     }
 
     /**
