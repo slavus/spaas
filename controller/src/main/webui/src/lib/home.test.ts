@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
 import type { Drift, Issue, NodeSummary, ServiceSummary } from '#lib/api.ts';
-import { t } from '#lib/i18n/t.ts';
+import { t, tn } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -114,17 +114,37 @@ describe('Pregled klastera', () => {
 		expect(items[0]).toMatchObject({
 			kind: 'upgrade',
 			severity: 'info',
-			text: t('pregled.nadogradnje', { n: 2 }),
+			text: '2 servisa imaju noviju verziju',
 			href: '/services?filter=upgrade'
 		});
-		expect(t('pregled.nadogradnje', { n: 2 })).toBe('2 servisa ima noviju verziju');
 		expect(attentionItems([], [svc('c')], {})).toEqual([]);
+		expect(attentionItems([], [svc('a', { upgrade: up })], {})[0].text).toBe('1 servis ima noviju verziju');
 
 		stubApi({ nodes: [node('n1')], services });
 		render(Page);
-		const line = await screen.findByText('2 servisa ima noviju verziju');
+		const line = await screen.findByText('2 servisa imaju noviju verziju');
 		const att = line.closest('.att') as HTMLElement;
 		expect(att.querySelector('.led.ok')).not.toBeNull();
 		expect(att.querySelector('a')?.getAttribute('href')).toBe('/services?filter=upgrade');
+	});
+
+	it('tn bira oblik po hrvatskom broju (1, 2–4, ostalo)', () => {
+		const forms = [1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map((n) => tn('pregled.nadogradnje', n));
+		expect(forms).toEqual([
+			'1 servis ima noviju verziju',
+			'2 servisa imaju noviju verziju',
+			'4 servisa imaju noviju verziju',
+			'5 servisa ima noviju verziju',
+			'11 servisa ima noviju verziju',
+			'12 servisa ima noviju verziju',
+			'14 servisa ima noviju verziju',
+			'21 servis ima noviju verziju',
+			'22 servisa imaju noviju verziju',
+			'25 servisa ima noviju verziju',
+			'101 servis ima noviju verziju',
+			'111 servisa ima noviju verziju'
+		]);
+		// ključ bez posebnih oblika ostaje kakav jest
+		expect(tn('registryji.spremljeno', 1, { commit: 'abc' })).toBe(t('registryji.spremljeno', { commit: 'abc' }));
 	});
 });

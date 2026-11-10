@@ -1,5 +1,5 @@
 import type { Drift, Issue, NodeSummary, ServiceSummary } from './api';
-import { t } from './i18n/t';
+import { t, tn } from './i18n/t';
 
 export interface ClusterSummary {
 	nodes: number;
@@ -103,7 +103,7 @@ export function attentionItems(
 					{
 						kind: 'upgrade',
 						subject: '',
-						text: t('pregled.nadogradnje', { n: upgrades }),
+						text: tn('pregled.nadogradnje', upgrades),
 						severity: 'info',
 						href: '/services?filter=upgrade'
 					} satisfies AttentionItem

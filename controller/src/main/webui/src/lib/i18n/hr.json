@@ -136,7 +136,9 @@
 		"pogledaj": "pogledaj",
 		"topologija": "topologija",
 		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera",
-		"nadogradnje": "{n} servisa ima noviju verziju"
+		"nadogradnje": "{n} servisa ima noviju verziju",
+		"nadogradnje_jedan": "{n} servis ima noviju verziju",
+		"nadogradnje_nekoliko": "{n} servisa imaju noviju verziju"
 	},
 	"servisi": {
 		"naslov": "Servisi",
