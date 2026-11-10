@@ -841,8 +841,8 @@ export interface MoveOptions {
 	problems: Violation[];
 	/** što ciljni node treba (vjerodajnice za čitanje i pisanje) */
 	requirements: string[];
-	/** pažnja prekinutog ili neuspjelog premještanja (odbacuje se s „Pregledano“) */
-	attention: string[];
+	/** pažnja premještanja; move-interrupted/move-failed se odbacuju s „Pregledano“, move-commit-unknown ne */
+	attention: Issue[];
 }
 
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';

@@ -73,10 +73,18 @@ final class MoveReconciler {
         NodeConfig tgt = state.nodes().get(row.target());
         String srcDir = src == null ? row.service() : ServiceMove.base(src, state.cluster()) + "/" + row.service();
         String tgtDir = tgt == null ? row.service() : ServiceMove.base(tgt, state.cluster()) + "/" + row.service();
+        // faza TARGET može zaostati (zapis faze COMMITTED smije pasti): commit premještanja nakon početka posla
+        // znači da je posao došao barem do commita
+        String phase = MoveRuns.TARGET.equals(row.phase()) && moveCommitted(row) ? MoveRuns.COMMITTED : row.phase();
         if (spec == null || src == null || !row.source().equals(spec.node())) {
-            String text = "commit s novim nodeom postoji: izvor " + row.source() + " ostaje zaustavljen, a " + srcDir
-                    + " ondje ostaje dok ga ne ukloniš ručno";
-            if (spec != null && row.target().equals(spec.node()) && MoveRuns.TARGET.equals(row.phase())) {
+            // kontejneri izvora su zaustavljeni (snimka), ali ne uklonjeni: uz restart: always bi ih Docker pokrenuo
+            String srcDown = src == null ? "node " + row.source() + " nije u repou"
+                    : down(row.source(), ComposeCmd.of(ServiceMove.base(src, state.cluster()), row.service()), srcDir,
+                            row.service());
+            String text = "commit s novim nodeom postoji: izvor " + row.source() + (srcDown == null
+                    ? " je ugašen (docker compose down bez -v)" : " ostaje zaustavljen (" + srcDown + ")") + ", a "
+                    + srcDir + " ondje ostaje dok ga ne ukloniš ručno";
+            if (spec != null && row.target().equals(spec.node()) && MoveRuns.TARGET.equals(phase)) {
                 String commit = RepoLock.run(() -> {
                     var log = m.git.log(1, RepoPaths.serviceDir(row.service()));
                     return log.isEmpty() ? null : log.getFirst().id();
@@ -88,10 +96,10 @@ final class MoveReconciler {
             return text;
         }
         String targetNote = "";
-        if (AFTER_TARGET.contains(row.phase()) && tgt != null) {
-            String down = downTarget(row, ComposeCmd.of(ServiceMove.base(tgt, state.cluster()), row.service()),
-                    tgtDir);
-            if (down != null && !MoveRuns.TARGET.equals(row.phase())) {
+        if (AFTER_TARGET.contains(phase) && tgt != null) {
+            String down = down(row.target(), ComposeCmd.of(ServiceMove.base(tgt, state.cluster()), row.service()),
+                    tgtDir, row.service());
+            if (down != null && !MoveRuns.TARGET.equals(phase)) {
                 return down + "; izvor " + row.source() + " se zato ne pokreće (servis ne smije raditi na oba"
                         + " noda): ugasi cilj, pa pokreni izvor";
             }
@@ -101,20 +109,142 @@ final class MoveReconciler {
         return startSource(row, ComposeCmd.of(ServiceMove.base(src, state.cluster()), row.service())) + targetNote;
     }
 
-    /** {@code down} bez {@code -v} na cilju; null kad je uspjelo (ili tamo nema composea), inače razlog. */
-    private String downTarget(MoveRuns.Run row, String cmd, String dir) {
-        if (!m.nodeOps.tryClaim(row.target(), "gašenje nakon prekinutog premještanja " + row.service())) {
-            return "node " + row.target() + " je zauzet, cilj nije ugašen";
+    /** Je li nakon početka posla commitano premještanje ({@code <svc>: premješten s <izvor> na <cilj>}). */
+    private boolean moveCommitted(MoveRuns.Run row) {
+        try {
+            java.time.Instant started = java.time.Instant.parse(row.startedAt());
+            String msg = row.service() + ": premješten s " + row.source() + " na " + row.target();
+            return RepoLock.run(() -> m.git.log(20, RepoPaths.serviceDir(row.service()))).stream()
+                    .anyMatch(c -> !c.time().isBefore(started.minusSeconds(5)) && c.message().startsWith(msg));
+        } catch (RuntimeException e) {
+            return true; // ne zna se: sigurnija strana (cilj je možda radio)
         }
-        try (NodeExecutor ex = m.executors.forNode(row.target())) {
+    }
+
+    /** {@code down} bez {@code -v} na nodeu; null kad je uspjelo (ili tamo nema composea), inače razlog. */
+    private String down(String node, String cmd, String dir, String svc) {
+        if (!m.nodeOps.tryClaim(node, "gašenje nakon prekinutog premještanja " + svc)) {
+            return "node " + node + " je zauzet, servis ondje nije ugašen";
+        }
+        try (NodeExecutor ex = m.executors.forNode(node)) {
             ExecResult r = ex.exec("if [ -f " + quote(dir + "/compose.yml") + " ]; then "
                     + RegistryPull.bounded(ServiceMove.TIMEOUT, cmd + " down") + "; fi",
                     ServiceMove.TIMEOUT.plusMinutes(1));
-            return r.ok() ? null : "gašenje cilja " + row.target() + " nije uspjelo: " + tail(r);
+            return r.ok() ? null : "gašenje na " + node + " nije uspjelo: " + tail(r);
         } catch (RuntimeException e) {
-            return "gašenje cilja " + row.target() + " nije uspjelo: " + message(e);
+            return "gašenje na " + node + " nije uspjelo: " + message(e);
         } finally {
-            m.nodeOps.release(row.target());
+            m.nodeOps.release(node);
+        }
+    }
+
+    // ---- nepoznato stanje commita ----
+
+    /** Pri pokretanju (prije watchera): servisi s nerazriješenim commitom premještanja ponovno dobivaju čuvara. */
+    void guardUnknown() {
+        for (MoveRuns.Run row : m.runs.unknown()) {
+            if (!m.busy.claim(row.service(), MoveRuns.GUARD_REASON)
+                    && !m.busy.reason(row.service()).orElse("").startsWith(MoveRuns.GUARD_REASON)) {
+                ServiceMove.LOG.warnf("Servis %s je zauzet (%s); čuvar premještanja se postavlja kad se oslobodi",
+                        row.service(), m.busy.reason(row.service()).orElse(""));
+            }
+        }
+    }
+
+    /**
+     * Za svaki nerazriješen commit: čuvar, jedan dohvat remotea i, kad je ishod poznat a oba noda slobodna, posao
+     * razrješenja ({@link MoveJob#resolve}: povratak ako je commit premještanja na remoteu, inače čišćenje cilja).
+     * Vraća id-eve pokrenutih poslova.
+     */
+    List<String> resolvePending() {
+        List<String> started = new java.util.ArrayList<>();
+        for (MoveRuns.Run row : m.runs.unknown()) {
+            try {
+                String id = resolveOne(row);
+                if (id != null) started.add(id);
+            } catch (RuntimeException e) {
+                ServiceMove.LOG.warnf("Razrješenje premještanja %s nije uspjelo: %s", row.service(), message(e));
+            }
+        }
+        return started;
+    }
+
+    private String resolveOne(MoveRuns.Run row) {
+        String svc = row.service();
+        String reason = m.busy.reason(svc).orElse("");
+        if (reason.isEmpty()) {
+            m.busy.claim(svc, MoveRuns.GUARD_REASON);
+        } else if (!reason.startsWith(MoveRuns.GUARD_REASON)) {
+            return null; // posao još radi (npr. vlastiti pokušaji dohvata)
+        }
+        ClusterState state;
+        try {
+            state = RepoLock.run(() -> {
+                m.git.fetchAndFastForward();
+                return ClusterState.load(m.git);
+            });
+        } catch (RuntimeException e) {
+            return null; // remote još nedostupan: sljedeći put
+        }
+        ServiceSpec spec = state.services().get(svc);
+        NodeConfig src = state.nodes().get(row.source());
+        NodeConfig tgt = state.nodes().get(row.target());
+        if (spec == null || src == null || tgt == null) {
+            m.runs.note(row.job(), "servis ili node više nije u repou; razriješi ručno");
+            return null;
+        }
+        MoveJob.Landed landed = row.target().equals(spec.node()) ? MoveJob.Landed.YES : MoveJob.Landed.NO;
+        ServiceSpec original = spec;
+        byte[] compose = state.compose(svc);
+        if (landed == MoveJob.Landed.YES) {
+            // izvorni compose i app.yml iz roditelja commita premještanja
+            String msg = svc + ": premješten s " + row.source() + " na " + row.target();
+            var head = RepoLock.run(() -> m.git.log(1, RepoPaths.serviceDir(svc)));
+            if (head.isEmpty() || !head.getFirst().message().startsWith(msg)) {
+                m.runs.note(row.job(), "commit premještanja je na remoteu, ali servis je poslije mijenjan; vrati ga"
+                        + " ručno (Povijest) i odbaci pažnju");
+                return null;
+            }
+            String parent = head.getFirst().id() + "^";
+            byte[] app = RepoLock.run(() -> m.git.readAt(parent, RepoPaths.appYml(svc)).orElse(null));
+            compose = RepoLock.run(() -> m.git.readAt(parent, RepoPaths.composeYml(svc)).orElse(null));
+            if (app == null || compose == null) return null;
+            original = net.slavus.spaas.repo.RepoYaml.read(app, ServiceSpec.class);
+        }
+        List<String> order = java.util.stream.Stream.of(row.source(), row.target()).sorted().toList();
+        if (!m.nodeOps.tryClaim(order.get(0), "razrješenje premještanja " + svc)) return null;
+        if (!m.nodeOps.tryClaim(order.get(1), "razrješenje premještanja " + svc)) {
+            m.nodeOps.release(order.get(0));
+            return null;
+        }
+        ServiceMove.Target t = new ServiceMove.Target(state, original, compose, row.source(), row.target(),
+                ServiceMove.base(src, state.cluster()), ServiceMove.base(tgt, state.cluster()));
+        MoveJob.Landed result = landed;
+        try {
+            return m.jobs.start("Razrješenje premještanja " + svc + " (" + row.source() + " na " + row.target() + ")",
+                    "spaas", job -> {
+                        MoveJob run = new MoveJob(m, job, t, "spaas");
+                        run.guard = true;
+                        try {
+                            m.nodeOps.asOwner(order.get(0), () -> m.nodeOps.asOwner(order.get(1),
+                                    () -> m.busy.asOwner(svc, () -> {
+                                        run.resolve(result);
+                                        return null;
+                                    })));
+                        } finally {
+                            try {
+                                m.runs.done(row.job(), run.guard ? MoveRuns.COMMIT_UNKNOWN : run.outcome, run.detail);
+                            } catch (RuntimeException e) {
+                                ServiceMove.LOG.warnf("Zapis razrješenja premještanja %s nije uspio: %s", svc,
+                                        e.getMessage());
+                            }
+                            if (!run.guard) m.busy.release(svc);
+                            order.forEach(m.nodeOps::release);
+                        }
+                    });
+        } catch (RuntimeException e) {
+            order.forEach(m.nodeOps::release);
+            throw e;
         }
     }
 

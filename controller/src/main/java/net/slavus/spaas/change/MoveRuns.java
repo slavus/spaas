@@ -31,6 +31,15 @@ public class MoveRuns {
     public static final String FAILED = "failed";
     public static final String INTERRUPTED = "interrupted";
     public static final String DISMISSED = "dismissed";
+    /**
+     * Push commita premještanja javio je grešku, a remote nije pročitan: servis je čuvan ({@link #GUARD_REASON} u
+     * {@link ServiceBusy}, i nakon restarta kontrolera), watcher ga ne primjenjuje i Caddy se ne mijenja dok
+     * {@link ServiceMove} stanje ne razriješi (povratak kad je commit na remoteu, čišćenje cilja kad nije). Ova pažnja
+     * se ne može odbaciti.
+     */
+    public static final String COMMIT_UNKNOWN = "commit-unknown";
+    /** Razlog zauzeća servisa dok je stanje commita premještanja nepoznato. */
+    public static final String GUARD_REASON = "premještanje: stanje commita nepoznato";
 
     public static final String STARTED = "started";
     public static final String STOPPED = "stopped";
@@ -43,7 +52,9 @@ public class MoveRuns {
 
     /** Jedan red tablice. */
     public record Run(String job, String service, String source, String target, String phase, String state,
-            String detail) {}
+            String detail, String startedAt) {}
+
+    private static final String COLUMNS = "job, service, source, target, phase, state, detail, started_at";
 
     private final DataSource ds;
 
@@ -68,7 +79,7 @@ public class MoveRuns {
 
     /** Kraj posla s ishodom i kratkim opisom (bez tajni). */
     public void done(String job, String outcome, String detail) {
-        if (!List.of(OK, ROLLED_BACK, ABORTED, FAILED).contains(outcome)) {
+        if (!List.of(OK, ROLLED_BACK, ABORTED, FAILED, COMMIT_UNKNOWN).contains(outcome)) {
             throw new IllegalArgumentException("Nepoznat ishod premještanja: " + outcome);
         }
         update("UPDATE move_run SET state = ?, detail = ?, finished_at = ? WHERE job = ?", outcome, detail,
@@ -82,13 +93,17 @@ public class MoveRuns {
 
     /** Pri pokretanju kontrolera: {@code running} redovi postaju {@code interrupted}; vraća ih (s fazom). */
     public List<Run> markInterrupted() {
-        List<Run> out = query("SELECT job, service, source, target, phase, state, detail FROM move_run WHERE state = ?"
-                + " ORDER BY started_at", RUNNING);
+        List<Run> out = query("SELECT " + COLUMNS + " FROM move_run WHERE state = ? ORDER BY started_at", RUNNING);
         update("UPDATE move_run SET state = ? WHERE state = ?", INTERRUPTED, RUNNING);
         return out;
     }
 
-    /** Korisnik je pregledao servis: pažnja premještanja nestaje. */
+    /** Premještanja čije stanje commita nije razriješeno ({@link #COMMIT_UNKNOWN}), najstarija prva. */
+    public List<Run> unknown() {
+        return query("SELECT " + COLUMNS + " FROM move_run WHERE state = ? ORDER BY started_at", COMMIT_UNKNOWN);
+    }
+
+    /** Korisnik je pregledao servis: pažnja premještanja nestaje ({@link #COMMIT_UNKNOWN} ostaje). */
     public void dismiss(String service) {
         update("UPDATE move_run SET state = ? WHERE service = ? AND state IN (?, ?)", DISMISSED, service, FAILED,
                 INTERRUPTED);
@@ -105,12 +120,24 @@ public class MoveRuns {
 
     public static final String INTERRUPTED_KIND = "move-interrupted";
     public static final String FAILED_KIND = "move-failed";
+    /** Stanje commita premještanja nepoznato; nema „Pregledano“. */
+    public static final String UNKNOWN_KIND = "move-commit-unknown";
 
     /** Kao {@link #attention(String)}, s vrstom ({@link #INTERRUPTED_KIND}, {@link #FAILED_KIND}) i težinom. */
     public List<Attention> issues(String service) {
         try {
-            for (Run r : query("SELECT job, service, source, target, phase, state, detail FROM move_run WHERE service = ?"
-                    + " ORDER BY started_at DESC, rowid DESC LIMIT 50", service)) {
+            List<Run> rows = query("SELECT " + COLUMNS + " FROM move_run WHERE service = ? ORDER BY started_at DESC,"
+                    + " rowid DESC LIMIT 50", service);
+            // nerazriješen commit je uvijek prvi, bez obzira na kasnije pokušaje
+            for (Run r : rows) {
+                if (COMMIT_UNKNOWN.equals(r.state())) {
+                    return List.of(new Attention(UNKNOWN_KIND, "error", "Premještanje " + r.source() + " na "
+                            + r.target() + ": stanje commita nije poznato. Servis se ne primjenjuje i Caddy ruta se ne"
+                            + " mijenja dok se stanje ne razriješi (ponavlja se automatski)"
+                            + (r.detail() == null || r.detail().isBlank() ? "" : ": " + r.detail())));
+                }
+            }
+            for (Run r : rows) {
                 switch (r.state()) {
                     case OK, ROLLED_BACK, DISMISSED -> {
                         return List.of();
@@ -142,7 +169,7 @@ public class MoveRuns {
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
                     out.add(new Run(rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4),
-                            rs.getString(5), rs.getString(6), rs.getString(7)));
+                            rs.getString(5), rs.getString(6), rs.getString(7), rs.getString(8)));
                 }
             }
             return out;

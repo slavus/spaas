@@ -69,6 +69,13 @@ final class MoveJob {
     String commit;
     /** Push je javio grešku, a remote nije bilo moguće pročitati. */
     boolean commitUnknown;
+    /**
+     * Servis ostaje čuvan ({@link MoveRuns#GUARD_REASON}, stanje {@link MoveRuns#COMMIT_UNKNOWN}): ne zna se je li
+     * commit premještanja na remoteu, a izvor radi.
+     */
+    boolean guard;
+    /** Commit povratka je pushan (git opet drži servis na izvoru). */
+    boolean revertCommitted;
     String outcome = MoveRuns.ABORTED;
     String detail;
 
@@ -136,12 +143,7 @@ final class MoveJob {
             if (t.spec().domain() != null) https();
         } catch (RuntimeException e) {
             if (commitUnknown) {
-                // ne zna se je li commit na remoteu: podaci na cilju ostaju, izvor se pokreće, pažnja
-                boolean up = startSource();
-                outcome = MoveRuns.FAILED;
-                detail = "stanje commita nepoznato (" + message(e) + "): izvor " + t.source() + (up
-                        ? " je ponovno pokrenut" : " nije ponovno pokrenut") + ", a podaci na " + t.target() + " ostaju. Provjeri u Povijesti je li commit „" + svc
-                        + ": premješten s " + t.source() + " na " + t.target() + "“ pushan; ako jest, vrati ga";
+                unknownCommit(message(e));
             } else if (commit == null) {
                 sourceBack("Commit nije uspio: " + message(e));
                 cleanTarget();
@@ -207,11 +209,9 @@ final class MoveJob {
         JobStep s = job.step("Commit s nodeom " + t.target() + " i primjena");
         ChangeResult res = null;
         for (int attempt = 1; res == null; attempt++) {
-            ClusterState now = RepoLock.run(() -> {
-                m.git.fetchAndFastForward();
-                return ClusterState.load(m.git);
-            });
-            String head = RepoLock.run(m.git::head);
+            Snap snap = snap();
+            ClusterState now = snap.state();
+            String head = snap.head();
             ServiceSpec current = now.services().get(svc);
             if (current == null || !current.isManaged() || !t.source().equals(current.node())
                     || !Arrays.equals(t.compose(), now.compose(svc))) {
@@ -468,11 +468,9 @@ final class MoveJob {
         ChangeResult res = null;
         for (int attempt = 1; res == null; attempt++) {
             try {
-                ClusterState now = RepoLock.run(() -> {
-                    m.git.fetchAndFastForward();
-                    return ClusterState.load(m.git);
-                });
-                String head = RepoLock.run(m.git::head);
+                Snap snap = snap();
+                ClusterState now = snap.state();
+                String head = snap.head();
                 ServiceSpec current = now.services().get(svc);
                 if (current == null || !t.target().equals(current.node())) {
                     throw new IllegalStateException("servis " + svc + " u gitu više nije na " + t.target());
@@ -492,6 +490,7 @@ final class MoveJob {
                 return;
             }
         }
+        revertCommitted = true;
         job.log("commit povratka " + res.commit());
         // greška instalacije backupa na izvoru (primjena povratka) prije nego što je uklanjanje s cilja obriše
         String installError = m.installer.errors().get(svc);
@@ -506,6 +505,7 @@ final class MoveJob {
             String caddyError = reapplyCaddy();
             if (caddyError != null) {
                 m.applyState.setCaddyPending(true);
+                uninstallTargetBackup();
                 revertFailed(s, why, "izvor radi, ali Caddy ruta nije vraćena (" + caddyError + "; ponavlja se"
                         + " automatski); cilj " + t.target() + " ostaje upaljen dok promet ide na njega");
                 return;
@@ -513,12 +513,7 @@ final class MoveJob {
         }
         s.ok("commit " + res.commit() + ", servis radi na " + t.source());
         boolean down = moveTargetAside();
-        // primjena commita premještanja instalirala je backup na cilju; ondje servisa više nema
-        try {
-            m.installer.uninstallService(t.target(), svc);
-        } catch (RuntimeException e) {
-            job.log("Upozorenje: skripta backupa na " + t.target() + " nije uklonjena: " + message(e));
-        }
+        uninstallTargetBackup();
         if (installError != null) {
             job.log("Upozorenje: instalacija backupa na " + t.source() + " nije uspjela: " + installError);
         }
@@ -530,6 +525,106 @@ final class MoveJob {
         }
         job.rolledBack();
         outcome = MoveRuns.ROLLED_BACK;
+    }
+
+    /** Primjena commita premještanja instalirala je backup na cilju; ondje servisa više nema (ili radi bez njega). */
+    private void uninstallTargetBackup() {
+        try {
+            m.installer.uninstallService(t.target(), svc);
+        } catch (RuntimeException e) {
+            job.log("Upozorenje: skripta backupa na " + t.target() + " nije uklonjena: " + message(e));
+        }
+    }
+
+    /** Stanje gita i HEAD iz istog odsječka pod RepoLockom (nakon dohvata). */
+    private record Snap(ClusterState state, String head) {}
+
+    private Snap snap() {
+        return RepoLock.run(() -> {
+            m.git.fetchAndFastForward();
+            return new Snap(ClusterState.load(m.git), m.git.head());
+        });
+    }
+
+    /**
+     * Push commita premještanja javio je grešku, a remote nije pročitan. Servis odmah dobiva trajnog čuvara (razlog
+     * {@link MoveRuns#GUARD_REASON}, red {@link MoveRuns#COMMIT_UNKNOWN}): watcher ga ne primjenjuje i Caddy se ne
+     * mijenja, pa commit koji je ipak stigao na remote ne može servis pokrenuti na cilju dok radi izvor. Izvor se
+     * pokreće, a dohvat remotea se ponavlja ({@link ServiceMove#unknownDelays}); poznat ishod razrješava
+     * ({@link #resolve}), inače čuvar ostaje i razrješava ga {@link MoveReconciler#resolvePending}.
+     */
+    private void unknownCommit(String why) {
+        guard = true;
+        if (!m.busy.replace(svc, MoveRuns.GUARD_REASON)) m.busy.claim(svc, MoveRuns.GUARD_REASON);
+        detail = unknownDetail(why);
+        outcome = MoveRuns.COMMIT_UNKNOWN;
+        try {
+            m.runs.done(job.id(), MoveRuns.COMMIT_UNKNOWN, detail);
+        } catch (RuntimeException e) {
+            job.log("Upozorenje: stanje premještanja nije zapisano: " + message(e));
+        }
+        startSource();
+        Landed landed = Landed.UNKNOWN;
+        for (Duration wait : m.unknownDelays) {
+            sleep(wait);
+            landed = landedOnce(svc, t.target());
+            if (landed != Landed.UNKNOWN) break;
+        }
+        if (landed == Landed.UNKNOWN) {
+            job.log("Stanje commita i dalje nepoznato; servis ostaje čuvan, razrješenje se ponavlja automatski");
+            return;
+        }
+        resolve(landed);
+    }
+
+    String unknownDetail(String why) {
+        return "push commita „" + svc + ": premješten s " + t.source() + " na " + t.target() + "“ javio je grešku ("
+                + why + "), a remote nije pročitan. Izvor " + t.source() + " radi, podaci na " + t.target()
+                + " ostaju";
+    }
+
+    /**
+     * Poznat ishod nepoznatog commita: na remoteu je ({@link Landed#YES}) → commit povratka (izvor, Caddy ruta) i
+     * gašenje cilja; nije ({@link Landed#NO}) → izvor radi, a djelomični cilj se briše. Čuvar ostaje samo kad commit
+     * povratka nije pushan.
+     */
+    void resolve(Landed landed) {
+        if (landed == Landed.YES) {
+            job.log("Commit premještanja je ipak na remoteu: vraća se na " + t.source());
+            commit = latestCommit();
+            revert("commit premještanja je pushan iako je push javio grešku");
+            guard = !revertCommitted;
+            if (guard) {
+                outcome = MoveRuns.COMMIT_UNKNOWN;
+                detail = unknownDetail("commit je pushan, a povratak još nije: " + detail);
+            }
+            return;
+        }
+        job.log("Commit premještanja nije na remoteu: servis ostaje na " + t.source());
+        guard = false;
+        if (startSource()) {
+            job.rolledBack();
+            outcome = MoveRuns.ROLLED_BACK;
+        } else {
+            outcome = MoveRuns.FAILED;
+        }
+        detail = "commit premještanja nije pushan; servis je na " + t.source();
+        targetCreated = true;
+        cleanTarget();
+    }
+
+    /** Jedan dohvat remotea: je li servis na nodeu {@code node}; greška dohvata je nepoznat ishod. */
+    Landed landedOnce(String svc, String node) {
+        try {
+            return RepoLock.run(() -> {
+                m.git.fetchAndFastForward();
+                ServiceSpec s = ClusterState.load(m.git).services().get(svc);
+                return s != null && node.equals(s.node()) ? Landed.YES : Landed.NO;
+            });
+        } catch (RuntimeException e) {
+            job.log("Dohvat remotea nije uspio: " + message(e));
+            return Landed.UNKNOWN;
+        }
     }
 
     private void revertFailed(JobStep s, String why, String what) {

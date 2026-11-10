@@ -69,6 +69,19 @@ public class ServiceBusy {
         }
     }
 
+    /**
+     * Servisi zauzeti razlogom koji počinje s {@code prefix}, osim onih kojima je trenutna nit vlasnik
+     * ({@link #asOwner}); npr. čuvar premještanja s nepoznatim stanjem commita ({@link MoveRuns#GUARD_REASON}), zbog
+     * kojeg se Caddy ne primjenjuje.
+     */
+    public java.util.Set<String> heldByOthers(String prefix) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        busy.forEach((svc, reason) -> {
+            if (reason.startsWith(prefix) && !OWNED.get().contains(svc)) out.add(svc);
+        });
+        return out;
+    }
+
     /** Baca {@link ServiceBusyException} ako je servis zauzet, osim unutar {@link #asOwner} za taj servis. */
     public void checkFree(String svc) {
         String reason = busy.get(svc);

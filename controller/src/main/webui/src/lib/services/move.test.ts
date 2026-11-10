@@ -184,7 +184,12 @@ describe('ServiceMove, fix round 1', () => {
 				return new Response(null, { status: 204 });
 			}
 			if (url === '/api/services/app/move')
-				return json({ ...OPTIONS, attention: dismissed ? [] : ['Premještanje prekinuto usred posla (n3 na n1)'] });
+				return json({
+					...OPTIONS,
+					attention: dismissed
+						? []
+						: [{ kind: 'move-interrupted', severity: 'warn', message: 'Premještanje prekinuto usred posla (n3 na n1)' }]
+				});
 			return undefined;
 		});
 		render(ServiceMove, { service: 'app', node: 'n3' });
@@ -193,6 +198,26 @@ describe('ServiceMove, fix round 1', () => {
 
 		await waitFor(() => expect(screen.queryByText('Premještanje prekinuto usred posla (n3 na n1)')).toBeNull());
 		expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
+	});
+});
+
+describe('ServiceMove, fix round 2', () => {
+	it('nepoznato stanje commita nema „Pregledano“ i priječi novo premještanje', async () => {
+		stub((method, url) =>
+			url === '/api/services/app/move'
+				? json({
+						...OPTIONS,
+						attention: [{ kind: 'move-commit-unknown', severity: 'error', message: 'Premještanje n3 na n1: stanje commita nije poznato' }]
+					})
+				: undefined
+		);
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		expect(await screen.findByText('Premještanje n3 na n1: stanje commita nije poznato')).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('servisPremjestanje.pregledano') })).toBeNull();
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n1' } });
+		expect((screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }) as HTMLButtonElement).disabled).toBe(
+			true
+		);
 	});
 });
 

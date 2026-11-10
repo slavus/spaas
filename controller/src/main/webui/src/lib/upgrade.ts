@@ -52,6 +52,8 @@ export const UPGRADE_ATTENTION_KINDS = ['upgrade-interrupted', 'upgrade-failed']
 export const PG_MAJOR_ATTENTION_KIND = 'pg-major-unresolved';
 /** Prekinuto ili neuspjelo premještanje (MoveRuns); „Pregledano“ je u Postavkama (`DELETE …/move/attention`). */
 export const MOVE_ATTENTION_KINDS = ['move-interrupted', 'move-failed'];
+/** Nepoznato stanje commita premještanja (MoveRuns.UNKNOWN_KIND): servis je čuvan, bez „Pregledano“. */
+export const MOVE_UNKNOWN_KIND = 'move-commit-unknown';
 
 /**
  * Pažnja nadogradnje iz `ServiceSummary.attention` (prekinuta ili neuspjela nadogradnja). Gumb „Pregledano“ je
@@ -73,7 +75,7 @@ export const pgMajorAttention = (attention: Issue[] | undefined): string[] =>
  */
 export function attentionTab(kind: string): string | null {
 	if (UPGRADE_ATTENTION_KINDS.includes(kind) || kind === PG_MAJOR_ATTENTION_KIND) return 'nadogradnja';
-	if (MOVE_ATTENTION_KINDS.includes(kind)) return 'postavke';
+	if (MOVE_ATTENTION_KINDS.includes(kind) || kind === MOVE_UNKNOWN_KIND) return 'postavke';
 	if (/^(backup|verify|maintenance|install)-/.test(kind)) return 'backup';
 	return null;
 }

@@ -57,7 +57,7 @@ final class MoveOptionsCalc {
                 : RestoreService.moveRequirements(svc, null, backup.url());
         return new ServiceMove.MoveOptions(size.bytes(), size.bytes() == null ? null
                 : ServiceMove.estimateSeconds(size.bytes(), measuredRate(svc)), candidates, size.note(),
-                m.clusterProblems(state), requirements, m.runs.attention(svc));
+                m.clusterProblems(state), requirements, m.runs.issues(svc));
     }
 
     private Size size(String svc, NodeConfig src, ClusterConfig cluster) {
@@ -105,6 +105,8 @@ final class MoveOptionsCalc {
         }
         boolean fits = avail != null ? avail >= need : total == null || total - reserved >= need;
         List<Violation> warnings = new ArrayList<>(ServiceMove.placementProblems(state, spec, node));
+        Violation creds = m.targetCredsMissing(state, name);
+        if (creds != null) warnings.add(creds);
         if (!node.acceptsNewServices()) {
             warnings.add(new Violation("NODE_CORDONED", null, "Node " + name + " je isključen iz smještaja novih"
                     + " servisa (ne smještaj nove); premještanje je ipak moguće."));

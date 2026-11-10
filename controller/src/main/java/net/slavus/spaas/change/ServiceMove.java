@@ -71,10 +71,11 @@ public class ServiceMove {
      * Pregled premještanja: veličina {@code _data} na izvoru ({@code null} kad {@code du} nije uspio, tada
      * {@code note}), procjena zastoja u sekundama, ostali nodeovi, {@code problems} koji priječe svako premještanje
      * (npr. {@code BACKUP_READER_MISSING}), {@code requirements} (što ciljni node treba) i pažnja prijašnjeg
-     * premještanja ({@code attention}, odbacuje se kroz {@code DELETE …/move/attention}).
+     * premještanja ({@code attention} s vrstom; {@code move-interrupted}/{@code move-failed} se odbacuju kroz
+     * {@code DELETE …/move/attention}, {@code move-commit-unknown} ne).
      */
     public record MoveOptions(Long dataBytes, Integer downtimeSeconds, List<Candidate> candidates, String note,
-            List<Violation> problems, List<String> requirements, List<String> attention) {
+            List<Violation> problems, List<String> requirements, List<Attention> attention) {
         public MoveOptions {
             candidates = List.copyOf(candidates);
             problems = List.copyOf(problems);
@@ -128,6 +129,12 @@ public class ServiceMove {
     final MoveOptionsCalc optionsCalc;
     /** Čekanja prije svakog pokušaja nakon greške (nova SSH veza, ponovni push); testovi ih skraćuju. */
     volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
+    /**
+     * Čekanja prije ponovnog dohvata remotea u poslu kad je stanje commita nepoznato (oko 7 min ukupno); nakon toga
+     * čuvar ostaje, a razrješava ga {@link #resolvePending} svakih nekoliko minuta i pri pokretanju kontrolera.
+     */
+    volatile List<Duration> unknownDelays = List.of(Duration.ofSeconds(30), Duration.ofMinutes(1),
+            Duration.ofMinutes(2), Duration.ofMinutes(4));
 
     @Inject
     public ServiceMove(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
@@ -276,11 +283,16 @@ public class ServiceMove {
                                     })));
                         } finally {
                             try {
-                                runs.done(job.id(), run.outcome, run.detail);
+                                runs.done(job.id(), run.guard ? MoveRuns.COMMIT_UNKNOWN : run.outcome, run.detail);
                             } catch (RuntimeException e) {
                                 LOG.warnf("Zapis kraja premještanja %s nije uspio: %s", svc, e.getMessage());
                             }
-                            busy.release(svc);
+                            // nepoznato stanje commita: servis ostaje čuvan bez trenutka u kojem je slobodan
+                            if (run.guard) {
+                                if (!busy.replace(svc, MoveRuns.GUARD_REASON)) busy.claim(svc, MoveRuns.GUARD_REASON);
+                            } else {
+                                busy.release(svc);
+                            }
                             order.forEach(nodeOps::release);
                         }
                     });
@@ -317,8 +329,21 @@ public class ServiceMove {
         if (compose == null) throw new IllegalStateException("Servis " + svc + " nema compose.yml u gitu");
         List<Violation> problems = placementProblems(state, spec, target);
         if (!problems.isEmpty()) throw new ValidationException(problems);
+        Violation creds = targetCredsMissing(state, targetNode);
+        if (creds != null) throw new ValidationException(List.of(creds));
         return new Target(state, spec, compose, spec.node(), targetNode, base(src, state.cluster()),
                 base(target, state.cluster()));
+    }
+
+    /** S3/rest: ciljni node nema vlastitih vjerodajnica backupa (bez njih servis nakon premještanja nema backup). */
+    Violation targetCredsMissing(ClusterState state, String targetNode) {
+        ClusterConfig.BackupTarget backup = state.cluster().backup();
+        if (backup == null || backup.url() == null || SftpTarget.isSftp(backup.url())) return null;
+        String path = net.slavus.spaas.repo.RepoPaths.nodeBackupCreds(targetNode);
+        if (RepoLock.run(() -> git.read(path).isPresent())) return null;
+        return new Violation("MOVE_TARGET_NO_BACKUP_CREDS", null, "Node " + targetNode + " nema vjerodajnica backupa ("
+                + path + "): nakon premještanja servis ne bi imao backup. Unesi ih u Postavke → Backup, pa ponovi"
+                + " premještanje");
     }
 
     static ServiceSpec managed(ClusterState state, String svc) {
@@ -374,6 +399,12 @@ public class ServiceMove {
     // ---- nakon pada kontrolera ----
 
     void onStart(@Observes StartupEvent ev) {
+        // prije prvog kruga watchera: servisi s nerazriješenim commitom premještanja ostaju čuvani
+        try {
+            new MoveReconciler(this).guardUnknown();
+        } catch (RuntimeException e) {
+            LOG.warn("Čuvanje premještanja s nepoznatim stanjem commita nije uspjelo", e);
+        }
         Thread.ofVirtual().name("move-reconcile").start(() -> {
             try {
                 reconcile();
@@ -383,9 +414,27 @@ public class ServiceMove {
         });
     }
 
-    /** Premještanja prekinuta padom kontrolera ({@link MoveReconciler}). */
+    /** Premještanja prekinuta padom kontrolera ({@link MoveReconciler}); zatim razrješenje nepoznatih commitova. */
     void reconcile() {
-        new MoveReconciler(this).reconcile();
+        MoveReconciler r = new MoveReconciler(this);
+        r.reconcile();
+        r.resolvePending();
+    }
+
+    /** Svakih nekoliko minuta: nepoznato stanje commita premještanja (dohvat remotea, povratak ili čišćenje cilja). */
+    @io.quarkus.scheduler.Scheduled(every = "3m", delayed = "3m",
+            concurrentExecution = io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP)
+    void resolvePendingScheduled() {
+        try {
+            resolvePending();
+        } catch (RuntimeException e) {
+            LOG.warn("Razrješenje premještanja nije uspjelo", e);
+        }
+    }
+
+    /** Pokreće posao razrješenja za svaki nerazriješen commit čiji je remote dostupan; vraća id-eve poslova. */
+    List<String> resolvePending() {
+        return new MoveReconciler(this).resolvePending();
     }
 
     // ---- pomoćno ----

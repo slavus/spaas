@@ -409,6 +409,7 @@ describe('kartica Nadogradnja', () => {
 		expect(upgradeAttention(all)).toEqual(['povratak nije uspio']);
 		expect(pgMajorAttention(all)).toEqual(['stari podaci u y']);
 		expect(attentionTab('move-failed')).toBe('postavke');
+		expect(attentionTab('move-commit-unknown')).toBe('postavke');
 		expect(attentionTab('pg-major-unresolved')).toBe('nadogradnja');
 		expect(attentionTab('verify-failed')).toBe('backup');
 		expect(attentionTab('kept-dir')).toBeNull();

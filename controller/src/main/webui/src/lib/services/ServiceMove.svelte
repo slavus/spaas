@@ -4,6 +4,7 @@
 	import { t } from '../i18n/t';
 	import Btn from '../ui/Btn.svelte';
 	import { portal } from '../ui/portal';
+	import { MOVE_ATTENTION_KINDS, MOVE_UNKNOWN_KIND } from '../upgrade';
 	import { blocking, candidateLabel, dataGb, downtimeMinutes, SOFT_WARNINGS } from './move';
 
 	/**
@@ -34,7 +35,10 @@
 	);
 	const minutes = $derived(downtimeMinutes(options?.downtimeSeconds));
 	const problems = $derived(options?.problems ?? []);
-	const canOpen = $derived(selected !== null && blockers.length === 0 && problems.length === 0);
+	/** samo ove pažnje korisnik smije odbaciti; nepoznato stanje commita razrješava kontroler */
+	const DISMISSABLE = MOVE_ATTENTION_KINDS;
+	const guarded = $derived((options?.attention ?? []).some((a) => a.kind === MOVE_UNKNOWN_KIND));
+	const canOpen = $derived(selected !== null && blockers.length === 0 && problems.length === 0 && !guarded);
 	const canMove = $derived(!busy && confirmName === service && canOpen);
 
 	function load(svc: string) {
@@ -115,10 +119,12 @@
 			</select>
 		{/if}
 		{#if options?.note}<div class="note small">{options.note}</div>{/if}
-		{#each options?.attention ?? [] as a (a)}
+		{#each options?.attention ?? [] as a (a.message)}
 			<div class="note bad small att" role="alert">
-				<span>{a}</span>
-				<Btn onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
+				<span>{a.message}</span>
+				{#if DISMISSABLE.includes(a.kind)}
+					<Btn onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
+				{/if}
 			</div>
 		{/each}
 		{#each problems as p (p.code)}<div class="note bad small" role="alert">{p.message}</div>{/each}
