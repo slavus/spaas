@@ -33,6 +33,7 @@ import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.repo.ServiceSpec;
 import org.jboss.logging.Logger;
 
 /**
@@ -407,7 +408,13 @@ public class KeptDirs {
         if (path.startsWith(moved)) return TS.matcher(path.substring(moved.length())).matches();
         String upgrade = "/backups/" + svc + "/upgrade-";
         if (path.startsWith(upgrade)) return TS.matcher(path.substring(upgrade.length())).matches();
-        return false;
+        // lokalne snimke na izvoru premještenog servisa (čišćenje ga preskače dok je servis opet na tom nodeu)
+        return path.equals(backupsOf(svc));
+    }
+
+    /** {@code /backups/<svc>}: lokalne snimke servisa na nodeu. */
+    public static String backupsOf(String svc) {
+        return "/backups/" + svc;
     }
 
     /** Svaki dan u 04:30: briše upise kojima je rok prošao (vidi opis klase). */
@@ -439,6 +446,12 @@ public class KeptDirs {
             String base = basePath(node, state.cluster());
             List<Entry> valid = new ArrayList<>();
             for (Entry e : n.getValue()) {
+                ServiceSpec live = state.services().get(e.service());
+                if (e.path().equals(backupsOf(e.service())) && live != null && n.getKey().equals(live.node())) {
+                    // servis je opet na tom nodeu: /backups/<svc> su opet njegove lokalne snimke
+                    forget(e.node(), e.path());
+                    continue;
+                }
                 if (allowed(base, e.service(), e.path())) valid.add(e);
                 else problem(e, INVALID);
             }

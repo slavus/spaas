@@ -1,0 +1,677 @@
+package net.slavus.spaas.change;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.backup.BackupInstallErrors;
+import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.backup.BackupStatusService;
+import net.slavus.spaas.backup.RestoreService;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeBusyException;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.RepoYaml;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.TestDb;
+import net.slavus.spaas.upgrade.KeptDirs;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.mockito.InOrder;
+import org.sqlite.SQLiteDataSource;
+
+/**
+ * Premještanje servisa na drugi node ({@link ServiceMove}): pravi ChangeService, RestoreService, BackupStatusService i
+ * KeptDirs nad testnim repoom; nodeovi {@code a}, {@code b} i {@code edge} su {@link RecordingExecutor} s jednim
+ * zajedničkim zapisom redoslijeda naredbi.
+ */
+class ServiceMoveTest {
+
+    static final String CLUSTER = """
+            name: test
+            baseDomain: test.local
+            acmeEmail: admin@test.local
+            tlsMode: internal
+            edgeNode: edge
+            allowServicesOnEdge: false
+            backup:
+              url: s3:https://s3.example/bucket/
+            """;
+    static final String COMPOSE = """
+            services:
+              web:
+                image: nginx:1.27
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                ports: ["10.10.0.2:18000:80"]
+                volumes: ["./_data/web:/usr/share/nginx/html"]
+                labels:
+                  spaas.backup: files
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 256M}
+              db:
+                image: postgres:16
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal]
+                volumes: ["./_data/db:/var/lib/postgresql/data"]
+                labels:
+                  spaas.backup: postgres
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 512M}
+            networks:
+              internal: {}
+            """;
+    static final String PS = """
+            {"Service":"web","State":"running","Health":""}
+            {"Service":"db","State":"running","Health":"healthy"}
+            """;
+    static final String BACKUP_TS = "2026-11-10T09:00:00Z";
+    static final String DIR_TS = "20261110T090000Z";
+    static final String WORK = "/backups/app/.restore-" + DIR_TS;
+    static final String SRC_CMD = "docker compose -f /srv/app/compose.yml --project-name app";
+    static final String TGT_CMD = "docker compose -f /opt/app/compose.yml --project-name app";
+    static final String SCRIPT = "docker exec -e SPAAS_MODE=full-stop -e SPAAS_IGNORE_RESTORE_MARKER=1"
+            + " -e SPAAS_LEAVE_STOPPED=1 -e SPAAS_REASON=move spaas-node /etc/spaas/backup/app.sh";
+    static final String TMP_NAME = "spaas-restore.0123456789abcdef0123456789abcdef";
+    static final String TMP = "/dev/shm/" + TMP_NAME;
+    static final String ADMIN_KEY = "ADMIN-KLJUC-777";
+    static final String ADMIN_SECRET = "admin-tajna-brisanje-777";
+    static final String NODE_KEY = "NODE-A-KLJUC-555";
+    static final String NODE_SECRET = "node-a-tajna-555";
+    static final String RESTIC_PASSWORD = "app-restic-lozinka-777";
+    static final String INODE = "2049:77";
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    SQLiteDataSource ds;
+    final AgeKeys.KeyPair age = AgeKeys.generate();
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    final List<String> timeline = Collections.synchronizedList(new ArrayList<>());
+    final List<String> claims = Collections.synchronizedList(new ArrayList<>());
+    final NodeOps nodeOps = new NodeOps() {
+        @Override
+        public void claim(String node, String what, Duration wait) {
+            super.claim(node, what, wait);
+            claims.add(node);
+        }
+    };
+    final ServiceBusy busy = new ServiceBusy();
+    RecordingExecutor a;
+    RecordingExecutor b;
+    RecordingExecutor edge;
+    JobService jobs;
+    ApplyState applyState;
+    BackupStatusService backups;
+    BackupInstaller installer;
+    KeptDirs kept;
+    MoveRuns runs;
+    volatile int resticExit;
+    volatile boolean targetExists;
+    volatile String httpsAfter = "200";
+    volatile CountDownLatch scriptGate;
+    volatile CountDownLatch inScript;
+    int clones;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        remoteCommit(Map.ofEntries(
+                Map.entry("cluster.yml", bytes(CLUSTER)),
+                Map.entry("cluster/recipients.txt", bytes(age.recipient() + "\n")),
+                Map.entry("nodes/edge.yml", bytes("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\n")),
+                Map.entry("nodes/alfa.yml", bytes("name: alfa\naddress: 10.0.0.1\nhostKey: SHA256:a\nwgIp: 10.10.0.1\n"
+                        + "basePath: /opt\n")),
+                Map.entry("nodes/beta.yml", bytes("name: beta\naddress: 10.0.0.2\nhostKey: SHA256:b\nwgIp: 10.10.0.2\n"
+                        + "basePath: /srv\n")),
+                Map.entry("services/app/compose.yml", bytes(COMPOSE)),
+                Map.entry("services/app/app.yml", RepoYaml.write(spec())),
+                Map.entry("services/app/.env.age", encrypt("POSTGRES_USER=app\nPOSTGRES_PASSWORD=lozinka123\n")),
+                Map.entry("services/legacy/app.yml", bytes("name: legacy\nnode: beta\nadoption:\n  state: unmanaged\n"
+                        + "  sourceDir: /opt/legacy\n  project: legacy\n")),
+                Map.entry("services/legacy/compose.yml", bytes("services:\n  web:\n    image: nginx:1.25\n")),
+                Map.entry(RepoPaths.resticPassword("app"), encrypt(RESTIC_PASSWORD)),
+                Map.entry(RepoPaths.nodeBackupCreds("alfa"), encrypt("AWS_ACCESS_KEY_ID=" + NODE_KEY
+                        + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n")),
+                Map.entry(RepoPaths.backupAdmin(), encrypt("AWS_ACCESS_KEY_ID=" + ADMIN_KEY
+                        + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n"))));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        store.fetchAndFastForward();
+        ds = TestDb.create(tmp.resolve("t.db"));
+        applyState = new ApplyState(ds);
+        b = new RecordingExecutor()
+                .seed("/srv/app/compose.yml", bytes(COMPOSE))
+                .when(c -> c.equals(SCRIPT), () -> {
+                    if (inScript != null) inScript.countDown();
+                    if (scriptGate != null) {
+                        try {
+                            scriptGate.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    b.seed("/backups/app/last.json", bytes("{\"ts\":\"" + BACKUP_TS
+                            + "\",\"status\":\"ok\",\"durationSec\":10,\"sizeBytes\":1000000000}"));
+                    return new ExecResult(0, "", "");
+                })
+                .when(c -> c.contains(".spaas-moved") && !c.contains("rn() {"), () -> new ExecResult(0, INODE + "\n",
+                        ""))
+                .when(c -> c.startsWith("du -sb"), () -> new ExecResult(0, "4000000000\n", ""))
+                .when("ps --format json", new ExecResult(0, PS, ""));
+        a = new RecordingExecutor()
+                .when(c -> c.contains("[ -e /opt/app ]") && c.contains("exit 0; else exit 1"),
+                        () -> new ExecResult(targetExists ? 0 : 1, "", ""))
+                .when(c -> c.contains("mkdir -m 700"), () -> new ExecResult(0, TMP + "\n", ""))
+                .when(c -> c.contains("restic") && c.contains(" restore "), () -> new ExecResult(resticExit, "",
+                        resticExit == 0 ? "" : "Fatal: unable to open repository"))
+                .when(c -> c.contains("jq -e"), () -> new ExecResult(0, "ok 7", ""))
+                .when(c -> c.contains(".spaas-moved") && !c.contains("rn() {"), () -> new ExecResult(0, INODE + "\n",
+                        ""))
+                .when("ps --format json", new ExecResult(0, PS, ""));
+        seedSnapshot();
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, deployedOnA() ? httpsAfter : "200", ""));
+        jobs = new JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+        backups = new BackupStatusService(store, executors(), ds, new BackupInstallErrors(ds), jobs, Instant::now,
+                nodeOps);
+        installer = mock(BackupInstaller.class);
+        when(installer.errors()).thenReturn(Map.of());
+        kept = new KeptDirs(ds, store, executors(), nodeOps, busy,
+                Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC));
+        runs = new MoveRuns(ds);
+        nodeOps.requestWait = Duration.ofMillis(50);
+    }
+
+    static ServiceSpec spec() {
+        return new ServiceSpec("app", "beta", null, "app.test.local", new ServiceSpec.Expose("web", 80), 18000, null,
+                null);
+    }
+
+    private void seedSnapshot() {
+        String manifest = """
+                {"service":"app","ts":"%s","commit":"abc","mode":"full-stop",
+                 "images":{},"strategies":{"web":"files","db":"postgres"},
+                 "files":{"config/compose.yml":"%s","config/app.yml":"%s","config/env.age":"%s",
+                   "db/db-app.dump":"%s","db/db-globals.sql":"%s","data/web/index.html":"%s"},
+                 "sizeBytes":100}
+                """.formatted(BACKUP_TS, h('1'), h('2'), h('3'), h('4'), h('5'), h('6'));
+        a.seed(WORK + "/manifest.json", bytes(manifest))
+                .seed(WORK + "/config/compose.yml", bytes(COMPOSE))
+                .seed(WORK + "/config/app.yml", RepoYaml.write(spec()))
+                .seed(WORK + "/config/env.age", encrypt("POSTGRES_USER=app\nPOSTGRES_PASSWORD=lozinka123\n"));
+    }
+
+    /** Je li primjena commita (deploy) već pokrenula sve kontejnere na nodeu a. */
+    private boolean deployedOnA() {
+        return a.commands().stream().anyMatch(c -> c.contains(TGT_CMD + " up -d --remove-orphans"));
+    }
+
+    /** Svaki node bilježi u zajednički {@link #timeline} ({@code <node>: <naredba>} ili {@code <node>: write <put>}). */
+    private NodeExecutors executors() {
+        return n -> new Tagged(n, switch (n) {
+            case "alfa" -> a;
+            case "beta" -> b;
+            default -> edge;
+        });
+    }
+
+    private final class Tagged implements NodeExecutor {
+        final String name;
+        final RecordingExecutor inner;
+
+        Tagged(String name, RecordingExecutor inner) {
+            this.name = name;
+            this.inner = inner;
+        }
+
+        @Override
+        public ExecResult exec(String command, Duration timeout) {
+            timeline.add(name + ": " + command);
+            return inner.exec(command, timeout);
+        }
+
+        @Override
+        public ExecResult exec(String command, byte[] stdin, Duration timeout) {
+            timeline.add(name + ": " + command);
+            return inner.exec(command, stdin, timeout);
+        }
+
+        @Override
+        public void write(String path, byte[] content, String mode) {
+            timeline.add(name + ": write " + path);
+            inner.write(path, content, mode);
+        }
+
+        @Override
+        public Optional<byte[]> read(String path) {
+            return inner.read(path);
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    private ServiceMove service() {
+        ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        ChangeService changes = new ChangeService(store, executors(), audit, crypto, age::identity, deployer,
+                new CaddyApplier(nodeOps), applyState, installer, busy, nodeOps);
+        RestoreService restore = new RestoreService(store, executors(), jobs, changes, backups, busy, nodeOps, crypto,
+                age::identity, deployer);
+        restore.tempNames = () -> TMP_NAME;
+        ServiceMove m = new ServiceMove(store, executors(), jobs, nodeOps, busy, changes, restore, backups, installer,
+                kept, runs, applyState, svc -> false,
+                n -> n.equals("alfa") ? new ServiceCreation.NodeMemory(4096L, 3000L) : n.equals("edge")
+                        ? new ServiceCreation.NodeMemory(2048L, 500L) : new ServiceCreation.NodeMemory(null, null),
+                deployer, 2, Duration.ZERO);
+        m.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO);
+        return m;
+    }
+
+    private Job move() {
+        String id = service().start("app", "alfa", "app", "ana");
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)), "posao nije završio");
+        return job;
+    }
+
+    private int at(Predicate<String> p) {
+        synchronized (timeline) {
+            for (int i = 0; i < timeline.size(); i++) {
+                if (p.test(timeline.get(i))) return i;
+            }
+        }
+        return -1;
+    }
+
+    private int lastAt(Predicate<String> p) {
+        synchronized (timeline) {
+            for (int i = timeline.size() - 1; i >= 0; i--) {
+                if (p.test(timeline.get(i))) return i;
+            }
+        }
+        return -1;
+    }
+
+    private ServiceSpec remoteSpec() {
+        return RepoYaml.read(remote().read("services/app/app.yml").orElseThrow(), ServiceSpec.class);
+    }
+
+    // ---- koraci ----
+
+    @Test
+    void stepsInOrderAcrossTwoNodes() {
+        String head = remote().head();
+
+        Job job = move();
+
+        Job.Snapshot snap = job.snapshot();
+        assertEquals(Job.OK, snap.status(), snap.log());
+        // izvor: skripta s povodom move, servis ostaje zaustavljen
+        int script = at(c -> c.equals("beta: " + SCRIPT));
+        // cilj: restic (privremene vjerodajnice), manifest, podaci, baza samo za restore
+        int fetch = at(c -> c.startsWith("alfa: ") && c.contains("restic") && c.contains(" restore "));
+        int verify = at(c -> c.startsWith("alfa: ") && c.contains("jq -e"));
+        int rsync = at(c -> c.startsWith("alfa: ") && c.contains("rsync -a --delete"));
+        int dbUp = at(c -> c.equals("alfa: " + TGT_CMD + " up -d db"));
+        int dbStop = at(c -> c.equals("alfa: " + TGT_CMD + " stop"));
+        // primjena commita na cilju, Caddy na edgeu, HTTPS
+        int deploy = at(c -> c.equals("alfa: " + TGT_CMD + " up -d --remove-orphans"));
+        int caddy = at(c -> c.startsWith("edge: write /services/caddy/"));
+        int https = lastAt(c -> c.startsWith("edge: curl "));
+        // izvor: down i premještanje direktorija
+        int down = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " down"));
+        int mv = at(c -> c.startsWith("beta: ") && c.contains("rn() {") && c.contains("/srv/.spaas-moved/app-"));
+        List<Integer> order = List.of(script, fetch, verify, rsync, dbUp, dbStop, deploy, caddy, https, down, mv);
+        assertTrue(order.stream().allMatch(i -> i >= 0), order + "\n" + timeline);
+        assertEquals(order.stream().sorted().toList(), order, timeline.toString());
+        assertTrue(at(c -> c.startsWith("beta: ") && c.contains(" down -v")) < 0, "bez -v");
+
+        // commit app.yml s novim nodeom i hostPortom, compose za wg IP cilja, veza na snimku
+        List<CommitInfo> log = remote().log(5, "services/app/");
+        assertEquals(head, log.get(1).id(), "točno jedan novi commit");
+        assertTrue(log.getFirst().message().contains("premješten s beta na alfa"), log.getFirst().message());
+        assertEquals(BACKUP_TS, log.getFirst().backupTs());
+        ServiceSpec moved = remoteSpec();
+        assertEquals("alfa", moved.node());
+        assertNotNull(moved.hostPort());
+        ComposeFile cf = ComposeFile.parse(remote().read("services/app/compose.yml").orElseThrow());
+        assertEquals(List.of("10.10.0.1:" + moved.hostPort() + ":80"), cf.ports("web"));
+        String caddyfile = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddyfile.contains("10.10.0.1:" + moved.hostPort()), caddyfile);
+
+        // skripta se instalira prije snimke (starija ne zna povod move), pa backup prelazi na cilj
+        InOrder io = inOrder(installer);
+        io.verify(installer).installService("app");
+        io.verify(installer).uninstallService("beta", "app");
+        io.verify(installer).installService("app");
+
+        // izvor čuva 7 dana, /backups/app 30 dana; inode upisan prije preimenovanja
+        LocalDate today = LocalDate.of(2026, 11, 10);
+        KeptDirs.Entry dir = kept.list("app").stream().filter(e -> e.path().startsWith("/srv/.spaas-moved/app-"))
+                .findFirst().orElseThrow();
+        assertEquals("beta", dir.node());
+        assertEquals(today.plusDays(7), dir.until());
+        assertEquals(INODE, dir.inode());
+        assertTrue(KeptDirs.allowed("/srv", "app", dir.path()), dir.path());
+        KeptDirs.Entry snaps = kept.find("beta", "/backups/app").orElseThrow();
+        assertEquals(today.plusDays(30), snaps.until());
+
+        assertTrue(nodeOps.all().isEmpty(), "nodeovi otpušteni");
+        assertTrue(busy.reason("app").isEmpty());
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void appNeverStartedOnEmptyData() {
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int rsync = at(c -> c.startsWith("alfa: ") && c.contains("rsync -a --delete"));
+        int restoreDump = at(c -> c.startsWith("alfa: ") && c.contains("pg_restore"));
+        int firstOtherUp = at(c -> c.startsWith("alfa: ") && c.contains(" up -d") && !c.equals("alfa: " + TGT_CMD
+                + " up -d db"));
+        int dbUp = at(c -> c.equals("alfa: " + TGT_CMD + " up -d db"));
+        assertTrue(rsync >= 0 && restoreDump >= 0 && dbUp >= 0, timeline.toString());
+        assertTrue(firstOtherUp > rsync && firstOtherUp > restoreDump, "aplikacija tek nakon vraćenih podataka: "
+                + timeline);
+        // prije commita na cilju samo baza (za restore), i to s izoliranim composeom
+        String isolated = new String(a.writes().stream().filter(w -> w.path().equals("/opt/app/compose.yml"))
+                .findFirst().orElseThrow().content(), StandardCharsets.UTF_8);
+        assertTrue(ComposeFile.parse(bytes(isolated)).ports("web").isEmpty(), isolated);
+    }
+
+    @Test
+    void bothNodesClaimedInNameOrder() throws Exception {
+        scriptGate = new CountDownLatch(1);
+        inScript = new CountDownLatch(1);
+        String id = service().start("app", "alfa", "app", "ana");
+        assertTrue(inScript.await(10, TimeUnit.SECONDS));
+
+        assertEquals(List.of("alfa", "beta"), claims, "b na a: najprije a pa b");
+        assertThrows(NodeBusyException.class, () -> nodeOps.claimWaiting("alfa", "drugi posao"));
+        assertThrows(NodeBusyException.class, () -> nodeOps.claimWaiting("beta", "drugi posao"));
+        assertThrows(RuntimeException.class, () -> service().start("app", "alfa", "app", "ana"));
+        assertEquals(ServiceMove.BUSY_REASON, busy.reason("app").orElse(""));
+
+        scriptGate.countDown();
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    @Test
+    void failedRestoreRestartsSource() {
+        resticExit = 1;
+        String head = remote().head();
+
+        Job job = move();
+
+        assertEquals(Job.ROLLED_BACK, job.snapshot().status(), job.snapshot().log());
+        int script = at(c -> c.equals("beta: " + SCRIPT));
+        int fetch = at(c -> c.startsWith("alfa: ") && c.contains(" restore "));
+        int clean = at(c -> c.startsWith("alfa: ") && c.contains("rm -rf -- /opt/app"));
+        int up = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        assertTrue(script >= 0 && script < fetch && fetch < clean && clean < up, timeline.toString());
+        assertEquals(head, remote().head(), "bez commita");
+        assertEquals("beta", remoteSpec().node());
+        assertTrue(at(c -> c.startsWith("beta: ") && c.contains(" down")) < 0, "izvor se ne gasi");
+        assertTrue(kept.list("app").isEmpty());
+        assertTrue(runs.attention("app").isEmpty(), "povratak uspio: bez pažnje");
+        assertTrue(nodeOps.all().isEmpty());
+        assertTrue(busy.reason("app").isEmpty());
+    }
+
+    @Test
+    void failedHttpsRevertsCommit() {
+        httpsAfter = "502";
+        String head = remote().head();
+
+        Job job = move();
+
+        assertEquals(Job.ROLLED_BACK, job.snapshot().status(), job.snapshot().log());
+        List<CommitInfo> log = remote().log(5, "services/app/");
+        assertTrue(log.get(1).message().contains("premješten s beta na alfa"), log.get(1).message());
+        assertTrue(log.getFirst().message().contains("vraćeno"), log.getFirst().message());
+        assertEquals(head, log.get(2).id(), "dva commita: premještanje i povratak");
+        assertEquals("beta", remoteSpec().node());
+        // izvor radi (primjena povratka), cilj ide u down; izvor se ne premješta
+        int deployB = at(c -> c.equals("beta: " + SRC_CMD + " up -d --remove-orphans"));
+        int downA = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        assertTrue(deployB >= 0 && downA > deployB, timeline.toString());
+        assertTrue(at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " down")) < 0, "izvor ostaje");
+        org.mockito.Mockito.verify(installer).uninstallService("alfa", "app");
+        assertTrue(kept.list("app").stream().allMatch(e -> e.node().equals("alfa")
+                && e.path().startsWith("/opt/.spaas-moved/app-")), kept.list("app").toString());
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    // ---- provjere prije posla ----
+
+    @Test
+    void targetDirExistsRejected() {
+        targetExists = true;
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().start("app", "alfa", "app", "ana"));
+
+        assertEquals("DATA_DIR_NOT_EMPTY", e.violations().getFirst().code());
+        assertTrue(b.commands().isEmpty(), "izvor nije diran: " + b.commands());
+        assertTrue(nodeOps.all().isEmpty());
+        assertTrue(busy.reason("app").isEmpty());
+    }
+
+    @Test
+    void noOffsiteRejected() throws Exception {
+        remoteCommit(Map.of("cluster.yml", bytes(CLUSTER.replace("backup:\n  url: s3:https://s3.example/bucket/\n",
+                ""))));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().start("app", "alfa", "app", "ana"));
+
+        assertEquals("MOVE_NEEDS_OFFSITE", e.violations().getFirst().code());
+        assertTrue(timeline.isEmpty(), timeline.toString());
+    }
+
+    @Test
+    void edgeWithoutAllowRejected() {
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().start("app", "edge", "app", "ana"));
+
+        assertTrue(e.violations().stream().anyMatch(v -> v.code().equals("EDGE_SERVICES_DISABLED")),
+                e.violations().toString());
+        assertTrue(timeline.isEmpty(), timeline.toString());
+    }
+
+    @Test
+    void refusedBeforeAnyChange() {
+        ServiceMove m = service();
+        assertEquals("SERVICE_UNMANAGED", assertThrows(ValidationException.class,
+                () -> m.start("legacy", "alfa", "legacy", "ana")).violations().getFirst().code());
+        assertEquals("MOVE_SAME_NODE", assertThrows(ValidationException.class,
+                () -> m.start("app", "beta", "app", "ana")).violations().getFirst().code());
+        assertEquals("CONFIRM_MISMATCH", assertThrows(ValidationException.class,
+                () -> m.start("app", "alfa", "App", "ana")).violations().getFirst().code());
+        assertThrows(ServiceNotFoundException.class, () -> m.start("nema", "alfa", "nema", "ana"));
+        busy.claim("app", "vraćanje backupa u tijeku");
+        assertThrows(ServiceBusyException.class, () -> m.start("app", "alfa", "app", "ana"));
+        busy.release("app");
+        assertTrue(b.commands().isEmpty());
+        assertTrue(nodeOps.all().isEmpty());
+    }
+
+    /** Na cilju samo vjerodajnice za čitanje noda a, u privremenoj datoteci 0600; nikad administratorske. */
+    @Test
+    void adminCredentialsNeverOnTarget() {
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        for (String c : a.commands()) {
+            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, RESTIC_PASSWORD, NODE_KEY, NODE_SECRET)) {
+                assertFalse(c.contains(secret), "tajna u naredbi: " + c);
+            }
+        }
+        for (RecordingExecutor.Event w : a.writes()) {
+            String content = new String(w.content(), StandardCharsets.UTF_8);
+            assertFalse(content.contains(ADMIN_KEY) || content.contains(ADMIN_SECRET), "admin ključ u " + w.path());
+        }
+        RecordingExecutor.Event env = a.writes().stream().filter(w -> w.path().equals(TMP + "/env")).findFirst()
+                .orElseThrow();
+        assertEquals("600", env.mode());
+        assertEquals("AWS_ACCESS_KEY_ID=" + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n",
+                new String(env.content(), StandardCharsets.UTF_8));
+        assertTrue(a.commands().stream().anyMatch(c -> c.contains("rm -rf -- " + TMP)), "privremeni direktorij obrisan");
+    }
+
+    // ---- pregled ----
+
+    @Test
+    void estimateUsesMeasuredRate() {
+        assertEquals(60 + 120, ServiceMove.estimateSeconds(4_000_000_000L, 100_000_000d));
+        assertEquals(60 + 300, ServiceMove.estimateSeconds(4_000_000_000L, null), "bez mjerenja 40 MB/s");
+        assertEquals(60, ServiceMove.estimateSeconds(0, 5d));
+    }
+
+    @Test
+    void optionsShowCandidatesWithFreeRamAndFit() {
+        ServiceMove.MoveOptions o = service().options("app");
+
+        assertEquals(Long.valueOf(4_000_000_000L), o.dataBytes());
+        assertEquals(Integer.valueOf(360), o.downtimeSeconds(), "nema snimke u bazi: 40 MB/s");
+        assertEquals(List.of("alfa", "edge"), o.candidates().stream().map(ServiceMove.Candidate::node).toList());
+        ServiceMove.Candidate ca = o.candidates().getFirst();
+        assertEquals(Long.valueOf(3000), ca.availableMb());
+        assertEquals(0, ca.reservedMb());
+        assertTrue(ca.fits(), "768 MB limita, 3000 slobodno");
+        assertTrue(ca.warnings().isEmpty(), ca.warnings().toString());
+        ServiceMove.Candidate ce = o.candidates().get(1);
+        assertFalse(ce.fits(), "500 MB slobodno");
+        assertTrue(ce.warnings().stream().anyMatch(v -> v.code().equals("LOW_RAM")), ce.warnings().toString());
+        assertTrue(ce.warnings().stream().anyMatch(v -> v.code().equals("EDGE_SERVICES_DISABLED")),
+                ce.warnings().toString());
+    }
+
+    /** Compose za cilj: bez objave na wg IP-u izvora; na edge nodeu izloženi kontejner ide na mrežu edge. */
+    @Test
+    void movedComposeDropsSourcePublishAndJoinsEdgeOnEdge() {
+        ClusterState state = ClusterState.load(store);
+        ComposeFile onEdge = ComposeFile.parse(ServiceMove.movedCompose(state, spec(), bytes(COMPOSE),
+                state.nodes().get("edge")));
+        assertTrue(onEdge.ports("web").isEmpty(), onEdge.ports("web").toString());
+        assertTrue(onEdge.networks("web").contains("edge"));
+        ComposeFile onAlfa = ComposeFile.parse(ServiceMove.movedCompose(state, spec(), bytes(COMPOSE),
+                state.nodes().get("alfa")));
+        assertTrue(onAlfa.ports("web").isEmpty(), "ChangeService objavljuje na wg IP-u cilja");
+        assertFalse(onAlfa.networks("web").contains("edge"));
+    }
+
+    // ---- pad kontrolera ----
+
+    @Test
+    void interruptedMoveRestartsSourceWhenCommitMissing() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.TARGET);
+
+        service().reconcile();
+
+        assertTrue(b.commands().stream().anyMatch(c -> c.contains(SRC_CMD + " up -d --pull never")), b.commands()
+                .toString());
+        List<String> attention = runs.attention("app");
+        assertEquals(1, attention.size());
+        assertTrue(attention.getFirst().contains("prekinuto") && attention.getFirst().contains("ponovno pokrenut")
+                && attention.getFirst().contains("/opt/app"), attention.getFirst());
+        assertTrue(nodeOps.all().isEmpty());
+        runs.dismiss("app");
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    // ---- pomoćno ----
+
+    private byte[] encrypt(String plain) {
+        return crypto.encrypt(bytes(plain), List.of(age.recipient()));
+    }
+
+    private static byte[] bytes(String s) {
+        return s.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String h(char c) {
+        return String.valueOf(c).repeat(64);
+    }
+
+    private JGitStore remote() {
+        return new JGitStore(tmp.resolve("check-" + clones++), remoteUrl, null);
+    }
+
+    private void remoteCommit(Map<String, byte[]> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones++);
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+    }
+}

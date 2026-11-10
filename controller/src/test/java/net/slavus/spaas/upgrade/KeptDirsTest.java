@@ -209,6 +209,35 @@ class KeptDirsTest {
         assertTrue(nodeOps.all().isEmpty());
     }
 
+    /**
+     * Izvor premještenog servisa: {@code .spaas-moved/<svc>-<ts>} i {@code /backups/<svc>} brišu se nakon roka; dok je
+     * servis (opet) na tom nodeu, {@code /backups/<svc>} su njegove lokalne snimke i upis se samo zaboravlja.
+     */
+    @Test
+    void movedServiceBackupsPurgedOnlyWhileServiceIsElsewhere() throws Exception {
+        UpgradeTestRepo repo = new UpgradeTestRepo(tmp.resolve("r2"), Map.of(
+                "nodes/alfa.yml", "name: alfa\naddress: 10.0.0.1\nhostKey: SHA256:a\n",
+                "services/web/app.yml", "name: web\nnode: alfa\n",
+                "services/web/compose.yml", "services:\n  web:\n    image: nginx:1.27\n"));
+        kept = new KeptDirs(TestDb.create(tmp.resolve("t2.db")), repo.store, n -> node, nodeOps, busy,
+                Clock.fixed(Instant.parse("2026-11-10T04:30:00Z"), ZoneOffset.UTC));
+        String moved = "/services/.spaas-moved/web-20261001-000000";
+        kept.keep("web", "edge", moved, "move", EXPIRED);
+        kept.keep("web", "edge", KeptDirs.backupsOf("web"), "move", EXPIRED);
+        kept.keep("web", "alfa", KeptDirs.backupsOf("web"), "move", EXPIRED);
+        assertTrue(KeptDirs.allowed("/services", "web", "/backups/web"));
+        assertFalse(KeptDirs.allowed("/services", "web", "/backups/drugi"));
+        assertFalse(KeptDirs.allowed("/services", "web", "/backups/web/"));
+
+        assertEquals(2, kept.purge());
+
+        List<String> rm = removals();
+        assertTrue(rm.stream().anyMatch(c -> c.contains("-- " + moved + ";")), rm.toString());
+        assertTrue(rm.stream().anyMatch(c -> c.contains("-- /backups/web;")), rm.toString());
+        assertEquals(2, rm.size(), "servis je na nodeu alfa: ondje se /backups/web ne briše " + rm);
+        assertTrue(kept.list("web").isEmpty(), "upis na nodeu a je zaboravljen");
+    }
+
     @Test
     void purgeSkipsBusyNode() {
         kept.keep("web", "edge", OLD, "pg-major", EXPIRED);

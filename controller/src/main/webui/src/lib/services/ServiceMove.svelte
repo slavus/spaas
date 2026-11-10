@@ -1,0 +1,243 @@
+<script lang="ts">
+	import { goto } from '$app/navigation';
+	import { api, describe, type MoveOptions } from '../api';
+	import { t } from '../i18n/t';
+	import Btn from '../ui/Btn.svelte';
+	import { portal } from '../ui/portal';
+	import { blocking, candidateLabel, dataGb, downtimeMinutes, SOFT_WARNINGS } from './move';
+
+	/**
+	 * Okvir „node“ u Postavkama: premještanje na drugi node (mockup svcSettings). Popis nodeova sa slobodnim RAM-om i
+	 * oznakom „ne stane“, procjena zastoja, koraci, potvrda upisom imena, pa stranica posla.
+	 */
+	interface Props {
+		service: string;
+		/** trenutni node servisa */
+		node: string;
+	}
+
+	let { service, node }: Props = $props();
+
+	let options = $state<MoveOptions | null>(null);
+	let loadError = $state<string | null>(null);
+	let target = $state('');
+	let open = $state(false);
+	let confirmName = $state('');
+	let busy = $state(false);
+	let error = $state<string | null>(null);
+
+	const candidates = $derived(options?.candidates ?? []);
+	const selected = $derived(candidates.find((c) => c.node === target) ?? null);
+	const blockers = $derived(selected ? blocking(selected) : []);
+	const soft = $derived(
+		(selected?.warnings ?? []).filter((w) => SOFT_WARNINGS.includes(w.code)).map((w) => w.message)
+	);
+	const minutes = $derived(downtimeMinutes(options?.downtimeSeconds));
+	const canOpen = $derived(selected !== null && blockers.length === 0);
+	const canMove = $derived(!busy && confirmName === service && canOpen);
+
+	$effect(() => {
+		const svc = service;
+		options = null;
+		loadError = null;
+		api.moveOptions(svc).then(
+			(o) => (options = o),
+			(e) => (loadError = describe(e))
+		);
+	});
+
+	function show() {
+		confirmName = '';
+		error = null;
+		open = true;
+	}
+
+	function close() {
+		if (!busy) open = false;
+	}
+
+	async function start() {
+		busy = true;
+		error = null;
+		try {
+			const r = await api.moveService(service, target, confirmName);
+			await goto(`/jobs/${r.jobId}`);
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	function onkeydown(e: KeyboardEvent) {
+		if (open && e.key === 'Escape') close();
+	}
+
+	function focusInput(el: HTMLInputElement) {
+		el.focus();
+	}
+</script>
+
+<svelte:window {onkeydown} />
+
+<div class="sh">
+	<fieldset class="move">
+		<legend>{t('servisPremjestanje.legenda')}</legend>
+		<p>
+			{t('servisPremjestanje.opis', {
+				node,
+				podaci: options?.dataBytes != null ? t('servisPremjestanje.podaci', { gb: dataGb(options.dataBytes) }) : ''
+			})}
+		</p>
+		{#if loadError}
+			<div class="note bad small" role="alert">{loadError}</div>
+		{:else if options && candidates.length === 0}
+			<p class="mu small">{t('servisPremjestanje.nema')}</p>
+		{:else}
+			<select bind:value={target} aria-label={t('servisPremjestanje.odaberi')} disabled={!options}>
+				<option value="">{node}</option>
+				{#each candidates as c (c.node)}
+					<option value={c.node}>{candidateLabel(c)}</option>
+				{/each}
+			</select>
+		{/if}
+		{#if options?.note}<div class="note small">{options.note}</div>{/if}
+		{#each blockers as b (b)}<div class="note bad small" role="alert">{b}</div>{/each}
+		{#each soft as w (w)}<div class="note warn small">{w}</div>{/each}
+		<div class="foot">
+			<span class="mu small"
+				>{minutes != null ? t('servisPremjestanje.zastoj', { min: minutes }) : t('servisPremjestanje.zastojNepoznat')}</span
+			>
+			<Btn disabled={!canOpen} onclick={show}>{t('servisPremjestanje.premjesti')}</Btn>
+		</div>
+	</fieldset>
+</div>
+
+{#if open && selected}
+	<div class="scrim" use:portal>
+		<div class="sh wrap">
+			<div class="box" role="dialog" aria-modal="true" aria-labelledby="move-title">
+				<h2 id="move-title">{t('servisPremjestanje.naslov', { ime: service, node: selected.node })}</h2>
+				<ul class="mu steps">
+					<li>{t('servisPremjestanje.korakBackup', { izvor: node })}</li>
+					<li>{t('servisPremjestanje.korakKopija', { cilj: selected.node })}</li>
+					<li>{t('servisPremjestanje.korakRestore', { cilj: selected.node })}</li>
+					<li>{t('servisPremjestanje.korakCaddy', { cilj: selected.node })}</li>
+					<li>{t('servisPremjestanje.korakGasenje', { izvor: node })}</li>
+				</ul>
+				<p class="small">
+					{minutes != null ? t('servisPremjestanje.zastoj', { min: minutes }) : t('servisPremjestanje.zastojNepoznat')}.
+					{t('servisPremjestanje.povratak', { izvor: node })}
+				</p>
+				<label class="confirm" for="move-confirm"
+					>{t('servisPremjestanje.upisi')} <b>{service}</b> {t('servisPremjestanje.zaPotvrdu')}</label
+				>
+				<input
+					id="move-confirm"
+					type="text"
+					autocomplete="off"
+					spellcheck="false"
+					aria-label={t('servisPremjestanje.potvrdaPolje')}
+					bind:value={confirmName}
+					use:focusInput
+				/>
+				{#if error}<div class="note bad err" role="alert">{error}</div>{/if}
+				<div class="btns">
+					<Btn variant="primary" disabled={!canMove} onclick={start}
+						>{busy ? t('servisPremjestanje.pokrecem') : t('servisPremjestanje.potvrdi')}</Btn
+					>
+					<Btn onclick={close}>{t('potvrda.odustani')}</Btn>
+				</div>
+			</div>
+		</div>
+	</div>
+{/if}
+
+<style>
+	fieldset.move {
+		border: 2px solid var(--ink);
+		background: var(--white);
+		padding: 16px 20px 18px;
+		min-width: 0;
+		display: grid;
+		gap: 10px;
+	}
+
+	legend {
+		font-weight: 700;
+		font-size: 15px;
+		padding: 0 10px;
+		margin-left: -4px;
+		background: var(--white);
+	}
+
+	p {
+		font-size: 13px;
+	}
+
+	select {
+		width: 100%;
+	}
+
+	.foot {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 12px;
+		flex-wrap: wrap;
+	}
+
+	.small {
+		font-size: 12.5px;
+	}
+
+	.scrim {
+		position: fixed;
+		inset: 0;
+		z-index: 50;
+		background: rgb(27 35 45 / 0.35);
+		display: grid;
+		place-items: center;
+		padding: 20px;
+	}
+
+	.wrap {
+		max-width: 560px;
+		width: 100%;
+	}
+
+	.box {
+		border: 2px solid var(--ink);
+		background: var(--white);
+		padding: 18px 24px 20px;
+	}
+
+	h2 {
+		font: 600 24px/1.1 var(--cond);
+		border-bottom: 2px solid var(--ink);
+		padding-bottom: 8px;
+		margin-bottom: 12px;
+	}
+
+	.steps {
+		font-size: 12.5px;
+		margin: 0 0 12px 18px;
+	}
+
+	.confirm {
+		display: block;
+		margin: 12px 0 6px;
+		font-size: 13px;
+	}
+
+	.err {
+		margin-top: 12px;
+	}
+
+	.btns {
+		display: flex;
+		gap: 12px;
+		margin-top: 16px;
+		flex-wrap: wrap;
+	}
+</style>

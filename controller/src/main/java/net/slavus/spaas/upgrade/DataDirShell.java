@@ -103,7 +103,7 @@ public final class DataDirShell {
      * Izlaz {@value #NOT_MOVED_EXIT} ili {@value #RENAME_FAILED_EXIT}: sigurno ništa nije premješteno;
      * {@value #INODE_MISMATCH_EXIT} nakon preimenovanja: cilj nije izvorni direktorij.
      */
-    static String putAside(String data, String aside, String inode) {
+    public static String putAside(String data, String aside, String inode) {
         String d = quote(data);
         String a = quote(aside);
         String exp = quote(inode);
@@ -115,6 +115,31 @@ public final class DataDirShell {
                 + "rn " + d + " " + a + " || exit " + RENAME_FAILED_EXIT + "; "
                 + "if [ -L " + a + " ] || [ " + inodeOf(a) + " != " + exp + " ]; then echo 'cilj nema isti inode"
                 + " (kopija umjesto preimenovanja)' >&2; exit " + INODE_MISMATCH_EXIT + "; fi";
+    }
+
+    /**
+     * Provjera prije premještanja cijelog direktorija servisa {@code dir} u {@code dest} (npr.
+     * {@code <base>/.spaas-moved/<svc>-<ts>}), bez promjene osim {@code mkdir -p} roditelja cilja: {@code dir} postoji i
+     * nije simbolička veza (izlaz 5), roditelj cilja nije simbolička veza, a cilj ne postoji (izlaz 4), isti uređaj i
+     * mount, a {@code dir} nije sam točka mounta ({@value #CROSS_MOUNT_EXIT}). Ispisuje {@code dev:inode} od
+     * {@code dir}, za upis prije {@link #putAside}.
+     */
+    public static String movePreflight(String dir, String dest) {
+        String d = quote(dir);
+        String parent = quote(dest.substring(0, dest.lastIndexOf('/')));
+        String t = quote(dest);
+        return MNT_FN
+                + "if [ -L " + d + " ] || [ ! -d " + d + " ]; then echo 'direktorij servisa ne postoji ili je"
+                + " simbolička veza' >&2; exit 5; fi; "
+                + "if [ -L " + parent + " ]; then echo 'roditelj cilja je simbolička veza' >&2; exit 4; fi; "
+                + "mkdir -p -- " + parent + " || exit 1; "
+                + "if [ -L " + parent + " ] || [ ! -d " + parent + " ]; then echo 'roditelj cilja nije direktorij' >&2;"
+                + " exit 4; fi; "
+                + "if [ -e " + t + " ] || [ -L " + t + " ]; then echo 'cilj već postoji' >&2; exit 4; fi; "
+                + "if [ \"$(stat -c %d -- " + d + ")\" != \"$(stat -c %d -- " + parent + ")\" ]; then echo 'direktorij"
+                + " servisa nije na istom uređaju kao cilj' >&2; exit " + CROSS_MOUNT_EXIT + "; fi; "
+                + sameMount(dir, dest.substring(0, dest.lastIndexOf('/')))
+                + "echo " + inodeOf(d);
     }
 
     /** Novi prazni {@code data} (0700) s vlasnikom {@code owner} ({@code spaas.owner}), inače vlasnikom {@code aside}. */

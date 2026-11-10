@@ -68,6 +68,33 @@ class RollbackShellTest {
         return Files.readString(dir.resolve("PG_VERSION")).strip();
     }
 
+    /** Premještanje servisa: cijeli {@code <base>/<svc>} preimenovanjem u {@code .spaas-moved/}, inode ostaje. */
+    @Test
+    void movePreflightAndPutAsideRenameServiceDir() throws Exception {
+        Path moved = tmp.resolve("services/.spaas-moved/app-20261110-120000");
+        Result r = sh(DataDirShell.movePreflight(svc.toString(), moved.toString()));
+        assertEquals(0, r.exit(), r.err());
+        String ino = inode(svc);
+        assertEquals(ino, r.out().strip());
+        assertTrue(Files.isDirectory(moved.getParent()), "roditelj cilja stvoren");
+
+        r = sh(DataDirShell.putAside(svc.toString(), moved.toString(), ino));
+        assertEquals(0, r.exit(), r.err());
+        assertFalse(Files.exists(svc));
+        assertEquals(ino, inode(moved));
+        assertEquals("16", version(moved.resolve("_data/db")));
+
+        // izvora više nema, a cilj postoji: ništa se ne mijenja
+        assertEquals(5, sh(DataDirShell.movePreflight(svc.toString(), moved.toString())).exit());
+        Files.createDirectories(svc);
+        assertEquals(4, sh(DataDirShell.movePreflight(svc.toString(), moved.toString())).exit());
+        // simbolička veza umjesto direktorija servisa
+        Files.delete(svc);
+        Files.createSymbolicLink(svc, moved);
+        assertEquals(5, sh(DataDirShell.movePreflight(svc.toString(), tmp.resolve("services/.spaas-moved/x")
+                .toString())).exit());
+    }
+
     @Test
     void preflightPrintsInodesAndRefusesUnsafeLayout() throws Exception {
         Result r = sh(DataDirShell.rollbackPreflight(svc.toString(), "db", aside.toString(), kept.toString()));

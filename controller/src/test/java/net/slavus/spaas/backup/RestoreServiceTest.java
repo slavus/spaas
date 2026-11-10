@@ -338,6 +338,106 @@ class RestoreServiceTest {
         nodeOps.release("n2");
     }
 
+    // ---- premještanje (ServiceMove): plan i vraćanje samo podataka na ciljni node ----
+
+    static final String NODE_KEY = "NODE-N2-KLJUC-555";
+    static final String NODE_SECRET = "node-n2-tajna-555";
+    static final String MOVE_WORK = "/backups/alfa/.restore-" + TS;
+    static final String MOVE_CMD = "docker compose -f /srv/alfa/compose.yml --project-name alfa";
+
+    private void moveSetup() throws Exception {
+        crossNodeSetup(0);
+        remoteCommit(Map.of(net.slavus.spaas.repo.RepoPaths.nodeBackupCreds("n2"), encrypt("AWS_ACCESS_KEY_ID="
+                + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n")));
+        store.fetchAndFastForward();
+        String manifest = new String(edge.read(WORK + "/manifest.json").orElseThrow(), StandardCharsets.UTF_8);
+        n2.seed(MOVE_WORK + "/manifest.json", bytes(manifest))
+                .seed(MOVE_WORK + "/config/compose.yml", bytes(COMPOSE))
+                .seed(MOVE_WORK + "/config/app.yml", RepoYaml.write(spec()))
+                .seed(MOVE_WORK + "/config/env.age", encrypt("POSTGRES_USER=alfa\nPOSTGRES_PASSWORD=nova123\n"));
+    }
+
+    @Test
+    void planMoveFetchesFromResticOnTargetWithoutTouchingNodes() throws Exception {
+        moveSetup();
+
+        RestorePlan p = service().planMove("alfa", ISO, "n2");
+
+        assertTrue(p.move());
+        assertTrue(p.crossNode());
+        assertEquals("n2", p.node());
+        assertEquals("edge", p.serviceNode());
+        assertEquals("alfa", p.targetService());
+        assertEquals(TS, p.ts());
+        assertEquals("s3:https://s3.example/bucket/spaas/alfa", p.repository());
+        assertTrue(commands().isEmpty() && n2.commands().isEmpty(), "plan ne dira nodeove");
+        IllegalArgumentException same = assertThrows(IllegalArgumentException.class,
+                () -> service().planMove("alfa", ISO, "edge"));
+        assertTrue(same.getMessage().contains("edge"), same.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> service().planMove("alfa", ISO, "nema"));
+    }
+
+    @Test
+    void planMoveWithoutOffsiteIsRefused() throws Exception {
+        moveSetup();
+        remoteCommit(Map.of("cluster.yml", bytes("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().planMove("alfa", ISO, "n2"));
+        assertEquals("MOVE_NEEDS_OFFSITE", e.violations().getFirst().code());
+    }
+
+    /**
+     * Na cilju idu samo podaci: restic s vjerodajnicama noda (nikad administratorskim), provjera manifesta, compose
+     * bez portova i mreže edge, baze se pokreću samo za restore dumpa pa zaustavljaju; aplikacija se ne pokreće, nema
+     * commita, izvor se ne dira.
+     */
+    @Test
+    void restoreOntoRestoresOnlyDataWithNodeCredentials() throws Exception {
+        moveSetup();
+        String head = remote().head();
+        RestoreService s = service();
+        RestorePlan p = s.planMove("alfa", ISO, "n2");
+
+        String id = jobs.start("premještanje", "ana", job -> s.restoreOnto(p, job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int fetch = n2Index(c -> c.contains(" restore ") && c.contains("restic"));
+        int verify = n2Index(c -> c.contains("jq -e"));
+        int upDb = n2Index(c -> c.equals(MOVE_CMD + " up -d db"));
+        int stop = n2Index(c -> c.equals(MOVE_CMD + " stop"));
+        assertTrue(fetch >= 0 && fetch < verify && verify < upDb && upDb < stop, n2.commands().toString());
+        assertTrue(n2.commands().get(fetch).contains("--target " + MOVE_WORK), n2.commands().get(fetch));
+        Map<String, String> writes = new java.util.HashMap<>();
+        n2.writes().forEach(w -> writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8)));
+        assertEquals("AWS_ACCESS_KEY_ID=" + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n",
+                writes.get(TMP + "/env"));
+        for (String w : writes.values()) {
+            assertFalse(w.contains(ADMIN_KEY) || w.contains(ADMIN_SECRET), "administratorski ključ na cilju");
+        }
+        ComposeFile written = ComposeFile.parse(bytes(writes.get("/srv/alfa/compose.yml")));
+        assertTrue(written.ports("web").isEmpty());
+        assertFalse(written.networks("web").contains("edge"));
+        assertTrue(writes.get("/srv/alfa/.env").contains("POSTGRES_PASSWORD=nova123"));
+        // aplikacija se nikad ne pokreće na cilju (samo baza za restore)
+        assertEquals(-1, n2Index(c -> c.contains(MOVE_CMD + " up -d") && !c.equals(MOVE_CMD + " up -d db")),
+                n2.commands().toString());
+        assertTrue(n2.commands().getLast().contains("rm -rf -- " + MOVE_WORK), "radni direktorij obrisan na kraju: "
+                + n2.commands());
+        assertTrue(commands().isEmpty(), "izvor se ne dira: " + commands());
+        assertEquals(head, remote().head(), "nema commita");
+    }
+
     static final String SFTP = "sftp:u123456@u123456.your-storagebox.de:/spaas";
 
     private void sftpTarget(boolean n2HasKey) throws Exception {

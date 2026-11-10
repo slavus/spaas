@@ -134,6 +134,12 @@ public class ServiceResource {
     @Inject
     net.slavus.spaas.jobs.JobService jobs;
 
+    @Inject
+    net.slavus.spaas.change.ServiceMove move;
+
+    @Inject
+    net.slavus.spaas.change.MoveRuns moveRuns;
+
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
@@ -242,6 +248,7 @@ public class ServiceResource {
         List<String> out = new ArrayList<>(spec.isManaged() ? backupStatus.attention(name) : List.of());
         out.addAll(upgradeRuns.attention(name));
         out.addAll(keptDirs.attention(name));
+        out.addAll(moveRuns.attention(name));
         return out;
     }
 
@@ -409,6 +416,41 @@ public class ServiceResource {
         ServiceName.validate(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Map.of("jobId", removal.delete(name, req == null ? null : req.confirmName(), author));
+    }
+
+    /** Tijelo premještanja: ciljni node i ime servisa kao potvrda. */
+    public record MoveRequest(String node, String confirmName) {}
+
+    /** Pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om. */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/move")
+    public net.slavus.spaas.change.ServiceMove.MoveOptions moveOptions(@PathParam("name") String name) {
+        return move.options(name);
+    }
+
+    /**
+     * Premještanje na drugi node kao posao: 200 {@code {jobId}}; 422 SERVICE_UNMANAGED, MOVE_SAME_NODE,
+     * MOVE_NEEDS_OFFSITE, DATA_DIR_NOT_EMPTY, CONFIRM_MISMATCH, SERVICE_NOT_IN_SYNC ili pravila ciljnog noda; 409 dok
+     * je servis ili jedan od nodeova zauzet.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/move")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> move(@PathParam("name") String name, MoveRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        MoveRequest r = req == null ? new MoveRequest(null, null) : req;
+        return Map.of("jobId", move.start(name, r.node(), r.confirmName(), author));
+    }
+
+    /** Korisnik je pregledao servis: pažnja prekinutog ili neuspjelog premještanja nestaje (204). */
+    @DELETE
+    @jakarta.ws.rs.Path("/services/{name}/move/attention")
+    public jakarta.ws.rs.core.Response dismissMove(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        moveRuns.dismiss(name);
+        return jakarta.ws.rs.core.Response.noContent().build();
     }
 
     /**

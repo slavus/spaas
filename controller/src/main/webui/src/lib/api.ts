@@ -812,6 +812,29 @@ export interface RollbackPlan extends RestorePlanView {
 	laterCommits: CommitInfo[];
 }
 
+/** Ciljni node premještanja (GET /api/services/{n}/move), kao change/ServiceMove.Candidate. */
+export interface MoveCandidate {
+	node: string;
+	/** slobodni RAM u MB, null kad nije poznat */
+	availableMb: number | null;
+	/** zbroj memorijskih limita servisa koji su već na nodeu */
+	reservedMb: number;
+	totalMb: number | null;
+	/** limiti servisa stanu u slobodni (ili nerezervirani) RAM */
+	fits: boolean;
+	/** LOW_RAM i NODE_CORDONED samo upozoravaju; ostali kodovi (npr. EDGE_SERVICES_DISABLED) priječe premještanje */
+	warnings: Violation[];
+}
+
+/** Pregled premještanja servisa na drugi node. */
+export interface MoveOptions {
+	/** veličina _data na izvoru, null kad nije pročitana (tada note) */
+	dataBytes: number | null;
+	downtimeSeconds: number | null;
+	candidates: MoveCandidate[];
+	note: string | null;
+}
+
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
 
 export interface JobStepView {
@@ -1286,6 +1309,11 @@ export const api = {
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
 	deleteService: (name: string, confirmName: string) =>
 		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
+	/** pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om */
+	moveOptions: (name: string) => request<MoveOptions>('GET', `/api/services/${enc(name)}/move`),
+	/** premještanje na drugi node kao posao; `confirmName` mora biti točno ime */
+	moveService: (name: string, node: string, confirmName: string) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(name)}/move`, { node, confirmName }),
 	/** obrisani servisi: čuvanje završne snimke i spremnost za trajno brisanje */
 	deletedServices: () => request<DeletedService[]>('GET', '/api/backups/deleted'),
 	/** trajno brisanje backupa obrisanog servisa; `confirmData` (ime) samo uz `includeData` */

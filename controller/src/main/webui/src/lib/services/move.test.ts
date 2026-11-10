@@ -1,0 +1,158 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { t } from '#lib/i18n/t.ts';
+import type { MoveOptions } from '#lib/api.ts';
+
+const goto = vi.fn();
+vi.mock('$app/navigation', () => ({ goto }));
+
+const { default: ServiceMove } = await import('./ServiceMove.svelte');
+const { blocking, candidateLabel, downtimeMinutes, gb } = await import('./move');
+
+type Call = { method: string; url: string; body: unknown };
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+const OPTIONS: MoveOptions = {
+	dataBytes: 4_000_000_000,
+	downtimeSeconds: 360,
+	note: null,
+	candidates: [
+		{ node: 'n1', availableMb: 3072, reservedMb: 512, totalMb: 4096, fits: true, warnings: [] },
+		{
+			node: 'n2',
+			availableMb: 512,
+			reservedMb: 1024,
+			totalMb: 2048,
+			fits: false,
+			warnings: [{ code: 'LOW_RAM', container: null, message: 'Node n2 ima 512 MB slobodnog RAM-a' }]
+		},
+		{
+			node: 'edge',
+			availableMb: 2048,
+			reservedMb: 0,
+			totalMb: 4096,
+			fits: true,
+			warnings: [{ code: 'EDGE_SERVICES_DISABLED', container: null, message: 'Servisi na edge nodeu nisu dopušteni' }]
+		}
+	]
+};
+
+function stub(route: (method: string, url: string) => Response | undefined): Call[] {
+	const calls: Call[] = [];
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init?: RequestInit) => {
+			const method = init?.method ?? 'GET';
+			calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+			return route(method, url) ?? json({});
+		})
+	);
+	return calls;
+}
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+	goto.mockReset();
+});
+
+describe('ServiceMove', () => {
+	it('candidatesShowFreeRamAndFit: slobodni RAM, „ne stane“ i procjena zastoja', async () => {
+		stub((method, url) => (url === '/api/services/app/move' ? json(OPTIONS) : undefined));
+		render(ServiceMove, { service: 'app', node: 'n3' });
+
+		expect(await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' })).toBeInTheDocument();
+		expect(screen.getByRole('option', { name: 'n2, slobodno 0,5 G RAM (ne stane)' })).toBeInTheDocument();
+		expect(screen.getByRole('option', { name: 'edge, slobodno 2,0 G RAM (nije moguće)' })).toBeInTheDocument();
+		expect(screen.getByText(t('servisPremjestanje.zastoj', { min: 6 }))).toBeInTheDocument();
+		expect(
+			screen.getByText(t('servisPremjestanje.opis', { node: 'n3', podaci: t('servisPremjestanje.podaci', { gb: '4,0' }) }))
+		).toBeInTheDocument();
+		// bez odabira (trenutni node) nema premještanja
+		expect((screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }) as HTMLButtonElement).disabled).toBe(
+			true
+		);
+	});
+
+	it('premješta tek nakon upisa imena i vodi na stranicu posla', async () => {
+		const calls = stub((method, url) =>
+			url === '/api/services/app/move' ? (method === 'POST' ? json({ jobId: 'j1' }) : json(OPTIONS)) : undefined
+		);
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n1' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }));
+		expect(screen.getByText(t('servisPremjestanje.naslov', { ime: 'app', node: 'n1' }))).toBeInTheDocument();
+		expect(screen.getByText(t('servisPremjestanje.korakCaddy', { cilj: 'n1' }))).toBeInTheDocument();
+		const confirm = screen.getByRole('button', { name: t('servisPremjestanje.potvrdi') }) as HTMLButtonElement;
+		expect(confirm.disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText(t('servisPremjestanje.potvrdaPolje')), { target: { value: 'App' } });
+		expect(confirm.disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText(t('servisPremjestanje.potvrdaPolje')), { target: { value: 'app' } });
+		expect(confirm.disabled).toBe(false);
+		await fireEvent.click(confirm);
+
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/j1'));
+		const post = calls.find((c) => c.method === 'POST');
+		expect(post?.body).toEqual({ node: 'n1', confirmName: 'app' });
+	});
+
+	it('node na koji se ne smije premjestiti prikazuje razlog i ne nudi premještanje', async () => {
+		stub((method, url) => (url === '/api/services/app/move' ? json(OPTIONS) : undefined));
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'edge' } });
+		expect(screen.getByRole('alert')).toHaveTextContent('Servisi na edge nodeu nisu dopušteni');
+		expect((screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }) as HTMLButtonElement).disabled).toBe(
+			true
+		);
+
+		// premalo RAM-a samo upozorava
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n2' } });
+		expect(screen.getByText('Node n2 ima 512 MB slobodnog RAM-a')).toBeInTheDocument();
+		expect((screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }) as HTMLButtonElement).disabled).toBe(
+			false
+		);
+	});
+
+	it('greška premještanja (npr. 422) ostaje u dijalogu', async () => {
+		stub((method, url) =>
+			url === '/api/services/app/move'
+				? method === 'POST'
+					? json(
+							{
+								error: 'neispravno',
+								violations: [{ code: 'DATA_DIR_NOT_EMPTY', container: null, message: 'Na nodeu n1 već postoji /srv/app' }]
+							},
+							422
+						)
+					: json(OPTIONS)
+				: undefined
+		);
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n1' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }));
+		await fireEvent.input(screen.getByLabelText(t('servisPremjestanje.potvrdaPolje')), { target: { value: 'app' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.potvrdi') }));
+
+		expect(await screen.findByText(/već postoji \/srv\/app/)).toBeInTheDocument();
+		expect(goto).not.toHaveBeenCalled();
+	});
+});
+
+describe('move helpers', () => {
+	it('oznake, blokade i zastoj', () => {
+		expect(gb(2970)).toBe('2,9');
+		expect(candidateLabel({ node: 'x', availableMb: null, reservedMb: 0, totalMb: null, fits: true, warnings: [] })).toBe(
+			t('servisPremjestanje.kandidatNepoznat', { node: 'x' })
+		);
+		expect(blocking(OPTIONS.candidates[1])).toEqual([]);
+		expect(blocking(OPTIONS.candidates[2])).toEqual(['Servisi na edge nodeu nisu dopušteni']);
+		expect(downtimeMinutes(360)).toBe(6);
+		expect(downtimeMinutes(10)).toBe(1);
+		expect(downtimeMinutes(null)).toBeNull();
+	});
+});
