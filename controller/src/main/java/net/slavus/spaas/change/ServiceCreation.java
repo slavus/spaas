@@ -208,10 +208,12 @@ public class ServiceCreation {
             List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                     name -> name.equals(svc) ? compose : state.compose(name), ownership, new HashMap<>());
             byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+            var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
+                    new HashMap<>());
             // diff prema Caddyfileu iz gita (to je ono što commit mijenja); bez njega prema rutama bez novog servisa
             byte[] before = existing != null ? existing : CaddyfileRenderer.render(state.cluster(),
-                    routable.stream().filter(s -> !s.name().equals(svc)).toList(), state.nodes(), null);
-            byte[] after = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(), existing);
+                    routable.stream().filter(s -> !s.name().equals(svc)).toList(), routes, state.nodes(), null);
+            byte[] after = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
             caddyDiff = TextDiff.unified(before, after);
             try {
                 ClusterConfig.BackupTarget target = state.cluster().backup();

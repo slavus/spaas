@@ -1,0 +1,199 @@
+package net.slavus.spaas.routes;
+
+import com.fasterxml.jackson.annotation.JsonValue;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import net.slavus.spaas.compose.ComposeValidator;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.wg.WgAddressing;
+
+/**
+ * Vanjska ruta ({@code routes/<ime>.yml}): Caddy propušta {@code domain} do upstreama izvan klastera (vanjski server,
+ * uređaj, stari VPS), izravno ili kroz WireGuard peer izvan klastera ({@code via: wg}, {@code peer}). Svaka ruta je
+ * HTTP(S) reverse proxy; L4 rute (Task 11b) dodaju polje vrste ({@code kind: http|tcp|udp}) uz zadano {@code http}.
+ *
+ * <p>{@code basicAuth.hash} je bcrypt hash koji je izračunao {@code caddy hash-password}; lozinka nije nigdje u gitu.
+ * {@code allowPrivate} dopušta izravan upstream u privatnoj mreži (LAN iza edgea); metapodaci, loopback, WireGuard
+ * podmreža i kontroler nikad nisu dopušteni.
+ */
+public record ExternalRoute(String name, String domain, String upstream, boolean tlsSkipVerify, Via via, String peer,
+        Map<String, String> headers, BasicAuth basicAuth, boolean allowPrivate) {
+
+    public enum Via {
+        DIRECT,
+        WG;
+
+        @JsonValue
+        public String yamlValue() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /** Korisnik i bcrypt hash lozinke ({@code caddy hash-password}). */
+    public record BasicAuth(String user, String hash) {}
+
+    /** Raščlanjen upstream; {@link #url()} je kanonski zapis koji ide u Caddyfile. */
+    public record Upstream(String scheme, String host, Integer port) {
+        public boolean https() {
+            return scheme.equals("https");
+        }
+
+        /** IPv6 adresa (u URL-u u uglatim zagradama). */
+        public boolean ipv6() {
+            return host.contains(":");
+        }
+
+        public boolean ipv4() {
+            return WgAddressing.isIpv4(host);
+        }
+
+        public String url() {
+            return scheme + "://" + (ipv6() ? "[" + host + "]" : host) + (port == null ? "" : ":" + port);
+        }
+    }
+
+    private static final Pattern UPSTREAM = Pattern.compile(
+            "^(https?)://(\\[[0-9a-fA-F:.]{2,45}\\]|[A-Za-z0-9.-]{1,253})(?::(\\d{1,5}))?/?$");
+    private static final Pattern LABEL = Pattern.compile("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$");
+    private static final Pattern HEADER_NAME = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+    /** Vidljivi ASCII bez navodnika, kose crte i vitičastih zagrada (Caddy placeholderi, npr. {env.*}). */
+    private static final Pattern HEADER_VALUE = Pattern.compile("^[\\x20-\\x7E&&[^\"\\\\{}]]{0,256}$");
+    /** Placeholderi zahtjeva koji smiju biti cijela vrijednost zaglavlja; ništa iz okoline kontrolera ni Caddyja. */
+    static final Set<String> HEADER_PLACEHOLDERS = Set.of("{host}", "{hostport}", "{upstream_hostport}",
+            "{remote_host}");
+    static final int MAX_HEADERS = 20;
+    private static final Pattern BASIC_USER = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    private static final Pattern BCRYPT = Pattern.compile("^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$");
+
+    /** Kanonski upstream {@code http(s)://host[:port]} (bez puta, korisnika i upita). */
+    public static Upstream parseUpstream(String upstream) {
+        Matcher m = upstream == null ? null : UPSTREAM.matcher(upstream);
+        if (m == null || !m.matches()) {
+            throw new IllegalArgumentException("Upstream mora biti http(s)://host[:port], bez puta: " + upstream);
+        }
+        Integer port = null;
+        if (m.group(3) != null) {
+            port = Integer.parseInt(m.group(3));
+            if (port < 1 || port > 65535) {
+                throw new IllegalArgumentException("Port upstreama mora biti 1–65535: " + upstream);
+            }
+        }
+        String host = m.group(2).toLowerCase(Locale.ROOT);
+        if (host.startsWith("[")) {
+            host = host.substring(1, host.length() - 1);
+            if (!host.contains(":") || ipv6Bytes(host) == null) {
+                throw new IllegalArgumentException("Neispravna IPv6 adresa upstreama: " + upstream);
+            }
+            host = canonicalIpv6(host);
+        } else if (host.matches("^[0-9.]+$")) {
+            if (!WgAddressing.isIpv4(host)) {
+                throw new IllegalArgumentException("Neispravna IPv4 adresa upstreama: " + upstream);
+            }
+        } else {
+            for (String label : host.split("\\.", -1)) {
+                if (!LABEL.matcher(label).matches()) {
+                    throw new IllegalArgumentException("Neispravno ime hosta upstreama: " + upstream);
+                }
+            }
+        }
+        return new Upstream(m.group(1), host, port);
+    }
+
+    /** 16 bajtova IPv6 literala (bez DNS upita) ili null. */
+    static byte[] ipv6Bytes(String literal) {
+        if (literal == null || !literal.matches("^[0-9a-fA-F:.]+$") || !literal.contains(":")) return null;
+        try {
+            byte[] b = InetAddress.getByName(literal).getAddress();
+            return b.length == 16 ? b : null;
+        } catch (UnknownHostException e) {
+            return null;
+        }
+    }
+
+    private static String canonicalIpv6(String literal) {
+        try {
+            return InetAddress.getByName(literal).getHostAddress().toLowerCase(Locale.ROOT);
+        } catch (UnknownHostException e) {
+            throw new IllegalArgumentException("Neispravna IPv6 adresa: " + literal);
+        }
+    }
+
+    /** Wildcard-bazna, vlastita ili višerazinska domena rute; mala slova kao kod servisa. */
+    static boolean isValidDomain(String domain) {
+        return ComposeValidator.isValidDomain(domain);
+    }
+
+    static boolean isValidHeaderValue(String value) {
+        return value != null && (HEADER_PLACEHOLDERS.contains(value) || HEADER_VALUE.matcher(value).matches());
+    }
+
+    /**
+     * Kršenja koja ne ovise o repou (ime, domena, upstream, zaglavlja, basic auth, TLS). Renderer Caddyfilea ne
+     * upisuje rutu koja ih ima, pa ni ruta gurnuta mimo kontrolera ne može ubaciti vlastite direktive.
+     */
+    public List<Violation> violations() {
+        List<Violation> v = new ArrayList<>();
+        if (!ServiceName.isValid(name)) {
+            v.add(new Violation("ROUTE_NAME_INVALID", null,
+                    "Ime rute: mala slova, brojke i crtice, 2–31 znak (" + name + ")"));
+        }
+        if (!isValidDomain(domain)) {
+            v.add(new Violation("DOMAIN_INVALID", null,
+                    "Domena nije ispravno ime hosta (mala slova, brojke, crtice i točke): " + domain));
+        }
+        Upstream u = null;
+        try {
+            u = parseUpstream(upstream);
+            if (!u.url().equals(upstream)) {
+                v.add(new Violation("UPSTREAM_INVALID", null, "Upstream nije u kanonskom zapisu: " + upstream
+                        + " (očekivano " + u.url() + ")"));
+            }
+        } catch (IllegalArgumentException e) {
+            v.add(new Violation("UPSTREAM_INVALID", null, e.getMessage()));
+        }
+        if (via == null) {
+            v.add(new Violation("VIA_INVALID", null, "Način pristupa mora biti direct ili wg"));
+        } else if (via == Via.WG && !ServiceName.isValid(peer)) {
+            v.add(new Violation("PEER_NOT_FOUND", null, "Ruta kroz WireGuard treba vanjski peer"));
+        }
+        if (tlsSkipVerify && u != null && !u.https()) {
+            v.add(new Violation("TLS_SKIP_VERIFY_HTTP", null,
+                    "Preskakanje provjere TLS certifikata ima smisla samo za https upstream"));
+        }
+        if (headers != null) {
+            if (headers.size() > MAX_HEADERS) {
+                v.add(new Violation("HEADER_INVALID", null, "Najviše " + MAX_HEADERS + " zaglavlja"));
+            }
+            headers.forEach((k, val) -> {
+                if (k == null || !HEADER_NAME.matcher(k).matches()) {
+                    v.add(new Violation("HEADER_INVALID", null,
+                            "Ime zaglavlja: slova, brojke i crtice (" + k + ")"));
+                } else if (!isValidHeaderValue(val)) {
+                    v.add(new Violation("HEADER_INVALID", null, "Vrijednost zaglavlja " + k + " smije imati samo"
+                            + " vidljive znakove bez navodnika, kose crte i vitičastih zagrada, ili točno jedan od "
+                            + String.join(", ", HEADER_PLACEHOLDERS.stream().sorted().toList())));
+                }
+            });
+        }
+        if (basicAuth != null && (basicAuth.user() == null || !BASIC_USER.matcher(basicAuth.user()).matches())) {
+            v.add(new Violation("BASIC_AUTH_INVALID", null,
+                    "Korisničko ime: slova, brojke, točka, crtica i podvlaka, do 64 znaka"));
+        } else if (basicAuth != null && (basicAuth.hash() == null || !BCRYPT.matcher(basicAuth.hash()).matches())) {
+            v.add(new Violation("BASIC_AUTH_INVALID", null, "Hash lozinke nije bcrypt hash (caddy hash-password)"));
+        }
+        return v;
+    }
+
+    /** Bcrypt hash u obliku koji daje {@code caddy hash-password}. */
+    static boolean isBcrypt(String hash) {
+        return hash != null && BCRYPT.matcher(hash).matches();
+    }
+}

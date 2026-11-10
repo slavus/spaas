@@ -31,6 +31,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.routes.ExternalRoute;
 import net.slavus.spaas.secrets.AgeCrypto;
 import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvEntry;
@@ -48,7 +49,7 @@ import org.jboss.logging.Logger;
 public class ChangeService {
 
     static final String AUDIT_ACTION = "servis spremljen";
-    static final String AUDIT_DISCARDED = "lokalni commit odbačen";
+    public static final String AUDIT_DISCARDED = "lokalni commit odbačen";
     /** Sufiks projekta kopije tjedne provjere vraćanja ({@code backup.VerifyService}): {@code <svc>-verify}. */
     static final String VERIFY_SUFFIX = "-verify";
     private static final Logger LOG = Logger.getLogger(ChangeService.class);
@@ -208,8 +209,11 @@ public class ChangeService {
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services,
                 name -> name.equals(svc) ? compose : state.compose(name),
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)), new HashMap<>());
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable,
-                state.nodes(), git.read(RepoPaths.caddyfile()).orElse(null));
+        byte[] existingCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+        List<ExternalRoute> routes = ChangeChecks.renderableRoutes(state, routable, existingCaddyfile,
+                applyState.domainOwners(), new HashMap<>());
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(),
+                existingCaddyfile);
         writes.put(RepoPaths.caddyfile(), caddyfile);
 
         // 6. commit i push; kod odbijanja lokalni commit se poništava
@@ -222,7 +226,7 @@ public class ChangeService {
         if (r.apply()) {
             applyError = apply(spec, node, state, compose, appYml, env, caddyfile);
             if (applyError == null) {
-                applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable));
+                applyState.replaceDomainOwners(ChangeChecks.routeOwners(routable, routes));
             }
             applied = applyError == null;
             if (applied) {

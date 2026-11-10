@@ -180,7 +180,8 @@ public class ServiceRemoval {
     }
 
     /** Ishod commita brisanja (pod RepoLockom). */
-    private record Removal(String commit, byte[] caddyfile, List<ServiceSpec> routable, ClusterState state) {}
+    private record Removal(String commit, byte[] caddyfile, List<ServiceSpec> routable,
+            List<net.slavus.spaas.routes.ExternalRoute> routes, ClusterState state) {}
 
     private void run(Job job, String svc, String user) {
         ClusterState state = RepoLock.run(() -> ClusterState.load(git));
@@ -286,7 +287,7 @@ public class ServiceRemoval {
                         applyState.setCaddyPending(true);
                         throw new IllegalStateException(caddyError + "; primjena Caddyfilea se ponavlja automatski");
                     }
-                    applyState.replaceDomainOwners(ChangeChecks.routeOwners(removal.routable()));
+                    applyState.replaceDomainOwners(ChangeChecks.routeOwners(removal.routable(), removal.routes()));
                     return "";
                 });
 
@@ -419,12 +420,14 @@ public class ServiceRemoval {
         services.remove(svc);
         List<ServiceSpec> routable = ChangeChecks.renderable(state, services, state::compose,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of()), new HashMap<>());
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(),
-                git.read(RepoPaths.caddyfile()).orElse(null));
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
+                new HashMap<>());
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
         String commit = CommitPush.run(git, oldHead, Map.of(RepoPaths.caddyfile(), caddyfile),
                 Set.of(RepoPaths.serviceDir(svc)), svc + ": obrisan (završni backup " + ts + " čuva se do " + keepUntil
                         + ")", user);
-        return new Removal(commit, caddyfile, routable, state);
+        return new Removal(commit, caddyfile, routable, routes, state);
     }
 
     /** Null kad je Caddyfile primijenjen, inače poruka. */

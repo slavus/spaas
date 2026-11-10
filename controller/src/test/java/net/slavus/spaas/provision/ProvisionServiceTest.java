@@ -145,7 +145,9 @@ class ProvisionServiceTest {
             for (String allowed : List.of("bash -s", "mkdir -p", "umask 077", "rm -f", "sshd -t", "systemctl ",
                     "rm -rf /etc/spaas/sshd-previous",
                     "if systemctl", "bash -c 'wg syncconf", "docker compose -f", "docker inspect -f",
-                    "[ \"$(hostname)\"", "crontab ", "docker network inspect edge")) {
+                    "[ \"$(hostname)\"", "crontab ", "docker network inspect edge",
+                    // rute na wg0 za podmreže vanjskih peerova (syncEdge)
+                    "ip -4 route show dev wg0 proto ")) {
                 ex.when(c -> c.startsWith(allowed), () -> ok(""));
             }
             // nova SSH sesija nakon reloada sshd-a

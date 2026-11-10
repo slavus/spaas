@@ -102,6 +102,20 @@ public class NodeAttention implements NodeRemoved {
         return new HandshakeView(ages, null);
     }
 
+    /**
+     * Starosti handshakea vanjskih WireGuard peerova (ime → javni ključ) iz istog keša (jedno čitanje edgea), u
+     * sekundama; null znači da handshakea nema.
+     */
+    public HandshakeView externalHandshakes(Map<String, String> keys) {
+        if (keys.isEmpty()) return new HandshakeView(Map.of(), null);
+        Handshakes h = cached();
+        if (h.error() != null) return new HandshakeView(Map.of(), h.error());
+        Map<String, Long> ages = new LinkedHashMap<>();
+        keys.forEach((name, key) -> ages.put(name, h.ages().getOrDefault(key, Optional.empty())
+                .map(Duration::toSeconds).orElse(null)));
+        return new HandshakeView(ages, null);
+    }
+
     public List<Issue> issues(String node) {
         Peers peers = peers();
         if (!peers.nodes().contains(node)) throw new NotFoundException("Node ne postoji: " + node);

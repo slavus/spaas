@@ -50,6 +50,17 @@ import net.slavus.spaas.secrets.EnvEntry;
     Profile.FileSpec.class,
     ProfileStore.Violation.class,
     EnvEntry.class,
+    // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
+    net.slavus.spaas.routes.ExternalRoute.class,
+    net.slavus.spaas.routes.ExternalRoute.Via.class,
+    net.slavus.spaas.routes.ExternalRoute.BasicAuth.class,
+    net.slavus.spaas.wg.ExternalPeer.class,
+    net.slavus.spaas.routes.ExternalRouteService.RouteRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.BasicAuthRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.PeerRequest.class,
+    net.slavus.spaas.routes.ExternalRouteService.PeerSaved.class,
+    net.slavus.spaas.routes.ExternalRouteService.Saved.class,
+    net.slavus.spaas.routes.ExternalRouteService.Probe.class,
     // vrijednost mape u odgovoru GET /api/services/{n}/env-history
     net.slavus.spaas.secrets.EnvHistory.KeyChange.class,
     // predlošci servisa: template.yml se čita Jacksonom, a Template i popis idu u odgovor

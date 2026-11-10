@@ -25,6 +25,14 @@ public final class WgConfig {
     public record Peer(String node, String publicKey, String ip) {}
 
     public static String edge(String edgeIp, String subnet, List<Peer> peers) {
+        return edge(edgeIp, subnet, peers, List.of());
+    }
+
+    /**
+     * Edge s peerovima nodeova i vanjskim peerovima ({@link ExternalPeer}): vanjski peer ima {@code AllowedIPs} =
+     * svoja adresa i podmreže iza njega, po želji {@code Endpoint} i {@code PersistentKeepalive}.
+     */
+    public static String edge(String edgeIp, String subnet, List<Peer> peers, List<ExternalPeer> external) {
         WgAddressing.Subnet s = WgAddressing.parseSubnet(subnet);
         requireEdgeIp(edgeIp, s);
         StringBuilder sb = new StringBuilder();
@@ -35,6 +43,7 @@ public final class WgConfig {
         sb.append(POST_UP).append('\n');
         Set<String> names = new HashSet<>();
         Set<Integer> ips = new HashSet<>();
+        Set<String> keys = new HashSet<>();
         for (Peer p : peers) {
             ServiceName.validate(p.node());
             requireKey(p.publicKey());
@@ -42,13 +51,42 @@ public final class WgConfig {
             if (!s.isHost(ip) || ip == s.network() + 1) {
                 throw new IllegalArgumentException("Adresa noda " + p.node() + " nije dodjeljiva u podmreži: " + p.ip());
             }
-            if (!names.add(p.node()) || !ips.add(ip)) {
-                throw new IllegalArgumentException("Duplicirani node ili adresa: " + p.node() + " " + p.ip());
+            if (!names.add(p.node()) || !ips.add(ip) || !keys.add(p.publicKey())) {
+                throw new IllegalArgumentException("Duplicirani node, adresa ili ključ: " + p.node() + " " + p.ip());
             }
             sb.append("\n# ").append(p.node()).append('\n');
             sb.append("[Peer]\n");
             sb.append("PublicKey = ").append(p.publicKey()).append('\n');
             sb.append("AllowedIPs = ").append(p.ip()).append("/32\n");
+        }
+        Set<String> externalNames = new HashSet<>();
+        List<WgAddressing.Cidr> subnets = new java.util.ArrayList<>();
+        for (ExternalPeer p : external) {
+            String problem = p.problem(subnet);
+            if (problem != null) {
+                throw new IllegalArgumentException("Vanjski peer " + p.name() + ": " + problem);
+            }
+            if (!externalNames.add(p.name()) || !ips.add(WgAddressing.parse(p.ip())) || !keys.add(p.publicKey())) {
+                throw new IllegalArgumentException("Duplicirani vanjski peer, adresa ili ključ: " + p.name());
+            }
+            for (String c : p.subnets()) {
+                WgAddressing.Cidr cidr = WgAddressing.parseCidr(c, ExternalPeer.MIN_SUBNET_PREFIX);
+                if (subnets.stream().anyMatch(cidr::overlaps)) {
+                    throw new IllegalArgumentException("Podmreža " + c + " vanjskog peera " + p.name()
+                            + " preklapa se s drugim peerom");
+                }
+                subnets.add(cidr);
+            }
+            sb.append("\n# vanjski: ").append(p.name()).append('\n');
+            sb.append("[Peer]\n");
+            sb.append("PublicKey = ").append(p.publicKey()).append('\n');
+            sb.append("AllowedIPs = ").append(String.join(", ", p.allowedIps())).append('\n');
+            if (p.endpoint() != null) {
+                sb.append("Endpoint = ").append(p.endpoint()).append('\n');
+            }
+            if (p.keepalive() != null && p.keepalive() > 0) {
+                sb.append("PersistentKeepalive = ").append(p.keepalive()).append('\n');
+            }
         }
         return sb.toString();
     }

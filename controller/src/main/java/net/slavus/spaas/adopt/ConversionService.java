@@ -652,7 +652,7 @@ public class ConversionService {
                             withoutRoute.conf());
                     job.log(r.log());
                     if (r.ok()) {
-                        applyState.replaceDomainOwners(ChangeChecks.routeOwners(withoutRoute.routable()));
+                        applyState.replaceDomainOwners(withoutRoute.owners());
                     } else {
                         errors.add("Caddy: " + r.error());
                     }
@@ -818,7 +818,7 @@ public class ConversionService {
                 s.fail(d.error());
                 throw new StepFailed();
             }
-            applyState.replaceDomainOwners(ChangeChecks.routeOwners(r.routable()));
+            applyState.replaceDomainOwners(r.owners());
         }
 
         boolean attempt(JobStep s, Runnable body) {
@@ -1265,7 +1265,12 @@ public class ConversionService {
     }
 
     /** Caddyfile s rutama i servisi koji su u njemu (za vlasnike domena). */
-    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable, Map<String, byte[]> conf) {}
+    private record Rendered(byte[] caddyfile, List<ServiceSpec> routable,
+            List<net.slavus.spaas.routes.ExternalRoute> routes, Map<String, byte[]> conf) {
+        Map<String, String> owners() {
+            return ChangeChecks.routeOwners(routable, routes);
+        }
+    }
 
     /**
      * Caddyfile za stanje u kojem servis ima {@code spec}; {@code compose} je compose s kojim se servis provjerava
@@ -1287,8 +1292,10 @@ public class ConversionService {
         if (manual != null) {
             existing = ManualCaddyfile.withManual(manual.apply(ManualCaddyfile.manualPart(existing)));
         }
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, state.nodes(), existing);
-        return new Rendered(caddyfile, routable, state.caddyConfFiles());
+        var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
+                new HashMap<>());
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
+        return new Rendered(caddyfile, routable, routes, state.caddyConfFiles());
     }
 
     /** Korak je već označen kao neuspio. */

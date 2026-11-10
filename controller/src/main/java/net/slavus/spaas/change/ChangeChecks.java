@@ -6,12 +6,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
+import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.routes.ExternalRoute;
+import net.slavus.spaas.routes.ExternalRouteService;
 
 /** Provjere koje svaka promjena servisa mora proći prije commita. */
 public final class ChangeChecks {
@@ -67,6 +70,62 @@ public final class ChangeChecks {
                         + " traže istu domenu, ruta ide abecedno prvom)" : "");
     }
 
+    /** Prefiks vlasnika domene u {@code domain_owner} za vanjsku rutu ({@code route:<ime>}). */
+    public static final String ROUTE_OWNER = "route:";
+
+    /**
+     * Servis koji se mijenja ne smije uzeti domenu vanjske rute (osim ako je on zabilježeni vlasnik, npr. ruta je
+     * gurnuta mimo kontrolera nakon servisa). Servis koji se ne mijenja zadržava domenu, a ruta se izostavlja
+     * ({@link #renderableRoutes}).
+     */
+    private static String routeDomain(String svc, ServiceSpec spec, ClusterState state, DomainOwnership o) {
+        if (!o.changed().contains(svc)
+                || svc.equals(o.recorded().get(spec.domain().toLowerCase(java.util.Locale.ROOT)))) {
+            return null;
+        }
+        return state.routes().values().stream()
+                .filter(r -> spec.domain().equalsIgnoreCase(String.valueOf(r.domain())))
+                .map(r -> "Domenu " + spec.domain() + " već koristi vanjska ruta " + r.name())
+                .findFirst().orElse(null);
+    }
+
+    /**
+     * Vanjske rute koje smiju ući u Caddyfile uz {@code routable} servise: ispravne
+     * ({@link ExternalRouteService#violations}), a domena nije servisa, kontrolera, ručnog dijela Caddyfilea
+     * ({@code existing}) ni ranije rute (zabilježeni vlasnik {@code route:<ime>} ima prednost, inače abecedno prva).
+     * Razlog izostavljanja ide u {@code excluded} pod ključem {@code route:<ime>}.
+     */
+    public static List<ExternalRoute> renderableRoutes(ClusterState state, List<ServiceSpec> routable,
+            byte[] existing, Map<String, String> recorded, Map<String, String> excluded) {
+        Map<String, String> taken = new java.util.HashMap<>();
+        routable.stream().filter(s -> s.domain() != null)
+                .forEach(s -> taken.put(s.domain().toLowerCase(java.util.Locale.ROOT), "servis " + s.name()));
+        taken.put(("spaas." + state.cluster().baseDomain()).toLowerCase(java.util.Locale.ROOT), "kontroler");
+        CaddyTakeover.manualDomains(existing).forEach(d -> taken.putIfAbsent(d, "ručni dio Caddyfilea"));
+        List<ExternalRoute> ordered = new ArrayList<>(state.routes().values());
+        // zabilježeni vlasnik prvi, pa abecedno
+        ordered.sort(java.util.Comparator.<ExternalRoute, Boolean>comparing(r -> !(ROUTE_OWNER + r.name())
+                .equals(recorded.get(String.valueOf(r.domain()).toLowerCase(java.util.Locale.ROOT))))
+                .thenComparing(ExternalRoute::name));
+        List<ExternalRoute> out = new ArrayList<>();
+        for (ExternalRoute r : ordered) {
+            List<Violation> v = ExternalRouteService.violations(r, state);
+            if (!v.isEmpty()) {
+                excluded.put(ROUTE_OWNER + r.name(), String.join("; ", v.stream().map(Violation::message).toList()));
+                continue;
+            }
+            String d = r.domain().toLowerCase(java.util.Locale.ROOT);
+            String holder = taken.putIfAbsent(d, "vanjska ruta " + r.name());
+            if (holder != null) {
+                excluded.put(ROUTE_OWNER + r.name(), "domenu " + r.domain() + " već koristi " + holder);
+                continue;
+            }
+            out.add(r);
+        }
+        out.sort(java.util.Comparator.comparing(ExternalRoute::name));
+        return out;
+    }
+
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state,
             Map<String, ServiceSpec> services, DomainOwnership ownership) {
         List<Violation> v = new ArrayList<>();
@@ -112,6 +171,9 @@ public final class ChangeChecks {
         }
         if (spec.domain() != null) {
             String dup = duplicateDomain(svc, spec, services, ownership);
+            if (dup == null) {
+                dup = routeDomain(svc, spec, state, ownership);
+            }
             if (dup != null) {
                 v.add(new Violation("DOMAIN_DUPLICATE", null, dup));
             }
@@ -170,11 +232,15 @@ public final class ChangeChecks {
         return valid;
     }
 
-    /** Domena (mala slova) → servis, za rute koje ulaze u Caddyfile. */
-    public static Map<String, String> routeOwners(List<ServiceSpec> routable) {
+    /**
+     * Domena (mala slova) → servis ili {@code route:<ime>} vanjske rute, za rute koje ulaze u Caddyfile (zapis u
+     * {@code domain_owner} nakon uspješne primjene Caddyja).
+     */
+    public static Map<String, String> routeOwners(List<ServiceSpec> routable, List<ExternalRoute> routes) {
         Map<String, String> out = new java.util.LinkedHashMap<>();
         routable.stream().filter(s -> s.domain() != null)
                 .forEach(s -> out.put(s.domain().toLowerCase(java.util.Locale.ROOT), s.name()));
+        routes.forEach(r -> out.putIfAbsent(r.domain().toLowerCase(java.util.Locale.ROOT), ROUTE_OWNER + r.name()));
         return out;
     }
 }

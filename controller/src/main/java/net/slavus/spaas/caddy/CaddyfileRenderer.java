@@ -3,13 +3,18 @@ package net.slavus.spaas.caddy;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.routes.ExternalRoute;
 
 /**
  * Generira Caddyfile; dio iza oznake {@value #MARKER} kopira se bajt po bajt iz postojeće datoteke.
@@ -21,12 +26,29 @@ import net.slavus.spaas.repo.ServiceSpec;
 public final class CaddyfileRenderer {
 
     public static final String MARKER = "# --- ručno ---";
+    /** Prefiks matchera vanjske rute u wildcard bloku. */
+    static final String ROUTE_MATCHER = "route_";
 
     private CaddyfileRenderer() {}
 
+    /** Bez vanjskih ruta (npr. prvi Caddyfile pri inicijalizaciji). */
     public static byte[] render(
             ClusterConfig c,
             List<ServiceSpec> services,
+            Map<String, NodeConfig> nodes,
+            byte[] existing) {
+        return render(c, services, List.of(), nodes, existing);
+    }
+
+    /**
+     * {@code routes}: vanjske rute koje su prošle provjere repoa ({@code ChangeChecks#renderableRoutes}); ruta s
+     * neispravnim poljima ({@link ExternalRoute#violations}) ili domenom koju već ima servis ili ranija ruta se
+     * preskače, da ne ubaci vlastite direktive ni dvostruku stranicu.
+     */
+    public static byte[] render(
+            ClusterConfig c,
+            List<ServiceSpec> services,
+            List<ExternalRoute> routes,
             Map<String, NodeConfig> nodes,
             byte[] existing) {
         StringBuilder sb = new StringBuilder();
@@ -53,10 +75,24 @@ public final class CaddyfileRenderer {
                 .filter(s -> renderable(s, nodes))
                 .sorted(Comparator.comparing(ServiceSpec::name))
                 .toList();
+        Set<String> taken = new HashSet<>();
+        taken.add(("spaas." + c.baseDomain()).toLowerCase(Locale.ROOT));
+        routed.forEach(s -> taken.add(s.domain().toLowerCase(Locale.ROOT)));
+        List<ExternalRoute> external = routes.stream()
+                .filter(r -> r.violations().isEmpty())
+                .sorted(Comparator.comparing(ExternalRoute::name))
+                .filter(r -> taken.add(r.domain().toLowerCase(Locale.ROOT)))
+                .toList();
         routed.stream().filter(s -> ComposeValidator.isWildcardDomain(s.domain(), c)).forEach(s -> {
             sb.append("\t@").append(s.name()).append(" host ").append(s.domain()).append("\n");
             sb.append("\thandle @").append(s.name()).append(" {\n");
             sb.append(route(s, c, nodes, "\t\t")).append("\t}\n");
+        });
+        // matcher rute ima prefiks route_: ime servisa ne smije imati podvlaku, pa se ne mogu sudariti
+        external.stream().filter(r -> ComposeValidator.isWildcardDomain(r.domain(), c)).forEach(r -> {
+            sb.append("\t@").append(ROUTE_MATCHER).append(r.name()).append(" host ").append(r.domain()).append("\n");
+            sb.append("\thandle @").append(ROUTE_MATCHER).append(r.name()).append(" {\n");
+            sb.append(externalRoute(r, "\t\t")).append("\t}\n");
         });
         sb.append("\thandle {\n\t\tabort\n\t}\n}\n\n");
         // vlastite domene i više razina ispod bazne (a.b.<bazna>): wildcard *.<bazna> ih ne pokriva, pa imaju svoj
@@ -67,6 +103,13 @@ public final class CaddyfileRenderer {
                 sb.append("\ttls internal\n");
             }
             sb.append(route(s, c, nodes, "\t")).append("}\n\n");
+        });
+        external.stream().filter(r -> !ComposeValidator.isWildcardDomain(r.domain(), c)).forEach(r -> {
+            sb.append(r.domain()).append(" {\n");
+            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+                sb.append("\ttls internal\n");
+            }
+            sb.append(externalRoute(r, "\t")).append("}\n\n");
         });
         sb.append(MARKER).append("\n");
 
@@ -93,6 +136,47 @@ public final class CaddyfileRenderer {
             sb.append("\ttls internal\n");
         }
         return sb.append(route(s, c, nodes, "\t")).append("}\n").toString();
+    }
+
+    /** Isječak Caddyfilea vanjske rute (kao u {@link #render}); null kad ruta ima neispravna polja. */
+    public static String routeSnippet(ClusterConfig c, ExternalRoute r) {
+        if (!r.violations().isEmpty()) return null;
+        if (ComposeValidator.isWildcardDomain(r.domain(), c)) {
+            return "@" + ROUTE_MATCHER + r.name() + " host " + r.domain() + "\nhandle @" + ROUTE_MATCHER + r.name()
+                    + " {\n" + externalRoute(r, "\t") + "}\n";
+        }
+        StringBuilder sb = new StringBuilder(r.domain()).append(" {\n");
+        if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+            sb.append("\ttls internal\n");
+        }
+        return sb.append(externalRoute(r, "\t")).append("}\n").toString();
+    }
+
+    /**
+     * Direktive vanjske rute: {@code basic_auth} (bcrypt hash), {@code reverse_proxy} sa zaglavljima prema upstreamu
+     * ({@code header_up}, abecedno) i {@code tls_insecure_skip_verify}. Sintaksa prema
+     * https://caddyserver.com/docs/caddyfile/directives/basic_auth i .../reverse_proxy (Caddy 2.11 sam postavlja
+     * {@code Host} za https upstream). Polja su već provjerena ({@link ExternalRoute#violations}).
+     */
+    private static String externalRoute(ExternalRoute r, String indent) {
+        StringBuilder sb = new StringBuilder();
+        if (r.basicAuth() != null) {
+            sb.append(indent).append("basic_auth {\n").append(indent).append('\t').append(r.basicAuth().user())
+                    .append(' ').append(r.basicAuth().hash()).append('\n').append(indent).append("}\n");
+        }
+        Map<String, String> headers = r.headers() == null ? Map.of() : new TreeMap<>(r.headers());
+        sb.append(indent).append("reverse_proxy ").append(r.upstream());
+        if (headers.isEmpty() && !r.tlsSkipVerify()) {
+            return sb.append('\n').toString();
+        }
+        sb.append(" {\n");
+        headers.forEach((k, v) -> sb.append(indent).append("\theader_up ").append(k).append(" \"").append(v)
+                .append("\"\n"));
+        if (r.tlsSkipVerify()) {
+            sb.append(indent).append("\ttransport http {\n").append(indent).append("\t\ttls_insecure_skip_verify\n")
+                    .append(indent).append("\t}\n");
+        }
+        return sb.append(indent).append("}\n").toString();
     }
 
     /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */

@@ -18,6 +18,7 @@
 		{ href: '/services', label: 'nav.servisi', match: (p: string) => p.startsWith('/services') },
 		{ href: '/nodes', label: 'nav.nodeovi', match: (p: string) => p.startsWith('/nodes') },
 		{ href: '/backups', label: 'nav.backupi', match: (p: string) => p.startsWith('/backups') },
+		{ href: '/routes', label: 'nav.rute', match: (p: string) => p.startsWith('/routes') },
 		{ href: '/history', label: 'nav.povijest', match: (p: string) => p.startsWith('/history') },
 		{ href: '/settings/backup', label: 'nav.postavke', match: (p: string) => p.startsWith('/settings') }
 	];

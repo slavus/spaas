@@ -410,6 +410,87 @@ class WireguardServiceTest {
         assertThrows(IllegalStateException.class, () -> wg.handshakeAge("n2"));
     }
 
+    static final String EXT_PUB = "X".repeat(43) + "=";
+
+    private void commitExternal(String name, String yml) {
+        RepoLock.run(() -> CommitPush.run(store, store.head(),
+                Map.of(RepoPaths.wgExternal(name), yml.getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "test: vanjski peer " + name, "test"));
+    }
+
+    @Test
+    void externalPeerAddedWithoutRestartingInterface() {
+        setupEdgeAndN2();
+        int before = ex("edge").commands().size();
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                keepalive: 25
+                """.formatted(EXT_PUB));
+        wg.syncEdge();
+
+        String edgeConf = nodes.get("edge").conf();
+        assertTrue(edgeConf.contains("# vanjski: nas\n[Peer]\nPublicKey = " + EXT_PUB
+                + "\nAllowedIPs = 10.10.0.50/32, 192.168.5.0/24\nPersistentKeepalive = 25\n"), edgeConf);
+        // peer noda ostaje
+        assertTrue(edgeConf.contains("AllowedIPs = 10.10.0.2/32"), edgeConf);
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        assertTrue(after.contains(SYNC), after.toString());
+        assertFalse(after.contains(ENABLE), after.toString());
+        for (String c : after) {
+            assertFalse(c.contains("wg-quick down") || c.contains("wg-quick up") || c.contains("restart")
+                    || c.contains("stop") || c.contains("ip link set") || c.contains("ip link del"), c);
+        }
+        // syncconf ne dodaje rute: podmreža iza peera dobiva rutu na wg0 (oznaka proto spaasa)
+        assertTrue(after.contains("ip -4 route replace 192.168.5.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        // ostali nodeovi se ne diraju
+        assertFalse(ex("n2").commands().stream().anyMatch(c -> c.contains("192.168.5.0")));
+    }
+
+    @Test
+    void removedExternalSubnetLosesOnlyItsOwnRoute() {
+        setupEdgeAndN2();
+        ex("edge").when(c -> c.equals("ip -4 route show dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                () -> new ExecResult(0, "192.168.5.0/24 scope link\n192.168.9.0/24 scope link\n", ""));
+        commitExternal("nas", """
+                name: nas
+                publicKey: %s
+                ip: 10.10.0.50
+                allowedIps: [10.10.0.50/32, 192.168.5.0/24]
+                """.formatted(EXT_PUB));
+        int before = ex("edge").commands().size();
+        wg.syncEdge();
+        List<String> after = ex("edge").commands().subList(before, ex("edge").commands().size());
+        assertTrue(after.contains("ip -4 route del 192.168.9.0/24 dev wg0 proto " + WireguardService.ROUTE_PROTO),
+                after.toString());
+        assertFalse(after.stream().anyMatch(c -> c.startsWith("ip -4 route del 192.168.5.0/24")), after.toString());
+    }
+
+    @Test
+    void invalidExternalPeerIsSkippedNotFatal() {
+        setupEdgeAndN2();
+        // adresa noda n2 i ključ edgea: takav peer bi pokvario wg0.conf
+        commitExternal("los", """
+                name: los
+                publicKey: %s
+                ip: 10.10.0.2
+                allowedIps: [10.10.0.2/32]
+                """.formatted(EXT_PUB));
+        commitExternal("dupli", """
+                name: dupli
+                publicKey: %s
+                ip: 10.10.0.60
+                allowedIps: [10.10.0.60/32]
+                """.formatted(EDGE_PUB));
+        wg.syncEdge();
+        String edgeConf = nodes.get("edge").conf();
+        assertFalse(edgeConf.contains("vanjski"), edgeConf);
+        assertTrue(edgeConf.contains("AllowedIPs = 10.10.0.2/32"), edgeConf);
+    }
+
     @Test
     void missingEdgeNodeIsExplicitError() {
         RepoLock.run(() -> CommitPush.run(store, store.head(), Map.of(RepoPaths.clusterYml(), """

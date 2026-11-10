@@ -271,7 +271,8 @@ public class RepoWatcher {
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
-            if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")) {
+            if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
+                    || p.startsWith(RepoPaths.routesDir() + "/")) {
                 caddyFile = true;
             } else if (p.startsWith(SERVICES)) {
                 String rest = p.substring(SERVICES.length());
@@ -382,13 +383,16 @@ public class RepoWatcher {
             }
         });
         // render kao u ChangeService: app.yml mogao se promijeniti mimo kontrolera; rezultat se samo primjenjuje
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, state.nodes(),
-                git.read(RepoPaths.caddyfile()).orElse(null));
+        byte[] existing = git.read(RepoPaths.caddyfile()).orElse(null);
+        Map<String, String> excludedRoutes = new TreeMap<>();
+        var routes = ChangeChecks.renderableRoutes(state, valid, existing, ownership.recorded(), excludedRoutes);
+        excludedRoutes.forEach((route, err) -> errors.add(route + ": izostavljena iz Caddyfilea: " + err));
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing);
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             DeployResult r = caddy.apply(ex, edge.basePath(), state.cluster().caddyDir(), caddyfile,
                     state.caddyConfFiles());
             if (r.ok()) {
-                applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid));
+                applyState.replaceDomainOwners(ChangeChecks.routeOwners(valid, routes));
                 return null;
             }
             return r.error();

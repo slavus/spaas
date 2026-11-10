@@ -1,0 +1,480 @@
+package net.slavus.spaas.routes;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.caddy.CaddyApplier;
+import net.slavus.spaas.change.ApplyState;
+import net.slavus.spaas.change.ChangeRequest;
+import net.slavus.spaas.change.ChangeService;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.deploy.ServiceDeployer;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.JaggedAgeCrypto;
+import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.wg.WireguardService;
+import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.lib.PersonIdent;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class ExternalRouteServiceTest {
+
+    static final String EDGE_PUB = "E".repeat(43) + "=";
+    static final String NAS_PUB = "N".repeat(43) + "=";
+    static final String CAM_PUB = "K".repeat(43) + "=";
+    static final String HASH = "$2a$14$" + "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0";
+    static final String CADDY_ROOT = "/services/caddy";
+
+    static final String COMPOSE = """
+            services:
+              web:
+                image: nginx:1.27
+                restart: unless-stopped
+                env_file: [.env]
+                networks: [internal, edge]
+                labels:
+                  spaas.backup: none
+                deploy:
+                  resources:
+                    limits: {cpus: "1", memory: 256M}
+            networks:
+              internal: {}
+              edge:
+                external: true
+            """;
+
+    @TempDir Path tmp;
+    String remoteUrl;
+    JGitStore store;
+    RecordingExecutor edge;
+    ApplyState applyState;
+    AgeKeys.KeyPair age;
+    final List<String> audits = new ArrayList<>();
+    final AtomicInteger clones = new AtomicInteger();
+    final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+    ExternalRouteService routes;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
+        Path bare = tmp.resolve("remote.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        remoteUrl = bare.toUri().toString();
+        age = AgeKeys.generate();
+        remoteCommit(Map.of(
+                "cluster.yml", """
+                        name: test
+                        baseDomain: test.local
+                        acmeEmail: admin@test.local
+                        tlsMode: internal
+                        edgeNode: edge
+                        allowServicesOnEdge: true
+                        wgSubnet: 10.10.0.0/24
+                        """,
+                "nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n",
+                "wireguard/peers/edge.pub", EDGE_PUB + "\n",
+                "cluster/recipients.txt", "# primatelji\n\n" + age.recipient() + "\n",
+                "services/alfa/app.yml", """
+                        name: alfa
+                        node: edge
+                        domain: alfa.test.local
+                        expose: {container: web, port: 80}
+                        """,
+                "services/alfa/compose.yml", COMPOSE,
+                "caddy/Caddyfile", "# --- ručno ---\nstari.example.org {\n\treverse_proxy 192.168.1.5:80\n}\n"));
+        store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
+        store.fetchAndFastForward();
+        edge = new RecordingExecutor().spaasCaddy(CADDY_ROOT)
+                .when(c -> c.equals("ip link show dev wg0"), () -> new ExecResult(0, "", ""))
+                .when(c -> c.contains("docker network inspect"),
+                        () -> new ExecResult(0, "172.17.0.0/16 \n172.18.0.0/16 fd00:1::/64 \n", ""))
+                .when(c -> c.equals("ip -4 route show"), () -> new ExecResult(0,
+                        "default via 203.0.113.254 dev eth0\n203.0.113.0/24 dev eth0 proto kernel scope link\n"
+                                + "10.10.0.0/24 dev wg0 proto kernel scope link src 10.10.0.1\n"
+                                + "192.168.5.0/24 dev wg0 scope link\n", ""));
+        routes = service();
+    }
+
+    private ExternalRouteService service() {
+        Audit audit = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                audits.add(user + "|" + action + "|" + object);
+            }
+        };
+        WireguardService wg = new WireguardService(store, n -> edge, audit);
+        return new ExternalRouteService(store, n -> edge, audit, applyState, new CaddyApplier(), new NodeOps(), wg);
+    }
+
+    private String remoteCommit(Map<String, String> files) throws Exception {
+        Path dir = tmp.resolve("other-" + clones.incrementAndGet());
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            if (g.getRepository().resolve("refs/remotes/origin/main") != null) {
+                g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            }
+            for (var e : files.entrySet()) {
+                Path f = dir.resolve(e.getKey());
+                Files.createDirectories(f.getParent() == null ? dir : f.getParent());
+                Files.writeString(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("remote").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+            return g.getRepository().resolve("HEAD").name();
+        }
+    }
+
+    private String repo(String path) {
+        return store.read(path).map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
+    }
+
+    private static ExternalRouteService.RouteRequest direct(String domain, String upstream, String head) {
+        return new ExternalRouteService.RouteRequest(domain, upstream, false, "direct", null, null, null, false,
+                head);
+    }
+
+    private static ExternalRouteService.RouteRequest viaWg(String domain, String upstream, String peer,
+            String head) {
+        return new ExternalRouteService.RouteRequest(domain, upstream, false, "wg", peer, null, null, false, head);
+    }
+
+    private static List<String> codes(ValidationException e) {
+        return e.violations().stream().map(Violation::code).toList();
+    }
+
+    private ExternalRouteService.PeerSaved nasPeer(List<String> subnets) {
+        return routes.savePeer("nas", new ExternalRouteService.PeerRequest(NAS_PUB, subnets, null, 25,
+                store.head()), "ana");
+    }
+
+    // ---- rute ----
+
+    @Test
+    void savedRouteIsCommittedRenderedAppliedAndOwnsDomain() {
+        String before = store.head();
+        ExternalRouteService.Saved s = routes.save("stari-vps",
+                direct("vps.test.local", "https://198.51.100.7:8443", before), "ana");
+        assertTrue(s.applied(), String.valueOf(s.applyError()));
+        String yml = repo(RepoPaths.route("stari-vps"));
+        assertTrue(yml.contains("domain: vps.test.local"), yml);
+        assertTrue(yml.contains("upstream: https://198.51.100.7:8443"), yml);
+        assertTrue(yml.contains("via: direct"), yml);
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertTrue(caddyfile.contains("@route_stari-vps host vps.test.local"), caddyfile);
+        assertTrue(caddyfile.contains("reverse_proxy https://198.51.100.7:8443"), caddyfile);
+        // servis i ručni dio ostaju
+        assertTrue(caddyfile.contains("@alfa host alfa.test.local"), caddyfile);
+        assertTrue(caddyfile.contains("stari.example.org {"), caddyfile);
+        assertEquals("route:stari-vps", applyState.domainOwners().get("vps.test.local"));
+        assertEquals("alfa", applyState.domainOwners().get("alfa.test.local"));
+        // caddy validate i reload na edgeu
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy validate")), edge.commands().toString());
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("caddy reload")), edge.commands().toString());
+        assertEquals(net.slavus.spaas.repo.CommitSource.GUI, store.log(1, null).get(0).source());
+    }
+
+    @Test
+    void routeDomainCollidesWithServiceRejected() {
+        String head = store.head();
+        ValidationException svc = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("alfa.test.local", "http://198.51.100.7", head), "ana"));
+        assertEquals(List.of("DOMAIN_DUPLICATE"), codes(svc));
+        assertTrue(svc.getMessage().contains("alfa"), svc.getMessage());
+        // ručni dio Caddyfilea
+        ValidationException manual = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("Stari.example.org", "http://198.51.100.7", head), "ana"));
+        assertEquals(List.of("DOMAIN_DUPLICATE"), codes(manual));
+        // controller
+        ValidationException ctl = assertThrows(ValidationException.class,
+                () -> routes.save("r1", direct("spaas.test.local", "http://198.51.100.7", head), "ana"));
+        assertEquals(List.of("DOMAIN_DUPLICATE"), codes(ctl));
+        assertEquals(head, store.head(), "ništa nije commitano");
+
+        // druga ruta
+        routes.save("r1", direct("r1.test.local", "http://198.51.100.7", head), "ana");
+        ValidationException other = assertThrows(ValidationException.class,
+                () -> routes.save("r2", direct("r1.test.local", "http://198.51.100.8", store.head()), "ana"));
+        assertEquals(List.of("DOMAIN_DUPLICATE"), codes(other));
+        assertTrue(other.getMessage().contains("r1"), other.getMessage());
+    }
+
+    private ChangeService changes() {
+        Audit quiet = new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        };
+        return new ChangeService(store, n -> edge, quiet, crypto, age::identity,
+                new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)), new CaddyApplier(),
+                applyState);
+    }
+
+    @Test
+    void serviceDomainCollidingWithRouteRejected() {
+        routes.save("r1", direct("beta.test.local", "http://198.51.100.7", store.head()), "ana");
+        ChangeService changes = changes();
+        ServiceSpec beta = new ServiceSpec("beta", "edge", null, "beta.test.local",
+                new ServiceSpec.Expose("web", 80), null, null, null);
+        ValidationException e = assertThrows(ValidationException.class, () -> changes.save(new ChangeRequest("beta",
+                COMPOSE.getBytes(StandardCharsets.UTF_8), beta, List.of(), "beta", false, store.head(), "ana")));
+        assertTrue(codes(e).contains("DOMAIN_DUPLICATE"), e.getMessage());
+        assertTrue(e.getMessage().contains("r1"), e.getMessage());
+    }
+
+    @Test
+    void serviceSaveKeepsRoutesInCaddyfileAndDomainOwners() {
+        routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana");
+        ChangeService changes = changes();
+        ServiceSpec beta = new ServiceSpec("beta", "edge", null, "beta.test.local",
+                new ServiceSpec.Expose("web", 80), null, null, null);
+        changes.save(new ChangeRequest("beta", COMPOSE.getBytes(StandardCharsets.UTF_8), beta, List.of(), "beta",
+                false, store.head(), "ana"));
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertTrue(caddyfile.contains("@route_r1 host r1.test.local"), caddyfile);
+        assertTrue(caddyfile.contains("@beta host beta.test.local"), caddyfile);
+    }
+
+    @Test
+    void directUpstreamRejectsPrivateAndMetadataUnlessAllowed() {
+        String head = store.head();
+        for (String bad : List.of("http://169.254.169.254", "http://127.0.0.1:8080", "http://[::1]:80",
+                "http://[fd00::5]:80", "http://localhost:80", "http://spaas-controller-1:8080",
+                "http://10.10.0.7:80", "http://203.0.113.1:8080", "http://spaas.test.local",
+                "http://192.168.1.10")) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> routes.save("r1", direct("r1.test.local", bad, head), "ana"), bad);
+            assertTrue(codes(e).contains("UPSTREAM_FORBIDDEN"), bad + " " + e.getMessage());
+        }
+        for (String malformed : List.of("ftp://x.example.org", "http://x.example.org/put", "http://u@x.example.org",
+                "http://x.example.org:0", "http://x.example.org:70000", "http://x\n.example.org", "x.example.org")) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> routes.save("r1", direct("r1.test.local", malformed, head), "ana"), malformed);
+            assertTrue(codes(e).contains("UPSTREAM_INVALID"), malformed + " " + e.getMessage());
+        }
+        // LAN iza edgea uz izričito dopuštenje; metapodaci, loopback i kontroler nikad
+        var lan = new ExternalRouteService.RouteRequest("r1.test.local", "http://192.168.1.10:8080", false,
+                "direct", null, null, null, true, head);
+        assertTrue(routes.save("r1", lan, "ana").applied());
+        for (String never : List.of("http://169.254.169.254", "http://127.0.0.1:8080", "http://10.10.0.7:80",
+                "http://spaas-controller-1:8080")) {
+            var req = new ExternalRouteService.RouteRequest("r2.test.local", never, false, "direct", null, null,
+                    null, true, store.head());
+            ValidationException e = assertThrows(ValidationException.class, () -> routes.save("r2", req, "ana"),
+                    never);
+            assertTrue(codes(e).contains("UPSTREAM_FORBIDDEN"), never + " " + e.getMessage());
+        }
+    }
+
+    @Test
+    void tlsSkipVerifyOnlyForHttpsAndHeadersAreSafe() {
+        String head = store.head();
+        var skipHttp = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.7", true, "direct",
+                null, null, null, false, head);
+        assertTrue(codes(assertThrows(ValidationException.class, () -> routes.save("r1", skipHttp, "ana")))
+                .contains("TLS_SKIP_VERIFY_HTTP"));
+        for (Map<String, String> bad : List.of(Map.of("X-A", "{env.DNS_API_TOKEN}"), Map.of("X-A", "a\"b"),
+                Map.of("X A", "b"), Map.of("X-A", "a\nb"))) {
+            var req = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.7", false, "direct",
+                    null, bad, null, false, head);
+            assertTrue(codes(assertThrows(ValidationException.class, () -> routes.save("r1", req, "ana")))
+                    .contains("HEADER_INVALID"), bad.toString());
+        }
+        var ok = new ExternalRouteService.RouteRequest("r1.test.local", "https://vps.example.org:8443", true,
+                "direct", null, Map.of("X-Real-Host", "{host}", "X-Env", "prod"), null, false, head);
+        assertTrue(routes.save("r1", ok, "ana").applied());
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertTrue(caddyfile.contains("\t\treverse_proxy https://vps.example.org:8443 {\n"
+                + "\t\t\theader_up X-Env \"prod\"\n\t\t\theader_up X-Real-Host \"{host}\"\n"
+                + "\t\t\ttransport http {\n\t\t\t\ttls_insecure_skip_verify\n\t\t\t}\n\t\t}\n"), caddyfile);
+    }
+
+    @Test
+    void basicAuthHashedOnEdgeViaStdinAndPasswordNeverStored() {
+        edge.when(c -> c.contains("caddy hash-password"), () -> new ExecResult(0, HASH + "\n", ""));
+        var req = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.7", false, "direct",
+                null, null, new ExternalRouteService.BasicAuthRequest("ana", "tajna-lozinka-123"), false,
+                store.head());
+        assertTrue(routes.save("r1", req, "ana").applied());
+        String hashCmd = edge.commands().stream().filter(c -> c.contains("caddy hash-password")).findFirst()
+                .orElseThrow();
+        assertFalse(hashCmd.contains("tajna-lozinka-123"), hashCmd);
+        assertFalse(hashCmd.contains("--plaintext") || hashCmd.contains(" -p "), hashCmd);
+        assertTrue(edge.stdins().stream().anyMatch(e -> e.getKey().equals(hashCmd)
+                && new String(e.getValue(), StandardCharsets.UTF_8).equals("tajna-lozinka-123\n")));
+        String yml = repo(RepoPaths.route("r1"));
+        assertFalse(yml.contains("tajna-lozinka-123"), yml);
+        assertTrue(yml.contains(HASH), yml);
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertFalse(caddyfile.contains("tajna-lozinka-123"), caddyfile);
+        assertTrue(caddyfile.contains("basic_auth {\n\t\t\tana " + HASH + "\n\t\t}\n"), caddyfile);
+        // izmjena bez nove lozinke zadržava hash
+        int before = (int) edge.commands().stream().filter(c -> c.contains("caddy hash-password")).count();
+        var keep = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.8", false, "direct",
+                null, null, new ExternalRouteService.BasicAuthRequest("ana", null), false, store.head());
+        routes.save("r1", keep, "ana");
+        assertEquals(before, edge.commands().stream().filter(c -> c.contains("caddy hash-password")).count());
+        assertTrue(repo(RepoPaths.route("r1")).contains(HASH));
+        // drugi korisnik bez lozinke: greška
+        var other = new ExternalRouteService.RouteRequest("r1.test.local", "http://198.51.100.8", false, "direct",
+                null, null, new ExternalRouteService.BasicAuthRequest("ivo", null), false, store.head());
+        assertTrue(codes(assertThrows(ValidationException.class, () -> routes.save("r1", other, "ana")))
+                .contains("BASIC_AUTH_PASSWORD_MISSING"));
+    }
+
+    @Test
+    void staleHeadIsConflict() {
+        String head = store.head();
+        routes.save("r1", direct("r1.test.local", "http://198.51.100.7", head), "ana");
+        assertThrows(net.slavus.spaas.change.ConflictException.class,
+                () -> routes.save("r2", direct("r2.test.local", "http://198.51.100.7", head), "ana"));
+    }
+
+    @Test
+    void deleteRouteRemovesBlockAndOwner() {
+        routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana");
+        ExternalRouteService.Saved d = routes.delete("r1", store.head(), "ana");
+        assertTrue(d.applied(), String.valueOf(d.applyError()));
+        assertNull(repo(RepoPaths.route("r1")));
+        assertFalse(repo(RepoPaths.caddyfile()).contains("r1.test.local"));
+        assertNull(applyState.domainOwners().get("r1.test.local"));
+        assertEquals("alfa", applyState.domainOwners().get("alfa.test.local"));
+    }
+
+    @Test
+    void probeRunsFixedCurlOnEdgeAndReturnsOnlyCode() {
+        routes.save("r1", direct("r1.test.local", "https://vps.example.org:8443", store.head()), "ana");
+        edge.when(c -> c.startsWith("curl "), () -> new ExecResult(0, "302", ""));
+        ExternalRouteService.Probe p = routes.probe("r1");
+        assertEquals(302, p.httpCode());
+        assertNull(p.error());
+        String curl = edge.commands().stream().filter(c -> c.startsWith("curl ")).findFirst().orElseThrow();
+        assertEquals("curl -sk -o /dev/null -w '%{http_code}' --max-time 5 --proto '=http,https' --max-redirs 0 "
+                + "'https://vps.example.org:8443'", curl);
+    }
+
+    @Test
+    void probeErrorIsOnlyAClass() {
+        routes.save("r1", direct("r1.test.local", "http://198.51.100.7", store.head()), "ana");
+        edge.when(c -> c.startsWith("curl "), () -> new ExecResult(28, "000", "curl: (28) secret details"));
+        ExternalRouteService.Probe p = routes.probe("r1");
+        assertNull(p.httpCode());
+        assertEquals("timeout", p.error());
+    }
+
+    // ---- vanjski WireGuard peerovi ----
+
+    @Test
+    void peerGetsAddressCommitAndEdgeSync() {
+        ExternalRouteService.PeerSaved s = nasPeer(List.of("192.168.7.0/24"));
+        assertEquals("10.10.0.2", s.peer().ip());
+        assertEquals(List.of("10.10.0.2/32", "192.168.7.0/24"), s.peer().allowedIps());
+        assertEquals(EDGE_PUB, s.edgePublicKey());
+        assertEquals("203.0.113.1", s.edgeEndpoint());
+        assertEquals("10.10.0.1", s.edgeIp());
+        String yml = repo(RepoPaths.wgExternal("nas"));
+        assertTrue(yml.contains("publicKey: " + NAS_PUB), yml);
+        String conf = edge.writes().stream().filter(w -> w.path().equals("/etc/wireguard/wg0.conf"))
+                .reduce((a, b) -> b).map(w -> new String(w.content(), StandardCharsets.UTF_8)).orElseThrow();
+        assertTrue(conf.contains("PublicKey = " + NAS_PUB + "\nAllowedIPs = 10.10.0.2/32, 192.168.7.0/24"), conf);
+        assertFalse(edge.commands().contains("systemctl enable --now wg-quick@wg0"));
+        // izmjena zadržava adresu
+        assertEquals("10.10.0.2", routes.savePeer("nas", new ExternalRouteService.PeerRequest(NAS_PUB, List.of(),
+                null, null, store.head()), "ana").peer().ip());
+    }
+
+    @Test
+    void peerSubnetOverlapRejected() {
+        String head = store.head();
+        for (String bad : List.of("10.10.0.0/25", "10.0.0.0/8", "172.18.5.0/24", "192.168.5.0/24",
+                "203.0.113.128/25", "0.0.0.0/0", "192.168.7.1/24", "nije-cidr")) {
+            ValidationException e = assertThrows(ValidationException.class, () -> routes.savePeer("nas",
+                    new ExternalRouteService.PeerRequest(NAS_PUB, List.of(bad), null, null, head), "ana"), bad);
+            assertTrue(codes(e).contains("PEER_SUBNET_OVERLAP") || codes(e).contains("PEER_SUBNET_INVALID"),
+                    bad + " " + e.getMessage());
+        }
+        assertEquals(head, store.head());
+        nasPeer(List.of("192.168.7.0/24"));
+        ValidationException other = assertThrows(ValidationException.class, () -> routes.savePeer("cam",
+                new ExternalRouteService.PeerRequest(CAM_PUB, List.of("192.168.7.128/25"), null, null,
+                        store.head()), "ana"));
+        assertTrue(codes(other).contains("PEER_SUBNET_OVERLAP"), other.getMessage());
+        assertTrue(other.getMessage().contains("nas"), other.getMessage());
+        // isti javni ključ kao drugi peer
+        ValidationException key = assertThrows(ValidationException.class, () -> routes.savePeer("cam",
+                new ExternalRouteService.PeerRequest(NAS_PUB, List.of(), null, null, store.head()), "ana"));
+        assertTrue(codes(key).contains("PEER_KEY_DUPLICATE"), key.getMessage());
+        // docker mreže edgea čitaju se jednom (keš), ne pri svakom spremanju
+        assertEquals(1, edge.commands().stream().filter(c -> c.contains("docker network inspect")).count());
+    }
+
+    @Test
+    void wgUpstreamMustBeInsidePeerAllowedIps() {
+        nasPeer(List.of("192.168.7.0/24"));
+        String head = store.head();
+        for (String bad : List.of("http://10.10.0.3:80", "http://192.168.8.1:80", "http://nas.example.org:80")) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> routes.save("nas-web", viaWg("nas.test.local", bad, "nas", head), "ana"), bad);
+            assertTrue(codes(e).contains("UPSTREAM_NOT_IN_PEER"), bad + " " + e.getMessage());
+        }
+        ValidationException missing = assertThrows(ValidationException.class,
+                () -> routes.save("nas-web", viaWg("nas.test.local", "http://10.10.0.2:80", "nema", head), "ana"));
+        assertTrue(codes(missing).contains("PEER_NOT_FOUND"), missing.getMessage());
+
+        assertTrue(routes.save("nas-web", viaWg("nas.test.local", "http://192.168.7.20:5000", "nas", head), "ana")
+                .applied());
+        assertTrue(routes.save("nas-ui", viaWg("ui.nas.example.org", "http://10.10.0.2:80", "nas", store.head()),
+                "ana").applied());
+        String caddyfile = repo(RepoPaths.caddyfile());
+        assertTrue(caddyfile.contains("reverse_proxy http://192.168.7.20:5000"), caddyfile);
+        assertTrue(caddyfile.contains("ui.nas.example.org {\n\ttls internal\n\treverse_proxy http://10.10.0.2:80\n}"),
+                caddyfile);
+    }
+
+    @Test
+    void peerInUseCannotBeDeleted() {
+        nasPeer(List.of());
+        routes.save("nas-web", viaWg("nas.test.local", "http://10.10.0.2:80", "nas", store.head()), "ana");
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> routes.deletePeer("nas", store.head(), "ana"));
+        assertTrue(codes(e).contains("PEER_IN_USE"), e.getMessage());
+        routes.delete("nas-web", store.head(), "ana");
+        routes.deletePeer("nas", store.head(), "ana");
+        assertNull(repo(RepoPaths.wgExternal("nas")));
+        String conf = edge.writes().stream().filter(w -> w.path().equals("/etc/wireguard/wg0.conf"))
+                .reduce((a, b) -> b).map(w -> new String(w.content(), StandardCharsets.UTF_8)).orElseThrow();
+        assertFalse(conf.contains(NAS_PUB), conf);
+    }
+
+    @Test
+    void invalidPublicKeyAndEndpointRejected() {
+        String head = store.head();
+        ValidationException key = assertThrows(ValidationException.class, () -> routes.savePeer("nas",
+                new ExternalRouteService.PeerRequest("nije-kljuc", List.of(), null, null, head), "ana"));
+        assertTrue(codes(key).contains("PEER_KEY_INVALID"));
+        ValidationException ep = assertThrows(ValidationException.class, () -> routes.savePeer("nas",
+                new ExternalRouteService.PeerRequest(NAS_PUB, List.of(), "x.example.org:51820\nEndpoint", null,
+                        head), "ana"));
+        assertTrue(codes(ep).contains("PEER_ENDPOINT_INVALID"));
+        assertEquals(Set.of(), Set.copyOf(store.list("wireguard/external")));
+    }
+}

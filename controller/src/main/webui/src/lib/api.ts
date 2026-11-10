@@ -278,6 +278,99 @@ export interface RollingRequest extends UpdateRequest {
 	parallel: 1 | 2 | 4;
 }
 
+/** vanjska ruta kroz Caddy (routes/<ime>.yml); hash basic autha se ne šalje */
+export interface RouteView {
+	name: string;
+	domain: string;
+	upstream: string;
+	tlsSkipVerify: boolean;
+	via: 'direct' | 'wg';
+	peer: string | null;
+	headers: Record<string, string> | null;
+	basicAuthUser: string | null;
+	allowPrivate: boolean;
+	/** blok rute u Caddyfileu; null kad ruta ima neispravna polja */
+	snippet: string | null;
+	/** zašto ruta nije u Caddyfileu; null kad jest */
+	excluded: string | null;
+}
+
+/** WireGuard peer izvan klastera; privatni ključ nikad nije na kontroleru */
+export interface PeerView {
+	name: string;
+	publicKey: string;
+	ip: string;
+	subnets: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+	/** sekunde od zadnjeg handshakea s edgeom; null: nije ga bilo */
+	handshakeAge: number | null;
+	usedBy: string[];
+}
+
+export interface RoutesOverview {
+	head: string | null;
+	baseDomain: string | null;
+	edgeNode: string | null;
+	routes: RouteView[];
+	peers: PeerView[];
+	/** edge se nije mogao pročitati za handshake */
+	handshakeError: string | null;
+}
+
+export interface RouteRequest {
+	domain: string;
+	upstream: string;
+	tlsSkipVerify: boolean;
+	via: 'direct' | 'wg';
+	peer: string | null;
+	headers: Record<string, string> | null;
+	/** password null zadržava postojeći hash za istog korisnika */
+	basicAuth: { user: string; password: string | null } | null;
+	allowPrivate: boolean;
+	expectedHead: string | null;
+}
+
+/** samo javni ključ; privatni ostaje u pregledniku */
+export interface PeerRequest {
+	publicKey: string;
+	subnets: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+	expectedHead: string | null;
+}
+
+export interface ExternalPeer {
+	name: string;
+	publicKey: string;
+	ip: string;
+	allowedIps: string[];
+	endpoint: string | null;
+	keepalive: number | null;
+}
+
+export interface PeerSaved {
+	peer: ExternalPeer;
+	edgePublicKey: string;
+	/** javna adresa edgea (Endpoint u wg0.conf uređaja, port 51820) */
+	edgeEndpoint: string;
+	edgeIp: string;
+	commit: string;
+	applyError: string | null;
+}
+
+export interface RouteSaved {
+	commit: string;
+	applied: boolean;
+	applyError: string | null;
+}
+
+/** samo HTTP kod ili vrsta greške (dns, connect, timeout, tls, no-response, edge, error) */
+export interface ProbeResult {
+	httpCode: number | null;
+	error: string | null;
+}
+
 /** webhook za push u repo; tajna se vraća samo pri stvaranju ili zamjeni */
 export interface WebhookDelivery {
 	at: string;
@@ -1036,6 +1129,15 @@ export const api = {
 	unban: (node: string, jail: string, ip: string) =>
 		request<void>('POST', `/api/nodes/${enc(node)}/fail2ban/unban`, { jail, ip }),
 	fail2banConfig: (node: string) => request<Fail2banConfig>('GET', `/api/nodes/${enc(node)}/fail2ban/config`),
+	// vanjske rute i WireGuard peerovi izvan klastera
+	routes: () => request<RoutesOverview>('GET', '/api/routes'),
+	saveRoute: (name: string, req: RouteRequest) => request<RouteSaved>('PUT', `/api/routes/${enc(name)}`, req),
+	deleteRoute: (name: string, expectedHead: string | null) =>
+		request<RouteSaved>('DELETE', `/api/routes/${enc(name)}`, { expectedHead }),
+	probeRoute: (name: string) => request<ProbeResult>('POST', `/api/routes/${enc(name)}/probe`),
+	savePeer: (name: string, req: PeerRequest) => request<PeerSaved>('PUT', `/api/wg/external/${enc(name)}`, req),
+	deletePeer: (name: string, expectedHead: string | null) =>
+		request<RouteSaved>('DELETE', `/api/wg/external/${enc(name)}`, { expectedHead }),
 	webhook: () => request<WebhookStatus>('GET', '/api/webhook'),
 	/** nova tajna (i zamjena): tekst tajne je samo u ovom odgovoru */
 	rotateWebhookSecret: () => request<{ secret: string; commit: string }>('POST', '/api/webhook/secret'),

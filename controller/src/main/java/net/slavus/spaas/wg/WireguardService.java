@@ -51,6 +51,9 @@ public class WireguardService {
     /** Idempotentno: jedinica se pokreće pri bootu; ne dira sučelje koje radi. */
     static final String ENABLE_BOOT = "systemctl enable wg-quick@wg0";
     static final String HANDSHAKES = "wg show wg0 latest-handshakes";
+    /** Oznaka ({@code ip route ... proto}) ruta koje spaas drži na wg0 edgea za podmreže iza vanjskih peerova. */
+    static final String ROUTE_PROTO = "177";
+    static final String ROUTES_SHOW = "ip -4 route show dev wg0 proto " + ROUTE_PROTO;
     /**
      * Naredba za {@code wg syncconf}. {@code wg-quick strip} izbacuje {@code PostUp} koji učitava ključ, a syncconf
      * bez {@code PrivateKey} briše ključ sučelja; zato awk na nodeu odmah iza {@code [Interface]} umeće
@@ -114,7 +117,8 @@ public class WireguardService {
 
     private record Setup(String ip, boolean edge, String config) {}
 
-    private record EdgeConfig(String node, String config) {}
+    /** {@code routes}: podmreže iza vanjskih peerova, za rute na wg0 edgea. */
+    private record EdgeConfig(String node, String config, List<String> routes) {}
 
     private record PeerLookup(String edge, String key) {}
 
@@ -214,6 +218,9 @@ public class WireguardService {
             }
             String subnet = state.cluster().wgSubnet();
             List<WgConfig.Peer> peers = new ArrayList<>();
+            Set<String> keys = new java.util.HashSet<>();
+            Set<String> ips = new java.util.HashSet<>(Set.of(WgAddressing.edgeIp(subnet)));
+            peerKey(edgeName).ifPresent(keys::add);
             for (NodeConfig n : state.nodes().values()) {
                 if (n.name().equals(edgeName) || n.wgIp() == null) continue;
                 Optional<String> key = peerKey(n.name());
@@ -222,13 +229,86 @@ public class WireguardService {
                     continue;
                 }
                 peers.add(new WgConfig.Peer(n.name(), key.get(), n.wgIp()));
+                keys.add(key.get());
+                ips.add(n.wgIp());
             }
-            return Optional.of(new EdgeConfig(edgeName, WgConfig.edge(WgAddressing.edgeIp(subnet), subnet, peers)));
+            List<ExternalPeer> external = usableExternal(state, subnet, keys, ips);
+            List<String> routes = external.stream().flatMap(p -> p.subnets().stream()).toList();
+            return Optional.of(new EdgeConfig(edgeName,
+                    WgConfig.edge(WgAddressing.edgeIp(subnet), subnet, peers, external), routes));
         });
         if (target.isEmpty()) return;
         try (NodeExecutor ex = executors.forNode(target.get().node())) {
             apply(ex, target.get().config());
+            syncRoutes(ex, target.get().routes());
         }
+    }
+
+    /**
+     * Vanjski peerovi koji smiju na edge: ispravni ({@link ExternalPeer#problem}), s adresom i ključem koje nema
+     * nijedan node ni raniji vanjski peer i bez preklapanja podmreža. Ostali (npr. gurnuti mimo kontrolera) se
+     * preskaču uz upozorenje, da jedan loš peer ne pokvari tunele svih nodeova.
+     */
+    private static List<ExternalPeer> usableExternal(ClusterState state, String subnet, Set<String> keys,
+            Set<String> ips) {
+        List<ExternalPeer> out = new ArrayList<>();
+        List<WgAddressing.Cidr> subnets = new ArrayList<>();
+        for (ExternalPeer p : state.externalPeers().values()) {
+            String problem = p.problem(subnet);
+            if (problem == null && ips.contains(p.ip())) problem = "adresu " + p.ip() + " već ima drugi peer";
+            if (problem == null && keys.contains(p.publicKey())) problem = "javni ključ već ima drugi peer";
+            if (problem == null) {
+                for (String s : p.subnets()) {
+                    WgAddressing.Cidr c = WgAddressing.parseCidr(s, ExternalPeer.MIN_SUBNET_PREFIX);
+                    if (subnets.stream().anyMatch(c::overlaps)) {
+                        problem = "podmreža " + s + " preklapa se s drugim vanjskim peerom";
+                        break;
+                    }
+                }
+            }
+            if (problem != null) {
+                LOG.warnf("Vanjski WireGuard peer %s se preskače: %s", p.name(), problem);
+                continue;
+            }
+            p.subnets().forEach(s -> subnets.add(WgAddressing.parseCidr(s, ExternalPeer.MIN_SUBNET_PREFIX)));
+            keys.add(p.publicKey());
+            ips.add(p.ip());
+            out.add(p);
+        }
+        return out;
+    }
+
+    /**
+     * {@code wg syncconf} ne dodaje rute, pa podmreže iza vanjskih peerova dobivaju rutu na {@code wg0} s oznakom
+     * {@code proto} {@value #ROUTE_PROTO}; brišu se samo rute s tom oznakom kojih više nema (ručne rute ostaju).
+     */
+    private static void syncRoutes(NodeExecutor ex, List<String> routes) {
+        ExecResult r = ex.exec(ROUTES_SHOW, TIMEOUT);
+        if (!r.ok()) {
+            throw new IllegalStateException("Rute na wg0 nisu pročitane: " + r.stderr().strip());
+        }
+        Set<String> have = new java.util.LinkedHashSet<>();
+        for (String line : r.stdout().split("\n")) {
+            String[] t = line.strip().split("\\s+");
+            if (t.length == 0 || t[0].isEmpty()) continue;
+            String dst = t[0].contains("/") ? t[0] : t[0] + "/32";
+            try {
+                have.add(WgAddressing.parseCidr(dst, 1).toString());
+            } catch (IllegalArgumentException e) {
+                LOG.warnf("Neočekivana ruta na wg0 se ne dira: %s", line);
+            }
+        }
+        for (String c : routes) {
+            must(ex, "ip -4 route replace " + c + " dev wg0 proto " + ROUTE_PROTO);
+        }
+        for (String h : have) {
+            if (!routes.contains(h)) must(ex, "ip -4 route del " + h + " dev wg0 proto " + ROUTE_PROTO);
+        }
+    }
+
+    /** Javni ključ edgea iz gita (prazno dok edge nema WireGuard). */
+    public Optional<String> edgePublicKey() {
+        return RepoLock.run(() -> peerKey(edgeName(ClusterState.load(git))));
     }
 
     /**

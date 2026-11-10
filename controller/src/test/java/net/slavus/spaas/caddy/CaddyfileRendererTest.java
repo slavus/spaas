@@ -10,6 +10,7 @@ import net.slavus.spaas.repo.ClusterConfig.Network;
 import net.slavus.spaas.repo.ClusterConfig.TlsMode;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceSpec;
+import net.slavus.spaas.routes.ExternalRoute;
 import org.junit.jupiter.api.Test;
 
 class CaddyfileRendererTest {
@@ -190,6 +191,57 @@ class CaddyfileRendererTest {
                 cluster(TlsMode.INTERNAL, Network.WIREGUARD),
                 List.of(svc("vlastita", "n1", "www.drugi.hr", null)), nodes, null));
         assertTrue(out.contains("www.drugi.hr {\n\ttls internal\n\treverse_proxy vlastita-web-1:3000\n}\n"), out);
+    }
+
+    @Test
+    void externalRouteRendersCaddyBlock() {
+        var plain = new ExternalRoute("stari-vps", "vps.apps.example.hr", "http://198.51.100.7:8080", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var full = new ExternalRoute("nas", "nas.drugi.hr", "https://192.168.7.20:5001", true, ExternalRoute.Via.WG,
+                "kucni-nas", new java.util.TreeMap<>(Map.of("X-B", "2", "X-A", "{upstream_hostport}")),
+                new ExternalRoute.BasicAuth("ana", "$2a$14$" + "a".repeat(53)), false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.DNS, Network.WIREGUARD),
+                List.of(svc("obicna", "n1", "obicna.apps.example.hr", null)), List.of(plain, full), nodes,
+                (MARKER + "\nrucno.hr {\n\trespond 200\n}\n").getBytes(StandardCharsets.UTF_8)));
+        int start = out.indexOf("*.apps.example.hr {");
+        String wildcard = out.substring(start, out.indexOf("\n}\n", start) + 3);
+        // ruta pod baznom domenom: matcher u wildcard bloku (prefiks route_ ne može se sudariti s imenom servisa)
+        assertTrue(wildcard.contains("\t@route_stari-vps host vps.apps.example.hr\n"
+                + "\thandle @route_stari-vps {\n\t\treverse_proxy http://198.51.100.7:8080\n\t}\n"), wildcard);
+        assertTrue(wildcard.indexOf("@obicna") < wildcard.indexOf("@route_stari-vps"), wildcard);
+        assertTrue(wildcard.indexOf("@route_stari-vps") < wildcard.indexOf("handle {\n\t\tabort"), wildcard);
+        // vlastita domena: svoj blok s basic_auth, zaglavljima i preskakanjem provjere TLS-a
+        assertTrue(out.contains("""
+                nas.drugi.hr {
+                \tbasic_auth {
+                \t\tana $2a$14$%s
+                \t}
+                \treverse_proxy https://192.168.7.20:5001 {
+                \t\theader_up X-A "{upstream_hostport}"
+                \t\theader_up X-B "2"
+                \t\ttransport http {
+                \t\t\ttls_insecure_skip_verify
+                \t\t}
+                \t}
+                }
+                """.formatted("a".repeat(53))), out);
+        assertTrue(out.indexOf("nas.drugi.hr {") < out.lastIndexOf(MARKER), out);
+        assertTrue(out.endsWith(MARKER + "\nrucno.hr {\n\trespond 200\n}\n"), out);
+    }
+
+    @Test
+    void unrenderableExternalRoutesAreSkipped() {
+        var evil = new ExternalRoute("zlo", "x.apps.example.hr", "http://1.2.3.4\n}\nevil.hr {", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var badHeader = new ExternalRoute("zaglavlje", "z.apps.example.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, Map.of("X-A", "\"\n}\nevil.hr {"), null, false);
+        var badDomain = new ExternalRoute("domena", "a b.hr", "http://1.2.3.4", false,
+                ExternalRoute.Via.DIRECT, null, null, null, false);
+        var out = str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(),
+                List.of(evil, badHeader, badDomain), nodes, null));
+        assertFalse(out.contains("evil"), out);
+        assertFalse(out.contains("route_"), out);
+        assertFalse(out.contains("a b.hr"), out);
     }
 
     @Test

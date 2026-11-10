@@ -738,7 +738,11 @@ public class CaddyTakeover {
 
         private byte[] render(ClusterState st) {
             byte[] existing = (CaddyfileRenderer.MARKER + "\n" + manual).getBytes(StandardCharsets.UTF_8);
-            return CaddyfileRenderer.render(st.cluster(), List.copyOf(st.services().values()), st.nodes(), existing);
+            List<net.slavus.spaas.repo.ServiceSpec> services = List.copyOf(st.services().values());
+            var routes = net.slavus.spaas.change.ChangeChecks.renderableRoutes(st,
+                    services.stream().filter(net.slavus.spaas.repo.ServiceSpec::isRouted).toList(), existing,
+                    Map.of(), new java.util.HashMap<>());
+            return CaddyfileRenderer.render(st.cluster(), services, routes, st.nodes(), existing);
         }
 
         private void put(String path, byte[] content, String mode) {
@@ -1046,6 +1050,18 @@ public class CaddyTakeover {
     private static String output(ExecResult r) {
         String err = r.stderr() == null ? "" : r.stderr().strip();
         return err.isEmpty() ? (r.stdout() == null ? "" : r.stdout().strip()) : err;
+    }
+
+    /**
+     * Domene stranica u ručnom dijelu Caddyfilea (iza {@link CaddyfileRenderer#MARKER}), mala slova; prazno kad
+     * ručnog dijela nema ili se ne može raščlaniti.
+     */
+    public static List<String> manualDomains(byte[] caddyfile) {
+        try {
+            return Caddyfile.parse(ManualCaddyfile.manualPart(caddyfile)).domains();
+        } catch (RuntimeException e) {
+            return List.of();
+        }
     }
 
     private static ValidationException violation(String code, String message) {
