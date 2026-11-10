@@ -65,5 +65,7 @@ describe('povijest', () => {
 		});
 		expect(screen.getByText('backup demo')).toBeTruthy();
 		expect(screen.getByText(t('povijest.izvorJob'))).toBeTruthy();
+		// izvor je trailer u commitu: informativan (može se krivotvoriti), nije revizijski zapis
+		expect(screen.getByText(t('povijest.izvorJob')).getAttribute('title')).toBe(t('povijest.izvorNapomena'));
 	});
 });

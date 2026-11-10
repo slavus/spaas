@@ -70,7 +70,7 @@
 		<p>{c.message}</p>
 		<small>
 			{short(c.id)}, {when(c.time)}, {c.author}
-			<span class="src">{sourceLabel(c.source)}</span>
+			<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
 		</small>
 	</a>
 {/each}

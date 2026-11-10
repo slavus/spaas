@@ -230,7 +230,8 @@
 		"izvorPush": "git push",
 		"uTijeku": "u tijeku od {kad}",
 		"otvoriServis": "Otvori servis",
-		"izvor": "izvor"
+		"izvor": "izvor",
+		"izvorNapomena": "Izvor je oznaka (trailer) u poruci commita: informativan je i svatko s pravom pusha ga može napisati, pa nije revizijski zapis. Za to služi audit kontrolera."
 	},
 	"novi": {
 		"predlozakInstalaterJavan": "Odmah otvori https://{domena} i dovrši instalaciju; do tada je instalator javan.",

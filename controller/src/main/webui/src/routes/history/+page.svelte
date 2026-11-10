@@ -122,7 +122,10 @@
 			<button type="button" class="cmt" class:sel={isSel(selected, 'c:' + c.id)} onclick={() => selectCommit(c)}>
 				<i></i>
 				<p>{c.message}</p>
-				<small>{c.shortId}, {when(c.time)}, {c.author} <span class="src">{sourceLabel(c.source)}</span></small>
+				<small
+					>{c.shortId}, {when(c.time)}, {c.author}
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span></small
+				>
 			</button>
 		{/each}
 	</Panel>
@@ -146,7 +149,8 @@
 				<h2>{c.message}</h2>
 				<p class="mu sub">
 					{c.shortId}, {when(c.time)}, {c.author},
-					{t('povijest.izvor')}: <span class="src">{sourceLabel(c.source)}</span>
+					{t('povijest.izvor')}:
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
 				</p>
 				{#if c.service}
 					<p class="acts"><a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a></p>
