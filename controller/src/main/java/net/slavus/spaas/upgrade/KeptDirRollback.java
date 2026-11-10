@@ -48,6 +48,7 @@ final class KeptDirRollback {
     final String keptPath;
     final String keptInode;
     final String marker;
+    final String ts;
     String curInode;
     String safetyTs;
     boolean safetyAttempted;
@@ -68,6 +69,7 @@ final class KeptDirRollback {
         this.keptPath = r.kept().path();
         this.keptInode = r.kept().inode();
         this.marker = "/backups/" + r.svc() + "/" + BackupScript.RESTORE_MARKER;
+        this.ts = ts;
     }
 
     void run() {
@@ -93,6 +95,12 @@ final class KeptDirRollback {
                             + "). Ništa nije promijenjeno.");
                 }
                 curInode = f[0];
+                // pokretanje ide s --pull never: image stanja prije mora biti na nodeu (pull bi tražio vjerodajnice)
+                List<String> missing = missingImages(ex);
+                if (!missing.isEmpty()) {
+                    fail(s, "Image stanja prije nije na nodeu: " + String.join(", ", missing) + "; povuci ga (ili"
+                            + " vrati snimku ručno). Ništa nije promijenjeno.");
+                }
                 s.ok(data + " " + curInode + ", " + keptPath + " " + keptInode);
 
                 // 1. oznaka za raspored backupa i sigurnosna snimka (zaobilazi oznaku)
@@ -106,25 +114,19 @@ final class KeptDirRollback {
                 safetyTs = u.backups.runSafety(ex, job, svc, BackupPlanner.FULL_STOP);
                 job.log("Sigurnosna snimka: " + safetyTs);
 
-                // 2. zaustavljanje
+                // 2. trajan upis prije zaustavljanja i premještanja: nakon pada servis ostaje zauzet, a pažnja navodi
+                // oba direktorija
+                s = job.step("Upis direktorija podataka");
+                record(s);
+                s.ok(aside + ", " + keptPath);
+
+                // 3. zaustavljanje
                 s = job.step("Zaustavljanje servisa " + svc);
                 stopped = true;
                 exec(ex, s, RegistryPull.bounded(STOP, cmd + " stop"), STOP.plusMinutes(1), "stop");
                 s.ok("");
 
-                // 3. trajan upis prije premještanja: nakon pada servis ostaje zauzet, a pažnja navodi oba direktorija
                 s = job.step("Trenutni direktorij podataka u _old/");
-                try {
-                    // riješeno je kad je u _data trenutni (povratak poništen) ili stari direktorij (povratak gotov)
-                    List<String> settled = List.of(curInode, keptInode);
-                    u.kept.keep(svc, r.spec().node(), aside, KeptDirs.RUNNING, KeptDirs.NEVER, curInode,
-                            KeptDirs.ROLE_CURRENT, settled);
-                    u.kept.keep(svc, r.spec().node(), keptPath, KeptDirs.RUNNING, KeptDirs.NEVER, keptInode,
-                            KeptDirs.ROLE_OLD, settled);
-                } catch (RuntimeException e) {
-                    fail(s, "Upis direktorija nije uspio, podaci se ne premještaju: " + message(e));
-                }
-                recorded = true;
                 ExecResult mv = ex.exec(DataDirShell.bounded(MOVE, DataDirShell.putAside(data, aside, curInode)),
                         MOVE.plusMinutes(1));
                 if (!mv.ok()) fail(s, moveError(mv));
@@ -139,7 +141,7 @@ final class KeptDirRollback {
                 // 5. compose roditelja, pokretanje i zdravlje
                 s = job.step("compose.yml iz stanja prije " + r.shortId() + " i pokretanje");
                 ex.write(r.composePath(), r.parentCompose(), "0644");
-                exec(ex, s, RegistryPull.bounded(UpgradeService.TIMEOUT, cmd + " up -d"),
+                exec(ex, s, RegistryPull.bounded(UpgradeService.TIMEOUT, cmd + " up -d --pull never"),
                         UpgradeService.TIMEOUT.plusMinutes(1), "up -d");
                 DeployResult d = u.deployer.waitReady(ex, cmd, ComposeFile.parse(r.parentCompose()).containers());
                 if (!d.ok()) fail(s, d.error());
@@ -155,7 +157,7 @@ final class KeptDirRollback {
                 job.log("Vraćeno na stanje prije " + r.shortId() + ", commit " + commit + ". Direktorij " + aside
                         + " čuva se do " + u.kept.today().plusDays(KEEP_DAYS) + ".");
             } catch (RuntimeException e) {
-                if (stopped && !committed) undo();
+                if ((stopped || recorded) && !committed) undo();
                 throw e;
             } finally {
                 removeMarker(ex);
@@ -176,10 +178,11 @@ final class KeptDirRollback {
             u.git.fetchAndFastForward();
             return u.git.head();
         });
-        ServiceSpec p = r.parentSpec();
-        ServiceSpec spec = new ServiceSpec(p.name(), r.spec().node(), p.labels(), p.domain(), p.expose(),
-                p.hostPort(), p.backup(), p.admins(), r.spec().adoption(), p.l4());
-        Map<String, String> trailers = safetyTs == null ? Map.of() : Map.of(CommitTrailers.BACKUP, safetyTs);
+        ServiceSpec spec = r.rollbackSpec();
+        // Spaas-Rollback: nakon pada kontrolera usklađivanje po njemu dovršava upise ({@link UpgradeRollback#reconcile})
+        Map<String, String> trailers = new java.util.LinkedHashMap<>();
+        if (safetyTs != null) trailers.put(CommitTrailers.BACKUP, safetyTs);
+        trailers.put(CommitTrailers.ROLLBACK, ts);
         ChangeResult cr;
         try {
             cr = u.busy.asOwner(r.svc(), () -> u.changes.save(new ChangeRequest(r.svc(), r.parentCompose(), spec,
@@ -252,9 +255,55 @@ final class KeptDirRollback {
             }
         }
         s.fail("Povratak na trenutno stanje nije uspio: " + problem);
-        job.log("Servis " + r.svc() + " možda ne radi. Trenutni podaci: " + aside + " ili " + data
+        job.log(recorded ? "Servis " + r.svc() + " možda ne radi. Trenutni podaci: " + aside + " ili " + data
                 + "; stari podaci: " + keptPath + " ili " + data + ". Ništa se ne briše automatski; servis ostaje"
-                + " zauzet dok se pažnja ne odbaci.");
+                + " zauzet dok se pažnja ne razriješi."
+                : "Servis " + r.svc() + " možda ne radi; direktoriji podataka nisu premještani (trenutni podaci su u "
+                        + data + ").");
+    }
+
+    /**
+     * Oba upisa ({@link KeptDirs#RUNNING}) ili nijedan: kad drugi ne uspije, prvi se briše (inače bi sam čuvao servis
+     * zbog premještanja koje se nije dogodilo).
+     */
+    private void record(JobStep s) {
+        String node = r.spec().node();
+        // riješeno je kad je u _data trenutni (povratak poništen) ili stari direktorij (povratak gotov)
+        List<String> settled = List.of(curInode, keptInode);
+        try {
+            u.kept.keep(r.svc(), node, aside, KeptDirs.RUNNING, KeptDirs.NEVER, curInode, KeptDirs.ROLE_CURRENT,
+                    settled);
+        } catch (RuntimeException e) {
+            fail(s, "Upis direktorija nije uspio, podaci se ne premještaju: " + message(e));
+        }
+        try {
+            // rok starog direktorija ostaje (RUNNING se ionako ne briše), pa ga puštanje čuvara može vratiti
+            u.kept.keep(r.svc(), node, keptPath, KeptDirs.RUNNING, r.kept().until(), keptInode, KeptDirs.ROLE_OLD,
+                    settled);
+        } catch (RuntimeException e) {
+            try {
+                u.kept.forget(node, aside);
+            } catch (RuntimeException cleanup) {
+                job.log("Upis " + aside + " nije obrisan (" + message(cleanup) + "); ništa nije premješteno, servis"
+                        + " se pušta potvrdom na kartici Nadogradnja");
+                recorded = true;
+            }
+            fail(s, "Upis direktorija nije uspio, podaci se ne premještaju: " + message(e));
+        }
+        recorded = true;
+    }
+
+    /** Imagei composea roditelja kojih nema na nodeu ({@code docker image inspect}). */
+    private List<String> missingImages(NodeExecutor ex) {
+        ComposeFile cf = ComposeFile.parse(r.parentCompose());
+        List<String> out = new java.util.ArrayList<>();
+        for (String k : cf.containers()) {
+            String image = cf.image(k);
+            if (image == null || out.contains(image)) continue;
+            ExecResult has = ex.exec("docker image inspect -f '{{.Id}}' " + quote(image), SHORT);
+            if (!has.ok()) out.add(image);
+        }
+        return out;
     }
 
     /** Direktoriji su opet gdje su bili prije posla: upis trenutnog se briše, stari dobiva prijašnji razlog i rok. */

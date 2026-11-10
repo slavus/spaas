@@ -195,13 +195,15 @@ final class PgDataLayout implements RestoreRollback.DataLayout {
             }
         }
         s.fail("Povratak trenutnog direktorija nije uspio: " + problem);
-        job.log("Servis " + r.svc() + " možda ne radi. Trenutni podaci: " + aside + " ili " + data + ". Ništa se ne"
-                + " briše automatski; servis ostaje zauzet dok se pažnja ne odbaci.");
+        job.log(recorded ? "Servis " + r.svc() + " možda ne radi. Trenutni podaci: " + aside + " ili " + data + ". Ništa"
+                + " se ne briše automatski; servis ostaje zauzet dok se pažnja ne razriješi."
+                : "Servis " + r.svc() + " možda ne radi; direktoriji podataka nisu premještani (" + data + ").");
         return false;
     }
 
     @Override
-    public void released() {
-        u.pgMajor.guard(r.svc());
+    public void handOver() {
+        // s upisom RUNNING razlog posla zamjenjuje čuvar (ServiceBusy.replace), bez trenutka slobode
+        u.pgMajor.handOver(r.svc());
     }
 }

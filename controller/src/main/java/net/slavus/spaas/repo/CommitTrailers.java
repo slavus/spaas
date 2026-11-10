@@ -20,6 +20,9 @@ public final class CommitTrailers {
     public static final String PREFIX = "Spaas-";
     public static final String BACKUP = "Spaas-Backup";
     public static final String UPGRADE = "Spaas-Upgrade";
+    /** Oznaka posla povratka na stanje prije ({@code yyyyMMdd-HHmmss}, kao u imenima direktorija u {@code _old/}). */
+    public static final String ROLLBACK = "Spaas-Rollback";
+    private static final Pattern ROLLBACK_TS = Pattern.compile("^\\d{8}-\\d{6}$");
     public static final String PG_MAJOR = "pg-major";
 
     private static final Pattern LINE = Pattern.compile("^([A-Za-z][A-Za-z0-9-]*): (.*)$");
@@ -78,6 +81,12 @@ public final class CommitTrailers {
         } catch (DateTimeParseException e) {
             return null;
         }
+    }
+
+    /** Oznaka povratka iz {@code Spaas-Rollback} ili null kad je nema ili nije {@code yyyyMMdd-HHmmss}. */
+    public static String rollbackTs(Map<String, String> trailers) {
+        String v = trailers.get(ROLLBACK);
+        return v != null && ROLLBACK_TS.matcher(v).matches() ? v : null;
     }
 
     /** Nadogradnja iz {@code Spaas-Upgrade: <kontejner> <stari> <novi>[ pg-major]} ili null kad nije u tom obliku. */

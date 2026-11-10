@@ -1,7 +1,9 @@
 package net.slavus.spaas.upgrade;
 
 
+import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
 import java.time.Clock;
@@ -34,6 +36,7 @@ import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.CommitInfo;
+import net.slavus.spaas.repo.CommitTrailers;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
@@ -115,6 +118,13 @@ public class UpgradeRollback {
 
         String composePath() {
             return svcDir() + "/compose.yml";
+        }
+
+        /** {@code app.yml} roditelja s trenutnim nodeom i stanjem preuzimanja (kao vraćanje snimke). */
+        ServiceSpec rollbackSpec() {
+            ServiceSpec p = parentSpec;
+            return new ServiceSpec(p.name(), spec.node(), p.labels(), p.domain(), p.expose(), p.hostPort(), p.backup(),
+                    p.admins(), spec.adoption(), p.l4());
         }
     }
 
@@ -246,9 +256,12 @@ public class UpgradeRollback {
         if (RollbackPlan.KEPT_DIR.equals(r.method())) {
             return startKeptDir(r, commit, user);
         }
-        PgDataLayout layout = r.pg() == null ? null : new PgDataLayout(this, r, KeptDirs.ts(clock.instant()));
+        String ts = KeptDirs.ts(clock.instant());
+        PgDataLayout layout = r.pg() == null ? null : new PgDataLayout(this, r, ts);
+        // posao ponovno provjerava node i compose pod RepoLockom nakon zauzimanja (RestoreService.run)
         return restore.start(r.svc(), r.snapshotTs(), RestorePlan.ALL, RestorePlan.INPLACE, null, confirmName, user,
-                new RestoreRollback(r.title(), r.message(), r.spec().node(), layout));
+                new RestoreRollback(r.title(), r.message(), r.spec().node(), r.currentCompose(),
+                        java.util.Map.of(CommitTrailers.ROLLBACK, ts), layout));
     }
 
     private void refuseOutOfSync(String svc) {
@@ -296,6 +309,53 @@ public class UpgradeRollback {
             throw e;
         }
     }
+
+    // ---- usklađivanje nakon pada kontrolera ----
+
+    void onStart(@Observes StartupEvent ev) {
+        try {
+            reconcile();
+        } catch (RuntimeException e) {
+            LOG.warn("Usklađivanje nedovršenih povrataka nije uspjelo", e);
+        }
+    }
+
+    /**
+     * Povratak koji je commitao, a kontroler je pao prije završnog upisa: commit s trailerom
+     * {@code Spaas-Rollback: <ts>} postoji, a upis {@code _old/...-rollback-<ts>} je još {@link KeptDirs#RUNNING}.
+     * Upis trenutnih podataka dobiva rok {@value #KEEP_DAYS} dana, upis starih (sada u {@code _data}) se briše, a čuvar
+     * pušta servis kad više nema nedovršenih upisa. Vraća broj dovršenih povrataka.
+     */
+    public int reconcile() {
+        int done = 0;
+        java.util.Set<String> touched = new java.util.LinkedHashSet<>();
+        for (KeptDirs.Entry e : kept.running()) {
+            java.util.regex.Matcher m = ROLLBACK_ASIDE.matcher(e.path());
+            if (!KeptDirs.ROLE_CURRENT.equals(e.roleOrDefault()) || !m.find()) continue;
+            String ts = m.group(1);
+            boolean committed = RepoLock.run(() -> git.log(50, RepoPaths.serviceDir(e.service()))).stream()
+                    .anyMatch(c -> ts.equals(c.rollbackTs()));
+            if (!committed) continue;
+            for (KeptDirs.Entry o : kept.list(e.service())) {
+                if (KeptDirs.RUNNING.equals(o.reason()) && KeptDirs.ROLE_OLD.equals(o.roleOrDefault())
+                        && o.node().equals(e.node()) && o.expected().equals(e.expected())) {
+                    kept.forget(o.node(), o.path());
+                }
+            }
+            kept.keep(e.service(), e.node(), e.path(), REASON, kept.today().plusDays(KEEP_DAYS));
+            LOG.infof("Povratak %s (%s) je commitan prije pada kontrolera; %s se čuva %d dana", e.service(), ts,
+                    e.path(), KEEP_DAYS);
+            touched.add(e.service());
+            done++;
+        }
+        for (String svc : touched) {
+            boolean running = kept.list(svc).stream().anyMatch(x -> KeptDirs.RUNNING.equals(x.reason()));
+            if (!running && busy.reason(svc).orElse("").startsWith(KeptDirs.GUARD_REASON)) busy.release(svc);
+        }
+        return done;
+    }
+
+    private static final Pattern ROLLBACK_ASIDE = Pattern.compile("-rollback-(\\d{8}-\\d{6})$");
 
     // ---- provjere ----
 
@@ -362,6 +422,20 @@ public class UpgradeRollback {
         CommitInfo.UpgradeInfo u = c.upgrade();
         if (pg != null && u != null && u.pgMajor() && u.container().equals(pg.container())) {
             keptEntry = keptDir(svc, spec.node(), base, pg, c).orElse(null);
+        }
+        if (keptEntry != null) {
+            // način kept-dir commita compose i app.yml roditelja: moraju proći današnja pravila prije ikakve promjene
+            ServiceSpec target = new ServiceSpec(parentSpec.name(), spec.node(), parentSpec.labels(),
+                    parentSpec.domain(), parentSpec.expose(), parentSpec.hostPort(), parentSpec.backup(),
+                    parentSpec.admins(), spec.adoption(), parentSpec.l4());
+            try {
+                NodeConfig n = net.slavus.spaas.change.ChangeChecks.preCheck(svc, target, state);
+                net.slavus.spaas.change.ChangeChecks.validateCompose(parentCompose, target, state, n);
+            } catch (ValidationException e) {
+                throw invalid("ROLLBACK_UNSUPPORTED", "Stanje prije " + c.shortId() + " ne prolazi današnja pravila ("
+                        + String.join("; ", e.violations().stream().map(Violation::message).toList())
+                        + "); vrati ručno");
+            }
         }
         byte[] parentEnv = git.readAt(parent, RepoPaths.envAge(svc)).orElse(null);
         byte[] env = git.read(RepoPaths.envAge(svc)).orElse(null);

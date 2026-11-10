@@ -370,6 +370,10 @@ public class RestoreService {
             claimedNode = p.node();
             // cilj je zauzet do kraja posla: spremanje i primjena s remotea se odbijaju ili odgađaju
             if (!busy.claim(p.targetService(), "vraćanje backupa u tijeku")) {
+                if (rollback != null) {
+                    throw new net.slavus.spaas.change.ServiceBusyException(p.targetService(),
+                            busy.reason(p.targetService()).orElse("zauzet"));
+                }
                 throw new ValidationException(List.of(new Violation("RESTORE_RUNNING", null,
                         "Servis " + p.targetService() + " je zauzet: " + busy.reason(p.targetService()).orElse(""))));
             }
@@ -381,10 +385,12 @@ public class RestoreService {
                         try {
                             nodeOps.asOwner(p.node(), () -> run(p, user, job, rollback));
                         } finally {
-                            busy.release(p.targetService());
                             if (rollback != null && rollback.layout() != null) {
-                                // nedovršena zamjena direktorija podataka (trajni upis) drži servis zauzetim
-                                rollback.layout().released();
+                                // nedovršena zamjena direktorija podataka (trajni upis) drži servis zauzetim bez
+                                // trenutka u kojem je slobodan; inače ga zamjena pušta
+                                handOver(rollback.layout(), p.targetService());
+                            } else {
+                                busy.release(p.targetService());
                             }
                             if (nodeToRelease != null) {
                                 nodeOps.release(nodeToRelease);
@@ -401,6 +407,16 @@ public class RestoreService {
             }
             inFlight.remove(svc);
             throw e;
+        }
+    }
+
+    /** Zamjena direktorija predaje servis; ako baci, servis ostaje zauzet (sigurnija strana). */
+    private static void handOver(RestoreRollback.DataLayout layout, String svc) {
+        try {
+            layout.handOver();
+        } catch (RuntimeException e) {
+            LOG.warnf("Predaja servisa %s nakon povratka nije uspjela (%s); servis ostaje zauzet", svc,
+                    e.getMessage());
         }
     }
 
@@ -438,6 +454,11 @@ public class RestoreService {
         if (rollback != null && !rollback.expectedNode().equals(current.node())) {
             throw new IllegalStateException("ROLLBACK_NODE_CHANGED: servis " + svc + " je u međuvremenu premješten na"
                     + " node " + current.node() + "; ništa nije promijenjeno");
+        }
+        if (rollback != null && rollback.expectedCompose() != null
+                && !java.util.Arrays.equals(rollback.expectedCompose(), state.compose(svc))) {
+            throw new IllegalStateException("ROLLBACK_CHANGED: compose.yml servisa " + svc + " se u međuvremenu"
+                    + " promijenio; otvori pregled povratka ponovno. Ništa nije promijenjeno");
         }
         String base = basePath(node, state.cluster());
         String snapDir = BackupInstaller.BACKUPS + "/" + svc + "/" + p.ts();
@@ -580,8 +601,13 @@ public class RestoreService {
                 if (!copy && config != null) {
                     s = job.step("Vraćanje konfiguracije");
                     refreshMarker(ex, job, marker);
-                    Map<String, String> trailers = rollback != null && safetyTs != null
-                            ? Map.of(net.slavus.spaas.repo.CommitTrailers.BACKUP, safetyTs) : Map.of();
+                    Map<String, String> trailers = new java.util.LinkedHashMap<>();
+                    if (rollback != null && safetyTs != null) {
+                        trailers.put(net.slavus.spaas.repo.CommitTrailers.BACKUP, safetyTs);
+                    }
+                    if (rollback != null) {
+                        trailers.putAll(rollback.trailers());
+                    }
                     String commit = save(job, s, config, user, trailers, committed);
                     s.ok("commit " + commit);
                 } else {
@@ -600,6 +626,10 @@ public class RestoreService {
                 }
                 job.log("Vraćanje gotovo: " + p.targetService() + " iz snimke " + iso(p.ts()));
             } catch (RuntimeException e) {
+                if (layout != null && committed[0]) {
+                    // commit postoji (primjena nije uspjela): podaci su stanje snimke, direktorij na strani do roka
+                    layout.done(job);
+                }
                 if (layoutTouched && !committed[0]) {
                     // trenutni direktorij podataka i compose natrag (nikad pokretanje na praznom direktoriju)
                     layout.undo(ex, job);

@@ -108,6 +108,9 @@ class UpgradeRollbackTest {
     volatile boolean unhealthyAfterSwap;
     volatile String preflightOut = CUR_INODE + " " + OLD_INODE;
     String outOfSync;
+    /** Veze s nodeom koje je povratak otvorio i što vraćaju (testovi prekida SSH-a). */
+    final java.util.concurrent.atomic.AtomicInteger opened = new java.util.concurrent.atomic.AtomicInteger();
+    java.util.function.Supplier<net.slavus.spaas.node.NodeExecutor> connect = () -> node;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -156,7 +159,10 @@ class UpgradeRollbackTest {
             public void record(String user, String action, String object) {}
         }, new JaggedAgeCrypto(), repo.age::identity, deployer, new CaddyApplier(), new ApplyState(ds), null, busy,
                 nodeOps);
-        UpgradeRollback s = new UpgradeRollback(repo.store, n -> node, jobs, nodeOps, busy, backups, restore, changes,
+        UpgradeRollback s = new UpgradeRollback(repo.store, n -> {
+                    opened.incrementAndGet();
+                    return connect.get();
+                }, jobs, nodeOps, busy, backups, restore, changes,
                 kept, new PostgresMajorUpgrade(kept, deployer, java.time.Clock.systemUTC(), 2, Duration.ZERO),
                 svc -> Optional.ofNullable(outOfSync), deployer, java.time.Clock.systemUTC());
         s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO);
@@ -233,6 +239,9 @@ class UpgradeRollbackTest {
         assertEquals("app: vraćeno na stanje prije " + id.substring(0, 7), rb.getValue().message());
         assertEquals("edge", rb.getValue().expectedNode());
         assertNull(rb.getValue().layout(), "ista glavna verzija Postgresa: bez zamjene direktorija");
+        // posao ponovno provjerava compose nakon zauzimanja; commit nosi oznaku povratka
+        assertEquals(COMPOSE_15.replace("app:1.0", "app:1.1"), text(rb.getValue().expectedCompose()));
+        assertNotNull(CommitTrailers.rollbackTs(rb.getValue().trailers()));
     }
 
     @Test
@@ -344,7 +353,7 @@ class UpgradeRollbackTest {
             if (stop < 0 && c.equals(STOP)) stop = i;
             if (mv1 < 0 && c.contains("rn /services/app/_data/db /services/app/_old/db.16-rollback-")) mv1 = i;
             if (mv2 < 0 && c.contains("rn " + keptPath + " /services/app/_data/db")) mv2 = i;
-            if (up < 0 && write > 0 && c.equals(UP)) up = i;
+            if (up < 0 && write > 0 && c.equals(UP_BACK)) up = i;
         }
         assertTrue(stop >= 0 && mv1 > stop && mv2 > mv1 && write > mv2 && up > write, node.commands().toString());
         assertEquals(COMPOSE_15, text(events.get(write).content()), "compose roditelja");
@@ -504,5 +513,163 @@ class UpgradeRollbackTest {
 
         assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> service().start(id, "app", "ana"));
         assertTrue(nodeOps.busy("edge").isEmpty());
+    }
+
+    // ---- fix round 1 ----
+
+    private String keptSetup() {
+        String id = pgMajorCommit();
+        kept.keep("app", "edge", keptPath(), PostgresMajorUpgrade.REASON, kept.today().plusDays(7), OLD_INODE);
+        return id;
+    }
+
+    @Test
+    void recordsWrittenBeforeStop() {
+        String id = keptSetup();
+        java.util.concurrent.atomic.AtomicBoolean recordedAtStop = new java.util.concurrent.atomic.AtomicBoolean();
+        node.when(c -> c.equals(STOP) && !recordedAtStop.get(), () -> {
+            recordedAtStop.set(kept.list("app").stream().filter(e -> KeptDirs.RUNNING.equals(e.reason())).count() == 2);
+            return new ExecResult(0, "", "");
+        });
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(recordedAtStop.get(), "oba trajna upisa prije zaustavljanja");
+    }
+
+    @Test
+    void secondRecordFailureRemovesFirstAndTouchesNothing() {
+        String id = keptSetup();
+        KeptDirs real = kept;
+        kept = org.mockito.Mockito.spy(real);
+        org.mockito.Mockito.doThrow(new IllegalStateException("baza zaključana")).when(kept).keep(eq("app"),
+                eq("edge"), eq(keptPath()), eq(KeptDirs.RUNNING), any(), any(), eq(KeptDirs.ROLE_OLD), any());
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(real.list("app").stream().noneMatch(e -> KeptDirs.RUNNING.equals(e.reason())),
+                real.list("app").toString());
+        assertTrue(node.commands().stream().noneMatch(c -> c.equals(STOP) || c.contains("rn /services")),
+                node.commands().toString());
+        assertTrue(busy.reason("app").isEmpty(), "bez nedovršenih upisa servis se pušta");
+    }
+
+    @Test
+    void missingOldImageTouchesNothing() {
+        String id = keptSetup();
+        node.when(c -> c.equals("docker image inspect -f '{{.Id}}' postgres:15-alpine"),
+                () -> new ExecResult(1, "", "No such image"));
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().steps().stream().anyMatch(st -> String.valueOf(st.detail()).contains(
+                "postgres:15-alpine")), job.snapshot().steps().toString());
+        assertTrue(node.commands().stream().noneMatch(c -> c.equals(STOP) || c.contains("rn /services")));
+        verify(backups, never()).runSafety(any(), any(), anyString(), anyString());
+    }
+
+    @Test
+    void sshDropMidKeptDirUndoesOverFreshConnection() {
+        String id = keptSetup();
+        java.util.concurrent.atomic.AtomicBoolean dropped = new java.util.concurrent.atomic.AtomicBoolean();
+        node.when(c -> c.equals(UP_BACK) && !dropped.getAndSet(true), () -> {
+            throw new IllegalStateException("SSH veza prekinuta");
+        });
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(opened.get() >= 2, "povratak otvara novu vezu: " + opened.get());
+        List<String> cmds = node.commands();
+        int undo = index(cmds, c -> c.contains("rn /services/app/_old/db.16-rollback-"), 0);
+        assertTrue(undo >= 0 && index(cmds, c -> c.equals(UP_BACK), undo) > undo, cmds.toString());
+        assertEquals(COMPOSE_16, text(node.read(COMPOSE_PATH).orElseThrow()));
+        assertEquals(PostgresMajorUpgrade.REASON, kept.find("edge", keptPath()).orElseThrow().reason());
+        assertEquals(1, kept.list("app").size(), kept.list("app").toString());
+    }
+
+    @Test
+    void keptDirApplyFailureAfterCommitKeepsDataAndFinishesRecords() {
+        String id = keptSetup();
+        node.when(c -> c.contains(" up -d --remove-orphans"), () -> new ExecResult(1, "", "docker ne odgovara"));
+        String before = repo.remote().head();
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertFalse(before.equals(repo.remote().head()), "commit postoji");
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("rn /services/app/_old/db.16-rollback-")),
+                "podaci se nakon commita ne vraćaju");
+        assertTrue(kept.find("edge", keptPath()).isEmpty());
+        assertEquals(UpgradeRollback.REASON, kept.list("app").getFirst().reason());
+        assertTrue(busy.reason("app").isEmpty());
+    }
+
+    @Test
+    void reconcileFinishesRollbackCommittedBeforeCrash() {
+        String id = keptSetup();
+        String ts = "20261110-120000";
+        String aside = "/services/app/_old/db.16-rollback-" + ts;
+        List<String> settled = List.of(CUR_INODE, OLD_INODE);
+        kept.keep("app", "edge", aside, KeptDirs.RUNNING, KeptDirs.NEVER, CUR_INODE, KeptDirs.ROLE_CURRENT, settled);
+        kept.keep("app", "edge", keptPath(), KeptDirs.RUNNING, KeptDirs.NEVER, OLD_INODE, KeptDirs.ROLE_OLD, settled);
+        assertTrue(kept.guard("app"));
+        UpgradeRollback s = service();
+        // bez commita s oznakom ništa se ne dira
+        assertEquals(0, s.reconcile());
+        commit(Map.of("services/app/compose.yml", COMPOSE_15), "app: vraćeno na stanje prije " + id.substring(0, 7),
+                Map.of(CommitTrailers.ROLLBACK, ts));
+
+        assertEquals(1, s.reconcile());
+
+        assertTrue(kept.find("edge", keptPath()).isEmpty());
+        KeptDirs.Entry e = kept.find("edge", aside).orElseThrow();
+        assertEquals(UpgradeRollback.REASON, e.reason());
+        assertEquals(kept.today().plusDays(7), e.until());
+        assertTrue(busy.reason("app").isEmpty(), "čuvar pušta servis");
+    }
+
+    @Test
+    void pgLayoutUndoWithDeadFirstConnection() {
+        String id = pgMajorCommit();
+        service().start(id, "app", "ana");
+        ArgumentCaptor<RestoreRollback> rb = ArgumentCaptor.forClass(RestoreRollback.class);
+        verify(restore).start(anyString(), anyString(), anyString(), anyString(), any(), anyString(), anyString(),
+                rb.capture());
+        RestoreRollback.DataLayout layout = rb.getValue().layout();
+        preflightOut = CUR_INODE;
+        assertEquals(Job.OK, await(jobs.start("t", "ana", j -> layout.prepare(node, j, bytes(COMPOSE_15)))).status());
+        RecordingExecutor dead = new RecordingExecutor().when(c -> true, () -> {
+            throw new IllegalStateException("SSH veza prekinuta");
+        });
+        int before = opened.get();
+
+        java.util.concurrent.atomic.AtomicBoolean undone = new java.util.concurrent.atomic.AtomicBoolean();
+        Job job = await(jobs.start("t", "ana", j -> undone.set(layout.undo(dead, j))));
+
+        assertTrue(undone.get(), job.snapshot().log());
+        assertTrue(opened.get() > before, "nova veza");
+        assertEquals(COMPOSE_16, text(node.read(COMPOSE_PATH).orElseThrow()));
+        assertTrue(kept.list("app").isEmpty(), kept.list("app").toString());
+    }
+
+    @Test
+    void parentThatFailsTodaysRulesIsRefused() {
+        // stanje prije pg-major commita nema ograničenja resursa: kept-dir bi ga commitao, pa se odbija prije promjena
+        commit(Map.of("services/app/compose.yml", COMPOSE_15.replace("    deploy:\n      resources:\n"
+                + "        limits: {cpus: \"1\", memory: 256M}\n", "")), "app: ručno", Map.of());
+        String id = commit(Map.of("services/app/compose.yml", COMPOSE_16), "app: db 15-alpine na 16-alpine",
+                Map.of(CommitTrailers.BACKUP, BACKUP_TS, CommitTrailers.UPGRADE,
+                        CommitTrailers.upgradeValue("db", "15-alpine", "16-alpine", true)));
+        node.seed(COMPOSE_PATH, bytes(COMPOSE_16));
+        kept.keep("app", "edge", keptPath(), PostgresMajorUpgrade.REASON, kept.today().plusDays(7), OLD_INODE);
+
+        ValidationException e = assertThrows(ValidationException.class, () -> service().plan(id));
+        assertEquals("ROLLBACK_UNSUPPORTED", code(e));
+        assertTrue(e.violations().getFirst().message().contains("limits") || e.violations().getFirst().message()
+                .contains("resources"), e.violations().getFirst().message());
     }
 }

@@ -200,6 +200,10 @@ public class KeptDirs {
             if (reason.startsWith(GUARD_REASON)) busy.release(svc);
             return;
         }
+        if (reason.isEmpty() && busy.claim(svc, GUARD_REASON + "; provjeri pažnju servisa")) {
+            // nedovršeni upisi bez čuvara (npr. greška baze pri pokretanju): nijedan posao ne radi, čuvar preuzima
+            reason = GUARD_REASON;
+        }
         if (!reason.startsWith(GUARD_REASON)) {
             throw new net.slavus.spaas.change.ServiceBusyException(svc, reason.isEmpty() ? "nadogradnja u tijeku"
                     : reason);
@@ -243,6 +247,10 @@ public class KeptDirs {
         verdict.forEach((e, v) -> {
             if (v.equals("GONE")) {
                 forget(e.node(), e.path());
+            } else if (!e.until().equals(NEVER)) {
+                // upis s rokom (stari direktorij nove glavne verzije u povratku kept-dir): prijašnji razlog i rok
+                update("UPDATE kept_dir SET reason = ? WHERE id = ?", PostgresMajorUpgrade.REASON,
+                        Long.toString(e.id()));
             } else {
                 update("UPDATE kept_dir SET reason = ?, keep_until = ? WHERE id = ?", INTERRUPTED, NEVER.toString(),
                         Long.toString(e.id()));
@@ -323,6 +331,11 @@ public class KeptDirs {
     /** Briše upis (direktorij više nije ondje, npr. vraćen na mjesto). */
     public void forget(String node, String path) {
         update("DELETE FROM kept_dir WHERE node = ? AND path = ?", node, path);
+    }
+
+    /** Svi nedovršeni upisi ({@link #RUNNING}), najstariji prvi. */
+    public List<Entry> running() {
+        return query("SELECT " + COLUMNS + " FROM kept_dir WHERE reason = ? ORDER BY id", RUNNING);
     }
 
     /** Upisi servisa, najstariji prvi. */

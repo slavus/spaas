@@ -171,4 +171,29 @@ describe('povijest', () => {
 		await fireEvent.click(screen.getByText('obično'));
 		await waitFor(() => expect(screen.queryByRole('button', { name: t('povijest.vratiPrije') })).toBeNull());
 	});
+
+	it('rollbackRefusalShownBeforeConfirm: snimka obrisana ili servis premješten, razlog u dijalogu i bez pokretanja', async () => {
+		const ts = '2026-11-10T09:00:00Z';
+		const withBackup = { ...commit('gui', 'demo'), message: 'demo: nadogradnja', backupTs: ts, upgrade: null };
+		const reason = 'Servis demo je od snimke premješten (bio je na nodeu edge, sada je na n2)';
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				if (url.startsWith('/api/history?')) return new Response(JSON.stringify({ commits: [withBackup], running: [] }));
+				if (url === '/api/drift') return new Response('[]');
+				if (url.endsWith('/rollback'))
+					return new Response(
+						JSON.stringify({ violations: [{ code: 'ROLLBACK_NODE_CHANGED', container: null, message: reason }] }),
+						{ status: 422 }
+					);
+				return new Response(JSON.stringify({ diff: '' }));
+			})
+		);
+		render(HistoryPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('povijest.vratiPrije') }));
+		const dialog = await screen.findByRole('dialog');
+		await waitFor(() => expect(dialog.textContent).toContain(reason));
+		await fireEvent.input(screen.getByLabelText(t('vracanje.potvrdaPolje')), { target: { value: 'demo' } });
+		expect((screen.getByRole('button', { name: t('vracanje.vrati') }) as HTMLButtonElement).disabled).toBe(true);
+	});
 });

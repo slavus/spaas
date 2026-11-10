@@ -992,9 +992,14 @@ class RestoreServiceTest {
             return true;
         }
 
+        /** Busy je pri predaji još držan (RestoreService ga ne pušta prije), a zamjena ga pušta sama. */
+        volatile boolean busyAtHandOver;
+
         @Override
-        public void released() {
-            mark("released");
+        public void handOver() {
+            busyAtHandOver = busy.reason("alfa").isPresent();
+            mark("handOver");
+            busy.release("alfa");
         }
     }
 
@@ -1037,7 +1042,7 @@ class RestoreServiceTest {
         Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
 
         assertEquals(Job.OK, job.status(), job.log());
-        assertEquals(List.of("prepare", "await", "done", "released"), layout.calls);
+        assertEquals(List.of("prepare", "await", "done", "handOver"), layout.calls);
         int stop = indexOf(c -> c.equals(CMD + " stop"));
         int upDb = indexOf(c -> c.equals(CMD + " up -d db"));
         int dump = indexOf(c -> c.contains("pg_restore"));
@@ -1057,10 +1062,57 @@ class RestoreServiceTest {
         Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
 
         assertEquals(Job.FAILED, job.status());
-        assertEquals(List.of("prepare", "await", "undo", "released"), layout.calls);
+        assertEquals(List.of("prepare", "await", "undo", "handOver"), layout.calls);
         // nikad obično ponovno pokretanje (na praznom direktoriju)
         assertEquals(-1, indexOf(c -> c.equals(CMD + " up -d")), commands().toString());
         assertTrue(job.log().contains("Sigurnosna snimka 2026-11-10T12:01:00Z je sačuvana"), job.log());
         assertEquals(head, remote().head(), "nema commita");
+    }
+
+    @Test
+    void rollbackHandOverWithoutReleasingFirstAndTrailersAdded() {
+        FakeLayout layout = new FakeLayout();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", bytes(COMPOSE),
+                Map.of("Spaas-Rollback", "20261110-120000"), layout));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(layout.busyAtHandOver, "servis nije bio slobodan prije predaje");
+        assertTrue(busy.reason("alfa").isEmpty());
+        CommitInfo head = remote().log(1, null).getFirst();
+        assertEquals("20261110-120000", head.rollbackTs());
+        assertEquals("2026-11-10T12:01:00Z", head.backupTs());
+    }
+
+    @Test
+    void rollbackLayoutDoneWhenCommitLandedButApplyFailed() {
+        FakeLayout layout = new FakeLayout();
+        // primjena ChangeServicea ne uspije nakon commita
+        edge.when(c -> c.equals(CMD + " up -d --remove-orphans"), () -> new ExecResult(1, "", "docker ne odgovara"));
+        String head = store.head();
+
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.FAILED, job.status());
+        assertNotEquals(head, remote().head(), "commit postoji");
+        assertTrue(layout.calls.contains("done"), layout.calls.toString());
+        assertFalse(layout.calls.contains("undo"), "podaci se nakon commita ne vraćaju");
+    }
+
+    @Test
+    void rollbackRefusedWhenComposeChangedMeanwhile() {
+        Job.Snapshot job = rollback(new RestoreRollback("t", "m", "edge", bytes("services: {}\n"), Map.of(), null));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("ROLLBACK_CHANGED"), job.log());
+        assertEquals(0, safetyRuns.get());
+    }
+
+    @Test
+    void rollbackOnBusyServiceIsServiceBusy() {
+        busy.claim("alfa", "nadogradnja u tijeku");
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> service().start("alfa", TS, "all",
+                "inplace", null, "alfa", "ana", new RestoreRollback("t", "m", "edge", null)));
+        busy.release("alfa");
+        assertTrue(nodeOps.busy("edge").isEmpty());
     }
 }

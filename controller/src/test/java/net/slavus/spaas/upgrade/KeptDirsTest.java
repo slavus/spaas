@@ -118,6 +118,25 @@ class KeptDirsTest {
         assertTrue(busy.reason("web").isEmpty());
     }
 
+    /** Upisi bez čuvara (nitko ne drži servis) se ipak puštaju; stari direktorij povratka dobiva svoj rok natrag. */
+    @Test
+    void releaseWithoutGuardClaimsItAndKeepsOriginalDeadline() {
+        String aside = "/services/web/_old/pg.16-rollback-20261110-120000";
+        List<String> settled = List.of("1:10", "1:20");
+        kept.keep("web", "edge", aside, KeptDirs.RUNNING, KeptDirs.NEVER, "1:10", KeptDirs.ROLE_CURRENT, settled);
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, TODAY.plusDays(5), "1:20", KeptDirs.ROLE_OLD, settled);
+        assertTrue(busy.reason("web").isEmpty());
+
+        verdict = "BACK";
+        kept.releasePgMajor("web", "web");
+
+        assertTrue(busy.reason("web").isEmpty());
+        KeptDirs.Entry old = kept.find("edge", OLD).orElseThrow();
+        assertEquals(PostgresMajorUpgrade.REASON, old.reason());
+        assertEquals(TODAY.plusDays(5), old.until());
+        assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", aside).orElseThrow().reason());
+    }
+
     @Test
     void handOverKeepsServiceBusyWithoutGap() {
         busy.claim("web", "nadogradnja u tijeku");
