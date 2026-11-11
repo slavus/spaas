@@ -65,6 +65,11 @@ public class LdapUsers {
         exec("UPDATE ldap_user SET disabled = 1, last_sync = ? WHERE username = ?", ts(now), username);
     }
 
+    /** Uklanja korisnika iz predmemorije (Postavke → Korisnici → Obriši). */
+    public void delete(String username) {
+        exec("DELETE FROM ldap_user WHERE username = ?", username);
+    }
+
     public Optional<Cached> find(String username) {
         List<Cached> r = query("SELECT username, dn, display_name, mail, groups, last_sync, last_login, disabled"
                 + " FROM ldap_user WHERE username = ?", username);

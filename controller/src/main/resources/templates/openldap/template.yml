@@ -1,5 +1,5 @@
 name: OpenLDAP
-description: Imenik (LDAP) bez domene, dostupan samo unutar klastera (i kontroleru za prijavu)
+description: Imenik (LDAP) bez domene, samo na internoj mreži servisa (i kontroleru za prijavu)
 expose:
   container: ldap
   port: 389
@@ -16,8 +16,9 @@ env:
 credentials: [LDAP_INIT_ROOT_USER_PW]
 minMemoryMb: 128
 notes: >-
-  LDAP (port 389) nije javno objavljen: na edge nodeu je na mreži edge, a na drugom nodeu na wg IP-u noda (host port
-  iz app.yml), pa ga kontroler može koristiti za prijavu (Postavke → LDAP, interni servis). Administrator je uid=admin pod baznim DN-om
+  LDAP (port 389) sluša samo na internoj mreži ovog servisa i nije objavljen. Na edge nodeu ga kontroler može koristiti
+  za prijavu (Postavke → LDAP, interni servis): tada izloženi kontejner ulazi u zasebnu mrežu spaas-ldap, na kojoj su
+  samo on i kontroler. Administrator je uid=admin pod baznim DN-om
   (dc komponente klastera, npr. dc=apps,dc=example,dc=hr); lozinka je u .env kao LDAP_INIT_ROOT_USER_PW. LDAP_INIT_*
   varijable vrijede samo pri prvom pokretanju; health check se prijavljuje kao administrator s LDAP_INIT_ROOT_USER_PW,
   pa pri promjeni lozinke administratora u LDAP-u promijeni i nju u .env. Backup zaustavlja servis (app-stop) i kopira _data, pa je baza konzistentna.

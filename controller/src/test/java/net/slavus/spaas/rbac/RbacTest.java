@@ -152,6 +152,29 @@ class RbacTest {
     }
 
     @Test
+    void ldapServiceNeedsUsersManage() {
+        RbacConfig c = cfg("""
+                assignments:
+                - {user: ana, role: owner, scope: "service:outline"}
+                - {user: ivana, role: admin, scope: cluster}
+                - {user: ops, role: operator, scope: cluster}
+                ldap:
+                  service: {service: outline, container: outline, port: 389}
+                """);
+        Grants ana = Rbac.grants("ana", Set.of(), c, services());
+        assertTrue(ana.can(Perm.SVC_VIEW, OUTLINE));
+        assertTrue(ana.can(Perm.SVC_LOGS, OUTLINE));
+        for (Perm p : List.of(Perm.SVC_DEPLOY, Perm.SVC_ENV, Perm.SVC_SECRETS, Perm.SVC_RESTORE, Perm.SVC_DELETE,
+                Perm.SVC_ACCESS, Perm.SVC_UPGRADE, Perm.SVC_CONTROL, Perm.SVC_BACKUP)) {
+            assertFalse(ana.can(p, OUTLINE), p.id());
+        }
+        assertEquals(EnumSet.of(Perm.SVC_VIEW, Perm.SVC_LOGS), EnumSet.copyOf(ana.on(OUTLINE)));
+        assertFalse(Rbac.grants("ops", Set.of(), c, services()).can(Perm.SVC_DEPLOY, OUTLINE));
+        assertTrue(Rbac.grants("ops", Set.of(), c, services()).can(Perm.SVC_DEPLOY, GITEA));
+        assertTrue(Rbac.grants("ivana", Set.of(), c, services()).can(Perm.SVC_DEPLOY, OUTLINE));
+    }
+
+    @Test
     void invalidRbacYmlOnlyBreakglassWorks() {
         assertThrows(RbacInvalidException.class, () -> cfg("assignments: [ {user: \n"));
         assertThrows(RbacInvalidException.class, () -> cfg("assignments: 7\n"));

@@ -213,6 +213,16 @@ public class UserResource {
             return error(UNPROCESSABLE, "SELF", "Ne možeš obrisati sam sebe");
         }
         if (!users.exists(username)) {
+            if (ldapUsers.find(username).isPresent()) {
+                // poznati LDAP korisnik: dodjele, predmemorija i sesije; nova prijava (npr. novi DN, druga osoba) počinje
+                // bez starih dodjela
+                Optional<String> commit = rbac.removeUser(username, actor());
+                ldapUsers.delete(username);
+                sessions.deleteAll(username, Principal.LDAP);
+                audit.record(actor(), "korisnik obrisan", username, "LDAP"
+                        + commit.map(c -> ", commit " + c).orElse(""), ip(http));
+                return Response.noContent().build();
+            }
             return notFound();
         }
         // dodjele prije računa: ako commit ne uspije, ne ostaju dodjele bez računa (novi račun istog imena bi ih dobio)

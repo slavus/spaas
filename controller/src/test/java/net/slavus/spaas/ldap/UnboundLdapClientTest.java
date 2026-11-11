@@ -176,6 +176,33 @@ class UnboundLdapClientTest {
     }
 
     @Test
+    void callDeadlineBoundsWholeLogin() throws Exception {
+        client.callDeadlineMs = 700;
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))) {
+            LdapSettings s = ldap.memberOfSettings("ldap://127.0.0.1:" + silent.getLocalPort(), true);
+            long t = System.nanoTime();
+            LdapUnavailableException e = assertThrows(LdapUnavailableException.class,
+                    () -> client.authenticate(s, LdapTestServer.BIND_PASSWORD, "ana", pw("x")));
+            assertTrue((System.nanoTime() - t) / 1_000_000 < 2_000);
+            assertTrue(e.connection(), "timeout je greška veze");
+        }
+        // greška postavki nije greška veze
+        LdapUnavailableException bind = assertThrows(LdapUnavailableException.class, () -> client.authenticate(
+                ldap.memberOfSettings(ldap.ldapsUrl(), false), "kriva", "ana", pw("x")));
+        assertTrue(!bind.connection());
+    }
+
+    @Test
+    void confirmMissingUsesStoredDn() throws Exception {
+        LdapSettings s = ldap.memberOfSettings(ldap.ldapsUrl(), false);
+        java.util.Map<String, String> dns = new java.util.LinkedHashMap<>();
+        dns.put("ana", LdapTestServer.ANA_DN);
+        dns.put("nestao", "uid=nestao," + LdapTestServer.PEOPLE);
+        dns.put("grupa", LdapTestServer.OFFICE); // postoji, ali ne odgovara filtru korisnika
+        assertEquals(Set.of("nestao", "grupa"), client.confirmMissing(s, LdapTestServer.BIND_PASSWORD, dns));
+    }
+
+    @Test
     void serviceBindFailureIsUnavailable() {
         LdapSettings s = ldap.memberOfSettings(ldap.ldapsUrl(), false);
         LdapUnavailableException e = assertThrows(LdapUnavailableException.class,

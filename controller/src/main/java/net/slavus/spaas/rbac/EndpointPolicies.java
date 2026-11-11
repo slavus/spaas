@@ -138,9 +138,9 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.LdapResource#save(net.slavus.spaas.api.LdapResource$SaveRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
-        put("net.slavus.spaas.api.LdapResource#syncNow()",
+        put("net.slavus.spaas.api.LdapResource#syncNow(net.slavus.spaas.api.LdapResource$SyncRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
-        put("net.slavus.spaas.api.LdapResource#test(net.slavus.spaas.api.LdapResource$TestRequest)",
+        put("net.slavus.spaas.api.LdapResource#test(net.slavus.spaas.api.LdapResource$TestRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.LdapResource#testUser(net.slavus.spaas.api.LdapResource$TestUserRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));

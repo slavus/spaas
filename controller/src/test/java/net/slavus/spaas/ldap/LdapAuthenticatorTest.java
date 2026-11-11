@@ -77,7 +77,7 @@ class LdapAuthenticatorTest {
 
     @Test
     void outageFailsFastAndStaysUntilLdapAnswers() throws Exception {
-        client.fail = new LdapUnavailableException("nema odgovora");
+        client.fail = new LdapUnavailableException("nema odgovora", null, true);
         LdapUnavailableException e = assertThrows(LdapUnavailableException.class,
                 () -> auth.authenticate("ana", "x".toCharArray()));
         assertEquals(LdapAuthenticator.UNAVAILABLE, e.getMessage());
@@ -94,5 +94,33 @@ class LdapAuthenticatorTest {
         client.fail = null;
         assertTrue(auth.authenticate("ana", "x".toCharArray()).isEmpty());
         assertTrue(auth.outage().isEmpty());
+    }
+
+    @Test
+    void configErrorKeepsUniformAnswerWithoutCooldown() throws Exception {
+        client.fail = new LdapUnavailableException("Servisni bind nije uspio");
+        assertThrows(LdapUnavailableException.class, () -> auth.authenticate("ana", "x".toCharArray()));
+        assertTrue(auth.outage().isPresent());
+        // bez pauze: odmah novi pokušaj
+        assertThrows(LdapUnavailableException.class, () -> auth.authenticate("ana", "x".toCharArray()));
+        assertEquals(2, client.calls);
+        // sinkronizacija ili test veze potvrde da LDAP odgovara
+        auth.ldapReachable();
+        assertTrue(auth.outage().isEmpty());
+    }
+
+    @Test
+    void newDnForKnownNameRefused() throws Exception {
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "ana", "Ana", null, Set.of()));
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isPresent());
+        client.dir.put("ana", new LdapUser("uid=ana,ou=novi,dc=x", "ana", "Druga Ana", null, Set.of("cn=admins")));
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isEmpty());
+        assertEquals("uid=ana,dc=x", users.find("ana").orElseThrow().dn());
+        // isti DN drugačije napisan je ista osoba
+        client.dir.put("ana", new LdapUser("UID=Ana, DC=x", "ana", "Ana", null, Set.of()));
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isPresent());
+        // ime koje se ne podudara s upisanim
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "marko", null, null, Set.of()));
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isEmpty());
     }
 }

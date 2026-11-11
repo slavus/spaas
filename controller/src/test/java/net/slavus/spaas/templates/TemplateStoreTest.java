@@ -67,10 +67,6 @@ class TemplateStoreTest {
             TemplateRenderer.Rendered r = TemplateRenderer.render(t, id, domain, "example.com");
 
             ComposeFile compose = ComposeFile.parse(r.compose());
-            if (t.internal()) {
-                // interni servis na edgeu ulazi u mrežu edge pri spremanju (ChangeService.placeOnNode)
-                compose = compose.withEdgeNetwork(List.of(t.expose().container()));
-            }
             List<Violation> violations = ComposeValidator.validate(compose, r.appSpec(), CLUSTER, EDGE);
             assertTrue(violations.isEmpty(), id + ": " + violations);
 

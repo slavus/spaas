@@ -52,7 +52,7 @@ public class LdapAuthenticator implements ExternalAuthenticator {
         try {
             active = config.active();
         } catch (LdapUnavailableException e) {
-            markDown();
+            markDown(e);
             LOG.warnf("LDAP prijava nije moguća: %s", e.getMessage());
             throw new LdapUnavailableException(UNAVAILABLE, e);
         }
@@ -69,8 +69,8 @@ public class LdapAuthenticator implements ExternalAuthenticator {
         try {
             found = client.authenticate(active.get().settings(), active.get().bindPassword(), username, password);
         } catch (LdapUnavailableException e) {
-            markDown();
-            LOG.warnf("LDAP nije dostupan (sljedeći pokušaj za %d s): %s", COOLDOWN.toSeconds(), e.getMessage());
+            markDown(e);
+            LOG.warnf("LDAP nije dostupan: %s", e.getMessage());
             throw new LdapUnavailableException(UNAVAILABLE, e);
         } finally {
             slots.release();
@@ -80,8 +80,18 @@ public class LdapAuthenticator implements ExternalAuthenticator {
             return Optional.empty();
         }
         LdapUser u = found.get();
-        if (UserStore.isReserved(u.username())) {
-            LOG.warnf("LDAP je za '%s' vratio rezervirano ime; prijava odbijena.", username);
+        // ime se provjerava prije upisa u ldap_user (LoginService ga provjerava ponovno)
+        if (u.username() == null || !USERNAME.matcher(u.username()).matches()
+                || !u.username().equalsIgnoreCase(username) || UserStore.isReserved(u.username())) {
+            LOG.warnf("LDAP je za '%s' vratio drugo, neispravno ili rezervirano ime; prijava odbijena.", username);
+            return Optional.empty();
+        }
+        Optional<LdapUsers.Cached> known = users.find(u.username());
+        if (known.isPresent() && !net.slavus.spaas.rbac.Rbac.normalizeDn(known.get().dn())
+                .equals(net.slavus.spaas.rbac.Rbac.normalizeDn(u.dn()))) {
+            // isto ime, drugi zapis (nova osoba): ne nasljeđuje dodjele ni poslove dok administrator ne ukloni starog
+            LOG.warnf("LDAP korisnik %s ima novi DN (%s, prije %s); prijava odbijena dok se stari korisnik ne"
+                    + " ukloni u Postavke → Korisnici.", u.username(), u.dn(), known.get().dn());
             return Optional.empty();
         }
         users.recordLogin(u, clock.instant());
@@ -92,12 +102,57 @@ public class LdapAuthenticator implements ExternalAuthenticator {
     void onRbacChanged(@jakarta.enterprise.event.Observes net.slavus.spaas.rbac.RbacChanged e) {
         downUntil = Instant.EPOCH;
         down = false;
+        try {
+            revokeOnChange(config.settings().orElse(null));
+        } catch (RuntimeException ex) {
+            LOG.warnf("LDAP postavke nakon promjene rbac.yml nisu pročitane: %s", ex.getMessage());
+        }
     }
 
-    private void markDown() {
-        downUntil = clock.instant().plus(COOLDOWN);
+    /**
+     * Greška LDAP-a: odgovor ostaje jednak (outage) do prvog uspješnog odgovora, a pauza bez novih pokušaja vrijedi
+     * samo za grešku veze (ne za grešku postavki, npr. pogrešan bind DN).
+     */
+    private void markDown(LdapUnavailableException e) {
+        if (e.connection()) {
+            downUntil = clock.instant().plus(COOLDOWN);
+        }
         down = true;
     }
+
+    /** LDAP je odgovorio (sinkronizacija, test veze ili test korisnika): prijava više ne javlja nedostupnost. */
+    public void ldapReachable() {
+        downUntil = Instant.EPOCH;
+        down = false;
+    }
+
+    /**
+     * Isključen LDAP ili druga adresa (URL, interni servis, CA, StartTLS) iz bilo kojeg izvora (GUI, git push,
+     * popravak rbac.yml): postojeće LDAP sesije se opozivaju.
+     */
+    void revokeOnChange(net.slavus.spaas.rbac.LdapSettings now) {
+        net.slavus.spaas.rbac.LdapSettings prev = last;
+        last = now;
+        if (prev != null && prev.enabled() && (now == null || !now.enabled() || LdapConfig.endpointChanged(prev, now))) {
+            sessions.get().deleteSource(net.slavus.spaas.auth.Principal.LDAP);
+            LOG.info("LDAP je isključen ili mu se promijenila adresa: LDAP sesije su opozvane.");
+        }
+    }
+
+    void onStart(@jakarta.enterprise.event.Observes io.quarkus.runtime.StartupEvent e) {
+        try {
+            last = config.settings().orElse(null);
+        } catch (RuntimeException ex) {
+            last = null;
+        }
+    }
+
+    private volatile net.slavus.spaas.rbac.LdapSettings last;
+
+    @Inject
+    jakarta.enterprise.inject.Instance<net.slavus.spaas.auth.SessionStore> sessions;
+
+    private static final java.util.regex.Pattern USERNAME = java.util.regex.Pattern.compile("[a-z0-9._-]{1,64}");
 
     /**
      * LDAP je uključen, a zadnji pokušaj nije uspio (do prvog uspješnog odgovora): odbijene lokalne prijave dobivaju

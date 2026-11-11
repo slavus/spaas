@@ -157,8 +157,7 @@ public final class ChangeChecks {
                     : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
                             + " pripremu prije smještaja servisa."));
         }
-        if (node != null && (spec.domain() != null || spec.internalOnly())
-                && ComposeValidator.isRemoteWg(state.cluster(), node)
+        if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
                     + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
@@ -320,6 +319,24 @@ public final class ChangeChecks {
             violations = ComposeValidator.validate(ComposeFile.parse(compose), spec, state.cluster(), node);
         } catch (RuntimeException e) {
             violations = List.of(new Violation("COMPOSE_INVALID", null, "Compose nije ispravan: " + e.getMessage()));
+        }
+        if (!violations.isEmpty()) {
+            throw new ValidationException(violations);
+        }
+    }
+
+    /**
+     * Pravila identiteta na dijeljenim mrežama ({@link ComposeValidator#networkIdentity}) za servis koji se upravo
+     * sprema.
+     */
+    public static void validateNetworkIdentity(byte[] compose, ServiceSpec spec, ClusterState state, NodeConfig node,
+            boolean ldapTarget) {
+        List<Violation> violations;
+        try {
+            violations = ComposeValidator.networkIdentity(ComposeFile.parse(compose), spec, state.cluster(), node,
+                    ldapTarget);
+        } catch (RuntimeException e) {
+            return; // neispravan compose već je prijavio validateCompose
         }
         if (!violations.isEmpty()) {
             throw new ValidationException(violations);

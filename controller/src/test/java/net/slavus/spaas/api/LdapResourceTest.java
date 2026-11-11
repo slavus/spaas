@@ -3,6 +3,7 @@ package net.slavus.spaas.api;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,6 +57,9 @@ class LdapResourceTest {
 
     @Inject
     AuthFlags flags;
+
+    @Inject
+    net.slavus.spaas.rbac.RbacService rbac;
 
     @BeforeAll
     static void startLdap() throws Exception {
@@ -161,6 +165,20 @@ class LdapResourceTest {
         // test druge adrese bez lozinke ne šalje spremljenu
         as(admin).body(Map.of("settings", settings("ldaps://127.0.0.1:1", officeViewer()))).post("/api/ldap/test")
                 .then().statusCode(200).body("lines[0]", equalTo("greška Za test druge adrese upiši bind lozinku"));
+        // i drugi CA (povjerenje) traži ponovni upis lozinke
+        Map<String, Object> otherCa = settings(ldap.ldapsUrl(), officeViewer());
+        otherCa.put("caCertPem", null);
+        body.remove("bindPassword");
+        body.put("settings", otherCa);
+        as(admin).body(body).put("/api/ldap").then().statusCode(422)
+                .body("violations[0].code", equalTo("BIND_PASSWORD_REQUIRED"));
+        // interni servis koji ne postoji
+        Map<String, Object> internal = settings(null, officeViewer());
+        internal.put("service", Map.of("service", "nema-ga", "container", "ldap", "port", 389));
+        body.put("settings", internal);
+        body.put("bindPassword", "nova-lozinka");
+        as(admin).body(body).put("/api/ldap").then().statusCode(422)
+                .body("violations[0].code", equalTo("LDAP_SERVICE_INVALID"));
     }
 
     @Test
@@ -204,15 +222,46 @@ class LdapResourceTest {
         as(admin).get("/api/auth/me").then().body("viewAs", equalTo("ana")).body("cluster", hasItem("node.view"));
         as(admin).delete("/api/auth/view-as").then().statusCode(204);
 
-        // sinkronizacija: ana je i dalje u LDAP-u
-        as(admin).post("/api/ldap/sync").then().statusCode(200).body("error", equalTo(null));
+        // sinkronizacija je posao (202): ana je i dalje u LDAP-u
+        String job = as(admin).body(Map.of()).post("/api/ldap/sync").then().statusCode(202).extract().path("jobId");
+        awaitJob(admin, job, "ok");
         as(ana).get("/api/auth/me").then().statusCode(200);
 
-        // isključen LDAP gasi LDAP sesije
+        // isključen LDAP mimo GUI-ja (popravak rbac.yml): LDAP sesije se opozivaju
+        String raw = rbac.raw().orElseThrow().replace("enabled: true", "enabled: false");
+        rbac.saveRaw(raw, rbac.head(), "admin", "test: LDAP isključen");
+        as(ana).get("/api/auth/me").then().statusCode(401);
+    }
+
+    @Test
+    void ldapSessionsEndWhenLdapDisabledInGui() {
+        String admin = token("admin", ADMIN_PASSWORD);
+        put(admin, settings(ldap.ldapsUrl(), officeViewer()), LdapTestServer.BIND_PASSWORD);
+        String ana = token("ana", LdapTestServer.ANA_PASSWORD);
         Map<String, Object> off = settings(ldap.ldapsUrl(), officeViewer());
         off.put("enabled", false);
         put(admin, off, null);
         as(ana).get("/api/auth/me").then().statusCode(401);
+        // test veze se bilježi u audit (s adresom)
+        as(admin).body(Map.of()).post("/api/ldap/test").then().statusCode(200);
+        assertTrue(audit.query(null, "LDAP test veze", null, null, 10).entries().stream()
+                .anyMatch(e -> String.valueOf(e.object()).contains("127.0.0.1")));
+    }
+
+    private static void awaitJob(String token, String id, String status) {
+        for (int i = 0; i < 100; i++) {
+            String s = as(token).get("/api/jobs/" + id).then().statusCode(200).extract().path("status");
+            if (!"running".equals(s)) {
+                assertEquals(status, s);
+                return;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        throw new AssertionError("posao " + id + " nije završio");
     }
 
     @Test

@@ -35,6 +35,14 @@ public interface LdapClient {
             throws LdapUnavailableException;
 
     /**
+     * Potvrda nestanka pri sinkronizaciji: od korisnika (ime → zapamćeni DN) koje pretraga po imenu nije našla vraća
+     * one kojih zapisa više nema ili više ne odgovaraju {@code userFilter}. Svaka druga greška je
+     * {@link LdapUnavailableException}.
+     */
+    java.util.Set<String> confirmMissing(LdapSettings s, String bindPassword, java.util.Map<String, String> dnByUser)
+            throws LdapUnavailableException;
+
+    /**
      * Test veze kao u Postavkama → LDAP: retci {@code ok …}, {@code ! …} (upozorenje) i {@code greška …}. Ne baca
      * iznimku: neuspjeh je zadnji redak.
      */

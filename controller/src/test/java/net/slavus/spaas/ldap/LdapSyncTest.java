@@ -73,6 +73,23 @@ class LdapSyncTest {
             return names.stream().filter(dir::containsKey).map(dir::get).toList();
         }
 
+        /** DN-ovi koji u LDAP-u još postoje i odgovaraju filtru, iako ih pretraga po imenu ne nađe. */
+        final Set<String> stillThere = new java.util.HashSet<>();
+        LdapUnavailableException confirmFail;
+
+        @Override
+        public Set<String> confirmMissing(LdapSettings s, String bp, Map<String, String> dnByUser)
+                throws LdapUnavailableException {
+            if (confirmFail != null) {
+                throw confirmFail;
+            }
+            Set<String> out = new java.util.LinkedHashSet<>();
+            dnByUser.forEach((u, dn) -> {
+                if (!stillThere.contains(dn)) out.add(u);
+            });
+            return out;
+        }
+
         @Override
         public List<String> testConnection(LdapSettings s, String bp) {
             return List.of();
@@ -178,6 +195,78 @@ class LdapSyncTest {
         assertEquals(Set.of("cn=admins"), sessions.principal(ana).orElseThrow().groups());
         assertEquals(Set.of("cn=admins"), users.find("ana").orElseThrow().groups());
         assertEquals(List.of(new UserAccessChanged(Set.of("ana"))), events);
+    }
+
+    @Test
+    void partialResultAboveThresholdDisablesNobody() {
+        List<String> tokens = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            tokens.add(login(user("u" + i, "cn=office")));
+        }
+        for (int i = 0; i < 3; i++) {
+            client.dir.remove("u" + i);
+        }
+
+        LdapSync.SyncResult r = sync.syncNow("admin");
+
+        assertEquals("3 od 10 korisnika nije pronađeno u LDAP-u; ništa nije promijenjeno. Provjeri postavke ili potvrdi"
+                + " sinkronizaciju (prisilno).", r.error());
+        assertEquals(0, r.disabled());
+        assertTrue(users.activeNames().containsAll(List.of("u0", "u1", "u2")));
+        assertTrue(sessions.principal(tokens.get(0)).isPresent());
+        assertEquals("ldap-sync-failed", sync.attention().get(0).kind());
+        assertTrue(events.isEmpty());
+    }
+
+    @Test
+    void missingButDnExistsNotDisabled() {
+        String ana = login(user("ana", "cn=office"));
+        login(user("marko"));
+        client.dir.remove("ana");
+        client.stillThere.add("uid=ana,dc=x");
+
+        LdapSync.SyncResult r = sync.syncNow("admin");
+
+        assertEquals(new LdapSync.SyncResult(2, 0, 0, null), r);
+        assertFalse(users.find("ana").orElseThrow().disabled());
+        assertTrue(sessions.principal(ana).isPresent());
+
+        // greška pri potvrdi: sinkronizacija nije uspjela, nitko nije onemogućen
+        client.stillThere.clear();
+        client.confirmFail = new LdapUnavailableException("nema odgovora", null, true);
+        assertEquals("nema odgovora", sync.syncNow("admin").error());
+        assertFalse(users.find("ana").orElseThrow().disabled());
+    }
+
+    @Test
+    void forceSyncAppliesAndAudits() {
+        for (int i = 0; i < 5; i++) {
+            login(user("u" + i));
+        }
+        for (int i = 0; i < 3; i++) {
+            client.dir.remove("u" + i);
+        }
+        assertEquals(0, sync.syncNow("admin").disabled());
+
+        LdapSync.SyncResult r = sync.syncNow("admin", true);
+
+        assertEquals(new LdapSync.SyncResult(5, 3, 0, null), r);
+        assertTrue(users.find("u0").orElseThrow().disabled());
+        assertTrue(TestAudit.of(ds).query("admin", "LDAP sinkronizacija", null, null, 5).entries().get(0).detail()
+                .startsWith("prisilno"));
+    }
+
+    @Test
+    void dnChangeTreatedAsRemoval() {
+        String ana = login(user("ana", "cn=office"));
+        login(user("marko"));
+        client.dir.put("ana", new LdapUser("uid=ana,ou=novi,dc=x", "ana", "Druga Ana", null, Set.of("cn=office")));
+
+        LdapSync.SyncResult r = sync.syncNow("admin");
+
+        assertEquals(1, r.disabled());
+        assertTrue(users.find("ana").orElseThrow().disabled());
+        assertTrue(sessions.principal(ana).isEmpty());
     }
 
     @Test

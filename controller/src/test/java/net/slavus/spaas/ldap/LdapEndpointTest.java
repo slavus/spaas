@@ -45,19 +45,42 @@ class LdapEndpointTest {
 
     private static final LdapSettings.InternalLdap LDAP = new LdapSettings.InternalLdap("ldap", "ldap", 389);
 
+    static final String JOINED = """
+            services:
+              ldap:
+                image: vegardit/openldap:2.6.10
+                networks: [internal, spaas-ldap]
+            networks:
+              internal: {}
+              spaas-ldap: {external: true}
+            """;
+
+    static final String ON_EDGE = "name: ldap\nnode: edge\nexpose: {container: ldap, port: 389}\ninternal: true\n";
+
     @Test
     void endpointForInternalService() throws Exception {
-        String onN2 = "name: ldap\nnode: n2\nexpose: {container: ldap, port: 389}\nhostPort: 18000\ninternal: true\n";
-        assertEquals("ldap://10.10.0.2:18000",
-                LdapEndpoint.resolve(settings(null, LDAP), state(Map.of("services/ldap/app.yml", onN2))));
-
-        String onEdge = "name: ldap\nnode: edge\nexpose: {container: ldap, port: 389}\ninternal: true\n";
-        assertEquals("ldap://ldap-ldap-1:389",
-                LdapEndpoint.resolve(settings(null, LDAP), state(Map.of("services/ldap/app.yml", onEdge))));
+        assertEquals("ldap://ldap-ldap-1:389", LdapEndpoint.resolve(settings(null, LDAP),
+                state(Map.of("services/ldap/app.yml", ON_EDGE, "services/ldap/compose.yml", JOINED))));
 
         // bez internog servisa: url iz postavki
         assertEquals("ldaps://ldap.example.hr", LdapEndpoint.resolve(settings("ldaps://ldap.example.hr", null),
                 state(Map.of())));
+    }
+
+    @Test
+    void internalEndpointOnlyOnEdgeAndOnSpaasLdap() throws Exception {
+        // drugi node: nešifrirani LDAP ne ide kroz mrežu
+        String onN2 = "name: ldap\nnode: n2\nexpose: {container: ldap, port: 389}\nhostPort: 18000\ninternal: true\n";
+        LdapUnavailableException e = assertThrows(LdapUnavailableException.class, () -> LdapEndpoint.resolve(
+                settings(null, LDAP), state(Map.of("services/ldap/app.yml", onN2, "services/ldap/compose.yml",
+                        JOINED))));
+        assertTrue(e.getMessage().contains("edge nodeu"), e.getMessage());
+
+        // na edgeu, ali još nije na mreži spaas-ldap: provjera cilja prolazi, adresa još ne
+        String notJoined = JOINED.replace("[internal, spaas-ldap]", "[internal]");
+        ClusterState st = state(Map.of("services/ldap/app.yml", ON_EDGE, "services/ldap/compose.yml", notJoined));
+        LdapEndpoint.checkTarget(settings(null, LDAP), st);
+        assertThrows(LdapUnavailableException.class, () -> LdapEndpoint.resolve(settings(null, LDAP), st));
     }
 
     @Test
@@ -73,9 +96,5 @@ class LdapEndpointTest {
 
         assertThrows(LdapUnavailableException.class, () -> LdapEndpoint.resolve(settings(null, LDAP),
                 state(Map.of())));
-
-        String noHostPort = "name: ldap\nnode: n2\nexpose: {container: ldap, port: 389}\ninternal: true\n";
-        assertThrows(LdapUnavailableException.class,
-                () -> LdapEndpoint.resolve(settings(null, LDAP), state(Map.of("services/ldap/app.yml", noHostPort))));
     }
 }

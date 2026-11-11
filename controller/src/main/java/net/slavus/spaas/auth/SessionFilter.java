@@ -32,6 +32,17 @@ public class SessionFilter implements ContainerRequestFilter {
     @Inject
     SessionStore sessions;
 
+    @Inject
+    jakarta.enterprise.inject.Instance<net.slavus.spaas.ldap.LdapConfig> ldap;
+
+    private boolean ldapEnabled() {
+        try {
+            return ldap.get().settings().map(net.slavus.spaas.rbac.LdapSettings::enabled).orElse(false);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     @Override
     public void filter(ContainerRequestContext ctx) {
         String path = ctx.getUriInfo().getPath();
@@ -56,7 +67,9 @@ public class SessionFilter implements ContainerRequestFilter {
             return;
         }
         Cookie cookie = ctx.getCookies().get(COOKIE);
-        Optional<Principal> principal = sessions.principal(cookie == null ? null : cookie.getValue());
+        // LDAP sesija vrijedi samo dok je LDAP uključen (i kad je isključen mimo GUI-ja, npr. git pushom)
+        Optional<Principal> principal = sessions.principal(cookie == null ? null : cookie.getValue())
+                .filter(p -> !Principal.LDAP.equals(p.source()) || ldapEnabled());
         if (principal.isEmpty()) {
             ctx.abortWith(Response.status(Response.Status.UNAUTHORIZED)
                     .type(MediaType.APPLICATION_JSON)

@@ -73,12 +73,20 @@ public class UnboundLdapClient implements LdapClient {
     /** Najviše upozorenja „nema grupe“ u testu veze. */
     static final int MAX_WARNINGS = 5;
 
+    /** Rok cijele prijave ili upita jednog korisnika (svi koraci zajedno). */
+    static final long CALL_DEADLINE_MS = 15_000;
+    /** Rok cijele sinkronizacije (svi korisnici) i testa veze. */
+    static final long SYNC_DEADLINE_MS = 5 * 60_000;
+    static final long TEST_DEADLINE_MS = 30_000;
+
     int connectMs = CONNECT_MS;
     long operationMs = OPERATION_MS;
+    long callDeadlineMs = CALL_DEADLINE_MS;
+    long syncDeadlineMs = SYNC_DEADLINE_MS;
 
     /**
      * Zašto se na {@code s.url()} ne smije spojiti, ili null: shema {@code ldap://} ili {@code ldaps://}, host, a
-     * nešifrirani {@code ldap://} samo uz StartTLS ili za interni servis (promet ide kroz wg ili mrežu edge).
+     * nešifrirani {@code ldap://} samo uz StartTLS ili za interni servis (mreža spaas-ldap na edge nodeu).
      */
     public static String urlProblem(LdapSettings s) {
         String url = s.url();
@@ -108,17 +116,17 @@ public class UnboundLdapClient implements LdapClient {
         if (password == null || password.length == 0 || username == null || username.isEmpty()) {
             return Optional.empty();
         }
-        try (Session session = open(s, bindPassword)) {
-            Optional<SearchResultEntry> entry = findUser(session.conn, s, username);
-            if (entry.isEmpty()) {
+        try (Session session = open(s, bindPassword, callDeadlineMs)) {
+            Optional<SearchResultEntry> entry = findUser(session, s, username);
+            if (entry.isEmpty() || !uidMatches(s, entry.get(), username)) {
                 return Optional.empty();
             }
-            if (!bindAs(session.conn, entry.get().getDN(), password)) {
+            if (!bindAs(session, entry.get().getDN(), password)) {
                 return Optional.empty();
             }
             // grupe čita servisni račun (korisnik često ne smije čitati grupe)
-            serviceBind(session.conn, s, bindPassword);
-            return Optional.of(toUser(session.conn, s, entry.get(), username));
+            serviceBind(session, s, bindPassword);
+            return Optional.of(toUser(session, s, entry.get(), username));
         } catch (MultipleMatches e) {
             return Optional.empty();
         }
@@ -127,9 +135,10 @@ public class UnboundLdapClient implements LdapClient {
     @Override
     public Optional<LdapUser> lookup(LdapSettings s, String bindPassword, String username)
             throws LdapUnavailableException {
-        try (Session session = open(s, bindPassword)) {
-            Optional<SearchResultEntry> entry = findUser(session.conn, s, username);
-            return entry.isEmpty() ? Optional.empty() : Optional.of(toUser(session.conn, s, entry.get(), username));
+        try (Session session = open(s, bindPassword, callDeadlineMs)) {
+            Optional<SearchResultEntry> entry = findUser(session, s, username);
+            return entry.isEmpty() || !uidMatches(s, entry.get(), username) ? Optional.empty()
+                    : Optional.of(toUser(session, s, entry.get(), username));
         } catch (MultipleMatches e) {
             return Optional.empty();
         }
@@ -142,12 +151,12 @@ public class UnboundLdapClient implements LdapClient {
         if (usernames.isEmpty()) {
             return out;
         }
-        try (Session session = open(s, bindPassword)) {
+        try (Session session = open(s, bindPassword, syncDeadlineMs)) {
             for (String u : usernames) {
                 try {
-                    Optional<SearchResultEntry> entry = findUser(session.conn, s, u);
-                    if (entry.isPresent()) {
-                        out.add(toUser(session.conn, s, entry.get(), u));
+                    Optional<SearchResultEntry> entry = findUser(session, s, u);
+                    if (entry.isPresent() && uidMatches(s, entry.get(), u)) {
+                        out.add(toUser(session, s, entry.get(), u));
                     }
                 } catch (MultipleMatches e) {
                     // ni prijava ne prolazi s dva računa istog imena
@@ -162,27 +171,75 @@ public class UnboundLdapClient implements LdapClient {
         List<String> lines = new ArrayList<>();
         Session session;
         try {
-            session = connect(s);
+            session = connect(s, TEST_DEADLINE_MS);
         } catch (LdapUnavailableException e) {
             lines.add("greška " + e.getMessage());
             return lines;
         }
         try (session) {
             lines.add("ok " + describeConnection(session));
-            serviceBind(session.conn, s, bindPassword);
+            serviceBind(session, s, bindPassword);
             lines.add("ok bind kao " + s.bindDn());
-            lines.addAll(countUsers(session.conn, s));
+            lines.addAll(countUsers(session, s));
         } catch (LdapUnavailableException e) {
             lines.add("greška " + e.getMessage());
         }
         return lines;
     }
 
-    /** Veza i servisni bind. */
-    private Session open(LdapSettings s, String bindPassword) throws LdapUnavailableException {
-        Session session = connect(s);
+    @Override
+    public java.util.Set<String> confirmMissing(LdapSettings s, String bindPassword,
+            java.util.Map<String, String> dnByUser) throws LdapUnavailableException {
+        java.util.Set<String> missing = new java.util.LinkedHashSet<>();
+        if (dnByUser.isEmpty()) {
+            return missing;
+        }
+        Filter filter;
         try {
-            serviceBind(session.conn, s, bindPassword);
+            filter = Filter.create(s.userFilter());
+        } catch (LDAPException e) {
+            throw new LdapUnavailableException("Filtar korisnika nije ispravan: " + s.userFilter());
+        }
+        try (Session session = open(s, bindPassword, syncDeadlineMs)) {
+            for (var e : dnByUser.entrySet()) {
+                // BASE pretraga na zapamćeni DN: nestao (NO_SUCH_OBJECT) ili više ne odgovara filtru (npr. onemogućen
+                // račun u AD-u); svaka druga greška ruši cijelu sinkronizaciju
+                SearchRequest req = new SearchRequest(e.getValue(), SearchScope.BASE, filter,
+                        SearchRequest.NO_ATTRIBUTES);
+                req.setSizeLimit(1);
+                req.setResponseTimeoutMillis(session.ms(operationMs));
+                try {
+                    if (session.conn().search(req).getEntryCount() == 0) {
+                        missing.add(e.getKey());
+                    }
+                } catch (LDAPSearchException ex) {
+                    if (ex.getResultCode() == ResultCode.NO_SUCH_OBJECT) {
+                        missing.add(e.getKey());
+                    } else {
+                        throw new LdapUnavailableException("Provjera korisnika nije uspjela: " + reason(ex), ex,
+                                connectionProblem(ex.getResultCode()));
+                    }
+                }
+            }
+        }
+        return missing;
+    }
+
+    /** Atribut imena zapisa sadrži upisano ime (bez obzira na slova); inače zapis nije taj korisnik. */
+    private static boolean uidMatches(LdapSettings s, SearchResultEntry e, String typed) {
+        String[] uids = e.getAttributeValues(s.uidAttr());
+        if (uids == null || Arrays.stream(uids).noneMatch(typed::equalsIgnoreCase)) {
+            LOG.warnf("LDAP: zapis %s nema %s jednak upisanom imenu; odbija se.", e.getDN(), s.uidAttr());
+            return false;
+        }
+        return true;
+    }
+
+    /** Veza i servisni bind. */
+    private Session open(LdapSettings s, String bindPassword, long deadlineMs) throws LdapUnavailableException {
+        Session session = connect(s, deadlineMs);
+        try {
+            serviceBind(session, s, bindPassword);
             return session;
         } catch (LdapUnavailableException | RuntimeException e) {
             session.close();
@@ -191,7 +248,8 @@ public class UnboundLdapClient implements LdapClient {
     }
 
     /** TCP (i TLS) veza, uz StartTLS kad je zadan; bez binda. */
-    Session connect(LdapSettings s) throws LdapUnavailableException {
+    Session connect(LdapSettings s, long deadlineMs) throws LdapUnavailableException {
+        long deadline = System.nanoTime() + deadlineMs * 1_000_000;
         String problem = urlProblem(s);
         if (problem != null) {
             throw new LdapUnavailableException(problem);
@@ -204,7 +262,7 @@ public class UnboundLdapClient implements LdapClient {
         }
         boolean ldaps = "ldaps".equals(url.getScheme());
         LDAPConnectionOptions o = new LDAPConnectionOptions();
-        o.setConnectTimeoutMillis(connectMs);
+        o.setConnectTimeoutMillis((int) Math.min(connectMs, deadlineMs));
         o.setResponseTimeoutMillis(operationMs);
         o.setUseSynchronousMode(true);
         o.setFollowReferrals(false);
@@ -222,7 +280,7 @@ public class UnboundLdapClient implements LdapClient {
                 if (s.startTls()) {
                     StartTLSExtendedRequest req = new StartTLSExtendedRequest(
                             new TlsSocketFactory(sslContext(s).getSocketFactory(), connectMs));
-                    req.setResponseTimeoutMillis(connectMs);
+                    req.setResponseTimeoutMillis(Math.min(connectMs, deadlineMs));
                     ExtendedResult r = conn.processExtendedOperation(req);
                     if (r.getResultCode() != ResultCode.SUCCESS) {
                         throw new LdapUnavailableException("StartTLS nije uspio (" + where + "): "
@@ -233,32 +291,33 @@ public class UnboundLdapClient implements LdapClient {
                     }
                 }
             }
-            return new Session(conn, !ldaps && s.startTls());
+            return new Session(conn, !ldaps && s.startTls(), deadline);
         } catch (LDAPException e) {
             close(conn);
             LOG.warnf("LDAP veza s %s nije uspjela: %s", where, e.getResultCode().getName());
-            throw new LdapUnavailableException("LDAP nije dostupan (" + where + "): " + reason(e), e);
+            throw new LdapUnavailableException("LDAP nije dostupan (" + where + "): " + reason(e), e,
+                    connectionProblem(e.getResultCode()) || e.getResultCode() == ResultCode.CONNECT_ERROR);
         } catch (LdapUnavailableException e) {
             close(conn);
             throw e;
         } catch (RuntimeException e) {
             close(conn);
-            throw new LdapUnavailableException("LDAP veza s " + where + " nije uspjela", e);
+            throw new LdapUnavailableException("LDAP veza s " + where + " nije uspjela", e, true);
         }
     }
 
-    private void serviceBind(LDAPConnection conn, LdapSettings s, String bindPassword)
+    private void serviceBind(Session session, LdapSettings s, String bindPassword)
             throws LdapUnavailableException {
         if (s.bindDn() == null || s.bindDn().isBlank() || bindPassword == null || bindPassword.isEmpty()) {
             throw new LdapUnavailableException("Bind DN i lozinka servisnog računa nisu postavljeni");
         }
         SimpleBindRequest req = new SimpleBindRequest(s.bindDn(), bindPassword);
-        req.setResponseTimeoutMillis(connectMs);
+        req.setResponseTimeoutMillis(session.ms(connectMs));
         try {
-            conn.bind(req);
+            session.conn().bind(req);
         } catch (LDAPException e) {
             if (connectionProblem(e.getResultCode())) {
-                throw new LdapUnavailableException("LDAP nije dostupan: " + reason(e), e);
+                throw new LdapUnavailableException("LDAP nije dostupan: " + reason(e), e, true);
             }
             LOG.warnf("Servisni bind kao %s nije uspio: %s", s.bindDn(), e.getResultCode().getName());
             throw new LdapUnavailableException("Servisni bind nije uspio (provjeri bind DN i lozinku): "
@@ -267,7 +326,7 @@ public class UnboundLdapClient implements LdapClient {
     }
 
     /** Bind kao korisnik; false za pogrešnu lozinku (i zaključan ili onemogućen račun). */
-    private boolean bindAs(LDAPConnection conn, String dn, char[] password) throws LdapUnavailableException {
+    private boolean bindAs(Session session, String dn, char[] password) throws LdapUnavailableException {
         ByteBuffer encoded = StandardCharsets.UTF_8.encode(CharBuffer.wrap(password));
         byte[] bytes = new byte[encoded.remaining()];
         encoded.get(bytes);
@@ -276,12 +335,12 @@ public class UnboundLdapClient implements LdapClient {
         }
         try {
             SimpleBindRequest req = new SimpleBindRequest(dn, bytes);
-            req.setResponseTimeoutMillis(operationMs);
-            conn.bind(req);
+            req.setResponseTimeoutMillis(session.ms(operationMs));
+            session.conn().bind(req);
             return true;
         } catch (LDAPException e) {
             if (connectionProblem(e.getResultCode())) {
-                throw new LdapUnavailableException("LDAP nije dostupan: " + reason(e), e);
+                throw new LdapUnavailableException("LDAP nije dostupan: " + reason(e), e, true);
             }
             return false;
         } finally {
@@ -290,7 +349,7 @@ public class UnboundLdapClient implements LdapClient {
     }
 
     /** Korisnik po imenu: točno jedan rezultat, inače prazno ili {@link MultipleMatches}. */
-    private Optional<SearchResultEntry> findUser(LDAPConnection conn, LdapSettings s, String username)
+    private Optional<SearchResultEntry> findUser(Session session, LdapSettings s, String username)
             throws LdapUnavailableException, MultipleMatches {
         Filter filter;
         try {
@@ -307,17 +366,18 @@ public class UnboundLdapClient implements LdapClient {
                 attrs.toArray(String[]::new));
         req.setSizeLimit(2);
         req.setTimeLimitSeconds((int) Math.max(1, operationMs / 1000));
-        req.setResponseTimeoutMillis(operationMs);
+        req.setResponseTimeoutMillis(session.ms(operationMs));
         List<SearchResultEntry> entries;
         try {
-            entries = conn.search(req).getSearchEntries();
+            entries = session.conn().search(req).getSearchEntries();
         } catch (LDAPSearchException e) {
             if (e.getResultCode() == ResultCode.SIZE_LIMIT_EXCEEDED) {
                 entries = e.getSearchEntries();
             } else if (e.getResultCode() == ResultCode.NO_SUCH_OBJECT) {
                 return Optional.empty();
             } else {
-                throw new LdapUnavailableException("Pretraga korisnika nije uspjela: " + reason(e), e);
+                throw new LdapUnavailableException("Pretraga korisnika nije uspjela: " + reason(e), e,
+                        connectionProblem(e.getResultCode()));
             }
         }
         if (entries.size() > 1) {
@@ -327,13 +387,11 @@ public class UnboundLdapClient implements LdapClient {
         return entries.isEmpty() ? Optional.empty() : Optional.of(entries.get(0));
     }
 
-    private LdapUser toUser(LDAPConnection conn, LdapSettings s, SearchResultEntry e, String typed)
+    private LdapUser toUser(Session session, LdapSettings s, SearchResultEntry e, String typed)
             throws LdapUnavailableException {
-        String name = typed;
-        String[] uids = e.getAttributeValues(s.uidAttr());
-        if (uids != null && uids.length > 0) {
-            name = Arrays.stream(uids).filter(typed::equalsIgnoreCase).findFirst().orElse(uids[0]);
-        }
+        // pozivatelj je provjerio uidMatches: ime je vrijednost atributa jednaka upisanom
+        String name = Arrays.stream(e.getAttributeValues(s.uidAttr())).filter(typed::equalsIgnoreCase).findFirst()
+                .orElse(typed);
         Set<String> groups = new LinkedHashSet<>();
         if (blank(s.groupBase())) {
             String[] memberOf = e.getAttributeValues(s.memberAttr());
@@ -345,17 +403,18 @@ public class UnboundLdapClient implements LdapClient {
                     Filter.createEqualityFilter(s.memberAttr(), e.getDN()), SearchRequest.NO_ATTRIBUTES);
             req.setSizeLimit(MAX_RESULTS);
             req.setTimeLimitSeconds((int) Math.max(1, operationMs / 1000));
-            req.setResponseTimeoutMillis(operationMs);
+            req.setResponseTimeoutMillis(session.ms(operationMs));
             List<SearchResultEntry> found;
             try {
-                found = conn.search(req).getSearchEntries();
+                found = session.conn().search(req).getSearchEntries();
             } catch (LDAPSearchException ex) {
                 if (ex.getResultCode() == ResultCode.SIZE_LIMIT_EXCEEDED) {
                     found = ex.getSearchEntries();
                 } else if (ex.getResultCode() == ResultCode.NO_SUCH_OBJECT) {
                     found = List.of();
                 } else {
-                    throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + reason(ex), ex);
+                    throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + reason(ex), ex,
+                            connectionProblem(ex.getResultCode()));
                 }
             }
             found.forEach(g -> groups.add(g.getDN()));
@@ -365,11 +424,11 @@ public class UnboundLdapClient implements LdapClient {
     }
 
     private String describeConnection(Session session) {
-        SSLSession ssl = session.conn.getSSLSession();
+        SSLSession ssl = session.conn().getSSLSession();
         if (ssl == null) {
-            return "veza ldap bez TLS-a (interni servis, promet ide kroz wg ili mrežu edge)";
+            return "veza ldap bez TLS-a (interni servis na mreži spaas-ldap)";
         }
-        StringBuilder sb = new StringBuilder("veza ").append(session.startTls ? "ldap + StartTLS" : "ldaps")
+        StringBuilder sb = new StringBuilder("veza ").append(session.startTls() ? "ldap + StartTLS" : "ldaps")
                 .append(", ").append(ssl.getProtocol());
         try {
             Certificate[] chain = ssl.getPeerCertificates();
@@ -383,7 +442,7 @@ public class UnboundLdapClient implements LdapClient {
         return sb.toString();
     }
 
-    private List<String> countUsers(LDAPConnection conn, LdapSettings s) throws LdapUnavailableException {
+    private List<String> countUsers(Session session, LdapSettings s) throws LdapUnavailableException {
         List<String> out = new ArrayList<>();
         Filter filter;
         try {
@@ -395,22 +454,23 @@ public class UnboundLdapClient implements LdapClient {
         SearchRequest req = new SearchRequest(base(s.userBase()), SearchScope.SUB, filter,
                 memberOf ? new String[] {s.uidAttr(), s.memberAttr()} : new String[] {s.uidAttr()});
         req.setSizeLimit(MAX_RESULTS);
-        req.setResponseTimeoutMillis(operationMs);
+        req.setResponseTimeoutMillis(session.ms(operationMs));
         List<SearchResultEntry> users;
         boolean more = false;
         try {
-            SearchResult r = conn.search(req);
+            SearchResult r = session.conn().search(req);
             users = r.getSearchEntries();
         } catch (LDAPSearchException e) {
             if (e.getResultCode() != ResultCode.SIZE_LIMIT_EXCEEDED) {
-                throw new LdapUnavailableException("Pretraga korisnika nije uspjela: " + reason(e), e);
+                throw new LdapUnavailableException("Pretraga korisnika nije uspjela: " + reason(e), e,
+                        connectionProblem(e.getResultCode()));
             }
             users = e.getSearchEntries();
             more = true;
         }
         String count = (more ? "više od " : "") + users.size();
         if (!memberOf) {
-            int groups = countGroups(conn, s);
+            int groups = countGroups(session, s);
             out.add("ok pronađeno " + count + " korisnika, " + (groups > MAX_RESULTS ? "više od " + MAX_RESULTS
                     : String.valueOf(groups)) + " grupa");
             return out;
@@ -431,13 +491,13 @@ public class UnboundLdapClient implements LdapClient {
         return out;
     }
 
-    private int countGroups(LDAPConnection conn, LdapSettings s) throws LdapUnavailableException {
+    private int countGroups(Session session, LdapSettings s) throws LdapUnavailableException {
         SearchRequest req = new SearchRequest(s.groupBase(), SearchScope.SUB, Filter.createPresenceFilter(
                 s.memberAttr()), SearchRequest.NO_ATTRIBUTES);
         req.setSizeLimit(MAX_RESULTS);
-        req.setResponseTimeoutMillis(operationMs);
+        req.setResponseTimeoutMillis(session.ms(operationMs));
         try {
-            return conn.search(req).getEntryCount();
+            return session.conn().search(req).getEntryCount();
         } catch (LDAPSearchException e) {
             if (e.getResultCode() == ResultCode.SIZE_LIMIT_EXCEEDED) {
                 return MAX_RESULTS + 1;
@@ -445,7 +505,8 @@ public class UnboundLdapClient implements LdapClient {
             if (e.getResultCode() == ResultCode.NO_SUCH_OBJECT) {
                 return 0;
             }
-            throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + reason(e), e);
+            throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + reason(e), e,
+                        connectionProblem(e.getResultCode()));
         }
     }
 
@@ -517,8 +578,20 @@ public class UnboundLdapClient implements LdapClient {
         }
     }
 
-    /** Otvorena veza; {@code startTls} je true kad je TLS uspostavljen StartTLS-om. */
-    record Session(LDAPConnection conn, boolean startTls) implements AutoCloseable {
+    /**
+     * Otvorena veza; {@code startTls} je true kad je TLS uspostavljen StartTLS-om. {@code deadline} ({@link
+     * System#nanoTime}) je rok cijelog poziva: svaka operacija dobiva najviše preostalo vrijeme.
+     */
+    record Session(LDAPConnection conn, boolean startTls, long deadline) implements AutoCloseable {
+        /** Timeout operacije: {@code def} ili preostalo vrijeme do roka, ako je manje. */
+        long ms(long def) throws LdapUnavailableException {
+            long left = (deadline - System.nanoTime()) / 1_000_000;
+            if (left <= 0) {
+                throw new LdapUnavailableException("LDAP ne odgovara na vrijeme", null, true);
+            }
+            return Math.min(def, left);
+        }
+
         @Override
         public void close() {
             conn.close();
@@ -527,8 +600,8 @@ public class UnboundLdapClient implements LdapClient {
 
     /**
      * TLS utičnice: SO_TIMEOUT prije spajanja (poslužitelj koji primi vezu i šuti inače drži TLS rukovanje bez kraja)
-     * i provjera imena hosta u JSSE-u ({@code LDAPS}, RFC 6125: IP adresa mora biti u SAN-u kao IP), za ldaps i za
-     * StartTLS.
+     * i provjera imena hosta u JSSE-u ({@code HTTPS}: RFC 6125/2818, zamjenski znak samo kao krajnje lijevi dio, IP
+     * adresa mora biti u SAN-u kao IP), za ldaps i za StartTLS.
      */
     static final class TlsSocketFactory extends SSLSocketFactory {
         private final SSLSocketFactory delegate;
@@ -543,7 +616,7 @@ public class UnboundLdapClient implements LdapClient {
             s.setSoTimeout(timeoutMs);
             if (s instanceof SSLSocket ssl) {
                 SSLParameters p = ssl.getSSLParameters();
-                p.setEndpointIdentificationAlgorithm("LDAPS");
+                p.setEndpointIdentificationAlgorithm("HTTPS");
                 ssl.setSSLParameters(p);
             }
             return s;

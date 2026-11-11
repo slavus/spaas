@@ -139,7 +139,7 @@ public final class ComposeValidator {
                             "Mreža edge postoji samo na edge nodeu (" + c.edgeNode() + "); na nodeu " + node.name()
                                     + " izloženi kontejner objavljuje port na wg IP-u"));
                 }
-                if (isExposed && (spec.domain() != null || spec.internalOnly())) {
+                if (isExposed && spec.domain() != null) {
                     if (node.wgIp() == null || spec.hostPort() == null) {
                         out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Servis s domenom na nodeu "
                                 + node.name() + " treba wg IP noda i hostPort u app.yml"));
@@ -156,7 +156,7 @@ public final class ComposeValidator {
                 if (isL4 && !nets.contains("edge")) {
                     out.add(new Violation("L4_NOT_ON_EDGE", name, "Kontejner L4 rute nije na mreži edge"));
                 }
-                if (isExposed && (spec.domain() != null || spec.internalOnly()) && !nets.contains("edge")) {
+                if (isExposed && spec.domain() != null && !nets.contains("edge")) {
                     out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
                 }
             }
@@ -207,6 +207,60 @@ public final class ComposeValidator {
             if (port < 1 || port > 65535) {
                 out.add(new Violation("EXPOSE_PORT_INVALID", null, "Port mora biti između 1 i 65535: " + port));
             }
+        }
+        return out;
+    }
+
+    /** Zasebna mreža kontrolera i internog LDAP servisa ({@code ldap.service}) na edge nodeu. */
+    public static final String LDAP_NETWORK = "spaas-ldap";
+    /** Mreže na kojima ime kontejnera određuje kamo idu Caddy i kontroler: tu nitko ne smije preuzeti tuđe ime. */
+    static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge", LDAP_NETWORK);
+
+    /**
+     * Identitet na dijeljenim mrežama ({@code edge}, {@value #LDAP_NETWORK}): Docker DNS bi drugo ime usmjerio na
+     * kontejner koji ga preuzme ({@code aliases}, {@code hostname}, {@code links}), pa bi Caddy ili bind kontrolera
+     * otišli napadaču. Mreža {@value #LDAP_NETWORK} je samo za izloženi kontejner servisa koji je {@code ldap.service}
+     * ({@code ldapTarget}, interni servis na edge nodeu) i mora biti vanjska.
+     */
+    public static List<Violation> networkIdentity(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node,
+            boolean ldapTarget) {
+        List<Violation> out = new ArrayList<>();
+        String exposed = spec.expose() == null ? null : spec.expose().container();
+        boolean ldapAllowed = ldapTarget && spec.internalOnly() && node.name().equals(c.edgeNode());
+        for (String name : f.containers()) {
+            Map<String, Object> svc = f.service(name);
+            List<String> nets = f.networks(name);
+            boolean shared = nets.stream().anyMatch(SHARED_NETWORKS::contains);
+            if (svc.get("networks") instanceof Map<?, ?> m) {
+                for (String net : SHARED_NETWORKS) {
+                    if (m.get(net) instanceof Map<?, ?> cfg && cfg.containsKey("aliases")) {
+                        out.add(new Violation("NETWORK_ALIAS_FORBIDDEN", name, "aliases na mreži " + net
+                                + " nisu dopušteni: kontejner bi preuzeo ime drugog servisa"));
+                    }
+                }
+            }
+            if (shared) {
+                for (String key : List.of("hostname", "domainname", "links", "external_links")) {
+                    if (svc.containsKey(key)) {
+                        out.add(new Violation("NETWORK_IDENTITY_FORBIDDEN", name, key + " nije dopušten na kontejneru"
+                                + " na mreži edge ili " + LDAP_NETWORK));
+                    }
+                }
+            }
+            if (nets.contains(LDAP_NETWORK) && !(ldapAllowed && name.equals(exposed))) {
+                out.add(new Violation("LDAP_NETWORK_FORBIDDEN", name, "Mreža " + LDAP_NETWORK + " je samo za izloženi"
+                        + " kontejner internog LDAP servisa na edge nodeu (ldap.service u Postavke → LDAP)"));
+            }
+        }
+        if (ldapAllowed && exposed != null && f.containers().contains(exposed)
+                && !f.networks(exposed).contains(LDAP_NETWORK)) {
+            out.add(new Violation("LDAP_NETWORK_MISSING", exposed, "Interni LDAP servis mora biti na mreži "
+                    + LDAP_NETWORK));
+        }
+        if (f.root().get("networks") instanceof Map<?, ?> top && top.containsKey(LDAP_NETWORK)
+                && !(top.get(LDAP_NETWORK) instanceof Map<?, ?> n && isTrue(n.get("external")))) {
+            out.add(new Violation("LDAP_NETWORK_NOT_EXTERNAL", null, "Mreža " + LDAP_NETWORK
+                    + " mora biti vanjska (external: true)"));
         }
         return out;
     }

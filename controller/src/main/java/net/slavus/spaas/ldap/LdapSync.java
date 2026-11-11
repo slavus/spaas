@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +70,13 @@ public class LdapSync {
 
     Clock clock = Clock.systemUTC();
     private Consumer<UserAccessChanged> fixedEvents;
+    /** Uspješna sinkronizacija: LDAP odgovara (prijava više ne javlja nedostupnost). */
+    Runnable reachable = () -> { };
+
+    @Inject
+    void setAuthenticator(jakarta.enterprise.inject.Instance<LdapAuthenticator> auth) {
+        reachable = () -> auth.get().ldapReachable();
+    }
 
     public LdapSync() {}
 
@@ -104,11 +112,21 @@ public class LdapSync {
         }
     }
 
+    /** Sinkronizacija bez potvrde praga (raspored i obični „Sinkroniziraj sada“). */
+    public SyncResult syncNow(String user) {
+        return syncNow(user, false);
+    }
+
     /**
      * Sinkronizira odmah („Sinkroniziraj LDAP sada“ ili raspored). Istodobni pozivi idu jedan za drugim. Bilježi se u
      * audit kao {@value #AUDIT} sa sažetkom.
+     *
+     * <p>Korisnik kojeg pretraga po imenu ne nađe onemogućuje se tek kad ga potvrdi BASE pretraga na zapamćeni DN
+     * ({@link LdapClient#confirmMissing}); korisnik čiji se DN promijenio smatra se drugom osobom (onemogućuje se, ne
+     * nasljeđuje dodjele). Kad bi se onemogućilo više od {@link #threshold} korisnika, ne mijenja se ništa dok
+     * {@code force} (administrator, uz audit) to ne potvrdi.
      */
-    public synchronized SyncResult syncNow(String user) {
+    public synchronized SyncResult syncNow(String user, boolean force) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         List<String> active = users.activeNames();
         SyncResult result;
@@ -125,32 +143,61 @@ public class LdapSync {
                 if (found.isEmpty()) {
                     result = new SyncResult(active.size(), 0, 0, EMPTY);
                 } else {
-                    result = apply(active, found, now, touched);
+                    result = plan(a.get(), active, found, now, touched, force);
                 }
             }
         } catch (LdapUnavailableException e) {
             result = new SyncResult(active.size(), 0, 0, e.getMessage());
         }
-        record(result, now, user);
+        if (result.error() == null) {
+            reachable.run();
+        }
+        record(result, now, user, force);
         if (!touched.isEmpty()) {
             fire(new UserAccessChanged(touched));
         }
         return result;
     }
 
-    private SyncResult apply(List<String> active, List<LdapUser> found, Instant now, Set<String> touched) {
+    /** Najviše onemogućenih u jednoj sinkronizaciji bez potvrde: max(2, 10 % aktivnih). */
+    static int threshold(int active) {
+        return Math.max(2, active / 10);
+    }
+
+    private SyncResult plan(LdapConfig.Active a, List<String> active, List<LdapUser> found, Instant now,
+            Set<String> touched, boolean force) throws LdapUnavailableException {
         Map<String, LdapUser> byName = new HashMap<>();
         found.forEach(u -> byName.put(u.username(), u));
+        Map<String, String> notFound = new LinkedHashMap<>();
+        Set<String> dnChanged = new LinkedHashSet<>();
+        for (String name : active) {
+            LdapUser u = byName.get(name);
+            Optional<LdapUsers.Cached> cached = users.find(name);
+            if (u == null) {
+                cached.ifPresent(c -> notFound.put(name, c.dn()));
+            } else if (cached.isPresent() && !net.slavus.spaas.rbac.Rbac.normalizeDn(cached.get().dn())
+                    .equals(net.slavus.spaas.rbac.Rbac.normalizeDn(u.dn()))) {
+                dnChanged.add(name);
+            }
+        }
+        Set<String> gone = new LinkedHashSet<>(notFound.isEmpty() ? Set.of()
+                : client.confirmMissing(a.settings(), a.bindPassword(), notFound));
+        gone.addAll(dnChanged);
+        if (gone.size() > threshold(active.size()) && !force) {
+            return new SyncResult(active.size(), 0, 0, gone.size() + " od " + active.size() + " korisnika nije"
+                    + " pronađeno u LDAP-u; ništa nije promijenjeno. Provjeri postavke ili potvrdi sinkronizaciju"
+                    + " (prisilno).");
+        }
         int disabled = 0;
         int changed = 0;
         for (String name : active) {
             LdapUser u = byName.get(name);
-            if (u == null) {
+            if (gone.contains(name)) {
                 users.disable(name, now);
                 sessions.deleteAll(name, Principal.LDAP);
                 disabled++;
                 touched.add(name);
-            } else if (users.refresh(u, now)) {
+            } else if (u != null && users.refresh(u, now)) {
                 sessions.setGroups(name, Principal.LDAP, u.groups());
                 changed++;
                 touched.add(name);
@@ -159,7 +206,7 @@ public class LdapSync {
         return new SyncResult(active.size(), disabled, changed, null);
     }
 
-    private void record(SyncResult r, Instant now, String user) {
+    private void record(SyncResult r, Instant now, String user, boolean force) {
         flags.set(LAST_SYNC, now.toString());
         if (r.error() == null) {
             flags.clear(LAST_ERROR);
@@ -170,7 +217,7 @@ public class LdapSync {
         }
         String summary = r.error() != null ? "greška: " + r.error()
                 : "korisnika " + r.users() + ", onemogućeno " + r.disabled() + ", promijenjene grupe " + r.changed();
-        audit.record(user, AUDIT, null, summary, null);
+        audit.record(user, AUDIT, null, (force ? "prisilno, " : "") + summary, null);
     }
 
     private void fire(UserAccessChanged e) {

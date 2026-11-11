@@ -46,6 +46,10 @@ chown -R 1001 /opt/spaas/_data
 chmod 700 /opt/spaas/_data/keys
 ```
 
+Mrežu `spaas-ldap` (interni LDAP, Postavke → LDAP) ne treba stvarati ručno: kontroler je stvara (`docker network
+create --internal spaas-ldap`) i spaja se na nju preko SSH-a na edge pri primjeni LDAP servisa, pri spremanju LDAP
+postavki i pri svakom pokretanju (rekreiranje kontrolera tu vezu briše). Njegov `compose.yml` se zato ne mijenja.
+
 `/opt/spaas/.env` (prava `0600`):
 
 ```

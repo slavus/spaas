@@ -21,10 +21,15 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.auth.ProxySecret;
 import net.slavus.spaas.auth.SessionStore;
+import net.slavus.spaas.change.ChangeRequest;
+import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.ldap.LdapClient;
 import net.slavus.spaas.ldap.LdapConfig;
+import net.slavus.spaas.ldap.LdapEndpoint;
 import net.slavus.spaas.ldap.LdapSync;
 import net.slavus.spaas.ldap.LdapUnavailableException;
 import net.slavus.spaas.ldap.UnboundLdapClient;
@@ -51,6 +56,7 @@ public class LdapResource {
 
     static final String AUDIT_SETTINGS = "LDAP postavke";
     static final String AUDIT_TEST_USER = "LDAP test korisnika";
+    static final String AUDIT_TEST = "LDAP test veze";
     static final String PASSWORD_REQUIRED = "BIND_PASSWORD_REQUIRED";
     static final String URL_NOT_ALLOWED = "LDAP_URL_NOT_ALLOWED";
     static final int MAX_PASSWORD = 1024;
@@ -68,10 +74,23 @@ public class LdapResource {
     public record View(String head, SettingsDto settings, boolean hasPassword, String lastSync, String lastError) {}
 
     /** {@code bindPassword} null ili prazan: lozinka se ne mijenja. */
-    public record SaveRequest(SettingsDto settings, String bindPassword, String expectedHead) {}
+    public record SaveRequest(SettingsDto settings, String bindPassword, String expectedHead) {
+        @Override
+        public String toString() {
+            return "SaveRequest[expectedHead=" + expectedHead + "]";
+        }
+    }
 
     /** Test veze: bez tijela spremljene postavke, inače poslane (lozinka iz zahtjeva ili spremljena). */
-    public record TestRequest(SettingsDto settings, String bindPassword) {}
+    public record TestRequest(SettingsDto settings, String bindPassword) {
+        @Override
+        public String toString() {
+            return "TestRequest";
+        }
+    }
+
+    /** {@code force}: onemogući i kad bi nestalo više korisnika od praga (administrator potvrđuje, audit). */
+    public record SyncRequest(Boolean force) {}
 
     public record TestUserRequest(String username) {}
 
@@ -105,6 +124,21 @@ public class LdapResource {
     @Inject
     ProxySecret proxy;
 
+    @Inject
+    jakarta.enterprise.inject.Instance<net.slavus.spaas.repo.GitStore> git;
+
+    @Inject
+    net.slavus.spaas.change.ChangeService changes;
+
+    @Inject
+    net.slavus.spaas.jobs.JobService jobs;
+
+    @Inject
+    net.slavus.spaas.ldap.LdapNetwork network;
+
+    @Inject
+    net.slavus.spaas.ldap.LdapAuthenticator authenticator;
+
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @GET
     public View get() {
@@ -116,7 +150,7 @@ public class LdapResource {
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @PUT
     @Consumes(MediaType.APPLICATION_JSON)
-    public Map<String, String> save(SaveRequest req, @Context HttpServerRequest http) {
+    public Map<String, Object> save(SaveRequest req, @Context HttpServerRequest http) {
         if (req == null || req.settings() == null) {
             throw invalid("RBAC_INVALID", "Nedostaju LDAP postavke");
         }
@@ -126,14 +160,14 @@ public class LdapResource {
         checkPassword(password);
         checkUrlPolicy(next);
         if (next.service() != null) {
-            // interni servis mora postojati i biti internal: true (nešifrirani ldap:// samo unutar klastera)
+            // interni servis: postoji, internal: true, na edge nodeu (nešifrirani ldap:// samo na mreži spaas-ldap)
             try {
-                config.resolve(next, null);
+                LdapEndpoint.checkTarget(next, ClusterState.load(git.get()));
             } catch (LdapUnavailableException e) {
                 throw invalid("LDAP_SERVICE_INVALID", e.getMessage());
             }
         }
-        if (password == null && config.hasPassword() && endpointChanged(old, next)) {
+        if (password == null && config.hasPassword() && LdapConfig.endpointChanged(old, next)) {
             // spremljena lozinka ne ide automatski na novu adresu: tko mijenja adresu, upisuje i lozinku
             throw invalid(PASSWORD_REQUIRED, "Promijenjena je adresa LDAP-a: upiši bind lozinku ponovno");
         }
@@ -147,21 +181,65 @@ public class LdapResource {
             // npr. lozinka s novim redom ili navodnikom (EnvFile); poruka bez vrijednosti
             throw invalid("BIND_PASSWORD_INVALID", "Bind lozinka sadrži nedopušteni znak (novi red ili ')");
         }
-        if (old.enabled() && !next.enabled()) {
-            // isključen LDAP: LDAP sesije se gase odmah, a ne tek istekom
+        if (old.enabled() && (!next.enabled() || LdapConfig.endpointChanged(old, next))) {
+            // isključen LDAP ili druga adresa: LDAP sesije se gase odmah, a ne tek istekom
             sessions.deleteSource(Principal.LDAP);
         }
         audit.record(actor(), AUDIT_SETTINGS, null, (next.enabled() ? "uključen" : "isključen") + ", "
                 + (next.service() != null ? "interni servis " + next.service().service() : String.valueOf(next.url()))
                 + (password != null ? ", nova bind lozinka" : ""), ip(http));
-        return Map.of("commit", commit);
+        // interni servis ulazi u mrežu spaas-ldap (a prethodni izlazi) ponovnim spremanjem i primjenom; zatim se
+        // kontroler spaja na mrežu
+        List<String> warnings = new ArrayList<>(relocate(old.service() == null ? null : old.service().service(),
+                next.service() == null ? null : next.service().service()));
+        if (next.service() != null) {
+            network.ensure().ifPresent(err -> warnings.add("Kontroler nije spojen na mrežu spaas-ldap: " + err));
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("commit", commit);
+        out.put("warnings", warnings);
+        return out;
+    }
+
+    /**
+     * Ponovno spremanje servisa čije se članstvo u mreži spaas-ldap mijenja ({@code ChangeService} ga dodaje samo servisu
+     * iz {@code ldap.service}). Greška je upozorenje: postavke su već spremljene.
+     */
+    private List<String> relocate(String oldService, String newService) {
+        List<String> warnings = new ArrayList<>();
+        java.util.Set<String> affected = new java.util.LinkedHashSet<>();
+        if (oldService != null) affected.add(oldService);
+        if (newService != null) affected.add(newService);
+        for (String svc : affected) {
+            try {
+                ClusterState st = ClusterState.load(git.get());
+                net.slavus.spaas.repo.ServiceSpec spec = st.services().get(svc);
+                byte[] compose = st.compose(svc);
+                if (spec == null || compose == null || spec.expose() == null) {
+                    continue;
+                }
+                boolean has = ComposeFile.parse(compose).networks(spec.expose().container())
+                        .contains(ComposeValidator.LDAP_NETWORK);
+                boolean want = svc.equals(newService) && spec.internalOnly()
+                        && Objects.equals(spec.node(), st.cluster().edgeNode());
+                if (has == want) {
+                    continue;
+                }
+                changes.save(new ChangeRequest(svc, compose, spec, null, svc + ": mreža "
+                        + ComposeValidator.LDAP_NETWORK + (want ? "" : " uklonjena") + " (LDAP postavke)", true,
+                        git.get().head(), actor()));
+            } catch (RuntimeException e) {
+                warnings.add(svc + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
+            }
+        }
+        return warnings;
     }
 
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/test")
     @Consumes(MediaType.APPLICATION_JSON)
-    public Map<String, List<String>> test(TestRequest req) {
+    public Map<String, List<String>> test(TestRequest req, @Context HttpServerRequest http) {
         LdapSettings saved = rbacService.current().ldap();
         LdapSettings s = req == null || req.settings() == null ? saved : settings(req.settings());
         String problem = s.service() != null ? null : UnboundLdapClient.urlProblem(s);
@@ -172,14 +250,21 @@ public class LdapResource {
         try {
             if (req != null && !blank(req.bindPassword())) {
                 password = req.bindPassword();
-            } else if (endpointChanged(saved, s)) {
+            } else if (LdapConfig.endpointChanged(saved, s)) {
                 return Map.of("lines", List.of("greška Za test druge adrese upiši bind lozinku"));
             } else {
                 password = config.bindPassword().orElse(null);
             }
             LdapConfig.Active a = config.resolve(s, password);
-            return Map.of("lines", client.testConnection(a.settings(), a.bindPassword()));
+            List<String> lines = client.testConnection(a.settings(), a.bindPassword());
+            boolean ok = lines.stream().noneMatch(l -> l.startsWith("greška"));
+            audit.record(actor(), AUDIT_TEST, host(a.settings()), ok ? "uspjeh" : "neuspjeh", ip(http));
+            if (ok) {
+                authenticator.ldapReachable();
+            }
+            return Map.of("lines", lines);
         } catch (LdapUnavailableException e) {
+            audit.record(actor(), AUDIT_TEST, host(s), "neuspjeh", ip(http));
             return Map.of("lines", List.of("greška " + e.getMessage()));
         }
     }
@@ -201,6 +286,7 @@ public class LdapResource {
         } catch (LdapUnavailableException e) {
             return error(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(), "LDAP_UNAVAILABLE", e.getMessage());
         }
+        authenticator.ldapReachable();
         audit.record(actor(), AUDIT_TEST_USER, username, u.isPresent() ? "pronađen" : "nije pronađen", ip(http));
         if (u.isEmpty()) {
             return error(Response.Status.NOT_FOUND.getStatusCode(), "USER_NOT_FOUND",
@@ -217,16 +303,41 @@ public class LdapResource {
                 user.groups().stream().sorted().toList(), grants)).build();
     }
 
+    /**
+     * „Sinkroniziraj LDAP sada“ kao posao: 202 {@code {jobId}}; ishod je u logu posla. {@code force} potvrđuje
+     * onemogućavanje iznad praga (bilježi se u audit kao prisilno).
+     */
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/sync")
-    public LdapSync.SyncResult syncNow() {
-        return sync.syncNow(actor());
+    @Consumes(MediaType.WILDCARD)
+    public Response syncNow(SyncRequest req) {
+        boolean force = req != null && Boolean.TRUE.equals(req.force());
+        String user = actor();
+        String id = jobs.start("LDAP sinkronizacija" + (force ? " (prisilno)" : ""), user, job -> {
+            var step = job.step("Sinkronizacija");
+            LdapSync.SyncResult r = sync.syncNow(user, force);
+            String summary = "korisnika " + r.users() + ", onemogućeno " + r.disabled() + ", promijenjene grupe "
+                    + r.changed();
+            if (r.error() != null) {
+                step.fail(r.error());
+                throw new IllegalStateException(r.error());
+            }
+            step.ok(summary);
+        });
+        return Response.accepted(Map.of("jobId", id)).build();
     }
 
-    /** Ista adresa (URL ili interni servis): spremljena lozinka smije ići samo na nju. */
-    static boolean endpointChanged(LdapSettings old, LdapSettings next) {
-        return !Objects.equals(trim(old.url()), trim(next.url())) || !Objects.equals(old.service(), next.service());
+    private static String host(LdapSettings s) {
+        if (s.service() != null) {
+            return "interni servis " + s.service().service();
+        }
+        try {
+            com.unboundid.ldap.sdk.LDAPURL u = new com.unboundid.ldap.sdk.LDAPURL(s.url());
+            return u.getHost() + ":" + u.getPort();
+        } catch (com.unboundid.ldap.sdk.LDAPException | RuntimeException e) {
+            return "neispravan URL";
+        }
     }
 
     private static void checkUrlPolicy(LdapSettings s) {

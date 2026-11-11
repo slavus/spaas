@@ -76,6 +76,14 @@ public final class ServiceDeployer {
         }
     }
 
+    /** Mreža internog LDAP-a na edge nodeu: bez izlaza prema van, samo kontroler i izloženi kontejner LDAP servisa. */
+    public static final String LDAP_NETWORK_CREATE = "docker network inspect spaas-ldap >/dev/null 2>&1"
+            + " || docker network create --internal spaas-ldap";
+    /** Kontroler ({@code spaas-controller-1}) na mreži spaas-ldap, ako već nije; bez kontrolera na hostu ništa. */
+    public static final String CONTROLLER_ATTACH = "if docker inspect spaas-controller-1 >/dev/null 2>&1; then"
+            + " docker inspect -f '{{json .NetworkSettings.Networks}}' spaas-controller-1 | grep -q '\"spaas-ldap\"'"
+            + " || docker network connect spaas-ldap spaas-controller-1; fi";
+
     public DeployResult deploy(
             NodeExecutor ex, String basePath, ServiceSpec spec, byte[] compose, byte[] appYml, EnvFile env) {
         String svc = spec.name();
@@ -95,6 +103,20 @@ public final class ServiceDeployer {
             r = run(ex, "docker network inspect edge >/dev/null 2>&1 || docker network create edge", log);
             if (!r.ok()) {
                 return fail(log, r);
+            }
+        }
+
+        // 3b. interni LDAP (ldap.service): zasebna mreža bez izlaza (--internal) i kontroler na njoj; kontroler se spaja
+        // ovdje i pri pokretanju (LdapNetwork), jer ga rekreiranje njegovog composea odspaja
+        if (cf.definitions("networks").containsKey(net.slavus.spaas.compose.ComposeValidator.LDAP_NETWORK)) {
+            r = run(ex, LDAP_NETWORK_CREATE, log);
+            if (!r.ok()) {
+                return fail(log, r);
+            }
+            ExecResult attach = run(ex, CONTROLLER_ATTACH, log);
+            if (!attach.ok()) {
+                log.append("Kontroler nije spojen na mrežu ").append(
+                        net.slavus.spaas.compose.ComposeValidator.LDAP_NETWORK).append("; LDAP prijava neće raditi\n");
             }
         }
 
@@ -173,6 +195,9 @@ public final class ServiceDeployer {
         out.add("compose.yml, app.yml i .env (0600) u " + quote(dir));
         if (spec.domain() != null && cf.definitions("networks").containsKey("edge")) {
             out.add("docker network create edge (ako ne postoji)");
+        }
+        if (cf.definitions("networks").containsKey(net.slavus.spaas.compose.ComposeValidator.LDAP_NETWORK)) {
+            out.add("docker network create --internal spaas-ldap (ako ne postoji) i kontroler na njoj");
         }
         out.add("docker compose pull");
         List<String> dbs = databases(cf);

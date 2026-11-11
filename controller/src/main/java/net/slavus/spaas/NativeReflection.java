@@ -72,6 +72,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.LdapResource.TestRequest.class,
     net.slavus.spaas.api.LdapResource.TestUserRequest.class,
     net.slavus.spaas.api.LdapResource.TestUserResult.class,
+    net.slavus.spaas.api.LdapResource.SyncRequest.class,
     net.slavus.spaas.rbac.LdapSettings.InternalLdap.class,
     net.slavus.spaas.ldap.LdapSync.SyncResult.class,
     // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes

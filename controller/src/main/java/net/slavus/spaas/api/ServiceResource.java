@@ -651,6 +651,7 @@ public class ServiceResource {
     public Map<String, String> move(@PathParam("name") String name, MoveRequest req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
+        access.requireLdapServiceGuard(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         MoveRequest r = req == null ? new MoveRequest(null, null) : req;
         return Map.of("jobId", move.start(name, r.node(), r.confirmName(), author));
@@ -668,6 +669,7 @@ public class ServiceResource {
     public jakarta.ws.rs.core.Response resolveMove(@PathParam("name") String name, DeleteRequest req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
+        access.requireLdapServiceGuard(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         move.resolveManually(name, req == null ? null : req.confirmName(), author);
         audit.record(author, "premještanje riješeno ručno", name);

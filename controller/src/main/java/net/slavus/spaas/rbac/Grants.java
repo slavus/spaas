@@ -19,14 +19,35 @@ public final class Grants {
 
     private final List<Resolved> resolved;
     private final List<ServiceRef> services;
+    /** Interni LDAP servis ({@code ldap.service}): na njemu sve osim pregleda i logova traži {@code users.manage}. */
+    private final String ldapService;
 
     Grants(List<Resolved> resolved, Collection<ServiceRef> services) {
+        this(resolved, services, null);
+    }
+
+    Grants(List<Resolved> resolved, Collection<ServiceRef> services, String ldapService) {
         this.resolved = List.copyOf(resolved);
         this.services = List.copyOf(services);
+        this.ldapService = ldapService;
+    }
+
+    /**
+     * LDAP servis klastera daje prijavu i grupe svim LDAP korisnicima: tko ga mijenja (compose, .env, vraćanje,
+     * brisanje …) mijenja i tko je admin, pa sve osim pregleda i logova traži {@code users.manage} na klasteru.
+     */
+    private boolean ldapGuarded(Perm p, ServiceRef s) {
+        return ldapService != null && s != null && ldapService.equals(s.name()) && p != Perm.SVC_VIEW
+                && p != Perm.SVC_LOGS && !canCluster(Perm.USERS_MANAGE);
+    }
+
+    /** Je li {@code service} interni LDAP servis klastera ({@code ldap.service}). */
+    public boolean isLdapService(String service) {
+        return ldapService != null && ldapService.equals(service);
     }
 
     public boolean can(Perm p, ServiceRef s) {
-        return resolved.stream().anyMatch(r -> applies(r, p) && r.grant().scope().covers(s));
+        return !ldapGuarded(p, s) && resolved.stream().anyMatch(r -> applies(r, p) && r.grant().scope().covers(s));
     }
 
     /**
@@ -34,8 +55,8 @@ public final class Grants {
      * promjenu oznaka, gdje dodjela na ime budućeg servisa ne smije biti dovoljna.
      */
     public boolean canByClusterOrLabel(Perm p, ServiceRef s) {
-        return resolved.stream().anyMatch(r -> applies(r, p) && !(r.grant().scope() instanceof Scope.Service)
-                && r.grant().scope().covers(s));
+        return !ldapGuarded(p, s) && resolved.stream().anyMatch(r -> applies(r, p)
+                && !(r.grant().scope() instanceof Scope.Service) && r.grant().scope().covers(s));
     }
 
     public boolean canCluster(Perm p) {
@@ -62,7 +83,7 @@ public final class Grants {
         EnumSet<Perm> out = EnumSet.noneOf(Perm.class);
         for (Resolved r : resolved) {
             if (r.grant().scope().covers(s)) {
-                r.role().perms().stream().filter(p -> applies(r, p)).forEach(out::add);
+                r.role().perms().stream().filter(p -> applies(r, p) && !ldapGuarded(p, s)).forEach(out::add);
             }
         }
         return Collections.unmodifiableSet(out);

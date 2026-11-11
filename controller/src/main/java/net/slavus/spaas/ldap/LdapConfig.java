@@ -63,12 +63,29 @@ public class LdapConfig {
      * @throws LdapUnavailableException interni servis nema adresu ili se bind lozinka ne može dešifrirati
      */
     public Optional<Active> active() throws LdapUnavailableException {
-        Optional<LdapSettings> s = settings();
-        if (s.isEmpty() || !s.get().enabled()) {
-            return Optional.empty();
+        String head;
+        try {
+            head = git.get().head();
+        } catch (RuntimeException e) {
+            head = null;
         }
-        return Optional.of(resolve(s.get(), bindPassword().orElse(null)));
+        Cached c = activeCache;
+        if (head != null && c != null && head.equals(c.head())) {
+            return c.active();
+        }
+        Optional<LdapSettings> s = settings();
+        Optional<Active> out = s.isEmpty() || !s.get().enabled() ? Optional.empty()
+                : Optional.of(resolve(s.get(), bindPassword().orElse(null)));
+        if (head != null) {
+            // samo uspješno razriješeno (greške se ne pamte); sve ovisi o HEAD-u (rbac.yml, ldap.age, servisi)
+            activeCache = new Cached(head, out);
+        }
+        return out;
     }
+
+    private record Cached(String head, Optional<Active> active) {}
+
+    private volatile Cached activeCache;
 
     /** Postavke {@code s} s adresom za spajanje (interni servis iz trenutnog stanja klastera). */
     public Active resolve(LdapSettings s, String bindPassword) throws LdapUnavailableException {
@@ -85,6 +102,21 @@ public class LdapConfig {
             url = LdapEndpoint.resolve(s, state);
         }
         return new Active(LdapEndpoint.withUrl(s, url), bindPassword);
+    }
+
+    /**
+     * Druga adresa ili povjerenje (URL, interni servis, CA, StartTLS): spremljena bind lozinka ne ide na nju bez
+     * ponovnog upisa, a postojeće LDAP sesije se opozivaju.
+     */
+    public static boolean endpointChanged(LdapSettings old, LdapSettings next) {
+        return !java.util.Objects.equals(trim(old.url()), trim(next.url()))
+                || !java.util.Objects.equals(old.service(), next.service())
+                || !java.util.Objects.equals(trim(old.caCertPem()), trim(next.caCertPem()))
+                || old.startTls() != next.startTls();
+    }
+
+    private static String trim(String v) {
+        return v == null || v.isBlank() ? null : v.strip();
     }
 
     /** Ima li {@code secrets/ldap.age} bind lozinku (bez dešifriranja, za GET postavki). */
