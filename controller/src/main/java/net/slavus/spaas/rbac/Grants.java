@@ -1,0 +1,71 @@
+package net.slavus.spaas.rbac;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Efektivna prava jednog korisnika: dodjele (uloga, opseg, izvor) s razriješenim ulogama. Pravo iz
+ * {@link Perm#clusterOnly()} vrijedi samo kroz opseg {@link Scope.Cluster}.
+ */
+public final class Grants {
+
+    /** Izvor prava: uloga, opseg i porijeklo ({@code izravno}, {@code LDAP <grupa>}, {@code app.yml}). */
+    public record Grant(String role, Scope scope, String origin) {}
+
+    record Resolved(Grant grant, Role role) {}
+
+    private final List<Resolved> resolved;
+    private final List<ServiceRef> services;
+
+    Grants(List<Resolved> resolved, Collection<ServiceRef> services) {
+        this.resolved = List.copyOf(resolved);
+        this.services = List.copyOf(services);
+    }
+
+    public boolean can(Perm p, ServiceRef s) {
+        return resolved.stream().anyMatch(r -> applies(r, p) && r.grant().scope().covers(s));
+    }
+
+    public boolean canCluster(Perm p) {
+        return resolved.stream().anyMatch(r -> r.grant().scope() instanceof Scope.Cluster && r.role().perms()
+                .contains(p));
+    }
+
+    /** Ima li pravo na cijelom klasteru ili na barem jednom poznatom servisu. */
+    public boolean canAnyService(Perm p) {
+        return canCluster(p) || (!p.clusterOnly() && services.stream().anyMatch(s -> can(p, s)));
+    }
+
+    public Set<Perm> on(ServiceRef s) {
+        EnumSet<Perm> out = EnumSet.noneOf(Perm.class);
+        for (Resolved r : resolved) {
+            if (r.grant().scope().covers(s)) {
+                r.role().perms().stream().filter(p -> applies(r, p)).forEach(out::add);
+            }
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    public Set<Perm> cluster() {
+        EnumSet<Perm> out = EnumSet.noneOf(Perm.class);
+        resolved.stream().filter(r -> r.grant().scope() instanceof Scope.Cluster)
+                .forEach(r -> out.addAll(r.role().perms()));
+        return Collections.unmodifiableSet(out);
+    }
+
+    public List<Grant> sources() {
+        return resolved.stream().map(Resolved::grant).toList();
+    }
+
+    /** Ima li korisnik ijednu ulogu (bez nje se ne može prijaviti). */
+    public boolean any() {
+        return !resolved.isEmpty();
+    }
+
+    private static boolean applies(Resolved r, Perm p) {
+        return r.role().perms().contains(p) && (!p.clusterOnly() || r.grant().scope() instanceof Scope.Cluster);
+    }
+}
