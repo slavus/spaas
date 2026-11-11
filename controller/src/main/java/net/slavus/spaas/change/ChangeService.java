@@ -539,13 +539,6 @@ public class ChangeService {
         if (edge == null) {
             return "Edge node ne postoji u nodes/: " + c.edgeNode();
         }
-        Set<String> moveGuards = busy.heldByOthers(MoveRuns.GUARD_REASON);
-        if (!moveGuards.isEmpty()) {
-            // stanje commita premještanja nije poznato: Caddyfile iz gita mogao bi rutu tog servisa odvesti na cilj
-            applyState.setCaddyPending(true);
-            return "Caddyfile čeka razrješenje premještanja " + String.join(", ", moveGuards)
-                    + " (primjenjuje se automatski nakon toga)";
-        }
         DeployResult reloaded;
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
             reloaded = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), caddyfile, state.caddyConfFiles(),

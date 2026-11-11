@@ -142,7 +142,21 @@ final class MoveReconciler {
 
     /** Pri pokretanju (prije watchera): servisi s nerazriješenim commitom premještanja ponovno dobivaju čuvara. */
     void guardUnknown() {
+        ClusterState state = null;
+        try {
+            state = RepoLock.run(() -> ClusterState.load(m.git));
+        } catch (RuntimeException e) {
+            ServiceMove.LOG.warnf("Git nije pročitan za prikvačene rute premještanja: %s", e.getMessage());
+        }
         for (MoveRuns.Run row : m.runs.unknown()) {
+            ServiceSpec original = state == null ? null : originalSpec(state, row);
+            if (state != null) {
+                ServiceMove.pin(state, row.service(), state.services().get(row.service()) == null ? null
+                        : state.services().get(row.service()).domain(), original);
+            } else {
+                net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin(row.service(), null, null,
+                        null));
+            }
             if (!m.busy.claim(row.service(), MoveRuns.GUARD_REASON)
                     && !m.busy.reason(row.service()).orElse("").startsWith(MoveRuns.GUARD_REASON)) {
                 ServiceMove.LOG.warnf("Servis %s je zauzet (%s); čuvar premještanja se postavlja kad se oslobodi",
@@ -156,6 +170,27 @@ final class MoveReconciler {
      * razrješenja ({@link MoveJob#resolve}: povratak ako je commit premještanja na remoteu, inače čišćenje cilja).
      * Vraća id-eve pokrenutih poslova.
      */
+    /**
+     * Spec prije premještanja: trenutni kad git servis drži na izvoru, inače iz roditelja commita premještanja (ako je
+     * on zadnji commit servisa); null kad se ne može odrediti.
+     */
+    private ServiceSpec originalSpec(ClusterState state, MoveRuns.Run row) {
+        String svc = row.service();
+        ServiceSpec spec = state.services().get(svc);
+        if (spec == null) return null;
+        if (row.source().equals(spec.node())) return spec;
+        try {
+            String msg = svc + ": premješten s " + row.source() + " na " + row.target();
+            var head = RepoLock.run(() -> m.git.log(1, RepoPaths.serviceDir(svc)));
+            if (head.isEmpty() || !head.getFirst().message().startsWith(msg)) return null;
+            byte[] app = RepoLock.run(() -> m.git.readAt(head.getFirst().id() + "^", RepoPaths.appYml(svc))
+                    .orElse(null));
+            return app == null ? null : net.slavus.spaas.repo.RepoYaml.read(app, ServiceSpec.class);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     List<String> resolvePending() {
         List<String> started = new java.util.ArrayList<>();
         for (MoveRuns.Run row : m.runs.unknown()) {
@@ -192,6 +227,9 @@ final class MoveReconciler {
         if (spec == null || src == null || tgt == null) {
             m.runs.note(row.job(), "servis ili node više nije u repou; razriješi ručno");
             return null;
+        }
+        if (!net.slavus.spaas.caddy.MovePins.pinned(svc)) {
+            ServiceMove.pin(state, svc, spec.domain(), originalSpec(state, row));
         }
         MoveJob.Landed landed = row.target().equals(spec.node()) ? MoveJob.Landed.YES : MoveJob.Landed.NO;
         ServiceSpec original = spec;
@@ -238,7 +276,10 @@ final class MoveReconciler {
                                 ServiceMove.LOG.warnf("Zapis razrješenja premještanja %s nije uspio: %s", svc,
                                         e.getMessage());
                             }
-                            if (!run.guard) m.busy.release(svc);
+                            if (!run.guard) {
+                                net.slavus.spaas.caddy.MovePins.unpin(svc);
+                                m.busy.release(svc);
+                            }
                             order.forEach(m.nodeOps::release);
                         }
                     });

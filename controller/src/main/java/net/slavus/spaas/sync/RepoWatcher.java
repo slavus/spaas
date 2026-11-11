@@ -396,12 +396,7 @@ public class RepoWatcher {
                 applied.add(svc);
             }
         }
-        java.util.Set<String> moveGuards = busy.heldByOthers(net.slavus.spaas.change.MoveRuns.GUARD_REASON);
-        if (caddyChanged && !moveGuards.isEmpty()) {
-            // stanje commita premještanja nije poznato: Caddyfile iz gita mogao bi rutu odvesti na cilj dok radi izvor
-            LOG.infof("Primjena Caddyfilea odgođena dok se ne razriješi premještanje: %s", moveGuards);
-            errors.add("Caddy: čeka razrješenje premještanja " + String.join(", ", moveGuards));
-        } else if (caddyChanged) {
+        if (caddyChanged) {
             String err = applyCaddy(state, toApply, errors, ownership);
             applyState.setCaddyPending(err != null);
             if (err != null) {

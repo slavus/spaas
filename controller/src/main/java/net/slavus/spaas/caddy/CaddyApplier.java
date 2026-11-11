@@ -88,6 +88,11 @@ public final class CaddyApplier {
      */
     public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated) {
+        // premještanje s nepoznatim stanjem commita: ruta servisa ostaje na izvoru, za svakog pisca Caddyfilea
+        String pinned = MovePins.check(caddyfile);
+        if (pinned != null) {
+            return new DeployResult(false, "", pinned);
+        }
         String root = basePath + "/" + dir;
         ReentrantLock lock = EdgeCaddyState.lock(root);
         boolean got;

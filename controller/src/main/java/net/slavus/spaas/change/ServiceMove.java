@@ -291,6 +291,7 @@ public class ServiceMove {
                             if (run.guard) {
                                 if (!busy.replace(svc, MoveRuns.GUARD_REASON)) busy.claim(svc, MoveRuns.GUARD_REASON);
                             } else {
+                                net.slavus.spaas.caddy.MovePins.unpin(svc);
                                 busy.release(svc);
                             }
                             order.forEach(nodeOps::release);
@@ -438,6 +439,24 @@ public class ServiceMove {
     }
 
     // ---- pomoćno ----
+
+    /**
+     * Prikvači rutu servisa na smještaj prije premještanja ({@code original}, null kad nije poznat: tada se Caddyfile s
+     * rutom tog servisa ne primjenjuje) dok je stanje commita nepoznato ({@link net.slavus.spaas.caddy.MovePins}).
+     */
+    static void pin(ClusterState state, String svc, String domain, ServiceSpec original) {
+        String upstream = null;
+        if (original != null && original.expose() != null && state.nodes().get(original.node()) != null) {
+            try {
+                upstream = net.slavus.spaas.caddy.Upstreams.of(original, state.cluster(),
+                        state.nodes().get(original.node()));
+            } catch (RuntimeException e) {
+                upstream = null;
+            }
+        }
+        net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin(svc,
+                original != null ? original.domain() : domain, upstream == null ? null : original, upstream));
+    }
 
     /** Spec na novom nodeu; {@code hostPort} (i L4 host portove) dodjeljuje ChangeService za cilj. */
     static ServiceSpec movedSpec(ServiceSpec s, String node) {

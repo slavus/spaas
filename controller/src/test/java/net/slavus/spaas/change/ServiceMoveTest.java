@@ -170,8 +170,14 @@ class ServiceMoveTest {
     volatile CountDownLatch inScript;
     int clones;
 
+    @org.junit.jupiter.api.AfterEach
+    void unpinAll() {
+        net.slavus.spaas.caddy.MovePins.clear();
+    }
+
     @BeforeEach
     void setUp() throws Exception {
+        net.slavus.spaas.caddy.MovePins.clear();
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         remoteUrl = bare.toUri().toString();
@@ -843,8 +849,16 @@ class ServiceMoveTest {
         watcher.sync();
         List<String> after = new ArrayList<>(timeline.subList(before, timeline.size()));
         assertTrue(after.stream().noneMatch(c -> c.startsWith("alfa: ") && c.contains(" up -d")), after.toString());
-        assertTrue(after.stream().noneMatch(c -> c.startsWith("edge: write /services/caddy/")), after.toString());
         assertTrue(applyState.pendingServices().contains("app"));
+        // Caddy se smije primijeniti, ali ruta servisa ostaje na izvoru (prikvačena)
+        assertNoCaddyRouteToTarget(before);
+        // doslovni Caddyfile iz gita (commit premještanja, ruta na cilj) se odbija na samom ulazu primjene
+        byte[] gitCaddyfile = store.read("caddy/Caddyfile").orElseThrow();
+        net.slavus.spaas.deploy.DeployResult verbatim = new CaddyApplier(nodeOps).apply(executors().forNode("edge"),
+                "edge", "/services", "caddy", gitCaddyfile, Map.of(), true);
+        assertFalse(verbatim.ok(), "Caddyfile s rutom na cilj odbijen");
+        assertTrue(verbatim.error().contains("čeka razrješenje premještanja"), verbatim.error());
+        assertNoCaddyRouteToTarget(before);
 
         // razrješenje: commit povratka na izvor, cilj ugašen
         Job r = jobs.get(m.resolvePending().getFirst()).orElseThrow();
@@ -855,6 +869,63 @@ class ServiceMoveTest {
         assertTrue(lastAt(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down")) > before, timeline.toString());
         assertTrue(busy.reason("app").isEmpty());
         assertTrue(runs.issues("app").isEmpty(), runs.issues("app").toString());
+    }
+
+    /**
+     * Nepovezana promjena (novi servis) dok je premješteni servis čuvan: Caddy drugih servisa se primjenjuje, a ruta
+     * čuvanog servisa ostaje na izvoru, i u primjeni i u commitanom Caddyfileu.
+     */
+    @Test
+    void unrelatedSaveDuringGuardKeepsGuardedRouteOnSource() throws Exception {
+        pushLandedLost = true;
+        gitFailsAfterLanding = true;
+        ServiceMove m = service();
+        Job job = jobs.get(m.start("app", "alfa", "app", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+        assertEquals(MoveRuns.GUARD_REASON, busy.reason("app").orElse(""), job.snapshot().log());
+        gitFails = false;
+        store.fetchAndFastForward();
+        assertEquals("alfa", remoteSpec().node(), "commit premještanja je na remoteu");
+        int before = timeline.size();
+
+        ChangeService changes = new ChangeService(store, executors(), new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        }, crypto, age::identity, new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
+                new CaddyApplier(nodeOps), applyState, installer, busy, nodeOps);
+        String other = COMPOSE.replace("10.10.0.2:18000:80", "10.10.0.2:18010:80");
+        ChangeResult r = changes.save(new ChangeRequest("drugi", bytes(other), new ServiceSpec("drugi", "beta", null,
+                "drugi.test.local", new ServiceSpec.Expose("web", 80), null, null, null), List.of(), "drugi: novi",
+                true, store.head(), "ana", true));
+
+        assertTrue(r.applied(), String.valueOf(r.applyError()));
+        String caddy = lastCaddyfileWrite(before);
+        assertNotNull(caddy, "Caddy drugog servisa je primijenjen");
+        assertNoCaddyRouteToTarget(before);
+        assertTrue(caddy.contains("handle @drugi"), caddy);
+        assertEquals("10.10.0.2:18000", net.slavus.spaas.caddy.MovePinsTestAccess.upstream(caddy, "app"));
+        String committed = new String(remote().read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertEquals("10.10.0.2:18000", net.slavus.spaas.caddy.MovePinsTestAccess.upstream(committed, "app"));
+    }
+
+    /** Zadnji Caddyfile zapisan na edge, ili null. */
+    private String lastCaddyfileWrite(int unused) {
+        String found = null;
+        for (RecordingExecutor.Event e : edge.writes()) {
+            if (e.path().startsWith("/services/caddy/") && e.path().contains("Caddyfile")) found = new String(e.content(), StandardCharsets.UTF_8);
+        }
+        return found;
+    }
+
+    /** Nijedan Caddyfile zapisan na edge ne šalje promet servisa app na cilj (alfa, 10.10.0.1). */
+    private void assertNoCaddyRouteToTarget(int unused) {
+        for (RecordingExecutor.Event e : edge.writes()) {
+            if (e.path().startsWith("/services/caddy/") && e.path().contains("Caddyfile")) {
+                String up = net.slavus.spaas.caddy.MovePinsTestAccess.upstream(new String(e.content(),
+                        StandardCharsets.UTF_8), "app");
+                assertTrue(up == null || !up.startsWith("10.10.0.1:"), "ruta na cilj: " + up);
+            }
+        }
     }
 
     /** Push javi grešku, a remote ima commit (izgubljen odgovor): povratak (Landed.YES), ne čišćenje cilja. */

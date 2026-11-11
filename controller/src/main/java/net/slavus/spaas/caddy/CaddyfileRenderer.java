@@ -51,6 +51,8 @@ public final class CaddyfileRenderer {
             List<ExternalRoute> routes,
             Map<String, NodeConfig> nodes,
             byte[] existing) {
+        // servis s nepoznatim stanjem commita premještanja iscrtava se sa smještajem prije premještanja
+        services = MovePins.apply(services);
         StringBuilder sb = new StringBuilder();
         sb.append("# spaas: generirano iz gita. Ne uređuj iznad linije \"").append(MARKER).append("\".\n");
         sb.append("{\n\temail ").append(c.acmeEmail()).append("\n");

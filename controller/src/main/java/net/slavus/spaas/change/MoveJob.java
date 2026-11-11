@@ -475,9 +475,10 @@ final class MoveJob {
                 if (current == null || !t.target().equals(current.node())) {
                     throw new IllegalStateException("servis " + svc + " u gitu više nije na " + t.target());
                 }
-                res = m.changes.save(new ChangeRequest(svc, t.compose(), t.spec(), null, svc
+                ChangeRequest req = new ChangeRequest(svc, t.compose(), t.spec(), null, svc
                         + ": premještanje na " + t.target() + " vraćeno", true, head, user, false, false, null,
-                        Map.of()));
+                        Map.of());
+                res = net.slavus.spaas.caddy.MovePins.asOwner(svc, () -> m.changes.save(req));
             } catch (ConflictException e) {
                 if (attempt < COMMIT_ATTEMPTS) {
                     job.log("Remote se promijenio prije commita povratka; ponovni pokušaj " + (attempt + 1));
@@ -491,6 +492,8 @@ final class MoveJob {
             }
         }
         revertCommitted = true;
+        // git opet drži servis na izvoru (sa stvarnim novim smještajem): prikvačena ruta više ne treba
+        net.slavus.spaas.caddy.MovePins.unpin(svc);
         job.log("commit povratka " + res.commit());
         // greška instalacije backupa na izvoru (primjena povratka) prije nego što je uklanjanje s cilja obriše
         String installError = m.installer.errors().get(svc);
@@ -556,6 +559,8 @@ final class MoveJob {
     private void unknownCommit(String why) {
         guard = true;
         if (!m.busy.replace(svc, MoveRuns.GUARD_REASON)) m.busy.claim(svc, MoveRuns.GUARD_REASON);
+        // ruta ostaje na izvoru za svakog pisca Caddyfilea, i kad commit premještanja stigne na remote
+        ServiceMove.pin(t.state(), svc, t.spec().domain(), t.spec());
         detail = unknownDetail(why);
         outcome = MoveRuns.COMMIT_UNKNOWN;
         try {
