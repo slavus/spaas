@@ -50,6 +50,10 @@ import net.slavus.spaas.secrets.EnvEntry;
     Profile.FileSpec.class,
     ProfileStore.Violation.class,
     EnvEntry.class,
+    // audit log: stranica pregleda (generički tip u odgovoru /api/audit) i rezultat provjere lanca
+    net.slavus.spaas.auth.AuditEntry.class,
+    net.slavus.spaas.auth.Audit.Page.class,
+    net.slavus.spaas.api.AuditResource.Verify.class,
     // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
     net.slavus.spaas.routes.ExternalRoute.class,
     net.slavus.spaas.routes.ExternalRoute.Via.class,
