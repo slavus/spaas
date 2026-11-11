@@ -190,6 +190,10 @@ export interface ServiceSummary {
 	upgrade?: UpgradeHint | null;
 	/** razlog zauzeća dugotrajnim poslom (npr. „nadogradnja u tijeku“); null kad je slobodan */
 	busy?: string | null;
+	/** oznake iz app.yml; tim je `labels.tim` */
+	labels?: Record<string, string> | null;
+	/** interni servis (bez domene i javnog porta) */
+	internal?: boolean;
 }
 
 export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
@@ -1022,6 +1026,25 @@ export interface EnvEntry {
 	comment?: string | null;
 }
 
+/**
+ * Redak kartice Pristup: korisnik s pristupom servisu iz bilo kojeg izvora. `source` je `local` ili `ldap` (null za
+ * ime koje kontroler još ne zna), `origin` `izravno`, `LDAP <grupa>` ili `app.yml`.
+ */
+export interface AccessRow {
+	user: string;
+	source: 'local' | 'ldap' | null;
+	role: string;
+	roleName: string;
+	scope: string;
+	origin: string;
+}
+
+/** Izbor za dodjelu na servis: aktivni korisnici i uloge koje dodjeljivač smije dati. */
+export interface AccessOptions {
+	users: { username: string; displayName: string | null; source: 'local' | 'ldap' }[];
+	roles: { id: string; name: string }[];
+}
+
 /** Zadnja promjena vrijednosti ključa .env-a (nikad vrijednost). */
 export interface EnvKeyChange {
 	time: string;
@@ -1120,6 +1143,8 @@ export interface SettingsRequest {
 	expectedHead: string;
 	/** samo kad se mijenjaju; prazan popis uklanja L4 rute */
 	l4?: L4Entry[];
+	/** samo kad se mijenja; prazan tekst uklanja tim (`labels.tim`) */
+	team?: string;
 }
 
 export interface SaveResponse {
@@ -1252,6 +1277,8 @@ export interface WizardRequest {
 	domain: string | null;
 	expose: { container: string; port: number } | null;
 	allowDraft: boolean;
+	/** tim (`labels.tim`); prazno ili izostavljeno: bez tima */
+	team?: string | null;
 	message?: string;
 	apply?: boolean;
 	expectedHead?: string | null;
@@ -1580,6 +1607,15 @@ export const api = {
 	/** stupac „Promijenjeno“ kartice .env: ključ → zadnja promjena (samo vrijeme i autor) */
 	envHistory: (name: string) =>
 		request<Record<string, EnvKeyChange>>('GET', `/api/services/${enc(name)}/env-history`),
+	/** kartica Pristup: svi koji imaju pristup servisu (izravno, oznaka, LDAP grupa, app.yml) */
+	serviceAccess: (name: string) => request<AccessRow[]>('GET', `/api/services/${enc(name)}/access`),
+	accessOptions: (name: string) => request<AccessOptions>('GET', `/api/services/${enc(name)}/access/options`),
+	/** izravna dodjela uloge na servis (commit rbac.yml) */
+	grantAccess: (name: string, user: string, role: string) =>
+		request<{ commit: string }>('POST', `/api/services/${enc(name)}/access`, { user, role }),
+	/** uklanja samo izravnu dodjelu s opsegom tog servisa */
+	revokeAccess: (name: string, user: string, role: string) =>
+		request<{ commit: string }>('DELETE', `/api/services/${enc(name)}/access`, { user, role }),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */

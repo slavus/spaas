@@ -56,6 +56,12 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.AuditResource.Verify.class,
     // korisnici i uloge: ugniježđeni tipovi odgovora (dodjela s opsegom kao tekst) i tijela s popisima
     net.slavus.spaas.api.UserResource.UserView.class,
+    net.slavus.spaas.api.AccessResource.AccessRow.class,
+    net.slavus.spaas.api.AccessResource.GrantRequest.class,
+    net.slavus.spaas.api.AccessResource.UserOption.class,
+    net.slavus.spaas.api.AccessResource.RoleOption.class,
+    net.slavus.spaas.api.AccessResource.Options.class,
+    net.slavus.spaas.api.AccessResource.CommitResult.class,
     net.slavus.spaas.api.UserResource.AssignmentRequest.class,
     net.slavus.spaas.rbac.Grants.Grant.class,
     net.slavus.spaas.rbac.Scope.Cluster.class,

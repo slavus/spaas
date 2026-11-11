@@ -16,6 +16,7 @@
 	} from '#lib/api.ts';
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
 	import BackupTab from '#lib/backup/BackupTab.svelte';
+	import AccessTab from '#lib/services/AccessTab.svelte';
 	import { effectiveMode } from '#lib/backup/backup.ts';
 	import UpgradeTab from '#lib/services/UpgradeTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
@@ -221,7 +222,8 @@
 			? [
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'izvorne', label: t('preuzet.karticaIzvorne') },
-					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
+					{ id: 'pristup', label: t('pristup.kartica') }
 				]
 			: [
 					{ id: 'pregled', label: t('servis.karticaPregled') },
@@ -230,7 +232,8 @@
 					{ id: 'nadogradnja', label: t('nadogradnja.kartica') },
 					{ id: 'backup', label: t('backup.kartica') },
 					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
-					{ id: 'postavke', label: t('servisPostavke.kartica') }
+					{ id: 'postavke', label: t('servisPostavke.kartica') },
+					{ id: 'pristup', label: t('pristup.kartica') }
 				]
 	);
 </script>
@@ -307,7 +310,9 @@
 		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
 	{/if}
 	<Tabs {tabs} bind:active={tab}>
-		{#if adoption}
+		{#if tab === 'pristup'}
+			{#key name}<AccessTab service={name} team={detail.spec.labels?.tim ?? null} />{/key}
+		{:else if adoption}
 			{#if tab === 'pregled'}
 				<div class="g2">
 					<dl class="dl2">

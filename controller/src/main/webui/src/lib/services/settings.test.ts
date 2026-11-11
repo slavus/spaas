@@ -300,6 +300,16 @@ describe('L4 rute u Postavkama', () => {
 		expect(settingsRequest({ ...initial, l4: [] }, initial, 'test.local', 'h').l4).toEqual([]);
 	});
 
+	it('tim: šalje se samo kad se mijenja, prazno ga uklanja', () => {
+		const tagged = { ...withL4, spec: { ...withL4.spec, labels: { tim: 'office' } } };
+		const initial = initialSettings(tagged, containers, 'test.local');
+		expect(initial.team).toBe('office');
+		expect(settingsRequest(initial, initial, 'test.local', 'h').team).toBeUndefined();
+		expect(settingsChanged({ ...initial, team: ' web ' }, initial)).toBe(true);
+		expect(settingsRequest({ ...initial, team: ' web ' }, initial, 'test.local', 'h').team).toBe('web');
+		expect(settingsRequest({ ...initial, team: '' }, initial, 'test.local', 'h').team).toBe('');
+	});
+
 	it('neispravan zapis blokira spremanje s porukom', () => {
 		const initial = initialSettings(withL4, containers, 'test.local');
 		expect(l4RowError({ ...initial.l4[0], port: 443 })).toBe('l4.portRezerviran');

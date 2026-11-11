@@ -16,6 +16,14 @@ public final class EndpointPolicies {
     private static final Map<String, Policy> POLICIES = new HashMap<>();
 
     static {
+        put("net.slavus.spaas.api.AccessResource#grant(java.lang.String,net.slavus.spaas.api.AccessResource$GrantRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_ACCESS));
+        put("net.slavus.spaas.api.AccessResource#list(java.lang.String)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
+        put("net.slavus.spaas.api.AccessResource#options(java.lang.String)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_ACCESS));
+        put("net.slavus.spaas.api.AccessResource#revoke(java.lang.String,net.slavus.spaas.api.AccessResource$GrantRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_ACCESS));
         put("net.slavus.spaas.api.AdoptResource#caddyAbort(net.slavus.spaas.api.AdoptResource$NodeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.AdoptResource#caddyPlan(net.slavus.spaas.api.AdoptResource$NodeRequest)",
@@ -248,7 +256,7 @@ public final class EndpointPolicies {
                 Policy.anyUser());
         put("net.slavus.spaas.api.ServiceResource#initialCredentials(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
-        put("net.slavus.spaas.api.ServiceResource#list()",
+        put("net.slavus.spaas.api.ServiceResource#list(java.lang.String)",
                 Policy.anyUser());
         put("net.slavus.spaas.api.ServiceResource#logs(java.lang.String,int)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_LOGS));

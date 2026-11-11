@@ -164,6 +164,27 @@ public class RbacService {
         }, true, author, "rbac: dodjele korisnika " + user).orElseGet(this::head);
     }
 
+    /**
+     * Dodaje jednu izravnu dodjelu (kartica Pristup servisa) jednim commitom; ostale dodjele, uloge i LDAP ostaju.
+     * Vraća commit, ili HEAD kad dodjela već postoji.
+     */
+    public String addAssignment(Assignment a, String author, String message) {
+        return change(null, false, cur -> {
+            if (cur.assignments().contains(a)) {
+                return cur;
+            }
+            List<Assignment> all = new ArrayList<>(cur.assignments());
+            all.add(a);
+            return new RbacConfig(cur.roles(), all, cur.ldap());
+        }, true, author, message).orElseGet(this::head);
+    }
+
+    /** Uklanja jednu izravnu dodjelu jednim commitom; prazno kad je nema (bez commita). */
+    public Optional<String> removeAssignment(Assignment a, String author, String message) {
+        return change(null, false, cur -> new RbacConfig(cur.roles(), cur.assignments().stream()
+                .filter(x -> !x.equals(a)).toList(), cur.ldap()), true, author, message);
+    }
+
     /** Uklanja izravne dodjele obrisanog korisnika; prazno kad ih nije imao (bez commita). */
     public Optional<String> removeUser(String user, String author) {
         return change(null, false, cur -> new RbacConfig(cur.roles(), cur.assignments().stream()

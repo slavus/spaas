@@ -187,6 +187,37 @@ class ServiceResourceRbacTest {
                 .then().statusCode(403).body("code", equalTo("TEAM_CHANGE_FORBIDDEN"));
     }
 
+    /** Tim u kartici Postavke ({@code PUT …/settings}) ima isto pravilo kao promjena oznaka u {@code PUT}. */
+    @Test
+    void settingsTeamChangeChecksLabelScope() {
+        // postavke se uvijek primjenjuju: deploy čeka da kontejneri rade
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(new RecordingExecutor()
+                .spaasCaddy("/services/caddy").when("ps --format json", new net.slavus.spaas.node.ExecResult(0,
+                        "{\"Service\":\"web\",\"State\":\"running\",\"Health\":\"\"}\n", "")));
+        String dev = login("dev-x");
+        as(dev).body(Map.of("team", "web", "limits", Map.of(), "expectedHead", head(dev)))
+                .put("/api/services/" + X + "/settings").then().statusCode(403)
+                .body("code", equalTo("TEAM_CHANGE_FORBIDDEN")).body("perm", equalTo("svc.access"));
+        String granter = login("access-x");
+        as(granter).body(Map.of("team", "web", "limits", Map.of(), "expectedHead", head(granter)))
+                .put("/api/services/" + X + "/settings").then().statusCode(403)
+                .body("code", equalTo("TEAM_CHANGE_FORBIDDEN")).body("perm", equalTo("svc.create"));
+        String admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        as(admin).get("/api/services/" + X).then().statusCode(200)
+                .body("spec.labels.tim", org.hamcrest.Matchers.nullValue());
+        as(admin).body(Map.of("team", "web", "limits", Map.of(), "expectedHead", head(admin)))
+                .put("/api/services/" + X + "/settings").then().statusCode(200);
+        as(admin).get("/api/services?team=web").then().statusCode(200)
+                .body("name", org.hamcrest.Matchers.hasItem(X))
+                .body("find { it.name == '" + X + "' }.labels.tim", equalTo("web"));
+        as(admin).get("/api/services?team=office").then().statusCode(200)
+                .body("name", org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(X)));
+        as(admin).body(Map.of("team", "", "limits", Map.of(), "expectedHead", head(admin)))
+                .put("/api/services/" + X + "/settings").then().statusCode(200);
+        as(admin).get("/api/services/" + X).then().statusCode(200)
+                .body("spec.labels.tim", org.hamcrest.Matchers.nullValue());
+    }
+
     @Test
     void adminsChangeNeedsOwnerPerms() {
         String granter = login("access-x");

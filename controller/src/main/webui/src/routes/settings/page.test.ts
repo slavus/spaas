@@ -89,8 +89,7 @@ const USERS = [
 const BASE = {
 	'/api/users': USERS,
 	'/api/rbac': RBAC,
-	'/api/services': [{ name: 'wiki', node: 'n1', domain: null, state: 'ok', containers: [] }],
-	'/api/services/wiki': { spec: { name: 'wiki', node: 'n1', labels: { tim: 'web' } } }
+	'/api/services': [{ name: 'wiki', node: 'n1', domain: null, state: 'ok', containers: [], labels: { tim: 'web' } }]
 };
 
 afterEach(() => {

@@ -239,7 +239,7 @@ public class ServiceResource {
     @AnyUser
     @GET
     @jakarta.ws.rs.Path("/services")
-    public List<ServiceSummary> list() {
+    public List<ServiceSummary> list(@QueryParam("team") String team) {
         ClusterState state = ClusterState.load(git);
         Set<String> drifted = drift.list().stream().map(Drift::service).filter(java.util.Objects::nonNull)
                 .collect(Collectors.toSet());
@@ -250,6 +250,10 @@ public class ServiceResource {
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
             if (!access.canView(name)) {
+                return;
+            }
+            Map<String, String> labels = spec.labels() == null ? Map.of() : spec.labels();
+            if (team != null && !team.isBlank() && !team.strip().equals(labels.get(ServiceCreation.TEAM_LABEL))) {
                 return;
             }
             // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
@@ -263,7 +267,8 @@ public class ServiceResource {
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
-                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null)));
+                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null), labels,
+                    spec.internalOnly()));
         });
         return out;
     }
@@ -474,8 +479,29 @@ public class ServiceResource {
             access.require(SVC_DEPLOY, ref);
         }
 
-        Map<String, String> oldLabels = existing.labels() == null ? Map.of() : existing.labels();
-        Map<String, String> newLabels = req.spec().labels() == null ? Map.of() : req.spec().labels();
+        checkLabelChange(name, existing.labels(), req.spec().labels(), g, ref);
+
+        Set<String> oldAdmins = existing.admins() == null ? Set.of() : Set.copyOf(existing.admins());
+        Set<String> newAdmins = req.spec().admins() == null ? Set.of() : Set.copyOf(req.spec().admins());
+        if (!oldAdmins.equals(newAdmins)) {
+            Set<Perm> mine = g.on(ref);
+            Set<Perm> owner = rbac.role(Role.OWNER).map(Role::perms).orElse(Set.of());
+            if (!mine.contains(Perm.SVC_ACCESS) || !mine.containsAll(owner)) {
+                throw access.deny(ADMINS_CHANGE_FORBIDDEN, Perm.SVC_ACCESS, "Promjena admins (uloga vlasnika"
+                        + " servisa) traži pravo dodjele pristupa i sva prava vlasnika na servisu");
+            }
+        }
+    }
+
+    /**
+     * Promjena oznaka (tim) servisa: {@code svc.access} na servisu, {@code svc.create} na servisu s novim oznakama
+     * (samo iz opsega klastera ili oznake) i nove oznake ne smiju korisniku dati prava koja na servisu još nema. Isto
+     * pravilo za {@code PUT /services/{n}} i karticu Postavke.
+     */
+    private void checkLabelChange(String name, Map<String, String> before, Map<String, String> after, Grants g,
+            ServiceRef ref) {
+        Map<String, String> oldLabels = before == null ? Map.of() : before;
+        Map<String, String> newLabels = after == null ? Map.of() : after;
         if (!oldLabels.equals(newLabels)) {
             boolean team = !java.util.Objects.equals(oldLabels.get(ServiceCreation.TEAM_LABEL),
                     newLabels.get(ServiceCreation.TEAM_LABEL));
@@ -499,17 +525,6 @@ public class ServiceResource {
                 throw access.deny(code, gained.iterator().next(), (team ? "Promjena tima" : "Promjena oznaka")
                         + " bi ti dala nova prava na servisu: " + gained.stream().map(Perm::id)
                         .collect(Collectors.joining(", ")));
-            }
-        }
-
-        Set<String> oldAdmins = existing.admins() == null ? Set.of() : Set.copyOf(existing.admins());
-        Set<String> newAdmins = req.spec().admins() == null ? Set.of() : Set.copyOf(req.spec().admins());
-        if (!oldAdmins.equals(newAdmins)) {
-            Set<Perm> mine = g.on(ref);
-            Set<Perm> owner = rbac.role(Role.OWNER).map(Role::perms).orElse(Set.of());
-            if (!mine.contains(Perm.SVC_ACCESS) || !mine.containsAll(owner)) {
-                throw access.deny(ADMINS_CHANGE_FORBIDDEN, Perm.SVC_ACCESS, "Promjena admins (uloga vlasnika"
-                        + " servisa) traži pravo dodjele pristupa i sva prava vlasnika na servisu");
             }
         }
     }
@@ -601,6 +616,14 @@ public class ServiceResource {
                 && ServiceSettings.changesL4(req, ClusterState.load(git).services().get(name))) {
             // L4 rute su javni portovi edgea: pravo klastera, kao i u PUT /services/{n}
             access.requireCluster(Perm.CLUSTER_SETTINGS);
+        }
+        if (req != null && req.team() != null) {
+            // tim je opseg dodjela: isto pravilo kao promjena oznaka u PUT /services/{n}
+            ServiceSpec existing = ClusterState.load(git).services().get(name);
+            if (existing != null) {
+                Map<String, String> next = ServiceSettings.labelsWithTeam(existing.labels(), req.team());
+                checkLabelChange(name, existing.labels(), next, access.grants(), access.ref(name));
+            }
         }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = settings.save(name, req, author);

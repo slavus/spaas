@@ -10,6 +10,7 @@
 		isFiltered,
 		nodesOf,
 		STATE_FILTERS as STATES,
+		teamsOf,
 		stateFilterFrom
 	} from '#lib/services/list.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -23,6 +24,7 @@
 
 	const shown = $derived(filterServices(services, filter));
 	const nodes = $derived(nodesOf(services));
+	const teams = $derived(teamsOf(services));
 	const containers = $derived(services.reduce((n, s) => n + s.containers.length, 0));
 
 	onMount(async () => {
@@ -53,6 +55,12 @@
 			<option value="">{t('servisi.sviNodeovi')}</option>
 			{#each nodes as n (n)}<option value={n}>{n}</option>{/each}
 		</select>
+		{#if teams.length}
+			<select aria-label={t('servisi.filterTim')} bind:value={filter.team}>
+				<option value="">{t('servisi.sviTimovi')}</option>
+				{#each teams as tm (tm)}<option value={tm}>{tm}</option>{/each}
+			</select>
+		{/if}
 		<select aria-label={t('servisi.filterStanje')} bind:value={filter.state}>
 			<option value="">{t('servisi.svaStanja')}</option>
 			{#each STATES as st (st)}<option value={st}>{t(`servisi.filter.${st}`)}</option>{/each}

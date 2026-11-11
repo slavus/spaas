@@ -48,11 +48,17 @@ public class ServiceSettings {
      * kakvi jesu.
      */
     public record Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead,
-            List<ServiceSpec.L4> l4) {
+            List<ServiceSpec.L4> l4, String team) {
 
-        /** Bez promjene L4 ruta. */
+        /** Bez promjene L4 ruta i tima. */
         public Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead) {
-            this(domain, expose, limits, expectedHead, null);
+            this(domain, expose, limits, expectedHead, null, null);
+        }
+
+        /** Bez promjene tima. */
+        public Request(String domain, ServiceSpec.Expose expose, Map<String, Limit> limits, String expectedHead,
+                List<ServiceSpec.L4> l4) {
+            this(domain, expose, limits, expectedHead, l4, null);
         }
     }
 
@@ -129,6 +135,11 @@ public class ServiceSettings {
                     ? "Upiši port izloženog kontejnera (1–65535)"
                     : "Port mora biti između 1 i 65535: " + expose.port()));
         }
+        if (req.team() != null && !req.team().isBlank()
+                && !net.slavus.spaas.rbac.Scope.LABEL_VALUE.matcher(req.team().strip()).matches()) {
+            v.add(new Violation("TEAM_INVALID", null, "Neispravan tim: " + req.team().strip()
+                    + " (slova, brojke, . _ -, najviše 64 znaka)"));
+        }
         Map<String, Limit> changed = changedLimits(req.limits(), parsed, node, v);
         List<ServiceSpec.L4> l4 = req.l4() == null ? existing.l4Entries() : normalizedL4(req.l4(), existing);
         for (ServiceSpec.L4 l : l4) {
@@ -170,19 +181,47 @@ public class ServiceSettings {
                             + " sidra ili aliasi). Promijeni ga na kartici Compose.")));
         }
 
-        ServiceSpec spec = new ServiceSpec(existing.name(), existing.node(), existing.labels(), domain, expose,
+        Map<String, String> labels = labelsWithTeam(existing.labels(), req.team());
+        ServiceSpec spec = new ServiceSpec(existing.name(), existing.node(), labels, domain, expose,
                 existing.hostPort(), existing.backup(), existing.admins(), existing.adoption(), l4, existing.internal());
         List<String> what = new ArrayList<>();
         if (!Objects.equals(domain, existing.domain())) what.add("domena");
         if (!Objects.equals(expose, existing.expose())) what.add("izloženi kontejner");
         if (!changed.isEmpty()) what.add("limiti");
         if (l4Changed) what.add("L4 rute");
+        if (!Objects.equals(labels, existing.labels())) what.add("tim");
         if (what.isEmpty()) {
             throw new ValidationException(List.of(new Violation("SETTINGS_UNCHANGED", null,
                     "Postavke su iste kao u gitu; nema se što spremiti.")));
         }
         return changes.save(new ChangeRequest(svc, edit.bytes(), spec, null,
                 svc + ": postavke (" + String.join(", ", what) + ")", true, req.expectedHead(), author));
+    }
+
+    /**
+     * Oznake servisa nakon promjene tima ({@code labels.tim}): {@code team} null ih ne mijenja, prazan tekst uklanja
+     * {@code tim}, inače ga postavlja (bez razmaka na rubovima). Ostale oznake ostaju; bez ijedne oznake null.
+     *
+     * @throws ValidationException 422 {@code TEAM_INVALID} za neispravan tim
+     */
+    public static Map<String, String> labelsWithTeam(Map<String, String> labels, String team) {
+        if (team == null) {
+            return labels;
+        }
+        Map<String, String> out = new LinkedHashMap<>(labels == null ? Map.of() : labels);
+        String t = team.strip();
+        if (t.isEmpty()) {
+            out.remove(ServiceCreation.TEAM_LABEL);
+        } else if (!net.slavus.spaas.rbac.Scope.LABEL_VALUE.matcher(t).matches()) {
+            throw new ValidationException(List.of(new Violation("TEAM_INVALID", null, "Neispravan tim: " + t
+                    + " (slova, brojke, . _ -, najviše 64 znaka)")));
+        } else {
+            out.put(ServiceCreation.TEAM_LABEL, t);
+        }
+        if (out.isEmpty()) {
+            return labels == null ? null : Map.of();
+        }
+        return out.equals(labels) ? labels : out;
     }
 
     /**

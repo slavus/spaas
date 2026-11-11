@@ -47,7 +47,7 @@
 			(r) => (roles = r.roles),
 			() => (roles = [])
 		);
-		loadServiceFacts().then(
+		loadServiceFacts(true).then(
 			(f) => (facts = f),
 			() => undefined
 		);

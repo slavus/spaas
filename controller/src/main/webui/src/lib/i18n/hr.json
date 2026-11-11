@@ -257,7 +257,10 @@
 			"backupFailed": "backup nije uspio",
 			"upgrade": "ima nadogradnju"
 		},
-		"kontejneriRade": "kontejnera radi"
+		"kontejneriRade": "kontejnera radi",
+		"filterTim": "Filter po timu",
+		"sviTimovi": "tim: svi",
+		"tim": "tim"
 	},
 	"stanje": {
 		"ok": "u redu",
@@ -535,7 +538,9 @@
 		"posaoNakon": "posao nakon instalacije",
 		"posaoTraje": "HTTPS, naredbe predloška i prvi backup idu kao posao; lozinke su već prikazane i ne ovise o njemu.",
 		"odgovorIzgubljen": "Ako je servis ipak stvoren, lozinke se mogu preuzeti još jednom (unutar 15 minuta).",
-		"preuzmiLozinke": "Preuzmi lozinke (ako je servis stvoren)"
+		"preuzmiLozinke": "Preuzmi lozinke (ako je servis stvoren)",
+		"tim": "Tim",
+		"timOpis": "neobavezno; dodjele s opsegom tim=… obuhvaćaju servis"
 	},
 	"nodeovi": {
 		"zauzet": "radi: {op}",
@@ -1650,7 +1655,11 @@
 		"l4PortKontejnera": "port kontejnera",
 		"l4HostPort": "host port {port} na wg IP-u",
 		"l4Prazno": "Servis nema L4 ruta.",
-		"l4Komentari": "Na ovom (ne-edge) nodeu objave L4 portova na wg IP-u upisuje kontroler, pa se compose.yml servisa pri spremanju zapisuje iznova: komentari i oblikovanje u njemu se gube."
+		"l4Komentari": "Na ovom (ne-edge) nodeu objave L4 portova na wg IP-u upisuje kontroler, pa se compose.yml servisa pri spremanju zapisuje iznova: komentari i oblikovanje u njemu se gube.",
+		"tim": "Tim",
+		"timOpis": "oznaka tim; dodjela s opsegom tim=… obuhvaća servis",
+		"bezTima": "bez tima",
+		"timBezPrava": "Tim mijenja tko ima pravo dodjele pristupa servisu i pravo kreiranja servisa u novom timu."
 	},
 	"l4": {
 		"naslov": "L4 rute (TCP/UDP)",
@@ -2047,5 +2056,26 @@
 		"prazno": "Nema zapisa.",
 		"starije": "učitaj starije",
 		"napomena": "Audit log je u bazi kontrolera, ne u gitu, jer bilježi i čitanja (prikaz tajni, prijave), a ne samo promjene. Zapisi se ne mogu mijenjati ni brisati, a povezani su lancem sažetaka."
+	},
+	"pristup": {
+		"kartica": "Pristup",
+		"ucitavam": "Učitavam…",
+		"prazno": "Nitko nema pristup ovom servisu.",
+		"korisnik": "Korisnik",
+		"izvor": "Izvor",
+		"uloga": "Uloga",
+		"opseg": "Opseg",
+		"dodijeljeno": "Dodijeljeno",
+		"izvorLokalni": "lokalni",
+		"izvorLdap": "LDAP",
+		"izravno": "izravno",
+		"ukloni": "ukloni",
+		"ukloniZa": "ukloni {uloga} za {korisnik}",
+		"izLdapa": "iz LDAP-a",
+		"izAppYml": "iz app.yml",
+		"dodijeli": "Dodijeli",
+		"dodijeljenoKorisniku": "Dodijeljeno: {korisnik} (commit u cluster/rbac.yml)",
+		"uklonjeno": "Uklonjeno: {korisnik} (commit u cluster/rbac.yml)",
+		"napomena": "Pristup dolazi iz tri izvora: izravna dodjela na servis, dodjela na oznaku (tim={tim}) i LDAP grupa mapirana na ulogu; uz to app.yml admins daje ulogu vlasnika. Dodjele su zapisane u cluster/rbac.yml u gitu; lozinke i korisnici iz lokalne baze nisu."
 	}
 }

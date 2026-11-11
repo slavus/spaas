@@ -112,6 +112,8 @@
 	/** domena, izloženi kontejner i limiti traže `svc.deploy`; bez njega (i u „prikaži kao“) samo za čitanje */
 	const allowed = $derived(can(session.me, 'svc.deploy', service));
 	const locked = $derived(!allowed || viewingAs(session.me));
+	/** tim je opseg dodjela: promjena traži i `svc.access` (kontroler uz to traži `svc.create` u novom timu) */
+	const teamAllowed = $derived(can(session.me, 'svc.access', service));
 
 	async function loadNode(name: string) {
 		// popis nodeova traži node.view; bez njega klizači koriste procjenu
@@ -213,6 +215,20 @@
 				{:else}
 					<DnsWarning domain={routeDomain} />
 				{/if}
+			</div>
+		</div>
+		<div class="field">
+			<label for="set-team">{t('servisPostavke.tim')}<small>{t('servisPostavke.timOpis')}</small></label>
+			<div>
+				<input
+					id="set-team"
+					type="text"
+					autocomplete="off"
+					placeholder={t('servisPostavke.bezTima')}
+					disabled={!teamAllowed}
+					bind:value={draft.team}
+				/>
+				{#if !teamAllowed}<p class="mu small">{t('servisPostavke.timBezPrava')}</p>{/if}
 			</div>
 		</div>
 		<div class="field">

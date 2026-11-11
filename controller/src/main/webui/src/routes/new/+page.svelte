@@ -20,6 +20,7 @@
 	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import DnsWarning from '#lib/services/DnsWarning.svelte';
+	import { teamsOf } from '#lib/services/list.ts';
 	import { wizardDomain } from '#lib/services/settings.ts';
 	import { blockingWarnings, nameProblem } from '#lib/services/wizard.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
@@ -51,6 +52,9 @@
 	let expose = $state(true);
 	let subdomain = $state('');
 	let existing = $state<string[]>([]);
+	/** tim (`labels.tim`): opseg dodjela; prazno je servis bez tima */
+	let team = $state('');
+	let teams = $state<string[]>([]);
 
 	// 3. smještaj
 	let node = $state('');
@@ -124,7 +128,10 @@
 		);
 		// provjera duplog imena prije slanja; kontroler je ionako odbija (SERVICE_EXISTS)
 		api.services().then(
-			(ss) => (existing = Array.isArray(ss) ? ss.map((s) => s.name) : []),
+			(ss) => {
+				existing = Array.isArray(ss) ? ss.map((s) => s.name) : [];
+				teams = Array.isArray(ss) ? teamsOf(ss) : [];
+			},
 			() => (existing = [])
 		);
 		api.templates().then(
@@ -181,7 +188,8 @@
 			node,
 			domain,
 			expose: exposed ? exposable : null,
-			allowDraft
+			allowDraft,
+			team: team.trim() || null
 		};
 	}
 
@@ -382,6 +390,15 @@
 					{:else if problem === 'duplicate'}
 						<div class="err">{t('novi.imeZauzeto')}</div>
 					{/if}
+				</div>
+			</div>
+			<div class="field">
+				<label for="tim">{t('novi.tim')}<small>{t('novi.timOpis')}</small></label>
+				<div>
+					<input id="tim" type="text" list="timovi" bind:value={team} autocomplete="off" />
+					<datalist id="timovi">
+						{#each teams as tm (tm)}<option value={tm}></option>{/each}
+					</datalist>
 				</div>
 			</div>
 			<div class="field">

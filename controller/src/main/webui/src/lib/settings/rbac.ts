@@ -115,19 +115,29 @@ export interface ServiceFacts {
 }
 
 /**
- * Imena servisa i njihov `spec` (popis servisa nema oznake ni `internal`, pa se čita detalj svakog). Servis čiji se
- * detalj ne može pročitati ostaje samo s imenom.
+ * Imena servisa i dio `spec`a iz popisa servisa (oznake i `internal`), jednim zahtjevom. `withExpose`: interni
+ * servisi dobivaju i `expose` (port nije u popisu) iz detalja, samo oni (izbor LDAP servisa); interni servis čiji se
+ * detalj ne može pročitati ostaje bez `expose`.
  */
-export async function loadServiceFacts(): Promise<ServiceFacts> {
-	const list = await api.services();
-	const names = list.map((s) => s.name).sort((a, b) => a.localeCompare(b));
-	const specs = await Promise.all(
-		names.map((n) =>
-			api.service(n).then(
-				(d) => d.spec,
-				() => null
-			)
-		)
-	);
-	return { names, specs: specs.filter((s): s is ServiceSpec => s !== null) };
+export async function loadServiceFacts(withExpose = false): Promise<ServiceFacts> {
+	const list = (await api.services()).slice().sort((a, b) => a.name.localeCompare(b.name));
+	const specs: ServiceSpec[] = list.map((s) => ({
+		name: s.name,
+		node: s.node,
+		labels: s.labels ?? null,
+		internal: s.internal ?? false
+	}));
+	if (withExpose) {
+		await Promise.all(
+			specs
+				.filter((s) => s.internal)
+				.map((s) =>
+					api.service(s.name).then(
+						(d) => (s.expose = d.spec.expose ?? null),
+						() => undefined
+					)
+				)
+		);
+	}
+	return { names: list.map((s) => s.name), specs };
 }

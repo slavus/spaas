@@ -44,6 +44,8 @@ export interface SettingsDraft {
 	limits: Record<string, Limit>;
 	/** L4 rute servisa (app.yml l4); host port dodjeljuje kontroler */
 	l4: L4Row[];
+	/** tim servisa (`labels.tim`); prazno: bez tima */
+	team: string;
 }
 
 /** L4 zapis u nacrtu; `sni` prazno: bez SNI-ja */
@@ -165,7 +167,8 @@ export function initialSettings(
 			containerPort: l.containerPort,
 			tls: l.tls ?? 'none',
 			sni: l.sni ?? ''
-		}))
+		})),
+		team: detail.spec.labels?.tim ?? ''
 	};
 }
 
@@ -205,7 +208,8 @@ export function settingsChanged(draft: SettingsDraft, initial: SettingsDraft): b
 	return (
 		routeChanged(draft, initial) ||
 		Object.keys(changedLimits(draft, initial)).length > 0 ||
-		l4Changed(draft, initial)
+		l4Changed(draft, initial) ||
+		draft.team.trim() !== initial.team.trim()
 	);
 }
 
@@ -230,7 +234,8 @@ export function rebaseSettings(draft: SettingsDraft, old: SettingsDraft, fresh: 
 		container: pick(draft.container, old.container, fresh.container),
 		port: pick(draft.port, old.port, fresh.port),
 		limits,
-		l4: l4Changed(draft, old) ? draft.l4 : fresh.l4
+		l4: l4Changed(draft, old) ? draft.l4 : fresh.l4,
+		team: pick(draft.team, old.team, fresh.team)
 	};
 }
 
@@ -260,5 +265,7 @@ export function settingsRequest(
 	};
 	if (domain !== draftDomain(initial, baseDomain)) out.domain = domain ?? '';
 	if (l4Changed(draft, initial)) out.l4 = draft.l4.map(l4Entry);
+	// tim samo kad se mijenja; prazan tekst uklanja labels.tim
+	if (draft.team.trim() !== initial.team.trim()) out.team = draft.team.trim();
 	return out;
 }

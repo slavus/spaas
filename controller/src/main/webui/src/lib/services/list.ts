@@ -14,11 +14,16 @@ export interface ServiceFilter {
 	node: string;
 	state: StateFilter;
 	q: string;
+	/** tim (`labels.tim`); prazno: svi */
+	team: string;
 }
 
-export const emptyFilter = (): ServiceFilter => ({ node: '', state: '', q: '' });
+export const emptyFilter = (): ServiceFilter => ({ node: '', state: '', q: '', team: '' });
 
-export const isFiltered = (f: ServiceFilter): boolean => !!(f.node || f.state || f.q.trim());
+export const isFiltered = (f: ServiceFilter): boolean => !!(f.node || f.state || f.q.trim() || f.team);
+
+/** Tim servisa iz oznake `tim`; null kad ga nema. */
+export const teamOf = (s: ServiceSummary): string | null => s.labels?.tim ?? null;
 
 /**
  * Nijedan kontejner ne radi (poznato iz predmemorije stanja; bez podatka servis se ne smatra zaustavljenim).
@@ -77,10 +82,19 @@ export function matchesQuery(s: ServiceSummary, q: string): boolean {
 
 /** Svi filteri vrijede istodobno (I). */
 export function filterServices(list: ServiceSummary[], f: ServiceFilter): ServiceSummary[] {
-	return list.filter((s) => (!f.node || s.node === f.node) && matchesState(s, f.state) && matchesQuery(s, f.q));
+	return list.filter(
+		(s) =>
+			(!f.node || s.node === f.node) &&
+			(!f.team || teamOf(s) === f.team) &&
+			matchesState(s, f.state) &&
+			matchesQuery(s, f.q)
+	);
 }
 
 export const nodesOf = (list: ServiceSummary[]): string[] => [...new Set(list.map((s) => s.node))].sort();
+
+export const teamsOf = (list: ServiceSummary[]): string[] =>
+	[...new Set(list.map(teamOf).filter((x): x is string => !!x))].sort();
 
 /** Naziv kontejnera u stupcu: baze s vrstom, npr. `db (postgres)`. */
 export function containerLabel(c: ContainerInfo, exposed: string | null | undefined): string {
