@@ -41,7 +41,10 @@ import net.slavus.spaas.node.NodeExecutor;
  *       sa {@code scram-sha-256}; {@code ALTER SYSTEM} postavke se samo javljaju</li>
  *   <li>zaustavljanje ostalih kontejnera servisa, da aplikacija ne piše u bazu za vrijeme dumpa</li>
  *   <li>popis baza (i broj tablica u svakoj) prije</li>
- *   <li>{@code pg_dumpall} u {@code /backups/<svc>/upgrade-<ts>/dumpall.sql} (0600), s provjerom da je potpun</li>
+ *   <li>{@code pg_dumpall} u {@code /backups/<svc>/upgrade-<ts>/dumpall.sql} (0600), s provjerom da je potpun. Dump
+ *       radi binarna datoteka stare verzije (iz starog kontejnera); upstream preporučuje {@code pg_dumpall} nove
+ *       verzije, što bi tražilo privremeni kontejner novog imagea s pristupom starom klasteru (nije napravljeno).
+ *       Neočekivane greške restorea zato ruše korak i vraćaju stari direktorij.</li>
  *   <li>{@code stop}; trajan upis ({@link KeptDirs#RUNNING}, s uređajem i inodeom) prije premještanja, pa
  *       preimenovanje u {@code <base>/<svc>/_old/<dir>.<stara>-<ts>} (rename bez kopiranja; nakon njega cilj mora
  *       imati isti inode) i novi prazni direktorij s vlasnikom iz {@code spaas.owner} (inače vlasnikom starog)</li>
@@ -130,6 +133,10 @@ public class PostgresMajorUpgrade {
 
         String dump() {
             return dumpDir() + "/dumpall.sql";
+        }
+
+        String holdMarker() {
+            return "/backups/" + svc + "/" + KeptDirs.HOLD_MARKER;
         }
     }
 
@@ -425,12 +432,23 @@ public class PostgresMajorUpgrade {
         s.ok("");
         s = job.step("Stari direktorij podataka u _old/");
         try {
+            String op = KeptDirs.pgMajorOp(c.ts());
             kept.keep(c.svc(), c.node(), c.oldDir(), KeptDirs.RUNNING, KeptDirs.NEVER, inode, KeptDirs.ROLE_OLD,
-                    List.of(inode));
+                    List.of(inode), op);
             kept.keep(c.svc(), c.node(), c.dumpDir(), KeptDirs.RUNNING, KeptDirs.NEVER, null, KeptDirs.ROLE_DUMP,
-                    null);
+                    null, op);
         } catch (RuntimeException e) {
             throw fail(s, "Upis starog direktorija nije uspio, podaci se ne premještaju: " + message(e));
+        }
+        // backup bez roka staje dok posao nije dovršen (snimka praznog ili novog _data ne smije potisnuti dobre)
+        ExecResult hold = c.ex().exec("touch -- " + quote(c.holdMarker()), SHORT);
+        if (!hold.ok()) {
+            try {
+                kept.forget(c.node(), c.oldDir());
+            } catch (RuntimeException e) {
+                job.log("Upis " + c.oldDir() + " nije obrisan: " + message(e));
+            }
+            throw fail(s, "Oznaka " + c.holdMarker() + " nije zapisana, podaci se ne premještaju: " + tail(hold));
         }
         ExecResult mv = c.ex().exec(DataDirShell.bounded(MOVE, move(c, owner(c), inode)), MOVE.plusMinutes(1));
         if (!mv.ok()) {
@@ -563,11 +581,20 @@ public class PostgresMajorUpgrade {
      * Nakon uspješnog commita: stari direktorij i dump čuvaju se {@value #KEEP_DAYS} dana (upis prije premještanja
      * dobiva rok). Ne baca.
      */
-    public void keepAfterSuccess(Context c) {
-        keep(c, c.oldDir(), REASON, today().plusDays(KEEP_DAYS));
-        keep(c, c.dumpDir(), REASON, today().plusDays(KEEP_DAYS));
+    public boolean keepAfterSuccess(Context c) {
+        try {
+            kept.keep(c.svc(), c.node(), c.oldDir(), REASON, today().plusDays(KEEP_DAYS));
+            kept.keep(c.svc(), c.node(), c.dumpDir(), REASON, today().plusDays(KEEP_DAYS));
+        } catch (RuntimeException e) {
+            // upisi ostaju pg-major-running: servis ostaje zauzet, a usklađivanje po Spaas-UpgradeTs ga pušta
+            // (predaja servisa nakon posla, potvrda ili pokretanje kontrolera)
+            JobStep s = c.job().step("Upis starog direktorija za čišćenje");
+            s.fail("Upis nije uspio (" + message(e) + "); servis ostaje zauzet dok se upis ne uskladi s commitom");
+            return false;
+        }
         c.job().log("Stari direktorij " + c.oldDir() + " i dump " + c.dump() + " čuvaju se do "
                 + today().plusDays(KEEP_DAYS));
+        return true;
     }
 
     /**

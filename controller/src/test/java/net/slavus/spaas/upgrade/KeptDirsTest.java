@@ -36,11 +36,12 @@ class KeptDirsTest {
     final NodeOps nodeOps = new NodeOps();
     final net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
     KeptDirs kept;
+    UpgradeTestRepo repo;
     volatile String verdict = "UNSAFE";
 
     @BeforeEach
     void setUp() throws Exception {
-        UpgradeTestRepo repo = new UpgradeTestRepo(tmp, Map.of());
+        repo = new UpgradeTestRepo(tmp, Map.of());
         node = new RecordingExecutor()
                 .when(c -> c.contains("echo GONE"), () -> new ExecResult(0, verdict + "\n", ""))
                 // simbolička veza na nodeu: skripta brisanja izlazi s 5 prije rm
@@ -70,12 +71,20 @@ class KeptDirsTest {
         // potvrda mora navesti ime servisa
         assertThrows(net.slavus.spaas.change.ValidationException.class, () -> kept.releasePgMajor("web", "drugi"));
 
-        // posao koji radi ne pušta servis
+        // posao koji radi (zauzeo je servis prije svojih upisa) ne pušta servis
+        kept.forget("edge", OLD);
+        kept.forget("edge", DUMP);
         busy.release("web");
-        busy.claim("web", "nadogradnja u tijeku");
+        assertTrue(busy.claim("web", "nadogradnja u tijeku"));
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:77");
+        kept.keep("web", "edge", DUMP, KeptDirs.RUNNING, KeptDirs.NEVER);
         assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> kept.releasePgMajor("web", "web"));
         assertEquals(KeptDirs.RUNNING, kept.find("edge", OLD).orElseThrow().reason());
         busy.release("web");
+        // bez zauzeća u memoriji servis drži trajni čuvar (upisi RUNNING): nitko ga ne može zauzeti
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
+        assertFalse(busy.claim("web", "spremanje"));
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> busy.checkFree("web"));
         assertTrue(kept.guard("web"));
 
         // na nodeu stari direktorij nije vraćen: 409, ništa se ne mijenja
@@ -127,7 +136,8 @@ class KeptDirsTest {
         List<String> settled = List.of("1:10", "1:20");
         kept.keep("web", "edge", aside, KeptDirs.RUNNING, KeptDirs.NEVER, "1:10", KeptDirs.ROLE_CURRENT, settled);
         kept.keep("web", "edge", OLD, KeptDirs.RUNNING, TODAY.plusDays(5), "1:20", KeptDirs.ROLE_OLD, settled);
-        assertTrue(busy.reason("web").isEmpty());
+        // nitko ga nije zauzeo u memoriji (npr. greška baze pri pokretanju), ali trajni čuvar ga drži
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
 
         verdict = "BACK";
         kept.releasePgMajor("web", "web");
@@ -137,6 +147,60 @@ class KeptDirsTest {
         assertEquals(PostgresMajorUpgrade.REASON, old.reason());
         assertEquals(TODAY.plusDays(5), old.until());
         assertEquals(KeptDirs.INTERRUPTED, kept.find("edge", aside).orElseThrow().reason());
+    }
+
+    /** Commit nadogradnje servisa web s oznakom posla {@code Spaas-UpgradeTs: ts} u lokalnom gitu. */
+    private void commitUpgrade(String ts) throws Exception {
+        net.slavus.spaas.repo.JGitStore other = repo.remote();
+        other.commit(Map.of("services/web/app.yml", "name: web\nnode: edge\n".getBytes(),
+                "services/web/compose.yml", ("services:\n  db:\n    image: postgres:16  # " + ts + "\n").getBytes()),
+                java.util.Set.of(), "web: db 15 na 16\n\nSpaas-Upgrade: db 15 16 pg-major\nSpaas-UpgradeTs: " + ts,
+                "ana");
+        other.push();
+    }
+
+    @Test
+    void committedPgMajorIsReconciledAtStartAndNotGuarded() throws Exception {
+        String ts = "20261101-000000";
+        String dump = "/backups/web/upgrade-" + ts;
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:77", KeptDirs.ROLE_OLD,
+                List.of("2049:77"), KeptDirs.pgMajorOp(ts));
+        kept.keep("web", "edge", dump, KeptDirs.RUNNING, KeptDirs.NEVER, null, KeptDirs.ROLE_DUMP, null,
+                KeptDirs.pgMajorOp(ts));
+        // drugi posao bez commita ostaje nedovršen
+        String other = "/services/web/_old/pg.16-20261105-000000";
+        kept.keep("web", "edge", other, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:78", KeptDirs.ROLE_OLD,
+                List.of("2049:78"), KeptDirs.pgMajorOp("20261105-000000"));
+        commitUpgrade(ts);
+
+        kept.onStart(null);
+
+        for (String p : List.of(OLD, dump)) {
+            KeptDirs.Entry e = kept.find("edge", p).orElseThrow();
+            assertEquals(PostgresMajorUpgrade.REASON, e.reason(), p);
+            assertEquals(TODAY.plusDays(7), e.until(), p);
+        }
+        assertEquals(KeptDirs.RUNNING, kept.find("edge", other).orElseThrow().reason());
+        assertTrue(busy.reason("web").orElse("").startsWith(KeptDirs.GUARD_REASON));
+
+        // i drugi posao je commitan: potvrda ga usklađuje bez provjere na nodeu, servis se pušta, backup opet radi
+        commitUpgrade("20261105-000000");
+        node.events().clear();
+        kept.releasePgMajor("web", "web");
+        assertEquals(PostgresMajorUpgrade.REASON, kept.find("edge", other).orElseThrow().reason());
+        assertTrue(busy.reason("web").isEmpty());
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("echo GONE")), node.commands().toString());
+        assertTrue(node.commands().contains("rm -f -- /backups/web/" + KeptDirs.HOLD_MARKER), node.commands()
+                .toString());
+        assertEquals(List.of(), kept.guardedServices("edge"));
+    }
+
+    @Test
+    void guardedServicesOfNode() {
+        kept.keep("web", "edge", OLD, KeptDirs.RUNNING, KeptDirs.NEVER, "2049:77");
+        kept.keep("web", "edge", DUMP, KeptDirs.RUNNING, KeptDirs.NEVER);
+        assertEquals(List.of("web"), kept.guardedServices("edge"));
+        assertEquals(List.of(), kept.guardedServices("drugi"));
     }
 
     @Test

@@ -88,6 +88,20 @@ public final class RegistryPull {
                 + " " + command + "; else " + envPrefix + command + "; fi";
     }
 
+    /**
+     * Nakon pada kontrolera usred nadogradnje: briše sve {@code spaas-registry.*} direktorije na nodeu, bez obzira na
+     * starost (nijedan pull ovog kontrolera više ne radi). Ne baca.
+     */
+    static void sweepAfterRestart(NodeExecutor ex) {
+        try {
+            ExecResult r = ex.exec("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-registry.*' -exec rm -rf -- {} +",
+                    Duration.ofSeconds(60));
+            if (!r.ok()) LOG.warnf("Zaostale vjerodajnice registryja nisu obrisane: %s", r.stderr().strip());
+        } catch (RuntimeException e) {
+            LOG.warnf("Zaostale vjerodajnice registryja nisu obrisane: %s", e.getMessage());
+        }
+    }
+
     /** Briše zaostale {@code spaas-registry.*} direktorije (samo strogi uzorak imena, bez simboličkih veza). */
     static void sweepStale(NodeExecutor ex) {
         try {

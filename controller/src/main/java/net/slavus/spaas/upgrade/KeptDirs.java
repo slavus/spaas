@@ -68,7 +68,11 @@ public class KeptDirs {
     private static final Pattern BASE = Pattern.compile("^(/[A-Za-z0-9_.-]+)+$");
     private static final Logger LOG = Logger.getLogger(KeptDirs.class);
 
-    /** Jedan upis; {@code problem} je null dok čišćenje nije odbilo putanju. */
+    /**
+     * Jedan upis; {@code problem} je null dok čišćenje nije odbilo putanju. {@code role} i {@code expect} (V19) te
+     * {@code op} (V24) nemaju backfill: stariji redovi (samo razvojne baze) vrijede kao stari podaci s vlastitim inodeom,
+     * bez oznake posla (ne usklađuju se po commitu).
+     */
     public record Entry(long id, String service, String node, String path, String reason, LocalDate until,
             String problem, String inode, String role, String expect) {
 
@@ -114,10 +118,102 @@ public class KeptDirs {
         this.nodeOps = nodeOps;
         this.busy = busy;
         this.clock = clock;
+        // trajni čuvar: servis s upisima RUNNING je zauzet i kad ga kontroler nije uspio zauzeti u memoriji (npr. greška
+        // baze pri pokretanju); greška čitanja znači „zauzeto“ (ServiceBusy)
+        busy.persistentGuard(svc -> hasRunning(svc) ? GUARD_REASON + "; provjeri pažnju servisa" : null);
+    }
+
+    /** Datoteka u {@code /backups/<svc>/} koju skripta backupa poštuje bez roka: dok postoji, backup se preskače. */
+    public static final String HOLD_MARKER = net.slavus.spaas.backup.BackupScript.HOLD_MARKER;
+
+    /** Servisi noda s nedovršenim poslom (upis {@link #RUNNING}); restart noda bi ih pokrenuo na praznom direktoriju. */
+    public List<String> guardedServices(String node) {
+        return query("SELECT " + COLUMNS + " FROM kept_dir WHERE node = ? AND reason = ? ORDER BY id", node, RUNNING)
+                .stream().map(Entry::service).distinct().toList();
+    }
+
+    /** Oznaka posla nove glavne verzije Postgresa u stupcu {@code op}. */
+    public static String pgMajorOp(String ts) {
+        return "pg-major:" + ts;
+    }
+
+    /**
+     * Posao nove glavne verzije Postgresa koji je commitao, a nije stigao dovršiti upise (pad kontrolera, greška baze
+     * u {@code keepAfterSuccess}): upisi {@link #RUNNING} s {@code op = pg-major:<ts>} čiji commit (trailer
+     * {@code Spaas-UpgradeTs: <ts>}) postoji u lokalnom gitu dobivaju razlog {@code pg-major} i rok
+     * {@value PostgresMajorUpgrade#KEEP_DAYS} dana, a servis se pušta kad više nema nedovršenih upisa ({@code svc}
+     * null: svi servisi). Vraća broj usklađenih poslova; ne baca.
+     */
+    public int reconcileCommitted(String svc) {
+        return reconcileCommitted(svc, false);
+    }
+
+    /**
+     * Kao {@link #reconcileCommitted(String)}; uz {@code fetch} najprije dohvaća remote (push s nejasnim ishodom je
+     * mogao stići na remote, a lokalna grana je vraćena). Greška dohvata se samo bilježi.
+     */
+    public int reconcileCommitted(String svc, boolean fetch) {
+        int done = 0;
+        if (fetch) {
+            try {
+                if (svc == null ? !running().isEmpty() : hasRunning(svc)) RepoLock.run(git::fetchAndFastForward);
+            } catch (RuntimeException e) {
+                LOG.warnf("Dohvat remotea za usklađivanje nadogradnje %s nije uspio: %s", svc, e.getMessage());
+            }
+        }
+        try {
+            Map<String, String> ops = new LinkedHashMap<>();
+            String sql = "SELECT service, op FROM kept_dir WHERE reason = ? AND op LIKE 'pg-major:%'"
+                    + (svc == null ? "" : " AND service = ?");
+            try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
+                ps.setString(1, RUNNING);
+                if (svc != null) ps.setString(2, svc);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) ops.putIfAbsent(rs.getString(2), rs.getString(1));
+                }
+            }
+            for (var e : ops.entrySet()) {
+                String op = e.getKey();
+                String service = e.getValue();
+                String ts = op.substring("pg-major:".length());
+                boolean committed = RepoLock.run(() -> git.log(200, net.slavus.spaas.repo.RepoPaths
+                        .serviceDir(service))).stream().anyMatch(ci -> ts.equals(ci.upgradeTs()));
+                if (!committed) continue;
+                update("UPDATE kept_dir SET reason = ?, keep_until = ? WHERE service = ? AND op = ? AND reason = ?",
+                        PostgresMajorUpgrade.REASON, today().plusDays(PostgresMajorUpgrade.KEEP_DAYS).toString(),
+                        service, op, RUNNING);
+                done++;
+                LOG.infof("Servis %s: nova glavna verzija Postgresa (%s) je commitana prije pada; stari direktorij i"
+                        + " dump čuvaju se %d dana", service, ts, PostgresMajorUpgrade.KEEP_DAYS);
+                if (!hasRunning(service)) {
+                    if (busy.reason(service).orElse("").startsWith(GUARD_REASON)) busy.release(service);
+                    clearHold(service);
+                }
+            }
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnf("Usklađivanje commitanih nadogradnji Postgresa nije uspjelo: %s", e.getMessage());
+        }
+        return done;
+    }
+
+    /** Briše {@code /backups/<svc>/}{@value #HOLD_MARKER} na nodeu servisa (backup opet radi). Ne baca. */
+    public void clearHold(String svc) {
+        try {
+            String node = RepoLock.run(() -> ClusterState.load(git)).services().get(svc).node();
+            try (NodeExecutor ex = executors.forNode(node)) {
+                ExecResult r = ex.exec("rm -f -- " + quote(backupsOf(svc) + "/" + HOLD_MARKER), Duration.ofMinutes(1));
+                if (!r.ok()) LOG.warnf("Oznaka %s servisa %s nije obrisana: %s", HOLD_MARKER, svc, r.stderr().strip());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Oznaka %s servisa %s nije obrisana (backup se preskače dok se ne obriše): %s", HOLD_MARKER, svc,
+                    e.getMessage());
+        }
     }
 
     /** Pri pokretanju kontrolera: servisi s nedovršenom novom glavnom verzijom Postgresa ostaju zauzeti. */
     void onStart(@Observes StartupEvent ev) {
+        // posao koji je commitao prije pada nije nedovršen: upisi dobivaju rok, servis se ne zauzima
+        reconcileCommitted(null, true);
         try {
             for (Entry e : query("SELECT " + COLUMNS + " FROM kept_dir WHERE reason = ? ORDER BY id", RUNNING)) {
                 if (guard(e.service())) {
@@ -148,6 +244,8 @@ public class KeptDirs {
      * servis ostaje zauzet (sigurnija strana). Ne baca.
      */
     public void handOver(String svc) {
+        // commitan posao čiji završni upis nije uspio (npr. greška baze): ovdje ili pri sljedećem pokretanju
+        reconcileCommitted(svc);
         boolean running;
         try {
             running = hasRunning(svc);
@@ -157,6 +255,7 @@ public class KeptDirs {
         }
         if (!running) {
             busy.release(svc);
+            clearHold(svc);
         } else if (!busy.replace(svc, GUARD_REASON + "; provjeri pažnju servisa")) {
             busy.claim(svc, GUARD_REASON + "; provjeri pažnju servisa");
         }
@@ -194,6 +293,9 @@ public class KeptDirs {
             throw new ValidationException(List.of(new Violation("CONFIRM_MISMATCH", null, "Za potvrdu upiši ime"
                     + " servisa " + svc)));
         }
+        // commitan posao (Spaas-UpgradeTs u gitu, i na remoteu nakon pusha nejasnog ishoda) se pušta bez provjere na
+        // nodeu
+        reconcileCommitted(svc, true);
         List<Entry> running = query("SELECT " + COLUMNS + " FROM kept_dir WHERE service = ? AND reason = ? ORDER BY"
                 + " id", svc, RUNNING);
         String reason = busy.reason(svc).orElse("");
@@ -258,6 +360,7 @@ public class KeptDirs {
             }
         });
         if (busy.reason(svc).orElse("").startsWith(GUARD_REASON)) busy.release(svc);
+        clearHold(svc);
         LOG.infof("Servis %s: nedovršena nadogradnja Postgresa riješena (%s)", svc, verdict.values());
     }
 
@@ -314,13 +417,19 @@ public class KeptDirs {
      */
     public void keep(String svc, String node, String path, String reason, LocalDate until, String inode, String role,
             List<String> expect) {
-        update("INSERT INTO kept_dir (service, node, path, reason, keep_until, created_at, inode, role, expect) VALUES"
-                + " (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (node, path) DO UPDATE SET service = excluded.service,"
-                + " reason = excluded.reason, keep_until = excluded.keep_until, problem = NULL, inode ="
+        keep(svc, node, path, reason, until, inode, role, expect, null);
+    }
+
+    /** Kao gore, s oznakom posla {@code op} (npr. {@link #pgMajorOp}); null zadržava postojeću. */
+    public void keep(String svc, String node, String path, String reason, LocalDate until, String inode, String role,
+            List<String> expect, String op) {
+        update("INSERT INTO kept_dir (service, node, path, reason, keep_until, created_at, inode, role, expect, op)"
+                + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (node, path) DO UPDATE SET service ="
+                + " excluded.service, reason = excluded.reason, keep_until = excluded.keep_until, problem = NULL, inode ="
                 + " COALESCE(excluded.inode, kept_dir.inode), role = COALESCE(excluded.role, kept_dir.role), expect ="
-                + " COALESCE(excluded.expect, kept_dir.expect)",
+                + " COALESCE(excluded.expect, kept_dir.expect), op = COALESCE(excluded.op, kept_dir.op)",
                 svc, node, path, reason, until.toString(), clock.instant().toString(), inode, role,
-                expect == null ? null : String.join(",", expect));
+                expect == null ? null : String.join(",", expect), op);
     }
 
     /** Upis putanje na nodeu. */

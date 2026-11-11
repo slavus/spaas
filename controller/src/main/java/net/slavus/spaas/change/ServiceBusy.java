@@ -23,8 +23,28 @@ public class ServiceBusy {
     private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
     private final Map<String, Long> claimedAt = new ConcurrentHashMap<>();
 
-    /** False ako je servis već zauzet. */
+    /**
+     * Trajni čuvar (izvan memorije, npr. nedovršena nova glavna verzija Postgresa u {@code kept_dir}): razlog kad je
+     * servis zauzet, inače null. Vrijedi i kad kontroler nakon pada nije uspio zauzeti servis u memoriji.
+     */
+    private volatile java.util.function.Function<String, String> persistent = s -> null;
+
+    /** Postavlja trajnog čuvara (vidi {@link #persistent}); greška čuvara mora vratiti razlog (zauzeto). */
+    public void persistentGuard(java.util.function.Function<String, String> guard) {
+        this.persistent = guard;
+    }
+
+    private String persistentReason(String svc) {
+        try {
+            return persistent.apply(svc);
+        } catch (RuntimeException e) {
+            return "stanje nedovršenih poslova nije pročitano (" + e.getMessage() + ")";
+        }
+    }
+
+    /** False ako je servis već zauzet (i kad ga drži trajni čuvar). */
     public boolean claim(String svc, String reason) {
+        if (busy.containsKey(svc) || persistentReason(svc) != null) return false;
         if (busy.putIfAbsent(svc, reason) != null) return false;
         claimedAt.put(svc, generation.incrementAndGet());
         return true;
@@ -57,9 +77,10 @@ public class ServiceBusy {
         return java.util.Set.copyOf(busy.keySet());
     }
 
-    /** Razlog zauzeća ili prazno. */
+    /** Razlog zauzeća (posao u memoriji, inače trajni čuvar) ili prazno. */
     public Optional<String> reason(String svc) {
-        return Optional.ofNullable(busy.get(svc));
+        String r = busy.get(svc);
+        return Optional.ofNullable(r != null ? r : persistentReason(svc));
     }
 
     /** {@code body} u trenutnoj niti smije mijenjati zauzeti servis (posao koji ga je zauzeo). */
@@ -76,8 +97,10 @@ public class ServiceBusy {
 
     /** Baca {@link ServiceBusyException} ako je servis zauzet, osim unutar {@link #asOwner} za taj servis. */
     public void checkFree(String svc) {
+        if (OWNED.get().contains(svc)) return;
         String reason = busy.get(svc);
-        if (reason != null && !OWNED.get().contains(svc)) {
+        if (reason == null) reason = persistentReason(svc);
+        if (reason != null) {
             throw new ServiceBusyException(svc, reason);
         }
     }

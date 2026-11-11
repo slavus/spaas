@@ -106,6 +106,8 @@ class PostgresMajorUpgradeTest {
     volatile ExecResult swapResult = new ExecResult(0, "FAILED_KEPT\n", "");
     volatile boolean oldUnhealthyAfterSwap;
     volatile ExecResult moveResult = new ExecResult(0, "", "");
+    /** Git posla (null: repo.store); npr. push koji pukne, a remote se ne može provjeriti. */
+    net.slavus.spaas.repo.GitStore git;
     volatile String verdict = "UNSAFE";
     volatile boolean swapped;
     /** Koliko puta još puca veza (naredba baca) za naredbe koje odgovaraju {@link #dropOn}. */
@@ -121,6 +123,7 @@ class PostgresMajorUpgradeTest {
                 "18-alpine")), Instant.now());
         node = new RecordingExecutor()
                 .seed(COMPOSE_PATH, bytes(compose))
+                .when(c -> c.contains("flock -n"), () -> new ExecResult(0, "FREE\n", ""))
                 .when(c -> dropOn.test(c) && drops.getAndUpdate(n -> Math.max(0, n - 1)) > 0, () -> {
                     throw new IllegalStateException("SSH veza prekinuta");
                 })
@@ -174,7 +177,7 @@ class PostgresMajorUpgradeTest {
         RegistryCredentials credentials = mock(RegistryCredentials.class);
         when(credentials.get(anyString())).thenReturn(Optional.empty());
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
-        UpgradeService s = new UpgradeService(repo.store, n -> {
+        UpgradeService s = new UpgradeService(git == null ? repo.store : git, n -> {
             opened.incrementAndGet();
             return node;
         }, jobs, nodeOps, busy, new TagCache(ds),
@@ -277,6 +280,13 @@ class PostgresMajorUpgradeTest {
         CommitInfo head = repo.remote().log(1, null).getFirst();
         assertEquals("app: db 15-alpine na 16-alpine", head.message().lines().findFirst().orElseThrow());
         assertEquals(new CommitInfo.UpgradeInfo("db", "15-alpine", "16-alpine", true), head.upgrade());
+        // oznaka posla: po njoj se commitan posao prepoznaje i nakon pada kontrolera
+        assertEquals(TS, head.upgradeTs());
+        // backup staje (oznaka bez roka) prije premještanja i opet radi kad je posao dovršen
+        int hold = index(cmds, c -> c.equals("touch -- /backups/app/" + KeptDirs.HOLD_MARKER), 0);
+        assertTrue(hold > 0 && hold < mv, String.join("\n", cmds));
+        assertTrue(index(cmds, c -> c.equals("rm -f -- /backups/app/" + KeptDirs.HOLD_MARKER), curl) > curl,
+                String.join("\n", cmds));
         assertEquals(BACKUP_TS, head.backupTs());
         assertEquals(COMPOSE.replace("postgres:15-alpine", "postgres:16-alpine"), remoteCompose());
         assertTrue(runs.attention("app").isEmpty());
@@ -534,6 +544,55 @@ class PostgresMajorUpgradeTest {
         assertEquals(KeptDirs.NEVER, kept.find("edge", DUMP_DIR).orElseThrow().until());
         assertTrue(busy.reason("app").isEmpty());
         assertEquals(1, runs.attention("app").size());
+    }
+
+    @Test
+    void ambiguousPushKeepsNewVersionAndServiceGuardedUntilReconciled() throws Exception {
+        init(COMPOSE);
+        java.util.concurrent.atomic.AtomicBoolean pushed = new java.util.concurrent.atomic.AtomicBoolean();
+        net.slavus.spaas.repo.JGitStore store = repo.store;
+        // push javi grešku nakon što ga je remote primio, a provjera remotea više ne radi
+        git = new net.slavus.spaas.repo.GitStore() {
+            public String head() { return store.head(); }
+            public Optional<byte[]> read(String path) { return store.read(path); }
+            public Optional<byte[]> readAt(String commit, String path) { return store.readAt(commit, path); }
+            public List<String> list(String dir) { return store.list(dir); }
+            public String commit(Map<String, byte[]> writes, java.util.Set<String> deletes, String message,
+                    String author) {
+                return store.commit(writes, deletes, message, author);
+            }
+            public void push() throws net.slavus.spaas.repo.PushRejectedException {
+                store.push();
+                pushed.set(true);
+                throw new IllegalStateException("veza prekinuta nakon pusha");
+            }
+            public net.slavus.spaas.repo.SyncResult fetchAndFastForward() {
+                if (pushed.get()) throw new IllegalStateException("remote nedostupan");
+                return store.fetchAndFastForward();
+            }
+            public net.slavus.spaas.repo.SyncResult resetToRemote() { return store.resetToRemote(); }
+            public List<String> drainRemoteChanges() { return store.drainRemoteChanges(); }
+            public void resetHard(String commit) { store.resetHard(commit); }
+            public List<CommitInfo> log(int limit, String pathPrefix) { return store.log(limit, pathPrefix); }
+            public String diff(String commit) { return store.diff(commit); }
+        };
+
+        Job job = run("16-alpine");
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        // nema povratka: stari direktorij se ne vraća dok se ishod ne razjasni
+        assertTrue(node.commands().stream().noneMatch(c -> c.contains("FAILED_KEPT")), node.commands().toString());
+        assertTrue(job.snapshot().log().contains("Ishod pusha nije poznat"), job.snapshot().log());
+        assertEquals(1, runs.attention("app").size());
+        // upisi ostaju nedovršeni, a lokalni git ima commit s oznakom posla: usklađivanje pušta servis
+        assertEquals(KeptDirs.RUNNING, kept.find("edge", OLD).orElseThrow().reason());
+        assertTrue(busy.reason("app").orElse("").startsWith(KeptDirs.GUARD_REASON));
+        // remote je opet dostupan: potvrda dohvaća commit s oznakom posla i pušta servis bez provjere na nodeu
+        pushed.set(false);
+        kept.releasePgMajor("app", "app");
+        assertEquals(PostgresMajorUpgrade.REASON, kept.find("edge", OLD).orElseThrow().reason());
+        assertEquals(LocalDate.of(2026, 11, 17), kept.find("edge", OLD).orElseThrow().until());
+        assertTrue(busy.reason("app").isEmpty());
     }
 
     @Test

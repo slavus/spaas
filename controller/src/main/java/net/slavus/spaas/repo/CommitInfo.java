@@ -11,7 +11,14 @@ import java.util.List;
  * ({@code Spaas-Rollback}, {@code yyyyMMdd-HHmmss}); null kad traileri ne postoje ili su neispravni; ostali su null kad traileri ne postoje ili su neispravni ({@link CommitTrailers}).
  */
 public record CommitInfo(String id, String shortId, String message, String author, Instant time, List<String> paths,
-        CommitSource source, String service, String backupTs, UpgradeInfo upgrade, String rollbackTs) {
+        CommitSource source, String service, String backupTs, UpgradeInfo upgrade, String rollbackTs,
+        String upgradeTs) {
+
+    /** Bez oznake posla nove glavne verzije Postgresa ({@code Spaas-UpgradeTs}). */
+    public CommitInfo(String id, String shortId, String message, String author, Instant time, List<String> paths,
+            CommitSource source, String service, String backupTs, UpgradeInfo upgrade, String rollbackTs) {
+        this(id, shortId, message, author, time, paths, source, service, backupTs, upgrade, rollbackTs, null);
+    }
 
     public CommitInfo(String id, String shortId, String message, String author, Instant time, List<String> paths,
             CommitSource source, String service, String backupTs, UpgradeInfo upgrade) {

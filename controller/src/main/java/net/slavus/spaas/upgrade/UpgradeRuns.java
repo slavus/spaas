@@ -93,6 +93,27 @@ public class UpgradeRuns {
                 INTERRUPTED);
     }
 
+    /**
+     * Servisi s nadogradnjom koja nije završila ishodom ({@code running} ili {@code interrupted}, bez
+     * {@code finished_at}): na njihovim nodeovima mogu ostati privremene vjerodajnice registryja. Greška baze: prazno.
+     */
+    public List<String> unfinishedServices() {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT DISTINCT service FROM upgrade_run WHERE state IN"
+                        + " (?, ?) AND finished_at IS NULL")) {
+            ps.setString(1, RUNNING);
+            ps.setString(2, INTERRUPTED);
+            List<String> out = new java.util.ArrayList<>();
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) out.add(rs.getString(1));
+            }
+            return out;
+        } catch (SQLException | RuntimeException e) {
+            LOG.warnf("Čitanje nedovršenih nadogradnji nije uspjelo: %s", e.getMessage());
+            return List.of();
+        }
+    }
+
     /** Pri pokretanju kontrolera: svi {@code running} redovi postaju {@code interrupted}; vraća njihov broj. */
     public int markInterrupted() {
         return update("UPDATE upgrade_run SET state = ? WHERE state = ?", INTERRUPTED, RUNNING);

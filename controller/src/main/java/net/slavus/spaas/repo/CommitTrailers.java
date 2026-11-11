@@ -24,6 +24,11 @@ public final class CommitTrailers {
     public static final String ROLLBACK = "Spaas-Rollback";
     private static final Pattern ROLLBACK_TS = Pattern.compile("^\\d{8}-\\d{6}$");
     public static final String PG_MAJOR = "pg-major";
+    /**
+     * Oznaka posla nove glavne verzije Postgresa ({@code yyyyMMdd-HHmmss}, kao u {@code _old/<dir>.<stara>-<ts>}): po
+     * njoj se nakon pada kontrolera prepoznaje da je posao commitan.
+     */
+    public static final String UPGRADE_TS = "Spaas-UpgradeTs";
 
     private static final Pattern LINE = Pattern.compile("^([A-Za-z][A-Za-z0-9-]*): (.*)$");
     private static final Pattern TS = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?Z$");
@@ -81,6 +86,12 @@ public final class CommitTrailers {
         } catch (DateTimeParseException e) {
             return null;
         }
+    }
+
+    /** Oznaka posla iz {@code Spaas-UpgradeTs} ili null kad je nema ili nije {@code yyyyMMdd-HHmmss}. */
+    public static String upgradeTs(Map<String, String> trailers) {
+        String v = trailers.get(UPGRADE_TS);
+        return v != null && ROLLBACK_TS.matcher(v).matches() ? v : null;
     }
 
     /** Oznaka povratka iz {@code Spaas-Rollback} ili null kad je nema ili nije {@code yyyyMMdd-HHmmss}. */

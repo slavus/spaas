@@ -45,7 +45,9 @@ public final class DataDirShell {
     /**
      * Shell funkcija {@code mnt <putanja>}: ispisuje {@code <id> <točka mounta>} mounta u kojem je razriješena
      * putanja (najdulji prefiks; od naslaganih mountova na istoj točki gornji). {@code SPAAS_MOUNTINFO} zamjenjuje
-     * {@code /proc/self/mountinfo} (testovi).
+     * {@code /proc/self/mountinfo} (testovi). Iz mountinfo se dekodira samo {@code \040} (razmak); točka mounta s
+     * tabom, novim retkom ili {@code \\} ({@code \011}, {@code \012}, {@code \134}) se ne prepozna. To je obrana u
+     * dubinu: preimenovanje je ionako samo {@code rename(2)} (preko mountova ne uspijeva) uz provjeru inodea.
      */
     public static final String MNT_FN = "mnt() { p=\"$(readlink -f -- \"$1\")\" || return 1; awk -v p=\"$p\" '{ m ="
             + " $5; gsub(/\\\\040/, \" \", m); if (m == p || m == \"/\" || index(p, m \"/\") == 1) { if (length(m) >= l)"

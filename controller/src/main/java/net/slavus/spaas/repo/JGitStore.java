@@ -340,7 +340,7 @@ public class JGitStore implements GitStore {
                         c.getAuthorIdent().getName(), Instant.ofEpochSecond(c.getCommitTime()),
                         paths, CommitSource.parse(trailers.get(CommitSource.TRAILER)), CommitInfo.serviceOf(paths),
                         CommitTrailers.backupTs(trailers), CommitTrailers.upgrade(trailers),
-                        CommitTrailers.rollbackTs(trailers)));
+                        CommitTrailers.rollbackTs(trailers), CommitTrailers.upgradeTs(trailers)));
             }
             return out;
         } catch (GitAPIException e) {

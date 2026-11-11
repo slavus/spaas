@@ -139,6 +139,9 @@ public class BackupStatusService {
     private final Map<String, Progress> progress = new ConcurrentHashMap<>();
     private final Map<String, Duration> intervals = new ConcurrentHashMap<>();
     private final Map<String, Instant> offsiteChecked = new ConcurrentHashMap<>();
+    /** Zauzeti servisi (isti kao u ChangeService); ručni backup zauzetog servisa se odbija. Null u testovima. */
+    @Inject
+    net.slavus.spaas.change.ServiceBusy serviceBusy;
     /** servisi čiji ručni backup trenutno radi na nodeu */
     private final java.util.Set<String> running = ConcurrentHashMap.newKeySet();
 
@@ -382,6 +385,9 @@ public class BackupStatusService {
         if (!spec.isManaged()) {
             throw new IllegalArgumentException("Servis " + svc + " nije usklađen, backup se ne može pokrenuti");
         }
+        // zauzet servis (posao ili nedovršena nova glavna verzija Postgresa): snimka praznog ili napola zamijenjenog
+        // _data ne smije retencijom potisnuti dobre snimke (409 SERVICE_BUSY)
+        if (serviceBusy != null) serviceBusy.checkFree(svc);
         String node = spec.node();
         // backup može zaustaviti kontejnere (način stop): drži node cijelo vrijeme posla; pozivatelj koji node već
         // drži (ažuriranje OS-a prije restarta) ga ne zauzima ponovno

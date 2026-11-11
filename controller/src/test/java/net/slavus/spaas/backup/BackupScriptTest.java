@@ -616,6 +616,33 @@ class BackupScriptTest {
     }
 
     @Test
+    void holdMarkerSkipsEveryBackupWithoutExpiry() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z", "20200103T000000Z")) {
+            Files.createDirectories(backups.resolve("web/" + ts));
+            Files.writeString(backups.resolve("web/" + ts + "/manifest.json"), "{}");
+        }
+        // nedovršena nova glavna verzija Postgresa: oznaka bez roka, ne zaobilazi je ni sigurnosna snimka
+        Path hold = backups.resolve("web/" + BackupScript.HOLD_MARKER);
+        Files.writeString(hold, "");
+        Files.setLastModifiedTime(hold, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(java.time.Duration.ofDays(30))));
+
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_IGNORE_RESTORE_MARKER", "1")));
+
+        assertEquals("skipped", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("Postgresa"), last().toString());
+        assertEquals(3, snapshots().size(), "nema nove snimke ni lokalne retencije");
+        assertFalse(Files.exists(log) && Files.readString(log).contains("compose"), "servis se ne dira");
+
+        Files.delete(hold);
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of()));
+        assertEquals("ok", last().get("status").asText());
+    }
+
+    @Test
     void restoreMarkerSkipsBackupWithoutFailureOrPrune() throws Exception {
         assumeTools();
         Path script = prepare(plan("online", null, List.of(), List.of()));

@@ -432,6 +432,20 @@ class BackupStatusServiceTest {
     }
 
     @Test
+    void manualRunRefusedWhileServiceBusyOrGuarded() {
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        status.serviceBusy = busy;
+        // nedovršena nova glavna verzija Postgresa (trajni čuvar): snimka bi uhvatila prazan _data
+        busy.persistentGuard(s -> s.equals("alfa") ? "nova glavna verzija Postgresa nije dovršena" : null);
+
+        net.slavus.spaas.change.ServiceBusyException e = assertThrows(
+                net.slavus.spaas.change.ServiceBusyException.class, () -> status.run("alfa", "ana"));
+
+        assertTrue(e.getMessage().contains("Postgresa"), e.getMessage());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("/etc/spaas/backup/alfa.sh")));
+    }
+
+    @Test
     void manualRunRefusedWhileNodeBusyAndHoldsNodeWhileRunning() throws Exception {
         net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
         ops.requestWait = Duration.ofMillis(100);

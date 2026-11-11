@@ -32,6 +32,13 @@ public final class BackupScript {
      */
     public static final String RESTORE_MARKER = ".restore-running";
     public static final int RESTORE_MARKER_MAX_AGE_MINUTES = 720;
+    /**
+     * Oznaka {@code /backups/<svc>/.spaas-hold}, bez roka: nedovršena nova glavna verzija Postgresa (stari podaci u
+     * {@code _old/}). Dok postoji, skripta nakon flocka izlazi sa statusom {@code skipped} (i ne pokreće kontejnere
+     * koje je ostavio prekinuti backup), da snimka praznog ili novog {@code _data} ne potisne retencijom dobre.
+     * Postavlja je posao nadogradnje prije premještanja podataka, briše čuvar kad više nema nedovršenih upisa.
+     */
+    public static final String HOLD_MARKER = ".spaas-hold";
 
     /**
      * {@code /backups/<svc>/.stopped}: servisi (compose) koje je backup zaustavio, red po red. Zapisuje se atomski prije
@@ -294,6 +301,11 @@ public final class BackupScript {
                   write_last skipped "preskočeno: vraćanje u tijeku"
                   exit 0
                 fi
+                if [ -e "$SVC_DIR/%s" ]; then
+                  log "Backup servisa $SVC preskočen: nedovršena nova glavna verzija Postgresa"
+                  write_last skipped "preskočeno: nedovršena nova glavna verzija Postgresa"
+                  exit 0
+                fi
                 if [ -n "$KEEP_UNTIL" ]; then
                   if [[ ! "$KEEP_UNTIL" =~ ^[0-9]{8}$ ]]; then
                     log "Neispravan SPAAS_KEEP_UNTIL (očekivano YYYYMMDD)"
@@ -315,7 +327,7 @@ public final class BackupScript {
                   write_last failed "SPAAS_LEAVE_STOPPED radi samo uz SPAAS_MODE=full-stop (način je $MODE)"
                   exit 1
                 fi
-                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
+                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES, HOLD_MARKER));
         // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
         // Ime koje više nije servis s kontejnerom (uklonjen iz composea) bi inače zauvijek rušilo pokretanje, pa se
         // izbacuje; ako compose ne odgovara, popis ostaje cijel (pokretanje tada padne i popis ostaje).

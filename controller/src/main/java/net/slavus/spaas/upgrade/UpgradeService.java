@@ -109,6 +109,13 @@ public class UpgradeService {
         }
     }
 
+    /** Push nove glavne verzije Postgresa je javio grešku, a remote se ne može provjeriti: bez povratka. */
+    static final class AmbiguousPush extends IllegalStateException {
+        AmbiguousPush(String why) {
+            super("Ishod pusha nije poznat: " + why);
+        }
+    }
+
     /** Dokle je posao došao kad je pukao. */
     private enum Phase { PREPARE, PULL, START, HTTPS, COMMIT }
 
@@ -208,6 +215,40 @@ public class UpgradeService {
         this.deployer = deployer;
         this.httpsAttempts = httpsAttempts;
         this.httpsDelay = httpsDelay;
+    }
+
+    // ---- nakon pada kontrolera ----
+
+    void onStart(@jakarta.enterprise.event.Observes io.quarkus.runtime.StartupEvent ev) {
+        Thread t = new Thread(this::sweepAfterRestart, "upgrade-registry-sweep");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
+     * Na nodeovima servisa s nedovršenom nadogradnjom brišu se privremeni direktoriji vjerodajnica registryja
+     * ({@code spaas-registry.*}, bez obzira na starost: nijedan pull ovog kontrolera više ne radi). Ne baca.
+     */
+    void sweepAfterRestart() {
+        try {
+            List<String> svcs = runs.unfinishedServices();
+            if (svcs.isEmpty()) return;
+            ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+            java.util.Set<String> nodes = new java.util.TreeSet<>();
+            for (String s : svcs) {
+                ServiceSpec spec = state.services().get(s);
+                if (spec != null) nodes.add(spec.node());
+            }
+            for (String n : nodes) {
+                try (NodeExecutor ex = executors.forNode(n)) {
+                    RegistryPull.sweepAfterRestart(ex);
+                } catch (RuntimeException e) {
+                    LOG.warnf("Vjerodajnice registryja na nodeu %s nisu provjerene: %s", n, e.getMessage());
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Čišćenje vjerodajnica registryja nakon pokretanja nije uspjelo: %s", e.getMessage());
+        }
     }
 
     // ---- plan ----
@@ -531,6 +572,13 @@ public class UpgradeService {
             JobStep s = job.step("Oznaka nadogradnje za raspored backupa");
             ExecResult mr = inNode(ex, "mkdir -p -- " + quote("/backups/" + r.svc) + " && touch -- " + quote(marker));
             if (!mr.ok()) fail(s, "Oznaka nije zapisana: " + tail(mr));
+            // zakazani backup koji je krenuo prije oznake (između provjere i oznake): nadogradnja staje, ništa nije
+            // promijenjeno; oznaka se briše u finally ispod
+            if (backupLocked(ex, r.svc)) {
+                removeMarker(ex, job, marker);
+                fail(s, "BACKUP_RUNNING: backup servisa " + r.svc + " je krenuo usred pripreme; nadogradnja nije"
+                        + " krenula (ništa nije promijenjeno), pokušaj ponovno kad završi.");
+            }
             s.ok(marker);
 
             try {
@@ -577,6 +625,13 @@ public class UpgradeService {
                 // 7. commit pod RepoLockom (vlasnik brava ne čeka sam sebe; na node se ovdje ne čeka)
                 r.phase = Phase.COMMIT;
                 commit = commitStep(r);
+            } catch (AmbiguousPush e) {
+                // ništa se ne vraća: upisi pg-major-running ostaju, servis ostaje zauzet (KeptDirs.handOver)
+                r.outcome = UpgradeRuns.FAILED;
+                job.log("Ishod pusha nije poznat. Stari podaci su u " + r.pg.oldDir() + ", dump u " + r.pg.dump()
+                        + ". Kad remote ima commit (Spaas-UpgradeTs: " + r.pg.ts() + "), servis se pušta sam pri"
+                        + " potvrdi ili pokretanju kontrolera; inače vrati stari direktorij ručno pa potvrdi.");
+                throw e;
             } catch (RuntimeException e) {
                 if (r.pg != null) pgRollback(r);
                 else if (r.nodeChanged) rollback(r, e);
@@ -605,6 +660,12 @@ public class UpgradeService {
                     + " Ništa nije promijenjeno.");
         }
         r.nodeCompose = onNode;
+        // backup koji upravo radi na nodeu (zakazani ili ručni; predmemorija stanja kasni do 5 min): njegov flock je
+        // zauzet. Nadogradnja ne kreće, a ne pokreće ni kontejnere koje je backup zaustavio.
+        if (backupLocked(ex, r.svc)) {
+            fail(s, "BACKUP_RUNNING: backup servisa " + r.svc + " upravo radi na nodeu; nadogradnja čeka backup."
+                    + " Ništa nije promijenjeno, pokušaj ponovno kad završi.");
+        }
         excludeOneShots(ex, r);
         DeployResult health = snapshot.waitReady(ex, r.cmd, r.all);
         r.baselineHealthy = health.ok();
@@ -689,7 +750,7 @@ public class UpgradeService {
     private String commitStep(Run r) {
         JobStep s = r.job.step("Commit");
         try {
-            String commit = RepoLock.run(() -> commit(r.t, r.backupTs, r.user));
+            String commit = RepoLock.run(() -> commit(r.t, r.backupTs, r.user, r.pg == null ? null : r.pg.ts()));
             s.ok(commit);
             return commit;
         } catch (ConflictException | UpgradeConflict e) {
@@ -700,6 +761,14 @@ public class UpgradeService {
             try {
                 landed = RepoLock.run(() -> landed(r.t));
             } catch (RuntimeException check) {
+                if (r.pg != null) {
+                    // nova glavna verzija Postgresa: ako je remote ipak primio commit, watcher bi poslije primijenio
+                    // compose nove verzije na stare podatke; zato nema povratka, a servis ostaje zauzet dok se ishod
+                    // ne razjasni (usklađivanje po Spaas-UpgradeTs ili potvrda s provjerom na nodeu)
+                    s.fail("Push je javio grešku (" + message(e) + "), a remote se ne može provjeriti ("
+                            + message(check) + "); servis ostaje na novoj verziji i zauzet dok se ishod ne razjasni");
+                    throw new AmbiguousPush(message(e));
+                }
                 landed = Optional.empty();
             }
             if (landed.isPresent()) {
@@ -752,7 +821,11 @@ public class UpgradeService {
             job.log("Backup prije nadogradnje: " + ts);
             return ts;
         } catch (RuntimeException e) {
-            if (!ensureRunning(r)) {
+            if (backupNotRun(ex, svc)) {
+                // naša snimka nije ni krenula (drugi backup drži flock ili je preskočena): kontejnere je zaustavio
+                // (i pokrenut će) taj drugi backup, pa ih ovdje ne diramo
+                job.log("Backup prije nadogradnje nije izveden (drugi backup radi); kontejneri se ne pokreću ovdje");
+            } else if (!ensureRunning(r)) {
                 // servis je možda ostao zaustavljen (način stop): to nije „ništa nije promijenjeno“
                 r.outcome = UpgradeRuns.FAILED;
             }
@@ -765,6 +838,35 @@ public class UpgradeService {
                 LOG.warnf("Sinkronizacija stanja backupa %s nije uspjela: %s", svc, e.getMessage());
             }
         }
+    }
+
+    /**
+     * Na nodeu (kontejner {@code spaas-node}, ondje radi skripta backupa): flock {@code /backups/<svc>/.lock} je
+     * zauzet, tj. backup servisa upravo radi. Greška provjere se tretira kao zauzeto (sigurnija strana).
+     */
+    private static boolean backupLocked(NodeExecutor ex, String svc) {
+        return !"FREE".equals(lockState(ex, svc));
+    }
+
+    /** {@code FREE}, {@code LOCKED} ili null kad se ne zna (greška veze ili naredbe). */
+    private static String lockState(NodeExecutor ex, String svc) {
+        String lock = quote("/backups/" + svc + "/.lock");
+        try {
+            ExecResult r = inNode(ex, "if [ ! -e " + lock + " ]; then echo FREE; exit 0; fi; if flock -n " + lock
+                    + " true; then echo FREE; else echo LOCKED; fi");
+            String out = r.stdout().strip();
+            return r.ok() && (out.equals("FREE") || out.equals("LOCKED")) ? out : null;
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Nakon neuspjelog backupa prije nadogradnje: flock sigurno drži drugi backup (naša snimka nije ni krenula, a
+     * kontejnere je zaustavio i pokrenut će taj backup). Kad se ne zna, false (servis se pokreće kao i prije).
+     */
+    private static boolean backupNotRun(NodeExecutor ex, String svc) {
+        return "LOCKED".equals(lockState(ex, svc));
     }
 
     /**
@@ -794,7 +896,7 @@ public class UpgradeService {
     }
 
     /** Commit nadogradnje; zovi pod RepoLockom. Image u gitu promijenjen u međuvremenu je UPGRADE_CONFLICT. */
-    private String commit(Target t, String backupTs, String user) {
+    private String commit(Target t, String backupTs, String user, String pgTs) {
         String svc = t.spec().name();
         String k = t.container();
         SyncResult sync = git.fetchAndFastForward();
@@ -828,6 +930,8 @@ public class UpgradeService {
         if (backupTs != null) trailers.put(CommitTrailers.BACKUP, backupTs);
         trailers.put(CommitTrailers.UPGRADE, CommitTrailers.upgradeValue(k, t.from().tag(), t.to().tag(),
                 t.pgMajor()));
+        // nova glavna verzija Postgresa: oznaka posla, da se nakon pada kontrolera prepozna commitan posao
+        if (pgTs != null) trailers.put(CommitTrailers.UPGRADE_TS, pgTs);
         return CommitPush.run(CommitSource.GUI, git, oldHead, Map.of(RepoPaths.composeYml(svc), edit.bytes()),
                 Set.of(), svc + ": " + k + " " + t.from().tag() + " na " + t.to().tag(), user, trailers);
     }

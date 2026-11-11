@@ -108,6 +108,8 @@ class UpgradeServiceTest {
     RestoreService restore;
     RegistryCredentials credentials;
     UpgradeRuns runs;
+    /** Odgovori provjere flocka backupa redom (prazno: FREE). */
+    final java.util.concurrent.ConcurrentLinkedDeque<String> lockStates = new java.util.concurrent.ConcurrentLinkedDeque<>();
     volatile boolean newUnhealthy;
     volatile boolean oldUnhealthy;
     volatile boolean scriptThrows;
@@ -140,6 +142,7 @@ class UpgradeServiceTest {
                 Instant.now());
         node = new RecordingExecutor()
                 .seed(COMPOSE_PATH, bytes(COMPOSE))
+                .when(c -> c.contains("flock -n"), () -> new ExecResult(0, (lockStates.isEmpty() ? "FREE" : lockStates.poll()) + "\n", ""))
                 .when(c -> c.contains("mkdir -m 700"), () -> new ExecResult(0, "/dev/shm/" + lastTempName() + "\n", ""))
                 .when(c -> c.contains(" pull app"), () -> {
                     onPull.get().run();
@@ -916,5 +919,62 @@ class UpgradeServiceTest {
         assertTrue(p.warnings().stream().anyMatch(v -> v.code().equals("DOWNGRADE")), p.warnings().toString());
         assertTrue(service().plan("app", "app", "1.1", true).warnings().stream()
                 .noneMatch(v -> v.code().equals("DOWNGRADE")));
+    }
+
+    // ---- završni review: backup koji upravo radi, vjerodajnice nakon pada ----
+
+    @Test
+    void backupRunningOnNodeAbortsBeforeAnything() {
+        // predmemorija stanja backupa još ne zna za zakazani backup koji je upravo krenuo; flock na nodeu zna
+        lockStates.add("LOCKED");
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("BACKUP_RUNNING"), job.snapshot().log());
+        assertTrue(node.commands().stream().noneMatch(c -> c.equals(SCRIPT) || c.equals(UP_OLD)
+                || c.contains(" pull ") || c.contains(".restore-running")), node.commands().toString());
+        assertTrue(node.writes().isEmpty());
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void lockedBackupBeforeDoesNotStartContainersOfOtherBackup() {
+        // naš backup nije krenuo jer flock drži drugi backup: kontejnere koje je on zaustavio on i pokreće
+        lockStates.addAll(List.of("FREE", "LOCKED"));
+        scriptThrows = true;
+
+        Job job = run(true);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertFalse(node.commands().contains(UP_OLD), node.commands().toString());
+        assertTrue(node.writes().isEmpty());
+        assertTrue(job.snapshot().log().contains("drugi backup radi"), job.snapshot().log());
+    }
+
+    @Test
+    void backupStartedBeforeMarkerAbortsWithoutChange() {
+        // zakazani backup krene između provjere i oznake: nadogradnja staje prije ikakve promjene
+        lockStates.addAll(List.of("FREE", "LOCKED"));
+
+        Job job = run(false);
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        List<String> cmds = node.commands();
+        assertTrue(cmds.stream().anyMatch(c -> c.contains("rm -f -- /backups/app/.restore-running")), cmds.toString());
+        assertTrue(cmds.stream().noneMatch(c -> c.contains(" pull ") || c.equals(UP_OLD)), cmds.toString());
+        assertTrue(node.writes().isEmpty());
+        assertTrue(runs.attention("app").isEmpty());
+    }
+
+    @Test
+    void registryCredentialsSweptAfterControllerRestart() {
+        runs.start("app", "job-prekinut", "app: 1.0 na 1.1");
+        new UpgradeRuns(ds).markInterrupted();
+
+        service().sweepAfterRestart();
+
+        assertTrue(node.commands().contains("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-registry.*' -exec rm"
+                + " -rf -- {} +"), node.commands().toString());
     }
 }
