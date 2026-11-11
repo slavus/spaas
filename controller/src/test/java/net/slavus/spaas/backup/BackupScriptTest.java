@@ -60,7 +60,12 @@ class BackupScriptTest {
               *"ps --services --status running"*) printf '%b' "${RUNNING:-db\\napp\\nworker\\n}" ;;
               *"config --services"*) printf '%b' "${SERVICES:-db\\napp\\nworker\\n}" ;;
               *"ps -a --services"*) printf '%b' "${CONTAINERS:-db\\napp\\nworker\\n}" ;;
+              *" ps -a -q "*)
+                if [ "${NO_CID:-}" != "${!#}" ]; then
+                  echo "cid-${!#}"
+                fi ;;
               *" ps -q "*) echo cid123 ;;
+              *"{{.Config.Image}}"*) c="${!#}"; echo "runtime/${c#cid-}:2" ;;
               *"redis-cli BGSAVE"*) echo "${REDIS_BGSAVE-Background saving started}" ;;
               *"redis-cli LASTSAVE"*)
                 if [ -n "${REDIS_LASTSAVE+x}" ]; then
@@ -112,6 +117,10 @@ class BackupScriptTest {
     private static final String RESTIC_SHIM = """
             #!/usr/bin/env bash
             echo "restic $* repo=$RESTIC_REPOSITORY pass=$RESTIC_PASSWORD_FILE key=${AWS_ACCESS_KEY_ID:-}" >> "$SHIM_LOG"
+            # $RESTIC_FAIL: slanje snimke (restic backup) ne uspijeva
+            if [ -n "${RESTIC_FAIL:-}" ] && [ "${1:-}" = "backup" ]; then
+              exit 1
+            fi
             exit 0
             """;
 
@@ -607,6 +616,33 @@ class BackupScriptTest {
     }
 
     @Test
+    void holdMarkerSkipsEveryBackupWithoutExpiry() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        for (String ts : List.of("20200101T000000Z", "20200102T000000Z", "20200103T000000Z")) {
+            Files.createDirectories(backups.resolve("web/" + ts));
+            Files.writeString(backups.resolve("web/" + ts + "/manifest.json"), "{}");
+        }
+        // nedovršena nova glavna verzija Postgresa: oznaka bez roka, ne zaobilazi je ni sigurnosna snimka
+        Path hold = backups.resolve("web/" + BackupScript.HOLD_MARKER);
+        Files.writeString(hold, "");
+        Files.setLastModifiedTime(hold, java.nio.file.attribute.FileTime.from(
+                java.time.Instant.now().minus(java.time.Duration.ofDays(30))));
+
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_IGNORE_RESTORE_MARKER", "1")));
+
+        assertEquals("skipped", last().get("status").asText());
+        assertTrue(last().get("error").asText().contains("Postgresa"), last().toString());
+        assertEquals(3, snapshots().size(), "nema nove snimke ni lokalne retencije");
+        assertFalse(Files.exists(log) && Files.readString(log).contains("compose"), "servis se ne dira");
+
+        Files.delete(hold);
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of()));
+        assertEquals("ok", last().get("status").asText());
+    }
+
+    @Test
     void restoreMarkerSkipsBackupWithoutFailureOrPrune() throws Exception {
         assumeTools();
         Path script = prepare(plan("online", null, List.of(), List.of()));
@@ -1027,6 +1063,100 @@ class BackupScriptTest {
         String out = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(proc.waitFor(300, TimeUnit.SECONDS));
         assertEquals(0, proc.exitValue(), out);
+    }
+
+    /**
+     * Snimka prije premještanja ({@code SPAAS_LEAVE_STOPPED=1}, full-stop): nakon kopije servis ostaje zaustavljen,
+     * ni korak pokretanja ni trap ga ne pokreću. Uspjeh briše {@code .stopped} (stanje drži kontroler); neuspjeh
+     * nakon zaustavljanja ostavlja popis, da sljedeći backup ili entrypoint servis ipak pokrenu ako kontroler stane.
+     */
+    @Test
+    void leaveStoppedDoesNotRestart() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1",
+                "SPAAS_REASON", "move")), Files.readString(tmp.resolve("out.log")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
+        assertEquals("ok", last().get("status").asText());
+        assertEquals("move", JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile())
+                .get("reason").asText());
+
+        // neuspjela hladna kopija (drugi rsync) nakon zaustavljanja: trap ne pokreće
+        Files.delete(log);
+        Files.deleteIfExists(Path.of(log + ".rsync"));
+        Thread.sleep(1100);
+        assertTrue(run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1", "SPAAS_REASON", "move",
+                "RSYNC_24_ON", "2")) != 0);
+        calls = Files.readString(log);
+        assertTrue(calls.contains("--project-name web stop\n"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(Files.exists(backups.resolve("web/.stopped")));
+        assertTrue(Files.readString(tmp.resolve("out.log")).contains("ostaju zaustavljeni"),
+                Files.readString(tmp.resolve("out.log")));
+    }
+
+    @Test
+    void leaveStoppedRequiresFullStop() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("app-stop", null, List.of(), List.of()));
+        for (Map<String, String> env : List.of(Map.of("SPAAS_LEAVE_STOPPED", "1"),
+                Map.of("SPAAS_LEAVE_STOPPED", "1", "SPAAS_MODE", "online"))) {
+            int rc = run(script, env);
+            assertTrue(rc != 0, env.toString());
+            assertEquals("failed", last().get("status").asText());
+            assertTrue(last().get("error").asText().contains("SPAAS_LEAVE_STOPPED"), last().toString());
+            assertFalse(Files.exists(log) && Files.readString(log).contains(" stop"), "ništa se ne zaustavlja");
+            assertTrue(snapshots().stream().noneMatch(p -> p.getFileName().toString().matches("\\d{8}T\\d{6}Z")));
+        }
+    }
+
+    /**
+     * Manifest nosi image s tagom po kontejneru ({@code imageRefs}), pročitan s kontejnera u trenutku snimke
+     * ({@code .Config.Image}, i zaustavljenog); kontejner kojeg nema dobiva image iz composea. Povod upgrade se
+     * prihvaća.
+     */
+    @Test
+    void manifestHasImageRefs() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", null, List.of(), List.of()));
+        assertEquals(0, run(script, Map.of("SPAAS_REASON", "upgrade", "NO_CID", "worker")),
+                Files.readString(tmp.resolve("out.log")));
+        JsonNode m = JSON.readTree(snapshots().getFirst().resolve("manifest.json").toFile());
+        assertEquals("upgrade", m.get("reason").asText());
+        assertEquals(Map.of("db", "runtime/db:2", "app", "runtime/app:2", "worker", "busybox:1.36"),
+                JSON.convertValue(m.get("imageRefs"), Map.class));
+        assertEquals("sha256:img", m.get("images").get("app").get("id").asText());
+    }
+
+    /**
+     * {@code SPAAS_LEAVE_STOPPED}: kasni neuspjeh (offsite restic, nakon koraka pokretanja i manifesta) ostavlja
+     * {@code .stopped}, pa servis ne ostaje zaustavljen bez zapisa; briše se tek zajedno s {@code ok} u last.json.
+     */
+    @Test
+    void leaveStoppedOffsiteFailureKeepsStoppedList() throws Exception {
+        assumeTools();
+        Path script = prepare(plan("online", "s3:https://s3.example.hr/b", List.of(), List.of()));
+        assertTrue(run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1", "SPAAS_REASON", "move",
+                "RESTIC_FAIL", "1")) != 0, Files.readString(tmp.resolve("out.log")));
+        String calls = Files.readString(log);
+        assertTrue(calls.contains("restic backup"), calls);
+        assertFalse(calls.contains(" start"), calls);
+        assertEquals("failed", last().get("status").asText());
+        assertTrue(Files.exists(backups.resolve("web/.stopped")), "popis zaustavljenih ostaje");
+        assertEquals("db\napp\nworker\n", Files.readString(backups.resolve("web/.stopped")));
+
+        // uspjeh: popis nestaje tek s ok
+        Files.delete(log);
+        Files.deleteIfExists(Path.of(log + ".rsync"));
+        Thread.sleep(1100);
+        assertEquals(0, run(script, Map.of("SPAAS_MODE", "full-stop", "SPAAS_LEAVE_STOPPED", "1",
+                "SPAAS_REASON", "move")), Files.readString(tmp.resolve("out.log")));
+        assertEquals("ok", last().get("status").asText());
+        assertFalse(Files.exists(backups.resolve("web/.stopped")));
     }
 
     private static boolean dockerAvailable() {

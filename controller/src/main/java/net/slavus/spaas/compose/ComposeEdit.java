@@ -110,6 +110,93 @@ public final class ComposeEdit {
         return true;
     }
 
+    /**
+     * Vrijednost {@code image:} kontejnera (u istom retku); navodnici i komentar retka ostaju. Image u bloku, sa
+     * sidrom ili aliasom, ili kontejner bez {@code image:} vraća false.
+     */
+    public boolean setImage(String container, String image) {
+        Block c = container(container);
+        Block k = c == null ? null : child(c, "image");
+        Map<String, Object> m = modelMap(model, "services", container);
+        if (k == null || m == null || image == null || image.isBlank() || anchored(lines.get(k.line()))
+                || firstContent(k.line() + 1, k.end()) >= 0) {
+            return false;
+        }
+        String[] vc = splitComment(k.rest());
+        String value = vc[0].strip();
+        if (value.isEmpty() || value.startsWith("[") || value.startsWith("{")) {
+            return false;
+        }
+        char q = value.charAt(0);
+        String quoted = (q == '"' || q == '\'') && value.length() >= 2 && value.charAt(value.length() - 1) == q
+                ? q + image + q : image;
+        String trail = vc[0].substring(vc[0].stripTrailing().length());
+        lines.set(k.line(), k.head() + lead(vc[0]) + quoted + trail + vc[1]);
+        m.put("image", image);
+        return true;
+    }
+
+    /**
+     * Zapis {@code from} u {@code volumes} kontejnera (kratka sintaksa, popis u jednom retku ili u bloku) postaje
+     * {@code to}; navodnici zapisa, ostali zapisi i komentari ostaju bajt po bajt. Duga sintaksa, sidro, alias ili
+     * zapis koji ne postoji (ili postoji više puta) vraća false.
+     */
+    public boolean setVolume(String container, String from, String to) {
+        Block c = container(container);
+        Block vols = c == null ? null : child(c, "volumes");
+        Map<String, Object> svc = modelMap(model, "services", container);
+        if (vols == null || svc == null || !(svc.get("volumes") instanceof List<?> current) || to == null
+                || to.isBlank() || current.stream().filter(v -> from.equals(v)).count() != 1) {
+            return false;
+        }
+        String[] vc = splitComment(vols.rest());
+        boolean done = false;
+        if (!vc[0].isBlank()) {
+            String line = lines.get(vols.line());
+            if (anchored(line) || flowList(vc[0].strip()) == null) return false;
+            int open = line.indexOf('[', vols.head().length());
+            int close = line.lastIndexOf(']', vols.head().length() + vc[0].length());
+            int start = open + 1;
+            for (int i = open + 1; i <= close && !done; i++) {
+                if (i == close || line.charAt(i) == ',') {
+                    String item = line.substring(start, i);
+                    if (unquote(item).equals(from)) {
+                        int at = start + item.indexOf(item.strip());
+                        lines.set(vols.line(), line.substring(0, at) + requote(item.strip(), to)
+                                + line.substring(at + item.strip().length()));
+                        done = true;
+                    }
+                    start = i + 1;
+                }
+            }
+        } else {
+            List<Integer> items = blockItems(vols);
+            if (items == null) return false;
+            for (int i : items) {
+                String line = lines.get(i);
+                String value = itemValue(line);
+                if (unquote(value).equals(from)) {
+                    int at = line.indexOf(value, line.indexOf('-') + 1);
+                    lines.set(i, line.substring(0, at) + requote(value, to) + line.substring(at + value.length()));
+                    done = true;
+                    break;
+                }
+            }
+        }
+        if (!done) return false;
+        List<Object> out = new ArrayList<>(current);
+        out.replaceAll(v -> from.equals(v) ? to : v);
+        svc.put("volumes", out);
+        return true;
+    }
+
+    /** {@code value} u navodnicima kao {@code original} (ili bez njih). */
+    private static String requote(String original, String value) {
+        char q = original.isEmpty() ? 0 : original.charAt(0);
+        return (q == '"' || q == '\'') && original.length() >= 2 && original.charAt(original.length() - 1) == q
+                ? q + value + q : value;
+    }
+
     /** Mreža iz {@code networks} kontejnera (popis u jednom retku, popis u bloku ili mapa). */
     public boolean removeNetwork(String container, String network) {
         Block nets = networksOf(container);

@@ -32,7 +32,11 @@ export interface ServiceSummary {
 	/** not-applied: „Samo commitaj“, commitano a nije primijenjeno */
 	state: 'ok' | 'drift' | 'apply-failed' | 'not-applied';
 	containers: ContainerInfo[];
-	attention?: string[];
+	/**
+	 * pažnja servisa s vrstom (backup-*, verify-*, maintenance-failed, install-failed, upgrade-interrupted,
+	 * upgrade-failed, pg-major-unresolved, kept-dir, move-interrupted, move-failed), težinom i tekstom
+	 */
+	attention?: Issue[];
 	/** kontejner izložen preko Caddyja; null za interni servis */
 	exposed?: string | null;
 	adoption?: 'managed' | 'unmanaged' | 'converting';
@@ -43,6 +47,62 @@ export interface ServiceSummary {
 	backupProgress?: number | null;
 	/** kontejneri koji rade, iz pozadinske predmemorije (bez SSH-a u zahtjevu); null dok nije poznato */
 	running?: { up: number; total: number } | null;
+	/** najnovija verzija iz predmemorije tagova registryja; null kad je nema */
+	upgrade?: UpgradeHint | null;
+	/** razlog zauzeća dugotrajnim poslom (npr. „nadogradnja u tijeku“); null kad je slobodan */
+	busy?: string | null;
+}
+
+export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
+
+/** Najnovija dostupna verzija servisa (glavni kontejner prvi). */
+export interface UpgradeHint {
+	container: string;
+	tag: string;
+	kind: UpgradeKind;
+}
+
+export interface UpgradeCandidate {
+	tag: string;
+	kind: UpgradeKind;
+}
+
+/** Noviji tagovi kontejnera, samo iz predmemorije kontrolera. */
+export interface ContainerUpgradeOptions {
+	container: string;
+	image: string;
+	/** null kad je image zakucan digestom ili se ne može pročitati */
+	currentTag: string | null;
+	/** uzlazno, najnoviji zadnji */
+	newer: UpgradeCandidate[];
+	/** zadnja greška registryja (tagovi su tada zadnji poznati) */
+	error: string | null;
+	/** zadnji uspjeli dohvat tagova; null dok ga nije bilo */
+	checkedAt: string | null;
+	postgres: boolean;
+}
+
+export interface UpgradeOptions {
+	containers: ContainerUpgradeOptions[];
+	/** ručno osvježavanje je u tijeku (dohvat ide u pozadini) */
+	refreshing: boolean;
+}
+
+/** Registry za Postavke: lozinka se nikad ne vraća. */
+export interface RegistryView {
+	host: string;
+	insecure: boolean;
+	hasCredentials: boolean;
+}
+
+/**
+ * Prazna lozinka zadržava postojeću; prazni korisnik i lozinka ostavljaju vjerodajnice kakve jesu. Uz `insecure`
+ * vjerodajnica ne smije biti (422 REGISTRY_INSECURE_CREDENTIALS).
+ */
+export interface RegistryRequest {
+	username: string;
+	password: string;
+	insecure: boolean;
 }
 
 /** Stanje kontejnera na nodeu (docker compose ps). */
@@ -695,10 +755,12 @@ export interface Snapshot {
 	/** local | offsite | both */
 	location: string;
 	verified: boolean;
-	/** schedule | manual | final | safety | verify; null za snimke starijih manifesta i neuspjele pokušaje */
+	/** schedule | manual | final | safety | verify | upgrade | move; null za starije manifeste i neuspjele pokušaje */
 	reason?: string | null;
 	/** online | app-stop | full-stop */
 	mode?: string | null;
+	/** kontejner → image s tagom iz composea u trenutku snimke; prazno kod starijih snimki */
+	images?: Record<string, string>;
 }
 
 /** running dok backup traje (i kad ga je pokrenuo cron); percent null kad napredak nije poznat */
@@ -741,6 +803,46 @@ export interface RestoreRequest {
 export interface RestorePlanView {
 	steps: string[];
 	warnings: string[];
+}
+
+/** Pregled „Vrati na stanje prije“ (GET /api/history/{id}/rollback), kao upgrade/RollbackPlan. */
+export interface RollbackPlan extends RestorePlanView {
+	commit: string;
+	service: string;
+	snapshotTs: string;
+	/** restore: vraćanje snimke; kept-dir: stari direktorij podataka nakon nove glavne verzije Postgresa */
+	method: 'restore' | 'kept-dir';
+	/** kasniji commitovi servisa (najnoviji prvi) koje povratak poništava */
+	laterCommits: CommitInfo[];
+}
+
+/** Ciljni node premještanja (GET /api/services/{n}/move), kao change/ServiceMove.Candidate. */
+export interface MoveCandidate {
+	node: string;
+	/** slobodni RAM u MB, null kad nije poznat */
+	availableMb: number | null;
+	/** zbroj memorijskih limita servisa koji su već na nodeu */
+	reservedMb: number;
+	totalMb: number | null;
+	/** limiti servisa stanu u slobodni (ili nerezervirani) RAM */
+	fits: boolean;
+	/** LOW_RAM i NODE_CORDONED samo upozoravaju; ostali kodovi (npr. EDGE_SERVICES_DISABLED) priječe premještanje */
+	warnings: Violation[];
+}
+
+/** Pregled premještanja servisa na drugi node. */
+export interface MoveOptions {
+	/** veličina _data na izvoru, null kad nije pročitana (tada note) */
+	dataBytes: number | null;
+	downtimeSeconds: number | null;
+	candidates: MoveCandidate[];
+	note: string | null;
+	/** priječe svako premještanje (npr. BACKUP_READER_MISSING, MOVE_NEEDS_OFFSITE) */
+	problems: Violation[];
+	/** što ciljni node treba (vjerodajnice za čitanje i pisanje) */
+	requirements: string[];
+	/** pažnja premještanja; move-interrupted/move-failed se odbacuju s „Pregledano“, move-commit-unknown ne */
+	attention: Issue[];
 }
 
 export type JobStatus = 'running' | 'ok' | 'failed' | 'rolled-back';
@@ -797,13 +899,51 @@ export interface ServiceDetail {
 	/** zadnji pokušaj backupa; null dok ga nije bilo */
 	lastBackup?: LastBackup | null;
 	/** razlika gita i noda; null kad je usklađeno */
-	drift?: { diff: string } | null;
+	drift?: { diff: string; files?: string[]; acceptBlocked?: string | null } | null;
 	/** app.yml iz gita, za prikaz samo za čitanje */
 	appYml?: string | null;
 	/** komentari iza zadnje varijable .env-a (maskirani kao `comment`) */
 	envFooter?: string | null;
 	/** commit spremljen sa „Samo commitaj“ koji još nije primijenjen; null kad ga nema */
 	unappliedCommit?: string | null;
+	/** razlog zauzeća servisa (npr. „nadogradnja u tijeku“); spremanje se tada odbija s 409 SERVICE_BUSY */
+	busy?: string | null;
+	/** posao nadogradnje koji upravo radi; null kad ga nema */
+	activeJob?: { id: string; title: string } | null;
+	/**
+	 * zadnja nadogradnja iz `upgrade_run`: `aborted` (ništa nije promijenjeno), `failed` (povratak nije uspio),
+	 * `rolled-back`, `ok`, …; null kad je nije bilo
+	 */
+	lastUpgrade?: { job: string; state: string } | null;
+}
+
+/** Tijelo pregleda i pokretanja nadogradnje; `backupBefore` je zadano true. */
+export interface UpgradeRequest {
+	container: string;
+	tag: string;
+	backupBefore: boolean;
+	/** samo za pokretanje: HEAD repoa koji je korisnik vidio (409 kad se pomaknuo) */
+	expectedHead?: string;
+}
+
+/**
+ * Pregled nadogradnje s kontrolera (ništa nije promijenjeno). Koraci i diff se nikad ne računaju u pregledniku.
+ * `warnings`: PG_MAJOR, SERVICE_NOT_IN_SYNC, BACKUP_RUNNING, DOWNGRADE, NO_BACKUP.
+ */
+export interface UpgradePlan {
+	service: string;
+	container: string;
+	fromImage: string;
+	toImage: string;
+	backupBefore: boolean;
+	/** Postgres nova glavna verzija: backup je obavezan */
+	backupForced: boolean;
+	pgMajor: boolean;
+	steps: string[];
+	composeDiff: string;
+	warnings: Violation[];
+	/** procjena zastoja u minutama; null kad je zastoj kratak ili nepoznat */
+	downtimeMinutes: number | null;
 }
 
 export interface LastBackup {
@@ -868,6 +1008,10 @@ export interface CommitInfo {
 	source: string;
 	/** servis čije su datoteke promijenjene; null ako nijedan ili više njih */
 	service: string | null;
+	/** snimka napravljena prije ove promjene (trailer Spaas-Backup); null kad je nema */
+	backupTs?: string | null;
+	/** nadogradnja kontejnera (trailer Spaas-Upgrade); null kad nije nadogradnja */
+	upgrade?: { container: string; from: string; to: string; pgMajor: boolean } | null;
 }
 
 export interface RunningJob {
@@ -881,11 +1025,33 @@ export interface Timeline {
 	running: RunningJob[];
 }
 
+/**
+ * Ishod prihvaćanja drifta: `commit` (Caddy: null kad ništa nije commitano), a za Caddy i greška primjene nakon
+ * commita i upozorenja spremanja.
+ */
+export interface DriftAccepted {
+	commit: string | null;
+	applyError?: string;
+	warnings?: string[];
+}
+
+/** Vrsta drifta: servis na nodeu, Caddyfile na edgeu ili node prema profilu. */
+export type DriftKind = 'service' | 'caddy' | 'node';
+
 export interface Drift {
-	service: string;
+	kind: DriftKind;
+	/** servis (service), edge (caddy) ili node (node) */
+	subject: string;
 	node: string;
 	detectedAt: string;
+	/** odjeljci `=== ime ===`; .env samo s ključevima, nikad vrijednostima */
 	diff: string;
+	/** imena odjeljaka diffa (datoteke ili stavke), za prihvaćanje po datoteci */
+	files: string[];
+	/** razlog zašto se drift ne može prihvatiti u git; null kad može */
+	acceptBlocked: string | null;
+	/** odjeljci koji se pojedinačno ne mogu prihvatiti (drift noda: sigurnosne postavke, generirane datoteke) → razlog */
+	blocked?: Record<string, string>;
 }
 
 export interface ImportResponse {
@@ -1180,6 +1346,16 @@ export const api = {
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
 	deleteService: (name: string, confirmName: string) =>
 		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
+	/** pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om */
+	moveOptions: (name: string) => request<MoveOptions>('GET', `/api/services/${enc(name)}/move`),
+	/** administrator potvrđuje da je premještanje koje čeka razrješenje riješeno ručno (upisano ime) */
+	resolveMove: (name: string, confirmName: string) =>
+		request<void>('POST', `/api/services/${enc(name)}/move/resolve`, { confirmName }),
+	/** pažnja prekinutog ili neuspjelog premještanja je pregledana */
+	dismissMoveAttention: (name: string) => request<void>('DELETE', `/api/services/${enc(name)}/move/attention`),
+	/** premještanje na drugi node kao posao; `confirmName` mora biti točno ime */
+	moveService: (name: string, node: string, confirmName: string) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(name)}/move`, { node, confirmName }),
 	/** obrisani servisi: čuvanje završne snimke i spremnost za trajno brisanje */
 	deletedServices: () => request<DeletedService[]>('GET', '/api/backups/deleted'),
 	/** trajno brisanje backupa obrisanog servisa; `confirmData` (ime) samo uz `includeData` */
@@ -1196,6 +1372,9 @@ export const api = {
 	/** commiti koji mijenjaju Caddyfile ili caddy/conf/* */
 	caddyHistory: (limit = 20) => request<Timeline>('GET', `/api/history?limit=${limit}&area=caddy`),
 	diff: (id: string) => request<{ diff: string }>('GET', `/api/history/${enc(id)}`),
+	rollbackPlan: (id: string) => request<RollbackPlan>('GET', `/api/history/${enc(id)}/rollback`),
+	rollback: (id: string, confirmName: string) =>
+		request<{ jobId: string }>('POST', `/api/history/${enc(id)}/rollback`, { confirmName }),
 	caddyManual: () => request<CaddyManual>('GET', '/api/caddy/manual'),
 	saveCaddyManual: (text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/manual', { text, expectedHead }),
@@ -1207,15 +1386,30 @@ export const api = {
 	saveCaddyConf: (path: string, text: string, expectedHead: string) =>
 		request<RouteSaved>('PUT', '/api/caddy/conf', { path, text, expectedHead }),
 	drift: () => request<Drift[]>('GET', '/api/drift'),
-	/** revertUnapplied: izričito poništava commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED) */
-	acceptDrift: (service: string, revertUnapplied = false) =>
-		request<{ commit: string }>(
+	/**
+	 * `files`: odabrane datoteke (prazno: sve; za servis ostale ostaju iz gita). `revertUnapplied`: izričito poništava
+	 * commit koji je samo commitan (inače 422 COMMIT_NOT_APPLIED). Drift s `acceptBlocked` daje 422 DRIFT_NOT_ACCEPTABLE.
+	 */
+	acceptDrift: (
+		kind: DriftKind,
+		subject: string,
+		opts: { files?: string[]; revertUnapplied?: boolean; acceptMissingEnv?: boolean } = {}
+	) =>
+		request<DriftAccepted>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/accept`, {
+			files: opts.files ?? [],
+			revertUnapplied: opts.revertUnapplied ?? false,
+			// .env koji na nodeu nedostaje briše vrijednosti iz gita: samo uz izričitu potvrdu (inače 422)
+			...(opts.acceptMissingEnv ? { acceptMissingEnv: true } : {})
+		}),
+	/**
+	 * `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj.
+	 * Drift noda: `jobId` posla pregazivanja (ako je pokrenut) i `note` (preuzeti server: profil kroz ojačavanje).
+	 */
+	overwriteDrift: (kind: DriftKind, subject: string) =>
+		request<{ applyError?: string; jobId?: string; note?: string }>(
 			'POST',
-			`/api/drift/${enc(service)}/accept${revertUnapplied ? '?revertUnapplied=true' : ''}`
+			`/api/drift/${enc(kind)}/${enc(subject)}/overwrite`
 		),
-	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
-	overwriteDrift: (service: string) =>
-		request<{ applyError?: string }>('POST', `/api/drift/${enc(service)}/overwrite`),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),
@@ -1324,6 +1518,10 @@ export const api = {
 	allNodeCredentials: () => request<Record<string, string[]>>('GET', '/api/backup/node-credentials'),
 	/** vjerodajnice: GET vraća samo imena ključeva, PUT zamjenjuje sve */
 	adminCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/admin-credentials'),
+	/** vjerodajnice klastera samo za čitanje: dohvat snimke na drugom nodeu (kopija, premještanje) */
+	readerCredentials: () => request<{ keys: string[] }>('GET', '/api/backup/reader-credentials'),
+	putReaderCredentials: (env: Record<string, string>) =>
+		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/reader-credentials', { env }),
 	putAdminCredentials: (env: Record<string, string>) =>
 		request<{ commit: string; keys: string[] }>('PUT', '/api/backup/admin-credentials', { env }),
 	nodeCredentials: (node: string) => request<{ keys: string[] }>('GET', `/api/nodes/${enc(node)}/backup-credentials`),
@@ -1360,5 +1558,38 @@ export const api = {
 		request<CatalogDiff>('GET', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/diff`),
 	/** vendoranje u templates/<id>/ (i nadogradnja); HEAD i commit kataloga iz diffa su potvrda */
 	vendorCatalogTemplate: (name: string, id: string, req: VendorRequest) =>
-		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req)
+		request<{ commit: string }>('POST', `/api/templates/catalogs/${enc(name)}/entries/${enc(id)}/vendor`, req),
+	// nadogradnje: tagovi samo iz predmemorije; osvježavanje ide u pozadini (429 REFRESH_TOO_SOON prečesto)
+	upgrades: (service: string) => request<UpgradeOptions>('GET', `/api/services/${enc(service)}/upgrades`),
+	refreshUpgrades: (service: string) =>
+		request<{ refreshing: boolean }>('POST', `/api/services/${enc(service)}/upgrades/refresh`),
+	/** koraci, diff composea i upozorenja; 422 za nedopušten zahtjev */
+	upgradePlan: (service: string, req: UpgradeRequest) =>
+		request<UpgradePlan>('POST', `/api/services/${enc(service)}/upgrade/plan`, req),
+	/** posao nadogradnje; 422 (TAG_NOT_OFFERED, SERVICE_NOT_IN_SYNC, BACKUP_RUNNING…), 409 HEAD, NODE_BUSY, SERVICE_BUSY */
+	startUpgrade: (service: string, req: UpgradeRequest) =>
+		request<{ jobId: string }>('POST', `/api/services/${enc(service)}/upgrade`, req),
+	/** pažnja prekinute ili neuspjele nadogradnje je pregledana i nestaje */
+	dismissUpgradeAttention: (service: string) =>
+		request<void>('DELETE', `/api/services/${enc(service)}/upgrade/attention`),
+	/**
+	 * potvrda da je nedovršena nova glavna verzija Postgresa riješena (ime servisa); kontroler provjerava na nodeu,
+	 * 409 PG_MAJOR_UNRESOLVED kad upisani direktorij nije na mjestu
+	 */
+	/** Pažnja starih direktorija kojih na nodeu više nema nestaje; `present`: putanje koje još postoje. */
+	dismissKeptDirs: (service: string) =>
+		request<{ removed: number; present: string[] }>('DELETE', `/api/services/${enc(service)}/upgrade/kept-dirs`),
+	releasePgMajor: (service: string, confirm: string) =>
+		request<void>(
+			'DELETE',
+			`/api/services/${enc(service)}/upgrade/pg-major?confirm=${encodeURIComponent(confirm)}`
+		),
+	registries: () => request<RegistryView[]>('GET', '/api/registries'),
+	/** commit cluster.yml i šifriranih vjerodajnica */
+	putRegistry: (host: string, req: RegistryRequest) =>
+		request<{ commit: string }>('PUT', `/api/registries/${enc(host)}`, req),
+	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`),
+	/** uklanja samo vjerodajnice; zapis registryja ostaje */
+	deleteRegistryCredentials: (host: string) =>
+		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`)
 };

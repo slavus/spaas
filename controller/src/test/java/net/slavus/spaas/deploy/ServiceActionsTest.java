@@ -54,6 +54,33 @@ class ServiceActionsTest {
         actions = new ServiceActions(git, n -> node);
     }
 
+    /** Zauzet servis (posao ili čuvar premještanja/Postgresa) se ne dira: 409 SERVICE_BUSY, bez naredbe, node slobodan. */
+    @Test
+    void busyServiceRefusesStartStopRestart() {
+        net.slavus.spaas.node.NodeOps ops = new net.slavus.spaas.node.NodeOps();
+        net.slavus.spaas.change.ServiceBusy busy = new net.slavus.spaas.change.ServiceBusy();
+        GitStore git = mock(GitStore.class);
+        when(git.read(anyString())).thenAnswer(i -> Optional.ofNullable(files.get(i.<String>getArgument(0))));
+        when(git.list(anyString())).thenAnswer(i -> {
+            String prefix = i.<String>getArgument(0) + "/";
+            return files.keySet().stream().filter(k -> k.startsWith(prefix))
+                    .map(k -> k.substring(prefix.length()).split("/")[0]).distinct().sorted().toList();
+        });
+        ServiceActions a = new ServiceActions(git, n -> node, ops, busy);
+        busy.claim("web", "premještanje: stanje commita nepoznato");
+
+        for (Runnable r : List.<Runnable>of(() -> a.start("web"), () -> a.stop("web"), () -> a.restart("web"))) {
+            net.slavus.spaas.change.ServiceBusyException e = org.junit.jupiter.api.Assertions.assertThrows(
+                    net.slavus.spaas.change.ServiceBusyException.class, r::run);
+            org.junit.jupiter.api.Assertions.assertTrue(e.getMessage().contains("nepoznato"), e.getMessage());
+        }
+        org.junit.jupiter.api.Assertions.assertTrue(node.commands().isEmpty(), node.commands().toString());
+        org.junit.jupiter.api.Assertions.assertTrue(ops.all().isEmpty());
+
+        busy.release("web");
+        org.junit.jupiter.api.Assertions.assertTrue(a.restart("web").ok());
+    }
+
     private static byte[] utf8(String s) {
         return s.getBytes(StandardCharsets.UTF_8);
     }

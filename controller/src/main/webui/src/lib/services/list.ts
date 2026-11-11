@@ -1,7 +1,14 @@
 import type { ContainerInfo, ServiceSummary } from '#lib/api.ts';
 import { needsAttention, role } from '#lib/topology.ts';
 
-export type StateFilter = '' | 'attention' | 'internal' | 'stopped' | 'backupFailed';
+export type StateFilter = '' | 'attention' | 'internal' | 'stopped' | 'backupFailed' | 'upgrade';
+
+export const STATE_FILTERS: StateFilter[] = ['attention', 'internal', 'stopped', 'backupFailed', 'upgrade'];
+
+/** Filter stanja iz adrese (`?filter=upgrade`, npr. s Pregleda); nepoznata vrijednost je prazan filter. */
+export function stateFilterFrom(value: string | null): StateFilter {
+	return STATE_FILTERS.find((f) => f === value) ?? '';
+}
 
 export interface ServiceFilter {
 	node: string;
@@ -53,6 +60,8 @@ function matchesState(s: ServiceSummary, st: StateFilter): boolean {
 			return isStopped(s);
 		case 'backupFailed':
 			return s.backupState === 'failed';
+		case 'upgrade':
+			return !!s.upgrade;
 		default:
 			return true;
 	}

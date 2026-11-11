@@ -110,6 +110,19 @@ public class BackupTargetService {
                 "admin", false);
     }
 
+    /**
+     * Vjerodajnice klastera samo za čitanje ({@link RepoPaths#backupReader()}): dohvat snimke na drugom nodeu
+     * (kopija, premještanje). @return hash commita
+     */
+    public String putReaderCredentials(Map<String, String> env, String author) {
+        return putCredentials(RepoPaths.backupReader(), env, "backup: vjerodajnice za čitanje", author, "reader",
+                false);
+    }
+
+    public List<String> readerCredentialKeys() {
+        return keys(RepoPaths.backupReader());
+    }
+
     public List<String> nodeCredentialKeys(String node) {
         ServiceName.validate(node);
         return keys(RepoPaths.nodeBackupCreds(node));

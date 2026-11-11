@@ -15,8 +15,10 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
@@ -34,6 +36,9 @@ public final class DriftDetector {
 
     static final String MISSING = "datoteka nedostaje na nodeu";
     static final String ENCRYPTED_DIFFERS = "datoteka se razlikuje; sadrži tajne pa se razlika ne prikazuje";
+    static final String LINE_ENDINGS_ONLY = "~ (samo prijelomi redaka)";
+    static final String SECRET = " (tajna)";
+    static final String QUOTING_CHANGES_MEANING = " (navodnici mijenjaju tumačenje)";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
     private DriftDetector() {}
@@ -52,19 +57,42 @@ public final class DriftDetector {
 
     /** Servisi bez compose.yml se preskaču. Greška na jednom servisu/nodeu ne prekida provjeru ostalih. */
     public static Result checkAll(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity) {
+        return checkAll(s, ex, age, identity, svc -> false);
+    }
+
+    /** Kao {@link #checkAll(ClusterState, NodeExecutors, AgeCrypto, String)}; servisi iz {@code skip} se ne čitaju. */
+    public static Result checkAll(ClusterState s, NodeExecutors ex, AgeCrypto age, String identity,
+            Predicate<String> skip) {
         List<Drift> out = new ArrayList<>();
         Map<String, String> errors = new LinkedHashMap<>();
+        // node na koji se u ovoj provjeri nije moglo spojiti: ostali njegovi servisi se ne pokušavaju (timeout po
+        // servisu bi provjeru produljio za svaki servis nedostupnog noda)
+        Map<String, String> unreachable = new LinkedHashMap<>();
         for (Map.Entry<String, ServiceSpec> e : s.services().entrySet()) {
             String svc = e.getKey();
             ServiceSpec spec = e.getValue();
             byte[] compose = s.compose(svc);
             NodeConfig node = s.nodes().get(spec.node());
             boolean adopted = ComposeCmd.isAdopted(spec);
-            if ((compose == null && !adopted) || node == null) {
+            if ((compose == null && !adopted) || node == null || skip.test(svc)) {
+                continue;
+            }
+            if (unreachable.containsKey(spec.node())) {
+                errors.put(svc, "Provjera servisa " + svc + " preskočena: node " + spec.node() + " nedostupan ("
+                        + unreachable.get(spec.node()) + ")");
+                continue;
+            }
+            NodeExecutor opened;
+            try {
+                opened = ex.forNode(spec.node());
+            } catch (RuntimeException ex2) {
+                unreachable.put(spec.node(), String.valueOf(ex2.getMessage()));
+                errors.put(svc, "Provjera servisa " + svc + " na nodeu " + spec.node() + " nije uspjela: "
+                        + ex2.getMessage());
                 continue;
             }
             try {
-                try (NodeExecutor nx = ex.forNode(spec.node())) {
+                try (NodeExecutor nx = opened) {
                     String diff = adopted
                             ? adoptedDiff(nx, s, svc, spec.adoption(), age, identity)
                             : diff(nx, node.basePath() + "/" + svc + "/",
@@ -99,7 +127,11 @@ public final class DriftDetector {
             section(out, "app.yml", textDiff(nx, app, "app.yml", expected.app()));
         }
         if (differs(actual, env, expectedEnv)) {
-            section(out, ".env", envDiff(nx, env, expected.env()));
+            // drugačiji bajtovi s istim ključevima i vrijednostima (redoslijed, navodnici, CRLF) nisu drift
+            String body = envDiff(nx, env, expected.env());
+            if (!body.isEmpty()) {
+                section(out, ".env", body);
+            }
         }
         return out.toString();
     }
@@ -134,7 +166,7 @@ public final class DriftDetector {
                 section(out, ".env", MISSING + "\n");
             }
         } else {
-            String keys = keyLines(EnvFile.parseLenient(nodeEnv.get()).env(), gitEnv.orElse(new EnvFile(List.of())));
+            String keys = keyLines(EnvFile.parseLenient(nodeEnv.get(), true), gitEnv.orElse(new EnvFile(List.of())));
             if (!keys.isEmpty()) {
                 section(out, ".env", keys);
             }
@@ -142,7 +174,7 @@ public final class DriftDetector {
         return out.toString();
     }
 
-    private static void section(StringBuilder out, String name, String body) {
+    static void section(StringBuilder out, String name, String body) {
         out.append("=== ").append(name).append(" ===\n").append(body);
         if (!body.endsWith("\n")) {
             out.append('\n');
@@ -157,7 +189,7 @@ public final class DriftDetector {
     }
 
     /** Redovi {@code <hex>  <putanja>}; ostalo (greške) se ignorira, jer nedostajuća datoteka nema redak. */
-    private static Map<String, String> parseSums(String stdout) {
+    static Map<String, String> parseSums(String stdout) {
         Map<String, String> out = new HashMap<>();
         for (String line : stdout.split("\n")) {
             int sep = line.indexOf("  ");
@@ -173,9 +205,18 @@ public final class DriftDetector {
         if (actual.isEmpty()) {
             return MISSING + "\n";
         }
+        return unified(label, expected, actual.get());
+    }
+
+    /** Unified diff gita ({@code expected}) prema nodeu ({@code actual}) s 3 retka konteksta. */
+    static String unified(String label, byte[] expected, byte[] actual) {
         List<String> a = lines(expected == null ? new byte[0] : expected);
-        List<String> b = lines(actual.get());
+        List<String> b = lines(actual);
         List<String> unified = UnifiedDiffUtils.generateUnifiedDiff(label, label, a, DiffUtils.diff(a, b), 3);
+        if (unified.isEmpty()) {
+            // isti redovi, a bajtovi se razlikuju: CRLF ili (ne)postojeći zadnji prijelom retka
+            return LINE_ENDINGS_ONLY + "\n";
+        }
         return String.join("\n", unified) + "\n";
     }
 
@@ -189,26 +230,33 @@ public final class DriftDetector {
         if (actual.isEmpty()) {
             return MISSING + "\n";
         }
-        EnvFile node;
-        List<String> skipped;
+        EnvFile.LenientResult parsed;
         try {
-            EnvFile.LenientResult parsed = EnvFile.parseLenient(actual.get());
-            node = parsed.env();
-            skipped = parsed.skipped();
+            parsed = EnvFile.parseLenient(actual.get(), true);
         } catch (RuntimeException e) {
             return ".env nije moguće parsirati\n";
         }
-        StringBuilder out = new StringBuilder(keyLines(node, expected));
-        skipped.forEach(msg -> out.append("! ").append(msg).append('\n'));
-        if (out.isEmpty()) {
-            out.append("~ (samo oblik zapisa, ključevi su isti)\n");
-        }
+        StringBuilder out = new StringBuilder(keyLines(parsed, expected));
+        parsed.skipped().forEach(msg -> out.append("! ").append(msg).append('\n'));
         return out.toString();
     }
 
-    /** Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti. */
-    private static String keyLines(EnvFile node, EnvFile expected) {
-        Set<String> changed = node.changedKeys(expected);
+    /**
+     * Jedan redak po promijenjenom ključu; prazno ako su ključevi i vrijednosti isti, a navodnici na nodeu znače isto
+     * kao oni koje spaas zapisuje u git ({@link EnvFile#sameMeaning}). Inače (npr. {@code A='${X}'} prema
+     * {@code A="${X}"}) ključ dobiva {@code (navodnici mijenjaju tumačenje)}. Tajni ključ (iz imena ili oznake
+     * {@code # spaas:secret} u gitu ili na nodeu) dobiva {@code (tajna)}.
+     */
+    private static String keyLines(EnvFile.LenientResult parsedNode, EnvFile expected) {
+        EnvFile node = parsedNode.env();
+        Set<String> changed = new java.util.TreeSet<>(node.changedKeys(expected));
+        for (EnvEntry e : node.entries()) {
+            String q = parsedNode.quoting().get(e.key());
+            if (q != null && !changed.contains(e.key())
+                    && !EnvFile.sameMeaning(e.value(), q, EnvFile.storedQuoting(e.value()))) {
+                changed.add(e.key());
+            }
+        }
         Map<String, String> mine = new HashMap<>();
         node.entries().forEach((EnvEntry e) -> mine.put(e.key(), e.value()));
         Map<String, String> git = new HashMap<>();
@@ -217,12 +265,19 @@ public final class DriftDetector {
         StringBuilder out = new StringBuilder();
         for (String key : changed) {
             String mark = !git.containsKey(key) ? "+" : !mine.containsKey(key) ? "-" : "~";
-            out.append(mark).append(' ').append(key).append('\n');
+            out.append(mark).append(' ').append(key);
+            if (expected.isSecret(key) || node.isSecret(key)) {
+                out.append(SECRET);
+            }
+            if (Objects.equals(mine.get(key), git.get(key))) {
+                out.append(QUOTING_CHANGES_MEANING);
+            }
+            out.append('\n');
         }
         return out.toString();
     }
 
-    private static String sha256(byte[] bytes) {
+    static String sha256(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {

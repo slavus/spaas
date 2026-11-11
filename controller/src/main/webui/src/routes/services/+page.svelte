@@ -8,16 +8,16 @@
 		filterServices,
 		isFiltered,
 		nodesOf,
-		type StateFilter
+		STATE_FILTERS as STATES,
+		stateFilterFrom
 	} from '#lib/services/list.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
-	const STATES: StateFilter[] = ['attention', 'internal', 'stopped', 'backupFailed'];
-
 	let services = $state<ServiceSummary[]>([]);
 	let error = $state<string | null>(null);
-	let filter = $state(emptyFilter());
+	// ?filter=upgrade (npr. s Pregleda: „N servisa ima noviju verziju“)
+	let filter = $state({ ...emptyFilter(), state: stateFilterFrom(new URL(location.href).searchParams.get('filter')) });
 
 	const shown = $derived(filterServices(services, filter));
 	const nodes = $derived(nodesOf(services));

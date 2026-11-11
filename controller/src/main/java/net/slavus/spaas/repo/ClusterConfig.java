@@ -26,7 +26,16 @@ public record ClusterConfig(
         CaddyState caddy,
         BackupTarget backup,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CatalogSource> catalogs) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CatalogSource> catalogs,
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Registry> registries) {
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup, List<String> adminIps,
+            List<CatalogSource> catalogs) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs, null);
+    }
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
@@ -73,6 +82,24 @@ public record ClusterConfig(
         // izvori kataloga se ovdje ne provjeravaju (CatalogSource#validate pri izmjeni i dohvatu): ručno pokvaren
         // unos prikazuje se uz katalog, a ne ruši učitavanje cijelog klastera
         catalogs = catalogs == null ? List.of() : catalogs.stream().filter(java.util.Objects::nonNull).toList();
+        registries = registries == null ? List.of()
+                : registries.stream().filter(r -> r != null && r.host() != null).toList();
+    }
+
+    /**
+     * Registry imageova s posebnim postavkama ({@code registries} u cluster.yml). Host bez zapisa je javni registry
+     * bez vjerodajnica, preko HTTPS-a. {@code insecure: true} dopušta HTTP (samo izričito); vjerodajnice su u
+     * {@code secrets/registry/<host>.age}, nikad ovdje.
+     */
+    public record Registry(String host, boolean insecure) {}
+
+    /**
+     * Postavke registryja ili null kad host nema zapis. Host se uspoređuje bez obzira na velika i mala slova (ručno
+     * upisan {@code cluster.yml}); Docker Hub alias pozivatelj normalizira ({@code RegistryCredentials.normalizeHost}).
+     */
+    public Registry registry(String host) {
+        if (host == null) return null;
+        return registries.stream().filter(r -> r.host().equalsIgnoreCase(host)).findFirst().orElse(null);
     }
 
     /**

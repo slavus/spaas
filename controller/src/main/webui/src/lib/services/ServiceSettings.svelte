@@ -15,6 +15,7 @@
 	import Slider from '../ui/Slider.svelte';
 	import DnsWarning from './DnsWarning.svelte';
 	import ServiceDelete from './ServiceDelete.svelte';
+	import ServiceMove from './ServiceMove.svelte';
 	import {
 		domainError,
 		draftDomain,
@@ -331,6 +332,7 @@
 		{#if saveError instanceof ConflictError && !saveError.busy}
 			<div><Btn onclick={reloadAfterConflict}>{t('servis.ucitajNovo')}</Btn></div>
 		{/if}
+		<ServiceMove {service} node={detail.spec.node} />
 		<ServiceDelete {service} node={detail.spec.node} />
 	</div>
 </div>

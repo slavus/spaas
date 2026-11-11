@@ -494,6 +494,7 @@ public class ServiceRemoval {
         try (NodeExecutor ex = executors.forNode(c.edgeNode())) {
             DeployResult d = caddy.apply(ex, edge.name(), edge.basePath(), c.caddyDir(), r.caddyfile(),
                     r.state().caddyConfFiles(), true);
+            if (d.ok()) applyState.setCaddyAppliedSha(d.applied());
             return d.ok() ? null : d.error();
         } catch (RuntimeException e) {
             return "Primjena Caddyfilea na " + edge.name() + " nije uspjela: " + message(e);

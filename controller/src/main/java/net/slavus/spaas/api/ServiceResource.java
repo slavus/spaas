@@ -58,6 +58,7 @@ import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.EnvHistory;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.sync.RepoWatcher;
+import net.slavus.spaas.upgrade.UpgradeCheckService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 @jakarta.ws.rs.Path("/api")
@@ -115,6 +116,30 @@ public class ServiceResource {
     @Inject
     BackupStatusService backupStatus;
 
+    @Inject
+    UpgradeCheckService upgradeChecks;
+
+    @Inject
+    net.slavus.spaas.change.ServiceBusy busy;
+
+    @Inject
+    net.slavus.spaas.upgrade.UpgradeService upgrades;
+
+    @Inject
+    net.slavus.spaas.upgrade.UpgradeRuns upgradeRuns;
+
+    @Inject
+    net.slavus.spaas.upgrade.KeptDirs keptDirs;
+
+    @Inject
+    net.slavus.spaas.jobs.JobService jobs;
+
+    @Inject
+    net.slavus.spaas.change.ServiceMove move;
+
+    @Inject
+    net.slavus.spaas.change.MoveRuns moveRuns;
+
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
@@ -154,9 +179,12 @@ public class ServiceResource {
     @jakarta.ws.rs.Path("/services")
     public List<ServiceSummary> list() {
         ClusterState state = ClusterState.load(git);
-        Set<String> drifted = drift.list().stream().map(Drift::service).collect(Collectors.toSet());
+        Set<String> drifted = drift.list().stream().map(Drift::service).filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
         Set<String> pending = watcher.pendingServices();
         Set<String> commitOnly = applyState.commitOnlyServices();
+        // samo iz predmemorije tagova; popis nikad ne čeka na registry
+        Map<String, UpgradeCheckService.UpgradeHint> upgradeHints = upgradeChecks.hints(state);
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
             // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
@@ -166,11 +194,11 @@ public class ServiceResource {
             BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
                     : new BackupStatusService.BackupState("none", null);
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
-                    spec.isManaged() ? backupStatus.attention(name) : List.of(),
+                    attention(name, spec),
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
-                    containerStatus.running(name)));
+                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null)));
         });
         return out;
     }
@@ -208,10 +236,26 @@ public class ServiceResource {
         return new ServiceDetail(spec, compose == null ? "" : new String(compose, StandardCharsets.UTF_8), env,
                 git.head(), sources, managed ? snippet(state, spec) : null,
                 managed ? diskTree(compose) : List.of(), managed ? backupStatus.lastBackup(name) : null,
-                drift.list().stream().filter(d -> d.service().equals(name)).findFirst()
-                        .map(d -> new ServiceDetail.DriftInfo(d.diff())).orElse(null),
+                drift.find(Drift.SERVICE, name)
+                        .map(d -> new ServiceDetail.DriftInfo(d.diff(), d.files(), d.acceptBlocked())).orElse(null),
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
-                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null));
+                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null),
+                busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)
+                        .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null),
+                upgradeRuns.last(name).map(l -> new ServiceDetail.LastUpgrade(l.job(), l.state())).orElse(null));
+    }
+
+    /** Upozorenja backupa, prekinute nadogradnje (pad kontrolera usred posla) i starih direktorija koji se ne brišu. */
+    private List<net.slavus.spaas.change.Attention> attention(String name, ServiceSpec spec) {
+        List<net.slavus.spaas.change.Attention> out = new ArrayList<>();
+        if (spec.isManaged()) {
+            backupStatus.issues(name).forEach(i -> out.add(
+                    new net.slavus.spaas.change.Attention(i.kind(), i.severity(), i.message())));
+        }
+        out.addAll(upgradeRuns.issues(name));
+        out.addAll(keptDirs.issues(name));
+        out.addAll(moveRuns.issues(name));
+        return out;
     }
 
     /**
@@ -378,6 +422,58 @@ public class ServiceResource {
         ServiceName.validate(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Map.of("jobId", removal.delete(name, req == null ? null : req.confirmName(), author));
+    }
+
+    /** Tijelo premještanja: ciljni node i ime servisa kao potvrda. */
+    public record MoveRequest(String node, String confirmName) {}
+
+    /** Pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om. */
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/move")
+    public net.slavus.spaas.change.ServiceMove.MoveOptions moveOptions(@PathParam("name") String name) {
+        return move.options(name);
+    }
+
+    /**
+     * Premještanje na drugi node kao posao: 200 {@code {jobId}}; 422 SERVICE_UNMANAGED, MOVE_SAME_NODE,
+     * MOVE_NEEDS_OFFSITE, DATA_DIR_NOT_EMPTY, CONFIRM_MISMATCH, SERVICE_NOT_IN_SYNC ili pravila ciljnog noda; 409 dok
+     * je servis ili jedan od nodeova zauzet.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/move")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> move(@PathParam("name") String name, MoveRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        MoveRequest r = req == null ? new MoveRequest(null, null) : req;
+        return Map.of("jobId", move.start(name, r.node(), r.confirmName(), author));
+    }
+
+    /**
+     * Administrator potvrđuje (upisom imena) da je premještanje koje čeka razrješenje (nepoznato stanje commita,
+     * usklađivanje, cilj koji se nije ugasio) riješeno ručno: čuvar i prikvačena ruta nestaju (204); 422
+     * CONFIRM_MISMATCH ili MOVE_NOTHING_TO_RESOLVE, 409 dok posao drži servis ili node.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/move/resolve")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public jakarta.ws.rs.core.Response resolveMove(@PathParam("name") String name, DeleteRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        move.resolveManually(name, req == null ? null : req.confirmName(), author);
+        audit.record(author, "premještanje riješeno ručno", name);
+        return jakarta.ws.rs.core.Response.noContent().build();
+    }
+
+    /** Korisnik je pregledao servis: pažnja prekinutog ili neuspjelog premještanja nestaje (204). */
+    @DELETE
+    @jakarta.ws.rs.Path("/services/{name}/move/attention")
+    public jakarta.ws.rs.core.Response dismissMove(@PathParam("name") String name) {
+        ServiceName.validate(name);
+        moveRuns.dismiss(name);
+        return jakarta.ws.rs.core.Response.noContent().build();
     }
 
     /**

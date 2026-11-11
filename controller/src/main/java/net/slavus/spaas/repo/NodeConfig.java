@@ -57,7 +57,26 @@ public record NodeConfig(
         String backupSshKey,
         Boolean schedulable,
         String scriptStale,
-        List<String> l4Allow) {
+        List<String> l4Allow,
+        List<AcceptedItem> driftAccepted) {
+
+    /**
+     * Prihvaćeno odstupanje noda od profila (drift noda, {@code driftAccepted} u {@code nodes/<n>.yml}): stavka
+     * {@code step}/{@code item} s vrijednošću {@code have} na nodeu nije odstupanje; promijeni li se {@code have}, opet
+     * jest. Stavke sigurnosnih koraka (sshd, vatrozid, fail2ban, ključevi) se ne prihvaćaju.
+     */
+    public record AcceptedItem(String step, String item, String have, String acceptedBy, String at) {}
+
+    /** Bez {@code driftAccepted}. */
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates, String backupSshKey, Boolean schedulable, String scriptStale, List<String> l4Allow) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                backupSshKey, schedulable, scriptStale, l4Allow, null);
+    }
 
     /**
      * Bez {@code l4Allow}: L4 portovi edgea ({@code port/tcp|udp}) koje vatrozidu dodaje kontroler (L4 rute kroz Caddy).

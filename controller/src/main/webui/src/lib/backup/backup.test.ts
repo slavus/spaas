@@ -325,6 +325,32 @@ describe('postavke backupa', () => {
 		expect([...document.querySelectorAll('input')].some((i) => i.value === SECRET)).toBe(false);
 	});
 
+	it('vjerodajnice za čitanje (kopija na drugi node, premještanje) se samo upisuju', async () => {
+		const calls = stub((method, url) => {
+			if (url === '/api/backup/reader-credentials' && method === 'PUT')
+				return json({ commit: 'c3', keys: ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] });
+			if (url === '/api/backup/reader-credentials') return json({ keys: [] });
+			if (url === '/api/backup/target' && method === 'GET')
+				return json({ type: 's3', url: 's3:https://s3.example/b', defaults: { local: 3, daily: 7, weekly: 4, monthly: 6 }, offsiteInCluster: false });
+			if (url === '/api/backup/node-credentials') return json({});
+			if (url === '/api/nodes') return json([]);
+			if (url === '/api/backup/admin-credentials') return json({ keys: [] });
+			return undefined;
+		});
+		render(SettingsPage);
+		const form = await screen.findByRole('group', { name: t('postavke.citacVjerodajnice') });
+		expect(screen.getByText(t('postavke.citacOpis'))).toBeInTheDocument();
+		const inputs = within(form).getAllByLabelText(/AWS_/) as HTMLInputElement[];
+		for (const i of inputs) await fireEvent.input(i, { target: { value: SECRET } });
+		await fireEvent.click(within(form).getByRole('button', { name: t('postavke.spremiVjerodajnice') }));
+
+		await waitFor(() =>
+			expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/backup/reader-credentials')).toBe(true)
+		);
+		expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/backup/admin-credentials')).toBe(false);
+		expect(document.body.innerHTML).not.toContain(SECRET);
+	});
+
 	it('zadana retencija šalje vrijednosti klizača uz postojeći cilj', async () => {
 		const calls = settingsApi();
 		render(SettingsPage);
@@ -530,6 +556,28 @@ describe('povod snimke, sažetak 24 h, isključen cilj', () => {
 		expect(rows[1]).toHaveTextContent(t('backup.povodi.manual'));
 		expect(rows[1]).toHaveTextContent('app-stop');
 		expect(rows[2]).not.toHaveTextContent(t('backup.povodi.manual'));
+	});
+
+	it('snimke prije nadogradnje i premještanja: povod i tag glavnog kontejnera u stupcu Image', async () => {
+		stub((method, url) => {
+			if (method === 'GET' && url === '/api/backup/target') return json(null);
+			if (url === '/api/services/demo/backup-plan') return json(PLAN);
+			if (url === '/api/services/demo/backups')
+				return json([
+					{ ts: '2026-11-10T03:00:00Z', status: 'ok', sizeBytes: 2048, durationSec: 12, commit: 'abcdef1234', location: 'local', verified: false, reason: 'upgrade', mode: 'full-stop', images: { db: 'postgres:16', web: 'n8nio/n8n:1.0' } },
+					{ ts: '2026-11-09T03:00:00Z', status: 'ok', sizeBytes: 1024, durationSec: 9, commit: 'abcdef1234', location: 'local', verified: false, reason: 'move', mode: 'full-stop', images: {} }
+				]);
+			return undefined;
+		});
+		render(BackupTab, { service: 'demo', detail: DETAIL, containers: CONTAINERS, onsaved: vi.fn() });
+		const head = await screen.findByRole('columnheader', { name: t('backup.povod') });
+		const table = head.closest('table')!;
+		expect(within(table).getByRole('columnheader', { name: t('backup.snimkaImage') })).toBeInTheDocument();
+		const rows = within(table).getAllByRole('row');
+		expect(rows[1]).toHaveTextContent('prije nadogradnje');
+		expect(rows[1]).toHaveTextContent('1.0');
+		expect(rows[1]).not.toHaveTextContent('postgres:16');
+		expect(rows[2]).toHaveTextContent('prije premještanja');
 	});
 
 	it('neuspjeli pokušaj je jasno označen, s povodom i načinom kad su poznati', async () => {

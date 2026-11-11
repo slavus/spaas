@@ -344,6 +344,25 @@ class CaddyTakeoverTest {
         assertTrue(check.detail().contains("b.example.com:8443: 308"), check.detail());
     }
 
+    /** Preuzimanje ne ide kroz CaddyApplier: osnovicu drifta Caddyja zapisuje samo (bajtovi koje je stavilo na edge). */
+    @Test
+    void successRecordsCaddyDriftBaseline() {
+        node.when("curl ", new ExecResult(0, "200", ""));
+        var applyState = new net.slavus.spaas.change.ApplyState(net.slavus.spaas.testsupport.TestDb.create(
+                tmp.resolve("baseline.db")));
+        CaddyTakeover t = takeover().recordingBaseline(applyState);
+
+        Job.Snapshot s = runJob(t, t.plan(report()));
+
+        assertEquals("ok", s.status(), s.log());
+        Map<String, String> applied = applyState.caddyAppliedSha().orElseThrow();
+        assertEquals(java.util.Set.of("Caddyfile", "conf/extra.caddy", "conf/abs.caddy"), applied.keySet());
+        assertEquals(net.slavus.spaas.caddy.CaddyApplier.sha256(node.read(BASE + "/caddy/conf/Caddyfile")
+                .orElseThrow()), applied.get("Caddyfile"));
+        assertEquals(net.slavus.spaas.caddy.CaddyApplier.sha256(node.read(BASE + "/caddy/conf/extra.caddy")
+                .orElseThrow()), applied.get("conf/extra.caddy"));
+    }
+
     @Test
     void domainCheckFailureRollsBackAndNoCommit() {
         node.when("--resolve b.example.com", new ExecResult(0, "000", ""));

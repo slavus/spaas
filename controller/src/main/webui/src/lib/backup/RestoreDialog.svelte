@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
-	import { api, describe, type RestorePlanView, type RestoreRequest } from '../api';
+	import { api, describe, type RestorePlanView, type RestoreRequest, type RollbackPlan } from '../api';
 	import { when } from '../format';
 	import { t } from '../i18n/t';
 	import Btn from '../ui/Btn.svelte';
@@ -9,6 +9,9 @@
 	/**
 	 * Vraćanje snimke: opseg, cilj (preko postojećeg ili kao kopija `<servis>-restore`), node kopije i koraci iz
 	 * `restore/plan`. Preko postojećeg traži upis imena servisa; pokretanje vodi na stranicu posla.
+	 *
+	 * Način „povratak“ (`rollback`: commit iz Povijesti): bez izbora opsega i cilja; plan, način i kasniji commitovi
+	 * koje povratak poništava dolaze iz `GET /api/history/{id}/rollback`, a potvrda upisom imena je uvijek obavezna.
 	 */
 	interface Props {
 		service: string;
@@ -16,10 +19,12 @@
 		node: string;
 		nodes: string[];
 		ts: string;
+		/** povratak na stanje prije ovog commita (Povijest) umjesto običnog vraćanja */
+		rollback?: { commit: string; shortId: string } | null;
 		onclose: () => void;
 	}
 
-	let { service, node, nodes, ts, onclose }: Props = $props();
+	let { service, node, nodes, ts, rollback = null, onclose }: Props = $props();
 
 	let scope = $state<RestoreRequest['scope']>('all');
 	let target = $state<RestoreRequest['target']>('inplace');
@@ -28,6 +33,7 @@
 	let copyNode = $state(node);
 	let confirmName = $state('');
 	let plan = $state<RestorePlanView | null>(null);
+	let rollbackPlan = $state<RollbackPlan | null>(null);
 	let planError = $state<string | null>(null);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -35,19 +41,23 @@
 	const nodeChoices = $derived(nodes.includes(node) ? nodes : [node, ...nodes]);
 	const request = $derived<RestoreRequest>({ ts, scope, target, copyNode: target === 'copy' ? copyNode : null });
 	const canStart = $derived(
-		!busy && plan !== null && planError === null && (target === 'copy' || confirmName === service)
+		!busy && plan !== null && planError === null && ((!rollback && target === 'copy') || confirmName === service)
 	);
 
 	let seq = 0;
 	$effect(() => {
 		const req = request;
+		const back = rollback;
 		const mine = ++seq;
 		plan = null;
+		rollbackPlan = null;
 		planError = null;
 		error = null;
-		api.restorePlan(service, req).then(
+		(back ? api.rollbackPlan(back.commit) : api.restorePlan(service, req)).then(
 			(p) => {
-				if (mine === seq) plan = p;
+				if (mine !== seq) return;
+				plan = p;
+				if (back) rollbackPlan = p as RollbackPlan;
 			},
 			(e) => {
 				if (mine === seq) planError = describe(e);
@@ -60,7 +70,7 @@
 		error = null;
 		try {
 			const body: RestoreRequest = target === 'inplace' ? { ...request, confirmName } : request;
-			const r = await api.restore(service, body);
+			const r = rollback ? await api.rollback(rollback.commit, confirmName) : await api.restore(service, body);
 			await goto(`/jobs/${r.jobId}`);
 		} catch (e) {
 			error = describe(e);
@@ -118,11 +128,35 @@
 		<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 		<div class="box" role="dialog" aria-modal="true" aria-labelledby="restore-title" tabindex="-1" bind:this={box} onkeydown={trap}>
 			<div class="hd">
-				<h2 id="restore-title">{t('vracanje.naslov', { ime: service })}</h2>
+				<h2 id="restore-title">
+					{rollback
+						? t('vracanje.povratak.naslov', { ime: service, commit: rollback.shortId })
+						: t('vracanje.naslov', { ime: service })}
+				</h2>
 				<button type="button" class="x" aria-label={t('potvrda.odustani')} onclick={onclose}>×</button>
 			</div>
 			<p class="mu lead">{t('vracanje.snimka')} <b><time datetime={ts}>{when(ts)}</time></b> <code>{ts}</code></p>
 
+			{#if rollback}
+				<div class="field">
+					<span class="flabel">{t('vracanje.povratak.nacin')}</span>
+					<div>{rollbackPlan ? t(`vracanje.povratak.nacini.${rollbackPlan.method}`) : '…'}</div>
+				</div>
+				{#if rollbackPlan}
+					{#if rollbackPlan.laterCommits.length > 0}
+						<div class="note warn later">
+							<p>{t('vracanje.povratak.kasniji')}</p>
+							<ul>
+								{#each rollbackPlan.laterCommits as c (c.id)}
+									<li><code>{c.shortId}</code> {c.message} <span class="mu">({when(c.time)}, {c.author})</span></li>
+								{/each}
+							</ul>
+						</div>
+					{:else}
+						<p class="mu later">{t('vracanje.povratak.nemaKasnijih')}</p>
+					{/if}
+				{/if}
+			{:else}
 			<div class="field">
 				<span class="flabel">{t('vracanje.opseg')}</span>
 				<div class="radio" role="radiogroup" aria-label={t('vracanje.opseg')}>
@@ -156,6 +190,7 @@
 					</div>
 				</div>
 			{/if}
+			{/if}
 
 			<h3>{t('vracanje.koraci')}</h3>
 			{#if planError}
@@ -173,9 +208,10 @@
 				<p class="mu">{t('vracanje.racunam')}</p>
 			{/if}
 
-			{#if target === 'inplace'}
+			{#if rollback || target === 'inplace'}
 				<label class="confirm" for="rs-confirm"
-					>{t('vracanje.potvrdaUpisi')} <b>{service}</b> {t('vracanje.potvrdaZa')}</label
+					>{t('vracanje.potvrdaUpisi')} <b>{service}</b>
+					{rollback ? t('vracanje.povratak.potvrdaZa') : t('vracanje.potvrdaZa')}</label
 				>
 				<input
 					id="rs-confirm"
@@ -295,6 +331,15 @@
 		display: block;
 		margin: 16px 0 6px;
 		font-size: 13px;
+	}
+
+	.later {
+		margin-top: 10px;
+		font-size: 12.5px;
+	}
+
+	.later ul {
+		margin: 4px 0 0 18px;
 	}
 
 	.err-box {

@@ -29,7 +29,7 @@ const SERVICES: ServiceSummary[] = [
 		],
 		exposed: 'n8n'
 	}),
-	svc('wiki', { node: 'n2', backupState: 'failed', attention: ['backup nije uspio'] }),
+	svc('wiki', { node: 'n2', backupState: 'failed', attention: [{ kind: 'backup-failed', severity: 'error', message: 'backup nije uspio' }] }),
 	svc('interni', { domain: null, running: { up: 0, total: 2 } }),
 	svc('ghost', { node: 'n2', domain: 'ghost.example.org', state: 'drift' })
 ];
@@ -102,6 +102,24 @@ describe('Popis servisa', () => {
 		expect(q('EXAMPLE.org')).toEqual(['ghost']);
 		expect(q('n8nio')).toEqual(['n8n']);
 		expect(q('  ')).toEqual(['n8n', 'wiki', 'interni', 'ghost']);
+	});
+
+	it('filterUpgradeOnlyWithHint: filter „ima nadogradnju“ i ?filter=upgrade, oznaka „X dostupan“', async () => {
+		const hint = { container: 'n8n', tag: '1.62.0', kind: 'MINOR' as const };
+		const list = [svc('n8n', { upgrade: hint }), svc('wiki', { upgrade: null }), svc('ghost')];
+		expect(names(filterServices(list, { ...emptyFilter(), state: 'upgrade' }))).toEqual(['n8n']);
+
+		window.history.replaceState({}, '', '/services?filter=upgrade');
+		try {
+			stubApi(list);
+			render(Page);
+			const row = (await screen.findByRole('link', { name: 'n8n' })).closest('tr') as HTMLElement;
+			expect(within(row).getByText(t('nadogradnja.dostupan', { tag: '1.62.0' }))).toBeTruthy();
+			expect(screen.queryByRole('link', { name: 'wiki' })).toBeNull();
+			expect((screen.getByLabelText(t('servisi.filterStanje')) as HTMLSelectElement).value).toBe('upgrade');
+		} finally {
+			window.history.replaceState({}, '', '/');
+		}
 	});
 
 	it('prikazuje vrstu baze u stupcu kontejnera, meta i očisti filter', async () => {

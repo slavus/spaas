@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
-import type { CaddyBlock, CaddyManual } from '#lib/api.ts';
+import type { CaddyBlock, CaddyManual, Drift } from '#lib/api.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/settings/caddy'), params: {} } }));
@@ -87,7 +87,24 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function api(method: string, url: string): Response | undefined {
 	if (method === 'GET' && url === '/api/caddy/manual') return json(MANUAL);
 	if (method === 'GET' && url.startsWith('/api/history')) return json({ commits: [], running: [] });
+	if (method === 'GET' && url === '/api/drift') return json([]);
 	return undefined;
+}
+
+const CADDY_DRIFT: Drift = {
+	kind: 'caddy',
+	subject: 'edge',
+	node: 'edge',
+	detectedAt: '2026-11-11T10:00:00Z',
+	diff: '=== Caddyfile ===\n+novi.example.org {\n=== conf/sites/extra.caddy ===\n-a\n+b\n',
+	files: ['Caddyfile', 'conf/sites/extra.caddy'],
+	acceptBlocked: null
+};
+
+/** stranica s driftom Caddyja; ostali zahtjevi kao {@link api} */
+function withDrift(d: Drift, after: () => boolean) {
+	return (m: string, u: string) =>
+		m === 'GET' && u === '/api/drift' ? json(after() ? [] : [d]) : api(m, u);
 }
 
 afterEach(() => {
@@ -324,5 +341,113 @@ describe('Postavke → Caddy', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('caddy.spremi') }));
 		await waitFor(() => expect(puts).toBe(2));
 		expect(calls.filter((c) => c.method === 'PUT')[1].body).toEqual({ text: 'moje\n', expectedHead: newer.head });
+	});
+
+	it('caddyDriftBannerAcceptsManualPart', async () => {
+		let accepted = false;
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/accept') {
+				accepted = true;
+				return json({ commit: 'c'.repeat(40) });
+			}
+			return withDrift(CADDY_DRIFT, () => accepted)(m, u);
+		});
+		render(Page);
+		// naslov bannera i naslov diffa
+		expect(await screen.findAllByText(t('driftBanner.caddyNaslov', { edge: 'edge' }))).toHaveLength(2);
+		expect(screen.getByText(t('driftBanner.caddyOpis'))).toBeTruthy();
+		// samo conf datoteka: Caddyfile ostaje iz gita
+		await fireEvent.click(screen.getByRole('checkbox', { name: 'Caddyfile' }));
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.caddyPrihvati') }));
+		await waitFor(() => expect(accepted).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/caddy/edge/accept')?.body).toEqual({
+			files: ['conf/sites/extra.caddy'],
+			revertUnapplied: false
+		});
+		expect((await screen.findByRole('status')).textContent).toBe(
+			`${t('caddy.driftRijesen')} ${t('povijest.prihvaceno', { commit: 'ccccccc' })}`
+		);
+		await waitFor(() =>
+			expect(screen.queryAllByText(t('driftBanner.caddyNaslov', { edge: 'edge' }))).toHaveLength(0)
+		);
+	});
+
+	it('caddySecretFileCannotBeSelected', async () => {
+		let accepted = false;
+		const withKey = {
+			...CADDY_DRIFT,
+			files: ['Caddyfile', 'conf/sites/extra.caddy', 'conf/tls/site.key'],
+			blocked: { 'conf/tls/site.key': 'sadrži privatni ključ (PEM); ne ide u git' }
+		};
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/accept') {
+				accepted = true;
+				return json({ commit: 'c'.repeat(40) });
+			}
+			return withDrift(withKey, () => accepted)(m, u);
+		});
+		render(Page);
+		const key = (await screen.findByRole('checkbox', { name: /conf\/tls\/site\.key/ })) as HTMLInputElement;
+		expect(key.disabled && !key.checked).toBe(true);
+		expect(screen.getByText('(sadrži privatni ključ (PEM); ne ide u git)')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.caddyPrihvati') }));
+		await waitFor(() => expect(accepted).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/caddy/edge/accept')?.body).toEqual({
+			files: ['Caddyfile', 'conf/sites/extra.caddy'],
+			revertUnapplied: false
+		});
+	});
+
+	it('caddyDriftInGeneratedPartOnlyOverwrites', async () => {
+		let overwritten = false;
+		const blocked = { ...CADDY_DRIFT, files: ['Caddyfile'], acceptBlocked: 'generirani dio se iscrtava iz app.yml' };
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/overwrite') {
+				overwritten = true;
+				return json({});
+			}
+			return withDrift(blocked, () => overwritten)(m, u);
+		});
+		render(Page);
+		const accept = await screen.findByRole('button', { name: t('driftBanner.caddyPrihvati') });
+		expect((accept as HTMLButtonElement).disabled).toBe(true);
+		expect(screen.getByText(t('driftBanner.nijeMoguce', { razlog: blocked.acceptBlocked }))).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.pregazi') }));
+		expect(screen.getByText(t('driftBanner.caddyPregaziPotvrda', { edge: 'edge' }))).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.pregaziDa') }));
+		await waitFor(() => expect(overwritten).toBe(true));
+		expect(calls.some((c) => c.url.endsWith('/accept'))).toBe(false);
+		expect((await screen.findByRole('status')).textContent).toBe(
+			`${t('caddy.driftRijesen')} ${t('driftBanner.caddyPregazeno')}`
+		);
+	});
+
+	it('caddyAcceptWhilePendingAsksToRevertAndShowsApplyError', async () => {
+		let attempts = 0;
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/accept') {
+				attempts++;
+				if (attempts === 1) {
+					return json(
+						{ error: 'x', violations: [{ code: 'CADDY_NOT_APPLIED', field: null, message: 'noviji commit' }] },
+						422
+					);
+				}
+				return json({ commit: 'd'.repeat(40), applyError: 'Caddy reload nije uspio' });
+			}
+			return withDrift(CADDY_DRIFT, () => attempts > 1)(m, u);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftBanner.caddyPrihvati') }));
+		expect(await screen.findByText(t('driftBanner.caddyPonisti', { edge: 'edge' }))).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.caddyPonistiDa') }));
+		await waitFor(() => expect(attempts).toBe(2));
+		expect(calls.filter((c) => c.url.endsWith('/accept'))[1].body).toEqual({
+			files: [],
+			revertUnapplied: true
+		});
+		expect((await screen.findByRole('status')).textContent).toContain(
+			t('povijest.nijePrimijenjeno', { greska: 'Caddy reload nije uspio' })
+		);
 	});
 });

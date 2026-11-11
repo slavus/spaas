@@ -393,4 +393,161 @@ class ProfileDriftServiceTest {
         assertTrue(job.snapshot().steps().stream().anyMatch(st -> st.detail() != null
                 && st.detail().contains("nova SSH sesija")), job.snapshot().toString());
     }
+
+    // ---- drift noda: driftAccepted (Task 12) ----
+
+    static final String N1_YML = "name: n1\naddress: 203.0.113.2\nhostKey: SHA256:a\nwgIp: 10.10.0.2\n"
+            + "origin: spaas\nprofiles: [tools]\nos: {id: ubuntu, version: \"24.04\", family: debian}\n";
+
+    void acceptInYml(String step, String item, String have) {
+        f.commit(java.util.Map.of("nodes/n1.yml", N1_YML + "driftAccepted:\n  - {step: " + step + ", item: " + item
+                + ", have: " + have + ", acceptedBy: admin, at: \"2026-11-11T10:00:00Z\"}\n"));
+    }
+
+    @Test
+    void acceptedItemNoLongerDrift() {
+        acceptInYml("packages", "htop", "missing");
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3,
+                "{\"step\":\"packages\",\"item\":\"htop\",\"want\":\"installed\",\"have\":\"missing\"}\n"));
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertEquals(ProfileDriftService.IN_SYNC, s.state(), s.toString());
+        assertTrue(s.items().get(0).accepted());
+        assertEquals(ProfileDriftService.IN_SYNC, svc.status("n1").state());
+        assertEquals(List.of(), svc.attention("n1"));
+        // Status.of s prihvaćenim stavkama noda daje isto
+        List<ProfileDriftService.Item> raw = List.of(new ProfileDriftService.Item("packages", "htop", "installed",
+                "missing", false, false));
+        assertEquals(ProfileDriftService.IN_SYNC, ProfileDriftService.Status.of(raw, "t",
+                List.of(new net.slavus.spaas.repo.NodeConfig.AcceptedItem("packages", "htop", "missing", "a", "t")))
+                .state());
+    }
+
+    @Test
+    void changedHaveIsDriftAgain() {
+        acceptInYml("packages", "htop", "missing");
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3,
+                "{\"step\":\"packages\",\"item\":\"htop\",\"want\":\"installed\",\"have\":\"held\"}\n"));
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertEquals(ProfileDriftService.DRIFT, s.state());
+        assertFalse(s.items().get(0).accepted());
+    }
+
+    @Test
+    void securityItemAcceptedInYmlIsStillDrift() {
+        // ručno upisan driftAccepted za sshd se ne poštuje: sigurnosne postavke se samo pregazuju
+        acceptInYml("sshd", "PasswordAuthentication", "yes");
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3,
+                "{\"step\":\"sshd\",\"item\":\"PasswordAuthentication\",\"want\":\"no\",\"have\":\"yes\"}\n"));
+
+        assertEquals(ProfileDriftService.DRIFT, svc.check("n1").state());
+    }
+
+    @Test
+    void securityStepsAndSystemSecurityItems() {
+        for (String step : List.of("sshd", "firewall", "fail2ban", "keys", "selinux", "spaas_dirs", "wireguard",
+                "repos", "bootstrap")) {
+            assertTrue(ProfileDriftService.isSecurity(step, "x"), step);
+        }
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/apt/apt.conf.d/20auto-upgrades"));
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/apt/apt.conf.d/52spaas-unattended-upgrades"));
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/dnf/automatic.conf"));
+        assertTrue(ProfileDriftService.isSecurity("system", "dnf-automatic.timer active"));
+        assertTrue(ProfileDriftService.isSecurity("system", "mount /services nosuid"));
+        assertFalse(ProfileDriftService.isSecurity("system", "timezone"));
+        assertFalse(ProfileDriftService.isSecurity("packages", "htop"));
+        // ručno upisan driftAccepted za sigurnosnu stavku sustava se ne poštuje
+        acceptInYml("system", "/etc/dnf/automatic.conf", "missing");
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3, "{\"step\":\"system\",\"item\":\"/etc/dnf/automatic.conf\","
+                + "\"want\":\"a\",\"have\":\"missing\"}\n"));
+        assertEquals(ProfileDriftService.DRIFT, svc.check("n1").state());
+    }
+
+    @Test
+    void acceptDuringCheckIsNotLostByCheckResult() {
+        applied("n1");
+        // prihvaćanje stigne u git dok --check radi: zapis provjere ga ne smije poništiti
+        f.node("n1").when(c -> c.equals(CHECK), () -> {
+            acceptInYml("packages", "htop", "missing");
+            return exit(3, "{\"step\":\"packages\",\"item\":\"htop\",\"want\":\"installed\",\"have\":\"missing\"}\n");
+        });
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertEquals(ProfileDriftService.IN_SYNC, s.state(), s.toString());
+        assertEquals(ProfileDriftService.IN_SYNC, svc.status("n1").state());
+    }
+
+    @Test
+    void markAcceptedRewritesLastCheckWithoutSsh() {
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3,
+                "{\"step\":\"packages\",\"item\":\"htop\",\"want\":\"installed\",\"have\":\"missing\"}\n"));
+        svc.check("n1");
+        int commands = f.node("n1").commands().size();
+
+        ProfileDriftService.Status s = svc.markAccepted("n1",
+                List.of(new net.slavus.spaas.repo.NodeConfig.AcceptedItem("packages", "htop", "missing", "a", "t")));
+
+        assertEquals(ProfileDriftService.IN_SYNC, s.state());
+        assertEquals(ProfileDriftService.IN_SYNC, svc.status("n1").state());
+        assertEquals(commands, f.node("n1").commands().size());
+    }
+
+    @Test
+    void applyKeepsAcceptedItemsOnNode() {
+        f.commit(java.util.Map.of("nodes/n1.yml", N1_YML + "driftAccepted:\n"
+                + "  - {step: packages, item: htop, have: missing, acceptedBy: admin, at: x}\n"
+                + "  - {step: sshd, item: PasswordAuthentication, have: \"yes\", acceptedBy: admin, at: x}\n"));
+        f.commitScripts("n1");
+        RecordingExecutor n1 = f.node("n1");
+        n1.when("sshd -T", ok(HARDENED));
+        n1.when(CHECK, ok(""));
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        var w = n1.writes().stream().filter(e -> e.path().equals(ProfileDriftService.ACCEPTED_FILE)).toList();
+        assertEquals(1, w.size());
+        // sigurnosna stavka se nikad ne predaje skripti
+        assertEquals("packages\thtop\tmissing\n", new String(w.get(0).content(), StandardCharsets.UTF_8));
+        int write = n1.events().indexOf(w.get(0));
+        int full = n1.events().stream().map(RecordingExecutor.Event::command).toList()
+                .indexOf("bash /etc/spaas/bootstrap.sh");
+        assertTrue(write >= 0 && write < full, "datoteka prije cijele skripte");
+    }
+
+    @Test
+    void applyRefusesOldScriptThatWouldUndoAcceptedItems() {
+        acceptInYml("packages", "htop", "missing");
+        f.commit(java.util.Map.of("bootstrap/n1.sh", "#!/usr/bin/env bash\necho stara skripta\n"));
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().steps().get(0).detail().contains("driftAccepted"), job.snapshot().toString());
+        assertTrue(f.node("n1").commands().stream().noneMatch(c -> c.startsWith("bash /etc/spaas/bootstrap.sh")));
+    }
+
+    @Test
+    void applyRunsAfterHookWhileHoldingNode() {
+        RecordingExecutor n1 = f.node("n1");
+        n1.when("sshd -T", ok(HARDENED));
+        n1.when(CHECK, ok(""));
+        boolean[] owned = {false};
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin", j -> owned[0] = f.ops.owns("n1")
+                && f.ops.busy("n1").isPresent()));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertTrue(owned[0]);
+        assertTrue(f.ops.busy("n1").isEmpty());
+    }
 }

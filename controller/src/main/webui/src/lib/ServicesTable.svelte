@@ -3,6 +3,7 @@
 	import type { ServiceSummary } from './api';
 	import { t } from './i18n/t';
 	import { containerLabel, stateKey, type StateKey } from './services/list';
+	import { upgradeLabel } from './upgrade';
 	import Chip from './ui/Chip.svelte';
 	import Led from './ui/Led.svelte';
 
@@ -72,8 +73,14 @@
 					<td>{#if s.domain}{s.domain}{:else}<span class="mu">{t('servisi.bezDomene')}</span>{/if}</td>
 					<td class="mu">{s.backupMode ?? '—'}</td>
 					<td>
-						{#if chip[k]}
+						{#if s.busy}
+							<!-- dugotrajni posao (npr. „nadogradnja u tijeku“) je važniji od ostalih oznaka -->
+							<Chip variant="primary">{s.busy}</Chip>
+						{:else if chip[k]}
 							<Chip variant={chip[k]}>{label(s, k)}</Chip>
+						{:else if s.upgrade}
+							<!-- kao u mockupu: nova verzija se ističe samo kad je servis inače u redu -->
+							<Chip variant="dark">{upgradeLabel(s.upgrade)}</Chip>
 						{:else}
 							<span class="mu">{t('stanje.ok')}</span>
 						{/if}

@@ -69,6 +69,15 @@ public class NodeAttention implements NodeRemoved {
     private Handshakes cache;
     private volatile net.slavus.spaas.wg.EdgeProblems edgeProblems = new net.slavus.spaas.wg.EdgeProblems();
 
+    /** Greška zadnjeg čitanja noda za drift noda (npr. host ključ ne odgovara), ili null. */
+    java.util.function.Function<String, String> driftCheckError = n -> null;
+
+    /** Greške čitanja nodeova iz provjere drifta ({@code DriftService#nodeCheckErrors}) kao pažnja noda. */
+    @Inject
+    void setDriftCheckErrors(jakarta.enterprise.inject.Instance<net.slavus.spaas.drift.DriftService> d) {
+        this.driftCheckError = n -> d.isResolvable() ? d.get().nodeCheckErrors().get(n) : null;
+    }
+
     /** Problemi edgea (vanjski peerovi, rute, sinkronizacija WireGuarda) kao pažnja edge noda. */
     @Inject
     void setEdgeProblems(net.slavus.spaas.wg.EdgeProblems edgeProblems) {
@@ -139,6 +148,8 @@ public class NodeAttention implements NodeRemoved {
                     + "WireGuard pripreme noda"));
         }
         out.addAll(drift.attention(node));
+        String driftError = driftCheckError.apply(node);
+        if (driftError != null) out.add(new Issue("drift-check-failed", "warn", driftError));
         if (node.equals(peers.edge())) {
             // npr. wg-route:<cidr> → vrsta wg-route
             edgeProblems.all().forEach((key, msg) -> out.add(new Issue(

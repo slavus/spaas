@@ -151,7 +151,7 @@
 						<td class="mu">{s.containers.map((c) => c.name).join(', ')}</td>
 						<td>
 							<Chip variant={s.state === 'ok' ? 'ok' : s.state === 'drift' ? 'drift' : 'dark'}>{t(`stanje.${s.state}`)}</Chip>
-							{#each s.attention ?? [] as a, k (k)}<div class="mu small">{a}</div>{/each}
+							{#each s.attention ?? [] as a, k (k)}<div class="mu small">{a.message}</div>{/each}
 						</td>
 					</tr>
 				{/each}

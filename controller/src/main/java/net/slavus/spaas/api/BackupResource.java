@@ -140,6 +140,20 @@ public class BackupResource {
         return Map.of("commit", commit, "keys", backup.adminCredentialKeys());
     }
 
+    /** Imena ključeva vjerodajnica za čitanje (dohvat snimke na drugom nodeu); vrijednosti nikad. */
+    @GET
+    @Path("/backup/reader-credentials")
+    public Map<String, List<String>> readerCredentials() {
+        return Map.of("keys", backup.readerCredentialKeys());
+    }
+
+    @PUT
+    @Path("/backup/reader-credentials")
+    public Map<String, Object> putReaderCredentials(CredentialsRequest req, @Context ContainerRequestContext ctx) {
+        String commit = backup.putReaderCredentials(req == null ? null : req.env(), author(ctx));
+        return Map.of("commit", commit, "keys", backup.readerCredentialKeys());
+    }
+
     /** {@code [{ts,status,sizeBytes,durationSec,commit,location,verified}]}, od najnovije. */
     @GET
     @Path("/services/{name}/backups")

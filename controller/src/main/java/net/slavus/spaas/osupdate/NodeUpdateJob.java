@@ -175,12 +175,18 @@ public class NodeUpdateJob {
     private final Supplier<Instant> clock;
     private final ServiceDeployer.Sleeper sleeper;
     private final boolean enabled;
+    /**
+     * Servisi noda s nedovršenom novom glavnom verzijom Postgresa ({@code KeptDirs.guardedServices}); restart noda se
+     * tada odbija. Testni konstruktor nema nijedan.
+     */
+    volatile java.util.function.Function<String, List<String>> guardedServices = n -> List.of();
     /** Planovi restarta koje izvodi posao ovog procesa (nakon restarta kontrolera prazno: planovi se nastavljaju). */
     private final Set<Long> activePlans = ConcurrentHashMap.newKeySet();
 
     @Inject
     public NodeUpdateJob(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
             NodeOps ops, OsUpdateStatusService status, BackupStatusService backupStatus, WireguardService wireguard,
+            net.slavus.spaas.upgrade.KeptDirs keptDirs,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, jobs, audit, ds, ops, status, backupStatus::run, new Handshakes() {
             @Override
@@ -194,6 +200,7 @@ public class NodeUpdateJob {
             }
         }, new ServiceDeployer(NodeUpdateJob::realSleep, Duration.ofSeconds(5), Duration.ofMinutes(5)), Instant::now,
                 NodeUpdateJob::realSleep, repoUrl.filter(u -> !u.isBlank()).isPresent());
+        this.guardedServices = keptDirs::guardedServices;
     }
 
     public NodeUpdateJob(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
@@ -394,7 +401,7 @@ public class NodeUpdateJob {
                 } else {
                     Reboot reboot;
                     try (NodeExecutor ex = executors.forNode(name)) {
-                        reboot = issueReboot(job, ex, prefix);
+                        reboot = issueReboot(job, ex, name, prefix);
                     }
                     waitAfterReboot(job, t, reboot, prefix);
                 }
@@ -420,7 +427,7 @@ public class NodeUpdateJob {
         if (baselines != null) baselines.put(name, running);
         Reboot reboot;
         try (NodeExecutor ex = executors.forNode(name)) {
-            reboot = issueReboot(job, ex, prefix);
+            reboot = issueReboot(job, ex, name, prefix);
         } catch (NodeFailure e) {
             throw e;
         } catch (RuntimeException e) {
@@ -657,8 +664,22 @@ public class NodeUpdateJob {
         return true;
     }
 
-    private Reboot issueReboot(Job job, NodeExecutor ex, String prefix) {
+    private Reboot issueReboot(Job job, NodeExecutor ex, String node, String prefix) {
         JobStep s = job.step(prefix + "Restart noda");
+        // servis s nedovršenom novom glavnom verzijom Postgresa (stari podaci u _old/): kontejneri s restart: always bi
+        // se nakon restarta noda pokrenuli na praznom _data, pa se restart odbija dok se stanje ne riješi
+        List<String> held;
+        try {
+            held = guardedServices.apply(node);
+        } catch (RuntimeException e) {
+            throw fail(s, null, "nedovršene nadogradnje servisa nisu pročitane (" + message(e) + "); restart se ne"
+                    + " izvodi");
+        }
+        if (!held.isEmpty()) {
+            throw fail(s, null, "servisi " + String.join(", ", held) + " imaju nedovršenu novu glavnu verziju Postgresa"
+                    + " (podaci u _old/); restart noda bi ih pokrenuo na praznom direktoriju. Najprije riješi pažnju"
+                    + " servisa.");
+        }
         String before = guarded(s, () -> bootId(ex));
         if (before.isEmpty()) throw fail(s, null, "boot_id noda nije pročitan");
         Instant at = clock.get();
@@ -922,7 +943,7 @@ public class NodeUpdateJob {
         save.run();
         Reboot reboot;
         try (NodeExecutor ex = executors.forNode(name)) {
-            reboot = issueReboot(job, ex, prefix);
+            reboot = issueReboot(job, ex, name, prefix);
         } catch (NodeFailure e) {
             throw e;
         } catch (RuntimeException e) {

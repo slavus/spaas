@@ -1,7 +1,17 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { sourceLabel } from '#lib/history.ts';
+	import {
+		acceptedInfo,
+		backupLabel,
+		caddyOverwriteInfo,
+		driftActionsBlocked,
+		driftKey,
+		driftTitle,
+		overwriteQuestion,
+		sourceLabel
+	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -20,10 +30,13 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let confirmOverwrite = $state<Drift | null>(null);
+	/** napomena nakon pregazivanja drifta preuzetog noda (profil kroz ojačavanje) */
+	let notice = $state<string | null>(null);
 
 	async function act(action: () => Promise<unknown>) {
 		busy = true;
 		error = null;
+		notice = null;
 		try {
 			await action();
 			await onchanged();
@@ -34,26 +47,45 @@
 		}
 	}
 
-	const accept = (d: Drift) => act(() => api.acceptDrift(d.service));
+	// Caddy: „ništa nije commitano“, greška primjene i upozorenja spremanja
+	const accept = (d: Drift) =>
+		act(async () => {
+			const r = await api.acceptDrift(d.kind, d.subject);
+			if (d.kind === 'caddy' && (!r.commit || r.applyError || r.warnings?.length)) notice = acceptedInfo(r);
+		});
 
 	function overwrite() {
 		const d = confirmOverwrite;
 		confirmOverwrite = null;
-		if (d) return act(() => api.overwriteDrift(d.service));
+		if (d) {
+			return act(async () => {
+				const r = await api.overwriteDrift(d.kind, d.subject);
+				// drift noda je posao: vodi na njega
+				if (d.kind === 'node' && r?.jobId) await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
+				else if (d.kind === 'node' && r?.note) notice = r.note;
+				else if (d.kind === 'caddy' && r?.applyError) notice = caddyOverwriteInfo(r, d.subject);
+			});
+		}
 	}
 </script>
 
 {#if commits.length === 0 && drifts.length === 0 && running.length === 0}
 	<p class="mu">{t('povijest.prazno')}</p>
 {/if}
-{#each drifts as d (d.service)}
+{#each drifts as d (driftKey(d))}
 	<div class="cmt drift">
 		<i></i>
-		<p>{t('povijest.drift', { servis: d.service, node: d.node })}</p>
+		<p>{driftTitle(d)}</p>
 		<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
+		{#if d.acceptBlocked}<small class="blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</small>
+		{:else if driftActionsBlocked(d)}<small class="blk">{driftActionsBlocked(d)}</small>{/if}
 		<div class="btns acts">
-			<Btn variant="dark" disabled={busy} onclick={() => accept(d)}>{t('povijest.prihvati')}</Btn>
-			<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
+			<Btn variant="dark" disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)} onclick={() => accept(d)}
+				>{t('povijest.prihvati')}</Btn
+			>
+			<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+				>{t('povijest.pregazi')}</Btn
+			>
 		</div>
 	</div>
 {/each}
@@ -70,16 +102,18 @@
 		<p>{c.message}</p>
 		<small>
 			{short(c.id)}, {when(c.time)}, {c.author}
-			<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
+			<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+			>{#if c.backupTs}, {backupLabel(c)}{/if}
 		</small>
 	</a>
 {/each}
+{#if notice}<p class="mu" role="status">{notice}</p>{/if}
 {#if error}<p class="err" role="alert">{error}</p>{/if}
 
 <Confirm
 	open={confirmOverwrite !== null}
 	message={confirmOverwrite
-		? t('povijest.pregaziPotvrda', { servis: confirmOverwrite.service, node: confirmOverwrite.node })
+		? overwriteQuestion(confirmOverwrite)
 		: ''}
 	confirmLabel={t('povijest.pregaziDa')}
 	onconfirm={overwrite}
@@ -89,6 +123,10 @@
 <style>
 	.acts {
 		margin-top: 8px;
+	}
+
+	.blk {
+		display: block;
 	}
 
 	.src {

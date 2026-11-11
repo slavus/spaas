@@ -201,6 +201,8 @@ class RestoreServiceTest {
     static final String ADMIN_KEY = "ADMIN-KLJUC-777";
     static final String ADMIN_SECRET = "admin-tajna-brisanje-777";
     static final String ALFA_PASSWORD = "alfa-restic-lozinka-777";
+    static final String READER_KEY = "READER-KLJUC-333";
+    static final String READER_SECRET = "reader-samo-citanje-333";
     RecordingExecutor n2 = new RecordingExecutor();
 
     private void crossNodeSetup(int resticExit) throws Exception {
@@ -215,7 +217,9 @@ class RestoreServiceTest {
                         new ServiceSpec.Expose("web", 80), 18000, null, null)),
                 net.slavus.spaas.repo.RepoPaths.backupAdmin(), encrypt("AWS_ACCESS_KEY_ID=" + ADMIN_KEY
                         + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n"),
-                net.slavus.spaas.repo.RepoPaths.resticPassword("alfa"), encrypt(ALFA_PASSWORD)));
+                net.slavus.spaas.repo.RepoPaths.resticPassword("alfa"), encrypt(ALFA_PASSWORD),
+                net.slavus.spaas.repo.RepoPaths.backupReader(), encrypt("AWS_ACCESS_KEY_ID=" + READER_KEY
+                        + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n")));
         store.fetchAndFastForward();
         n2 = new RecordingExecutor()
                 .when("mkdir -m 700", new ExecResult(0, TMP + "\n", ""))
@@ -285,11 +289,16 @@ class RestoreServiceTest {
                 writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8));
             }
         }
-        assertEquals("AWS_ACCESS_KEY_ID=" + ADMIN_KEY + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n",
+        // samo vjerodajnice za čitanje, nikad administratorske (pravo brisanja) na nodeu
+        assertEquals("AWS_ACCESS_KEY_ID=" + READER_KEY + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n",
                 writes.get(TMP + "/env"));
         assertEquals(ALFA_PASSWORD, writes.get(TMP + "/pass"));
+        for (RecordingExecutor.Event w : n2.writes()) {
+            String content = new String(w.content(), StandardCharsets.UTF_8);
+            assertFalse(content.contains(ADMIN_KEY) || content.contains(ADMIN_SECRET), "admin ključ u " + w.path());
+        }
         for (String c : java.util.stream.Stream.concat(n2.commands().stream(), commands().stream()).toList()) {
-            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, ALFA_PASSWORD)) {
+            for (String secret : List.of(ADMIN_KEY, ADMIN_SECRET, READER_KEY, READER_SECRET, ALFA_PASSWORD)) {
                 assertFalse(c.contains(secret), "tajna u naredbi: " + c);
             }
         }
@@ -336,6 +345,134 @@ class RestoreServiceTest {
         assertTrue(e.getMessage().contains("ažuriranje OS-a"), e.getMessage());
         assertTrue(busy.reason("alfa-restore").isEmpty());
         nodeOps.release("n2");
+    }
+
+    // ---- premještanje (ServiceMove): plan i vraćanje samo podataka na ciljni node ----
+
+    static final String NODE_KEY = "NODE-N2-KLJUC-555";
+    static final String NODE_SECRET = "node-n2-tajna-555";
+    static final String MOVE_WORK = "/backups/alfa/.restore-" + TS;
+    static final String MOVE_CMD = "docker compose -f /srv/alfa/compose.yml --project-name alfa";
+
+    private void moveSetup() throws Exception {
+        crossNodeSetup(0);
+        remoteCommit(Map.of(net.slavus.spaas.repo.RepoPaths.nodeBackupCreds("n2"), encrypt("AWS_ACCESS_KEY_ID="
+                + NODE_KEY + "\nAWS_SECRET_ACCESS_KEY=" + NODE_SECRET + "\n")));
+        store.fetchAndFastForward();
+        String manifest = new String(edge.read(WORK + "/manifest.json").orElseThrow(), StandardCharsets.UTF_8);
+        n2.seed(MOVE_WORK + "/manifest.json", bytes(manifest))
+                .seed(MOVE_WORK + "/config/compose.yml", bytes(COMPOSE))
+                .seed(MOVE_WORK + "/config/app.yml", RepoYaml.write(spec()))
+                .seed(MOVE_WORK + "/config/env.age", encrypt("POSTGRES_USER=alfa\nPOSTGRES_PASSWORD=nova123\n"));
+    }
+
+    @Test
+    void planMoveFetchesFromResticOnTargetWithoutTouchingNodes() throws Exception {
+        moveSetup();
+
+        RestorePlan p = service().planMove("alfa", ISO, "n2");
+
+        assertTrue(p.move());
+        assertTrue(p.crossNode());
+        assertEquals("n2", p.node());
+        assertEquals("edge", p.serviceNode());
+        assertEquals("alfa", p.targetService());
+        assertEquals(TS, p.ts());
+        assertEquals("s3:https://s3.example/bucket/spaas/alfa", p.repository());
+        assertTrue(commands().isEmpty() && n2.commands().isEmpty(), "plan ne dira nodeove");
+        IllegalArgumentException same = assertThrows(IllegalArgumentException.class,
+                () -> service().planMove("alfa", ISO, "edge"));
+        assertTrue(same.getMessage().contains("edge"), same.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> service().planMove("alfa", ISO, "nema"));
+    }
+
+    @Test
+    void planMoveWithoutOffsiteIsRefused() throws Exception {
+        moveSetup();
+        remoteCommit(Map.of("cluster.yml", bytes("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                allowServicesOnEdge: true
+                """)));
+        store.fetchAndFastForward();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> service().planMove("alfa", ISO, "n2"));
+        assertEquals("MOVE_NEEDS_OFFSITE", e.violations().getFirst().code());
+    }
+
+    /**
+     * Na cilju idu samo podaci: restic s vjerodajnicama noda (nikad administratorskim), provjera manifesta, compose
+     * bez portova i mreže edge, baze se pokreću samo za restore dumpa pa zaustavljaju; aplikacija se ne pokreće, nema
+     * commita, izvor se ne dira.
+     */
+    @Test
+    void restoreOntoRestoresOnlyDataWithReaderCredentials() throws Exception {
+        moveSetup();
+        String head = remote().head();
+        RestoreService s = service();
+        RestorePlan p = s.planMove("alfa", ISO, "n2");
+
+        String id = jobs.start("premještanje", "ana", job -> s.restoreOnto(p, job));
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int fetch = n2Index(c -> c.contains(" restore ") && c.contains("restic"));
+        int verify = n2Index(c -> c.contains("jq -e"));
+        int upDb = n2Index(c -> c.equals(MOVE_CMD + " up -d db"));
+        int stop = n2Index(c -> c.equals(MOVE_CMD + " stop"));
+        assertTrue(fetch >= 0 && fetch < verify && verify < upDb && upDb < stop, n2.commands().toString());
+        assertTrue(n2.commands().get(fetch).contains("--target " + MOVE_WORK), n2.commands().get(fetch));
+        Map<String, String> writes = new java.util.HashMap<>();
+        n2.writes().forEach(w -> writes.put(w.path(), new String(w.content(), StandardCharsets.UTF_8)));
+        assertEquals("AWS_ACCESS_KEY_ID=" + READER_KEY + "\nAWS_SECRET_ACCESS_KEY=" + READER_SECRET + "\n",
+                writes.get(TMP + "/env"));
+        for (String w : writes.values()) {
+            assertFalse(w.contains(ADMIN_KEY) || w.contains(ADMIN_SECRET) || w.contains(NODE_SECRET),
+                    "administratorski ključ ili ključ noda na cilju");
+        }
+        ComposeFile written = ComposeFile.parse(bytes(writes.get("/srv/alfa/compose.yml")));
+        assertTrue(written.ports("web").isEmpty());
+        assertFalse(written.networks("web").contains("edge"));
+        assertTrue(writes.get("/srv/alfa/.env").contains("POSTGRES_PASSWORD=nova123"));
+        // aplikacija se nikad ne pokreće na cilju (samo baza za restore)
+        assertEquals(-1, n2Index(c -> c.contains(MOVE_CMD + " up -d") && !c.equals(MOVE_CMD + " up -d db")),
+                n2.commands().toString());
+        assertTrue(n2.commands().getLast().contains("rm -rf -- " + MOVE_WORK), "radni direktorij obrisan na kraju: "
+                + n2.commands());
+        assertTrue(commands().isEmpty(), "izvor se ne dira: " + commands());
+        assertEquals(head, remote().head(), "nema commita");
+    }
+
+    /** Bez vjerodajnica za čitanje kopija na drugi node i premještanje se odbijaju; administratorske se nikad ne šalju. */
+    @Test
+    void crossNodeWithoutReaderIsRefusedNeverFallsBackToAdmin() throws Exception {
+        moveSetup();
+        Path dir = tmp.resolve("rm-reader");
+        Git.init().setInitialBranch("main").setDirectory(dir.toFile()).call().close();
+        try (Git g = Git.open(dir.toFile())) {
+            g.remoteAdd().setName("origin").setUri(new org.eclipse.jgit.transport.URIish(remoteUrl)).call();
+            g.fetch().setRemote("origin").call();
+            g.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD).setRef("origin/main").call();
+            g.rm().addFilepattern(net.slavus.spaas.repo.RepoPaths.backupReader()).call();
+            PersonIdent r = new PersonIdent("r", "r@x");
+            g.commit().setMessage("bez čitača").setAuthor(r).setCommitter(r).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+
+        ValidationException copy = assertThrows(ValidationException.class,
+                () -> service().plan("alfa", TS, "all", "copy", "n2"));
+        assertEquals("BACKUP_READER_MISSING", copy.violations().getFirst().code());
+        assertTrue(copy.violations().getFirst().message().contains("Postavke"), copy.violations().toString());
+        ValidationException move = assertThrows(ValidationException.class,
+                () -> service().planMove("alfa", ISO, "n2"));
+        assertEquals("BACKUP_READER_MISSING", move.violations().getFirst().code());
+        assertTrue(n2.commands().isEmpty() && commands().isEmpty());
     }
 
     static final String SFTP = "sftp:u123456@u123456.your-storagebox.de:/spaas";
@@ -955,5 +1092,164 @@ class RestoreServiceTest {
 
     private JGitStore remote() {
         return new JGitStore(tmp.resolve("check-" + clones.incrementAndGet()), remoteUrl, null);
+    }
+
+    // ---- povratak na stanje prije (UpgradeRollback) ----
+
+    /** Bilježi pozive zamjene direktorija i broj naredbi na nodeu u tom trenutku. */
+    final class FakeLayout implements RestoreRollback.DataLayout {
+        final List<String> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final Map<String, Integer> at = new java.util.concurrent.ConcurrentHashMap<>();
+
+        private void mark(String what) {
+            calls.add(what);
+            at.put(what, commands().size());
+        }
+
+        @Override
+        public void prepare(net.slavus.spaas.node.NodeExecutor ex, Job job, byte[] snapshotCompose) {
+            assertEquals(SNAP_COMPOSE, new String(snapshotCompose, StandardCharsets.UTF_8));
+            mark("prepare");
+        }
+
+        @Override
+        public void awaitInitialized(net.slavus.spaas.node.NodeExecutor ex, Job job, List<String> live) {
+            assertEquals(List.of("db"), live);
+            mark("await");
+        }
+
+        @Override
+        public void done(Job job) {
+            mark("done");
+        }
+
+        @Override
+        public boolean undo(net.slavus.spaas.node.NodeExecutor ex, Job job) {
+            mark("undo");
+            return true;
+        }
+
+        /** Busy je pri predaji još držan (RestoreService ga ne pušta prije), a zamjena ga pušta sama. */
+        volatile boolean busyAtHandOver;
+
+        @Override
+        public void handOver() {
+            busyAtHandOver = busy.reason("alfa").isPresent();
+            mark("handOver");
+            busy.release("alfa");
+        }
+    }
+
+    private Job.Snapshot rollback(RestoreRollback rb) {
+        String id = service().start("alfa", TS, "all", "inplace", null, "alfa", "ana", rb);
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)), "posao nije završio");
+        return job.snapshot();
+    }
+
+    @Test
+    void rollbackCommitNamesRollbackWithSafetyTrailer() {
+        Job.Snapshot job = rollback(new RestoreRollback("Vraćanje servisa alfa na stanje prije abc1234",
+                "alfa: vraćeno na stanje prije abc1234", "edge", null));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertEquals("Vraćanje servisa alfa na stanje prije abc1234", job.title());
+        CommitInfo head = remote().log(1, null).getFirst();
+        assertEquals("alfa: vraćeno na stanje prije abc1234", head.message().lines().findFirst().orElseThrow());
+        assertEquals("2026-11-10T12:01:00Z", head.backupTs(), "trailer sigurnosne snimke");
+        assertThrows(IllegalArgumentException.class, () -> service().start("alfa", TS, "db", "inplace", null, "alfa",
+                "ana", new RestoreRollback("t", "m", "edge", null)));
+    }
+
+    @Test
+    void rollbackRefusedWhenServiceMovedMeanwhile() {
+        String head = store.head();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "m", "n2", null));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("ROLLBACK_NODE_CHANGED"), job.log());
+        assertEquals(0, safetyRuns.get());
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " stop")));
+        assertEquals(head, remote().head());
+    }
+
+    @Test
+    void rollbackLayoutPreparedAfterStopAndAwaitedBeforeDump() {
+        FakeLayout layout = new FakeLayout();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertEquals(List.of("prepare", "await", "done", "handOver"), layout.calls);
+        int stop = indexOf(c -> c.equals(CMD + " stop"));
+        int upDb = indexOf(c -> c.equals(CMD + " up -d db"));
+        int dump = indexOf(c -> c.contains("pg_restore"));
+        assertTrue(stop >= 0 && stop < layout.at.get("prepare"), commands().toString());
+        assertTrue(layout.at.get("prepare") <= indexOf(c -> c.contains("rsync -a --delete")), commands().toString());
+        assertTrue(upDb < layout.at.get("await") && layout.at.get("await") <= dump, commands().toString());
+        // dump se ne vraća u trenutni image: bez upozorenja o razlici imagea
+        assertFalse(job.log().contains("Image baze"), job.log());
+    }
+
+    @Test
+    void rollbackLayoutUndoneInsteadOfRestartOnFailure() {
+        FakeLayout layout = new FakeLayout();
+        edge.when(c -> c.contains("pg_restore"), () -> new ExecResult(1, "", "pg_restore: error"));
+        String head = store.head();
+
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.FAILED, job.status());
+        assertEquals(List.of("prepare", "await", "undo", "handOver"), layout.calls);
+        // nikad obično ponovno pokretanje (na praznom direktoriju)
+        assertEquals(-1, indexOf(c -> c.equals(CMD + " up -d")), commands().toString());
+        assertTrue(job.log().contains("Sigurnosna snimka 2026-11-10T12:01:00Z je sačuvana"), job.log());
+        assertEquals(head, remote().head(), "nema commita");
+    }
+
+    @Test
+    void rollbackHandOverWithoutReleasingFirstAndTrailersAdded() {
+        FakeLayout layout = new FakeLayout();
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", bytes(COMPOSE),
+                Map.of("Spaas-Rollback", "20261110-120000"), layout));
+
+        assertEquals(Job.OK, job.status(), job.log());
+        assertTrue(layout.busyAtHandOver, "servis nije bio slobodan prije predaje");
+        assertTrue(busy.reason("alfa").isEmpty());
+        CommitInfo head = remote().log(1, null).getFirst();
+        assertEquals("20261110-120000", head.rollbackTs());
+        assertEquals("2026-11-10T12:01:00Z", head.backupTs());
+    }
+
+    @Test
+    void rollbackLayoutDoneWhenCommitLandedButApplyFailed() {
+        FakeLayout layout = new FakeLayout();
+        // primjena ChangeServicea ne uspije nakon commita
+        edge.when(c -> c.equals(CMD + " up -d --remove-orphans"), () -> new ExecResult(1, "", "docker ne odgovara"));
+        String head = store.head();
+
+        Job.Snapshot job = rollback(new RestoreRollback("t", "alfa: vraćeno", "edge", layout));
+
+        assertEquals(Job.FAILED, job.status());
+        assertNotEquals(head, remote().head(), "commit postoji");
+        assertTrue(layout.calls.contains("done"), layout.calls.toString());
+        assertFalse(layout.calls.contains("undo"), "podaci se nakon commita ne vraćaju");
+    }
+
+    @Test
+    void rollbackRefusedWhenComposeChangedMeanwhile() {
+        Job.Snapshot job = rollback(new RestoreRollback("t", "m", "edge", bytes("services: {}\n"), Map.of(), null));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.log().contains("ROLLBACK_CHANGED"), job.log());
+        assertEquals(0, safetyRuns.get());
+    }
+
+    @Test
+    void rollbackOnBusyServiceIsServiceBusy() {
+        busy.claim("alfa", "nadogradnja u tijeku");
+        assertThrows(net.slavus.spaas.change.ServiceBusyException.class, () -> service().start("alfa", TS, "all",
+                "inplace", null, "alfa", "ana", new RestoreRollback("t", "m", "edge", null)));
+        busy.release("alfa");
+        assertTrue(nodeOps.busy("edge").isEmpty());
     }
 }

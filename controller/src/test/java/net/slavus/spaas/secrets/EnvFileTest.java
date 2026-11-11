@@ -2,11 +2,13 @@ package net.slavus.spaas.secrets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
@@ -211,6 +213,28 @@ class EnvFileTest {
     }
 
     @Test
+    void lenientReportsQuotingAndKeepsCommentsAndDirectivesOnRequest() {
+        String src = "# o A\nA=\"${X}\"\n# spaas:secret B\nB='b'\nC=c\n# kraj\n";
+        EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8), true);
+
+        assertEquals(Map.of("A", EnvFile.DOUBLE_QUOTING, "B", EnvFile.SINGLE_QUOTING, "C", EnvFile.RAW_QUOTING),
+                r.quoting());
+        assertEquals("# o A", r.env().entries().get(0).comment());
+        assertTrue(r.env().isSecret("B"));
+        assertEquals("# kraj", r.env().footer());
+        // bez komentara (zadano): kao dosad
+        EnvFile plain = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8)).env();
+        assertNull(plain.entries().get(0).comment());
+        assertFalse(plain.isSecret("B"));
+
+        assertTrue(EnvFile.sameMeaning("obicno", EnvFile.DOUBLE_QUOTING, EnvFile.SINGLE_QUOTING));
+        assertFalse(EnvFile.sameMeaning("${X}", EnvFile.DOUBLE_QUOTING, EnvFile.SINGLE_QUOTING));
+        assertTrue(EnvFile.sameMeaning("${X}", EnvFile.DOUBLE_QUOTING, EnvFile.RAW_QUOTING));
+        assertFalse(EnvFile.sameMeaning("a\\n", EnvFile.DOUBLE_QUOTING, EnvFile.RAW_QUOTING));
+        assertEquals(EnvFile.SINGLE_QUOTING, EnvFile.storedQuoting("${X}"));
+    }
+
+    @Test
     void lenientSkipsApostropheInDoubleQuotesNamingKeyOnly() {
         String src = "A=1\nSECRET_B=\"it's\"\nsmece bez jednako\n1BAD=x\nD=4\n";
         EnvFile.LenientResult r = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8));
@@ -221,5 +245,16 @@ class EnvFileTest {
         assertTrue(r.skipped().stream().noneMatch(m -> m.contains("it's")), r.skipped().toString());
         assertThrows(EnvFile.InvalidEntryException.class,
                 () -> EnvFile.parse("SECRET_B=\"it's\"\n".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
+    void lenientInlineCommentLikeCompose() {
+        String src = "A=foo #komentar\nB=foo#bez\nC=\"x #y\" # kom\nD='z' #k\nE=\"q #r\"\nF=v\t# tab\n";
+
+        EnvFile env = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8)).env();
+
+        Map<String, String> v = new java.util.LinkedHashMap<>();
+        env.entries().forEach(e -> v.put(e.key(), e.value()));
+        assertEquals(Map.of("A", "foo", "B", "foo#bez", "C", "x #y", "D", "z", "E", "q #r", "F", "v"), v);
     }
 }

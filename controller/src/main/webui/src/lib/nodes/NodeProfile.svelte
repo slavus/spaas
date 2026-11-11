@@ -6,6 +6,7 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import { AUTO_PROFILES, profileBody } from './nodes';
+	import NodeDriftPanel from './NodeDriftPanel.svelte';
 	import ProfileOrder from './ProfileOrder.svelte';
 
 	/**
@@ -91,6 +92,13 @@
 
 <div class="gm">
 	<div>
+		<NodeDriftPanel
+			node={node.name}
+			adopted={node.origin !== 'spaas'}
+			onchanged={async () => {
+				status = await api.nodeProfile(node.name);
+			}}
+		/>
 		{#if status}
 			{#if status.state === 'drift'}
 				<div class="note state">

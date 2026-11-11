@@ -1,23 +1,30 @@
 package net.slavus.spaas.api;
 
 import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.container.ContainerRequestContext;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
+import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.upgrade.RollbackPlan;
+import net.slavus.spaas.upgrade.UpgradeRollback;
 
 @Path("/api/history")
 @Produces(MediaType.APPLICATION_JSON)
@@ -31,6 +38,9 @@ public class HistoryResource {
 
     @Inject
     JobService jobs;
+
+    @Inject
+    UpgradeRollback rollback;
 
     @GET
     public Timeline list(@QueryParam("limit") @DefaultValue("50") int limit,
@@ -67,5 +77,28 @@ public class HistoryResource {
         } catch (RuntimeException e) {
             throw new NotFoundException("Commit ne postoji: " + id);
         }
+    }
+
+    /** Potvrda povratka: upisano ime servisa. */
+    public record RollbackRequest(String confirmName) {}
+
+    /**
+     * Pregled „Vrati na stanje prije“ za commit sa snimkom: način, snimka, kasniji commitovi servisa koje povratak
+     * poništava, koraci i upozorenja. 422 ROLLBACK_NO_BACKUP, ROLLBACK_SNAPSHOT_MISSING, ROLLBACK_NODE_CHANGED...
+     */
+    @GET
+    @Path("/{id}/rollback")
+    public RollbackPlan rollbackPlan(@PathParam("id") String id) {
+        return rollback.plan(id);
+    }
+
+    /** Pokreće povratak: {@code {jobId}}. 422 i CONFIRM_MISMATCH, 409 NODE_BUSY ili SERVICE_BUSY. */
+    @POST
+    @Path("/{id}/rollback")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Map<String, String> rollback(@PathParam("id") String id, RollbackRequest req,
+            @Context ContainerRequestContext ctx) {
+        String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", rollback.start(id, req == null ? null : req.confirmName(), user));
     }
 }

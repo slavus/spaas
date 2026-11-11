@@ -2,7 +2,7 @@
 # Javni ključ dolazi iz testa kroz varijablu AUTHORIZED_KEY.
 FROM docker:27-dind
 
-RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl \
+RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl perl \
     && ssh-keygen -A \
     && mkdir -p /root/.ssh \
     && chmod 700 /root/.ssh \

@@ -67,6 +67,15 @@ class NodeAttentionTest {
     }
 
     @Test
+    void driftCheckErrorIsNodeAttention() {
+        attention.driftCheckError = n -> n.equals("n1") ? "Provjera noda n1 nije uspjela: host ključ" : null;
+
+        assertTrue(attention.issues("n1").contains(new NodeAttention.Issue("drift-check-failed", "warn",
+                "Provjera noda n1 nije uspjela: host ključ")));
+        assertTrue(kinds(attention.issues("n2")).stream().noneMatch("drift-check-failed"::equals));
+    }
+
+    @Test
     void profileDriftIsAttention() {
         f.node("n1").seed(ProfileDriftService.SHA_FILE, (NodesFixture.sha256(f.repo("bootstrap/n1.sh")) + "\n")
                 .getBytes(StandardCharsets.UTF_8));

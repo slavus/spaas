@@ -29,6 +29,7 @@
 		draftChanged,
 		duration,
 		hasDatabase,
+		imageTag,
 		initialDraft,
 		MODES,
 		RETENTION,
@@ -53,6 +54,15 @@
 	}
 
 	let { service, detail, containers, onsaved }: Props = $props();
+
+	/** glavni kontejner: izložen preko Caddyja, inače prvi u composeu */
+	const mainContainer = $derived(detail.spec.expose?.container ?? containers[0]?.name ?? null);
+
+	/** image glavnog kontejnera u trenutku snimke (stare snimke ga nemaju) */
+	function mainImage(s: Snapshot): string | null {
+		const images = s.images ?? {};
+		return (mainContainer && images[mainContainer]) || Object.values(images)[0] || null;
+	}
 
 	let target = $state<BackupTarget | null>(null);
 	let plan = $state<BackupPlan | null>(null);
@@ -412,6 +422,7 @@
 					<th>{t('backup.vrijeme')}</th>
 					<th>{t('backup.povod')}</th>
 					<th>{t('backup.nacin')}</th>
+					<th>{t('backup.snimkaImage')}</th>
 					<th>{t('backup.velicina')}</th>
 					<th>{t('backup.trajanje')}</th>
 					<th>{t('backup.commit')}</th>
@@ -431,6 +442,9 @@
 							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}—{/if}
 						</td>
 						<td class="mu">{s.mode ?? '—'}</td>
+						<td class="mu">
+							{#if mainImage(s)}<code title={mainImage(s)}>{imageTag(mainImage(s))}</code>{:else}—{/if}
+						</td>
 						<td>{ok ? bytes(s.sizeBytes) : '—'}</td>
 						<td class="mu">{duration(s.durationSec)}</td>
 						<td class="mu"><code>{short(s.commit) || '—'}</code></td>

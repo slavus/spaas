@@ -39,6 +39,13 @@ public class ErrorMapper {
                 "node", e.node(), "holder", e.holder()));
     }
 
+    /** Nedovršena nova glavna verzija Postgresa nije riješena na nodeu: 409 {@code {code, error, paths}}. */
+    @ServerExceptionMapper
+    public Response pgMajorUnresolved(net.slavus.spaas.upgrade.PgMajorUnresolvedException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code",
+                net.slavus.spaas.upgrade.PgMajorUnresolvedException.CODE, "error", e.getMessage(), "paths", e.paths()));
+    }
+
     /** Katalog predložaka: osvježavanje u tijeku ili promijenjen od pregleda; 409 {@code {code, error}}. */
     @ServerExceptionMapper
     public Response catalogConflict(CatalogConflictException e) {
@@ -57,6 +64,15 @@ public class ErrorMapper {
     public Response caddyUnavailable(CaddyValidateUnavailableException e) {
         return json(Response.Status.SERVICE_UNAVAILABLE.getStatusCode(),
                 Map.of("code", CaddyValidateUnavailableException.CODE, "error", e.getMessage()));
+    }
+
+    /** Ručno osvježavanje tagova prečesto: 429 {@code {code: REFRESH_TOO_SOON, error}} i {@code Retry-After}. */
+    @ServerExceptionMapper
+    public Response refreshTooSoon(net.slavus.spaas.upgrade.RefreshTooSoonException e) {
+        return Response.status(429).type(MediaType.APPLICATION_JSON)
+                .header("Retry-After", Math.max(1, e.retryAfter().toSeconds()))
+                .entity(Map.of("code", net.slavus.spaas.upgrade.RefreshTooSoonException.CODE, "error", e.getMessage()))
+                .build();
     }
 
     @ServerExceptionMapper

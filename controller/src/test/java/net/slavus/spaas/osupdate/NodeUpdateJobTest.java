@@ -254,6 +254,19 @@ class NodeUpdateJobTest {
         assertTrue(f.backupsStarted.isEmpty());
     }
 
+    @Test
+    void rebootRefusedWhileServiceHasUnfinishedPgMajor() {
+        // nedovršena nova glavna verzija Postgresa: restart: always bi pokrenuo bazu na praznom _data
+        svc.guardedServices = n -> n.equals("n2") ? List.of("app") : List.of();
+
+        Job.Snapshot s = f.await(svc.startReboot("n2", "admin"));
+
+        assertEquals(Job.FAILED, s.status(), s.log());
+        assertFalse(f.node("n2").commands().contains(NodeUpdateJob.REBOOT));
+        assertTrue(step(s, "Restart noda").detail().contains("app"), step(s, "Restart noda").detail());
+        assertTrue(f.ops.busy("n2").isEmpty());
+    }
+
     // ---- nadogradnja ----
 
     @Test

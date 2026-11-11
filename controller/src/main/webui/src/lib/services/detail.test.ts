@@ -124,7 +124,7 @@ describe('pregled servisa', () => {
 describe('Primijeni samo commitanog servisa', () => {
 	it('greška Caddyja nakon primjene servisa vidi se uz poruku', async () => {
 		stub({ ...DETAIL, drift: null, unappliedCommit: 'abc1234def5678' }, (m, u) =>
-			m === 'POST' && u === '/api/drift/demo/overwrite'
+			m === 'POST' && u === '/api/drift/service/demo/overwrite'
 				? json({ applyError: 'NOT_TAKEN_OVER: Caddy nije preuzet' })
 				: undefined
 		);
@@ -145,14 +145,74 @@ describe('drift banner', () => {
 		expect(await screen.findByText(/\+image: nginx:2/)).toBeInTheDocument();
 
 		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.prihvati') }));
-		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/accept')).toBe(true));
-		expect(calls.find((c) => c.url === '/api/drift/demo/accept')?.method).toBe('POST');
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(true));
+		const accept = calls.find((c) => c.url === '/api/drift/service/demo/accept');
+		expect(accept?.method).toBe('POST');
+		expect(accept?.body).toEqual({ files: [], revertUnapplied: false });
 
 		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.pregazi') }));
 		// pregazi je razorno: tek nakon potvrde
-		expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(false);
+		expect(calls.some((c) => c.url === '/api/drift/service/demo/overwrite')).toBe(false);
 		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.pregaziDa') }));
-		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(true));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/overwrite')).toBe(true));
+	});
+
+	it('bannerAcceptsSelectedFiles: kvačice po datoteci, zadano sve, tajni ključevi bez vrijednosti', async () => {
+		const calls = stub({
+			...DETAIL,
+			drift: {
+				diff: '=== compose.yml ===\n-image: nginx:1\n+image: nginx:2\n=== .env ===\n~ DB_PASSWORD (tajna)\n+ MODE\n',
+				files: ['compose.yml', '.env'],
+				acceptBlocked: null
+			}
+		});
+		render(Page);
+		const compose = await screen.findByRole('checkbox', { name: 'compose.yml' });
+		const env = screen.getByRole('checkbox', { name: '.env' });
+		expect(compose).toBeChecked();
+		expect(env).toBeChecked();
+		expect(screen.getByText(t('driftBanner.tajne', { kljucevi: 'DB_PASSWORD' }))).toBeInTheDocument();
+
+		// bez ijedne datoteke nema prihvaćanja
+		await fireEvent.click(compose);
+		await fireEvent.click(env);
+		expect(screen.getByRole('button', { name: t('driftBanner.prihvati') })).toBeDisabled();
+		await fireEvent.click(env);
+
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.prihvati') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/service/demo/accept')?.body).toEqual({
+			files: ['.env'],
+			revertUnapplied: false
+		});
+	});
+
+	it('missingEnvNeedsConfirm: .env koji na nodeu nedostaje prihvaća se tek uz potvrdu', async () => {
+		const calls = stub({
+			...DETAIL,
+			drift: { diff: '=== .env ===\ndatoteka nedostaje na nodeu\n', files: ['.env'], acceptBlocked: null }
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftBanner.prihvati') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('driftBanner.envNedostaje', { ime: 'demo' }));
+		expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.envNedostajeDa') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/accept')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/service/demo/accept')?.body).toEqual({
+			files: [],
+			revertUnapplied: false,
+			acceptMissingEnv: true
+		});
+	});
+
+	it('drift koji se ne može prihvatiti: razlog i onemogućeno prihvaćanje', async () => {
+		stub({ ...DETAIL, drift: { diff: '-a\n+b\n', files: ['compose.yml'], acceptBlocked: 'generirana datoteka' } });
+		render(Page);
+		expect(
+			await screen.findByText(t('driftBanner.nijeMoguce', { razlog: 'generirana datoteka' }))
+		).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: t('driftBanner.prihvati') })).toBeDisabled();
+		expect(screen.getByRole('button', { name: t('driftBanner.pregazi') })).toBeEnabled();
 	});
 
 	it('samo commitano: „commitano, nije primijenjeno“, glavna akcija je Primijeni, prihvaćanje traži potvrdu', async () => {
@@ -164,16 +224,22 @@ describe('drift banner', () => {
 		expect(screen.queryByText(t('driftBanner.naslov'))).toBeNull();
 
 		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.primijeni') }));
-		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/demo/overwrite')).toBe(true));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/service/demo/overwrite')).toBe(true));
 
 		// servis je primijenjen, a Caddyfile čeka: poruka to kaže
 		await screen.findByText(t('nijePrimijenjen.primijenjeno'));
 
 		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.vrati') }));
-		expect(calls.some((c) => c.url.startsWith('/api/drift/demo/accept'))).toBe(false);
+		expect(calls.some((c) => c.url.startsWith('/api/drift/service/demo/accept'))).toBe(false);
 		await fireEvent.click(screen.getByRole('button', { name: t('nijePrimijenjen.vratiDa') }));
 		await waitFor(() =>
-			expect(calls.some((c) => c.url === '/api/drift/demo/accept?revertUnapplied=true')).toBe(true)
+			expect(
+				calls.some(
+					(c) =>
+						c.url === '/api/drift/service/demo/accept' &&
+						(c.body as { revertUnapplied?: boolean })?.revertUnapplied === true
+				)
+			).toBe(true)
 		);
 	});
 
@@ -182,6 +248,19 @@ describe('drift banner', () => {
 		render(Page);
 		await screen.findByText('_data/web');
 		expect(screen.queryByRole('button', { name: t('driftBanner.prihvati') })).toBeNull();
+	});
+});
+
+describe('kartica Nadogradnja na detalju', () => {
+	it('između .env i Backupa; zauzet servis ima oznaku u zaglavlju i napomenu', async () => {
+		stub({ ...DETAIL, busy: 'nadogradnja u tijeku', activeJob: null });
+		render(Page);
+		await screen.findByText('_data/web');
+		const names = screen.getAllByRole('tab').map((x) => x.textContent?.trim());
+		expect(names.indexOf(t('nadogradnja.kartica'))).toBe(names.indexOf(t('servis.karticaEnv')) + 1);
+		expect(names.indexOf(t('backup.kartica'))).toBe(names.indexOf(t('nadogradnja.kartica')) + 1);
+		expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('nadogradnja u tijeku');
+		expect(screen.getByText(t('nadogradnja.zauzet', { razlog: 'nadogradnja u tijeku' }))).toBeInTheDocument();
 	});
 });
 

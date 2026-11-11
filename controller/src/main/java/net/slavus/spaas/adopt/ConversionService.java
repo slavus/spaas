@@ -664,6 +664,7 @@ public class ConversionService {
                     job.log(r.log());
                     if (r.ok()) {
                         applyState.caddyApplied(withoutRoute.owners());
+                        applyState.setCaddyAppliedSha(r.applied());
                     } else {
                         errors.add("Caddy: " + r.error());
                     }
@@ -833,6 +834,7 @@ public class ConversionService {
             }
             if (!d.error().isEmpty()) job.log(d.error());
             applyState.caddyApplied(r.owners());
+            applyState.setCaddyAppliedSha(d.applied());
         }
 
         boolean attempt(JobStep s, Runnable body) {

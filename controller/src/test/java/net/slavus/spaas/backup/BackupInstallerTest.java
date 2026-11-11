@@ -390,6 +390,26 @@ class BackupInstallerTest {
         assertTrue(crontab().lines().anyMatch(l -> l.equals(line(off + " 3 * * *", "alfa"))), crontab());
     }
 
+    /**
+     * Instalacija cijelog noda preskače zauzete i neprimijenjene servise (npr. premještanje s nepoznatim stanjem
+     * commita): njihova skripta i redak crontaba se ne diraju.
+     */
+    @Test
+    void installNodeSkipsBusyOrUnappliedServices() {
+        BackupInstaller i = installer();
+        i.skipWith(() -> java.util.Set.of("alfa"));
+
+        i.installNode("edge");
+
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isEmpty(), "skripta zauzetog servisa nije dirana");
+        String cron = edge.read(BackupInstaller.CRONTAB).map(BackupInstallerTest::text).orElse("");
+        assertTrue(cron.lines().noneMatch(l -> l.contains("/alfa.sh")), cron);
+
+        i.skipWith(java.util.Set::of);
+        i.installNode("edge");
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isPresent());
+    }
+
     @Test
     void scheduleOffsetRules() {
         assertEquals("37 2 * * *", BackupInstaller.withOffset("30 2 * * *", 7));
@@ -833,5 +853,114 @@ class BackupInstallerTest {
         assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("docker build")), edge.commands().toString());
         assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith("/etc/spaas/node/image/")));
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-node up -d")));
+    }
+
+    // ---- drift noda (Task 12) ----
+
+    private Map<String, byte[]> expected(BackupInstaller installer) {
+        store.fetchAndFastForward();
+        return RepoLock.run(() -> installer.expectedNodeFiles(net.slavus.spaas.change.ClusterState.load(store), "edge",
+                edge::read));
+    }
+
+    @Test
+    void expectedNodeFilesAreWhatInstallWrote() throws Exception {
+        BackupInstaller installer = installer();
+        // bez instalacije: skripta i crontab se očekuju, a na nodeu ih nema
+        Map<String, byte[]> before = expected(installer);
+        assertEquals(List.of(BackupInstaller.scriptPath("alfa"), BackupInstaller.NODE_CRONTAB),
+                List.copyOf(before.keySet()), "preuzeti servis legacy nema skriptu");
+
+        installer.installNode("edge");
+        Map<String, byte[]> exp = expected(installer);
+        exp.forEach((path, bytes) -> assertArrayEquals(bytes, edge.read(path).orElseThrow(), path));
+
+        // kasniji commit (drugi servis) ne obnavlja skriptu alfa: redak COMMIT= se uzima s noda, pa nema razlike
+        remoteCommit(Map.of("services/legacy/notes.txt", utf8("x\n")));
+        exp = expected(installer);
+        exp.forEach((path, bytes) -> assertArrayEquals(bytes, edge.read(path).orElseThrow(), path));
+
+        // ručna izmjena skripte i crontaba se vidi
+        String script = text(edge.read(BackupInstaller.scriptPath("alfa")).orElseThrow());
+        edge.seed(BackupInstaller.scriptPath("alfa"), utf8(script.replace("set -euo pipefail", "set -eu")));
+        edge.seed(BackupInstaller.CRONTAB, utf8(crontab() + "* * * * * /tmp/x.sh\n"));
+        exp = expected(installer);
+        assertFalse(java.util.Arrays.equals(exp.get(BackupInstaller.scriptPath("alfa")),
+                edge.read(BackupInstaller.scriptPath("alfa")).orElseThrow()));
+        assertFalse(java.util.Arrays.equals(exp.get(BackupInstaller.CRONTAB),
+                edge.read(BackupInstaller.CRONTAB).orElseThrow()));
+
+        // ponovna instalacija vraća točno očekivano
+        installer.installNode("edge");
+        expected(installer).forEach((path, bytes) -> assertArrayEquals(bytes, edge.read(path).orElseThrow(), path));
+    }
+
+    @Test
+    void expectedCrontabKeepsDefaultLargeScheduleFromNode() {
+        int off = BackupInstaller.minuteOffset("alfa");
+        String large = line(BackupInstaller.withOffset(BackupInstaller.SCHEDULE_LARGE, off), "alfa");
+        edge.seed(BackupInstaller.CRONTAB, utf8(large + "\n"));
+
+        String crontab = text(expected(installer()).get(BackupInstaller.NODE_CRONTAB));
+
+        assertTrue(crontab.lines().anyMatch(large::equals), crontab);
+        assertTrue(edge.commands().isEmpty(), "bez SSH naredbi: " + edge.commands());
+    }
+
+    @Test
+    void scriptFailingBashSyntaxIsNotExpected() throws Exception {
+        edge.seed(BackupInstaller.scriptPath("alfa"), utf8("# stara skripta\n"));
+        remoteCommit(Map.of("services/alfa/app.yml", spec("alfa",
+                new ServiceSpec.Backup(null, null, null, null, List.of("echo \"nezatvoreno"), null))));
+
+        Map<String, byte[]> exp = expected(installer());
+
+        assertFalse(exp.containsKey(BackupInstaller.scriptPath("alfa")), "instalacija je ne bi zapisala");
+    }
+
+    @Test
+    void notAppliedServiceKeepsNodeScriptAndCronLine() throws Exception {
+        BackupInstaller installer = installer();
+        installer.installNode("edge");
+        String cronBefore = crontab();
+        byte[] scriptBefore = edge.read(BackupInstaller.scriptPath("alfa")).orElseThrow();
+        // samo commitan app.yml s drugim rasporedom: na nodeu i dalje radi stari servis
+        remoteCommit(Map.of("services/alfa/app.yml", spec("alfa", schedule("0 2 * * *"))));
+        store.fetchAndFastForward();
+
+        Map<String, byte[]> exp = RepoLock.run(() -> installer.expectedNodeFiles(
+                net.slavus.spaas.change.ClusterState.load(store), "edge", edge::read, java.util.Set.of("alfa")));
+        assertFalse(exp.containsKey(BackupInstaller.scriptPath("alfa")));
+        assertEquals(cronBefore, text(exp.get(BackupInstaller.NODE_CRONTAB)), "redak ostaje kakav je na nodeu");
+        // bez oznake bi se očekivao novi raspored
+        assertFalse(cronBefore.equals(text(expected(installer).get(BackupInstaller.NODE_CRONTAB))));
+
+        var jobs = new net.slavus.spaas.jobs.JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {}
+        });
+        var job = jobs.get(jobs.start("t", "admin", j -> installer.installNode("edge", j.step("s"),
+                java.util.Set.of("alfa")))).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+        assertEquals(cronBefore, crontab(), "pregazivanje ne dira samo commitan servis");
+        assertArrayEquals(scriptBefore, edge.read(BackupInstaller.scriptPath("alfa")).orElseThrow());
+    }
+
+    @Test
+    void leftoverScriptsAreScriptsOfServicesNotOnNode() {
+        var state = RepoLock.run(() -> net.slavus.spaas.change.ClusterState.load(store));
+        assertEquals(java.util.Set.of("obrisan", "legacy"), BackupInstaller.leftoverScripts(state, "edge",
+                List.of("alfa.sh", "obrisan.sh", "legacy.sh", "crontab", "alfa", "Los Ime.sh")));
+    }
+
+    @Test
+    void installGenerationMarksNode() {
+        BackupInstaller installer = installer();
+        long gen = installer.installGeneration();
+        assertFalse(installer.installedSince("edge", gen));
+        installer.installNode("edge");
+        assertTrue(installer.installedSince("edge", gen));
+        assertFalse(installer.installedSince("n9", gen));
+        assertFalse(installer.installing("edge"));
     }
 }

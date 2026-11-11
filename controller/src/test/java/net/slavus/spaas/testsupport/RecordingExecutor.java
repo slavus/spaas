@@ -69,6 +69,17 @@ public final class RecordingExecutor implements NodeExecutor {
         return this;
     }
 
+    /** Putanje svih datoteka u memoriji (zapisane i {@link #seed}), npr. za lažni {@code find}. */
+    public java.util.Set<String> paths() {
+        return java.util.Set.copyOf(files.keySet());
+    }
+
+    /** Briše datoteku iz memorije (lažni {@code rm}), bez događaja. */
+    public RecordingExecutor remove(String path) {
+        files.remove(path);
+        return this;
+    }
+
     /** {@code <root>/compose.yml} spaas Caddyja, npr. {@code /services/caddy}. */
     public RecordingExecutor spaasCaddy(String root) {
         return seed(root + "/compose.yml", SPAAS_CADDY_COMPOSE);

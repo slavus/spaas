@@ -220,6 +220,8 @@
                     </execution>
                 </executions>
                 <configuration>
+                    <!-- svaka IT klasa u svom JVM-u: Quarkus classloader i MINA SSHD (EdDSA) se inače sudaraju -->
+                    <reuseForks>false</reuseForks>
                     <systemPropertyVariables>
                         <native.image.path>${project.build.directory}/${project.build.finalName}-runner</native.image.path>
                         <java.util.logging.manager>org.jboss.logmanager.LogManager</java.util.logging.manager>

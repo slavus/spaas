@@ -64,6 +64,19 @@ export function verifySetting(v: string | boolean | null | undefined): boolean |
 	return null;
 }
 
+/**
+ * Tag iz imagea (`gitea/gitea:1.22` → `1.22`, `localhost:5000/x/y:1` → `1`); bez taga `latest`, a uz digest
+ * skraćeni digest (`sha256:abcdef123456`).
+ */
+export function imageTag(image: string | null): string {
+	if (!image) return '';
+	const at = image.indexOf('@');
+	if (at >= 0) return image.slice(at + 1, at + 1 + 'sha256:'.length + 12);
+	const slash = image.lastIndexOf('/');
+	const colon = image.lastIndexOf(':');
+	return colon > slash ? image.slice(colon + 1) : 'latest';
+}
+
 export function hasDatabase(strategies: Iterable<string>): boolean {
 	for (const s of strategies) if (DATABASES.has(s)) return true;
 	return false;

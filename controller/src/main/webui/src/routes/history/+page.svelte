@@ -1,9 +1,23 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
+	import { api, ValidationError, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
-	import { sourceLabel } from '#lib/history.ts';
+	import RestoreDialog from '#lib/backup/RestoreDialog.svelte';
+	import {
+		acceptedInfo,
+		backupLabel,
+		caddyOverwriteInfo,
+		canRollback,
+		driftActionsBlocked,
+		driftKey,
+		driftTitle,
+		nodeOverwriteInfo,
+		overwriteQuestion,
+		parseDriftKey,
+		sourceLabel
+	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -23,18 +37,21 @@
 	let busy = $state(false);
 	/** drift čije pregazivanje čeka potvrdu */
 	let confirmOverwrite = $state<Drift | null>(null);
+	/** commit za koji je otvoren dijalog „Vrati na stanje prije“ */
+	let rollbackFor = $state<CommitInfo | null>(null);
 
 	onMount(() => {
 		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
 	});
 
-	async function reload(commitId: string | null, driftService: string | null) {
+	async function reload(commitId: string | null, driftParam: string | null) {
 		try {
 			const [tl, dr] = await Promise.all([api.history(100), api.drift()]);
 			commits = tl.commits;
 			running = tl.running;
 			drifts = dr;
-			const d = driftService ? drifts.find((x) => x.service === driftService) : undefined;
+			const wanted = driftParam ? parseDriftKey(driftParam) : null;
+			const d = wanted ? drifts.find((x) => driftKey(x) === wanted) : undefined;
 			const c = commitId ? commits.find((x) => x.id.startsWith(commitId)) : undefined;
 			if (d) selectDrift(d);
 			else if (c) await selectCommit(c);
@@ -64,18 +81,73 @@
 		}
 	}
 
-	async function act(d: Drift, action: 'accept' | 'overwrite') {
+	/** Prihvaćanje koje kontroler odbija bez izričite potvrde (kao u bannerima): ponavlja se s potvrđenom opcijom. */
+	let confirmAccept = $state<{
+		drift: Drift;
+		message: string;
+		label: string;
+		opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean };
+	} | null>(null);
+
+	/** 422 koji traži potvrdu: noviji Caddy još nije primijenjen ili .env na nodeu nedostaje */
+	function needsConfirm(d: Drift, e: unknown, opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean }) {
+		if (!(e instanceof ValidationError)) return false;
+		const codes = e.violations.map((v) => v.code);
+		if (codes.includes('CADDY_NOT_APPLIED') && !opts.revertUnapplied) {
+			confirmAccept = {
+				drift: d,
+				message: t('driftBanner.caddyPonisti', { edge: d.subject }),
+				label: t('driftBanner.caddyPonistiDa'),
+				opts: { ...opts, revertUnapplied: true }
+			};
+			return true;
+		}
+		if (codes.includes('ENV_MISSING_ON_NODE') && !opts.acceptMissingEnv) {
+			confirmAccept = {
+				drift: d,
+				message: t('driftBanner.envNedostaje', { ime: d.subject }),
+				label: t('driftBanner.envNedostajeDa'),
+				opts: { ...opts, acceptMissingEnv: true }
+			};
+			return true;
+		}
+		return false;
+	}
+
+	async function act(
+		d: Drift,
+		action: 'accept' | 'overwrite',
+		opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean } = {}
+	) {
 		busy = true;
 		error = null;
 		info = null;
 		try {
 			if (action === 'accept') {
-				const r = await api.acceptDrift(d.service);
-				info = t('povijest.prihvaceno', { commit: short(r.commit) });
+				let r;
+				try {
+					r = await api.acceptDrift(d.kind, d.subject, opts);
+				} catch (e) {
+					if (needsConfirm(d, e, opts)) return;
+					throw e;
+				}
+				info = acceptedInfo(r);
 				await reload(r.commit, null);
+			} else if (d.kind === 'node') {
+				// drift noda je posao (ponovna primjena profila, instalacija backupa): vodi na njega
+				const r = await api.overwriteDrift(d.kind, d.subject);
+				if (r?.jobId) {
+					await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
+					return;
+				}
+				info = nodeOverwriteInfo(r);
+				await reload(null, null);
+			} else if (d.kind === 'caddy') {
+				info = caddyOverwriteInfo(await api.overwriteDrift(d.kind, d.subject), d.subject);
+				await reload(null, null);
 			} else {
-				await api.overwriteDrift(d.service);
-				info = t('povijest.pregazeno', { servis: d.service });
+				await api.overwriteDrift(d.kind, d.subject);
+				info = t('povijest.pregazeno', { servis: d.subject });
 				await reload(null, null);
 			}
 			await refreshStatus();
@@ -87,7 +159,16 @@
 	}
 
 	const isSel = (s: Selection, key: string) =>
-		s !== null && (s.kind === 'drift' ? 'd:' + s.drift.service : 'c:' + s.commit.id) === key;
+		s !== null && (s.kind === 'drift' ? 'd:' + driftKey(s.drift) : 'c:' + s.commit.id) === key;
+
+	/** Naslov koda drifta: direktorij servisa, Caddyfile ili datoteka noda. */
+	function driftPath(d: Drift): string {
+		if (d.kind === 'caddy') {
+			return d.files.some((f) => f.startsWith('conf/')) ? 'Caddyfile, caddy/conf/' : 'Caddyfile';
+		}
+		if (d.kind === 'node') return t('driftNoda.razlika');
+		return `services/${d.subject}/`;
+	}
 </script>
 
 <div class="ph"><h1>{t('povijest.naslov')}</h1><div class="meta">{t('povijest.grana')} <b>main</b></div></div>
@@ -104,10 +185,10 @@
 		{#if commits.length === 0 && drifts.length === 0 && running.length === 0}
 			<p class="mu">{t('povijest.prazno')}</p>
 		{/if}
-		{#each drifts as d (d.service)}
-			<button type="button" class="cmt drift" class:sel={isSel(selected, 'd:' + d.service)} onclick={() => selectDrift(d)}>
+		{#each drifts as d (driftKey(d))}
+			<button type="button" class="cmt drift" class:sel={isSel(selected, 'd:' + driftKey(d))} onclick={() => selectDrift(d)}>
 				<i></i>
-				<p>{t('povijest.drift', { servis: d.service, node: d.node })}</p>
+				<p>{driftTitle(d)}</p>
 				<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
 			</button>
 		{/each}
@@ -124,7 +205,8 @@
 				<p>{c.message}</p>
 				<small
 					>{c.shortId}, {when(c.time)}, {c.author}
-					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span></small
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+						>{#if c.backupTs}, {backupLabel(c)}{/if}</small
 				>
 			</button>
 		{/each}
@@ -136,12 +218,23 @@
 				<p class="mu">{t('povijest.odaberi')}</p>
 			{:else if selected.kind === 'drift'}
 				{@const d = selected.drift}
-				<h2>{t('povijest.drift', { servis: d.service, node: d.node })}</h2>
+				<h2>{driftTitle(d)}</h2>
 				<p class="mu sub">{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</p>
-				<Code title="services/{d.service}/" meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
+				<Code title={driftPath(d)} meta={t('povijest.gitVsNode', { node: d.node })} text={diff} diff />
+				{#if d.acceptBlocked}
+					<p class="err blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</p>
+				{:else if driftActionsBlocked(d)}
+					<p class="mu blk">{driftActionsBlocked(d)}</p>
+				{/if}
 				<div class="btns acts">
-					<Btn variant="dark" disabled={busy} onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn>
-					<Btn disabled={busy} onclick={() => (confirmOverwrite = d)}>{t('povijest.pregazi')}</Btn>
+					<Btn
+						variant="dark"
+						disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)}
+						onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn
+					>
+					<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+						>{t('povijest.pregazi')}</Btn
+					>
 				</div>
 				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
 			{:else}
@@ -150,10 +243,16 @@
 				<p class="mu sub">
 					{c.shortId}, {when(c.time)}, {c.author},
 					{t('povijest.izvor')}:
-					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span>
+					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
+					>{#if c.backupTs}, {backupLabel(c)}{/if}
 				</p>
-				{#if c.service}
-					<p class="acts"><a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a></p>
+				{#if c.service || canRollback(c)}
+					<div class="btns acts">
+						{#if c.service}<a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a>{/if}
+						{#if canRollback(c)}
+							<Btn variant="dark" onclick={() => (rollbackFor = c)}>{t('povijest.vratiPrije')}</Btn>
+						{/if}
+					</div>
 				{/if}
 				<Code title={c.paths.join(', ') || t('povijest.datoteke')} meta={c.shortId} text={diff} diff />
 			{/if}
@@ -161,10 +260,21 @@
 	</div>
 </div>
 
+{#if rollbackFor && rollbackFor.service && rollbackFor.backupTs}
+	<RestoreDialog
+		service={rollbackFor.service}
+		node=""
+		nodes={[]}
+		ts={rollbackFor.backupTs}
+		rollback={{ commit: rollbackFor.id, shortId: rollbackFor.shortId }}
+		onclose={() => (rollbackFor = null)}
+	/>
+{/if}
+
 <Confirm
 	open={confirmOverwrite !== null}
 	message={confirmOverwrite
-		? t('povijest.pregaziPotvrda', { servis: confirmOverwrite.service, node: confirmOverwrite.node })
+		? overwriteQuestion(confirmOverwrite)
 		: ''}
 	confirmLabel={t('povijest.pregaziDa')}
 	onconfirm={() => {
@@ -173,6 +283,18 @@
 		if (d) act(d, 'overwrite');
 	}}
 	oncancel={() => (confirmOverwrite = null)}
+/>
+
+<Confirm
+	open={confirmAccept !== null}
+	message={confirmAccept?.message ?? ''}
+	confirmLabel={confirmAccept?.label ?? ''}
+	onconfirm={() => {
+		const c = confirmAccept;
+		confirmAccept = null;
+		if (c) act(c.drift, 'accept', c.opts);
+	}}
+	oncancel={() => (confirmAccept = null)}
 />
 
 <style>
@@ -210,6 +332,10 @@
 
 	.hint {
 		font-size: 12px;
+		margin-top: 12px;
+	}
+
+	.blk {
 		margin-top: 12px;
 	}
 </style>

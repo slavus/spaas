@@ -151,13 +151,22 @@ public final class BackupPlanner {
         return "running=\"$(" + x.cmd + " ps --services --status running)\"\nSTOPPED=()\n";
     }
 
-    /** Pokreće zaustavljene; tek nakon uspjeha briše popis {@code .stopped} ({@link BackupScript#STOPPED_FILE}). */
+    /**
+     * Pokreće zaustavljene; tek nakon uspjeha briše popis {@code .stopped} ({@link BackupScript#STOPPED_FILE}). Uz
+     * {@code SPAAS_LEAVE_STOPPED} (samo full-stop) servis ostaje zaustavljen, a popis ostaje sve do zapisa {@code ok}
+     * u last.json ({@link BackupScript}): kasniji neuspjeh (post hookovi, manifest, offsite) ostavlja popis, pa
+     * sljedeći backup ili entrypoint servis ipak pokrenu ako kontroler stane.
+     */
     private static String startShell(Ctx x) {
-        return "if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
-                + "  " + x.cmd + " start \"${STOPPED[@]}\"\n"
-                + "fi\n"
-                + "STOPPED=()\n"
-                + "rm -f -- \"$STOPPED_FILE\"";
+        return "if [ -n \"$LEAVE_STOPPED\" ]; then\n"
+                + "  log \"Servis ostaje zaustavljen (SPAAS_LEAVE_STOPPED); popis zaustavljenih ostaje do uspjeha\"\n"
+                + "else\n"
+                + "  if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n"
+                + "    " + x.cmd + " start \"${STOPPED[@]}\"\n"
+                + "  fi\n"
+                + "  STOPPED=()\n"
+                + "  rm -f -- \"$STOPPED_FILE\"\n"
+                + "fi";
     }
 
     private static BackupStep configStep(Ctx x) {
@@ -368,21 +377,38 @@ public final class BackupPlanner {
         String containers = x.containers.stream().map(ComposeCmd::quote).collect(Collectors.joining(" "));
         Map<String, String> strategies = new LinkedHashMap<>();
         x.containers.forEach(k -> strategies.put(k, x.strategy(k).label()));
+        // image s tagom (za oznaku „prije nadogradnje“ i vraćanje na stari tag): čita se s kontejnera u trenutku
+        // snimke (.Config.Image); compose iz vremena instalacije skripte je samo zamjena za kontejner kojeg nema
+        Map<String, String> imageRefs = new LinkedHashMap<>();
+        x.containers.forEach(k -> {
+            String image = x.compose.image(k);
+            if (image != null) imageRefs.put(k, image);
+        });
         String strategiesJson;
+        String imageRefsJson;
         try {
             strategiesJson = JSON.writeValueAsString(strategies);
+            imageRefsJson = JSON.writeValueAsString(imageRefs);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
         // Zapisi "<sha256>\t<putanja>\0": putanja smije sadržavati bilo što osim NUL-a; zapis koji ne odgovara
         // obliku ruši jq (i backup), pa nijedna datoteka ne može tiho ispasti iz manifesta.
+        // ps -a: i zaustavljeni kontejner (full-stop uz SPAAS_LEAVE_STOPPED) ima image
         String shell = "IMAGES='{}'\n"
+                + "REFS=" + quote(imageRefsJson) + "\n"
                 + "for c in " + containers + "; do\n"
-                + "  cid=\"$(" + x.cmd + " ps -q \"$c\" 2>/dev/null || true)\"\n"
+                + "  cid=\"$(" + x.cmd + " ps -a -q \"$c\" 2>/dev/null || true)\"\n"
+                + "  cid=\"${cid%%$'\\n'*}\"\n"
                 + "  id=\"\"\n"
                 + "  digest=\"\"\n"
+                + "  ref=\"\"\n"
                 + "  if [ -n \"$cid\" ]; then\n"
                 + "    id=\"$(docker inspect --format '{{.Image}}' \"$cid\" 2>/dev/null || true)\"\n"
+                + "    ref=\"$(docker inspect --format '{{.Config.Image}}' \"$cid\" 2>/dev/null || true)\"\n"
+                + "  fi\n"
+                + "  if [ -n \"$ref\" ]; then\n"
+                + "    REFS=\"$(jq -c --arg k \"$c\" --arg r \"$ref\" '. + {($k): $r}' <<<\"$REFS\")\"\n"
                 + "  fi\n"
                 + "  if [ -n \"$id\" ]; then\n"
                 + "    digest=\"$(docker image inspect --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{end}}'"
@@ -402,9 +428,10 @@ public final class BackupPlanner {
                 + ") | jq -Rs --arg service \"$SVC\" --arg ts \"$TS_ISO\" --arg commit \"$COMMIT\" --arg mode \"$MODE\""
                 + " --arg reason \"$REASON\" \\\n"
                 + "      --argjson images \"$IMAGES\" --argjson strategies " + quote(strategiesJson)
+                + " --argjson imageRefs \"$REFS\""
                 + " --argjson sizeBytes \"$SIZE_BYTES\" \\\n"
                 + "      '{service: $service, ts: $ts, commit: $commit, mode: $mode, reason: $reason, images: $images,"
-                + " strategies: $strategies,\n"
+                + " imageRefs: $imageRefs, strategies: $strategies,\n"
                 + "        files: (split(\"\\u0000\") | map(select(. != \"\")) | map(\n"
                 + "          if test(\"^[0-9a-f]{64}\\t.\"; \"s\") then {key: .[65:], value: .[0:64]}\n"
                 + "          else error(\"neispravan zapis kontrolnog zbroja: \" + .) end) | from_entries),\n"

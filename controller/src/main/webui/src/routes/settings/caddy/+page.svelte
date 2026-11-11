@@ -7,8 +7,10 @@
 		type CaddyBlock,
 		type CaddyManual,
 		type CommitInfo,
+		type Drift,
 		type RouteSaved
 	} from '#lib/api.ts';
+	import DriftBanner from '#lib/services/DriftBanner.svelte';
 	import { blockTitle, conversions, kindLabel, routeName, savedMessage } from '#lib/caddy.ts';
 	import { short, when } from '#lib/format.ts';
 	import { sourceLabel } from '#lib/history.ts';
@@ -20,6 +22,8 @@
 	/** Postavke → Caddy: ručni dio Caddyfilea po blokovima, conf datoteke, generirani dio i povijest. */
 	let data = $state<CaddyManual | null>(null);
 	let history = $state<CommitInfo[]>([]);
+	/** drift Caddyfilea na edgeu (ručna izmjena na edgeu); null kad ga nema */
+	let drift = $state<Drift | null>(null);
 	let error = $state<string | null>(null);
 	let message = $state<string | null>(null);
 	let warnings = $state<string[]>([]);
@@ -50,12 +54,25 @@
 
 	async function load() {
 		try {
-			const [m, h] = await Promise.all([api.caddyManual(), api.caddyHistory()]);
+			const [m, h, d] = await Promise.all([
+				api.caddyManual(),
+				api.caddyHistory(),
+				// drift je dodatak stranici: njegova greška ne skriva ručni dio
+				api.drift().catch(() => [] as Drift[])
+			]);
 			data = m;
 			history = h.commits;
+			drift = (Array.isArray(d) ? d : []).find((x) => x.kind === 'caddy') ?? null;
 		} catch (e) {
 			error = describe(e);
 		}
+	}
+
+	/** banner nestaje s driftom, pa ishod ostaje u poruci stranice */
+	async function driftResolved(result?: string) {
+		reset();
+		message = result ? `${t('caddy.driftRijesen')} ${result}` : t('caddy.driftRijesen');
+		await load();
 	}
 
 	function reset() {
@@ -208,6 +225,20 @@
 	<h3 class="s">{t('caddy.naslov')}</h3>
 	<p class="note info intro" role="note">{t('caddy.opis')}</p>
 	<p class="mu small">{t('caddy.postupno')}</p>
+
+	{#if drift}
+		{#key drift.detectedAt + drift.diff}
+			<DriftBanner
+				kind="caddy"
+				service={drift.subject}
+				diff={drift.diff}
+				files={drift.files}
+				acceptBlocked={drift.acceptBlocked}
+				blocked={drift.blocked ?? {}}
+				onresolved={driftResolved}
+			/>
+		{/key}
+	{/if}
 
 	{#if message}<div class="note info msg" role="status">{message}</div>{/if}
 	{#if warnings.length > 0}

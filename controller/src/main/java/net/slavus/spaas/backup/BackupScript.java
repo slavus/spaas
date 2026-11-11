@@ -15,7 +15,9 @@ import net.slavus.spaas.deploy.ComposeCmd;
  * <p>Okolina: {@code SPAAS_MODE} (online|app-stop|full-stop) nadjačava planirani način;
  * {@code SPAAS_IGNORE_RESTORE_MARKER} (neprazno) zaobilazi oznaku vraćanja (sigurnosna snimka samog vraćanja);
  * {@code SPAAS_KEEP_UNTIL} (YYYYMMDD) označava završnu snimku ({@link #KEEP_UNTIL_FILE});
- * {@code SPAAS_REASON} (schedule|manual|final|safety|verify, zadano schedule) je povod snimke u manifestu;
+ * {@code SPAAS_REASON} (schedule|manual|final|safety|verify|upgrade|move, zadano schedule) je povod snimke u
+ * manifestu; {@code SPAAS_LEAVE_STOPPED} (neprazno, samo uz način full-stop) ostavlja servis zaustavljen nakon kopije
+ * (premještanje): ni korak pokretanja ni trap ga ne pokreću, a o pokretanju odlučuje kontroler;
  * {@code progress.json} ({@code ts}, {@code phase}, neobavezno {@code percent}) postoji dok backup traje
  * (postotak dolazi iz rsyncova {@code --info=progress2}, bez {@code du}; {@code SPAAS_PROGRESS_EVERY} sekundi je
  * najmanji razmak zapisa postotka, zadano 30, manje samo u testovima);
@@ -30,6 +32,13 @@ public final class BackupScript {
      */
     public static final String RESTORE_MARKER = ".restore-running";
     public static final int RESTORE_MARKER_MAX_AGE_MINUTES = 720;
+    /**
+     * Oznaka {@code /backups/<svc>/.spaas-hold}, bez roka: nedovršena nova glavna verzija Postgresa (stari podaci u
+     * {@code _old/}). Dok postoji, skripta nakon flocka izlazi sa statusom {@code skipped} (i ne pokreće kontejnere
+     * koje je ostavio prekinuti backup), da snimka praznog ili novog {@code _data} ne potisne retencijom dobre.
+     * Postavlja je posao nadogradnje prije premještanja podataka, briše čuvar kad više nema nedovršenih upisa.
+     */
+    public static final String HOLD_MARKER = ".spaas-hold";
 
     /**
      * {@code /backups/<svc>/.stopped}: servisi (compose) koje je backup zaustavio, red po red. Zapisuje se atomski prije
@@ -71,6 +80,7 @@ public final class BackupScript {
                         MODE="${SPAAS_MODE:-$PLANNED_MODE}"
                         KEEP_UNTIL="${SPAAS_KEEP_UNTIL:-}"
                         REASON="${SPAAS_REASON:-schedule}"
+                        LEAVE_STOPPED="${SPAAS_LEAVE_STOPPED:-}"
                         PROGRESS_EVERY="${SPAAS_PROGRESS_EVERY:-30}"
                         SVC_DIR="$BACKUPS/$SVC"
                         PROGRESS_FILE="$SVC_DIR/progress.json"
@@ -226,7 +236,10 @@ public final class BackupScript {
         sb.append("on_exit() {\n")
                 .append("  local rc=$?\n")
                 .append("  set +e\n")
-                .append("  if [ \"${#STOPPED[@]}\" -gt 0 ]; then\n")
+                .append("  if [ \"${#STOPPED[@]}\" -gt 0 ] && [ -n \"$LEAVE_STOPPED\" ]; then\n")
+                // premještanje/nadogradnja: o pokretanju odlučuje kontroler; popis ostaje kao zadnja zaštita
+                .append("    log \"Kontejneri ostaju zaustavljeni (SPAAS_LEAVE_STOPPED); popis ostaje u $STOPPED_FILE\"\n")
+                .append("  elif [ \"${#STOPPED[@]}\" -gt 0 ]; then\n")
                 .append("    if ").append(cmd).append(" start \"${STOPPED[@]}\"; then\n")
                 .append("      rm -f -- \"$STOPPED_FILE\"\n")
                 .append("    else\n")
@@ -288,6 +301,11 @@ public final class BackupScript {
                   write_last skipped "preskočeno: vraćanje u tijeku"
                   exit 0
                 fi
+                if [ -e "$SVC_DIR/%s" ]; then
+                  log "Backup servisa $SVC preskočen: nedovršena nova glavna verzija Postgresa"
+                  write_last skipped "preskočeno: nedovršena nova glavna verzija Postgresa"
+                  exit 0
+                fi
                 if [ -n "$KEEP_UNTIL" ]; then
                   if [[ ! "$KEEP_UNTIL" =~ ^[0-9]{8}$ ]]; then
                     log "Neispravan SPAAS_KEEP_UNTIL (očekivano YYYYMMDD)"
@@ -296,14 +314,20 @@ public final class BackupScript {
                   fi
                 fi
                 case "$REASON" in
-                  schedule|manual|final|safety|verify) ;;
+                  schedule|manual|final|safety|verify|upgrade|move) ;;
                   *)
-                    log "Neispravan SPAAS_REASON (očekivano schedule, manual, final, safety ili verify)"
-                    write_last failed "neispravan SPAAS_REASON (očekivano schedule, manual, final, safety ili verify)"
+                    log "Neispravan SPAAS_REASON (očekivano schedule, manual, final, safety, verify, upgrade ili move)"
+                    write_last failed \\
+                        "neispravan SPAAS_REASON (očekivano schedule, manual, final, safety, verify, upgrade ili move)"
                     exit 1
                     ;;
                 esac
-                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES));
+                if [ -n "$LEAVE_STOPPED" ] && [ "$MODE" != "full-stop" ]; then
+                  log "SPAAS_LEAVE_STOPPED radi samo uz SPAAS_MODE=full-stop (način je $MODE)"
+                  write_last failed "SPAAS_LEAVE_STOPPED radi samo uz SPAAS_MODE=full-stop (način je $MODE)"
+                  exit 1
+                fi
+                """.formatted(RESTORE_MARKER, RESTORE_MARKER_MAX_AGE_MINUTES, HOLD_MARKER));
         // kontejneri koje je zaustavio prekinuti backup (SIGKILL, restart noda): najprije se pokreću
         // Ime koje više nije servis s kontejnerom (uklonjen iz composea) bi inače zauvijek rušilo pokretanje, pa se
         // izbacuje; ako compose ne odgovara, popis ostaje cijel (pokretanje tada padne i popis ostaje).
@@ -380,6 +404,11 @@ public final class BackupScript {
                 esac
                 CURRENT_STEP="završetak"
                 write_last ok "" "${SIZE_BYTES:-0}"
+                if [ -n "$LEAVE_STOPPED" ]; then
+                  # tek uz ok: do tada popis zaustavljenih štiti servis ako kontroler stane
+                  rm -f -- "$STOPPED_FILE"
+                  STOPPED=()
+                fi
                 log "Backup gotov: $SNAP"
                 """);
         return sb.toString();

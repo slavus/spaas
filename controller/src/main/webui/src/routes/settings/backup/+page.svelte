@@ -33,6 +33,7 @@
 	let nodes = $state<NodeSummary[]>([]);
 	let nodeKeys = $state<Record<string, string[]>>({});
 	let adminKeys = $state<string[]>([]);
+	let readerKeys = $state<string[]>([]);
 
 	/** SFTP: host ključ iz probe; sprema se tek kad korisnik potvrdi otisak */
 	let probe = $state<{ url: string; fingerprint: string; hostKey: string } | null>(null);
@@ -74,16 +75,18 @@
 		loadError = null;
 		try {
 			// vjerodajnice svih nodeova jednim zahtjevom (i za 100+ nodeova)
-			const [tgt, ns, admin, keys] = await Promise.all([
+			const [tgt, ns, admin, keys, reader] = await Promise.all([
 				api.backupTarget(),
 				api.nodes(),
 				api.adminCredentials(),
-				api.allNodeCredentials()
+				api.allNodeCredentials(),
+				api.readerCredentials()
 			]);
 			adopt(tgt);
 			nodes = ns;
 			nodeKeys = keys;
 			adminKeys = admin.keys;
+			readerKeys = reader?.keys ?? [];
 			loaded = true;
 		} catch (e) {
 			loadError = describe(e);
@@ -390,6 +393,16 @@
 						keys={adminKeys}
 						suggested={SUGGESTED[savedType]}
 						onsave={(env) => api.putAdminCredentials(env)}
+					/>
+				</Panel>
+
+				<Panel legend={t('postavke.citacVjerodajnice')} sub={t('postavke.samoUpis')}>
+					<p class="mu small">{t('postavke.citacOpis')}</p>
+					<CredentialsForm
+						label={t('postavke.citacVjerodajnice')}
+						keys={readerKeys}
+						suggested={SUGGESTED[savedType]}
+						onsave={(env) => api.putReaderCredentials(env)}
 					/>
 				</Panel>
 			{/if}

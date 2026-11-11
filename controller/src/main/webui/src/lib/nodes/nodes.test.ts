@@ -443,6 +443,100 @@ describe('sigurnost noda', () => {
 	});
 });
 
+describe('drift noda', () => {
+	const PROFILE_DRIFT = {
+		state: 'drift',
+		inSync: false,
+		scriptPending: false,
+		checkedAt: '2026-11-09T09:00:00Z',
+		items: [],
+		error: null
+	};
+	const NODE_DRIFT = {
+		kind: 'node',
+		subject: 'n1',
+		node: 'n1',
+		detectedAt: '2026-11-11T10:00:00Z',
+		diff: '=== sshd/PasswordAuthentication ===\n- no\n+ yes\n=== packages/htop ===\n- installed\n+ missing\n'
+			+ '=== sysctl/vm.swappiness ===\n- 10\n+ 60\n=== /etc/spaas/backup/app.sh ===\n-a\n+b\n',
+		files: ['sshd/PasswordAuthentication', 'packages/htop', 'sysctl/vm.swappiness', '/etc/spaas/backup/app.sh'],
+		acceptBlocked: null,
+		blocked: { 'sshd/PasswordAuthentication': 'sigurnosna postavka; samo pregazi', '/etc/spaas/backup/app.sh': 'generirana datoteka' }
+	};
+
+	it('nodeDriftAcceptsSelectedItemsSecurityDisabled', async () => {
+		const calls = stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/n1/profile': () => json(PROFILE_DRIFT),
+			'GET /api/drift': () => json([NODE_DRIFT]),
+			'POST /api/drift/node/n1/accept': () => json({ commit: 'abc1234def' })
+		});
+		render(NodeProfile, { node: node('n1', { profiles: [], origin: 'spaas' }) });
+		expect(await screen.findByText(t('driftNoda.naslov', { node: 'n1' }))).toBeInTheDocument();
+		const sshd = screen.getByRole('checkbox', { name: /sshd\/PasswordAuthentication/ }) as HTMLInputElement;
+		const script = screen.getByRole('checkbox', { name: /\/etc\/spaas\/backup\/app\.sh/ }) as HTMLInputElement;
+		expect(sshd.disabled && !sshd.checked).toBe(true);
+		expect(script.disabled && !script.checked).toBe(true);
+		expect(screen.getByText('(sigurnosna postavka; samo pregazi)')).toBeInTheDocument();
+		expect(screen.getByText('(generirana datoteka)')).toBeInTheDocument();
+		// htop ostaje u gitu kao odstupanje, swappiness ne
+		await fireEvent.click(screen.getByRole('checkbox', { name: /sysctl\/vm\.swappiness/ }));
+		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.prihvati') }));
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/node/n1/accept')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/node/n1/accept')!.body).toMatchObject({ files: ['packages/htop'] });
+		expect(await screen.findByText(t('driftNoda.prihvaceno', { commit: 'abc1234' }))).toBeInTheDocument();
+	});
+
+	it('nodeDriftOverwriteConfirmsAndOpensJob', async () => {
+		const calls = stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/n1/profile': () => json(PROFILE_DRIFT),
+			'GET /api/drift': () => json([{ ...NODE_DRIFT, acceptBlocked: 'nijedna stavka', files: ['sshd/PasswordAuthentication'] }]),
+			'POST /api/drift/node/n1/overwrite': () => json({ jobId: 'nd1' })
+		});
+		goto.mockClear();
+		render(NodeProfile, { node: node('n1', { profiles: [], origin: 'spaas' }) });
+		const accept = (await screen.findByRole('button', { name: t('driftNoda.prihvati') })) as HTMLButtonElement;
+		expect(accept.disabled).toBe(true);
+		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregazi') }));
+		expect(calls.some((c) => c.method === 'POST')).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregaziDa') }));
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/nd1'));
+	});
+
+	it('generatedOnlyOverwriteSaysBackupReinstall', async () => {
+		stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/n1/profile': () => json(PROFILE_DRIFT),
+			'GET /api/drift': () =>
+				json([{ ...NODE_DRIFT, files: ['/etc/spaas/backup/app.sh'], acceptBlocked: 'nijedna stavka' }])
+		});
+		render(NodeProfile, { node: node('n1', { profiles: [], origin: 'spaas' }) });
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftNoda.pregazi') }));
+		expect(screen.getByText(t('driftNoda.pregaziPotvrdaGenerirane', { node: 'n1' }))).toBeInTheDocument();
+	});
+
+	it('adoptedNodeOverwriteShowsHardeningNote', async () => {
+		const calls = stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/edge/profile': () => json(PROFILE_DRIFT),
+			'GET /api/drift': () => json([{ ...NODE_DRIFT, subject: 'edge', node: 'edge', files: ['packages/htop'], blocked: {} }]),
+			'POST /api/drift/node/edge/overwrite': () => json({ note: 'Preuzeti server: kroz ojačavanje.' })
+		});
+		render(NodeProfile, { node: node('edge', { profiles: [], origin: 'adopted' }) });
+		expect(await screen.findByText(t('driftNoda.preuzetiNapomena'))).toBeInTheDocument();
+		const driftReads = () => calls.filter((c) => c.url === '/api/drift').length;
+		const before = driftReads();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregazi') }));
+		expect(screen.getByText(t('driftNoda.pregaziPotvrdaPreuzeti', { node: 'edge' }))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregaziDa') }));
+		expect(await screen.findByText('Preuzeti server: kroz ojačavanje.', { exact: false })).toBeInTheDocument();
+		// bez posla: red drifta se ponovno učitava
+		expect(driftReads()).toBe(before + 1);
+		expect(screen.getByRole('link', { name: t('driftNoda.ojacavanje') }).getAttribute('href')).toBe('/nodes/edge?tab=hardening');
+	});
+});
+
 describe('profil noda', () => {
 	it('profileCheckboxesSendList', async () => {
 		const calls = stub({

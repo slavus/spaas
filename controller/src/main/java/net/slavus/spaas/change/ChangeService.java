@@ -351,7 +351,7 @@ public class ChangeService {
         String message = r.message() == null || r.message().isBlank() ? svc + ": izmjena" : r.message();
         String commit;
         try {
-            commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author());
+            commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, r.author(), r.trailers());
         } catch (RuntimeException e) {
             net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
             throw e;
@@ -552,6 +552,7 @@ public class ChangeService {
             applyState.setCaddyPending(true);
             return reloaded.error();
         }
+        applyState.setCaddyAppliedSha(reloaded.applied());
         if (!reloaded.error().isEmpty()) notice[0] = reloaded.error();
         return null;
     }

@@ -12,7 +12,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Predicate;
-import net.slavus.spaas.adopt.DomainProbe;
 import net.slavus.spaas.adopt.NodeService;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.backup.BackupPlanner;
@@ -487,14 +486,8 @@ public class ServiceCreation {
     }
 
     private Step https(ClusterState state, String domain) {
-        try (NodeExecutor ex = executors.forNode(state.cluster().edgeNode())) {
-            String code = DomainProbe.probe(ex, domain, 443, httpsAttempts, httpsDelay);
-            return DomainProbe.accepted(code) ? new Step("HTTPS", true, "https://" + domain + ": " + code)
-                    : new Step("HTTPS", false, "https://" + domain + " još ne odgovara (" + code
-                            + "); certifikat se možda još izdaje, provjeri DNS i Caddy log");
-        } catch (RuntimeException e) {
-            return new Step("HTTPS", false, "provjera nije uspjela: " + e.getMessage());
-        }
+        HttpsProbe.Result r = HttpsProbe.check(executors, state, domain, httpsAttempts, httpsDelay);
+        return new Step("HTTPS", r instanceof HttpsProbe.Ok, r.message());
     }
 
     /** Tajne su u skripti samo kao {@code "$KLJUČ"}; izlaz naredbe prolazi kroz redakciju svih tajni servisa. */

@@ -15,6 +15,8 @@
 	} from '#lib/api.ts';
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
 	import BackupTab from '#lib/backup/BackupTab.svelte';
+	import { effectiveMode } from '#lib/backup/backup.ts';
+	import UpgradeTab from '#lib/services/UpgradeTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
 	import ServiceLogs from '#lib/ServiceLogs.svelte';
 	import { role } from '#lib/topology.ts';
@@ -27,6 +29,7 @@
 	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
 	import EnvEditor from '#lib/services/EnvEditor.svelte';
 	import { short } from '#lib/format.ts';
+	import { upgradeLabel } from '#lib/upgrade.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
@@ -219,6 +222,7 @@
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'compose', label: t('servis.karticaCompose') },
 					{ id: 'env', label: t('servis.karticaEnv') },
+					{ id: 'nadogradnja', label: t('nadogradnja.kartica') },
 					{ id: 'backup', label: t('backup.kartica') },
 					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
 					{ id: 'postavke', label: t('servisPostavke.kartica') }
@@ -241,6 +245,7 @@
 			{name}
 			{#if adoption?.state === 'unmanaged'}<Chip variant="drift">{t('preuzet.nijeUskladen')}</Chip>{/if}
 			{#if adoption?.state === 'converting'}<Chip variant="primary">{t('preuzet.uTijeku')}</Chip>{/if}
+			{#if detail?.busy}<Chip variant="primary">{detail.busy}</Chip>{/if}
 		</h1>
 	</div>
 	{#if detail}
@@ -249,13 +254,21 @@
 			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
 			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
+		{#if summary?.upgrade && !adoption}
+			{@const up = summary.upgrade}
+			<span class="sp"></span>
+			<span title={t('nadogradnja.gumbTitle', { tag: up.tag, kontejner: up.container })}>
+				<Chip variant="dark">{upgradeLabel(up)}</Chip>
+			</span>
+			<Btn variant="primary" onclick={() => (tab = 'nadogradnja')}>{t('nadogradnja.gumb')}</Btn>
+		{/if}
 	{/if}
 </div>
 
 <!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; kontroler ih i odbija -->
 {#if detail && adoption?.state !== 'converting'}
 	<div class="controls">
-		<ServiceControls service={name} />
+		<ServiceControls service={name} busyReason={detail.busy ?? null} />
 		<!-- backup postoji samo za usklađene servise -->
 		{#if !adoption}<BackupNow service={name} />{/if}
 	</div>
@@ -273,7 +286,17 @@
 			onresolved={refreshDetail}
 		/>
 	{:else if detail.drift}
-		<DriftBanner service={name} diff={detail.drift.diff} onresolved={refreshDetail} />
+		<DriftBanner
+			service={name}
+			diff={detail.drift.diff}
+			files={detail.drift.files ?? []}
+			acceptBlocked={detail.drift.acceptBlocked ?? null}
+			onresolved={refreshDetail}
+		/>
+	{/if}
+	{#if detail.busy && tab !== 'nadogradnja'}
+		<!-- spremanje na ostalim karticama kontroler odbija (409 SERVICE_BUSY) dok posao traje -->
+		<div class="note" role="status">{t('nadogradnja.zauzet', { razlog: detail.busy })}</div>
 	{/if}
 	{#if detail.lastBackup?.status === 'failed' && !adoption}
 		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
@@ -407,6 +430,17 @@
 				onsave={() => save('compose')}
 				{feedback}
 			/>
+		{:else if tab === 'nadogradnja'}
+			{#key name}
+				<UpgradeTab
+					service={name}
+					{detail}
+					hint={summary?.upgrade ?? null}
+					attention={summary?.attention ?? []}
+					backupMode={effectiveMode(detail.spec.backup)}
+					onchanged={refreshDetail}
+				/>
+			{/key}
 		{:else if tab === 'backup'}
 			{#key name}
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />

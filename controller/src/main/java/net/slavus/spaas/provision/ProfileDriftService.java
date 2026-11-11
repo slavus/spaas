@@ -111,9 +111,39 @@ public class ProfileDriftService implements NodeRemoved {
         }
 
         /** Stvarna razlika (ne sažetak skripte, ne preskočena ni prihvaćena). */
-        boolean drift() {
+        public boolean drift() {
             return !skipped && !accepted && !STEP_SUMMARY.equals(step);
         }
+
+        /**
+         * Prihvaćena u {@code driftAccepted} noda: isti korak, stavka i vrijednost na nodeu, a korak nije sigurnosni
+         * ({@link #SECURITY_STEPS}; takav zapis u yml-u se ne poštuje).
+         */
+        public boolean acceptedBy(List<NodeConfig.AcceptedItem> accepted) {
+            if (accepted == null || isSecurity(step, item)) return false;
+            return accepted.stream().anyMatch(a -> java.util.Objects.equals(a.step(), step)
+                    && java.util.Objects.equals(a.item(), item) && java.util.Objects.equals(a.have(), have));
+        }
+    }
+
+    /**
+     * Koraci čije se odstupanje nikad ne prihvaća u git (samo pregazi): pristup nodeu i njegova zaštita. Postupno
+     * ojačavanje preuzetog servera ih i dalje smije izričito preskočiti ({@link HardeningStore}).
+     */
+    public static final java.util.Set<String> SECURITY_STEPS = java.util.Set.of("sshd", "firewall", "fail2ban",
+            "keys", "selinux", "spaas_dirs", "wireguard", "repos", STEP_SUMMARY);
+
+    /**
+     * Sigurnosne stavke koraka {@code system}: automatska sigurnosna ažuriranja (unattended-upgrades, dnf-automatic)
+     * i opcije montiranja osnovne putanje (nosuid, nodev, noexec).
+     */
+    private static final java.util.regex.Pattern SECURITY_SYSTEM_ITEM = java.util.regex.Pattern.compile(
+            "auto-upgrades|unattended-upgrades|/etc/dnf/automatic\\.conf|dnf-automatic|^(mount|fstab) ");
+
+    /** Stavka čije se odstupanje nikad ne prihvaća u git (samo pregazi). */
+    public static boolean isSecurity(String step, String item) {
+        if (SECURITY_STEPS.contains(step)) return true;
+        return "system".equals(step) && item != null && SECURITY_SYSTEM_ITEM.matcher(item).find();
     }
 
     /**
@@ -130,6 +160,11 @@ public class ProfileDriftService implements NodeRemoved {
             boolean pending = items.stream().anyMatch(i -> STEP_SUMMARY.equals(i.step()));
             String state = drift ? DRIFT : pending ? SCRIPT_PENDING : IN_SYNC;
             return new Status(state, IN_SYNC.equals(state), pending, checkedAt, items, null);
+        }
+
+        /** Kao {@link #of(List, String)}; stavke prihvaćene u {@code driftAccepted} noda nisu odstupanje. */
+        public static Status of(List<Item> items, String checkedAt, List<NodeConfig.AcceptedItem> accepted) {
+            return of(markAccepted(items, accepted), checkedAt);
         }
 
         static Status unknown(String checkedAt, List<Item> items, String error) {
@@ -223,8 +258,31 @@ public class ProfileDriftService implements NodeRemoved {
             LOG.warnf("Provjera profila noda %s nije uspjela: %s", name, e.getMessage());
             result = Status.unknown(now(), previous.items(), "provjera nije uspjela: " + message(e));
         }
-        store(name, result);
+        synchronized (statusLock) {
+            // prihvaćanje (driftAccepted) za vrijeme provjere: oznake iz gita u trenutku zapisa, ne s početka provjere
+            result = withAccepted(result, currentAccepted(name));
+            store(name, result);
+        }
         return result;
+    }
+
+    /** Zapis stanja provjere i {@link #markAccepted} ne preklapaju se (redoslijed brava: ova pa RepoLock). */
+    private final Object statusLock = new Object();
+
+    private List<NodeConfig.AcceptedItem> currentAccepted(String name) {
+        try {
+            NodeConfig n = RepoLock.run(() -> ClusterState.load(git).nodes().get(name));
+            return n == null ? List.of() : n.driftAccepted();
+        } catch (RuntimeException e) {
+            LOG.debugf("driftAccepted noda %s nije pročitan: %s", name, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static Status withAccepted(Status s, List<NodeConfig.AcceptedItem> accepted) {
+        if (accepted == null || accepted.isEmpty()) return s;
+        return UNKNOWN.equals(s.state()) ? Status.unknown(s.checkedAt(), markAccepted(s.items(), accepted), s.error())
+                : Status.of(s.items(), s.checkedAt(), accepted);
     }
 
     /** Spajanje na node nije uspjelo. */
@@ -287,7 +345,43 @@ public class ProfileDriftService implements NodeRemoved {
             }
             List<Item> items = parse(r.stdout());
             if (!src.node().provisionedBySpaas()) items = acceptSkipped(name, items);
-            return Status.of(items, now());
+            return Status.of(items, now(), src.node().driftAccepted());
+        }
+    }
+
+    /** Prihvaćena odstupanja na nodeu za skriptu pripreme (ne vraća ih primjena). */
+    public static final String ACCEPTED_FILE = "/etc/spaas/drift-accepted.tsv";
+
+    /** Redak po stavci: korak, stavka i vrijednost odvojeni tabulatorom; stavka s tabulatorom ili prijelomom se preskače. */
+    static byte[] acceptedTsv(List<NodeConfig.AcceptedItem> accepted) {
+        StringBuilder sb = new StringBuilder();
+        for (NodeConfig.AcceptedItem a : accepted) {
+            String line = a.step() + "\t" + a.item() + "\t" + (a.have() == null ? "" : a.have());
+            if (line.chars().filter(c -> c == '\t').count() != 2 || line.contains("\n") || line.contains("\r")) {
+                continue;
+            }
+            sb.append(line).append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Stavke iz {@code driftAccepted} označene kao prihvaćene (ostale nepromijenjene). */
+    static List<Item> markAccepted(List<Item> items, List<NodeConfig.AcceptedItem> accepted) {
+        if (accepted == null || accepted.isEmpty()) return items;
+        return items.stream().map(i -> !i.accepted() && i.acceptedBy(accepted) ? i.accept() : i).toList();
+    }
+
+    /**
+     * Nakon prihvaćanja odstupanja u git (drift noda): zadnja provjera se ponovno zapisuje sa stavkama iz
+     * {@code accepted} označenima kao prihvaćene, bez nove SSH provjere. Provjera koja nije uspjela ostaje takva.
+     */
+    public Status markAccepted(String node, List<NodeConfig.AcceptedItem> accepted) {
+        synchronized (statusLock) {
+            Status s = status(node);
+            if (s.checkedAt() == null) return s;
+            Status marked = withAccepted(s, accepted);
+            store(node, marked);
+            return marked;
         }
     }
 
@@ -395,6 +489,14 @@ public class ProfileDriftService implements NodeRemoved {
      * cijela skripta i provjera.
      */
     public String startApply(String name, String user) {
+        return startApply(name, user, null);
+    }
+
+    /**
+     * Kao {@link #startApply(String, String)}; {@code after} (ako nije null) radi u istom poslu nakon primjene, dok
+     * posao još drži node ({@link NodeOps#asOwner}), npr. ponovna instalacija generiranih datoteka backupa (drift noda).
+     */
+    public String startApply(String name, String user, Consumer<Job> after) {
         NodeConfig node = requireNode(name);
         if (!node.provisionedBySpaas()) {
             throw new IllegalArgumentException("Node " + name + " je preuzeti server; profil se na njega primjenjuje "
@@ -410,6 +512,7 @@ public class ProfileDriftService implements NodeRemoved {
             String id = jobs.start("Ponovna primjena profila na " + name, user, job -> {
                 try {
                     apply(job, name, user);
+                    if (after != null) ops.asOwner(name, () -> after.accept(job));
                 } finally {
                     ops.release(name);
                 }
@@ -423,7 +526,7 @@ public class ProfileDriftService implements NodeRemoved {
     }
 
     private void apply(Job job, String name, String user) {
-        record Source(byte[] script, Map<String, String> sshd) {}
+        record Source(byte[] script, Map<String, String> sshd, List<NodeConfig.AcceptedItem> accepted) {}
         Source src;
         JobStep upload = job.step("Skripta iz gita na nodeu (" + SCRIPT + ")");
         try {
@@ -436,12 +539,22 @@ public class ProfileDriftService implements NodeRemoved {
                         RepoPaths.bootstrapScript(name) + " nije u repou"));
                 StaleScript.require(name, node, script, ClusterKeys.revoked(git));
                 Profile p = ProfileStore.forNode(state, node);
-                return new Source(script, p.sshd() == null ? Map.of() : p.sshd());
+                List<NodeConfig.AcceptedItem> accepted = node.driftAccepted() == null ? List.of()
+                        : node.driftAccepted().stream().filter(a -> !isSecurity(a.step(), a.item())).toList();
+                return new Source(script, p.sshd() == null ? Map.of() : p.sshd(), accepted);
             });
+            if (!src.accepted().isEmpty() && !new String(src.script(), StandardCharsets.UTF_8).contains(ACCEPTED_FILE)) {
+                // stara skripta bi tiho vratila prihvaćena odstupanja
+                throw new IllegalStateException(RepoPaths.bootstrapScript(name) + " ne poznaje prihvaćena odstupanja"
+                        + " (driftAccepted); iscrtaj je ponovno (spremi profile noda) pa ponovi primjenu");
+            }
             try (NodeExecutor ex = executors.forNode(name)) {
                 upload(ex, SCRIPT, src.script());
+                // prihvaćena odstupanja ostaju: skripta ih ne vraća (prazna datoteka briše stare)
+                ex.write(ACCEPTED_FILE, acceptedTsv(src.accepted()), "600");
             }
-            upload.ok(src.script().length + " B");
+            upload.ok(src.script().length + " B" + (src.accepted().isEmpty() ? ""
+                    : ", prihvaćena odstupanja ostaju: " + src.accepted().size()));
         } catch (RuntimeException e) {
             upload.fail(message(e));
             return;

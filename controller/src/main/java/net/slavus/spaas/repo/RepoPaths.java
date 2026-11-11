@@ -105,9 +105,36 @@ public final class RepoPaths {
         return "secrets/backup/" + node + ".age";
     }
 
+    /**
+     * Šifrirane vjerodajnice klastera samo za čitanje backup cilja (S3 GetObject/ListBucket na {@code spaas/*}, rest
+     * bez pisanja): idu samo privremeno na ciljni node pri dohvatu snimke s drugog noda (kopija na drugi node,
+     * premještanje). Nije pod {@code secrets/backup/}, gdje bi se sudarile s vjerodajnicama noda imena
+     * {@code reader}.
+     */
+    public static String backupReader() {
+        return "secrets/backup-reader.age";
+    }
+
     /** Šifrirane administratorske vjerodajnice backup cilja; nikad ne idu na node. */
     public static String backupAdmin() {
         return "secrets/backup-admin.age";
+    }
+
+    /** Host registryja: oznake DNS-a (mala slova, brojke, crtica) i neobavezni port. */
+    private static final java.util.regex.Pattern REGISTRY_HOST = java.util.regex.Pattern.compile(
+            "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*(:[0-9]{1,5})?$");
+
+    /** Je li host registryja ispravan (već normaliziran na mala slova). */
+    public static boolean isRegistryHost(String host) {
+        return host != null && host.length() <= 253 && REGISTRY_HOST.matcher(host).matches();
+    }
+
+    /** Šifrirane vjerodajnice registryja ({@code USERNAME=}, {@code PASSWORD=}); {@code :} porta postaje {@code _}. */
+    public static String registryCreds(String host) {
+        if (!isRegistryHost(host)) {
+            throw new IllegalArgumentException("Neispravan host registryja: " + host);
+        }
+        return "secrets/registry/" + host.replace(':', '_') + ".age";
     }
 
     /** Šifrirana tajna webhooka za push u repo; bez nje je webhook isključen. */
