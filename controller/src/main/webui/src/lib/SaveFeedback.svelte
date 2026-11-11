@@ -1,9 +1,9 @@
 <script lang="ts">
-	import { ConflictError, ValidationError, type SaveResponse } from './api';
+	import { ConflictError, ForbiddenError, ValidationError, type SaveResponse } from './api';
 	import { short } from './format';
 	import { t } from './i18n/t';
 
-	/** Ishod spremanja servisa: 409, 422, pad primjene (izlaz naredbe) ili uspjeh. */
+	/** Ishod spremanja servisa: 403 (poruka kontrolera, bez preusmjeravanja), 409, 422, pad primjene ili uspjeh. */
 	interface Props {
 		result: SaveResponse | null;
 		error: unknown;
@@ -12,7 +12,9 @@
 	let { result, error }: Props = $props();
 </script>
 
-{#if error instanceof ConflictError && error.busy}
+{#if error instanceof ForbiddenError}
+	<div class="note bad" role="alert">{error.message}</div>
+{:else if error instanceof ConflictError && error.busy}
 	<div class="note bad" role="alert"><b>{t('greska.zauzet')}</b>{error.message}</div>
 {:else if error instanceof ConflictError}
 	<div class="note bad" role="alert">{t('greska.konflikt')}</div>

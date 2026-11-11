@@ -1,8 +1,10 @@
 <script lang="ts">
+	import { canResolveDrift, viewingAs } from '#lib/access.ts';
 	import { api, describe, ValidationError, type DriftKind } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { acceptedInfo, envMissingOnNode, secretKeys } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -35,6 +37,10 @@
 		blocked = {},
 		onresolved
 	}: Props = $props();
+
+	/** prihvaćanje i pregazivanje: servis `svc.deploy`, Caddy `cluster.settings`; bez prava samo razlika */
+	const allowed = $derived(canResolveDrift(session.me, { kind, subject: service }));
+	const readOnly = $derived(viewingAs(session.me));
 
 	/** tekstovi po vrsti: Caddy prihvaća samo ručni dio i conf datoteke, a pregazivanje ide na edge */
 	const caddy = $derived(kind === 'caddy');
@@ -142,14 +148,16 @@
 	{#if secrets.length > 0}
 		<p class="mu">{t('driftBanner.tajne', { kljucevi: secrets.join(', ') })}</p>
 	{/if}
-	<div class="btns">
-		<Btn
-			variant="primary"
-			disabled={busy || !!acceptBlocked || (files.length > 0 && selected.length === 0)}
-			onclick={accept}>{caddy ? t('driftBanner.caddyPrihvati') : t('driftBanner.prihvati')}</Btn
-		>
-		<Btn variant="danger" disabled={busy} onclick={() => (confirm = true)}>{t('driftBanner.pregazi')}</Btn>
-	</div>
+	{#if allowed}
+		<div class="btns">
+			<Btn
+				variant="primary"
+				disabled={busy || readOnly || !!acceptBlocked || (files.length > 0 && selected.length === 0)}
+				onclick={accept}>{caddy ? t('driftBanner.caddyPrihvati') : t('driftBanner.prihvati')}</Btn
+			>
+			<Btn variant="danger" disabled={busy || readOnly} onclick={() => (confirm = true)}>{t('driftBanner.pregazi')}</Btn>
+		</div>
+	{/if}
 	{#if message}<p class="ok">{message}</p>{/if}
 	{#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { canCluster, viewingAs } from '#lib/access.ts';
 	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import {
@@ -98,7 +99,9 @@
 	<span class="sp"></span>
 	<div class="btns">
 		<Btn disabled={!nodes || nodes.length === 0} onclick={() => (rolling = true)}>{t('nodeovi.azurirajOs')}</Btn>
-		<Btn variant="dark" href="/nodes/add">{t('nodeovi.dodaj')}</Btn>
+		{#if canCluster(session.me, 'node.manage')}
+			<Btn variant="dark" href="/nodes/add" disabled={viewingAs(session.me)}>{t('nodeovi.dodaj')}</Btn>
+		{/if}
 	</div>
 </div>
 

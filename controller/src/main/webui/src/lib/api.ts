@@ -1,5 +1,8 @@
 import { goto } from '$app/navigation';
+import type { Me } from './access';
 import { t } from './i18n/t';
+
+export type { Me } from './access';
 
 export interface Status {
 	head: string | null;
@@ -11,6 +14,46 @@ export interface Status {
 	edgeNode?: string | null;
 	/** cluster.yml: smiju li novi servisi na edge node */
 	allowServicesOnEdge?: boolean;
+	/** pažnja klastera (breakglass, LDAP sinkronizacija); samo uz `users.manage` */
+	clusterAttention?: Issue[];
+}
+
+/**
+ * Sljedeći korak prijave (200 na `/api/auth/login`): `totp` traži kod iz aplikacije, `enroll` prvi upis TOTP-a
+ * (QR iz `uri`, tajna kao tekst i prvi kod). 204 (`null`) znači da je prijava gotova.
+ */
+export type LoginStep =
+	| { step: 'totp'; ticket: string }
+	| { step: 'enroll'; ticket: string; secret: string; uri: string };
+
+/** Dodjela uloge: `scope` je `cluster`, `service:<ime>` ili `label:<ključ>=<vrijednost>`; `origin` izravno ili LDAP grupa. */
+export interface UserGrant {
+	role: string;
+	scope: string;
+	origin: string;
+}
+
+/** Korisnik iz `GET /api/users` (lokalni, breakglass i poznati LDAP korisnici). */
+export interface UserView {
+	username: string;
+	displayName: string | null;
+	/** local | ldap */
+	source: string;
+	groups: string[];
+	grants: UserGrant[];
+	mfa: boolean;
+	lastLogin: string | null;
+	disabled: boolean;
+	hasSshKey: boolean;
+}
+
+/** Uloga iz `GET /api/rbac` (za imena uloga). */
+export interface RoleView {
+	id: string;
+	name: string;
+	perms: string[];
+	builtin: boolean;
+	locked: boolean;
 }
 
 export interface ContainerInfo {
@@ -1233,6 +1276,30 @@ export class ApiError extends Error {
 export class UnauthorizedError extends ApiError {}
 
 /**
+ * 403: nedostaje pravo (`code` FORBIDDEN i `perm`), „prikaži kao“ je samo za čitanje (VIEW_AS_READ_ONLY), neispravan
+ * rbac.yml (RBAC_INVALID) i slično. Poruka je iz tijela odgovora; nema preusmjeravanja.
+ */
+export class ForbiddenError extends ApiError {
+	constructor(
+		message: string,
+		readonly code: string | null,
+		readonly perm: string | null
+	) {
+		super(403, message);
+	}
+}
+
+/** 429: previše neuspjelih pokušaja prijave; `retryAfter` u sekundama iz zaglavlja Retry-After. */
+export class ThrottledError extends ApiError {
+	constructor(
+		message: string,
+		readonly retryAfter: number | null
+	) {
+		super(429, message);
+	}
+}
+
+/**
  * 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje) ili node
  * (`code` NODE_BUSY, npr. restart ili ažuriranje noda).
  */
@@ -1311,6 +1378,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 		violations?: Violation[];
 		currentHead?: string;
 		code?: string;
+		perm?: string;
 		errorId?: string;
 	};
 	const message = err.error ?? res.statusText;
@@ -1319,6 +1387,13 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 			await goto('/login');
 		}
 		throw new UnauthorizedError(401, message);
+	}
+	if (res.status === 403) {
+		throw new ForbiddenError(message, err.code ?? null, err.perm ?? null);
+	}
+	if (res.status === 429) {
+		const after = Number(res.headers.get('Retry-After'));
+		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null);
 	}
 	if (res.status === 409) {
 		throw new ConflictError(message, err.currentHead ?? null, err.code ?? null);
@@ -1332,10 +1407,25 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 const enc = encodeURIComponent;
 
 export const api = {
+	/** 204 (`null`): prijavljen; 200: sljedeći korak (TOTP ili upis TOTP-a) */
 	login: (username: string, password: string) =>
-		request<void>('POST', '/api/auth/login', { username, password }, { redirectOn401: false }),
+		request<LoginStep | null>('POST', '/api/auth/login', { username, password }, { redirectOn401: false }),
+	/** drugi korak prijave: kod iz aplikacije za kartu iz koraka lozinke */
+	loginTotp: (ticket: string, code: string) =>
+		request<LoginStep | null>('POST', '/api/auth/totp', { ticket, code }, { redirectOn401: false }),
+	/** prvi upis TOTP-a: prvi kod iz aplikacije potvrđuje tajnu i završava prijavu */
+	loginEnroll: (ticket: string, code: string) =>
+		request<LoginStep | null>('POST', '/api/auth/totp/enroll', { ticket, code }, { redirectOn401: false }),
 	logout: () => request<void>('POST', '/api/auth/logout'),
-	me: () => request<{ username: string }>('GET', '/api/auth/me'),
+	me: () => request<Me>('GET', '/api/auth/me'),
+	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
+	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),
+	/** kraj načina „prikaži kao“ */
+	endViewAs: () => request<void>('DELETE', '/api/auth/view-as'),
+	/** pažnja „breakglass je korišten“ je pregledana (ne smije je označiti sam breakglass) */
+	breakglassReviewed: () => request<void>('DELETE', '/api/auth/breakglass-used'),
+	users: () => request<UserView[]>('GET', '/api/users'),
+	roles: () => request<{ head: string; roles: RoleView[] }>('GET', '/api/rbac'),
 	status: () => request<Status>('GET', '/api/status'),
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),

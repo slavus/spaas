@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { canAnyService, viewingAs } from '#lib/access.ts';
 	import { api, type ServiceSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import ServicesTable from '#lib/ServicesTable.svelte';
@@ -11,6 +12,7 @@
 		STATE_FILTERS as STATES,
 		stateFilterFrom
 	} from '#lib/services/list.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
@@ -36,7 +38,9 @@
 	<h1>{t('servisi.naslov')}</h1>
 	<div class="meta">{t('servisi.meta', { s: services.length, k: containers })}</div>
 	<span class="sp"></span>
-	<Btn variant="primary" href="/new">{t('nav.noviServis')}</Btn>
+	{#if canAnyService(session.me, 'svc.create')}
+		<Btn variant="primary" href="/new" disabled={viewingAs(session.me)}>{t('nav.noviServis')}</Btn>
+	{/if}
 </div>
 
 {#if error}

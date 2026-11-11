@@ -113,8 +113,97 @@
 		"lozinka": "Lozinka",
 		"gumb": "Prijava",
 		"uTijeku": "Prijavljujem…",
-		"lokalni": "lokalni račun",
-		"podnozje": "Prvi korisnik je admin, lozinka iz SPAAS_ADMIN_PASSWORD."
+		"lokalni": "lokalni račun ili LDAP",
+		"podnozje": "LDAP ne radi? Lokalni račun breakglass radi uvijek.",
+		"totp": "TOTP",
+		"totpOpis": "Upiši 6 znamenki iz aplikacije za autentikaciju.",
+		"totpPlaceholder": "6 znamenki",
+		"potvrdi": "Potvrdi",
+		"upisNaslov": "upis TOTP-a",
+		"upisOpis": "Prva prijava lokalnim računom: skeniraj QR kod u aplikaciji za autentikaciju (npr. Aegis, Google Authenticator) ili upiši tajnu ručno, pa upiši prvi kod.",
+		"upisQr": "QR kod za aplikaciju za autentikaciju",
+		"upisTajna": "Tajna",
+		"prviKod": "Prvi kod",
+		"upisGumb": "Upiši i prijavi se",
+		"ispocetka": "prijava ispočetka",
+		"previse": "Previše pokušaja, pokušaj za {min} min",
+		"previseKasnije": "Previše pokušaja, pokušaj kasnije"
+	},
+	"izbornik": {
+		"otvori": "izbornik korisnika",
+		"izvor": {
+			"local": "lokalni",
+			"ldap": "LDAP"
+		}
+	},
+	"prikaziKao": {
+		"naslov": "prikaži kao (provjera prava)",
+		"sada": "(sada)",
+		"bezUloga": "bez uloga",
+		"ucitavam": "Učitavam korisnike…",
+		"prazno": "Nema drugih korisnika.",
+		"banner": "prikaži kao",
+		"gledasKao": "Gledaš kao {ime}",
+		"natrag": "natrag na {ime}",
+		"opis": "({izvor}): {uloge}",
+		"ulogaNa": "{uloga} na {opseg}",
+		"ulogaOpseg": "{uloga}, {opseg}",
+		"samoCitanje": "Samo za čitanje: izmjene su u ovom načinu onemogućene."
+	},
+	"opseg": {
+		"klaster": "cijeli klaster",
+		"servis": "servis {ime}",
+		"oznaka": "oznaka {oznaka}"
+	},
+	"pravo": {
+		"nemas": "Nemaš pravo: {opis}. Pravo daje admin klastera ili vlasnik servisa.",
+		"opis": {
+			"svc": {
+				"view": "pregled servisa",
+				"logs": "logovi",
+				"control": "start, stop, restart",
+				"deploy": "compose.yml i postavke, primjena",
+				"upgrade": "nadogradnja verzije",
+				"env": "izmjena .env",
+				"secrets": "čitanje tajni",
+				"backup": "backup i plan backupa",
+				"restore": "vraćanje backupa",
+				"create": "kreiranje servisa",
+				"delete": "brisanje servisa",
+				"access": "dodjela pristupa servisu"
+			},
+			"node": {
+				"view": "nodeovi i promet",
+				"manage": "dodavanje, oznake, uklanjanje i premještanje na nodeove"
+			},
+			"cluster": {
+				"settings": "postavke klastera"
+			},
+			"users": {
+				"manage": "korisnici, uloge, LDAP"
+			},
+			"audit": {
+				"view": "audit log"
+			},
+			"postavke": "postavke"
+		}
+	},
+	"rbac": {
+		"neispravan": "Prava nisu učitana: "
+	},
+	"breakglass": {
+		"pregledano": "označi pregledanim"
+	},
+	"mojiServisi": {
+		"naslov": "Moji servisi",
+		"broj": "servisa na koje imaš pravo",
+		"servisi": "servisi",
+		"prazno": "Nemaš pristup nijednom servisu. Javi se adminu klastera.",
+		"interni": "interni",
+		"zadnjiBackup": "zadnji backup {kada}",
+		"bezBackupa": "još bez backupa",
+		"backupNijeUspio": "zadnji backup nije uspio {kada}",
+		"povijestOpis": "samo tvoji servisi"
 	},
 	"pregled": {
 		"naslov": "Pregled",

@@ -1,13 +1,17 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { can, canCluster, viewingAs } from '../access';
 	import { api, describe } from '../api';
 	import { t } from '../i18n/t';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
+	import Deny from '../ui/Deny.svelte';
 	import { portal } from '../ui/portal';
 
 	/**
 	 * Brisanje usklađenog servisa (kartica Postavke): potvrda upisom točnog imena, a posao (završni backup, down,
-	 * commit, Caddy, premještanje _data) prati se na stranici posla.
+	 * commit, Caddy, premještanje _data) prati se na stranici posla. Traži `svc.delete`; bez njega je na mjestu
+	 * okvira napomena „Nemaš pravo“.
 	 */
 	interface Props {
 		service: string;
@@ -31,6 +35,8 @@
 		error = null;
 		open = true;
 		offsite = null;
+		// cilj backupa čita samo cluster.settings; inače ostaje nepoznat
+		if (!canCluster(session.me, 'cluster.settings')) return;
 		api.backupTarget().then(
 			(target) => (offsite = !!target?.url),
 			() => (offsite = null)
@@ -65,15 +71,19 @@
 
 <svelte:window {onkeydown} />
 
-<div class="sh">
-	<fieldset class="danger">
-		<legend>{t('servisBrisanje.legenda')}</legend>
-		<p>{t('servisBrisanje.opis')}</p>
-		<div class="foot">
-			<Btn variant="danger" onclick={show}>{t('servisBrisanje.obrisi')}</Btn>
-		</div>
-	</fieldset>
-</div>
+{#if can(session.me, 'svc.delete', service)}
+	<div class="sh">
+		<fieldset class="danger">
+			<legend>{t('servisBrisanje.legenda')}</legend>
+			<p>{t('servisBrisanje.opis')}</p>
+			<div class="foot">
+				<Btn variant="danger" disabled={viewingAs(session.me)} onclick={show}>{t('servisBrisanje.obrisi')}</Btn>
+			</div>
+		</fieldset>
+	</div>
+{:else}
+	<Deny perm="svc.delete" />
+{/if}
 
 {#if open}
 	<div class="scrim" use:portal>

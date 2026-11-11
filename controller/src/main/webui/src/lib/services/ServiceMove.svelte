@@ -1,15 +1,19 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { canCluster, viewingAs } from '../access';
 	import { api, describe, type MoveOptions } from '../api';
 	import { t } from '../i18n/t';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
+	import Deny from '../ui/Deny.svelte';
 	import { portal } from '../ui/portal';
 	import { MOVE_ATTENTION_KINDS, MOVE_UNKNOWN_KIND } from '../upgrade';
 	import { blocking, candidateLabel, dataGb, downtimeMinutes, SOFT_WARNINGS } from './move';
 
 	/**
 	 * Okvir „node“ u Postavkama: premještanje na drugi node (mockup svcSettings). Popis nodeova sa slobodnim RAM-om i
-	 * oznakom „ne stane“, procjena zastoja, koraci, potvrda upisom imena, pa stranica posla.
+	 * oznakom „ne stane“, procjena zastoja, koraci, potvrda upisom imena, pa stranica posla. Premještanje i njegov
+	 * pregled traže `node.manage` na klasteru; bez njega se pregled ni ne traži, a na mjestu okvira je „Nemaš pravo“.
 	 */
 	interface Props {
 		service: string;
@@ -78,9 +82,12 @@
 		);
 	}
 
+	const allowed = $derived(canCluster(session.me, 'node.manage'));
+	const readOnly = $derived(viewingAs(session.me));
+
 	$effect(() => {
 		options = null;
-		load(service);
+		if (allowed) load(service);
 	});
 
 	async function dismiss() {
@@ -126,49 +133,53 @@
 
 <svelte:window {onkeydown} />
 
-<div class="sh">
-	<fieldset class="move">
-		<legend>{t('servisPremjestanje.legenda')}</legend>
-		<p>
-			{t('servisPremjestanje.opis', {
-				node,
-				podaci: options?.dataBytes != null ? t('servisPremjestanje.podaci', { gb: dataGb(options.dataBytes) }) : ''
-			})}
-		</p>
-		{#if loadError}
-			<div class="note bad small" role="alert">{loadError}</div>
-		{:else if options && candidates.length === 0}
-			<p class="mu small">{t('servisPremjestanje.nema')}</p>
-		{:else}
-			<select bind:value={target} aria-label={t('servisPremjestanje.odaberi')} disabled={!options}>
-				<option value="">{node}</option>
-				{#each candidates as c (c.node)}
-					<option value={c.node}>{candidateLabel(c)}</option>
-				{/each}
-			</select>
-		{/if}
-		{#if options?.note}<div class="note small">{options.note}</div>{/if}
-		{#each options?.attention ?? [] as a (a.message)}
-			<div class="note bad small att" role="alert">
-				<span>{a.message}</span>
-				{#if DISMISSABLE.includes(a.kind)}
-					<Btn onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
-				{:else if RESOLVABLE.includes(a.kind)}
-					<Btn variant="danger" onclick={showResolve}>{t('servisPremjestanje.rijesenoRucno')}</Btn>
-				{/if}
+{#if !allowed}
+	<Deny perm="node.manage" />
+{:else}
+	<div class="sh">
+		<fieldset class="move">
+			<legend>{t('servisPremjestanje.legenda')}</legend>
+			<p>
+				{t('servisPremjestanje.opis', {
+					node,
+					podaci: options?.dataBytes != null ? t('servisPremjestanje.podaci', { gb: dataGb(options.dataBytes) }) : ''
+				})}
+			</p>
+			{#if loadError}
+				<div class="note bad small" role="alert">{loadError}</div>
+			{:else if options && candidates.length === 0}
+				<p class="mu small">{t('servisPremjestanje.nema')}</p>
+			{:else}
+				<select bind:value={target} aria-label={t('servisPremjestanje.odaberi')} disabled={!options}>
+					<option value="">{node}</option>
+					{#each candidates as c (c.node)}
+						<option value={c.node}>{candidateLabel(c)}</option>
+					{/each}
+				</select>
+			{/if}
+			{#if options?.note}<div class="note small">{options.note}</div>{/if}
+			{#each options?.attention ?? [] as a (a.message)}
+				<div class="note bad small att" role="alert">
+					<span>{a.message}</span>
+					{#if DISMISSABLE.includes(a.kind)}
+						<Btn disabled={readOnly} onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
+					{:else if RESOLVABLE.includes(a.kind)}
+						<Btn variant="danger" disabled={readOnly} onclick={showResolve}>{t('servisPremjestanje.rijesenoRucno')}</Btn>
+					{/if}
+				</div>
+			{/each}
+			{#each problems as p (p.code)}<div class="note bad small" role="alert">{p.message}</div>{/each}
+			{#each blockers as b (b)}<div class="note bad small" role="alert">{b}</div>{/each}
+			{#each soft as w (w)}<div class="note warn small">{w}</div>{/each}
+			<div class="foot">
+				<span class="mu small"
+					>{minutes != null ? t('servisPremjestanje.zastoj', { min: minutes }) : t('servisPremjestanje.zastojNepoznat')}</span
+				>
+				<Btn disabled={!canOpen || readOnly} onclick={show}>{t('servisPremjestanje.premjesti')}</Btn>
 			</div>
-		{/each}
-		{#each problems as p (p.code)}<div class="note bad small" role="alert">{p.message}</div>{/each}
-		{#each blockers as b (b)}<div class="note bad small" role="alert">{b}</div>{/each}
-		{#each soft as w (w)}<div class="note warn small">{w}</div>{/each}
-		<div class="foot">
-			<span class="mu small"
-				>{minutes != null ? t('servisPremjestanje.zastoj', { min: minutes }) : t('servisPremjestanje.zastojNepoznat')}</span
-			>
-			<Btn disabled={!canOpen} onclick={show}>{t('servisPremjestanje.premjesti')}</Btn>
-		</div>
-	</fieldset>
-</div>
+		</fieldset>
+	</div>
+{/if}
 
 {#if open && selected}
 	<div class="scrim" use:portal>

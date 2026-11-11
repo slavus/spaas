@@ -1,13 +1,15 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { can, viewingAs } from '../access';
 	import { api, describe } from '../api';
 	import { t } from '../i18n/t';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 
 	/**
 	 * Otpuštanje preuzetog servisa koji nije usklađen: servis izlazi iz gita (i spaasa), a izvorni compose projekt na
-	 * nodeu radi dalje netaknut.
+	 * nodeu radi dalje netaknut. Kao brisanje traži `svc.delete`.
 	 */
 	interface Props {
 		service: string;
@@ -36,11 +38,13 @@
 	}
 </script>
 
-<p class="mu desc">{t('servisOtpustanje.opis')}</p>
-<div class="btns">
-	<Btn disabled={busy} onclick={() => (confirm = true)}>{t('servisOtpustanje.otpusti')}</Btn>
-</div>
-{#if error}<div class="note bad" role="alert">{error}</div>{/if}
+{#if can(session.me, 'svc.delete', service)}
+	<p class="mu desc">{t('servisOtpustanje.opis')}</p>
+	<div class="btns">
+		<Btn disabled={busy || viewingAs(session.me)} onclick={() => (confirm = true)}>{t('servisOtpustanje.otpusti')}</Btn>
+	</div>
+	{#if error}<div class="note bad" role="alert">{error}</div>{/if}
+{/if}
 
 <Confirm
 	open={confirm}

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { canResolveDrift, viewingAs } from '#lib/access.ts';
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import {
@@ -13,6 +14,7 @@
 		sourceLabel
 	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 
@@ -28,6 +30,8 @@
 	let { commits, drifts, running, onchanged }: Props = $props();
 
 	let busy = $state(false);
+	/** „prikaži kao“: akcije drifta su onemogućene; bez prava (svc.deploy, cluster.settings) se ne prikazuju */
+	const readOnly = $derived(viewingAs(session.me));
 	let error = $state<string | null>(null);
 	let confirmOverwrite = $state<Drift | null>(null);
 	/** napomena nakon pregazivanja drifta preuzetog noda (profil kroz ojačavanje) */
@@ -79,14 +83,18 @@
 		<small>{t('povijest.driftNijeUGitu', { kad: when(d.detectedAt) })}</small>
 		{#if d.acceptBlocked}<small class="blk">{t('povijest.nijeMoguce', { razlog: d.acceptBlocked })}</small>
 		{:else if driftActionsBlocked(d)}<small class="blk">{driftActionsBlocked(d)}</small>{/if}
-		<div class="btns acts">
-			<Btn variant="dark" disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)} onclick={() => accept(d)}
-				>{t('povijest.prihvati')}</Btn
-			>
-			<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
-				>{t('povijest.pregazi')}</Btn
-			>
-		</div>
+		{#if canResolveDrift(session.me, d)}
+			<div class="btns acts">
+				<Btn
+					variant="dark"
+					disabled={busy || readOnly || !!d.acceptBlocked || !!driftActionsBlocked(d)}
+					onclick={() => accept(d)}>{t('povijest.prihvati')}</Btn
+				>
+				<Btn disabled={busy || readOnly || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+					>{t('povijest.pregazi')}</Btn
+				>
+			</div>
+		{/if}
 	</div>
 {/each}
 {#each running as r (r.jobId)}
