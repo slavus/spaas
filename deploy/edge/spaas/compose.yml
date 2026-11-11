@@ -17,10 +17,12 @@ services:
     # ports: ["127.0.0.1:8080:8080"]
     networks:
       - edge
+    # Kontroler sam (native) treba ~256M; ostatak je za restic check i forget --prune S3/rest repozitorija, koji se
+    # izvode u ovom kontejneru (backup/ResticProcess; indeks repozitorija je u memoriji), kao spaas/node na nodeovima.
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 1G
 
 networks:
   edge:

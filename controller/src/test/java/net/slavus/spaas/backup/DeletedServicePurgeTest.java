@@ -25,6 +25,7 @@ import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.RecordingRestic;
 import net.slavus.spaas.testsupport.TestDb;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -49,6 +50,7 @@ class DeletedServicePurgeTest {
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     RecordingExecutor edge;
     RecordingExecutor n2;
+    RecordingRestic restic;
     JobService jobs;
     DeletedServices deleted;
     final NodeOps nodeOps = new NodeOps();
@@ -87,10 +89,9 @@ class DeletedServicePurgeTest {
         deleted = new DeletedServices(ds);
         deleted.record(new DeletedServices.Entry("stari", "n2", REPO, "2026-10-16T10:00:00Z", KEEP_UNTIL,
                 "2026-10-16T10:05:00Z"));
-        edge = new RecordingExecutor()
-                .when("mkdir -m 700", new ExecResult(0, "/dev/shm/" + TMP_NAME + "\n", ""))
-                .when(c -> c.contains("/spaas/stari ") && c.endsWith(" snapshots --json"),
-                        () -> new ExecResult(0, "[{\"id\":\"aaa111\",\"tags\":[\"stari\"]}]", ""));
+        edge = new RecordingExecutor();
+        restic = new RecordingRestic().when(c -> c.repository().equals(REPO) && c.line().endsWith(" snapshots --json"),
+                () -> new ExecResult(0, "[{\"id\":\"aaa111\",\"tags\":[\"stari\"]}]", ""));
         n2 = new RecordingExecutor();
         jobs = new JobService(new Audit() {
             @Override
@@ -119,9 +120,10 @@ class DeletedServicePurgeTest {
 
     private DeletedServicePurge purge(Instant now, net.slavus.spaas.change.ServiceBusy busy) {
         net.slavus.spaas.change.NodeExecutors executors = n -> n.equals("edge") ? edge : n2;
-        ResticMaintenance restic = new ResticMaintenance(store, executors, ds, jobs, crypto, age::identity, () -> now);
-        restic.tempNames = () -> TMP_NAME;
-        return new DeletedServicePurge(store, executors, jobs, restic, deleted, nodeOps, new Audit() {
+        ResticMaintenance maintenance = new ResticMaintenance(store, executors, ds, jobs, crypto, age::identity,
+                () -> now, restic);
+        maintenance.tempNames = () -> TMP_NAME;
+        return new DeletedServicePurge(store, executors, jobs, maintenance, deleted, nodeOps, new Audit() {
             @Override
             public void record(String user, String action, String object) {}
         }, () -> now, busy);
@@ -163,8 +165,10 @@ class DeletedServicePurgeTest {
         Job job = await(purge(AFTER).purge("stari", "stari", false, null, "ana"));
 
         assertEquals(Job.OK, job.status(), job.snapshot().toString());
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains(" -r " + REPO + " ")
-                && c.endsWith(" forget --prune aaa111")), edge.commands().toString());
+        assertTrue(restic.calls().stream().anyMatch(c -> c.repository().equals(REPO)
+                && c.line().endsWith(" forget --prune aaa111")), restic.calls().toString());
+        // administratorske vjerodajnice samo u procesu kontrolera, edge se ne dira
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
         String local = n2.commands().stream().filter(c -> c.contains("/backups/stari")).findFirst().orElseThrow();
         assertTrue(local.contains("[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T"), local);
         assertFalse(local.contains("final-"), local);
@@ -185,8 +189,8 @@ class DeletedServicePurgeTest {
 
     @Test
     void resticFailureKeepsPasswordAndRow() {
-        edge = new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, "/dev/shm/" + TMP_NAME + "\n", ""))
-                .when(c -> c.contains("/spaas/stari "), () -> new ExecResult(1, "", "Fatal: Access Denied\n"));
+        restic = new RecordingRestic().when(c -> c.repository().equals(REPO),
+                () -> new ExecResult(1, "", "Fatal: Access Denied\n"));
 
         Job job = await(purge(AFTER).purge("stari", "stari", false, null, "ana"));
 
@@ -214,8 +218,8 @@ class DeletedServicePurgeTest {
     void purgeReservesServiceNameWhileRunning() throws Exception {
         java.util.concurrent.CountDownLatch inRestic = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
-        edge = new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, "/dev/shm/" + TMP_NAME + "\n", ""))
-                .when(c -> c.contains("/spaas/stari ") && c.endsWith(" snapshots --json"), () -> {
+        restic = new RecordingRestic().when(c -> c.repository().equals(REPO) && c.line().endsWith(" snapshots --json"),
+                () -> {
             inRestic.countDown();
             try {
                 go.await();
@@ -269,13 +273,13 @@ class DeletedServicePurgeTest {
             g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
         }
         store.fetchAndFastForward();
-        int edgeBefore = edge.commands().size();
+        int resticBefore = restic.calls().size();
         int n2Before = n2.commands().size();
 
         Job second = await(purge(AFTER).purge("stari", "stari", false, null, "ana"));
 
         assertEquals(Job.OK, second.status(), second.snapshot().toString());
-        assertEquals(edgeBefore, edge.commands().size(), "restic se ne zove bez lozinke");
+        assertEquals(resticBefore, restic.calls().size(), "restic se ne zove bez lozinke");
         assertEquals(n2Before, n2.commands().size(), "node izvan klastera se ne dira");
         assertTrue(deleted.get("stari").isEmpty());
     }

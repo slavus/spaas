@@ -10,7 +10,6 @@ import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +25,7 @@ import net.slavus.spaas.secrets.AgeKeys;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.testsupport.RecordingExecutor;
+import net.slavus.spaas.testsupport.RecordingRestic;
 import net.slavus.spaas.testsupport.TestDb;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -43,6 +43,8 @@ class ResticMaintenanceTest {
     static final String STARI_PASSWORD = "stari-restic-lozinka-789";
     static final String TMP_NAME = "spaas-restic.ab12cd34ef56ab12cd34ef56ab12cd34";
     static final String TMP = "/dev/shm/" + TMP_NAME;
+    static final String S3 = "s3:https://s3.example/bucket/spaas/";
+    static final String SFTP = "sftp:u123456@u123456.your-storagebox.de:/spaas";
     static final Instant NOW = Instant.parse("2026-11-15T04:00:00Z");
 
     @TempDir Path tmp;
@@ -52,6 +54,7 @@ class ResticMaintenanceTest {
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     RecordingExecutor edge;
     RecordingExecutor worker;
+    RecordingRestic restic;
     JobService jobs;
     ResticMaintenance maintenance;
 
@@ -89,7 +92,7 @@ class ResticMaintenanceTest {
                 node: n2
                 adoption: {state: unmanaged, sourceDir: /opt/legacy, project: legacy, composeFiles: [docker-compose.yml]}
                 """);
-        writeBytes(dir, RepoPaths.resticPassword("alfa"), crypto.encrypt(utf8(ALFA_PASSWORD), rcpt));
+        writeBytes(dir, RepoPaths.resticPassword("alfa"), crypto.encrypt(utf8(ALFA_PASSWORD + "\n"), rcpt));
         writeBytes(dir, RepoPaths.resticPassword("beta"), crypto.encrypt(utf8(BETA_PASSWORD), rcpt));
         writeBytes(dir, RepoPaths.resticPassword("legacy"), crypto.encrypt(utf8("legacy-lozinka"), rcpt));
         // obrisani servis: lozinka ostaje u gitu dok se backup trajno ne obriše
@@ -109,6 +112,7 @@ class ResticMaintenanceTest {
         ds = TestDb.create(tmp.resolve("t.db"));
         edge = edgeExecutor();
         worker = new RecordingExecutor();
+        restic = new RecordingRestic();
         jobs = new JobService(new Audit() {
             @Override
             public void record(String user, String action, String object) {}
@@ -120,9 +124,10 @@ class ResticMaintenanceTest {
         return new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, TMP + "\n", ""));
     }
 
-    /** Ime privremenog direktorija je inače nasumično; u testu fiksno. */
+    /** Ime privremenog direktorija (samo SFTP) je inače nasumično; u testu fiksno. */
     private ResticMaintenance maintenance(net.slavus.spaas.change.NodeExecutors executors, Instant now) {
-        ResticMaintenance m = new ResticMaintenance(store, executors, ds, jobs, crypto, age::identity, () -> now);
+        ResticMaintenance m = new ResticMaintenance(store, executors, ds, jobs, crypto, age::identity, () -> now,
+                restic);
         m.tempNames = () -> TMP_NAME;
         return m;
     }
@@ -141,6 +146,40 @@ class ResticMaintenanceTest {
         Files.write(f, content);
     }
 
+    private void commitSeed(String message, String clusterYml, String adminEnv, boolean removeAdmin) throws Exception {
+        Path dir = tmp.resolve("seed");
+        try (Git g = Git.open(dir.toFile())) {
+            if (clusterYml != null) {
+                write(dir, "cluster.yml", clusterYml);
+                g.add().addFilepattern("cluster.yml").call();
+            }
+            if (adminEnv != null) {
+                writeBytes(dir, RepoPaths.backupAdmin(), crypto.encrypt(utf8(adminEnv), List.of(age.recipient())));
+                g.add().addFilepattern(RepoPaths.backupAdmin()).call();
+            }
+            if (removeAdmin) {
+                g.rm().addFilepattern(RepoPaths.backupAdmin()).call();
+            }
+            PersonIdent who = new PersonIdent("seed", "seed@x");
+            g.commit().setMessage(message).setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        store.fetchAndFastForward();
+    }
+
+    private static String cluster(String url) {
+        return """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                edgeNode: edge
+                backup:
+                  url: %s
+                  sftpHostKey: %s
+                """.formatted(url, BackupTargetServiceTest.HOST_KEY);
+    }
+
     private record Row(String service, String kind, String ts, boolean ok, String output) {}
 
     private List<Row> rows() throws Exception {
@@ -157,25 +196,72 @@ class ResticMaintenanceTest {
         return out;
     }
 
-    private List<String> resticCommands() {
+    /** Pozivi restica u procesu kontrolera za repozitorij servisa. */
+    private List<RecordingRestic.Call> callsFor(String svc) {
+        return restic.calls().stream().filter(c -> c.repository().equals(S3 + svc)).toList();
+    }
+
+    /** Glavni poziv održavanja servisa (check ili forget; prije forgeta idu popis i skidanje oznake završne snimke). */
+    private RecordingRestic.Call callFor(String svc) {
+        List<RecordingRestic.Call> calls = callsFor(svc);
+        if (calls.isEmpty()) {
+            throw new AssertionError("nema poziva za " + svc + ": " + restic.calls());
+        }
+        return calls.get(calls.size() - 1);
+    }
+
+    /** Argumenti bez {@code --retry-lock 30m} (koji ide uz svaki poziv). */
+    private static List<String> resticArgs(RecordingRestic.Call c) {
+        assertEquals(List.of("--retry-lock", "30m"), c.args().subList(0, 2), c.args().toString());
+        return c.args().subList(2, c.args().size());
+    }
+
+    private List<String> edgeResticCommands() {
         return edge.commands().stream().filter(c -> c.contains(" restic ")).toList();
     }
 
-    /** Glavna naredba održavanja servisa (check ili forget; prije forgeta idu popis i skidanje oznake završne snimke). */
-    private String commandFor(String svc) {
-        return resticCommands().stream().filter(c -> c.contains("/spaas/" + svc + " ")).reduce((a, b) -> b)
+    private String edgeCommandFor(String svc) {
+        return edgeResticCommands().stream().filter(c -> c.contains("/spaas/" + svc + " ")).reduce((a, b) -> b)
                 .orElseThrow(() -> new AssertionError("nema naredbe za " + svc + ": " + edge.commands()));
     }
 
-    /** Ništa od tajni nije u naredbama (ni u jednoj na bilo kojem nodeu). */
-    private void assertNoSecretsInCommands() {
-        List<String> all = new ArrayList<>(edge.commands());
-        all.addAll(worker.commands());
-        for (String c : all) {
-            for (String s : List.of(ADMIN_KEY, ADMIN_SECRET, ALFA_PASSWORD, BETA_PASSWORD, STARI_PASSWORD)) {
-                assertFalse(c.contains(s), "tajna u naredbi: " + c);
+    /**
+     * Nijedna administratorska vjerodajnica ni lozinka repozitorija nije ni u jednoj naredbi ni zapisu na bilo kojem
+     * nodeu; administratorske vjerodajnice ni u argumentima restica.
+     */
+    private void assertNoAdminCredsOnNodes(boolean passwordsAllowedInFiles) {
+        List<RecordingExecutor.Event> all = new ArrayList<>(edge.events());
+        all.addAll(worker.events());
+        List<String> admin = List.of(ADMIN_KEY, ADMIN_SECRET);
+        List<String> passwords = List.of(ALFA_PASSWORD, BETA_PASSWORD, STARI_PASSWORD);
+        for (RecordingExecutor.Event e : all) {
+            if (e.isWrite()) {
+                String content = new String(e.content(), StandardCharsets.UTF_8);
+                for (String s : admin) {
+                    assertFalse(content.contains(s), "administratorska vjerodajnica na nodeu: " + e.path());
+                }
+                if (!passwordsAllowedInFiles) {
+                    for (String s : passwords) {
+                        assertFalse(content.contains(s), "lozinka repozitorija na nodeu: " + e.path());
+                    }
+                }
+            } else {
+                for (String s : concat(admin, passwords)) {
+                    assertFalse(e.command().contains(s), "tajna u naredbi: " + e.command());
+                }
             }
         }
+        for (RecordingRestic.Call c : restic.calls()) {
+            for (String s : concat(admin, passwords)) {
+                assertTrue(c.args().stream().noneMatch(a -> a.contains(s)), "tajna u argumentima: " + c.args());
+            }
+        }
+    }
+
+    private static List<String> concat(List<String> a, List<String> b) {
+        List<String> out = new ArrayList<>(a);
+        out.addAll(b);
+        return out;
     }
 
     private void assertTempDirRemovedLast() {
@@ -184,44 +270,38 @@ class ResticMaintenanceTest {
     }
 
     @Test
-    void checkUsesSubsetAndAdminCredsOnEdgeOnly() throws Exception {
+    void checkUsesSubsetAndAdminCredsOnlyInControllerProcess() throws Exception {
         Map<String, Boolean> result = maintenance.run(Kind.CHECK, null);
 
         assertEquals(Map.of("alfa", true, "beta", true), result);
-        // samo edge node; radni node se ne dira
-        assertTrue(worker.events().isEmpty(), worker.events().toString());
-        // privatni privremeni direktorij (ime s kontrolera, mkdir -m 700 pod umask 077), po jedna naredba restica
-        // za servis s repozitorijem
-        assertTrue(edge.commands().get(0).contains("umask 077")
-                && edge.commands().get(0).contains("mkdir -m 700 \"$b\"/" + TMP_NAME), edge.commands().get(0));
-        assertEquals(2, resticCommands().size(), edge.commands().toString());
+        assertEquals(2, restic.calls().size(), restic.calls().toString());
         for (String svc : List.of("alfa", "beta")) {
-            String c = commandFor(svc);
-            assertTrue(c.startsWith("docker run --rm --pull never "), c);
-            assertTrue(c.contains("--env-file " + TMP + "/env "), c);
-            assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
-            assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);
-            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.NODE + " restic -r s3:https://s3.example/bucket/spaas/" + svc
-                    + " --retry-lock 30m "), c);
-            assertTrue(c.endsWith(" check --read-data-subset=5%"), c);
+            RecordingRestic.Call c = callFor(svc);
+            assertEquals(List.of("check", "--read-data-subset=5%"), resticArgs(c));
+            // repozitorij, lozinka i vjerodajnice samo u okolini podprocesa
+            assertEquals(Map.of("RESTIC_REPOSITORY", S3 + svc,
+                    "RESTIC_PASSWORD", svc.equals("alfa") ? ALFA_PASSWORD : BETA_PASSWORD,
+                    "AWS_ACCESS_KEY_ID", ADMIN_KEY, "AWS_SECRET_ACCESS_KEY", ADMIN_SECRET), c.env());
         }
-        assertNoSecretsInCommands();
-
-        // vjerodajnice i lozinke idu samo u datoteke 0600 u privremenom direktoriju
-        Map<String, String> writes = new LinkedHashMap<>();
-        for (RecordingExecutor.Event w : edge.writes()) {
-            assertEquals("600", w.mode(), w.path());
-            assertTrue(w.path().startsWith(TMP + "/"), w.path());
-            writes.merge(w.path(), new String(w.content(), StandardCharsets.UTF_8), (a, b) -> a + "|" + b);
-        }
-        assertEquals("AWS_ACCESS_KEY_ID=" + ADMIN_KEY + "\nAWS_SECRET_ACCESS_KEY=" + ADMIN_SECRET + "\n",
-                writes.get(TMP + "/env"));
-        assertEquals(ALFA_PASSWORD + "|" + BETA_PASSWORD, writes.get(TMP + "/pass"));
-        assertTempDirRemovedLast();
-
         assertEquals(List.of(new Row("alfa", "check", "2026-11-15T04:00:00Z", true, ""),
                 new Row("beta", "check", "2026-11-15T04:00:00Z", true, "")), rows());
         assertEquals(List.of(), maintenance.attention("alfa"));
+    }
+
+    /** Pravilo plana 7: administratorske vjerodajnice backupa nikad na nodeu (ni na edgeu); za S3 nema SSH-a. */
+    @Test
+    void maintenanceNeverWritesAdminCredsToNode() throws Exception {
+        restic.when(c -> c.repository().equals(S3 + "stari") && c.args().contains("snapshots"),
+                () -> new ExecResult(0, "[{\"id\":\"aaa111\"}]", ""));
+
+        maintenance.run(Kind.CHECK, null);
+        maintenance.run(Kind.PRUNE, null);
+        assertEquals(1, maintenance.forgetAll("stari", S3 + "stari", null));
+
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+        assertTrue(worker.events().isEmpty(), worker.events().toString());
+        assertFalse(restic.calls().isEmpty());
+        assertNoAdminCredsOnNodes(false);
     }
 
     @Test
@@ -230,17 +310,15 @@ class ResticMaintenanceTest {
 
         assertEquals(Map.of("alfa", true, "beta", true), result);
         // repozitorij je po servisu, a snimke imaju različite putanje (/backups/<svc>/<ts>) i oznake: jedna grupa
-        assertTrue(commandFor("alfa").contains(
-                " forget --group-by '' --keep-daily 10 --keep-weekly 5 --keep-monthly 12 --keep-tag "),
-                commandFor("alfa"));
-        assertTrue(commandFor("alfa").endsWith(" --prune"), commandFor("alfa"));
+        assertEquals(List.of("forget", "--group-by", "", "--keep-daily", "10", "--keep-weekly", "5",
+                "--keep-monthly", "12", "--keep-tag", "spaas-final", "--prune"), resticArgs(callFor("alfa")));
         // bez pravila u app.yml vrijede zadana pravila cilja
-        assertTrue(commandFor("beta").contains(
-                " forget --group-by '' --keep-daily 9 --keep-weekly 3 --keep-monthly 2 --keep-tag "),
-                commandFor("beta"));
-        assertTrue(worker.events().isEmpty());
-        assertNoSecretsInCommands();
-        assertTempDirRemovedLast();
+        assertEquals(List.of("forget", "--group-by", "", "--keep-daily", "9", "--keep-weekly", "3",
+                "--keep-monthly", "2", "--keep-tag", "spaas-final", "--prune"), resticArgs(callFor("beta")));
+        // prije forgeta popis završnih snimki
+        assertEquals(List.of("snapshots", "--tag", "spaas-final", "--json"), resticArgs(callsFor("alfa").get(0)));
+        assertTrue(edge.events().isEmpty() && worker.events().isEmpty());
+        assertNoAdminCredsOnNodes(false);
     }
 
     /**
@@ -250,7 +328,7 @@ class ResticMaintenanceTest {
      */
     @Test
     void finalSnapshotKeptByResticUntilKeepUntil() {
-        edge.when(c -> c.contains("/spaas/alfa ") && c.contains(" snapshots --tag spaas-final --json"),
+        restic.when(c -> c.repository().equals(S3 + "alfa") && c.line().endsWith(" snapshots --tag spaas-final --json"),
                 () -> new ExecResult(0, """
                         [{"id":"aaa","tags":["alfa","spaas-final","keep-until-20261114"]},
                          {"id":"bbb","tags":["alfa","spaas-final","keep-until-20261115"]},
@@ -259,73 +337,298 @@ class ResticMaintenanceTest {
 
         assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.PRUNE, null)); // sada je 2026-11-15
 
-        List<String> alfa = resticCommands().stream().filter(c -> c.contains("/spaas/alfa ")).toList();
-        List<String> tagged = alfa.stream().filter(c -> c.contains(" tag ")).toList();
-        assertEquals(1, tagged.size(), alfa.toString());
-        assertTrue(tagged.get(0).endsWith(" tag --tag spaas-final,keep-until-20261114 --remove spaas-final"),
-                tagged.get(0));
-        String forget = commandFor("alfa");
+        List<List<String>> alfa = callsFor("alfa").stream().map(ResticMaintenanceTest::resticArgs).toList();
+        List<List<String>> tagged = alfa.stream().filter(a -> a.get(0).equals("tag")).toList();
+        assertEquals(List.of(List.of("tag", "--tag", "spaas-final,keep-until-20261114", "--remove", "spaas-final")),
+                tagged, alfa.toString());
+        List<String> forget = resticArgs(callFor("alfa"));
+        assertEquals("forget", forget.get(0));
         assertTrue(alfa.indexOf(tagged.get(0)) < alfa.indexOf(forget), alfa.toString());
-        assertTrue(forget.contains(" --keep-tag spaas-final --prune"), forget);
-        assertFalse(forget.contains("keep-until"), forget);
-        assertNoSecretsInCommands();
+        assertTrue(forget.stream().noneMatch(a -> a.contains("keep-until")), forget.toString());
     }
 
     /** Repozitorij obrisanog servisa održava se do isteka čuvanja završne snimke, a zatim čeka trajno brisanje. */
     @Test
     void deletedServiceRepositoryMaintainedUntilKeepUntil() throws Exception {
         DeletedServices deleted = new DeletedServices(ds);
-        deleted.record(new DeletedServices.Entry("stari", "n2", "s3:https://s3.example/bucket/spaas/stari",
+        deleted.record(new DeletedServices.Entry("stari", "n2", S3 + "stari",
                 "2026-11-01T10:00:00Z", java.time.LocalDate.of(2026, 11, 15), "2026-11-01T10:05:00Z"));
 
         assertEquals(Map.of("alfa", true, "beta", true, "stari", true), maintenance.run(Kind.CHECK, null));
-        assertTrue(commandFor("stari").contains(" -r s3:https://s3.example/bucket/spaas/stari "), commandFor("stari"));
-        assertTrue(edge.writes().stream().anyMatch(w -> w.path().equals(TMP + "/pass")
-                && new String(w.content(), StandardCharsets.UTF_8).equals(STARI_PASSWORD)));
+        assertEquals(STARI_PASSWORD, callFor("stari").env().get("RESTIC_PASSWORD"));
 
-        edge = edgeExecutor();
+        restic = new RecordingRestic();
         maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(1)));
         assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.CHECK, null));
-        assertTrue(resticCommands().stream().noneMatch(c -> c.contains("/spaas/stari ")), resticCommands().toString());
+        assertTrue(callsFor("stari").isEmpty(), restic.calls().toString());
     }
 
     @Test
-    void forgetAllRemovesEverySnapshotOfDeletedService() {
-        edge.when(c -> c.contains("/spaas/stari ") && c.endsWith(" snapshots --json"),
+    void forgetAllUsesProcess() {
+        restic.when(c -> c.repository().equals(S3 + "stari") && c.line().endsWith(" snapshots --json"),
                 () -> new ExecResult(0, "[{\"id\":\"aaa111\",\"tags\":[\"stari\"]},{\"id\":\"bbb222\",\"tags\":"
                         + "[\"stari\",\"spaas-final\"]}]", ""));
 
-        int n = maintenance.forgetAll("stari", "s3:https://s3.example/bucket/spaas/stari", null);
+        int n = maintenance.forgetAll("stari", S3 + "stari", null);
 
         assertEquals(2, n);
-        assertTrue(commandFor("stari").endsWith(" forget --prune aaa111 bbb222"), commandFor("stari"));
-        assertNoSecretsInCommands();
-        assertTempDirRemovedLast();
+        assertEquals(List.of("snapshots", "--json"), resticArgs(callsFor("stari").get(0)));
+        assertEquals(List.of("forget", "--prune", "aaa111", "bbb222"), resticArgs(callFor("stari")));
+        assertEquals(Map.of("RESTIC_REPOSITORY", S3 + "stari", "RESTIC_PASSWORD", STARI_PASSWORD,
+                "AWS_ACCESS_KEY_ID", ADMIN_KEY, "AWS_SECRET_ACCESS_KEY", ADMIN_SECRET), callFor("stari").env());
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+        assertNoAdminCredsOnNodes(false);
+
+        // greška restica: poruka bez tajni, ništa na nodeu
+        restic = new RecordingRestic().when("snapshots", () -> new ExecResult(1, "",
+                "Fatal: unable to open repository with key " + ADMIN_SECRET + "\n"));
+        maintenance = maintenance(n2 -> edge, NOW);
+        IllegalStateException e = assertThrows(IllegalStateException.class,
+                () -> maintenance.forgetAll("stari", S3 + "stari", null));
+        assertFalse(e.getMessage().contains(ADMIN_SECRET), e.getMessage());
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+    }
+
+    /**
+     * Rest cilj: repozitorij (i eventualni {@code korisnik:lozinka@} u adresi, npr. ručno upisan u cluster.yml) ide
+     * samo u {@code RESTIC_REPOSITORY}, nikad u argv.
+     */
+    @Test
+    void restRepositoryUrlWithCredsNotInArgv() throws Exception {
+        String url = "rest:https://spaas:url-lozinka-55@backup.example:8000/";
+        commitSeed("rest", cluster(url), "RESTIC_REST_USERNAME=spaas-admin\nRESTIC_REST_PASSWORD=" + ADMIN_SECRET
+                + "\n", false);
+
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.PRUNE, null));
+
+        assertFalse(restic.calls().isEmpty());
+        for (RecordingRestic.Call c : restic.calls()) {
+            assertTrue(c.args().stream().noneMatch(a -> a.contains("url-lozinka-55") || a.contains("backup.example")
+                    || a.equals("-r") || a.startsWith("--repo")), c.args().toString());
+            assertTrue(c.repository().startsWith("rest:https://spaas:url-lozinka-55@backup.example:8000/spaas/"),
+                    c.repository());
+            assertEquals("spaas-admin", c.env().get("RESTIC_REST_USERNAME"));
+            assertEquals(ADMIN_SECRET, c.env().get("RESTIC_REST_PASSWORD"));
+        }
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+    }
+
+    /**
+     * U okolinu restica idu samo vjerodajnice cilja ({@code AWS_*} osim putanja do datoteka i profila,
+     * {@code RESTIC_REST_USERNAME}, {@code RESTIC_REST_PASSWORD}); ostalo (npr. {@code RESTIC_PASSWORD_COMMAND}, koji
+     * bi pokrenuo naredbu u kontroleru) se ne prosljeđuje, a imena ključeva idu u log posla.
+     */
+    @Test
+    void onlyTargetCredentialKeysReachProcess() throws Exception {
+        commitSeed("dodatni ključevi", null, "AWS_ACCESS_KEY_ID=" + ADMIN_KEY + "\nAWS_SECRET_ACCESS_KEY="
+                + ADMIN_SECRET + "\nAWS_DEFAULT_REGION=eu-central-1\nRESTIC_PASSWORD_COMMAND=cat /data/keys/age.key\n"
+                + "AWS_SHARED_CREDENTIALS_FILE=/data/keys/age.key\nLD_PRELOAD=/tmp/x.so\n", false);
+
+        String id = maintenance.start(Kind.CHECK, "admin");
+        var job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(10)));
+
+        assertEquals("ok", job.status(), job.snapshot().toString());
+        for (RecordingRestic.Call c : restic.calls()) {
+            assertEquals(java.util.Set.of("RESTIC_REPOSITORY", "RESTIC_PASSWORD", "AWS_ACCESS_KEY_ID",
+                    "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"), c.env().keySet());
+        }
+        String log = job.snapshot().toString();
+        assertTrue(log.contains("RESTIC_PASSWORD_COMMAND"), log);
+        assertFalse(log.contains("cat /data/keys"), log);
     }
 
     @Test
-    void tempFilesRemovedEvenOnFailure() throws Exception {
-        // alfa: restic padne (i ispiše tajnu), beta: izvršitelj baci iznimku (prekinuta veza)
-        edge.when(c -> c.contains("/spaas/alfa "), () -> new ExecResult(1, "",
-                "Fatal: unable to open repository with key " + ADMIN_SECRET + "\n"));
-        edge.when(c -> c.contains("/spaas/beta "), () -> {
-            throw new IllegalStateException("SSH veza prekinuta");
+    void unreachableTargetSaysSo() throws Exception {
+        restic.when(c -> c.repository().equals(S3 + "alfa"), () -> new ExecResult(1, "",
+                "Fatal: unable to open config file: Stat: Get \"https://s3.example/bucket/\": dial tcp 10.9.0.5:443:"
+                        + " connect: no route to host\n"));
+
+        assertEquals(Map.of("alfa", false, "beta", true), maintenance.run(Kind.CHECK, null));
+
+        String attention = maintenance.attention("alfa").get(0);
+        assertTrue(attention.contains("nije dostupan s kontrolera"), attention);
+    }
+
+    @Test
+    void failuresAreRedactedAndRecorded() throws Exception {
+        // alfa: restic padne (i ispiše tajnu), beta: restic se ne može pokrenuti
+        restic.when(c -> c.repository().equals(S3 + "alfa"), () -> new ExecResult(1, "",
+                "Fatal: unable to open repository with key " + ADMIN_SECRET + " " + ALFA_PASSWORD + "\n"));
+        restic.when(c -> c.repository().equals(S3 + "beta"), () -> {
+            throw new IllegalStateException("restic se ne može pokrenuti na kontroleru (/usr/local/bin/restic)");
         });
 
         Map<String, Boolean> result = maintenance.run(Kind.CHECK, null);
 
         assertEquals(Map.of("alfa", false, "beta", false), result);
-        assertTempDirRemovedLast();
         List<Row> rows = rows();
         assertEquals(2, rows.size(), rows.toString());
         for (Row r : rows) {
             assertFalse(r.ok(), r.toString());
-            assertFalse(r.output().contains(ADMIN_SECRET), r.output());
+            assertFalse(r.output().contains(ADMIN_SECRET) || r.output().contains(ALFA_PASSWORD), r.output());
         }
+        assertTrue(rows.get(0).output().contains("Fatal: unable to open repository"), rows.get(0).output());
+        assertTrue(rows.get(1).output().contains("restic se ne može pokrenuti"), rows.get(1).output());
+        assertTrue(edge.events().isEmpty());
+    }
+
+    @Test
+    void failureRaisesAttention() throws Exception {
+        restic.when(c -> c.repository().equals(S3 + "alfa"),
+                () -> new ExecResult(1, "using temporary cache", "Fatal: repository contains errors\n"));
+
+        String jobId = maintenance.start(Kind.CHECK, "admin");
+        var job = jobs.get(jobId).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(10)));
+        assertEquals("failed", job.status());
+
+        assertEquals(List.of("restic check nije uspio: Fatal: repository contains errors"),
+                maintenance.attention("alfa"));
+        assertEquals(List.of(), maintenance.attention("beta"));
+        // pažnja se vidi i u sažetku backupa
+        BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds),
+                jobs, () -> NOW);
+        assertTrue(status.attention("alfa").contains("restic check nije uspio: Fatal: repository contains errors"),
+                status.attention("alfa").toString());
+
+        // uspješna sljedeća provjera briše upozorenje
+        restic = new RecordingRestic();
+        maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(7)));
+        maintenance.run(Kind.CHECK, null);
+        assertEquals(List.of(), maintenance.attention("alfa"));
+    }
+
+    @Test
+    void missingRepositoryIsSkippedAndMissingAdminCredentialsRaiseAttention() throws Exception {
+        // servis koji još nema offsite snimku nema ni repozitorij: nije greška
+        restic.when(c -> c.repository().equals(S3 + "beta"), () -> new ExecResult(1, "",
+                "Fatal: unable to open config file: Stat: The specified key does not exist.\n"
+                        + "Is there a repository at the following location?\n"));
+        assertEquals(Map.of("alfa", true), maintenance.run(Kind.CHECK, null));
+        assertEquals(List.of(), maintenance.attention("beta"));
+        assertTrue(rows().stream().noneMatch(r -> r.service().equals("beta")));
+        // ali ako je offsite snimka već viđena, nestali repozitorij je greška (pogrešan cilj, obrisan bucket)
+        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
+            st.executeUpdate("INSERT INTO backup_snapshot(service, ts, status, location) VALUES"
+                    + " ('beta', '2026-11-14T03:00:00Z', 'ok', 'offsite')");
+        }
+        assertEquals(Map.of("alfa", true, "beta", false), maintenance.run(Kind.CHECK, null));
+        assertEquals(1, maintenance.attention("beta").size(), maintenance.attention("beta").toString());
+
+        // bez administratorskih vjerodajnica se ništa ne pokreće, a servisi dobivaju upozorenje
+        commitSeed("bez admina", null, null, true);
+        edge = new RecordingExecutor();
+        restic = new RecordingRestic();
+        maintenance = maintenance(n -> edge, NOW.plusSeconds(60));
+        assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.PRUNE, null));
+        assertTrue(edge.events().isEmpty(), edge.events().toString());
+        assertTrue(restic.calls().isEmpty(), restic.calls().toString());
+        assertEquals(List.of("restic prune nije uspio: administratorske vjerodajnice backupa nisu postavljene"),
+                maintenance.attention("alfa"));
+    }
+
+    @Test
+    void accessDeniedIsFailureNotMissingRepository() throws Exception {
+        // restic uz svaku grešku otvaranja configa ispiše isti savjet; 403 nije „repozitorij još ne postoji“
+        restic.when(c -> c.repository().equals(S3 + "alfa"), () -> new ExecResult(1, "",
+                "Fatal: unable to open config file: Stat: Access Denied.\n"
+                        + "Is there a repository at the following location?\n"));
+        restic.when(c -> c.repository().equals(S3 + "beta"), () -> new ExecResult(1, "",
+                "Fatal: unable to open config file: <config/> does not exist: 401 Unauthorized\n"
+                        + "Is there a repository at the following location?\n"));
+
+        assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.PRUNE, null));
+        assertEquals(List.of("restic prune nije uspio: Fatal: unable to open config file: Stat: Access Denied."),
+                maintenance.attention("alfa"));
+        assertEquals(1, maintenance.attention("beta").size(), maintenance.attention("beta").toString());
+    }
+
+    @Test
+    void skippedMissingRepositoryClearsStaleFailure() throws Exception {
+        restic.when(c -> c.repository().equals(S3 + "alfa"), () -> new ExecResult(1, "", "Fatal: wrong password\n"));
+        maintenance.run(Kind.CHECK, null);
+        maintenance.run(Kind.PRUNE, null);
+        assertEquals(2, maintenance.attention("alfa").size(), maintenance.attention("alfa").toString());
+
+        // repozitorij je u međuvremenu nestao (npr. novi cilj), a offsite snimke nikad nije bilo: staro upozorenje
+        // provjere ne smije ostati, a prune (druga vrsta) ostaje dok se sam ne izvede
+        restic = new RecordingRestic().when(c -> c.repository().equals(S3 + "alfa"), () -> new ExecResult(1, "",
+                "Fatal: unable to open config file: Stat: The specified key does not exist.\n"
+                        + "Is there a repository at the following location?\n"));
+        maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(7)));
+        assertEquals(Map.of("beta", true), maintenance.run(Kind.CHECK, null));
+        assertEquals(List.of("restic prune nije uspio: Fatal: wrong password"), maintenance.attention("alfa"));
+        assertTrue(rows().stream().noneMatch(r -> r.service().equals("alfa") && r.kind().equals("check")),
+                rows().toString());
+    }
+
+    /**
+     * SFTP nema razdvojena prava admina i noda: održavanje ostaje na edgeu s ključem edge noda (montiran samo za
+     * čitanje), s istim {@code sftp.command} kao na nodeovima. Administratorske vjerodajnice (i kad postoje u gitu)
+     * ne idu na node; na node idu samo lozinke repozitorija u 0600 datotekama.
+     */
+    @Test
+    void sftpStillRunsOnEdgeWithoutAdminCreds() throws Exception {
+        commitSeed("sftp", cluster(SFTP), null, false);
+
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.CHECK, null));
+
+        assertTrue(restic.calls().isEmpty(), "SFTP ne ide kroz proces kontrolera");
+        assertTrue(edge.commands().get(0).contains("umask 077")
+                && edge.commands().get(0).contains("mkdir -m 700 \"$b\"/" + TMP_NAME), edge.commands().get(0));
+        assertEquals(2, edgeResticCommands().size(), edge.commands().toString());
+        for (String svc : List.of("alfa", "beta")) {
+            String c = edgeCommandFor(svc);
+            assertTrue(c.startsWith("docker run --rm --pull never "), c);
+            assertFalse(c.contains("--env-file"), c);
+            assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
+            assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);
+            assertTrue(c.contains(" -v /etc/spaas/ssh:/etc/spaas/ssh:ro "), c);
+            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.NODE + " restic"
+                    + SftpTarget.resticOption(SFTP + "/spaas/" + svc) + " -r " + SFTP + "/spaas/" + svc + " --retry-lock 30m "), c);
+            assertTrue(c.endsWith(" check --read-data-subset=5%"), c);
+        }
+        assertTrue(worker.events().isEmpty(), "ključ edge noda, radni node se ne dira");
+        for (RecordingExecutor.Event w : edge.writes()) {
+            assertEquals("600", w.mode(), w.path());
+            assertEquals(TMP + "/pass", w.path());
+        }
+        assertNoAdminCredsOnNodes(true);
+        assertTempDirRemovedLast();
+
+        // prune (uz popis i skidanje oznake završne snimke) i trajno brisanje isto na edgeu
+        edge.when(c -> c.contains("/spaas/alfa ") && c.endsWith(" snapshots --json"),
+                () -> new ExecResult(0, "[{\"id\":\"aaa111\"}]", ""));
+        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.PRUNE, null));
+        assertTrue(edgeCommandFor("beta").endsWith(" forget --group-by '' --keep-daily 7 --keep-weekly 4"
+                + " --keep-monthly 6 --keep-tag spaas-final --prune"), edgeCommandFor("beta"));
+        assertEquals(1, maintenance.forgetAll("alfa", SFTP + "/spaas/alfa", null));
+        assertTrue(edgeCommandFor("alfa").endsWith(" forget --prune aaa111"), edgeCommandFor("alfa"));
+        assertTrue(restic.calls().isEmpty());
+        assertNoAdminCredsOnNodes(true);
+        assertTempDirRemovedLast();
+    }
+
+    @Test
+    void sftpTempFilesRemovedEvenOnFailure() throws Exception {
+        commitSeed("sftp", cluster(SFTP), null, true);
+        // alfa: restic padne (i ispiše lozinku), beta: izvršitelj baci iznimku (prekinuta veza)
+        edge.when(c -> c.contains("/spaas/alfa "), () -> new ExecResult(1, "",
+                "Fatal: unable to open repository with password " + ALFA_PASSWORD + "\n"));
+        edge.when(c -> c.contains("/spaas/beta "), () -> {
+            throw new IllegalStateException("SSH veza prekinuta");
+        });
+
+        assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.CHECK, null));
+        assertTempDirRemovedLast();
+        List<Row> rows = rows();
+        assertEquals(2, rows.size(), rows.toString());
+        assertFalse(rows.get(0).output().contains(ALFA_PASSWORD), rows.get(0).output());
         assertTrue(rows.get(0).output().contains("Fatal: unable to open repository"), rows.get(0).output());
         assertTrue(rows.get(1).output().contains("SSH veza prekinuta"), rows.get(1).output());
 
-        // zapis datoteke ne uspije: privremeni direktorij se svejedno briše
+        // zapis datoteke ne uspije: privremeni direktorij se svejedno briše, restic se ne pokreće
         edge = edgeExecutor();
         NodeExecutor failingWrites = new NodeExecutor() {
             @Override
@@ -355,152 +658,18 @@ class ResticMaintenanceTest {
         maintenance = maintenance(n -> n.equals("edge") ? failingWrites : worker, NOW.plusSeconds(60));
         assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.PRUNE, null));
         assertTempDirRemovedLast();
-        assertTrue(resticCommands().isEmpty(), edge.commands().toString());
+        assertTrue(edgeResticCommands().isEmpty(), edge.commands().toString());
     }
 
     @Test
-    void failureRaisesAttention() throws Exception {
-        edge.when(c -> c.contains("/spaas/alfa "),
-                () -> new ExecResult(1, "using temporary cache", "Fatal: repository contains errors\n"));
-
-        String jobId = maintenance.start(Kind.CHECK, "admin");
-        var job = jobs.get(jobId).orElseThrow();
-        assertTrue(job.await(Duration.ofSeconds(10)));
-        assertEquals("failed", job.status());
-
-        assertEquals(List.of("restic check nije uspio: Fatal: repository contains errors"),
-                maintenance.attention("alfa"));
-        assertEquals(List.of(), maintenance.attention("beta"));
-        // pažnja se vidi i u sažetku backupa
-        BackupStatusService status = new BackupStatusService(store, n -> edge, ds, new BackupInstallErrors(ds),
-                jobs, () -> NOW);
-        assertTrue(status.attention("alfa").contains("restic check nije uspio: Fatal: repository contains errors"),
-                status.attention("alfa").toString());
-
-        // uspješna sljedeća provjera briše upozorenje
-        edge = edgeExecutor();
-        maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(7)));
-        maintenance.run(Kind.CHECK, null);
-        assertEquals(List.of(), maintenance.attention("alfa"));
-    }
-
-    @Test
-    void missingRepositoryIsSkippedAndMissingAdminCredentialsRaiseAttention() throws Exception {
-        // servis koji još nema offsite snimku nema ni repozitorij: nije greška
-        edge.when(c -> c.contains("/spaas/beta "), () -> new ExecResult(1, "",
-                "Fatal: unable to open config file: Stat: The specified key does not exist.\n"
-                        + "Is there a repository at the following location?\n"));
-        assertEquals(Map.of("alfa", true), maintenance.run(Kind.CHECK, null));
-        assertEquals(List.of(), maintenance.attention("beta"));
-        assertTrue(rows().stream().noneMatch(r -> r.service().equals("beta")));
-        // ali ako je offsite snimka već viđena, nestali repozitorij je greška (pogrešan cilj, obrisan bucket)
-        try (Connection c = ds.getConnection(); var st = c.createStatement()) {
-            st.executeUpdate("INSERT INTO backup_snapshot(service, ts, status, location) VALUES"
-                    + " ('beta', '2026-11-14T03:00:00Z', 'ok', 'offsite')");
-        }
-        assertEquals(Map.of("alfa", true, "beta", false), maintenance.run(Kind.CHECK, null));
-        assertEquals(1, maintenance.attention("beta").size(), maintenance.attention("beta").toString());
-
-        // bez administratorskih vjerodajnica se ništa ne pokreće na nodeu, a servisi dobivaju upozorenje
-        try (Git g = Git.open(tmp.resolve("seed").toFile())) {
-            g.rm().addFilepattern(RepoPaths.backupAdmin()).call();
-            PersonIdent who = new PersonIdent("seed", "seed@x");
-            g.commit().setMessage("bez admina").setAuthor(who).setCommitter(who).call();
-            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
-        }
-        store.fetchAndFastForward();
-        edge = new RecordingExecutor();
-        maintenance = maintenance(n -> edge, NOW.plusSeconds(60));
-        assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.PRUNE, null));
-        assertTrue(edge.events().isEmpty(), edge.events().toString());
-        assertEquals(List.of("restic prune nije uspio: administratorske vjerodajnice backupa nisu postavljene"),
-                maintenance.attention("alfa"));
-    }
-
-    @Test
-    void accessDeniedIsFailureNotMissingRepository() throws Exception {
-        // restic uz svaku grešku otvaranja configa ispiše isti savjet; 403 nije „repozitorij još ne postoji“
-        edge.when(c -> c.contains("/spaas/alfa "), () -> new ExecResult(1, "",
-                "Fatal: unable to open config file: Stat: Access Denied.\n"
-                        + "Is there a repository at the following location?\n"));
-        edge.when(c -> c.contains("/spaas/beta "), () -> new ExecResult(1, "",
-                "Fatal: unable to open config file: <config/> does not exist: 401 Unauthorized\n"
-                        + "Is there a repository at the following location?\n"));
-
-        assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.PRUNE, null));
-        assertEquals(List.of("restic prune nije uspio: Fatal: unable to open config file: Stat: Access Denied."),
-                maintenance.attention("alfa"));
-        assertEquals(1, maintenance.attention("beta").size(), maintenance.attention("beta").toString());
-    }
-
-    @Test
-    void skippedMissingRepositoryClearsStaleFailure() throws Exception {
-        edge.when(c -> c.contains("/spaas/alfa "), () -> new ExecResult(1, "", "Fatal: wrong password\n"));
-        maintenance.run(Kind.CHECK, null);
-        maintenance.run(Kind.PRUNE, null);
-        assertEquals(2, maintenance.attention("alfa").size(), maintenance.attention("alfa").toString());
-
-        // repozitorij je u međuvremenu nestao (npr. novi cilj), a offsite snimke nikad nije bilo: staro upozorenje
-        // provjere ne smije ostati, a prune (druga vrsta) ostaje dok se sam ne izvede
-        edge = edgeExecutor().when(c -> c.contains("/spaas/alfa "), () -> new ExecResult(1, "",
-                "Fatal: unable to open config file: Stat: The specified key does not exist.\n"
-                        + "Is there a repository at the following location?\n"));
-        maintenance = maintenance(n -> edge, NOW.plus(Duration.ofDays(7)));
-        assertEquals(Map.of("beta", true), maintenance.run(Kind.CHECK, null));
-        assertEquals(List.of("restic prune nije uspio: Fatal: wrong password"), maintenance.attention("alfa"));
-        assertTrue(rows().stream().noneMatch(r -> r.service().equals("alfa") && r.kind().equals("check")),
-                rows().toString());
-    }
-
-    /**
-     * SFTP nema razdvojena prava admina i noda: održavanje ide ključem edge noda (montiran samo za čitanje), bez
-     * administratorskih vjerodajnica, s istim {@code sftp.command} kao na nodeovima.
-     */
-    @Test
-    void sftpMaintenanceUsesEdgeKeyWithoutAdminCredentials() throws Exception {
-        String target = "sftp:u123456@u123456.your-storagebox.de:/spaas";
-        try (Git g = Git.open(tmp.resolve("seed").toFile())) {
-            write(tmp.resolve("seed"), "cluster.yml", """
-                    name: test
-                    baseDomain: test.local
-                    acmeEmail: admin@test.local
-                    tlsMode: internal
-                    edgeNode: edge
-                    backup:
-                      url: %s
-                      sftpHostKey: %s
-                    """.formatted(target, BackupTargetServiceTest.HOST_KEY));
-            g.add().addFilepattern("cluster.yml").call();
-            g.rm().addFilepattern(RepoPaths.backupAdmin()).call();
-            PersonIdent who = new PersonIdent("seed", "seed@x");
-            g.commit().setMessage("sftp").setAuthor(who).setCommitter(who).call();
-            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
-        }
-        store.fetchAndFastForward();
-
-        assertEquals(Map.of("alfa", true, "beta", true), maintenance.run(Kind.CHECK, null));
-        for (String svc : List.of("alfa", "beta")) {
-            String c = commandFor(svc);
-            assertTrue(c.contains(" -v /etc/spaas/ssh:/etc/spaas/ssh:ro "), c);
-            assertTrue(c.contains(" restic" + SftpTarget.resticOption(target + "/spaas/" + svc) + " -r " + target
-                    + "/spaas/" + svc + " "), c);
-        }
-        assertTrue(worker.events().isEmpty(), "ključ edge noda, radni node se ne dira");
-        // bez vjerodajnica u env datoteci; lozinke samo u 0600 datotekama
-        assertEquals("", edge.writes().stream().filter(w -> w.path().equals(TMP + "/env"))
-                .map(w -> new String(w.content(), StandardCharsets.UTF_8)).findFirst().orElseThrow());
-        assertNoSecretsInCommands();
-        assertTempDirRemovedLast();
-    }
-
-    @Test
-    void tempDirCleanedUpEvenWhenCreationOutputIsUnexpected() throws Exception {
+    void sftpTempDirCleanedUpEvenWhenCreationOutputIsUnexpected() throws Exception {
+        commitSeed("sftp", cluster(SFTP), null, true);
         edge = new RecordingExecutor().when("mkdir -m 700", new ExecResult(0, "/etc\n", ""));
         maintenance = maintenance(n -> edge, NOW);
 
         assertEquals(Map.of("alfa", false, "beta", false), maintenance.run(Kind.CHECK, null));
         assertTempDirRemovedLast();
         assertTrue(edge.writes().isEmpty(), edge.writes().toString());
-        assertTrue(resticCommands().isEmpty(), edge.commands().toString());
+        assertTrue(edgeResticCommands().isEmpty(), edge.commands().toString());
     }
 }

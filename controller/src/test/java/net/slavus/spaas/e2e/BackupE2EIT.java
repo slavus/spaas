@@ -38,6 +38,7 @@ import net.slavus.spaas.backup.BackupTargetService;
 import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
 import net.slavus.spaas.backup.ResticMaintenance;
+import net.slavus.spaas.backup.ResticProcess;
 import net.slavus.spaas.backup.VerifyService;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ApplyState;
@@ -249,7 +250,8 @@ class BackupE2EIT {
                 new ServiceDeployer());
         verify = new VerifyService(git, executors, jobs, status, busy, db, crypto, identity, new ServiceDeployer(),
                 Instant::now);
-        maintenance = new ResticMaintenance(git, executors, db, jobs, crypto, identity, Instant::now);
+        maintenance = new ResticMaintenance(git, executors, db, jobs, crypto, identity, Instant::now,
+                new ResticProcess(controllerRestic(), state));
         targets = new BackupTargetService(git, audit, new BackupSecrets(git, crypto), identity);
     }
 
@@ -415,7 +417,7 @@ class BackupE2EIT {
         assertEquals("", onNode("docker volume ls -q --filter label=com.docker.compose.project=notes-verify").strip());
         assertEquals(List.of(), status.attention(NOTES));
 
-        // 9. restic check i prune s administratorskim vjerodajnicama na edge nodeu
+        // 9. restic check i prune s administratorskim vjerodajnicama samo u procesu kontrolera (ništa na nodeu)
         Job.Snapshot check = awaitJob(maintenance.start(ResticMaintenance.Kind.CHECK, "e2e"));
         assertEquals(Job.OK, check.status(), check.log());
         Job.Snapshot prune = awaitJob(maintenance.start(ResticMaintenance.Kind.PRUNE, "e2e"));
@@ -475,6 +477,23 @@ class BackupE2EIT {
         node.copyFileToContainer(MountableFile.forHostPath(tar), "/root/spaas-node.tar");
         onNode("docker load -q -i /root/spaas-node.tar && rm -f /root/spaas-node.tar");
         Files.delete(tar);
+    }
+
+    /**
+     * restic „u kontroleru“: test nema restic na hostu, pa omotač pokreće restic iz {@link SpaasImages#NODE} u testnoj
+     * mreži (kao kontroler na edgeu, koji vidi cilj). Tajne idu samo kroz okolinu ({@code -e IME} bez vrijednosti
+     * preuzima vrijednost iz okoline omotača), nikad u argv.
+     */
+    private static Path controllerRestic() throws IOException {
+        Path script = tmp.resolve("restic-wrapper.sh");
+        String dockerHost = System.getenv("DOCKER_HOST");
+        Files.writeString(script, "#!/bin/sh\n"
+                + (dockerHost == null ? "" : "export DOCKER_HOST='" + dockerHost + "'\n")
+                + "exec docker run --rm --network " + network.getId() + " -e RESTIC_REPOSITORY -e RESTIC_PASSWORD"
+                + " -e RESTIC_REST_USERNAME -e RESTIC_REST_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY"
+                + " --entrypoint restic " + SpaasImages.NODE + " \"$@\"\n");
+        Files.setPosixFilePermissions(script, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return script;
     }
 
     private static int host(int timeoutSec, String... cmd) throws Exception {

@@ -7,8 +7,32 @@
 # Poslužitelj:  docker run --rm -p 8080:8080 -e SPAAS_ADMIN_PASSWORD=... -e SPAAS_REPO_URL=... spaas/controller
 # Init klastera: docker run --rm -v ./_data/keys:/data/keys -v ./_data/state:/data/state spaas/controller init ...
 #
-# /data/state: SQLite i git radna kopija; /data/keys: age ključ, SSH ključ, known_hosts (0600).
+# /data/state: SQLite, git radna kopija i restic cache; /data/keys: age ključ, SSH ključ, known_hosts (0600).
 ###
+# restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
+# vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
+# GitHub releasea restic/restic, pinano 2026-11-12: v0.18.1 (>= 0.17 zbog RESTIC_REST_USERNAME/PASSWORD), sha256 po
+# arhitekturi iz SHA256SUMS releasea (poklapa se sa sha256 izračunatim nad preuzetim .bz2). Oko 27 MB.
+# Micro image nema CA certifikate, a restic (Go) ih traži za https cilj: bundle iz istog alpinea kao spaas/node.
+FROM alpine:3.20.10@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS restic
+ARG TARGETARCH
+ARG RESTIC_VERSION=0.18.1
+ARG RESTIC_SHA256_AMD64=680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d
+ARG RESTIC_SHA256_ARM64=87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45
+RUN set -eu; \
+    apk add --no-cache curl ca-certificates; \
+    case "${TARGETARCH:-$(uname -m)}" in \
+        amd64|x86_64)  arch=amd64; sha="$RESTIC_SHA256_AMD64" ;; \
+        arm64|aarch64) arch=arm64; sha="$RESTIC_SHA256_ARM64" ;; \
+        *) echo "nepodržana arhitektura: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/restic.bz2 \
+        "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${arch}.bz2"; \
+    echo "${sha}  /tmp/restic.bz2" | sha256sum -c -; \
+    bunzip2 -c /tmp/restic.bz2 > /usr/local/bin/restic; \
+    chmod 0755 /usr/local/bin/restic; \
+    rm -f /tmp/restic.bz2
+
 # UBI9 varijanta micro imagea: Mandrel builder (UBI9) linka protiv glibc 2.34, a quarkus-micro-image:2.0 je UBI8
 # (glibc 2.28) i binarni ne krene ("GLIBC_2.34 not found").
 FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0
@@ -17,6 +41,8 @@ RUN mkdir -p /data/state /data/keys \
     && chown 1001:root /work /data/state /data/keys \
     && chmod g+rwX /work \
     && chmod 0700 /data/keys
+COPY --from=restic --chmod=0755 /usr/local/bin/restic /usr/local/bin/restic
+COPY --from=restic /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --chown=1001:root --chmod=0755 target/*-runner /work/application
 
 VOLUME ["/data/state", "/data/keys"]
