@@ -105,7 +105,8 @@ public class DriftService {
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));
-        useNodeDrift(new NodeDrift(git, executors, audit, nodeOps, jobs, profileDrift, backupInstaller));
+        useNodeDrift(new NodeDrift(git, executors, audit, nodeOps, jobs, profileDrift, backupInstaller, applyState,
+                busy));
     }
 
     /** Prihvaćanje i pregazivanje drifta Caddyja; bez toga ({@code null}) vrsta {@code caddy} daje 422. */
@@ -165,6 +166,14 @@ public class DriftService {
             lastError = "Provjera drifta nije uspjela: " + e.getMessage();
             LOG.warn(lastError, e);
         }
+    }
+
+    /** Node → greška zadnjeg čitanja za drift noda (npr. nedostupan, host ključ ne odgovara); uspjelo čitanje je briše. */
+    private final Map<String, String> nodeErrors = new ConcurrentHashMap<>();
+
+    /** Greške čitanja nodeova za drift noda, po nodeu (nisu u {@link #lastError()}). */
+    public Map<String, String> nodeCheckErrors() {
+        return Map.copyOf(nodeErrors);
     }
 
     /** Greške zadnje provjere (hrvatski tekst) ili null. */
@@ -237,7 +246,12 @@ public class DriftService {
             storeNodes(nd, state, start, nc, previous);
             List<String> errors = new ArrayList<>(r.errors().values());
             if (cc.error() != null) errors.add(cc.error());
-            if (nc != null) errors.addAll(nc.errors().values());
+            // greške čitanja nodeova (nedostupan node, host ključ) su po nodeu, ne u zajedničkoj grešci provjere
+            if (nc != null) {
+                nodeErrors.keySet().retainAll(state.nodes().keySet());
+                nc.results().keySet().forEach(nodeErrors::remove);
+                nodeErrors.putAll(nc.errors());
+            }
             lastError = errors.isEmpty() ? null : String.join("; ", errors);
             return Optional.of(list());
         });
@@ -500,8 +514,7 @@ public class DriftService {
             return acceptCaddy(subject, row, selected, revertUnapplied, user);
         }
         if (Drift.NODE.equals(kind) && nodeDrift != null) {
-            acceptNodeDrift(subject, row, selected, user);
-            return AcceptOutcome.NONE;
+            return acceptNodeDrift(subject, row, selected, user);
         }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
@@ -556,8 +569,10 @@ public class DriftService {
      * Drift noda ({@link NodeDrift#accept}): stavke profila u {@code driftAccepted}; sigurnosne stavke i generirane
      * datoteke daju 422 {@value #NOT_ACCEPTABLE}. Red ostaje s neprihvaćenim stavkama.
      */
-    private void acceptNodeDrift(String node, Optional<Drift> row, Set<String> selected, String user) {
-        Set<String> taken = nodeDrift.accept(node, selected, user);
+    private AcceptOutcome acceptNodeDrift(String node, Optional<Drift> row, Set<String> selected, String user) {
+        // prazan odabir: samo stavke reda koji je korisnik vidio
+        NodeDrift.Accepted a = nodeDrift.accept(node, selected, row.map(Drift::files).orElse(null), user);
+        Set<String> taken = a.items();
         RepoLock.run(() -> {
             Optional<Drift> left = find(Drift.NODE, node).or(() -> row).map(d -> d.without(taken));
             if (left.isPresent()) {
@@ -566,6 +581,8 @@ public class DriftService {
                 delete(Drift.NODE, node);
             }
         });
+        // node se ne dira: nema primjene ni upozorenja, samo commit nodes/<n>.yml
+        return new AcceptOutcome(a.commit(), null, List.of());
     }
 
     /**

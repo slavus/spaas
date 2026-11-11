@@ -504,8 +504,20 @@ describe('drift noda', () => {
 		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/nd1'));
 	});
 
-	it('adoptedNodeOverwriteShowsHardeningNote', async () => {
+	it('generatedOnlyOverwriteSaysBackupReinstall', async () => {
 		stub({
+			'GET /api/profiles': () => json(PROFILES),
+			'GET /api/nodes/n1/profile': () => json(PROFILE_DRIFT),
+			'GET /api/drift': () =>
+				json([{ ...NODE_DRIFT, files: ['/etc/spaas/backup/app.sh'], acceptBlocked: 'nijedna stavka' }])
+		});
+		render(NodeProfile, { node: node('n1', { profiles: [], origin: 'spaas' }) });
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftNoda.pregazi') }));
+		expect(screen.getByText(t('driftNoda.pregaziPotvrdaGenerirane', { node: 'n1' }))).toBeInTheDocument();
+	});
+
+	it('adoptedNodeOverwriteShowsHardeningNote', async () => {
+		const calls = stub({
 			'GET /api/profiles': () => json(PROFILES),
 			'GET /api/nodes/edge/profile': () => json(PROFILE_DRIFT),
 			'GET /api/drift': () => json([{ ...NODE_DRIFT, subject: 'edge', node: 'edge', files: ['packages/htop'], blocked: {} }]),
@@ -513,10 +525,14 @@ describe('drift noda', () => {
 		});
 		render(NodeProfile, { node: node('edge', { profiles: [], origin: 'adopted' }) });
 		expect(await screen.findByText(t('driftNoda.preuzetiNapomena'))).toBeInTheDocument();
+		const driftReads = () => calls.filter((c) => c.url === '/api/drift').length;
+		const before = driftReads();
 		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregazi') }));
 		expect(screen.getByText(t('driftNoda.pregaziPotvrdaPreuzeti', { node: 'edge' }))).toBeInTheDocument();
 		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.pregaziDa') }));
 		expect(await screen.findByText('Preuzeti server: kroz ojačavanje.', { exact: false })).toBeInTheDocument();
+		// bez posla: red drifta se ponovno učitava
+		expect(driftReads()).toBe(before + 1);
 		expect(screen.getByRole('link', { name: t('driftNoda.ojacavanje') }).getAttribute('href')).toBe('/nodes/edge?tab=hardening');
 	});
 });

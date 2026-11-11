@@ -305,6 +305,7 @@
 		"pregazi": "Pregazi (primijeni profil ponovno)",
 		"pregaziPotvrda": "Na nodeu {node} ponovno će se primijeniti profil (sshd se mijenja tek kad prođe sshd -t i nova SSH sesija radi) i instalirati skripte i raspored backupa. Ručne izmjene na nodeu nestaju. Nastaviti?",
 		"pregaziPotvrdaPreuzeti": "Na preuzetom serveru {node} ponovno će se instalirati skripte i raspored backupa. Stavke profila se ne primjenjuju (za njih služi postupno ojačavanje). Nastaviti?",
+		"pregaziPotvrdaGenerirane": "Na nodeu {node} ponovno će se instalirati skripte i raspored backupa iz gita (profil se ne primjenjuje), a zaostale skripte servisa kojih na nodeu više nema uklanjaju se. Ručne izmjene tih datoteka nestaju. Nastaviti?",
 		"pregaziDa": "Da, pregazi",
 		"preuzetiNapomena": "Preuzeti server: pregazivanje vraća samo generirane datoteke; stavke profila primjenjuju se kroz postupno ojačavanje.",
 		"ojacavanje": "Otvori ojačavanje"

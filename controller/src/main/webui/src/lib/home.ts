@@ -56,6 +56,8 @@ export function attentionItems(
 	const severity = (s: string): AttentionItem['severity'] => (s === 'error' || s === 'warn' ? s : 'info');
 	// isti skup kao filter ?filter=upgrade, da broj odgovara popisu
 	const upgrades = services.filter((s) => !!s.upgrade).length;
+	// drift noda već navodi odstupanje od profila: bez iste stavke još jednom iz pažnje noda
+	const nodeDrifts = new Set(drifts.filter((d) => d.kind === 'node').map((d) => d.subject));
 	return [
 		...drifts.map(
 			(d): AttentionItem => ({
@@ -96,7 +98,7 @@ export function attentionItems(
 		...Object.entries(nodeIssues)
 			.sort(([a], [b]) => a.localeCompare(b))
 			.flatMap(([node, issues]) =>
-				issues.map(
+				issues.filter((i) => !(i.kind === 'profile-drift' && nodeDrifts.has(node))).map(
 					(i): AttentionItem => ({
 						kind: 'node',
 						subject: node,

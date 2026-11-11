@@ -120,7 +120,7 @@ public class ProfileDriftService implements NodeRemoved {
          * ({@link #SECURITY_STEPS}; takav zapis u yml-u se ne poštuje).
          */
         public boolean acceptedBy(List<NodeConfig.AcceptedItem> accepted) {
-            if (accepted == null || SECURITY_STEPS.contains(step)) return false;
+            if (accepted == null || isSecurity(step, item)) return false;
             return accepted.stream().anyMatch(a -> java.util.Objects.equals(a.step(), step)
                     && java.util.Objects.equals(a.item(), item) && java.util.Objects.equals(a.have(), have));
         }
@@ -131,7 +131,20 @@ public class ProfileDriftService implements NodeRemoved {
      * ojačavanje preuzetog servera ih i dalje smije izričito preskočiti ({@link HardeningStore}).
      */
     public static final java.util.Set<String> SECURITY_STEPS = java.util.Set.of("sshd", "firewall", "fail2ban",
-            "keys");
+            "keys", "selinux", "spaas_dirs", "wireguard");
+
+    /**
+     * Sigurnosne stavke koraka {@code system}: automatska sigurnosna ažuriranja (unattended-upgrades, dnf-automatic)
+     * i opcije montiranja osnovne putanje (nosuid, nodev, noexec).
+     */
+    private static final java.util.regex.Pattern SECURITY_SYSTEM_ITEM = java.util.regex.Pattern.compile(
+            "auto-upgrades|unattended-upgrades|/etc/dnf/automatic\\.conf|dnf-automatic|^(mount|fstab) ");
+
+    /** Stavka čije se odstupanje nikad ne prihvaća u git (samo pregazi). */
+    public static boolean isSecurity(String step, String item) {
+        if (SECURITY_STEPS.contains(step)) return true;
+        return "system".equals(step) && item != null && SECURITY_SYSTEM_ITEM.matcher(item).find();
+    }
 
     /**
      * Zadnja provjera. {@code state}: {@value #IN_SYNC}, {@value #DRIFT}, {@value #SCRIPT_PENDING} ili
@@ -245,8 +258,31 @@ public class ProfileDriftService implements NodeRemoved {
             LOG.warnf("Provjera profila noda %s nije uspjela: %s", name, e.getMessage());
             result = Status.unknown(now(), previous.items(), "provjera nije uspjela: " + message(e));
         }
-        store(name, result);
+        synchronized (statusLock) {
+            // prihvaćanje (driftAccepted) za vrijeme provjere: oznake iz gita u trenutku zapisa, ne s početka provjere
+            result = withAccepted(result, currentAccepted(name));
+            store(name, result);
+        }
         return result;
+    }
+
+    /** Zapis stanja provjere i {@link #markAccepted} ne preklapaju se (redoslijed brava: ova pa RepoLock). */
+    private final Object statusLock = new Object();
+
+    private List<NodeConfig.AcceptedItem> currentAccepted(String name) {
+        try {
+            NodeConfig n = RepoLock.run(() -> ClusterState.load(git).nodes().get(name));
+            return n == null ? List.of() : n.driftAccepted();
+        } catch (RuntimeException e) {
+            LOG.debugf("driftAccepted noda %s nije pročitan: %s", name, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static Status withAccepted(Status s, List<NodeConfig.AcceptedItem> accepted) {
+        if (accepted == null || accepted.isEmpty()) return s;
+        return UNKNOWN.equals(s.state()) ? Status.unknown(s.checkedAt(), markAccepted(s.items(), accepted), s.error())
+                : Status.of(s.items(), s.checkedAt(), accepted);
     }
 
     /** Spajanje na node nije uspjelo. */
@@ -324,13 +360,13 @@ public class ProfileDriftService implements NodeRemoved {
      * {@code accepted} označenima kao prihvaćene, bez nove SSH provjere. Provjera koja nije uspjela ostaje takva.
      */
     public Status markAccepted(String node, List<NodeConfig.AcceptedItem> accepted) {
-        Status s = status(node);
-        if (s.checkedAt() == null) return s;
-        Status marked = UNKNOWN.equals(s.state())
-                ? Status.unknown(s.checkedAt(), markAccepted(s.items(), accepted), s.error())
-                : Status.of(s.items(), s.checkedAt(), accepted);
-        store(node, marked);
-        return marked;
+        synchronized (statusLock) {
+            Status s = status(node);
+            if (s.checkedAt() == null) return s;
+            Status marked = withAccepted(s, accepted);
+            store(node, marked);
+            return marked;
+        }
     }
 
     /** Stavke koraka koje je preuzeti server u postupnom ojačavanju izričito preskočio su prihvaćene. */

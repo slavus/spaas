@@ -176,13 +176,26 @@ public class BackupInstaller {
 
     /** Kao {@link #installNode(String)}; vraća grešku pripreme noda (i bilježi je) ili null. */
     private String installNodeResult(String node) {
+        return installNodeResult(node, Set.of());
+    }
+
+    /** {@code skip}: servisi kojima skripta i redak crontaba ostaju kakvi su na nodeu. */
+    private String installNodeResult(String node, Set<String> skip) {
         boolean nested = RepoLock.heldByCurrentThread();
         try {
             Inputs in = RepoLock.run(() -> {
                 if (!nested) {
                     ensurePasswords(ClusterState.load(git), node);
                 }
-                return inputs(ClusterState.load(git), node, null);
+                ClusterState state = ClusterState.load(git);
+                Set<String> only = null;
+                if (!skip.isEmpty()) {
+                    only = new TreeSet<>();
+                    for (ServiceSpec s : state.services().values()) {
+                        if (node.equals(s.node()) && !skip.contains(s.name())) only.add(s.name());
+                    }
+                }
+                return inputs(state, node, only);
             });
             return install(in);
         } catch (RuntimeException e) {
@@ -200,7 +213,15 @@ public class BackupInstaller {
      * @return true ako je priprema noda uspjela
      */
     public boolean installNode(String node, JobStep step) {
-        String error = installNodeResult(node);
+        return installNode(node, step, Set.of());
+    }
+
+    /**
+     * Kao {@link #installNode(String, JobStep)}; servisima iz {@code skip} (samo commitani ili s neuspjelom primjenom)
+     * skripta i redak crontaba ostaju kakvi su na nodeu: njihov compose iz gita na nodeu još ne radi. Drift noda.
+     */
+    public boolean installNode(String node, JobStep step, Set<String> skip) {
+        String error = installNodeResult(node, skip == null ? Set.of() : skip);
         if (error == null) {
             step.ok("spaas-node radi");
             return true;
@@ -662,6 +683,24 @@ public class BackupInstaller {
 
     /** Crontab {@code spaas-node} na nodeu. */
     public static final String NODE_CRONTAB = CRONTAB;
+    /** Direktorij generiranih skripti backupa na nodeu. */
+    public static final String SCRIPT_DIR = ETC_BACKUP;
+
+    /**
+     * Servisi čija skripta ({@code <svc>.sh} iz {@code names}, imena datoteka u {@link #SCRIPT_DIR}) ostaje na nodeu,
+     * a servis nije usklađeni servis tog noda (obrisan, premješten ili preuzet; uklanjanje nije uspjelo).
+     */
+    public static Set<String> leftoverScripts(ClusterState state, String nodeName, java.util.Collection<String> names) {
+        Set<String> out = new TreeSet<>();
+        for (String n : names) {
+            if (!n.endsWith(".sh")) continue;
+            String svc = n.substring(0, n.length() - 3);
+            if (!ServiceName.isValid(svc)) continue;
+            ServiceSpec s = state.services().get(svc);
+            if (s == null || !nodeName.equals(s.node()) || !s.isManaged()) out.add(svc);
+        }
+        return out;
+    }
 
     private static final Pattern COMMIT_LINE = Pattern.compile("(?m)^COMMIT=.*$");
 
@@ -678,9 +717,24 @@ public class BackupInstaller {
      *       crontaba ostaje kakav je;</li>
      *   <li>node bez usklađenih servisa i bez crontaba nema što usporediti.</li>
      * </ul>
+     *
+     * <p>Ne uspoređuje se (namjerno ili zasad): izmjena samo retka {@code COMMIT=}, {@code /etc/spaas/node/compose.yml}
+     * i {@code .env} kontejnera {@code spaas-node}, {@code node.env}, lozinke i {@code env.age} (tajne), te ostali
+     * redovi crontaba koji ne pokreću skriptu backupa (instalacija ih ionako ne prenosi). Skripte servisa kojih na
+     * nodeu više nema traži pozivatelj ({@link #leftoverScripts}).
      */
     public Map<String, byte[]> expectedNodeFiles(ClusterState state, String nodeName,
             Function<String, Optional<byte[]>> onNode) {
+        return expectedNodeFiles(state, nodeName, onNode, Set.of());
+    }
+
+    /**
+     * Kao {@link #expectedNodeFiles(ClusterState, String, Function)}; servisi iz {@code keepOnNode} (samo commitani ili
+     * s neuspjelom primjenom: na nodeu radi stanje prije gita) nemaju očekivanu skriptu, a njihov redak crontaba ostaje
+     * kakav je na nodeu, kao što ih ostavlja i {@link #installNode(String, JobStep, Set)}.
+     */
+    public Map<String, byte[]> expectedNodeFiles(ClusterState state, String nodeName,
+            Function<String, Optional<byte[]>> onNode, Set<String> keepOnNode) {
         NodeConfig node = state.nodes().get(nodeName);
         if (node == null) {
             throw new IllegalStateException("Node ne postoji u nodes/: " + nodeName);
@@ -699,6 +753,9 @@ public class BackupInstaller {
             String rendered;
             String cron;
             try {
+                if (keepOnNode.contains(svc)) {
+                    throw new IllegalStateException("stanje noda je prije gita");
+                }
                 byte[] compose = state.compose(svc);
                 if (compose == null) {
                     throw new IllegalArgumentException("U repou nedostaje compose.yml");
@@ -706,6 +763,8 @@ public class BackupInstaller {
                 BackupPlan plan = BackupPlanner.plan(s, ComposeFile.parse(compose), state.cluster(), node, "",
                         target);
                 rendered = BackupScript.render(plan, node.basePath());
+                // kao instalacija: skripta koja ne prolazi bash -n se ne instalira, pa nije ni očekivana
+                ScriptSyntax.check(rendered);
                 cron = expectedSchedule(s, existing.get(svc));
             } catch (RuntimeException e) {
                 // instalacija ostavlja postojeću skriptu i redak

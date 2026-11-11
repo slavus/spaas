@@ -450,6 +450,41 @@ class ProfileDriftServiceTest {
     }
 
     @Test
+    void securityStepsAndSystemSecurityItems() {
+        for (String step : List.of("sshd", "firewall", "fail2ban", "keys", "selinux", "spaas_dirs", "wireguard")) {
+            assertTrue(ProfileDriftService.isSecurity(step, "x"), step);
+        }
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/apt/apt.conf.d/20auto-upgrades"));
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/apt/apt.conf.d/52spaas-unattended-upgrades"));
+        assertTrue(ProfileDriftService.isSecurity("system", "/etc/dnf/automatic.conf"));
+        assertTrue(ProfileDriftService.isSecurity("system", "dnf-automatic.timer active"));
+        assertTrue(ProfileDriftService.isSecurity("system", "mount /services nosuid"));
+        assertFalse(ProfileDriftService.isSecurity("system", "timezone"));
+        assertFalse(ProfileDriftService.isSecurity("packages", "htop"));
+        // ručno upisan driftAccepted za sigurnosnu stavku sustava se ne poštuje
+        acceptInYml("system", "/etc/dnf/automatic.conf", "missing");
+        applied("n1");
+        f.node("n1").when(CHECK, exit(3, "{\"step\":\"system\",\"item\":\"/etc/dnf/automatic.conf\","
+                + "\"want\":\"a\",\"have\":\"missing\"}\n"));
+        assertEquals(ProfileDriftService.DRIFT, svc.check("n1").state());
+    }
+
+    @Test
+    void acceptDuringCheckIsNotLostByCheckResult() {
+        applied("n1");
+        // prihvaćanje stigne u git dok --check radi: zapis provjere ga ne smije poništiti
+        f.node("n1").when(c -> c.equals(CHECK), () -> {
+            acceptInYml("packages", "htop", "missing");
+            return exit(3, "{\"step\":\"packages\",\"item\":\"htop\",\"want\":\"installed\",\"have\":\"missing\"}\n");
+        });
+
+        ProfileDriftService.Status s = svc.check("n1");
+
+        assertEquals(ProfileDriftService.IN_SYNC, s.state(), s.toString());
+        assertEquals(ProfileDriftService.IN_SYNC, svc.status("n1").state());
+    }
+
+    @Test
     void markAcceptedRewritesLastCheckWithoutSsh() {
         applied("n1");
         f.node("n1").when(CHECK, exit(3,

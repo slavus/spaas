@@ -33,6 +33,15 @@
 
 	const blocked = $derived(drift?.blocked ?? {});
 	const acceptable = $derived((drift?.files ?? []).filter((f) => !blocked[f]));
+	/** samo generirane datoteke (apsolutne putanje): pregazivanje ne primjenjuje profil */
+	const generatedOnly = $derived((drift?.files ?? []).length > 0 && (drift?.files ?? []).every((f) => f.startsWith('/')));
+	const confirmText = $derived(
+		generatedOnly
+			? t('driftNoda.pregaziPotvrdaGenerirane', { node })
+			: adopted
+				? t('driftNoda.pregaziPotvrdaPreuzeti', { node })
+				: t('driftNoda.pregaziPotvrda', { node })
+	);
 
 	async function load(n: string) {
 		try {
@@ -76,11 +85,13 @@
 		error = null;
 		try {
 			const r = await api.overwriteDrift('node', node);
-			note = r?.note ?? null;
 			if (r?.jobId) {
 				await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
 				return;
 			}
+			// bez posla (preuzeti server, samo stavke profila): napomena i svježi red
+			await load(node);
+			note = r?.note ?? null;
 		} catch (e) {
 			error = describe(e);
 		} finally {
@@ -131,7 +142,7 @@
 
 <Confirm
 	open={confirm}
-	message={adopted ? t('driftNoda.pregaziPotvrdaPreuzeti', { node }) : t('driftNoda.pregaziPotvrda', { node })}
+	message={confirmText}
 	confirmLabel={t('driftNoda.pregaziDa')}
 	onconfirm={overwrite}
 	oncancel={() => (confirm = false)}

@@ -80,9 +80,10 @@ public class DriftResource {
         Set<String> files = body == null || body.files() == null ? Set.of() : Set.copyOf(body.files());
         boolean missingEnv = body != null && Boolean.TRUE.equals(body.acceptMissingEnv());
         DriftService.AcceptOutcome o = drift.acceptWithOutcome(kind, subject, files, revert, missingEnv, user(ctx));
-        // Caddy: commit spremanja (null: ništa nije commitano), greška primjene i upozorenja; ostalo: HEAD
+        // Caddy i node: commit prihvaćanja (Caddy: null kad ništa nije commitano), greška primjene i upozorenja;
+        // servis: HEAD
         Map<String, Object> out = new java.util.LinkedHashMap<>();
-        out.put("commit", Drift.CADDY.equals(kind) ? o.commit() : String.valueOf(git.head()));
+        out.put("commit", Drift.CADDY.equals(kind) || o.commit() != null ? o.commit() : String.valueOf(git.head()));
         if (o.applyError() != null) out.put("applyError", o.applyError());
         if (!o.warnings().isEmpty()) out.put("warnings", o.warnings());
         return out;

@@ -142,6 +142,29 @@ describe('Pregled klastera', () => {
 			href: '/services?filter=upgrade'
 		});
 		expect(attentionItems([], [svc('c')], {})).toEqual([]);
+		// nodeDriftNotDuplicatedInAttention: drift noda zamjenjuje stavku profile-drift tog noda, ostale ostaju
+		const nodeDrift = {
+			kind: 'node' as const,
+			subject: 'n1',
+			node: 'n1',
+			detectedAt: '2026-11-11T10:00:00Z',
+			diff: '',
+			files: ['packages/htop'],
+			acceptBlocked: null
+		};
+		const issues = {
+			n1: [
+				{ kind: 'profile-drift', severity: 'warn', message: 'node odstupa od profila: 1 razlika' },
+				{ kind: 'wg-handshake', severity: 'warn', message: 'handshake star' }
+			],
+			n2: [{ kind: 'profile-drift', severity: 'warn', message: 'n2 odstupa' }]
+		};
+		const deduped = attentionItems([nodeDrift], [], issues);
+		expect(deduped.map((i) => `${i.kind}:${i.subject}:${i.text ?? ''}`)).toEqual([
+			'drift:n1:',
+			'node:n1:handshake star',
+			'node:n2:n2 odstupa'
+		]);
 		expect(attentionItems([], [svc('a', { upgrade: up })], {})[0].text).toBe('1 servis ima noviju verziju');
 
 		stubApi({ nodes: [node('n1')], services });

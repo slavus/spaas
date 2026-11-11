@@ -79,6 +79,7 @@ class NodeDriftTest {
     JobService jobs;
     final NodeOps ops = new NodeOps();
     final ServiceBusy busy = new ServiceBusy();
+    net.slavus.spaas.change.ApplyState applyState;
     final JaggedAgeCrypto crypto = new JaggedAgeCrypto();
     AgeKeys.KeyPair age;
     final Map<String, RecordingExecutor> nodes = new ConcurrentHashMap<>();
@@ -149,7 +150,8 @@ class NodeDriftTest {
         svc = new DriftService(store, executors, audit, ds, crypto, age::identity,
                 new net.slavus.spaas.deploy.ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
                 busy, ops);
-        svc.useNodeDrift(new NodeDrift(store, executors, audit, ops, jobs, profile, installer));
+        applyState = new net.slavus.spaas.change.ApplyState(ds);
+        svc.useNodeDrift(new NodeDrift(store, executors, audit, ops, jobs, profile, installer, applyState, busy));
     }
 
     static String compose(String name) {
@@ -354,12 +356,18 @@ class NodeDriftTest {
         svc.check();
 
         assertTrue(row("n1").isEmpty(), "promjena host ključa nije drift: " + row("n1"));
-        assertNotNull(svc.lastError());
-        assertTrue(svc.lastError().contains("Provjera noda n1 nije uspjela")
-                && svc.lastError().contains("host ključa"), svc.lastError());
+        // greška je po nodeu, ne u zajedničkoj grešci provjere (ne ponavlja se svakih 5 min za cijeli klaster)
+        String err = svc.nodeCheckErrors().get("n1");
+        assertNotNull(err, svc.nodeCheckErrors().toString());
+        assertTrue(err.contains("Provjera noda n1 nije uspjela") && err.contains("host ključa"), err);
+        assertTrue(svc.lastError() == null || !svc.lastError().contains("Provjera noda"), svc.lastError());
+        hostKeyChanged.remove("n1");
+        svc.check();
+        assertNull(svc.nodeCheckErrors().get("n1"), "uspjelo čitanje briše grešku");
+        hostKeyChanged.add("n1");
         // ni izravno: greška provjere, a ne red s akcijom prihvati
         ClusterState state = RepoLock.run(() -> ClusterState.load(store));
-        NodeDrift nd = new NodeDrift(store, executors, audit, ops, jobs, profile, installer);
+        NodeDrift nd = new NodeDrift(store, executors, audit, ops, jobs, profile, installer, applyState, busy);
         assertThrows(HostKeyMismatchException.class, () -> nd.detect(state, "n1"));
     }
 
@@ -417,6 +425,112 @@ class NodeDriftTest {
         } finally {
             ops.release("edge");
         }
+    }
+
+    @Test
+    void notAppliedServiceIsNotGeneratedDrift() throws Exception {
+        installer.installNode("n1");
+        profileStatus("n1");
+        String cronBefore = new String(nodes.get("n1").read(BackupInstaller.NODE_CRONTAB).orElseThrow(),
+                StandardCharsets.UTF_8);
+        // „Samo commitaj“ s drugim rasporedom: compose iz gita na nodeu još ne radi
+        remoteCommit(Map.of("services/alfa/app.yml", RepoYaml.write(new ServiceSpec("alfa", "n1", null, null, null,
+                null, new ServiceSpec.Backup(null, "0 2 * * *", null, null, null, null), null))));
+        store.fetchAndFastForward();
+        applyState.markCommitOnly("alfa", store.head());
+
+        svc.check();
+        assertTrue(row("n1").isEmpty(), "samo commitan servis nije drift generiranih datoteka: " + row("n1"));
+
+        // neuspjela primjena (watcher ponavlja): isto
+        applyState.clearCommitOnly("alfa");
+        applyState.addPending(List.of("alfa"), false);
+        svc.check();
+        assertTrue(row("n1").isEmpty(), row("n1").toString());
+
+        // drugi drift noda: pregazivanje ne instalira skriptu ni raspored servisa koji ne radi
+        nodes.get("n1").seed(BackupInstaller.NODE_CRONTAB, utf8(cronBefore + "* * * * * /tmp/x.sh\n"));
+        Job job = await(jobs, svc.overwriteNode("n1", "admin").jobId());
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertEquals(cronBefore, new String(nodes.get("n1").read(BackupInstaller.NODE_CRONTAB).orElseThrow(),
+                StandardCharsets.UTF_8));
+
+        // primijenjen: razlika se vidi
+        applyState.removePending("alfa");
+        svc.check();
+        assertEquals(List.of(BackupInstaller.NODE_CRONTAB), row("n1").orElseThrow().files());
+    }
+
+    @Test
+    void systemSecurityItemsAreBlocked() throws Exception {
+        installer.installNode("n1");
+        String auto = "{\"step\":\"system\",\"item\":\"/etc/apt/apt.conf.d/20auto-upgrades\",\"want\":\"a\","
+                + "\"have\":\"missing\",\"skipped\":false,\"accepted\":false}";
+        String wg = "{\"step\":\"wireguard\",\"item\":\"wg0\",\"want\":\"up\",\"have\":\"down\",\"skipped\":false,"
+                + "\"accepted\":false}";
+        String tz = "{\"step\":\"system\",\"item\":\"timezone\",\"want\":\"UTC\",\"have\":\"Europe/Zagreb\","
+                + "\"skipped\":false,\"accepted\":false}";
+        profileStatus("n1", auto, wg, tz);
+        svc.check();
+        Drift d = row("n1").orElseThrow();
+        assertEquals(NodeDrift.SECURITY, d.blocked().get("system//etc/apt/apt.conf.d/20auto-upgrades"));
+        assertEquals(NodeDrift.SECURITY, d.blocked().get("wireguard/wg0"));
+        assertNull(d.blocked().get("system/timezone"));
+
+        ValidationException e = assertThrows(ValidationException.class, () -> svc.accept(Drift.NODE, "n1",
+                Set.of("system//etc/apt/apt.conf.d/20auto-upgrades"), false, "admin"));
+        assertEquals(DriftService.NOT_ACCEPTABLE, code(e));
+
+        DriftService.AcceptOutcome o = svc.acceptWithOutcome(Drift.NODE, "n1", Set.of(), false, false, "admin");
+        assertEquals(store.head(), o.commit());
+        NodeConfig n1 = RepoLock.run(() -> ClusterState.load(store)).nodes().get("n1");
+        assertEquals(List.of("system/timezone"), n1.driftAccepted().stream().map(a -> a.step() + "/" + a.item())
+                .toList());
+    }
+
+    @Test
+    void emptySelectionAcceptsOnlyItemsOfShownRow() throws Exception {
+        installer.installNode("n1");
+        profileStatus("n1", HTOP);
+        svc.check();
+        assertEquals(List.of("packages/htop"), row("n1").orElseThrow().files());
+        // nova stavka nakon prikaza (provjera profila u međuvremenu), još nije u redu
+        String curl = HTOP.replace("htop", "curl");
+        profileStatus("n1", HTOP, curl);
+
+        svc.accept(Drift.NODE, "n1", Set.of(), false, "admin");
+
+        NodeConfig n1 = RepoLock.run(() -> ClusterState.load(store)).nodes().get("n1");
+        assertEquals(List.of("htop"), n1.driftAccepted().stream().map(NodeConfig.AcceptedItem::item).toList());
+    }
+
+    @Test
+    void leftoverScriptOfRemovedServiceIsDriftAndOverwriteRemovesIt() throws Exception {
+        installer.installNode("n1");
+        profileStatus("n1");
+        RecordingExecutor n1 = nodes.get("n1");
+        n1.seed("/etc/spaas/backup/stari.sh", utf8("#!/usr/bin/env bash\n"));
+        n1.when(c -> c.startsWith("ls -1A -- "), () -> new ExecResult(0, "alfa\nalfa.sh\ncrontab\n"
+                + (n1.commands().stream().anyMatch(c -> c.startsWith("rm -rf -- ") && c.contains("stari.sh")) ? ""
+                        : "stari.sh\n"), ""));
+        // usred brisanja (ServiceBusy) se ne prijavljuje
+        busy.claim("stari", "brisanje");
+        svc.check();
+        assertTrue(row("n1").isEmpty(), row("n1").toString());
+        busy.release("stari");
+
+        svc.check();
+        Drift d = row("n1").orElseThrow();
+        assertEquals(List.of("/etc/spaas/backup/stari.sh"), d.files());
+        assertEquals(NodeDrift.GENERATED, d.blocked().get("/etc/spaas/backup/stari.sh"));
+        assertTrue(d.diff().contains(NodeDrift.LEFTOVER), d.diff());
+
+        Job job = await(jobs, svc.overwriteNode("n1", "admin").jobId());
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertTrue(n1.commands().stream().anyMatch(c -> c.startsWith("rm -rf -- ") && c.contains("stari.sh")),
+                n1.commands().toString());
+        assertTrue(row("n1").isEmpty(), "nakon uklanjanja nema drifta: " + row("n1"));
     }
 
     // ---------------------------------------------------------------- pomoćno
