@@ -20,11 +20,21 @@
 		files?: string[];
 		/** razlog zašto se drift ne može prihvatiti; null kad može */
 		acceptBlocked?: string | null;
+		/** datoteke koje se ne prihvaćaju (npr. privatni ključ na edgeu) → razlog; samo pregazi */
+		blocked?: Record<string, string>;
 		/** nakon uspješne akcije; roditelj ponovno učitava servis */
 		onresolved: (message?: string) => void | Promise<void>;
 	}
 
-	let { service, kind = 'service', diff, files = [], acceptBlocked = null, onresolved }: Props = $props();
+	let {
+		service,
+		kind = 'service',
+		diff,
+		files = [],
+		acceptBlocked = null,
+		blocked = {},
+		onresolved
+	}: Props = $props();
 
 	/** tekstovi po vrsti: Caddy prihvaća samo ručni dio i conf datoteke, a pregazivanje ide na edge */
 	const caddy = $derived(kind === 'caddy');
@@ -37,7 +47,7 @@
 	/** datoteke koje se ne prihvaćaju (zadano: sve se prihvaćaju) */
 	let skipped = $state<string[]>([]);
 
-	const selected = $derived(files.filter((f) => !skipped.includes(f)));
+	const selected = $derived(files.filter((f) => !skipped.includes(f) && !blocked[f]));
 	const secrets = $derived(secretKeys(diff));
 
 	function toggle(file: string, on: boolean) {
@@ -118,11 +128,12 @@
 				<label>
 					<input
 						type="checkbox"
-						checked={!skipped.includes(f)}
-						disabled={busy}
+						checked={!skipped.includes(f) && !blocked[f]}
+						disabled={busy || !!blocked[f]}
 						onchange={(e) => toggle(f, e.currentTarget.checked)}
 					/>
 					<code>{f}</code>
+					{#if blocked[f]}<small class="mu">({blocked[f]})</small>{/if}
 				</label>
 			{/each}
 		</fieldset>

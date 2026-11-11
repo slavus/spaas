@@ -1768,6 +1768,10 @@
 		"pazanjaNaslov": "Upozorenje nadogradnje",
 		"pregledano": "Pregledano, makni upozorenje",
 		"pgNaslov": "Podaci baze nisu na mjestu",
+		"staroNaslov": "Stari direktoriji na nodeu",
+		"staroProvjeri": "Uklonio sam ih: provjeri na nodeu",
+		"staroUklonjeno": "Provjereno: na nodeu ih više nema ({n} uklonjeno iz pažnje).",
+		"staroJosPostoji": "Na nodeu još postoji: {putanje}. Pažnja ostaje dok ih ne ukloniš.",
 		"pgPusti": "Podaci su na mjestu, pusti servis…",
 		"pgPustiPotvrda": "{stanje} Servis {servis} se pušta tek kad kontroler na nodeu provjeri da je upisani direktorij u _data ili da ga u _old više nema; inače ostaje zauzet. Stari direktorij se ne briše automatski. Nastaviti?",
 		"pgPustiDa": "Provjeri i pusti servis"

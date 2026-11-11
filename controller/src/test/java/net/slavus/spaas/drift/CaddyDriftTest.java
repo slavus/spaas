@@ -17,6 +17,7 @@ import javax.sql.DataSource;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileBlocks;
+import net.slavus.spaas.caddy.ConfSecrets;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeCaddyChange;
 import net.slavus.spaas.caddy.EdgeCaddyState;
@@ -172,13 +173,15 @@ class CaddyDriftTest {
         WireguardService wg = new WireguardService(store, n -> edge, audit);
         ExternalRouteService routes = new ExternalRouteService(store, n -> edge, audit, applyState, new CaddyApplier(),
                 ops, wg);
-        ManualCaddyService manual = new ManualCaddyService(store, n -> edge, audit, applyState, new CaddyApplier(ops),
+        manual = new ManualCaddyService(store, n -> edge, audit, applyState, new CaddyApplier(ops),
                 ops, changes, routes, () -> "ssh-ed25519 AAAA test");
         DriftService d = new DriftService(store, n -> edge, audit, ds, crypto, age::identity, deployer, busy, ops,
                 new CaddyApplier(ops));
         d.useCaddyDrift(new CaddyDrift(store, n -> edge, audit, applyState, ops, new CaddyApplier(ops), manual));
         return d;
     }
+
+    ManualCaddyService manual;
 
     /** Kuka u čitanje edgea (npr. primjena Caddyja za vrijeme provjere). */
     Runnable duringList = () -> {};
@@ -486,6 +489,56 @@ class CaddyDriftTest {
         assertEquals(CommitSource.DRIFT, store.log(1, null).get(0).source());
         assertTrue(caddyRow().isEmpty());
         assertEquals(Optional.empty(), detect());
+    }
+
+    @Test
+    void secretEdgeFilesNeverShownNorAccepted() {
+        applyFromGit();
+        String pem = "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIKEYMATERIAL\n-----END EC PRIVATE KEY-----\n";
+        edge.seed(ROOT + "/conf/tls/site.key", pem.getBytes(StandardCharsets.UTF_8));
+        edge.seed(ROOT + "/conf/creds.txt", "admin:lozinka-123\n".getBytes(StandardCharsets.UTF_8));
+        edge.seed(ROOT + "/conf/sites/key.caddy", pem.getBytes(StandardCharsets.UTF_8));
+        String ok = "rucno.example.org {\n\trespond x\n}\n";
+        edge.seed(ROOT + "/conf/sites/rucno.caddy", ok.getBytes(StandardCharsets.UTF_8));
+
+        drift.check();
+
+        Drift d = caddyRow().orElseThrow();
+        assertFalse(d.diff().contains("KEYMATERIAL") || d.diff().contains("lozinka-123"), d.diff());
+        assertEquals(CaddyDrift.SECRET_KEY, d.blocked().get("conf/tls/site.key"));
+        assertEquals(CaddyDrift.SECRET_KEY, d.blocked().get("conf/sites/key.caddy"));
+        assertEquals(CaddyDrift.NOT_CONFIG, d.blocked().get("conf/creds.txt"));
+        assertNull(d.blocked().get("conf/sites/rucno.caddy"));
+        assertNull(d.acceptBlocked());
+        assertTrue(d.diff().contains("sha256 "), d.diff());
+
+        // izričit odabir datoteke s ključem: 422, ništa nije commitano
+        String head = store.head();
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> drift.accept(Drift.CADDY, "edge", Set.of("conf/tls/site.key"), false, "ana"));
+        assertEquals(List.of(ConfSecrets.CODE), codes(e));
+        assertFalse(e.getMessage().contains("KEYMATERIAL"), e.getMessage());
+        assertEquals(head, store.head());
+
+        // prazan odabir: samo Caddy konfiguracija bez ključa ide u git
+        drift.acceptWithOutcome(Drift.CADDY, "edge", Set.of(), false, false, "ana");
+        assertEquals(ok, repo("caddy/conf/sites/rucno.caddy"));
+        assertNull(repo("caddy/conf/tls/site.key"));
+        assertNull(repo("caddy/conf/creds.txt"));
+        assertNull(repo("caddy/conf/sites/key.caddy"));
+        Drift left = caddyRow().orElseThrow();
+        assertEquals(Drift.ALL_ITEMS_BLOCKED, left.acceptBlocked());
+    }
+
+    @Test
+    void confSaveWithPrivateKeyRefused() {
+        applyFromGit();
+        ValidationException e = assertThrows(ValidationException.class, () -> manual.saveConf("sites/extra.caddy",
+                "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n", store.head(), "ana"));
+        assertTrue(codes(e).contains(ConfSecrets.CODE), codes(e).toString());
+        assertTrue(ConfSecrets.caddyLike("sites/a.caddy") && ConfSecrets.caddyLike("Caddyfile.extra")
+                && ConfSecrets.caddyLike("x.conf") && !ConfSecrets.caddyLike("tls/site.key")
+                && !ConfSecrets.caddyLike("creds.txt"));
     }
 
     @Test

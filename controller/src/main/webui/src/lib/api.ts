@@ -1576,6 +1576,9 @@ export const api = {
 	 * potvrda da je nedovršena nova glavna verzija Postgresa riješena (ime servisa); kontroler provjerava na nodeu,
 	 * 409 PG_MAJOR_UNRESOLVED kad upisani direktorij nije na mjestu
 	 */
+	/** Pažnja starih direktorija kojih na nodeu više nema nestaje; `present`: putanje koje još postoje. */
+	dismissKeptDirs: (service: string) =>
+		request<{ removed: number; present: string[] }>('DELETE', `/api/services/${enc(service)}/upgrade/kept-dirs`),
 	releasePgMajor: (service: string, confirm: string) =>
 		request<void>(
 			'DELETE',

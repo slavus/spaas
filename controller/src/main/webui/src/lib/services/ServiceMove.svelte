@@ -62,11 +62,19 @@
 	const canOpen = $derived(selected !== null && blockers.length === 0 && problems.length === 0 && !guarded);
 	const canMove = $derived(!busy && confirmName === service && canOpen);
 
+	/** redni broj učitavanja: odgovor starijeg zahtjeva (drugi servis, ponovno učitavanje) se odbacuje */
+	let loadSeq = 0;
+
 	function load(svc: string) {
 		loadError = null;
+		const seq = ++loadSeq;
 		api.moveOptions(svc).then(
-			(o) => (options = o),
-			(e) => (loadError = describe(e))
+			(o) => {
+				if (seq === loadSeq) options = o;
+			},
+			(e) => {
+				if (seq === loadSeq) loadError = describe(e);
+			}
 		);
 	}
 

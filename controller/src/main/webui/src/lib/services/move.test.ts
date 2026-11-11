@@ -60,6 +60,29 @@ afterEach(() => {
 });
 
 describe('ServiceMove', () => {
+	it('lateResponseOfPreviousServiceIsIgnored', async () => {
+		let releaseOld: (r: Response) => void = () => {};
+		const old = new Promise<Response>((r) => (releaseOld = r));
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				if (url === '/api/services/app/move') return old;
+				if (url === '/api/services/b/move') {
+					return json({ ...OPTIONS, candidates: [{ ...OPTIONS.candidates[0], node: 'nb' }] });
+				}
+				return json({});
+			})
+		);
+		const r = render(ServiceMove, { service: 'app', node: 'n3' });
+		await r.rerender({ service: 'b', node: 'n3' });
+		expect(await screen.findByRole('option', { name: /^nb,/ })).toBeInTheDocument();
+		// odgovor za prethodni servis stiže kasnije i ne smije prepisati opcije
+		releaseOld(json(OPTIONS));
+		await new Promise((res) => setTimeout(res, 20));
+		expect(screen.queryByRole('option', { name: /^n1,/ })).toBeNull();
+		expect(screen.getByRole('option', { name: /^nb,/ })).toBeInTheDocument();
+	});
+
 	it('candidatesShowFreeRamAndFit: slobodni RAM, „ne stane“ i procjena zastoja', async () => {
 		stub((method, url) => (url === '/api/services/app/move' ? json(OPTIONS) : undefined));
 		render(ServiceMove, { service: 'app', node: 'n3' });

@@ -225,6 +225,12 @@ public class ManualCaddyService {
                             + " nije dopušteno u caddy/conf/ (samo slova, brojke, . _ - @ +, bez skrivenih dijelova"
                             + " i ..)")));
                 }
+                // nova datoteka s edgea koja nije Caddy konfiguracija (ključ, vjerodajnice) ne ide u git kao tekst
+                if (!state.caddyConfFiles().containsKey(p) && !ConfSecrets.caddyLike(p)) {
+                    throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, "conf/" + p
+                            + " nije Caddy konfiguracija (.caddy, .conf, Caddyfile*); takva datoteka s edgea (npr."
+                            + " ključ ili vjerodajnice) ne ide u git. Premjesti je izvan conf/ ili pregazi.")));
+                }
             });
             return null;
         });
@@ -271,6 +277,10 @@ public class ManualCaddyService {
             }
             List<Violation> v = new ArrayList<>(manualViolations(oldManual, e.manual(), state));
             changedConf.forEach((p, b) -> {
+                if (ConfSecrets.hasPrivateKey(b)) {
+                    v.add(new Violation(ConfSecrets.CODE, null, "caddy/conf/" + p + " sadrži privatni ključ (PEM);"
+                            + " ključ ne ide u git kao tekst"));
+                }
                 v.addAll(CaddyTakeover.literalSecrets("caddy/conf/" + p, new String(b, StandardCharsets.UTF_8),
                         "pa spremi ponovno"));
                 conf.put(p, b);

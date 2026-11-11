@@ -65,6 +65,9 @@ public final class DriftDetector {
             Predicate<String> skip) {
         List<Drift> out = new ArrayList<>();
         Map<String, String> errors = new LinkedHashMap<>();
+        // node na koji se u ovoj provjeri nije moglo spojiti: ostali njegovi servisi se ne pokušavaju (timeout po
+        // servisu bi provjeru produljio za svaki servis nedostupnog noda)
+        Map<String, String> unreachable = new LinkedHashMap<>();
         for (Map.Entry<String, ServiceSpec> e : s.services().entrySet()) {
             String svc = e.getKey();
             ServiceSpec spec = e.getValue();
@@ -74,8 +77,22 @@ public final class DriftDetector {
             if ((compose == null && !adopted) || node == null || skip.test(svc)) {
                 continue;
             }
+            if (unreachable.containsKey(spec.node())) {
+                errors.put(svc, "Provjera servisa " + svc + " preskočena: node " + spec.node() + " nedostupan ("
+                        + unreachable.get(spec.node()) + ")");
+                continue;
+            }
+            NodeExecutor opened;
             try {
-                try (NodeExecutor nx = ex.forNode(spec.node())) {
+                opened = ex.forNode(spec.node());
+            } catch (RuntimeException ex2) {
+                unreachable.put(spec.node(), String.valueOf(ex2.getMessage()));
+                errors.put(svc, "Provjera servisa " + svc + " na nodeu " + spec.node() + " nije uspjela: "
+                        + ex2.getMessage());
+                continue;
+            }
+            try {
+                try (NodeExecutor nx = opened) {
                     String diff = adopted
                             ? adoptedDiff(nx, s, svc, spec.adoption(), age, identity)
                             : diff(nx, node.basePath() + "/" + svc + "/",

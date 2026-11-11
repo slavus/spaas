@@ -141,11 +141,29 @@ public final class NodeDrift {
      * @throws RuntimeException node se ne može pročitati (npr. host ključ ne odgovara): greška provjere, ne drift
      */
     public Optional<Drift> detect(ClusterState s, String node) {
+        return detect(s, node, null);
+    }
+
+    /**
+     * Kao {@link #detect(ClusterState, String)}; kad zadnja provjera profila nije uspjela (npr. node nakratko
+     * nedostupan), stavke profila se preuzimaju iz {@code previous} (dosadašnji red), da ne nestanu do sljedeće
+     * provjere (6 h).
+     */
+    public Optional<Drift> detect(ClusterState s, String node, Drift previous) {
         NodeConfig n = s.nodes().get(node);
         if (n == null) return Optional.empty();
         StringBuilder diff = new StringBuilder();
         List<String> files = new ArrayList<>();
         Map<String, String> blocked = new LinkedHashMap<>();
+        if (profileUnknown(n) && previous != null) {
+            for (String id : previous.files()) {
+                if (generated(id) || files.contains(id)) continue;
+                files.add(id);
+                String reason = previous.blocked().get(id);
+                if (reason != null) blocked.put(id, reason);
+                DriftDetector.section(diff, id, sectionBody(previous.diff(), id));
+            }
+        }
         for (ProfileDriftService.Item i : profileItems(n)) {
             String id = id(i);
             if (files.contains(id)) continue;
@@ -187,6 +205,27 @@ public final class NodeDrift {
     }
 
     /** Stavke profila koje odstupaju; provjera koja nije uspjela ne daje stavke (zastarjele su). */
+    /** Zadnja provjera profila nije uspjela (stavke iz nje su zastarjele). */
+    private boolean profileUnknown(NodeConfig n) {
+        if (profile == null) return false;
+        ProfileDriftService.Status st = profile.status(n.name());
+        return st.checkedAt() != null && ProfileDriftService.UNKNOWN.equals(st.state());
+    }
+
+    /** Tijelo odjeljka {@code === name ===} iz diffa (bez naslova). */
+    static String sectionBody(String diff, String name) {
+        StringBuilder out = new StringBuilder();
+        boolean in = false;
+        for (String line : diff.split("\n", -1)) {
+            if (line.startsWith("=== ") && line.endsWith(" ===")) {
+                in = line.equals("=== " + name + " ===");
+                continue;
+            }
+            if (in) out.append(line).append('\n');
+        }
+        return out.toString().replaceAll("\n+$", "\n");
+    }
+
     private List<ProfileDriftService.Item> profileItems(NodeConfig n) {
         if (profile == null) return List.of();
         ProfileDriftService.Status st = profile.status(n.name());

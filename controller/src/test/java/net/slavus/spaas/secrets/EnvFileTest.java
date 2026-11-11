@@ -246,4 +246,15 @@ class EnvFileTest {
         assertThrows(EnvFile.InvalidEntryException.class,
                 () -> EnvFile.parse("SECRET_B=\"it's\"\n".getBytes(StandardCharsets.UTF_8)));
     }
+
+    @Test
+    void lenientInlineCommentLikeCompose() {
+        String src = "A=foo #komentar\nB=foo#bez\nC=\"x #y\" # kom\nD='z' #k\nE=\"q #r\"\nF=v\t# tab\n";
+
+        EnvFile env = EnvFile.parseLenient(src.getBytes(StandardCharsets.UTF_8)).env();
+
+        Map<String, String> v = new java.util.LinkedHashMap<>();
+        env.entries().forEach(e -> v.put(e.key(), e.value()));
+        assertEquals(Map.of("A", "foo", "B", "foo#bez", "C", "x #y", "D", "z", "E", "q #r", "F", "v"), v);
+    }
 }

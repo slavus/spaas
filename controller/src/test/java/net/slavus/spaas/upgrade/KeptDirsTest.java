@@ -228,6 +228,41 @@ class KeptDirsTest {
         assertEquals(KeptDirs.IN_USE, kept.list("web").getFirst().problem());
     }
 
+    @Test
+    void keptDirAttentionClearsOnlyWhenDirIsGone() {
+        // prekinuta nova glavna verzija (ne briše se automatski), problem čišćenja i upis u tijeku
+        kept.keep("web", "edge", OLD, KeptDirs.INTERRUPTED, KeptDirs.NEVER);
+        kept.keep("web", "edge", LINK, "pg-major", EXPIRED);
+        kept.purge(); // LINK dobiva problem (simbolička veza)
+        kept.keep("web", "edge", FRESH, KeptDirs.RUNNING, KeptDirs.NEVER);
+        assertEquals(2, kept.issues("web").stream().filter(a -> KeptDirs.KEPT_DIR_KIND.equals(a.kind())).count());
+        java.util.Set<String> gone = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        node.when(c -> c.startsWith("test -e "), () -> new ExecResult(
+                gone.stream().anyMatch(p -> node.commands().getLast().contains(p)) ? 1 : 0, "", ""));
+
+        // još su na nodeu: ništa se ne briše
+        KeptDirs.Dismissed d = kept.dismissGone("web");
+        assertEquals(0, d.removed());
+        assertEquals(2, d.present().size(), d.toString());
+
+        // admin je ručno uklonio OLD: samo taj upis nestaje; RUNNING se nikad ne dira (ni ne provjerava)
+        gone.add(OLD);
+        gone.add(FRESH);
+        d = kept.dismissGone("web");
+        assertEquals(1, d.removed());
+        assertEquals(List.of(LINK), d.present());
+        assertTrue(kept.find("edge", OLD).isEmpty());
+        assertTrue(kept.find("edge", FRESH).isPresent());
+        assertTrue(node.commands().stream().noneMatch(c -> c.startsWith("test -e ") && c.contains(FRESH)));
+
+        // dnevno čišćenje čini isto za sve servise
+        gone.add(LINK);
+        kept.purgeExpired();
+        assertTrue(kept.find("edge", LINK).isEmpty());
+        assertEquals(List.of(), kept.issues("web").stream().filter(a -> KeptDirs.KEPT_DIR_KIND.equals(a.kind()))
+                .toList());
+    }
+
     private List<String> removals() {
         return node.commands().stream().filter(c -> c.contains("rm -rf")).toList();
     }

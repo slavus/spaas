@@ -451,7 +451,8 @@ class ProfileDriftServiceTest {
 
     @Test
     void securityStepsAndSystemSecurityItems() {
-        for (String step : List.of("sshd", "firewall", "fail2ban", "keys", "selinux", "spaas_dirs", "wireguard")) {
+        for (String step : List.of("sshd", "firewall", "fail2ban", "keys", "selinux", "spaas_dirs", "wireguard",
+                "repos", "bootstrap")) {
             assertTrue(ProfileDriftService.isSecurity(step, "x"), step);
         }
         assertTrue(ProfileDriftService.isSecurity("system", "/etc/apt/apt.conf.d/20auto-upgrades"));
@@ -498,6 +499,41 @@ class ProfileDriftServiceTest {
         assertEquals(ProfileDriftService.IN_SYNC, s.state());
         assertEquals(ProfileDriftService.IN_SYNC, svc.status("n1").state());
         assertEquals(commands, f.node("n1").commands().size());
+    }
+
+    @Test
+    void applyKeepsAcceptedItemsOnNode() {
+        f.commit(java.util.Map.of("nodes/n1.yml", N1_YML + "driftAccepted:\n"
+                + "  - {step: packages, item: htop, have: missing, acceptedBy: admin, at: x}\n"
+                + "  - {step: sshd, item: PasswordAuthentication, have: \"yes\", acceptedBy: admin, at: x}\n"));
+        f.commitScripts("n1");
+        RecordingExecutor n1 = f.node("n1");
+        n1.when("sshd -T", ok(HARDENED));
+        n1.when(CHECK, ok(""));
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        var w = n1.writes().stream().filter(e -> e.path().equals(ProfileDriftService.ACCEPTED_FILE)).toList();
+        assertEquals(1, w.size());
+        // sigurnosna stavka se nikad ne predaje skripti
+        assertEquals("packages\thtop\tmissing\n", new String(w.get(0).content(), StandardCharsets.UTF_8));
+        int write = n1.events().indexOf(w.get(0));
+        int full = n1.events().stream().map(RecordingExecutor.Event::command).toList()
+                .indexOf("bash /etc/spaas/bootstrap.sh");
+        assertTrue(write >= 0 && write < full, "datoteka prije cijele skripte");
+    }
+
+    @Test
+    void applyRefusesOldScriptThatWouldUndoAcceptedItems() {
+        acceptInYml("packages", "htop", "missing");
+        f.commit(java.util.Map.of("bootstrap/n1.sh", "#!/usr/bin/env bash\necho stara skripta\n"));
+
+        Job job = NodesFixture.await(f.jobs, svc.startApply("n1", "admin"));
+
+        assertEquals(Job.FAILED, job.status());
+        assertTrue(job.snapshot().steps().get(0).detail().contains("driftAccepted"), job.snapshot().toString());
+        assertTrue(f.node("n1").commands().stream().noneMatch(c -> c.startsWith("bash /etc/spaas/bootstrap.sh")));
     }
 
     @Test

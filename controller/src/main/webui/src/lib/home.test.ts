@@ -125,7 +125,8 @@ describe('Pregled klastera', () => {
 			'service:/services/w?tab=backup',
 			'service:/services/w?tab=nadogradnja',
 			'service:/services/w?tab=postavke',
-			'service:/services/w',
+			// stari direktorij se razrješava na kartici Nadogradnja (provjera na nodeu)
+			'service:/services/w?tab=nadogradnja',
 			'node:/nodes/n1'
 		]);
 	});

@@ -18,6 +18,7 @@
 	import {
 		defaultContainer,
 		fromTagOfJob,
+		keptDirAttention,
 		majorOf,
 		newestTag,
 		pgMajorAttention,
@@ -89,6 +90,27 @@
 	let releasing = $state(false);
 	let releaseError = $state<string | null>(null);
 	const pgAttention = $derived(pgMajorAttention(attention));
+	const keptAttention = $derived(keptDirAttention(attention));
+	let checkingKept = $state(false);
+	let keptResult = $state<string | null>(null);
+
+	/** stari direktoriji koje je admin ručno uklonio: kontroler provjerava na nodeu i briše njihovu pažnju */
+	async function checkKept() {
+		checkingKept = true;
+		keptResult = null;
+		try {
+			const r = await api.dismissKeptDirs(service);
+			keptResult =
+				r.present.length > 0
+					? t('nadogradnja.staroJosPostoji', { putanje: r.present.join(', ') })
+					: t('nadogradnja.staroUklonjeno', { n: r.removed });
+			await onchanged();
+		} catch (e) {
+			keptResult = describe(e);
+		} finally {
+			checkingKept = false;
+		}
+	}
 
 	const current = $derived(options?.containers.find((c) => c.container === container));
 	const upAttention = $derived(upgradeAttention(attention));
@@ -326,6 +348,17 @@
 			</div>
 		{/if}
 		{#if releaseError}<div role="alert">{releaseError}</div>{/if}
+	</div>
+{/if}
+
+{#if keptAttention.length > 0}
+	<div class="note attn" role="status">
+		<b>{t('nadogradnja.staroNaslov')}</b>
+		{#each keptAttention as a (a)}<div>{a}</div>{/each}
+		<div class="btns">
+			<Btn disabled={checkingKept} onclick={checkKept}>{t('nadogradnja.staroProvjeri')}</Btn>
+		</div>
+		{#if keptResult}<div role="status">{keptResult}</div>{/if}
 	</div>
 {/if}
 

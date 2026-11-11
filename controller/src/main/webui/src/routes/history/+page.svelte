@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
+	import { api, ValidationError, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import RestoreDialog from '#lib/backup/RestoreDialog.svelte';
 	import {
@@ -81,13 +81,56 @@
 		}
 	}
 
-	async function act(d: Drift, action: 'accept' | 'overwrite') {
+	/** Prihvaćanje koje kontroler odbija bez izričite potvrde (kao u bannerima): ponavlja se s potvrđenom opcijom. */
+	let confirmAccept = $state<{
+		drift: Drift;
+		message: string;
+		label: string;
+		opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean };
+	} | null>(null);
+
+	/** 422 koji traži potvrdu: noviji Caddy još nije primijenjen ili .env na nodeu nedostaje */
+	function needsConfirm(d: Drift, e: unknown, opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean }) {
+		if (!(e instanceof ValidationError)) return false;
+		const codes = e.violations.map((v) => v.code);
+		if (codes.includes('CADDY_NOT_APPLIED') && !opts.revertUnapplied) {
+			confirmAccept = {
+				drift: d,
+				message: t('driftBanner.caddyPonisti', { edge: d.subject }),
+				label: t('driftBanner.caddyPonistiDa'),
+				opts: { ...opts, revertUnapplied: true }
+			};
+			return true;
+		}
+		if (codes.includes('ENV_MISSING_ON_NODE') && !opts.acceptMissingEnv) {
+			confirmAccept = {
+				drift: d,
+				message: t('driftBanner.envNedostaje', { ime: d.subject }),
+				label: t('driftBanner.envNedostajeDa'),
+				opts: { ...opts, acceptMissingEnv: true }
+			};
+			return true;
+		}
+		return false;
+	}
+
+	async function act(
+		d: Drift,
+		action: 'accept' | 'overwrite',
+		opts: { revertUnapplied?: boolean; acceptMissingEnv?: boolean } = {}
+	) {
 		busy = true;
 		error = null;
 		info = null;
 		try {
 			if (action === 'accept') {
-				const r = await api.acceptDrift(d.kind, d.subject);
+				let r;
+				try {
+					r = await api.acceptDrift(d.kind, d.subject, opts);
+				} catch (e) {
+					if (needsConfirm(d, e, opts)) return;
+					throw e;
+				}
 				info = acceptedInfo(r);
 				await reload(r.commit, null);
 			} else if (d.kind === 'node') {
@@ -120,8 +163,10 @@
 
 	/** Naslov koda drifta: direktorij servisa, Caddyfile ili datoteka noda. */
 	function driftPath(d: Drift): string {
-		if (d.kind === 'caddy') return 'Caddyfile';
-		if (d.kind === 'node') return `nodes/${d.subject}.yml`;
+		if (d.kind === 'caddy') {
+			return d.files.some((f) => f.startsWith('conf/')) ? 'Caddyfile, caddy/conf/' : 'Caddyfile';
+		}
+		if (d.kind === 'node') return t('driftNoda.razlika');
 		return `services/${d.subject}/`;
 	}
 </script>
@@ -238,6 +283,18 @@
 		if (d) act(d, 'overwrite');
 	}}
 	oncancel={() => (confirmOverwrite = null)}
+/>
+
+<Confirm
+	open={confirmAccept !== null}
+	message={confirmAccept?.message ?? ''}
+	confirmLabel={confirmAccept?.label ?? ''}
+	onconfirm={() => {
+		const c = confirmAccept;
+		confirmAccept = null;
+		if (c) act(c.drift, 'accept', c.opts);
+	}}
+	oncancel={() => (confirmAccept = null)}
 />
 
 <style>

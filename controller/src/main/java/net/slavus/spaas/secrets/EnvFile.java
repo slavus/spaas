@@ -143,6 +143,26 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
         return new EnvFile(flagged, joined(pending));
     }
 
+    /**
+     * Kao Docker Compose: komentar u retku počinje s {@code #} ispred kojeg je razmak ili tabulator. Za vrijednost bez
+     * navodnika sve od tog mjesta (i razmaci prije) nije dio vrijednosti; za vrijednost u navodnicima samo ono iza
+     * zatvarajućeg navodnika. {@code #} bez razmaka ispred ({@code A=x#y}) ili unutar navodnika ostaje u vrijednosti.
+     */
+    static String withoutInlineComment(String value) {
+        if (value.startsWith("'") || value.startsWith("\"")) {
+            int close = value.indexOf(value.charAt(0), 1);
+            if (close > 0 && close < value.length() - 1
+                    && value.substring(close + 1).matches("[ \\t]+#.*")) {
+                return value.substring(0, close + 1);
+            }
+            return value;
+        }
+        java.util.regex.Matcher m = INLINE_COMMENT.matcher(value);
+        return m.find() ? value.substring(0, m.start()) : value;
+    }
+
+    private static final Pattern INLINE_COMMENT = Pattern.compile("[ \\t]+#");
+
     private static String joined(List<String> lines) {
         return lines.isEmpty() ? null : String.join("\n", lines);
     }
@@ -239,7 +259,7 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
                 skipped.add("Red " + lineNo + " preskočen: nije oblika KLJUČ=vrijednost");
                 continue;
             }
-            String value = t.substring(eq + 1);
+            String value = withoutInlineComment(t.substring(eq + 1));
             String q = RAW_QUOTING;
             if (value.length() >= 2 && value.startsWith("'") && value.endsWith("'")) {
                 value = value.substring(1, value.length() - 1);

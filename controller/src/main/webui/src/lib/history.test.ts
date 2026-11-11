@@ -154,6 +154,11 @@ describe('povijest', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
 		expect(await screen.findByText(reply.note)).toBeTruthy();
 		expect(nodeOverwriteInfo({ jobId: 'x' })).toBe(t('povijest.pregazenoNodePosao'));
+		// nodeOverwriteQuestionLikeProfileCard
+		expect(overwriteQuestion({ ...nodeDrift, files: ['/etc/spaas/backup/a.sh'] })).toBe(
+			t('driftNoda.pregaziPotvrdaGenerirane', { node: 'hel10' })
+		);
+		expect(overwriteQuestion(nodeDrift)).toContain(t('driftNoda.pregaziPotvrda', { node: 'hel10' }));
 		expect(nodeOverwriteInfo({ note: 'n' })).toBe('n');
 	});
 

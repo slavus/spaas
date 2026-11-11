@@ -423,6 +423,54 @@ class BootstrapScriptRunTest {
     }
 
     /**
+     * Odstupanje prihvaćeno u git (driftAccepted, datoteka od kontrolera) primjena ne vraća; provjera ga i dalje
+     * ispisuje (kontroler ga označava). Sigurnosni korak se ne prihvaća ni kad ga datoteka navodi.
+     */
+    @Test
+    void acceptedItemNotRevertedByApply() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        assertEquals(0, run(script), output());
+        String sysctl = "etc/sysctl.d/90-spaas.conf";
+        String fail2ban = "etc/fail2ban/jail.d/spaas.local";
+        String original = read(sysctl);
+        String originalF2b = read(fail2ban);
+        Files.writeString(root.resolve(sysctl), "vm.swappiness = 60\n");
+        Files.writeString(root.resolve(fail2ban), "[sshd]\nenabled = false\n");
+        String tsv = "system\t/" + sysctl + "\t" + sig(sysctl) + "\nfail2ban\t/" + fail2ban + "\t" + sig(fail2ban)
+                + "\n";
+        write("etc/spaas/drift-accepted.tsv", tsv);
+
+        assertEquals(0, run(script), output());
+
+        assertEquals("vm.swappiness = 60\n", read(sysctl), "prihvaćeno ostaje");
+        assertEquals(originalF2b, read(fail2ban), "sigurnosni korak se uvijek vraća");
+        assertTrue(output().contains("prihvaćeno odstupanje"), output());
+        // provjera ga i dalje ispisuje (kontroler ga označava kao prihvaćenog)
+        assertEquals(3, run(script, "--check"), output());
+        assertTrue(jsonLines().stream().anyMatch(d -> d.get("item").asText().equals("/" + sysctl)));
+
+        // bez datoteke prihvaćenih: vraća se iz profila
+        Files.delete(root.resolve("etc/spaas/drift-accepted.tsv"));
+        assertEquals(0, run(script), output());
+        assertEquals(original, read(sysctl));
+    }
+
+    /** {@code file_sig} skripte: sha256 (16 znakova) i mode. */
+    private String sig(String rel) throws Exception {
+        Path p = root.resolve(rel);
+        String hex = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)));
+        int mode = 0;
+        for (var perm : Files.getPosixFilePermissions(p)) {
+            mode |= switch (perm) {
+                case OWNER_READ -> 0400; case OWNER_WRITE -> 0200; case OWNER_EXECUTE -> 0100;
+                case GROUP_READ -> 040; case GROUP_WRITE -> 020; case GROUP_EXECUTE -> 010;
+                case OTHERS_READ -> 04; case OTHERS_WRITE -> 02; case OTHERS_EXECUTE -> 01;
+            };
+        }
+        return "sha256:" + hex.substring(0, 16) + " mode:" + Integer.toOctalString(mode);
+    }
+
+    /**
      * Svjež cloud server: cloud-init u prvim minutama sam pokreće apt/dnf i drži bravu paketa. Skripta prije prvog
      * poziva upravitelja paketa jednom čeka {@code cloud-init status --wait} (ne u --check), a apt-get uz to čeka
      * bravu dpkg-a do 10 min.

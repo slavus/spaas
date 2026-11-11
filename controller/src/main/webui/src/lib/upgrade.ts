@@ -69,12 +69,23 @@ export const upgradeAttention = (attention: Issue[] | undefined): string[] =>
 export const pgMajorAttention = (attention: Issue[] | undefined): string[] =>
 	(attention ?? []).filter((a) => a.kind === PG_MAJOR_ATTENTION_KIND).map((a) => a.message);
 
+/** Stari direktorij koji se ne briše automatski ili nije obrisan (KeptDirs.KEPT_DIR_KIND). */
+export const KEPT_DIR_ATTENTION_KIND = 'kept-dir';
+
+/**
+ * Pažnja starih direktorija: nestaje kad ih admin ručno ukloni s noda i to potvrdi (kontroler provjerava da ih nema,
+ * `DELETE …/upgrade/kept-dirs`).
+ */
+export const keptDirAttention = (attention: Issue[] | undefined): string[] =>
+	(attention ?? []).filter((a) => a.kind === KEPT_DIR_ATTENTION_KIND).map((a) => a.message);
+
 /**
  * Kartica detalja servisa na kojoj se pažnja vrste `kind` rješava: nadogradnja i Postgres na kartici Nadogradnja,
  * premještanje u Postavkama, backup na kartici Backup; null kad za nju nema posebne kartice.
  */
 export function attentionTab(kind: string): string | null {
-	if (UPGRADE_ATTENTION_KINDS.includes(kind) || kind === PG_MAJOR_ATTENTION_KIND) return 'nadogradnja';
+	if (UPGRADE_ATTENTION_KINDS.includes(kind) || kind === PG_MAJOR_ATTENTION_KIND || kind === KEPT_DIR_ATTENTION_KIND)
+		return 'nadogradnja';
 	if (MOVE_ATTENTION_KINDS.includes(kind) || kind === MOVE_UNKNOWN_KIND || kind.startsWith('move-')) return 'postavke';
 	if (/^(backup|verify|maintenance|install)-/.test(kind)) return 'backup';
 	return null;

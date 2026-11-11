@@ -372,6 +372,32 @@ describe('Postavke → Caddy', () => {
 		);
 	});
 
+	it('caddySecretFileCannotBeSelected', async () => {
+		let accepted = false;
+		const withKey = {
+			...CADDY_DRIFT,
+			files: ['Caddyfile', 'conf/sites/extra.caddy', 'conf/tls/site.key'],
+			blocked: { 'conf/tls/site.key': 'sadrži privatni ključ (PEM); ne ide u git' }
+		};
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/accept') {
+				accepted = true;
+				return json({ commit: 'c'.repeat(40) });
+			}
+			return withDrift(withKey, () => accepted)(m, u);
+		});
+		render(Page);
+		const key = (await screen.findByRole('checkbox', { name: /conf\/tls\/site\.key/ })) as HTMLInputElement;
+		expect(key.disabled && !key.checked).toBe(true);
+		expect(screen.getByText('(sadrži privatni ključ (PEM); ne ide u git)')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.caddyPrihvati') }));
+		await waitFor(() => expect(accepted).toBe(true));
+		expect(calls.find((c) => c.url === '/api/drift/caddy/edge/accept')?.body).toEqual({
+			files: ['Caddyfile', 'conf/sites/extra.caddy'],
+			revertUnapplied: false
+		});
+	});
+
 	it('caddyDriftInGeneratedPartOnlyOverwrites', async () => {
 		let overwritten = false;
 		const blocked = { ...CADDY_DRIFT, files: ['Caddyfile'], acceptBlocked: 'generirani dio se iscrtava iz app.yml' };

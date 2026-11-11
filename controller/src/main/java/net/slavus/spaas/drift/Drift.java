@@ -79,8 +79,8 @@ public record Drift(String kind, String subject, String node, Instant detectedAt
     }
 
     /** {@code acceptBlocked} kad se nijedan preostali odjeljak ne može prihvatiti ({@link #blocked}). */
-    public static final String ALL_ITEMS_BLOCKED = "nijedna stavka se ne može prihvatiti (sigurnosne postavke i"
-            + " generirane datoteke); samo pregazi";
+    public static final String ALL_ITEMS_BLOCKED = "nijedna stavka se ne može prihvatiti u git (razlog je uz svaku);"
+            + " samo pregazi";
 
     /** Imena odjeljaka {@code === ime ===} redom kojim su u diffu. */
     static List<String> sections(String diff) {

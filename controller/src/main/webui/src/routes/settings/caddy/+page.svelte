@@ -234,6 +234,7 @@
 				diff={drift.diff}
 				files={drift.files}
 				acceptBlocked={drift.acceptBlocked}
+				blocked={drift.blocked ?? {}}
 				onresolved={driftResolved}
 			/>
 		{/key}

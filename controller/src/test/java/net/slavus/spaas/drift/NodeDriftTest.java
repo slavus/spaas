@@ -533,6 +533,66 @@ class NodeDriftTest {
         assertTrue(row("n1").isEmpty(), "nakon uklanjanja nema drifta: " + row("n1"));
     }
 
+    @Test
+    void failedProfileCheckKeepsPreviousProfileItems() throws Exception {
+        installer.installNode("n1");
+        profileStatus("n1", SSHD, HTOP);
+        svc.check();
+        Drift before = row("n1").orElseThrow();
+        // provjera profila nije uspjela (node nakratko nedostupan): stavke ostaju do sljedeće uspjele provjere
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("UPDATE node_profile_drift"
+                + " SET state = 'unknown', error = 'nedostupan' WHERE node = 'n1'")) {
+            ps.executeUpdate();
+        }
+        svc.check();
+        Drift after = row("n1").orElseThrow();
+        assertEquals(before.files(), after.files());
+        assertEquals(before.blocked(), after.blocked());
+        assertTrue(after.diff().contains("=== packages/htop ===\n- installed\n+ missing\n"), after.diff());
+    }
+
+    @Test
+    void unreachableNodeConnectedOncePerCheck() throws Exception {
+        remoteCommit(Map.of("services/gama/compose.yml", utf8(compose("gama")), "services/gama/app.yml",
+                RepoYaml.write(new ServiceSpec("gama", "n1", null, null, null, null, null, null))));
+        store.fetchAndFastForward();
+        java.util.concurrent.atomic.AtomicInteger opens = new java.util.concurrent.atomic.AtomicInteger();
+        NodeExecutors counting = n -> {
+            if (n.equals("n1")) {
+                opens.incrementAndGet();
+                throw new IllegalStateException("Povezivanje na n1 nije uspjelo");
+            }
+            return executor(n);
+        };
+
+        DriftDetector.Result r = DriftDetector.checkAll(RepoLock.run(() -> ClusterState.load(store)), counting, crypto,
+                age.identity());
+
+        assertEquals(1, opens.get(), "drugi servis nedostupnog noda se ne pokušava");
+        assertTrue(r.errors().get("alfa").contains("nije uspjela"), r.errors().toString());
+        assertTrue(r.errors().get("gama").contains("preskočena"), r.errors().toString());
+    }
+
+    @Test
+    void nodeRowsStoredWhenHeadMovesOnlyInCaddy() throws Exception {
+        installer.installNode("n1");
+        profileStatus("n1", HTOP);
+        int[] n = {0};
+        // svaki prolaz provjere: commit samo u caddy/ dok se čita node (HEAD se pomakne dvaput)
+        nodes.get("n1").when(c -> c.startsWith("ls -1A -- "), () -> {
+            RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(store, store.head(),
+                    Map.of("caddy/conf/x" + (++n[0]) + ".caddy", utf8("# x\n")), Set.of(), "caddy", "t"));
+            return new ExecResult(0, "alfa.sh\n", "");
+        });
+
+        svc.check();
+
+        assertEquals(DriftService.HEAD_MOVED, svc.lastError());
+        assertEquals(List.of("packages/htop"), row("n1").orElseThrow().files(), "drift noda je upisan");
+        assertTrue(DriftService.affectsNodes("services/alfa/app.yml") && !DriftService.affectsNodes("caddy/Caddyfile"));
+        assertTrue(DriftService.affectsCaddy("services/alfa/app.yml") && !DriftService.affectsCaddy("profiles/x.yml"));
+    }
+
     // ---------------------------------------------------------------- pomoćno
 
     static byte[] utf8(String s) {

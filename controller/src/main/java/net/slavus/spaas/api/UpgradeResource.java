@@ -117,6 +117,17 @@ public class UpgradeResource {
         return Response.noContent().build();
     }
 
+    /**
+     * Pažnja starih direktorija servisa (vrsta {@code kept-dir}) nestaje za direktorije kojih na nodeu više nema
+     * (admin ih je uklonio ručno); {@code present} su putanje koje još postoje (pažnja za njih ostaje).
+     */
+    @DELETE
+    @Path("/services/{name}/upgrade/kept-dirs")
+    public net.slavus.spaas.upgrade.KeptDirs.Dismissed dismissKeptDirs(@PathParam("name") String name) {
+        net.slavus.spaas.repo.ServiceName.validate(name);
+        return keptDirs.dismissGone(name);
+    }
+
     @GET
     @Path("/registries")
     public List<RegistryCredentials.RegistryView> list() {

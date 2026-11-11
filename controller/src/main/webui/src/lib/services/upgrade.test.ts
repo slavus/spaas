@@ -412,7 +412,28 @@ describe('kartica Nadogradnja', () => {
 		expect(attentionTab('move-commit-unknown')).toBe('postavke');
 		expect(attentionTab('pg-major-unresolved')).toBe('nadogradnja');
 		expect(attentionTab('verify-failed')).toBe('backup');
-		expect(attentionTab('kept-dir')).toBeNull();
+		expect(attentionTab('kept-dir')).toBe('nadogradnja');
+	});
+
+	it('keptDirAttentionClearedAfterNodeCheck', async () => {
+		let present = ['/services/demo/_old/pg.15-20261101-000000'];
+		const calls = stub((method, url) =>
+			method === 'DELETE' && url === '/api/services/demo/upgrade/kept-dirs'
+				? json({ removed: present.length ? 0 : 1, present })
+				: undefined
+		);
+		const msg = 'Stari direktorij /services/demo/_old/pg.15-20261101-000000 na nodeu edge ostaje';
+		const onchanged = renderTab({ attention: [{ kind: 'kept-dir', severity: 'warn', message: msg }] });
+		expect(await screen.findByText(msg)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('nadogradnja.staroProvjeri') }));
+		expect(
+			await screen.findByText(t('nadogradnja.staroJosPostoji', { putanje: present.join(', ') }))
+		).toBeInTheDocument();
+		present = [];
+		await fireEvent.click(screen.getByRole('button', { name: t('nadogradnja.staroProvjeri') }));
+		expect(await screen.findByText(t('nadogradnja.staroUklonjeno', { n: 1 }))).toBeInTheDocument();
+		expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
+		expect(onchanged).toHaveBeenCalled();
 	});
 
 	it('pgMajorReleaseNeedsSeparateConfirm', async () => {

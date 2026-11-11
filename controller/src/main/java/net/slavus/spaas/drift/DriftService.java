@@ -220,6 +220,16 @@ public class DriftService {
         NodeCheck nc = checkNodes(nd, state);
         return RepoLock.run(() -> {
             if (!Objects.equals(start.head(), git.head())) {
+                // odbacuju se rezultati servisa; Caddy i nodeovi se upisuju kad novi commitovi ne diraju ono s čim su
+                // uspoređeni (npr. commit profila ne poništava provjeru Caddyja)
+                Set<String> changed = changedSince(start.head());
+                if (changed != null) {
+                    List<Drift> previous = list();
+                    if (changed.stream().noneMatch(DriftService::affectsCaddy)) storeCaddy(state, start, cc, previous);
+                    if (changed.stream().noneMatch(DriftService::affectsNodes)) {
+                        storeNodes(nd, state, start, nc, previous);
+                    }
+                }
                 return Optional.<List<Drift>>empty();
             }
             List<Drift> previous = list();
@@ -265,6 +275,30 @@ public class DriftService {
     private record Start(ClusterState state, String head, long version, long busyGeneration,
             long nodeGeneration, byte[] caddyfile, long caddyGeneration, long installGeneration) {}
 
+    /** Putanje promijenjene od {@code oldHead} do HEAD-a (zovi pod RepoLockom); null kad se ne mogu odrediti. */
+    private Set<String> changedSince(String oldHead) {
+        try {
+            Set<String> out = new HashSet<>();
+            for (var c : git.log(200, null)) {
+                if (c.id().equals(oldHead)) return out;
+                if (c.paths() != null) out.addAll(c.paths());
+            }
+        } catch (RuntimeException e) {
+            LOG.debugf("Promjene od %s nisu pročitane: %s", oldHead, e.getMessage());
+        }
+        return null;
+    }
+
+    /** Ulazi iscrtavanja Caddyfilea: sve osim skripti, profila i tajni backupa. */
+    static boolean affectsCaddy(String path) {
+        return !(path.startsWith("bootstrap/") || path.startsWith("profiles/") || path.startsWith("secrets/"));
+    }
+
+    /** Ulazi drifta noda (profil iz baze, skripte backupa iz servisa, noda i klastera): sve osim Caddyja. */
+    static boolean affectsNodes(String path) {
+        return !path.startsWith("caddy/");
+    }
+
     /** Ishod čitanja nodeova (drift noda): drift ili ništa po nodeu, preskočeni nodeovi i greške čitanja. */
     private record NodeCheck(Map<String, Optional<Drift>> results, Set<String> skipped, Map<String, String> errors) {}
 
@@ -284,7 +318,7 @@ public class DriftService {
                 continue;
             }
             try {
-                results.put(node, nd.detect(state, node));
+                results.put(node, nd.detect(state, node, find(Drift.NODE, node).orElse(null)));
             } catch (RuntimeException e) {
                 errors.put(node, "Provjera noda " + node + " nije uspjela: " + e.getMessage());
             }
@@ -334,7 +368,7 @@ public class DriftService {
         if (nd == null) return;
         try {
             ClusterState state = RepoLock.run(() -> ClusterState.load(git));
-            Optional<Drift> d = nd.detect(state, node);
+            Optional<Drift> d = nd.detect(state, node, find(Drift.NODE, node).orElse(null));
             RepoLock.run(() -> {
                 Optional<Drift> before = find(Drift.NODE, node);
                 if (d.isPresent()) {

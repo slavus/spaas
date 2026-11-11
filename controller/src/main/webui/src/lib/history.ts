@@ -49,8 +49,15 @@ export function parseDriftKey(value: string): string {
 }
 
 /** Potvrda pregazivanja: za servis kao dosad, za Caddy po edgeu, za node s naslovom drifta. */
-export function overwriteQuestion(d: Pick<Drift, 'kind' | 'subject' | 'node'>): string {
+export function overwriteQuestion(d: Pick<Drift, 'kind' | 'subject' | 'node'> & { files?: string[] }): string {
 	if (d.kind === 'caddy') return t('povijest.pregaziPotvrdaCaddy', { node: d.node || d.subject });
+	if (d.kind === 'node') {
+		// isti tekst kao na kartici Profil: samo generirane datoteke, ili profil (preuzeti server: samo backup)
+		const files = d.files ?? [];
+		return files.length > 0 && files.every((f) => f.startsWith('/'))
+			? t('driftNoda.pregaziPotvrdaGenerirane', { node: d.subject })
+			: `${t('driftNoda.pregaziPotvrda', { node: d.subject })} ${t('driftNoda.preuzetiNapomena')}`;
+	}
 	return d.kind === 'service'
 		? t('povijest.pregaziPotvrda', { servis: d.subject, node: d.node })
 		: t('povijest.pregaziPotvrdaOpce', { naslov: driftTitle(d) });

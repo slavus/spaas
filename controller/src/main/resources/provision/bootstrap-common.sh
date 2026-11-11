@@ -35,6 +35,9 @@ NFT_FILE=/etc/nftables.d/spaas.nft
 NFT_STATE=/etc/spaas/firewall.sha256
 UPGRADE_DONE=/etc/spaas/first-upgrade.done
 SHA_FILE=/etc/spaas/bootstrap.sha256
+# Odstupanja prihvaćena u git (driftAccepted u nodes/<n>.yml): korak, stavka i vrijednost na nodeu odvojeni
+# tabulatorom, redak po stavci. Zapisuje ih kontroler prije ponovne primjene; primjena ih ne vraća.
+ACCEPTED_FILE=/etc/spaas/drift-accepted.tsv
 DOCKER_PACKAGES=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
 
 # --- ispis ------------------------------------------------------------------------------------------------------
@@ -84,6 +87,10 @@ json_str() {
 # kao JSON liniju i vraća 1, pa pozivatelj nikad ne mijenja stanje.
 need() {
   [ "$3" = "$4" ] && return 1
+  if [ "$CHECK" != 1 ] && accepted "$1" "$2" "$4"; then
+    log "$1: $2: $4 ostaje (prihvaćeno odstupanje u gitu)"
+    return 1
+  fi
   if [ "$CHECK" = 1 ]; then
     DIFF=1
     printf '{"step":%s,"item":%s,"want":%s,"have":%s}\n' "$(json_str "$1")" "$(json_str "$2")" \
@@ -92,6 +99,16 @@ need() {
   fi
   log "$1: $2: $4 -> $3"
   return 0
+}
+
+# accepted <korak> <stavka> <ima>: je li ova vrijednost stavke prihvaćena u git ($ACCEPTED_FILE). Sigurnosni koraci
+# se nikad ne prihvaćaju (i kad bi ih datoteka navodila); provjera (--check) ih uvijek ispisuje, a kontroler ih označava.
+accepted() {
+  case "$1" in
+    sshd|firewall|fail2ban|keys|selinux|spaas_dirs|wireguard|repos|bootstrap) return 1 ;;
+  esac
+  [ -f "$R$ACCEPTED_FILE" ] || return 1
+  grep -qxF -- "$1"$'\t'"$2"$'\t'"$3" "$R$ACCEPTED_FILE"
 }
 
 # skipped <korak> <stavka> <želi>: stavka koja se u kontejneru (SPAAS_IN_CONTAINER=1) ne može primijeniti.

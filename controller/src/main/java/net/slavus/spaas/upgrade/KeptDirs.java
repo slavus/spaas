@@ -443,6 +443,50 @@ public class KeptDirs {
         update("DELETE FROM kept_dir WHERE node = ? AND path = ?", node, path);
     }
 
+    /** Ishod {@link #dismissGone}: uklonjeni upisi i putanje koje na nodeu još postoje (ili se nisu mogle provjeriti). */
+    public record Dismissed(int removed, List<String> present) {}
+
+    /**
+     * Pažnja starog direktorija ({@link #KEPT_DIR_KIND}: prekinuta nova glavna verzija koja se ne briše automatski, ili
+     * upis koji čišćenje nije smjelo obrisati) nestaje kad direktorija na nodeu više nema: kontroler to provjerava
+     * ({@code test -e}/{@code -L}) i briše samo takve upise. Upisi u tijeku ({@link #RUNNING}) se ne diraju (za njih je
+     * {@link #releasePgMajor}). {@code svc} null: svi servisi (čišćenje).
+     */
+    public Dismissed dismissGone(String svc) {
+        List<Entry> entries = svc == null
+                ? query("SELECT " + COLUMNS + " FROM kept_dir WHERE reason != ? AND (reason = ? OR problem IS NOT NULL)"
+                        + " ORDER BY id", RUNNING, INTERRUPTED)
+                : query("SELECT " + COLUMNS + " FROM kept_dir WHERE service = ? AND reason != ? AND (reason = ? OR"
+                        + " problem IS NOT NULL) ORDER BY id", svc, RUNNING, INTERRUPTED);
+        if (entries.isEmpty()) return new Dismissed(0, List.of());
+        ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+        int removed = 0;
+        List<String> present = new ArrayList<>();
+        Map<String, List<Entry>> byNode = new LinkedHashMap<>();
+        for (Entry e : entries) byNode.computeIfAbsent(e.node(), n -> new ArrayList<>()).add(e);
+        for (var n : byNode.entrySet()) {
+            if (state.nodes().get(n.getKey()) == null) {
+                n.getValue().forEach(e -> present.add(e.path() + " (node " + e.node() + " nije u repou)"));
+                continue;
+            }
+            try (NodeExecutor ex = executors.forNode(n.getKey())) {
+                for (Entry e : n.getValue()) {
+                    ExecResult r = ex.exec("test -e " + quote(e.path()) + " || test -L " + quote(e.path()),
+                            Duration.ofSeconds(30));
+                    if (r.exitCode() == 1) {
+                        update("DELETE FROM kept_dir WHERE id = ?", Long.toString(e.id()));
+                        removed++;
+                    } else {
+                        present.add(e.path() + (r.ok() ? "" : " (provjera nije uspjela)"));
+                    }
+                }
+            } catch (RuntimeException ex) {
+                n.getValue().forEach(e -> present.add(e.path() + " (node " + e.node() + " nedostupan)"));
+            }
+        }
+        return new Dismissed(removed, present);
+    }
+
     /** Svi nedovršeni upisi ({@link #RUNNING}), najstariji prvi. */
     public List<Entry> running() {
         return query("SELECT " + COLUMNS + " FROM kept_dir WHERE reason = ? ORDER BY id", RUNNING);
@@ -546,6 +590,12 @@ public class KeptDirs {
             purge();
         } catch (RuntimeException e) {
             LOG.warn("Čišćenje starih direktorija nije uspjelo", e);
+        }
+        try {
+            // pažnja za direktorije koje je admin u međuvremenu ručno uklonio
+            dismissGone(null);
+        } catch (RuntimeException e) {
+            LOG.warn("Provjera ručno uklonjenih starih direktorija nije uspjela", e);
         }
     }
 

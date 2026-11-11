@@ -20,6 +20,7 @@ import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileBlocks;
+import net.slavus.spaas.caddy.ConfSecrets;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeCaddyChange;
 import net.slavus.spaas.caddy.EdgeCaddyState;
@@ -201,14 +202,35 @@ public final class CaddyDrift {
         }
     }
 
+    /**
+     * Razlog zašto conf datoteka s edgea ne ide u git ni u prikaz (privatni ključ, ili nova datoteka koja nije Caddy
+     * konfiguracija), ili null.
+     */
+    static String secretReason(String name, byte[] actual, boolean inGit) {
+        if (name.equals(CaddyApplier.CADDYFILE) || actual == null) return null;
+        if (ConfSecrets.hasPrivateKey(actual)) return SECRET_KEY;
+        if (!inGit && !ConfSecrets.caddyLike(rel(name))) return NOT_CONFIG;
+        return null;
+    }
+
+    static final String SECRET_KEY = "sadrži privatni ključ (PEM); ne ide u git";
+    static final String NOT_CONFIG = "nije Caddy konfiguracija (.caddy, .conf, Caddyfile*); ne ide u git";
+
     private static Drift toDrift(Read r) {
         StringBuilder out = new StringBuilder();
         if (!r.baselineKnown()) out.append(UNKNOWN_BASELINE).append('\n');
+        Map<String, String> blocked = new LinkedHashMap<>();
         r.drifting().forEach((name, actual) -> {
             byte[] expected = r.expected().get(name);
+            String secret = secretReason(name, actual, expected != null);
             String body;
             if (actual == null) {
                 body = MISSING + "\n";
+            } else if (secret != null) {
+                // sadržaj se ne sprema u bazu ni ne prikazuje: samo sažetak i veličina
+                blocked.put(name, secret);
+                body = (expected == null ? EXTRA + "\n" : "") + "sadržaj se ne prikazuje (" + secret + "): sha256 "
+                        + DriftDetector.sha256(actual) + ", " + actual.length + " B\n";
             } else {
                 body = DriftDetector.unified(name, expected, actual);
                 if (name.equals(CaddyApplier.CADDYFILE)) {
@@ -221,8 +243,11 @@ public final class CaddyDrift {
             }
             DriftDetector.section(out, name, body);
         });
+        String rowBlocked = !r.manualOnly() ? GENERATED
+                : !blocked.isEmpty() && blocked.keySet().containsAll(r.drifting().keySet()) ? Drift.ALL_ITEMS_BLOCKED
+                : null;
         return new Drift(Drift.CADDY, r.edge(), r.edge(), Instant.now(), out.toString(),
-                List.copyOf(r.drifting().keySet()), r.manualOnly() ? null : GENERATED);
+                List.copyOf(r.drifting().keySet()), rowBlocked, blocked);
     }
 
     /**
@@ -286,7 +311,21 @@ public final class CaddyDrift {
             throw new ValidationException(List.of(new Violation(GENERATED_CODE, null,
                     "Caddyfile na edgeu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
         }
-        Set<String> selected = files == null || files.isEmpty() ? r.drifting().keySet() : files;
+        Set<String> selected = files;
+        if (files == null || files.isEmpty()) {
+            // sve što odstupa, osim datoteka koje ne idu u git (ključ, nije konfiguracija)
+            selected = new LinkedHashSet<>();
+            for (var e : r.drifting().entrySet()) {
+                if (secretReason(e.getKey(), e.getValue(), r.expected().containsKey(e.getKey())) == null) {
+                    selected.add(e.getKey());
+                }
+            }
+            if (selected.isEmpty()) {
+                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, "Na edgeu " + edgeName
+                        + " odstupaju samo datoteke koje ne idu u git (privatni ključ ili nije Caddy konfiguracija);"
+                        + " samo pregazi")));
+            }
+        }
         for (String f : selected) {
             if (!r.drifting().containsKey(f)) {
                 throw new ValidationException(List.of(new Violation("DRIFT_FILE_UNKNOWN", null, "Datoteka " + f
@@ -300,6 +339,11 @@ public final class CaddyDrift {
             if (f.equals(CaddyApplier.CADDYFILE)) {
                 manualPart = text(f, CaddyfileBlocks.manualPart(actual), actual);
                 continue;
+            }
+            String secret = secretReason(f, actual, r.expected().containsKey(f));
+            if (secret != null) {
+                throw new ValidationException(List.of(new Violation(ConfSecrets.CODE, null, f + " na edgeu " + secret
+                        + ". Odznači je ili pregazi.")));
             }
             if (actual == null) {
                 throw new ValidationException(List.of(new Violation("CADDY_CONF_MISSING_ON_EDGE", null, f
