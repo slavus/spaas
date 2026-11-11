@@ -16,6 +16,8 @@ import jakarta.ws.rs.core.Response;
 import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.upgrade.RegistryCredentials;
 import net.slavus.spaas.upgrade.UpgradeCheckService;
 import net.slavus.spaas.upgrade.UpgradePlan;
@@ -55,6 +57,7 @@ public class UpgradeResource {
         }
     }
 
+    @Requires(value = Perm.SVC_VIEW, scope = Requires.Target.SERVICE)
     @GET
     @Path("/services/{name}/upgrades")
     public UpgradeCheckService.Options options(@PathParam("name") String name) {
@@ -62,6 +65,7 @@ public class UpgradeResource {
     }
 
     /** Pokreće dohvat tagova u pozadini: 202; prečesto 429 {@code REFRESH_TOO_SOON}. */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @POST
     @Path("/services/{name}/upgrades/refresh")
     public Response refresh(@PathParam("name") String name) {
@@ -70,6 +74,7 @@ public class UpgradeResource {
     }
 
     /** Pregled nadogradnje kontejnera bez promjene; 422 za nedopušten zahtjev. */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @POST
     @Path("/services/{name}/upgrade/plan")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -82,6 +87,7 @@ public class UpgradeResource {
      * Pokreće posao nadogradnje: {@code {jobId}}. 422 (SERVICE_UNMANAGED, CONTAINER_UNKNOWN, TAG_NOT_OFFERED,
      * BACKUP_RUNNING...), 409 kad se repo pomaknuo od {@code expectedHead}, NODE_BUSY ili SERVICE_BUSY.
      */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @POST
     @Path("/services/{name}/upgrade")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -96,6 +102,7 @@ public class UpgradeResource {
      * Korisnik je pregledao servis: pažnja prekinute ili neuspjele nadogradnje nestaje (204). Nedovršenu novu glavnu
      * verziju Postgresa ne dira (za nju je {@code DELETE …/upgrade/pg-major}).
      */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @DELETE
     @Path("/services/{name}/upgrade/attention")
     public Response dismiss(@PathParam("name") String name) {
@@ -109,6 +116,7 @@ public class UpgradeResource {
      * nodeu provjerava da je upisani direktorij opet u {@code _data} ili da stari više ne postoji, pa pušta servis
      * (204); inače 409 {@code PG_MAJOR_UNRESOLVED}.
      */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @DELETE
     @Path("/services/{name}/upgrade/pg-major")
     public Response releasePgMajor(@PathParam("name") String name,
@@ -121,6 +129,7 @@ public class UpgradeResource {
      * Pažnja starih direktorija servisa (vrsta {@code kept-dir}) nestaje za direktorije kojih na nodeu više nema
      * (admin ih je uklonio ručno); {@code present} su putanje koje još postoje (pažnja za njih ostaje).
      */
+    @Requires(value = Perm.SVC_UPGRADE, scope = Requires.Target.SERVICE)
     @DELETE
     @Path("/services/{name}/upgrade/kept-dirs")
     public net.slavus.spaas.upgrade.KeptDirs.Dismissed dismissKeptDirs(@PathParam("name") String name) {
@@ -128,12 +137,14 @@ public class UpgradeResource {
         return keptDirs.dismissGone(name);
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/registries")
     public List<RegistryCredentials.RegistryView> list() {
         return registries.list();
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/registries/{host}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -146,12 +157,14 @@ public class UpgradeResource {
     }
 
     /** Uklanja samo vjerodajnice (zapis registryja ostaje); 404 kad ih nema. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/registries/{host}/credentials")
     public Map<String, String> deleteCredentials(@PathParam("host") String host, @Context ContainerRequestContext ctx) {
         return Map.of("commit", registries.deleteCredentials(host, user(ctx)));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/registries/{host}")
     public Map<String, String> delete(@PathParam("host") String host, @Context ContainerRequestContext ctx) {

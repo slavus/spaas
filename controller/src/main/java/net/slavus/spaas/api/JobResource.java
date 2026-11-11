@@ -18,6 +18,7 @@ public class JobResource {
     JobService jobs;
 
     /** {@code {id, title, status, steps:[{name,status,detail}], log, startedAt, finishedAt}}; nepoznat id je 404. */
+    @net.slavus.spaas.rbac.AnyUser
     @GET
     @Path("/{id}")
     public Job.Snapshot get(@PathParam("id") String id) {

@@ -485,7 +485,7 @@ public class ChangeService {
      * komentari se vraćaju iz maske ({@link EnvFile#unmaskComment}). Postojeća tajna postaje obična varijabla samo uz
      * novu vrijednost, inače bi skidanje oznake otkrilo staru vrijednost. Dupli ključ se odbija, ne spaja tiho.
      */
-    private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested, String footer) {
+    public static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested, String footer) {
         if (requested == null) return old;
         Map<String, String> oldValues = new HashMap<>();
         old.entries().forEach(e -> oldValues.put(e.key(), e.value()));

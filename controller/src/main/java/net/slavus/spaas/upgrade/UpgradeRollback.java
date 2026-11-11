@@ -73,7 +73,7 @@ public class UpgradeRollback {
     /** Razlog upisa direktorija koji je povratak stavio na stranu (rok {@value #KEEP_DAYS} dana). */
     static final String REASON = "rollback";
     static final int KEEP_DAYS = 7;
-    static final int LOG_LIMIT = 500;
+    public static final int LOG_LIMIT = 500;
     static final int INODE_MISMATCH_EXIT = DataDirShell.INODE_MISMATCH_EXIT;
     static final Duration SHORT = Duration.ofMinutes(2);
     static final Duration STOP = Duration.ofMinutes(10);

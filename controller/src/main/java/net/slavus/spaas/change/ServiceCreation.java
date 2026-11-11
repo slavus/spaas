@@ -63,7 +63,37 @@ public class ServiceCreation {
      */
     public record Request(String template, String compose, List<EnvEntry> env, String name, String node,
             String domain, ServiceSpec.Expose expose, boolean allowDraft, String message, boolean apply,
-            String expectedHead) {}
+            String expectedHead, String team) {
+
+        /** Bez tima. */
+        public Request(String template, String compose, List<EnvEntry> env, String name, String node, String domain,
+                ServiceSpec.Expose expose, boolean allowDraft, String message, boolean apply, String expectedHead) {
+            this(template, compose, env, name, node, domain, expose, allowDraft, message, apply, expectedHead, null);
+        }
+    }
+
+    /** Oznaka tima ({@code labels.tim}); po njoj opseg {@code label:tim=<v>} obuhvaća servis. */
+    public static final String TEAM_LABEL = "tim";
+
+    /**
+     * Oznake novog servisa: {@code tim} iz zahtjeva (prazno ili null: bez tima; predlošci ne postavljaju oznake). Po
+     * njima se provjerava pravo {@code svc.create} prije stvaranja.
+     */
+    public static Map<String, String> labels(Request r) {
+        if (r == null || r.team() == null || r.team().isBlank()) {
+            return Map.of();
+        }
+        String team = r.team().strip();
+        if (!net.slavus.spaas.rbac.Scope.LABEL_VALUE.matcher(team).matches()) {
+            throw new IllegalArgumentException("Neispravan tim: " + team + " (slova, brojke, . _ -, najviše 64)");
+        }
+        return Map.of(TEAM_LABEL, team);
+    }
+
+    private static Map<String, String> labelsOrNull(Request r) {
+        Map<String, String> l = labels(r);
+        return l.isEmpty() ? null : l;
+    }
 
     /** Ključ budućeg {@code .env}, bez vrijednosti. */
     public record EnvKey(String key, boolean secret) {}
@@ -333,7 +363,7 @@ public class ServiceCreation {
             }
             ServiceSpec a = rendered.appSpec();
             byte[] compose = used.expose() == null ? noEdge(rendered.compose()) : rendered.compose();
-            ServiceSpec spec = new ServiceSpec(svc, r.node(), a.labels(), a.domain(), a.expose(), null, a.backup(),
+            ServiceSpec spec = new ServiceSpec(svc, r.node(), labelsOrNull(r), a.domain(), a.expose(), null, a.backup(),
                     a.admins());
             return new Prepared(spec, compose, rendered.env(), t, a.domain());
         }
@@ -358,7 +388,7 @@ public class ServiceCreation {
         } catch (EnvFile.InvalidEntryException e) {
             throw ValidationException.envInvalid(e);
         }
-        ServiceSpec spec = new ServiceSpec(svc, r.node(), null, domain, r.expose(), null, null, null);
+        ServiceSpec spec = new ServiceSpec(svc, r.node(), labelsOrNull(r), domain, r.expose(), null, null, null);
         return new Prepared(spec, compose, env, null, domain);
     }
 

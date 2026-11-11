@@ -18,10 +18,12 @@ import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.provision.ProfileDriftService;
 import net.slavus.spaas.provision.ProfileService;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 
 /**
- * Profili nodeova (Postavke → Profili). Pisanje je zasad za svakog prijavljenog korisnika uz zapis u audit; u planu 7
- * (RBAC) postaje samo za admina, jer je profil root kod na svakom nodeu.
+ * Profili nodeova (Postavke → Profili). Pisanje traži {@code cluster.settings} (samo admin), jer je profil root kod
+ * na svakom nodeu.
  */
 @Path("/api/profiles")
 @Produces(MediaType.APPLICATION_JSON)
@@ -33,12 +35,14 @@ public class ProfileResource {
     @Inject
     ProfileDriftService drift;
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     public List<ProfileService.ProfileInfo> list() {
         return profiles.list();
     }
 
     /** YAML profila (iz repoa ili ugrađeni). */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}")
     @Produces({"application/yaml", MediaType.TEXT_PLAIN})
@@ -50,6 +54,7 @@ public class ProfileResource {
      * Zapis profila (tijelo je YAML). Stroga provjera; isti commit regenerira {@code bootstrap/<n>.sh} svih nodeova
      * koji ga koriste: {@code {commit}}, ili 422 s {@code violations}.
      */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/{name}")
     @Consumes({"application/yaml", "text/yaml", MediaType.TEXT_PLAIN})
@@ -59,6 +64,7 @@ public class ProfileResource {
     }
 
     /** Brisanje profila iz repoa; base i profil koji neki node koristi se ne brišu. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/{name}")
     public Map<String, String> delete(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -66,6 +72,7 @@ public class ProfileResource {
     }
 
     /** Suha proba profila na svim nodeovima: {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/check-all")
     public Map<String, String> checkAll(@Context ContainerRequestContext ctx) {

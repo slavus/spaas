@@ -15,6 +15,8 @@ import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.templates.CatalogService;
 import net.slavus.spaas.templates.CatalogSource;
 import net.slavus.spaas.templates.Template;
@@ -35,12 +37,14 @@ public class TemplateResource {
     @Inject
     CatalogService catalogs;
 
+    @Requires(value = Perm.SVC_CREATE, scope = Requires.Target.ANY_SERVICE)
     @GET
     public List<TemplateStore.Info> list() {
         return store.list();
     }
 
     /** Cijeli predložak: metapodaci, {@code env} s referencama na tajne i {@code compose}; nikad generirane tajne. */
+    @Requires(value = Perm.SVC_CREATE, scope = Requires.Target.ANY_SERVICE)
     @GET
     @Path("/{id}")
     public Template get(@PathParam("id") String id) {
@@ -48,6 +52,7 @@ public class TemplateResource {
     }
 
     /** Izvori kataloga s lokalno dohvaćenim unosima (bez mreže). */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/catalogs")
     public List<CatalogService.SourceView> catalogs() {
@@ -57,6 +62,7 @@ public class TemplateResource {
     public record SourceRequest(String url, String ref) {}
 
     /** Dodaje ili mijenja izvor: commit {@code cluster.yml} uz audit; {@code {commit}}. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/catalogs/{name}")
     public Map<String, String> putSource(@PathParam("name") String name, SourceRequest req,
@@ -65,6 +71,7 @@ public class TemplateResource {
                 req == null ? null : req.ref()), user(ctx)));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/catalogs/{name}")
     public Map<String, String> removeSource(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -72,6 +79,7 @@ public class TemplateResource {
     }
 
     /** Dohvaća sve izvore kao posao: {@code {jobId}}; 409 CATALOG_BUSY kad dohvat već traje. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/catalogs/refresh")
     @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
@@ -79,6 +87,7 @@ public class TemplateResource {
         return Map.of("jobId", catalogs.refreshJob(null, user(ctx)));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/catalogs/{name}/refresh")
     @Consumes(MediaType.WILDCARD)
@@ -89,6 +98,7 @@ public class TemplateResource {
     public record PinRequest(String commit) {}
 
     /** Izričito prihvaća novi commit taga kao pin (commit cluster.yml uz audit): {@code {commit}}. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/catalogs/{name}/pin")
     public Map<String, String> repin(@PathParam("name") String name, PinRequest req,
@@ -96,6 +106,7 @@ public class TemplateResource {
         return Map.of("commit", catalogs.repin(name, req == null ? null : req.commit(), user(ctx)));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/catalogs/{name}/entries/{id}/diff")
     public CatalogService.Diff diff(@PathParam("name") String name, @PathParam("id") String id) {
@@ -110,6 +121,7 @@ public class TemplateResource {
             boolean replaceCatalog) {}
 
     /** Vendora predložak u {@code templates/<id>/} (prvi put ili nadogradnja): {@code {commit}}; 409 bez potvrde. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/catalogs/{name}/entries/{id}/vendor")
     public Map<String, String> vendor(@PathParam("name") String name, @PathParam("id") String id,

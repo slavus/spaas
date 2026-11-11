@@ -10,8 +10,10 @@ import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.AuditEntry;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 
-/** Pregled audit loga (samo čitanje; brisanja nema). Pravo {@code audit.view} dolazi s provjerom prava (Task 4). */
+/** Pregled audit loga (samo čitanje; brisanja nema), uz pravo {@code audit.view}. */
 @Path("/api/audit")
 @Produces(MediaType.APPLICATION_JSON)
 public class AuditResource {
@@ -22,6 +24,7 @@ public class AuditResource {
     @Inject
     Audit audit;
 
+    @Requires(value = Perm.AUDIT_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     public Audit.Page<AuditEntry> list(@QueryParam("user") String user, @QueryParam("action") String action,
             @QueryParam("q") String q, @QueryParam("before") Long before,
@@ -29,12 +32,14 @@ public class AuditResource {
         return audit.query(user, action, q, before, limit);
     }
 
+    @Requires(value = Perm.AUDIT_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/actions")
     public List<String> actions() {
         return audit.actions();
     }
 
+    @Requires(value = Perm.AUDIT_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/verify")
     public Verify verify() {

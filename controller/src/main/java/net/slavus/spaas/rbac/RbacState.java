@@ -1,0 +1,125 @@
+package net.slavus.spaas.rbac;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import net.slavus.spaas.auth.Principal;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.ServiceSpec;
+import org.jboss.logging.Logger;
+
+/**
+ * {@code cluster/rbac.yml} i servisi (ime, oznake, {@code admins}) za HEAD gita, u predmemoriji dok se HEAD ne
+ * promijeni. Neispravan ili nečitljiv {@code rbac.yml} daje {@link #invalid()}; tada {@link #grants} baca
+ * {@link RbacInvalidException} (fail-closed za sve osim breakglassa, kojeg pozivatelj rješava sam).
+ */
+@ApplicationScoped
+public class RbacState {
+
+    private static final Logger LOG = Logger.getLogger(RbacState.class);
+    static final String UNREADABLE = "rbac.yml se ne može pročitati";
+
+    /** {@code config} je null kad datoteke nema ({@code invalid} null) ili kad nije ispravna. */
+    record Snapshot(String head, RbacConfig config, String invalid, Map<String, ServiceSpec> services) {}
+
+    @Inject
+    Instance<GitStore> git;
+
+    private volatile Snapshot cached;
+
+    /** Razlog zašto {@code rbac.yml} nije ispravan; prazno kad je ispravan ili ga nema. */
+    public Optional<String> invalid() {
+        return Optional.ofNullable(snapshot().invalid());
+    }
+
+    /**
+     * Efektivna prava (izravne dodjele, LDAP grupe, {@code app.yml admins}). Dok {@code rbac.yml} ne postoji (prije
+     * {@code RbacBootstrap} iz Taska 6), lokalni korisnik dobiva {@code admin} na klasteru, kao i prije uvođenja prava.
+     *
+     * @throws RbacInvalidException {@code rbac.yml} nije ispravan ili se ne može pročitati
+     */
+    public Grants grants(String user, String source, Set<String> groups) {
+        Snapshot s = snapshot();
+        if (s.invalid() != null) {
+            throw new RbacInvalidException(s.invalid());
+        }
+        RbacConfig cfg;
+        if (s.config() != null) {
+            cfg = s.config();
+        } else if (Principal.LOCAL.equals(source)) {
+            cfg = new RbacConfig(RbacConfig.empty().roles(), List.of(new Assignment(user, Role.ADMIN, Scope.CLUSTER)),
+                    null);
+        } else {
+            cfg = RbacConfig.empty();
+        }
+        return Rbac.grants(user, groups, cfg, s.services());
+    }
+
+    /** Uloga iz {@code rbac.yml} (i ugrađene sa zadanim pravima); prazno za nepoznatu. */
+    public Optional<Role> role(String id) {
+        RbacConfig cfg = snapshot().config();
+        return cfg != null ? cfg.role(id) : Role.builtin(id);
+    }
+
+    /** Servis kako ga vidi provjera prava; prazno kad ne postoji u HEAD-u. */
+    public Optional<ServiceRef> service(String name) {
+        ServiceSpec spec = name == null ? null : snapshot().services().get(name);
+        return spec == null ? Optional.empty() : Optional.of(ServiceRef.of(spec));
+    }
+
+    Snapshot snapshot() {
+        GitStore g;
+        String head;
+        try {
+            g = git.get();
+            head = g.head();
+        } catch (RuntimeException e) {
+            LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
+            return new Snapshot(null, null, UNREADABLE, Map.of());
+        }
+        Snapshot s = cached;
+        if (s != null && head != null && Objects.equals(head, s.head())) {
+            return s;
+        }
+        s = load(g, head);
+        if (head != null) {
+            cached = s;
+        }
+        return s;
+    }
+
+    private static Snapshot load(GitStore g, String head) {
+        Optional<byte[]> raw;
+        try {
+            raw = head == null ? g.read(RepoPaths.rbacYml()) : g.readAt(head, RepoPaths.rbacYml());
+        } catch (RuntimeException e) {
+            LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
+            return new Snapshot(head, null, UNREADABLE, Map.of());
+        }
+        RbacConfig cfg = null;
+        String invalid = null;
+        if (raw.isPresent()) {
+            try {
+                cfg = RbacYaml.parse(raw.get());
+            } catch (RuntimeException e) {
+                invalid = e.getMessage() == null ? "rbac.yml nije ispravan" : e.getMessage();
+                LOG.warnf("rbac.yml nije ispravan: %s", invalid);
+            }
+        }
+        Map<String, ServiceSpec> services;
+        try {
+            services = ClusterState.load(g).services();
+        } catch (RuntimeException e) {
+            // bez servisa nema ni app.yml admins ni oznaka: manje prava, nikad više
+            services = Map.of();
+        }
+        return new Snapshot(head, cfg, invalid, services);
+    }
+}

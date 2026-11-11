@@ -7,8 +7,6 @@ import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
@@ -19,19 +17,10 @@ import net.slavus.spaas.auth.LoginResult.Ok;
 import net.slavus.spaas.auth.LoginResult.Refused;
 import net.slavus.spaas.auth.LoginResult.Throttled;
 import net.slavus.spaas.auth.LoginResult.Unavailable;
-import net.slavus.spaas.change.ClusterState;
-import net.slavus.spaas.rbac.Assignment;
 import net.slavus.spaas.rbac.Grants;
 import net.slavus.spaas.rbac.Rbac;
-import net.slavus.spaas.rbac.RbacConfig;
 import net.slavus.spaas.rbac.RbacInvalidException;
-import net.slavus.spaas.rbac.RbacYaml;
-import net.slavus.spaas.rbac.Scope;
-import net.slavus.spaas.repo.GitStore;
-import net.slavus.spaas.repo.RepoPaths;
-import net.slavus.spaas.repo.ServiceSpec;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
-import org.jboss.logging.Logger;
 
 /**
  * Prijava: lokalni račun (argon2id) ili vanjski ({@link ExternalAuthenticator}), zatim TOTP u drugom koraku s
@@ -41,8 +30,6 @@ import org.jboss.logging.Logger;
  */
 @ApplicationScoped
 public class LoginService {
-
-    private static final Logger LOG = Logger.getLogger(LoginService.class);
 
     /** Hash za usporedbu kad korisnik ne postoji, da vrijeme odgovora ne otkriva postojanje računa. */
     static final String DUMMY_HASH = PasswordHasher.hash("nepostojeci-korisnik".toCharArray());
@@ -98,9 +85,6 @@ public class LoginService {
     @Inject
     ExternalAuthenticator external;
 
-    @Inject
-    Instance<GitStore> git;
-
     @ConfigProperty(name = "spaas.auth.totp-required", defaultValue = "true")
     boolean totpRequired;
 
@@ -111,9 +95,13 @@ public class LoginService {
     PasswordVerifier verifier = PasswordHasher::verify;
     GrantsSource grantsSource;
 
+    @Inject
+    Instance<net.slavus.spaas.rbac.RbacState> rbacState;
+
     @PostConstruct
     void init() {
-        grantsSource = this::gitGrants;
+        // isti izvor kao provjera prava na endpointima (AuthorizationFilter), da prijava i pristup ne odstupaju
+        grantsSource = (user, source, groups) -> rbacState.get().grants(user, source, groups);
     }
 
     public LoginResult login(String username, char[] password, String ip) {
@@ -327,39 +315,5 @@ public class LoginService {
     private static String auditName(String user) {
         String cut = user.length() > MAX_USERNAME ? user.substring(0, MAX_USERNAME) : user;
         return cut.replaceAll("[^A-Za-z0-9._-]", "?");
-    }
-
-    /**
-     * Prava iz {@code cluster/rbac.yml} u gitu (do Taska 6). Dok datoteke nema (prije {@code RbacBootstrap} iz
-     * Taska 6, koji svakom postojećem lokalnom korisniku zapisuje {@code admin} na klasteru), lokalni korisnik dobiva
-     * upravo tu dodjelu, kao i dosad, kad je svaki prijavljeni korisnik smio sve. Nedostupan repo je greška.
-     */
-    private Grants gitGrants(String user, String source, Set<String> groups) {
-        GitStore g;
-        Optional<byte[]> raw;
-        try {
-            g = git.get();
-            raw = g.read(RepoPaths.rbacYml());
-        } catch (RuntimeException e) {
-            LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
-            throw new RbacInvalidException("rbac.yml se ne može pročitati");
-        }
-        RbacConfig cfg;
-        if (raw.isPresent()) {
-            cfg = RbacYaml.parse(raw.get());
-        } else if (Principal.LOCAL.equals(source)) {
-            cfg = new RbacConfig(RbacConfig.empty().roles(), List.of(new Assignment(user, "admin", Scope.CLUSTER)),
-                    null);
-        } else {
-            cfg = RbacConfig.empty();
-        }
-        Map<String, ServiceSpec> services;
-        try {
-            services = ClusterState.load(g).services();
-        } catch (RuntimeException e) {
-            // bez servisa nema ni app.yml admins: manje prava, nikad više
-            services = Map.of();
-        }
-        return Rbac.grants(user, groups, cfg, services);
     }
 }

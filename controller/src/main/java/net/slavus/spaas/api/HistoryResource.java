@@ -19,6 +19,10 @@ import java.util.Map;
 import java.util.regex.Pattern;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.rbac.Access;
+import net.slavus.spaas.rbac.AnyUser;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.repo.CommitInfo;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
@@ -42,6 +46,10 @@ public class HistoryResource {
     @Inject
     UpgradeRollback rollback;
 
+    @Inject
+    Access access;
+
+    @AnyUser
     @GET
     public Timeline list(@QueryParam("limit") @DefaultValue("50") int limit,
             @QueryParam("service") String service, @QueryParam("area") String area) {
@@ -66,6 +74,7 @@ public class HistoryResource {
 
     public record RunningJob(String jobId, String title, Instant startedAt) {}
 
+    @AnyUser
     @GET
     @Path("/{id}")
     public Map<String, String> diff(@PathParam("id") String id) {
@@ -86,18 +95,37 @@ public class HistoryResource {
      * Pregled „Vrati na stanje prije“ za commit sa snimkom: način, snimka, kasniji commitovi servisa koje povratak
      * poništava, koraci i upozorenja. 422 ROLLBACK_NO_BACKUP, ROLLBACK_SNAPSHOT_MISSING, ROLLBACK_NODE_CHANGED...
      */
+    @Requires(value = Perm.SVC_RESTORE, scope = Requires.Target.ANY_SERVICE)
     @GET
     @Path("/{id}/rollback")
     public RollbackPlan rollbackPlan(@PathParam("id") String id) {
+        requireRestoreOnCommit(id);
         return rollback.plan(id);
     }
 
+    /**
+     * {@code svc.restore} na servisu commita (prije ikakvog čitanja snimki); commit bez servisa ili izvan zadnjih
+     * {@value UpgradeRollback#LOG_LIMIT} odbija sam povratak (422 ili 404).
+     */
+    private void requireRestoreOnCommit(String id) {
+        if (id == null || !COMMIT_ID.matcher(id).matches()) {
+            throw new IllegalArgumentException("Neispravan identifikator commita: " + id);
+        }
+        CommitInfo c = git.log(UpgradeRollback.LOG_LIMIT, null).stream().filter(x -> x.id().startsWith(id))
+                .findFirst().orElseThrow(() -> new NotFoundException("Commit ne postoji: " + id));
+        if (c.service() != null) {
+            access.require(Perm.SVC_RESTORE, c.service());
+        }
+    }
+
     /** Pokreće povratak: {@code {jobId}}. 422 i CONFIRM_MISMATCH, 409 NODE_BUSY ili SERVICE_BUSY. */
+    @Requires(value = Perm.SVC_RESTORE, scope = Requires.Target.ANY_SERVICE)
     @POST
     @Path("/{id}/rollback")
     @Consumes(MediaType.APPLICATION_JSON)
     public Map<String, String> rollback(@PathParam("id") String id, RollbackRequest req,
             @Context ContainerRequestContext ctx) {
+        requireRestoreOnCommit(id);
         String user = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         return Map.of("jobId", rollback.start(id, req == null ? null : req.confirmName(), user));
     }

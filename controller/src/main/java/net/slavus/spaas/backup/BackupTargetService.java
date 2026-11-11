@@ -68,7 +68,12 @@ public class BackupTargetService {
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
             ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
-            root.set("backup", RepoYaml.read(RepoYaml.write(t), ObjectNode.class));
+            ObjectNode next = RepoYaml.read(RepoYaml.write(t), ObjectNode.class);
+            // probeAllow se mijenja samo u cluster.yml, ne kroz API (inače bi PUT cilja otvorio probu bilo kamo)
+            if (root.get("backup") instanceof ObjectNode old && old.has("probeAllow")) {
+                next.set("probeAllow", old.get("probeAllow"));
+            }
+            root.set("backup", next);
             String commit = CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), RepoYaml.write(root)),
                     Set.of(), "backup: cilj", author);
             audit.record(author, AUDIT_TARGET, t.type());
@@ -204,19 +209,33 @@ public class BackupTargetService {
     /** Otisak (za potvrdu u GUI-ju) i javni host ključ SFTP cilja (za {@code sftpHostKey}). */
     public record SftpProbe(String fingerprint, String hostKey) {}
 
-    /** Host ključ SFTP cilja bez prijave, s hosta i porta iz adrese; potvrđuje ga korisnik (PUT cilja). */
+    /**
+     * Host ključ SFTP cilja bez prijave, s hosta i porta iz adrese; potvrđuje ga korisnik (PUT cilja). Odredište
+     * ograničava {@link ProbeGuard} (trenutni cilj, {@code backup.probeAllow} ili javni host na portu 22/23).
+     */
     public SftpProbe probeSftp(String url) {
-        return probeSftp(url, SshNodeExecutor::probeHostPublicKey);
+        var cluster = ClusterState.load(git).cluster();
+        BackupTarget current = cluster.backup();
+        List<String> allow = current == null ? List.of() : current.probeAllow();
+        return probeSftp(url, SshNodeExecutor::probeHostPublicKey,
+                (host, port) -> ProbeGuard.check(host, port, current, allow, cluster.wgSubnet()));
     }
 
     static SftpProbe probeSftp(String url, BiFunction<String, Integer, PublicKey> prober) {
+        return probeSftp(url, prober, (host, port) -> host);
+    }
+
+    /** {@code guard} vraća adresu na koju se proba smije spojiti ili baca grešku. */
+    static SftpProbe probeSftp(String url, BiFunction<String, Integer, PublicKey> prober,
+            BiFunction<String, Integer, String> guard) {
         SftpTarget s;
         try {
             s = SftpTarget.parse(url == null ? null : url.strip());
         } catch (IllegalArgumentException e) {
             throw violation("BACKUP_TARGET_INVALID", e.getMessage());
         }
-        PublicKey key = prober.apply(s.host(), s.port());
+        String address = guard.apply(s.host(), s.port());
+        PublicKey key = prober.apply(address, s.port());
         return new SftpProbe(SshNodeExecutor.fingerprint(key), PublicKeyEntry.toString(key));
     }
 

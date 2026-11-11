@@ -27,6 +27,9 @@ import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
 import net.slavus.spaas.backup.VerifyService;
 import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.rbac.AnyUser;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.change.ServiceNotFoundException;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
@@ -72,6 +75,7 @@ public class BackupResource {
 
     /** 204 dok cilj nije postavljen. */
     @GET
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/target")
     public Response target() {
         BackupTarget t = backup.target();
@@ -79,6 +83,7 @@ public class BackupResource {
     }
 
     @PUT
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/target")
     public Map<String, String> putTarget(BackupTarget target, @Context ContainerRequestContext ctx) {
         String commit = backup.putTarget(target, author(ctx));
@@ -88,6 +93,7 @@ public class BackupResource {
 
     /** Cilj „isključeno“: 204 kad cilja nije ni bilo, inače commit i posao ponovne instalacije skripti. */
     @DELETE
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/target")
     public Response deleteTarget(@Context ContainerRequestContext ctx) {
         String commit = backup.removeTarget(author(ctx));
@@ -105,6 +111,7 @@ public class BackupResource {
      * 422 za neispravnu adresu, 502 kad se poslužitelj ne može dosegnuti.
      */
     @POST
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/target/probe")
     public Response probe(ProbeRequest req) {
         String url = req == null ? null : req.url();
@@ -122,18 +129,21 @@ public class BackupResource {
 
     /** Imena ključeva vjerodajnica svih nodeova ({@code {node: [ključ]}}), za postavke s mnogo nodeova. */
     @GET
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/node-credentials")
     public Map<String, List<String>> nodeCredentials() {
         return backup.nodeCredentialKeys();
     }
 
     @GET
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/admin-credentials")
     public Map<String, List<String>> adminCredentials() {
         return Map.of("keys", backup.adminCredentialKeys());
     }
 
     @PUT
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/admin-credentials")
     public Map<String, Object> putAdminCredentials(CredentialsRequest req, @Context ContainerRequestContext ctx) {
         String commit = backup.putAdminCredentials(req == null ? null : req.env(), author(ctx));
@@ -142,12 +152,14 @@ public class BackupResource {
 
     /** Imena ključeva vjerodajnica za čitanje (dohvat snimke na drugom nodeu); vrijednosti nikad. */
     @GET
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/reader-credentials")
     public Map<String, List<String>> readerCredentials() {
         return Map.of("keys", backup.readerCredentialKeys());
     }
 
     @PUT
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/reader-credentials")
     public Map<String, Object> putReaderCredentials(CredentialsRequest req, @Context ContainerRequestContext ctx) {
         String commit = backup.putReaderCredentials(req == null ? null : req.env(), author(ctx));
@@ -157,6 +169,7 @@ public class BackupResource {
     /** {@code [{ts,status,sizeBytes,durationSec,commit,location,verified}]}, od najnovije. */
     @GET
     @Path("/services/{name}/backups")
+    @Requires(value = Perm.SVC_VIEW, scope = Requires.Target.SERVICE)
     public List<BackupStatusService.Snapshot> snapshots(@PathParam("name") String name) {
         ServiceName.validate(name);
         return status.snapshots(name);
@@ -165,6 +178,7 @@ public class BackupResource {
     /** Sažetak po usklađenom servisu: zadnji status, broj snimki, offsite i upozorenja. */
     @GET
     @Path("/backups")
+    @AnyUser
     public List<BackupStatusService.Summary> summaries() {
         return status.summaries();
     }
@@ -172,6 +186,7 @@ public class BackupResource {
     /** Broj uspješnih i neuspješnih backupa u zadnja 24 h, za meta redak stranice Backupi. */
     @GET
     @Path("/backups/last24h")
+    @AnyUser
     public BackupStatusService.Last24h last24h() {
         return status.last24h();
     }
@@ -181,6 +196,7 @@ public class BackupResource {
 
     /** Obrisani servisi čija se završna snimka čuva ili je spremna za trajno brisanje ({@code purgeable}). */
     @GET
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backups/deleted")
     public List<DeletedServicePurge.View> deleted() {
         return purge.list();
@@ -192,6 +208,7 @@ public class BackupResource {
      * PURGE_TOO_EARLY; 404 nepoznat obrisani servis.
      */
     @POST
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backups/deleted/{name}/purge")
     public Map<String, String> purgeDeleted(@PathParam("name") String name, PurgeRequest req,
             @Context ContainerRequestContext ctx) {
@@ -203,6 +220,7 @@ public class BackupResource {
     /** Pokreće backup odmah; 200 {@code {jobId}}, tijek je na {@code /api/jobs/{id}}. */
     @POST
     @Path("/services/{name}/backups/run")
+    @Requires(value = Perm.SVC_BACKUP, scope = Requires.Target.SERVICE)
     @Consumes(MediaType.WILDCARD)
     public Map<String, String> run(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
@@ -215,6 +233,7 @@ public class BackupResource {
      */
     @POST
     @Path("/services/{name}/backups/verify")
+    @Requires(value = Perm.SVC_BACKUP, scope = Requires.Target.SERVICE)
     @Consumes(MediaType.WILDCARD)
     public Map<String, String> verify(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
@@ -223,6 +242,7 @@ public class BackupResource {
 
     /** Održavanje restic repozitorija svih servisa odmah ({@code check} ili {@code prune}); 200 {@code {jobId}}. */
     @POST
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/maintenance/{kind: check|prune}")
     @Consumes(MediaType.WILDCARD)
     public Map<String, String> maintenance(@PathParam("kind") String kind, @Context ContainerRequestContext ctx) {
@@ -233,6 +253,7 @@ public class BackupResource {
     /** Plan vraćanja prije potvrde: {@code {steps, warnings}}. */
     @POST
     @Path("/services/{name}/restore/plan")
+    @Requires(value = Perm.SVC_RESTORE, scope = Requires.Target.SERVICE)
     public Map<String, List<String>> restorePlan(@PathParam("name") String name, RestoreRequest req) {
         ServiceName.validate(name);
         RestoreRequest r = req == null ? new RestoreRequest(null, null, null, null, null) : req;
@@ -246,6 +267,7 @@ public class BackupResource {
      */
     @POST
     @Path("/services/{name}/restore")
+    @Requires(value = Perm.SVC_RESTORE, scope = Requires.Target.SERVICE)
     public Map<String, String> restore(@PathParam("name") String name, RestoreRequest req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
@@ -257,6 +279,7 @@ public class BackupResource {
     /** Plan backupa za trenutno stanje gita (koraci s bash isječcima i stablo snimke), za GUI. */
     @GET
     @Path("/services/{name}/backup-plan")
+    @Requires(value = Perm.SVC_VIEW, scope = Requires.Target.SERVICE)
     public BackupPlan plan(@PathParam("name") String name) {
         ServiceName.validate(name);
         ClusterState state = ClusterState.load(git);

@@ -23,7 +23,10 @@ import net.slavus.spaas.auth.LoginResult.Ok;
 import net.slavus.spaas.auth.LoginResult.Refused;
 import net.slavus.spaas.auth.LoginResult.Throttled;
 import net.slavus.spaas.auth.LoginResult.Unavailable;
+import net.slavus.spaas.rbac.AnyUser;
 import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Public;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.rbac.RbacInvalidException;
 
 /**
@@ -54,6 +57,7 @@ public class AuthResource {
     @Inject
     Audit audit;
 
+    @Public
     @POST
     @Path("/login")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -64,6 +68,7 @@ public class AuthResource {
         return respond(login.login(username, password, ip(http)), current);
     }
 
+    @Public
     @POST
     @Path("/totp")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -73,6 +78,7 @@ public class AuthResource {
                 current);
     }
 
+    @Public
     @POST
     @Path("/totp/enroll")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -82,6 +88,7 @@ public class AuthResource {
                 current);
     }
 
+    @AnyUser
     @POST
     @Path("/password")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -104,6 +111,7 @@ public class AuthResource {
         };
     }
 
+    @AnyUser
     @POST
     @Path("/logout")
     public Response logout(@CookieParam(SessionFilter.COOKIE) String token, @Context ContainerRequestContext ctx,
@@ -114,6 +122,7 @@ public class AuthResource {
         return Response.noContent().cookie(cookie("", 0)).build();
     }
 
+    @AnyUser
     @GET
     @Path("/me")
     public Map<String, String> me(@Context ContainerRequestContext ctx) {
@@ -122,6 +131,7 @@ public class AuthResource {
     }
 
     /** Admin (ne sam breakglass) označava upotrebu breakglassa pregledanom. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/breakglass-used")
     public Response breakglassReviewed(@Context ContainerRequestContext ctx) {

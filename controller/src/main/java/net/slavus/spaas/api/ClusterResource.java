@@ -16,6 +16,8 @@ import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.provision.ClusterKeys;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 
 /** SSH ključevi klastera ({@code cluster/ssh-keys/<ime>.pub}); promjena pokreće posao upisa na nodeove. */
 @Path("/api/cluster")
@@ -26,12 +28,14 @@ public class ClusterResource {
     @Inject
     ClusterKeys keys;
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/ssh-keys")
     public List<ClusterKeys.Key> list() {
         return keys.list();
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/ssh-keys/{name}")
     public ClusterKeys.Key get(@PathParam("name") String name) {
@@ -44,6 +48,7 @@ public class ClusterResource {
      * Dodaje ili zamjenjuje ključ: {@code {commit, jobId, warnings}} (jobId nema ako se ništa nije promijenilo;
      * warnings: nodeovi čija skripta nije iscrtana).
      */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/ssh-keys/{name}")
     public Map<String, Object> put(@PathParam("name") String name, KeyRequest req,
@@ -52,6 +57,7 @@ public class ClusterResource {
     }
 
     /** Uklanja ključ ({@value ClusterKeys#CONTROL} se ne može ukloniti): {@code {commit, jobId}}. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/ssh-keys/{name}")
     public Map<String, Object> delete(@PathParam("name") String name, @Context ContainerRequestContext ctx) {

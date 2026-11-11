@@ -16,6 +16,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Public;
+import net.slavus.spaas.rbac.Requires;
 
 /**
  * {@code POST /api/webhook/git} je jedina putanja koja prolazi bez sesije ({@link SessionFilter#WEBHOOK_PATH});
@@ -33,6 +36,7 @@ public class WebhookResource {
     @Inject
     WebhookService webhook;
 
+    @Public
     @POST
     @Path("/git")
     @Consumes(MediaType.WILDCARD)
@@ -61,12 +65,14 @@ public class WebhookResource {
         };
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     public WebhookService.Status status() {
         return webhook.status();
     }
 
     /** Nova tajna (i zamjena postojeće): {@code {secret, commit}}; tajna se nikad više ne prikazuje. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/secret")
     public WebhookService.Rotated rotate(@Context ContainerRequestContext ctx) {
@@ -74,6 +80,7 @@ public class WebhookResource {
     }
 
     /** Isključuje webhook (briše tajnu): {@code {commit}}, ili 204 kad tajne nije ni bilo. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/secret")
     public Response disable(@Context ContainerRequestContext ctx) {

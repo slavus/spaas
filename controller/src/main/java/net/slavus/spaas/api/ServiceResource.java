@@ -59,7 +59,27 @@ import net.slavus.spaas.secrets.EnvHistory;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.sync.RepoWatcher;
 import net.slavus.spaas.upgrade.UpgradeCheckService;
+import net.slavus.spaas.rbac.Access;
+import net.slavus.spaas.rbac.AnyUser;
+import net.slavus.spaas.rbac.Grants;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
+import net.slavus.spaas.rbac.Role;
+import net.slavus.spaas.rbac.RbacState;
+import net.slavus.spaas.rbac.ServiceRef;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import static net.slavus.spaas.rbac.Perm.NODE_MANAGE;
+import static net.slavus.spaas.rbac.Perm.SVC_CONTROL;
+import static net.slavus.spaas.rbac.Perm.SVC_CREATE;
+import static net.slavus.spaas.rbac.Perm.SVC_DELETE;
+import static net.slavus.spaas.rbac.Perm.SVC_DEPLOY;
+import static net.slavus.spaas.rbac.Perm.SVC_ENV;
+import static net.slavus.spaas.rbac.Perm.SVC_LOGS;
+import static net.slavus.spaas.rbac.Perm.SVC_VIEW;
+import static net.slavus.spaas.rbac.Requires.Target.ANY_SERVICE;
+import static net.slavus.spaas.rbac.Requires.Target.CLUSTER;
+import static net.slavus.spaas.rbac.Requires.Target.SERVICE;
 
 @jakarta.ws.rs.Path("/api")
 @Produces(MediaType.APPLICATION_JSON)
@@ -146,12 +166,20 @@ public class ServiceResource {
     @Inject
     net.slavus.spaas.auth.Breakglass breakglass;
 
+    @Inject
+    Access access;
+
+    @Inject
+    RbacState rbac;
+
+    @AnyUser
     @GET
     @jakarta.ws.rs.Path("/head")
     public Map<String, String> head() {
         return Map.of("head", String.valueOf(git.head()));
     }
 
+    @AnyUser
     @GET
     @jakarta.ws.rs.Path("/status")
     public Map<String, Object> status() {
@@ -180,6 +208,7 @@ public class ServiceResource {
         return out;
     }
 
+    @AnyUser
     @GET
     @jakarta.ws.rs.Path("/services")
     public List<ServiceSummary> list() {
@@ -208,6 +237,7 @@ public class ServiceResource {
         return out;
     }
 
+    @Requires(value = SVC_VIEW, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}")
     public ServiceDetail get(@PathParam("name") String name) {
@@ -268,6 +298,7 @@ public class ServiceResource {
      * gita (dešifrira se na kontroleru). Nikad vrijednosti ni njihovi sažeci; ključ bez promjene u zadnjih
      * {@value #ENV_HISTORY_DEPTH} commitova .env.age nema unos.
      */
+    @Requires(value = SVC_VIEW, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/env-history")
     public Map<String, EnvHistory.KeyChange> envHistory(@PathParam("name") String name) {
@@ -323,6 +354,8 @@ public class ServiceResource {
         return out;
     }
 
+    /** Spremanje servisa: provjere po poljima ({@link #checkSaveFields}); dovoljno je {@code svc.deploy} ili .env. */
+    @Requires(value = {SVC_DEPLOY, SVC_ENV}, scope = SERVICE)
     @PUT
     @jakarta.ws.rs.Path("/services/{name}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -336,6 +369,7 @@ public class ServiceResource {
             throw new ValidationException(List.of(new Violation("USE_POST_SERVICES", null, "Novi servis se stvara"
                     + " kroz POST /api/services; PUT /api/services/{ime} s create:true nije podržan.")));
         }
+        checkSaveFields(name, req);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = changes.save(new ChangeRequest(name, req.compose().getBytes(StandardCharsets.UTF_8),
                 req.spec(), req.env(), req.message(), req.apply(), req.expectedHead(), author, false, false,
@@ -346,11 +380,98 @@ public class ServiceResource {
         return SaveResponse.of(r);
     }
 
+    static final String SECRET_FLAG_NEEDS_SECRETS = "SECRET_FLAG_NEEDS_SECRETS";
+    static final String TEAM_CHANGE_FORBIDDEN = "TEAM_CHANGE_FORBIDDEN";
+    static final String LABEL_CHANGE_FORBIDDEN = "LABEL_CHANGE_FORBIDDEN";
+    static final String ADMINS_CHANGE_FORBIDDEN = "ADMINS_CHANGE_FORBIDDEN";
+
+    /**
+     * Prava po poljima spremanja:
+     * <ul>
+     *   <li>compose ili {@code spec} (i primjena bez promjene .env-a): {@code svc.deploy}</li>
+     *   <li>bilo kakva promjena .env-a (varijabla, vrijednost, komentar, footer): {@code svc.env}</li>
+     *   <li>skidanje oznake tajne s postojeće tajne: {@code svc.secrets} (403 {@value #SECRET_FLAG_NEEDS_SECRETS})</li>
+     *   <li>promjena oznaka (tim): {@code svc.access} na servisu i {@code svc.create} na servisu s novim oznakama</li>
+     *   <li>promjena {@code admins} (daje ulogu owner): {@code svc.access} i sva prava uloge owner na servisu</li>
+     * </ul>
+     */
+    private void checkSaveFields(String name, SaveRequest req) {
+        ClusterState state = ClusterState.load(git);
+        ServiceSpec existing = state.services().get(name);
+        if (existing == null) {
+            // PUT na nepostojeći servis ga stvara: isto pravo kao POST /api/services, za servis s traženim oznakama
+            access.require(SVC_CREATE, new ServiceRef(name, req.spec().labels()));
+            access.require(SVC_DEPLOY, new ServiceRef(name, req.spec().labels()));
+            return;
+        }
+        Grants g = access.grants();
+        ServiceRef ref = access.ref(name);
+
+        boolean envChanged = false;
+        if (req.env() != null) {
+            EnvFile oldEnv = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+            Set<String> oldSecrets = oldEnv.entries().stream().filter(EnvEntry::secret).map(EnvEntry::key)
+                    .collect(Collectors.toSet());
+            boolean unflags = req.env().stream()
+                    .anyMatch(e -> e != null && !e.secret() && oldSecrets.contains(e.key()));
+            if (unflags && !g.can(Perm.SVC_SECRETS, ref)) {
+                throw access.deny(SECRET_FLAG_NEEDS_SECRETS, Perm.SVC_SECRETS,
+                        "Skidanje oznake tajne traži pravo: " + Perm.SVC_SECRETS.label());
+            }
+            EnvFile merged = net.slavus.spaas.change.ChangeService.mergeEnv(oldEnv, req.env(), req.envFooter());
+            envChanged = !java.util.Arrays.equals(merged.serialize(), oldEnv.serialize());
+        }
+        byte[] oldCompose = state.compose(name);
+        boolean composeChanged = oldCompose == null
+                || !java.util.Arrays.equals(oldCompose, req.compose().getBytes(StandardCharsets.UTF_8));
+        boolean specChanged = !normalized(existing).equals(normalized(req.spec()));
+        if (envChanged) {
+            access.require(SVC_ENV, ref);
+        }
+        if (composeChanged || specChanged || (req.apply() && !envChanged)) {
+            access.require(SVC_DEPLOY, ref);
+        }
+
+        Map<String, String> oldLabels = existing.labels() == null ? Map.of() : existing.labels();
+        Map<String, String> newLabels = req.spec().labels() == null ? Map.of() : req.spec().labels();
+        if (!oldLabels.equals(newLabels)) {
+            boolean team = !java.util.Objects.equals(oldLabels.get(ServiceCreation.TEAM_LABEL),
+                    newLabels.get(ServiceCreation.TEAM_LABEL));
+            String code = team ? TEAM_CHANGE_FORBIDDEN : LABEL_CHANGE_FORBIDDEN;
+            Perm missing = !g.can(Perm.SVC_ACCESS, ref) ? Perm.SVC_ACCESS
+                    : !g.can(SVC_CREATE, new ServiceRef(name, newLabels)) ? SVC_CREATE : null;
+            if (missing != null) {
+                throw access.deny(code, missing, (team ? "Promjena tima" : "Promjena oznaka") + " traži pravo"
+                        + " dodjele pristupa servisu i pravo kreiranja servisa s novim oznakama (nedostaje: "
+                        + missing.label() + ")");
+            }
+        }
+
+        Set<String> oldAdmins = existing.admins() == null ? Set.of() : Set.copyOf(existing.admins());
+        Set<String> newAdmins = req.spec().admins() == null ? Set.of() : Set.copyOf(req.spec().admins());
+        if (!oldAdmins.equals(newAdmins)) {
+            Set<Perm> mine = g.on(ref);
+            Set<Perm> owner = rbac.role(Role.OWNER).map(Role::perms).orElse(Set.of());
+            if (!mine.contains(Perm.SVC_ACCESS) || !mine.containsAll(owner)) {
+                throw access.deny(ADMINS_CHANGE_FORBIDDEN, Perm.SVC_ACCESS, "Promjena admins (uloga vlasnika"
+                        + " servisa) traži pravo dodjele pristupa i sva prava vlasnika na servisu");
+            }
+        }
+    }
+
+    /** {@code spec} za usporedbu: null i prazne oznake, admini i L4 rute su isto. */
+    private static ServiceSpec normalized(ServiceSpec s) {
+        return new ServiceSpec(s.name(), s.node(), s.labels() == null ? Map.of() : s.labels(), s.domain(), s.expose(),
+                s.hostPort(), s.backup(), s.admins() == null ? List.of() : s.admins(), s.adoption(),
+                s.l4() == null || s.l4().isEmpty() ? null : s.l4());
+    }
+
     /**
      * Korak Pregled čarobnjaka: {@code {template|compose, name, node, domain, expose}} →
      * {@code {compose, envKeys, caddyDiff, backupSteps, installSteps, warnings}}. Ništa se ne commita; tajne predloška
      * se ne vraćaju. {@code compose} je pregledani compose iz {@code /api/import}.
      */
+    @Requires(value = SVC_CREATE, scope = ANY_SERVICE)
     @POST
     @jakarta.ws.rs.Path("/services/preview")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -364,10 +485,17 @@ public class ServiceResource {
      * backup. Lozinke se još jednom mogu preuzeti kroz {@code GET /services/{n}/initial-credentials}. 422
      * SERVICE_EXISTS, TEMPLATE_DRAFT (nacrt bez „koristi nacrt“) i ostala kršenja pravila; 409 kad se HEAD pomaknuo.
      */
+    @Requires(value = SVC_CREATE, scope = ANY_SERVICE)
     @POST
     @jakarta.ws.rs.Path("/services")
     @Consumes(MediaType.APPLICATION_JSON)
     public ServiceCreation.Created create(ServiceCreation.Request req, @Context ContainerRequestContext ctx) {
+        if (req == null) {
+            throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
+        }
+        // svc.create mora pokrivati novi servis: klaster, oznaka koju zahtjev postavlja (tim) ili njegovo ime
+        access.require(SVC_CREATE, new ServiceRef(req.name() == null ? "" : req.name().strip(),
+                ServiceCreation.labels(req)));
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ServiceCreation.Created r = creation.create(req, author);
         if (req.apply()) {
@@ -380,6 +508,7 @@ public class ServiceResource {
      * Početne lozinke novog servisa ako se odgovor na stvaranje izgubio: samo za korisnika koji je stvorio servis,
      * jednom i najviše 15 minuta nakon stvaranja; zatim 404.
      */
+    @Requires(value = SVC_VIEW, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/initial-credentials")
     public Map<String, List<EnvEntry>> initialCredentials(@PathParam("name") String name,
@@ -398,6 +527,7 @@ public class ServiceResource {
      * ostaju), a spremanje je uvijek s primjenom. Neusklađen preuzeti servis: 422 {@code SERVICE_UNMANAGED}.
      * {@code domain} izostavljen (null) ostavlja domenu, prazan tekst je uklanja.
      */
+    @Requires(value = SVC_DEPLOY, scope = SERVICE)
     @PUT
     @jakarta.ws.rs.Path("/services/{name}/settings")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -419,6 +549,7 @@ public class ServiceResource {
      * {@code /backups/<n>/}. 200 {@code {jobId}}; 422 CONFIRM_MISMATCH ili SERVICE_UNMANAGED, 409 dok je servis ili
      * node zauzet.
      */
+    @Requires(value = SVC_DELETE, scope = SERVICE)
     @DELETE
     @jakarta.ws.rs.Path("/services/{name}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -433,6 +564,7 @@ public class ServiceResource {
     public record MoveRequest(String node, String confirmName) {}
 
     /** Pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om. */
+    @Requires(value = SVC_DEPLOY, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/move")
     public net.slavus.spaas.change.ServiceMove.MoveOptions moveOptions(@PathParam("name") String name) {
@@ -444,6 +576,7 @@ public class ServiceResource {
      * MOVE_NEEDS_OFFSITE, DATA_DIR_NOT_EMPTY, CONFIRM_MISMATCH, SERVICE_NOT_IN_SYNC ili pravila ciljnog noda; 409 dok
      * je servis ili jedan od nodeova zauzet.
      */
+    @Requires(value = NODE_MANAGE, scope = CLUSTER)
     @POST
     @jakarta.ws.rs.Path("/services/{name}/move")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -460,6 +593,7 @@ public class ServiceResource {
      * usklađivanje, cilj koji se nije ugasio) riješeno ručno: čuvar i prikvačena ruta nestaju (204); 422
      * CONFIRM_MISMATCH ili MOVE_NOTHING_TO_RESOLVE, 409 dok posao drži servis ili node.
      */
+    @Requires(value = NODE_MANAGE, scope = CLUSTER)
     @POST
     @jakarta.ws.rs.Path("/services/{name}/move/resolve")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -473,6 +607,7 @@ public class ServiceResource {
     }
 
     /** Korisnik je pregledao servis: pažnja prekinutog ili neuspjelog premještanja nestaje (204). */
+    @Requires(value = NODE_MANAGE, scope = CLUSTER)
     @DELETE
     @jakarta.ws.rs.Path("/services/{name}/move/attention")
     public jakarta.ws.rs.core.Response dismissMove(@PathParam("name") String name) {
@@ -485,6 +620,7 @@ public class ServiceResource {
      * Otpuštanje preuzetog servisa koji nije usklađen: miče ga iz gita, izvorni projekt na nodeu radi dalje.
      * 200 {@code {commit}}; 422 SERVICE_MANAGED ili SERVICE_CONVERTING.
      */
+    @Requires(value = SVC_DELETE, scope = SERVICE)
     @POST
     @jakarta.ws.rs.Path("/services/{name}/release")
     @Consumes(MediaType.WILDCARD)
@@ -495,6 +631,7 @@ public class ServiceResource {
     }
 
     /** restart, stop ili start; neuspjela naredba je i dalje 200 s {@code ok: false} i izlazom naredbe. */
+    @Requires(value = SVC_CONTROL, scope = SERVICE)
     @POST
     @jakarta.ws.rs.Path("/services/{name}/actions/{action}")
     public Map<String, Object> action(@PathParam("name") String name, @PathParam("action") String action,
@@ -511,6 +648,7 @@ public class ServiceResource {
     }
 
     /** Stanje kontejnera servisa na nodeu (radi, zaustavljen, zdravlje). */
+    @Requires(value = SVC_VIEW, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/containers")
     public List<ServiceActions.ContainerState> containerStates(@PathParam("name") String name) {
@@ -518,6 +656,7 @@ public class ServiceResource {
         return actions.status(name);
     }
 
+    @Requires(value = SVC_LOGS, scope = SERVICE)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/logs")
     public Map<String, String> logs(@PathParam("name") String name,

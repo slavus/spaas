@@ -34,9 +34,19 @@ public final class Grants {
                 .contains(p));
     }
 
-    /** Ima li pravo na cijelom klasteru ili na barem jednom poznatom servisu. */
+    /**
+     * Ima li pravo na cijelom klasteru, na opsegu oznake (i kad oznaku još nema nijedan servis, npr. za stvaranje
+     * prvog servisa tima) ili na barem jednom poznatom servisu.
+     */
     public boolean canAnyService(Perm p) {
-        return canCluster(p) || (!p.clusterOnly() && services.stream().anyMatch(s -> can(p, s)));
+        if (canCluster(p)) {
+            return true;
+        }
+        if (p.clusterOnly()) {
+            return false;
+        }
+        return resolved.stream().anyMatch(r -> applies(r, p) && r.grant().scope() instanceof Scope.Label)
+                || services.stream().anyMatch(s -> can(p, s));
     }
 
     public Set<Perm> on(ServiceRef s) {
