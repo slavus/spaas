@@ -27,8 +27,6 @@ public final class RbacYaml {
     static final String BREAKGLASS = "breakglass";
     static final Set<Integer> SYNC_MINUTES = Set.of(0, 15, 60);
     static final int MAX_ROLE_NAME = 64;
-    /** Ime kontejnera u composeu (kao Docker Compose servis). */
-    static final Pattern CONTAINER = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}");
     /** Ime LDAP atributa (RFC 4512 descr) ili OID. */
     static final Pattern ATTRIBUTE = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,63}|[0-9]+(\\.[0-9]+){1,31}");
 
@@ -51,15 +49,11 @@ public final class RbacYaml {
     record GroupDto(String group, String role, String scope) {}
 
     @RegisterForReflection
-    @JsonPropertyOrder({"service", "container", "port"})
-    record InternalDto(String service, String container, Integer port) {}
-
-    @RegisterForReflection
     @JsonPropertyOrder({"enabled", "url", "startTls", "bindDn", "userBase", "userFilter", "uidAttr", "mailAttr",
         "nameAttr", "groupBase", "memberAttr", "syncMinutes", "caCertPem", "service", "groups"})
     record LdapDto(Boolean enabled, String url, Boolean startTls, String bindDn, String userBase, String userFilter,
             String uidAttr, String mailAttr, String nameAttr, String groupBase, String memberAttr, Integer syncMinutes,
-            String caCertPem, InternalDto service, List<GroupDto> groups) {}
+            String caCertPem, Object service, List<GroupDto> groups) {}
 
     public static RbacConfig parse(byte[] yaml) {
         FileDto f;
@@ -175,8 +169,13 @@ public final class RbacYaml {
         if (d.url() != null && !validUrl(d.url())) {
             throw new RbacInvalidException("ldap.url nije ispravan LDAP URL s hostom: " + d.url());
         }
-        if (enabled && (d.url() == null || d.url().isBlank()) && d.service() == null) {
-            throw new RbacInvalidException("ldap.url (ili ldap.service) je obavezan kad je LDAP uključen");
+        if (d.service() != null) {
+            // interni LDAP (ldap.service) više nije dio proizvoda: LDAP je uvijek postojeći vanjski poslužitelj
+            throw new RbacInvalidException("ldap.service (interni LDAP servis) više nije podržan; ukloni ga i postavi"
+                    + " ldap.url na vanjski LDAP (ldaps:// ili ldap:// sa startTls: true)");
+        }
+        if (enabled && (d.url() == null || d.url().isBlank())) {
+            throw new RbacInvalidException("ldap.url je obavezan kad je LDAP uključen");
         }
         dn("ldap.bindDn", d.bindDn());
         dn("ldap.userBase", d.userBase());
@@ -194,22 +193,6 @@ public final class RbacYaml {
                 throw new RbacInvalidException("ldap." + attr[0] + " nije ispravno ime LDAP atributa: " + attr[1]);
             }
         }
-        LdapSettings.InternalLdap svc = null;
-        if (d.service() != null) {
-            InternalDto s = d.service();
-            if (s.service() == null || s.container() == null || s.port() == null || s.port() < 1
-                    || s.port() > 65535) {
-                throw new RbacInvalidException("ldap.service traži service, container i port");
-            }
-            if (!net.slavus.spaas.repo.ServiceName.isValid(s.service())) {
-                throw new RbacInvalidException("ldap.service.service nije ispravno ime servisa: " + s.service());
-            }
-            if (!CONTAINER.matcher(s.container()).matches()) {
-                throw new RbacInvalidException("ldap.service.container nije ispravno ime kontejnera: "
-                        + s.container());
-            }
-            svc = new LdapSettings.InternalLdap(s.service(), s.container(), s.port());
-        }
         List<GroupMapping> groups = new ArrayList<>();
         for (GroupDto g : nonNull(d.groups())) {
             if (g == null || g.group() == null || g.group().isBlank()) {
@@ -221,7 +204,7 @@ public final class RbacYaml {
         return new LdapSettings(enabled, d.url(), Boolean.TRUE.equals(d.startTls()), d.bindDn(), d.userBase(),
                 or(d.userFilter(), def.userFilter()), or(d.uidAttr(), def.uidAttr()),
                 or(d.mailAttr(), def.mailAttr()), or(d.nameAttr(), def.nameAttr()), d.groupBase(),
-                or(d.memberAttr(), def.memberAttr()), sync, d.caCertPem(), svc, groups);
+                or(d.memberAttr(), def.memberAttr()), sync, d.caCertPem(), groups);
     }
 
     public static byte[] write(RbacConfig c) {
@@ -267,10 +250,8 @@ public final class RbacYaml {
                 .sorted(Comparator.comparing(GroupMapping::group).thenComparing(GroupMapping::role)
                         .thenComparing(g -> g.scope().text()))
                 .map(g -> new GroupDto(g.group(), g.role(), g.scope().text())).toList();
-        InternalDto svc = l.service() == null ? null
-                : new InternalDto(l.service().service(), l.service().container(), l.service().port());
         return new LdapDto(l.enabled(), l.url(), l.startTls(), l.bindDn(), l.userBase(), l.userFilter(), l.uidAttr(),
-                l.mailAttr(), l.nameAttr(), l.groupBase(), l.memberAttr(), l.syncMinutes(), l.caCertPem(), svc,
+                l.mailAttr(), l.nameAttr(), l.groupBase(), l.memberAttr(), l.syncMinutes(), l.caCertPem(), null,
                 groups.isEmpty() ? null : groups);
     }
 

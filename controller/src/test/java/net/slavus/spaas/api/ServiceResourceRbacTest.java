@@ -107,30 +107,6 @@ class ServiceResourceRbacTest {
     }
 
     @Test
-    void devCannotDeployLdapService() {
-        // rbac-x je (za ovaj test) interni LDAP klastera: izmjene na njemu traže users.manage
-        RbacFixture.writeRbac(git, RbacFixture.RBAC + """
-                ldap:
-                  service: {service: rbac-x, container: web, port: 80}
-                """);
-        try {
-            String dev = login("dev-x");
-            String host = currentHost(dev);
-            as(dev).body(saveBody(X, Map.of(), COMPOSE, env(host + ".ldap", keepSecret()), head(dev)))
-                    .put("/api/services/" + X).then().statusCode(403);
-            as(dev).get("/api/services/" + X).then().statusCode(200);
-            as(dev).get("/api/auth/me").then().statusCode(200)
-                    .body("services.'rbac-x'", org.hamcrest.Matchers.contains("svc.view", "svc.logs"));
-            // operator (node.manage, bez users.manage) ne premješta LDAP servis
-            String operator = login("operator");
-            as(operator).body(Map.of("node", "edge", "confirmName", X)).post("/api/services/" + X + "/move")
-                    .then().statusCode(403).body("perm", equalTo("users.manage"));
-        } finally {
-            RbacFixture.writeRbac(git, RbacFixture.RBAC);
-        }
-    }
-
-    @Test
     void envChangeNeedsEnvPerm() {
         String deployer = login("deployer-x");
         String host = currentHost(deployer);

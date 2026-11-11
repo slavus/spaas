@@ -133,13 +133,13 @@ public final class LdapTestServer implements AutoCloseable {
     /** Postavke za {@code memberOf} (bez groupBase) preko {@code url}. */
     public LdapSettings memberOfSettings(String url, boolean startTls) {
         return new LdapSettings(true, url, startTls, BIND_DN, PEOPLE, LdapSettings.DEFAULT_USER_FILTER, "uid",
-                "mail", "displayName", null, "memberOf", 15, caPem, null, List.of());
+                "mail", "displayName", null, "memberOf", 15, caPem, List.of());
     }
 
     /** Postavke s pretragom grupa ispod {@value #GROUPS} po atributu {@code member}. */
     public LdapSettings groupSearchSettings(String url, boolean startTls) {
         return new LdapSettings(true, url, startTls, BIND_DN, PEOPLE, LdapSettings.DEFAULT_USER_FILTER, "uid",
-                "mail", "displayName", GROUPS, "member", 15, caPem, null, List.of());
+                "mail", "displayName", GROUPS, "member", 15, caPem, List.of());
     }
 
     public String startTlsUrl() {

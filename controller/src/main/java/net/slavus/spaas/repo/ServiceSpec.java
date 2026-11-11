@@ -16,14 +16,7 @@ public record ServiceSpec(
         Backup backup,
         List<String> admins,
         Adoption adoption,
-        List<L4> l4,
-        Boolean internal) {
-
-    /** Servis bez oznake {@code internal} (null = ne). */
-    public ServiceSpec(String name, String node, Map<String, String> labels, String domain, Expose expose,
-            Integer hostPort, Backup backup, List<String> admins, Adoption adoption, List<L4> l4) {
-        this(name, node, labels, domain, expose, hostPort, backup, admins, adoption, l4, null);
-    }
+        List<L4> l4) {
 
     /** Servis bez preuzimanja (adoption == null), kao do plana 2. */
     public ServiceSpec(String name, String node, Map<String, String> labels, String domain, Expose expose,
@@ -40,23 +33,7 @@ public record ServiceSpec(
     /** Isti servis s drugim L4 rutama (null ili prazno: bez). */
     public ServiceSpec withL4(List<L4> entries) {
         return new ServiceSpec(name, node, labels, domain, expose, hostPort, backup, admins, adoption,
-                entries == null || entries.isEmpty() ? null : List.copyOf(entries), internal);
-    }
-
-    /** Isti servis s oznakom {@code internal} (false i null: bez oznake). */
-    public ServiceSpec withInternal(boolean on) {
-        return new ServiceSpec(name, node, labels, domain, expose, hostPort, backup, admins, adoption, l4,
-                on ? Boolean.TRUE : null);
-    }
-
-    /**
-     * Interni servis ({@code app.yml internal: true}): izloženi kontejner je dostupan samo unutar klastera, na wg IP-u
-     * noda (ne-edge node) ili na mreži {@code edge} (edge node), bez domene, Caddy rute i javnog porta. Služi npr.
-     * ugrađenom openldapu, do kojeg kontroler mora doći.
-     */
-    @JsonIgnore
-    public boolean internalOnly() {
-        return Boolean.TRUE.equals(internal);
+                entries == null || entries.isEmpty() ? null : List.copyOf(entries));
     }
 
     /** L4 rute servisa; nikad null. */

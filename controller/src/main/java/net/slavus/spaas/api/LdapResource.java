@@ -21,14 +21,10 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.auth.ProxySecret;
 import net.slavus.spaas.auth.SessionStore;
-import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ValidationException;
-import net.slavus.spaas.compose.ComposeFile;
-import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.ldap.LdapClient;
 import net.slavus.spaas.ldap.LdapConfig;
-import net.slavus.spaas.ldap.LdapEndpoint;
 import net.slavus.spaas.ldap.LdapSync;
 import net.slavus.spaas.ldap.LdapUnavailableException;
 import net.slavus.spaas.ldap.UnboundLdapClient;
@@ -68,7 +64,7 @@ public class LdapResource {
     /** LDAP postavke u API-ju (bez lozinke). */
     public record SettingsDto(boolean enabled, String url, boolean startTls, String bindDn, String userBase,
             String userFilter, String uidAttr, String mailAttr, String nameAttr, String groupBase, String memberAttr,
-            Integer syncMinutes, String caCertPem, LdapSettings.InternalLdap service, List<GroupDto> groups) {}
+            Integer syncMinutes, String caCertPem, List<GroupDto> groups) {}
 
     public record View(String head, SettingsDto settings, boolean hasPassword, String lastSync, String lastError) {}
 
@@ -132,8 +128,9 @@ public class LdapResource {
     @Inject
     net.slavus.spaas.jobs.JobService jobs;
 
-    @Inject
-    net.slavus.spaas.ldap.LdapNetwork network;
+    /** Nešifrirani {@code ldap://} bez StartTLS-a: samo razvoj i testovi ({@code spaas.ldap.allow-plain}). */
+    @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.ldap.allow-plain", defaultValue = "false")
+    boolean allowPlain;
 
     @Inject
     net.slavus.spaas.ldap.LdapAuthenticator authenticator;
@@ -158,14 +155,6 @@ public class LdapResource {
         String password = blank(req.bindPassword()) ? null : req.bindPassword();
         checkPassword(password);
         checkUrlPolicy(next);
-        if (next.service() != null) {
-            // interni servis: postoji, internal: true, na edge nodeu (nešifrirani ldap:// samo na mreži spaas-ldap)
-            try {
-                LdapEndpoint.checkTarget(next, ClusterState.load(git.get()));
-            } catch (LdapUnavailableException e) {
-                throw invalid("LDAP_SERVICE_INVALID", e.getMessage());
-            }
-        }
         if (password == null && config.hasPassword() && LdapConfig.endpointChanged(old, next)) {
             // spremljena lozinka ne ide automatski na novu adresu: tko mijenja adresu, upisuje i lozinku
             throw invalid(PASSWORD_REQUIRED, "Promijenjena je adresa LDAP-a: upiši bind lozinku ponovno");
@@ -185,19 +174,10 @@ public class LdapResource {
             sessions.deleteSource(Principal.LDAP);
         }
         audit.record(actor(), AUDIT_SETTINGS, null, (next.enabled() ? "uključen" : "isključen") + ", "
-                + (next.service() != null ? "interni servis " + next.service().service() : String.valueOf(next.url()))
-                + (password != null ? ", nova bind lozinka" : ""), ip(http));
-        // promijenjen ldap.service: bivši i novi cilj se ponovno spremaju (mreža spaas-ldap) kao posao, a mreža na edgeu
-        // se usklađuje (isti prijelaz radi i za promjenu iz gita)
-        Optional<String> job = network.transition(actor());
-        List<String> warnings = new ArrayList<>();
-        if (job.isPresent()) {
-            warnings.add("Interni LDAP servis se premješta na mrežu spaas-ldap (posao " + job.get() + ")");
-        }
+                + String.valueOf(next.url()) + (password != null ? ", nova bind lozinka" : ""), ip(http));
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("commit", commit);
-        out.put("jobId", job.orElse(null));
-        out.put("warnings", warnings);
+        out.put("warnings", List.of());
         return out;
     }
 
@@ -208,7 +188,7 @@ public class LdapResource {
     public Map<String, List<String>> test(TestRequest req, @Context HttpServerRequest http) {
         LdapSettings saved = rbacService.current().ldap();
         LdapSettings s = req == null || req.settings() == null ? saved : settings(req.settings());
-        String problem = s.service() != null ? null : UnboundLdapClient.urlProblem(s);
+        String problem = UnboundLdapClient.urlProblem(s, allowPlain);
         if (problem != null) {
             return Map.of("lines", List.of("greška " + problem));
         }
@@ -297,9 +277,6 @@ public class LdapResource {
     }
 
     private static String host(LdapSettings s) {
-        if (s.service() != null) {
-            return "interni servis " + s.service().service();
-        }
         try {
             com.unboundid.ldap.sdk.LDAPURL u = new com.unboundid.ldap.sdk.LDAPURL(s.url());
             return u.getHost() + ":" + u.getPort();
@@ -308,14 +285,11 @@ public class LdapResource {
         }
     }
 
-    private static void checkUrlPolicy(LdapSettings s) {
-        if (s.service() != null) {
-            return; // interni servis: adresu daje LdapEndpoint (samo servis s internal: true)
-        }
+    private void checkUrlPolicy(LdapSettings s) {
         if (s.url() == null && !s.enabled()) {
             return;
         }
-        String problem = UnboundLdapClient.urlProblem(s);
+        String problem = UnboundLdapClient.urlProblem(s, allowPlain);
         if (problem != null) {
             throw invalid(URL_NOT_ALLOWED, problem);
         }
@@ -347,14 +321,13 @@ public class LdapResource {
         return new LdapSettings(d.enabled(), trim(d.url()), d.startTls(), trim(d.bindDn()), trim(d.userBase()),
                 or(d.userFilter(), def.userFilter()), or(d.uidAttr(), def.uidAttr()), or(d.mailAttr(), def.mailAttr()),
                 or(d.nameAttr(), def.nameAttr()), trim(d.groupBase()), or(d.memberAttr(), def.memberAttr()),
-                d.syncMinutes() == null ? def.syncMinutes() : d.syncMinutes(), trim(d.caCertPem()), d.service(),
-                groups);
+                d.syncMinutes() == null ? def.syncMinutes() : d.syncMinutes(), trim(d.caCertPem()), groups);
     }
 
     static SettingsDto dto(LdapSettings s) {
         return new SettingsDto(s.enabled(), s.url(), s.startTls(), s.bindDn(), s.userBase(), s.userFilter(),
                 s.uidAttr(), s.mailAttr(), s.nameAttr(), s.groupBase(), s.memberAttr(), s.syncMinutes(), s.caCertPem(),
-                s.service(), s.groups().stream().map(g -> new GroupDto(g.group(), g.role(), g.scope().text()))
+                s.groups().stream().map(g -> new GroupDto(g.group(), g.role(), g.scope().text()))
                         .toList());
     }
 

@@ -52,8 +52,8 @@ import org.jboss.logging.Logger;
  *
  * <p>Pravila:
  * <ul>
- *   <li>{@code ldaps://} uvijek; {@code ldap://} samo uz StartTLS ili za interni servis klastera
- *       ({@link #urlProblem}).</li>
+ *   <li>{@code ldaps://} uvijek; {@code ldap://} samo uz StartTLS ({@link #urlProblem}). Nešifrirani
+ *       {@code ldap://} dopušta samo {@code spaas.ldap.allow-plain} (razvoj i testovi, u produkciji isključeno).</li>
  *   <li>TLS provjerava lanac (CA iz {@code caCertPem} ili sistemski truststore) i ime hosta; „vjeruj svima“ ne
  *       postoji.</li>
  *   <li>Uspostava veze (TCP, TLS rukovanje, StartTLS i servisni bind) ima {@value #CONNECT_MS} ms po koraku, a
@@ -84,11 +84,15 @@ public class UnboundLdapClient implements LdapClient {
     long callDeadlineMs = CALL_DEADLINE_MS;
     long syncDeadlineMs = SYNC_DEADLINE_MS;
 
+    /** Nešifrirani {@code ldap://} bez StartTLS-a: samo razvoj ({@code %dev}, {@code %stack}) i testovi. */
+    @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.ldap.allow-plain", defaultValue = "false")
+    boolean allowPlain;
+
     /**
      * Zašto se na {@code s.url()} ne smije spojiti, ili null: shema {@code ldap://} ili {@code ldaps://}, host, a
-     * nešifrirani {@code ldap://} samo uz StartTLS ili za interni servis (mreža spaas-ldap na edge nodeu).
+     * nešifrirani {@code ldap://} samo uz StartTLS (ili uz {@code allowPlain}, samo za razvoj i testove).
      */
-    public static String urlProblem(LdapSettings s) {
+    public static String urlProblem(LdapSettings s, boolean allowPlain) {
         String url = s.url();
         if (url == null || url.isBlank()) {
             return "LDAP URL nije postavljen";
@@ -102,9 +106,8 @@ public class UnboundLdapClient implements LdapClient {
         if (parsed.getHost() == null || parsed.getHost().isBlank()) {
             return "LDAP URL nema host: " + url;
         }
-        if ("ldap".equals(parsed.getScheme()) && !s.startTls() && s.service() == null) {
-            return "Nešifrirani ldap:// je dopušten samo uz StartTLS ili za interni LDAP servis klastera; koristi"
-                    + " ldaps:// ili uključi StartTLS";
+        if ("ldap".equals(parsed.getScheme()) && !s.startTls() && !allowPlain) {
+            return "Nešifrirani ldap:// nije dopušten: koristi ldaps:// ili uključi StartTLS";
         }
         return null;
     }
@@ -250,7 +253,7 @@ public class UnboundLdapClient implements LdapClient {
     /** TCP (i TLS) veza, uz StartTLS kad je zadan; bez binda. */
     Session connect(LdapSettings s, long deadlineMs) throws LdapUnavailableException {
         long deadline = System.nanoTime() + deadlineMs * 1_000_000;
-        String problem = urlProblem(s);
+        String problem = urlProblem(s, allowPlain);
         if (problem != null) {
             throw new LdapUnavailableException(problem);
         }
@@ -426,7 +429,7 @@ public class UnboundLdapClient implements LdapClient {
     private String describeConnection(Session session) {
         SSLSession ssl = session.conn().getSSLSession();
         if (ssl == null) {
-            return "veza ldap bez TLS-a (interni servis na mreži spaas-ldap)";
+            return "veza ldap bez TLS-a (dopušteno samo za razvoj i testove: spaas.ldap.allow-plain)";
         }
         StringBuilder sb = new StringBuilder("veza ").append(session.startTls() ? "ldap + StartTLS" : "ldaps")
                 .append(", ").append(ssl.getProtocol());

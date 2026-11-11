@@ -126,16 +126,6 @@ public class Access {
         return new Grants(List.of(), List.of());
     }
 
-    /**
-     * Operacije s pravom klastera nad servisom (premještanje): interni LDAP servis ({@code ldap.service}) uz to traži
-     * {@code users.manage}, kao i sve izmjene na njemu ({@link Grants}).
-     */
-    public void requireLdapServiceGuard(String service) {
-        if (grants().isLdapService(service)) {
-            requireCluster(Perm.USERS_MANAGE);
-        }
-    }
-
     public boolean canCluster(Perm p) {
         return grants().canCluster(p);
     }

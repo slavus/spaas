@@ -290,9 +290,8 @@ public class ConversionService {
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
         ChangeChecks.validateCompose(converting, convertingSpec, state, node);
         // usklađeni servis ne smije na dijeljenoj mreži zadržati hostname, aliase ni links (preuzimanje tuđeg imena)
-        boolean ldapTarget = svc.equals(net.slavus.spaas.change.ChangeService.ldapService(git));
-        ChangeChecks.validateNetworkIdentity(managed, managedSpec, state, node, ldapTarget);
-        ChangeChecks.validateNetworkIdentity(converting, convertingSpec, state, node, ldapTarget);
+        ChangeChecks.validateNetworkIdentity(managed, managedSpec, state, node);
+        ChangeChecks.validateNetworkIdentity(converting, convertingSpec, state, node);
 
         EnvFile adopted = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
         EnvFile env = adopted;
@@ -1857,8 +1856,7 @@ public class ConversionService {
             Integer hostPort, ServiceSpec.Adoption.State state, List<String> originalPorts) {
         ServiceSpec.Adoption a = s.adoption();
         return new ServiceSpec(s.name(), s.node(), s.labels(), domain, expose, hostPort, s.backup(), s.admins(),
-                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts), s.l4(),
-                s.internal());
+                new ServiceSpec.Adoption(state, a.sourceDir(), a.project(), a.composeFiles(), originalPorts), s.l4());
     }
 
     /** {@code <roditelj basePath>/backups/adopt/<svc>/<UTC vrijeme>}. */

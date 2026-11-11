@@ -29,7 +29,7 @@ import net.slavus.spaas.repo.ServiceName;
 public class TemplateStore {
 
     /** Ugrađeni predlošci, redom kojim ih čarobnjak nudi. */
-    public static final List<String> BUILTIN = List.of("garage", "openldap");
+    public static final List<String> BUILTIN = List.of("garage");
 
     /** Direktorij predložaka u repou. */
     public static final String DIR = "templates";
@@ -86,7 +86,7 @@ public class TemplateStore {
             try {
                 inRepo = repoFiles(id).isPresent();
                 Template t = get(id);
-                out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null && !t.internal(),
+                out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null,
                         containers(t), builtin, inRepo, null, catalog, version, status, t.requiresDomain(),
                         CatalogPolicy.hooks(t)));
             } catch (IllegalStateException e) {

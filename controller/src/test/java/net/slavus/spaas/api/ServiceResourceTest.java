@@ -207,6 +207,12 @@ class ServiceResourceTest {
     /** Pregled čarobnjaka ne commita i ne vraća tajne; stvaranje iz predloška vraća lozinku admina jednom. */
     @Test
     void wizardPreviewDoesNotCommitAndCreateReturnsCredentialsOnce() throws Exception {
+        // openldap nije ugrađen predložak (samo za razvoj i testove): ovdje je predložak iz repoa
+        if (git.read("templates/openldap/template.yml").isEmpty()) {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    net.slavus.spaas.testsupport.DevTemplates.repoFiles(), java.util.Set.of(), "test: openldap",
+                    "test"));
+        }
         String before = head();
         Map<String, Object> req = new java.util.HashMap<>(Map.of("template", "openldap", "name", "ldap-wz",
                 "node", "edge"));

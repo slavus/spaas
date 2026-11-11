@@ -521,7 +521,6 @@
 		"izlozi": "Izloži",
 		"izloziOpis": "HTTPS ruta preko Caddyja",
 		"izloziNema": "Predložak nema izloženi kontejner: servis je dostupan samo unutar svoje mreže.",
-		"izloziInterni": "Interni servis: bez domene i javnog porta, samo na internoj mreži servisa. Na edge nodeu ga kontroler može koristiti kao LDAP (Postavke → LDAP).",
 		"izloziUvoz": "U composeu nema kontejnera s portom, pa servis nema rutu.",
 		"izloziObavezno": "Predložak koristi domenu (npr. za adrese u konfiguraciji), pa se servis uvijek izlaže.",
 		"domenaObavezna": "Izloženi servis treba poddomenu ili domenu.",
@@ -2031,12 +2030,6 @@
 	},
 	"ldapPostavke": {
 		"ukljucen": "uključen",
-		"spajanje": "Spajanje",
-		"servisKlastera": "LDAP servis u klasteru",
-		"vanjskiUrl": "vanjski URL",
-		"servis": "Servis",
-		"servisPod": "internal: true, na edge nodeu",
-		"odaberiServis": "odaberi servis",
 		"startTls": "StartTLS (uz ldap://)",
 		"ca": "CA certifikat",
 		"caPod": "PEM; prazno: sistemski",
@@ -2081,7 +2074,7 @@
 		"mapiranjeSpremi": "Mapiranja se spremaju gumbom Spremi, s ostalim postavkama.",
 		"breakglass": "Ako LDAP ne radi, LDAP korisnici se ne mogu prijaviti, a lokalni (breakglass) mogu. Mapiranje je u cluster/rbac.yml, pa i ono ima povijest u gitu.",
 		"potvrdaIskljuci": "Isključuješ LDAP: svi LDAP korisnici bit će odjavljeni i neće se moći prijaviti dok se LDAP ponovno ne uključi. Lokalni računi i breakglass rade dalje. Spremiti?",
-		"potvrdaAdresa": "Mijenjaš adresu LDAP poslužitelja: prijava ide na novi poslužitelj, a promjena LDAP servisa u klasteru kratko restarta LDAP servis (mreža spaas-ldap). Spremiti?"
+		"potvrdaAdresa": "Mijenjaš adresu LDAP poslužitelja: prijava ide na novi poslužitelj, a prijavljeni LDAP korisnici se odjavljuju. Spremiti?"
 	},
 	"audit": {
 		"korisnik": "Korisnik",

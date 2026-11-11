@@ -47,14 +47,9 @@ public record Template(
         String notes,
         List<PostInstall> postInstall,
         List<String> credentials,
-        String compose,
-        boolean internal) {
+        String compose) {
 
-    /**
-     * Izloženi kontejner; bez njega (npr. samostalna baza) servis nema domenu ni mrežu edge. Uz {@code internal: true}
-     * izloženi kontejner nema domenu, a dostupan je samo unutar klastera (wg IP noda ili mreža edge, vidi
-     * {@code ServiceSpec#internalOnly}).
-     */
+    /** Izloženi kontejner; bez njega (npr. samostalna baza) servis nema domenu ni mrežu edge. */
     public record Expose(String container, int port) {}
 
     /** Način backupa i hookovi (format iz plana 3: shell naredbe u direktoriju servisa). */
@@ -79,8 +74,7 @@ public record Template(
             Boolean firstRunWarning,
             String notes,
             List<PostInstall> postInstall,
-            List<String> credentials,
-            Boolean internal) {}
+            List<String> credentials) {}
 
     private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -169,7 +163,7 @@ public record Template(
                 Collections.unmodifiableMap(env), minMemory, Boolean.TRUE.equals(d.firstRunWarning()), d.notes(),
                 Collections.unmodifiableList(post),
                 d.credentials() == null ? List.of() : Collections.unmodifiableList(new ArrayList<>(d.credentials())),
-                compose, Boolean.TRUE.equals(d.internal()));
+                compose);
         t.validate();
         return t;
     }
@@ -188,12 +182,6 @@ public record Template(
             parsed = ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8));
         } catch (RuntimeException e) {
             problems.add("compose.yml nije ispravan YAML");
-        }
-        if (internal && expose == null) {
-            problems.add("internal: true traži expose (kontejner i port koji su dostupni unutar klastera)");
-        }
-        if (internal && requiresDomain()) {
-            problems.add("Interni predložak (internal: true) ne smije koristiti ${domain}");
         }
         if (expose != null) {
             if (expose.port() < 1 || expose.port() > 65535) {

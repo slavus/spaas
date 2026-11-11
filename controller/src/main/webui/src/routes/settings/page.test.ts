@@ -347,7 +347,6 @@ const LDAP = {
 		memberAttr: 'memberOf',
 		syncMinutes: 15,
 		caCertPem: null,
-		service: null,
 		groups: [{ group: 'cn=office,ou=groups,dc=example,dc=hr', role: 'viewer', scope: 'label:tim=office' }]
 	}
 };
@@ -368,6 +367,9 @@ describe('Postavke → LDAP', () => {
 		const first = calls.find((c) => c.method === 'PUT')!.body as { bindPassword: string | null; expectedHead: string };
 		expect(first.bindPassword).toBeNull();
 		expect(first.expectedHead).toBe('h2');
+		// samo vanjski LDAP: nema izbora servisa u klasteru ni polja service
+		expect(document.getElementById('ldap-svc')).toBeNull();
+		expect(Object.keys((first as unknown as { settings: object }).settings)).not.toContain('service');
 		expect(await screen.findByText(t('ldapPostavke.spremljeno', { commit: 'abc' }))).toBeInTheDocument();
 		await waitFor(() => expect(screen.getByRole('button', { name: t('ldapPostavke.spremi') })).toBeEnabled());
 

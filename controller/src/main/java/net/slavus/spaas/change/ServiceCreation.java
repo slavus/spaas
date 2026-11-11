@@ -349,14 +349,9 @@ public class ServiceCreation {
         }
         if (r.template() != null && !r.template().isBlank()) {
             Template t = templates.get(r.template());
-            if (t.internal() && domain != null) {
-                throw new IllegalArgumentException("Predložak " + t.id() + " je interni servis (dostupan samo unutar"
-                        + " klastera) i nema domenu");
-            }
-            // interni predložak uvijek zadržava izloženi kontejner (bez domene); ostali ga gube kad nije izložen
-            Template used = exposed || t.expose() == null || t.internal() ? t : withoutExpose(t);
+            Template used = exposed || t.expose() == null ? t : withoutExpose(t);
             TemplateRenderer.Rendered rendered = TemplateRenderer.render(used, svc,
-                    used.expose() == null || used.internal() ? null : domain, state.cluster().baseDomain());
+                    used.expose() == null ? null : domain, state.cluster().baseDomain());
             if (templates.fromCatalog(r.template())) {
                 // predložak iz kataloga (i nakon ručne izmjene u repou): bez pristupa hostu, hookovi samo u kontejneru
                 List<String> problems = net.slavus.spaas.templates.CatalogPolicy.problems(t,
@@ -369,7 +364,7 @@ public class ServiceCreation {
             ServiceSpec a = rendered.appSpec();
             byte[] compose = used.expose() == null ? noEdge(rendered.compose()) : rendered.compose();
             ServiceSpec spec = new ServiceSpec(svc, r.node(), labelsOrNull(r), a.domain(), a.expose(), null, a.backup(),
-                    a.admins()).withInternal(a.internalOnly());
+                    a.admins());
             return new Prepared(spec, compose, rendered.env(), t, a.domain());
         }
         if (r.compose() == null || r.compose().isBlank()) {
@@ -399,7 +394,7 @@ public class ServiceCreation {
 
     private static Template withoutExpose(Template t) {
         return new Template(t.id(), t.name(), t.description(), null, t.backup(), t.secrets(), t.env(), t.minMemoryMb(),
-                t.firstRunWarning(), t.notes(), t.postInstall(), t.credentials(), t.compose(), false);
+                t.firstRunWarning(), t.notes(), t.postInstall(), t.credentials(), t.compose());
     }
 
     private static byte[] noEdge(byte[] compose) {

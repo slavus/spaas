@@ -157,11 +157,10 @@ class LdapResourceTest {
         body.put("expectedHead", head(admin));
         as(admin).body(body).put("/api/ldap").then().statusCode(422)
                 .body("violations[0].code", equalTo("BIND_PASSWORD_REQUIRED"));
-        // nešifrirani vanjski ldap://
-        body.put("settings", settings("ldap://ldap.example.hr", officeViewer()));
+        // shema koja nije LDAP
+        body.put("settings", settings("http://ldap.example.hr", officeViewer()));
         body.put("bindPassword", "nova-lozinka");
-        as(admin).body(body).put("/api/ldap").then().statusCode(422)
-                .body("violations[0].code", equalTo("LDAP_URL_NOT_ALLOWED"));
+        as(admin).body(body).put("/api/ldap").then().statusCode(422);
         // test druge adrese bez lozinke ne šalje spremljenu
         as(admin).body(Map.of("settings", settings("ldaps://127.0.0.1:1", officeViewer()))).post("/api/ldap/test")
                 .then().statusCode(200).body("lines[0]", equalTo("greška Za test druge adrese upiši bind lozinku"));
@@ -172,13 +171,10 @@ class LdapResourceTest {
         body.put("settings", otherCa);
         as(admin).body(body).put("/api/ldap").then().statusCode(422)
                 .body("violations[0].code", equalTo("BIND_PASSWORD_REQUIRED"));
-        // interni servis koji ne postoji
-        Map<String, Object> internal = settings(null, officeViewer());
-        internal.put("service", Map.of("service", "nema-ga", "container", "ldap", "port", 389));
-        body.put("settings", internal);
+        // nešifrirani ldap:// bez StartTLS-a: u testnom profilu dopušten (spaas.ldap.allow-plain), u produkciji ne
+        body.put("settings", settings("ldap://ldap.example.hr", officeViewer()));
         body.put("bindPassword", "nova-lozinka");
-        as(admin).body(body).put("/api/ldap").then().statusCode(422)
-                .body("violations[0].code", equalTo("LDAP_SERVICE_INVALID"));
+        as(admin).body(body).put("/api/ldap").then().statusCode(200);
     }
 
     @Test

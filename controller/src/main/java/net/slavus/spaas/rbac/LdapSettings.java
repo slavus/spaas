@@ -4,7 +4,8 @@ import java.util.List;
 
 /**
  * LDAP postavke iz {@code cluster/rbac.yml ldap:} (bind lozinka je u {@code secrets/ldap.age}, nikad ovdje).
- * {@code syncMinutes} je 15, 60 ili 0 (samo pri prijavi). {@code service} je interni LDAP servis klastera (ili null).
+ * {@code syncMinutes} je 15, 60 ili 0 (samo pri prijavi). LDAP je uvijek vanjski (postojeći LDAP ili AD), na adresi
+ * {@code url} ({@code ldaps://} ili {@code ldap://} sa StartTLS-om).
  */
 public record LdapSettings(
         boolean enabled,
@@ -20,7 +21,6 @@ public record LdapSettings(
         String memberAttr,
         int syncMinutes,
         String caCertPem,
-        InternalLdap service,
         List<GroupMapping> groups) {
 
     public static final String DEFAULT_USER_FILTER = "(objectClass=inetOrgPerson)";
@@ -34,23 +34,26 @@ public record LdapSettings(
         groups = groups == null ? List.of() : List.copyOf(groups);
     }
 
-    /** Interni LDAP servis klastera: servis, kontejner i port na koji se kontroler spaja. */
-    public record InternalLdap(String service, String container, int port) {}
-
     /** Isključen LDAP sa zadanim atributima (nema sekcije {@code ldap:} u datoteci). */
     public static LdapSettings defaults() {
         return new LdapSettings(false, null, false, null, null, DEFAULT_USER_FILTER, DEFAULT_UID_ATTR,
-                DEFAULT_MAIL_ATTR, DEFAULT_NAME_ATTR, null, DEFAULT_MEMBER_ATTR, DEFAULT_SYNC_MINUTES, null, null,
+                DEFAULT_MAIL_ATTR, DEFAULT_NAME_ATTR, null, DEFAULT_MEMBER_ATTR, DEFAULT_SYNC_MINUTES, null,
                 List.of());
     }
 
     public LdapSettings withEnabled(boolean on) {
         return new LdapSettings(on, url, startTls, bindDn, userBase, userFilter, uidAttr, mailAttr, nameAttr,
-                groupBase, memberAttr, syncMinutes, caCertPem, service, groups);
+                groupBase, memberAttr, syncMinutes, caCertPem, groups);
+    }
+
+    /** Iste postavke s drugom adresom. */
+    public LdapSettings withUrl(String u) {
+        return new LdapSettings(enabled, u, startTls, bindDn, userBase, userFilter, uidAttr, mailAttr, nameAttr,
+                groupBase, memberAttr, syncMinutes, caCertPem, groups);
     }
 
     public LdapSettings withGroups(List<GroupMapping> g) {
         return new LdapSettings(enabled, url, startTls, bindDn, userBase, userFilter, uidAttr, mailAttr, nameAttr,
-                groupBase, memberAttr, syncMinutes, caCertPem, service, g);
+                groupBase, memberAttr, syncMinutes, caCertPem, g);
     }
 }

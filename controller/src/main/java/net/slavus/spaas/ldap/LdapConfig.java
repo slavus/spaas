@@ -6,7 +6,6 @@ import jakarta.inject.Inject;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Optional;
-import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.rbac.LdapSettings;
 import net.slavus.spaas.rbac.RbacState;
 import net.slavus.spaas.repo.GitStore;
@@ -19,9 +18,9 @@ import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
- * Trenutne LDAP postavke za kontroler: {@code ldap:} iz {@code cluster/rbac.yml} (HEAD), adresa razriješena kroz
- * {@link LdapEndpoint} i bind lozinka iz {@code secrets/ldap.age} ({@code BIND_PASSWORD=}). Lozinka se drži samo u
- * memoriji i nikad ne ide u log, audit ni API.
+ * Trenutne LDAP postavke za kontroler: {@code ldap:} iz {@code cluster/rbac.yml} (HEAD) i bind lozinka iz
+ * {@code secrets/ldap.age} ({@code BIND_PASSWORD=}). Lozinka se drži samo u memoriji i nikad ne ide u log, audit ni
+ * API.
  */
 @ApplicationScoped
 public class LdapConfig {
@@ -60,7 +59,7 @@ public class LdapConfig {
     /**
      * Uključen LDAP spreman za spajanje; prazno kad je isključen (ili {@code rbac.yml} nije ispravan).
      *
-     * @throws LdapUnavailableException interni servis nema adresu ili se bind lozinka ne može dešifrirati
+     * @throws LdapUnavailableException bind lozinka se ne može dešifrirati
      */
     public Optional<Active> active() throws LdapUnavailableException {
         String head;
@@ -77,7 +76,7 @@ public class LdapConfig {
         Optional<Active> out = s.isEmpty() || !s.get().enabled() ? Optional.empty()
                 : Optional.of(resolve(s.get(), bindPassword().orElse(null)));
         if (head != null) {
-            // samo uspješno razriješeno (greške se ne pamte); sve ovisi o HEAD-u (rbac.yml, ldap.age, servisi)
+            // samo uspješno razriješeno (greške se ne pamte); sve ovisi o HEAD-u (rbac.yml, ldap.age)
             activeCache = new Cached(head, out);
         }
         return out;
@@ -87,30 +86,17 @@ public class LdapConfig {
 
     private volatile Cached activeCache;
 
-    /** Postavke {@code s} s adresom za spajanje (interni servis iz trenutnog stanja klastera). */
-    public Active resolve(LdapSettings s, String bindPassword) throws LdapUnavailableException {
-        String url;
-        if (s.service() == null) {
-            url = s.url();
-        } else {
-            ClusterState state;
-            try {
-                state = ClusterState.load(git.get());
-            } catch (RuntimeException e) {
-                throw new LdapUnavailableException("Stanje klastera se ne može pročitati");
-            }
-            url = LdapEndpoint.resolve(s, state);
-        }
-        return new Active(LdapEndpoint.withUrl(s, url), bindPassword);
+    /** Postavke {@code s} i bind lozinka za spajanje (LDAP je uvijek vanjski, na {@code s.url()}). */
+    public Active resolve(LdapSettings s, String bindPassword) {
+        return new Active(s, bindPassword);
     }
 
     /**
-     * Druga adresa ili povjerenje (URL, interni servis, CA, StartTLS): spremljena bind lozinka ne ide na nju bez
+     * Druga adresa ili povjerenje (URL, CA, StartTLS): spremljena bind lozinka ne ide na nju bez
      * ponovnog upisa, a postojeće LDAP sesije se opozivaju.
      */
     public static boolean endpointChanged(LdapSettings old, LdapSettings next) {
         return !java.util.Objects.equals(trim(old.url()), trim(next.url()))
-                || !java.util.Objects.equals(old.service(), next.service())
                 || !java.util.Objects.equals(trim(old.caCertPem()), trim(next.caCertPem()))
                 || old.startTls() != next.startTls();
     }

@@ -43,7 +43,7 @@ class LdapSyncTest {
     Instant now = Instant.parse("2026-11-11T10:00:00Z");
 
     static final LdapSettings SETTINGS = new LdapSettings(true, "ldaps://ldap.example.hr", false, "cn=spaas,dc=x",
-            "dc=x", LdapSettings.DEFAULT_USER_FILTER, "uid", "mail", "displayName", null, "memberOf", 15, null, null,
+            "dc=x", LdapSettings.DEFAULT_USER_FILTER, "uid", "mail", "displayName", null, "memberOf", 15, null,
             List.of());
 
     /** Lažni LDAP: korisnici po imenu, ili greška. */

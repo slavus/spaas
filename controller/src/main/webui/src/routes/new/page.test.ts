@@ -126,8 +126,7 @@ function stubApi(
 			} else if (url === '/api/templates/gitea') {
 				body = await giteaDetail();
 			} else if (url === '/api/templates/openldap') {
-				body = { id: 'openldap', name: 'OpenLDAP', expose: { container: 'ldap', port: 389 }, internal: true,
-					notes: null, firstRunWarning: false };
+				body = { id: 'openldap', name: 'OpenLDAP', expose: null, notes: null, firstRunWarning: false };
 			} else if (url === '/api/import') {
 				body = { compose: 'services: {}\n', env: [], exposedContainer: null, exposedPort: null, notes: [] };
 			} else if (url === '/api/services/preview') {
@@ -377,26 +376,6 @@ describe('novi servis', () => {
 		expect(screen.queryByText(t('novi.predlozakInstalaterJavan', { domena: '…' }), { exact: false })).toBeNull();
 		expect(screen.queryByTestId('template-hooks')).toBeNull();
 		expect(screen.getByLabelText(new RegExp(t('novi.izlozi')))).toBeDisabled();
-	});
-
-	it('interni predložak (openldap): bez „Izloži“ i domene, zahtjev bez expose', async () => {
-		const calls: Call[] = [];
-		stubApi(calls);
-		render(Page);
-		await waitFor(() => expect(screen.getByText('OpenLDAP')).toBeInTheDocument());
-		await fireEvent.click(screen.getByText('OpenLDAP'));
-		await waitFor(() => expect(next()).not.toBeDisabled());
-		await fireEvent.click(next());
-		await typeName('ldap');
-		expect(screen.getByLabelText(new RegExp(t('novi.izlozi')))).toBeDisabled();
-		expect(screen.getByText(t('novi.izloziInterni'))).toBeInTheDocument();
-		await fireEvent.click(next());
-		await fireEvent.click(next());
-		await waitFor(() => expect(screen.getByText(t('novi.stvori'))).toBeTruthy());
-		await fireEvent.click(screen.getByText(t('novi.stvori')));
-		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/services')).toBe(true));
-		const post = calls.find((c) => c.method === 'POST' && c.url === '/api/services')!;
-		expect(post.body).toMatchObject({ name: 'ldap', template: 'openldap', expose: null, domain: null });
 	});
 
 	it('zauzet servis ili node (409): bez ponovnog učitavanja i bez preuzimanja lozinki', async () => {

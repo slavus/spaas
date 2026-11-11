@@ -33,13 +33,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Interni servis ({@code internal: true}, npr. openldap): objava samo na wg IP-u noda ili mreži edge, bez rute. */
-class ChangeServiceInternalTest {
+/** Identitet na mreži edge: aliasi, hostname, links i ključevi servisa koji bi preuzeli ime tuđeg kontejnera. */
+class NetworkIdentityTest {
 
     static final String COMPOSE = """
             services:
               ldap:
-                image: vegardit/openldap:2.6.10
+                image: osixia/demo:1.0
                 restart: unless-stopped
                 env_file: [.env]
                 networks: [internal]
@@ -100,70 +100,6 @@ class ChangeServiceInternalTest {
                 crypto, age::identity, deployer, new CaddyApplier(), applyState);
     }
 
-    private static ServiceSpec internal(String node, String domain) {
-        return new ServiceSpec("ldap", node, null, domain, new ServiceSpec.Expose("ldap", 389), null, null, null)
-                .withInternal(true);
-    }
-
-    private ChangeRequest create(ServiceSpec spec) {
-        return new ChangeRequest("ldap", COMPOSE.getBytes(StandardCharsets.UTF_8), spec,
-                List.of(new EnvEntry("LDAP_ADMIN_PASSWORD", "x", true)), "ldap: nov", true, store.head(), "ana", true);
-    }
-
-    @Test
-    void internalServiceNotReferencedStaysOnItsOwnNetwork() {
-        for (String node : List.of("n2", "edge")) {
-            String svc = "ldap-" + node;
-            ServiceSpec spec = new ServiceSpec(svc, node, null, null, new ServiceSpec.Expose("ldap", 389), null, null,
-                    null).withInternal(true);
-            ChangeResult r = service().save(new ChangeRequest(svc, COMPOSE.getBytes(StandardCharsets.UTF_8), spec,
-                    List.of(new EnvEntry("LDAP_ADMIN_PASSWORD", "x", true)), svc + ": nov", true, store.head(), "ana",
-                    true));
-            assertTrue(r.applied(), r.applyError());
-            JGitStore remote = remote();
-            ServiceSpec saved = RepoYaml.read(remote.read("services/" + svc + "/app.yml").orElseThrow(),
-                    ServiceSpec.class);
-            assertTrue(saved.internalOnly());
-            assertNull(saved.hostPort(), node);
-            ComposeFile compose = ComposeFile.parse(remote.read("services/" + svc + "/compose.yml").orElseThrow());
-            // ni wg IP ni mreža edge ni spaas-ldap: interni servis bez ldap.service je samo na svojoj mreži
-            assertEquals(List.of(), compose.ports("ldap"), node);
-            assertEquals(List.of("internal"), compose.networks("ldap"), node);
-            String caddy = new String(remote.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
-            assertFalse(caddy.contains(svc), caddy);
-        }
-    }
-
-    @Test
-    void referencedInternalServiceJoinsOnlySpaasLdap() throws Exception {
-        remoteCommit(Map.of("cluster/rbac.yml", RBAC_LDAP));
-        store.fetchAndFastForward();
-
-        ChangeResult r = service().save(create(internal("edge", null)));
-
-        assertTrue(r.applied(), r.applyError());
-        ComposeFile compose = ComposeFile.parse(remote().read("services/ldap/compose.yml").orElseThrow());
-        assertEquals(List.of("internal", "spaas-ldap"), compose.networks("ldap"));
-        assertEquals(Map.of("external", true), compose.definitions("networks").get("spaas-ldap"));
-        assertFalse(compose.definitions("networks").containsKey("edge"));
-        assertEquals(List.of(), compose.ports("ldap"));
-        // primjena stvara internu mrežu i spaja kontroler
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker network create --internal spaas-ldap")),
-                edge.commands().toString());
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker network connect spaas-ldap"
-                + " spaas-controller-1")), edge.commands().toString());
-        // na mreži ostaju samo kontroler i ovaj kontejner (bivši cilj se odspaja)
-        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-controller-1|ldap-ldap-1)")),
-                edge.commands().toString());
-
-        // na drugom nodeu (nema kontrolera ni mreže) mreža spaas-ldap nestaje; LdapEndpoint takav servis odbija
-        byte[] withLdap = remote().read("services/ldap/compose.yml").orElseThrow();
-        service().save(new ChangeRequest("ldap", withLdap, internal("n2", null), null, "ldap: n2", false,
-                store.head(), "ana"));
-        assertEquals(List.of("internal"), ComposeFile.parse(remote().read("services/ldap/compose.yml").orElseThrow())
-                .networks("ldap"));
-    }
-
     @Test
     void networkIdentityOnSharedNetworksRefused() {
         String head = store.head();
@@ -181,23 +117,6 @@ class ChangeServiceInternalTest {
         }
         assertEquals(head, store.head());
 
-        // servis koji nije ldap.service ne dolazi na spaas-ldap: spremanje mu mrežu uklanja
-        String withLdap = WEB.replace("networks: [internal, edge]", "networks: [internal, edge, spaas-ldap]")
-                + "  spaas-ldap:\n    external: true\n";
-        ServiceSpec spec = new ServiceSpec("web", "edge", null, "web.test.local", new ServiceSpec.Expose("web", 80),
-                null, null, null);
-        service().save(new ChangeRequest("web", withLdap.getBytes(StandardCharsets.UTF_8), spec, List.of(),
-                "web: nov", false, store.head(), "ana", true));
-        ComposeFile saved = ComposeFile.parse(remote().read("services/web/compose.yml").orElseThrow());
-        assertEquals(List.of("internal", "edge"), saved.networks("web"));
-        assertFalse(saved.definitions("networks").containsKey("spaas-ldap"));
-        // pravilo validatora za ostale putove (npr. premještanje)
-        ServiceSpec internalWeb = spec;
-        assertEquals(List.of("LDAP_NETWORK_FORBIDDEN"), net.slavus.spaas.compose.ComposeValidator.networkIdentity(
-                ComposeFile.parse(withLdap.getBytes(StandardCharsets.UTF_8)), internalWeb,
-                net.slavus.spaas.change.ClusterState.load(store).cluster(),
-                net.slavus.spaas.change.ClusterState.load(store).nodes().get("edge"), false).stream()
-                .map(Violation::code).toList());
     }
 
     @Test
@@ -209,12 +128,12 @@ class ChangeServiceInternalTest {
             ServiceSpec spec = new ServiceSpec("web", "edge", null, "web.test.local",
                     new ServiceSpec.Expose(key, 80), null, null, null);
             List<String> codes = net.slavus.spaas.compose.ComposeValidator.networkIdentity(
-                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode, false)
+                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode)
                     .stream().map(Violation::code).toList();
             assertTrue(codes.contains("SERVICE_KEY_RESERVED"), key + " " + codes);
             // i primjena s remotea (git push) provjerava isto
             String err = ChangeChecks.violationsForApply("web", spec, compose.getBytes(StandardCharsets.UTF_8), st,
-                    Map.of("web", spec), new ChangeChecks.DomainOwnership(Map.of(), java.util.Set.of("web")), null);
+                    Map.of("web", spec), new ChangeChecks.DomainOwnership(Map.of(), java.util.Set.of("web")));
             assertTrue(err != null && err.contains(key), key + ": " + err);
         }
         // obična imena (i s jednom crticom) prolaze; isto ime samo na internoj mreži ne smeta
@@ -223,32 +142,12 @@ class ChangeServiceInternalTest {
             ServiceSpec spec = new ServiceSpec("web", "edge", null, "web.test.local",
                     new ServiceSpec.Expose(key, 80), null, null, null);
             assertEquals(List.of(), net.slavus.spaas.compose.ComposeValidator.networkIdentity(
-                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode, false),
-                    key);
+                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode), key);
         }
         assertEquals(List.of(), net.slavus.spaas.compose.ComposeValidator.networkIdentity(ComposeFile.parse(
                 COMPOSE.replace("  ldap:\n", "  other-svc-1:\n").getBytes(StandardCharsets.UTF_8)),
-                internal("edge", null), st.cluster(), edgeNode, false));
+                new ServiceSpec("ldap", "edge", null, null, null, null, null, null), st.cluster(), edgeNode));
     }
-
-    @Test
-    void ldapNetworkCommandsCheckInternalAndKeepOnlyTarget() {
-        assertTrue(net.slavus.spaas.deploy.ServiceDeployer.LDAP_NETWORK_CREATE.contains("{{.Internal}}"));
-        String cleanup = net.slavus.spaas.deploy.ServiceDeployer.ldapNetworkCleanup("ldap-ldap-1");
-        assertTrue(cleanup.contains("spaas-controller-1|ldap-ldap-1)"), cleanup);
-        assertTrue(cleanup.contains("docker network disconnect -f spaas-ldap"), cleanup);
-        // bez cilja ostaje samo kontroler
-        assertTrue(net.slavus.spaas.deploy.ServiceDeployer.ldapNetworkCleanup(null)
-                .contains("in spaas-controller-1)"));
-    }
-
-    static final String RBAC_LDAP = """
-            ldap:
-              enabled: true
-              bindDn: cn=admin,dc=x
-              userBase: dc=x
-              service: {service: ldap, container: ldap, port: 389}
-            """;
 
     static final String WEB = """
             services:
@@ -269,24 +168,6 @@ class ChangeServiceInternalTest {
                 external: true
             """;
 
-
-    @Test
-    void internalNeedsExposeAndNoDomainOrL4() {
-        String head = store.head();
-        ValidationException withDomain = assertThrows(ValidationException.class,
-                () -> service().save(create(internal("edge", "ldap.test.local"))));
-        assertTrue(codes(withDomain).contains("INTERNAL_WITH_DOMAIN"), codes(withDomain).toString());
-
-        ServiceSpec noExpose = new ServiceSpec("ldap", "edge", null, null, null, null, null, null).withInternal(true);
-        ValidationException e = assertThrows(ValidationException.class, () -> service().save(create(noExpose)));
-        assertTrue(codes(e).contains("INTERNAL_NEEDS_EXPOSE"), codes(e).toString());
-
-        ServiceSpec l4 = internal("edge", null).withL4(List.of(new ServiceSpec.L4(636, "tcp", "ldap", 389, "none",
-                null, null)));
-        ValidationException el4 = assertThrows(ValidationException.class, () -> service().save(create(l4)));
-        assertTrue(codes(el4).contains("INTERNAL_WITH_L4"), codes(el4).toString());
-        assertEquals(head, store.head());
-    }
 
     private static List<String> codes(ValidationException e) {
         return e.violations().stream().map(Violation::code).toList();

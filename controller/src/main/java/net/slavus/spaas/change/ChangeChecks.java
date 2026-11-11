@@ -329,12 +329,10 @@ public final class ChangeChecks {
      * Pravila identiteta na dijeljenim mrežama ({@link ComposeValidator#networkIdentity}) za servis koji se upravo
      * sprema.
      */
-    public static void validateNetworkIdentity(byte[] compose, ServiceSpec spec, ClusterState state, NodeConfig node,
-            boolean ldapTarget) {
+    public static void validateNetworkIdentity(byte[] compose, ServiceSpec spec, ClusterState state, NodeConfig node) {
         List<Violation> violations;
         try {
-            violations = ComposeValidator.networkIdentity(ComposeFile.parse(compose), spec, state.cluster(), node,
-                    ldapTarget);
+            violations = ComposeValidator.networkIdentity(ComposeFile.parse(compose), spec, state.cluster(), node);
         } catch (RuntimeException e) {
             return; // neispravan compose već je prijavio validateCompose
         }
@@ -345,11 +343,10 @@ public final class ChangeChecks {
 
     /**
      * Kao {@link #violations}, uz pravila identiteta na dijeljenim mrežama ({@link #validateNetworkIdentity}) za
-     * servis koji se upravo primjenjuje (s remotea, prihvaćanjem drifta); {@code ldapService} je {@code ldap.service}
-     * iz rbac.yml ili null.
+     * servis koji se upravo primjenjuje (s remotea).
      */
     public static String violationsForApply(String svc, ServiceSpec spec, byte[] compose, ClusterState state,
-            Map<String, ServiceSpec> services, DomainOwnership ownership, String ldapService) {
+            Map<String, ServiceSpec> services, DomainOwnership ownership) {
         String err = violations(svc, spec, compose, state, services, ownership);
         if (err != null) {
             return err;
@@ -357,7 +354,7 @@ public final class ChangeChecks {
         try {
             NodeConfig node = spec.node() == null ? null : state.nodes().get(spec.node());
             if (node != null) {
-                validateNetworkIdentity(compose, spec, state, node, svc.equals(ldapService));
+                validateNetworkIdentity(compose, spec, state, node);
             }
             return null;
         } catch (ValidationException e) {

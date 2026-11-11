@@ -62,7 +62,7 @@ class UnboundLdapClientTest {
         LdapSettings g = ldap.groupSearchSettings(ldap.startTlsUrl(), true);
         LdapSettings missing = new LdapSettings(true, g.url(), true, g.bindDn(), g.userBase(), g.userFilter(),
                 g.uidAttr(), g.mailAttr(), g.nameAttr(), "ou=nema," + LdapTestServer.BASE, g.memberAttr(),
-                g.syncMinutes(), g.caCertPem(), null, List.of());
+                g.syncMinutes(), g.caCertPem(), List.of());
         LdapUnavailableException e = assertThrows(LdapUnavailableException.class, () -> client.authenticate(missing,
                 LdapTestServer.BIND_PASSWORD, "ana", pw(LdapTestServer.ANA_PASSWORD)));
         assertTrue(e.getMessage().contains("groupBase"), e.getMessage());
@@ -109,7 +109,7 @@ class UnboundLdapClientTest {
         ldap.addUser("ana", "other", LdapTestServer.ANA_PASSWORD);
         LdapSettings s = ldap.memberOfSettings(ldap.ldapsUrl(), false);
         LdapSettings wide = new LdapSettings(true, s.url(), false, s.bindDn(), LdapTestServer.BASE, s.userFilter(),
-                s.uidAttr(), s.mailAttr(), s.nameAttr(), null, s.memberAttr(), 15, s.caCertPem(), null, List.of());
+                s.uidAttr(), s.mailAttr(), s.nameAttr(), null, s.memberAttr(), 15, s.caCertPem(), List.of());
         assertTrue(client.authenticate(wide, LdapTestServer.BIND_PASSWORD, "ana", pw(LdapTestServer.ANA_PASSWORD))
                 .isEmpty());
         assertTrue(client.lookup(wide, LdapTestServer.BIND_PASSWORD, "ana").isEmpty());
@@ -121,26 +121,24 @@ class UnboundLdapClientTest {
     @Test
     void plainLdapRejectedForExternalUrl() {
         LdapSettings plain = ldap.memberOfSettings("ldap://127.0.0.1:" + ldap.ldapPort(), false);
-        assertNotNull(UnboundLdapClient.urlProblem(plain));
+        assertNotNull(UnboundLdapClient.urlProblem(plain, false));
         LdapUnavailableException e = assertThrows(LdapUnavailableException.class,
                 () -> client.authenticate(plain, LdapTestServer.BIND_PASSWORD, "ana",
                         pw(LdapTestServer.ANA_PASSWORD)));
         assertTrue(e.getMessage().contains("ldaps://"), e.getMessage());
-        // StartTLS ili interni servis smiju ldap://
-        assertNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings(plain.url(), true)));
-        LdapSettings internal = new LdapSettings(true, plain.url(), false, plain.bindDn(), plain.userBase(),
-                plain.userFilter(), "uid", "mail", "displayName", null, "memberOf", 15, null,
-                new LdapSettings.InternalLdap("ldap", "ldap", 389), List.of());
-        assertNull(UnboundLdapClient.urlProblem(internal));
-        assertNotNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings("http://x", false)));
-        assertNotNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings(null, false)));
+        // StartTLS smije ldap://; nešifrirani samo uz spaas.ldap.allow-plain (razvoj i testovi)
+        assertNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings(plain.url(), true), false));
+        assertNull(UnboundLdapClient.urlProblem(plain, true));
+        assertNotNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings("http://x", false), true));
+        assertNotNull(UnboundLdapClient.urlProblem(ldap.memberOfSettings(null, false), true));
     }
 
     @Test
-    void internalServiceWorksWithoutTls() throws Exception {
-        LdapSettings s = new LdapSettings(true, ldap.startTlsUrl(), false, LdapTestServer.BIND_DN,
-                LdapTestServer.PEOPLE, LdapSettings.DEFAULT_USER_FILTER, "uid", "mail", "displayName", null,
-                "memberOf", 15, null, new LdapSettings.InternalLdap("ldap", "ldap", 389), List.of());
+    void plainLdapOnlyWithDevFlag() throws Exception {
+        LdapSettings s = ldap.memberOfSettings(ldap.startTlsUrl(), false);
+        assertThrows(LdapUnavailableException.class, () -> client.authenticate(s, LdapTestServer.BIND_PASSWORD, "ana",
+                pw(LdapTestServer.ANA_PASSWORD)));
+        client.allowPlain = true;
         assertTrue(client.authenticate(s, LdapTestServer.BIND_PASSWORD, "ana", pw(LdapTestServer.ANA_PASSWORD))
                 .isPresent());
     }
@@ -256,6 +254,6 @@ class UnboundLdapClientTest {
     private static LdapSettings withCa(LdapSettings s, String pem) {
         return new LdapSettings(s.enabled(), s.url(), s.startTls(), s.bindDn(), s.userBase(), s.userFilter(),
                 s.uidAttr(), s.mailAttr(), s.nameAttr(), s.groupBase(), s.memberAttr(), s.syncMinutes(), pem,
-                s.service(), s.groups());
+                s.groups());
     }
 }

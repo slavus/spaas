@@ -50,10 +50,6 @@ class RbacYamlTest {
               groupBase: "ou=groups,dc=example,dc=hr"
               memberAttr: memberOf
               syncMinutes: 15
-              service:
-                service: openldap
-                container: openldap
-                port: 389
               groups:
               - group: "cn=ops,ou=groups,dc=example,dc=hr"
                 role: operator
@@ -89,7 +85,6 @@ class RbacYamlTest {
         assertFalse(cfg.roles().stream().anyMatch(r -> r.id().equals("admin")));
         assertEquals(new Assignment("ana", "owner", new Scope.Service("outline")), cfg.assignments().get(0));
         assertEquals(new Scope.Label("tim", "office"), cfg.assignments().get(2).scope());
-        assertEquals(new LdapSettings.InternalLdap("openldap", "openldap", 389), cfg.ldap().service());
         assertEquals(2, cfg.ldap().groups().size());
     }
 
@@ -169,15 +164,20 @@ class RbacYamlTest {
                 "roles:\n- {id: aa, name: X, name: Y, perms: []}\n",
                 // breakglass u bilo kojem obliku slova
                 "assignments:\n- {user: BreakGlass, role: viewer, scope: cluster}\n",
-                // ldap.service: ime servisa i kontejnera
-                "ldap:\n  service: {service: 'Krivo Ime', container: openldap, port: 389}\n",
-                "ldap:\n  service: {service: ldap, container: 'a b;rm', port: 389}\n",
                 // ime uloge
                 "roles:\n- {id: aa, name: '" + "x".repeat(65) + "', perms: []}\n",
                 "roles:\n- {id: aa, name: \"a\\nb\", perms: []}\n")) {
             assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
         }
-        RbacYaml.parse(b("ldap:\n  service: {service: ldap, container: openldap, port: 389}\n"));
+    }
+
+    @Test
+    void internalLdapServiceNoLongerSupported() {
+        // LDAP je uvijek vanjski: stari rbac.yml s ldap.service daje jasnu grešku (uputa na ldap.url)
+        RbacInvalidException e = assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(
+                b("ldap:\n  url: ldaps://ldap.example.hr\n  service: {service: ldap, container: ldap, port: 389}\n")));
+        assertTrue(e.getMessage().contains("ldap.url"), e.getMessage());
+        assertTrue(e.getMessage().contains("ldap.service"), e.getMessage());
     }
 
     @Test
@@ -192,21 +192,21 @@ class RbacYamlTest {
                 "ldap:\n  memberAttr: 'member)(x'\n",
                 "ldap:\n  url: 'ldaps://'\n",
                 "ldap:\n  groups:\n  - {group: 'cn=a,,b', role: viewer, scope: cluster}\n",
-                // uključen LDAP treba url ili interni servis
+                // uključen LDAP treba url
                 "ldap:\n  enabled: true\n")) {
             assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
         }
         RbacConfig ok = RbacYaml.parse(b("""
                 ldap:
                   enabled: true
+                  url: ldaps://ldap.example.hr
                   bindDn: 'cn=Doe\\, John,ou=services,dc=example,dc=hr'
                   userFilter: '(&(objectClass=inetOrgPerson)(!(pwdAccountLockedTime=*)))'
-                  service: {service: ldap, container: ldap, port: 389}
                   groups:
                   - {group: 'cn=Doe\\, John,ou=groups,dc=example,dc=hr', role: viewer, scope: cluster}
                 """));
         assertEquals("cn=Doe\\, John,ou=services,dc=example,dc=hr", ok.ldap().bindDn());
-        assertNull(ok.ldap().url());
+        assertEquals("ldaps://ldap.example.hr", ok.ldap().url());
     }
 
     @Test

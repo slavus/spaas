@@ -517,8 +517,7 @@ public class UpgradeRollback {
      */
     static ServiceSpec rollbackSpec(ServiceSpec parent, ServiceSpec current) {
         return new ServiceSpec(parent.name(), current.node(), current.labels(), parent.domain(), parent.expose(),
-                current.hostPort(), parent.backup(), current.admins(), current.adoption(), current.l4(),
-                current.internal());
+                current.hostPort(), parent.backup(), current.admins(), current.adoption(), current.l4());
     }
 
     private static ValidationException invalid(String code, String message) {

@@ -183,7 +183,7 @@ public class ServiceSettings {
 
         Map<String, String> labels = labelsWithTeam(existing.labels(), req.team());
         ServiceSpec spec = new ServiceSpec(existing.name(), existing.node(), labels, domain, expose,
-                existing.hostPort(), existing.backup(), existing.admins(), existing.adoption(), l4, existing.internal());
+                existing.hostPort(), existing.backup(), existing.admins(), existing.adoption(), l4);
         List<String> what = new ArrayList<>();
         if (!Objects.equals(domain, existing.domain())) what.add("domena");
         if (!Objects.equals(expose, existing.expose())) what.add("izloženi kontejner");

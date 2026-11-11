@@ -161,24 +161,6 @@ public final class ComposeFile {
         return c;
     }
 
-    /** Kopija bez mreže {@code network} (u kontejnerima i na vrhu). */
-    public ComposeFile withoutNetwork(String network) {
-        ComposeFile c = parse(toYaml());
-        for (String name : c.containers()) {
-            Map<String, Object> s = c.service(name);
-            Object nets = s.get("networks");
-            if (nets instanceof Map<?, ?> m) {
-                m.remove(network);
-            } else if (nets instanceof List<?> l) {
-                s.put("networks", new ArrayList<>(l.stream().filter(n -> !network.equals(String.valueOf(n))).toList()));
-            }
-        }
-        if (c.root.get("networks") instanceof Map<?, ?> top) {
-            top.remove(network);
-        }
-        return c;
-    }
-
     private void removeEdge(Map<String, Object> s) {
         Object nets = s.get("networks");
         if (nets instanceof Map<?, ?> m) {

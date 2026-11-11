@@ -111,36 +111,19 @@ export function roleIdFor(name: string, taken: string[]): string {
 	return id;
 }
 
-/** Servisi klastera za izbor opsega i LDAP servisa: imena i `spec` svakog (oznaka tima, `internal`, `expose`). */
+/** Servisi klastera za izbor opsega: imena i `spec` svakog (oznaka tima). */
 export interface ServiceFacts {
 	names: string[];
 	specs: ServiceSpec[];
 }
 
-/**
- * Imena servisa i dio `spec`a iz popisa servisa (oznake i `internal`), jednim zahtjevom. `withExpose`: interni
- * servisi dobivaju i `expose` (port nije u popisu) iz detalja, samo oni (izbor LDAP servisa); interni servis čiji se
- * detalj ne može pročitati ostaje bez `expose`.
- */
-export async function loadServiceFacts(withExpose = false): Promise<ServiceFacts> {
+/** Imena servisa i dio `spec`a iz popisa servisa (oznake), jednim zahtjevom. */
+export async function loadServiceFacts(): Promise<ServiceFacts> {
 	const list = (await api.services()).slice().sort((a, b) => a.name.localeCompare(b.name));
 	const specs: ServiceSpec[] = list.map((s) => ({
 		name: s.name,
 		node: s.node,
-		labels: s.labels ?? null,
-		internal: s.internal ?? false
+		labels: s.labels ?? null
 	}));
-	if (withExpose) {
-		await Promise.all(
-			specs
-				.filter((s) => s.internal)
-				.map((s) =>
-					api.service(s.name).then(
-						(d) => (s.expose = d.spec.expose ?? null),
-						() => undefined
-					)
-				)
-		);
-	}
 	return { names: list.map((s) => s.name), specs };
 }

@@ -36,9 +36,9 @@ if [ ! -f "$KEYS/id_ed25519" ]; then
 fi
 export SPAAS_DEV_AUTHORIZED_KEY="$(cat "$KEYS/id_ed25519.pub")"
 
-say "Edge node i restic rest-server"
+say "Edge node, restic rest-server i LDAP (openldap za razvoj)"
 cd "$HERE"
-docker compose up -d --build --wait edge restic 2>/dev/null || docker compose up -d --build edge restic
+docker compose up -d --build --wait edge restic ldap 2>/dev/null || docker compose up -d --build edge restic ldap
 for i in $(seq 1 120); do
   docker compose exec -T edge docker info >/dev/null 2>&1 && break
   [ "$i" = 120 ] && { echo "Docker na edgeu se nije pokrenuo" >&2; docker compose logs edge | tail -40; exit 1; }
@@ -93,6 +93,7 @@ Okruženje radi.
   edge (SSH):       ssh -p $SSH_PORT -i $KEYS/id_ed25519 root@127.0.0.1
   Docker na edgeu:  docker compose -f $HERE/compose.yml exec edge docker ps
   restic cilj:      rest:http://10.250.77.10:8000/   (Postavke → Backup, tip rest-server)
+  LDAP (razvoj):    ldap://127.0.0.1:3890, uid=admin,dc=spaas,dc=dev / ldap-admin-dev (dev/stack/README.md)
   servisi:          https://<ime>.$DOMAIN  (Caddy, TLS internal: preglednik će upozoriti na CA)
 EOF
 

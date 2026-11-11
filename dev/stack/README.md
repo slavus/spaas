@@ -45,6 +45,52 @@ dev/stack/down.sh --reset
 
 Backup: Postavke → Backup → tip rest-server, adresa `rest:http://10.250.77.10:8000/`. Vjerodajnice nodea nisu potrebne.
 
+## LDAP
+
+spaas se spaja samo na vanjski LDAP ili AD. Za razvoj `dev/stack` diže `vegardit/openldap` (servis `ldap`) na
+`127.0.0.1:3890`. Baza je `dc=spaas,dc=dev`, a administrator `uid=admin,dc=spaas,dc=dev` s lozinkom `ldap-admin-dev`.
+
+Korisnik i grupa za probu:
+
+```sh
+docker compose -f dev/stack/compose.yml exec -T ldap ldapadd -x -H ldap://localhost:389 \
+  -D uid=admin,dc=spaas,dc=dev -w ldap-admin-dev <<'LDIF'
+dn: ou=people,dc=spaas,dc=dev
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=spaas,dc=dev
+objectClass: organizationalUnit
+ou: groups
+
+dn: uid=ana,ou=people,dc=spaas,dc=dev
+objectClass: inetOrgPerson
+uid: ana
+cn: Ana
+sn: Anić
+userPassword: ana-lozinka-dev
+
+dn: cn=admins,ou=groups,dc=spaas,dc=dev
+objectClass: groupOfNames
+cn: admins
+member: uid=ana,ou=people,dc=spaas,dc=dev
+LDIF
+```
+
+Postavke → LDAP:
+
+| Polje | Vrijednost |
+|---|---|
+| URL | `ldap://127.0.0.1:3890` (StartTLS isključen) |
+| Bind DN | `uid=admin,dc=spaas,dc=dev` |
+| Bind lozinka | `ldap-admin-dev` |
+| Korisnici, base DN | `ou=people,dc=spaas,dc=dev` |
+| Grupe | base `ou=groups,dc=spaas,dc=dev`, atribut `member` |
+| Mapiranje | `cn=admins,ou=groups,dc=spaas,dc=dev` → Admin klastera na `cluster` |
+
+Nešifrirani `ldap://` bez StartTLS-a prihvaća samo profil s `spaas.ldap.allow-plain=true` (`%dev`, `%stack` i
+`%test`). U produkciji je isključen, pa se traži `ldaps://` ili StartTLS.
+
 ## Ograničenja
 
 - **Jedan node (edge).** Drugi node za WireGuard dolazi s planom 4. Kontejner treba privilegije i WireGuard modul na hostu.

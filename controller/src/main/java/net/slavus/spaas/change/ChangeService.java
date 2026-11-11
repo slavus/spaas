@@ -255,11 +255,8 @@ public class ChangeService {
         }
         // hostPort i compose za ciljni node prije provjera, da provjere vide ono što se commita
         NodeConfig target = requested.node() == null ? null : state.nodes().get(requested.node());
-        // servis koji je ldap.service u rbac.yml (istog commita) ulazi u mrežu spaas-ldap, ostali je nemaju
-        boolean ldapTarget = svc.equals(ldapService(git));
         Placed placed = target == null ? new Placed(requested, r.compose())
-                : placeOnNode(requested, r.compose(), existing, state, target, r.create() && r.publishWithoutDomain(),
-                        ldapTarget);
+                : placeOnNode(requested, r.compose(), existing, state, target, r.create() && r.publishWithoutDomain());
         ServiceSpec spec = placed.spec();
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
@@ -272,9 +269,9 @@ public class ChangeService {
 
         // 4. pravila
         ChangeChecks.validateCompose(compose, spec, state, node);
-        // identitet na dijeljenim mrežama (edge, spaas-ldap) samo za servis koji se sprema: postojeći servisi s
+        // identitet na mreži edge samo za servis koji se sprema: postojeći servisi s
         // aliasom ne gube rutu zbog tuđeg spremanja
-        ChangeChecks.validateNetworkIdentity(compose, spec, state, node, ldapTarget);
+        ChangeChecks.validateNetworkIdentity(compose, spec, state, node);
 
         // 5. datoteke
         byte[] appYml = RepoYaml.write(spec);
@@ -395,17 +392,6 @@ public class ChangeService {
                 state.cluster().edgeNode());
     }
 
-    /** Ime servisa iz {@code ldap.service} u {@code cluster/rbac.yml} (HEAD), ili null (nema, neispravan). */
-    public static String ldapService(GitStore git) {
-        try {
-            return git.read(RepoPaths.rbacYml()).map(net.slavus.spaas.rbac.RbacYaml::parse)
-                    .map(c -> c.ldap().service()).map(net.slavus.spaas.rbac.LdapSettings.InternalLdap::service)
-                    .orElse(null);
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
     /** Spec i compose kakvi se commitaju. */
     record Placed(ServiceSpec spec, byte[] compose) {}
 
@@ -417,35 +403,6 @@ public class ChangeService {
      * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
      */
     static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
-            NodeConfig node, boolean publishWithoutDomain) {
-        return placeOnNode(spec, compose, existing, state, node, publishWithoutDomain, false);
-    }
-
-    /**
-     * Kao {@link #placeOnNode(ServiceSpec, byte[], ServiceSpec, ClusterState, NodeConfig, boolean)}; uz
-     * {@code ldapTarget} (servis je {@code ldap.service} iz {@code rbac.yml}, interni servis na edge nodeu) izloženi
-     * kontejner ulazi u zasebnu mrežu {@value ComposeValidator#LDAP_NETWORK} (samo kontroler i taj kontejner), a inače
-     * je ta mreža uklonjena. Interni servis nikad ne ide na mrežu {@code edge} ni na wg IP.
-     */
-    static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
-            NodeConfig node, boolean publishWithoutDomain, boolean ldapTarget) {
-        Placed p = placeNetworks(spec, compose, existing, state, node, publishWithoutDomain);
-        boolean join = ldapTarget && spec.internalOnly() && spec.expose() != null
-                && node.name().equals(state.cluster().edgeNode());
-        try {
-            ComposeFile parsed = ComposeFile.parse(p.compose());
-            ComposeFile out = join
-                    ? parsed.withoutNetwork(ComposeValidator.LDAP_NETWORK).withExternalNetwork(
-                            ComposeValidator.LDAP_NETWORK, List.of(spec.expose().container()))
-                    : parsed.withoutNetwork(ComposeValidator.LDAP_NETWORK);
-            byte[] bytes = out.toYaml();
-            return java.util.Arrays.equals(bytes, parsed.toYaml()) ? p : new Placed(p.spec(), bytes);
-        } catch (RuntimeException e) {
-            return p; // neispravan compose prijavljuje validateCompose
-        }
-    }
-
-    private static Placed placeNetworks(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
             NodeConfig node, boolean publishWithoutDomain) {
         if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
             // L4 na edgeu: Caddy dolazi do kontejnera preko mreže edge, bez host porta
@@ -523,7 +480,7 @@ public class ChangeService {
 
     private static ServiceSpec withHostPort(ServiceSpec s, Integer hostPort) {
         return new ServiceSpec(s.name(), s.node(), s.labels(), s.domain(), s.expose(), hostPort, s.backup(), s.admins(),
-                s.adoption(), s.l4(), s.internal());
+                s.adoption(), s.l4());
     }
 
     /**

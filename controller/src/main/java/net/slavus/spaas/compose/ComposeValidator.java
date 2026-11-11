@@ -195,9 +195,6 @@ public final class ComposeValidator {
                 out.add(new Violation("DOMAIN_RESERVED", null, "Domena " + domain + " rezervirana je za kontroler"));
             }
         }
-        if (spec.internalOnly()) {
-            out.addAll(internalViolations(spec));
-        }
         if (spec.expose() != null) {
             if (!isValidContainerName(exposed) || !f.containers().contains(exposed)) {
                 out.add(new Violation("EXPOSE_CONTAINER_MISSING", null,
@@ -222,22 +219,16 @@ public final class ComposeValidator {
         return RESERVED_KEYS.contains(k) || CONTAINER_DNS.matcher(k).matches();
     }
 
-    /** Zasebna mreža kontrolera i internog LDAP servisa ({@code ldap.service}) na edge nodeu. */
-    public static final String LDAP_NETWORK = "spaas-ldap";
-    /** Mreže na kojima ime kontejnera određuje kamo idu Caddy i kontroler: tu nitko ne smije preuzeti tuđe ime. */
-    static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge", LDAP_NETWORK);
+    /** Mreže na kojima ime kontejnera određuje kamo ide Caddy: tu nitko ne smije preuzeti tuđe ime. */
+    static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge");
 
     /**
-     * Identitet na dijeljenim mrežama ({@code edge}, {@value #LDAP_NETWORK}): Docker DNS bi drugo ime usmjerio na
-     * kontejner koji ga preuzme ({@code aliases}, {@code hostname}, {@code links}), pa bi Caddy ili bind kontrolera
-     * otišli napadaču. Mreža {@value #LDAP_NETWORK} je samo za izloženi kontejner servisa koji je {@code ldap.service}
-     * ({@code ldapTarget}, interni servis na edge nodeu) i mora biti vanjska.
+     * Identitet na mreži {@code edge}: Docker DNS bi drugo ime usmjerio na kontejner koji ga preuzme ({@code aliases},
+     * {@code hostname}, {@code links} ili ključ servisa oblika imena drugog kontejnera), pa bi Caddy (i kontroler, čiji
+     * je upstream {@code spaas-controller-1}) slali promet napadaču.
      */
-    public static List<Violation> networkIdentity(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node,
-            boolean ldapTarget) {
+    public static List<Violation> networkIdentity(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node) {
         List<Violation> out = new ArrayList<>();
-        String exposed = spec.expose() == null ? null : spec.expose().container();
-        boolean ldapAllowed = ldapTarget && spec.internalOnly() && node.name().equals(c.edgeNode());
         for (String name : f.containers()) {
             Map<String, Object> svc = f.service(name);
             List<String> nets = f.networks(name);
@@ -253,54 +244,17 @@ public final class ComposeValidator {
             if (shared && reservedServiceKey(name)) {
                 // ključ servisa je DNS alias kontejnera na svakoj njegovoj mreži: ime oblika <servis>-<kontejner>-<n>
                 // (kontroler, Caddy, upstreami drugih servisa) preuzelo bi tuđi promet
-                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži edge ili "
-                        + LDAP_NETWORK + " nije dopušteno: oblik <servis>-<kontejner>-<broj>, caddy i spaas su imena"
-                        + " drugih kontejnera"));
+                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži edge nije"
+                        + " dopušteno: oblik <servis>-<kontejner>-<broj>, caddy i spaas su imena drugih kontejnera"));
             }
             if (shared) {
                 for (String key : List.of("hostname", "domainname", "links", "external_links")) {
                     if (svc.containsKey(key)) {
                         out.add(new Violation("NETWORK_IDENTITY_FORBIDDEN", name, key + " nije dopušten na kontejneru"
-                                + " na mreži edge ili " + LDAP_NETWORK));
+                                + " na mreži edge"));
                     }
                 }
             }
-            if (nets.contains(LDAP_NETWORK) && !(ldapAllowed && name.equals(exposed))) {
-                out.add(new Violation("LDAP_NETWORK_FORBIDDEN", name, "Mreža " + LDAP_NETWORK + " je samo za izloženi"
-                        + " kontejner internog LDAP servisa na edge nodeu (ldap.service u Postavke → LDAP)"));
-            }
-        }
-        if (ldapAllowed && exposed != null && f.containers().contains(exposed)
-                && !f.networks(exposed).contains(LDAP_NETWORK)) {
-            out.add(new Violation("LDAP_NETWORK_MISSING", exposed, "Interni LDAP servis mora biti na mreži "
-                    + LDAP_NETWORK));
-        }
-        if (f.root().get("networks") instanceof Map<?, ?> top && top.containsKey(LDAP_NETWORK)
-                && !(top.get(LDAP_NETWORK) instanceof Map<?, ?> n && isTrue(n.get("external")))) {
-            out.add(new Violation("LDAP_NETWORK_NOT_EXTERNAL", null, "Mreža " + LDAP_NETWORK
-                    + " mora biti vanjska (external: true)"));
-        }
-        return out;
-    }
-
-    /**
-     * Interni servis ({@code internal: true}): izloženi kontejner bez domene (nema Caddy rute ni certifikata) i bez L4
-     * rute na istom kontejneru (ona bi ga objavila na javnom portu edgea).
-     */
-    static List<Violation> internalViolations(ServiceSpec spec) {
-        List<Violation> out = new ArrayList<>();
-        if (spec.expose() == null) {
-            out.add(new Violation("INTERNAL_NEEDS_EXPOSE", null,
-                    "Interni servis (internal: true) treba izloženi kontejner i port (expose)"));
-            return out;
-        }
-        if (spec.domain() != null) {
-            out.add(new Violation("INTERNAL_WITH_DOMAIN", null,
-                    "Interni servis (internal: true) nema domenu: dostupan je samo unutar klastera"));
-        }
-        if (spec.l4Entries().stream().anyMatch(l -> spec.expose().container().equals(l.container()))) {
-            out.add(new Violation("INTERNAL_WITH_L4", spec.expose().container(),
-                    "Izloženi kontejner internog servisa ne smije imati L4 rutu (javni port na edgeu)"));
         }
         return out;
     }

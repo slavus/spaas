@@ -169,14 +169,11 @@ public class ServiceResource {
     @Inject
     net.slavus.spaas.ldap.LdapSync ldapSync;
 
-    @Inject
-    net.slavus.spaas.ldap.LdapNetwork ldapNetwork;
 
     /** Pažnja klastera: breakglass i neuspjela LDAP sinkronizacija. */
     private List<net.slavus.spaas.change.Attention> clusterAttention() {
         List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
         out.addAll(ldapSync.attention());
-        out.addAll(ldapNetwork.attention());
         out.addAll(userSshKeys.clusterAttention());
         return out;
     }
@@ -274,8 +271,7 @@ public class ServiceResource {
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
-                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null), labels,
-                    spec.internalOnly()));
+                    containerStatus.running(name), upgradeHints.get(name), busy.reason(name).orElse(null), labels));
         });
         return out;
     }
@@ -453,11 +449,9 @@ public class ServiceResource {
         }
         Grants g = access.grants();
         ServiceRef ref = access.ref(name);
-        // L4 rute i hostPort su javni portovi edgea, a internal objavljuje kontejner na wg IP-u ili mreži edge: kao
-        // vatrozid i mreža, pravo klastera
+        // L4 rute i hostPort su javni portovi edgea: kao vatrozid i mreža, pravo klastera
         if (!existing.l4Entries().equals(req.spec().l4Entries())
-                || !java.util.Objects.equals(existing.hostPort(), req.spec().hostPort())
-                || existing.internalOnly() != req.spec().internalOnly()) {
+                || !java.util.Objects.equals(existing.hostPort(), req.spec().hostPort())) {
             access.requireCluster(Perm.CLUSTER_SETTINGS);
         }
 
@@ -540,7 +534,7 @@ public class ServiceResource {
     private static ServiceSpec normalized(ServiceSpec s) {
         return new ServiceSpec(s.name(), s.node(), s.labels() == null ? Map.of() : s.labels(), s.domain(), s.expose(),
                 s.hostPort(), s.backup(), s.admins() == null ? List.of() : s.admins(), s.adoption(),
-                s.l4() == null || s.l4().isEmpty() ? null : s.l4(), s.internalOnly() ? Boolean.TRUE : null);
+                s.l4() == null || s.l4().isEmpty() ? null : s.l4());
     }
 
     /**
@@ -781,7 +775,6 @@ public class ServiceResource {
     public Map<String, String> move(@PathParam("name") String name, MoveRequest req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
-        access.requireLdapServiceGuard(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         MoveRequest r = req == null ? new MoveRequest(null, null) : req;
         return Map.of("jobId", move.start(name, r.node(), r.confirmName(), author));
@@ -799,7 +792,6 @@ public class ServiceResource {
     public jakarta.ws.rs.core.Response resolveMove(@PathParam("name") String name, DeleteRequest req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
-        access.requireLdapServiceGuard(name);
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         move.resolveManually(name, req == null ? null : req.confirmName(), author);
         audit.record(author, "premještanje riješeno ručno", name);

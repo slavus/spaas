@@ -824,7 +824,7 @@ public class CatalogService {
         List<String> out = new ArrayList<>();
         try {
             TemplateRenderer.Rendered rendered = TemplateRenderer.render(t, t.id(),
-                    t.expose() == null || t.internal() ? null : t.id() + "." + base, base);
+                    t.expose() == null ? null : t.id() + "." + base, base);
             ComposeFile compose = ComposeFile.parse(rendered.compose());
             String edge = cluster.edgeNode() == null ? "edge" : cluster.edgeNode();
             NodeConfig node = new NodeConfig(edge, "192.0.2.1", 22, "root", "SHA256:x", "10.10.0.1", null, null,

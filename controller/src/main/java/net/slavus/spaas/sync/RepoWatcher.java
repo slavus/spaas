@@ -439,8 +439,7 @@ public class RepoWatcher {
                 continue;
             }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
-            String err = ChangeChecks.violationsForApply(svc, spec, compose, state, state.services(), ownership,
-                    net.slavus.spaas.change.ChangeService.ldapService(git));
+            String err = ChangeChecks.violationsForApply(svc, spec, compose, state, state.services(), ownership);
             if (err == null) {
                 // pod RepoLockom: node se samo pokuša zauzeti (bez čekanja); zauzet node (restart, ažuriranje,
                 // ojačavanje) odgađa primjenu do sljedećeg kruga

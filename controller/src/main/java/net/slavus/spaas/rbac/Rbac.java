@@ -66,8 +66,7 @@ public final class Rbac {
                 }
             });
         }
-        LdapSettings.InternalLdap ldap = cfg.ldap().service();
-        return new Grants(out, refs, ldap == null ? null : ldap.service());
+        return new Grants(out, refs);
     }
 
     private static void add(List<Grants.Resolved> out, RbacConfig cfg, Grants.Grant g) {

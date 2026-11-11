@@ -106,7 +106,7 @@ export interface LdapGroupMapping {
 	scope: string;
 }
 
-/** LDAP postavke iz `rbac.yml` (bind lozinka nikad nije ovdje). `service`: interni LDAP servis klastera. */
+/** LDAP postavke iz `rbac.yml` (bind lozinka nikad nije ovdje): veza na postojeći vanjski LDAP ili AD. */
 export interface LdapSettings {
 	enabled: boolean;
 	url: string | null;
@@ -122,7 +122,6 @@ export interface LdapSettings {
 	/** 15, 60 ili 0 (samo pri prijavi) */
 	syncMinutes: number | null;
 	caCertPem: string | null;
-	service: { service: string; container: string; port: number } | null;
 	groups: LdapGroupMapping[];
 }
 
@@ -209,8 +208,6 @@ export interface ServiceSummary {
 	busy?: string | null;
 	/** oznake iz app.yml; tim je `labels.tim` */
 	labels?: Record<string, string> | null;
-	/** interni servis (bez domene i javnog porta) */
-	internal?: boolean;
 }
 
 export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
@@ -285,8 +282,6 @@ export interface ServiceSpec {
 	adoption?: Adoption | null;
 	/** L4 rute servisa (TCP/UDP kroz Caddy) */
 	l4?: L4Entry[] | null;
-	/** interni servis (bez domene i javnog porta; npr. LDAP klastera) */
-	internal?: boolean | null;
 }
 
 export type L4Tls = 'none' | 'terminate' | 'passthrough';
@@ -1274,8 +1269,6 @@ export interface TemplateDetail {
 	name: string;
 	description: string | null;
 	expose: { container: string; port: number } | null;
-	/** interni servis: izloženi kontejner je dostupan samo unutar klastera, bez domene i „Izloži“ */
-	internal?: boolean;
 	minMemoryMb: number;
 	firstRunWarning: boolean;
 	notes: string | null;

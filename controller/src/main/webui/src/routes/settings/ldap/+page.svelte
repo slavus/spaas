@@ -8,15 +8,13 @@
 	import Confirm from '#lib/ui/Confirm.svelte';
 
 	/**
-	 * Postavke → LDAP (mockup `setLdap`): postavke iz `rbac.yml`, LDAP servis u klasteru (servis s `internal: true`) ili
-	 * vanjski URL, test veze i korisnika te mapiranje grupa na uloge. Bind lozinka se samo upisuje: kontroler je nikad ne
-	 * vraća, polje se ne popunjava i prazni se nakon spremanja. Promjena adrese, servisa, CA ili StartTLS-a traži ponovni
-	 * upis lozinke (422 BIND_PASSWORD_REQUIRED).
+	 * Postavke → LDAP (mockup `setLdap`): veza na postojeći vanjski LDAP ili AD iz `rbac.yml` (URL, StartTLS, CA), test
+	 * veze i korisnika te mapiranje grupa na uloge. Bind lozinka se samo upisuje: kontroler je nikad ne vraća, polje se
+	 * ne popunjava i prazni se nakon spremanja. Promjena adrese, CA ili StartTLS-a traži ponovni upis lozinke
+	 * (422 BIND_PASSWORD_REQUIRED).
 	 */
 	let view = $state<LdapView | null>(null);
 	let form = $state<LdapSettings | null>(null);
-	let mode = $state<'service' | 'url'>('url');
-	let serviceName = $state('');
 	let password = $state('');
 	let roles = $state<RoleView[]>([]);
 	let facts = $state<ServiceFacts>({ names: [], specs: [] });
@@ -36,11 +34,9 @@
 	$effect(() => {
 		if (mapRoles.length && !mapRoles.some((r) => r.id === mapRole)) mapRole = mapRoles[0].id;
 	});
-	/** potvrda spremanja koje gasi LDAP ili mijenja adresu (odjava LDAP korisnika, prijelaz mreže LDAP servisa) */
+	/** potvrda spremanja koje gasi LDAP ili mijenja adresu (odjava LDAP korisnika) */
 	let confirmSave = $state<string | null>(null);
 
-	/** servisi koje kontroler prihvaća kao LDAP klastera: `internal: true` i izloženi kontejner */
-	const internal = $derived(facts.specs.filter((s) => s.internal && s.expose));
 	const scopes = $derived(
 		scopeOptions(
 			facts.names,
@@ -57,7 +53,7 @@
 			(r) => (roles = r.roles),
 			() => (roles = [])
 		);
-		loadServiceFacts(true).then(
+		loadServiceFacts().then(
 			(f) => (facts = f),
 			() => undefined
 		);
@@ -68,38 +64,20 @@
 			const v = await api.ldap();
 			view = v;
 			form = { ...v.settings, groups: v.settings.groups.map((g) => ({ ...g })) };
-			mode = v.settings.service ? 'service' : 'url';
-			serviceName = v.settings.service?.service ?? '';
 		} catch (e) {
 			error = describe(e);
 		}
 	}
 
-	/** postavke za slanje: samo izabrani način spajanja (servis ili URL s TLS postavkama) */
+	/** postavke za slanje */
 	function settings(): LdapSettings {
 		const f = form!;
-		const spec = internal.find((s) => s.name === serviceName);
-		const service =
-			mode === 'service'
-				? spec?.expose
-					? { service: spec.name, container: spec.expose.container, port: spec.expose.port }
-					: view?.settings.service?.service === serviceName
-						? view.settings.service
-						: null
-				: null;
-		return {
-			...f,
-			url: mode === 'url' ? f.url : null,
-			startTls: mode === 'url' ? f.startTls : false,
-			caCertPem: mode === 'url' ? f.caCertPem : null,
-			service,
-			groups: f.groups.map((g) => ({ ...g }))
-		};
+		return { ...f, groups: f.groups.map((g) => ({ ...g })) };
 	}
 
 	/**
-	 * Spremanje koje isključuje uključen LDAP ili mijenja adresu poslužitelja traži potvrdu: isključenje odjavljuje
-	 * sve LDAP korisnike, a promjena LDAP servisa mijenja mrežu spaas-ldap (kratak restart LDAP servisa).
+	 * Spremanje koje isključuje uključen LDAP ili mijenja adresu poslužitelja traži potvrdu: oboje odjavljuje sve LDAP
+	 * korisnike.
 	 */
 	function requestSave() {
 		if (!form || !view) return;
@@ -107,11 +85,7 @@
 		const next = settings();
 		if (before.enabled && !next.enabled) {
 			confirmSave = t('ldapPostavke.potvrdaIskljuci');
-		} else if (
-			before.enabled &&
-			(next.url !== before.url ||
-				JSON.stringify(next.service ?? null) !== JSON.stringify(before.service ?? null))
-		) {
+		} else if (before.enabled && next.url !== before.url) {
 			confirmSave = t('ldapPostavke.potvrdaAdresa');
 		} else {
 			void save();
@@ -206,27 +180,6 @@
 				<span class="lbl">LDAP</span>
 				<label class="check"><input type="checkbox" bind:checked={form.enabled} /> {t('ldapPostavke.ukljucen')}</label>
 			</div>
-			<div class="field">
-				<span class="lbl">{t('ldapPostavke.spajanje')}</span>
-				<div class="radio">
-					<label><input type="radio" name="ldap-mode" value="service" bind:group={mode} /><span>{t('ldapPostavke.servisKlastera')}</span></label>
-					<label><input type="radio" name="ldap-mode" value="url" bind:group={mode} /><span>{t('ldapPostavke.vanjskiUrl')}</span></label>
-				</div>
-			</div>
-			{#if mode === 'service'}
-				<div class="field">
-					<label for="ldap-svc">{t('ldapPostavke.servis')}<small>{t('ldapPostavke.servisPod')}</small></label>
-					<select id="ldap-svc" bind:value={serviceName}>
-						<option value="">{t('ldapPostavke.odaberiServis')}</option>
-						{#each internal as s (s.name)}
-							<option value={s.name}>{s.name} ({s.expose?.container}:{s.expose?.port})</option>
-						{/each}
-						{#if serviceName && !internal.some((s) => s.name === serviceName)}
-							<option value={serviceName}>{serviceName}</option>
-						{/if}
-					</select>
-				</div>
-			{:else}
 				<div class="field">
 					<label for="ldap-url">URL</label>
 					<input id="ldap-url" type="text" spellcheck="false" placeholder="ldaps://ldap.example.hr" bind:value={form.url} />
@@ -239,7 +192,6 @@
 					<label for="ldap-ca">{t('ldapPostavke.ca')}<small>{t('ldapPostavke.caPod')}</small></label>
 					<textarea id="ldap-ca" class="pem" spellcheck="false" bind:value={form.caCertPem}></textarea>
 				</div>
-			{/if}
 			<div class="field">
 				<label for="ldap-binddn">{t('ldapPostavke.bindDn')}</label>
 				<input id="ldap-binddn" type="text" spellcheck="false" bind:value={form.bindDn} />
