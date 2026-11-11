@@ -157,6 +157,8 @@ class UserResourceTest {
                 .body("code", equalTo("BREAKGLASS"));
         as(admin).body(List.of(Map.of("role", "viewer", "scope", "cluster")))
                 .put("/api/users/breakglass/assignments").then().statusCode(422);
+        // ni TOTP breakglassa se ne resetira kroz API (samo prijavom breakglassom ili breakglass-reset)
+        as(admin).post("/api/users/breakglass/totp/reset").then().statusCode(422).body("code", equalTo("BREAKGLASS"));
         assertTrue(users.exists("breakglass"));
     }
 

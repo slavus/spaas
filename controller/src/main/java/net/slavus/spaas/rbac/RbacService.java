@@ -106,6 +106,17 @@ public class RbacService {
      * @throws ValidationException tekst nije ispravan {@code rbac.yml}; ništa nije zapisano
      */
     public String saveRaw(String yaml, String expectedHead, String author, String message) {
+        return saveRawChecked(yaml, expectedHead, author, message).commit();
+    }
+
+    /**
+     * Ishod {@link #saveRawChecked}: commit (ili {@code expectedHead} bez promjene) i je li datoteka koju je zamijenio
+     * bila neispravna (utvrđeno pod RepoLockom, nad istim HEAD-om koji commit mijenja).
+     */
+    public record RawSaved(String commit, boolean repairedInvalid) {}
+
+    /** Kao {@link #saveRaw}, uz podatak je li zamijenjena datoteka bila neispravna. */
+    public RawSaved saveRawChecked(String yaml, String expectedHead, String author, String message) {
         byte[] bytes = (yaml == null ? "" : yaml).getBytes(java.nio.charset.StandardCharsets.UTF_8);
         if (bytes.length > MAX_RAW) {
             throw invalid("rbac.yml je prevelik (najviše " + MAX_RAW / 1024 + " KiB)");
@@ -117,7 +128,7 @@ public class RbacService {
             throw invalid(e.getMessage() == null ? "rbac.yml nije ispravan" : e.getMessage());
         }
         validated(parsed);
-        Optional<String> commit = RepoLock.run(() -> {
+        RawSaved saved = RepoLock.run(() -> {
             GitStore g = git();
             String oldHead = syncLocked(g);
             if (!Objects.equals(oldHead, expectedHead)) {
@@ -125,12 +136,16 @@ public class RbacService {
             }
             Optional<byte[]> raw = g.read(RepoPaths.rbacYml());
             if (raw.isPresent() && Arrays.equals(raw.get(), bytes)) {
-                return Optional.<String>empty();
+                return new RawSaved(null, false);
             }
-            return Optional.of(commitLocked(g, oldHead, bytes, CommitSource.GUI, author, message));
+            boolean wasInvalid = raw.isPresent() && parseOrNull(raw) == null;
+            return new RawSaved(commitLocked(g, oldHead, bytes, CommitSource.GUI, author, message), wasInvalid);
         });
-        commit.ifPresent(this::fire);
-        return commit.orElse(expectedHead);
+        if (saved.commit() == null) {
+            return new RawSaved(expectedHead, false);
+        }
+        fire(saved.commit());
+        return saved;
     }
 
     /**

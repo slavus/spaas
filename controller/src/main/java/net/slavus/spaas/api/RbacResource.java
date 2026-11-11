@@ -127,13 +127,15 @@ public class RbacResource {
     public UserResource.CommitResult saveRaw(RawRequest req, @Context HttpServerRequest http) {
         String user = access.principal() == null ? null : access.principal().username();
         String expected = req == null ? null : req.expectedHead();
-        String wasInvalid = state.invalid().orElse(null);
-        String commit = rbac.saveRaw(req == null ? null : req.yaml(), expected, user, "rbac: izmjena rbac.yml");
-        if (!java.util.Objects.equals(commit, expected)) {
-            audit.record(user, "izmjena rbac.yml", "commit " + commit,
-                    wasInvalid == null ? null : "popravak neispravnog: " + wasInvalid, proxy.clientIp(http));
+        // je li datoteka bila neispravna utvrđuje se pod RepoLockom, nad HEAD-om koji commit mijenja; poruka parsera
+        // (može citirati sadržaj datoteke) ne ide u audit
+        RbacService.RawSaved saved = rbac.saveRawChecked(req == null ? null : req.yaml(), expected, user,
+                "rbac: izmjena rbac.yml");
+        if (!java.util.Objects.equals(saved.commit(), expected)) {
+            audit.record(user, "izmjena rbac.yml", "commit " + saved.commit(),
+                    saved.repairedInvalid() ? "popravak neispravnog rbac.yml" : null, proxy.clientIp(http));
         }
-        return new UserResource.CommitResult(commit);
+        return new UserResource.CommitResult(saved.commit());
     }
 
     private static RoleView view(Role r) {

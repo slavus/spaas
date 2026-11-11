@@ -242,8 +242,11 @@ class AuthorizationFilterTest {
             as(bg).body(Map.of("yaml", RbacFixture.RBAC, "expectedHead", head)).put("/api/rbac/raw").then()
                     .statusCode(200);
             assertEquals(net.slavus.spaas.repo.CommitSource.GUI, git.log(1, null).get(0).source());
-            assertEquals(1, audit.query("breakglass", "izmjena rbac.yml", null, null, 50).entries().stream()
-                    .filter(e -> e.object().equals("commit " + git.head())).count());
+            var repaired = audit.query("breakglass", "izmjena rbac.yml", null, null, 50).entries().stream()
+                    .filter(e -> e.object().equals("commit " + git.head())).toList();
+            assertEquals(1, repaired.size());
+            // popravak je utvrđen pod bravom; poruka parsera (može citirati datoteku) ne ide u audit
+            assertEquals("popravak neispravnog rbac.yml", repaired.get(0).detail());
             as(dev).get("/api/services/" + X).then().statusCode(200);
         } finally {
             RbacFixture.writeRbac(git, RbacFixture.RBAC);

@@ -273,9 +273,10 @@ public class UserResource {
                 // ni SSH ključ ne prelazi na novu osobu istog imena
                 sshKeys.removeIfPresent(username, actor());
                 ldapUsers.delete(username);
+                Optional<String> late = rbac.removeUser(username, actor());
                 sessions.deleteAll(username, Principal.LDAP);
-                audit.record(actor(), "korisnik obrisan", username, "LDAP"
-                        + commit.map(c -> ", commit " + c).orElse(""), ip(http));
+                audit.record(actor(), "korisnik obrisan", username, "LDAP" + commits(commit, late)
+                        .map(c -> ", " + c).orElse(""), ip(http));
                 return Response.noContent().build();
             }
             return notFound();
@@ -284,8 +285,16 @@ public class UserResource {
         Optional<String> commit = rbac.removeUser(username, actor());
         sshKeys.removeIfPresent(username, actor());
         users.delete(username);
-        audit.record(actor(), "korisnik obrisan", username, commit.map(c -> "commit " + c).orElse(null), ip(http));
+        // dodjela upisana između uklanjanja dodjela i brisanja računa (npr. kartica Pristup, koja pod bravom provjerava
+        // da korisnik postoji) ne smije prijeći na novi račun istog imena: uklanja se još jednom
+        Optional<String> late = rbac.removeUser(username, actor());
+        audit.record(actor(), "korisnik obrisan", username, commits(commit, late).orElse(null), ip(http));
         return Response.noContent().build();
+    }
+
+    private static Optional<String> commits(Optional<String> first, Optional<String> late) {
+        return java.util.stream.Stream.of(first, late).flatMap(Optional::stream).map(c -> "commit " + c)
+                .reduce((a, b) -> a + ", " + b);
     }
 
     /** Briše TOTP (sljedeća prijava traži novi upis) i opoziva sesije korisnika. */
@@ -293,6 +302,11 @@ public class UserResource {
     @POST
     @Path("/{username}/totp/reset")
     public Response resetTotp(@PathParam("username") String username, @Context HttpServerRequest http) {
+        if (Breakglass.isName(username)) {
+            // TOTP breakglassa (kao i lozinka) mijenja se samo prijavom breakglassom ili naredbom breakglass-reset
+            return error(UNPROCESSABLE, "BREAKGLASS", "TOTP računa breakglass resetira se samo prijavom breakglassom"
+                    + " ili naredbom spaas breakglass-reset");
+        }
         if (!users.exists(username)) {
             return notFound();
         }

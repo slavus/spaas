@@ -190,7 +190,17 @@ public class AccessResource {
             return bad.get();
         }
         Assignment a = new Assignment(user, req.role(), new Scope.Service(name));
-        String commit = rbac.addAssignment(a, guard(name, req.role()), actor(), "rbac: " + user + " dobiva "
+        String target = user;
+        // korisnik se mogao obrisati u međuvremenu: pod bravom se provjerava da još postoji (brisanje uklanja dodjele
+        // i nakon brisanja računa, pa dodjela ne prelazi na novi račun istog imena)
+        java.util.function.Consumer<RbacConfig> stillExists = cfg -> {
+            if (!users.exists(target) && ldapUsers.find(target).isEmpty()) {
+                throw new jakarta.ws.rs.WebApplicationException(error(Response.Status.NOT_FOUND.getStatusCode(),
+                        "USER_NOT_FOUND", "Korisnik ne postoji"));
+            }
+        };
+        String commit = rbac.addAssignment(a, guard(name, req.role()).andThen(stillExists), actor(), "rbac: " + user
+                + " dobiva "
                 + req.role() + " na " + name);
         audit.record(actor(), "pristup dodijeljen", name, user + ": " + req.role(), proxy.clientIp(http));
         return Response.ok(new CommitResult(commit)).build();
