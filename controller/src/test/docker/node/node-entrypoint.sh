@@ -5,7 +5,9 @@ set -eu
 printf '%s\n' "${AUTHORIZED_KEY:?AUTHORIZED_KEY nije postavljen}" > /root/.ssh/authorized_keys
 chmod 600 /root/.ssh/authorized_keys
 
-dockerd-entrypoint.sh dockerd >/var/log/dockerd.log 2>&1 &
+# DOCKERD_ARGS: dodatni argumenti dockerda iz testa (npr. --insecure-registry=<ip>:5000); namjerno bez navodnika
+# shellcheck disable=SC2086
+dockerd-entrypoint.sh dockerd ${DOCKERD_ARGS:-} >/var/log/dockerd.log 2>&1 &
 
 i=0
 until docker info >/dev/null 2>&1; do
