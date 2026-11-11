@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -44,9 +43,8 @@ import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
@@ -105,8 +103,8 @@ public class BackupInstaller {
 
     @Inject
     public BackupInstaller(GitStore git, NodeExecutors executors, BackupInstallErrors errors,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")), errors);
+            AgeIdentity identity) {
+        this(git, executors, new JaggedAgeCrypto(), identity::current, errors);
     }
 
     public BackupInstaller(GitStore git, NodeExecutors executors, AgeCrypto crypto, Supplier<String> identity,

@@ -245,6 +245,32 @@ export interface UpgradeOptions {
 	refreshing: boolean;
 }
 
+/**
+ * Šifrirana datoteka u repou (Postavke → Tajne). Vrijednost se nikad ne vraća. `kind` i `usedWhere` su kodovi
+ * (prijevod `tajne.vrsta.*` i `tajne.koristi.*`); `stanzas !== expected` znači da datoteku treba ponovno šifrirati.
+ */
+export interface SecretFile {
+	path: string;
+	kind: string;
+	usedWhere: string;
+	stanzas: number;
+	expected: number;
+	/** dešifrira li je trenutni ključ klastera */
+	decryptable: boolean;
+}
+
+/** age primatelj iz `cluster/recipients.txt` (javni ključ, nije tajna). */
+export interface SecretRecipient {
+	label: string;
+	recipient: string;
+	kind: 'CLUSTER' | 'RECOVERY';
+}
+
+export interface SecretsOverview {
+	files: SecretFile[];
+	recipients: SecretRecipient[];
+}
+
 /** Registry za Postavke: lozinka se nikad ne vraća. */
 export interface RegistryView {
 	host: string;
@@ -1891,5 +1917,7 @@ export const api = {
 	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`),
 	/** uklanja samo vjerodajnice; zapis registryja ostaje */
 	deleteRegistryCredentials: (host: string) =>
-		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`)
+		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`),
+	/** Postavke → Tajne: popis .age datoteka i primatelja, bez vrijednosti */
+	secrets: () => request<SecretsOverview>('GET', '/api/secrets')
 };

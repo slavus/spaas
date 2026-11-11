@@ -38,7 +38,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -94,10 +94,10 @@ public class RepoWatcher {
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            AgeIdentity identity, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller, busy, nodeOps,
+                identity::current, applyState, backupInstaller, busy, nodeOps,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;

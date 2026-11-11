@@ -38,10 +38,22 @@ public class JaggedAgeCrypto implements AgeCrypto {
 
     @Override
     public byte[] decrypt(byte[] cipher, String identity) {
+        return decryptAny(cipher, List.of(identity));
+    }
+
+    /** Svi ključevi idu u jedan prolaz kroz zaglavlje: jagged isprobava svaki čitač nad svakom stanzom. */
+    @Override
+    public byte[] decryptAny(byte[] cipher, List<String> identities) {
+        if (identities.isEmpty()) {
+            throw new IllegalArgumentException("nema age ključa za dešifriranje");
+        }
         try {
-            RecipientStanzaReader reader = X25519RecipientStanzaReaderFactory.newRecipientStanzaReader(identity);
+            List<RecipientStanzaReader> readers = new ArrayList<>();
+            for (String identity : identities) {
+                readers.add(X25519RecipientStanzaReaderFactory.newRecipientStanzaReader(identity));
+            }
             try (ReadableByteChannel ch = new StandardDecryptingChannelFactory()
-                    .newDecryptingChannel(Channels.newChannel(new ByteArrayInputStream(cipher)), List.of(reader));
+                    .newDecryptingChannel(Channels.newChannel(new ByteArrayInputStream(cipher)), readers);
                     var in = Channels.newInputStream(ch)) {
                 return in.readAllBytes();
             }

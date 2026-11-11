@@ -238,6 +238,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.RouteResource#upgradeCaddy(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SecretsResource#overview()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.ServiceResource#action(java.lang.String,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_CONTROL));
         put("net.slavus.spaas.api.ServiceResource#containerStates(java.lang.String)",

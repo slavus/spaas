@@ -5,7 +5,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
@@ -27,7 +26,7 @@ import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -96,9 +95,9 @@ public class WebhookService {
 
     @Inject
     public WebhookService(GitStore git, Audit audit, RepoWatcher watcher, WebhookClock clock,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            AgeIdentity identity,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")), watcher,
+        this(git, audit, new JaggedAgeCrypto(), identity::current, watcher,
                 clock::nanoTime, repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 

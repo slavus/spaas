@@ -15,7 +15,6 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -52,7 +51,7 @@ import net.slavus.spaas.drift.DriftService;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.EnvHistory;
@@ -67,7 +66,6 @@ import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.rbac.Role;
 import net.slavus.spaas.rbac.RbacState;
 import net.slavus.spaas.rbac.ServiceRef;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import static net.slavus.spaas.rbac.Perm.NODE_MANAGE;
 import static net.slavus.spaas.rbac.Perm.SVC_CONTROL;
@@ -160,8 +158,8 @@ public class ServiceResource {
     @Inject
     net.slavus.spaas.change.MoveRuns moveRuns;
 
-    @ConfigProperty(name = "spaas.keys-dir")
-    String keysDir;
+    @Inject
+    AgeIdentity ageIdentity;
 
     @Inject
     net.slavus.spaas.auth.Breakglass breakglass;
@@ -287,7 +285,7 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         byte[] compose = state.compose(name);
-        EnvFile envFile = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+        EnvFile envFile = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
         // vrijednosti tajni ne izlaze ni iz varijabli ni iz komentara
         List<EnvEntry> env = envFile.entries().stream()
                 .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret(),
@@ -351,9 +349,10 @@ public class ServiceResource {
     private EnvHistory envHistory() {
         synchronized (ServiceResource.class) {
             if (envHistory == null) {
-            JaggedAgeCrypto crypto = new JaggedAgeCrypto();
-            String identity = AgeKeys.load(Path.of(keysDir, "age.key"));
-                envHistory = new EnvHistory(git, cipher -> crypto.decrypt(cipher, identity), ENV_HISTORY_DEPTH);
+                JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+                // povijest gita: stari commitovi mogu biti šifrirani umirovljenim ključem
+                envHistory = new EnvHistory(git, cipher -> crypto.decryptAny(cipher, ageIdentity.all()),
+                        ENV_HISTORY_DEPTH);
             }
             return envHistory;
         }
@@ -457,7 +456,7 @@ public class ServiceResource {
 
         boolean envChanged = false;
         if (req.env() != null) {
-            EnvFile oldEnv = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+            EnvFile oldEnv = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
             Set<String> oldSecrets = oldEnv.entries().stream().filter(EnvEntry::secret).map(EnvEntry::key)
                     .collect(Collectors.toSet());
             boolean unflags = req.env().stream()
@@ -673,7 +672,7 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         String key = req == null ? null : req.key();
-        EnvFile env = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+        EnvFile env = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
         EnvEntry entry = key == null ? null : env.entries().stream()
                 .filter(e -> e.secret() && e.key().equals(key)).findFirst().orElse(null);
         if (entry == null) {

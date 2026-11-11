@@ -5,7 +5,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.nio.file.Path;
 import java.security.PublicKey;
 import java.util.List;
 import java.util.Map;
@@ -26,10 +25,9 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.apache.sshd.common.config.keys.PublicKeyEntry;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /** Cilj backupa u {@code cluster.yml} i šifrirane vjerodajnice cilja (po nodeu i administratorske). */
 @ApplicationScoped
@@ -45,9 +43,8 @@ public class BackupTargetService {
     private final Supplier<String> identity;
 
     @Inject
-    public BackupTargetService(GitStore git, Audit audit, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, audit, new BackupSecrets(git, new JaggedAgeCrypto()),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")));
+    public BackupTargetService(GitStore git, Audit audit, AgeIdentity identity) {
+        this(git, audit, new BackupSecrets(git, new JaggedAgeCrypto()), identity::current);
     }
 
     public BackupTargetService(GitStore git, Audit audit, BackupSecrets secrets, Supplier<String> identity) {

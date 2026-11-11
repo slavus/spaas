@@ -74,6 +74,11 @@ class RbacStateTest {
         }
 
         @Override
+        public List<String> listTree() {
+            return files.keySet().stream().sorted().toList();
+        }
+
+        @Override
         public String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
             throw new UnsupportedOperationException();
         }

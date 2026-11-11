@@ -34,7 +34,7 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.routes.ExternalRoute;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -71,9 +71,9 @@ public class ChangeService {
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps, AgeIdentity identity,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+        this(git, executors, audit, new JaggedAgeCrypto(), identity::current,
                 new ServiceDeployer(), new CaddyApplier(nodeOps), applyState, backupInstaller, busy, nodeOps,
                 () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                         + net.slavus.spaas.provision.ClusterKeys.CONTROL);

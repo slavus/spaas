@@ -83,6 +83,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
 	{ href: '/settings/git', label: 'postavke.karticaGit', perm: 'cluster.settings' },
 	{ href: '/settings/caddy', label: 'postavke.karticaCaddy', perm: 'cluster.settings' },
 	{ href: '/settings/registries', label: 'postavke.karticaRegistryji', perm: 'cluster.settings' },
+	{ href: '/settings/secrets', label: 'postavke.karticaTajne', perm: 'cluster.settings' },
 	{ href: '/settings/users', label: 'postavke.karticaKorisnici', perm: 'users.manage' },
 	{ href: '/settings/roles', label: 'postavke.karticaUloge', perm: 'users.manage' },
 	{ href: '/settings/ldap', label: 'postavke.karticaLdap', perm: 'users.manage' },

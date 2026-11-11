@@ -64,7 +64,7 @@ import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -153,10 +153,10 @@ public class VerifyService {
 
     @Inject
     public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
-            ServiceBusy busy, DataSource ds, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            ServiceBusy busy, DataSource ds, AgeIdentity identity,
             @ConfigProperty(name = "spaas.verify.sweep-on-start", defaultValue = "true") boolean sweepOnStart) {
         this(git, executors, jobs, status, busy, ds, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+                identity::current,
                 new ServiceDeployer(VerifyService::sleep, Duration.ofSeconds(2), HEALTH_TIMEOUT), Instant::now);
         this.sweepOnStart = sweepOnStart;
     }

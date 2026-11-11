@@ -16,6 +16,9 @@ public interface GitStore {
     /** Names of the direct children of {@code dir}. */
     List<String> list(String dir);
 
+    /** Sve putanje datoteka na HEAD-u (rekurzivno, abecedno); prazno bez commita. */
+    List<String> listTree();
+
     /** Commits the changes; returns the current head without a new commit when nothing changed. */
     String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author);
 

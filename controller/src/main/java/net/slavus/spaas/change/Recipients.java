@@ -1,8 +1,8 @@
 package net.slavus.spaas.change;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.secrets.RecipientsFile;
 
 /** Primatelji za šifriranje tajni, iz {@code cluster/recipients.txt} u repou. */
 public final class Recipients {
@@ -13,10 +13,8 @@ public final class Recipients {
 
     public static List<String> read(GitStore git) {
         byte[] bytes = git.read(PATH).orElseThrow(() -> new IllegalStateException("U repou nedostaje " + PATH));
-        List<String> out = new String(bytes, StandardCharsets.UTF_8).lines()
-                .map(String::strip)
-                .filter(l -> !l.isEmpty() && !l.startsWith("#"))
-                .toList();
+        // oznake (# cluster, # recovery: …) su komentari; šifrira se za sve primatelje
+        List<String> out = RecipientsFile.recipients(bytes);
         if (out.isEmpty()) {
             throw new IllegalStateException("U " + PATH + " nema nijednog primatelja");
         }

@@ -557,6 +557,7 @@ class PostgresMajorUpgradeTest {
             public Optional<byte[]> read(String path) { return store.read(path); }
             public Optional<byte[]> readAt(String commit, String path) { return store.readAt(commit, path); }
             public List<String> list(String dir) { return store.list(dir); }
+            public List<String> listTree() { return store.listTree(); }
             public String commit(Map<String, byte[]> writes, java.util.Set<String> deletes, String message,
                     String author) {
                 return store.commit(writes, deletes, message, author);

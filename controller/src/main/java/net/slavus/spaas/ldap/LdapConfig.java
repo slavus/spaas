@@ -3,7 +3,6 @@ package net.slavus.spaas.ldap;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Optional;
 import net.slavus.spaas.rbac.LdapSettings;
@@ -11,11 +10,10 @@ import net.slavus.spaas.rbac.RbacState;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * Trenutne LDAP postavke za kontroler: {@code ldap:} iz {@code cluster/rbac.yml} (HEAD) i bind lozinka iz
@@ -42,8 +40,8 @@ public class LdapConfig {
     @Inject
     Instance<GitStore> git;
 
-    @ConfigProperty(name = "spaas.keys-dir")
-    String keysDir;
+    @Inject
+    AgeIdentity identity;
 
     final AgeCrypto crypto = new JaggedAgeCrypto();
 
@@ -132,7 +130,7 @@ public class LdapConfig {
         }
         String password;
         try {
-            byte[] plain = crypto.decrypt(cipher.get(), AgeKeys.load(Path.of(keysDir, "age.key")));
+            byte[] plain = crypto.decrypt(cipher.get(), identity.current());
             password = EnvFile.parse(plain).entries().stream().filter(e -> BIND_PASSWORD.equals(e.key()))
                     .map(EnvEntry::value).findFirst().orElse(null);
         } catch (RuntimeException e) {

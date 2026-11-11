@@ -1152,6 +1152,7 @@
 		"karticaGit": "Git",
 		"karticaCaddy": "Caddy",
 		"karticaRegistryji": "Registryji",
+		"karticaTajne": "Tajne",
 		"karticaKorisnici": "Korisnici",
 		"karticaUloge": "Uloge i prava",
 		"karticaLdap": "LDAP",
@@ -2116,5 +2117,84 @@
 		"bezTima": "—",
 		"korisnikLdap": "{ime} (LDAP)",
 		"potvrdaSebe": "Uklanjaš vlastitu dodjelu ({uloga}) na ovom servisu. Možeš izgubiti pristup servisu i pravo dodjele. Nastaviti?"
+	},
+	"tajne": {
+		"tajna": "Tajna",
+		"git": "Git",
+		"sifrirano": "Šifrirano za",
+		"gdje": "Gdje se koristi",
+		"rotacija": "Rotacija",
+		"primatelja": "{n} od {od} primatelja",
+		"ponovnoSifrirati": "treba ponovno šifrirati",
+		"neDesifrira": "ključ klastera je ne dešifrira",
+		"zastarjelo": "{n} datoteka nije šifrirana za sve trenutne primatelje ili je ključ klastera ne dešifrira. Ponovno šifriranje svih .age datoteka (jedan commit) ide uz dodavanje recovery ključa ili rotaciju ključa klastera.",
+		"nema": "U repou nema šifriranih datoteka.",
+		"primatelji": "age primatelji",
+		"klaster": "klaster",
+		"recovery": "recovery: {oznaka}",
+		"kontroler": "kontroler",
+		"recoveryOpis": "recovery ključ (izvan kontrolera)",
+		"nemaPrimatelja": "cluster/recipients.txt nema primatelja.",
+		"oporavakNaslov": "Oporavak bez kontrolera:",
+		"oporavak": "git repo i recovery ključ daju sve konfiguracije i tajne, pa tako i restic lozinke, a od njih se vraćaju svi backupi. Nodeovi nikad ne dobivaju age ključ, nego samo dešifrirane tajne svojih servisa. Provaljeni node otkriva samo svoje servise.",
+		"stalno": {
+			"kljucKlastera": {
+				"naziv": "age ključ klastera",
+				"git": "nije u gitu",
+				"gdje": "kontroler: <keys-dir>/age.key (0600)",
+				"rotacija": "ponovno šifriranje svega, jedan commit"
+			},
+			"wireguard": {
+				"naziv": "WireGuard privatni ključ",
+				"git": "nije u gitu (samo javni)",
+				"gdje": "generira se i ostaje na nodeu",
+				"rotacija": "ponovna priprema noda"
+			},
+			"spaasControl": {
+				"naziv": "SSH spaas-control",
+				"git": "nije u gitu",
+				"gdje": "kontroler: <keys-dir>/id_ed25519; javni na svim nodeovima",
+				"rotacija": "novi se rasporedi, pa se stari ukloni"
+			},
+			"hostKljucevi": {
+				"naziv": "host ključevi nodeova",
+				"git": "nodes/<node>.yml (javni)",
+				"gdje": "-",
+				"rotacija": "pri ponovnoj instalaciji noda"
+			}
+		},
+		"vrsta": {
+			"env": ".env servisa",
+			"adopted": "izvorna datoteka preuzetog servisa",
+			"restic": "restic lozinka",
+			"backup-node": "vjerodajnice backupa noda",
+			"backup-reader": "vjerodajnice backupa za čitanje",
+			"backup-admin": "administratorske vjerodajnice backupa",
+			"ldap": "LDAP bind lozinka",
+			"registry": "vjerodajnice registryja",
+			"webhook": "tajna webhooka",
+			"other": "ostalo"
+		},
+		"koristi": {
+			"service-node": "samo node servisa",
+			"adopted-service": "preuzeti servis",
+			"node-own-prefixes": "node, samo njegovi prefiksi",
+			"target-node-copy": "privremeno na ciljnom nodeu pri kopiji",
+			"controller": "samo kontroler",
+			"controller-and-node-pull": "kontroler i node pri pullu",
+			"unknown": "nepoznato"
+		},
+		"rotacijaVrsta": {
+			"env": "po ključu, iz kartice .env",
+			"adopted": "ne mijenja se (kopija izvora)",
+			"restic": "ručno (restic key add, zatim key remove)",
+			"backup-node": "Postavke → Backup",
+			"backup-reader": "Postavke → Backup",
+			"backup-admin": "Postavke → Backup",
+			"ldap": "Postavke → LDAP",
+			"registry": "Postavke → Registryji",
+			"webhook": "nova tajna webhooka",
+			"other": "-"
+		}
 	}
 }

@@ -183,6 +183,24 @@ public class JGitStore implements GitStore {
     }
 
     @Override
+    public synchronized List<String> listTree() {
+        try {
+            ObjectId head = repo.resolve(Constants.HEAD);
+            if (head == null) return List.of();
+            try (RevWalk rw = new RevWalk(repo); TreeWalk tw = new TreeWalk(repo)) {
+                tw.addTree(rw.parseCommit(head).getTree());
+                tw.setRecursive(true);
+                List<String> paths = new ArrayList<>();
+                while (tw.next()) paths.add(tw.getPathString());
+                paths.sort(null);
+                return paths;
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
     public synchronized String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author) {
         try {
             for (var e : writes.entrySet()) {

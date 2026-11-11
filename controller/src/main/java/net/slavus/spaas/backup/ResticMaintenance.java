@@ -7,7 +7,6 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -41,11 +40,10 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
@@ -115,8 +113,8 @@ public class ResticMaintenance {
 
     @Inject
     public ResticMaintenance(GitStore git, NodeExecutors executors, DataSource ds, JobService jobs,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, ds, jobs, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+            AgeIdentity identity) {
+        this(git, executors, ds, jobs, new JaggedAgeCrypto(), identity::current,
                 Instant::now);
     }
 

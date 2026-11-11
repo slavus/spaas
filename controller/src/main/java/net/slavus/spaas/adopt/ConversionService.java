@@ -59,7 +59,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -115,10 +115,11 @@ public class ConversionService {
 
     @Inject
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
-            BackupInstaller backupInstaller, NodeOps nodeOps, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, NodeOps nodeOps, AgeIdentity identity,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
         this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
+                identity::current, new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
                 Duration.ofSeconds(5), backupInstaller, nodeOps);
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;
