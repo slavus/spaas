@@ -56,6 +56,102 @@ export interface RoleView {
 	locked: boolean;
 }
 
+/** Pravo iz kataloga (`GET /api/rbac`): skupina u matrici (Servisi, Infrastruktura, Klaster) i opis. */
+export interface PermView {
+	id: string;
+	group: string;
+	label: string;
+}
+
+/** `GET /api/rbac`: `head` ide kao `expectedHead` pri spremanju uloga. */
+export interface RbacView {
+	head: string;
+	roles: RoleView[];
+	perms: PermView[];
+}
+
+/** `GET /api/rbac/raw`: tekst `rbac.yml` (null kad ga nema) i razlog zašto nije ispravan (null kad jest). */
+export interface RbacRaw {
+	head: string;
+	yaml: string | null;
+	invalid: string | null;
+}
+
+/** Izmjena `rbac.yml` (uloge, dodjele, LDAP): commit, ili HEAD kad se ništa nije promijenilo. */
+export interface CommitResult {
+	commit: string;
+}
+
+/** Mapiranje LDAP grupe na ulogu; `scope` je tekst (`cluster`, `service:x`, `label:tim=y`). */
+export interface LdapGroupMapping {
+	group: string;
+	role: string;
+	scope: string;
+}
+
+/** LDAP postavke iz `rbac.yml` (bind lozinka nikad nije ovdje). `service`: interni LDAP servis klastera. */
+export interface LdapSettings {
+	enabled: boolean;
+	url: string | null;
+	startTls: boolean;
+	bindDn: string | null;
+	userBase: string | null;
+	userFilter: string | null;
+	uidAttr: string | null;
+	mailAttr: string | null;
+	nameAttr: string | null;
+	groupBase: string | null;
+	memberAttr: string | null;
+	/** 15, 60 ili 0 (samo pri prijavi) */
+	syncMinutes: number | null;
+	caCertPem: string | null;
+	service: { service: string; container: string; port: number } | null;
+	groups: LdapGroupMapping[];
+}
+
+/** `GET /api/ldap`: `hasPassword` kaže samo je li bind lozinka spremljena. */
+export interface LdapView {
+	head: string;
+	settings: LdapSettings;
+	hasPassword: boolean;
+	lastSync: string | null;
+	lastError: string | null;
+}
+
+/** `POST /api/ldap/test-user`: korisnik iz LDAP-a i dodjele koje bi dobio (bez prijave). */
+export interface LdapTestUser {
+	dn: string;
+	username: string;
+	displayName: string | null;
+	groups: string[];
+	grants: UserGrant[];
+}
+
+/** Red audit loga. */
+export interface AuditEntry {
+	id: number;
+	ts: string;
+	username: string;
+	action: string;
+	object: string | null;
+	detail: string | null;
+	ip: string | null;
+}
+
+/** Stranica audit loga; `next` je `before` za sljedeću (stariju) stranicu, null kad je kraj. */
+export interface AuditPage {
+	entries: AuditEntry[];
+	next: number | null;
+}
+
+export interface AuditQuery {
+	user?: string;
+	action?: string;
+	q?: string;
+	before?: number | null;
+	limit?: number;
+}
+
 export interface ContainerInfo {
 	name: string;
 	image: string;
@@ -168,6 +264,8 @@ export interface ServiceSpec {
 	adoption?: Adoption | null;
 	/** L4 rute servisa (TCP/UDP kroz Caddy) */
 	l4?: L4Entry[] | null;
+	/** interni servis (bez domene i javnog porta; npr. LDAP klastera) */
+	internal?: boolean | null;
 }
 
 export type L4Tls = 'none' | 'terminate' | 'passthrough';
@@ -1425,7 +1523,50 @@ export const api = {
 	/** pažnja „breakglass je korišten“ je pregledana (ne smije je označiti sam breakglass) */
 	breakglassReviewed: () => request<void>('DELETE', '/api/auth/breakglass-used'),
 	users: () => request<UserView[]>('GET', '/api/users'),
-	roles: () => request<{ head: string; roles: RoleView[] }>('GET', '/api/rbac'),
+	roles: () => request<RbacView>('GET', '/api/rbac'),
+	/** novi lokalni korisnik (201); lozinka najmanje 12 znakova */
+	createUser: (req: { username: string; displayName: string; password: string }) =>
+		request<UserView>('POST', '/api/users', req),
+	/** polja koja nisu poslana se ne mijenjaju; lozinka i `disabled: true` opozivaju sesije korisnika */
+	updateUser: (username: string, req: { displayName?: string; password?: string; disabled?: boolean }) =>
+		request<UserView>('PUT', `/api/users/${enc(username)}`, req),
+	/** briše račun (ili poznatog LDAP korisnika), njegove sesije i izravne dodjele */
+	deleteUser: (username: string) => request<void>('DELETE', `/api/users/${enc(username)}`),
+	resetTotp: (username: string) => request<void>('POST', `/api/users/${enc(username)}/totp/reset`),
+	/** zamjenjuje izravne dodjele korisnika jednim commitom `rbac.yml` */
+	setAssignments: (username: string, list: { role: string; scope: string }[]) =>
+		request<CommitResult>('PUT', `/api/users/${enc(username)}/assignments`, list),
+	/** sve uloge osim `admin`; 409 kad se repo pomaknuo od `expectedHead` */
+	saveRoles: (roles: { id: string; name: string; perms: string[] }[], expectedHead: string) =>
+		request<CommitResult>('PUT', '/api/rbac/roles', { roles, expectedHead }),
+	/** tekst `rbac.yml` za popravak (dok je neispravan, smije samo breakglass) */
+	rbacRaw: () => request<RbacRaw>('GET', '/api/rbac/raw'),
+	saveRbacRaw: (yaml: string, expectedHead: string) =>
+		request<CommitResult>('PUT', '/api/rbac/raw', { yaml, expectedHead }),
+	ldap: () => request<LdapView>('GET', '/api/ldap'),
+	/** `bindPassword` null: lozinka se ne mijenja (promjena adrese je traži, 422 BIND_PASSWORD_REQUIRED) */
+	saveLdap: (settings: LdapSettings, bindPassword: string | null, expectedHead: string) =>
+		request<{ commit: string; warnings: string[] }>('PUT', '/api/ldap', { settings, bindPassword, expectedHead }),
+	/** test veze s upisanim postavkama (bez lozinke: spremljena, samo za istu adresu); retci ishoda */
+	testLdap: (settings: LdapSettings, bindPassword: string | null) =>
+		request<{ lines: string[] }>('POST', '/api/ldap/test', { settings, bindPassword }),
+	/** korisnik i dodjele iz spremljenih postavki (404 nije pronađen, 503 LDAP ne radi) */
+	testLdapUser: (username: string) => request<LdapTestUser>('POST', '/api/ldap/test-user', { username }),
+	/** sinkronizacija kao posao; `force` onemogućuje i iznad praga (potvrda administratora) */
+	syncLdap: (force: boolean) => request<JobRef>('POST', '/api/ldap/sync', { force }),
+	audit: (query: AuditQuery) => {
+		const p = new URLSearchParams();
+		if (query.user) p.set('user', query.user);
+		if (query.action) p.set('action', query.action);
+		if (query.q) p.set('q', query.q);
+		if (query.before != null) p.set('before', String(query.before));
+		if (query.limit) p.set('limit', String(query.limit));
+		return request<AuditPage>('GET', `/api/audit?${p.toString().replace(/\+/g, '%20')}`);
+	},
+	auditActions: () => request<string[]>('GET', '/api/audit/actions'),
+	/** `full`: cijeli lanac (inače od zadnjeg provjerenog reda) */
+	auditVerify: (full = false) =>
+		request<{ ok: boolean; brokenAt: number | null }>('GET', `/api/audit/verify${full ? '?full=true' : ''}`),
 	status: () => request<Status>('GET', '/api/status'),
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),

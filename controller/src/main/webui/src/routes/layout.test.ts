@@ -86,8 +86,16 @@ describe('zaglavlje prema pravima', () => {
 		const { unmount } = render(Layout, props);
 		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/backup');
 		unmount();
-		// users.manage bez cluster.settings: kartice Korisnici, Uloge i LDAP još ne postoje (Task 9)
+		// users.manage bez cluster.settings: Korisnici; samo audit.view: Audit log
 		session.me = me({ cluster: ['users.manage'] });
+		const second = render(Layout, props);
+		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/users');
+		second.unmount();
+		session.me = me({ cluster: ['audit.view'] });
+		const third = render(Layout, props);
+		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/audit');
+		third.unmount();
+		session.me = me();
 		render(Layout, props);
 		expect(screen.queryByRole('link', { name: t('nav.postavke') })).toBeNull();
 	});
