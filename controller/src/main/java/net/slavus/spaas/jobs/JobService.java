@@ -26,9 +26,17 @@ public class JobService {
         this.audit = audit;
     }
 
-    /** Vraća id posla odmah; {@code work} se izvodi u novoj virtualnoj niti. */
+    /** Posao klastera ili noda (bez servisa); vraća id posla odmah, {@code work} se izvodi u novoj virtualnoj niti. */
     public String start(String title, String user, Consumer<Job> work) {
-        Job job = new Job(UUID.randomUUID().toString(), title, user);
+        return start(title, user, null, work);
+    }
+
+    /**
+     * Posao nad servisom {@code service} (vidi ga tko vidi servis); vraća id posla odmah, {@code work} se izvodi u
+     * novoj virtualnoj niti.
+     */
+    public String start(String title, String user, String service, Consumer<Job> work) {
+        Job job = new Job(UUID.randomUUID().toString(), title, user, service);
         synchronized (jobs) {
             jobs.put(job.id(), job);
             while (jobs.size() > KEEP) {
@@ -48,10 +56,14 @@ public class JobService {
 
     /** Poslovi koji još traju, od najstarijeg. */
     public List<Job.Snapshot> running() {
+        return runningJobs().stream().map(Job::snapshot).toList();
+    }
+
+    /** Poslovi koji još traju, od najstarijeg (s pokretačem i servisom, za filtriranje po pravima). */
+    public List<Job> runningJobs() {
         synchronized (jobs) {
             return jobs.values().stream()
                     .filter(j -> Job.RUNNING.equals(j.status()))
-                    .map(Job::snapshot)
                     .toList();
         }
     }

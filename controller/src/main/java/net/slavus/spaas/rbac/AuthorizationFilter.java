@@ -27,8 +27,12 @@ public class AuthorizationFilter {
 
     /** U načinu „prikaži kao“ dopuštene izmjene: izlaz iz tog načina i odjava. */
     static final Set<String> VIEW_AS_WRITES = Set.of("DELETE /api/auth/view-as", "POST /api/auth/logout");
-    /** Uz neispravan {@code rbac.yml} i dalje dostupno: tko sam (GUI prikazuje razlog) i odjava. */
-    static final Set<String> RBAC_INVALID_ALLOWED = Set.of("GET /api/auth/me", "POST /api/auth/logout");
+    /**
+     * Uz neispravan {@code rbac.yml} i dalje dostupno: tko sam (GUI prikazuje razlog), izlaz iz „prikaži kao“ i
+     * odjava.
+     */
+    static final Set<String> RBAC_INVALID_ALLOWED = Set.of("GET /api/auth/me", "DELETE /api/auth/view-as",
+            "POST /api/auth/logout");
     private static final Set<String> READS = Set.of("GET", "HEAD", "OPTIONS");
 
     @Inject

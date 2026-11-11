@@ -42,4 +42,7 @@ public interface GitStore {
 
     /** Unified diff of the commit against its parent. */
     String diff(String commit);
+
+    /** Putanje koje commit mijenja prema prvom roditelju (kao {@link CommitInfo#paths()}). */
+    List<String> changedPaths(String commit);
 }

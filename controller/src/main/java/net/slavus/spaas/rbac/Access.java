@@ -2,10 +2,12 @@ package net.slavus.spaas.rbac;
 
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
+import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.Breakglass;
 import net.slavus.spaas.auth.Principal;
+import net.slavus.spaas.auth.UserStore;
 import net.slavus.spaas.change.ServiceNotFoundException;
 
 /**
@@ -22,6 +24,9 @@ public class Access {
 
     @Inject
     Audit audit;
+
+    @Inject
+    UserStore users;
 
     private Principal principal;
     private Grants grants;
@@ -40,9 +45,21 @@ public class Access {
         return principal;
     }
 
-    /** Lokalni račun breakglass: uvijek admin klastera, neovisno o {@code rbac.yml}. */
+    /**
+     * Lokalni račun breakglass: uvijek admin klastera, neovisno o {@code rbac.yml}. Breakglass u načinu „prikaži kao“
+     * ima prava gledanog korisnika, pa ovdje nije breakglass.
+     */
     public boolean breakglass() {
-        return principal != null && principal.local() && Breakglass.USER.equals(principal.username());
+        return principal != null && principal.viewAs() == null && principal.local()
+                && Breakglass.USER.equals(principal.username());
+    }
+
+    /** Korisnik čija se prava primjenjuju: gledani korisnik u načinu „prikaži kao“, inače prijavljeni. */
+    public String effectiveUser() {
+        if (principal == null) {
+            return null;
+        }
+        return principal.viewAs() != null ? principal.viewAs() : principal.username();
     }
 
     /**
@@ -54,10 +71,70 @@ public class Access {
             if (principal == null) {
                 throw deny(ForbiddenException.FORBIDDEN, null, "Prijava je obavezna");
             }
-            grants = breakglass() ? Rbac.breakglass()
-                    : rbac.grants(principal.username(), principal.source(), principal.groups());
+            if (principal.viewAs() != null) {
+                grants = viewedGrants(principal.viewAs());
+            } else {
+                grants = breakglass() ? Rbac.breakglass()
+                        : rbac.grants(principal.username(), principal.source(), principal.groups());
+            }
         }
         return grants;
+    }
+
+    /**
+     * Prava gledanog korisnika u načinu „prikaži kao“: lokalni račun kao da se sam prijavio; nepoznat korisnik i
+     * breakglass nemaju prava (breakglass se ne može gledati). LDAP korisnici s grupama iz predmemorije dolaze s
+     * LDAP-om (Task 7).
+     */
+    private Grants viewedGrants(String user) {
+        if (Breakglass.isName(user) || !users.exists(user)) {
+            return new Grants(List.of(), List.of());
+        }
+        return rbac.grants(user, Principal.LOCAL, java.util.Set.of());
+    }
+
+    public boolean canCluster(Perm p) {
+        return grants().canCluster(p);
+    }
+
+    /**
+     * Commit je vidljiv ako za svaku promijenjenu putanju pod {@code services/<s>/} korisnik vidi {@code s}, a za svaku
+     * drugu putanju (i commit bez putanja) ima {@code node.view} na klasteru.
+     */
+    public boolean canSeePaths(java.util.Collection<String> paths) {
+        if (paths.isEmpty()) {
+            return canCluster(Perm.NODE_VIEW);
+        }
+        java.util.Map<String, Boolean> seen = new java.util.HashMap<>();
+        for (String path : paths) {
+            String svc = serviceOf(path);
+            boolean ok = svc == null ? seen.computeIfAbsent("", k -> canCluster(Perm.NODE_VIEW))
+                    : seen.computeIfAbsent("services/" + svc, k -> canView(svc));
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Posao vidi korisnik koji ga je pokrenuo, uz {@code svc.view} na servisu posla, a posao bez servisa uz
+     * {@code node.view} na klasteru.
+     */
+    public boolean canSeeJob(net.slavus.spaas.jobs.Job job) {
+        if (job.user() != null && job.user().equals(effectiveUser())) {
+            return true;
+        }
+        return job.service() != null ? canView(job.service()) : canCluster(Perm.NODE_VIEW);
+    }
+
+    private static String serviceOf(String path) {
+        String prefix = "services/";
+        if (!path.startsWith(prefix)) {
+            return null;
+        }
+        int slash = path.indexOf('/', prefix.length());
+        return slash < 0 ? null : path.substring(prefix.length(), slash);
     }
 
     /** Postojeći servis s oznakama iz HEAD-a, inače servis bez oznaka (pokriva ga samo klaster ili njegovo ime). */

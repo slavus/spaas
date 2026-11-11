@@ -472,6 +472,23 @@ class UpgradeRollbackTest {
     }
 
     @Test
+    void rollbackKeepsCurrentL4AndHostPort() {
+        // prije nadogradnje servis je imao javni L4 port; poslije je uklonjen: povratak ga ne otvara ponovno
+        commit(Map.of("services/app/app.yml", APP + "hostPort: 18080\nl4:\n- {port: 5433, protocol: tcp,"
+                + " container: app, containerPort: 5432, tls: none}\n"), "app: l4", Map.of());
+        String id = pgMajorCommit();
+        commit(Map.of("services/app/app.yml", APP), "app: bez l4", Map.of());
+        String keptPath = keptPath();
+        kept.keep("app", "edge", keptPath, PostgresMajorUpgrade.REASON, kept.today().plusDays(7), OLD_INODE);
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        String app = text(repo.remote().read("services/app/app.yml").orElseThrow());
+        assertFalse(app.contains("l4") || app.contains("5433") || app.contains("hostPort"), app);
+    }
+
+    @Test
     void laterCommitsListedBeforeConfirm() {
         String id = pgMajorCommit();
         String later = commit(Map.of("services/app/compose.yml", COMPOSE_16.replace("app:1.0", "app:1.1")),

@@ -120,6 +120,21 @@ public class SessionStore {
         return principal(token).map(Principal::username);
     }
 
+    /** Način „prikaži kao“ za sesiju s tokenom {@code token}: korisnik čija se prava primjenjuju, null za izlaz. */
+    public void setViewAs(String token, String viewAs) {
+        if (token == null) {
+            return;
+        }
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("UPDATE sessions SET view_as = ? WHERE token = ?")) {
+            ps.setString(1, viewAs);
+            ps.setString(2, hash(token));
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            throw new IllegalStateException("Promjena sesije nije uspjela", e);
+        }
+    }
+
     public void delete(String token) {
         if (token == null) {
             return;

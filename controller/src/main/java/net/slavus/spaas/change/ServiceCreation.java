@@ -310,7 +310,7 @@ public class ServiceCreation {
             if (!post.isEmpty()) steps.add(new Step("postInstall", false, "nije izveden: " + why));
             steps.add(new Step("prvi backup", false, "nije pokrenut: " + why));
         } else {
-            jobId = jobs.start("Dovršetak instalacije " + svc, author, job -> afterInstall(job, state, p, post, author));
+            jobId = jobs.start("Dovršetak instalacije " + svc, author, svc, job -> afterInstall(job, state, p, post, author));
         }
         return new Created(cr.commit(), cr.applied(), cr.applyError(), cr.warnings(), credentials,
                 t == null ? null : t.notes(), t != null && t.firstRunWarning(), p.domain(), steps, jobId);

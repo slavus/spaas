@@ -179,33 +179,38 @@ public class ServiceResource {
         return Map.of("head", String.valueOf(git.head()));
     }
 
-    private boolean canManageUsers() {
+    /** Pravo na klasteru; neispravan rbac.yml znači bez prava (stanje se i dalje vraća). */
+    private boolean canCluster(Perm p) {
         try {
-            return access.grants().canCluster(net.slavus.spaas.rbac.Perm.USERS_MANAGE);
+            return access.canCluster(p);
         } catch (RuntimeException e) {
-            // neispravan rbac.yml ili bez prijave: bez pažnje klastera
             return false;
         }
     }
 
+    /**
+     * Stanje za zaglavlje GUI-ja. Greške repoa i drifta te nodeovi samo uz {@code node.view} na klasteru, pažnja
+     * klastera samo uz {@code users.manage}; u načinu „prikaži kao“ po pravima gledanog korisnika.
+     */
     @AnyUser
     @GET
     @jakarta.ws.rs.Path("/status")
     public Map<String, Object> status() {
+        boolean nodeView = canCluster(Perm.NODE_VIEW);
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("head", git.head());
-        out.put("repoError", watcher.lastError());
-        out.put("driftError", drift.lastError());
+        out.put("repoError", nodeView ? watcher.lastError() : null);
+        out.put("driftError", nodeView ? drift.lastError() : null);
         // pažnja klastera (početna lozinka, upotreba i napadi na breakglass): samo za one koji upravljaju korisnicima
-        out.put("clusterAttention", canManageUsers() ? breakglass.attention() : List.of());
+        out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? breakglass.attention() : List.of());
         // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
         try {
             ClusterState state = ClusterState.load(git);
             out.put("cluster", state.cluster().name());
             out.put("baseDomain", state.cluster().baseDomain());
-            out.put("nodes", state.nodes().keySet().stream().sorted().toList());
+            out.put("nodes", nodeView ? state.nodes().keySet().stream().sorted().toList() : List.of());
             // smještaj novog servisa: edge se nudi samo uz allowServicesOnEdge
-            out.put("edgeNode", state.cluster().edgeNode());
+            out.put("edgeNode", nodeView ? state.cluster().edgeNode() : null);
             out.put("allowServicesOnEdge", state.cluster().allowServicesOnEdge());
         } catch (RuntimeException e) {
             out.put("cluster", null);
@@ -230,6 +235,9 @@ public class ServiceResource {
         Map<String, UpgradeCheckService.UpgradeHint> upgradeHints = upgradeChecks.hints(state);
         List<ServiceSummary> out = new ArrayList<>();
         state.services().forEach((name, spec) -> {
+            if (!access.canView(name)) {
+                return;
+            }
             // „Samo commitaj“: razlika prema nodeu je namjerna, pa ima prednost pred driftom
             String s = commitOnly.contains(name) ? "not-applied"
                     : drifted.contains(name) ? "drift"
@@ -602,11 +610,15 @@ public class ServiceResource {
     /** Tijelo premještanja: ciljni node i ime servisa kao potvrda. */
     public record MoveRequest(String node, String confirmName) {}
 
-    /** Pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om. */
-    @Requires(value = SVC_DEPLOY, scope = SERVICE)
+    /**
+     * Pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om. Kao i samo
+     * premještanje traži {@code node.manage} na klasteru (popis nodeova), uz vidljivost servisa.
+     */
+    @Requires(value = NODE_MANAGE, scope = CLUSTER)
     @GET
     @jakarta.ws.rs.Path("/services/{name}/move")
     public net.slavus.spaas.change.ServiceMove.MoveOptions moveOptions(@PathParam("name") String name) {
+        access.require(SVC_VIEW, name);
         return move.options(name);
     }
 

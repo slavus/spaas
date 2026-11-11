@@ -31,7 +31,7 @@ public final class RbacFixture {
     public static final String T = "rbac-t";
 
     public static final List<String> USERS = List.of("viewer", "dev-x", "owner-x", "operator", "deployer-x",
-            "creator-web", "teamer", "teamer2", "access-x", "teamer3", "namecreator");
+            "creator-web", "teamer", "teamer2", "access-x", "teamer3", "namecreator", "viewer-office");
 
     public static final String RBAC = """
             roles:
@@ -62,6 +62,7 @@ public final class RbacFixture {
             - {user: teamer3, role: owner, scope: "label:tim=web"}
             - {user: teamer3, role: creator, scope: "label:tim=web"}
             - {user: namecreator, role: creator, scope: "service:rbac-novi"}
+            - {user: viewer-office, role: viewer, scope: "label:tim=office"}
             """;
 
     public static final String COMPOSE = """

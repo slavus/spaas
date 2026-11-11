@@ -383,7 +383,7 @@ public class ConversionService {
             node = claimNode(svc, "usklađivanje servisa " + svc);
             ConversionPlan p = plan(svc, domain, exposeContainer, exposePort);
             String held = node;
-            return jobs.start("Usklađivanje servisa " + svc, user, job -> {
+            return jobs.start("Usklađivanje servisa " + svc, user, svc, job -> {
                 try {
                     nodeOps.asOwner(held, () -> run(p, user, job));
                 } finally {
@@ -431,7 +431,7 @@ public class ConversionService {
             }
             node = claimNode(svc, "prekid usklađivanja servisa " + svc);
             String held = node;
-            return jobs.start("Prekid usklađivanja servisa " + svc, user, job -> {
+            return jobs.start("Prekid usklađivanja servisa " + svc, user, svc, job -> {
                 try {
                     nodeOps.asOwner(held, () -> runAbort(svc, user, job));
                 } finally {

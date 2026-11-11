@@ -184,6 +184,7 @@ class ServiceRemovalTest {
             public void resetHard(String commit) { store.resetHard(commit); }
             public List<CommitInfo> log(int limit, String pathPrefix) { return store.log(limit, pathPrefix); }
             public String diff(String commit) { return store.diff(commit); }
+            public List<String> changedPaths(String commit) { return store.changedPaths(commit); }
         };
     }
 

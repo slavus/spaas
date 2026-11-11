@@ -573,7 +573,7 @@ public class RestoreService {
             String nodeToRelease = claimedNode;
             String title = rollback != null ? rollback.title() : "Vraćanje servisa " + svc + " (" + iso(p.ts()) + ", "
                     + p.scope() + ", " + p.target() + ")";
-            return jobs.start(title, user, job -> {
+            return jobs.start(title, user, svc, job -> {
                         try {
                             nodeOps.asOwner(p.node(), () -> run(p, user, job, rollback));
                         } finally {
@@ -917,9 +917,11 @@ public class RestoreService {
             return null;
         }
         ServiceSpec s = snap.spec();
-        // node i stanje preuzimanja su trenutni (gdje servis radi i da je usklađen), ostalo je iz snimke
-        ServiceSpec spec = new ServiceSpec(s.name(), current.node(), labels, s.domain(), s.expose(), s.hostPort(),
-                s.backup(), admins, current.adoption(), s.l4());
+        // node i stanje preuzimanja su trenutni (gdje servis radi i da je usklađen); L4 i hostPort (portovi na edgeu i
+        // wg IP-u, traže cluster.settings) također, da vraćanje ne otvori port koji je u međuvremenu zatvoren; ostalo
+        // je iz snimke
+        ServiceSpec spec = new ServiceSpec(s.name(), current.node(), labels, s.domain(), s.expose(),
+                current.hostPort(), s.backup(), admins, current.adoption(), current.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
     }

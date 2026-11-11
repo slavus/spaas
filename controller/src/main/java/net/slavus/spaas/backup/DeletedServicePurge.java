@@ -141,7 +141,7 @@ public class DeletedServicePurge {
             }
             nodeOps.claimWaiting(e.node(), reason);
             try {
-                String id = jobs.start("Trajno brisanje backupa servisa " + svc, user, job -> {
+                String id = jobs.start("Trajno brisanje backupa servisa " + svc, user, svc, job -> {
                     try {
                         nodeOps.asOwner(e.node(), () -> run(job, e, includeData, user));
                     } finally {

@@ -384,7 +384,7 @@ public class VerifyService {
                     "Za servis " + svc + " već radi provjera vraćanja")));
         }
         try {
-            return jobs.start("Provjera vraćanja servisa " + svc, user, job -> {
+            return jobs.start("Provjera vraćanja servisa " + svc, user, svc, job -> {
                 try {
                     run(svc, job);
                 } finally {

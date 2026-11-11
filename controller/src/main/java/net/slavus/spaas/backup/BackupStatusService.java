@@ -212,10 +212,15 @@ public class BackupStatusService {
 
     /** Sažetak za svaki usklađeni servis. */
     public List<Summary> summaries() {
+        return summaries(s -> true);
+    }
+
+    /** Sažetak za svaki usklađeni servis za koji {@code visible} vrijedi. */
+    public List<Summary> summaries(java.util.function.Predicate<String> visible) {
         ClusterState state = ClusterState.load(git);
         List<Summary> out = new ArrayList<>();
         for (ServiceSpec spec : state.services().values()) {
-            if (!spec.isManaged()) {
+            if (!spec.isManaged() || !visible.test(spec.name())) {
                 continue;
             }
             List<Snapshot> snaps = snapshots(spec.name());
@@ -240,9 +245,14 @@ public class BackupStatusService {
     static final String LAST_24H_SQL = "SELECT service, ts, status FROM backup_snapshot WHERE ts >= ?";
 
     public Last24h last24h() {
+        return last24h(s -> true);
+    }
+
+    /** Kao {@link #last24h()}, samo za servise za koje {@code visible} vrijedi. */
+    public Last24h last24h(java.util.function.Predicate<String> visible) {
         java.util.Set<String> managed = new java.util.HashSet<>();
         ClusterState.load(git).services().values().stream().filter(ServiceSpec::isManaged)
-                .forEach(s -> managed.add(s.name()));
+                .filter(s -> visible.test(s.name())).forEach(s -> managed.add(s.name()));
         Instant from = now.get().minus(Duration.ofHours(24));
         int ok = 0;
         int failed = 0;
@@ -394,7 +404,7 @@ public class BackupStatusService {
         boolean claim = !nodeOps.owns(node);
         if (claim) nodeOps.claimWaiting(node, "ručni backup " + svc);
         try {
-            return jobs.start("Backup " + svc, user, job -> {
+            return jobs.start("Backup " + svc, user, svc, job -> {
                 try {
                     runJob(job, svc, node, reason);
                 } finally {

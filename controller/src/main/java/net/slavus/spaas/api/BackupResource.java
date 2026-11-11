@@ -178,20 +178,20 @@ public class BackupResource {
         return status.snapshots(name);
     }
 
-    /** Sažetak po usklađenom servisu: zadnji status, broj snimki, offsite i upozorenja. */
+    /** Sažetak po usklađenom servisu koji korisnik vidi: zadnji status, broj snimki, offsite i upozorenja. */
     @GET
     @Path("/backups")
     @AnyUser
     public List<BackupStatusService.Summary> summaries() {
-        return status.summaries();
+        return status.summaries(access::canView);
     }
 
-    /** Broj uspješnih i neuspješnih backupa u zadnja 24 h, za meta redak stranice Backupi. */
+    /** Broj uspješnih i neuspješnih backupa vidljivih servisa u zadnja 24 h, za meta redak stranice Backupi. */
     @GET
     @Path("/backups/last24h")
     @AnyUser
     public BackupStatusService.Last24h last24h() {
-        return status.last24h();
+        return status.last24h(access::canView);
     }
 
     /** Trajno brisanje backupa obrisanog servisa; {@code confirmData} treba samo uz {@code includeData}. */

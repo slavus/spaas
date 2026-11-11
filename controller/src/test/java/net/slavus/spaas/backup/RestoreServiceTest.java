@@ -918,6 +918,22 @@ class RestoreServiceTest {
     }
 
     @Test
+    void inplaceRestoreKeepsCurrentL4AndHostPort() throws Exception {
+        // snimka je imala javni L4 port na edgeu i hostPort; danas ih servis nema: vraćanje ih ne otvara ponovno
+        // (svc.restore bez cluster.settings ne smije otvoriti javne portove)
+        ServiceSpec s = spec();
+        edge.seed(WORK + "/config/app.yml", RepoYaml.write(new ServiceSpec(s.name(), s.node(), s.labels(),
+                s.domain(), s.expose(), 18080, s.backup(), s.admins(), null,
+                List.of(new ServiceSpec.L4(5433, "tcp", "web", 80, "none", null, null)))));
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        ServiceSpec now = RepoYaml.read(remote().read("services/alfa/app.yml").orElseThrow(), ServiceSpec.class);
+        assertTrue(now.l4Entries().isEmpty(), String.valueOf(now.l4()));
+        assertNull(now.hostPort());
+    }
+
+    @Test
     void copyTakesLabelsAndAdminsOfCurrentSource() throws Exception {
         seedSnapshotWithOldAccess();
         Job.Snapshot job = restore("all", "copy");

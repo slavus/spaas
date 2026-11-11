@@ -121,13 +121,11 @@ public class UpgradeRollback {
         }
 
         /**
-         * {@code app.yml} roditelja s trenutnim nodeom, stanjem preuzimanja, oznakama i {@code admins} (kao vraćanje
-         * snimke; prava pristupa se povratkom ne vraćaju).
+         * {@code app.yml} roditelja s trenutnim nodeom, stanjem preuzimanja, oznakama, {@code admins}, {@code hostPort}
+         * i L4 rutama (kao vraćanje snimke; prava pristupa i javni portovi se povratkom ne vraćaju).
          */
         ServiceSpec rollbackSpec() {
-            ServiceSpec p = parentSpec;
-            return new ServiceSpec(p.name(), spec.node(), spec.labels(), p.domain(), p.expose(), p.hostPort(),
-                    p.backup(), spec.admins(), spec.adoption(), p.l4());
+            return UpgradeRollback.rollbackSpec(parentSpec, spec);
         }
     }
 
@@ -293,7 +291,7 @@ public class UpgradeRollback {
                         + " pregled povratka ponovno");
             }
             refuseOutOfSync(svc);
-            return jobs.start(r.title(), user, job -> {
+            return jobs.start(r.title(), user, svc, job -> {
                 try {
                     nodeOps.asOwner(node, () -> busy.asOwner(svc, () -> {
                         new KeptDirRollback(this, job, r, user, KeptDirs.ts(clock.instant())).run();
@@ -428,9 +426,7 @@ public class UpgradeRollback {
         }
         if (keptEntry != null) {
             // način kept-dir commita compose i app.yml roditelja: moraju proći današnja pravila prije ikakve promjene
-            ServiceSpec target = new ServiceSpec(parentSpec.name(), spec.node(), parentSpec.labels(),
-                    parentSpec.domain(), parentSpec.expose(), parentSpec.hostPort(), parentSpec.backup(),
-                    parentSpec.admins(), spec.adoption(), parentSpec.l4());
+            ServiceSpec target = rollbackSpec(parentSpec, spec);
             try {
                 NodeConfig n = net.slavus.spaas.change.ChangeChecks.preCheck(svc, target, state);
                 net.slavus.spaas.change.ChangeChecks.validateCompose(parentCompose, target, state, n);
@@ -513,6 +509,15 @@ public class UpgradeRollback {
     /** {@code 2026-11-10T09:00:00Z}, {@code 2026-11-10T09:00:00.123Z} i {@code 20261110T090000Z} su isto vrijeme. */
     static String normalizeTs(String ts) {
         return ts == null ? "" : ts.replaceAll("\\.\\d+", "").replace("-", "").replace(":", "");
+    }
+
+    /**
+     * {@code app.yml} povratka: roditeljev, ali node, stanje preuzimanja, oznake, {@code admins}, {@code hostPort} i L4
+     * su trenutni (prava pristupa i portovi na edgeu traže druga prava i povratkom se ne vraćaju).
+     */
+    static ServiceSpec rollbackSpec(ServiceSpec parent, ServiceSpec current) {
+        return new ServiceSpec(parent.name(), current.node(), current.labels(), parent.domain(), parent.expose(),
+                current.hostPort(), parent.backup(), current.admins(), current.adoption(), current.l4());
     }
 
     private static ValidationException invalid(String code, String message) {

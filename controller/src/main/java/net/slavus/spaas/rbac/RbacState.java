@@ -84,6 +84,12 @@ public class RbacState {
         return spec == null ? Optional.empty() : Optional.of(ServiceRef.of(spec));
     }
 
+    /** Svi servisi HEAD-a kako ih vidi provjera prava, po imenu. */
+    public List<ServiceRef> services() {
+        return snapshot().services().values().stream().map(ServiceRef::of)
+                .sorted(java.util.Comparator.comparing(ServiceRef::name)).toList();
+    }
+
     /** Repo (u testu zamjenjiv). */
     GitStore gitStore() {
         return git.get();

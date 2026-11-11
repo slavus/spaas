@@ -55,10 +55,14 @@ public class DriftResource {
     @Inject
     Access access;
 
+    /** Drift koji korisnik vidi: servisni uz {@code svc.view} na servisu, Caddy i nodeovi uz {@code node.view}. */
     @AnyUser
     @GET
     public List<Drift> list() {
-        return drift.list();
+        boolean nodeView = access.canCluster(Perm.NODE_VIEW);
+        return drift.list().stream()
+                .filter(d -> Drift.SERVICE.equals(d.kind()) ? access.canView(d.subject()) : nodeView)
+                .toList();
     }
 
     /**

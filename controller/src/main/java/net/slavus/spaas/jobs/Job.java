@@ -27,6 +27,7 @@ public final class Job {
     private final String id;
     private final String title;
     private final String user;
+    private final String service;
     private final Instant startedAt = Instant.now();
     private final List<JobStep> steps = new ArrayList<>();
     private final StringBuilder log = new StringBuilder();
@@ -35,10 +36,11 @@ public final class Job {
     private volatile boolean rolledBack;
     private volatile Instant finishedAt;
 
-    Job(String id, String title, String user) {
+    Job(String id, String title, String user, String service) {
         this.id = id;
         this.title = title;
         this.user = user;
+        this.service = service;
     }
 
     public String id() {
@@ -51,6 +53,11 @@ public final class Job {
 
     public String user() {
         return user;
+    }
+
+    /** Servis nad kojim posao radi (za vidljivost posla); null za posao klastera ili noda. */
+    public String service() {
+        return service;
     }
 
     public String status() {

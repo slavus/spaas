@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.jobs.Job;
 import net.slavus.spaas.jobs.JobService;
 import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.AnyUser;
@@ -49,6 +50,11 @@ public class HistoryResource {
     @Inject
     Access access;
 
+    /**
+     * Commiti vidljivi korisniku ({@link Access#canSeePaths}): {@code limit} vrijedi za vidljive, pa se povijest čita
+     * dalje dok ih nema dovoljno (najviše {@value #MAX_SCAN} commitova). Poslovi u tijeku samo vidljivi
+     * ({@link Access#canSeeJob}). Povijest servisa koji korisnik ne vidi je 404 kao nepostojeći servis.
+     */
     @AnyUser
     @GET
     public Timeline list(@QueryParam("limit") @DefaultValue("50") int limit,
@@ -56,6 +62,7 @@ public class HistoryResource {
         String prefix = null;
         if (service != null && !service.isBlank()) {
             ServiceName.validate(service);
+            access.require(Perm.SVC_VIEW, service);
             prefix = RepoPaths.serviceDir(service);
         } else if ("caddy".equals(area)) {
             // Postavke → Caddy: commiti koji mijenjaju Caddyfile ili caddy/conf/*
@@ -63,10 +70,27 @@ public class HistoryResource {
         } else if (area != null && !area.isBlank()) {
             throw new IllegalArgumentException("Nepoznato područje povijesti: " + area);
         }
-        List<RunningJob> running = jobs.running().stream()
+        List<RunningJob> running = jobs.runningJobs().stream()
+                .filter(access::canSeeJob)
+                .map(Job::snapshot)
                 .map(s -> new RunningJob(s.id(), s.title(), s.startedAt()))
                 .toList();
-        return new Timeline(git.log(Math.max(1, Math.min(limit, MAX_LIMIT)), prefix), running);
+        return new Timeline(visibleLog(Math.max(1, Math.min(limit, MAX_LIMIT)), prefix), running);
+    }
+
+    /** Najviše commitova koje filtrirani popis pregleda da bi skupio {@code limit} vidljivih. */
+    static final int MAX_SCAN = 5000;
+
+    private List<CommitInfo> visibleLog(int limit, String prefix) {
+        int n = limit;
+        while (true) {
+            List<CommitInfo> log = git.log(n, prefix);
+            List<CommitInfo> visible = log.stream().filter(c -> access.canSeePaths(c.paths())).limit(limit).toList();
+            if (visible.size() >= limit || log.size() < n || n >= MAX_SCAN) {
+                return visible;
+            }
+            n = Math.min(MAX_SCAN, n * 4);
+        }
     }
 
     /** Commiti (najnoviji prvi) i poslovi koji još traju. */
@@ -74,12 +98,22 @@ public class HistoryResource {
 
     public record RunningJob(String jobId, String title, Instant startedAt) {}
 
+    /** Diff commita; commit koji korisnik ne vidi (isto pravilo kao popis) je 404 kao nepostojeći. */
     @AnyUser
     @GET
     @Path("/{id}")
     public Map<String, String> diff(@PathParam("id") String id) {
         if (!COMMIT_ID.matcher(id).matches()) {
             throw new IllegalArgumentException("Neispravan identifikator commita: " + id);
+        }
+        List<String> paths;
+        try {
+            paths = git.changedPaths(id);
+        } catch (RuntimeException e) {
+            throw new NotFoundException("Commit ne postoji: " + id);
+        }
+        if (!access.canSeePaths(paths)) {
+            throw new NotFoundException("Commit ne postoji: " + id);
         }
         try {
             return Map.of("diff", git.diff(id));

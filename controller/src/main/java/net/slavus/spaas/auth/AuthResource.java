@@ -16,6 +16,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.NewCookie;
 import jakarta.ws.rs.core.Response;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.LoginResult.NeedEnroll;
 import net.slavus.spaas.auth.LoginResult.NeedTotp;
@@ -23,8 +24,12 @@ import net.slavus.spaas.auth.LoginResult.Ok;
 import net.slavus.spaas.auth.LoginResult.Refused;
 import net.slavus.spaas.auth.LoginResult.Throttled;
 import net.slavus.spaas.auth.LoginResult.Unavailable;
+import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.AnyUser;
+import net.slavus.spaas.rbac.Grants;
 import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.RbacState;
+import net.slavus.spaas.rbac.ServiceRef;
 import net.slavus.spaas.rbac.Public;
 import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.rbac.RbacInvalidException;
@@ -59,6 +64,15 @@ public class AuthResource {
 
     @Inject
     ProxySecret proxy;
+
+    @Inject
+    UserStore users;
+
+    @Inject
+    Access access;
+
+    @Inject
+    RbacState rbac;
 
     @Public
     @POST
@@ -126,12 +140,95 @@ public class AuthResource {
         return Response.noContent().cookie(cookie("", 0)).build();
     }
 
+    /**
+     * Tko sam i što smijem: {@code {username, displayName, source, mfa, viewAs, cluster: [perm], services: {ime:
+     * [perm]}, anyService: [perm], rbacInvalid}}. U načinu „prikaži kao“ prava su prava gledanog korisnika
+     * ({@code viewAs}), a ostalo je prijavljenog. Uz neispravan {@code rbac.yml} prava su prazna (osim breakglassa), a
+     * {@code rbacInvalid} nosi razlog. Prava su redom kataloga, servisi samo oni sa {@code svc.view}.
+     */
     @AnyUser
     @GET
     @Path("/me")
-    public Map<String, String> me(@Context ContainerRequestContext ctx) {
+    public Map<String, Object> me(@Context ContainerRequestContext ctx) {
         Principal p = principal(ctx);
-        return Map.of("username", p.username(), "source", p.source());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("username", p.username());
+        UserStore.LocalUser local = p.local() ? users.find(p.username()).orElse(null) : null;
+        out.put("displayName", local == null ? null : local.displayName());
+        out.put("source", p.source());
+        out.put("mfa", local != null && local.totpEnabled());
+        out.put("viewAs", p.viewAs());
+        List<String> cluster = List.of();
+        Map<String, List<String>> services = new LinkedHashMap<>();
+        List<String> anyService = List.of();
+        try {
+            Grants g = access.grants();
+            cluster = ids(g.cluster());
+            for (ServiceRef s : rbac.services()) {
+                if (g.can(Perm.SVC_VIEW, s)) {
+                    services.put(s.name(), ids(g.on(s)));
+                }
+            }
+            anyService = java.util.Arrays.stream(Perm.values()).filter(g::canAnyService).map(Perm::id).toList();
+        } catch (RbacInvalidException e) {
+            // bez prava; razlog je u rbacInvalid
+        }
+        out.put("cluster", cluster);
+        out.put("services", services);
+        out.put("anyService", anyService);
+        out.put("rbacInvalid", rbac.invalid().orElse(null));
+        return out;
+    }
+
+    private static List<String> ids(java.util.Set<Perm> perms) {
+        return java.util.Arrays.stream(Perm.values()).filter(perms::contains).map(Perm::id).toList();
+    }
+
+    public record ViewAsRequest(String username) {}
+
+    /**
+     * „Prikaži kao“: sesija dalje radi s pravima korisnika {@code username}, samo za čitanje (filtar prava odbija
+     * izmjene s {@code VIEW_AS_READ_ONLY}). 204; 404 {@code USER_NOT_FOUND}; 422 {@code VIEW_AS_BREAKGLASS} i
+     * {@code VIEW_AS_SELF}. Zapisuje se u audit.
+     */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/view-as")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response viewAs(ViewAsRequest req, @CookieParam(SessionFilter.COOKIE) String token,
+            @Context ContainerRequestContext ctx, @Context HttpServerRequest http) {
+        Principal p = principal(ctx);
+        String target = req == null || req.username() == null ? "" : req.username().trim();
+        if (Breakglass.isName(target)) {
+            return error(UNPROCESSABLE, "VIEW_AS_BREAKGLASS",
+                    "Račun breakglass se ne može prikazati");
+        }
+        if (target.equals(p.username())) {
+            return error(UNPROCESSABLE, "VIEW_AS_SELF", "Ne možeš prikazati sam sebe");
+        }
+        // lokalni račun; poznati LDAP korisnici (s grupama iz predmemorije) dolaze s LDAP-om
+        if (target.isEmpty() || !users.exists(target)) {
+            return error(Response.Status.NOT_FOUND.getStatusCode(), "USER_NOT_FOUND", "Korisnik ne postoji");
+        }
+        sessions.setViewAs(token, target);
+        audit.record(p.username(), VIEW_AS_ACTION, target, null, ip(http));
+        return Response.noContent().build();
+    }
+
+    static final String VIEW_AS_ACTION = "prikaz kao";
+
+    /** Izlaz iz načina „prikaži kao“ (dopušten i u tom načinu); 204 i kad način nije bio uključen. */
+    @AnyUser
+    @DELETE
+    @Path("/view-as")
+    public Response endViewAs(@CookieParam(SessionFilter.COOKIE) String token, @Context ContainerRequestContext ctx,
+            @Context HttpServerRequest http) {
+        Principal p = principal(ctx);
+        if (p.viewAs() != null) {
+            sessions.setViewAs(token, null);
+            audit.record(p.username(), "kraj prikaza kao", p.viewAs(), null, ip(http));
+        }
+        return Response.noContent().build();
     }
 
     /** Admin (ne sam breakglass) označava upotrebu breakglassa pregledanom. */
@@ -184,6 +281,14 @@ public class AuthResource {
     /** Adresa klijenta; iza Caddyja iz zaglavlja uz tajnu proxyja ({@link ProxySecret}). */
     private String ip(HttpServerRequest http) {
         return proxy.clientIp(http);
+    }
+
+    /** 422 (nije u {@code Response.Status} ove verzije Jakarta REST-a). */
+    private static final int UNPROCESSABLE = 422;
+
+    private static Response error(int status, String code, String message) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("code", code, "error", message)).build();
     }
 
     private static Response error(Response.Status status, String message) {

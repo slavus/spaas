@@ -105,6 +105,11 @@ class RbacStateTest {
         public String diff(String commit) {
             return "";
         }
+
+        @Override
+        public List<String> changedPaths(String commit) {
+            return List.of();
+        }
     }
 
     private static final String RBAC = "assignments:\n- {user: ana, role: admin, scope: cluster}\n";
