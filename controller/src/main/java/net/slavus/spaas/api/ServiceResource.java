@@ -184,6 +184,9 @@ public class ServiceResource {
     Access access;
 
     @Inject
+    net.slavus.spaas.auth.ProxySecret proxy;
+
+    @Inject
     RbacState rbac;
 
     @AnyUser
@@ -629,6 +632,102 @@ public class ServiceResource {
         ChangeResult r = settings.save(name, req, author);
         applyStatus.record(name, r.applied());
         return SaveResponse.of(r);
+    }
+
+    /** Tijelo „prikaži tajnu“: ključ tajne u .env-u servisa. */
+    public record RevealRequest(String key) {}
+
+    static final String REVEAL_ACTION = "prikazao tajnu";
+    static final String SECRET_NOT_FOUND = "SECRET_NOT_FOUND";
+    static final String REVEAL_RATE_LIMITED = "REVEAL_RATE_LIMITED";
+    /** Najviše 20 prikaza tajni po korisniku u 10 minuta (svi servisi zajedno). */
+    static final RevealLimiter REVEALS = new RevealLimiter(20, java.time.Duration.ofMinutes(10));
+
+    /**
+     * „Prikaži“ tajnu .env-a ({@code svc.secrets}): jedina iznimka od pravila da API ne vraća vrijednosti tajni.
+     * Ključ koji nije tajna ili ne postoji daje 404 {@value #SECRET_NOT_FOUND}; u načinu „prikaži kao“ 403
+     * {@code VIEW_AS_READ_ONLY}; prečesto 429 {@value #REVEAL_RATE_LIMITED}. Svaki prikaz je u auditu (tko, servis,
+     * ključ; nikad vrijednost), a odgovor se ne sprema u predmemoriju preglednika ni posrednika.
+     */
+    @Requires(value = Perm.SVC_SECRETS, scope = SERVICE)
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/env/reveal")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public jakarta.ws.rs.core.Response revealEnv(@PathParam("name") String name, RevealRequest req,
+            @Context io.vertx.core.http.HttpServerRequest http) {
+        ServiceName.validate(name);
+        net.slavus.spaas.auth.Principal p = access.principal();
+        if (p == null || p.viewAs() != null) {
+            // filtar to već odbija (POST); ovdje još jednom, jer otkriva tajnu
+            throw access.deny(net.slavus.spaas.rbac.ForbiddenException.VIEW_AS_READ_ONLY, null,
+                    "U načinu „prikaži kao“ tajne se ne prikazuju");
+        }
+        java.util.Optional<java.time.Duration> wait = REVEALS.tryAcquire(p.username(), System.nanoTime());
+        if (wait.isPresent()) {
+            return jakarta.ws.rs.core.Response.status(429).type(MediaType.APPLICATION_JSON)
+                    .header("Retry-After", Math.max(1, (wait.get().toMillis() + 999) / 1000))
+                    .entity(Map.of("code", REVEAL_RATE_LIMITED, "error",
+                            "Previše prikaza tajni; pokušaj ponovno za nekoliko minuta"))
+                    .build();
+        }
+        ClusterState state = ClusterState.load(git);
+        if (!state.services().containsKey(name)) {
+            throw new NotFoundException();
+        }
+        String key = req == null ? null : req.key();
+        EnvFile env = state.env(name, new JaggedAgeCrypto(), AgeKeys.load(Path.of(keysDir, "age.key")));
+        EnvEntry entry = key == null ? null : env.entries().stream()
+                .filter(e -> e.secret() && e.key().equals(key)).findFirst().orElse(null);
+        if (entry == null) {
+            return jakarta.ws.rs.core.Response.status(404).type(MediaType.APPLICATION_JSON)
+                    .header("Cache-Control", "no-store")
+                    .entity(Map.of("code", SECRET_NOT_FOUND, "error", "Tajna s tim ključem ne postoji u .env-u"))
+                    .build();
+        }
+        audit.record(p.username(), REVEAL_ACTION, name + "/.env, ključ " + entry.key(), null, proxy.clientIp(http));
+        return jakarta.ws.rs.core.Response.ok(Map.of("value", entry.value() == null ? "" : entry.value()))
+                .type(MediaType.APPLICATION_JSON)
+                .header("Cache-Control", "no-store, max-age=0")
+                .header("Pragma", "no-cache")
+                .build();
+    }
+
+    /**
+     * Klizni prozor po korisniku za „prikaži tajnu“: najviše {@code limit} prikaza u {@code window}; inače koliko još
+     * treba čekati. Pamti najviše {@value #MAX_USERS} korisnika (stariji zapisi se brišu).
+     */
+    static final class RevealLimiter {
+        static final int MAX_USERS = 10_000;
+        private final int limit;
+        private final long windowNanos;
+        private final java.util.concurrent.ConcurrentHashMap<String, java.util.ArrayDeque<Long>> seen =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        RevealLimiter(int limit, java.time.Duration window) {
+            this.limit = limit;
+            this.windowNanos = window.toNanos();
+        }
+
+        java.util.Optional<java.time.Duration> tryAcquire(String user, long now) {
+            if (seen.size() >= MAX_USERS) {
+                seen.entrySet().removeIf(e -> {
+                    synchronized (e.getValue()) {
+                        return e.getValue().isEmpty() || now - e.getValue().peekLast() >= windowNanos;
+                    }
+                });
+            }
+            java.util.ArrayDeque<Long> q = seen.computeIfAbsent(String.valueOf(user), k -> new java.util.ArrayDeque<>());
+            synchronized (q) {
+                while (!q.isEmpty() && now - q.peekFirst() >= windowNanos) {
+                    q.pollFirst();
+                }
+                if (q.size() >= limit) {
+                    return java.util.Optional.of(java.time.Duration.ofNanos(windowNanos - (now - q.peekFirst())));
+                }
+                q.addLast(now);
+                return java.util.Optional.empty();
+            }
+        }
     }
 
     /** Potvrda brisanja: točno ime servisa. */

@@ -270,6 +270,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_DELETE));
         put("net.slavus.spaas.api.ServiceResource#resolveMove(java.lang.String,net.slavus.spaas.api.ServiceResource$DeleteRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
+        put("net.slavus.spaas.api.ServiceResource#revealEnv(java.lang.String,net.slavus.spaas.api.ServiceResource$RevealRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_SECRETS));
         put("net.slavus.spaas.api.ServiceResource#save(java.lang.String,net.slavus.spaas.api.dto.SaveRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_DEPLOY, Perm.SVC_ENV));
         put("net.slavus.spaas.api.ServiceResource#saveSettings(java.lang.String,net.slavus.spaas.change.ServiceSettings$Request,jakarta.ws.rs.container.ContainerRequestContext)",

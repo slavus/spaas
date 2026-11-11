@@ -1616,6 +1616,12 @@ export const api = {
 	/** uklanja samo izravnu dodjelu s opsegom tog servisa */
 	revokeAccess: (name: string, user: string, role: string) =>
 		request<{ commit: string }>('DELETE', `/api/services/${enc(name)}/access`, { user, role }),
+	/**
+	 * „Prikaži“ tajnu .env-a (traži `svc.secrets`; svaki prikaz je u auditu, odgovor se ne sprema u predmemoriju).
+	 * Vrijednost se drži samo u memoriji kartice i skriva nakon 30 s.
+	 */
+	revealEnv: (name: string, key: string) =>
+		request<{ value: string }>('POST', `/api/services/${enc(name)}/env/reveal`, { key }),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */

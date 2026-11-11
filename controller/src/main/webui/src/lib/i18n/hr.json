@@ -362,7 +362,14 @@
 		"appYmlOpis": "Postavke servisa u gitu (domena, izloženi kontejner, backup). Mijenjaju se u karticama Postavke i Backup.",
 		"samoCommitaj": "Samo commitaj (bez primjene)",
 		"samoCommitajOpis": "Promjena ide u git, ali se na nodeu ne primjenjuje dok je ne primijeniš.",
-		"spremiSamoCommit": "Spremi i commitaj"
+		"spremiSamoCommit": "Spremi i commitaj",
+		"envTajnaSkrivenaOznaka": "# tajna, vrijednost skrivena",
+		"envNovaVrijednost": "nova vrijednost (prazno = zadrži)",
+		"envPrikazi": "prikaži",
+		"envPrikaziZa": "prikaži {kljuc}",
+		"envSakrij": "sakrij",
+		"envPrikazano30": "vidljivo 30 s, prikaz je zapisan u audit",
+		"envTekstOpisBezCitanja": "Tajne su prikazane kao „KLJUČ=“ s redom „# tajna, vrijednost skrivena“ iznad; prazno zadržava staru vrijednost, a upisana vrijednost je zamjenjuje. Staru vrijednost bez prava čitanja tajni ne možeš vidjeti."
 	},
 	"driftBanner": {
 		"naslov": "Stanje na nodeu odstupa od gita",

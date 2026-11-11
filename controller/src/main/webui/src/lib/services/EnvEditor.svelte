@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { untrack, type Snippet } from 'svelte';
+	import { onDestroy, untrack, type Snippet } from 'svelte';
 	import { can, viewingAs } from '../access';
-	import { api, type EnvEntry, type EnvKeyChange } from '../api';
+	import { api, describe, type EnvEntry, type EnvKeyChange } from '../api';
 	import { when } from '../format';
 	import { t } from '../i18n/t';
 	import { session } from '../session.svelte.ts';
@@ -23,7 +23,9 @@
 
 	/**
 	 * Kartica .env: tablica ili tekst, ručna oznaka tajne, generiranje, uvoz zalijepljenog .env-a i stupac
-	 * „Promijenjeno“ (samo vrijeme i autor iz povijesti gita). Vrijednosti tajni preglednik nikad ne dobiva.
+	 * „Promijenjeno“ (samo vrijeme i autor iz povijesti gita). Vrijednosti tajni preglednik ne dobiva, osim na
+	 * izričit „prikaži“ uz `svc.secrets` (30 s, samo u memoriji kartice). Bez `svc.secrets` tajna se može zamijeniti
+	 * („nova vrijednost“, prazno zadržava staru), ali se postojeća vrijednost nikad ne čita.
 	 */
 	interface Props {
 		service: string;
@@ -56,6 +58,49 @@
 	/** izmjena .env-a traži `svc.env` na servisu */
 	const allowed = $derived(can(session.me, 'svc.env', service));
 	const locked = $derived(!allowed || viewingAs(session.me));
+	/** čitanje tajni („prikaži“) traži `svc.secrets`; nikad u načinu „prikaži kao“ */
+	const canReveal = $derived(can(session.me, 'svc.secrets', service) && !viewingAs(session.me));
+	/** bez `svc.secrets`: tekstni način skrivenu tajnu piše kao `KLJUČ=` s oznakom iznad */
+	const hiddenMark = $derived(can(session.me, 'svc.secrets', service) ? null : t('servis.envTajnaSkrivenaOznaka'));
+
+	/** koliko dugo je prikazana vrijednost tajne vidljiva */
+	const REVEAL_MS = 30_000;
+	/** prikazane vrijednosti po ključu; brišu se nakon {@link REVEAL_MS}, pri promjeni servisa i izlasku s kartice */
+	let revealed = $state<Record<string, string>>({});
+	let revealError = $state<unknown>(null);
+	const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	function hide(key: string) {
+		clearTimeout(timers.get(key));
+		timers.delete(key);
+		delete revealed[key];
+	}
+
+	function hideAll() {
+		for (const k of [...timers.keys()]) hide(k);
+		revealed = {};
+	}
+
+	async function reveal(key: string) {
+		revealError = null;
+		try {
+			const { value } = await api.revealEnv(service, key);
+			hide(key);
+			revealed[key] = value;
+			timers.set(
+				key,
+				setTimeout(() => hide(key), REVEAL_MS)
+			);
+		} catch (e) {
+			revealError = e;
+		}
+	}
+
+	$effect(() => {
+		void service;
+		untrack(hideAll);
+	});
+	onDestroy(hideAll);
 
 	let mode = $state<'table' | 'text'>('table');
 	let text = $state('');
@@ -138,7 +183,7 @@
 
 	/** Tekst natrag u retke (i dok se tipka, da prelazak na drugu karticu ne izgubi ispravan tekst). */
 	function applyText(): boolean {
-		const r = textToRows(text, textBase);
+		const r = textToRows(text, textBase, hiddenMark);
 		textInvalid = r.invalid;
 		textDuplicates = r.duplicates;
 		if (r.invalid.length || r.duplicates.length) return false;
@@ -150,7 +195,7 @@
 	function toText() {
 		if (mode === 'text') return;
 		textBase = $state.snapshot(rows) as EnvRow[];
-		text = rowsToText(rows, footer);
+		text = rowsToText(rows, footer, hiddenMark);
 		textInvalid = [];
 		textDuplicates = [];
 		showTextErrors = false;
@@ -221,7 +266,7 @@
 		<!-- bez svc.env (i u načinu „prikaži kao“) sve je samo za čitanje; kontroler izmjenu i odbija -->
 		<fieldset class="bare" disabled={locked}>
 			{#if mode === 'text'}
-				<p class="mu desc">{t('servis.envTekstOpis')}</p>
+				<p class="mu desc">{hiddenMark ? t('servis.envTekstOpisBezCitanja') : t('servis.envTekstOpis')}</p>
 				<Code title="services/{service}/.env">
 					<textarea class="ed" spellcheck="false" aria-label=".env" value={text}
 						oninput={(e) => {
@@ -271,12 +316,22 @@
 											<input
 												type="password"
 												autocomplete="new-password"
-												placeholder={row.hidden ? t('servis.tajnaSkrivena') : ''}
+												placeholder={row.hidden
+													? canReveal
+														? t('servis.tajnaSkrivena')
+														: t('servis.envNovaVrijednost')
+													: ''}
 												aria-label={row.key || t('servis.envVrijednost')}
 												bind:value={row.value}
 											/>
 										{:else}
 											<input type="text" aria-label={row.key || t('servis.envVrijednost')} bind:value={row.value} />
+										{/if}
+										{#if row.hidden && row.existing && revealed[row.key] !== undefined}
+											<p class="revealed">
+												<code data-testid="revealed-{row.key}">{revealed[row.key]}</code>
+												<span class="mu">{t('servis.envPrikazano30')}</span>
+											</p>
 										{/if}
 										{#if row.hidden && !row.secret && row.value === ''}
 											<p class="hint">{t('servis.envTajnaTrebaVrijednost')}</p>
@@ -297,6 +352,18 @@
 									</td>
 									<td class="mu when">{changedLabel(row)}</td>
 									<td class="acts">
+										{#if row.hidden && row.existing && canReveal}
+											{#if revealed[row.key] !== undefined}
+												<button type="button" class="u act" onclick={() => hide(row.key)}>{t('servis.envSakrij')}</button>
+											{:else}
+												<button
+													type="button"
+													class="u act"
+													aria-label={t('servis.envPrikaziZa', { kljuc: row.key })}
+													onclick={() => reveal(row.key)}>{t('servis.envPrikazi')}</button
+												>
+											{/if}
+										{/if}
 										{#if row.secret}
 											<button type="button" class="u act" onclick={() => generate(row)}>{t('servis.envGeneriraj')}</button>
 										{/if}
@@ -372,6 +439,7 @@
 				{/if}
 			{/if}
 		</fieldset>
+		{#if revealError}<div class="note bad" role="alert">{describe(revealError)}</div>{/if}
 		{#if duplicates.length}
 			<div class="note bad" role="alert">{t('servis.envDupli', { kljucevi: duplicates.join(', ') })}</div>
 		{/if}
@@ -495,6 +563,15 @@ services/{service}/.env.age
 
 	.acts .act + .act {
 		margin-left: 10px;
+	}
+
+	.revealed {
+		margin-top: 4px;
+		font-size: 12px;
+		display: flex;
+		gap: 8px;
+		align-items: baseline;
+		word-break: break-all;
 	}
 
 	.hint {
