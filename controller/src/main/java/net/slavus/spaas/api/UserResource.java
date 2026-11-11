@@ -28,6 +28,7 @@ import net.slavus.spaas.auth.ProxySecret;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.auth.SessionStore;
 import net.slavus.spaas.auth.UserStore;
+import net.slavus.spaas.ldap.LdapUsers;
 import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.Assignment;
 import net.slavus.spaas.rbac.Grants;
@@ -81,6 +82,9 @@ public class UserResource {
     RbacState state;
 
     @Inject
+    LdapUsers ldapUsers;
+
+    @Inject
     Access access;
 
     @Inject
@@ -89,11 +93,21 @@ public class UserResource {
     @Inject
     ProxySecret proxy;
 
-    /** Lokalni korisnici (i breakglass); poznati LDAP korisnici dolaze s LDAP-om. */
+    /**
+     * Lokalni korisnici (i breakglass) i poznati LDAP korisnici (barem jednom prijavljeni, s grupama iz zadnje prijave
+     * ili sinkronizacije). LDAP korisnik istog imena kao lokalni račun se ne prikazuje (prijava ide lokalnim).
+     */
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @GET
     public List<UserView> list() {
-        return users.list().stream().map(this::view).toList();
+        List<UserView> out = new ArrayList<>(users.list().stream().map(this::view).toList());
+        Set<String> local = new java.util.HashSet<>(out.stream().map(UserView::username).toList());
+        for (LdapUsers.Cached u : ldapUsers.list()) {
+            if (!local.contains(u.username())) {
+                out.add(view(u));
+            }
+        }
+        return out;
     }
 
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
@@ -119,6 +133,11 @@ public class UserResource {
         if (existing.isPresent()) {
             return error(Response.Status.CONFLICT.getStatusCode(), "USER_EXISTS",
                     "Korisnik " + existing.get() + " već postoji");
+        }
+        // lokalni račun imena poznatog LDAP korisnika preuzeo bi njegove dodjele i poslove
+        if (ldapUsers.find(username.toLowerCase(java.util.Locale.ROOT)).isPresent()) {
+            return error(Response.Status.CONFLICT.getStatusCode(), "USER_EXISTS",
+                    "LDAP korisnik " + username.toLowerCase(java.util.Locale.ROOT) + " već postoji");
         }
         users.create(username, displayName(req.displayName()), req.password().toCharArray());
         audit.record(actor(), "korisnik stvoren", username, null, ip(http));
@@ -228,7 +247,8 @@ public class UserResource {
             return error(UNPROCESSABLE, "BREAKGLASS",
                     "Račun breakglass ima ugrađenu ulogu Admin klastera i nema dodjela u rbac.yml");
         }
-        if (!users.exists(username)) {
+        // lokalni ili poznati LDAP korisnik
+        if (!users.exists(username) && ldapUsers.find(username).isEmpty()) {
             return notFound();
         }
         List<Assignment> next = new ArrayList<>();
@@ -258,6 +278,17 @@ public class UserResource {
         }
         return new UserView(u.username(), u.displayName(), Principal.LOCAL, List.of(), grants, u.totpEnabled(),
                 u.lastLogin(), u.disabled(), u.hasSshKey());
+    }
+
+    private UserView view(LdapUsers.Cached u) {
+        List<Grants.Grant> grants;
+        try {
+            grants = state.grants(u.username(), Principal.LDAP, u.groups()).sources();
+        } catch (RbacInvalidException e) {
+            grants = List.of();
+        }
+        return new UserView(u.username(), u.displayName(), Principal.LDAP, u.groups().stream().sorted().toList(),
+                grants, false, u.lastLogin(), u.disabled(), false);
     }
 
     private UserStore.Summary summary(String username) {

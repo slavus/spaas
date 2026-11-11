@@ -134,6 +134,16 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.ANY_SERVICE, "name", Perm.SVC_CREATE, Perm.SVC_DEPLOY));
         put("net.slavus.spaas.api.JobResource#get(java.lang.String)",
                 Policy.anyUser());
+        put("net.slavus.spaas.api.LdapResource#get()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.LdapResource#save(net.slavus.spaas.api.LdapResource$SaveRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.LdapResource#syncNow()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.LdapResource#test(net.slavus.spaas.api.LdapResource$TestRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.LdapResource#testUser(net.slavus.spaas.api.LdapResource$TestUserRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.NodeResource#add(net.slavus.spaas.api.dto.AddNodeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#discovery(java.lang.String)",

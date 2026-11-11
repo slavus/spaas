@@ -422,6 +422,7 @@
 		"izlozi": "Izloži",
 		"izloziOpis": "HTTPS ruta preko Caddyja",
 		"izloziNema": "Predložak nema izloženi kontejner: servis je dostupan samo unutar svoje mreže.",
+		"izloziInterni": "Interni servis: dostupan je samo unutar klastera (na wg IP-u noda ili mreži edge), bez domene i javnog porta.",
 		"izloziUvoz": "U composeu nema kontejnera s portom, pa servis nema rutu.",
 		"izloziObavezno": "Predložak koristi domenu (npr. za adrese u konfiguraciji), pa se servis uvijek izlaže.",
 		"domenaObavezna": "Izloženi servis treba poddomenu ili domenu.",

@@ -139,7 +139,7 @@ public final class ComposeValidator {
                             "Mreža edge postoji samo na edge nodeu (" + c.edgeNode() + "); na nodeu " + node.name()
                                     + " izloženi kontejner objavljuje port na wg IP-u"));
                 }
-                if (isExposed && spec.domain() != null) {
+                if (isExposed && (spec.domain() != null || spec.internalOnly())) {
                     if (node.wgIp() == null || spec.hostPort() == null) {
                         out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Servis s domenom na nodeu "
                                 + node.name() + " treba wg IP noda i hostPort u app.yml"));
@@ -156,7 +156,7 @@ public final class ComposeValidator {
                 if (isL4 && !nets.contains("edge")) {
                     out.add(new Violation("L4_NOT_ON_EDGE", name, "Kontejner L4 rute nije na mreži edge"));
                 }
-                if (isExposed && spec.domain() != null && !nets.contains("edge")) {
+                if (isExposed && (spec.domain() != null || spec.internalOnly()) && !nets.contains("edge")) {
                     out.add(new Violation("EXPOSED_NOT_ON_EDGE", name, "Izloženi kontejner nije na mreži edge"));
                 }
             }
@@ -195,6 +195,9 @@ public final class ComposeValidator {
                 out.add(new Violation("DOMAIN_RESERVED", null, "Domena " + domain + " rezervirana je za kontroler"));
             }
         }
+        if (spec.internalOnly()) {
+            out.addAll(internalViolations(spec));
+        }
         if (spec.expose() != null) {
             if (!isValidContainerName(exposed) || !f.containers().contains(exposed)) {
                 out.add(new Violation("EXPOSE_CONTAINER_MISSING", null,
@@ -204,6 +207,28 @@ public final class ComposeValidator {
             if (port < 1 || port > 65535) {
                 out.add(new Violation("EXPOSE_PORT_INVALID", null, "Port mora biti između 1 i 65535: " + port));
             }
+        }
+        return out;
+    }
+
+    /**
+     * Interni servis ({@code internal: true}): izloženi kontejner bez domene (nema Caddy rute ni certifikata) i bez L4
+     * rute na istom kontejneru (ona bi ga objavila na javnom portu edgea).
+     */
+    static List<Violation> internalViolations(ServiceSpec spec) {
+        List<Violation> out = new ArrayList<>();
+        if (spec.expose() == null) {
+            out.add(new Violation("INTERNAL_NEEDS_EXPOSE", null,
+                    "Interni servis (internal: true) treba izloženi kontejner i port (expose)"));
+            return out;
+        }
+        if (spec.domain() != null) {
+            out.add(new Violation("INTERNAL_WITH_DOMAIN", null,
+                    "Interni servis (internal: true) nema domenu: dostupan je samo unutar klastera"));
+        }
+        if (spec.l4Entries().stream().anyMatch(l -> spec.expose().container().equals(l.container()))) {
+            out.add(new Violation("INTERNAL_WITH_L4", spec.expose().container(),
+                    "Izloženi kontejner internog servisa ne smije imati L4 rutu (javni port na edgeu)"));
         }
         return out;
     }

@@ -167,6 +167,16 @@ public class ServiceResource {
     net.slavus.spaas.auth.Breakglass breakglass;
 
     @Inject
+    net.slavus.spaas.ldap.LdapSync ldapSync;
+
+    /** Pažnja klastera: breakglass i neuspjela LDAP sinkronizacija. */
+    private List<net.slavus.spaas.change.Attention> clusterAttention() {
+        List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
+        out.addAll(ldapSync.attention());
+        return out;
+    }
+
+    @Inject
     Access access;
 
     @Inject
@@ -201,8 +211,8 @@ public class ServiceResource {
         out.put("head", git.head());
         out.put("repoError", nodeView ? watcher.lastError() : null);
         out.put("driftError", nodeView ? drift.lastError() : null);
-        // pažnja klastera (početna lozinka, upotreba i napadi na breakglass): samo za one koji upravljaju korisnicima
-        out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? breakglass.attention() : List.of());
+        // pažnja klastera (početna lozinka, upotreba i napadi na breakglass, LDAP sinkronizacija): samo za one koji upravljaju korisnicima
+        out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? clusterAttention() : List.of());
         // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
         try {
             ClusterState state = ClusterState.load(git);
@@ -427,9 +437,11 @@ public class ServiceResource {
         }
         Grants g = access.grants();
         ServiceRef ref = access.ref(name);
-        // L4 rute i hostPort su javni portovi edgea: kao vatrozid i mreža, pravo klastera
+        // L4 rute i hostPort su javni portovi edgea, a internal objavljuje kontejner na wg IP-u ili mreži edge: kao
+        // vatrozid i mreža, pravo klastera
         if (!existing.l4Entries().equals(req.spec().l4Entries())
-                || !java.util.Objects.equals(existing.hostPort(), req.spec().hostPort())) {
+                || !java.util.Objects.equals(existing.hostPort(), req.spec().hostPort())
+                || existing.internalOnly() != req.spec().internalOnly()) {
             access.requireCluster(Perm.CLUSTER_SETTINGS);
         }
 
@@ -502,7 +514,7 @@ public class ServiceResource {
     private static ServiceSpec normalized(ServiceSpec s) {
         return new ServiceSpec(s.name(), s.node(), s.labels() == null ? Map.of() : s.labels(), s.domain(), s.expose(),
                 s.hostPort(), s.backup(), s.admins() == null ? List.of() : s.admins(), s.adoption(),
-                s.l4() == null || s.l4().isEmpty() ? null : s.l4());
+                s.l4() == null || s.l4().isEmpty() ? null : s.l4(), s.internalOnly() ? Boolean.TRUE : null);
     }
 
     /**

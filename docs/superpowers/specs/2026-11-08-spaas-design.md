@@ -423,7 +423,9 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
   - postavke: URL (ldaps), bind DN, base, filter, atributi korisnika, base grupa i atribut članstva
   - sinkronizacija svakih 15 min i pri prijavi
   - test veze i test pojedinog korisnika (koje bi uloge dobio)
-  - korisnici se ne kopiraju; prijava ide na LDAP
+  - korisnici se ne kopiraju; prijava ide na LDAP. Kontroler pamti samo poznate korisnike (barem jednom prijavljene) i njihove grupe, bez lozinki, za sinkronizaciju, popis i „prikaži kao“. Imena su malim slovima; `spaas`, `sustav` i `breakglass` (u bilo kojem obliku) nikad ne idu kroz LDAP, a lokalni račun istog imena ima prednost.
+  - veza: `ldaps://` ili `ldap://` sa StartTLS-om, uvijek s provjerom certifikata i imena hosta (CA iz postavki ili sistemski truststore). Nešifrirani `ldap://` samo prema internom servisu klastera (`ldap.service`, servis s `internal: true`, npr. ugrađeni openldap): na edge nodeu preko mreže `edge`, inače na wg IP-u noda, nikad javno ni kao Caddy ruta. Spajanje 5 s, operacija 10 s. Nova adresa ne dobiva spremljenu bind lozinku: treba je upisati ponovno.
+  - nedostupan LDAP: LDAP prijava i, dok LDAP ne odgovori, i neuspjela lokalna prijava dobivaju isti odgovor 503 („LDAP nije dostupan; lokalni računi (breakglass) rade“), pa odgovor ne otkriva je li ime lokalno. Ostaje vremenska razlika prvog pokušaja (čekanje na timeout). Sinkronizacija koja dobije grešku ili nijednog korisnika ne mijenja ništa i daje pažnju `ldap-sync-failed`. Korisnik kojeg LDAP više nema postaje onemogućen i gubi sesije; nove grupe vrijede i u otvorenim sesijama.
 - **Uloge** su skup prava. Ugrađene su Admin klastera (zaključana), Operater, Vlasnik servisa, Developer i Čitač, a mogu se dodati i vlastite. Pravo daje admin klastera ili vlasnik servisa.
 - **Prava:**
   - servisi: pregled, logovi, start/stop/restart, compose i postavke, nadogradnja, izmjena .env, čitanje tajni, backup, vraćanje, kreiranje, brisanje, dodjela pristupa

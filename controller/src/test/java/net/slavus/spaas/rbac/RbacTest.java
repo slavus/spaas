@@ -134,6 +134,24 @@ class RbacTest {
     }
 
     @Test
+    void groupDnComparedByUnboundIdNormalization() {
+        RbacConfig c = cfg("""
+                ldap:
+                  enabled: true
+                  url: ldaps://ldap.example.hr:636
+                  groups:
+                  - {group: 'cn=Doe\\, John,ou=groups,dc=example,dc=hr', role: viewer, scope: cluster}
+                """);
+        // escapani zarez, hex escape i razmaci: isti DN
+        for (String dn : List.of("CN=doe\\, john, OU=Groups,DC=example,dc=hr", "cn=Doe\\2c John,ou=groups,dc=example,dc=hr")) {
+            assertTrue(Rbac.grants("petra", Set.of(dn), c, services()).canCluster(Perm.NODE_VIEW), dn);
+        }
+        // grupa cn=Doe (bez nastavka imena) nije ista grupa
+        assertFalse(Rbac.grants("petra", Set.of("cn=Doe,ou=groups,dc=example,dc=hr"), c, services()).any());
+        assertEquals(Rbac.normalizeDn("cn=a, dc=b"), Rbac.normalizeDn("CN=A,DC=B"));
+    }
+
+    @Test
     void invalidRbacYmlOnlyBreakglassWorks() {
         assertThrows(RbacInvalidException.class, () -> cfg("assignments: [ {user: \n"));
         assertThrows(RbacInvalidException.class, () -> cfg("assignments: 7\n"));

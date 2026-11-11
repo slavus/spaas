@@ -55,7 +55,10 @@ public final class TemplateRenderer {
         if (domain != null && !ComposeValidator.isValidDomain(domain)) {
             throw new IllegalArgumentException("Neispravna domena: " + domain);
         }
-        if (t.expose() != null && domain == null) {
+        if (t.internal() && domain != null) {
+            throw new IllegalArgumentException("Predložak " + t.id() + " je interni servis i nema domenu");
+        }
+        if (t.expose() != null && domain == null && !t.internal()) {
             throw new IllegalArgumentException("Predložak " + t.id() + " ima izloženi kontejner, pa treba domenu");
         }
 
@@ -84,7 +87,7 @@ public final class TemplateRenderer {
         ServiceSpec.Expose expose =
                 t.expose() == null ? null : new ServiceSpec.Expose(t.expose().container(), t.expose().port());
         ServiceSpec spec = new ServiceSpec(name, null, null, expose == null ? null : domain, expose, null, backup,
-                null);
+                null).withInternal(t.internal());
         List<Template.PostInstall> post = t.postInstall().stream()
                 .map(p -> new Template.PostInstall(p.container(), p.user(),
                         p.command().stream().map(a -> substitute(a, values, t.id())).toList()))

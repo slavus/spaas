@@ -405,7 +405,12 @@ public class ChangeService {
             // L4 na edgeu: Caddy dolazi do kontejnera preko mreže edge, bez host porta
             ServiceSpec onEdge = withHostPort(spec, null).withL4(spec.l4Entries().stream()
                     .map(l -> l.withHostPort(null)).toList());
-            List<String> l4Containers = onEdge.l4Entries().stream().map(ServiceSpec.L4::container).distinct().toList();
+            List<String> l4Containers = new ArrayList<>(onEdge.l4Entries().stream().map(ServiceSpec.L4::container)
+                    .distinct().toList());
+            // interni servis: izloženi kontejner na mreži edge (kontroler i Caddy ga dosežu imenom), bez host porta
+            if (spec.internalOnly() && spec.expose() != null && !l4Containers.contains(spec.expose().container())) {
+                l4Containers.add(spec.expose().container());
+            }
             if (l4Containers.isEmpty()) return new Placed(onEdge, compose);
             try {
                 ComposeFile parsed = ComposeFile.parse(compose);
@@ -418,8 +423,9 @@ public class ChangeService {
         Integer kept = existing != null && node.name().equals(existing.node()) ? existing.hostPort() : null;
         // hostPort iz zahtjeva se nikad ne uzima (dodjeljuje ga HostPorts pod RepoLockom); bez domene se objavljuje
         // samo na izričit interni zahtjev (kopija vraćanja na ne-edge nodeu, ChangeRequest#publishWithoutDomain)
-        boolean publish = (spec.domain() != null || publishWithoutDomain) && spec.expose() != null
-                && node.wgIp() != null;
+        // interni servis (internal: true) objavljuje izloženi kontejner samo na wg IP-u noda, kao kopija vraćanja
+        boolean publish = (spec.domain() != null || publishWithoutDomain || spec.internalOnly())
+                && spec.expose() != null && node.wgIp() != null;
         Integer hostPort = publish && kept == null ? Integer.valueOf(HostPorts.allocate(state, node.name())) : kept;
         List<ServiceSpec.L4> oldL4 = existing != null && node.name().equals(existing.node()) ? existing.l4Entries()
                 : List.of();
@@ -477,7 +483,7 @@ public class ChangeService {
 
     private static ServiceSpec withHostPort(ServiceSpec s, Integer hostPort) {
         return new ServiceSpec(s.name(), s.node(), s.labels(), s.domain(), s.expose(), hostPort, s.backup(), s.admins(),
-                s.adoption(), s.l4());
+                s.adoption(), s.l4(), s.internal());
     }
 
     /**

@@ -1,0 +1,98 @@
+package net.slavus.spaas.ldap;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import net.slavus.spaas.auth.ExternalAuthenticator.ExternalUser;
+import net.slavus.spaas.ldap.LdapClient.LdapUser;
+import net.slavus.spaas.rbac.LdapSettings;
+import net.slavus.spaas.testsupport.TestDb;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class LdapAuthenticatorTest {
+
+    @TempDir
+    Path tmp;
+
+    LdapAuthenticator auth;
+    LdapSyncTest.FakeClient client;
+    LdapUsers users;
+    Instant now = Instant.parse("2026-11-11T10:00:00Z");
+
+    @BeforeEach
+    void setUp() {
+        users = new LdapUsers(TestDb.create(tmp.resolve("t.db")));
+        client = new LdapSyncTest.FakeClient() {
+            @Override
+            public Optional<LdapUser> authenticate(LdapSettings s, String bp, String u, char[] p)
+                    throws LdapUnavailableException {
+                calls++;
+                if (fail != null) {
+                    throw fail;
+                }
+                return Optional.ofNullable(dir.get(u));
+            }
+        };
+        auth = new LdapAuthenticator();
+        auth.client = client;
+        auth.users = users;
+        auth.config = new LdapConfig() {
+            @Override
+            public Optional<Active> active() {
+                return Optional.of(new Active(LdapSyncTest.SETTINGS, "servis"));
+            }
+        };
+        auth.clock = Clock.fixed(now, ZoneOffset.UTC);
+    }
+
+    @Test
+    void reservedNamesNeverAskLdap() throws Exception {
+        for (String name : List.of("spaas", "SPAAS", "sustav", "Breakglass", "breakglass")) {
+            assertTrue(auth.authenticate(name, "x".toCharArray()).isEmpty(), name);
+        }
+        assertEquals(0, client.calls);
+        // LDAP vrati rezervirano ime za drugo upisano: odbija se
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "spaas", null, null, Set.of()));
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isEmpty());
+        assertTrue(users.find("spaas").isEmpty());
+    }
+
+    @Test
+    void successRecordsKnownUser() throws Exception {
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "ana", "Ana", "ana@x", Set.of("cn=office")));
+        ExternalUser u = auth.authenticate("ana", "x".toCharArray()).orElseThrow();
+        assertEquals(new ExternalUser("ana", "Ana", Set.of("cn=office")), u);
+        assertEquals(Set.of("cn=office"), users.find("ana").orElseThrow().groups());
+    }
+
+    @Test
+    void outageFailsFastAndStaysUntilLdapAnswers() throws Exception {
+        client.fail = new LdapUnavailableException("nema odgovora");
+        LdapUnavailableException e = assertThrows(LdapUnavailableException.class,
+                () -> auth.authenticate("ana", "x".toCharArray()));
+        assertEquals(LdapAuthenticator.UNAVAILABLE, e.getMessage());
+        assertEquals(Optional.of(LdapAuthenticator.UNAVAILABLE), auth.outage());
+        // za vrijeme pauze bez novog pokušaja
+        assertThrows(LdapUnavailableException.class, () -> auth.authenticate("ana", "x".toCharArray()));
+        assertEquals(1, client.calls);
+        // nakon pauze novi pokušaj; dok ne uspije, outage ostaje
+        auth.clock = Clock.fixed(now.plus(LdapAuthenticator.COOLDOWN), ZoneOffset.UTC);
+        assertThrows(LdapUnavailableException.class, () -> auth.authenticate("ana", "x".toCharArray()));
+        assertEquals(2, client.calls);
+        assertTrue(auth.outage().isPresent());
+        auth.clock = Clock.fixed(now.plus(LdapAuthenticator.COOLDOWN.multipliedBy(3)), ZoneOffset.UTC);
+        client.fail = null;
+        assertTrue(auth.authenticate("ana", "x".toCharArray()).isEmpty());
+        assertTrue(auth.outage().isEmpty());
+    }
+}

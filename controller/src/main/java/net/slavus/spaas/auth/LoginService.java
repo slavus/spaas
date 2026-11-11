@@ -143,19 +143,29 @@ public class LoginService {
         Principal principal;
         if (local.isPresent()) {
             if (!passwordOk.get()) {
-                return failed(user, ip, "pogrešna lozinka");
+                LoginResult refused = failed(user, ip, "pogrešna lozinka");
+                // dok vanjski izvor (LDAP) ne radi, nepoznato ime dobiva 503: isti odgovor i za lokalno ime
+                Optional<String> outage = external.outage();
+                return outage.isPresent() ? new Unavailable(outage.get()) : refused;
             }
             principal = new Principal(local.get().username(), Principal.LOCAL, Set.of(), null);
         } else if (Breakglass.isName(user)) {
             // breakglass je samo lokalni račun (bez obzira na velika i mala slova): vanjski račun tog imena nikad
             // ne dobiva njegova prava
-            return failed(user, ip, "pogrešna lozinka");
+            LoginResult refused = failed(user, ip, "pogrešna lozinka");
+            Optional<String> outage = external.outage();
+            return outage.isPresent() ? new Unavailable(outage.get()) : refused;
         } else {
             Optional<ExternalAuthenticator.ExternalUser> ext;
             try {
                 ext = external.authenticate(user, password);
             } catch (AuthUnavailableException e) {
-                audit.record(user, "prijava odbijena", null, "vanjski izvor računa nije dostupan", ip);
+                // broji se kao neuspjeh (isto kao pogrešna lozinka lokalnog računa dok izvor ne radi), a u audit ide
+                // najviše jednom po adresi u prozoru, da nedostupan LDAP ne puni audit
+                throttle.fail(user, ip);
+                if (throttle.firstNotice("izvor-nedostupan", ip)) {
+                    audit.record(user, "prijava odbijena", null, "vanjski izvor računa nije dostupan", ip);
+                }
                 return new Unavailable(e.getMessage() == null || e.getMessage().isBlank()
                         ? "Prijava trenutno nije moguća" : e.getMessage());
             }

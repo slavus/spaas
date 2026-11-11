@@ -86,7 +86,7 @@ public class TemplateStore {
             try {
                 inRepo = repoFiles(id).isPresent();
                 Template t = get(id);
-                out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null,
+                out.add(new Info(id, t.name(), t.description(), t.minMemoryMb(), t.expose() != null && !t.internal(),
                         containers(t), builtin, inRepo, null, catalog, version, status, t.requiresDomain(),
                         CatalogPolicy.hooks(t)));
             } catch (IllegalStateException e) {

@@ -31,6 +31,9 @@ public class Access {
     @Inject
     net.slavus.spaas.auth.SessionStore sessions;
 
+    @Inject
+    net.slavus.spaas.ldap.LdapUsers ldapUsers;
+
     private Principal principal;
     private Grants grants;
     private String request = "";
@@ -105,15 +108,22 @@ public class Access {
     }
 
     /**
-     * Prava gledanog korisnika u načinu „prikaži kao“: lokalni račun kao da se sam prijavio; nepoznat korisnik i
-     * breakglass nemaju prava (breakglass se ne može gledati). LDAP korisnici s grupama iz predmemorije dolaze s
-     * LDAP-om (Task 7).
+     * Prava gledanog korisnika u načinu „prikaži kao“: lokalni račun kao da se sam prijavio, a poznati aktivni LDAP
+     * korisnik s grupama iz predmemorije ({@code ldap_user}; lokalni račun istog imena ima prednost, kao pri prijavi).
+     * Nepoznat ili onemogućen korisnik i breakglass nemaju prava (breakglass se ne može gledati).
      */
     private Grants viewedGrants(String user) {
-        if (Breakglass.isName(user) || !users.exists(user)) {
+        if (Breakglass.isName(user)) {
             return new Grants(List.of(), List.of());
         }
-        return rbac.grants(user, Principal.LOCAL, java.util.Set.of());
+        if (users.exists(user)) {
+            return rbac.grants(user, Principal.LOCAL, java.util.Set.of());
+        }
+        java.util.Optional<net.slavus.spaas.ldap.LdapUsers.Cached> ldap = ldapUsers.active(user);
+        if (ldap.isPresent()) {
+            return rbac.grants(user, Principal.LDAP, ldap.get().groups());
+        }
+        return new Grants(List.of(), List.of());
     }
 
     public boolean canCluster(Perm p) {

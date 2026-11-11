@@ -77,8 +77,19 @@ public final class Rbac {
         r.ifPresent(role -> out.add(new Grants.Resolved(g, role)));
     }
 
-    /** DN za usporedbu: mala slova, bez razmaka oko {@code ,} i {@code =} i na rubovima. */
+    /**
+     * DN za usporedbu: normalizacija UnboundID SDK-a (RFC 4514: mala slova imena i vrijednosti, razmaci, escape kao
+     * {@code \\,} i {@code \\2c}). Neispravan DN (ne bi smio proći provjeru rbac.yml) uspoređuje se po starom pravilu:
+     * mala slova, bez razmaka oko {@code ,} i {@code =} i na rubovima.
+     */
     public static String normalizeDn(String dn) {
-        return dn == null ? "" : dn.trim().toLowerCase(Locale.ROOT).replaceAll("\\s*([,=])\\s*", "$1");
+        if (dn == null) {
+            return "";
+        }
+        try {
+            return new com.unboundid.ldap.sdk.DN(dn.trim()).toNormalizedString();
+        } catch (com.unboundid.ldap.sdk.LDAPException e) {
+            return dn.trim().toLowerCase(Locale.ROOT).replaceAll("\\s*([,=])\\s*", "$1");
+        }
     }
 }

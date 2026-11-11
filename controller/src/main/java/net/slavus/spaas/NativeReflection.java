@@ -64,6 +64,16 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.RbacResource.RoleView.class,
     net.slavus.spaas.api.RbacResource.PermView.class,
     net.slavus.spaas.api.RbacResource.RoleRequest.class,
+    // Postavke → LDAP: postavke (s internim servisom i mapiranjima grupa), testovi i sinkronizacija
+    net.slavus.spaas.api.LdapResource.SettingsDto.class,
+    net.slavus.spaas.api.LdapResource.GroupDto.class,
+    net.slavus.spaas.api.LdapResource.View.class,
+    net.slavus.spaas.api.LdapResource.SaveRequest.class,
+    net.slavus.spaas.api.LdapResource.TestRequest.class,
+    net.slavus.spaas.api.LdapResource.TestUserRequest.class,
+    net.slavus.spaas.api.LdapResource.TestUserResult.class,
+    net.slavus.spaas.rbac.LdapSettings.InternalLdap.class,
+    net.slavus.spaas.ldap.LdapSync.SyncResult.class,
     // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
     net.slavus.spaas.routes.ExternalRoute.class,
     net.slavus.spaas.routes.ExternalRoute.Via.class,

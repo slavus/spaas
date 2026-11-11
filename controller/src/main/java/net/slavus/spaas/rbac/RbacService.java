@@ -197,6 +197,51 @@ public class RbacService {
         return commit;
     }
 
+    static final String LDAP_MESSAGE = "rbac: LDAP postavke";
+
+    /**
+     * LDAP postavke ({@code ldap:} u {@code rbac.yml}) i, kad je {@code encryptPassword} zadan, nova bind lozinka u
+     * {@code secrets/ldap.age}, u jednom commitu. {@code encryptPassword} dobiva primatelje klastera (pod RepoLockom)
+     * i vraća šifrat; lozinka nikad ne prolazi kroz ovu klasu u čistom obliku. Uloge i dodjele ostaju. Vraća commit ili
+     * HEAD kad se ništa ne mijenja.
+     *
+     * @throws ConflictException HEAD nije {@code expectedHead}
+     * @throws ValidationException postavke nisu ispravne; ništa nije zapisano
+     */
+    public String saveLdap(LdapSettings ldap, java.util.function.Function<List<String>, byte[]> encryptPassword,
+            String expectedHead, String author) {
+        Optional<String> commit = RepoLock.run(() -> {
+            GitStore g = git();
+            String oldHead = syncLocked(g);
+            if (!Objects.equals(oldHead, expectedHead)) {
+                throw new ConflictException(oldHead);
+            }
+            Optional<byte[]> raw = g.read(RepoPaths.rbacYml());
+            RbacConfig cur = parse(raw);
+            RbacConfig next = new RbacConfig(cur.roles(), cur.assignments(), ldap);
+            byte[] bytes = validated(next);
+            Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
+            if (raw.isEmpty() || !(next.equals(cur) || Arrays.equals(raw.get(), bytes))) {
+                writes.put(RepoPaths.rbacYml(), bytes);
+            }
+            if (encryptPassword != null) {
+                writes.put(RepoPaths.ldapSecret(), encryptPassword.apply(net.slavus.spaas.change.Recipients.read(g)));
+            }
+            if (writes.isEmpty()) {
+                return Optional.<String>empty();
+            }
+            String c = CommitPush.run(CommitSource.GUI, g, oldHead, writes, Set.of(), LDAP_MESSAGE, author);
+            try {
+                flags.setIfAbsent(AuthFlags.RBAC_BOOTSTRAPPED, c);
+            } catch (RuntimeException e) {
+                LOG.warnf("Zastavica %s nije upisana: %s", AuthFlags.RBAC_BOOTSTRAPPED, e.getMessage());
+            }
+            return Optional.of(c);
+        });
+        commit.ifPresent(this::fire);
+        return commit.orElse(expectedHead);
+    }
+
     /** Dohvat s remotea pod RepoLockom; razišla grana (push pukao nakon commita) vraća se na remote. */
     String syncLocked(GitStore g) {
         SyncResult sync = g.fetchAndFastForward();

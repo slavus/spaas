@@ -29,6 +29,8 @@ public final class RbacYaml {
     static final int MAX_ROLE_NAME = 64;
     /** Ime kontejnera u composeu (kao Docker Compose servis). */
     static final Pattern CONTAINER = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}");
+    /** Ime LDAP atributa (RFC 4512 descr) ili OID. */
+    static final Pattern ATTRIBUTE = Pattern.compile("[A-Za-z][A-Za-z0-9-]{0,63}|[0-9]+(\\.[0-9]+){1,31}");
 
     private RbacYaml() {}
 
@@ -158,8 +160,27 @@ public final class RbacYaml {
         if (d.url() != null && !(d.url().startsWith("ldap://") || d.url().startsWith("ldaps://"))) {
             throw new RbacInvalidException("ldap.url mora počinjati s ldap:// ili ldaps://");
         }
-        if (enabled && (d.url() == null || d.url().isBlank())) {
-            throw new RbacInvalidException("ldap.url je obavezan kad je LDAP uključen");
+        if (d.url() != null && !validUrl(d.url())) {
+            throw new RbacInvalidException("ldap.url nije ispravan LDAP URL s hostom: " + d.url());
+        }
+        if (enabled && (d.url() == null || d.url().isBlank()) && d.service() == null) {
+            throw new RbacInvalidException("ldap.url (ili ldap.service) je obavezan kad je LDAP uključen");
+        }
+        dn("ldap.bindDn", d.bindDn());
+        dn("ldap.userBase", d.userBase());
+        dn("ldap.groupBase", d.groupBase());
+        if (d.userFilter() != null && !d.userFilter().isBlank()) {
+            try {
+                com.unboundid.ldap.sdk.Filter.create(d.userFilter());
+            } catch (com.unboundid.ldap.sdk.LDAPException e) {
+                throw new RbacInvalidException("ldap.userFilter nije ispravan LDAP filtar: " + d.userFilter());
+            }
+        }
+        for (String[] attr : new String[][] {{"uidAttr", d.uidAttr()}, {"mailAttr", d.mailAttr()},
+                {"nameAttr", d.nameAttr()}, {"memberAttr", d.memberAttr()}}) {
+            if (attr[1] != null && !attr[1].isBlank() && !ATTRIBUTE.matcher(attr[1]).matches()) {
+                throw new RbacInvalidException("ldap." + attr[0] + " nije ispravno ime LDAP atributa: " + attr[1]);
+            }
         }
         LdapSettings.InternalLdap svc = null;
         if (d.service() != null) {
@@ -182,6 +203,7 @@ public final class RbacYaml {
             if (g == null || g.group() == null || g.group().isBlank()) {
                 throw new RbacInvalidException("ldap.groups: grupa nije zadana");
             }
+            dn("ldap.groups", g.group());
             groups.add(new GroupMapping(g.group(), role(g.role(), roleIds), scope(g.scope())));
         }
         return new LdapSettings(enabled, d.url(), Boolean.TRUE.equals(d.startTls()), d.bindDn(), d.userBase(),
@@ -238,6 +260,22 @@ public final class RbacYaml {
         return new LdapDto(l.enabled(), l.url(), l.startTls(), l.bindDn(), l.userBase(), l.userFilter(), l.uidAttr(),
                 l.mailAttr(), l.nameAttr(), l.groupBase(), l.memberAttr(), l.syncMinutes(), l.caCertPem(), svc,
                 groups.isEmpty() ? null : groups);
+    }
+
+    /** DN (null i prazno su dopušteni: polje nije postavljeno) po RFC 4514, provjerom UnboundID SDK-a. */
+    private static void dn(String field, String value) {
+        if (value != null && !value.isBlank() && !com.unboundid.ldap.sdk.DN.isValidDN(value)) {
+            throw new RbacInvalidException(field + " nije ispravan DN: " + value);
+        }
+    }
+
+    private static boolean validUrl(String url) {
+        try {
+            String host = new com.unboundid.ldap.sdk.LDAPURL(url.strip()).getHost();
+            return host != null && !host.isBlank();
+        } catch (com.unboundid.ldap.sdk.LDAPException e) {
+            return false;
+        }
     }
 
     private static String or(String v, String def) {

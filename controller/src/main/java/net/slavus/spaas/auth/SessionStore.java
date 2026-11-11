@@ -42,6 +42,13 @@ public class SessionStore {
 
     Clock clock = Clock.systemUTC();
 
+    public SessionStore() {}
+
+    /** Izvan Quarkusa (testovi). */
+    public SessionStore(DataSource ds) {
+        this.ds = ds;
+    }
+
     /** Stvara sesiju za principal i vraća token za cookie. */
     public String create(Principal p) {
         byte[] raw = new byte[32];
@@ -87,10 +94,14 @@ public class SessionStore {
         try (Connection c = ds.getConnection()) {
             Principal p;
             String lastSeen;
+            // lokalni račun mora postojati i biti omogućen; LDAP korisnik kojeg je sinkronizacija onemogućila nema sesiju
+            // ni ako opoziv nije stigao (npr. pad između dva upisa)
             try (PreparedStatement ps = c.prepareStatement("SELECT s.username, s.source, s.groups, s.view_as,"
                     + " s.last_seen FROM sessions s LEFT JOIN users u ON u.username = s.username"
+                    + " LEFT JOIN ldap_user l ON l.username = s.username"
                     + " WHERE s.token = ? AND s.expires_at > ? AND s.last_seen > ?"
-                    + " AND (s.source <> 'local' OR (u.username IS NOT NULL AND u.disabled = 0))")) {
+                    + " AND (s.source <> 'local' OR (u.username IS NOT NULL AND u.disabled = 0))"
+                    + " AND (s.source <> 'ldap' OR l.disabled IS NULL OR l.disabled = 0)")) {
                 ps.setString(1, h);
                 ps.setString(2, now.toString());
                 ps.setString(3, now.minus(IDLE).toString());
@@ -150,6 +161,26 @@ public class SessionStore {
     /** Opoziva sve sesije korisnika. */
     public void deleteAll(String username) {
         update("DELETE FROM sessions WHERE username = ?", username);
+    }
+
+    /** Opoziva sve sesije korisnika iz izvora {@code source} ({@value Principal#LOCAL} ili {@value Principal#LDAP}). */
+    public void deleteAll(String username, String source) {
+        update("DELETE FROM sessions WHERE username = ? AND source = ?", username, source);
+    }
+
+    /** Opoziva sve sesije izvora {@code source} (npr. LDAP je isključen). */
+    public void deleteSource(String source) {
+        update("DELETE FROM sessions WHERE source = ?", source);
+    }
+
+    /** Nove LDAP grupe korisnika vrijede od sljedećeg zahtjeva i u već otvorenim sesijama. */
+    public void setGroups(String username, String source, Set<String> groups) {
+        try {
+            update("UPDATE sessions SET groups = ? WHERE username = ? AND source = ?",
+                    JSON.writeValueAsString(new TreeSet<>(groups)), username, source);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Opoziva sve sesije korisnika osim one s tokenom {@code keepToken}. */

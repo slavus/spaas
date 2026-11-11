@@ -509,13 +509,13 @@ public class ServiceMove {
     /** Spec na novom nodeu; {@code hostPort} (i L4 host portove) dodjeljuje ChangeService za cilj. */
     static ServiceSpec movedSpec(ServiceSpec s, String node) {
         return new ServiceSpec(s.name(), node, s.labels(), s.domain(), s.expose(), null, s.backup(), s.admins(),
-                s.adoption(), s.l4());
+                s.adoption(), s.l4(), s.internal());
     }
 
     /**
      * Compose za cilj prije {@link ChangeService#placeOnNode}: bez objava na wg IP-u izvora (HTTP i L4 host portovi
      * servisa); na ne-edge cilju (WireGuard) bez mreže {@code edge} (i za L4 kontejnere: ondje ih objavljuje host port
-     * na wg IP-u), a na edge cilju izloženi kontejner servisa s domenom na mreži {@code edge}. Bez promjene isti
+     * na wg IP-u), a na edge cilju izloženi kontejner servisa s domenom (ili internog servisa) na mreži {@code edge}. Bez promjene isti
      * bajtovi.
      */
     static byte[] movedCompose(ClusterState state, ServiceSpec spec, byte[] compose, NodeConfig target) {
@@ -534,7 +534,7 @@ public class ServiceMove {
             boolean remoteWg = target != null && ComposeValidator.isRemoteWg(state.cluster(), target);
             if (remoteWg) {
                 out = out.withoutEdgeNetwork();
-            } else if (target != null && spec.domain() != null && spec.expose() != null
+            } else if (target != null && (spec.domain() != null || spec.internalOnly()) && spec.expose() != null
                     && out.containers().contains(spec.expose().container())) {
                 out = out.withEdgeNetwork(List.of(spec.expose().container()));
             }

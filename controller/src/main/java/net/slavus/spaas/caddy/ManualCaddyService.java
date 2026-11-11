@@ -458,7 +458,7 @@ public class ManualCaddyService {
                             : " (" + expected + ")"))));
         }
         ServiceSpec bound = new ServiceSpec(spec.name(), spec.node(), spec.labels(), c.domain(), spec.expose(),
-                spec.hostPort(), spec.backup(), spec.admins(), spec.adoption(), spec.l4());
+                spec.hostPort(), spec.backup(), spec.admins(), spec.adoption(), spec.l4(), spec.internal());
         ChangeResult r = changes.save(new ChangeRequest(svc, state.compose(svc), bound, null,
                 svc + ": domena " + c.domain() + " (iz ručnog dijela Caddyfilea)", true, req.expectedHead(), author),
                 remove);

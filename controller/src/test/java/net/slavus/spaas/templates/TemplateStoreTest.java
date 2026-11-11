@@ -63,10 +63,14 @@ class TemplateStoreTest {
                 TemplateStore.BUILTIN);
         for (String id : TemplateStore.BUILTIN) {
             Template t = store.get(id);
-            String domain = t.expose() == null ? null : id + ".example.com";
+            String domain = t.expose() == null || t.internal() ? null : id + ".example.com";
             TemplateRenderer.Rendered r = TemplateRenderer.render(t, id, domain, "example.com");
 
             ComposeFile compose = ComposeFile.parse(r.compose());
+            if (t.internal()) {
+                // interni servis na edgeu ulazi u mrežu edge pri spremanju (ChangeService.placeOnNode)
+                compose = compose.withEdgeNetwork(List.of(t.expose().container()));
+            }
             List<Violation> violations = ComposeValidator.validate(compose, r.appSpec(), CLUSTER, EDGE);
             assertTrue(violations.isEmpty(), id + ": " + violations);
 
@@ -103,8 +107,8 @@ class TemplateStoreTest {
                 }
             });
 
-            TemplateRenderer.Rendered a = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com", "example.com");
-            TemplateRenderer.Rendered b = TemplateRenderer.render(t, "svc", t.expose() == null ? null : "s.example.com", "example.com");
+            TemplateRenderer.Rendered a = TemplateRenderer.render(t, "svc", t.expose() == null || t.internal() ? null : "s.example.com", "example.com");
+            TemplateRenderer.Rendered b = TemplateRenderer.render(t, "svc", t.expose() == null || t.internal() ? null : "s.example.com", "example.com");
             for (String key : t.secretKeys()) {
                 String va = secret(t, a, key);
                 String vb = secret(t, b, key);
@@ -154,7 +158,15 @@ class TemplateStoreTest {
         assertEquals("files", c.labels("ldap").get("spaas.backup"));
         assertNotNull(c.definitions("services").get("ldap").get("healthcheck"));
         assertEquals("app-stop", store.get("openldap").backup().mode());
-        assertNull(store.get("openldap").expose());
+        // interni servis: kontroler ga doseže (prijava LDAP-om), ali bez domene i javnog porta
+        Template t = store.get("openldap");
+        assertEquals(new Template.Expose("ldap", 389), t.expose());
+        assertTrue(t.internal());
+        TemplateRenderer.Rendered r = TemplateRenderer.render(t, "ldap", null, "example.com");
+        assertTrue(r.appSpec().internalOnly());
+        assertNull(r.appSpec().domain());
+        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(t, "ldap", "l.example.com",
+                "example.com"));
     }
 
     @Test
@@ -401,7 +413,8 @@ class TemplateStoreTest {
         for (Template t : all) {
             String id = t.id();
             TemplateRenderer.Rendered r =
-                    TemplateRenderer.render(t, "svc", t.expose() == null ? null : "svc.example.com", "example.com");
+                    TemplateRenderer.render(t, "svc", t.expose() == null || t.internal() ? null : "svc.example.com",
+                            "example.com");
             Path dir = java.nio.file.Files.createDirectory(tmp.resolve("cfg-" + id));
             java.nio.file.Files.write(dir.resolve("compose.yml"), r.compose());
             java.nio.file.Files.write(dir.resolve(".env"), r.env().serialize());

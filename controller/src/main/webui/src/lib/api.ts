@@ -1089,6 +1089,8 @@ export interface TemplateDetail {
 	name: string;
 	description: string | null;
 	expose: { container: string; port: number } | null;
+	/** interni servis: izloženi kontejner je dostupan samo unutar klastera, bez domene i „Izloži“ */
+	internal?: boolean;
 	minMemoryMb: number;
 	firstRunWarning: boolean;
 	notes: string | null;

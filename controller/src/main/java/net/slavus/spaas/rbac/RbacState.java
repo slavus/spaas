@@ -77,6 +77,18 @@ public class RbacState {
         return Rbac.grants(user, groups, cfg, s.services());
     }
 
+    /**
+     * LDAP postavke iz {@code rbac.yml} u HEAD-u; prazno dok {@code rbac.yml} nije ispravan ili se ne može pročitati
+     * (tada se prijavljuje samo breakglass, pa ni LDAP ne treba). Bez datoteke: zadane (isključen LDAP).
+     */
+    public Optional<LdapSettings> ldap() {
+        Snapshot s = snapshot();
+        if (s.invalid() != null) {
+            return Optional.empty();
+        }
+        return Optional.of(s.config() != null ? s.config().ldap() : LdapSettings.defaults());
+    }
+
     /** Novi {@code rbac.yml}: predmemorija se ionako mijenja s HEAD-om, a ovo je ne čeka. */
     void onChanged(@Observes RbacChanged e) {
         cached = null;

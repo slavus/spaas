@@ -157,7 +157,8 @@ public final class ChangeChecks {
                     : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
                             + " pripremu prije smještaja servisa."));
         }
-        if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
+        if (node != null && (spec.domain() != null || spec.internalOnly())
+                && ComposeValidator.isRemoteWg(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
                     + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));

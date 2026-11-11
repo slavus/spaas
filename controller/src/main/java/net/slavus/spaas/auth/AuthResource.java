@@ -74,6 +74,9 @@ public class AuthResource {
     @Inject
     RbacState rbac;
 
+    @Inject
+    net.slavus.spaas.ldap.LdapUsers ldapUsers;
+
     @Public
     @POST
     @Path("/login")
@@ -154,7 +157,12 @@ public class AuthResource {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("username", p.username());
         UserStore.LocalUser local = p.local() ? users.find(p.username()).orElse(null) : null;
-        out.put("displayName", local == null ? null : local.displayName());
+        String displayName = local != null ? local.displayName()
+                : Principal.LDAP.equals(p.source())
+                        ? ldapUsers.find(p.username()).map(net.slavus.spaas.ldap.LdapUsers.Cached::displayName)
+                                .orElse(null)
+                        : null;
+        out.put("displayName", displayName);
         out.put("source", p.source());
         out.put("mfa", local != null && local.totpEnabled());
         out.put("viewAs", p.viewAs());
@@ -210,8 +218,8 @@ public class AuthResource {
         if (target.equalsIgnoreCase(p.username())) {
             return error(UNPROCESSABLE, "VIEW_AS_SELF", "Ne možeš prikazati sam sebe");
         }
-        // lokalni račun; poznati LDAP korisnici (s grupama iz predmemorije) dolaze s LDAP-om
-        if (target.isEmpty() || !users.exists(target)) {
+        // lokalni račun ili poznati (aktivan) LDAP korisnik, s grupama iz predmemorije (ldap_user)
+        if (target.isEmpty() || !users.exists(target) && ldapUsers.active(target).isEmpty()) {
             return error(Response.Status.NOT_FOUND.getStatusCode(), "USER_NOT_FOUND", "Korisnik ne postoji");
         }
         sessions.setViewAs(token, target);

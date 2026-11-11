@@ -1,6 +1,7 @@
 package net.slavus.spaas.rbac;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -177,6 +178,35 @@ class RbacYamlTest {
             assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
         }
         RbacYaml.parse(b("ldap:\n  service: {service: ldap, container: openldap, port: 389}\n"));
+    }
+
+    @Test
+    void ldapFieldsValidatedWithUnboundId() {
+        for (String yaml : List.of(
+                "ldap:\n  userFilter: '(objectClass=inetOrgPerson'\n",
+                "ldap:\n  userFilter: 'objectClass=*)(uid=*'\n",
+                "ldap:\n  bindDn: 'cn=spaas,,dc=example'\n",
+                "ldap:\n  userBase: 'nije dn'\n",
+                "ldap:\n  groupBase: 'ou=groups,dc'\n",
+                "ldap:\n  uidAttr: 'u id'\n",
+                "ldap:\n  memberAttr: 'member)(x'\n",
+                "ldap:\n  url: 'ldaps://'\n",
+                "ldap:\n  groups:\n  - {group: 'cn=a,,b', role: viewer, scope: cluster}\n",
+                // uključen LDAP treba url ili interni servis
+                "ldap:\n  enabled: true\n")) {
+            assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
+        }
+        RbacConfig ok = RbacYaml.parse(b("""
+                ldap:
+                  enabled: true
+                  bindDn: 'cn=Doe\\, John,ou=services,dc=example,dc=hr'
+                  userFilter: '(&(objectClass=inetOrgPerson)(!(pwdAccountLockedTime=*)))'
+                  service: {service: ldap, container: ldap, port: 389}
+                  groups:
+                  - {group: 'cn=Doe\\, John,ou=groups,dc=example,dc=hr', role: viewer, scope: cluster}
+                """));
+        assertEquals("cn=Doe\\, John,ou=services,dc=example,dc=hr", ok.ldap().bindDn());
+        assertNull(ok.ldap().url());
     }
 
     @Test

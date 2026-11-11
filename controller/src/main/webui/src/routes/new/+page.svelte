@@ -83,7 +83,9 @@
 			? imported?.exposedContainer && imported.exposedPort
 				? { container: imported.exposedContainer, port: imported.exposedPort }
 				: null
-			: (detail?.expose ?? null)
+			: detail?.internal
+				? null
+				: (detail?.expose ?? null)
 	);
 	/** predložak koristi ${domain}: bez domene se ne može stvoriti, pa „Izloži“ ostaje uključen */
 	const domainRequired = $derived(source !== CUSTOM && chosen?.requiresDomain === true && exposable !== null);
@@ -395,7 +397,13 @@
 						{#if exposable}<code>{exposable.container}:{exposable.port}</code>{/if}
 					</label>
 					{#if exposable === null}
-						<p class="mu hint">{source === CUSTOM ? t('novi.izloziUvoz') : t('novi.izloziNema')}</p>
+						<p class="mu hint">
+							{source === CUSTOM
+								? t('novi.izloziUvoz')
+								: detail?.internal
+									? t('novi.izloziInterni')
+									: t('novi.izloziNema')}
+						</p>
 					{:else if domainRequired}
 						<p class="mu hint">{t('novi.izloziObavezno')}</p>
 					{/if}

@@ -921,7 +921,7 @@ public class RestoreService {
         // wg IP-u, traže cluster.settings) također, da vraćanje ne otvori port koji je u međuvremenu zatvoren; ostalo
         // je iz snimke
         ServiceSpec spec = new ServiceSpec(s.name(), current.node(), labels, s.domain(), s.expose(),
-                current.hostPort(), s.backup(), admins, current.adoption(), current.l4());
+                current.hostPort(), s.backup(), admins, current.adoption(), current.l4(), current.internal());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
     }
