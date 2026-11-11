@@ -339,6 +339,91 @@ class ClusterKeysTest {
                 ClusterKeys.revoked(f.store)).isEmpty());
     }
 
+    /** Ključevi korisnika koje daje {@code eligible} (null: ne mogu se izračunati) i zadnji javljeni ishod. */
+    static final class StubUserKeys implements ClusterKeys.UserKeys {
+        volatile Map<String, String> users = Map.of();
+        volatile Map<String, String> deployed;
+        volatile Map<String, String> failures;
+
+        @Override
+        public Map<String, String> eligible() {
+            if (users == null) throw new IllegalStateException("rbac.yml nije ispravan");
+            return users;
+        }
+
+        @Override
+        public void deployed(Map<String, String> u, Map<String, String> f, List<String> nodes, String user) {
+            deployed = u;
+            failures = f;
+        }
+    }
+
+    @Test
+    void userKeysFollowClusterKeysAndStayOutOfScripts() throws Exception {
+        StubUserKeys stub = new StubUserKeys();
+        keys.userKeys(stub);
+        String op = ClusterKeys.userLine(rsa(3072), "op");
+        assertTrue(op.endsWith(" spaas-user:op"), op);
+        stub.users = Map.of("op", op);
+        seedKeys("n1", file(FOREIGN, "# >>> spaas", NodesFixture.KEY, ALICE, "# <<< spaas"));
+
+        Job job = NodesFixture.await(f.jobs, keys.put("bob", TestKeys.PUBLIC.replace("ILm9", "ILm8"), "admin")
+                .jobId());
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        String bob = f.repo("cluster/ssh-keys/bob.pub").strip();
+        assertEquals(file(FOREIGN) + BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY, ALICE, bob, op)),
+                keysOn("n1"));
+        assertFalse(BootstrapRendererTest.b64var(f.repo("bootstrap/n1.sh"), "AUTHORIZED_KEYS_B64")
+                .contains("spaas-user"));
+        assertEquals(Map.of("op", op), stub.deployed);
+        assertEquals(Map.of(), stub.failures);
+    }
+
+    @Test
+    void userKeysKeptWhenTheyCannotBeComputed() throws Exception {
+        StubUserKeys stub = new StubUserKeys();
+        keys.userKeys(stub);
+        String op = ClusterKeys.userLine(ecdsa(), "op");
+        // redak s opcijama nije redak koji upisuje spaas: ne prenosi se
+        String forged = "command=\"/bin/sh\" " + TestKeys.PUBLIC + " spaas-user:x";
+        seedKeys("n1", file(FOREIGN, "# >>> spaas", NodesFixture.KEY, ALICE, op, forged, "# <<< spaas"));
+        stub.users = null;
+
+        Job job = NodesFixture.await(f.jobs, keys.remove("alice", "admin").jobId());
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertEquals(file(FOREIGN) + BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY, op)),
+                keysOn("n1"));
+        assertNull(stub.deployed, "nepoznat skup se ne javlja kao upisan");
+        assertTrue(job.snapshot().log().contains("ne mogu izračunati"), job.snapshot().log());
+    }
+
+    @Test
+    void revokedOrDuplicateUserKeyNotWritten() throws Exception {
+        StubUserKeys stub = new StubUserKeys();
+        keys.userKeys(stub);
+        done(keys.remove("alice", "admin"));
+        String dup = ClusterKeys.userLine(NodesFixture.KEY, "dup");
+        String revoked = ClusterKeys.userLine(ALICE, "rev");
+        String ok = ClusterKeys.userLine(ecdsa(), "ok");
+        stub.users = Map.of("dup", dup, "rev", revoked, "ok", ok);
+        seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, "# <<< spaas"));
+
+        NodesFixture.await(f.jobs, keys.redeploy("test", "admin"));
+
+        assertEquals(BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY, ok)), keysOn("n1"));
+        assertEquals(Map.of("ok", ok), stub.deployed);
+    }
+
+    @Test
+    void userLineRejectsOptionsAndBadNames() {
+        assertThrows(IllegalArgumentException.class, () -> ClusterKeys.userLine("from=\"*\" " + TestKeys.PUBLIC, "op"));
+        assertThrows(IllegalArgumentException.class, () -> ClusterKeys.userLine(TestKeys.PUBLIC, "a b"));
+        assertThrows(IllegalArgumentException.class, () -> ClusterKeys.userLine(TestKeys.PUBLIC, "x\nssh-rsa"));
+        assertEquals(TestKeys.PUBLIC + " spaas-user:op", ClusterKeys.userLine(TestKeys.PUBLIC + " moj komentar", "op"));
+    }
+
     @Test
     void laterKeyChangeClearsStaleMarkWhenNodeRendersAgain() throws Exception {
         f.commit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.3\nhostKey: SHA256:b\nwgIp: 10.10.0.3\n"

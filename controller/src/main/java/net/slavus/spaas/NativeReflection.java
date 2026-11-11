@@ -64,6 +64,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.AccessResource.Options.class,
     net.slavus.spaas.api.AccessResource.CommitResult.class,
     net.slavus.spaas.api.UserResource.AssignmentRequest.class,
+    // SSH ključ korisnika za nodeove (tijelo PUT /api/auth/ssh-key i /api/users/{u}/ssh-key)
+    net.slavus.spaas.auth.AuthResource.SshKeyRequest.class,
     net.slavus.spaas.rbac.Grants.Grant.class,
     net.slavus.spaas.rbac.Scope.Cluster.class,
     net.slavus.spaas.rbac.Scope.Service.class,

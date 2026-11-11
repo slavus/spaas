@@ -164,6 +164,43 @@ describe('zaglavlje prema pravima', () => {
 		expect(calls.some((c) => c.url === '/api/users')).toBe(false);
 	});
 
+	it('moj SSH ključ iz izbornika: postavljanje, a u „prikaži kao“ samo pregled', async () => {
+		const calls = stub({ '/api/auth/ssh-key': { key: null, fingerprint: null } });
+		session.me = me();
+		const { unmount } = render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('sshKljuc.moj') }));
+		const dialog = await screen.findByRole('dialog');
+		await within(dialog).findByText(t('sshKljuc.nema'));
+		await fireEvent.input(within(dialog).getByLabelText(t('sshKljuc.novi')), {
+			target: { value: 'ssh-ed25519 AAAAC3Nza laptop' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('sshKljuc.spremi') }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'PUT')).toMatchObject({
+				url: '/api/auth/ssh-key',
+				body: { key: 'ssh-ed25519 AAAAC3Nza laptop' }
+			})
+		);
+		unmount();
+
+		session.me = me({ viewAs: 'ana' });
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('sshKljuc.moj') }));
+		const ro = await screen.findByRole('dialog');
+		expect(within(ro).getByText(t('sshKljuc.samoCitanje'))).toBeInTheDocument();
+		expect(within(ro).queryByRole('button', { name: t('sshKljuc.spremi') })).toBeNull();
+	});
+
+	it('breakglass nema „moj SSH ključ“', async () => {
+		stub();
+		session.me = me({ username: 'breakglass' });
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: t('sshKljuc.moj') })).toBeNull();
+	});
+
 	it('neispravan rbac.yml i pažnja breakglassa su banneri', async () => {
 		const calls = stub();
 		session.me = me({ cluster: ['users.manage'], rbacInvalid: 'Konfiguracija prava nije ispravna' });

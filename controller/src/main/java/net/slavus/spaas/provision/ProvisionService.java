@@ -300,6 +300,7 @@ public class ProvisionService {
 
     private void runJob(Job job, NodeConfig node, char[] password, Phase resumeFrom, String user) {
         ProvisionRun run = new ProvisionRun(job, node, user, resumeFrom != null);
+        boolean done = false;
         try {
             if (resumeFrom == null) {
                 try {
@@ -323,6 +324,7 @@ public class ProvisionService {
                         ? ProvisionSteps.WIREGUARD_WITH_EDGE : p.title();
                 phase(run, p, title, () -> steps.execute(run, p));
             }
+            done = true;
         } catch (PhaseFailed e) {
             steps.recordFailure(run, e.phase);
         } catch (RuntimeException e) {
@@ -331,6 +333,18 @@ public class ProvisionService {
         } finally {
             ops.release(run.name);
         }
+        // nakon brave noda: upis ključeva korisnika ga ponovno zauzima
+        if (done) nodeReady.accept(run.name);
+    }
+
+    /** Pripremljen node (ključevi korisnika na nodeovima, {@link UserSshKeys}). */
+    java.util.function.Consumer<String> nodeReady = n -> {};
+
+    @Inject
+    void setUserKeys(jakarta.enterprise.inject.Instance<UserSshKeys> keys) {
+        this.nodeReady = n -> {
+            if (keys.isResolvable()) keys.get().safeReconcile("novi node " + n);
+        };
     }
 
     /**

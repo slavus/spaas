@@ -700,6 +700,29 @@ class BootstrapScriptRunTest {
     }
 
     @Test
+    void userKeysInBlockAreNotDriftButScriptRunRemovesThem() throws Exception {
+        Path script = prepare(Family.DEBIAN);
+        assertEquals(0, run(script, "--step", "keys"), output());
+        String synced = read("root/.ssh/authorized_keys");
+        // kontroler upisuje ključ korisnika u blok (UserSshKeys)
+        String user = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILm9JQ5dlh3pvC32OqxthOwYqAz+sEMXMjZJuF1HH0H8 spaas-user:op";
+        String withUser = synced.replace("\n# <<< spaas\n", "\n" + user + "\n# <<< spaas\n");
+        write("root/.ssh/authorized_keys", withUser);
+
+        assertEquals(0, run(script, "--check", "--step", "keys"), output());
+        assertEquals(List.of(), jsonLines());
+
+        // ostali retci bloka i dalje jesu odstupanje
+        write("root/.ssh/authorized_keys", withUser.replace("\n# <<< spaas\n", "\n" + FOREIGN + "\n# <<< spaas\n"));
+        assertEquals(3, run(script, "--check", "--step", "keys"), output());
+        write("root/.ssh/authorized_keys", withUser);
+
+        // ručno pokretanje skripte zamjenjuje blok (sljedeći upis kontrolera vraća ključ)
+        assertEquals(0, run(script, "--step", "keys"), output());
+        assertEquals(synced, read("root/.ssh/authorized_keys"));
+    }
+
+    @Test
     void checkWithStepReportsOnlyThatStep() throws Exception {
         Path script = prepare(Family.RHEL);
         assertEquals(3, run(script, "--check", "--step", "docker"), output());

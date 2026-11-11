@@ -44,7 +44,9 @@ public final class AuthorizedKeysBlock {
         }
         List<String> kept = new ArrayList<>();
         for (String l : lines.subList(b[0] + 1, b[1])) {
-            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip())
+            // ključ korisnika je spaasov (vraća ga sljedeći upis ključeva korisnika): ne seli se van bloka, gdje ga
+            // uklanjanje pri gubitku uloge više ne bi vidjelo
+            if (!l.isBlank() && !l.startsWith("#") && !keys.contains(l.strip()) && !isUserLine(l)
                     && !revoked.contains(ClusterKeys.fingerprintOrNull(l))) {
                 kept.add(l);
             }
@@ -104,6 +106,34 @@ public final class AuthorizedKeysBlock {
         s.append(block(keys));
         for (String l : lines.subList(b[1] + 1, lines.size())) s.append(l).append('\n');
         return s.toString();
+    }
+
+    /** Redak bloka s ključem korisnika: zadnja riječ je {@code spaas-user:<korisnik>}. */
+    public static boolean isUserLine(String line) {
+        String[] t = line.strip().split("\\s+");
+        return t.length > 0 && t[t.length - 1].startsWith(ClusterKeys.USER_TAG);
+    }
+
+    /**
+     * Ispravni retci ključeva korisnika u bloku spaas datoteke {@code current} (točno oblika
+     * {@link ClusterKeys#userLine}, bez opcija); prazno bez datoteke ili bloka. Neispravan blok baca iznimku.
+     */
+    public static List<String> userLines(String current) {
+        if (current == null || current.isEmpty()) return List.of();
+        List<String> lines = current.lines().toList();
+        int[] b = bounds(lines);
+        if (b == null) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String l : lines.subList(b[0] + 1, b[1])) {
+            if (!isUserLine(l)) continue;
+            String user = l.strip().substring(l.strip().lastIndexOf(' ') + 1).substring(ClusterKeys.USER_TAG.length());
+            try {
+                if (ClusterKeys.userLine(l, user).equals(l.strip())) out.add(l.strip());
+            } catch (IllegalArgumentException e) {
+                // nije redak koji je upisao spaas: ne prenosi se
+            }
+        }
+        return out;
     }
 
     /** Retci početne i završne oznake; null bez bloka; neispravan blok baca iznimku. */

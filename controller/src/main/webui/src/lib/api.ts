@@ -47,6 +47,19 @@ export interface UserView {
 	hasSshKey: boolean;
 }
 
+/** SSH ključ korisnika za nodeove (javni ključ s komentarom `spaas-user:<korisnik>`); null kad ga nema. */
+export interface SshKeyView {
+	key: string | null;
+	fingerprint: string | null;
+}
+
+/** Promjena SSH ključa: commit (izvor gui) i posao upisa na nodeove (null kad korisnik nema `node.manage`). */
+export interface SshKeyChange {
+	commit: string;
+	fingerprint?: string | null;
+	jobId: string | null;
+}
+
 /** Uloga iz `GET /api/rbac` (za imena uloga). */
 export interface RoleView {
 	id: string;
@@ -1562,6 +1575,15 @@ export const api = {
 	/** briše račun (ili poznatog LDAP korisnika), njegove sesije i izravne dodjele */
 	deleteUser: (username: string) => request<void>('DELETE', `/api/users/${enc(username)}`),
 	resetTotp: (username: string) => request<void>('POST', `/api/users/${enc(username)}/totp/reset`),
+	/** moj javni SSH ključ za nodeove (ide na nodeove samo uz `node.manage` na cijelom klasteru) */
+	mySshKey: () => request<SshKeyView>('GET', '/api/auth/ssh-key'),
+	/** 422 `SSH_KEY_INVALID`; nije dopušteno u načinu „prikaži kao“ */
+	setMySshKey: (key: string) => request<SshKeyChange>('PUT', '/api/auth/ssh-key', { key }),
+	deleteMySshKey: () => request<SshKeyChange>('DELETE', '/api/auth/ssh-key'),
+	userSshKey: (username: string) => request<SshKeyView>('GET', `/api/users/${enc(username)}/ssh-key`),
+	setUserSshKey: (username: string, key: string) =>
+		request<SshKeyChange>('PUT', `/api/users/${enc(username)}/ssh-key`, { key }),
+	deleteUserSshKey: (username: string) => request<SshKeyChange>('DELETE', `/api/users/${enc(username)}/ssh-key`),
 	/** zamjenjuje izravne dodjele korisnika jednim commitom `rbac.yml` */
 	setAssignments: (username: string, list: { role: string; scope: string }[]) =>
 		request<CommitResult>('PUT', `/api/users/${enc(username)}/assignments`, list),

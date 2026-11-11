@@ -371,6 +371,11 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
 ### SSH ključevi
 - **Kontroler** ima vlastiti ključ `spaas-control`.
 - **Admini i operateri klastera:** njihovi javni ključevi raspoređuju se na sve nodeove. Kad korisnik izgubi ulogu, ključ se uklanja.
+  - Ključ je u gitu (`cluster/user-keys/<korisnik>.pub`, javni ključ). Postavlja ga sam korisnik (izbornik korisnika → „Moj SSH ključ“) ili admin (Postavke → Korisnici). Provjera je ista kao za ključeve klastera: jedan redak, bez opcija, ed25519, ecdsa ili RSA od 3072 bita. Opozvan ključ i ključ koji se već koristi se odbijaju.
+  - Na nodeove ide ključ korisnika koji ima `node.manage` na cijelom klasteru i nije onemogućen; za LDAP korisnika vrijede grupe iz zadnje prijave ili potvrđene sinkronizacije, i samo dok je LDAP uključen. Redak je u bloku spaas iza ključeva klastera, s komentarom `spaas-user:<korisnik>`. Retke izvan bloka spaas nitko ne dira.
+  - Ključ se uklanja samo pri potvrđenom gubitku (dodjela, grupa, onemogućen ili obrisan račun). Dok `rbac.yml` nije ispravan ili baza ne radi, na nodeovima ostaje zadnje stanje, a LDAP koji ne radi ne mijenja ništa.
+  - Ključevi korisnika ne ulaze u `bootstrap/<n>.sh`. Ručno pokrenuta skripta ih privremeno uklanja, a provjera profila (`--check`) ih ne smatra odstupanjem. Usklađivanje radi pri promjeni `rbac.yml`, LDAP sinkronizaciji, promjeni ključa ili korisnika, pripremi noda i svaki sat; satna provjera vraća ključeve koje je skripta uklonila.
+  - Kad uklanjanje s noda ne uspije (node nedostupan ili zauzet), node dobiva pažnju `user-key-pending` dok sljedeći upis ne uspije. Ostali nodeovi se upisuju normalno.
 - **Host ključevi nodeova** (javni) zapisani su u `nodes/<node>.yml` i provjeravaju se pri svakom spajanju.
 
 ### Ažuriranja OS-a

@@ -29,6 +29,7 @@ import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.auth.SessionStore;
 import net.slavus.spaas.auth.UserStore;
 import net.slavus.spaas.ldap.LdapUsers;
+import net.slavus.spaas.provision.UserSshKeys;
 import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.Assignment;
 import net.slavus.spaas.rbac.Grants;
@@ -93,6 +94,9 @@ public class UserResource {
     @Inject
     ProxySecret proxy;
 
+    @Inject
+    UserSshKeys sshKeys;
+
     /**
      * Lokalni korisnici (i breakglass) i poznati LDAP korisnici (barem jednom prijavljeni, s grupama iz zadnje prijave
      * ili sinkronizacije). LDAP korisnik istog imena kao lokalni račun se ne prikazuje (prijava ide lokalnim).
@@ -100,14 +104,57 @@ public class UserResource {
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
     @GET
     public List<UserView> list() {
-        List<UserView> out = new ArrayList<>(users.list().stream().map(this::view).toList());
+        Set<String> withKeys = sshKeys.withKeys();
+        List<UserView> out = new ArrayList<>(users.list().stream().map(u -> view(u, withKeys)).toList());
         Set<String> local = new java.util.HashSet<>(out.stream().map(UserView::username).toList());
         for (LdapUsers.Cached u : ldapUsers.list()) {
             if (!local.contains(u.username())) {
-                out.add(view(u));
+                out.add(view(u, withKeys));
             }
         }
         return out;
+    }
+
+    /** SSH ključ korisnika za nodeove: {@code {key, fingerprint}}. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @GET
+    @Path("/{username}/ssh-key")
+    public Response sshKey(@PathParam("username") String username) {
+        if (!known(username)) {
+            return notFound();
+        }
+        return Response.ok(net.slavus.spaas.auth.AuthResource.sshKeyView(sshKeys, username)).build();
+    }
+
+    /**
+     * Postavlja SSH ključ korisnika (commit izvora gui); na nodeove ide kad korisnik ima {@code node.manage} na
+     * klasteru. 422 {@code SSH_KEY_INVALID}.
+     */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @PUT
+    @Path("/{username}/ssh-key")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response putSshKey(@PathParam("username") String username,
+            net.slavus.spaas.auth.AuthResource.SshKeyRequest req) {
+        if (!known(username)) {
+            return notFound();
+        }
+        return net.slavus.spaas.auth.AuthResource.putSshKey(sshKeys, username, req == null ? null : req.key(),
+                actor());
+    }
+
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @DELETE
+    @Path("/{username}/ssh-key")
+    public Response deleteSshKey(@PathParam("username") String username) {
+        if (!known(username)) {
+            return notFound();
+        }
+        return net.slavus.spaas.auth.AuthResource.deleteSshKey(sshKeys, username, actor());
+    }
+
+    private boolean known(String username) {
+        return users.exists(username) || ldapUsers.find(username).isPresent();
     }
 
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
@@ -198,6 +245,10 @@ public class UserResource {
             users.setDisabled(username, true); // opoziva sesije
             audit.record(actor(), "korisnik onemogućen", username, null, ip(http));
         }
+        if (req.disabled() != null) {
+            // onemogućen korisnik gubi SSH ključ na nodeovima, omogućen ga dobiva natrag
+            sshKeys.reconcile("korisnik " + username + (req.disabled() ? " onemogućen" : " omogućen"), actor());
+        }
         return Response.ok(view(summary(username))).build();
     }
 
@@ -217,6 +268,8 @@ public class UserResource {
                 // poznati LDAP korisnik: dodjele, predmemorija i sesije; nova prijava (npr. novi DN, druga osoba) počinje
                 // bez starih dodjela
                 Optional<String> commit = rbac.removeUser(username, actor());
+                // ni SSH ključ ne prelazi na novu osobu istog imena
+                sshKeys.removeIfPresent(username, actor());
                 ldapUsers.delete(username);
                 sessions.deleteAll(username, Principal.LDAP);
                 audit.record(actor(), "korisnik obrisan", username, "LDAP"
@@ -227,6 +280,7 @@ public class UserResource {
         }
         // dodjele prije računa: ako commit ne uspije, ne ostaju dodjele bez računa (novi račun istog imena bi ih dobio)
         Optional<String> commit = rbac.removeUser(username, actor());
+        sshKeys.removeIfPresent(username, actor());
         users.delete(username);
         audit.record(actor(), "korisnik obrisan", username, commit.map(c -> "commit " + c).orElse(null), ip(http));
         return Response.noContent().build();
@@ -276,6 +330,10 @@ public class UserResource {
     }
 
     private UserView view(UserStore.Summary u) {
+        return view(u, sshKeys.withKeys());
+    }
+
+    private UserView view(UserStore.Summary u, Set<String> withKeys) {
         List<Grants.Grant> grants;
         if (Breakglass.USER.equals(u.username())) {
             grants = Rbac.breakglass().sources();
@@ -287,10 +345,10 @@ public class UserResource {
             }
         }
         return new UserView(u.username(), u.displayName(), Principal.LOCAL, List.of(), grants, u.totpEnabled(),
-                u.lastLogin(), u.disabled(), u.hasSshKey());
+                u.lastLogin(), u.disabled(), withKeys.contains(u.username()));
     }
 
-    private UserView view(LdapUsers.Cached u) {
+    private UserView view(LdapUsers.Cached u, Set<String> withKeys) {
         List<Grants.Grant> grants;
         try {
             grants = state.grants(u.username(), Principal.LDAP, u.groups()).sources();
@@ -298,7 +356,7 @@ public class UserResource {
             grants = List.of();
         }
         return new UserView(u.username(), u.displayName(), Principal.LDAP, u.groups().stream().sorted().toList(),
-                grants, false, u.lastLogin(), u.disabled(), false);
+                grants, false, u.lastLogin(), u.disabled(), withKeys.contains(u.username()));
     }
 
     private UserStore.Summary summary(String username) {

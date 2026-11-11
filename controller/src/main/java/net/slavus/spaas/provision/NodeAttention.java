@@ -27,6 +27,7 @@ import net.slavus.spaas.wg.WireguardService;
  *       ({@link StaleScript})</li>
  *   <li>{@code profile-drift}, {@code profile-check-failed} i {@code script-pending} (info): zadnja provjera profila
  *       ({@link ProfileDriftService})</li>
+ *   <li>{@code user-key-pending} (error): uklanjanje SSH ključa korisnika s noda nije uspjelo ({@link UserSshKeys})</li>
  *   <li>{@code wg-peer-missing} (error): node ima {@code wgIp}, ali nema javni ključ u gitu, pa ga sinkronizacija
  *       edgea preskače (samo kad edge ima WireGuard)</li>
  *   <li>{@code wg-handshake}: zadnji WireGuard handshake s edgeom stariji od 3 min, ili ga nema (samo node s javnim
@@ -76,6 +77,14 @@ public class NodeAttention implements NodeRemoved {
     @Inject
     void setDriftCheckErrors(jakarta.enterprise.inject.Instance<net.slavus.spaas.drift.DriftService> d) {
         this.driftCheckError = n -> d.isResolvable() ? d.get().nodeCheckErrors().get(n) : null;
+    }
+
+    /** Pažnja ključeva korisnika ({@code user-key-pending}) po nodeu. */
+    java.util.function.Function<String, List<Issue>> userKeys = n -> List.of();
+
+    @Inject
+    void setUserKeys(Instance<UserSshKeys> keys) {
+        this.userKeys = n -> keys.isResolvable() ? keys.get().attention(n) : List.of();
     }
 
     /** Problemi edgea (vanjski peerovi, rute, sinkronizacija WireGuarda) kao pažnja edge noda. */
@@ -148,6 +157,7 @@ public class NodeAttention implements NodeRemoved {
                     + "WireGuard pripreme noda"));
         }
         out.addAll(drift.attention(node));
+        out.addAll(userKeys.apply(node));
         String driftError = driftCheckError.apply(node);
         if (driftError != null) out.add(new Issue("drift-check-failed", "warn", driftError));
         if (node.equals(peers.edge())) {

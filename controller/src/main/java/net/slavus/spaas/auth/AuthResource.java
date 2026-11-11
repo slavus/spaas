@@ -8,6 +8,7 @@ import jakarta.ws.rs.CookieParam;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -24,6 +25,7 @@ import net.slavus.spaas.auth.LoginResult.Ok;
 import net.slavus.spaas.auth.LoginResult.Refused;
 import net.slavus.spaas.auth.LoginResult.Throttled;
 import net.slavus.spaas.auth.LoginResult.Unavailable;
+import net.slavus.spaas.provision.UserSshKeys;
 import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.AnyUser;
 import net.slavus.spaas.rbac.Grants;
@@ -76,6 +78,9 @@ public class AuthResource {
 
     @Inject
     net.slavus.spaas.ldap.LdapUsers ldapUsers;
+
+    @Inject
+    UserSshKeys sshKeys;
 
     @Public
     @POST
@@ -241,6 +246,77 @@ public class AuthResource {
             audit.record(p.username(), "kraj prikaza kao", p.viewAs(), null, ip(http));
         }
         return Response.noContent().build();
+    }
+
+    /** Javni SSH ključ (jedan redak) za {@code PUT …/ssh-key}. */
+    public record SshKeyRequest(String key) {}
+
+    /**
+     * Moj SSH ključ za nodeove: {@code {key, fingerprint}} (oba null kad ga nema). Na nodeove ide samo uz
+     * {@code node.manage} na klasteru.
+     */
+    @AnyUser
+    @GET
+    @Path("/ssh-key")
+    public Map<String, Object> mySshKey(@Context ContainerRequestContext ctx) {
+        return sshKeyView(sshKeys, principal(ctx).username());
+    }
+
+    /**
+     * Postavlja moj SSH ključ (commit izvora gui, upis na nodeove kad imam {@code node.manage} na klasteru). Nije
+     * dopušteno u načinu „prikaži kao“ (filtar prava, {@code VIEW_AS_READ_ONLY}). 422 {@code SSH_KEY_INVALID}.
+     */
+    @AnyUser
+    @PUT
+    @Path("/ssh-key")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response putMySshKey(SshKeyRequest req, @Context ContainerRequestContext ctx) {
+        String user = principal(ctx).username();
+        return putSshKey(sshKeys, user, req == null ? null : req.key(), user);
+    }
+
+    /** Uklanja moj SSH ključ iz gita i s nodeova; 404 kad ga nema. */
+    @AnyUser
+    @DELETE
+    @Path("/ssh-key")
+    public Response deleteMySshKey(@Context ContainerRequestContext ctx) {
+        String user = principal(ctx).username();
+        return deleteSshKey(sshKeys, user, user);
+    }
+
+    /** {@code {key, fingerprint}} ključa korisnika (javni ključ, nije tajna). */
+    public static Map<String, Object> sshKeyView(UserSshKeys keys, String user) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        var k = keys.key(user);
+        out.put("key", k.map(UserSshKeys.Key::key).orElse(null));
+        out.put("fingerprint", k.map(UserSshKeys.Key::fingerprint).orElse(null));
+        return out;
+    }
+
+    /** Zajedničko za {@code /api/auth/ssh-key} i {@code /api/users/{u}/ssh-key}. */
+    public static Response putSshKey(UserSshKeys keys, String user, String key, String actor) {
+        try {
+            UserSshKeys.Change c = keys.put(user, key, actor);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("commit", c.commit());
+            out.put("fingerprint", c.fingerprint());
+            out.put("jobId", c.jobId());
+            return Response.ok(out).build();
+        } catch (IllegalArgumentException e) {
+            return error(UNPROCESSABLE, "SSH_KEY_INVALID", e.getMessage());
+        }
+    }
+
+    public static Response deleteSshKey(UserSshKeys keys, String user, String actor) {
+        try {
+            UserSshKeys.Change c = keys.remove(user, actor);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("commit", c.commit());
+            out.put("jobId", c.jobId());
+            return Response.ok(out).build();
+        } catch (jakarta.ws.rs.NotFoundException e) {
+            return error(Response.Status.NOT_FOUND.getStatusCode(), "SSH_KEY_NOT_FOUND", "Korisnik nema SSH ključ");
+        }
     }
 
     /** Admin (ne sam breakglass) označava upotrebu breakglassa pregledanom. */

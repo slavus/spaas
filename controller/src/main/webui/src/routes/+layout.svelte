@@ -14,6 +14,7 @@
 	import { api, describe, UnauthorizedError, type UserView } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
+	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -161,6 +162,14 @@
 		await goto('/');
 	}
 
+	// moj SSH ključ za nodeove (u načinu „prikaži kao“ samo pregled: izmjene odbija poslužitelj)
+	let sshKeyOpen = $state(false);
+
+	function openSshKey() {
+		menuOpen = false;
+		sshKeyOpen = true;
+	}
+
 	async function endViewAs() {
 		try {
 			await api.endViewAs();
@@ -265,6 +274,11 @@
 								</button>
 							{/each}
 						{/if}
+						{#if !isBreakglass(me.username)}
+							<button type="button" class="it" role="menuitem" onclick={openSshKey}
+								><span>{t('sshKljuc.moj')}</span></button
+							>
+						{/if}
 						<button type="button" class="it" role="menuitem" onclick={logout}><span>{t('nav.odjava')}</span></button>
 					</div>
 				{/if}
@@ -305,6 +319,16 @@
 		{/if}
 		<main>{@render children()}</main>
 	</div>
+	{#if sshKeyOpen}
+		<SshKeyDialog
+			title={t('sshKljuc.moj')}
+			load={api.mySshKey}
+			save={api.setMySshKey}
+			remove={api.deleteMySshKey}
+			readonly={viewing}
+			onclose={() => (sshKeyOpen = false)}
+		/>
+	{/if}
 {/if}
 
 <style>

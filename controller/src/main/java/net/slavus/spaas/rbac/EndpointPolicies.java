@@ -326,14 +326,22 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.UserResource#delete(java.lang.String,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#deleteSshKey(java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.UserResource#list()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#putSshKey(java.lang.String,net.slavus.spaas.auth.AuthResource$SshKeyRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.UserResource#resetTotp(java.lang.String,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#sshKey(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.UserResource#update(java.lang.String,net.slavus.spaas.api.UserResource$UpdateRequest,java.lang.String,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.auth.AuthResource#breakglassReviewed(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.auth.AuthResource#deleteMySshKey(jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#endViewAs(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
                 Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#enroll(net.slavus.spaas.auth.AuthResource$TotpRequest,java.lang.String,io.vertx.core.http.HttpServerRequest)",
@@ -344,7 +352,11 @@ public final class EndpointPolicies {
                 Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#me(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.anyUser());
+        put("net.slavus.spaas.auth.AuthResource#mySshKey(jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#password(net.slavus.spaas.auth.AuthResource$PasswordRequest,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
+                Policy.anyUser());
+        put("net.slavus.spaas.auth.AuthResource#putMySshKey(net.slavus.spaas.auth.AuthResource$SshKeyRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#totp(net.slavus.spaas.auth.AuthResource$TotpRequest,java.lang.String,io.vertx.core.http.HttpServerRequest)",
                 Policy.open());

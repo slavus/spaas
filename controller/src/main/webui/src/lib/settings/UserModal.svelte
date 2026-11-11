@@ -4,7 +4,9 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import { portal } from '../ui/portal';
+	import { isBreakglass } from '../access';
 	import { directGrants, grantText, originText } from './rbac';
+	import SshKeyDialog from './SshKeyDialog.svelte';
 
 	/**
 	 * Korisnik (mockup `userModal`): novi lokalni korisnik ili izmjena postojećeg. Lokalni imaju ime, lozinku (prazno
@@ -50,6 +52,18 @@
 	let busy = $state(false);
 	let confirmDelete = $state(false);
 	let confirmTotp = $state(false);
+	let sshKeyOpen = $state(false);
+	// svelte-ignore state_referenced_locally
+	let hasSshKey = $state(user?.hasSshKey ?? false);
+
+	async function closeSshKey() {
+		sshKeyOpen = false;
+		try {
+			hasSshKey = (await api.userSshKey(username)).key !== null;
+		} catch {
+			// popis korisnika se ionako osvježava nakon spremanja
+		}
+	}
 
 	const isSelf = $derived(!isNew && user?.username === self);
 	const inherited = $derived(user ? user.grants.filter((g) => g.origin !== 'izravno') : []);
@@ -130,7 +144,7 @@
 	}
 
 	function onkeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && !confirmDelete && !confirmTotp) onclose();
+		if (e.key === 'Escape' && !confirmDelete && !confirmTotp && !sshKeyOpen) onclose();
 	}
 </script>
 
@@ -190,6 +204,18 @@
 							<label class="check"><input type="checkbox" bind:checked={disabled} /> {t('korisnici.onemogucen')}</label>
 						{/if}
 					{/if}
+				{/if}
+
+				{#if !isNew && !isBreakglass(username)}
+					<div class="field">
+						<span class="lbl">{t('sshKljuc.naslov')}</span>
+						<div class="row">
+							<span class="mu small">{hasSshKey ? t('sshKljuc.ima') : t('sshKljuc.nema')}</span>
+							<button type="button" class="link" disabled={busy} onclick={() => (sshKeyOpen = true)}
+								>{t('sshKljuc.uredi')}</button
+							>
+						</div>
+					</div>
 				{/if}
 
 				<h3 class="s">{t('korisnici.izravneDodjele')}</h3>
@@ -257,6 +283,16 @@
 	onconfirm={remove}
 	oncancel={() => (confirmDelete = false)}
 />
+
+{#if sshKeyOpen}
+	<SshKeyDialog
+		title={t('sshKljuc.korisnika', { ime: username })}
+		load={() => api.userSshKey(username)}
+		save={(k) => api.setUserSshKey(username, k)}
+		remove={() => api.deleteUserSshKey(username)}
+		onclose={closeSshKey}
+	/>
+{/if}
 
 <Confirm
 	open={confirmTotp}

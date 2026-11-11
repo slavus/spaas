@@ -114,6 +114,7 @@
 				<th>{t('korisnici.grupe')}</th>
 				<th>{t('korisnici.uloge')}</th>
 				<th>MFA</th>
+				<th>{t('sshKljuc.stupac')}</th>
 				<th>{t('korisnici.zadnjaPrijava')}</th>
 				<th></th>
 			</tr>
@@ -142,6 +143,7 @@
 					<td>
 						{#if u.source === 'ldap'}<span class="mu">LDAP</span>{:else}{u.mfa ? 'TOTP' : t('korisnici.ne')}{/if}
 					</td>
+					<td class="small">{u.hasSshKey ? t('sshKljuc.da') : '-'}</td>
 					<td class="mu">
 						{#if u.disabled}
 							{u.source === 'ldap' ? t('korisnici.onemogucenLdap') : t('korisnici.onemogucen')}

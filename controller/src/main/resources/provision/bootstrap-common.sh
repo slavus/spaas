@@ -254,11 +254,30 @@ ak_merge() {
   fi
 }
 
+# Retci bloka spaas s ključem korisnika (komentar spaas-user:<ime>) bez sebe: upisuje ih kontroler mimo skripte.
+ak_without_users() {
+  awk '
+    $0 == "# >>> spaas" { inb = 1; print; next }
+    $0 == "# <<< spaas" { inb = 0; print; next }
+    inb && $NF ~ /^spaas-user:/ { next }
+    { print }' "$1"
+}
+
+# Pokretanje skripte zamjenjuje blok, pa privremeno uklanja ključeve korisnika (sljedeći upis kontrolera ih vraća).
+# Provjera (--check) ih ne smatra odstupanjem.
 step_keys() {
+  local ak="/root/.ssh/authorized_keys"
   dir_mode keys /root/.ssh 700
   b64file keys.block "$AUTHORIZED_KEYS_B64"
-  ak_merge "$R/root/.ssh/authorized_keys" "$TMPD/keys.block" > "$TMPD/keys.want"
-  ensure_file keys /root/.ssh/authorized_keys 0600 "$TMPD/keys.want"
+  ak_merge "$R$ak" "$TMPD/keys.block" > "$TMPD/keys.want"
+  if [ "$CHECK" = 1 ] && [ -f "$R$ak" ]; then
+    ak_without_users "$R$ak" > "$TMPD/keys.have"
+    chmod "$(stat -c %a "$R$ak")" "$TMPD/keys.have"
+    need keys "$ak" "sha256:$(sha256sum < "$TMPD/keys.want" | cut -c1-16) mode:600" "$(file_sig "$TMPD/keys.have")" \
+      || true
+    return 0
+  fi
+  ensure_file keys "$ak" 0600 "$TMPD/keys.want"
 }
 
 upgrade_marker() {
