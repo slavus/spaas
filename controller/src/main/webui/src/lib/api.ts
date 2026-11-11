@@ -1040,6 +1040,8 @@ export interface Drift {
 	files: string[];
 	/** razlog zašto se drift ne može prihvatiti u git; null kad može */
 	acceptBlocked: string | null;
+	/** odjeljci koji se pojedinačno ne mogu prihvatiti (drift noda: sigurnosne postavke, generirane datoteke) → razlog */
+	blocked?: Record<string, string>;
 }
 
 export interface ImportResponse {
@@ -1386,9 +1388,15 @@ export const api = {
 			// .env koji na nodeu nedostaje briše vrijednosti iz gita: samo uz izričitu potvrdu (inače 422)
 			...(opts.acceptMissingEnv ? { acceptMissingEnv: true } : {})
 		}),
-	/** `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj */
+	/**
+	 * `applyError`: servis je primijenjen, a Caddyfile ili vatrozid edgea (samo commitan servis) čekaju ponovni pokušaj.
+	 * Drift noda: `jobId` posla pregazivanja (ako je pokrenut) i `note` (preuzeti server: profil kroz ojačavanje).
+	 */
 	overwriteDrift: (kind: DriftKind, subject: string) =>
-		request<{ applyError?: string }>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/overwrite`),
+		request<{ applyError?: string; jobId?: string; note?: string }>(
+			'POST',
+			`/api/drift/${enc(kind)}/${enc(subject)}/overwrite`
+		),
 	/** {@code node}/{@code domain}: pregled za izabrani node (na ne-edge nodeu objava na wg IP-u, bez mreže edge). */
 	importCompose: (name: string, compose: string, node?: string, domain?: string | null) =>
 		request<ImportResponse>('POST', '/api/import', { name, compose, node, domain }),

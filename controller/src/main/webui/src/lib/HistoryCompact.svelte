@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import {
@@ -27,10 +28,13 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let confirmOverwrite = $state<Drift | null>(null);
+	/** napomena nakon pregazivanja drifta preuzetog noda (profil kroz ojačavanje) */
+	let notice = $state<string | null>(null);
 
 	async function act(action: () => Promise<unknown>) {
 		busy = true;
 		error = null;
+		notice = null;
 		try {
 			await action();
 			await onchanged();
@@ -46,7 +50,14 @@
 	function overwrite() {
 		const d = confirmOverwrite;
 		confirmOverwrite = null;
-		if (d) return act(() => api.overwriteDrift(d.kind, d.subject));
+		if (d) {
+			return act(async () => {
+				const r = await api.overwriteDrift(d.kind, d.subject);
+				// drift noda je posao: vodi na njega
+				if (d.kind === 'node' && r?.jobId) await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
+				else if (d.kind === 'node' && r?.note) notice = r.note;
+			});
+		}
 	}
 </script>
 
@@ -88,6 +99,7 @@
 		</small>
 	</a>
 {/each}
+{#if notice}<p class="mu" role="status">{notice}</p>{/if}
 {#if error}<p class="err" role="alert">{error}</p>{/if}
 
 <Confirm

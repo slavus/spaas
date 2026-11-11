@@ -99,6 +99,14 @@ public class DriftResource {
     public Map<String, String> overwrite(@PathParam("kind") String kind, @PathParam("subject") String subject,
             @Context ContainerRequestContext ctx) {
         validate(kind, subject);
+        if (Drift.NODE.equals(kind)) {
+            // posao pod NodeOps noda: jobId za praćenje; note za preuzeti server (stavke profila kroz ojačavanje)
+            var o = drift.overwriteNode(subject, user(ctx));
+            Map<String, String> out = new java.util.LinkedHashMap<>();
+            if (o.jobId() != null) out.put("jobId", o.jobId());
+            if (o.note() != null) out.put("note", o.note());
+            return out;
+        }
         String applyError = drift.overwrite(kind, subject, user(ctx));
         if (Drift.SERVICE.equals(kind)) {
             applyStatus.record(subject, true);

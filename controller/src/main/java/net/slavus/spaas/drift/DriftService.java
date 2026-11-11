@@ -30,6 +30,8 @@ import net.slavus.spaas.caddy.EdgeCaddyChange;
 import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.caddy.ManualCaddyService;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.provision.ProfileDriftService;
 import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.node.NodeOps;
@@ -86,6 +88,7 @@ public class DriftService {
     /** Null: bez instalacije backupa nakon primjene. */
     private final BackupInstaller backupInstaller;
     private volatile CaddyDrift caddyDrift;
+    private volatile NodeDrift nodeDrift;
     private volatile String lastError;
     /** Raste pri svakom prihvaćanju, pregazivanju i upisu reda; {@link #touched} pamti zadnju po predmetu. */
     private final AtomicLong rowVersion = new AtomicLong();
@@ -95,18 +98,24 @@ public class DriftService {
     @Inject
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, ServiceBusy busy,
             NodeOps nodeOps, BackupInstaller backupInstaller,
-            ManualCaddyService manualCaddy,
+            ManualCaddyService manualCaddy, ProfileDriftService profileDrift, JobService jobs,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, audit, ds, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));
+        useNodeDrift(new NodeDrift(git, executors, audit, nodeOps, jobs, profileDrift, backupInstaller));
     }
 
     /** Prihvaćanje i pregazivanje drifta Caddyja; bez toga ({@code null}) vrsta {@code caddy} daje 422. */
     void useCaddyDrift(CaddyDrift c) {
         this.caddyDrift = c;
+    }
+
+    /** Otkrivanje, prihvaćanje i pregazivanje drifta noda; bez toga ({@code null}) vrsta {@code node} daje 422. */
+    void useNodeDrift(NodeDrift n) {
+        this.nodeDrift = n;
     }
 
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
@@ -188,9 +197,10 @@ public class DriftService {
 
     /** Prazno kad se HEAD promijenio za vrijeme čitanja (ništa nije upisano). */
     private Optional<List<Drift>> checkOnce() {
+        NodeDrift nd = nodeDrift;
         Start start = RepoLock.run(() -> new Start(ClusterState.load(git), git.head(), rowVersion.get(),
                 busy.generation(), nodeOps.generation(), git.read(RepoPaths.caddyfile()).orElse(null),
-                EdgeCaddyState.generation()));
+                EdgeCaddyState.generation(), nd == null || nd.backup() == null ? 0 : nd.backup().installGeneration()));
         ClusterState state = start.state();
         Set<String> skipped = new HashSet<>();
         state.services().forEach((svc, spec) -> {
@@ -198,6 +208,7 @@ public class DriftService {
         });
         DriftDetector.Result r = DriftDetector.checkAll(state, executors, crypto, identity.get(), skipped::contains);
         CaddyCheck cc = checkCaddy(state, start.caddyfile());
+        NodeCheck nc = checkNodes(nd, state);
         return RepoLock.run(() -> {
             if (!Objects.equals(start.head(), git.head())) {
                 return Optional.<List<Drift>>empty();
@@ -223,8 +234,10 @@ public class DriftService {
             keep.stream().map(old::get).filter(Objects::nonNull).forEach(rows::add);
             replaceKind(Drift.SERVICE, rows);
             storeCaddy(state, start, cc, previous);
+            storeNodes(nd, state, start, nc, previous);
             List<String> errors = new ArrayList<>(r.errors().values());
             if (cc.error() != null) errors.add(cc.error());
+            if (nc != null) errors.addAll(nc.errors().values());
             lastError = errors.isEmpty() ? null : String.join("; ", errors);
             return Optional.of(list());
         });
@@ -236,7 +249,90 @@ public class DriftService {
      * primjena Caddyja ({@link EdgeCaddyState#generation()}).
      */
     private record Start(ClusterState state, String head, long version, long busyGeneration,
-            long nodeGeneration, byte[] caddyfile, long caddyGeneration) {}
+            long nodeGeneration, byte[] caddyfile, long caddyGeneration, long installGeneration) {}
+
+    /** Ishod čitanja nodeova (drift noda): drift ili ništa po nodeu, preskočeni nodeovi i greške čitanja. */
+    private record NodeCheck(Map<String, Optional<Drift>> results, Set<String> skipped, Map<String, String> errors) {}
+
+    /**
+     * Drift nodeova, izvan RepoLocka. Node se preskače (stari red ostaje) dok na njemu radi operacija ({@link NodeOps}),
+     * dok je neki njegov servis zauzet ({@link ServiceBusy}) i dok se na nj instalira backup; greška čitanja (npr. host
+     * ključ ne odgovara) ide u {@link #lastError()} i nikad nije drift. Null bez {@link NodeDrift}.
+     */
+    private NodeCheck checkNodes(NodeDrift nd, ClusterState state) {
+        if (nd == null) return null;
+        Map<String, Optional<Drift>> results = new LinkedHashMap<>();
+        Set<String> skipped = new HashSet<>();
+        Map<String, String> errors = new LinkedHashMap<>();
+        for (String node : state.nodes().keySet()) {
+            if (nodeBusy(nd, state, node)) {
+                skipped.add(node);
+                continue;
+            }
+            try {
+                results.put(node, nd.detect(state, node));
+            } catch (RuntimeException e) {
+                errors.put(node, "Provjera noda " + node + " nije uspjela: " + e.getMessage());
+            }
+        }
+        return new NodeCheck(results, skipped, errors);
+    }
+
+    private boolean nodeBusy(NodeDrift nd, ClusterState state, String node) {
+        if (nodeOps.busy(node).isPresent() || (nd.backup() != null && nd.backup().installing(node))) return true;
+        return state.services().values().stream()
+                .anyMatch(s -> node.equals(s.node()) && busy.reason(s.name()).isPresent());
+    }
+
+    /**
+     * Pod RepoLockom: redovi drifta nodeova se zamjenjuju ishodom; stari red ostaje za node koji je preskočen, nije
+     * pročitan, sad je zauzet, bio je zauzet (on, neki njegov servis ili instalacija backupa na nj) za vrijeme čitanja,
+     * ili mu je drift u međuvremenu prihvaćen ili pregažen. Redovi uklonjenih nodeova nestaju.
+     */
+    private void storeNodes(NodeDrift nd, ClusterState state, Start start, NodeCheck nc, List<Drift> previous) {
+        if (nc == null) return;
+        Map<String, Drift> old = new HashMap<>();
+        previous.stream().filter(d -> Drift.NODE.equals(d.kind())).forEach(d -> old.put(d.subject(), d));
+        List<Drift> rows = new ArrayList<>();
+        for (String node : state.nodes().keySet()) {
+            boolean keep = nc.skipped().contains(node) || !nc.results().containsKey(node)
+                    || nodeBusy(nd, state, node) || nodeOps.claimedSince(node, start.nodeGeneration())
+                    || touched.getOrDefault(key(Drift.NODE, node), 0L) > start.version()
+                    || (nd.backup() != null && nd.backup().installedSince(node, start.installGeneration()))
+                    || state.services().values().stream().anyMatch(s -> node.equals(s.node())
+                            && busy.claimedSince(s.name(), start.busyGeneration()));
+            Drift before = old.get(node);
+            if (keep) {
+                if (before != null) rows.add(before);
+                continue;
+            }
+            nc.results().get(node).ifPresent(d -> rows.add(before != null ? d.since(before.detectedAt()) : d));
+        }
+        replaceKind(Drift.NODE, rows);
+    }
+
+    /**
+     * Ponovna provjera drifta jednog noda (na kraju pregazivanja, dok posao drži node): red se zamjenjuje ishodom ili
+     * briše. Greška čitanja ostavlja stari red. Nikad ne baca.
+     */
+    void recheckNode(String node) {
+        NodeDrift nd = nodeDrift;
+        if (nd == null) return;
+        try {
+            ClusterState state = RepoLock.run(() -> ClusterState.load(git));
+            Optional<Drift> d = nd.detect(state, node);
+            RepoLock.run(() -> {
+                Optional<Drift> before = find(Drift.NODE, node);
+                if (d.isPresent()) {
+                    store(before.map(b -> d.get().since(b.detectedAt())).orElse(d.get()));
+                } else {
+                    delete(Drift.NODE, node);
+                }
+            });
+        } catch (RuntimeException e) {
+            LOG.warnf("Ponovna provjera drifta noda %s nije uspjela: %s", node, e.getMessage());
+        }
+    }
 
     /** Ishod čitanja edgea: preskočeno (stari red ostaje), drift ili ništa, i greška čitanja. */
     private record CaddyCheck(boolean skipped, Optional<Drift> drift, String error) {}
@@ -291,7 +387,7 @@ public class DriftService {
         List<Drift> out = new ArrayList<>();
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT kind, subject, node, detected_at, diff, files,"
-                        + " accept_blocked FROM drift ORDER BY kind, subject");
+                        + " accept_blocked, blocked FROM drift ORDER BY kind, subject");
                 ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 out.add(row(rs));
@@ -306,7 +402,7 @@ public class DriftService {
     public Optional<Drift> find(String kind, String subject) {
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT kind, subject, node, detected_at, diff, files,"
-                        + " accept_blocked FROM drift WHERE kind = ? AND subject = ?")) {
+                        + " accept_blocked, blocked FROM drift WHERE kind = ? AND subject = ?")) {
             ps.setString(1, kind);
             ps.setString(2, subject);
             try (ResultSet rs = ps.executeQuery()) {
@@ -319,9 +415,17 @@ public class DriftService {
 
     private static Drift row(ResultSet rs) throws SQLException {
         String files = rs.getString(6);
+        Map<String, String> blocked = new LinkedHashMap<>();
+        String b = rs.getString(8);
+        if (b != null) {
+            for (String line : b.split("\n")) {
+                int tab = line.indexOf('\t');
+                if (tab > 0) blocked.put(line.substring(0, tab), line.substring(tab + 1));
+            }
+        }
         return new Drift(rs.getString(1), rs.getString(2), rs.getString(3), Instant.parse(rs.getString(4)),
                 rs.getString(5), files == null ? null : files.isEmpty() ? List.of() : List.of(files.split("\n")),
-                rs.getString(7));
+                rs.getString(7), blocked);
     }
 
     /**
@@ -377,6 +481,10 @@ public class DriftService {
             acceptCaddy(subject, row, selected, user);
             return;
         }
+        if (Drift.NODE.equals(kind) && nodeDrift != null) {
+            acceptNodeDrift(subject, row, selected, user);
+            return;
+        }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
         }
@@ -405,10 +513,40 @@ public class DriftService {
             delete(Drift.CADDY, subject);
             return err;
         }
+        if (Drift.NODE.equals(kind) && nodeDrift != null) {
+            return overwriteNode(subject, user).note();
+        }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
         }
         return overwrite(subject, user);
+    }
+
+    /**
+     * Pregazivanje drifta noda ({@link NodeDrift#overwrite}): posao pod {@link NodeOps} noda koji na kraju ponovno
+     * provjerava drift noda; vraća id posla (null kad nema što pokrenuti) i napomenu (preuzeti server).
+     *
+     * @throws net.slavus.spaas.node.NodeBusyException dok na nodeu radi druga operacija (409 NODE_BUSY)
+     */
+    public NodeDrift.Overwrite overwriteNode(String node, String user) {
+        if (nodeDrift == null) throw unsupported(Drift.NODE);
+        return nodeDrift.overwrite(node, find(Drift.NODE, node).orElse(null), user, () -> recheckNode(node));
+    }
+
+    /**
+     * Drift noda ({@link NodeDrift#accept}): stavke profila u {@code driftAccepted}; sigurnosne stavke i generirane
+     * datoteke daju 422 {@value #NOT_ACCEPTABLE}. Red ostaje s neprihvaćenim stavkama.
+     */
+    private void acceptNodeDrift(String node, Optional<Drift> row, Set<String> selected, String user) {
+        Set<String> taken = nodeDrift.accept(node, selected, user);
+        RepoLock.run(() -> {
+            Optional<Drift> left = find(Drift.NODE, node).or(() -> row).map(d -> d.without(taken));
+            if (left.isPresent()) {
+                store(left.get());
+            } else {
+                delete(Drift.NODE, node);
+            }
+        });
     }
 
     /**
@@ -746,7 +884,7 @@ public class DriftService {
     }
 
     private static final String INSERT = "INSERT OR REPLACE INTO drift(kind, subject, node, detected_at, diff, files,"
-            + " accept_blocked) VALUES (?,?,?,?,?,?,?)";
+            + " accept_blocked, blocked) VALUES (?,?,?,?,?,?,?,?)";
 
     /** Zamjenjuje sve redove vrste {@code kind} (provjera); ostale vrste ostaju. */
     private void replaceKind(String kind, List<Drift> drifts) {
@@ -792,6 +930,8 @@ public class DriftService {
         ps.setString(5, d.diff());
         ps.setString(6, String.join("\n", d.files()));
         ps.setString(7, d.acceptBlocked());
+        ps.setString(8, d.blocked().isEmpty() ? null : String.join("\n", d.blocked().entrySet().stream()
+                .map(e -> e.getKey() + "\t" + e.getValue().replace('\n', ' ')).toList()));
     }
 
     private void delete(String kind, String subject) {

@@ -136,6 +136,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     NodeHardening.HardeningView.class,
     // ažuriranja OS-a: stanje je JSON u SQLiteu i u odgovoru; prozor je u nodes/<n>.yml
     NodeConfig.Updates.class,
+    NodeConfig.AcceptedItem.class,
     OsUpdateStatus.class,
     OsUpdateStatus.PackageUpdate.class,
     OsUpdateStatusService.View.class,

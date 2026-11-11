@@ -8,6 +8,7 @@ import {
 	driftKey,
 	driftTitle,
 	envMissingOnNode,
+	nodeOverwriteInfo,
 	parseDriftKey,
 	secretKeys,
 	sourceLabel
@@ -108,23 +109,50 @@ describe('povijest', () => {
 		expect(screen.getByText('Caddyfile na edge promijenjen ručno')).toBeTruthy();
 		expect(screen.getByText('node hel10 odstupa od profila')).toBeTruthy();
 		expect(screen.getByText(t('povijest.nijeMoguce', { razlog: caddy.acceptBlocked }))).toBeTruthy();
-		// node do Taska 12 nema akcija (razlog umjesto gumba koji bi dao 422); Caddy u generiranom dijelu se samo pregazuje
-		expect(screen.getAllByText(t('povijest.vrstaBezAkcija'))).toHaveLength(1);
+		// sve vrste imaju akcije (node od Taska 12); Caddy u generiranom dijelu se samo pregazuje
+		expect(screen.queryAllByText(t('povijest.vrstaBezAkcija'))).toHaveLength(0);
 		const accepts = screen.getAllByRole('button', { name: t('povijest.prihvati') });
-		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, true]);
+		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, false]);
 		const overwrites = screen.getAllByRole('button', { name: t('povijest.pregazi') });
-		expect(overwrites.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, false, true]);
+		expect(overwrites.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, false, false]);
 		expect(driftActionsBlocked(caddy)).toBeNull();
-		expect(driftActionsBlocked(nodeDrift)).toBe(t('povijest.vrstaBezAkcija'));
+		expect(driftActionsBlocked(nodeDrift)).toBeNull();
 
 		await fireEvent.click(accepts[0]);
 		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/service/demo/accept')).toHaveLength(1));
-		expect(calls.some((c) => c.url.startsWith('/api/drift/node/'))).toBe(false);
+		await fireEvent.click(accepts[2]);
+		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/node/hel10/accept')).toHaveLength(1));
 		expect(envMissingOnNode('=== .env ===\ndatoteka nedostaje na nodeu\n')).toBe(true);
 		expect(envMissingOnNode('=== compose.yml ===\ndatoteka nedostaje na nodeu\n')).toBe(false);
 		expect(secretKeys('=== .env ===\n~ DB_PASSWORD (tajna) (navodnici mijenjaju tumačenje)\n')).toEqual([
 			'DB_PASSWORD'
 		]);
+	});
+
+	it('nodeOverwriteOpensJobOrShowsNote: pregazivanje drifta noda je posao; preuzeti server daje napomenu', async () => {
+		const nodeDrift = { ...drift, kind: 'node' as const, subject: 'hel10', node: 'hel10', files: ['sysctl/x'] };
+		let reply: Record<string, string> = { jobId: 'nj1' };
+		const calls: Call[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init: RequestInit) => {
+				calls.push({ method: init?.method ?? 'GET', url });
+				return new Response(JSON.stringify(reply), { status: 200 });
+			})
+		);
+		goto.mockClear();
+		render(HistoryCompact, { commits: [], drifts: [nodeDrift], running: [], onchanged: () => {} });
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregazi') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/nj1'));
+		expect(calls.some((c) => c.method === 'POST' && c.url === '/api/drift/node/hel10/overwrite')).toBe(true);
+
+		reply = { note: 'Preuzeti server: stavke profila kroz ojačavanje.' };
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregazi') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
+		expect(await screen.findByText(reply.note)).toBeTruthy();
+		expect(nodeOverwriteInfo({ jobId: 'x' })).toBe(t('povijest.pregazenoNodePosao'));
+		expect(nodeOverwriteInfo({ note: 'n' })).toBe('n');
 	});
 
 	it('prikazuje poslove u tijeku i oznaku izvora', () => {

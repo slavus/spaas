@@ -122,7 +122,8 @@ public final class EdgeFirewall {
         return new NodeConfig(n.name(), n.address(), n.sshPort(), n.sshUser(), n.hostKey(),
                 n.wgIp(), n.labels(), n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(), n.os(),
                 n.origin(), n.firewallAllow(), n.hw(), n.dockerVersion(), n.provisioning(), n.provisioningStep(),
-                n.firewallPolicy(), n.updates(), n.backupSshKey(), n.schedulable(), n.scriptStale(), l4Allow);
+                n.firewallPolicy(), n.updates(), n.backupSshKey(), n.schedulable(), n.scriptStale(), l4Allow,
+                n.driftAccepted());
     }
 
     /**

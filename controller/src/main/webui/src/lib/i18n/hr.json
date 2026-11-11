@@ -293,6 +293,20 @@
 		"caddyPregaziPotvrda": "Caddyfile i conf datoteke na edgeu {edge} vratit će se na verziju iz gita, a ručne izmjene na edgeu nestaju. Caddy najprije provjerava novu verziju; ako je odbije, ostaje dosadašnja. Nastaviti?",
 		"caddyPregazeno": "Caddyfile iz gita primijenjen na edgeu."
 	},
+	"driftNoda": {
+		"naslov": "Node {node} odstupa od profila",
+		"opis": "Stanje noda razlikuje se od profila ili od generiranih datoteka backupa. Stavke profila možeš prihvatiti u git (upisuju se u nodes/<node>.yml kao prihvaćeno odstupanje), a sigurnosne postavke i generirane datoteke samo pregaziti.",
+		"stavke": "Odstupanja:",
+		"razlika": "profil i generirane datoteke prema nodeu",
+		"prihvati": "Prihvati odabrano u git",
+		"prihvaceno": "Prihvaćeno u git kao {commit}.",
+		"pregazi": "Pregazi (primijeni profil ponovno)",
+		"pregaziPotvrda": "Na nodeu {node} ponovno će se primijeniti profil (sshd se mijenja tek kad prođe sshd -t i nova SSH sesija radi) i instalirati skripte i raspored backupa. Ručne izmjene na nodeu nestaju. Nastaviti?",
+		"pregaziPotvrdaPreuzeti": "Na preuzetom serveru {node} ponovno će se instalirati skripte i raspored backupa. Stavke profila se ne primjenjuju (za njih služi postupno ojačavanje). Nastaviti?",
+		"pregaziDa": "Da, pregazi",
+		"preuzetiNapomena": "Preuzeti server: pregazivanje vraća samo generirane datoteke; stavke profila primjenjuju se kroz postupno ojačavanje.",
+		"ojacavanje": "Otvori ojačavanje"
+	},
 	"nijePrimijenjen": {
 		"naslov": "Commitano, nije primijenjeno ({commit})",
 		"opis": "Promjena je spremljena sa „Samo commitaj“: u gitu je, a na nodeu još radi staro stanje (ili servisa na nodeu još nema). Razlika ispod je očekivana.",
@@ -338,6 +352,8 @@
 		"pregaziDa": "Da, pregazi",
 		"prihvaceno": "Stanje noda je commitano kao {commit}.",
 		"pregazeno": "Servis {servis} ponovno je primijenjen iz gita.",
+		"pregazenoNode": "Ništa nije pokrenuto.",
+		"pregazenoNodePosao": "Pregazivanje drifta noda pokrenuto je kao posao.",
 		"gitVsNode": "git vs {node}",
 		"datoteke": "datoteke",
 		"izvorGui": "GUI",

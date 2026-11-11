@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
@@ -10,6 +11,7 @@
 		driftActionsBlocked,
 		driftKey,
 		driftTitle,
+		nodeOverwriteInfo,
 		overwriteQuestion,
 		parseDriftKey,
 		sourceLabel
@@ -86,6 +88,15 @@
 				const r = await api.acceptDrift(d.kind, d.subject);
 				info = t('povijest.prihvaceno', { commit: short(r.commit) });
 				await reload(r.commit, null);
+			} else if (d.kind === 'node') {
+				// drift noda je posao (ponovna primjena profila, instalacija backupa): vodi na njega
+				const r = await api.overwriteDrift(d.kind, d.subject);
+				if (r?.jobId) {
+					await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
+					return;
+				}
+				info = nodeOverwriteInfo(r);
+				await reload(null, null);
 			} else {
 				await api.overwriteDrift(d.kind, d.subject);
 				info = t('povijest.pregazeno', { servis: d.subject });

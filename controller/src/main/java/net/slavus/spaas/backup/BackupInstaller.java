@@ -21,6 +21,8 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -231,14 +233,16 @@ public class BackupInstaller {
         ServiceName.validate(svc);
         ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
         lock.lock();
+        touchNode(nodeName);
         try (NodeExecutor ex = executors.forNode(nodeName)) {
             Map<String, String> lines = readCrontab(ex);
             if (lines.remove(svc) != null) {
                 writeCrontab(ex, nodeName, lines);
             }
-            must(ex, "rm -rf -- " + quote(ETC_BACKUP + "/" + svc + ".sh") + " " + quote(ETC_BACKUP + "/" + svc) + " "
+            must(ex, "rm -rf -- " + quote(scriptPath(svc)) + " " + quote(ETC_BACKUP + "/" + svc) + " "
                     + quote(ETC_RESTIC + "/" + svc + ".pass"));
         } finally {
+            touchNode(nodeName);
             lock.unlock();
         }
         errors.remove(svc);
@@ -310,9 +314,11 @@ public class BackupInstaller {
         ReentrantLock lock = nodeLocks.computeIfAbsent(nodeName, k -> new ReentrantLock());
         NodeResult r;
         lock.lock();
+        touchNode(nodeName);
         try {
             r = installLocked(in);
         } finally {
+            touchNode(nodeName);
             lock.unlock();
         }
         if (r.backupKey() != null && !r.backupKey().equals(in.node().backupSshKey())) {
@@ -563,9 +569,8 @@ public class BackupInstaller {
             if (pass != null) {
                 ex.write(ETC_RESTIC + "/" + svc + ".pass", crypto.decrypt(pass, identity.get()), "600");
             }
-            ex.write(ETC_BACKUP + "/" + svc + ".sh", script.getBytes(StandardCharsets.UTF_8), "700");
-            lines.put(svc, cron + " " + ETC_BACKUP + "/" + svc + ".sh >> " + BACKUPS + "/" + svc
-                    + "/backup.log 2>&1");
+            ex.write(scriptPath(svc), script.getBytes(StandardCharsets.UTF_8), "700");
+            lines.put(svc, cronLine(svc, cron));
         } catch (RuntimeException e) {
             record(svc, "Instalacija backupa za " + svc + " nije uspjela: " + message(e), e);
             return;
@@ -615,25 +620,154 @@ public class BackupInstaller {
 
     /** Redovi crontaba po servisu (iz putanje skripte); nepoznati redovi se ne prenose. */
     private static Map<String, String> readCrontab(NodeExecutor ex) {
+        return ex.read(CRONTAB).map(BackupInstaller::crontabLines).orElseGet(TreeMap::new);
+    }
+
+    private static Map<String, String> crontabLines(byte[] content) {
         Map<String, String> out = new TreeMap<>();
-        ex.read(CRONTAB).ifPresent(b -> new String(b, StandardCharsets.UTF_8).lines().forEach(l -> {
+        new String(content, StandardCharsets.UTF_8).lines().forEach(l -> {
             Matcher m = CRON_LINE.matcher(l);
             if (m.matches() && ServiceName.isValid(m.group(1))) {
                 out.put(m.group(1), l);
             }
-        }));
+        });
         return out;
     }
 
     private static void writeCrontab(NodeExecutor ex, String node, Map<String, String> lines) {
-        StringBuilder sb = new StringBuilder("# Raspored backupa noda ").append(node)
-                .append(". Generirao spaas; ne uređivati ručno.\n");
-        new TreeMap<>(lines).values().forEach(l -> sb.append(l).append('\n'));
-        byte[] content = sb.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] content = crontab(node, lines);
         if (ex.read(CRONTAB).map(b -> Arrays.equals(b, content)).orElse(false)) {
             return;
         }
         ex.write(CRONTAB, content, "644");
+    }
+
+    private static byte[] crontab(String node, Map<String, String> lines) {
+        StringBuilder sb = new StringBuilder("# Raspored backupa noda ").append(node)
+                .append(". Generirao spaas; ne uređivati ručno.\n");
+        new TreeMap<>(lines).values().forEach(l -> sb.append(l).append('\n'));
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static String cronLine(String svc, String cron) {
+        return cron + " " + scriptPath(svc) + " >> " + BACKUPS + "/" + svc + "/backup.log 2>&1";
+    }
+
+    // ---- usporedba (drift noda) ----
+
+    /** Putanja generirane skripte backupa servisa na nodeu. */
+    public static String scriptPath(String svc) {
+        return ETC_BACKUP + "/" + svc + ".sh";
+    }
+
+    /** Crontab {@code spaas-node} na nodeu. */
+    public static final String NODE_CRONTAB = CRONTAB;
+
+    private static final Pattern COMMIT_LINE = Pattern.compile("(?m)^COMMIT=.*$");
+
+    /**
+     * Generirane datoteke koje bi instalacija upravo zapisala na node {@code nodeName} prema gitu {@code state}
+     * (putanja → bajtovi), za usporedbu s nodeom (drift noda): skripta {@code /etc/spaas/backup/<svc>.sh} svakog
+     * usklađenog servisa noda i crontab {@value #CRONTAB}. Bez SSH-a; {@code onNode} čita trenutne datoteke noda:
+     * <ul>
+     *   <li>redak {@code COMMIT=} skripte se uzima s noda (skripta pamti commit zadnje instalacije tog servisa, a
+     *       ostali commitovi je ne obnavljaju);</li>
+     *   <li>servis bez izričitog rasporeda zadržava zadani redak crontaba s noda (6 h ili 3 h prema veličini
+     *       {@code _data}); bez njega se očekuje raspored od 6 h;</li>
+     *   <li>servis čiji plan nije valjan nema očekivanu skriptu (instalacija ostavlja postojeću), a njegov redak
+     *       crontaba ostaje kakav je;</li>
+     *   <li>node bez usklađenih servisa i bez crontaba nema što usporediti.</li>
+     * </ul>
+     */
+    public Map<String, byte[]> expectedNodeFiles(ClusterState state, String nodeName,
+            Function<String, Optional<byte[]>> onNode) {
+        NodeConfig node = state.nodes().get(nodeName);
+        if (node == null) {
+            throw new IllegalStateException("Node ne postoji u nodes/: " + nodeName);
+        }
+        Map<String, String> existing = new TreeMap<>();
+        Optional<byte[]> currentCrontab = onNode.apply(CRONTAB);
+        currentCrontab.ifPresent(b -> existing.putAll(crontabLines(b)));
+        Map<String, byte[]> out = new LinkedHashMap<>();
+        Map<String, String> lines = new TreeMap<>();
+        String target = state.cluster().backup() == null ? null : state.cluster().backup().url();
+        for (ServiceSpec s : state.services().values()) {
+            if (!nodeName.equals(s.node()) || !s.isManaged()) {
+                continue;
+            }
+            String svc = s.name();
+            String rendered;
+            String cron;
+            try {
+                byte[] compose = state.compose(svc);
+                if (compose == null) {
+                    throw new IllegalArgumentException("U repou nedostaje compose.yml");
+                }
+                BackupPlan plan = BackupPlanner.plan(s, ComposeFile.parse(compose), state.cluster(), node, "",
+                        target);
+                rendered = BackupScript.render(plan, node.basePath());
+                cron = expectedSchedule(s, existing.get(svc));
+            } catch (RuntimeException e) {
+                // instalacija ostavlja postojeću skriptu i redak
+                if (existing.containsKey(svc)) lines.put(svc, existing.get(svc));
+                continue;
+            }
+            Optional<byte[]> script = onNode.apply(scriptPath(svc));
+            String commitLine = script.map(b -> {
+                Matcher m = COMMIT_LINE.matcher(new String(b, StandardCharsets.UTF_8));
+                return m.find() ? m.group() : null;
+            }).orElse(null);
+            if (commitLine != null) {
+                rendered = COMMIT_LINE.matcher(rendered).replaceFirst(Matcher.quoteReplacement(commitLine));
+            }
+            out.put(scriptPath(svc), rendered.getBytes(StandardCharsets.UTF_8));
+            lines.put(svc, cronLine(svc, cron));
+        }
+        if (!lines.isEmpty() || currentCrontab.isPresent()) {
+            out.put(CRONTAB, crontab(nodeName, lines));
+        }
+        return out;
+    }
+
+    /** Kao {@link #schedule}, bez {@code du}: zadani raspored s noda ili 6 h. */
+    private static String expectedSchedule(ServiceSpec spec, String existingLine) {
+        int offset = minuteOffset(spec.name());
+        String s = spec.backup() == null ? null : spec.backup().schedule();
+        if (s != null && !s.isBlank()) {
+            return withOffset(s, offset);
+        }
+        if (existingLine != null) {
+            String[] f = existingLine.split(" ", 6);
+            String expr = f.length == 6 ? String.join(" ", Arrays.copyOf(f, 5)) : "";
+            if (expr.equals(withOffset(SCHEDULE_LARGE, offset))) {
+                return expr;
+            }
+        }
+        return withOffset(SCHEDULE_SMALL, offset);
+    }
+
+    /** Raste pri početku i kraju svake instalacije i uklanjanja na nodeu (provjera drifta usred instalacije). */
+    public long installGeneration() {
+        return installGeneration.get();
+    }
+
+    /** Je li se na nodeu instaliralo ili uklanjalo nakon generacije {@code since}. */
+    public boolean installedSince(String node, long since) {
+        return installedAt.getOrDefault(node, 0L) > since;
+    }
+
+    private void touchNode(String node) {
+        installedAt.put(node, installGeneration.incrementAndGet());
+    }
+
+    private final java.util.concurrent.atomic.AtomicLong installGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+    private final Map<String, Long> installedAt = new ConcurrentHashMap<>();
+
+    /** Instalira li se backup na node upravo sada (skripte i crontab se mijenjaju). */
+    public boolean installing(String node) {
+        ReentrantLock lock = nodeLocks.get(node);
+        return lock != null && lock.isLocked();
     }
 
     private static byte[] resource(String name) {

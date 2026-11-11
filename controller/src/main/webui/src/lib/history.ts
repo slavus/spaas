@@ -77,9 +77,15 @@ export function envMissingOnNode(diff: string): boolean {
 }
 
 /**
- * Razlog zašto drift noda još nema akcija u Povijesti (Task 12 ih dodaje); null za drift servisa i Caddyja. Razlog s
- * kontrolera (`acceptBlocked`) ima prednost.
+ * Razlog zašto vrsta drifta nema akcija u Povijesti; null za poznate vrste (servis, Caddy, node). Razlog s kontrolera
+ * (`acceptBlocked`) ima prednost.
  */
 export function driftActionsBlocked(d: Pick<Drift, 'kind'>): string | null {
-	return d.kind === 'service' || d.kind === 'caddy' ? null : t('povijest.vrstaBezAkcija');
+	return d.kind === 'service' || d.kind === 'caddy' || d.kind === 'node' ? null : t('povijest.vrstaBezAkcija');
+}
+
+/** Poruka nakon pregazivanja drifta noda: posao (vodi na njega) ili napomena preuzetog servera. */
+export function nodeOverwriteInfo(r: { jobId?: string; note?: string } | null | undefined): string {
+	if (r?.jobId) return t('povijest.pregazenoNodePosao');
+	return r?.note ?? t('povijest.pregazenoNode');
 }
