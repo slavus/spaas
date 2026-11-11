@@ -48,7 +48,8 @@ class JobServiceTest {
         assertTrue(s.log().contains("abc123"), s.log());
         assertNotNull(s.startedAt());
         assertNotNull(s.finishedAt());
-        assertEquals(List.of("ana|posao pokrenut: Uvoz demo|" + id, "ana|posao završen: Uvoz demo (ok)|" + id),
+        // radnja je stalna (filtar audita), naslov je u objektu
+        assertEquals(List.of("ana|posao pokrenut|" + id + " Uvoz demo", "ana|posao završen|" + id + " Uvoz demo (ok)"),
                 audits);
     }
 
@@ -66,7 +67,7 @@ class JobServiceTest {
         assertEquals("ok", s.steps().get(0).status());
         assertEquals(new Job.StepView("zaustavljanje", "failed", "docker nije dostupan"), s.steps().get(1));
         assertTrue(s.log().contains("docker nije dostupan"), s.log());
-        assertEquals("ana|posao završen: Usklađivanje (failed)|" + id, audits.get(1));
+        assertEquals("ana|posao završen|" + id + " Usklađivanje (failed)", audits.get(1));
     }
 
     @Test
@@ -88,7 +89,7 @@ class JobServiceTest {
         });
 
         assertEquals("rolled-back", finished(id).snapshot().status());
-        assertEquals("ana|posao završen: Usklađivanje (rolled-back)|" + id, audits.get(1));
+        assertEquals("ana|posao završen|" + id + " Usklađivanje (rolled-back)", audits.get(1));
     }
 
     @Test

@@ -443,6 +443,12 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
 - **Korisnik bez ijedne uloge** ne može se prijaviti.
 - **GUI se prilagođava pravima:** skrivaju se izbornici i gumbi, a polja bez prava za izmjenu su samo za čitanje. Korisnik bez prava na nodeove na Pregledu vidi samo "Moji servisi".
 - **Granica prava „čitanje tajni“ (`svc.secrets`):** štiti samo put kroz API i GUI (vrijednosti tajni se ne vraćaju, oznaka tajne se ne skida bez tog prava). Tko ima `svc.deploy`, može promijeniti compose tako da kontejner ispiše svoju okolinu, a s `svc.logs` to i pročitati. Uloga Developer (`svc.deploy` i `svc.logs` bez `svc.secrets`) zato tajne servisa praktično može saznati. Tajne koje dev ne smije znati ne pripadaju servisu na kojem ima `svc.deploy`.
+- **`users.manage` je jednako adminu klastera.** Tko ga ima, mijenja `cluster/rbac.yml` (uloge i dodjele), pa sebi može dati bilo koje pravo. Zato „Prikaži kao“ (uz `users.manage`) smije prikazati i korisnika s više prava od gledatelja: to ne daje ništa što gledatelj ionako ne može dobiti. „Prikaži kao“ vrijedi samo dok gledatelj ima `users.manage`; čim ga izgubi, prava sesije su prazna, a način se gasi.
+- **Neispravan `rbac.yml`** (ručni push, sukob spajanja) popravlja breakglass u GUI-ju: tekst datoteke čita se i sprema kroz `GET/PUT /api/rbac/raw`, s istom provjerom kao pri čitanju i kao commit iz GUI-ja, uz audit. Za oporavak nije potreban pristup gitu.
+- **Audit log i arhiviranje:**
+  - lanac sažetaka (`prev_hash`, `hash`) otkriva izmjenu i brisanje reda, ali sam nema ključ. Zato kontroler svaki sat (i pri pokretanju) zapisuje u svoj log sidro „zadnji id, sažetak, broj redova“. Prepisan lanac ili odrezan kraj tada se ne slažu s ranijim sidrima u logu (journald ili log kontejnera, koji se čuvaju izvan baze).
+  - provjera lanca u GUI-ju je inkrementalna (od zadnjeg provjerenog reda); cijela provjera ide pri pokretanju i na zahtjev (`?full=true`).
+  - za dugotrajno čuvanje admin povremeno izvozi audit (pregled ili kopija baze) na mjesto izvan noda kontrolera; okidači baze odbijaju `UPDATE`, `DELETE` i umetanje reda s već korištenim id-om.
 
 ## 16. Nadzor
 

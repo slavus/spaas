@@ -43,7 +43,7 @@ public class JobService {
                 jobs.remove(jobs.keySet().iterator().next());
             }
         }
-        audit.record(user, "posao pokrenut: " + title, job.id());
+        audit.record(user, "posao pokrenut", job.id() + " " + title);
         Thread.ofVirtual().name("job-" + job.id()).start(() -> run(job, work));
         return job.id();
     }
@@ -77,7 +77,7 @@ public class JobService {
                 LOG.warn("Posao " + job.title() + " nije uspio", e);
                 job.completeExceptionally(e);
             }
-            audit.record(job.user(), "posao završen: " + job.title() + " (" + job.status() + ")", job.id());
+            audit.record(job.user(), "posao završen", job.id() + " " + job.title() + " (" + job.status() + ")");
         } catch (RuntimeException e) {
             LOG.error("Zapis kraja posla " + job.title() + " u audit nije uspio", e);
         } finally {

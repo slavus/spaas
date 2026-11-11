@@ -42,8 +42,9 @@ public class AuditResource {
     @Requires(value = Perm.AUDIT_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/verify")
-    public Verify verify() {
-        var broken = audit.verifyChain();
+    public Verify verify(@QueryParam("full") boolean full) {
+        // zadano inkrementalno (od zadnjeg provjerenog reda); full=true provjerava cijeli lanac
+        var broken = full ? audit.verifyChainFull() : audit.verifyChain();
         return new Verify(broken.isEmpty(), broken.isPresent() ? broken.getAsLong() : null);
     }
 }

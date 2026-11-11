@@ -25,6 +25,19 @@ public final class RepoYaml {
         }
     }
 
+    /**
+     * Kao {@link #read}, ali dvostruki ključ u istom objektu je greška (inače bi pobijedio zadnji, npr. drugi
+     * {@code assignments:} koji tiho briše prvi).
+     */
+    public static <T> T readStrict(byte[] yaml, Class<T> type) {
+        try {
+            return MAPPER.readerFor(type).with(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                    .readValue(yaml);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     public static byte[] write(Object value) {
         try {
             return MAPPER.writeValueAsBytes(value);

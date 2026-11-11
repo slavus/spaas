@@ -161,6 +161,25 @@ class RbacYamlTest {
     }
 
     @Test
+    void reviewHardeningRejected() {
+        for (String yaml : List.of(
+                // dvostruki ključ: drugi assignments bi tiho obrisao prvi
+                "assignments:\n- {user: ana, role: admin, scope: cluster}\nassignments: []\n",
+                "roles:\n- {id: aa, name: X, name: Y, perms: []}\n",
+                // breakglass u bilo kojem obliku slova
+                "assignments:\n- {user: BreakGlass, role: viewer, scope: cluster}\n",
+                // ldap.service: ime servisa i kontejnera
+                "ldap:\n  service: {service: 'Krivo Ime', container: openldap, port: 389}\n",
+                "ldap:\n  service: {service: ldap, container: 'a b;rm', port: 389}\n",
+                // ime uloge
+                "roles:\n- {id: aa, name: '" + "x".repeat(65) + "', perms: []}\n",
+                "roles:\n- {id: aa, name: \"a\\nb\", perms: []}\n")) {
+            assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
+        }
+        RbacYaml.parse(b("ldap:\n  service: {service: ldap, container: openldap, port: 389}\n"));
+    }
+
+    @Test
     void scopeTextRoundTrip() {
         for (String s : List.of("cluster", "service:outline", "label:tim=office")) {
             assertEquals(s, Scope.parse(s).text());

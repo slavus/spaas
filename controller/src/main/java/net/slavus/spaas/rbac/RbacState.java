@@ -31,7 +31,18 @@ public class RbacState {
     static final String NOT_A_FILE = "cluster/rbac.yml nije datoteka";
 
     /** {@code config} je null kad datoteke nema ({@code invalid} null) ili kad nije ispravna. */
-    record Snapshot(String head, RbacConfig config, String invalid, Map<String, ServiceSpec> services) {}
+    record Snapshot(String head, RbacConfig config, String invalid, Map<String, ServiceSpec> services,
+            boolean cacheable) {
+        /** Ishod koji ovisi samo o sadržaju commita (smije u predmemoriju). */
+        Snapshot(String head, RbacConfig config, String invalid, Map<String, ServiceSpec> services) {
+            this(head, config, invalid, services, true);
+        }
+
+        /** Prolazna greška (čitanje repoa, baza): ne pamti se, sljedeći zahtjev čita ponovno. */
+        static Snapshot failed(String head, String invalid) {
+            return new Snapshot(head, null, invalid, Map.of(), false);
+        }
+    }
 
     @Inject
     Instance<GitStore> git;
@@ -71,10 +82,16 @@ public class RbacState {
         cached = null;
     }
 
-    /** Uloga iz {@code rbac.yml} (i ugrađene sa zadanim pravima); prazno za nepoznatu. */
+    /**
+     * Uloga iz {@code rbac.yml} (i ugrađene sa zadanim pravima); prazno za nepoznatu i kad {@code rbac.yml} nije
+     * ispravan (tada ni ugrađena uloga nema poznata prava).
+     */
     public Optional<Role> role(String id) {
-        RbacConfig cfg = snapshot().config();
-        return cfg != null ? cfg.role(id) : Role.builtin(id);
+        Snapshot s = snapshot();
+        if (s.invalid() != null) {
+            return Optional.empty();
+        }
+        return s.config() != null ? s.config().role(id) : Role.builtin(id);
     }
 
     /** Servis kako ga vidi provjera prava; prazno kad ne postoji u HEAD-u. */
@@ -102,7 +119,7 @@ public class RbacState {
             head = g.head();
         } catch (RuntimeException e) {
             LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
-            return new Snapshot(null, null, UNREADABLE, Map.of());
+            return Snapshot.failed(null, UNREADABLE);
         }
         Snapshot s = cached;
         if (s != null && head != null && Objects.equals(head, s.head())) {
@@ -116,10 +133,10 @@ public class RbacState {
             try {
                 after = g.head();
             } catch (RuntimeException e) {
-                return new Snapshot(null, null, UNREADABLE, Map.of());
+                return Snapshot.failed(null, UNREADABLE);
             }
             if (Objects.equals(head, after)) {
-                if (head != null) {
+                if (head != null && s.cacheable()) {
                     cached = s;
                 }
                 return s;
@@ -127,7 +144,7 @@ public class RbacState {
             head = after;
         }
         LOG.warn("HEAD se mijenja dok se čita rbac.yml; prava se privremeno ne mogu izračunati");
-        return new Snapshot(null, null, UNREADABLE, Map.of());
+        return Snapshot.failed(null, UNREADABLE);
     }
 
     /**
@@ -144,7 +161,7 @@ public class RbacState {
             directory = raw.isEmpty() && head != null && !g.list(RepoPaths.rbacYml()).isEmpty();
         } catch (RuntimeException e) {
             LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
-            return new Snapshot(head, null, UNREADABLE, Map.of());
+            return Snapshot.failed(head, UNREADABLE);
         }
         if (directory) {
             LOG.warn("cluster/rbac.yml je direktorij, a ne datoteka.");
@@ -160,7 +177,7 @@ public class RbacState {
             }
         } catch (RuntimeException e) {
             LOG.warnf("Zastavica %s se ne može pročitati: %s", AuthFlags.RBAC_BOOTSTRAPPED, e.getMessage());
-            return new Snapshot(null, null, UNREADABLE, Map.of());
+            return Snapshot.failed(null, UNREADABLE);
         }
         if (raw.isEmpty() && bootstrapped) {
             LOG.warn("cluster/rbac.yml je postojao, a sada ga nema.");
@@ -177,12 +194,15 @@ public class RbacState {
             }
         }
         Map<String, ServiceSpec> services;
+        boolean cacheable = true;
         try {
             services = ClusterState.load(g).services();
         } catch (RuntimeException e) {
-            // bez servisa nema ni app.yml admins ni oznaka: manje prava, nikad više
+            // bez servisa nema ni app.yml admins ni oznaka: manje prava, nikad više; ne pamti se (greška može biti
+            // prolazna)
             services = Map.of();
+            cacheable = false;
         }
-        return new Snapshot(head, cfg, invalid, services);
+        return new Snapshot(head, cfg, invalid, services, cacheable);
     }
 }

@@ -50,8 +50,15 @@ class RbacStateTest {
             return Optional.ofNullable(files.get(path));
         }
 
+        /** Toliko sljedećih {@link #readAt} baca (prolazna greška repoa). */
+        int failReads;
+
         @Override
         public Optional<byte[]> readAt(String commit, String path) {
+            if (failReads > 0) {
+                failReads--;
+                throw new IllegalStateException("repo trenutno nečitljiv");
+            }
             return read(path);
         }
 
@@ -173,6 +180,41 @@ class RbacStateTest {
         git.put(RepoPaths.rbacYml() + "/x.yml", RBAC);
         assertThrows(RbacInvalidException.class, () -> state.grants("ivo", Principal.LOCAL, Set.of()));
         assertEquals(Optional.of(RbacState.NOT_A_FILE), state.invalid());
+    }
+
+    @Test
+    void transientReadErrorIsNotCached() {
+        git.put(RepoPaths.rbacYml(), RBAC);
+        git.failReads = 1;
+        // ista HEAD: prolazna greška se ne pamti do sljedećeg commita
+        assertThrows(RbacInvalidException.class, () -> state.grants("ana", Principal.LOCAL, Set.of()));
+        assertTrue(state.grants("ana", Principal.LOCAL, Set.of()).canCluster(Perm.USERS_MANAGE));
+    }
+
+    @Test
+    void roleUnknownWhileRbacInvalid() {
+        git.put(RepoPaths.rbacYml(), RBAC);
+        assertTrue(state.role(Role.OWNER).isPresent());
+        git.put(RepoPaths.rbacYml(), "assignments: 7\n");
+        assertTrue(state.role(Role.OWNER).isEmpty());
+        assertTrue(state.role(Role.ADMIN).isEmpty());
+    }
+
+    @Test
+    void conflictMessagesHideInvisibleServices() {
+        git.put("services/javni/app.yml", "name: javni\nnode: edge\n");
+        git.put("services/tajni-crm/app.yml", "name: tajni-crm\nnode: edge\n");
+        git.put(RepoPaths.rbacYml(), "assignments:\n- {user: ivo, role: dev, scope: 'service:javni'}\n");
+        Access a = new Access();
+        a.rbac = state;
+        a.init(new Principal("ivo", Principal.LOCAL, Set.of(), null), "PUT", "/api/services/javni", "");
+        assertEquals("Domenu x.hr već koristi drugi servis",
+                a.hideInvisibleServices("Domenu x.hr već koristi servis tajni-crm"));
+        assertEquals("Host port 80 na nodeu edge već koristi drugi servis, javni",
+                a.hideInvisibleServices("Host port 80 na nodeu edge već koristi servis tajni-crm, javni"));
+        assertEquals("traže istu domenu: javni, (drugi servis)",
+                a.hideInvisibleServices("traže istu domenu: javni, tajni-crm"));
+        assertEquals("servis javni", a.hideInvisibleServices("servis javni"));
     }
 
     @Test

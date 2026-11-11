@@ -52,6 +52,9 @@ public class RbacResource {
     Access access;
 
     @Inject
+    net.slavus.spaas.rbac.RbacState state;
+
+    @Inject
     Audit audit;
 
     @Inject
@@ -92,6 +95,43 @@ public class RbacResource {
         if (!java.util.Objects.equals(commit, expected)) {
             audit.record(user, "izmjena uloga", "commit " + commit, "uloge: " + String.join(", ",
                     roles.stream().map(Role::id).toList()), proxy.clientIp(http));
+        }
+        return new UserResource.CommitResult(commit);
+    }
+
+    /** Tekst {@code rbac.yml} ({@code null} kad ga nema) i razlog zašto nije ispravan ({@code null} kad jest). */
+    public record RawView(String head, String yaml, String invalid) {}
+
+    public record RawRequest(String yaml, String expectedHead) {}
+
+    /**
+     * Tekst {@code rbac.yml} za popravak. Dok je neispravan, filtar prava pušta samo breakglass (ostali 403
+     * {@code RBAC_INVALID}); inače traži {@code users.manage}.
+     */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @GET
+    @Path("/raw")
+    public RawView raw() {
+        String head = rbac.head();
+        return new RawView(head, rbac.raw().orElse(null), state.invalid().orElse(null));
+    }
+
+    /**
+     * Sprema tekst {@code rbac.yml} (provjeren kao pri čitanju, prije commita); 409 na stari {@code expectedHead},
+     * 422 {@code violations[RBAC_INVALID]} za neispravan tekst. Vraća {@code {commit}}.
+     */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @PUT
+    @Path("/raw")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public UserResource.CommitResult saveRaw(RawRequest req, @Context HttpServerRequest http) {
+        String user = access.principal() == null ? null : access.principal().username();
+        String expected = req == null ? null : req.expectedHead();
+        String wasInvalid = state.invalid().orElse(null);
+        String commit = rbac.saveRaw(req == null ? null : req.yaml(), expected, user, "rbac: izmjena rbac.yml");
+        if (!java.util.Objects.equals(commit, expected)) {
+            audit.record(user, "izmjena rbac.yml", "commit " + commit,
+                    wasInvalid == null ? null : "popravak neispravnog: " + wasInvalid, proxy.clientIp(http));
         }
         return new UserResource.CommitResult(commit);
     }

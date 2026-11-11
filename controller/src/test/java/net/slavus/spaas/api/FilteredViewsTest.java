@@ -121,6 +121,41 @@ class FilteredViewsTest {
     }
 
     @Test
+    void rbacAndSecretsCommitsNeedMoreThanNodeView() {
+        String n = String.valueOf(System.nanoTime());
+        String secrets = commit(Map.of("secrets/notes-" + n + ".txt", "s"), "test: tajne klastera");
+        String cluster = commit(Map.of("cluster/notes-" + n + ".txt", "c"), "test: klaster");
+        // operator ima node.view, ali ne users.manage ni cluster.settings
+        String rbacCommit = git.log(50, RepoPaths.rbacYml()).get(0).id();
+        String operator = login("operator");
+        List<String> seen = historyIds(operator);
+        assertTrue(seen.contains(cluster), seen.toString());
+        assertFalse(seen.contains(secrets), seen.toString());
+        assertFalse(seen.contains(rbacCommit), seen.toString());
+        as(operator).get("/api/history/" + rbacCommit).then().statusCode(404);
+        assertTrue(historyIds(admin()).containsAll(List.of(secrets, rbacCommit)));
+    }
+
+    @Test
+    void systemNamedUserDoesNotOwnSystemJobs() {
+        // račun imena spaas (npr. LDAP uid ili stari lokalni račun) nije „pokretač“ sustavskih poslova
+        if (!users.exists("spaas")) {
+            users.create("spaas", RbacFixture.PASSWORD.toCharArray());
+        }
+        CountDownLatch release = new CountDownLatch(1);
+        try {
+            RbacFixture.writeRbac(git, RbacFixture.RBAC + "- {user: spaas, role: dev, scope: \"service:" + X
+                    + "\"}\n");
+            String system = jobs.start("test sustavski posao", "spaas", j -> await(release));
+            String token = login("spaas");
+            as(token).get("/api/jobs/" + system).then().statusCode(404);
+        } finally {
+            release.countDown();
+            RbacFixture.writeRbac(git, RbacFixture.RBAC);
+        }
+    }
+
+    @Test
     void historyHidesOtherServicesAndClusterCommits() {
         String n = String.valueOf(System.nanoTime());
         String both = commit(Map.of("services/" + X + "/notes-" + n + ".txt", "a",

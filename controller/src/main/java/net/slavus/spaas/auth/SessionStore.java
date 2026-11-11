@@ -135,6 +135,11 @@ public class SessionStore {
         }
     }
 
+    /** Gasi „prikaži kao“ u svim sesijama korisnika (npr. izgubio je {@code users.manage}). */
+    public void clearViewAs(String username) {
+        update("UPDATE sessions SET view_as = NULL WHERE username = ? AND view_as IS NOT NULL", username);
+    }
+
     public void delete(String token) {
         if (token == null) {
             return;

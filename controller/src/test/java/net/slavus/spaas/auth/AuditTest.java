@@ -68,7 +68,50 @@ class AuditTest {
 
         sql("DROP TRIGGER audit_no_update");
         sql("UPDATE audit SET object = 'gitea' WHERE id = " + middle);
-        assertEquals(OptionalLong.of(middle), audit.verifyChain());
+        // inkrementalna provjera kreće od zadnjeg provjerenog reda (netaknut); cijela otkriva izmjenu
+        assertEquals(OptionalLong.empty(), audit.verifyChain());
+        assertEquals(OptionalLong.of(middle), audit.verifyChainFull());
+    }
+
+    @Test
+    void incrementalVerifyRestartsWhenLastVerifiedRowChanges() throws SQLException {
+        audit.record("ana", "a", null);
+        audit.record("ana", "b", null);
+        assertEquals(OptionalLong.empty(), audit.verifyChain());
+        long last = Long.parseLong(one("SELECT max(id) FROM audit"));
+        audit.record("ana", "c", null);
+        assertEquals(OptionalLong.empty(), audit.verifyChain());
+
+        sql("DROP TRIGGER audit_no_update");
+        sql("UPDATE audit SET hash = 'x' WHERE id = " + (last + 1));
+        assertEquals(OptionalLong.of(last + 1), audit.verifyChain());
+        Audit.Anchor a = audit.anchor();
+        assertEquals(last + 1, a.lastId());
+        assertEquals(3, a.rows());
+    }
+
+    @Test
+    void insertCannotReuseOrPrecedeIds() throws SQLException {
+        audit.record("ana", "a", null);
+        audit.record("ana", "b", null);
+        long first = Long.parseLong(one("SELECT min(id) FROM audit"));
+        // INSERT OR REPLACE bi inače obrisao red mimo okidača za DELETE
+        var replace = assertThrows(SQLException.class, () -> sql("INSERT OR REPLACE INTO audit(id, ts, username,"
+                + " action) VALUES (" + first + ", 'x', 'mallory', 'lažno')"));
+        assertTrue(replace.getMessage().contains("samo za dodavanje"), replace.getMessage());
+        assertThrows(SQLException.class, () -> sql("INSERT INTO audit(id, ts, username, action) VALUES (-5, 'x',"
+                + " 'mallory', 'lažno')"));
+        assertEquals("2", one("SELECT count(*) FROM audit"));
+        assertEquals("a", one("SELECT action FROM audit WHERE id = " + first));
+        // obično dodavanje i dalje radi
+        audit.record("ana", "c", null);
+        assertEquals(OptionalLong.empty(), audit.verifyChainFull());
+    }
+
+    @Test
+    void longActionTruncated() throws SQLException {
+        audit.record("ana", "posao pokrenut: " + "x".repeat(500), null);
+        assertEquals("64", one("SELECT length(action) FROM audit"));
     }
 
     @Test

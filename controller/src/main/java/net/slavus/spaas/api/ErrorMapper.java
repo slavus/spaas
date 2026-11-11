@@ -90,7 +90,19 @@ public class ErrorMapper {
 
     @ServerExceptionMapper
     public Response validation(ValidationException e) {
-        return json(422, Map.of("violations", e.violations()));
+        return json(422, Map.of("violations", visibleViolations(e.violations())));
+    }
+
+    /** Kršenja (npr. sukob domene ili host porta) ne otkrivaju imena servisa koje korisnik ne vidi. */
+    static java.util.List<net.slavus.spaas.compose.Violation> visibleViolations(
+            java.util.List<net.slavus.spaas.compose.Violation> violations) {
+        io.quarkus.arc.ArcContainer arc = io.quarkus.arc.Arc.container();
+        if (arc == null || !arc.requestContext().isActive()) {
+            return violations;
+        }
+        net.slavus.spaas.rbac.Access access = arc.instance(net.slavus.spaas.rbac.Access.class).get();
+        return violations.stream().map(v -> new net.slavus.spaas.compose.Violation(v.code(), v.container(),
+                access.hideInvisibleServices(v.message()))).toList();
     }
 
     @ServerExceptionMapper

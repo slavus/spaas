@@ -122,6 +122,39 @@ class ViewAsTest {
     @Inject
     SessionStore sessions;
 
+    @Inject
+    net.slavus.spaas.rbac.RbacService rbacService;
+
+    @Test
+    void viewAsEndsWhenUsersManageRevoked() {
+        String mgr = "vamgr-" + System.nanoTime();
+        users.create(mgr, RbacFixture.PASSWORD.toCharArray());
+        rbacService.replaceAssignments(mgr, List.of(new net.slavus.spaas.rbac.Assignment(mgr, "admin",
+                net.slavus.spaas.rbac.Scope.CLUSTER)), "test");
+        String t = login(mgr);
+        as(t).body(Map.of("username", "dev-x")).post("/api/auth/view-as").then().statusCode(204);
+        assertEquals(List.of(X), services(t));
+        // ime samog sebe u drugom obliku slova je i dalje „sam sebe“ (prvo izlaz iz načina)
+        as(t).delete("/api/auth/view-as").then().statusCode(204);
+        as(t).body(Map.of("username", mgr.toUpperCase(java.util.Locale.ROOT))).post("/api/auth/view-as").then()
+                .statusCode(422).body("code", equalTo("VIEW_AS_SELF"));
+        as(t).body(Map.of("username", "dev-x")).post("/api/auth/view-as").then().statusCode(204);
+        // u načinu „prikaži kao“ početne lozinke (GET koji troši jednokratne tajne) nisu dostupne
+        as(t).get("/api/services/" + X + "/initial-credentials").then().statusCode(403)
+                .body("code", equalTo("VIEW_AS_READ_ONLY"));
+        as(t).get("/api/audit").then().statusCode(403);
+        assertTrue(audit.query(mgr, "pristup odbijen", null, null, 10).entries().stream()
+                .anyMatch(e -> e.detail() != null && e.detail().endsWith("kao dev-x")));
+
+        // gubi users.manage (ostaje viewer na klasteru): prikaz kao više ne daje prava i gasi se
+        rbacService.replaceAssignments(mgr, List.of(new net.slavus.spaas.rbac.Assignment(mgr, "viewer",
+                net.slavus.spaas.rbac.Scope.CLUSTER)), "test");
+        assertEquals(List.of(), services(t));
+        as(t).get("/api/auth/me").then().statusCode(200).body("viewAs", equalTo(null))
+                .body("cluster", hasItem("node.view"));
+        assertTrue(services(t).contains(X));
+    }
+
     @Test
     void viewAsAudited() {
         // audit se ne briše: ciljni korisnik jedinstven po pokretanju

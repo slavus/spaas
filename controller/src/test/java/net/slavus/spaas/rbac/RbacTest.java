@@ -155,6 +155,10 @@ class RbacTest {
         assertTrue(b.canCluster(Perm.USERS_MANAGE));
         assertEquals(Rbac.breakglass().sources(), b.sources());
         assertTrue(Rbac.grants("breakglass", Set.of(), RbacConfig.empty(), Map.of()).canCluster(Perm.AUDIT_VIEW));
+        // samo točno ime: inačica slovima nema ni prava breakglassa ni ikakve druge
+        RbacConfig withVariant = new RbacConfig(c.roles(), List.of(new Assignment("BreakGlass", "viewer",
+                Scope.CLUSTER)), null);
+        assertFalse(Rbac.grants("BreakGlass", Set.of(), withVariant, services()).any());
     }
 
     @Test

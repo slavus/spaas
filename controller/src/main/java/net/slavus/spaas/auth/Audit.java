@@ -32,6 +32,7 @@ public class Audit {
 
     public static final String SYSTEM_USER = "sustav";
     static final int MAX_USER = 64;
+    static final int MAX_ACTION = 64;
     static final int MAX_TEXT = 512;
     static final int MAX_IP = 64;
     static final int MAX_LIMIT = 200;
@@ -51,7 +52,8 @@ public class Audit {
         if (n > 0) {
             LOG.infof("Audit: lanac sažetaka upisan u %d starih redova.", n);
         }
-        verifyChain().ifPresent(id -> LOG.warnf("Audit: lanac sažetaka je prekinut kod reda %d.", id));
+        verifyChainFull().ifPresent(id -> LOG.warnf("Audit: lanac sažetaka je prekinut kod reda %d.", id));
+        scheduledAnchor();
     }
 
     public void record(String user, String action, String object) {
@@ -60,6 +62,7 @@ public class Audit {
 
     public void record(String user, String action, String object, String detail, String ip) {
         String u = cut(user == null ? SYSTEM_USER : user, MAX_USER);
+        action = cut(action, MAX_ACTION);
         String o = cut(object, MAX_TEXT);
         String d = cut(detail, MAX_TEXT);
         String addr = cut(ip, MAX_IP);
@@ -152,25 +155,101 @@ public class Audit {
         return rows.size();
     }
 
-    /** Id prvog reda kojem lanac ne odgovara (izmijenjen, obrisan prethodnik ili bez lanca); prazno kad je lanac cijel. */
+    /** Zadnji red za koji je lanac provjeren ({@link #verifyChain()} dalje provjerava samo novije redove). */
+    private long verifiedId;
+    private String verifiedHash = "";
+
+    /**
+     * Id prvog reda kojem lanac ne odgovara (izmijenjen, obrisan prethodnik ili bez lanca); prazno kad je lanac cijel.
+     * Inkrementalno: provjeravaju se redovi nakon zadnjeg provjerenog, uz uvjet da taj red još ima isti sažetak (inače
+     * ispočetka). Izmjenu starijeg reda koja ne dira zadnji provjereni otkriva {@link #verifyChainFull()} (pri
+     * pokretanju) i sidro u logu ({@link #anchor()}).
+     */
     public OptionalLong verifyChain() {
+        synchronized (LOCK) {
+            if (verifiedId > 0 && !verifiedHash.equals(hashOf(verifiedId))) {
+                verifiedId = 0;
+                verifiedHash = "";
+            }
+            return verifyFrom(verifiedId, verifiedHash);
+        }
+    }
+
+    /** Cijeli lanac od prvog reda. */
+    public OptionalLong verifyChainFull() {
+        synchronized (LOCK) {
+            verifiedId = 0;
+            verifiedHash = "";
+            return verifyFrom(0, "");
+        }
+    }
+
+    private OptionalLong verifyFrom(long afterId, String prevHash) {
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT id, ts, username, action, object, detail,"
-                        + " prev_hash, hash FROM audit ORDER BY id");
-                ResultSet rs = ps.executeQuery()) {
-            String prev = "";
-            while (rs.next()) {
-                String stored = rs.getString(8);
-                String h = hash(prev, rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
-                        rs.getString(6));
-                if (!prev.equals(rs.getString(7)) || !h.equals(stored)) {
-                    return OptionalLong.of(rs.getLong(1));
+                        + " prev_hash, hash FROM audit WHERE id > ? ORDER BY id")) {
+            ps.setLong(1, afterId);
+            try (ResultSet rs = ps.executeQuery()) {
+                String prev = prevHash;
+                long last = afterId;
+                while (rs.next()) {
+                    String stored = rs.getString(8);
+                    String h = hash(prev, rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5),
+                            rs.getString(6));
+                    if (!prev.equals(rs.getString(7)) || !h.equals(stored)) {
+                        return OptionalLong.of(rs.getLong(1));
+                    }
+                    prev = nz(stored);
+                    last = rs.getLong(1);
                 }
-                prev = nz(stored);
+                verifiedId = last;
+                verifiedHash = prev;
+                return OptionalLong.empty();
             }
-            return OptionalLong.empty();
         } catch (SQLException e) {
             throw new IllegalStateException("Provjera lanca audita nije uspjela", e);
+        }
+    }
+
+    private String hashOf(long id) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT hash FROM audit WHERE id = ?")) {
+            ps.setLong(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? nz(rs.getString(1)) : null;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Provjera lanca audita nije uspjela", e);
+        }
+    }
+
+    /** Sidro lanca: zadnji id, njegov sažetak i broj redova. */
+    public record Anchor(long lastId, String lastHash, long rows) {}
+
+    /**
+     * Sidro lanca izvan SQLitea: redak u logu kontrolera (npr. journald ili log kontejnera) svaki sat. Netko tko
+     * prepiše cijeli lanac ili odreže kraj ne može promijeniti već zapisana sidra.
+     */
+    @io.quarkus.scheduler.Scheduled(every = "1h", delayed = "5m",
+            concurrentExecution = io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP)
+    void scheduledAnchor() {
+        try {
+            Anchor a = anchor();
+            LOG.infof("Audit sidro: zadnji id %d, sažetak %s, redova %d", a.lastId(), a.lastHash(), a.rows());
+        } catch (RuntimeException e) {
+            LOG.warnf("Audit sidro nije zapisano: %s", e.getMessage());
+        }
+    }
+
+    public Anchor anchor() {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT (SELECT id FROM audit ORDER BY id DESC LIMIT 1),"
+                        + " (SELECT hash FROM audit ORDER BY id DESC LIMIT 1), (SELECT count(*) FROM audit)");
+                ResultSet rs = ps.executeQuery()) {
+            rs.next();
+            return new Anchor(rs.getLong(1), nz(rs.getString(2)), rs.getLong(3));
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje audita nije uspjelo", e);
         }
     }
 

@@ -48,7 +48,7 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.AUDIT_VIEW));
         put("net.slavus.spaas.api.AuditResource#list(java.lang.String,java.lang.String,java.lang.String,java.lang.Long,int)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.AUDIT_VIEW));
-        put("net.slavus.spaas.api.AuditResource#verify()",
+        put("net.slavus.spaas.api.AuditResource#verify(boolean)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.AUDIT_VIEW));
         put("net.slavus.spaas.api.BackupResource#adminCredentials()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
@@ -193,6 +193,10 @@ public final class EndpointPolicies {
         put("net.slavus.spaas.api.ProfileResource#yaml(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.RbacResource#get()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.RbacResource#raw()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.RbacResource#saveRaw(net.slavus.spaas.api.RbacResource$RawRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.RbacResource#saveRoles(net.slavus.spaas.api.RbacResource$RolesRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));

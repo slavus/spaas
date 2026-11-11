@@ -176,9 +176,13 @@ public class AuthResource {
         out.put("cluster", cluster);
         out.put("services", services);
         out.put("anyService", anyService);
-        out.put("rbacInvalid", rbac.invalid().orElse(null));
+        // točan razlog (poruka parsera, sadržaj datoteke) samo breakglassu, koji jedini tada može popraviti rbac.yml
+        out.put("rbacInvalid", rbac.invalid().map(r -> access.breakglass() ? r : RBAC_INVALID_GENERIC).orElse(null));
         return out;
     }
+
+    public static final String RBAC_INVALID_GENERIC = "Konfiguracija prava (cluster/rbac.yml) nije ispravna; obavijesti"
+            + " administratora";
 
     private static List<String> ids(java.util.Set<Perm> perms) {
         return java.util.Arrays.stream(Perm.values()).filter(perms::contains).map(Perm::id).toList();
@@ -203,7 +207,7 @@ public class AuthResource {
             return error(UNPROCESSABLE, "VIEW_AS_BREAKGLASS",
                     "Račun breakglass se ne može prikazati");
         }
-        if (target.equals(p.username())) {
+        if (target.equalsIgnoreCase(p.username())) {
             return error(UNPROCESSABLE, "VIEW_AS_SELF", "Ne možeš prikazati sam sebe");
         }
         // lokalni račun; poznati LDAP korisnici (s grupama iz predmemorije) dolaze s LDAP-om

@@ -556,6 +556,11 @@ public class ServiceResource {
     public Map<String, List<EnvEntry>> initialCredentials(@PathParam("name") String name,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
+        if (access.principal() != null && access.principal().viewAs() != null) {
+            // GET, ali troši jednokratne lozinke i otkriva tajne: „prikaži kao“ je samo za gledanje
+            throw access.deny(net.slavus.spaas.rbac.ForbiddenException.VIEW_AS_READ_ONLY, null,
+                    "U načinu „prikaži kao“ početne lozinke nisu dostupne");
+        }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         List<EnvEntry> found = initialCredentials.take(name, author)
                 .orElseThrow(() -> new NotFoundException("Početne lozinke servisa " + name

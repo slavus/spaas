@@ -90,6 +90,49 @@ public class RbacService {
         return change(expectedHead, true, cur -> next, false, author, message).orElse(expectedHead);
     }
 
+    /** Najveći tekst {@code rbac.yml} koji se prima kroz API. */
+    static final int MAX_RAW = 256 * 1024;
+
+    /** Tekst {@code rbac.yml} u HEAD-u (i neispravan); prazno kad datoteke nema. */
+    public Optional<String> raw() {
+        return git().read(RepoPaths.rbacYml()).map(b -> new String(b, java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Sprema tekst {@code rbac.yml} kakav jest (komentari i raspored ostaju), nakon iste provjere kao čitanje, kao
+     * jedan commit. Služi popravku neispravne datoteke iz GUI-ja (breakglass) bez pristupa gitu.
+     *
+     * @throws ConflictException HEAD nije {@code expectedHead}
+     * @throws ValidationException tekst nije ispravan {@code rbac.yml}; ništa nije zapisano
+     */
+    public String saveRaw(String yaml, String expectedHead, String author, String message) {
+        byte[] bytes = (yaml == null ? "" : yaml).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (bytes.length > MAX_RAW) {
+            throw invalid("rbac.yml je prevelik (najviše " + MAX_RAW / 1024 + " KiB)");
+        }
+        RbacConfig parsed;
+        try {
+            parsed = RbacYaml.parse(bytes);
+        } catch (RbacInvalidException | IllegalArgumentException e) {
+            throw invalid(e.getMessage() == null ? "rbac.yml nije ispravan" : e.getMessage());
+        }
+        validated(parsed);
+        Optional<String> commit = RepoLock.run(() -> {
+            GitStore g = git();
+            String oldHead = syncLocked(g);
+            if (!Objects.equals(oldHead, expectedHead)) {
+                throw new ConflictException(oldHead);
+            }
+            Optional<byte[]> raw = g.read(RepoPaths.rbacYml());
+            if (raw.isPresent() && Arrays.equals(raw.get(), bytes)) {
+                return Optional.<String>empty();
+            }
+            return Optional.of(commitLocked(g, oldHead, bytes, CommitSource.GUI, author, message));
+        });
+        commit.ifPresent(this::fire);
+        return commit.orElse(expectedHead);
+    }
+
     /**
      * Uloge ({@code roles} zamjenjuje sve osim {@code admin}, koja se ignorira ako je poslana): ugrađene kojih nema
      * vraćaju se na zadana prava, vlastite kojih nema se brišu (neispravno ako ih koristi dodjela ili mapiranje

@@ -28,6 +28,9 @@ public class Access {
     @Inject
     UserStore users;
 
+    @Inject
+    net.slavus.spaas.auth.SessionStore sessions;
+
     private Principal principal;
     private Grants grants;
     private String request = "";
@@ -72,13 +75,33 @@ public class Access {
                 throw deny(ForbiddenException.FORBIDDEN, null, "Prijava je obavezna");
             }
             if (principal.viewAs() != null) {
-                grants = viewedGrants(principal.viewAs());
+                // „prikaži kao“ vrijedi samo dok stvarni korisnik ima users.manage: bez njega nema prava, a način se
+                // gasi u svim njegovim sesijama
+                if (realCanViewAs()) {
+                    grants = viewedGrants(principal.viewAs());
+                } else {
+                    sessions.clearViewAs(principal.username());
+                    grants = new Grants(List.of(), List.of());
+                }
             } else {
                 grants = breakglass() ? Rbac.breakglass()
                         : rbac.grants(principal.username(), principal.source(), principal.groups());
             }
         }
         return grants;
+    }
+
+    /**
+     * Ima li prijavljeni (stvarni) korisnik {@code users.manage} na klasteru; lokalni breakglass uvijek.
+     *
+     * @throws RbacInvalidException {@code rbac.yml} nije ispravan
+     */
+    private boolean realCanViewAs() {
+        if (principal.local() && Breakglass.USER.equals(principal.username())) {
+            return true;
+        }
+        return rbac.grants(principal.username(), principal.source(), principal.groups())
+                .canCluster(Perm.USERS_MANAGE);
     }
 
     /**
@@ -98,8 +121,9 @@ public class Access {
     }
 
     /**
-     * Commit je vidljiv ako za svaku promijenjenu putanju pod {@code services/<s>/} korisnik vidi {@code s}, a za svaku
-     * drugu putanju (i commit bez putanja) ima {@code node.view} na klasteru.
+     * Commit je vidljiv ako za svaku promijenjenu putanju pod {@code services/<s>/} korisnik vidi {@code s}, za
+     * {@code cluster/rbac.yml} ima {@code users.manage}, za {@code secrets/*} {@code cluster.settings}, a za svaku
+     * drugu putanju (i commit bez putanja) {@code node.view} na klasteru.
      */
     public boolean canSeePaths(java.util.Collection<String> paths) {
         if (paths.isEmpty()) {
@@ -108,8 +132,17 @@ public class Access {
         java.util.Map<String, Boolean> seen = new java.util.HashMap<>();
         for (String path : paths) {
             String svc = serviceOf(path);
-            boolean ok = svc == null ? seen.computeIfAbsent("", k -> canCluster(Perm.NODE_VIEW))
-                    : seen.computeIfAbsent("services/" + svc, k -> canView(svc));
+            boolean ok;
+            if (svc != null) {
+                ok = seen.computeIfAbsent("services/" + svc, k -> canView(svc));
+            } else if (path.equals(net.slavus.spaas.repo.RepoPaths.rbacYml())) {
+                // dodjele i LDAP postavke: tko je što
+                ok = seen.computeIfAbsent(path, k -> canCluster(Perm.USERS_MANAGE));
+            } else if (path.startsWith("secrets/")) {
+                ok = seen.computeIfAbsent("secrets/", k -> canCluster(Perm.CLUSTER_SETTINGS));
+            } else {
+                ok = seen.computeIfAbsent("", k -> canCluster(Perm.NODE_VIEW));
+            }
             if (!ok) {
                 return false;
             }
@@ -122,7 +155,10 @@ public class Access {
      * {@code node.view} na klasteru.
      */
     public boolean canSeeJob(net.slavus.spaas.jobs.Job job) {
-        if (job.user() != null && job.user().equals(effectiveUser())) {
+        // imena pod kojima radi sam kontroler (spaas, sustav) i breakglass nikad nisu „pokretač“: LDAP račun ili
+        // gledani korisnik takvog imena inače bi vidio sve sustavske poslove
+        String me = effectiveUser();
+        if (job.user() != null && job.user().equals(me) && !UserStore.isReserved(me)) {
             return true;
         }
         return job.service() != null ? canView(job.service()) : canCluster(Perm.NODE_VIEW);
@@ -140,6 +176,31 @@ public class Access {
     /** Postojeći servis s oznakama iz HEAD-a, inače servis bez oznaka (pokriva ga samo klaster ili njegovo ime). */
     public ServiceRef ref(String svc) {
         return rbac.service(svc).orElseGet(() -> new ServiceRef(svc, Map.of()));
+    }
+
+    /**
+     * Poruka bez imena servisa koje korisnik ne vidi (npr. „domenu već koristi servis X“): {@code servis X} postaje
+     * „drugi servis“, a samo ime „(drugi servis)“. Bez prijavljenog korisnika ili prava poruka ostaje ista.
+     */
+    public String hideInvisibleServices(String message) {
+        if (message == null || principal == null) {
+            return message;
+        }
+        String out = message;
+        try {
+            for (ServiceRef s : rbac.services()) {
+                if (!out.contains(s.name()) || grants().can(Perm.SVC_VIEW, s)) {
+                    continue;
+                }
+                String name = java.util.regex.Pattern.quote(s.name());
+                String edge = "(?![A-Za-z0-9._-])";
+                out = out.replaceAll("servis(a|u|om)? " + name + edge, "drugi servis")
+                        .replaceAll("(?<![A-Za-z0-9._-])" + name + edge, "(drugi servis)");
+            }
+        } catch (RbacInvalidException e) {
+            return message;
+        }
+        return out;
     }
 
     public boolean canView(String svc) {
@@ -184,7 +245,8 @@ public class Access {
      */
     public ForbiddenException deny(String code, Perm p, String message) {
         String user = principal == null ? null : principal.username();
-        String detail = p == null ? code : code + " " + p.id();
+        String detail = (p == null ? code : code + " " + p.id())
+                + (principal != null && principal.viewAs() != null ? " kao " + principal.viewAs() : "");
         if (firstInWindow(user + "\n" + request + "\n" + detail, System.nanoTime())) {
             audit.record(user, DENIED_ACTION, request, detail, ip);
         }

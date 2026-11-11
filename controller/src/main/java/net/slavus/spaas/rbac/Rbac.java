@@ -39,6 +39,10 @@ public final class Rbac {
         if (BREAKGLASS.equals(user)) {
             return breakglass();
         }
+        if (user != null && BREAKGLASS.equals(user.toLowerCase(java.util.Locale.ROOT))) {
+            // samo točno ime je breakglass; inačica slovima (npr. BreakGlass) nema nikakvih prava
+            return new Grants(List.of(), List.of());
+        }
         List<Grants.Resolved> out = new ArrayList<>();
         for (Assignment a : cfg.assignments()) {
             if (a.user().equals(user)) {

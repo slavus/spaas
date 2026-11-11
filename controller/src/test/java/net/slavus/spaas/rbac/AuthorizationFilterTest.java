@@ -202,10 +202,52 @@ class AuthorizationFilterTest {
             String bg = login("breakglass", RbacFixture.BREAKGLASS_PASSWORD);
             as(bg).get("/api/services").then().statusCode(200).body("name", hasItem(X));
             as(bg).get("/api/nodes").then().statusCode(200);
+            // točan razlog vidi samo breakglass; ostali opću poruku
+            as(dev).get("/api/auth/me").then().statusCode(200)
+                    .body("rbacInvalid", equalTo(net.slavus.spaas.auth.AuthResource.RBAC_INVALID_GENERIC));
+            as(bg).get("/api/auth/me").then().statusCode(200)
+                    .body("rbacInvalid", org.hamcrest.Matchers.containsString("admin"));
         } finally {
             RbacFixture.writeRbac(git, RbacFixture.RBAC);
         }
         as(dev).get("/api/services/" + X).then().statusCode(200);
+    }
+
+    @Test
+    void breakglassRepairsInvalidRbacFromApi() {
+        String dev = login("dev-x");
+        String admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        // ispravan rbac.yml: tekst uz users.manage
+        as(admin).get("/api/rbac/raw").then().statusCode(200).body("invalid", equalTo(null))
+                .body("yaml", org.hamcrest.Matchers.containsString("dev-x"));
+        as(dev).get("/api/rbac/raw").then().statusCode(403);
+        String broken = "assignments:\n- {user: admin, role: admin, scope: cluster}\nassignments: []\n";
+        try {
+            RbacFixture.writeRbac(git, broken);
+            as(admin).get("/api/rbac/raw").then().statusCode(403).body("code", equalTo("RBAC_INVALID"));
+            as(admin).body(Map.of("yaml", RbacFixture.RBAC, "expectedHead", git.head())).put("/api/rbac/raw")
+                    .then().statusCode(403).body("code", equalTo("RBAC_INVALID"));
+
+            String bg = login("breakglass", RbacFixture.BREAKGLASS_PASSWORD);
+            String head = as(bg).get("/api/rbac/raw").then().statusCode(200)
+                    .body("yaml", equalTo(broken)).body("invalid", org.hamcrest.Matchers.notNullValue())
+                    .extract().path("head");
+            // neispravan tekst se ne commita; stari HEAD je 409
+            as(bg).body(Map.of("yaml", "assignments:\n- {user: x, role: nema, scope: cluster}\n",
+                    "expectedHead", head)).put("/api/rbac/raw").then().statusCode(422);
+            as(bg).body(Map.of("yaml", RbacFixture.RBAC, "expectedHead", "0".repeat(40))).put("/api/rbac/raw")
+                    .then().statusCode(409);
+            assertEquals(head, git.head());
+
+            as(bg).body(Map.of("yaml", RbacFixture.RBAC, "expectedHead", head)).put("/api/rbac/raw").then()
+                    .statusCode(200);
+            assertEquals(net.slavus.spaas.repo.CommitSource.GUI, git.log(1, null).get(0).source());
+            assertEquals(1, audit.query("breakglass", "izmjena rbac.yml", null, null, 50).entries().stream()
+                    .filter(e -> e.object().equals("commit " + git.head())).count());
+            as(dev).get("/api/services/" + X).then().statusCode(200);
+        } finally {
+            RbacFixture.writeRbac(git, RbacFixture.RBAC);
+        }
     }
 
     @Test

@@ -26,6 +26,9 @@ public final class RbacYaml {
     static final Pattern USER = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     static final String BREAKGLASS = "breakglass";
     static final Set<Integer> SYNC_MINUTES = Set.of(0, 15, 60);
+    static final int MAX_ROLE_NAME = 64;
+    /** Ime kontejnera u composeu (kao Docker Compose servis). */
+    static final Pattern CONTAINER = Pattern.compile("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}");
 
     private RbacYaml() {}
 
@@ -59,7 +62,7 @@ public final class RbacYaml {
     public static RbacConfig parse(byte[] yaml) {
         FileDto f;
         try {
-            f = yaml.length == 0 ? null : RepoYaml.read(yaml, FileDto.class);
+            f = yaml.length == 0 ? null : RepoYaml.readStrict(yaml, FileDto.class);
         } catch (UncheckedIOException e) {
             String msg = e.getCause() instanceof JsonProcessingException j ? j.getOriginalMessage() : e.getMessage();
             throw new RbacInvalidException("rbac.yml nije ispravan YAML: " + msg);
@@ -76,7 +79,7 @@ public final class RbacYaml {
             if (a == null || a.user() == null || !USER.matcher(a.user()).matches()) {
                 throw new RbacInvalidException("Neispravno korisničko ime u dodjeli: " + (a == null ? null : a.user()));
             }
-            if (BREAKGLASS.equals(a.user())) {
+            if (BREAKGLASS.equals(a.user().toLowerCase(java.util.Locale.ROOT))) {
                 throw new RbacInvalidException("Račun breakglass ne može imati dodjele u rbac.yml");
             }
             assignments.add(new Assignment(a.user(), role(a.role(), roleIds), scope(a.scope())));
@@ -106,6 +109,11 @@ public final class RbacYaml {
                 } catch (IllegalArgumentException e) {
                     throw new RbacInvalidException("Uloga " + d.id() + ": nepoznato pravo " + p);
                 }
+            }
+            if (d.name() != null && (d.name().length() > MAX_ROLE_NAME
+                    || d.name().chars().anyMatch(Character::isISOControl))) {
+                throw new RbacInvalidException("Uloga " + d.id() + ": ime smije imati najviše " + MAX_ROLE_NAME
+                        + " znakova, bez kontrolnih znakova");
             }
             Role b = builtin.get(d.id());
             if (b != null) {
@@ -159,6 +167,13 @@ public final class RbacYaml {
             if (s.service() == null || s.container() == null || s.port() == null || s.port() < 1
                     || s.port() > 65535) {
                 throw new RbacInvalidException("ldap.service traži service, container i port");
+            }
+            if (!net.slavus.spaas.repo.ServiceName.isValid(s.service())) {
+                throw new RbacInvalidException("ldap.service.service nije ispravno ime servisa: " + s.service());
+            }
+            if (!CONTAINER.matcher(s.container()).matches()) {
+                throw new RbacInvalidException("ldap.service.container nije ispravno ime kontejnera: "
+                        + s.container());
             }
             svc = new LdapSettings.InternalLdap(s.service(), s.container(), s.port());
         }
