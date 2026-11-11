@@ -10,8 +10,12 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
-/** Štiti sve /api/* osim prijave i {@value #WEBHOOK_PATH} (POST); SPA, statika i /q/* prolaze bez sesije. */
+/**
+ * Štiti sve /api/* osim koraka prijave ({@link #LOGIN_PATHS}, POST) i {@value #WEBHOOK_PATH} (POST); SPA, statika i
+ * /q/* prolaze bez sesije. Za valjanu sesiju postavlja {@link #USER_PROPERTY} i {@link Principal#PROPERTY}.
+ */
 @Provider
 @PreMatching
 public class SessionFilter implements ContainerRequestFilter {
@@ -20,6 +24,8 @@ public class SessionFilter implements ContainerRequestFilter {
     public static final String USER_PROPERTY = "spaas.username";
     /** Webhook za push u repo: bez sesije, provjera potpisa u {@code WebhookResource}. */
     public static final String WEBHOOK_PATH = "/api/webhook/git";
+    /** Koraci prijave bez sesije: lozinka, TOTP kod i upis TOTP-a. */
+    static final Set<String> LOGIN_PATHS = Set.of("/api/auth/login", "/api/auth/totp", "/api/auth/totp/enroll");
 
     @Inject
     SessionStore sessions;
@@ -30,7 +36,10 @@ public class SessionFilter implements ContainerRequestFilter {
         if (!path.startsWith("/")) {
             path = "/" + path;
         }
-        if (!(path.equals("/api") || path.startsWith("/api/")) || path.equals("/api/auth/login")) {
+        if (!(path.equals("/api") || path.startsWith("/api/"))) {
+            return;
+        }
+        if (LOGIN_PATHS.contains(path) && "POST".equals(ctx.getMethod())) {
             return;
         }
         // webhook se provjerava potpisom; točno ta putanja i metoda, ne prefiks (upravljanje tajnom traži sesiju)
@@ -38,14 +47,15 @@ public class SessionFilter implements ContainerRequestFilter {
             return;
         }
         Cookie cookie = ctx.getCookies().get(COOKIE);
-        Optional<String> user = sessions.username(cookie == null ? null : cookie.getValue());
-        if (user.isEmpty()) {
+        Optional<Principal> principal = sessions.principal(cookie == null ? null : cookie.getValue());
+        if (principal.isEmpty()) {
             ctx.abortWith(Response.status(Response.Status.UNAUTHORIZED)
                     .type(MediaType.APPLICATION_JSON)
                     .entity(Map.of("error", "Prijava je obavezna"))
                     .build());
             return;
         }
-        ctx.setProperty(USER_PROPERTY, user.get());
+        ctx.setProperty(USER_PROPERTY, principal.get().username());
+        ctx.setProperty(Principal.PROPERTY, principal.get());
     }
 }

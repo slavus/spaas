@@ -3,15 +3,46 @@ package net.slavus.spaas.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import io.quarkus.test.common.WithTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.response.Response;
+import jakarta.inject.Inject;
+import java.util.concurrent.atomic.AtomicInteger;
+import net.slavus.spaas.api.ApiTestResource;
 import org.junit.jupiter.api.Test;
 
 @QuarkusTest
+@WithTestResource(ApiTestResource.class)
 class AuthResourceTest {
 
     private static final String LOGIN = "{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}";
+    /** Lozinka breakglassa u profilu test ({@code %test.spaas.breakglass-password}). */
+    private static final String BREAKGLASS = "{\"username\":\"breakglass\",\"password\":\"test-breakglass-123\"}";
+    private static final AtomicInteger IP = new AtomicInteger((int) (System.nanoTime() % 200));
+
+    @Inject
+    UserStore users;
+
+    /** Adresa klijenta po testu (kontroler vjeruje X-Forwarded-For s loopbacka, kao iza Caddyja). */
+    private static String nextIp() {
+        int n = IP.incrementAndGet();
+        return "198.18." + (n / 250 % 250) + "." + (n % 250 + 1);
+    }
+
+    private static Response login(String body, String ip) {
+        return given().contentType(ContentType.JSON).header("X-Forwarded-For", ip).body(body)
+                .when().post("/api/auth/login");
+    }
+
+    private static String token(Response r) {
+        r.then().statusCode(204);
+        return r.getCookie(SessionFilter.COOKIE);
+    }
 
     @Test
     void loginSetsCookieAndMeWorks() {
@@ -19,15 +50,15 @@ class AuthResourceTest {
                 .when().post("/api/auth/login")
                 .then().statusCode(204)
                 .extract().header("Set-Cookie");
-        org.junit.jupiter.api.Assertions.assertTrue(setCookie.startsWith("spaas_session="), setCookie);
+        assertTrue(setCookie.startsWith("spaas_session="), setCookie);
         for (String attr : new String[] {"HttpOnly", "Secure", "SameSite=Strict", "Max-Age=43200"}) {
-            org.junit.jupiter.api.Assertions.assertTrue(setCookie.contains(attr), attr + " u " + setCookie);
+            assertTrue(setCookie.contains(attr), attr + " u " + setCookie);
         }
         String token = setCookie.substring("spaas_session=".length(), setCookie.indexOf(';'));
 
         given().cookie("spaas_session", token)
                 .when().get("/api/auth/me")
-                .then().statusCode(200).body("username", equalTo("admin"));
+                .then().statusCode(200).body("username", equalTo("admin")).body("source", equalTo("local"));
 
         given().cookie("spaas_session", token)
                 .when().post("/api/auth/logout")
@@ -39,19 +70,90 @@ class AuthResourceTest {
     }
 
     @Test
+    void loginRotatesExistingSession() {
+        String old = token(login(LOGIN, nextIp()));
+        String fresh = given().contentType(ContentType.JSON).cookie(SessionFilter.COOKIE, old).body(LOGIN)
+                .when().post("/api/auth/login").then().statusCode(204).extract().cookie(SessionFilter.COOKIE);
+        assertTrue(!fresh.equals(old));
+        given().cookie(SessionFilter.COOKIE, old).get("/api/auth/me").then().statusCode(401);
+        given().cookie(SessionFilter.COOKIE, fresh).get("/api/auth/me").then().statusCode(200);
+    }
+
+    @Test
     void wrongPasswordIs401WithGenericMessage() {
-        given().contentType(ContentType.JSON).body("{\"username\":\"admin\",\"password\":\"kriva\"}")
-                .when().post("/api/auth/login")
-                .then().statusCode(401).body(containsString("Neispravno korisničko ime ili lozinka"));
-        given().contentType(ContentType.JSON).body("{\"username\":\"nepoznat\",\"password\":\"x\"}")
-                .when().post("/api/auth/login")
-                .then().statusCode(401).body(containsString("Neispravno korisničko ime ili lozinka"));
+        String ip = nextIp();
+        String known = login("{\"username\":\"admin\",\"password\":\"kriva\"}", ip)
+                .then().statusCode(401).body(containsString("Neispravno korisničko ime ili lozinka"))
+                .extract().asString();
+        String unknown = login("{\"username\":\"nepoznat\",\"password\":\"x\"}", ip)
+                .then().statusCode(401).extract().asString();
+        String oversized = login("{\"username\":\"admin\",\"password\":\"" + "x".repeat(2000) + "\"}", ip)
+                .then().statusCode(401).extract().asString();
+        assertEquals(known, unknown);
+        assertEquals(known, oversized);
+    }
+
+    @Test
+    void throttlePerUserAndIp() {
+        String a = nextIp();
+        for (int i = 0; i < 5; i++) {
+            login("{\"username\":\"breakglass\",\"password\":\"kriva-lozinka\"}", a).then().statusCode(401);
+        }
+        Response blocked = login(BREAKGLASS, a);
+        blocked.then().statusCode(429);
+        int retry = Integer.parseInt(blocked.header("Retry-After"));
+        assertTrue(retry > 0 && retry <= 900, "Retry-After " + retry);
+
+        String bg = token(login(BREAKGLASS, nextIp()));
+        given().cookie(SessionFilter.COOKIE, bg).get("/api/auth/me").then().statusCode(200)
+                .body("username", equalTo("breakglass"));
+        given().cookie(SessionFilter.COOKIE, bg).get("/api/status").then().statusCode(200)
+                .body("clusterAttention.kind", hasItem("breakglass-used"));
+        // breakglass ne može sam sebi označiti upotrebu pregledanom, admin može
+        given().cookie(SessionFilter.COOKIE, bg).delete("/api/auth/breakglass-used").then().statusCode(403);
+        String admin = token(login(LOGIN, nextIp()));
+        given().cookie(SessionFilter.COOKIE, admin).delete("/api/auth/breakglass-used").then().statusCode(204);
+    }
+
+    @Test
+    void totpEndpointsArePublicButNeedValidTicket() {
+        given().contentType(ContentType.JSON).body("{\"ticket\":\"nema\",\"code\":\"123456\"}")
+                .post("/api/auth/totp").then().statusCode(401).body("error", containsString("istekla"));
+        given().contentType(ContentType.JSON).body("{\"ticket\":\"nema\",\"code\":\"123456\"}")
+                .post("/api/auth/totp/enroll").then().statusCode(401).body("error", containsString("istekla"));
+    }
+
+    @Test
+    void passwordChangeRevokesOtherSessions() {
+        String user = "lozinka-" + System.nanoTime();
+        users.create(user, "pocetna-lozinka-1".toCharArray());
+        String body = "{\"username\":\"" + user + "\",\"password\":\"pocetna-lozinka-1\"}";
+        String keep = token(login(body, nextIp()));
+        String other = token(login(body, nextIp()));
+
+        given().cookie(SessionFilter.COOKIE, keep).contentType(ContentType.JSON)
+                .body("{\"old\":\"pocetna-lozinka-1\",\"new\":\"kratka\"}")
+                .post("/api/auth/password").then().statusCode(400);
+        given().cookie(SessionFilter.COOKIE, keep).contentType(ContentType.JSON)
+                .body("{\"old\":\"kriva-lozinka-xx\",\"new\":\"nova-lozinka-123\"}")
+                .post("/api/auth/password").then().statusCode(403);
+        given().cookie(SessionFilter.COOKIE, keep).contentType(ContentType.JSON)
+                .body("{\"old\":\"pocetna-lozinka-1\",\"new\":\"nova-lozinka-123\"}")
+                .post("/api/auth/password").then().statusCode(204);
+
+        given().cookie(SessionFilter.COOKIE, keep).get("/api/auth/me").then().statusCode(200);
+        given().cookie(SessionFilter.COOKIE, other).get("/api/auth/me").then().statusCode(401);
+        token(login("{\"username\":\"" + user + "\",\"password\":\"nova-lozinka-123\"}", nextIp()));
+        given().contentType(ContentType.JSON).body("{\"old\":\"a\",\"new\":\"b\"}")
+                .post("/api/auth/password").then().statusCode(401);
     }
 
     @Test
     void apiWithoutSessionIs401() {
         given().when().get("/api/auth/me").then().statusCode(401);
         given().when().get("/api/nesto").then().statusCode(401);
+        given().when().get("/api/auth/totp").then().statusCode(401);
+        given().when().post("/api/auth/totp/x").then().statusCode(401);
     }
 
     @Test

@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
+import net.slavus.spaas.auth.Breakglass;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.Recipients;
 import net.slavus.spaas.node.SshKeys;
@@ -48,6 +49,7 @@ public class InitCommand implements QuarkusApplication {
     static final String EDGE = "edge";
     static final String DEFAULT_EDGE_ADDRESS = "host.docker.internal";
     static final String COMMIT_MESSAGE = "spaas: init klastera";
+    static final String BREAKGLASS_RESET = "breakglass-reset";
     private static final String AUTHOR = "spaas";
     private static final int SSH_PORT = 22;
     private static final Set<String> FLAGS = Set.of(
@@ -72,6 +74,15 @@ public class InitCommand implements QuarkusApplication {
             Path keysDir = Path.of(setting("spaas.keys-dir", "SPAAS_KEYS_DIR", "/data/keys"));
             Path stateDir = Path.of(setting("spaas.state-dir", "SPAAS_STATE_DIR", "/data/state"));
             System.exit(init(Arrays.asList(args), keysDir, stateDir, SshNodeExecutor::probeHostPublicKey, System.out));
+        }
+        if (args.length > 0 && BREAKGLASS_RESET.equals(args[0])) {
+            if (args.length > 1) {
+                System.out.println("Upotreba: spaas " + BREAKGLASS_RESET);
+                System.exit(2);
+            }
+            Path keysDir = Path.of(setting("spaas.keys-dir", "SPAAS_KEYS_DIR", "/data/keys"));
+            Path stateDir = Path.of(setting("spaas.state-dir", "SPAAS_STATE_DIR", "/data/state"));
+            System.exit(breakglassReset(stateDir, keysDir, System.out));
         }
         Quarkus.run(InitCommand.class, args);
     }
@@ -166,6 +177,31 @@ public class InitCommand implements QuarkusApplication {
             return 1;
         } finally {
             if (work != null) deleteTree(work);
+        }
+    }
+
+    /**
+     * {@code spaas breakglass-reset}: bez Quarkusa, izravno nad {@code <state-dir>/spaas.db}. Nova lozinka računa
+     * breakglass ispisuje se jednom na {@code out}; TOTP i sesije breakglassa se brišu, a audit dobiva
+     * {@code breakglass resetiran}. Vraća izlazni kod (0 uspjeh).
+     */
+    public static int breakglassReset(Path stateDir, Path keysDir, PrintStream out) {
+        Path db = stateDir.resolve("spaas.db");
+        if (!Files.isRegularFile(db)) {
+            out.println("Greška: baza " + db + " ne postoji (kontroler još nije pokrenut ili je SPAAS_STATE_DIR"
+                    + " pogrešan).");
+            return 1;
+        }
+        try {
+            org.sqlite.SQLiteDataSource ds = new org.sqlite.SQLiteDataSource();
+            ds.setUrl("jdbc:sqlite:" + db);
+            String password = Breakglass.reset(ds, keysDir);
+            out.println("Nova lozinka računa breakglass: " + password);
+            out.println("Lozinka se ne sprema nigdje; zapiši je sada. TOTP i sesije breakglassa su obrisani.");
+            return 0;
+        } catch (RuntimeException e) {
+            out.println("Greška: " + rootMessage(e));
+            return 1;
         }
     }
 

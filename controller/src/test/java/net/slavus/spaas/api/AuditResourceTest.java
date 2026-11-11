@@ -8,6 +8,7 @@ import static org.hamcrest.Matchers.lessThanOrEqualTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
+import io.quarkus.test.common.WithTestResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.specification.RequestSpecification;
@@ -16,7 +17,9 @@ import net.slavus.spaas.auth.Audit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+/** Uz testni repo: prava za prijavu (rbac.yml ili prijelazno pravilo bez njega) čitaju se iz gita. */
 @QuarkusTest
+@WithTestResource(ApiTestResource.class)
 class AuditResourceTest {
 
     @Inject
