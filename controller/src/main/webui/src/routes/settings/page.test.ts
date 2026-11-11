@@ -146,6 +146,36 @@ describe('Postavke → Korisnici', () => {
 		});
 	});
 
+	it('userModalClusterOnlyRolesAndResumableCreate: admin samo na klasteru; ponovno spremanje ne stvara račun dvaput', async () => {
+		let puts = 0;
+		const calls = stub(BASE, (c) => {
+			if (c.method === 'POST' && c.url === '/api/users') return { status: 201, body: {} };
+			if (c.method === 'PUT') return ++puts === 1 ? { status: 500, body: { error: 'git nedostupan' } } : { body: { commit: 'c1' } };
+			return undefined;
+		});
+		render(UsersPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('korisnici.dodaj') }));
+		const dlg = screen.getByRole('dialog');
+		const role = within(dlg).getByLabelText(t('korisnici.uloga')) as HTMLSelectElement;
+		const scope = within(dlg).getByLabelText(t('korisnici.opseg')) as HTMLSelectElement;
+		expect([...role.options].map((o) => o.value)).toContain('admin');
+		await waitFor(() => expect([...scope.options].map((o) => o.value)).toContain('label:tim=web'));
+		await fireEvent.change(scope, { target: { value: 'label:tim=web' } });
+		await waitFor(() => expect([...role.options].map((o) => o.value)).not.toContain('admin'));
+
+		await fireEvent.input(within(dlg).getByLabelText(t('korisnici.korisnik')), { target: { value: 'marko' } });
+		await fireEvent.input(within(dlg).getByLabelText(t('korisnici.lozinka')), { target: { value: 'dovoljno-duga-lozinka' } });
+		await fireEvent.click(within(dlg).getByRole('button', { name: t('korisnici.dodajDodjelu') }));
+		await fireEvent.click(within(dlg).getByRole('button', { name: t('korisnici.spremi') }));
+		expect(await within(dlg).findByRole('alert')).toHaveTextContent('git nedostupan');
+		// račun je stvoren: ime je zaključano, lozinka se ne traži ponovno, drugi pokušaj šalje samo dodjele
+		expect(within(dlg).getByLabelText(t('korisnici.korisnik'))).toBeDisabled();
+		await fireEvent.click(within(dlg).getByRole('button', { name: t('korisnici.spremi') }));
+		await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(2));
+		expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/users')).toHaveLength(1);
+		expect(calls.filter((c) => c.method === 'PUT')[1].body).toEqual([{ role: 'viewer', scope: 'label:tim=web' }]);
+	});
+
 	it('LDAP korisnik: bez lozinke, napomena o dodjelama iz grupa; brisanje traži potvrdu', async () => {
 		const calls = stub(BASE);
 		render(UsersPage);
@@ -349,6 +379,30 @@ describe('Postavke → LDAP', () => {
 		await waitFor(() => expect((screen.getByLabelText(t('ldapPostavke.bindLozinka')) as HTMLInputElement).value).toBe(''));
 		// nijedan tekst stranice ne sadrži lozinku
 		expect(document.body.textContent).not.toContain('tajna-lozinka');
+	});
+
+	it('ldapDisableOrNewAddressNeedsConfirm', async () => {
+		const calls = stub({ ...BASE, '/api/ldap': LDAP }, (c) => (c.method === 'PUT' ? { body: { commit: 'abc', warnings: [] } } : undefined));
+		render(LdapPage);
+		const enabled = (await screen.findByLabelText(t('ldapPostavke.ukljucen'))) as HTMLInputElement;
+		await fireEvent.click(enabled);
+		await fireEvent.click(screen.getByRole('button', { name: t('ldapPostavke.spremi') }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog).toHaveTextContent(t('ldapPostavke.potvrdaIskljuci'));
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('potvrda.odustani') }));
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+
+		await fireEvent.click(enabled);
+		await fireEvent.input(screen.getByLabelText('URL'), { target: { value: 'ldaps://novi.example.hr' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('ldapPostavke.spremi') }));
+		const second = await screen.findByRole('alertdialog');
+		expect(second).toHaveTextContent(t('ldapPostavke.potvrdaAdresa'));
+		await fireEvent.click(within(second).getByRole('button', { name: t('ldapPostavke.spremi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect((calls.find((c) => c.method === 'PUT')!.body as { settings: { url: string } }).settings.url).toBe(
+			'ldaps://novi.example.hr'
+		);
 	});
 
 	it('test veze i mapiranje grupa', async () => {

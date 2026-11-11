@@ -20,6 +20,8 @@ export interface Me {
 	services: Record<string, string[]>;
 	/** prava koja vrijede na barem jednom servisu ili opsegu (npr. `svc.create` na oznaci tima) */
 	anyService: string[];
+	/** timovi (opseg `label:tim=…`) u kojima smije kreirati servis; uz `svc.create` na klasteru bilo koji */
+	createTeams?: string[];
 	/** razlog zbog kojeg je `cluster/rbac.yml` neispravan (točan samo za breakglass); null kad je ispravan */
 	rbacInvalid: string | null;
 }

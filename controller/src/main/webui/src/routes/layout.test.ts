@@ -153,6 +153,33 @@ describe('zaglavlje prema pravima', () => {
 		);
 	});
 
+	it('userMenuKeyboardAndClickOutside: fokus na prvu stavku, strelice kruže, Escape vraća fokus, klik izvan zatvara', async () => {
+		stub();
+		session.me = me({ services: { nextcloud: ['svc.view'] } });
+		render(Layout, props);
+		const avatar = screen.getByRole('button', { name: t('izbornik.otvori') });
+		await fireEvent.click(avatar);
+		const menu = screen.getByRole('menu');
+		const items = within(menu).getAllByRole('menuitem');
+		await waitFor(() => expect(document.activeElement).toBe(items[0]));
+		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(items[1]);
+		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
+		expect(document.activeElement).toBe(items[0]);
+		await fireEvent.keyDown(menu, { key: 'End' });
+		expect(document.activeElement).toBe(items[items.length - 1]);
+		await fireEvent.keyDown(menu, { key: 'ArrowUp' });
+		expect(document.activeElement).toBe(items[items.length - 2]);
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(screen.queryByRole('menu')).toBeNull();
+		expect(document.activeElement).toBe(avatar);
+
+		await fireEvent.click(avatar);
+		expect(screen.getByRole('menu')).toBeInTheDocument();
+		await fireEvent.pointerDown(document.body);
+		expect(screen.queryByRole('menu')).toBeNull();
+	});
+
 	it('bez users.manage izbornik nema „prikaži kao“', async () => {
 		const calls = stub();
 		session.me = me({ services: { nextcloud: ['svc.view'] } });

@@ -10,6 +10,9 @@ export const ORIGIN_DIRECT = 'izravno';
 /** Oznaka tima na servisu (`labels.tim`) i u opsegu `label:tim=<v>`. */
 export const TEAM_LABEL = 'tim';
 
+/** Ugrađene uloge koje se dodjeljuju samo na cijelom klasteru (kontroler drugačije odbija s 422). */
+export const CLUSTER_ONLY_ROLES = ['admin', 'operator'];
+
 /** Promjena jedne uloge u matrici: dodana i oduzeta prava; `created`/`deleted` za novu i obrisanu ulogu. */
 export interface RoleDiff {
 	role: string;

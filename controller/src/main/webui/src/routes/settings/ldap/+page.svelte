@@ -2,9 +2,10 @@
 	import { ConflictError, api, describe, type LdapGroupMapping, type LdapSettings, type LdapView, type RoleView } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { grantText, loadServiceFacts, roleName, scopeOptions, scopeText, teamsFrom, type ServiceFacts } from '#lib/settings/rbac.ts';
+	import { CLUSTER_ONLY_ROLES, grantText, loadServiceFacts, roleName, scopeOptions, scopeText, teamsFrom, type ServiceFacts } from '#lib/settings/rbac.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
+	import Confirm from '#lib/ui/Confirm.svelte';
 
 	/**
 	 * Postavke → LDAP (mockup `setLdap`): postavke iz `rbac.yml`, LDAP servis u klasteru (servis s `internal: true`) ili
@@ -28,6 +29,15 @@
 	let mapGroup = $state('');
 	let mapRole = $state('viewer');
 	let mapScope = $state('cluster');
+	/** `admin` i `operator` samo na cijelom klasteru (kontroler drugačije odbija s 422) */
+	const mapRoles = $derived(
+		mapScope === 'cluster' ? roles : roles.filter((r) => !CLUSTER_ONLY_ROLES.includes(r.id))
+	);
+	$effect(() => {
+		if (mapRoles.length && !mapRoles.some((r) => r.id === mapRole)) mapRole = mapRoles[0].id;
+	});
+	/** potvrda spremanja koje gasi LDAP ili mijenja adresu (odjava LDAP korisnika, prijelaz mreže LDAP servisa) */
+	let confirmSave = $state<string | null>(null);
 
 	/** servisi koje kontroler prihvaća kao LDAP klastera: `internal: true` i izloženi kontejner */
 	const internal = $derived(facts.specs.filter((s) => s.internal && s.expose));
@@ -87,7 +97,29 @@
 		};
 	}
 
+	/**
+	 * Spremanje koje isključuje uključen LDAP ili mijenja adresu poslužitelja traži potvrdu: isključenje odjavljuje
+	 * sve LDAP korisnike, a promjena LDAP servisa mijenja mrežu spaas-ldap (kratak restart LDAP servisa).
+	 */
+	function requestSave() {
+		if (!form || !view) return;
+		const before = view.settings;
+		const next = settings();
+		if (before.enabled && !next.enabled) {
+			confirmSave = t('ldapPostavke.potvrdaIskljuci');
+		} else if (
+			before.enabled &&
+			(next.url !== before.url ||
+				JSON.stringify(next.service ?? null) !== JSON.stringify(before.service ?? null))
+		) {
+			confirmSave = t('ldapPostavke.potvrdaAdresa');
+		} else {
+			void save();
+		}
+	}
+
 	async function save() {
+		confirmSave = null;
 		if (!form || !view) return;
 		busy = true;
 		error = null;
@@ -139,6 +171,7 @@
 
 	function addMapping() {
 		if (!form || !mapGroup.trim() || !mapRole || !mapScope) return;
+		if (mapScope !== 'cluster' && CLUSTER_ONLY_ROLES.includes(mapRole)) return;
 		const m: LdapGroupMapping = { group: mapGroup.trim(), role: mapRole, scope: mapScope };
 		form.groups = [...form.groups, m];
 		mapGroup = '';
@@ -166,7 +199,7 @@
 			autocomplete="off"
 			onsubmit={(e) => {
 				e.preventDefault();
-				save();
+				requestSave();
 			}}
 		>
 			<div class="field">
@@ -310,7 +343,7 @@
 				<div class="sel">
 					<label for="map-role">{t('ldapPostavke.mapUloga')}</label>
 					<select id="map-role" bind:value={mapRole}>
-						{#each roles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
+						{#each mapRoles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
 					</select>
 				</div>
 				<div class="sel">
@@ -329,6 +362,14 @@
 		</div>
 	</div>
 {/if}
+
+<Confirm
+	open={confirmSave !== null}
+	message={confirmSave ?? ''}
+	confirmLabel={t('ldapPostavke.spremi')}
+	onconfirm={() => void save()}
+	oncancel={() => (confirmSave = null)}
+/>
 
 <style>
 	.cols {

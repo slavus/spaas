@@ -23,12 +23,20 @@ const ROWS: AccessRow[] = [
 		scope: 'service:wiki',
 		origin: 'LDAP cn=dev,ou=groups,dc=x'
 	},
-	{ user: 'zoran', source: null, role: 'owner', roleName: 'Vlasnik servisa', scope: 'service:wiki', origin: 'app.yml' }
+	{ user: 'zoran', source: null, role: 'owner', roleName: 'Vlasnik servisa', scope: 'service:wiki', origin: 'app.yml' },
+	{ user: 'breakglass', source: 'local', role: 'admin', roleName: 'Admin klastera', scope: 'cluster', origin: 'ugrađeno' },
+	{ user: 'admin', source: 'local', role: 'dev', roleName: 'Developer', scope: 'service:wiki', origin: 'izravno' }
+];
+
+const ALL_ROLES = [
+	{ id: 'owner', name: 'Vlasnik servisa' },
+	{ id: 'dev', name: 'Developer' },
+	{ id: 'viewer', name: 'Čitač' }
 ];
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
-function stub(): Call[] {
+function stub(roles = ALL_ROLES): Call[] {
 	const calls: Call[] = [];
 	vi.stubGlobal(
 		'fetch',
@@ -42,10 +50,7 @@ function stub(): Call[] {
 						{ username: 'ana', displayName: null, source: 'local' },
 						{ username: 'marko', displayName: null, source: 'local' }
 					],
-					roles: [
-						{ id: 'dev', name: 'Developer' },
-						{ id: 'viewer', name: 'Čitač' }
-					]
+					roles
 				});
 			return json({ commit: 'abc' });
 		})
@@ -88,7 +93,7 @@ describe('kartica Pristup', () => {
 	it('ukloni samo za izravnu dodjelu na servis; LDAP i app.yml imaju oznaku', async () => {
 		const calls = stub();
 		render(AccessTab, { service: 'wiki', team: 'web' });
-		const row = (u: string) => within(screen.getByRole('table')).getByText(u).closest('tr') as HTMLElement;
+		const row = (u: string) => within(screen.getByRole('table')).getAllByText(u)[0].closest('tr') as HTMLElement;
 		await screen.findByText('petra');
 		expect(within(row('ana')).getByRole('button', { name: /ukloni/ })).toBeInTheDocument();
 		expect(within(row('admin')).queryByRole('button')).toBeNull();
@@ -111,7 +116,7 @@ describe('kartica Pristup', () => {
 		const users = (await screen.findByRole('combobox', { name: t('pristup.korisnik') })) as HTMLSelectElement;
 		await waitFor(() => expect(users.options.length).toBe(2));
 		const roles = screen.getByRole('combobox', { name: t('pristup.uloga') }) as HTMLSelectElement;
-		expect([...roles.options].map((o) => o.value)).toEqual(['dev', 'viewer']);
+		expect([...roles.options].map((o) => o.value)).toEqual(['owner', 'dev', 'viewer']);
 		await fireEvent.change(users, { target: { value: 'marko' } });
 		await fireEvent.change(roles, { target: { value: 'viewer' } });
 		await fireEvent.click(screen.getByRole('button', { name: t('pristup.dodijeli') }));
@@ -123,7 +128,41 @@ describe('kartica Pristup', () => {
 		expect(await screen.findByText(t('pristup.dodijeljenoKorisniku', { korisnik: 'marko' }))).toBeInTheDocument();
 	});
 
+	it('breakglass je „ugrađeno“; ukloni samo za uloge koje smije dodijeliti; vlastita dodjela uz potvrdu', async () => {
+		const calls = stub([{ id: 'dev', name: 'Developer' }]);
+		render(AccessTab, { service: 'wiki' });
+		const row = (u: string, role = '') =>
+			within(screen.getByRole('table'))
+				.getAllByText(u)
+				.map((x) => x.closest('tr') as HTMLElement)
+				.find((tr) => !role || within(tr).queryByText(role))!;
+		await screen.findByText('petra');
+		await waitFor(() => expect(within(row('admin', 'Developer')).queryByRole('button')).not.toBeNull());
+		expect(within(row('breakglass')).getByText(t('pristup.ugradeno'))).toBeInTheDocument();
+		expect(within(row('breakglass')).queryByText(t('pristup.izAppYml'))).toBeNull();
+		// owner nije u ponudi dodjeljivača: kontroler bi odbio
+		expect(within(row('ana')).queryByRole('button')).toBeNull();
+
+		// vlastita dodjela (admin u vitest-setupu): potvrda prije DELETE
+		await fireEvent.click(within(row('admin', 'Developer')).getByRole('button'));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog).toHaveTextContent(t('pristup.potvrdaSebe', { uloga: 'Developer' }));
+		expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('pristup.ukloni') }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.method === 'DELETE')).toMatchObject({ body: { user: 'admin', role: 'dev' } })
+		);
+	});
+
 	it('accessKind razlikuje izvore', () => {
-		expect(ROWS.map((r) => accessKind(r, 'wiki'))).toEqual(['directOther', 'direct', 'directOther', 'ldap', 'appYml']);
+		expect(ROWS.map((r) => accessKind(r, 'wiki'))).toEqual([
+			'directOther',
+			'direct',
+			'directOther',
+			'ldap',
+			'appYml',
+			'builtin',
+			'direct'
+		]);
 	});
 });

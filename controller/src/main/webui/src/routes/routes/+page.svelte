@@ -19,6 +19,7 @@
 	} from '#lib/routes.ts';
 	import { l4Error, ownerChange } from '#lib/l4.ts';
 	import type { L4Tls } from '#lib/api.ts';
+	import { canCluster, viewingAs } from '#lib/access.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -435,6 +436,10 @@
 	async function copyConfig() {
 		if (created) copied = await copyText(created.config);
 	}
+
+	/** izmjene ruta, L4, peerova, provjera i nadogradnja Caddyja traže `cluster.settings`; „prikaži kao“ samo čita */
+	const manage = $derived(canCluster(session.me, 'cluster.settings'));
+	const locked = $derived(!manage || viewingAs(session.me));
 </script>
 
 <div class="ph">
@@ -501,21 +506,24 @@
 								<td>{r.via === 'wg' ? `${t('rute.krozWg')} (${r.peer})` : t('rute.izravno')}</td>
 								<td>{r.basicAuthUser ?? '–'}</td>
 								<td class="acts">
-									<button type="button" class="link" onclick={() => probe(r.name)}>{t('rute.provjeri')}</button>
-									<button type="button" class="link" onclick={() => editRoute(r)}>{t('rute.uredi')}</button>
+									{#if manage}
+									<button type="button" class="link" disabled={locked} onclick={() => probe(r.name)}>{t('rute.provjeri')}</button>
+									<button type="button" class="link" disabled={locked} onclick={() => editRoute(r)}>{t('rute.uredi')}</button>
 									<button
 										type="button"
 										class="link"
+										disabled={locked}
 										onclick={() => (confirm = { kind: 'route', name: r.name, domain: r.domain ?? undefined })}
 										>{t('rute.obrisi')}</button
 									>
+									{/if}
 								</td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
 			{/if}
-			<div class="btns"><Btn variant="dark" disabled={busy} onclick={newRoute}>{t('rute.novaRuta')}</Btn></div>
+			{#if manage}<div class="btns"><Btn variant="dark" disabled={busy || locked} onclick={newRoute}>{t('rute.novaRuta')}</Btn></div>{/if}
 		</Panel>
 
 		{#if routeForm}
@@ -620,7 +628,9 @@
 				<div class="note bad msg" role="alert" data-testid="caddy-outdated">
 					{t('l4.staraSlika', { trenutna: ov.caddyImage.current ?? '?', nova: ov.caddyImage.wanted })}
 					<div class="btns">
-						<Btn variant="dark" disabled={busy} onclick={() => (confirmUpgrade = true)}>{t('l4.nadogradi')}</Btn>
+						{#if manage}
+							<Btn variant="dark" disabled={busy || locked} onclick={() => (confirmUpgrade = true)}>{t('l4.nadogradi')}</Btn>
+						{/if}
 					</div>
 				</div>
 			{:else if imageOther && ov.caddyImage}
@@ -674,15 +684,18 @@
 								</td>
 								<td>{r.via === 'wg' ? `${t('rute.krozWg')} (${r.peer})` : t('rute.izravno')}</td>
 								<td class="acts">
-									<button type="button" class="link" onclick={() => probe(r.name)}>{t('rute.provjeri')}</button>
-									<button type="button" class="link" onclick={() => editL4(r)}>{t('rute.uredi')}</button>
+									{#if manage}
+									<button type="button" class="link" disabled={locked} onclick={() => probe(r.name)}>{t('rute.provjeri')}</button>
+									<button type="button" class="link" disabled={locked} onclick={() => editL4(r)}>{t('rute.uredi')}</button>
 									<button
 										type="button"
 										class="link"
+										disabled={locked}
 										onclick={() =>
 											(confirm = { kind: 'route', name: r.name, domain: `${r.listen}/${r.kind}` })}
 										>{t('rute.obrisi')}</button
 									>
+									{/if}
 								</td>
 							</tr>
 						{/each}
@@ -702,7 +715,7 @@
 					</tbody>
 				</table>
 			{/if}
-			<div class="btns"><Btn variant="dark" disabled={busy} onclick={newL4}>{t('l4.nova')}</Btn></div>
+			{#if manage}<div class="btns"><Btn variant="dark" disabled={busy || locked} onclick={newL4}>{t('l4.nova')}</Btn></div>{/if}
 		</Panel>
 
 		{#if l4Form}
@@ -829,17 +842,22 @@
 								<td>{handshakeLabel(p.handshakeAge)}</td>
 								<td>{p.usedBy.length ? p.usedBy.join(', ') : '–'}</td>
 								<td class="acts">
-									<button type="button" class="link" onclick={() => editPeer(p)}>{t('rute.uredi')}</button>
-									<button type="button" class="link" onclick={() => (confirm = { kind: 'peer', name: p.name })}
-										>{t('rute.obrisi')}</button
+									{#if manage}
+									<button type="button" class="link" disabled={locked} onclick={() => editPeer(p)}>{t('rute.uredi')}</button>
+									<button
+										type="button"
+										class="link"
+										disabled={locked}
+										onclick={() => (confirm = { kind: 'peer', name: p.name })}>{t('rute.obrisi')}</button
 									>
+									{/if}
 								</td>
 							</tr>
 						{/each}
 					</tbody>
 				</table>
 			{/if}
-			<div class="btns"><Btn variant="dark" disabled={busy} onclick={newPeer}>{t('rute.noviPeer')}</Btn></div>
+			{#if manage}<div class="btns"><Btn variant="dark" disabled={busy || locked} onclick={newPeer}>{t('rute.noviPeer')}</Btn></div>{/if}
 		</Panel>
 
 		{#if peerForm}

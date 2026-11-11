@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import { can, canCluster, viewingAs } from '../access';
+	import { can, canAnyService, canCluster, viewingAs } from '../access';
 	import {
 		api,
 		ConflictError,
@@ -112,8 +112,16 @@
 	/** domena, izloženi kontejner i limiti traže `svc.deploy`; bez njega (i u „prikaži kao“) samo za čitanje */
 	const allowed = $derived(can(session.me, 'svc.deploy', service));
 	const locked = $derived(!allowed || viewingAs(session.me));
-	/** tim je opseg dodjela: promjena traži i `svc.access` (kontroler uz to traži `svc.create` u novom timu) */
-	const teamAllowed = $derived(can(session.me, 'svc.access', service));
+	/**
+	 * Tim je opseg dodjela: promjena traži `svc.access` na servisu i `svc.create` u novom timu (na klasteru ili oznaci
+	 * tima); servis bez tima samo uz `svc.create` na klasteru. Bez toga kontroler spremanje uvijek odbija.
+	 */
+	const teamAllowed = $derived(can(session.me, 'svc.access', service) && canAnyService(session.me, 'svc.create'));
+	/** `svc.create` na klasteru: bilo koji tim (i bez tima); inače samo timovi iz dodjela i trenutni */
+	const anyTeam = $derived(canCluster(session.me, 'svc.create'));
+	const teamChoices = $derived(
+		[...new Set([...(session.me?.createTeams ?? []), ...(initial.team ? [initial.team] : [])])].sort()
+	);
 
 	async function loadNode(name: string) {
 		// popis nodeova traži node.view; bez njega klizači koriste procjenu
@@ -220,14 +228,21 @@
 		<div class="field">
 			<label for="set-team">{t('servisPostavke.tim')}<small>{t('servisPostavke.timOpis')}</small></label>
 			<div>
-				<input
-					id="set-team"
-					type="text"
-					autocomplete="off"
-					placeholder={t('servisPostavke.bezTima')}
-					disabled={!teamAllowed}
-					bind:value={draft.team}
-				/>
+				{#if anyTeam || !teamAllowed}
+					<input
+						id="set-team"
+						type="text"
+						autocomplete="off"
+						placeholder={t('servisPostavke.bezTima')}
+						disabled={!teamAllowed}
+						bind:value={draft.team}
+					/>
+				{:else}
+					<select id="set-team" bind:value={draft.team}>
+						{#if !initial.team}<option value="">{t('servisPostavke.bezTima')}</option>{/if}
+						{#each teamChoices as tm (tm)}<option value={tm}>{tm}</option>{/each}
+					</select>
+				{/if}
 				{#if !teamAllowed}<p class="mu small">{t('servisPostavke.timBezPrava')}</p>{/if}
 			</div>
 		</div>

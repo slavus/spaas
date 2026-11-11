@@ -130,6 +130,55 @@
 		(users ?? []).filter((u) => !u.disabled && !isBreakglass(u.username) && u.username !== me?.username)
 	);
 
+	let menuEl = $state<HTMLElement | null>(null);
+	let avatarEl = $state<HTMLElement | null>(null);
+	let userEl = $state<HTMLElement | null>(null);
+
+	const menuItems = (): HTMLElement[] =>
+		menuEl ? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]')] : [];
+
+	/** Otvoren izbornik: fokus na prvu stavku (i kad se popis „prikaži kao“ učita kasnije, ako fokus još nije u izborniku). */
+	function focusFirst() {
+		if (!menuEl || menuEl.contains(document.activeElement)) return;
+		menuItems()[0]?.focus();
+	}
+
+	$effect(() => {
+		if (!menuOpen || !menuEl) return;
+		void users;
+		queueMicrotask(focusFirst);
+	});
+
+	function closeMenu(refocus: boolean) {
+		menuOpen = false;
+		if (refocus) avatarEl?.focus();
+	}
+
+	/** Strelice gore/dolje, Home i End kruže stavkama izbornika (WAI-ARIA menu). */
+	function onMenuKey(e: KeyboardEvent) {
+		const items = menuItems();
+		if (!items.length) return;
+		const i = items.indexOf(document.activeElement as HTMLElement);
+		let next = -1;
+		if (e.key === 'ArrowDown') next = (i + 1) % items.length;
+		else if (e.key === 'ArrowUp') next = (i - 1 + items.length) % items.length;
+		else if (e.key === 'Home') next = 0;
+		else if (e.key === 'End') next = items.length - 1;
+		else if (e.key === 'Tab') {
+			closeMenu(false);
+			return;
+		}
+		if (next >= 0) {
+			e.preventDefault();
+			items[next].focus();
+		}
+	}
+
+	/** Klik izvan izbornika ga zatvara. */
+	function onPointerDown(e: PointerEvent) {
+		if (menuOpen && userEl && !userEl.contains(e.target as Node)) closeMenu(false);
+	}
+
 	async function toggleMenu() {
 		menuOpen = !menuOpen;
 		if (!menuOpen || !canViewAs) return;
@@ -194,7 +243,7 @@
 	});
 
 	function onkeydown(e: KeyboardEvent) {
-		if (menuOpen && e.key === 'Escape') menuOpen = false;
+		if (menuOpen && e.key === 'Escape') closeMenu(true);
 	}
 
 	const BREAKGLASS_REVIEW = ['breakglass-used', 'breakglass-attacked'];
@@ -215,7 +264,7 @@
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-<svelte:window {onkeydown} />
+<svelte:window {onkeydown} onpointerdown={onPointerDown} />
 
 {#if bare}
 	{@render children()}
@@ -244,8 +293,9 @@
 			{#if canAnyService(me, 'svc.create')}
 				<Btn variant="primary" href="/new" disabled={viewing}>{t('nav.noviServis')}</Btn>
 			{/if}
-			<div class="user">
+			<div class="user" bind:this={userEl}>
 				<button
+					bind:this={avatarEl}
 					type="button"
 					class="avatar"
 					aria-label={t('izbornik.otvori')}
@@ -257,7 +307,7 @@
 					<span class="mu">{me.username}</span>
 				</button>
 				{#if menuOpen}
-					<div class="menu sh" role="menu">
+					<div class="menu sh" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={onMenuKey}>
 						{#if canViewAs}
 							<h4>{t('prikaziKao.naslov')}</h4>
 							{#if menuError}

@@ -1166,7 +1166,8 @@
 		"kopirano": "kopirano",
 		"posaoInstalacije": "Instalacija skripti ide u posao:",
 		"sftpOtisakProvjeri": "Provjeri otisak kod providera (npr. Hetzner konzola Storage Boxa) prije potvrde.",
-		"sftpOtisakSpremljen": "potvrđen otisak: {otisak}"
+		"sftpOtisakSpremljen": "potvrđen otisak: {otisak}",
+		"samoCitanjePrikaziKao": "Način „prikaži kao“ je samo za čitanje: postavke se ovdje ne mogu mijenjati."
 	},
 	"stranicaGreske": {
 		"zasto": "Zašto",
@@ -1666,7 +1667,7 @@
 		"tim": "Tim",
 		"timOpis": "oznaka tim; dodjela s opsegom tim=… obuhvaća servis",
 		"bezTima": "bez tima",
-		"timBezPrava": "Tim mijenja tko ima pravo dodjele pristupa servisu i pravo kreiranja servisa u novom timu."
+		"timBezPrava": "Tim mijenja tko ima pristup servisu: traži pravo dodjele pristupa servisu i pravo kreiranja servisa u novom timu (servis bez tima: na cijelom klasteru)."
 	},
 	"l4": {
 		"naslov": "L4 rute (TCP/UDP)",
@@ -1998,7 +1999,10 @@
 		"obrisi": "Obriši korisnika",
 		"obrisiPotvrda": "Obrisati korisnika {ime}? Briše se račun, njegove sesije i izravne dodjele (commit u rbac.yml).",
 		"obrisiLdapPotvrda": "Ukloniti LDAP korisnika {ime} iz kontrolera? Brišu se njegove izravne dodjele (commit u rbac.yml), predmemorija i sesije. Račun u LDAP-u ostaje; sljedeća prijava počinje bez starih dodjela.",
-		"obrisiPotvrdi": "Obriši"
+		"obrisiPotvrdi": "Obriši",
+		"mfa": "MFA",
+		"totp": "TOTP",
+		"izvorLdap": "LDAP"
 	},
 	"uloge": {
 		"pravo": "Pravo",
@@ -2073,7 +2077,9 @@
 		"bezMapiranja": "Nema mapiranja.",
 		"dodajMapiranje": "dodaj mapiranje",
 		"mapiranjeSpremi": "Mapiranja se spremaju gumbom Spremi, s ostalim postavkama.",
-		"breakglass": "Ako LDAP ne radi, LDAP korisnici se ne mogu prijaviti, a lokalni (breakglass) mogu. Mapiranje je u cluster/rbac.yml, pa i ono ima povijest u gitu."
+		"breakglass": "Ako LDAP ne radi, LDAP korisnici se ne mogu prijaviti, a lokalni (breakglass) mogu. Mapiranje je u cluster/rbac.yml, pa i ono ima povijest u gitu.",
+		"potvrdaIskljuci": "Isključuješ LDAP: svi LDAP korisnici bit će odjavljeni i neće se moći prijaviti dok se LDAP ponovno ne uključi. Lokalni računi i breakglass rade dalje. Spremiti?",
+		"potvrdaAdresa": "Mijenjaš adresu LDAP poslužitelja: prijava ide na novi poslužitelj, a promjena LDAP servisa u klasteru kratko restarta LDAP servis (mreža spaas-ldap). Spremiti?"
 	},
 	"audit": {
 		"korisnik": "Korisnik",
@@ -2109,6 +2115,11 @@
 		"dodijeli": "Dodijeli",
 		"dodijeljenoKorisniku": "Dodijeljeno: {korisnik} (commit u cluster/rbac.yml)",
 		"uklonjeno": "Uklonjeno: {korisnik} (commit u cluster/rbac.yml)",
-		"napomena": "Pristup dolazi iz tri izvora: izravna dodjela na servis, dodjela na oznaku (tim={tim}) i LDAP grupa mapirana na ulogu; uz to app.yml admins daje ulogu vlasnika. Dodjele su zapisane u cluster/rbac.yml u gitu; lozinke i korisnici iz lokalne baze nisu."
+		"napomena": "Pristup dolazi iz tri izvora: izravna dodjela na servis, dodjela na oznaku (tim={tim}) i LDAP grupa mapirana na ulogu; uz to app.yml admins daje ulogu vlasnika. Dodjele su zapisane u cluster/rbac.yml u gitu; lozinke i korisnici iz lokalne baze nisu.",
+		"ugradeno": "ugrađeno (breakglass)",
+		"izvorNepoznat": "—",
+		"bezTima": "—",
+		"korisnikLdap": "{ime} (LDAP)",
+		"potvrdaSebe": "Uklanjaš vlastitu dodjelu ({uloga}) na ovom servisu. Možeš izgubiti pristup servisu i pravo dodjele. Nastaviti?"
 	}
 }

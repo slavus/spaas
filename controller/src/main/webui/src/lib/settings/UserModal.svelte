@@ -5,7 +5,7 @@
 	import Confirm from '../ui/Confirm.svelte';
 	import { portal } from '../ui/portal';
 	import { isBreakglass } from '../access';
-	import { directGrants, grantText, originText } from './rbac';
+	import { CLUSTER_ONLY_ROLES, directGrants, grantText, originText } from './rbac';
 	import SshKeyDialog from './SshKeyDialog.svelte';
 
 	/**
@@ -35,6 +35,12 @@
 	const initial = user ? directGrants(user) : [];
 	// svelte-ignore state_referenced_locally
 	const isNew = user === null;
+	/**
+	 * Novi korisnik je stvoren (POST uspio), ali nešto nakon toga nije (npr. dodjele): ponovno spremanje više ne
+	 * stvara račun (inače 409), nego samo nastavlja s dodjelama.
+	 */
+	let created = $state(false);
+	const creating = $derived(isNew && !created);
 	// svelte-ignore state_referenced_locally
 	const ldap = user?.source === 'ldap';
 	// svelte-ignore state_referenced_locally
@@ -48,6 +54,13 @@
 	// svelte-ignore state_referenced_locally
 	let newRole = $state(roles.find((r) => r.id !== 'admin')?.id ?? roles[0]?.id ?? '');
 	let newScope = $state('cluster');
+	/** `admin` i `operator` samo na cijelom klasteru (kontroler drugačije odbija s 422) */
+	const roleChoices = $derived(
+		newScope === 'cluster' ? roles : roles.filter((r) => !CLUSTER_ONLY_ROLES.includes(r.id))
+	);
+	$effect(() => {
+		if (!roleChoices.some((r) => r.id === newRole)) newRole = roleChoices[0]?.id ?? '';
+	});
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 	let confirmDelete = $state(false);
@@ -70,6 +83,7 @@
 
 	function addAssignment() {
 		if (!newRole || !newScope) return;
+		if (newScope !== 'cluster' && CLUSTER_ONLY_ROLES.includes(newRole)) return;
 		if (assignments.some((a) => a.role === newRole && a.scope === newScope)) return;
 		assignments = [...assignments, { role: newRole, scope: newScope }];
 	}
@@ -83,19 +97,20 @@
 	async function save() {
 		error = null;
 		const name = username.trim();
-		if (isNew && !name) {
+		if (creating && !name) {
 			error = t('korisnici.imeObavezno');
 			return;
 		}
-		if (!ldap && (isNew || password !== '') && password.length < MIN_PASSWORD) {
+		if (!ldap && (creating || password !== '') && password.length < MIN_PASSWORD) {
 			error = t('korisnici.lozinkaKratka');
 			return;
 		}
 		busy = true;
 		try {
-			if (isNew) {
+			if (creating) {
 				await api.createUser({ username: name, displayName: displayName.trim(), password });
-			} else if (!ldap) {
+				created = true;
+			} else if (!isNew && !ldap) {
 				const req: { displayName?: string; password?: string; disabled?: boolean } = {};
 				if (displayName.trim() !== (user?.displayName ?? '')) req.displayName = displayName.trim();
 				if (password !== '') req.password = password;
@@ -166,7 +181,7 @@
 			>
 				<div class="field">
 					<label for="um-user">{t('korisnici.korisnik')}</label>
-					<input id="um-user" type="text" spellcheck="false" disabled={!isNew} bind:value={username} />
+					<input id="um-user" type="text" spellcheck="false" disabled={!creating} bind:value={username} />
 				</div>
 				<div class="field">
 					<label for="um-name">{t('korisnici.ime')}</label>
@@ -174,7 +189,7 @@
 				</div>
 				{#if ldap}
 					<div class="field">
-						<span class="lbl">LDAP</span>
+						<span class="lbl">{t('korisnici.izvorLdap')}</span>
 						<div class="mu small">{t('korisnici.ldapGrupe', { grupe: user?.groups.join(', ') || '-' })}</div>
 					</div>
 				{:else}
@@ -184,13 +199,13 @@
 							id="um-pass"
 							type="password"
 							autocomplete="new-password"
-							placeholder={isNew ? t('korisnici.lozinkaNova') : t('korisnici.lozinkaZadrzi')}
+							placeholder={creating ? t('korisnici.lozinkaNova') : t('korisnici.lozinkaZadrzi')}
 							bind:value={password}
 						/>
 					</div>
 					{#if !isNew}
 						<div class="field">
-							<span class="lbl">TOTP</span>
+							<span class="lbl">{t('korisnici.totp')}</span>
 							<div class="row">
 								<span class="mu small">{user?.mfa ? t('korisnici.totpUpisan') : t('korisnici.totpNije')}</span>
 								{#if user?.mfa}
@@ -237,7 +252,7 @@
 					<div class="sel">
 						<label for="um-role">{t('korisnici.uloga')}</label>
 						<select id="um-role" bind:value={newRole}>
-							{#each roles as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
+							{#each roleChoices as r (r.id)}<option value={r.id}>{r.name}</option>{/each}
 						</select>
 					</div>
 					<div class="sel">

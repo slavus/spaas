@@ -19,7 +19,8 @@
 		sourceLabel
 	} from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { refreshStatus } from '#lib/session.svelte.ts';
+	import { can, canResolveDrift, viewingAs } from '#lib/access.ts';
+	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -39,6 +40,10 @@
 	let confirmOverwrite = $state<Drift | null>(null);
 	/** commit za koji je otvoren dijalog „Vrati na stanje prije“ */
 	let rollbackFor = $state<CommitInfo | null>(null);
+	/** „prikaži kao“ je samo za čitanje */
+	const readOnly = $derived(viewingAs(session.me));
+	/** povratak na stanje prije commita traži `svc.restore` na servisu commita (kontroler isto provjerava) */
+	const mayRollback = (c: CommitInfo) => canRollback(c) && can(session.me, 'svc.restore', c.service);
 
 	onMount(() => {
 		reload(page.url.searchParams.get('commit'), page.url.searchParams.get('drift'));
@@ -226,17 +231,19 @@
 				{:else if driftActionsBlocked(d)}
 					<p class="mu blk">{driftActionsBlocked(d)}</p>
 				{/if}
-				<div class="btns acts">
-					<Btn
-						variant="dark"
-						disabled={busy || !!d.acceptBlocked || !!driftActionsBlocked(d)}
-						onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn
-					>
-					<Btn disabled={busy || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
-						>{t('povijest.pregazi')}</Btn
-					>
-				</div>
-				<p class="mu hint">{t('povijest.pregaziOpis')}</p>
+				{#if canResolveDrift(session.me, d)}
+					<div class="btns acts">
+						<Btn
+							variant="dark"
+							disabled={busy || readOnly || !!d.acceptBlocked || !!driftActionsBlocked(d)}
+							onclick={() => act(d, 'accept')}>{t('povijest.prihvati')}</Btn
+						>
+						<Btn disabled={busy || readOnly || !!driftActionsBlocked(d)} onclick={() => (confirmOverwrite = d)}
+							>{t('povijest.pregazi')}</Btn
+						>
+					</div>
+					<p class="mu hint">{t('povijest.pregaziOpis')}</p>
+				{/if}
 			{:else}
 				{@const c = selected.commit}
 				<h2>{c.message}</h2>
@@ -246,11 +253,11 @@
 					<span class="src" title={t('povijest.izvorNapomena')}>{sourceLabel(c.source)}</span
 					>{#if c.backupTs}, {backupLabel(c)}{/if}
 				</p>
-				{#if c.service || canRollback(c)}
+				{#if c.service || mayRollback(c)}
 					<div class="btns acts">
 						{#if c.service}<a class="u" href="/services/{c.service}">{t('povijest.otvoriServis')}</a>{/if}
-						{#if canRollback(c)}
-							<Btn variant="dark" onclick={() => (rollbackFor = c)}>{t('povijest.vratiPrije')}</Btn>
+						{#if mayRollback(c)}
+							<Btn variant="dark" disabled={readOnly} onclick={() => (rollbackFor = c)}>{t('povijest.vratiPrije')}</Btn>
 						{/if}
 					</div>
 				{/if}

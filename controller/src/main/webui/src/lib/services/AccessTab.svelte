@@ -5,6 +5,7 @@
 	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
+	import Confirm from '../ui/Confirm.svelte';
 	import Deny from '../ui/Deny.svelte';
 	import { accessKind, sortedRows } from './access';
 
@@ -29,6 +30,10 @@
 	let busy = $state(false);
 	let error = $state<unknown>(null);
 	let done = $state<string | null>(null);
+	/** uklanjanje vlastite dodjele traži potvrdu (korisnik time može izgubiti pristup servisu) */
+	let confirmSelf = $state<AccessRow | null>(null);
+	/** „ukloni“ samo za uloge koje dodjeljivač smije dati (kontroler inače odbija s GRANT_EXCEEDS_OWN) */
+	const removable = $derived(new Set((options?.roles ?? []).map((r) => r.id)));
 
 	const manage = $derived(can(session.me, 'svc.access', service));
 	const locked = $derived(!manage || viewingAs(session.me));
@@ -76,11 +81,20 @@
 	const grant = () =>
 		run(() => api.grantAccess(service, user, role), t('pristup.dodijeljenoKorisniku', { korisnik: user }));
 
-	const revoke = (r: AccessRow) =>
+	const revokeNow = (r: AccessRow) =>
 		run(() => api.revokeAccess(service, r.user, r.role), t('pristup.uklonjeno', { korisnik: r.user }));
 
+	function revoke(r: AccessRow) {
+		if (r.user === session.me?.username) confirmSelf = r;
+		else void revokeNow(r);
+	}
+
 	function sourceText(r: AccessRow): string {
-		return r.source === 'ldap' ? t('pristup.izvorLdap') : r.source === 'local' ? t('pristup.izvorLokalni') : '—';
+		return r.source === 'ldap'
+			? t('pristup.izvorLdap')
+			: r.source === 'local'
+				? t('pristup.izvorLokalni')
+				: t('pristup.izvorNepoznat');
 	}
 
 	function originLabel(r: AccessRow): string {
@@ -120,7 +134,7 @@
 							<td class="mu">{scopeText(r.scope)}</td>
 							<td class="mu">{originLabel(r)}</td>
 							<td class="act">
-								{#if kind === 'direct' && manage}
+								{#if kind === 'direct' && manage && removable.has(r.role)}
 									<button
 										type="button"
 										class="u"
@@ -132,6 +146,8 @@
 									<Chip variant="ghost">{t('pristup.izLdapa')}</Chip>
 								{:else if kind === 'appYml'}
 									<Chip variant="ghost">{t('pristup.izAppYml')}</Chip>
+								{:else if kind === 'builtin'}
+									<Chip variant="ghost">{t('pristup.ugradeno')}</Chip>
 								{/if}
 							</td>
 						</tr>
@@ -144,7 +160,9 @@
 			<div class="btns grant">
 				<select aria-label={t('pristup.korisnik')} bind:value={user} disabled={locked || busy}>
 					{#each options?.users ?? [] as u (u.username)}
-						<option value={u.username}>{u.username}{u.source === 'ldap' ? ' (LDAP)' : ''}</option>
+						<option value={u.username}
+							>{u.source === 'ldap' ? t('pristup.korisnikLdap', { ime: u.username }) : u.username}</option
+						>
 					{/each}
 				</select>
 				<select aria-label={t('pristup.uloga')} bind:value={role} disabled={locked || busy}>
@@ -160,8 +178,20 @@
 			<Deny perm="svc.access" />
 		{/if}
 	</div>
-	<div class="note info">{t('pristup.napomena', { tim: team ?? '—' })}</div>
+	<div class="note info">{t('pristup.napomena', { tim: team ?? t('pristup.bezTima') })}</div>
 </div>
+
+<Confirm
+	open={confirmSelf !== null}
+	message={t('pristup.potvrdaSebe', { uloga: confirmSelf?.roleName ?? '' })}
+	confirmLabel={t('pristup.ukloni')}
+	onconfirm={() => {
+		const r = confirmSelf;
+		confirmSelf = null;
+		if (r) void revokeNow(r);
+	}}
+	oncancel={() => (confirmSelf = null)}
+/>
 
 <style>
 	.act {

@@ -113,7 +113,7 @@
 				<th>{t('korisnici.izvor')}</th>
 				<th>{t('korisnici.grupe')}</th>
 				<th>{t('korisnici.uloge')}</th>
-				<th>MFA</th>
+				<th>{t('korisnici.mfa')}</th>
 				<th>{t('sshKljuc.stupac')}</th>
 				<th>{t('korisnici.zadnjaPrijava')}</th>
 				<th></th>
@@ -127,7 +127,7 @@
 						{#if u.displayName}<div class="mu sub">{u.displayName}</div>{/if}
 					</td>
 					<td>
-						{#if u.source === 'ldap'}<Chip variant="ghost">LDAP</Chip>{:else}<Chip>{t('korisnici.lokalni')}</Chip>{/if}
+						{#if u.source === 'ldap'}<Chip variant="ghost">{t('korisnici.izvorLdap')}</Chip>{:else}<Chip>{t('korisnici.lokalni')}</Chip>{/if}
 					</td>
 					<td class="mu small">{u.groups.join(', ') || '-'}</td>
 					<td class="small">
@@ -141,7 +141,9 @@
 						{/each}
 					</td>
 					<td>
-						{#if u.source === 'ldap'}<span class="mu">LDAP</span>{:else}{u.mfa ? 'TOTP' : t('korisnici.ne')}{/if}
+						{#if u.source === 'ldap'}<span class="mu">{t('korisnici.izvorLdap')}</span>{:else}{u.mfa
+								? t('korisnici.totp')
+								: t('korisnici.ne')}{/if}
 					</td>
 					<td class="small">{u.hasSshKey ? t('sshKljuc.da') : '-'}</td>
 					<td class="mu">
