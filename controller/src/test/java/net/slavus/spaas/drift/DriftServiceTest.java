@@ -137,7 +137,10 @@ class DriftServiceTest extends DriftTestBase {
         assertThrows(IllegalArgumentException.class, () -> svc.accept("nesto", "edge", Set.of(), false, "ana"));
     }
 
-    /** Provjera mijenja samo redove servisa; drift Caddyja i noda (Task 11/12) ostaje kakav je. */
+    /**
+     * Provjera mijenja redove servisa i Caddyja; drift noda (Task 12) ostaje kakav je. Edge ovdje ne pokreće spaas
+     * Caddy, pa red Caddyja nestaje (nema što uspoređivati).
+     */
     @Test
     void checkKeepsOtherKinds() {
         DriftService svc = locked();
@@ -151,7 +154,7 @@ class DriftServiceTest extends DriftTestBase {
 
         svc.check();
 
-        assertEquals(Set.of(caddy, nodeRow), Set.copyOf(svc.list()));
+        assertEquals(Set.of(nodeRow), Set.copyOf(svc.list()));
     }
 
     @Test
@@ -261,7 +264,8 @@ class DriftServiceTest extends DriftTestBase {
         node = nodeWith(utf8(COMPOSE.replace("1.0", "1.2")), appBytes, repoEnv.serialize());
         svc.check();
         Drift again = svc.list().getFirst();
-        moves.set(3);
+        // svaka provjera otvara node servisa i edge (drift Caddyja): dvije veze, pa dva pomaka HEAD-a po provjeri
+        moves.set(5);
         assertEquals(List.of(again), svc.check());
         assertEquals(DriftService.HEAD_MOVED, svc.lastError());
         assertNotEquals(old, again);

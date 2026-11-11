@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { api, describe } from '#lib/api.ts';
+	import { api, describe, type DriftKind } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { envMissingOnNode, secretKeys } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
@@ -8,11 +8,13 @@
 	import Confirm from '#lib/ui/Confirm.svelte';
 
 	/**
-	 * Drift servisa: razlika gita i noda s akcijama iz DriftResource. „Prihvati u git“ commita odabrane datoteke s noda
-	 * (zadano sve; neodabrane ostaju iz gita), „Pregazi verzijom iz gita“ ponovno primjenjuje git.
+	 * Drift servisa ili Caddyfilea na edgeu: razlika gita i noda s akcijama iz DriftResource. „Prihvati u git“ commita
+	 * odabrane datoteke s noda (zadano sve; neodabrane ostaju iz gita), „Pregazi verzijom iz gita“ ponovno primjenjuje git.
 	 */
 	interface Props {
+		/** servis, ili edge node za `kind = 'caddy'` */
 		service: string;
+		kind?: Extract<DriftKind, 'service' | 'caddy'>;
 		diff: string;
 		/** odjeljci diffa (compose.yml, app.yml, .env); prazno: bez izbora, prihvaća se sve */
 		files?: string[];
@@ -22,7 +24,11 @@
 		onresolved: () => void | Promise<void>;
 	}
 
-	let { service, diff, files = [], acceptBlocked = null, onresolved }: Props = $props();
+	let { service, kind = 'service', diff, files = [], acceptBlocked = null, onresolved }: Props = $props();
+
+	/** tekstovi po vrsti: Caddy prihvaća samo ručni dio i conf datoteke, a pregazivanje ide na edge */
+	const caddy = $derived(kind === 'caddy');
+	const title = $derived(caddy ? t('driftBanner.caddyNaslov', { edge: service }) : t('driftBanner.naslov'));
 
 	let busy = $state(false);
 	let confirm = $state(false);
@@ -72,23 +78,25 @@
 			confirmMissingEnv = false;
 			// sve odabrano: prazan popis (kontroler tada uzima sve datoteke s noda)
 			const chosen = selected.length === files.length ? [] : selected;
-			const r = await api.acceptDrift('service', service, { files: chosen, acceptMissingEnv });
+			const r = await api.acceptDrift(kind, service, { files: chosen, acceptMissingEnv });
 			return t('driftBanner.prihvaceno', { commit: short(r.commit) });
 		});
 
 	function overwrite() {
 		confirm = false;
 		return run(async () => {
-			await api.overwriteDrift('service', service);
-			return t('driftBanner.pregazeno');
+			const r = await api.overwriteDrift(kind, service);
+			const done = caddy ? t('driftBanner.caddyPregazeno') : t('driftBanner.pregazeno');
+			// Caddy: greška vatrozida edgea (L4 portovi) nakon primijenjenog Caddyfilea
+			return caddy && r?.applyError ? `${done} ${r.applyError}` : done;
 		});
 	}
 </script>
 
 <div class="note bad drift" role="alert">
-	<b>{t('driftBanner.naslov')}</b>
-	<p>{t('driftBanner.opis')}</p>
-	<Code title={t('driftBanner.naslov')} text={diff} diff />
+	<b>{title}</b>
+	<p>{caddy ? t('driftBanner.caddyOpis') : t('driftBanner.opis')}</p>
+	<Code {title} text={diff} diff />
 	{#if acceptBlocked}
 		<p class="err">{t('driftBanner.nijeMoguce', { razlog: acceptBlocked })}</p>
 	{:else if files.length > 1}
@@ -115,7 +123,7 @@
 		<Btn
 			variant="primary"
 			disabled={busy || !!acceptBlocked || (files.length > 0 && selected.length === 0)}
-			onclick={accept}>{t('driftBanner.prihvati')}</Btn
+			onclick={accept}>{caddy ? t('driftBanner.caddyPrihvati') : t('driftBanner.prihvati')}</Btn
 		>
 		<Btn variant="danger" disabled={busy} onclick={() => (confirm = true)}>{t('driftBanner.pregazi')}</Btn>
 	</div>
@@ -133,7 +141,7 @@
 
 <Confirm
 	open={confirm}
-	message={t('driftBanner.pregaziPotvrda', { ime: service })}
+	message={caddy ? t('driftBanner.caddyPregaziPotvrda', { edge: service }) : t('driftBanner.pregaziPotvrda', { ime: service })}
 	confirmLabel={t('driftBanner.pregaziDa')}
 	onconfirm={overwrite}
 	oncancel={() => (confirm = false)}

@@ -4,6 +4,7 @@ import { t } from '#lib/i18n/t.ts';
 import {
 	backupLabel,
 	canRollback,
+	driftActionsBlocked,
 	driftKey,
 	driftTitle,
 	envMissingOnNode,
@@ -107,12 +108,14 @@ describe('povijest', () => {
 		expect(screen.getByText('Caddyfile na edge promijenjen ručno')).toBeTruthy();
 		expect(screen.getByText('node hel10 odstupa od profila')).toBeTruthy();
 		expect(screen.getByText(t('povijest.nijeMoguce', { razlog: caddy.acceptBlocked }))).toBeTruthy();
-		// Caddy i node do Taska 11/12 nemaju akcija: razlog umjesto gumba koji bi dao 422
-		expect(screen.getByText(t('povijest.vrstaBezAkcija'))).toBeTruthy();
+		// node do Taska 12 nema akcija (razlog umjesto gumba koji bi dao 422); Caddy u generiranom dijelu se samo pregazuje
+		expect(screen.getAllByText(t('povijest.vrstaBezAkcija'))).toHaveLength(1);
 		const accepts = screen.getAllByRole('button', { name: t('povijest.prihvati') });
 		expect(accepts.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, true]);
 		const overwrites = screen.getAllByRole('button', { name: t('povijest.pregazi') });
-		expect(overwrites.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, true, true]);
+		expect(overwrites.map((b) => (b as HTMLButtonElement).disabled)).toEqual([false, false, true]);
+		expect(driftActionsBlocked(caddy)).toBeNull();
+		expect(driftActionsBlocked(nodeDrift)).toBe(t('povijest.vrstaBezAkcija'));
 
 		await fireEvent.click(accepts[0]);
 		await waitFor(() => expect(calls.filter((c) => c.url === '/api/drift/service/demo/accept')).toHaveLength(1));

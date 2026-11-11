@@ -286,7 +286,12 @@
 		"pregaziPotvrda": "Stanje servisa {ime} na nodeu vratit će se na ono iz gita, a promjene s noda nestaju. Nastaviti?",
 		"pregaziDa": "Pregazi stanje na nodeu",
 		"prihvaceno": "Prihvaćeno u git kao {commit}.",
-		"pregazeno": "Servis je ponovno primijenjen iz gita."
+		"pregazeno": "Servis je ponovno primijenjen iz gita.",
+		"caddyNaslov": "Caddyfile na edgeu {edge} promijenjen ručno",
+		"caddyOpis": "Caddyfile ili datoteka iz caddy/conf/ na edgeu razlikuje se od zadnje primjene. Ručni dio i conf datoteke možeš prihvatiti u git (Caddy ih najprije provjerava), a generirani dio samo pregaziti.",
+		"caddyPrihvati": "Prihvati ručni dio u git",
+		"caddyPregaziPotvrda": "Caddyfile i conf datoteke na edgeu {edge} vratit će se na verziju iz gita, a ručne izmjene na edgeu nestaju. Caddy najprije provjerava novu verziju; ako je odbije, ostaje dosadašnja. Nastaviti?",
+		"caddyPregazeno": "Caddyfile iz gita primijenjen na edgeu."
 	},
 	"nijePrimijenjen": {
 		"naslov": "Commitano, nije primijenjeno ({commit})",
@@ -1672,6 +1677,7 @@
 		"povijest": "Promjene Caddyfilea",
 		"povijestPrazno": "Još nema commitova koji mijenjaju Caddyfile.",
 		"bezPromjene": "Bez promjene: ništa nije commitano.",
+		"driftRijesen": "Ručna izmjena Caddyfilea na edgeu je obrađena; stanje je ponovno učitano.",
 		"spremljeno": "Spremljeno ({commit}) i primijenjeno na edgeu.",
 		"spremljenoNijePrimijenjeno": "Spremljeno ({commit}), ali primjena na edgeu nije uspjela: {greska}",
 		"vrsta": {

@@ -542,6 +542,7 @@ public class RepoWatcher {
             problemsAt = net.slavus.spaas.caddy.EdgeCaddyState.generation();
             if (r.ok()) {
                 applyState.caddyApplied(ChangeChecks.routeOwners(rr.valid(), rr.routes()));
+                applyState.setCaddyAppliedSha(r.applied());
                 if (!r.error().isEmpty()) errors.add(r.error());
                 return null;
             }

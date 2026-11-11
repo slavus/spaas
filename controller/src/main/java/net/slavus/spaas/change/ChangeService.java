@@ -552,6 +552,7 @@ public class ChangeService {
             applyState.setCaddyPending(true);
             return reloaded.error();
         }
+        applyState.setCaddyAppliedSha(reloaded.applied());
         if (!reloaded.error().isEmpty()) notice[0] = reloaded.error();
         return null;
     }

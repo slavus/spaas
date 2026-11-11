@@ -77,9 +77,9 @@ export function envMissingOnNode(diff: string): boolean {
 }
 
 /**
- * Razlog zašto drift Caddyja ili noda još nema akcija u Povijesti (Task 11 i 12 ih dodaju); null za drift servisa.
- * Razlog s kontrolera (`acceptBlocked`) ima prednost.
+ * Razlog zašto drift noda još nema akcija u Povijesti (Task 12 ih dodaje); null za drift servisa i Caddyja. Razlog s
+ * kontrolera (`acceptBlocked`) ima prednost.
  */
 export function driftActionsBlocked(d: Pick<Drift, 'kind'>): string | null {
-	return d.kind === 'service' ? null : t('povijest.vrstaBezAkcija');
+	return d.kind === 'service' || d.kind === 'caddy' ? null : t('povijest.vrstaBezAkcija');
 }

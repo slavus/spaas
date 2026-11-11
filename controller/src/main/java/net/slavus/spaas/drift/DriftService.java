@@ -27,7 +27,9 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.EdgeCaddyChange;
+import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
+import net.slavus.spaas.caddy.ManualCaddyService;
 import net.slavus.spaas.change.ServiceBusy;
 import net.slavus.spaas.change.ServiceBusyException;
 import net.slavus.spaas.node.NodeOps;
@@ -83,6 +85,7 @@ public class DriftService {
     private final ApplyState applyState;
     /** Null: bez instalacije backupa nakon primjene. */
     private final BackupInstaller backupInstaller;
+    private volatile CaddyDrift caddyDrift;
     private volatile String lastError;
     /** Raste pri svakom prihvaćanju, pregazivanju i upisu reda; {@link #touched} pamti zadnju po predmetu. */
     private final AtomicLong rowVersion = new AtomicLong();
@@ -92,11 +95,18 @@ public class DriftService {
     @Inject
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, ServiceBusy busy,
             NodeOps nodeOps, BackupInstaller backupInstaller,
+            ManualCaddyService manualCaddy,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
         this(git, executors, audit, ds, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
+        useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));
+    }
+
+    /** Prihvaćanje i pregazivanje drifta Caddyja; bez toga ({@code null}) vrsta {@code caddy} daje 422. */
+    void useCaddyDrift(CaddyDrift c) {
+        this.caddyDrift = c;
     }
 
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, AgeCrypto crypto,
@@ -179,13 +189,15 @@ public class DriftService {
     /** Prazno kad se HEAD promijenio za vrijeme čitanja (ništa nije upisano). */
     private Optional<List<Drift>> checkOnce() {
         Start start = RepoLock.run(() -> new Start(ClusterState.load(git), git.head(), rowVersion.get(),
-                busy.generation(), nodeOps.generation()));
+                busy.generation(), nodeOps.generation(), git.read(RepoPaths.caddyfile()).orElse(null),
+                EdgeCaddyState.generation()));
         ClusterState state = start.state();
         Set<String> skipped = new HashSet<>();
         state.services().forEach((svc, spec) -> {
             if (busyNow(svc, spec.node())) skipped.add(svc);
         });
         DriftDetector.Result r = DriftDetector.checkAll(state, executors, crypto, identity.get(), skipped::contains);
+        CaddyCheck cc = checkCaddy(state, start.caddyfile());
         return RepoLock.run(() -> {
             if (!Objects.equals(start.head(), git.head())) {
                 return Optional.<List<Drift>>empty();
@@ -210,17 +222,65 @@ public class DriftService {
             }
             keep.stream().map(old::get).filter(Objects::nonNull).forEach(rows::add);
             replaceKind(Drift.SERVICE, rows);
-            lastError = r.errors().isEmpty() ? null : String.join("; ", r.errors().values());
+            storeCaddy(state, start, cc, previous);
+            List<String> errors = new ArrayList<>(r.errors().values());
+            if (cc.error() != null) errors.add(cc.error());
+            lastError = errors.isEmpty() ? null : String.join("; ", errors);
             return Optional.of(list());
         });
     }
 
     /**
-     * Stanje na početku provjere: git, njegov HEAD, verzija redova (prihvaćanja i pregazivanja usput) i generacije
-     * zauzimanja servisa i nodeova (posao koji počne i završi za vrijeme čitanja).
+     * Stanje na početku provjere: git, njegov HEAD, verzija redova (prihvaćanja i pregazivanja usput), generacije
+     * zauzimanja servisa i nodeova (posao koji počne i završi za vrijeme čitanja), {@code caddy/Caddyfile} i broj
+     * primjena Caddyja ({@link EdgeCaddyState#generation()}).
      */
     private record Start(ClusterState state, String head, long version, long busyGeneration,
-            long nodeGeneration) {}
+            long nodeGeneration, byte[] caddyfile, long caddyGeneration) {}
+
+    /** Ishod čitanja edgea: preskočeno (stari red ostaje), drift ili ništa, i greška čitanja. */
+    private record CaddyCheck(boolean skipped, Optional<Drift> drift, String error) {}
+
+    /**
+     * Drift Caddyfilea, izvan RepoLocka. Preskače se (stari red ostaje) dok Caddy čeka primjenu (git je noviji od
+     * edgea), dok na edgeu radi operacija ({@link NodeOps}) ili dok se Caddy primjenjuje ili nadograđuje (brava
+     * Caddyja), i kad čitanje ne uspije.
+     */
+    private CaddyCheck checkCaddy(ClusterState state, byte[] gitCaddyfile) {
+        String edge = state.cluster().edgeNode();
+        if (state.nodes().get(edge) == null) return new CaddyCheck(false, Optional.empty(), null);
+        if (caddyBusy(state)) return new CaddyCheck(true, Optional.empty(), null);
+        try (NodeExecutor ex = executors.forNode(edge)) {
+            return new CaddyCheck(false, CaddyDrift.detect(state, gitCaddyfile, ex, applyState), null);
+        } catch (RuntimeException e) {
+            return new CaddyCheck(true, Optional.empty(), "Provjera Caddyfilea na edgeu " + edge
+                    + " nije uspjela: " + e.getMessage());
+        }
+    }
+
+    private boolean caddyBusy(ClusterState state) {
+        NodeConfig n = state.nodes().get(state.cluster().edgeNode());
+        return applyState.caddyPending() || (n != null && (nodeOps.busy(n.name()).isPresent()
+                || EdgeCaddyState.busy(n.basePath(), state.cluster().caddyDir())));
+    }
+
+    /**
+     * Pod RepoLockom: red drifta Caddyja se zamjenjuje ishodom, osim kad je provjera preskočena, edge je sad zauzet ili
+     * je bio zauzet za vrijeme čitanja, Caddy se u međuvremenu primjenjivao, ili je drift Caddyja prihvaćen ili
+     * pregažen usput.
+     */
+    private void storeCaddy(ClusterState state, Start start, CaddyCheck cc, List<Drift> previous) {
+        String edge = state.cluster().edgeNode();
+        if (cc.skipped() || caddyBusy(state) || EdgeCaddyState.generation() != start.caddyGeneration()
+                || touched.getOrDefault(key(Drift.CADDY, edge), 0L) > start.version()
+                || nodeOps.claimedSince(edge, start.nodeGeneration())) {
+            return;
+        }
+        Optional<Drift> before = previous.stream().filter(d -> Drift.CADDY.equals(d.kind())
+                && d.subject().equals(edge)).findFirst();
+        replaceKind(Drift.CADDY, cc.drift().map(d -> before.map(b -> d.since(b.detectedAt())).orElse(d)).stream()
+                .toList());
+    }
 
     private boolean busyNow(String svc, String node) {
         return busy.reason(svc).isPresent() || (node != null && nodeOps.busy(node).isPresent());
@@ -313,6 +373,10 @@ public class DriftService {
                 }
             }
         }
+        if (Drift.CADDY.equals(kind) && caddyDrift != null) {
+            acceptCaddy(subject, row, selected, user);
+            return;
+        }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
         }
@@ -336,10 +400,31 @@ public class DriftService {
     /** Pregazivanje drifta vrste {@code kind}; za servis {@link #overwrite(String, String)}. */
     public String overwrite(String kind, String subject, String user) {
         requireKind(kind);
+        if (Drift.CADDY.equals(kind) && caddyDrift != null) {
+            String err = caddyDrift.overwrite(subject, user);
+            delete(Drift.CADDY, subject);
+            return err;
+        }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
         }
         return overwrite(subject, user);
+    }
+
+    /**
+     * Drift Caddyja ({@link CaddyDrift#accept}): ručni dio i conf datoteke s edgea u git; izmjena generiranog dijela daje
+     * 422 {@value CaddyDrift#GENERATED_CODE} (i kad je edge od provjere promijenjen). Red ostaje s datotekama koje nisu
+     * prihvaćene.
+     */
+    private void acceptCaddy(String edge, Optional<Drift> row, Set<String> selected, String user) {
+        Set<String> taken = caddyDrift.accept(edge, selected, user);
+        Optional<Drift> left = taken.isEmpty() ? Optional.empty() : row.map(d -> d.without(taken));
+        if (left.isPresent()) {
+            store(left.get());
+        } else {
+            delete(Drift.CADDY, edge);
+        }
+        audit.record(user, AUDIT_ACCEPT, "caddy/" + edge);
     }
 
     private static void requireKind(String kind) {

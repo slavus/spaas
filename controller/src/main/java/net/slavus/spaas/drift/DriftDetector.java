@@ -157,7 +157,7 @@ public final class DriftDetector {
         return out.toString();
     }
 
-    private static void section(StringBuilder out, String name, String body) {
+    static void section(StringBuilder out, String name, String body) {
         out.append("=== ").append(name).append(" ===\n").append(body);
         if (!body.endsWith("\n")) {
             out.append('\n');
@@ -172,7 +172,7 @@ public final class DriftDetector {
     }
 
     /** Redovi {@code <hex>  <putanja>}; ostalo (greške) se ignorira, jer nedostajuća datoteka nema redak. */
-    private static Map<String, String> parseSums(String stdout) {
+    static Map<String, String> parseSums(String stdout) {
         Map<String, String> out = new HashMap<>();
         for (String line : stdout.split("\n")) {
             int sep = line.indexOf("  ");
@@ -188,8 +188,13 @@ public final class DriftDetector {
         if (actual.isEmpty()) {
             return MISSING + "\n";
         }
+        return unified(label, expected, actual.get());
+    }
+
+    /** Unified diff gita ({@code expected}) prema nodeu ({@code actual}) s 3 retka konteksta. */
+    static String unified(String label, byte[] expected, byte[] actual) {
         List<String> a = lines(expected == null ? new byte[0] : expected);
-        List<String> b = lines(actual.get());
+        List<String> b = lines(actual);
         List<String> unified = UnifiedDiffUtils.generateUnifiedDiff(label, label, a, DiffUtils.diff(a, b), 3);
         if (unified.isEmpty()) {
             // isti redovi, a bajtovi se razlikuju: CRLF ili (ne)postojeći zadnji prijelom retka
@@ -255,7 +260,7 @@ public final class DriftDetector {
         return out.toString();
     }
 
-    private static String sha256(byte[] bytes) {
+    static String sha256(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException e) {

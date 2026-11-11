@@ -167,6 +167,7 @@ public class CaddyImageUpgrade {
                 return;
             }
             applyState.setCaddyPending(false);
+            applyState.setCaddyAppliedSha(d.applied());
             applyState.caddyApplied(net.slavus.spaas.change.ChangeChecks.routeOwners(snap.rendered().routable(),
                     snap.rendered().routes()));
             s.ok(d.error().isEmpty() ? "Caddyfile iz gita primijenjen" : d.error());

@@ -75,8 +75,16 @@ public final class EdgeCaddyChange {
      *     raščlaniti (iscrtavanje bi izostavilo sve vanjske rute)
      */
     public Rendered render(ClusterState state, byte[] existing, Map<String, String> excludedRoutes) {
+        return render(state, existing, excludedRoutes, applyState.domainOwners());
+    }
+
+    /**
+     * Kao {@link #render(ClusterState, byte[], Map)} uz zadane vlasnike domena ({@link ApplyState#domainOwners()}), bez
+     * gita i brava (provjera drifta Caddyja iscrtava izvan RepoLocka iz snimke stanja).
+     */
+    public static Rendered render(ClusterState state, byte[] existing, Map<String, String> excludedRoutes,
+            Map<String, String> owners) {
         ChangeChecks.requireManualParsable(existing);
-        Map<String, String> owners = applyState.domainOwners();
         Map<String, String> excluded = new HashMap<>();
         List<ServiceSpec> routable = ChangeChecks.renderable(state, state.services(), state::compose,
                 new ChangeChecks.DomainOwnership(owners, Set.of()), excluded, existing);
@@ -171,6 +179,7 @@ public final class EdgeCaddyChange {
             return d.error();
         }
         applyState.caddyApplied(ChangeChecks.routeOwners(r.routable(), r.routes()));
+        applyState.setCaddyAppliedSha(d.applied());
         if (!d.error().isEmpty()) notice[0] = d.error();
         return null;
     }

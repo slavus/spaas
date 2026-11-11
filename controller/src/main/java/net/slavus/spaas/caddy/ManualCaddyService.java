@@ -173,8 +173,8 @@ public class ManualCaddyService {
     /** Cijeli ručni dio. */
     public Saved saveManual(String text, String expectedHead, String author) {
         if (text == null) throw new IllegalArgumentException("Nedostaje tekst ručnog dijela");
-        return save(expectedHead, author, (state, manual) -> new Edit(matchEndings(normalize(text), manual), null,
-                null), AUDIT_MANUAL, "caddy: ručni dio Caddyfilea");
+        return save(expectedHead, author, (state, manual) -> new Edit(matchEndings(normalize(text), manual),
+                Map.of()), AUDIT_MANUAL, "caddy: ručni dio Caddyfilea", CommitSource.GUI);
     }
 
     /**
@@ -191,8 +191,8 @@ public class ManualCaddyService {
         return save(expectedHead, author, (state, manual) -> {
             Block b = block(manual, index);
             if (!blockSha256(b.text()).equals(expectedBlock)) throw new BlockChangedException(index);
-            return new Edit(CaddyfileBlocks.replace(manual, b, matchEndings(normalize(text), b.text())), null, null);
-        }, AUDIT_MANUAL, "caddy: ručni blok " + (index + 1));
+            return new Edit(CaddyfileBlocks.replace(manual, b, matchEndings(normalize(text), b.text())), Map.of());
+        }, AUDIT_MANUAL, "caddy: ručni blok " + (index + 1), CommitSource.GUI);
     }
 
     /** Datoteka {@code caddy/conf/<path>} koja već postoji u repou, uz istu provjeru kao ručni dio. */
@@ -202,15 +202,37 @@ public class ManualCaddyService {
         RepoLock.run(() -> confFile(ClusterState.load(git), path));
         return save(expectedHead, author, (state, manual) -> {
             String before = new String(confFile(state, path), StandardCharsets.UTF_8);
-            return new Edit(manual, path, matchEndings(normalize(text), before).getBytes(StandardCharsets.UTF_8));
-        }, AUDIT_CONF, "caddy: conf/" + path);
+            return new Edit(manual, Map.of(path, matchEndings(normalize(text), before).getBytes(StandardCharsets.UTF_8)));
+        }, AUDIT_CONF, "caddy: conf/" + path, CommitSource.GUI);
     }
 
-    /** Nova verzija ručnog dijela i (opcionalno) jedne conf datoteke. */
-    private record Edit(String manual, String confPath, byte[] confBytes) {}
+    /**
+     * Prihvaćanje drifta Caddyja: ručni dio ({@code manual}, null: ostaje iz gita) i postojeće {@code caddy/conf/*}
+     * datoteke ({@code conf}, po relativnom imenu) s edgea idu u git bajt po bajt, istim putem kao {@link #saveManual} i
+     * {@link #saveConf}: provjere prije edgea (raščlanjivanje, globalni blok, zauzeta domena, doslovne tajne), pa
+     * {@code caddy validate} na edgeu prije commita (neispravno: 422 s porukom Caddyja, ništa se ne commita). Commit
+     * ima izvor {@code drift}.
+     */
+    public Saved acceptFromEdge(String manual, Map<String, byte[]> conf, String expectedHead, String author,
+            String message) {
+        Map<String, byte[]> files = Map.copyOf(conf);
+        // imena prije brava: samo postojeće datoteke ispod caddy/conf/
+        RepoLock.run(() -> {
+            ClusterState state = ClusterState.load(git);
+            files.keySet().forEach(p -> confFile(state, p));
+            return null;
+        });
+        return save(expectedHead, author, (state, old) -> new Edit(manual == null ? old : manual, files), AUDIT_DRIFT,
+                message, CommitSource.DRIFT);
+    }
+
+    static final String AUDIT_DRIFT = "drift Caddyfilea prihvaćen";
+
+    /** Nova verzija ručnog dijela i conf datoteka koje se mijenjaju (relativno ime → sadržaj). */
+    private record Edit(String manual, Map<String, byte[]> conf) {}
 
     private Saved save(String expectedHead, String author, BiFunction<ClusterState, String, Edit> change,
-            String auditAction, String message) {
+            String auditAction, String message, CommitSource source) {
         String edgeName = RepoLock.run(() -> ClusterState.load(git).cluster().edgeNode());
         return nodeOps.hold(edgeName, "ručna Caddy konfiguracija", () -> RepoLock.run(() -> {
             String oldHead = edgeCaddy.sync(author);
@@ -220,17 +242,19 @@ public class ManualCaddyService {
             String oldManual = CaddyfileBlocks.manualPart(gitCaddyfile);
             Edit e = change.apply(state, oldManual);
             Map<String, byte[]> conf = state.caddyConfFiles();
-            boolean confChanged = e.confPath() != null && !java.util.Arrays.equals(conf.get(e.confPath()),
-                    e.confBytes());
-            if (e.manual().equals(oldManual) && !confChanged) {
+            Map<String, byte[]> changedConf = new LinkedHashMap<>();
+            e.conf().forEach((p, b) -> {
+                if (!java.util.Arrays.equals(conf.get(p), b)) changedConf.put(p, b);
+            });
+            if (e.manual().equals(oldManual) && changedConf.isEmpty()) {
                 return new Saved(null, false, null, List.of("Bez promjene: ništa nije commitano"));
             }
             List<Violation> v = new ArrayList<>(manualViolations(oldManual, e.manual(), state));
-            if (confChanged) {
-                v.addAll(CaddyTakeover.literalSecrets("caddy/conf/" + e.confPath(),
-                        new String(e.confBytes(), StandardCharsets.UTF_8), "pa spremi ponovno"));
-                conf.put(e.confPath(), e.confBytes());
-            }
+            changedConf.forEach((p, b) -> {
+                v.addAll(CaddyTakeover.literalSecrets("caddy/conf/" + p, new String(b, StandardCharsets.UTF_8),
+                        "pa spremi ponovno"));
+                conf.put(p, b);
+            });
             if (!v.isEmpty()) throw new ValidationException(v);
 
             EdgeCaddyChange.Rendered rendered = edgeCaddy.render(state, CaddyfileBlocks.withManual(e.manual()),
@@ -257,11 +281,14 @@ public class ManualCaddyService {
 
             Map<String, byte[]> writes = new LinkedHashMap<>();
             if (!java.util.Arrays.equals(caddyfile, gitCaddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
-            if (confChanged) writes.put(RepoPaths.caddyConfDir() + "/" + e.confPath(), e.confBytes());
+            changedConf.forEach((p, b) -> writes.put(RepoPaths.caddyConfDir() + "/" + p, b));
             List<String> warnings = new ArrayList<>();
             EdgeFirewall.Plan fw = edgeCaddy.firewall(state, caddyfile, writes, warnings);
-            String commit = CommitPush.run(CommitSource.GUI, git, oldHead, writes, Set.of(), message, author);
-            audit.record(author, auditAction, e.confPath() == null ? "Caddyfile" : "caddy/conf/" + e.confPath());
+            String commit = CommitPush.run(source, git, oldHead, writes, Set.of(), message, author);
+            List<String> objects = new ArrayList<>();
+            if (!e.manual().equals(oldManual) || changedConf.isEmpty()) objects.add("Caddyfile");
+            changedConf.keySet().forEach(p -> objects.add("caddy/conf/" + p));
+            audit.record(author, auditAction, String.join(", ", objects));
             String err = edgeCaddy.apply(state, rendered, conf, fw);
             return new Saved(commit, err == null, err, warnings);
         }));

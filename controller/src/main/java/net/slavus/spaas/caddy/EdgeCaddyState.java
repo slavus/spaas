@@ -44,6 +44,15 @@ public final class EdgeCaddyState {
         return LOCKS.computeIfAbsent(root, r -> new ReentrantLock());
     }
 
+    /**
+     * Drži li netko bravu Caddyja u {@code <basePath>/<dir>} (primjena ili nadogradnja u tijeku): provjera drifta tada
+     * ne čita edge, jer bi vidjela napola zapisane datoteke.
+     */
+    public static boolean busy(String basePath, String dir) {
+        ReentrantLock l = LOCKS.get(basePath + "/" + dir);
+        return l != null && l.isLocked();
+    }
+
     static boolean failedBefore(String root, String sha) {
         return sha.equals(FAILED_PORT_CHANGES.get(root));
     }

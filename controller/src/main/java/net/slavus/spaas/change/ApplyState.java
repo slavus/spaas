@@ -168,6 +168,46 @@ public class ApplyState {
         }
     }
 
+    /**
+     * sha256 bajtova zadnje uspješne primjene Caddyja na edge, po putanji ispod direktorija Caddyja ({@code Caddyfile},
+     * {@code conf/<rel>}); osnovica drifta Caddyja. Prazno kad nije poznata (prije prve primjene ovog kontrolera).
+     */
+    public java.util.Optional<Map<String, String>> caddyAppliedSha() {
+        Map<String, String> out = new java.util.TreeMap<>();
+        query("SELECT path, sha256 FROM caddy_applied", rs -> out.put(rs.getString(1), rs.getString(2)));
+        return out.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(Map.copyOf(out));
+    }
+
+    /**
+     * Zamjenjuje sažetak primijenjenog Caddyfilea ({@link net.slavus.spaas.deploy.DeployResult#applied()}); null ili
+     * prazno briše osnovicu (drift se tada uspoređuje s iscrtavanjem iz gita).
+     */
+    public void setCaddyAppliedSha(Map<String, String> applied) {
+        String at = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+        try (Connection c = ds.getConnection()) {
+            c.setAutoCommit(false);
+            try (PreparedStatement del = c.prepareStatement("DELETE FROM caddy_applied");
+                    PreparedStatement ins = c.prepareStatement(
+                            "INSERT INTO caddy_applied(path, sha256, applied_at) VALUES (?,?,?)")) {
+                del.executeUpdate();
+                if (applied != null) {
+                    for (Map.Entry<String, String> e : applied.entrySet()) {
+                        ins.setString(1, e.getKey());
+                        ins.setString(2, e.getValue());
+                        ins.setString(3, at);
+                        ins.executeUpdate();
+                    }
+                }
+                c.commit();
+            } catch (SQLException e) {
+                c.rollback();
+                throw e;
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Zapis sažetka primijenjenog Caddyfilea nije uspio", e);
+        }
+    }
+
     private void insertPending(String service) {
         update("INSERT OR IGNORE INTO pending_apply(service, added_at) VALUES (?, ?)", service,
                 Instant.now().truncatedTo(ChronoUnit.SECONDS).toString());

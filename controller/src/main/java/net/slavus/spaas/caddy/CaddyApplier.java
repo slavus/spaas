@@ -127,9 +127,7 @@ public final class CaddyApplier {
         byte[] composeBytes;
         try {
             composeBytes = edge.read(composeFile).orElse(null);
-            boolean spaas = composeBytes != null
-                    && SPAAS_IMAGE.matcher(new String(composeBytes, StandardCharsets.UTF_8)).find();
-            if (!spaas) {
+            if (!isSpaasCaddy(composeBytes)) {
                 return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile
                         + " ne pokreće spaas/caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
             }
@@ -161,8 +159,25 @@ public final class CaddyApplier {
         DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, log, conf, next,
                 current, composeFile, compose, composeBytes, composeText, wantedPorts, publishedPorts);
         EdgeCaddyState.applied(root, result.ok() ? sha : null);
-        if (result.ok() && !notice.isEmpty()) return new DeployResult(true, result.log(), notice);
-        return result;
+        if (!result.ok()) return result;
+        // sažetak bajtova koji su stvarno na edgeu (bez layer4 kad ga image nema): osnovica drifta Caddyja
+        Map<String, String> applied = new LinkedHashMap<>();
+        applied.put(CADDYFILE, sha256(caddyfile));
+        confFiles.forEach((rel, bytes) -> applied.put(CONF_PREFIX + rel, sha256(bytes)));
+        return new DeployResult(true, result.log(), notice.isEmpty() ? result.error() : notice, applied);
+    }
+
+    /**
+     * Ključ Caddyfilea u {@link DeployResult#applied()} (kao {@code caddy/Caddyfile} u gitu; na edgeu
+     * {@code <root>/conf/Caddyfile}).
+     */
+    public static final String CADDYFILE = "Caddyfile";
+    /** Prefiks conf datoteke u {@link DeployResult#applied()}: {@code conf/<rel>} ({@code caddy/conf/<rel>} u gitu). */
+    public static final String CONF_PREFIX = "conf/";
+
+    /** Pokreće li compose datoteka image {@code spaas/caddy} (preuzet Caddy kojim spaas upravlja). */
+    public static boolean isSpaasCaddy(byte[] compose) {
+        return compose != null && SPAAS_IMAGE.matcher(new String(compose, StandardCharsets.UTF_8)).find();
     }
 
     private DeployResult applyChecked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,

@@ -661,6 +661,7 @@ final class MoveJob {
                 return d.error();
             }
             m.applyState.setCaddyPending(false);
+            m.applyState.setCaddyAppliedSha(d.applied());
             s.ok("Caddyfile iz gita primijenjen");
             return null;
         } catch (RuntimeException e) {
