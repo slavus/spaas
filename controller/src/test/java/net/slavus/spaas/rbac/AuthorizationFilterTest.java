@@ -113,8 +113,8 @@ class AuthorizationFilterTest {
         List<String> wrong = new ArrayList<>();
         int checked = 0;
         for (EndpointCoverageTest.Endpoint e : EndpointCoverageTest.endpoints()) {
-            String http = EndpointCoverageTest.httpMethod(e.method());
-            if ("GET".equals(http) || !e.method().isAnnotationPresent(Requires.class)) {
+            String http = EndpointCoverageTest.httpMethod(e);
+            if ("GET".equals(http) || EndpointCoverageTest.find(e.type(), e.method(), Requires.class) == null) {
                 continue; // @Public i @AnyUser (odjava, vlastita lozinka) su namjerno dopušteni
             }
             String url = url(e.type(), e.method());
@@ -215,6 +215,22 @@ class AuthorizationFilterTest {
         as(token).post("/api/services/" + X + "/actions/restart").then().statusCode(403)
                 .body("code", equalTo("VIEW_AS_READ_ONLY"));
         as(token).post("/api/auth/logout").then().statusCode(204);
+    }
+
+    @Test
+    void endpointWithoutPolicyIsRefusedEvenForAdmin() {
+        as(login("admin", RbacFixture.ADMIN_PASSWORD)).get("/api/test-no-policy").then().statusCode(403)
+                .body("code", equalTo("NO_POLICY"));
+    }
+
+    @Test
+    void repeatedDenialAuditedOncePerWindow() {
+        long t = 1_000_000_000L;
+        String key = "ana\nPOST /api/x\nFORBIDDEN svc.delete " + System.nanoTime();
+        assertTrue(Access.firstInWindow(key, t));
+        assertTrue(!Access.firstInWindow(key, t + 1));
+        assertTrue(Access.firstInWindow(key, t + Access.AUDIT_WINDOW.toNanos()));
+        assertTrue(Access.firstInWindow(key + "-drugi", t + 1));
     }
 
     @Test

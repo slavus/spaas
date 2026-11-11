@@ -897,6 +897,38 @@ class RestoreServiceTest {
         assertEquals(head, remote().head());
     }
 
+    /** Snimka s timom i vlasnikom koji su u međuvremenu uklonjeni (prava pristupa se ne vraćaju iz snimke). */
+    private void seedSnapshotWithOldAccess() {
+        ServiceSpec s = spec();
+        edge.seed(WORK + "/config/app.yml", RepoYaml.write(new ServiceSpec(s.name(), s.node(),
+                Map.of("tim", "stari"), s.domain(), s.expose(), s.hostPort(), s.backup(), List.of("mallory"))));
+    }
+
+    @Test
+    void inplaceRestoreKeepsCurrentLabelsAndAdmins() throws Exception {
+        seedSnapshotWithOldAccess();
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        ServiceSpec now = RepoYaml.read(remote().read("services/alfa/app.yml").orElseThrow(), ServiceSpec.class);
+        assertTrue(now.labels() == null || now.labels().isEmpty(), String.valueOf(now.labels()));
+        assertTrue(now.admins() == null || now.admins().isEmpty(), String.valueOf(now.admins()));
+        assertTrue(ComposeFile.parse(remote().read("services/alfa/compose.yml").orElseThrow()).image("web")
+                .equals("nginx:1.26"), "ostalo je iz snimke");
+    }
+
+    @Test
+    void copyTakesLabelsAndAdminsOfCurrentSource() throws Exception {
+        seedSnapshotWithOldAccess();
+        Job.Snapshot job = restore("all", "copy");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        ServiceSpec copy = RepoYaml.read(remote().read("services/alfa-restore/app.yml").orElseThrow(),
+                ServiceSpec.class);
+        assertTrue(copy.labels() == null || copy.labels().isEmpty(), String.valueOf(copy.labels()));
+        assertTrue(copy.admins() == null || copy.admins().isEmpty(), String.valueOf(copy.admins()));
+    }
+
     @Test
     void copyCreatesRestoreServiceWithoutDomain() throws Exception {
         byte[] originalCompose = remote().read("services/alfa/compose.yml").orElseThrow();

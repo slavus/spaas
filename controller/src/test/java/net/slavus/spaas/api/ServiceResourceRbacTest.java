@@ -134,6 +134,15 @@ class ServiceResourceRbacTest {
 
     @Test
     void teamChangeNeedsAccessAndTargetTeam() {
+        // teamer3 ima svc.access i svc.create u timu web, ali bi tamo kao owner dobio više nego na servisu sada
+        String t3 = login("teamer3");
+        as(t3).body(saveBody(T, Map.of("tim", "web"), COMPOSE, null, head(t3))).put("/api/services/" + T)
+                .then().statusCode(403).body("code", equalTo("TEAM_CHANGE_FORBIDDEN"));
+        // svc.create samo kroz dodjelu na ime servisa nije dovoljan za novu oznaku
+        String granter = login("access-x");
+        as(granter).body(saveBody(X, Map.of("tim", "web"), COMPOSE, null, head(granter))).put("/api/services/" + X)
+                .then().statusCode(403).body("code", equalTo("TEAM_CHANGE_FORBIDDEN"))
+                .body("perm", equalTo("svc.create"));
         String other = login("teamer2");
         as(other).body(saveBody(T, Map.of("tim", "web"), COMPOSE, null, head(other))).put("/api/services/" + T)
                 .then().statusCode(403).body("code", equalTo("TEAM_CHANGE_FORBIDDEN"))
@@ -167,6 +176,10 @@ class ServiceResourceRbacTest {
         body.put("expectedHead", head(owner));
         spec.put("admins", List.of("owner-x"));
         as(owner).body(body).put("/api/services/" + X).then().statusCode(200);
+        // natrag bez admins, da ostali testovi spremaju isti spec
+        spec.remove("admins");
+        body.put("expectedHead", head(owner));
+        as(owner).body(body).put("/api/services/" + X).then().statusCode(200);
     }
 
     private static Map<String, Object> createBody(String name, String team, String head) {
@@ -192,8 +205,51 @@ class ServiceResourceRbacTest {
         as(creator).body(createBody("rbac-web1", "web", head(creator))).post("/api/services").then()
                 .statusCode(200);
         as(creator).get("/api/services/rbac-web1").then().statusCode(200).body("spec.labels.tim", equalTo("web"));
-        // PUT na nepostojeći servis stvara ga, pa traži isto pravo (i ne smije se vidjeti kao postojeći)
+        // PUT ne stvara servis: bez prava na klasteru 404 (servis se ne vidi), admin dobiva 422 USE_POST_SERVICES
         as(login("dev-x")).body(saveBody("rbac-novi", Map.of(), COMPOSE, null, head(creator)))
                 .put("/api/services/rbac-novi").then().statusCode(404);
+        String admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        as(admin).body(saveBody("rbac-novi", Map.of(), COMPOSE, null, head(admin)))
+                .put("/api/services/rbac-novi").then().statusCode(422)
+                .body("violations[0].code", equalTo("USE_POST_SERVICES"));
+        // svc.create dodijeljen na ime budućeg servisa ne vrijedi za stvaranje
+        String named = login("namecreator");
+        as(named).body(createBody("rbac-novi", null, head(named))).post("/api/services").then().statusCode(403)
+                .body("perm", equalTo("svc.create"));
+    }
+
+    @Test
+    void publicPortsNeedClusterSettings() {
+        String deployer = login("deployer-x");
+        Map<String, Object> body = saveBody(X, Map.of(), COMPOSE, null, head(deployer));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> spec = (Map<String, Object>) body.get("spec");
+        spec.put("hostPort", 18080);
+        as(deployer).body(body).put("/api/services/" + X).then().statusCode(403)
+                .body("perm", equalTo("cluster.settings"));
+        spec.remove("hostPort");
+        spec.put("l4", List.of(Map.of("port", 6000, "protocol", "tcp", "container", "web", "containerPort", 5678,
+                "tls", "none")));
+        as(deployer).body(body).put("/api/services/" + X).then().statusCode(403)
+                .body("perm", equalTo("cluster.settings"));
+        // Postavke: L4 rute isto; bez l4 (null) prolazi provjeru prava
+        as(deployer).body(Map.of("l4", List.of(Map.of("port", 6000, "protocol", "tcp", "container", "web",
+                "containerPort", 5678, "tls", "none")), "expectedHead", head(deployer)))
+                .put("/api/services/" + X + "/settings").then().statusCode(403)
+                .body("perm", equalTo("cluster.settings"));
+        as(deployer).body(Map.of("expectedHead", head(deployer))).put("/api/services/" + X + "/settings")
+                .then().statusCode(org.hamcrest.Matchers.not(403));
+    }
+
+    @Test
+    void restoreCopyToOtherNodeNeedsNodeManage() {
+        String owner = login("owner-x");
+        as(owner).body(Map.of("target", "copy", "copyNode", "n2")).post("/api/services/" + X + "/restore/plan")
+                .then().statusCode(403).body("perm", equalTo("node.manage"));
+        as(owner).body(Map.of("target", "copy", "copyNode", "n2", "confirmName", X))
+                .post("/api/services/" + X + "/restore").then().statusCode(403).body("perm", equalTo("node.manage"));
+        // isti node: samo svc.restore
+        as(owner).body(Map.of("target", "copy", "copyNode", "edge")).post("/api/services/" + X + "/restore/plan")
+                .then().statusCode(org.hamcrest.Matchers.not(403));
     }
 }

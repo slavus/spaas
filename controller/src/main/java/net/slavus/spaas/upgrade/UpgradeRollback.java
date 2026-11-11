@@ -120,11 +120,14 @@ public class UpgradeRollback {
             return svcDir() + "/compose.yml";
         }
 
-        /** {@code app.yml} roditelja s trenutnim nodeom i stanjem preuzimanja (kao vraćanje snimke). */
+        /**
+         * {@code app.yml} roditelja s trenutnim nodeom, stanjem preuzimanja, oznakama i {@code admins} (kao vraćanje
+         * snimke; prava pristupa se povratkom ne vraćaju).
+         */
         ServiceSpec rollbackSpec() {
             ServiceSpec p = parentSpec;
-            return new ServiceSpec(p.name(), spec.node(), p.labels(), p.domain(), p.expose(), p.hostPort(), p.backup(),
-                    p.admins(), spec.adoption(), p.l4());
+            return new ServiceSpec(p.name(), spec.node(), spec.labels(), p.domain(), p.expose(), p.hostPort(),
+                    p.backup(), spec.admins(), spec.adoption(), p.l4());
         }
     }
 

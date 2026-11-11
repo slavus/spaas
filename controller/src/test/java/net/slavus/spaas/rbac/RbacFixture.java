@@ -31,7 +31,7 @@ public final class RbacFixture {
     public static final String T = "rbac-t";
 
     public static final List<String> USERS = List.of("viewer", "dev-x", "owner-x", "operator", "deployer-x",
-            "creator-web", "teamer", "teamer2", "access-x");
+            "creator-web", "teamer", "teamer2", "access-x", "teamer3", "namecreator");
 
     public static final String RBAC = """
             roles:
@@ -57,6 +57,11 @@ public final class RbacFixture {
             - {user: teamer, role: creator, scope: "label:tim=web"}
             - {user: teamer2, role: owner, scope: "service:rbac-t"}
             - {user: access-x, role: granter, scope: "service:rbac-x"}
+            - {user: access-x, role: creator, scope: "service:rbac-x"}
+            - {user: teamer3, role: granter, scope: "service:rbac-t"}
+            - {user: teamer3, role: owner, scope: "label:tim=web"}
+            - {user: teamer3, role: creator, scope: "label:tim=web"}
+            - {user: namecreator, role: creator, scope: "service:rbac-novi"}
             """;
 
     public static final String COMPOSE = """
@@ -160,7 +165,7 @@ public final class RbacFixture {
     }
 
     private static void createService(String admin, String svc, Map<String, String> labels) {
-        as(admin).body(saveBody(svc, labels, COMPOSE, defaultEnv(), head(admin)))
-                .put("/api/services/" + svc).then().log().ifValidationFails().statusCode(200);
+        // PUT na nepostojeći servis se odbija; stvara se istim ChangeService na kontroleru
+        net.slavus.spaas.api.TestServices.create(saveBody(svc, labels, COMPOSE, defaultEnv(), head(admin)));
     }
 }

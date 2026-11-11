@@ -253,6 +253,13 @@ public class ServiceSettings {
      * L4 zapisi iz zahtjeva: protokol i TLS malim slovima (TLS zadano {@code none}), SNI malim slovima; host port se
      * nikad ne uzima iz zahtjeva (dodjeljuje ga ChangeService, postojeći zapis ga zadržava).
      */
+    /** Mijenja li zahtjev L4 rute servisa (iste provjere kao {@link #save}); null {@code l4} ih ne mijenja. */
+    public static boolean changesL4(Request req, ServiceSpec existing) {
+        if (req == null || req.l4() == null) return false;
+        if (existing == null) return true;
+        return !normalizedL4(req.l4(), existing).equals(existing.l4Entries());
+    }
+
     private static List<ServiceSpec.L4> normalizedL4(List<ServiceSpec.L4> requested, ServiceSpec existing) {
         List<ServiceSpec.L4> out = new ArrayList<>();
         for (ServiceSpec.L4 l : requested) {

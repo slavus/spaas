@@ -103,11 +103,26 @@ public class RbacState {
         if (s != null && head != null && Objects.equals(head, s.head())) {
             return s;
         }
-        s = load(g, head);
-        if (head != null) {
-            cached = s;
+        // rbac.yml se čita na head, a servisi (ClusterState) na trenutnom HEAD-u: ako se HEAD pomaknuo između, snimka bi
+        // miješala dva commita, pa se čita ponovno (i ne sprema u predmemoriju dok nije dosljedna)
+        for (int attempt = 0; attempt < 3; attempt++) {
+            s = load(g, head);
+            String after;
+            try {
+                after = g.head();
+            } catch (RuntimeException e) {
+                return new Snapshot(null, null, UNREADABLE, Map.of());
+            }
+            if (Objects.equals(head, after)) {
+                if (head != null) {
+                    cached = s;
+                }
+                return s;
+            }
+            head = after;
         }
-        return s;
+        LOG.warn("HEAD se mijenja dok se čita rbac.yml; prava se privremeno ne mogu izračunati");
+        return new Snapshot(null, null, UNREADABLE, Map.of());
     }
 
     /**

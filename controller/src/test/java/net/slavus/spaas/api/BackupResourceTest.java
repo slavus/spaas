@@ -229,7 +229,8 @@ class BackupResourceTest {
                 "compose", ServiceResourceTest.COMPOSE,
                 "env", java.util.List.of(Map.of("key", "N8N_HOST", "value", "x", "secret", false)),
                 "message", name + ": test", "apply", false, "expectedHead", head);
-        api().body(req).put("/api/services/" + name).then().statusCode(200);
+        // PUT na nepostojeći servis se odbija (stvaranje je POST /api/services)
+        TestServices.create(req);
     }
 
     @Test

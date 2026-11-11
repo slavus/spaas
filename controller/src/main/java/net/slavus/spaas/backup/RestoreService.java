@@ -901,10 +901,14 @@ public class RestoreService {
     private Config config(RestorePlan p, ClusterState state, ServiceSpec current, Snapshot snap,
             RestoreRollback rollback) {
         String svc = p.service();
+        // oznake (tim) i admins su prava pristupa: uvijek trenutni izvora, nikad iz snimke (vraćanje ne smije vratiti
+        // vlasnika ili tim koji je u međuvremenu uklonjen)
+        Map<String, String> labels = current == null ? null : current.labels();
+        List<String> admins = current == null ? null : current.admins();
         if (!p.inplace()) {
             ServiceSpec s = snap.spec();
-            ServiceSpec spec = new ServiceSpec(p.targetService(), p.node(), s.labels(), null, s.expose(), null,
-                    s.backup(), s.admins(), null);
+            ServiceSpec spec = new ServiceSpec(p.targetService(), p.node(), labels, null, s.expose(), null,
+                    s.backup(), admins, null);
             EnvFile env = snap.env() != null ? snap.env() : state.env(svc, crypto, identity.get());
             return new Config(p.targetService(), snap.compose().isolatedCopy().toYaml(), spec, env,
                     p.targetService() + ": kopija backupa " + svc + " od " + iso(p.ts()), true);
@@ -914,8 +918,8 @@ public class RestoreService {
         }
         ServiceSpec s = snap.spec();
         // node i stanje preuzimanja su trenutni (gdje servis radi i da je usklađen), ostalo je iz snimke
-        ServiceSpec spec = new ServiceSpec(s.name(), current.node(), s.labels(), s.domain(), s.expose(), s.hostPort(),
-                s.backup(), s.admins(), current.adoption(), s.l4());
+        ServiceSpec spec = new ServiceSpec(s.name(), current.node(), labels, s.domain(), s.expose(), s.hostPort(),
+                s.backup(), admins, current.adoption(), s.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
     }

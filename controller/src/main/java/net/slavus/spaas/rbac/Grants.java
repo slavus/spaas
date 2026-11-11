@@ -29,6 +29,15 @@ public final class Grants {
         return resolved.stream().anyMatch(r -> applies(r, p) && r.grant().scope().covers(s));
     }
 
+    /**
+     * Pravo na servisu samo kroz opseg cijeli klaster ili oznaku (ne kroz opseg imena servisa): za stvaranje servisa i
+     * promjenu oznaka, gdje dodjela na ime budućeg servisa ne smije biti dovoljna.
+     */
+    public boolean canByClusterOrLabel(Perm p, ServiceRef s) {
+        return resolved.stream().anyMatch(r -> applies(r, p) && !(r.grant().scope() instanceof Scope.Service)
+                && r.grant().scope().covers(s));
+    }
+
     public boolean canCluster(Perm p) {
         return resolved.stream().anyMatch(r -> r.grant().scope() instanceof Scope.Cluster && r.role().perms()
                 .contains(p));

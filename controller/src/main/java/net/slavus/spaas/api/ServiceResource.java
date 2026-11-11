@@ -408,13 +408,22 @@ public class ServiceResource {
         ClusterState state = ClusterState.load(git);
         ServiceSpec existing = state.services().get(name);
         if (existing == null) {
-            // PUT na nepostojeći servis ga stvara: isto pravo kao POST /api/services, za servis s traženim oznakama
-            access.require(SVC_CREATE, new ServiceRef(name, req.spec().labels()));
-            access.require(SVC_DEPLOY, new ServiceRef(name, req.spec().labels()));
-            return;
+            // jedan put stvaranja (čarobnjak, provjera prava po timu): PUT samo mijenja postojeći servis
+            throw new ValidationException(List.of(new Violation("USE_POST_SERVICES", null, "Servis " + name
+                    + " ne postoji; novi servis se stvara kroz POST /api/services.")));
+        }
+        if (!java.util.Objects.equals(req.spec().node(), existing.node())) {
+            // premještanje ima vlastiti posao (podaci, zastoj) i pravo node.manage
+            throw new ValidationException(List.of(new Violation("USE_MOVE", null, "Node servisa se ne mijenja"
+                    + " spremanjem; servis se premješta kroz Premjesti (POST /api/services/" + name + "/move).")));
         }
         Grants g = access.grants();
         ServiceRef ref = access.ref(name);
+        // L4 rute i hostPort su javni portovi edgea: kao vatrozid i mreža, pravo klastera
+        if (!existing.l4Entries().equals(req.spec().l4Entries())
+                || !java.util.Objects.equals(existing.hostPort(), req.spec().hostPort())) {
+            access.requireCluster(Perm.CLUSTER_SETTINGS);
+        }
 
         boolean envChanged = false;
         if (req.env() != null) {
@@ -447,12 +456,25 @@ public class ServiceResource {
             boolean team = !java.util.Objects.equals(oldLabels.get(ServiceCreation.TEAM_LABEL),
                     newLabels.get(ServiceCreation.TEAM_LABEL));
             String code = team ? TEAM_CHANGE_FORBIDDEN : LABEL_CHANGE_FORBIDDEN;
+            ServiceRef next = new ServiceRef(name, newLabels);
+            // svc.create na novim oznakama samo iz klastera ili opsega oznake (ne iz dodjele na ime servisa)
             Perm missing = !g.can(Perm.SVC_ACCESS, ref) ? Perm.SVC_ACCESS
-                    : !g.can(SVC_CREATE, new ServiceRef(name, newLabels)) ? SVC_CREATE : null;
+                    : !g.canByClusterOrLabel(SVC_CREATE, next) ? SVC_CREATE : null;
             if (missing != null) {
                 throw access.deny(code, missing, (team ? "Promjena tima" : "Promjena oznaka") + " traži pravo"
                         + " dodjele pristupa servisu i pravo kreiranja servisa s novim oznakama (nedostaje: "
                         + missing.label() + ")");
+            }
+            // nove oznake ne smiju korisniku dati prava koja na servisu još nema (svc.create na postojećem servisu
+            // ne znači ništa, pa se ne broji)
+            Set<Perm> gained = java.util.EnumSet.noneOf(Perm.class);
+            gained.addAll(g.on(next));
+            gained.removeAll(g.on(ref));
+            gained.remove(SVC_CREATE);
+            if (!gained.isEmpty()) {
+                throw access.deny(code, gained.iterator().next(), (team ? "Promjena tima" : "Promjena oznaka")
+                        + " bi ti dala nova prava na servisu: " + gained.stream().map(Perm::id)
+                        .collect(Collectors.joining(", ")));
             }
         }
 
@@ -502,9 +524,12 @@ public class ServiceResource {
         if (req == null) {
             throw new IllegalArgumentException("Nedostaje tijelo zahtjeva");
         }
-        // svc.create mora pokrivati novi servis: klaster, oznaka koju zahtjev postavlja (tim) ili njegovo ime
-        access.require(SVC_CREATE, new ServiceRef(req.name() == null ? "" : req.name().strip(),
-                ServiceCreation.labels(req)));
+        // svc.create mora pokrivati novi servis kroz klaster ili oznaku koju zahtjev postavlja (tim); dodjela na ime
+        // servisa koji još ne postoji nije dovoljna
+        if (!access.grants().canByClusterOrLabel(SVC_CREATE, new ServiceRef(req.name() == null ? ""
+                : req.name().strip(), ServiceCreation.labels(req)))) {
+            throw access.denied(SVC_CREATE);
+        }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ServiceCreation.Created r = creation.create(req, author);
         if (req.apply()) {
@@ -543,6 +568,11 @@ public class ServiceResource {
     public SaveResponse saveSettings(@PathParam("name") String name, ServiceSettings.Request req,
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
+        if (req != null && req.l4() != null
+                && ServiceSettings.changesL4(req, ClusterState.load(git).services().get(name))) {
+            // L4 rute su javni portovi edgea: pravo klastera, kao i u PUT /services/{n}
+            access.requireCluster(Perm.CLUSTER_SETTINGS);
+        }
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         ChangeResult r = settings.save(name, req, author);
         applyStatus.record(name, r.applied());

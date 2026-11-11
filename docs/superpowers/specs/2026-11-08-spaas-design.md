@@ -442,6 +442,7 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
 - **Audit log** je u bazi kontrolera, a ne u gitu, jer bilježi i čitanja: prikaz tajni, prijave, vraćanja, restartove.
 - **Korisnik bez ijedne uloge** ne može se prijaviti.
 - **GUI se prilagođava pravima:** skrivaju se izbornici i gumbi, a polja bez prava za izmjenu su samo za čitanje. Korisnik bez prava na nodeove na Pregledu vidi samo "Moji servisi".
+- **Granica prava „čitanje tajni“ (`svc.secrets`):** štiti samo put kroz API i GUI (vrijednosti tajni se ne vraćaju, oznaka tajne se ne skida bez tog prava). Tko ima `svc.deploy`, može promijeniti compose tako da kontejner ispiše svoju okolinu, a s `svc.logs` to i pročitati. Uloga Developer (`svc.deploy` i `svc.logs` bez `svc.secrets`) zato tajne servisa praktično može saznati. Tajne koje dev ne smije znati ne pripadaju servisu na kojem ima `svc.deploy`.
 
 ## 16. Nadzor
 

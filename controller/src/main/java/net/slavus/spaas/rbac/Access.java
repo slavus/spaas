@@ -101,10 +101,40 @@ public class Access {
         return deny(ForbiddenException.FORBIDDEN, p, "Nemaš pravo: " + p.label());
     }
 
-    /** Odbijanje s kodom, zabilježeno u auditu (korisnik, zahtjev, kod i pravo). */
+    /**
+     * Odbijanje s kodom, zabilježeno u auditu (korisnik, zahtjev, kod i pravo): isto odbijanje istog korisnika na
+     * istom endpointu najviše jednom u {@link #AUDIT_WINDOW}, da ponavljani pokušaji ne pune audit (koji se ne briše).
+     */
     public ForbiddenException deny(String code, Perm p, String message) {
         String user = principal == null ? null : principal.username();
-        audit.record(user, DENIED_ACTION, request, p == null ? code : code + " " + p.id(), ip);
+        String detail = p == null ? code : code + " " + p.id();
+        if (firstInWindow(user + "\n" + request + "\n" + detail, System.nanoTime())) {
+            audit.record(user, DENIED_ACTION, request, detail, ip);
+        }
         return new ForbiddenException(code, p, message);
+    }
+
+    static final java.time.Duration AUDIT_WINDOW = java.time.Duration.ofMinutes(10);
+    static final int AUDIT_KEYS = 10_000;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> LAST_AUDITED =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Je li ovo prvo odbijanje s tim ključem u prozoru (i zapamti ga). */
+    static boolean firstInWindow(String key, long now) {
+        if (LAST_AUDITED.size() >= AUDIT_KEYS) {
+            LAST_AUDITED.entrySet().removeIf(e -> now - e.getValue() >= AUDIT_WINDOW.toNanos());
+            if (LAST_AUDITED.size() >= AUDIT_KEYS) {
+                LAST_AUDITED.clear();
+            }
+        }
+        boolean[] first = {false};
+        LAST_AUDITED.compute(key, (k, last) -> {
+            if (last == null || now - last >= AUDIT_WINDOW.toNanos()) {
+                first[0] = true;
+                return now;
+            }
+            return last;
+        });
+        return first[0];
     }
 }

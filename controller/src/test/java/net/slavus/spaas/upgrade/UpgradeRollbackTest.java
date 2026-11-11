@@ -455,6 +455,23 @@ class UpgradeRollbackTest {
     }
 
     @Test
+    void rollbackKeepsCurrentLabelsAndAdmins() {
+        // prije nadogradnje servis je imao tim i vlasnika koji su poslije uklonjeni: povratak ih ne vraća
+        commit(Map.of("services/app/app.yml", APP + "labels:\n  tim: stari\nadmins:\n- mallory\n"), "app: tim",
+                Map.of());
+        String id = pgMajorCommit();
+        commit(Map.of("services/app/app.yml", APP), "app: bez tima", Map.of());
+        String keptPath = keptPath();
+        kept.keep("app", "edge", keptPath, PostgresMajorUpgrade.REASON, kept.today().plusDays(7), OLD_INODE);
+
+        Job job = await(service().start(id, "app", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        String app = text(repo.remote().read("services/app/app.yml").orElseThrow());
+        assertFalse(app.contains("tim") || app.contains("mallory"), app);
+    }
+
+    @Test
     void laterCommitsListedBeforeConfirm() {
         String id = pgMajorCommit();
         String later = commit(Map.of("services/app/compose.yml", COMPOSE_16.replace("app:1.0", "app:1.1")),

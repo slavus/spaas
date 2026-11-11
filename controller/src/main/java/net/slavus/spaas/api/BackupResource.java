@@ -73,6 +73,9 @@ public class BackupResource {
     @Inject
     GitStore git;
 
+    @Inject
+    net.slavus.spaas.rbac.Access access;
+
     /** 204 dok cilj nije postavljen. */
     @GET
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
@@ -257,6 +260,7 @@ public class BackupResource {
     public Map<String, List<String>> restorePlan(@PathParam("name") String name, RestoreRequest req) {
         ServiceName.validate(name);
         RestoreRequest r = req == null ? new RestoreRequest(null, null, null, null, null) : req;
+        requireNodeManageForOtherNode(name, r);
         RestorePlan p = restore.plan(name, r.ts(), r.scope(), r.target(), r.copyNode());
         return Map.of("steps", p.steps(), "warnings", p.warnings());
     }
@@ -272,8 +276,20 @@ public class BackupResource {
             @Context ContainerRequestContext ctx) {
         ServiceName.validate(name);
         RestoreRequest r = req == null ? new RestoreRequest(null, null, null, null, null) : req;
+        requireNodeManageForOtherNode(name, r);
         return Map.of("jobId", restore.start(name, r.ts(), r.scope(), r.target(), r.copyNode(), r.confirmName(),
                 author(ctx)));
+    }
+
+    /** Kopija na node koji nije node servisa smješta servis na drugi node: uz svc.restore i node.manage. */
+    private void requireNodeManageForOtherNode(String name, RestoreRequest r) {
+        if (!RestorePlan.COPY.equals(r.target()) || r.copyNode() == null || r.copyNode().isBlank()) {
+            return;
+        }
+        ServiceSpec spec = ClusterState.load(git).services().get(name);
+        if (spec == null || !r.copyNode().strip().equals(spec.node())) {
+            access.requireCluster(Perm.NODE_MANAGE);
+        }
     }
 
     /** Plan backupa za trenutno stanje gita (koraci s bash isječcima i stablo snimke), za GUI. */

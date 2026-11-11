@@ -64,6 +64,15 @@ class HistoryResourceTest {
 
     @Test
     void guiCommitHasSourceTrailer() throws Exception {
+        // servis postoji (PUT ga ne stvara); commit iz GUI-ja je spremanje izmjene
+        TestServices.create(Map.of(
+                "spec", Map.of("name", "hist-app", "node", "edge", "domain", "hist0.test.local",
+                        "expose", Map.of("container", "web", "port", 5678)),
+                "compose", COMPOSE,
+                "env", List.of(Map.of("key", "N8N_HOST", "value", "hist.test.local", "secret", false),
+                        Map.of("key", "POSTGRES_PASSWORD", "value", "SuperTajna-9871", "secret", true)),
+                "message", "hist-app: novi", "apply", false,
+                "expectedHead", api().get("/api/head").then().extract().<String>path("head")));
         String head = api().get("/api/head").then().extract().path("head");
         String body = json.writeValueAsString(Map.of(
                 "spec", Map.of("name", "hist-app", "node", "edge", "domain", "hist.test.local",
