@@ -16,9 +16,8 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 
 /**
- * Korisnici, servisi i {@code cluster/rbac.yml} za QuarkusTestove prava. Servisi se stvaraju kao {@code admin} prije
- * zapisa {@code rbac.yml} (do tada svaki lokalni korisnik ima {@code admin}); {@link #removeRbac} vraća repo na stanje
- * bez {@code rbac.yml}, da ostali testovi u istoj aplikaciji rade kao i prije.
+ * Korisnici, servisi i {@code cluster/rbac.yml} za QuarkusTestove prava. Servisi se stvaraju kao {@code admin};
+ * {@link #resetRbac} vraća početni {@code rbac.yml}, da ostali testovi u istoj aplikaciji rade kao i prije.
  */
 public final class RbacFixture {
 
@@ -91,12 +90,11 @@ public final class RbacFixture {
                 users.create(u, PASSWORD.toCharArray());
             }
         }
-        if (git.read(RepoPaths.rbacYml()).isEmpty()) {
-            String admin = login("admin", ADMIN_PASSWORD);
-            for (String svc : List.of(X, Y, T)) {
-                if (git.read(RepoPaths.appYml(svc)).isEmpty()) {
-                    createService(admin, svc, T.equals(svc) ? Map.of("tim", "office") : Map.of());
-                }
+        // admin je admin klastera i u početnom i u ovom rbac.yml
+        for (String svc : List.of(X, Y, T)) {
+            if (git.read(RepoPaths.appYml(svc)).isEmpty()) {
+                createService(login("admin", ADMIN_PASSWORD), svc, T.equals(svc) ? Map.of("tim", "office")
+                        : Map.of());
             }
         }
         writeRbac(git, RBAC);
@@ -111,17 +109,18 @@ public final class RbacFixture {
                 yaml.getBytes(StandardCharsets.UTF_8)), Set.of(), "test: rbac.yml", "test"));
     }
 
+    /** Početni {@code rbac.yml} testne aplikacije: samo {@code admin} je admin klastera. */
+    public static final String BOOTSTRAP_RBAC = """
+            assignments:
+            - {user: admin, role: admin, scope: cluster}
+            """;
+
     /**
-     * Repo bez {@code rbac.yml} i baza bez zastavice {@code rbac-bootstrapped}: kao instalacija prije prvog
-     * {@code rbac.yml} (inače bi nestala datoteka značila neispravan rbac.yml za sve ostale testove u aplikaciji).
+     * Vraća {@code rbac.yml} na {@link #BOOTSTRAP_RBAC} (kao nakon {@code RbacBootstrap}), da ostali testovi u istoj
+     * aplikaciji rade kao {@code admin}.
      */
-    public static void removeRbac(GitStore git) {
-        io.quarkus.arc.Arc.container().instance(net.slavus.spaas.auth.AuthFlags.class).get()
-                .clear(net.slavus.spaas.auth.AuthFlags.RBAC_BOOTSTRAPPED);
-        if (git.read(RepoPaths.rbacYml()).isPresent()) {
-            RepoLock.run(() -> CommitPush.run(git, git.head(), Map.of(), Set.of(RepoPaths.rbacYml()),
-                    "test: bez rbac.yml", "test"));
-        }
+    public static void resetRbac(GitStore git) {
+        writeRbac(git, BOOTSTRAP_RBAC);
     }
 
     public static String login(String user, String password) {

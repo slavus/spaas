@@ -1,6 +1,7 @@
 package net.slavus.spaas.rbac;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import java.util.List;
@@ -46,8 +47,9 @@ public class RbacState {
     }
 
     /**
-     * Efektivna prava (izravne dodjele, LDAP grupe, {@code app.yml admins}). Dok {@code rbac.yml} ne postoji (prije
-     * {@code RbacBootstrap} iz Taska 6), lokalni korisnik dobiva {@code admin} na klasteru, kao i prije uvođenja prava.
+     * Efektivna prava (izravne dodjele, LDAP grupe, {@code app.yml admins}). Dok {@code rbac.yml} još ne postoji (prije
+     * nego ga {@link RbacBootstrap} zapiše), nitko nema izravnih dodjela; prijaviti se može samo breakglass (i
+     * vlasnici iz {@code app.yml}).
      *
      * @throws RbacInvalidException {@code rbac.yml} nije ispravan ili se ne može pročitati
      */
@@ -60,16 +62,13 @@ public class RbacState {
         if (s.invalid() != null) {
             throw new RbacInvalidException(s.invalid());
         }
-        RbacConfig cfg;
-        if (s.config() != null) {
-            cfg = s.config();
-        } else if (Principal.LOCAL.equals(source)) {
-            cfg = new RbacConfig(RbacConfig.empty().roles(), List.of(new Assignment(user, Role.ADMIN, Scope.CLUSTER)),
-                    null);
-        } else {
-            cfg = RbacConfig.empty();
-        }
+        RbacConfig cfg = s.config() != null ? s.config() : RbacConfig.empty();
         return Rbac.grants(user, groups, cfg, s.services());
+    }
+
+    /** Novi {@code rbac.yml}: predmemorija se ionako mijenja s HEAD-om, a ovo je ne čeka. */
+    void onChanged(@Observes RbacChanged e) {
+        cached = null;
     }
 
     /** Uloga iz {@code rbac.yml} (i ugrađene sa zadanim pravima); prazno za nepoznatu. */
@@ -132,10 +131,10 @@ public class RbacState {
     }
 
     /**
-     * Fail-closed: prijelazno pravilo „nema rbac.yml → lokalni korisnici su admini“ vrijedi samo dok {@code rbac.yml}
-     * nikad nije postojao ({@link AuthFlags#RBAC_BOOTSTRAPPED} u bazi; postavlja se čim se datoteka prvi put vidi, a
-     * {@code RbacBootstrap} iz Taska 6 kad je zapiše). Nakon toga nestala datoteka, prazan repo bez HEAD-a ili
-     * direktorij na mjestu datoteke daju neispravan {@code rbac.yml} (radi samo breakglass).
+     * Fail-closed: dok {@code rbac.yml} nikad nije postojao ({@link AuthFlags#RBAC_BOOTSTRAPPED} nije u bazi), nema
+     * izravnih dodjela. Zastavica se postavlja čim se datoteka prvi put vidi, a {@link RbacBootstrap} i
+     * {@link RbacService} kad je zapišu. Nakon toga nestala datoteka, prazan repo bez HEAD-a ili direktorij na mjestu
+     * datoteke daju neispravan {@code rbac.yml} (radi samo breakglass).
      */
     private Snapshot load(GitStore g, String head) {
         Optional<byte[]> raw;

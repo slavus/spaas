@@ -2,6 +2,7 @@ package net.slavus.spaas.sync;
 
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -30,6 +31,7 @@ import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.rbac.RbacChanged;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
@@ -77,6 +79,10 @@ public class RepoWatcher {
     /** {@link #syncSoon()} je već zakazao odgođeni krug. */
     private final AtomicBoolean soonScheduled = new AtomicBoolean();
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    /** Slušatelji promjene {@code cluster/rbac.yml} s remotea (CDI {@link RbacChanged}). */
+    private final List<Consumer<RbacChanged>> rbacListeners = new CopyOnWriteArrayList<>();
+    /** {@code cluster/rbac.yml} je stigao s remotea u ovom krugu; događaj ide nakon otpuštanja RepoLocka. */
+    private final AtomicBoolean rbacDirty = new AtomicBoolean();
     private volatile Executor async = r -> Thread.ofVirtual().name("spaas-sync-now").start(r);
     private volatile Consumer<Duration> sleeper = RepoWatcher::sleep;
 
@@ -147,6 +153,17 @@ public class RepoWatcher {
     @Inject
     public void setWireguard(WireguardService wireguard) {
         this.wireguard = wireguard;
+    }
+
+    /** Promjena {@code cluster/rbac.yml} pushana mimo kontrolera javlja se kao CDI {@link RbacChanged}. */
+    @Inject
+    public void setRbacEvents(Event<RbacChanged> events) {
+        onRbacChanged(events::fire);
+    }
+
+    /** Slušatelj promjene {@code cluster/rbac.yml} s remotea; poziva se izvan RepoLocka. */
+    public void onRbacChanged(Consumer<RbacChanged> listener) {
+        rbacListeners.add(listener);
     }
 
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
@@ -249,6 +266,24 @@ public class RepoWatcher {
         }
     }
 
+    /** Izvan RepoLocka: slušatelji (npr. SSH ključevi korisnika) smiju čekati NodeOps i sami uzeti RepoLock. */
+    private void fireRbacChanged() {
+        String head;
+        try {
+            head = git.head();
+        } catch (RuntimeException e) {
+            head = null;
+        }
+        RbacChanged event = new RbacChanged(head);
+        for (Consumer<RbacChanged> l : rbacListeners) {
+            try {
+                l.accept(event);
+            } catch (RuntimeException e) {
+                LOG.warn("Slušatelj promjene rbac.yml nije uspio", e);
+            }
+        }
+    }
+
     private static void sleep(Duration d) {
         try {
             Thread.sleep(d);
@@ -309,6 +344,9 @@ public class RepoWatcher {
                 lastError = lastError == null ? err : lastError + "; " + err;
             }
         }
+        if (rbacDirty.getAndSet(false)) {
+            fireRbacChanged();
+        }
         fixL4Allow();
         drainEdgeFirewall();
         if (backupInstaller != null) {
@@ -330,7 +368,9 @@ public class RepoWatcher {
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
         for (String p : git.drainRemoteChanges()) {
-            if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
+            if (p.equals(RepoPaths.rbacYml())) {
+                rbacDirty.set(true);
+            } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
                 wgDirty.set(true);
             } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
                     || p.startsWith(RepoPaths.routesDir() + "/")) {

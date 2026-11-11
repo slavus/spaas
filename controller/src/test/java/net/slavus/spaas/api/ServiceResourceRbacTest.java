@@ -56,7 +56,7 @@ class ServiceResourceRbacTest {
 
     @AfterAll
     void tearDown() {
-        RbacFixture.removeRbac(git);
+        RbacFixture.resetRbac(git);
     }
 
     /** .env bez promjene: obična varijabla s trenutnom vrijednošću, tajna zadržana (null). */

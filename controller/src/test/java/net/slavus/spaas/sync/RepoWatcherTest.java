@@ -170,6 +170,30 @@ class RepoWatcherTest {
         assertNull(w.lastError());
     }
 
+    @Test
+    void pushedRbacChangeFiresEvent() throws Exception {
+        RepoWatcher w = settledWatcher();
+        List<net.slavus.spaas.rbac.RbacChanged> events = new java.util.ArrayList<>();
+        boolean[] underLock = {false};
+        w.onRbacChanged(e -> {
+            underLock[0] |= net.slavus.spaas.change.RepoLock.heldByCurrentThread();
+            events.add(e);
+        });
+
+        String id = remoteCommit(Map.of("cluster/rbac.yml", utf8("assignments:\n- {user: ana, role: viewer,"
+                + " scope: cluster}\n")));
+        w.sync();
+
+        assertEquals(List.of(new net.slavus.spaas.rbac.RbacChanged(id)), events);
+        assertFalse(underLock[0], "događaj ide nakon otpuštanja RepoLocka");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("up -d")), edge.commands().toString());
+
+        // push bez rbac.yml ne javlja promjenu prava
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:3"))));
+        w.sync();
+        assertEquals(1, events.size());
+    }
+
     /** syncEdge koji samo broji pozive i pamti je li RepoLock bio držan. */
     static final class CountingWireguard extends net.slavus.spaas.wg.WireguardService {
         int calls;

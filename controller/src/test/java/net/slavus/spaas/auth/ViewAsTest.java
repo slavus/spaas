@@ -52,7 +52,7 @@ class ViewAsTest {
 
     @AfterAll
     void tearDown() {
-        RbacFixture.removeRbac(git);
+        RbacFixture.resetRbac(git);
     }
 
     private static String admin() {

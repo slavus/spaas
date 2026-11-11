@@ -52,7 +52,7 @@ public class LoginService {
     static final String TOTP_UNAVAILABLE = "Provjera TOTP koda trenutno nije moguća; obavijesti administratora";
     static final String THROTTLED_DETAIL = "privremeno blokirano (previše neuspjelih pokušaja)";
     static final int MAX_USERNAME = 64;
-    static final int MAX_PASSWORD = 1024;
+    public static final int MAX_PASSWORD = 1024;
     public static final int MIN_PASSWORD = 12;
     /** Argon2id s 19 MiB po računanju: istodobna računanja su ograničena (memorija kontrolera). */
     static final int MAX_CONCURRENT_HASHES = 4;

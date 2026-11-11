@@ -54,6 +54,16 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.auth.AuditEntry.class,
     net.slavus.spaas.auth.Audit.Page.class,
     net.slavus.spaas.api.AuditResource.Verify.class,
+    // korisnici i uloge: ugniježđeni tipovi odgovora (dodjela s opsegom kao tekst) i tijela s popisima
+    net.slavus.spaas.api.UserResource.UserView.class,
+    net.slavus.spaas.api.UserResource.AssignmentRequest.class,
+    net.slavus.spaas.rbac.Grants.Grant.class,
+    net.slavus.spaas.rbac.Scope.Cluster.class,
+    net.slavus.spaas.rbac.Scope.Service.class,
+    net.slavus.spaas.rbac.Scope.Label.class,
+    net.slavus.spaas.api.RbacResource.RoleView.class,
+    net.slavus.spaas.api.RbacResource.PermView.class,
+    net.slavus.spaas.api.RbacResource.RoleRequest.class,
     // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
     net.slavus.spaas.routes.ExternalRoute.class,
     net.slavus.spaas.routes.ExternalRoute.Via.class,

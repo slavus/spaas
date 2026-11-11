@@ -1,0 +1,309 @@
+package net.slavus.spaas.api;
+
+import io.vertx.core.http.HttpServerRequest;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.CookieParam;
+import jakarta.ws.rs.DELETE;
+import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
+import jakarta.ws.rs.PUT;
+import jakarta.ws.rs.Path;
+import jakarta.ws.rs.PathParam;
+import jakarta.ws.rs.Produces;
+import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.auth.Breakglass;
+import net.slavus.spaas.auth.LoginService;
+import net.slavus.spaas.auth.Principal;
+import net.slavus.spaas.auth.ProxySecret;
+import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.auth.SessionStore;
+import net.slavus.spaas.auth.UserStore;
+import net.slavus.spaas.rbac.Access;
+import net.slavus.spaas.rbac.Assignment;
+import net.slavus.spaas.rbac.Grants;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Rbac;
+import net.slavus.spaas.rbac.RbacInvalidException;
+import net.slavus.spaas.rbac.RbacService;
+import net.slavus.spaas.rbac.RbacState;
+import net.slavus.spaas.rbac.Requires;
+import net.slavus.spaas.rbac.Scope;
+
+/**
+ * Postavke → Korisnici ({@code users.manage} na klasteru): lokalni računi u bazi kontrolera, izravne dodjele u
+ * {@code cluster/rbac.yml} (svaka izmjena je commit kroz {@link RbacService}). Greške su {@code {code, error}}: 404
+ * {@code USER_NOT_FOUND}, 409 {@code USER_EXISTS}, 422 {@code USERNAME_INVALID}, {@code USERNAME_RESERVED},
+ * {@code PASSWORD_TOO_SHORT}, {@code PASSWORD_TOO_LONG}, {@code DISPLAY_NAME_INVALID}, {@code BREAKGLASS},
+ * {@code SELF}. Lozinke se ne pišu ni u audit ni u odgovor.
+ */
+@Path("/api/users")
+@Produces(MediaType.APPLICATION_JSON)
+public class UserResource {
+
+    /** Korisnik u popisu; {@code grants} su efektivne dodjele (izravne, LDAP grupe, {@code app.yml}). */
+    public record UserView(String username, String displayName, String source, List<String> groups,
+            List<Grants.Grant> grants, boolean mfa, String lastLogin, boolean disabled, boolean hasSshKey) {}
+
+    public record CreateRequest(String username, String displayName, String password) {}
+
+    /** Polja koja su null se ne mijenjaju. */
+    public record UpdateRequest(String displayName, String password, Boolean disabled) {}
+
+    public record AssignmentRequest(String role, String scope) {}
+
+    /** Commit izmjene {@code rbac.yml} (ili HEAD kad se ništa nije promijenilo). */
+    public record CommitResult(String commit) {}
+
+    static final int MAX_DISPLAY_NAME = 128;
+    private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    private static final int UNPROCESSABLE = 422;
+
+    @Inject
+    UserStore users;
+
+    @Inject
+    SessionStore sessions;
+
+    @Inject
+    RbacService rbac;
+
+    @Inject
+    RbacState state;
+
+    @Inject
+    Access access;
+
+    @Inject
+    Audit audit;
+
+    @Inject
+    ProxySecret proxy;
+
+    /** Lokalni korisnici (i breakglass); poznati LDAP korisnici dolaze s LDAP-om. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @GET
+    public List<UserView> list() {
+        return users.list().stream().map(this::view).toList();
+    }
+
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response create(CreateRequest req, @Context HttpServerRequest http) {
+        String username = req == null || req.username() == null ? "" : req.username().strip();
+        if (!USERNAME.matcher(username).matches()) {
+            return error(UNPROCESSABLE, "USERNAME_INVALID",
+                    "Korisničko ime smije imati 1–64 znaka: slova, brojke, točku, crticu i podvlaku");
+        }
+        if (UserStore.isReserved(username)) {
+            return error(UNPROCESSABLE, "USERNAME_RESERVED", "Ime " + username + " je rezervirano");
+        }
+        Optional<Response> bad = checkDisplayName(req.displayName());
+        if (bad.isEmpty()) {
+            bad = checkPassword(req.password());
+        }
+        if (bad.isPresent()) {
+            return bad.get();
+        }
+        Optional<String> existing = users.findNameIgnoreCase(username);
+        if (existing.isPresent()) {
+            return error(Response.Status.CONFLICT.getStatusCode(), "USER_EXISTS",
+                    "Korisnik " + existing.get() + " već postoji");
+        }
+        users.create(username, displayName(req.displayName()), req.password().toCharArray());
+        audit.record(actor(), "korisnik stvoren", username, null, ip(http));
+        return Response.status(Response.Status.CREATED).entity(view(summary(username))).build();
+    }
+
+    /** Lozinka i {@code disabled: true} opozivaju sesije korisnika (vlastita lozinka: sve osim ove sesije). */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @PUT
+    @Path("/{username}")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response update(@PathParam("username") String username, UpdateRequest req,
+            @CookieParam(SessionFilter.COOKIE) String token, @Context HttpServerRequest http) {
+        if (req == null) {
+            req = new UpdateRequest(null, null, null);
+        }
+        if (!users.exists(username)) {
+            return notFound();
+        }
+        boolean protectedChange = req.password() != null || req.disabled() != null;
+        if (Breakglass.isName(username) && protectedChange) {
+            return error(UNPROCESSABLE, "BREAKGLASS", "Lozinka i stanje računa breakglass mijenjaju se samo"
+                    + " prijavom breakglassom ili naredbom spaas breakglass-reset");
+        }
+        boolean self = username.equals(actor());
+        if (self && Boolean.TRUE.equals(req.disabled())) {
+            return error(UNPROCESSABLE, "SELF", "Ne možeš onemogućiti sam sebe");
+        }
+        Optional<Response> bad = req.displayName() == null ? Optional.empty() : checkDisplayName(req.displayName());
+        if (bad.isEmpty() && req.password() != null) {
+            bad = checkPassword(req.password());
+        }
+        if (bad.isPresent()) {
+            return bad.get();
+        }
+        List<String> changed = new ArrayList<>();
+        if (req.displayName() != null) {
+            users.setDisplayName(username, displayName(req.displayName()));
+            changed.add("ime");
+        }
+        if (req.password() != null) {
+            users.setPassword(username, req.password().toCharArray());
+            if (self) {
+                sessions.deleteOthers(username, token);
+            } else {
+                sessions.deleteAll(username);
+            }
+            changed.add("lozinka");
+        }
+        if (Boolean.FALSE.equals(req.disabled())) {
+            users.setDisabled(username, false);
+            changed.add("omogućen");
+        }
+        if (!changed.isEmpty()) {
+            audit.record(actor(), "korisnik izmijenjen", username, String.join(", ", changed), ip(http));
+        }
+        if (Boolean.TRUE.equals(req.disabled())) {
+            users.setDisabled(username, true); // opoziva sesije
+            audit.record(actor(), "korisnik onemogućen", username, null, ip(http));
+        }
+        return Response.ok(view(summary(username))).build();
+    }
+
+    /** Briše lokalni račun, njegove sesije i (prvo, jednim commitom) njegove izravne dodjele. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @DELETE
+    @Path("/{username}")
+    public Response delete(@PathParam("username") String username, @Context HttpServerRequest http) {
+        if (Breakglass.isName(username)) {
+            return error(UNPROCESSABLE, "BREAKGLASS", "Račun breakglass se ne može obrisati");
+        }
+        if (username.equals(actor())) {
+            return error(UNPROCESSABLE, "SELF", "Ne možeš obrisati sam sebe");
+        }
+        if (!users.exists(username)) {
+            return notFound();
+        }
+        // dodjele prije računa: ako commit ne uspije, ne ostaju dodjele bez računa (novi račun istog imena bi ih dobio)
+        Optional<String> commit = rbac.removeUser(username, actor());
+        users.delete(username);
+        audit.record(actor(), "korisnik obrisan", username, commit.map(c -> "commit " + c).orElse(null), ip(http));
+        return Response.noContent().build();
+    }
+
+    /** Briše TOTP (sljedeća prijava traži novi upis) i opoziva sesije korisnika. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/{username}/totp/reset")
+    public Response resetTotp(@PathParam("username") String username, @Context HttpServerRequest http) {
+        if (!users.exists(username)) {
+            return notFound();
+        }
+        users.clearTotp(username);
+        sessions.deleteAll(username);
+        audit.record(actor(), "TOTP resetiran", username, null, ip(http));
+        return Response.noContent().build();
+    }
+
+    /** Zamjenjuje izravne dodjele korisnika ({@code [{role, scope}]}) jednim commitom {@code rbac.yml}. */
+    @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
+    @PUT
+    @Path("/{username}/assignments")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response assignments(@PathParam("username") String username, List<AssignmentRequest> req,
+            @Context HttpServerRequest http) {
+        if (Breakglass.isName(username)) {
+            return error(UNPROCESSABLE, "BREAKGLASS",
+                    "Račun breakglass ima ugrađenu ulogu Admin klastera i nema dodjela u rbac.yml");
+        }
+        if (!users.exists(username)) {
+            return notFound();
+        }
+        List<Assignment> next = new ArrayList<>();
+        for (AssignmentRequest a : req == null ? List.<AssignmentRequest>of() : req) {
+            if (a == null) {
+                continue;
+            }
+            // neispravan opseg: IllegalArgumentException → 422
+            next.add(new Assignment(username, a.role(), Scope.parse(a.scope())));
+        }
+        String commit = rbac.replaceAssignments(username, next, actor());
+        audit.record(actor(), "dodjela uloga", username, next.isEmpty() ? "bez uloga" : String.join(", ",
+                next.stream().map(a -> a.role() + " @ " + a.scope().text()).toList()), ip(http));
+        return Response.ok(new CommitResult(commit)).build();
+    }
+
+    private UserView view(UserStore.Summary u) {
+        List<Grants.Grant> grants;
+        if (Breakglass.USER.equals(u.username())) {
+            grants = Rbac.breakglass().sources();
+        } else {
+            try {
+                grants = state.grants(u.username(), Principal.LOCAL, Set.of()).sources();
+            } catch (RbacInvalidException e) {
+                grants = List.of();
+            }
+        }
+        return new UserView(u.username(), u.displayName(), Principal.LOCAL, List.of(), grants, u.totpEnabled(),
+                u.lastLogin(), u.disabled(), u.hasSshKey());
+    }
+
+    private UserStore.Summary summary(String username) {
+        return users.list().stream().filter(s -> s.username().equals(username)).findFirst().orElseThrow();
+    }
+
+    private static Optional<Response> checkPassword(String password) {
+        if (password == null || password.length() < LoginService.MIN_PASSWORD) {
+            return Optional.of(error(UNPROCESSABLE, "PASSWORD_TOO_SHORT",
+                    "Lozinka mora imati najmanje " + LoginService.MIN_PASSWORD + " znakova"));
+        }
+        if (password.length() > LoginService.MAX_PASSWORD) {
+            return Optional.of(error(UNPROCESSABLE, "PASSWORD_TOO_LONG", "Lozinka je predugačka"));
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<Response> checkDisplayName(String name) {
+        if (name != null && (name.strip().length() > MAX_DISPLAY_NAME
+                || name.chars().anyMatch(Character::isISOControl))) {
+            return Optional.of(error(UNPROCESSABLE, "DISPLAY_NAME_INVALID",
+                    "Ime smije imati najviše " + MAX_DISPLAY_NAME + " znakova, bez kontrolnih znakova"));
+        }
+        return Optional.empty();
+    }
+
+    private static String displayName(String name) {
+        return name == null || name.isBlank() ? null : name.strip();
+    }
+
+    /** Prijavljeni korisnik (u načinu „prikaži kao“ izmjene ionako odbija filtar prava). */
+    private String actor() {
+        Principal p = access.principal();
+        return p == null ? null : p.username();
+    }
+
+    private String ip(HttpServerRequest http) {
+        return proxy.clientIp(http);
+    }
+
+    private static Response notFound() {
+        return error(Response.Status.NOT_FOUND.getStatusCode(), "USER_NOT_FOUND", "Korisnik ne postoji");
+    }
+
+    private static Response error(int status, String code, String message) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("code", code, "error", message)).build();
+    }
+}

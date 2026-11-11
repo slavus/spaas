@@ -136,10 +136,12 @@ class RbacStateTest {
     }
 
     @Test
-    void withoutRbacEverLocalUsersAreAdmins() {
-        assertTrue(state.grants("ivo", Principal.LOCAL, Set.of()).canCluster(Perm.USERS_MANAGE));
+    void withoutRbacYetNobodyHasDirectGrants() {
+        // prije nego RbacBootstrap zapiše početni rbac.yml nema prijelaznog „svi lokalni su admini“
+        assertFalse(state.grants("ivo", Principal.LOCAL, Set.of()).any());
         assertFalse(state.grants("ivo", Principal.LDAP, Set.of()).any());
         assertTrue(flags.get(AuthFlags.RBAC_BOOTSTRAPPED).isEmpty());
+        assertTrue(state.invalid().isEmpty());
     }
 
     @Test

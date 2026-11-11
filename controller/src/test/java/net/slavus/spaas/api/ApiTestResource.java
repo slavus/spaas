@@ -43,7 +43,8 @@ public class ApiTestResource implements QuarkusTestResourceLifecycleManager {
 
     /**
      * Novi repo nema {@code rbac.yml}: zajednička testna baza (ostaje između pokretanja) ne smije pamtiti da je
-     * {@code rbac.yml} nekad postojao, inače bi prijelazno pravilo „bez rbac.yml lokalni korisnici su admini“ palo.
+     * {@code rbac.yml} nekad postojao, inače {@code RbacBootstrap} pri pokretanju ne bi zapisao početni (s ulogom
+     * {@code admin} za korisnika {@code admin}), nego bi nestala datoteka značila neispravan rbac.yml.
      */
     private static void forgetRbacBootstrap() {
         Path db = Path.of("target", "test-spaas.db");

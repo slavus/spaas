@@ -81,7 +81,7 @@ class FilteredViewsTest {
 
     @AfterAll
     void tearDown() {
-        RbacFixture.removeRbac(git);
+        RbacFixture.resetRbac(git);
     }
 
     private String admin() {

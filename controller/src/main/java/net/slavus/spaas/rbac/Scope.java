@@ -11,7 +11,8 @@ public sealed interface Scope {
     Pattern LABEL_KEY = Pattern.compile("[a-z0-9-]{1,32}");
     Pattern LABEL_VALUE = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
-    /** Tekstni oblik: {@code cluster}, {@code service:<ime>}, {@code label:<ključ>=<vrijednost>}. */
+    /** Tekstni oblik: {@code cluster}, {@code service:<ime>}, {@code label:<ključ>=<vrijednost>}; i oblik u JSON-u. */
+    @com.fasterxml.jackson.annotation.JsonValue
     String text();
 
     boolean covers(ServiceRef s);

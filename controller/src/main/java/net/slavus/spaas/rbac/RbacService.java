@@ -1,0 +1,232 @@
+package net.slavus.spaas.rbac;
+
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
+import net.slavus.spaas.auth.AuthFlags;
+import net.slavus.spaas.auth.Breakglass;
+import net.slavus.spaas.change.CommitPush;
+import net.slavus.spaas.change.ConflictException;
+import net.slavus.spaas.change.RepoLock;
+import net.slavus.spaas.change.ValidationException;
+import net.slavus.spaas.compose.Violation;
+import net.slavus.spaas.repo.CommitSource;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.repo.SyncResult;
+import org.jboss.logging.Logger;
+
+/**
+ * Izmjene {@code cluster/rbac.yml} iz GUI-ja: svaka je jedan commit ({@code Spaas-Source: gui}) pod
+ * {@link RepoLock}, nakon provjere ({@link RbacYaml}) i sinkronizacije s remoteom. Nakon commita (izvan brave) ide
+ * {@link RbacChanged}. Provjera prava čita {@code rbac.yml} po HEAD-u ({@link RbacState}), pa nova prava vrijede od
+ * sljedećeg zahtjeva, i za već otvorene sesije.
+ */
+@ApplicationScoped
+public class RbacService {
+
+    private static final Logger LOG = Logger.getLogger(RbacService.class);
+    /** Kôd kršenja (422) kad bi {@code rbac.yml} nakon izmjene bio neispravan. */
+    public static final String INVALID = "RBAC_INVALID";
+    static final String ROLES_MESSAGE = "rbac: izmjena uloga";
+
+    @Inject
+    Instance<GitStore> gitBean;
+
+    @Inject
+    AuthFlags flags;
+
+    @Inject
+    Event<RbacChanged> events;
+
+    private GitStore fixedGit;
+    private Consumer<RbacChanged> fixedEvents;
+
+    public RbacService() {}
+
+    /** Izvan CDI-ja (testovi). */
+    RbacService(GitStore git, AuthFlags flags, Consumer<RbacChanged> events) {
+        this.fixedGit = git;
+        this.flags = flags;
+        this.fixedEvents = events;
+    }
+
+    GitStore git() {
+        return fixedGit != null ? fixedGit : gitBean.get();
+    }
+
+    /**
+     * {@code rbac.yml} u HEAD-u; prazna konfiguracija (ugrađene uloge, bez dodjela) kad datoteke nema.
+     *
+     * @throws RbacInvalidException datoteka nije ispravna
+     */
+    public RbacConfig current() {
+        return parse(git().read(RepoPaths.rbacYml()));
+    }
+
+    public String head() {
+        return git().head();
+    }
+
+    /**
+     * Sprema cijelu konfiguraciju kao jedan commit. Vraća novi commit, ili {@code expectedHead} kad se datoteka ne
+     * mijenja (bez commita i događaja).
+     *
+     * @throws ConflictException HEAD (nakon dohvata s remotea) nije {@code expectedHead}
+     * @throws ValidationException konfiguracija nije ispravna; ništa nije zapisano
+     */
+    public String save(RbacConfig next, String expectedHead, String author, String message) {
+        validated(next);
+        return change(expectedHead, true, cur -> next, false, author, message).orElse(expectedHead);
+    }
+
+    /**
+     * Uloge ({@code roles} zamjenjuje sve osim {@code admin}, koja se ignorira ako je poslana): ugrađene kojih nema
+     * vraćaju se na zadana prava, vlastite kojih nema se brišu (neispravno ako ih koristi dodjela ili mapiranje
+     * grupe). Dodjele i LDAP ostaju. Vraća commit (ili HEAD kad nema promjene).
+     */
+    public String saveRoles(List<Role> roles, String expectedHead, String author) {
+        List<Role> next = new ArrayList<>();
+        for (Role r : roles == null ? List.<Role>of() : roles) {
+            if (r == null || Role.ADMIN.equals(r.id())) {
+                continue;
+            }
+            next.add(new Role(r.id(), r.name(), r.perms(), Role.builtin(r.id()).isPresent(), false));
+        }
+        return change(expectedHead, true, cur -> new RbacConfig(next, cur.assignments(), cur.ldap()), true, author,
+                ROLES_MESSAGE).orElse(expectedHead);
+    }
+
+    /**
+     * Zamjenjuje izravne dodjele korisnika {@code user} (ostali korisnici, uloge i LDAP ostaju) jednim commitom.
+     * Vraća commit, ili HEAD kad se ništa ne mijenja.
+     */
+    public String replaceAssignments(String user, List<Assignment> assignments, String author) {
+        List<Assignment> mine = assignments.stream().map(a -> new Assignment(user, a.role(), a.scope())).toList();
+        return change(null, false, cur -> {
+            List<Assignment> all = new ArrayList<>(cur.assignments().stream()
+                    .filter(a -> !a.user().equals(user)).toList());
+            all.addAll(mine);
+            return new RbacConfig(cur.roles(), all, cur.ldap());
+        }, true, author, "rbac: dodjele korisnika " + user).orElseGet(this::head);
+    }
+
+    /** Uklanja izravne dodjele obrisanog korisnika; prazno kad ih nije imao (bez commita). */
+    public Optional<String> removeUser(String user, String author) {
+        return change(null, false, cur -> new RbacConfig(cur.roles(), cur.assignments().stream()
+                .filter(a -> !a.user().equals(user)).toList(), cur.ldap()), true, author,
+                "rbac: uklonjen korisnik " + user);
+    }
+
+    /**
+     * Pod RepoLockom: sinkronizacija, (po potrebi) provjera HEAD-a, nova konfiguracija iz trenutne, provjera i commit;
+     * nakon brave događaj. Prazno kad se ništa ne mijenja.
+     */
+    private Optional<String> change(String expectedHead, boolean checkHead, UnaryOperator<RbacConfig> fn,
+            boolean needsCurrent, String author, String message) {
+        Optional<String> commit = RepoLock.run(() -> {
+            GitStore g = git();
+            String oldHead = syncLocked(g);
+            if (checkHead && !Objects.equals(oldHead, expectedHead)) {
+                throw new ConflictException(oldHead);
+            }
+            Optional<byte[]> raw = g.read(RepoPaths.rbacYml());
+            // cijela nova konfiguracija (save) smije zamijeniti i neispravnu datoteku (popravak breakglassom)
+            RbacConfig cur = needsCurrent ? parse(raw) : parseOrNull(raw);
+            RbacConfig next = fn.apply(cur);
+            byte[] bytes = validated(next);
+            if (raw.isPresent() && (next.equals(cur) || Arrays.equals(raw.get(), bytes))) {
+                return Optional.<String>empty();
+            }
+            return Optional.of(commitLocked(g, oldHead, bytes, CommitSource.GUI, author, message));
+        });
+        commit.ifPresent(this::fire);
+        return commit;
+    }
+
+    /** Dohvat s remotea pod RepoLockom; razišla grana (push pukao nakon commita) vraća se na remote. */
+    String syncLocked(GitStore g) {
+        SyncResult sync = g.fetchAndFastForward();
+        if (sync.diverged()) {
+            SyncResult reset = g.resetToRemote();
+            LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
+                    reset.oldHead(), reset.newHead());
+        }
+        return g.head();
+    }
+
+    /** Commit i push pod RepoLockom (bez događaja); {@code rbac.yml} od sada postoji ({@link AuthFlags}). */
+    String commitLocked(GitStore g, String oldHead, byte[] bytes, CommitSource source, String author,
+            String message) {
+        String commit = CommitPush.run(source, g, oldHead, Map.of(RepoPaths.rbacYml(), bytes), Set.of(), message,
+                author);
+        try {
+            flags.setIfAbsent(AuthFlags.RBAC_BOOTSTRAPPED, commit);
+        } catch (RuntimeException e) {
+            // RbacState je postavlja i sama čim vidi datoteku
+            LOG.warnf("Zastavica %s nije upisana: %s", AuthFlags.RBAC_BOOTSTRAPPED, e.getMessage());
+        }
+        return commit;
+    }
+
+    /** {@link RbacChanged} nakon otpuštanja RepoLocka; greška slušatelja ne poništava spremljeni commit. */
+    void fire(String commit) {
+        RbacChanged e = new RbacChanged(commit);
+        try {
+            if (fixedEvents != null) {
+                fixedEvents.accept(e);
+            } else {
+                events.fire(e);
+            }
+        } catch (RuntimeException ex) {
+            LOG.warnf(ex, "Slušatelj promjene rbac.yml nije uspio");
+        }
+    }
+
+    /**
+     * Zapis konfiguracije koji prolazi iste provjere kao čitanje ({@link RbacYaml#parse}); uz to breakglass ni u kojem
+     * obliku slova nema dodjele.
+     *
+     * @throws ValidationException 422 {@value #INVALID}
+     */
+    static byte[] validated(RbacConfig next) {
+        for (Assignment a : next.assignments()) {
+            if (a == null || Breakglass.isName(a.user())) {
+                throw invalid("Račun breakglass ne može imati dodjele u rbac.yml");
+            }
+        }
+        try {
+            byte[] bytes = RbacYaml.write(next);
+            RbacYaml.parse(bytes);
+            return bytes;
+        } catch (RbacInvalidException | IllegalArgumentException | NullPointerException e) {
+            throw invalid(e.getMessage() == null ? "rbac.yml nije ispravan" : e.getMessage());
+        }
+    }
+
+    private static ValidationException invalid(String message) {
+        return new ValidationException(List.of(new Violation(INVALID, null, message)));
+    }
+
+    private static RbacConfig parse(Optional<byte[]> raw) {
+        return raw.isEmpty() ? RbacConfig.empty() : RbacYaml.parse(raw.get());
+    }
+
+    private static RbacConfig parseOrNull(Optional<byte[]> raw) {
+        try {
+            return parse(raw);
+        } catch (RbacInvalidException e) {
+            return null;
+        }
+    }
+}

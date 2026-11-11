@@ -71,7 +71,7 @@ class AuthorizationFilterTest {
 
     @AfterAll
     void tearDown() {
-        RbacFixture.removeRbac(git);
+        RbacFixture.resetRbac(git);
     }
 
     /** Putanja metode s path parametrima: servis je {@value RbacFixture#X} (viewer ga vidi). */

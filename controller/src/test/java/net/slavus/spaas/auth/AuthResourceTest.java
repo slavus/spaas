@@ -167,6 +167,10 @@ class AuthResourceTest {
     void passwordChangeRevokesOtherSessions() {
         String user = "lozinka-" + System.nanoTime();
         users.create(user, "pocetna-lozinka-1".toCharArray());
+        // bez uloge se ne može prijaviti
+        given().cookie(SessionFilter.COOKIE, token(login(LOGIN, nextIp()))).contentType(ContentType.JSON)
+                .body("[{\"role\":\"viewer\",\"scope\":\"cluster\"}]")
+                .put("/api/users/" + user + "/assignments").then().statusCode(200);
         String body = "{\"username\":\"" + user + "\",\"password\":\"pocetna-lozinka-1\"}";
         String keep = token(login(body, nextIp()));
         String other = token(login(body, nextIp()));

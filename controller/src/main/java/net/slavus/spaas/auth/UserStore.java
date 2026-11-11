@@ -10,7 +10,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 import javax.sql.DataSource;
 import net.slavus.spaas.rbac.Rbac;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -26,11 +30,38 @@ public class UserStore {
     public record LocalUser(String username, String passwordHash, String displayName, byte[] totpSecret,
             boolean totpEnabled, long totpLastStep, boolean disabled, String lastLogin) {}
 
+    /** Lokalni račun za popis (bez hasha lozinke i TOTP tajne). */
+    public record Summary(String username, String displayName, boolean totpEnabled, boolean disabled,
+            String lastLogin, boolean hasSshKey) {}
+
+    /**
+     * Imena pod kojima kontroler sam radi (autor commitova i pokretač sustavskih poslova, korisnik audita bez
+     * prijave): lokalni račun takvog imena bi vidio tuđe poslove ({@code Access.canSeeJob}) i zbunjivao audit.
+     */
+    static final Set<String> RESERVED = Set.of("spaas", Audit.SYSTEM_USER);
+
     @Inject
     DataSource ds;
 
     @ConfigProperty(name = "spaas.admin-password")
     Optional<String> adminPassword;
+
+    public UserStore() {}
+
+    /** Izvan Quarkusa (testovi). */
+    public UserStore(DataSource ds) {
+        this.ds = ds;
+        this.adminPassword = Optional.empty();
+    }
+
+    /**
+     * Ime koje novi lokalni račun ne smije imati, bez obzira na velika i mala slova: breakglass (ugrađen) i imena pod
+     * kojima radi sam kontroler ({@value Audit#SYSTEM_USER}, {@code spaas}).
+     */
+    public static boolean isReserved(String username) {
+        return username != null && (Breakglass.isName(username)
+                || RESERVED.contains(username.toLowerCase(Locale.ROOT)));
+    }
 
     /** Pri prvom pokretanju (nema korisnika osim breakglassa) stvara korisnika admin iz SPAAS_ADMIN_PASSWORD. */
     void bootstrapAdmin(@Observes StartupEvent ev) {
@@ -47,9 +78,55 @@ public class UserStore {
     }
 
     public void create(String username, char[] password) {
+        create(username, null, password);
+    }
+
+    public void create(String username, String displayName, char[] password) {
         String now = now();
-        update("INSERT INTO users(username, password_hash, created_at, password_changed_at) VALUES (?,?,?,?)",
-                "Stvaranje korisnika nije uspjelo", username, PasswordHasher.hash(password), now, now);
+        update("INSERT INTO users(username, password_hash, display_name, created_at, password_changed_at)"
+                + " VALUES (?,?,?,?,?)", "Stvaranje korisnika nije uspjelo", username, PasswordHasher.hash(password),
+                displayName, now, now);
+    }
+
+    /** Postojeće ime koje se od {@code username} razlikuje najviše u velikim i malim slovima. */
+    public Optional<String> findNameIgnoreCase(String username) {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement(
+                        "SELECT username FROM users WHERE lower(username) = lower(?) LIMIT 1")) {
+            ps.setString(1, username);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje korisnika nije uspjelo", e);
+        }
+    }
+
+    /** Imena svih lokalnih računa (i breakglassa), abecedno. */
+    public List<String> usernames() {
+        return list().stream().map(Summary::username).toList();
+    }
+
+    /** Svi lokalni računi (i breakglass), abecedno. */
+    public List<Summary> list() {
+        try (Connection c = ds.getConnection();
+                PreparedStatement ps = c.prepareStatement("SELECT username, display_name, totp_enabled, disabled,"
+                        + " last_login, ssh_key IS NOT NULL AND ssh_key <> '' FROM users ORDER BY username");
+                ResultSet rs = ps.executeQuery()) {
+            List<Summary> out = new ArrayList<>();
+            while (rs.next()) {
+                out.add(new Summary(rs.getString(1), rs.getString(2), rs.getInt(3) != 0, rs.getInt(4) != 0,
+                        rs.getString(5), rs.getInt(6) != 0));
+            }
+            return out;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Čitanje korisnika nije uspjelo", e);
+        }
+    }
+
+    public void setDisplayName(String username, String displayName) {
+        update("UPDATE users SET display_name = ? WHERE username = ?", "Izmjena korisnika nije uspjela",
+                displayName, username);
     }
 
     public Optional<String> passwordHash(String username) {

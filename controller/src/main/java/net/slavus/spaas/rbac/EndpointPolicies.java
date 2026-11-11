@@ -192,6 +192,10 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.ProfileResource#yaml(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.RbacResource#get()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.RbacResource#saveRoles(net.slavus.spaas.api.RbacResource$RolesRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.RouteResource#deletePeer(java.lang.String,net.slavus.spaas.api.RouteResource$DeleteRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.RouteResource#deleteRoute(java.lang.String,net.slavus.spaas.api.RouteResource$DeleteRequest,jakarta.ws.rs.container.ContainerRequestContext)",
@@ -292,6 +296,18 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_UPGRADE));
         put("net.slavus.spaas.api.UpgradeResource#upgrade(java.lang.String,net.slavus.spaas.api.UpgradeResource$UpgradeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_UPGRADE));
+        put("net.slavus.spaas.api.UserResource#assignments(java.lang.String,java.util.List,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#create(net.slavus.spaas.api.UserResource$CreateRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#delete(java.lang.String,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#list()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#resetTotp(java.lang.String,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.UserResource#update(java.lang.String,net.slavus.spaas.api.UserResource$UpdateRequest,java.lang.String,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.auth.AuthResource#breakglassReviewed(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.auth.AuthResource#endViewAs(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",

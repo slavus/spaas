@@ -17,7 +17,7 @@ import net.slavus.spaas.auth.Audit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-/** Uz testni repo: prava za prijavu (rbac.yml ili prijelazno pravilo bez njega) čitaju se iz gita. */
+/** Uz testni repo: prava za prijavu čitaju se iz gita (početni rbac.yml zapisuje RbacBootstrap pri pokretanju). */
 @QuarkusTest
 @WithTestResource(ApiTestResource.class)
 class AuditResourceTest {
