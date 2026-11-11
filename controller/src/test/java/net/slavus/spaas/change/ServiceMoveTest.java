@@ -166,6 +166,8 @@ class ServiceMoveTest {
     /** Uz {@link #pushLandedLost}: remote se nakon toga ne može pročitati. */
     volatile boolean gitFailsAfterLanding;
     volatile boolean targetDownFails;
+    volatile boolean imagesMissingOnTarget;
+    volatile boolean pullFailsOnTarget;
     volatile CountDownLatch scriptGate;
     volatile CountDownLatch inScript;
     int clones;
@@ -242,6 +244,10 @@ class ServiceMoveTest {
                         ""))
                 .when(c -> targetDownFails && c.contains(TGT_CMD + " down"), () -> new ExecResult(1, "",
                         "docker ne odgovara"))
+                .when(c -> c.startsWith("docker image inspect "), () -> new ExecResult(imagesMissingOnTarget ? 1 : 0,
+                        "", ""))
+                .when(c -> pullFailsOnTarget && c.contains("docker pull "), () -> new ExecResult(1, "",
+                        "manifest unknown"))
                 .when("ps --format json", new ExecResult(0, PS, ""));
         seedSnapshot();
         edge = new RecordingExecutor().spaasCaddy("/services/caddy")
@@ -776,9 +782,24 @@ class ServiceMoveTest {
         assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
         assertTrue(at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down")) < 0, timeline.toString());
         assertTrue(applyState.caddyPending());
-        List<String> attention = runs.attention("app");
-        assertEquals(1, attention.size(), attention.toString());
-        assertTrue(attention.getFirst().contains("Caddy ruta nije vraćena"), attention.getFirst());
+        // I4: Caddy se pokušava više puta, a zatim trajni nastavak gasi cilj čim primjena Caddyja uspije
+        assertTrue(timeline.stream().filter(c -> c.startsWith("edge: ") && c.contains("reload --config")).count() >= 2,
+                timeline.toString());
+        List<Attention> issues = runs.issues("app");
+        assertEquals(MoveRuns.TARGET_DOWN_KIND, issues.getFirst().kind(), issues.toString());
+        assertTrue(issues.getFirst().message().contains("oba noda"), issues.getFirst().message());
+
+        // watcher je primijenio Caddy (ruta na izvor): nastavak gasi cilj, ostaje samo izvor
+        reloadFails = false;
+        applyState.setCaddyPending(false);
+        List<String> ids = service().resolvePending();
+        assertEquals(1, ids.size());
+        Job down = jobs.get(ids.getFirst()).orElseThrow();
+        assertTrue(down.await(Duration.ofSeconds(30)));
+        assertEquals(Job.OK, down.snapshot().status(), down.snapshot().log());
+        assertTrue(at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down")) >= 0, timeline.toString());
+        assertTrue(runs.issues("app").isEmpty(), runs.issues("app").toString());
+        assertTrue(nodeOps.all().isEmpty());
     }
 
     /**
@@ -796,8 +817,9 @@ class ServiceMoveTest {
 
         assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
         assertTrue(at(c -> c.startsWith("alfa: ") && c.contains("rm -rf -- /opt/app")) < 0, timeline.toString());
-        assertTrue(at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never")) >= 0,
-                timeline.toString());
+        int targetDown = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        int sourceUp = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        assertTrue(targetDown >= 0 && sourceUp > targetDown, "minor 1: cilj u down prije izvora: " + timeline);
         assertEquals(MoveRuns.GUARD_REASON, busy.reason("app").orElse(""), "čuvar ostaje nakon posla");
         List<Attention> issues = runs.issues("app");
         assertEquals(MoveRuns.UNKNOWN_KIND, issues.getFirst().kind());
@@ -1067,6 +1089,154 @@ class ServiceMoveTest {
         assertTrue(down >= 0 && up > down, timeline.toString());
         assertTrue(at(c -> c.contains(" down -v")) < 0);
         assertTrue(nodeOps.all().isEmpty());
+        assertTrue(applyState.caddyPending(), "minor 3: Caddy se iscrtava iz gita (ruta na izvor)");
+    }
+
+    // ---- završni pregled ----
+
+    /** I1: nerazriješiv čuvar: administrator potvrđuje „riješeno ručno“ upisom imena; pažnja se tada može odbaciti. */
+    @Test
+    void manualResolutionReleasesGuardAndPin() {
+        pushLost = true;
+        ServiceMove m = service();
+        Job job = jobs.get(m.start("app", "alfa", "app", "ana")).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)));
+        assertEquals(MoveRuns.GUARD_REASON, busy.reason("app").orElse(""));
+        assertTrue(net.slavus.spaas.caddy.MovePins.pinned("app"));
+
+        assertEquals("CONFIRM_MISMATCH", assertThrows(ValidationException.class,
+                () -> m.resolveManually("app", "App", "ana")).violations().getFirst().code());
+        nodeOps.claim("alfa", "drugi posao");
+        assertThrows(NodeBusyException.class, () -> m.resolveManually("app", "app", "ana"));
+        nodeOps.release("alfa");
+        assertEquals(MoveRuns.GUARD_REASON, busy.reason("app").orElse(""), "ništa nije pušteno");
+
+        m.resolveManually("app", "app", "ana");
+
+        assertTrue(busy.reason("app").isEmpty());
+        assertFalse(net.slavus.spaas.caddy.MovePins.pinned("app"));
+        assertTrue(applyState.caddyPending());
+        Attention a = runs.issues("app").getFirst();
+        assertEquals(MoveRuns.FAILED_KIND, a.kind());
+        assertTrue(a.message().contains("riješeno ručno (ana)"), a.message());
+        runs.dismiss("app");
+        assertTrue(runs.issues("app").isEmpty());
+        assertTrue(nodeOps.all().isEmpty());
+        assertEquals("MOVE_NOTHING_TO_RESOLVE", assertThrows(ValidationException.class,
+                () -> m.resolveManually("app", "app", "ana")).violations().getFirst().code());
+    }
+
+    /** I2: pin bez speca (git nije bio čitljiv) se osvježava pri sljedećem pokušaju, i kad nodeovi još nisu slobodni. */
+    @Test
+    void unknownPinIsRefreshed() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.done("j1", MoveRuns.COMMIT_UNKNOWN, "test");
+        net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin("app", null, null, null));
+        nodeOps.claim("alfa", "drugi posao");
+
+        assertTrue(service().resolvePending().isEmpty());
+
+        var pin = net.slavus.spaas.caddy.MovePins.get("app").orElseThrow();
+        assertTrue(pin.known(), "spec iz gita");
+        assertEquals("10.10.0.2:18000", pin.upstream());
+        nodeOps.release("alfa");
+    }
+
+    /** I3: pad usred premještanja, remote nedostupan pri pokretanju: odluka po fazi, bez trajnog zastoja. */
+    @Test
+    void interruptedWithoutRemoteDecidesByPhase() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.STOPPED);
+        gitFails = true;
+
+        service().reconcile();
+
+        // prije faze target commita nema: izvor se pokreće i bez gita
+        assertTrue(b.commands().stream().anyMatch(c -> c.contains(SRC_CMD + " up -d --pull never")),
+                b.commands().toString());
+        assertEquals(MoveRuns.INTERRUPTED_KIND, runs.issues("app").getFirst().kind());
+    }
+
+    @Test
+    void interruptedInTargetPhaseWithoutRemoteBecomesGuardedUnknown() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.TARGET);
+        gitFails = true;
+        ServiceMove m = service();
+
+        m.reconcile();
+
+        assertEquals(MoveRuns.UNKNOWN_KIND, runs.issues("app").getFirst().kind());
+        assertEquals(MoveRuns.GUARD_REASON, busy.reason("app").orElse(""));
+        assertEquals("10.10.0.2:18000", net.slavus.spaas.caddy.MovePins.get("app").orElseThrow().upstream());
+        int down = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        int up = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        assertTrue(down >= 0 && up > down, timeline.toString());
+
+        // remote opet radi, commit nije pushan: cilj se čisti, čuvar nestaje
+        gitFails = false;
+        Job r = jobs.get(m.resolvePending().getFirst()).orElseThrow();
+        assertTrue(r.await(Duration.ofSeconds(30)));
+        assertEquals(Job.ROLLED_BACK, r.snapshot().status(), r.snapshot().log());
+        assertTrue(busy.reason("app").isEmpty());
+        assertFalse(net.slavus.spaas.caddy.MovePins.pinned("app"));
+    }
+
+    @Test
+    void interruptedAfterCommitWithoutRemoteRetriesLater() {
+        runs.start("j1", "app", "beta", "alfa");
+        runs.phase("j1", MoveRuns.COMMITTED);
+        gitFails = true;
+        ServiceMove m = service();
+
+        m.reconcile();
+
+        assertEquals(MoveRuns.RECONCILE_KIND, runs.issues("app").getFirst().kind());
+        assertTrue(b.commands().stream().noneMatch(c -> c.contains(" up -d")), b.commands().toString());
+
+        gitFails = false;
+        m.resolvePending();
+        assertEquals(MoveRuns.INTERRUPTED_KIND, runs.issues("app").getFirst().kind());
+        int down = at(c -> c.startsWith("alfa: ") && c.contains(TGT_CMD + " down"));
+        int up = at(c -> c.startsWith("beta: ") && c.contains(SRC_CMD + " up -d --pull never"));
+        assertTrue(down >= 0 && up > down, timeline.toString());
+    }
+
+    /** Minor 5: imagei kojih nema na cilju se dohvaćaju prije zaustavljanja izvora; neuspjeh ništa ne mijenja. */
+    @Test
+    void imagesPulledOnTargetBeforeSourceStops() {
+        imagesMissingOnTarget = true;
+
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int pull = at(c -> c.startsWith("alfa: ") && c.contains("docker pull nginx:1.27"));
+        int script = at(c -> c.equals("beta: " + SCRIPT));
+        assertTrue(pull >= 0 && pull < script, timeline.toString());
+    }
+
+    @Test
+    void failedPullOnTargetChangesNothing() {
+        imagesMissingOnTarget = true;
+        pullFailsOnTarget = true;
+
+        Job job = move();
+
+        assertEquals(Job.FAILED, job.snapshot().status(), job.snapshot().log());
+        assertTrue(job.snapshot().log().contains("ništa nije promijenjeno"), job.snapshot().log());
+        assertTrue(at(c -> c.equals("beta: " + SCRIPT)) < 0, timeline.toString());
+        assertTrue(runs.issues("app").isEmpty());
+    }
+
+    /** Minor 6: zaostali privremeni direktoriji s vjerodajnicama se brišu prije novog dohvata. */
+    @Test
+    void staleReaderTempDirsSweptBeforeFetch() {
+        Job job = move();
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int sweep = at(c -> c.startsWith("alfa: find /dev/shm /tmp") && c.contains("'spaas-restore.*'"));
+        int mkdir = at(c -> c.startsWith("alfa: ") && c.contains("mkdir -m 700"));
+        assertTrue(sweep >= 0 && sweep < mkdir, timeline.toString());
     }
 
     /** Pregled: zahtjevi cilja, problemi klastera, veličina podataka zapamćena (jedan du za dva otvaranja). */

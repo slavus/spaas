@@ -1499,6 +1499,7 @@
 		"spremljeno": "Spremljeno: {commit}"
 	},
 	"akcije": {
+		"zauzet": "Servis je zauzet ({razlog}): start, stop i restart nisu dostupni dok se to ne završi.",
 		"start": "Pokreni",
 		"stop": "Zaustavi",
 		"restart": "Restart",
@@ -1619,7 +1620,12 @@
 		"potvrdi": "Premjesti sada",
 		"pokrecem": "Pokrećem…",
 		"zahtjevi": "Ciljni node treba:",
-		"pregledano": "Pregledano"
+		"pregledano": "Pregledano",
+		"rijesenoRucno": "Riješeno ručno…",
+		"rijesenoNaslov": "Premještanje servisa {ime} je riješeno ručno",
+		"rijesenoOpis": "Potvrdi tek kad si provjerio da servis radi na samo jednom nodeu, da git (Povijest) kaže isti node i da je Caddy ruta ispravna. Kontroler tada pušta servis (primjene i Caddy rade dalje iz gita) i ništa ne pokreće ni ne gasi.",
+		"rijesenoPolje": "Ime servisa za potvrdu ručnog razrješenja",
+		"rijesenoPotvrdi": "Potvrdi: riješeno"
 	},
 	"servisBrisanje": {
 		"legenda": "brisanje",

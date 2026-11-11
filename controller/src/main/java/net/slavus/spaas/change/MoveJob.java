@@ -77,6 +77,8 @@ final class MoveJob {
     /** Commit povratka je pushan (git opet drži servis na izvoru). */
     boolean revertCommitted;
     String outcome = MoveRuns.ABORTED;
+    /** Kamo je nakon povratka premješten direktorij cilja (ili null). */
+    String targetAside;
     String detail;
 
     MoveJob(ServiceMove m, Job job, ServiceMove.Target t, String user) {
@@ -199,6 +201,43 @@ final class MoveJob {
         s.ok("compose.yml odgovara gitu, " + t.targetBase() + "/" + svc + " na " + t.target() + " ne postoji");
         // čitanje repozitorija s cilja: vjerodajnice ili prefiks koji ne dopušta čitanje otkrivaju se prije zastoja
         m.restore.probeRead(svc, t.target(), job);
+        // imagei na cilju prije zaustavljanja izvora: pull nije dio zastoja, a neuspjeh ništa ne mijenja
+        prePull();
+    }
+
+    /** {@code docker pull} imagea servisa koji još nisu na cilju (vjerodajnice registryja samo za taj pull). */
+    private void prePull() {
+        List<String> images;
+        try {
+            ComposeFile cf = ComposeFile.parse(t.compose());
+            images = cf.containers().stream().map(cf::image).filter(i -> i != null && !i.isBlank()).distinct()
+                    .toList();
+        } catch (RuntimeException e) {
+            return;
+        }
+        if (images.isEmpty()) return;
+        try (NodeExecutor ex = m.executors.forNode(t.target())) {
+            for (String image : images) {
+                ExecResult has = ex.exec("docker image inspect " + quote(image) + " >/dev/null 2>&1", ServiceMove.SHORT);
+                if (has.ok()) continue;
+                JobStep s = job.step("Dohvat imagea " + image + " na nodeu " + t.target());
+                net.slavus.spaas.upgrade.ImageRef ref;
+                try {
+                    ref = net.slavus.spaas.upgrade.ImageRef.parse(image);
+                } catch (IllegalArgumentException e) {
+                    fail(s, "Image " + image + " se ne može pročitati; ništa nije promijenjeno");
+                    return;
+                }
+                java.util.Optional<net.slavus.spaas.upgrade.RegistryCredentials.Creds> creds = m.registries == null
+                        || m.registries.insecure(ref.registry()) ? java.util.Optional.empty()
+                        : m.registries.get(ref.registry());
+                try {
+                    RegistryPull.pull(ex, "docker", image, ref, creds, s);
+                } catch (IllegalStateException e) {
+                    throw new ServiceMove.StepFailed(e.getMessage() + "; ništa nije promijenjeno");
+                }
+            }
+        }
     }
 
     /**
@@ -435,6 +474,19 @@ final class MoveJob {
         return false;
     }
 
+    /** Cilj: {@code down} bez {@code -v} kad ondje postoji compose; podaci ostaju. Ne baca. */
+    private void stopTarget() {
+        String dir = t.targetBase() + "/" + svc;
+        try (NodeExecutor ex = m.executors.forNode(t.target())) {
+            ExecResult down = ex.exec("if [ -f " + quote(dir + "/compose.yml") + " ]; then "
+                    + RegistryPull.bounded(ServiceMove.TIMEOUT, tgtCmd + " down") + "; fi",
+                    ServiceMove.TIMEOUT.plusMinutes(1));
+            if (!down.ok()) job.log("Upozorenje: gašenje na " + t.target() + " nije uspjelo: " + tail(down));
+        } catch (RuntimeException e) {
+            job.log("Upozorenje: gašenje na " + t.target() + " nije uspjelo: " + message(e));
+        }
+    }
+
     /** Cilj: {@code down} i brisanje {@code <base>/<svc>} koji je stvorio ovaj posao. Ne baca. */
     private void cleanTarget() {
         if (!targetCreated) return;
@@ -505,18 +557,30 @@ final class MoveJob {
                         + t.target() + " i dalje radi");
                 return;
             }
-            String caddyError = reapplyCaddy();
+            String caddyError = null;
+            for (Duration wait : m.reconnectDelays) {
+                sleep(wait);
+                caddyError = reapplyCaddy();
+                if (caddyError == null) break;
+            }
             if (caddyError != null) {
+                // trajni nastavak: cilj se gasi čim primjena Caddyja (watcher) uspije, pa radi samo izvor
                 m.applyState.setCaddyPending(true);
                 uninstallTargetBackup();
-                revertFailed(s, why, "izvor radi, ali Caddy ruta nije vraćena (" + caddyError + "; ponavlja se"
-                        + " automatski); cilj " + t.target() + " ostaje upaljen dok promet ide na njega");
+                s.fail("izvor radi, ali Caddy ruta nije vraćena (" + caddyError + "; ponavlja se automatski); cilj "
+                        + t.target() + " ostaje upaljen dok promet ide na njega, a gasi se čim Caddy bude primijenjen");
+                outcome = MoveRuns.TARGET_DOWN_PENDING;
+                detail = why + "; Caddy ruta nije vraćena na " + t.source() + " (" + caddyError + ")";
                 return;
             }
         }
         s.ok("commit " + res.commit() + ", servis radi na " + t.source());
         boolean down = moveTargetAside();
         uninstallTargetBackup();
+        if (down && targetAside != null) {
+            job.log("Promjene koje je servis zapisao na " + t.target() + " između commita premještanja i povratka nisu"
+                    + " na " + t.source() + ": ostaju samo u " + targetAside + " (" + ServiceMove.KEEP_DAYS + " dana)");
+        }
         if (installError != null) {
             job.log("Upozorenje: instalacija backupa na " + t.source() + " nije uspjela: " + installError);
         }
@@ -568,7 +632,10 @@ final class MoveJob {
         } catch (RuntimeException e) {
             job.log("Upozorenje: stanje premještanja nije zapisano: " + message(e));
         }
+        // spremanje je možda primijenilo commit na cilju prije greške: cilj se gasi (bez -v) prije pokretanja izvora
+        stopTarget();
         startSource();
+        m.startedAfterBoot.add(job.id());
         Landed landed = Landed.UNKNOWN;
         for (Duration wait : m.unknownDelays) {
             sleep(wait);
@@ -674,7 +741,7 @@ final class MoveJob {
      * Cilj nakon povratka: {@code down} i direktorij u {@code .spaas-moved/} na {@value ServiceMove#KEEP_DAYS} dana.
      * Vraća je li cilj ugašen. Ne baca.
      */
-    private boolean moveTargetAside() {
+    boolean moveTargetAside() {
         JobStep s = job.step("Gašenje na nodeu " + t.target());
         String dir = t.targetBase() + "/" + svc;
         String dest = t.targetBase() + "/.spaas-moved/" + svc + "-" + ts;
@@ -686,6 +753,7 @@ final class MoveJob {
                 return false;
             }
             String err = moveAside(ex, t.target(), dir, dest);
+            if (err == null) targetAside = dest;
             s.ok(err == null ? dir + " je u " + dest + " (" + ServiceMove.KEEP_DAYS + " dana)"
                     : "upozorenje: " + dir + " ostaje na " + t.target() + " (" + err + "); obriši ga ručno");
             return true;

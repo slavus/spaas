@@ -52,6 +52,11 @@ public class ServiceBusy {
         return busy.replace(svc, reason) != null;
     }
 
+    /** Trenutno zauzeti servisi (kopija). */
+    public java.util.Set<String> claimed() {
+        return java.util.Set.copyOf(busy.keySet());
+    }
+
     /** Razlog zauzeća ili prazno. */
     public Optional<String> reason(String svc) {
         return Optional.ofNullable(busy.get(svc));

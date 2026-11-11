@@ -9,9 +9,12 @@
 		service: string;
 		/** usklađivanje u tijeku: akcije bi dirale izvorni projekt (kontroler ih i odbija) */
 		disabled?: boolean;
+		/** razlog zauzeća servisa (posao, čuvar): start, stop i restart nisu dostupni (kontroler ih odbija s 409) */
+		busyReason?: string | null;
 	}
 
-	let { service, disabled = false }: Props = $props();
+	let { service, disabled: disabledProp = false, busyReason = null }: Props = $props();
+	const disabled = $derived(disabledProp || !!busyReason);
 
 	let states = $state<ContainerState[] | null>(null);
 	let stateError = $state<string | null>(null);
@@ -63,6 +66,9 @@
 	onMount(refresh);
 </script>
 
+{#if busyReason}
+	<p class="mu msg" role="status" data-testid="controls-busy">{t('akcije.zauzet', { razlog: busyReason })}</p>
+{/if}
 <div class="ctl" data-testid="service-controls">
 	<span class="st {summary.cls}" title={states?.map((c) => `${c.name}: ${c.state}${c.health ? ' (' + c.health + ')' : ''}`).join('\n')}>
 		<i></i>{summary.text}

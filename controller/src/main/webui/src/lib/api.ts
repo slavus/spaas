@@ -1348,6 +1348,9 @@ export const api = {
 		request<{ jobId: string }>('DELETE', `/api/services/${enc(name)}`, { confirmName }),
 	/** pregled premještanja: veličina podataka, procjena zastoja, ostali nodeovi sa slobodnim RAM-om */
 	moveOptions: (name: string) => request<MoveOptions>('GET', `/api/services/${enc(name)}/move`),
+	/** administrator potvrđuje da je premještanje koje čeka razrješenje riješeno ručno (upisano ime) */
+	resolveMove: (name: string, confirmName: string) =>
+		request<void>('POST', `/api/services/${enc(name)}/move/resolve`, { confirmName }),
 	/** pažnja prekinutog ili neuspjelog premještanja je pregledana */
 	dismissMoveAttention: (name: string) => request<void>('DELETE', `/api/services/${enc(name)}/move/attention`),
 	/** premještanje na drugi node kao posao; `confirmName` mora biti točno ime */

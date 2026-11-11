@@ -66,7 +66,7 @@ final class MoveReconciler {
                 return ClusterState.load(m.git);
             });
         } catch (RuntimeException e) {
-            return "git nije dohvaćen (" + message(e) + "); provjeri na kojem nodeu servis radi";
+            return withoutRemote(row, message(e));
         }
         ServiceSpec spec = state.services().get(row.service());
         NodeConfig src = state.nodes().get(row.source());
@@ -106,7 +106,63 @@ final class MoveReconciler {
             targetNote = down != null ? "; " + down : "; cilj " + row.target() + " ugašen";
             targetNote += ", djelomični " + tgtDir + " na " + row.target() + " možda ostaje, obriši ga ručno";
         }
-        return startSource(row, ComposeCmd.of(ServiceMove.base(src, state.cluster()), row.service())) + targetNote;
+        String started = startSource(row, ComposeCmd.of(ServiceMove.base(src, state.cluster()), row.service()));
+        if (AFTER_TARGET.contains(phase) && !MoveRuns.TARGET.equals(phase)) {
+            // pad usred primjene povratka: commit povratka se nudi za primjenu, a Caddy ruta se iscrtava iz gita
+            var head = RepoLock.run(() -> m.git.log(1, RepoPaths.serviceDir(row.service())));
+            if (!head.isEmpty() && head.getFirst().message().contains("vraćeno")) {
+                m.applyState.markCommitOnly(row.service(), head.getFirst().id());
+                targetNote += "; commit povratka čeka primjenu (stranica servisa)";
+            }
+            m.applyState.setCaddyPending(true);
+        }
+        return started + targetNote;
+    }
+
+    /**
+     * Remote nije dohvaćen nakon pada. Prije faze {@code target} commita nije ni bilo: izvor se pokreće. U fazi
+     * {@code target} commit je možda pushan: kao nepoznato stanje commita (čuvar, prikvačena ruta, cilj u down, izvor
+     * radi; razrješava {@link #resolvePending}). Nakon commita usklađivanje čeka dostupan remote
+     * ({@link MoveRuns#RECONCILE}).
+     */
+    private String withoutRemote(MoveRuns.Run row, String why) {
+        ClusterState local;
+        try {
+            local = RepoLock.run(() -> ClusterState.load(m.git));
+        } catch (RuntimeException e) {
+            m.runs.setState(row.job(), MoveRuns.RECONCILE, "git nije pročitan (" + why + ")");
+            return "git nije pročitan (" + why + "); usklađivanje se ponavlja";
+        }
+        NodeConfig src = local.nodes().get(row.source());
+        NodeConfig tgt = local.nodes().get(row.target());
+        if (src == null || tgt == null) {
+            m.runs.setState(row.job(), MoveRuns.RECONCILE, "node nije u lokalnom gitu");
+            return "node nije u lokalnom gitu; usklađivanje se ponavlja";
+        }
+        String srcCmd = ComposeCmd.of(ServiceMove.base(src, local.cluster()), row.service());
+        if (MoveRuns.STOPPED.equals(row.phase())) {
+            return "remote nije dohvaćen (" + why + "), ali commita prije faze target nema: " + startSource(row, srcCmd);
+        }
+        if (MoveRuns.TARGET.equals(row.phase())) {
+            if (!m.busy.claim(row.service(), MoveRuns.GUARD_REASON)
+                    && !m.busy.reason(row.service()).orElse("").startsWith(MoveRuns.GUARD_REASON)) {
+                m.runs.setState(row.job(), MoveRuns.RECONCILE, "servis je zauzet");
+                return "servis je zauzet; usklađivanje se ponavlja";
+            }
+            ServiceSpec current = local.services().get(row.service());
+            ServiceMove.pin(local, row.service(), current == null ? null : current.domain(), originalSpec(local, row));
+            String tgtDir = ServiceMove.base(tgt, local.cluster()) + "/" + row.service();
+            String down = down(row.target(), ComposeCmd.of(ServiceMove.base(tgt, local.cluster()), row.service()),
+                    tgtDir, row.service());
+            String note = "remote nije dohvaćen (" + why + ") u fazi target: stanje commita nije poznato"
+                    + (down == null ? "; cilj ugašen" : "; " + down);
+            String started = startSourceGuarded(row, srcCmd);
+            m.startedAfterBoot.add(row.job());
+            m.runs.setState(row.job(), MoveRuns.COMMIT_UNKNOWN, note + "; " + started);
+            return note + "; " + started;
+        }
+        m.runs.setState(row.job(), MoveRuns.RECONCILE, "remote nije dohvaćen (" + why + ")");
+        return "remote nije dohvaćen (" + why + "); usklađivanje se ponavlja";
     }
 
     /** Je li nakon početka posla commitano premještanje ({@code <svc>: premješten s <izvor> na <cilj>}). */
@@ -181,9 +237,10 @@ final class MoveReconciler {
         if (row.source().equals(spec.node())) return spec;
         try {
             String msg = svc + ": premješten s " + row.source() + " na " + row.target();
-            var head = RepoLock.run(() -> m.git.log(1, RepoPaths.serviceDir(svc)));
-            if (head.isEmpty() || !head.getFirst().message().startsWith(msg)) return null;
-            byte[] app = RepoLock.run(() -> m.git.readAt(head.getFirst().id() + "^", RepoPaths.appYml(svc))
+            var move = RepoLock.run(() -> m.git.log(50, RepoPaths.serviceDir(svc))).stream()
+                    .filter(c -> c.message().startsWith(msg)).findFirst();
+            if (move.isEmpty()) return null;
+            byte[] app = RepoLock.run(() -> m.git.readAt(move.get().id() + "^", RepoPaths.appYml(svc))
                     .orElse(null));
             return app == null ? null : net.slavus.spaas.repo.RepoYaml.read(app, ServiceSpec.class);
         } catch (RuntimeException e) {
@@ -193,6 +250,24 @@ final class MoveReconciler {
 
     List<String> resolvePending() {
         List<String> started = new java.util.ArrayList<>();
+        for (MoveRuns.Run row : m.runs.inState(MoveRuns.RECONCILE)) {
+            try {
+                m.runs.setState(row.job(), MoveRuns.INTERRUPTED, row.detail());
+                String note = one(row);
+                // one() vraća red u RECONCILE/COMMIT_UNKNOWN kad remote i dalje nije dostupan
+                m.runs.note(row.job(), note);
+            } catch (RuntimeException e) {
+                m.runs.setState(row.job(), MoveRuns.RECONCILE, "usklađivanje nije uspjelo: " + message(e));
+            }
+        }
+        for (MoveRuns.Run row : m.runs.inState(MoveRuns.TARGET_DOWN_PENDING)) {
+            try {
+                String id = targetDownWhenRouted(row);
+                if (id != null) started.add(id);
+            } catch (RuntimeException e) {
+                ServiceMove.LOG.warnf("Gašenje cilja nakon povratka %s nije uspjelo: %s", row.service(), message(e));
+            }
+        }
         for (MoveRuns.Run row : m.runs.unknown()) {
             try {
                 String id = resolveOne(row);
@@ -204,6 +279,49 @@ final class MoveReconciler {
         return started;
     }
 
+    /**
+     * Povratak je commitan, a Caddy ruta je išla na cilj: kad je Caddy primijenjen (watcher), cilj se gasi
+     * ({@link MoveJob#moveTargetAside}). Vraća id posla ili null.
+     */
+    private String targetDownWhenRouted(MoveRuns.Run row) {
+        if (m.applyState.caddyPending()) return null;
+        String svc = row.service();
+        ClusterState state = RepoLock.run(() -> ClusterState.load(m.git));
+        ServiceSpec spec = state.services().get(svc);
+        NodeConfig src = state.nodes().get(row.source());
+        NodeConfig tgt = state.nodes().get(row.target());
+        if (spec == null || src == null || tgt == null || !row.source().equals(spec.node())) {
+            m.runs.note(row.job(), "git više ne drži servis na " + row.source() + "; potvrdi „Riješeno ručno“");
+            return null;
+        }
+        if (!m.nodeOps.tryClaim(row.target(), "gašenje nakon povratka premještanja " + svc)) return null;
+        ServiceMove.Target t = new ServiceMove.Target(state, spec, state.compose(svc), row.source(), row.target(),
+                ServiceMove.base(src, state.cluster()), ServiceMove.base(tgt, state.cluster()));
+        try {
+            return m.jobs.start("Gašenje servisa " + svc + " na " + row.target() + " nakon povratka", "spaas", job -> {
+                MoveJob run = new MoveJob(m, job, t, "spaas");
+                try {
+                    boolean down = m.nodeOps.asOwner(row.target(), run::moveTargetAside);
+                    if (down) {
+                        try {
+                            m.installer.uninstallService(row.target(), svc);
+                        } catch (RuntimeException e) {
+                            job.log("Upozorenje: skripta backupa na " + row.target() + " nije uklonjena: "
+                                    + message(e));
+                        }
+                        m.runs.setState(row.job(), MoveRuns.ROLLED_BACK, "cilj " + row.target() + " ugašen nakon"
+                                + " primjene Caddyja" + (run.targetAside == null ? "" : "; podaci u " + run.targetAside));
+                    }
+                } finally {
+                    m.nodeOps.release(row.target());
+                }
+            });
+        } catch (RuntimeException e) {
+            m.nodeOps.release(row.target());
+            throw e;
+        }
+    }
+
     private String resolveOne(MoveRuns.Run row) {
         String svc = row.service();
         String reason = m.busy.reason(svc).orElse("");
@@ -211,6 +329,19 @@ final class MoveReconciler {
             m.busy.claim(svc, MoveRuns.GUARD_REASON);
         } else if (!reason.startsWith(MoveRuns.GUARD_REASON)) {
             return null; // posao još radi (npr. vlastiti pokušaji dohvata)
+        }
+        if (!m.startedAfterBoot.contains(row.job())) {
+            // nakon pada kontrolera izvor je možda ostao zaustavljen (i bez dostupnog remotea); up -d je idempotentan
+            try {
+                ClusterState local = RepoLock.run(() -> ClusterState.load(m.git));
+                NodeConfig s0 = local.nodes().get(row.source());
+                if (s0 != null) {
+                    startSourceGuarded(row, ComposeCmd.of(ServiceMove.base(s0, local.cluster()), svc));
+                    m.startedAfterBoot.add(row.job());
+                }
+            } catch (RuntimeException e) {
+                ServiceMove.LOG.warnf("Pokretanje izvora %s nakon pokretanja kontrolera: %s", svc, message(e));
+            }
         }
         ClusterState state;
         try {
@@ -225,12 +356,15 @@ final class MoveReconciler {
         NodeConfig src = state.nodes().get(row.source());
         NodeConfig tgt = state.nodes().get(row.target());
         if (spec == null || src == null || tgt == null) {
-            m.runs.note(row.job(), "servis ili node više nije u repou; razriješi ručno");
+            m.runs.note(row.job(), "servis ili node više nije u repou; potvrdi „Riješeno ručno“ u Postavkama");
+            if (spec == null) net.slavus.spaas.caddy.MovePins.unpin(svc); // servisa nema: nema ni rute
             return null;
         }
-        if (!net.slavus.spaas.caddy.MovePins.pinned(svc)) {
+        if (net.slavus.spaas.caddy.MovePins.get(svc).map(p -> !p.known()).orElse(true)) {
+            // i pin bez speca (npr. git nije bio čitljiv pri pokretanju) se osvježava
             ServiceMove.pin(state, svc, spec.domain(), originalSpec(state, row));
         }
+
         MoveJob.Landed landed = row.target().equals(spec.node()) ? MoveJob.Landed.YES : MoveJob.Landed.NO;
         ServiceSpec original = spec;
         byte[] compose = state.compose(svc);
@@ -239,8 +373,8 @@ final class MoveReconciler {
             String msg = svc + ": premješten s " + row.source() + " na " + row.target();
             var head = RepoLock.run(() -> m.git.log(1, RepoPaths.serviceDir(svc)));
             if (head.isEmpty() || !head.getFirst().message().startsWith(msg)) {
-                m.runs.note(row.job(), "commit premještanja je na remoteu, ali servis je poslije mijenjan; vrati ga"
-                        + " ručno (Povijest) i odbaci pažnju");
+                m.runs.note(row.job(), "commit premještanja je na remoteu, ali servis je poslije mijenjan: uskladi git"
+                        + " i nodeove ručno (Povijest), pa potvrdi „Riješeno ručno“ u Postavkama");
                 return null;
             }
             String parent = head.getFirst().id() + "^";
@@ -286,6 +420,22 @@ final class MoveReconciler {
         } catch (RuntimeException e) {
             order.forEach(m.nodeOps::release);
             throw e;
+        }
+    }
+
+    /** {@code up -d} izvora dok servis drži čuvar (bez vlastitog zauzeća servisa). */
+    private String startSourceGuarded(MoveRuns.Run row, String cmd) {
+        if (!m.nodeOps.tryClaim(row.source(), "pokretanje čuvanog servisa " + row.service())) {
+            return "node " + row.source() + " je zauzet; izvor se pokreće pri sljedećem pokušaju";
+        }
+        try (NodeExecutor ex = m.executors.forNode(row.source())) {
+            ExecResult up = ex.exec(RegistryPull.bounded(ServiceMove.TIMEOUT, cmd + " up -d --pull never"),
+                    ServiceMove.TIMEOUT.plusMinutes(1));
+            return up.ok() ? "izvor " + row.source() + " radi" : "pokretanje izvora nije uspjelo: " + tail(up);
+        } catch (RuntimeException e) {
+            return "pokretanje izvora nije uspjelo: " + message(e);
+        } finally {
+            m.nodeOps.release(row.source());
         }
     }
 

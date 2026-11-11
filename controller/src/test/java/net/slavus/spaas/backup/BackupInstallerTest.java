@@ -390,6 +390,26 @@ class BackupInstallerTest {
         assertTrue(crontab().lines().anyMatch(l -> l.equals(line(off + " 3 * * *", "alfa"))), crontab());
     }
 
+    /**
+     * Instalacija cijelog noda preskače zauzete i neprimijenjene servise (npr. premještanje s nepoznatim stanjem
+     * commita): njihova skripta i redak crontaba se ne diraju.
+     */
+    @Test
+    void installNodeSkipsBusyOrUnappliedServices() {
+        BackupInstaller i = installer();
+        i.skipWith(() -> java.util.Set.of("alfa"));
+
+        i.installNode("edge");
+
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isEmpty(), "skripta zauzetog servisa nije dirana");
+        String cron = edge.read(BackupInstaller.CRONTAB).map(BackupInstallerTest::text).orElse("");
+        assertTrue(cron.lines().noneMatch(l -> l.contains("/alfa.sh")), cron);
+
+        i.skipWith(java.util.Set::of);
+        i.installNode("edge");
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isPresent());
+    }
+
     @Test
     void scheduleOffsetRules() {
         assertEquals("37 2 * * *", BackupInstaller.withOffset("30 2 * * *", 7));

@@ -37,7 +37,28 @@
 	const problems = $derived(options?.problems ?? []);
 	/** samo ove pažnje korisnik smije odbaciti; nepoznato stanje commita razrješava kontroler */
 	const DISMISSABLE = MOVE_ATTENTION_KINDS;
-	const guarded = $derived((options?.attention ?? []).some((a) => a.kind === MOVE_UNKNOWN_KIND));
+	/** premještanje koje čeka razrješenje: samo administratorska potvrda „riješeno ručno“ */
+	const RESOLVABLE = [MOVE_UNKNOWN_KIND, 'move-reconcile-pending', 'move-target-down-pending'];
+	let resolveOpen = $state(false);
+	let resolveName = $state('');
+	let resolveError = $state<string | null>(null);
+
+	function showResolve() {
+		resolveName = '';
+		resolveError = null;
+		resolveOpen = true;
+	}
+
+	async function resolve() {
+		try {
+			await api.resolveMove(service, resolveName);
+			resolveOpen = false;
+			load(service);
+		} catch (e) {
+			resolveError = describe(e);
+		}
+	}
+	const guarded = $derived((options?.attention ?? []).some((a) => RESOLVABLE.includes(a.kind)));
 	const canOpen = $derived(selected !== null && blockers.length === 0 && problems.length === 0 && !guarded);
 	const canMove = $derived(!busy && confirmName === service && canOpen);
 
@@ -124,6 +145,8 @@
 				<span>{a.message}</span>
 				{#if DISMISSABLE.includes(a.kind)}
 					<Btn onclick={dismiss}>{t('servisPremjestanje.pregledano')}</Btn>
+				{:else if RESOLVABLE.includes(a.kind)}
+					<Btn variant="danger" onclick={showResolve}>{t('servisPremjestanje.rijesenoRucno')}</Btn>
 				{/if}
 			</div>
 		{/each}
@@ -151,6 +174,11 @@
 					<li>{t('servisPremjestanje.korakCaddy', { cilj: selected.node })}</li>
 					<li>{t('servisPremjestanje.korakGasenje', { izvor: node })}</li>
 				</ul>
+				{#if !selected.fits}
+					<div class="note warn small" role="alert">
+						{(selected.warnings ?? []).find((w) => w.code === 'LOW_RAM')?.message ?? t('servisPremjestanje.neStane')}
+					</div>
+				{/if}
 				{#if (options?.requirements ?? []).length > 0}
 					<div class="note info small">
 						<b>{t('servisPremjestanje.zahtjevi')}</b>
@@ -181,6 +209,35 @@
 						>{busy ? t('servisPremjestanje.pokrecem') : t('servisPremjestanje.potvrdi')}</Btn
 					>
 					<Btn onclick={close}>{t('potvrda.odustani')}</Btn>
+				</div>
+			</div>
+		</div>
+	</div>
+{/if}
+
+{#if resolveOpen}
+	<div class="scrim" use:portal>
+		<div class="sh wrap">
+			<div class="box" role="dialog" aria-modal="true" aria-labelledby="resolve-title">
+				<h2 id="resolve-title">{t('servisPremjestanje.rijesenoNaslov', { ime: service })}</h2>
+				<p class="small">{t('servisPremjestanje.rijesenoOpis')}</p>
+				<label class="confirm" for="resolve-confirm"
+					>{t('servisPremjestanje.upisi')} <b>{service}</b> {t('servisPremjestanje.zaPotvrdu')}</label
+				>
+				<input
+					id="resolve-confirm"
+					type="text"
+					autocomplete="off"
+					spellcheck="false"
+					aria-label={t('servisPremjestanje.rijesenoPolje')}
+					bind:value={resolveName}
+				/>
+				{#if resolveError}<div class="note bad err" role="alert">{resolveError}</div>{/if}
+				<div class="btns">
+					<Btn variant="danger" disabled={resolveName !== service} onclick={resolve}
+						>{t('servisPremjestanje.rijesenoPotvrdi')}</Btn
+					>
+					<Btn onclick={() => (resolveOpen = false)}>{t('potvrda.odustani')}</Btn>
 				</div>
 			</div>
 		</div>

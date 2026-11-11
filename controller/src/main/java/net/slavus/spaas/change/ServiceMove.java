@@ -127,6 +127,10 @@ public class ServiceMove {
     final int httpsAttempts;
     final Duration httpsDelay;
     final MoveOptionsCalc optionsCalc;
+    /** Vjerodajnice registryja za pull imagea na cilju (null: bez njih, npr. u testovima). */
+    net.slavus.spaas.upgrade.RegistryCredentials registries;
+    /** Redovi s nepoznatim commitom čiji je izvor nakon pokretanja kontrolera već pokrenut. */
+    final java.util.Set<String> startedAfterBoot = java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Čekanja prije svakog pokušaja nakon greške (nova SSH veza, ponovni push); testovi ih skraćuju. */
     volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
     /**
@@ -139,12 +143,14 @@ public class ServiceMove {
     @Inject
     public ServiceMove(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             ChangeService changes, RestoreService restore, BackupStatusService backups, BackupInstaller installer,
-            KeptDirs kept, MoveRuns runs, ApplyState applyState, DriftService drift, NodeService nodes) {
+            KeptDirs kept, MoveRuns runs, ApplyState applyState, DriftService drift, NodeService nodes,
+            net.slavus.spaas.upgrade.RegistryCredentials registries) {
         this(git, executors, jobs, nodeOps, busy, changes, restore, backups, installer, kept, runs, applyState,
                 svc -> drift.find(net.slavus.spaas.drift.Drift.SERVICE, svc).isPresent(), n -> {
                     NodeService.Memory m = nodes.cachedMemory(n);
                     return new ServiceCreation.NodeMemory(m.totalMb(), m.availableMb());
                 }, new ServiceDeployer(), new CaddyApplier(nodeOps), 24, Duration.ofSeconds(5));
+        this.registries = registries;
     }
 
     /**
@@ -397,6 +403,57 @@ public class ServiceMove {
         }
     }
 
+    // ---- ručno razrješenje ----
+
+    /**
+     * Administrator potvrđuje (upisom imena) da je premještanje s nepoznatim stanjem commita, usklađivanjem koje čeka
+     * ili cilj koji se nije ugasio razriješeno ručno: oba noda se zauzmu, čuvar i prikvačena Caddy ruta nestaju, a
+     * red postaje {@code failed} (pažnja koja se može odbaciti). Ništa se ne pokreće ni ne gasi.
+     *
+     * @throws ValidationException CONFIRM_MISMATCH, MOVE_NOTHING_TO_RESOLVE
+     * @throws ServiceBusyException servis drži posao (npr. razrješenje u tijeku)
+     */
+    public void resolveManually(String svc, String confirmName, String user) {
+        ServiceName.validate(svc);
+        if (!svc.equals(confirmName)) {
+            throw invalid("CONFIRM_MISMATCH", "Za ručno razrješenje upiši ime servisa (" + svc + ")");
+        }
+        List<MoveRuns.Run> rows = new ArrayList<>();
+        for (String state : List.of(MoveRuns.COMMIT_UNKNOWN, MoveRuns.RECONCILE, MoveRuns.TARGET_DOWN_PENDING)) {
+            runs.inState(state).stream().filter(r -> r.service().equals(svc)).forEach(rows::add);
+        }
+        if (rows.isEmpty()) {
+            throw invalid("MOVE_NOTHING_TO_RESOLVE", "Servis " + svc + " nema premještanje koje čeka razrješenje");
+        }
+        String reason = busy.reason(svc).orElse("");
+        if (!reason.isEmpty() && !reason.startsWith(MoveRuns.GUARD_REASON)) {
+            throw new ServiceBusyException(svc, reason);
+        }
+        java.util.TreeSet<String> nodes = new java.util.TreeSet<>();
+        rows.forEach(r -> {
+            nodes.add(r.source());
+            nodes.add(r.target());
+        });
+        List<String> claimed = new ArrayList<>();
+        try {
+            for (String n : nodes) {
+                nodeOps.claimWaiting(n, "ručno razrješenje premještanja " + svc);
+                claimed.add(n);
+            }
+            for (MoveRuns.Run r : rows) {
+                runs.setState(r.job(), MoveRuns.FAILED, "riješeno ručno (" + user + ")"
+                        + (r.detail() == null || r.detail().isBlank() ? "" : "; prije: " + r.detail()));
+            }
+            net.slavus.spaas.caddy.MovePins.unpin(svc);
+            if (busy.reason(svc).orElse("").startsWith(MoveRuns.GUARD_REASON)) busy.release(svc);
+            // Caddy koji je čekao čuvara primjenjuje se iz gita
+            applyState.setCaddyPending(true);
+            LOG.warnf("Premještanje servisa %s riješeno ručno (%s)", svc, user);
+        } finally {
+            claimed.forEach(nodeOps::release);
+        }
+    }
+
     // ---- nakon pada kontrolera ----
 
     void onStart(@Observes StartupEvent ev) {
@@ -445,17 +502,8 @@ public class ServiceMove {
      * rutom tog servisa ne primjenjuje) dok je stanje commita nepoznato ({@link net.slavus.spaas.caddy.MovePins}).
      */
     static void pin(ClusterState state, String svc, String domain, ServiceSpec original) {
-        String upstream = null;
-        if (original != null && original.expose() != null && state.nodes().get(original.node()) != null) {
-            try {
-                upstream = net.slavus.spaas.caddy.Upstreams.of(original, state.cluster(),
-                        state.nodes().get(original.node()));
-            } catch (RuntimeException e) {
-                upstream = null;
-            }
-        }
-        net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin(svc,
-                original != null ? original.domain() : domain, upstream == null ? null : original, upstream));
+        net.slavus.spaas.caddy.MovePins.pin(net.slavus.spaas.caddy.MovePins.of(svc, domain, original, state.cluster(),
+                state.nodes()));
     }
 
     /** Spec na novom nodeu; {@code hostPort} (i L4 host portove) dodjeljuje ChangeService za cilj. */

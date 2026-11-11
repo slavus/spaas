@@ -1035,6 +1035,20 @@ public class RestoreService {
         s.ok("node " + targetNode + " čita repozitorij");
     }
 
+    /**
+     * Zaostali privremeni direktoriji s vjerodajnicama za čitanje ({@code spaas-restore.*}, npr. nakon pada
+     * kontrolera usred dohvata) stariji od najduljeg dohvata ({@link #TIMEOUT} + 1 h) se brišu. Ne baca.
+     */
+    static void sweepStaleTempDirs(NodeExecutor ex) {
+        try {
+            ExecResult r = ex.exec("find /dev/shm /tmp -maxdepth 1 -type d -name 'spaas-restore.*' -mmin +"
+                    + (TIMEOUT.toMinutes() + 60) + " -exec rm -rf -- {} +", SHORT_TIMEOUT);
+            if (!r.ok()) LOG.debugf("Čišćenje zaostalih vjerodajnica za čitanje: %s", r.stderr().strip());
+        } catch (RuntimeException e) {
+            LOG.debugf("Čišćenje zaostalih vjerodajnica za čitanje nije uspjelo: %s", e.getMessage());
+        }
+    }
+
     /** Vraća null ili poruku greške (bez tajni). */
     private String withTempCreds(NodeExecutor ex, Job job, String svc, String node, String repository,
             java.util.function.Function<String, String> command) {
@@ -1061,6 +1075,7 @@ public class RestoreService {
         }
         String where = "nodeu " + node;
         String error = null;
+        sweepStaleTempDirs(ex);
         try {
             String dir = NodeTempDir.create(ex, name, where);
             ex.write(dir + "/env", secrets.env(), "600");

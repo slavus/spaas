@@ -268,7 +268,7 @@
 <!-- tijekom usklađivanja akcije bi dirale izvorni projekt dok se podaci kopiraju; kontroler ih i odbija -->
 {#if detail && adoption?.state !== 'converting'}
 	<div class="controls">
-		<ServiceControls service={name} />
+		<ServiceControls service={name} busyReason={detail.busy ?? null} />
 		<!-- backup postoji samo za usklađene servise -->
 		{#if !adoption}<BackupNow service={name} />{/if}
 	</div>

@@ -221,6 +221,49 @@ describe('ServiceMove, fix round 2', () => {
 	});
 });
 
+describe('ServiceMove, završni pregled', () => {
+	it('premještanje koje čeka razrješenje: „Riješeno ručno“ s upisom imena', async () => {
+		let resolved = false;
+		const calls = stub((method, url) => {
+			if (url === '/api/services/app/move/resolve' && method === 'POST') {
+				resolved = true;
+				return new Response(null, { status: 204 });
+			}
+			if (url === '/api/services/app/move')
+				return json({
+					...OPTIONS,
+					attention: resolved
+						? [{ kind: 'move-failed', severity: 'error', message: 'riješeno ručno (ana)' }]
+						: [{ kind: 'move-commit-unknown', severity: 'error', message: 'stanje commita nije poznato' }]
+				});
+			return undefined;
+		});
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByText('stanje commita nije poznato');
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.rijesenoRucno') }));
+		const confirm = screen.getByRole('button', { name: t('servisPremjestanje.rijesenoPotvrdi') }) as HTMLButtonElement;
+		expect(confirm.disabled).toBe(true);
+		await fireEvent.input(screen.getByLabelText(t('servisPremjestanje.rijesenoPolje')), { target: { value: 'app' } });
+		expect(confirm.disabled).toBe(false);
+		await fireEvent.click(confirm);
+
+		await waitFor(() => expect(screen.getByText('riješeno ručno (ana)')).toBeInTheDocument());
+		expect(calls.find((c) => c.method === 'POST')?.body).toEqual({ confirmName: 'app' });
+		expect(screen.getByRole('button', { name: t('servisPremjestanje.pregledano') })).toBeInTheDocument();
+	});
+
+	it('dijalog ponavlja upozorenje kad servis ne stane', async () => {
+		stub((method, url) => (url === '/api/services/app/move' ? json(OPTIONS) : undefined));
+		render(ServiceMove, { service: 'app', node: 'n3' });
+		await screen.findByRole('option', { name: 'n1, slobodno 3,0 G RAM' });
+		await fireEvent.change(screen.getByLabelText(t('servisPremjestanje.odaberi')), { target: { value: 'n2' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('servisPremjestanje.premjesti') }));
+
+		const dialog = screen.getByRole('dialog');
+		expect(dialog).toHaveTextContent('Node n2 ima 512 MB slobodnog RAM-a');
+	});
+});
+
 describe('move helpers', () => {
 	it('oznake, blokade i zastoj', () => {
 		expect(gb(2970)).toBe('2,9');

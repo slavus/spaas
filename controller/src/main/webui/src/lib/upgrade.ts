@@ -75,7 +75,7 @@ export const pgMajorAttention = (attention: Issue[] | undefined): string[] =>
  */
 export function attentionTab(kind: string): string | null {
 	if (UPGRADE_ATTENTION_KINDS.includes(kind) || kind === PG_MAJOR_ATTENTION_KIND) return 'nadogradnja';
-	if (MOVE_ATTENTION_KINDS.includes(kind) || kind === MOVE_UNKNOWN_KIND) return 'postavke';
+	if (MOVE_ATTENTION_KINDS.includes(kind) || kind === MOVE_UNKNOWN_KIND || kind.startsWith('move-')) return 'postavke';
 	if (/^(backup|verify|maintenance|install)-/.test(kind)) return 'backup';
 	return null;
 }

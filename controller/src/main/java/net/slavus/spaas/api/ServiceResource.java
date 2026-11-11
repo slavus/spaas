@@ -450,6 +450,23 @@ public class ServiceResource {
         return Map.of("jobId", move.start(name, r.node(), r.confirmName(), author));
     }
 
+    /**
+     * Administrator potvrđuje (upisom imena) da je premještanje koje čeka razrješenje (nepoznato stanje commita,
+     * usklađivanje, cilj koji se nije ugasio) riješeno ručno: čuvar i prikvačena ruta nestaju (204); 422
+     * CONFIRM_MISMATCH ili MOVE_NOTHING_TO_RESOLVE, 409 dok posao drži servis ili node.
+     */
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/move/resolve")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public jakarta.ws.rs.core.Response resolveMove(@PathParam("name") String name, DeleteRequest req,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        move.resolveManually(name, req == null ? null : req.confirmName(), author);
+        audit.record(author, "premještanje riješeno ručno", name);
+        return jakarta.ws.rs.core.Response.noContent().build();
+    }
+
     /** Korisnik je pregledao servis: pažnja prekinutog ili neuspjelog premještanja nestaje (204). */
     @DELETE
     @jakarta.ws.rs.Path("/services/{name}/move/attention")

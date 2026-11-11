@@ -119,6 +119,28 @@ public class BackupInstaller {
         this.secrets = new BackupSecrets(git, crypto);
     }
 
+    /**
+     * Servisi koje instalacija cijelog noda ({@link #installNode}, {@link #installAll}) uvijek preskače: zauzeti
+     * (posao, čuvar premještanja ili Postgresa), samo commitani i s primjenom koja čeka. Njihov compose iz gita na
+     * nodeu ne radi (npr. commit premještanja s nepoznatim stanjem), pa skripta i redak crontaba ostaju kakvi jesu.
+     */
+    private volatile Supplier<Set<String>> alwaysSkip = Set::of;
+
+    @Inject
+    void skipBusyAndUnapplied(net.slavus.spaas.change.ServiceBusy busy, net.slavus.spaas.change.ApplyState applyState) {
+        skipWith(() -> {
+            Set<String> out = new TreeSet<>(busy.claimed());
+            out.addAll(applyState.commitOnlyServices());
+            out.addAll(applyState.pendingServices());
+            return out;
+        });
+    }
+
+    /** Za testove i ručno spajanje: izvor servisa koje instalacija noda preskače. */
+    public void skipWith(Supplier<Set<String>> skip) {
+        this.alwaysSkip = skip == null ? Set::of : skip;
+    }
+
     /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
     public Map<String, String> errors() {
         return errors.all();
@@ -180,7 +202,13 @@ public class BackupInstaller {
     }
 
     /** {@code skip}: servisi kojima skripta i redak crontaba ostaju kakvi su na nodeu. */
-    private String installNodeResult(String node, Set<String> skip) {
+    private String installNodeResult(String node, Set<String> requested) {
+        Set<String> skip = new TreeSet<>(requested);
+        try {
+            skip.addAll(alwaysSkip.get());
+        } catch (RuntimeException e) {
+            LOG.warnf("Popis zauzetih servisa za instalaciju backupa nije pročitan: %s", message(e));
+        }
         boolean nested = RepoLock.heldByCurrentThread();
         try {
             Inputs in = RepoLock.run(() -> {
@@ -189,7 +217,9 @@ public class BackupInstaller {
                 }
                 ClusterState state = ClusterState.load(git);
                 Set<String> only = null;
-                if (!skip.isEmpty()) {
+                boolean anyOnNode = state.services().values().stream()
+                        .anyMatch(s -> node.equals(s.node()) && skip.contains(s.name()));
+                if (anyOnNode) {
                     only = new TreeSet<>();
                     for (ServiceSpec s : state.services().values()) {
                         if (node.equals(s.node()) && !skip.contains(s.name())) only.add(s.name());

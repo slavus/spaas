@@ -38,6 +38,16 @@ public class MoveRuns {
      * se ne može odbaciti.
      */
     public static final String COMMIT_UNKNOWN = "commit-unknown";
+    /**
+     * Nakon pada kontrolera remote nije pročitan, a posao je mogao doći do commita: usklađivanje se ponavlja
+     * ({@link ServiceMove#resolvePending}).
+     */
+    public static final String RECONCILE = "reconcile-pending";
+    /**
+     * Povratak je commitan i izvor radi, ali Caddy ruta još ide na cilj: cilj se gasi čim primjena Caddyja uspije
+     * ({@link ServiceMove#resolvePending}); do tada radi na oba noda.
+     */
+    public static final String TARGET_DOWN_PENDING = "target-down-pending";
     /** Razlog zauzeća servisa dok je stanje commita premještanja nepoznato. */
     public static final String GUARD_REASON = "premještanje: stanje commita nepoznato";
 
@@ -79,11 +89,25 @@ public class MoveRuns {
 
     /** Kraj posla s ishodom i kratkim opisom (bez tajni). */
     public void done(String job, String outcome, String detail) {
-        if (!List.of(OK, ROLLED_BACK, ABORTED, FAILED, COMMIT_UNKNOWN).contains(outcome)) {
+        if (!List.of(OK, ROLLED_BACK, ABORTED, FAILED, COMMIT_UNKNOWN, TARGET_DOWN_PENDING).contains(outcome)) {
             throw new IllegalArgumentException("Nepoznat ishod premještanja: " + outcome);
         }
         update("UPDATE move_run SET state = ?, detail = ?, finished_at = ? WHERE job = ?", outcome, detail,
                 Instant.now().toString(), job);
+    }
+
+    /** Novo stanje reda (usklađivanje nakon pada, ručno razrješenje), uz opis. */
+    public void setState(String job, String state, String detail) {
+        if (!List.of(INTERRUPTED, FAILED, ROLLED_BACK, COMMIT_UNKNOWN, RECONCILE, TARGET_DOWN_PENDING)
+                .contains(state)) {
+            throw new IllegalArgumentException("Nepoznato stanje premještanja: " + state);
+        }
+        update("UPDATE move_run SET state = ?, detail = ? WHERE job = ?", state, detail, job);
+    }
+
+    /** Redovi u stanju {@code state}, najstariji prvi. */
+    public List<Run> inState(String state) {
+        return query("SELECT " + COLUMNS + " FROM move_run WHERE state = ? ORDER BY started_at", state);
     }
 
     /** Dopuna opisa (npr. ishod usklađivanja nakon pada kontrolera). */
@@ -120,8 +144,12 @@ public class MoveRuns {
 
     public static final String INTERRUPTED_KIND = "move-interrupted";
     public static final String FAILED_KIND = "move-failed";
-    /** Stanje commita premještanja nepoznato; nema „Pregledano“. */
+    /** Stanje commita premještanja nepoznato; nema „Pregledano“, nego „Riješeno ručno“ kad se ne razriješi samo. */
     public static final String UNKNOWN_KIND = "move-commit-unknown";
+    /** Usklađivanje nakon pada se ponavlja (remote nije pročitan); nema „Pregledano“. */
+    public static final String RECONCILE_KIND = "move-reconcile-pending";
+    /** Cilj se gasi čim Caddy ruta ide na izvor; nema „Pregledano“. */
+    public static final String TARGET_DOWN_KIND = "move-target-down-pending";
 
     /** Kao {@link #attention(String)}, s vrstom ({@link #INTERRUPTED_KIND}, {@link #FAILED_KIND}) i težinom. */
     public List<Attention> issues(String service) {
@@ -130,11 +158,24 @@ public class MoveRuns {
                     + " rowid DESC LIMIT 50", service);
             // nerazriješen commit je uvijek prvi, bez obzira na kasnije pokušaje
             for (Run r : rows) {
+                String extra = r.detail() == null || r.detail().isBlank() ? "" : ": " + r.detail();
                 if (COMMIT_UNKNOWN.equals(r.state())) {
                     return List.of(new Attention(UNKNOWN_KIND, "error", "Premještanje " + r.source() + " na "
-                            + r.target() + ": stanje commita nije poznato. Servis se ne primjenjuje i Caddy ruta se ne"
-                            + " mijenja dok se stanje ne razriješi (ponavlja se automatski)"
-                            + (r.detail() == null || r.detail().isBlank() ? "" : ": " + r.detail())));
+                            + r.target() + ": stanje commita nije poznato. Servis se ne primjenjuje i njegova Caddy"
+                            + " ruta ostaje na " + r.source() + " dok se stanje ne razriješi (ponavlja se automatski)."
+                            + " Ako se ne razriješi samo, provjeri da servis radi samo na jednom nodeu i da git to"
+                            + " kaže (Povijest), pa potvrdi „Riješeno ručno“ u Postavkama" + extra));
+                }
+                if (RECONCILE.equals(r.state())) {
+                    return List.of(new Attention(RECONCILE_KIND, "warn", "Premještanje " + r.source() + " na "
+                            + r.target() + " prekinuto; usklađivanje čeka dostupan remote (ponavlja se automatski)"
+                            + extra));
+                }
+                if (TARGET_DOWN_PENDING.equals(r.state())) {
+                    return List.of(new Attention(TARGET_DOWN_KIND, "error", "Premještanje " + r.source() + " na "
+                            + r.target() + " je vraćeno, ali Caddy ruta još ide na " + r.target() + ": servis radi na"
+                            + " oba noda dok se Caddy ne primijeni, a tada se " + r.target() + " gasi automatski"
+                            + extra));
                 }
             }
             for (Run r : rows) {

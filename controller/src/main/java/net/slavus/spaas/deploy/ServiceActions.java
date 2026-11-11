@@ -38,12 +38,23 @@ public class ServiceActions {
     private final GitStore git;
     private final NodeExecutors executors;
     private final NodeOps nodeOps;
+    private final net.slavus.spaas.change.ServiceBusy busy;
 
+    /**
+     * {@code busy}: zauzeti servis (posao, čuvar nedovršene nove glavne verzije Postgresa ili premještanja s nepoznatim
+     * stanjem commita) se ne pokreće, ne zaustavlja ni ne restartira (409 SERVICE_BUSY).
+     */
     @Inject
-    public ServiceActions(GitStore git, NodeExecutors executors, NodeOps nodeOps) {
+    public ServiceActions(GitStore git, NodeExecutors executors, NodeOps nodeOps,
+            net.slavus.spaas.change.ServiceBusy busy) {
         this.git = git;
         this.executors = executors;
         this.nodeOps = nodeOps;
+        this.busy = busy;
+    }
+
+    public ServiceActions(GitStore git, NodeExecutors executors, NodeOps nodeOps) {
+        this(git, executors, nodeOps, new net.slavus.spaas.change.ServiceBusy());
     }
 
     public ServiceActions(GitStore git, NodeExecutors executors) {
@@ -136,6 +147,8 @@ public class ServiceActions {
         // stop, start i restart zaustavljaju ili pokreću kontejnere: ne preklapaju se s restartom, ažuriranjem,
         // vraćanjem backupa i sl. na istom nodeu (NodeOps; 409 NODE_BUSY)
         return nodeOps.hold(t.node(), "servis " + svc + ": " + verb.replace(" -d", ""), () -> {
+            // pod bravom noda: posao koji drži servis (ili čuvar) ga sam pokreće i zaustavlja
+            busy.checkFree(svc);
             try (NodeExecutor ex = executors.forNode(t.node())) {
                 ExecResult r = ex.exec(t.prefix() + " " + verb, ACTION_TIMEOUT);
                 return new Result(r.ok(), output(r));
