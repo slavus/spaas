@@ -69,7 +69,8 @@ class RbacTest {
     @Test
     void clusterOnlyPermsNeedClusterScope() {
         Grants g = Rbac.grants("ivo", Set.of(),
-                cfg("assignments:\n- {user: ivo, role: operator, scope: 'service:outline'}\n"), services());
+                cfg("roles:\n- {id: ops, name: Ops, perms: [svc.view, svc.deploy, node.view, audit.view]}\n"
+                        + "assignments:\n- {user: ivo, role: ops, scope: 'service:outline'}\n"), services());
         assertFalse(g.can(Perm.NODE_VIEW, OUTLINE));
         assertFalse(g.canCluster(Perm.NODE_VIEW));
         assertTrue(g.can(Perm.SVC_DEPLOY, OUTLINE));

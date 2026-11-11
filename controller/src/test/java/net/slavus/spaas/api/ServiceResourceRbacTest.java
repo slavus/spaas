@@ -187,6 +187,18 @@ class ServiceResourceRbacTest {
                 .then().statusCode(403).body("code", equalTo("TEAM_CHANGE_FORBIDDEN"));
     }
 
+    @Test
+    void meListsCreateTeams() {
+        // creator-web: svc.create na oznaci tim=web; teamer3: owner i creator na tim=web, owner na rbac-t
+        as(login("creator-web")).get("/api/auth/me").then().statusCode(200)
+                .body("createTeams", org.hamcrest.Matchers.contains("web"));
+        as(login("dev-x")).get("/api/auth/me").then().statusCode(200)
+                .body("createTeams", org.hamcrest.Matchers.empty());
+        // svc.create na klasteru nije tim (GUI tada nudi slobodan unos)
+        as(login("operator")).get("/api/auth/me").then().statusCode(200)
+                .body("createTeams", org.hamcrest.Matchers.empty());
+    }
+
     /** Tim u kartici Postavke ({@code PUT …/settings}) ima isto pravilo kao promjena oznaka u {@code PUT}. */
     @Test
     void settingsTeamChangeChecksLabelScope() {

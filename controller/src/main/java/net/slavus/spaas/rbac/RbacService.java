@@ -166,10 +166,13 @@ public class RbacService {
 
     /**
      * Dodaje jednu izravnu dodjelu (kartica Pristup servisa) jednim commitom; ostale dodjele, uloge i LDAP ostaju.
-     * Vraća commit, ili HEAD kad dodjela već postoji.
+     * {@code guard} dobiva trenutnu konfiguraciju pod RepoLockom (nakon sinkronizacije) i baca iznimku kad dodjela
+     * više nije dopuštena (npr. dodjeljivač je u međuvremenu izgubio pravo). Vraća commit, ili HEAD kad dodjela već
+     * postoji.
      */
-    public String addAssignment(Assignment a, String author, String message) {
+    public String addAssignment(Assignment a, Consumer<RbacConfig> guard, String author, String message) {
         return change(null, false, cur -> {
+            guard.accept(cur);
             if (cur.assignments().contains(a)) {
                 return cur;
             }
@@ -179,10 +182,14 @@ public class RbacService {
         }, true, author, message).orElseGet(this::head);
     }
 
-    /** Uklanja jednu izravnu dodjelu jednim commitom; prazno kad je nema (bez commita). */
-    public Optional<String> removeAssignment(Assignment a, String author, String message) {
-        return change(null, false, cur -> new RbacConfig(cur.roles(), cur.assignments().stream()
-                .filter(x -> !x.equals(a)).toList(), cur.ldap()), true, author, message);
+    /** Uklanja jednu izravnu dodjelu jednim commitom (uz {@code guard} kao {@link #addAssignment}); prazno kad je nema. */
+    public Optional<String> removeAssignment(Assignment a, Consumer<RbacConfig> guard, String author,
+            String message) {
+        return change(null, false, cur -> {
+            guard.accept(cur);
+            return new RbacConfig(cur.roles(), cur.assignments().stream().filter(x -> !x.equals(a)).toList(),
+                    cur.ldap());
+        }, true, author, message);
     }
 
     /** Uklanja izravne dodjele obrisanog korisnika; prazno kad ih nije imao (bez commita). */

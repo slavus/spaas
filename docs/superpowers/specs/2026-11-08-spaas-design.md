@@ -443,7 +443,7 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
   - jedan servis
   - oznaka servisa (npr. `tim=office`)
 
-  Prava za infrastrukturu i klaster vrijede samo kad je opseg cijeli klaster.
+  Prava za infrastrukturu i klaster vrijede samo kad je opseg cijeli klaster. Ugrađene uloge Admin klastera i Operater dodjeljuju se samo na cijelom klasteru (na servisu ili oznaci `rbac.yml` nije ispravan, API daje 422).
 - **Izvori dodjele:** izravno na korisnika, ili preko LDAP grupe mapirane na ulogu i opseg.
 - **Što je gdje:**
   - uloge, dodjele i LDAP mapiranja: `cluster/rbac.yml` u gitu, bez lozinki
@@ -452,6 +452,7 @@ Podržane distribucije za v1: Ubuntu 22.04 i 24.04, Debian 12, Rocky Linux 9, Al
 - **Korisnik bez ijedne uloge** ne može se prijaviti.
 - **GUI se prilagođava pravima:** skrivaju se izbornici i gumbi, a polja bez prava za izmjenu su samo za čitanje. Korisnik bez prava na nodeove na Pregledu vidi samo "Moji servisi".
 - **Granica prava „čitanje tajni“ (`svc.secrets`):** štiti samo put kroz API i GUI (vrijednosti tajni se ne vraćaju, oznaka tajne se ne skida bez tog prava). Tko ima `svc.deploy`, može promijeniti compose tako da kontejner ispiše svoju okolinu, a s `svc.logs` to i pročitati. Uloga Developer (`svc.deploy` i `svc.logs` bez `svc.secrets`) zato tajne servisa praktično može saznati. Tajne koje dev ne smije znati ne pripadaju servisu na kojem ima `svc.deploy`.
+- **Kartica Pristup servisa:** uz `svc.view` vidi se tko ima pristup servisu iz svih izvora (izravno, oznaka, LDAP grupa, `app.yml`, uključujući admine klastera i DN-ove grupa). Uz `svc.access` dodjela uloge na servis nudi popis svih aktivnih korisnika (ime i izvor) i ulogâ koje dodjeljivač smije dati; to je namjerno (bez popisa se ne može izabrati korisnik), pa tko ima `svc.access` na bilo kojem servisu vidi imena svih korisnika. Dodjeljivač ne može dati ni oduzeti ulogu s pravom koje sam na servisu nema; provjera se ponavlja pod bravom repoa prije commita.
 - **`users.manage` je jednako adminu klastera.** Tko ga ima, mijenja `cluster/rbac.yml` (uloge i dodjele), pa sebi može dati bilo koje pravo. Zato „Prikaži kao“ (uz `users.manage`) smije prikazati i korisnika s više prava od gledatelja: to ne daje ništa što gledatelj ionako ne može dobiti. „Prikaži kao“ vrijedi samo dok gledatelj ima `users.manage`; čim ga izgubi, prava sesije su prazna, a način se gasi.
 - **Neispravan `rbac.yml`** (ručni push, sukob spajanja) popravlja breakglass u GUI-ju: tekst datoteke čita se i sprema kroz `GET/PUT /api/rbac/raw`, s istom provjerom kao pri čitanju i kao commit iz GUI-ja, uz audit. Za oporavak nije potreban pristup gitu.
 - **Audit log i arhiviranje:**

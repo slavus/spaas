@@ -214,11 +214,16 @@ class RbacYamlTest {
         for (String yaml : List.of(
                 "assignments:\n- {user: ana, role: admin, scope: 'service:outline'}\n",
                 "assignments:\n- {user: ana, role: admin, scope: 'label:tim=office'}\n",
-                "ldap:\n  groups:\n  - {group: 'cn=x,dc=y', role: admin, scope: 'service:outline'}\n")) {
+                "ldap:\n  groups:\n  - {group: 'cn=x,dc=y', role: admin, scope: 'service:outline'}\n",
+                // operater također (odluka reviewa C): na servisu bi tiho izgubio prava klastera
+                "assignments:\n- {user: ana, role: operator, scope: 'service:outline'}\n",
+                "assignments:\n- {user: ana, role: operator, scope: 'label:tim=office'}\n",
+                "ldap:\n  groups:\n  - {group: 'cn=x,dc=y', role: operator, scope: 'label:tim=office'}\n")) {
             RbacInvalidException e = assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
             assertTrue(e.getMessage().contains("samo na opsegu cluster"), e.getMessage());
         }
         RbacYaml.parse(b("assignments:\n- {user: ana, role: admin, scope: cluster}\n"));
+        RbacYaml.parse(b("assignments:\n- {user: ana, role: operator, scope: cluster}\n"));
     }
 
     @Test

@@ -139,11 +139,14 @@ public final class RbacYaml {
         return id;
     }
 
-    /** Ugrađena uloga admin (sva prava, i ona samo klastera) dodjeljuje se samo na cijelom klasteru. */
+    /**
+     * Ugrađene uloge {@code admin} i {@code operator} (prava i za klaster) dodjeljuju se samo na cijelom klasteru;
+     * na servisu ili oznaci bi tiho izgubile dio prava, a kartica Pristup ih ionako ne dodjeljuje.
+     */
     private static Scope adminScope(String role, Scope scope) {
-        if (Role.ADMIN.equals(role) && !(scope instanceof Scope.Cluster)) {
-            throw new RbacInvalidException("Uloga admin (Admin klastera) dodjeljuje se samo na opsegu cluster, a ne "
-                    + scope.text());
+        if (Role.CLUSTER_ONLY_ROLES.contains(role) && !(scope instanceof Scope.Cluster)) {
+            throw new RbacInvalidException("Uloga " + role + " (" + (Role.ADMIN.equals(role) ? "Admin klastera"
+                    : "Operater") + ") dodjeljuje se samo na opsegu cluster, a ne " + scope.text());
         }
         return scope;
     }

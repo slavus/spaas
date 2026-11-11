@@ -150,7 +150,7 @@ public class AuthResource {
 
     /**
      * Tko sam i što smijem: {@code {username, displayName, source, mfa, viewAs, cluster: [perm], services: {ime:
-     * [perm]}, anyService: [perm], rbacInvalid}}. U načinu „prikaži kao“ prava su prava gledanog korisnika
+     * [perm]}, anyService: [perm], createTeams: [tim], rbacInvalid}}. U načinu „prikaži kao“ prava su prava gledanog korisnika
      * ({@code viewAs}), a ostalo je prijavljenog. Uz neispravan {@code rbac.yml} prava su prazna (osim breakglassa), a
      * {@code rbacInvalid} nosi razlog. Prava su redom kataloga, servisi samo oni sa {@code svc.view}.
      */
@@ -174,6 +174,7 @@ public class AuthResource {
         List<String> cluster = List.of();
         Map<String, List<String>> services = new LinkedHashMap<>();
         List<String> anyService = List.of();
+        List<String> createTeams = List.of();
         try {
             Grants g = access.grants();
             cluster = ids(g.cluster());
@@ -183,12 +184,15 @@ public class AuthResource {
                 }
             }
             anyService = java.util.Arrays.stream(Perm.values()).filter(g::canAnyService).map(Perm::id).toList();
+            createTeams = g.labelValues(Perm.SVC_CREATE, net.slavus.spaas.change.ServiceCreation.TEAM_LABEL);
         } catch (RbacInvalidException e) {
             // bez prava; razlog je u rbacInvalid
         }
         out.put("cluster", cluster);
         out.put("services", services);
         out.put("anyService", anyService);
+        // timovi (opseg label:tim=…) u kojima smije kreirati servis i u koje smije premjestiti servis
+        out.put("createTeams", createTeams);
         // točan razlog (poruka parsera, sadržaj datoteke) samo breakglassu, koji jedini tada može popraviti rbac.yml
         out.put("rbacInvalid", rbac.invalid().map(r -> access.breakglass() ? r : RBAC_INVALID_GENERIC).orElse(null));
         return out;

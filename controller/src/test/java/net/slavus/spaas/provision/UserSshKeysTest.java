@@ -44,11 +44,13 @@ class UserSshKeysTest {
     static final String FOREIGN = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFORE1GNk3yN0tFr0mSpaasXXXXXXXXXXXXXXXXXXXXX laptop";
     static final String OPS = "cn=ops,ou=groups,dc=example,dc=hr";
     static final String RBAC = """
+            roles:
+            - {id: nodeops, name: Nodeovi na servisu, perms: [svc.view, node.manage]}
             assignments:
             - {user: admin, role: admin, scope: cluster}
             - {user: op, role: operator, scope: cluster}
             - {user: vi, role: viewer, scope: cluster}
-            - {user: svcop, role: operator, scope: "service:web"}
+            - {user: svcop, role: nodeops, scope: "service:web"}
             ldap:
               enabled: true
               url: ldaps://ldap.example.hr:636

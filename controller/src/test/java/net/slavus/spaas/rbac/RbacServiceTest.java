@@ -62,6 +62,30 @@ class RbacServiceTest {
     }
 
     @Test
+    void addAssignmentGuardRunsOnCurrentConfigAndBlocksCommit() {
+        String head = git.head();
+        Assignment a = new Assignment("luka", "viewer", new Scope.Service("web"));
+        java.util.List<RbacConfig> seen = new java.util.ArrayList<>();
+        assertThrows(IllegalStateException.class, () -> service.addAssignment(a, cur -> {
+            seen.add(cur);
+            throw new IllegalStateException("nema više prava");
+        }, "ana", "rbac: luka"));
+        assertEquals(head, git.head(), "guard odbija: nema commita");
+        assertTrue(events.isEmpty());
+        assertEquals(1, seen.size());
+        assertTrue(seen.get(0).assignments().stream().anyMatch(x -> x.user().equals("ivo")), "trenutni rbac.yml");
+        assertThrows(IllegalStateException.class, () -> service.removeAssignment(
+                new Assignment("ivo", "dev", new Scope.Service("web")), cur -> {
+                    throw new IllegalStateException("ne");
+                }, "ana", "rbac: ivo"));
+        assertEquals(head, git.head());
+
+        String commit = service.addAssignment(a, cur -> {}, "ana", "rbac: luka");
+        assertEquals(commit, git.head());
+        assertTrue(service.current().assignments().contains(a));
+    }
+
+    @Test
     void saveCommitsWithGuiSourceAndFiresEvent() throws Exception {
         RbacConfig cur = service.current();
         List<Assignment> next = new ArrayList<>(cur.assignments());

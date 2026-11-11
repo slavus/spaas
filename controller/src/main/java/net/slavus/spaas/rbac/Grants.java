@@ -96,6 +96,16 @@ public final class Grants {
         return Collections.unmodifiableSet(out);
     }
 
+    /**
+     * Vrijednosti oznake {@code key} iz opsega oznake na kojima korisnik ima {@code p} (npr. timovi u kojima smije
+     * kreirati servis), abecedno.
+     */
+    public List<String> labelValues(Perm p, String key) {
+        return resolved.stream().filter(r -> applies(r, p) && r.grant().scope() instanceof Scope.Label l
+                && l.key().equals(key)).map(r -> ((Scope.Label) r.grant().scope()).value()).distinct().sorted()
+                .toList();
+    }
+
     public List<Grant> sources() {
         return resolved.stream().map(Resolved::grant).toList();
     }

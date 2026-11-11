@@ -12,6 +12,9 @@ public record Role(String id, String name, Set<Perm> perms, boolean builtin, boo
 
     public static final String ADMIN = "admin";
     public static final String OWNER = "owner";
+    public static final String OPERATOR = "operator";
+    /** Ugrađene uloge koje se dodjeljuju samo s opsegom cijeli klaster. */
+    public static final Set<String> CLUSTER_ONLY_ROLES = Set.of(ADMIN, OPERATOR);
 
     public Role {
         perms = perms(perms);
@@ -19,7 +22,7 @@ public record Role(String id, String name, Set<Perm> perms, boolean builtin, boo
 
     private static final List<Role> BUILTINS = List.of(
             new Role(ADMIN, "Admin klastera", EnumSet.allOf(Perm.class), true, true),
-            new Role("operator", "Operater", EnumSet.complementOf(
+            new Role(OPERATOR, "Operater", EnumSet.complementOf(
                     EnumSet.of(Perm.USERS_MANAGE, Perm.CLUSTER_SETTINGS, Perm.SVC_ACCESS)), true, false),
             new Role(OWNER, "Vlasnik servisa", EnumSet.of(Perm.SVC_VIEW, Perm.SVC_LOGS, Perm.SVC_CONTROL,
                     Perm.SVC_DEPLOY, Perm.SVC_UPGRADE, Perm.SVC_ENV, Perm.SVC_SECRETS, Perm.SVC_BACKUP,

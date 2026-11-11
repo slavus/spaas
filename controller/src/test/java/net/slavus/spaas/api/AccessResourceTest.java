@@ -85,9 +85,10 @@ class AccessResourceTest {
             }
         }
         try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "INSERT OR IGNORE INTO ldap_user(username, dn, display_name, mail, groups, last_sync, last_login,"
-                        + " disabled) VALUES ('acc-ldap', 'uid=acc-ldap,ou=people,dc=example,dc=hr', 'Acc', null,"
-                        + " ?, '2026-11-01T10:00:00Z', '2026-11-01T10:00:00Z', 0)")) {
+                "INSERT INTO ldap_user(username, dn, display_name, mail, groups, last_sync, last_login, disabled)"
+                        + " VALUES ('acc-ldap', 'uid=acc-ldap,ou=people,dc=example,dc=hr', 'Acc', null, ?,"
+                        + " '2026-11-01T10:00:00Z', '2026-11-01T10:00:00Z', 0) ON CONFLICT(username) DO UPDATE SET"
+                        + " groups = excluded.groups, disabled = 0")) {
             ps.setString(1, "[\"" + GROUP + "\"]");
             ps.executeUpdate();
         }

@@ -56,7 +56,7 @@ public class AccessResource {
     static final String ROLE_NOT_SERVICE_SCOPED = "ROLE_NOT_SERVICE_SCOPED";
     static final String GRANT_EXCEEDS_OWN = "GRANT_EXCEEDS_OWN";
     /** Uloge koje vrijede za klaster i ne dodjeljuju se na jedan servis. */
-    static final Set<String> CLUSTER_ROLES = Set.of(Role.ADMIN, "operator");
+    static final Set<String> CLUSTER_ROLES = Role.CLUSTER_ONLY_ROLES;
     private static final int UNPROCESSABLE = 422;
 
     /**
@@ -190,7 +190,8 @@ public class AccessResource {
             return bad.get();
         }
         Assignment a = new Assignment(user, req.role(), new Scope.Service(name));
-        String commit = rbac.addAssignment(a, actor(), "rbac: " + user + " dobiva " + req.role() + " na " + name);
+        String commit = rbac.addAssignment(a, guard(name, req.role()), actor(), "rbac: " + user + " dobiva "
+                + req.role() + " na " + name);
         audit.record(actor(), "pristup dodijeljen", name, user + ": " + req.role(), proxy.clientIp(http));
         return Response.ok(new CommitResult(commit)).build();
     }
@@ -216,10 +217,42 @@ public class AccessResource {
                 throw exceeds(lacking);
             }
         }
-        Optional<String> commit = rbac.removeAssignment(a, actor(), "rbac: " + a.user() + " više nema " + a.role()
-                + " na " + name);
+        Optional<String> commit = rbac.removeAssignment(a, guard(name, a.role()), actor(), "rbac: " + a.user()
+                + " više nema " + a.role() + " na " + name);
         audit.record(actor(), "pristup uklonjen", name, a.user() + ": " + a.role(), proxy.clientIp(http));
         return Response.ok(new CommitResult(commit.orElseGet(rbac::head))).build();
+    }
+
+    /**
+     * Ista provjera kao prije commita, ali nad {@code rbac.yml} i servisima pod RepoLockom (nakon sinkronizacije):
+     * ako je dodjeljivač u međuvremenu izgubio {@code svc.access} ili pravo uloge, ili je uloga dobila pravo koje on
+     * nema, ništa se ne zapisuje.
+     */
+    private java.util.function.Consumer<RbacConfig> guard(String service, String roleId) {
+        Principal p = access.principal();
+        boolean breakglass = access.breakglass();
+        return cfg -> {
+            Map<String, ServiceSpec> services = ClusterState.load(git).services();
+            ServiceSpec spec = services.get(service);
+            if (spec == null) {
+                throw new ServiceNotFoundException(service);
+            }
+            ServiceRef ref = ServiceRef.of(spec);
+            Grants g = breakglass ? net.slavus.spaas.rbac.Rbac.breakglass()
+                    : net.slavus.spaas.rbac.Rbac.grants(p.username(),
+                            Principal.LDAP.equals(p.source()) && p.groups() != null ? p.groups() : Set.of(), cfg,
+                            services);
+            if (!g.can(Perm.SVC_ACCESS, ref)) {
+                throw access.denied(Perm.SVC_ACCESS);
+            }
+            Role role = cfg.role(roleId).orElse(null);
+            if (role != null) {
+                Set<Perm> lacking = missing(role, g.on(ref));
+                if (!lacking.isEmpty()) {
+                    throw exceeds(lacking);
+                }
+            }
+        };
     }
 
     private Optional<Response> checkRole(String roleId, ServiceRef ref) {
