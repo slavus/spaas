@@ -101,7 +101,7 @@ public class RestoreService {
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
             BackupStatusService status, ServiceBusy busy, NodeOps nodeOps,
             AgeIdentity identity) {
-        this(git, executors, jobs, changes, status, busy, nodeOps, new JaggedAgeCrypto(),
+        this(git, executors, jobs, changes, status, busy, nodeOps, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, identity::all, new ServiceDeployer());
     }
 

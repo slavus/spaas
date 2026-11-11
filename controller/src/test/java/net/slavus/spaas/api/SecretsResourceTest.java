@@ -125,4 +125,24 @@ class SecretsResourceTest {
         as(op).contentType("application/json").body(Map.of("confirm", "x"))
                 .post("/api/secrets/rotate").then().statusCode(403);
     }
+
+    @Test
+    void viewAsCannotChangeKeys() {
+        if (!users.exists("operator")) {
+            users.create("operator", RbacFixture.PASSWORD.toCharArray());
+        }
+        var admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        as(admin).body(Map.of("username", "operator")).post("/api/auth/view-as").then().statusCode(204);
+        try {
+            as(admin).contentType("application/json")
+                    .body(Map.of("label", "x", "recipient", net.slavus.spaas.secrets.AgeKeys.generate().recipient()))
+                    .post("/api/secrets/recipients").then().statusCode(403).body("code", equalTo("VIEW_AS_READ_ONLY"));
+            as(admin).delete("/api/secrets/recipients/" + identity.recipient()).then().statusCode(403)
+                    .body("code", equalTo("VIEW_AS_READ_ONLY"));
+            as(admin).contentType("application/json").body(Map.of("confirm", "x"))
+                    .post("/api/secrets/rotate").then().statusCode(403).body("code", equalTo("VIEW_AS_READ_ONLY"));
+        } finally {
+            as(admin).delete("/api/auth/view-as").then().statusCode(204);
+        }
+    }
 }

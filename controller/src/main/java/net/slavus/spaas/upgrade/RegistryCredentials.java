@@ -64,7 +64,7 @@ public class RegistryCredentials {
 
     @Inject
     public RegistryCredentials(GitStore git, Audit audit, AgeIdentity identity) {
-        this(git, new JaggedAgeCrypto(), identity::current, audit);
+        this(git, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, audit);
     }
 
     public RegistryCredentials(GitStore git, AgeCrypto crypto, Supplier<String> identity, Audit audit) {

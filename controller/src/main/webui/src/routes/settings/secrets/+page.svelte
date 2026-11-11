@@ -36,7 +36,7 @@
 	let busy = $state(false);
 	let formError = $state<string | null>(null);
 	/** ishod zadnjeg ponovnog šifriranja (dodano ili uklonjeno) s commitom */
-	let done = $state<{ text: string; commit: string } | null>(null);
+	let done = $state<{ text: string; commit: string; skipped: string[] } | null>(null);
 
 	// uklanjanje
 	let removing = $state<SecretRecipient | null>(null);
@@ -70,7 +70,7 @@
 		busy = true;
 		try {
 			const r = await api.addRecoveryKey(label.trim(), recipient.trim());
-			done = { text: t('tajne.dodano'), commit: r.commit };
+			done = { text: t('tajne.dodano'), commit: r.commit, skipped: r.skipped ?? [] };
 			addOpen = false;
 			await load();
 		} catch (e) {
@@ -88,7 +88,7 @@
 		busy = true;
 		try {
 			const res = await api.removeRecoveryKey(r.recipient);
-			done = { text: t('tajne.uklonjeno'), commit: res.commit };
+			done = { text: t('tajne.uklonjeno'), commit: res.commit, skipped: res.skipped ?? [] };
 			await load();
 		} catch (e) {
 			error = describe(e);
@@ -263,6 +263,11 @@
 		{done.text}
 		{t('tajne.commit')} <a href="/history?commit={done.commit}"><code>{short(done.commit)}</code></a>
 	</div>
+	{#if done.skipped.length > 0}
+		<div class="note warn res" data-testid="reencrypt-skipped">
+			{t('tajne.preskoceno', { datoteke: done.skipped.join(', ') })}
+		</div>
+	{/if}
 {/if}
 
 {#if job}

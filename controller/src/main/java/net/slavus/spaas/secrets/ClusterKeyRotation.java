@@ -42,11 +42,11 @@ import org.jboss.logging.Logger;
  * Nakon toga se osvježavaju kopije {@code env.age} na nodeovima (backup), izvan RepoLocka. Nodeovi inače dobivaju samo
  * dešifrirane tajne pa ih rotacija ne dira.
  *
- * <p>Kad korak 2 ne uspije, odluka ovisi o tome je li commit rotacije na remoteu ({@link #reconcile}): odbijen push ili
- * greška prije commita brišu {@code age.key.next}; push koji je stigao na remote unatoč grešci dovršava zamjenu; ako
- * se remote ne može ni dohvatiti, {@code age.key.next} ostaje (ne smije se izgubiti ključ za koji je možda šifriran
- * HEAD) do usklađivanja pri pokretanju ili sljedeće rotacije. Isto usklađivanje se radi pri pokretanju kontrolera,
- * prije ostalih poslova.
+ * <p>Kad korak 2 ne uspije, odluka ovisi o tome je li commit rotacije potvrđeno na remoteu ({@link #reconcile}):
+ * odbijen push ili greška prije commita odbacuju {@code age.key.next} u {@code retired/discarded-<ts>.key} (ključevi se
+ * nikad ne brišu); push koji je stigao na remote unatoč grešci dovršava zamjenu; ako se remote ne može dohvatiti,
+ * {@code age.key.next} ostaje i usklađuje se pri svakoj sinkronizaciji s remoteom i pri pokretanju. Dok postoji, svi
+ * čitači HEAD-a dešifriraju svim ključevima ({@link KeyringAgeCrypto}).
  */
 @ApplicationScoped
 public class ClusterKeyRotation {
@@ -56,6 +56,7 @@ public class ClusterKeyRotation {
     public static final String AUDIT_DISCARDED = "nedovršena rotacija odbačena";
     public static final String PENDING = "ROTATION_PENDING";
     public static final String RUNNING = "ROTATION_RUNNING";
+    public static final String ATTENTION = "key-rotation-pending";
     static final String TITLE = "Rotacija ključa klastera";
     static final String MESSAGE = "tajne: rotacija ključa klastera";
     private static final Logger LOG = Logger.getLogger(ClusterKeyRotation.class);
@@ -136,21 +137,33 @@ public class ClusterKeyRotation {
 
         JobStep reStep = job.step("ponovno šifriranje");
         boolean swapped = RepoLock.run(() -> {
-            String commit;
+            ReencryptService.Result result;
             try {
-                List<Entry> current = reencrypt.currentEntries();
+                // dohvat pa primatelji: novi popis se gradi iz istog HEAD-a koji se ponovno šifrira
+                List<Entry> current = reencrypt.syncedEntries();
                 List<Entry> next = new ArrayList<>();
                 next.add(new Entry(RecipientsFile.CLUSTER_LABEL, fresh.recipient(), Kind.CLUSTER));
                 current.stream().filter(e -> e.kind() == Kind.RECOVERY).forEach(next::add);
-                commit = reencrypt.reencryptAll(next, fresh.identity(), MESSAGE, user, CommitSource.JOB);
+                result = reencrypt.reencryptAll(next, fresh.identity(), MESSAGE, user, CommitSource.JOB);
             } catch (RuntimeException e) {
                 return afterFailure(job, reStep, e, user, fresh.recipient());
             }
-            reStep.ok(commit);
+            reStep.ok(result.commit() + (result.skipped().isEmpty() ? ""
+                    : "; nisu tajne klastera, ostaju kakve jesu: " + String.join(", ", result.skipped())));
+            // push je prošao: commit je potvrđeno na remoteu
             JobStep swap = job.step("zamjena ključa");
-            identity.promoteNext(clock.instant());
+            try {
+                identity.promoteNext(clock.instant());
+            } catch (RuntimeException e) {
+                // HEAD je za novi ključ, a čitači ga i dalje nalaze u age.key.next (KeyringAgeCrypto); zamjenu ponavlja
+                // usklađivanje pri sljedećoj sinkronizaciji s remoteom i pri pokretanju
+                LOG.error("Zamjena ključa klastera nije uspjela; ponavlja se pri sljedećoj sinkronizaciji", e);
+                swap.fail("zamjena nije uspjela (" + e.getMessage() + "); ponavlja se pri sljedećoj sinkronizaciji,"
+                        + " novi ključ je u " + AgeIdentity.NEXT);
+                return false;
+            }
             swap.ok("stari ključ je u " + AgeIdentity.RETIRED_DIR + "/ (samo za čitanje povijesti)");
-            audit.record(user, AUDIT_ROTATED, fresh.recipient() + " " + commit);
+            audit.record(user, AUDIT_ROTATED, fresh.recipient() + " " + result.commit());
             return true;
         });
         if (!swapped) return;
@@ -184,7 +197,7 @@ public class ClusterKeyRotation {
                 return true;
             }
             case PENDING -> reStep.fail(reason + "; ishod pusha nije poznat (remote nedostupan), novi ključ ostaje u "
-                    + AgeIdentity.NEXT + " do usklađivanja");
+                    + AgeIdentity.NEXT + " i usklađuje se pri sljedećoj sinkronizaciji");
             default -> reStep.fail(reason + "; ništa nije promijenjeno, trenutni ključ ostaje");
         }
         return false;
@@ -193,6 +206,14 @@ public class ClusterKeyRotation {
     // ---- usklađivanje ----
 
     void onStart(@Observes @Priority(10) StartupEvent ev) {
+        reconcileIfPending();
+    }
+
+    /**
+     * Usklađivanje kad postoji {@code age.key.next}; nikad ne baca. Zove se pri pokretanju i prije svakog kruga
+     * praćenja remotea ({@code RepoWatcher}), pa se nedovršena zamjena ponavlja dok ne uspije.
+     */
+    public void reconcileIfPending() {
         try {
             if (identity.hasNext()) reconcile(Audit.SYSTEM_USER);
         } catch (RuntimeException e) {
@@ -201,17 +222,26 @@ public class ClusterKeyRotation {
     }
 
     /**
-     * Nedovršena rotacija ({@code age.key.next} postoji): pod RepoLockom dohvat s remotea, pa:
+     * Nedovršena rotacija ({@code age.key.next} postoji), pod RepoLockom. Zamjena ključa se dovršava samo kad je commit
+     * rotacije <b>potvrđeno na remoteu</b>: primatelj {@code # cluster} u commitu reference praćenja
+     * ({@link GitStore#remoteHead()}, nakon dohvata ili pusha) je novi ključ.
      * <ul>
-     *   <li>lokalni HEAD ima novi ključ kao {@code # cluster} (pad nakon commita): push (ako ga remote još nema), pa
-     *       zamjena ključa; ako remote odbije push (razišao se), lokalni commit se odbacuje i novi ključ se briše;</li>
-     *   <li>inače: uz uspješan dohvat novi ključ se briše (commit nije stigao), a bez dohvata ostaje.</li>
+     *   <li>lokalni HEAD ima nepotvrđeni commit rotacije (pad između commita i pusha): uz dostupan remote push (pa
+     *       potvrda); odbijen push ili nedostupan remote vraćaju lokalnu granu na referencu praćenja, a novi ključ
+     *       ostaje (nedostupan remote) ili se odbacuje (odbijen push);</li>
+     *   <li>potvrđen: zamjena; lokalna grana koja ga nema (nije se moglo dohvatiti) postavlja se na referencu
+     *       praćenja;</li>
+     *   <li>nije potvrđen, a dohvat je uspio: novi ključ se odbacuje u {@code retired/discarded-<ts>.key}; bez
+     *       dohvata ostaje do sljedećeg pokušaja.</li>
      * </ul>
+     * Nečitljiv {@code age.key.next} ostaje za ručnu provjeru (pažnja klastera), prazan se odbacuje.
      */
     public AgeIdentity.Recovery reconcile(String user) {
         return RepoLock.run(() -> {
-            if (!identity.hasNext()) return AgeIdentity.Recovery.NONE;
-            String nextRecipient = identity.next().map(AgeIdentity::recipientOf).orElse(null);
+            AgeIdentity.NextState state = identity.nextState();
+            if (state == AgeIdentity.NextState.NONE) return AgeIdentity.Recovery.NONE;
+            String nextRecipient = state == AgeIdentity.NextState.VALID
+                    ? identity.next().map(AgeIdentity::recipientOf).orElse(null) : null;
             boolean fetched;
             try {
                 SyncResult sync = git.fetchAndFastForward();
@@ -225,33 +255,73 @@ public class ClusterKeyRotation {
                 LOG.warnf("Dohvat s remotea pri usklađivanju rotacije nije uspio: %s", e.getMessage());
                 fetched = false;
             }
-            if (nextRecipient != null && nextRecipient.equals(headCluster()) && fetched) {
-                try {
-                    git.push();
-                } catch (PushRejectedException e) {
-                    SyncResult reset = git.resetToRemote();
-                    LOG.warnf("Push commita rotacije odbijen; odbačen %s", reset.oldHead());
-                } catch (RuntimeException e) {
-                    // lokalni HEAD ga ima i čitači ga trebaju; push ponavlja sljedeći commit
-                    LOG.warnf("Push commita rotacije nije uspio (%s); zamjena se dovršava", e.getMessage());
+            if (nextRecipient != null && !nextRecipient.equals(remoteCluster())
+                    && nextRecipient.equals(headCluster())) {
+                // lokalni commit rotacije koji remote (prema zadnjem dohvatu) nema
+                if (fetched) {
+                    try {
+                        git.push();
+                    } catch (PushRejectedException e) {
+                        SyncResult reset = git.resetToRemote();
+                        LOG.warnf("Push commita rotacije odbijen; odbačen %s", reset.oldHead());
+                    } catch (RuntimeException e) {
+                        LOG.warnf("Push commita rotacije nije uspio (%s); lokalna grana se vraća na remote",
+                                e.getMessage());
+                        resetToTracking();
+                        fetched = false;
+                    }
+                } else {
+                    // čitači HEAD-a rade s trenutnim ključem dok se ne zna je li commit stigao
+                    resetToTracking();
                 }
             }
-            String head = headCluster();
-            AgeIdentity.Recovery outcome = identity.recoverOnStartup(head, fetched, clock.instant());
+            String confirmed = remoteCluster();
+            AgeIdentity.Recovery outcome = identity.recoverOnStartup(confirmed, fetched, clock.instant());
             switch (outcome) {
                 case PROMOTED -> {
-                    audit.record(user, AUDIT_RECOVERED, head);
-                    LOG.infof("Rotacija ključa klastera dovršena pri usklađivanju (%s)", head);
+                    if (!confirmed.equals(headCluster())) resetToTracking();
+                    audit.record(user, AUDIT_RECOVERED, confirmed);
+                    LOG.infof("Rotacija ključa klastera dovršena pri usklađivanju (%s)", confirmed);
                 }
                 case DISCARDED -> {
                     audit.record(user, AUDIT_DISCARDED, nextRecipient == null ? AgeIdentity.NEXT : nextRecipient);
-                    LOG.infof("Nedovršena rotacija ključa klastera odbačena");
+                    LOG.infof("Nedovršena rotacija ključa klastera odbačena (ključ je u %s/)", AgeIdentity.RETIRED_DIR);
                 }
-                case PENDING -> LOG.warn("Nedovršena rotacija ključa klastera čeka dostupan remote");
+                case PENDING -> LOG.warn("Nedovršena rotacija ključa klastera čeka dostupan remote ili ručnu provjeru");
                 default -> {}
             }
             return outcome;
         });
+    }
+
+    /** Pažnja klastera dok rotacija nije usklađena. */
+    public List<net.slavus.spaas.change.Attention> attention() {
+        return switch (identity.nextState()) {
+            case NONE -> List.of();
+            case INVALID -> List.of(new net.slavus.spaas.change.Attention(ATTENTION, "error", "Datoteka "
+                    + AgeIdentity.NEXT + " u direktoriju ključeva nije čitljiv age ključ; kontroler je ne briše ni ne"
+                    + " koristi. Provjeri je ručno (je li HEAD šifriran za nju) i premjesti je."));
+            default -> List.of(new net.slavus.spaas.change.Attention(ATTENTION, "warn", "Rotacija ključa klastera"
+                    + " nije dovršena (čeka potvrdu da je commit na remoteu); usklađuje se pri svakoj sinkronizaciji."));
+        };
+    }
+
+    /** Lokalna grana na referencu praćenja (bez mreže); ništa kad je nema. */
+    private void resetToTracking() {
+        String remote = git.remoteHead();
+        if (remote != null) git.resetHard(remote);
+    }
+
+    /** {@code # cluster} u commitu reference praćenja (potvrđeno na remoteu) ili null. */
+    private String remoteCluster() {
+        String remote = git.remoteHead();
+        if (remote == null) return null;
+        try {
+            return git.readAt(remote, net.slavus.spaas.change.Recipients.PATH)
+                    .map(b -> RecipientsFile.cluster(RecipientsFile.parse(b))).orElse(null);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private String headCluster() {

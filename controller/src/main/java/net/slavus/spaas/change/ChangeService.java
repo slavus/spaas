@@ -73,7 +73,7 @@ public class ChangeService {
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
             BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps, AgeIdentity identity,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, audit, new JaggedAgeCrypto(), identity::current,
+        this(git, executors, audit, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 new ServiceDeployer(), new CaddyApplier(nodeOps), applyState, backupInstaller, busy, nodeOps,
                 () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                         + net.slavus.spaas.provision.ClusterKeys.CONTROL);

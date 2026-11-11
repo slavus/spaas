@@ -118,7 +118,7 @@ public class ConversionService {
             BackupInstaller backupInstaller, NodeOps nodeOps, AgeIdentity identity,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
-        this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
+        this(git, executors, jobs, applyState, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
                 Duration.ofSeconds(5), backupInstaller, nodeOps);
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "

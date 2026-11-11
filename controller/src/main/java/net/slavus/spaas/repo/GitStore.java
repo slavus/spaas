@@ -41,6 +41,14 @@ public interface GitStore {
 
     void resetHard(String commit);
 
+    /**
+     * Commit grane na remoteu kakav je bio kod zadnjeg uspješnog dohvata ili pusha (lokalna referenca praćenja), bez
+     * mrežnog poziva; null kad ga nema (ili implementacija ne prati remote).
+     */
+    default String remoteHead() {
+        return null;
+    }
+
     List<CommitInfo> log(int limit, String pathPrefix);
 
     /** Unified diff of the commit against its parent. */

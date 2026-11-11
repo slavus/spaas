@@ -151,8 +151,11 @@ class ClusterKeyRotationTest {
         assertEquals(Job.FAILED, job.status(), job.snapshot().log());
         assertEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
         assertEquals(repo.cluster.identity(), repo.identity.current());
-        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)), "novi ključ se briše");
-        assertTrue(retired().isEmpty());
+        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)), "novi ključ se odbacuje");
+        // nikad se ne briše: premješten u retired/discarded-*.key
+        List<Path> retired = retired();
+        assertEquals(1, retired.size(), retired.toString());
+        assertTrue(retired.getFirst().getFileName().toString().startsWith("discarded-20261111-102030"));
         assertEquals(head, repo.git.head());
         assertEquals(head, repo.remote().head());
         assertEquals(repo.cluster.recipient(), RecipientsFile.read(repo.git).getFirst().recipient());
@@ -259,18 +262,21 @@ class ClusterKeyRotationTest {
 
     @Test
     void crashBeforeCommitDiscardsNext() throws Exception {
-        repo.identity.writeNext(AgeKeys.generate().identity());
+        AgeKeys.KeyPair abandoned = AgeKeys.generate();
+        repo.identity.writeNext(abandoned.identity());
         String head = repo.git.head();
 
         assertEquals(AgeIdentity.Recovery.DISCARDED, rotation(new AgeIdentity(repo.keys)).reconcile("sustav"));
 
         assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
         assertEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
-        assertTrue(retired().isEmpty());
+        assertEquals(List.of("discarded-20261111-102030.key"),
+                retired().stream().map(p -> p.getFileName().toString()).toList());
         assertEquals(head, repo.git.head());
         assertTrue(repo.audit.stream().anyMatch(a -> a.startsWith("sustav|" + ClusterKeyRotation.AUDIT_DISCARDED)),
                 repo.audit.toString());
         assertEquals(AgeIdentity.Recovery.NONE, rotation(repo.identity).reconcile("sustav"));
+        assertTrue(repo.identity.all().contains(abandoned.identity()), "odbačeni ključ i dalje čita povijest");
     }
 
     @Test
@@ -311,5 +317,116 @@ class ClusterKeyRotationTest {
         assertEquals("A=3\n", repo.text(repo.crypto.decrypt(cipher, repo.identity.current())),
                 "šifrirano za novi ključ klastera");
         assertEquals(2, SecretsInventory.x25519Stanzas(cipher));
+    }
+
+    /** Vraća referencu praćenja radne kopije na {@code commit} (push je stigao, a lokalno se to ne zna). */
+    private void moveTrackingRef(String commit) throws Exception {
+        try (org.eclipse.jgit.api.Git g = org.eclipse.jgit.api.Git.open(tmp.resolve("work").toFile())) {
+            var u = g.getRepository().updateRef("refs/remotes/origin/main");
+            u.setNewObjectId(org.eclipse.jgit.lib.ObjectId.fromString(commit));
+            u.setForceUpdate(true);
+            u.forceUpdate();
+        }
+    }
+
+    @Test
+    void startupRemoteDownWithUnpushedRotationCommitKeepsNextPending() throws Exception {
+        AgeKeys.KeyPair next = commitWithoutSwap(false);
+        String remoteHead = repo.remote().head();
+        repo.git.fetchError = new IllegalStateException("Dohvat nije uspio: mreža");
+
+        assertEquals(AgeIdentity.Recovery.PENDING, rotation(new AgeIdentity(repo.keys)).reconcile("sustav"));
+
+        assertEquals(remoteHead, repo.git.head(), "nepotvrđeni commit rotacije je lokalno vraćen");
+        assertEquals(repo.cluster.recipient(), RecipientsFile.read(repo.git).getFirst().recipient());
+        assertEquals(next.identity(), keyFile(AgeIdentity.NEXT), "novi ključ ostaje");
+        assertEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT), "bez zamjene");
+        assertEquals(1, rotation(repo.identity).attention().size());
+    }
+
+    @Test
+    void pendingThenRemoteHasCommitPromotesOnNextSyncWithoutReaderFailures() throws Exception {
+        // push stigne na remote, veza pukne, a referenca praćenja to ne zna; remote se zatim ne može dohvatiti
+        String before = repo.git.head();
+        repo.git.beforePush = () -> repo.git.fetchError = new IllegalStateException("Dohvat nije uspio: mreža");
+        java.util.concurrent.atomic.AtomicBoolean pushed = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable reset = () -> {
+            if (pushed.compareAndSet(false, true)) {
+                try {
+                    moveTrackingRef(before);
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+        };
+        RuntimeException drop = new IllegalStateException("Push nije uspio: veza prekinuta");
+        KeyTestRepo.FlakyGit g = repo.git;
+        g.afterPushHook = () -> {
+            reset.run();
+            throw drop;
+        };
+
+        Job job = await(rotation(repo.identity).start("test", "ana"));
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
+        assertEquals(before, repo.git.head());
+
+        // remote je opet dostupan: watcherov dohvat dovodi HEAD rotacije prije usklađivanja; čitači HEAD-a rade
+        g.fetchError = null;
+        g.afterPushHook = null;
+        repo.git.fetchAndFastForward();
+        assertNotEquals(before, repo.git.head());
+        KeyringAgeCrypto keyring = new KeyringAgeCrypto(repo.identity);
+        byte[] ldap = repo.git.read("secrets/ldap.age").orElseThrow();
+        assertEquals("BIND_PASSWORD=ldap-tajna\n", repo.text(keyring.decrypt(ldap, repo.identity.current())));
+
+        // sljedeći krug watchera usklađuje
+        rotation(repo.identity).reconcileIfPending();
+        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertEquals("BIND_PASSWORD=ldap-tajna\n",
+                repo.text(repo.crypto.decrypt(ldap, repo.identity.current())), "zamjena dovršena");
+        assertTrue(rotation(repo.identity).attention().isEmpty());
+    }
+
+    @Test
+    void promoteFailureRetriedOnNextSync() throws Exception {
+        // retired/ ne može nastati (datoteka na tom mjestu): commit je pushan, zamjena ne uspije
+        Files.writeString(repo.keys.resolve(AgeIdentity.RETIRED_DIR), "zauzeto");
+
+        Job job = await(rotation(repo.identity).start("test", "ana"));
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertTrue(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
+        // HEAD je za novi ključ; čitači ga i dalje dešifriraju
+        byte[] env = repo.git.read("services/beta/.env.age").orElseThrow();
+        assertEquals("B=2\n", repo.text(new KeyringAgeCrypto(repo.identity).decrypt(env, repo.identity.current())));
+
+        Files.delete(repo.keys.resolve(AgeIdentity.RETIRED_DIR));
+        rotation(repo.identity).reconcileIfPending();
+
+        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertEquals("B=2\n", repo.text(repo.crypto.decrypt(env, repo.identity.current())));
+        assertEquals(repo.cluster.identity(), Files.readString(retired().getFirst()).strip());
+    }
+
+    @Test
+    void unreadableNextIsNeverDeleted() throws Exception {
+        Files.writeString(repo.keys.resolve(AgeIdentity.NEXT), "pokvareno");
+
+        assertEquals(AgeIdentity.Recovery.PENDING, rotation(repo.identity).reconcile("sustav"));
+        assertEquals("pokvareno", Files.readString(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertEquals("error", rotation(repo.identity).attention().getFirst().severity());
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> rotation(repo.identity).start("test", "ana"));
+        assertEquals(ClusterKeyRotation.PENDING, e.violations().getFirst().code());
+
+        // prazna datoteka: pad usred upisa, za nju ništa nije šifrirano
+        Files.writeString(repo.keys.resolve(AgeIdentity.NEXT), "");
+        assertEquals(AgeIdentity.Recovery.DISCARDED, rotation(repo.identity).reconcile("sustav"));
+        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        assertTrue(retired().getFirst().getFileName().toString().startsWith("discarded-"));
     }
 }

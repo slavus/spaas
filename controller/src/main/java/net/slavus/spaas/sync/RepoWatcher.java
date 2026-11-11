@@ -96,7 +96,7 @@ public class RepoWatcher {
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             AgeIdentity identity, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new JaggedAgeCrypto(),
+        this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, applyState, backupInstaller, busy, nodeOps,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
@@ -336,10 +336,29 @@ public class RepoWatcher {
         }
     }
 
+    /** Prije svakog kruga, pod RepoLockom (usklađivanje nedovršene rotacije ključa klastera); nikad ne baca. */
+    private volatile Runnable beforeSync = () -> {};
+
+    @Inject
+    void setKeyRotation(jakarta.enterprise.inject.Instance<net.slavus.spaas.secrets.ClusterKeyRotation> rotation) {
+        beforeSync(() -> {
+            if (rotation.isResolvable()) rotation.get().reconcileIfPending();
+        });
+    }
+
+    public void beforeSync(Runnable hook) {
+        this.beforeSync = hook;
+    }
+
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
     public void sync() {
         List<String> applied = new ArrayList<>();
         RepoLock.run(() -> {
+            try {
+                beforeSync.run();
+            } catch (RuntimeException e) {
+                LOG.warn("Usklađivanje prije praćenja remotea nije uspjelo", e);
+            }
             try {
                 lastError = doSync(applied);
             } catch (RuntimeException e) {

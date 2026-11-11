@@ -280,6 +280,16 @@ public class JGitStore implements GitStore {
     }
 
     @Override
+    public synchronized String remoteHead() {
+        try {
+            ObjectId remote = repo.resolve(REMOTE_REF);
+            return remote == null ? null : remote.name();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
     public synchronized SyncResult resetToRemote() {
         try {
             ObjectId remote = repo.resolve(REMOTE_REF);

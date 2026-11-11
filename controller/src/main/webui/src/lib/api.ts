@@ -286,6 +286,8 @@ export interface SecretsOverview {
 export interface Reencrypted {
 	commit: string;
 	nodesJobId: string | null;
+	/** .age datoteke koje nisu poznata vrsta tajne, a kontroler ih ne čita: ostale su kakve jesu */
+	skipped?: string[];
 }
 
 /** Registry za Postavke: lozinka se nikad ne vraća. */

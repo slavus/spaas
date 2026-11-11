@@ -44,8 +44,11 @@ public class SecretsResource {
 
     public record AddRecipient(String label, String recipient) {}
 
-    /** {@code nodesJobId}: posao koji osvježava kopije env.age na nodeovima (backup). */
-    public record Reencrypted(String commit, String nodesJobId) {}
+    /**
+     * {@code nodesJobId}: posao koji osvježava kopije env.age na nodeovima (backup); {@code skipped}: {@code *.age}
+     * datoteke koje nisu poznata vrsta tajne, a kontroler ih ne čita (ostale su kakve jesu).
+     */
+    public record Reencrypted(String commit, String nodesJobId, List<String> skipped) {}
 
     public record RotateRequest(String confirm) {}
 
@@ -82,9 +85,9 @@ public class SecretsResource {
     @Consumes(MediaType.APPLICATION_JSON)
     public Reencrypted addRecipient(AddRecipient req, @Context ContainerRequestContext ctx) {
         String user = author(ctx);
-        String commit = reencrypt.addRecovery(req == null ? null : req.label(), req == null ? null : req.recipient(),
-                user);
-        return new Reencrypted(commit, refreshNodes ? backupJobs.all(user) : null);
+        ReencryptService.Result r = reencrypt.addRecovery(req == null ? null : req.label(),
+                req == null ? null : req.recipient(), user);
+        return new Reencrypted(r.commit(), refreshNodes ? backupJobs.all(user) : null, r.skipped());
     }
 
     /** Uklanja recovery ključ (ključ klastera se ne može ukloniti). */
@@ -94,8 +97,8 @@ public class SecretsResource {
     public Reencrypted removeRecipient(@PathParam("recipient") String recipient,
             @Context ContainerRequestContext ctx) {
         String user = author(ctx);
-        String commit = reencrypt.removeRecovery(recipient, user);
-        return new Reencrypted(commit, refreshNodes ? backupJobs.all(user) : null);
+        ReencryptService.Result r = reencrypt.removeRecovery(recipient, user);
+        return new Reencrypted(r.commit(), refreshNodes ? backupJobs.all(user) : null, r.skipped());
     }
 
     /** Rotacija ključa klastera kao posao; potvrda je ime klastera. */

@@ -100,7 +100,7 @@ public class DriftService {
             ManualCaddyService manualCaddy, ProfileDriftService profileDrift, JobService jobs,
             AgeIdentity identity,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, audit, ds, new JaggedAgeCrypto(), identity::current,
+        this(git, executors, audit, ds, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));

@@ -132,6 +132,8 @@ final class KeyTestRepo {
         volatile RuntimeException pushError;
         volatile RuntimeException fetchError;
         volatile Runnable beforePush;
+        /** Nakon uspješnog pusha (npr. pomak reference praćenja i greška veze). */
+        volatile Runnable afterPushHook;
         final List<String> pushes = new ArrayList<>();
 
         FlakyGit(GitStore d) {
@@ -157,6 +159,7 @@ final class KeyTestRepo {
             if (pushError != null) throw pushError;
             d.push();
             pushes.add(d.head());
+            if (afterPushHook != null) afterPushHook.run();
             if (afterPush != null) throw afterPush;
         }
 
@@ -169,6 +172,7 @@ final class KeyTestRepo {
         @Override public SyncResult resetToRemote() { return d.resetToRemote(); }
         @Override public List<String> drainRemoteChanges() { return d.drainRemoteChanges(); }
         @Override public void resetHard(String commit) { d.resetHard(commit); }
+        @Override public String remoteHead() { return d.remoteHead(); }
         @Override public List<CommitInfo> log(int limit, String pathPrefix) { return d.log(limit, pathPrefix); }
         @Override public String diff(String commit) { return d.diff(commit); }
         @Override public List<String> changedPaths(String commit) { return d.changedPaths(commit); }

@@ -76,16 +76,24 @@ public class SecretsInventory {
     private final GitStore git;
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
+    /** Svi ključevi kontrolera (trenutni, rotacija u tijeku, umirovljeni). */
+    private final Supplier<List<String>> keys;
 
     @Inject
     public SecretsInventory(GitStore git, AgeIdentity identity) {
-        this(git, new JaggedAgeCrypto(), identity::current);
+        this(git, new JaggedAgeCrypto(), identity::current, identity::all);
     }
 
     public SecretsInventory(GitStore git, AgeCrypto crypto, Supplier<String> identity) {
+        this(git, crypto, identity, () -> List.of(identity.get()));
+    }
+
+    public SecretsInventory(GitStore git, AgeCrypto crypto, Supplier<String> identity,
+            Supplier<List<String>> keys) {
         this.git = git;
         this.crypto = crypto;
         this.identity = identity;
+        this.keys = keys;
     }
 
     public RecipientsState recipientsState() {
@@ -97,21 +105,52 @@ public class SecretsInventory {
                 : RecipientsState.STALE;
     }
 
+    /**
+     * {@code decryptable}: dešifrira li je ijedan ključ kontrolera; {@code current}: popis primatelja odgovara zadnjem
+     * ponovnom šifriranju i dešifrira je trenutni ključ (inače je treba ponovno šifrirati, npr. datoteka izvana
+     * šifrirana za umirovljeni ključ ili HEAD rotacije čija zamjena ključa još čeka).
+     */
     public List<SecretFile> list() {
         int expected = RecipientsFile.read(git).size();
-        boolean current = recipientsState() != RecipientsState.STALE;
+        boolean markerOk = recipientsState() != RecipientsState.STALE;
         String key = currentKey();
+        List<String> all = allKeys(key);
         List<SecretFile> out = new ArrayList<>();
         for (String path : git.listTree()) {
             if (!path.endsWith(".age")) continue;
             Optional<byte[]> bytes = git.read(path);
             if (bytes.isEmpty()) continue;
             Rule rule = RULES.stream().filter(r -> r.path().matcher(path).matches()).findFirst().orElse(null);
+            boolean byCurrent = key != null && decrypts(bytes.get(), List.of(key));
+            boolean byAny = byCurrent || (!all.isEmpty() && decrypts(bytes.get(), all));
             out.add(new SecretFile(path, rule == null ? "other" : rule.kind(),
                     rule == null ? "unknown" : rule.usedWhere(), x25519Stanzas(bytes.get()), expected,
-                    key != null && decrypts(bytes.get(), key), current));
+                    byAny, markerOk && byCurrent));
         }
         return out;
+    }
+
+    /** Je li putanja poznata vrsta tajne (tablica iz spec §14), npr. {@code .env.age} servisa ili restic lozinka. */
+    static boolean knownSecret(String path) {
+        return RULES.stream().anyMatch(r -> r.path().matcher(path).matches());
+    }
+
+    /** Je li sadržaj age datoteka (zaglavlje {@code age-encryption.org/v1}). */
+    static boolean isAge(byte[] bytes) {
+        byte[] h = (HEADER + "\n").getBytes(StandardCharsets.US_ASCII);
+        if (bytes.length < h.length) return false;
+        for (int i = 0; i < h.length; i++) {
+            if (bytes[i] != h[i]) return false;
+        }
+        return true;
+    }
+
+    private List<String> allKeys(String key) {
+        try {
+            return keys.get();
+        } catch (RuntimeException e) {
+            return key == null ? List.of() : List.of(key);
+        }
     }
 
     private String currentKey() {
@@ -123,9 +162,9 @@ public class SecretsInventory {
         }
     }
 
-    private boolean decrypts(byte[] cipher, String key) {
+    private boolean decrypts(byte[] cipher, List<String> with) {
         try {
-            crypto.decrypt(cipher, key);
+            crypto.decryptAny(cipher, with);
             return true;
         } catch (RuntimeException e) {
             return false;

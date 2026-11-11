@@ -72,22 +72,38 @@ public class EnvHistory {
         }
     }
 
+    /**
+     * Commitovi koji ne mijenjaju sadržaj .env-a (ponovno šifriranje pri dodavanju recovery ključa ili rotaciji) ne
+     * troše ograničenje {@code cap}: čita se do {@value #SCAN_FACTOR} puta više commitova, a broje se samo oni koji
+     * mijenjaju sadržaj.
+     */
+    static final int SCAN_FACTOR = 4;
+
     private Map<String, KeyChange> compute(String svc) {
         String path = RepoPaths.envAge(svc);
+        int fetch = cap * SCAN_FACTOR;
         // log s putanjom vraća i commit koji je datoteku obrisao; njegova verzija je prazna
-        List<CommitInfo> commits = git.log(cap + 1, path);
+        List<CommitInfo> commits = git.log(fetch + 1, path);
         if (commits.isEmpty()) {
             return Map.of();
         }
-        boolean truncated = commits.size() > cap;
+        boolean truncated = commits.size() > fetch;
         List<Map<String, String>> versions = new ArrayList<>();
         for (CommitInfo c : commits) {
             versions.add(digests(git.readAt(c.id(), path)));
         }
+        // commitovi do cap-te stvarne promjene sadržaja
+        int max = truncated ? fetch : commits.size();
+        int limit = 0;
+        int changes = 0;
+        while (limit < max && changes < cap) {
+            Map<String, String> older = limit + 1 < versions.size() ? versions.get(limit + 1) : Map.of();
+            if (!versions.get(limit).equals(older)) changes++;
+            limit++;
+        }
         Map<String, KeyChange> out = new LinkedHashMap<>();
         Map<String, String> current = versions.get(0);
         for (String key : current.keySet()) {
-            int limit = truncated ? cap : commits.size();
             for (int i = 0; i < limit; i++) {
                 String newer = versions.get(i).get(key);
                 String older = i + 1 < versions.size() ? versions.get(i + 1).get(key) : null;

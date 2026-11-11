@@ -148,4 +148,16 @@ class EnvHistoryTest {
         git.commit(Map.of("README", "x".getBytes(StandardCharsets.UTF_8)), Set.of(), "x", "x");
         assertEquals(Map.of(), history(200).forService("app"));
     }
+
+    @Test
+    void reencryptionCommitsDoNotConsumeCap() {
+        commitEnv("A=1\n", "ana");
+        String c2 = commitEnv("A=2\n", "ivo");
+        // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti sadržaj
+        commitEnv("A=2\n\n", "sustav");
+        commitEnv("A=2\n\n\n", "sustav");
+        commitEnv("A=2\n\n\n\n", "sustav");
+
+        assertEquals(new EnvHistory.KeyChange(commit(c2).time(), "ivo"), history(2).forService("app").get("A"));
+    }
 }

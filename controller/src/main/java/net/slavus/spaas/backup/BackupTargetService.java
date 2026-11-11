@@ -44,7 +44,7 @@ public class BackupTargetService {
 
     @Inject
     public BackupTargetService(GitStore git, Audit audit, AgeIdentity identity) {
-        this(git, audit, new BackupSecrets(git, new JaggedAgeCrypto()), identity::current);
+        this(git, audit, new BackupSecrets(git, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity)), identity::current);
     }
 
     public BackupTargetService(GitStore git, Audit audit, BackupSecrets secrets, Supplier<String> identity) {

@@ -125,7 +125,8 @@ class SecretsInventoryTest {
 
         SecretFile webhook = byPath.get("secrets/webhook.age");
         assertEquals(2, webhook.stanzas());
-        assertFalse(webhook.needsReencrypt());
+        // trenutni ključ je ne dešifrira: treba je ponovno šifrirati (ako je ijedan ključ čita)
+        assertTrue(webhook.needsReencrypt());
         assertFalse(webhook.decryptable());
 
         SecretFile broken = byPath.get("secrets/ldap.age");
@@ -171,5 +172,18 @@ class SecretsInventoryTest {
         git.commit(Map.of(), Set.of(RecipientsFile.MARKER), "bez markera", "test");
         assertEquals(SecretsInventory.RecipientsState.UNKNOWN, inventory.recipientsState());
         assertFalse(inventory.list().getFirst().needsReencrypt());
+    }
+
+    @Test
+    void retiredOnlyFileIsDecryptableButNeedsReencrypt() {
+        AgeKeys.KeyPair old = AgeKeys.generate();
+        SecretsInventory withHistory = new SecretsInventory(git, crypto, cluster::identity,
+                () -> List.of(cluster.identity(), old.identity()));
+        commitRepo(Map.of("secrets/webhook.age", enc("s", old.recipient(), recovery.recipient())));
+
+        SecretFile f = withHistory.list().getFirst();
+        assertTrue(f.decryptable(), "umirovljeni ključ je čita");
+        assertFalse(f.current());
+        assertTrue(f.needsReencrypt());
     }
 }

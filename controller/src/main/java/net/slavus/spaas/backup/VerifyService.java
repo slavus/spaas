@@ -157,7 +157,7 @@ public class VerifyService {
     public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
             ServiceBusy busy, DataSource ds, AgeIdentity identity,
             @ConfigProperty(name = "spaas.verify.sweep-on-start", defaultValue = "true") boolean sweepOnStart) {
-        this(git, executors, jobs, status, busy, ds, new JaggedAgeCrypto(),
+        this(git, executors, jobs, status, busy, ds, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, identity::all,
                 new ServiceDeployer(VerifyService::sleep, Duration.ofSeconds(2), HEALTH_TIMEOUT), Instant::now);
         this.sweepOnStart = sweepOnStart;

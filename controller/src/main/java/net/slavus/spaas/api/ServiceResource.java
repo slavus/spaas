@@ -173,11 +173,15 @@ public class ServiceResource {
         List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
         out.addAll(ldapSync.attention());
         out.addAll(userSshKeys.clusterAttention());
+        out.addAll(keyRotation.attention());
         return out;
     }
 
     @Inject
     net.slavus.spaas.provision.UserSshKeys userSshKeys;
+
+    @Inject
+    net.slavus.spaas.secrets.ClusterKeyRotation keyRotation;
 
     @Inject
     Access access;
@@ -285,7 +289,7 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         byte[] compose = state.compose(name);
-        EnvFile envFile = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
+        EnvFile envFile = state.env(name, new net.slavus.spaas.secrets.KeyringAgeCrypto(ageIdentity), ageIdentity.current());
         // bez prava čitanja tajni u komentarima se maskiraju i doslovne vrijednosti tajni
         boolean maskValues = !access.grants().can(Perm.SVC_SECRETS, access.ref(name));
         List<EnvEntry> env = envFile.entries().stream()
@@ -457,7 +461,7 @@ public class ServiceResource {
 
         boolean envChanged = false;
         if (req.env() != null) {
-            EnvFile oldEnv = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
+            EnvFile oldEnv = state.env(name, new net.slavus.spaas.secrets.KeyringAgeCrypto(ageIdentity), ageIdentity.current());
             Set<String> oldSecrets = oldEnv.entries().stream().filter(EnvEntry::secret).map(EnvEntry::key)
                     .collect(Collectors.toSet());
             boolean unflags = req.env().stream()
@@ -681,7 +685,7 @@ public class ServiceResource {
             throw new NotFoundException();
         }
         String key = req == null ? null : req.key();
-        EnvFile env = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
+        EnvFile env = state.env(name, new net.slavus.spaas.secrets.KeyringAgeCrypto(ageIdentity), ageIdentity.current());
         EnvEntry entry = key == null ? null : env.entries().stream()
                 .filter(e -> e.secret() && e.key().equals(key)).findFirst().orElse(null);
         if (entry == null) {

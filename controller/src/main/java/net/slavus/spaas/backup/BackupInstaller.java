@@ -104,7 +104,7 @@ public class BackupInstaller {
     @Inject
     public BackupInstaller(GitStore git, NodeExecutors executors, BackupInstallErrors errors,
             AgeIdentity identity) {
-        this(git, executors, new JaggedAgeCrypto(), identity::current, errors);
+        this(git, executors, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, errors);
     }
 
     public BackupInstaller(GitStore git, NodeExecutors executors, AgeCrypto crypto, Supplier<String> identity,

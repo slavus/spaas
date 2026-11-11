@@ -44,8 +44,8 @@ import org.jboss.logging.Logger;
  * <p>Zamjena ključa ({@link #promoteNext}) drži {@code age.key} prisutnim i ispravnim u svakom trenutku: stari se
  * najprije kopira u {@code retired/} (0600, fsync), a {@code age.key.next} zatim atomskim preimenovanjem zamjenjuje
  * {@code age.key}. Pad između ta dva koraka ostavlja stari ključ i u {@code age.key} i u {@code retired/}, a
- * {@code age.key.next} čeka usklađivanje pri pokretanju ({@link #recoverOnStartup}). Ključevi se nikad ne brišu, osim
- * {@code age.key.next} za koji je sigurno da ništa u gitu nije šifrirano za njega.
+ * {@code age.key.next} čeka usklađivanje pri pokretanju ({@link #recoverOnStartup}). Ključevi se nikad ne brišu:
+ * odbačen {@code age.key.next} ide u {@code retired/discarded-<ts>.key}.
  */
 @ApplicationScoped
 public class AgeIdentity {
@@ -184,35 +184,78 @@ public class AgeIdentity {
         reload();
     }
 
-    /** Briše {@code age.key.next}: ništa u gitu nije šifrirano za njega (rotacija nije commitala). */
-    public void discardNext() {
+    /** Stanje {@code age.key.next}. */
+    public enum NextState {
+        /** nema ga */
+        NONE,
+        /** ispravan X25519 identitet */
+        VALID,
+        /** prazna datoteka: pad usred upisa, za njega ništa nije šifrirano */
+        EMPTY,
+        /** nečitljiv ili neispravan: ne zna se je li ičemu bio primatelj */
+        INVALID
+    }
+
+    public NextState nextState() {
+        Path next = keysDir.resolve(NEXT);
+        if (!Files.exists(next)) return NextState.NONE;
         try {
-            Files.deleteIfExists(keysDir.resolve(NEXT));
+            if (Files.isRegularFile(next) && Files.size(next) == 0) return NextState.EMPTY;
         } catch (IOException e) {
-            throw new UncheckedIOException("brisanje " + NEXT + " nije uspjelo", e);
+            return NextState.INVALID;
         }
+        return next().isPresent() ? NextState.VALID : NextState.INVALID;
+    }
+
+    /**
+     * Odbacuje {@code age.key.next} premještanjem u {@code retired/discarded-<yyyyMMdd-HHmmss>.key} (nikad ga ne briše:
+     * ako je ipak negdje primatelj, povijest ostaje čitljiva kroz {@link #all()}).
+     */
+    public void archiveNext(Instant now) {
+        Path next = keysDir.resolve(NEXT);
+        if (!Files.exists(next)) return;
+        Path dir = retiredDir();
+        String base = "discarded-" + RETIRED_NAME.format(now);
+        Path target = dir.resolve(base + ".key");
+        for (int i = 2; Files.exists(target); i++) {
+            target = dir.resolve(base + "-" + i + ".key");
+        }
+        try {
+            Files.move(next, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException("odbacivanje " + NEXT + " nije uspjelo", e);
+        }
+        fsync(dir);
         fsync(keysDir);
     }
 
     /**
-     * Nedovršena rotacija pri pokretanju (ili nakon neuspjelog pusha): {@code headCluster} je primatelj
-     * {@code # cluster} na HEAD-u nakon dohvata s remotea. Ako je to primatelj {@code age.key.next}, zamjena se dovršava;
-     * inače se {@code age.key.next} briše, ali samo kad je {@code remoteChecked} (dohvat s remotea je uspio, pa se zna
-     * da commit rotacije nije tamo). Neispravan {@code age.key.next} se briše (za njega ništa nije šifrirano).
+     * Usklađivanje nedovršene rotacije: {@code confirmedCluster} je primatelj {@code # cluster} u commitu koji je
+     * potvrđeno na remoteu (referenca praćenja nakon dohvata ili pusha). Ako je to primatelj {@code age.key.next},
+     * zamjena se dovršava. Inače se {@code age.key.next} odbacuje u {@code retired/} ({@link #archiveNext}), ali samo kad
+     * je {@code remoteChecked} (dohvat je uspio, pa se zna da commita rotacije nema). Prazan {@code age.key.next} se
+     * odbacuje uvijek; nečitljiv ili neispravan ostaje ({@link Recovery#PENDING}) za ručnu provjeru.
      */
-    public Recovery recoverOnStartup(String headCluster, boolean remoteChecked, Instant now) {
-        if (!hasNext()) return Recovery.NONE;
-        Optional<String> next = next();
-        if (next.isPresent() && recipientOf(next.get()).equals(headCluster)) {
+    public Recovery recoverOnStartup(String confirmedCluster, boolean remoteChecked, Instant now) {
+        switch (nextState()) {
+            case NONE:
+                return Recovery.NONE;
+            case EMPTY:
+                archiveNext(now);
+                return Recovery.DISCARDED;
+            case INVALID:
+                LOG.errorf("%s nije čitljiv ili nije ispravan age ključ; ostaje za ručnu provjeru", NEXT);
+                return Recovery.PENDING;
+            default:
+                break;
+        }
+        String nextRecipient = recipientOf(next().orElseThrow());
+        if (nextRecipient.equals(confirmedCluster)) {
             promoteNext(now);
             return Recovery.PROMOTED;
         }
-        if (next.isPresent() && !remoteChecked) return Recovery.PENDING;
-        if (!Files.isRegularFile(keysDir.resolve(CURRENT))) {
-            LOG.errorf("Nema %s, a %s ne odgovara HEAD-u; ključevi ostaju za ručnu provjeru", CURRENT, NEXT);
-            return Recovery.PENDING;
-        }
-        discardNext();
+        if (!remoteChecked) return Recovery.PENDING;
+        archiveNext(now);
         return Recovery.DISCARDED;
     }
 

@@ -2217,7 +2217,7 @@
 		"dodano": "Recovery ključ je dodan i sve je ponovno šifrirano.",
 		"uklonjeno": "Recovery ključ je uklonjen i sve je ponovno šifrirano.",
 		"commit": "Commit:",
-		"ukloniPotvrda": "Recovery ključ „{oznaka}“ uklonit će se, a sve .age datoteke ponovno šifrirati bez njega (jedan commit). Stare verzije u povijesti gita ostaju čitljive tim ključem.",
+		"ukloniPotvrda": "Recovery ključ „{oznaka}“ uklonit će se, a sve .age datoteke ponovno šifrirati bez njega (jedan commit). Stare verzije u povijesti gita i env.age u postojećim restic snimkama ostaju čitljive tim ključem; ako je kompromitiran, rotiraj i same tajne.",
 		"ukloniZadnji": "Ovo je zadnji recovery ključ: bez njega se tajne mogu vratiti samo ključem kontrolera.",
 		"ukloniDa": "Ukloni i ponovno šifriraj",
 		"rotirajPotvrda": "Generira se novi ključ klastera, sve .age datoteke ponovno se šifriraju za njega i postojeće recovery ključeve (jedan commit), a stari ključ ostaje na kontroleru samo za čitanje povijesti.",
@@ -2225,6 +2225,7 @@
 		"rotacijaPosao": "Rotacija ključa klastera",
 		"posaoNijeUspio": "Rotacija nije uspjela; trenutni ključ ostaje dok se ne potvrdi da novi ključ šifrira HEAD.",
 		"posaoGotov": "Ključ klastera je rotiran.",
-		"povijestNapomena": "Stare verzije u povijesti gita ostaju šifrirane starim ključem; kontroler ga čuva samo za čitanje povijesti. Ako je ključ kompromitiran, rotiraj i same tajne."
+		"povijestNapomena": "Stare verzije u povijesti gita i env.age u već napravljenim restic snimkama ostaju šifrirani starim ključem (i tada važećim recovery ključevima); kontroler stari ključ čuva samo za čitanje povijesti i vraćanje snimki. Ako je ključ kompromitiran, rotiraj i same tajne (lozinke, tokene, restic lozinke).",
+		"preskoceno": "Ove .age datoteke nisu poznata vrsta tajne i kontroler ih ne čita, pa su ostale kakve jesu: {datoteke}. Provjeri ih u tablici iznad."
 	}
 }

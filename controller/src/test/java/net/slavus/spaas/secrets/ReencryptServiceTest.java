@@ -46,7 +46,7 @@ class ReencryptServiceTest {
         String oldHead = repo.git.head();
         AgeKeys.KeyPair safe = AgeKeys.generate();
 
-        String commit = service.addRecovery("sef u uredu", safe.recipient(), "ana");
+        String commit = service.addRecovery("sef u uredu", safe.recipient(), "ana").commit();
 
         JGitStore remote = repo.remote();
         assertEquals(commit, remote.head());
@@ -74,7 +74,7 @@ class ReencryptServiceTest {
     @Test
     void undecryptableFileAbortsWithoutCommit() {
         AgeKeys.KeyPair stranger = AgeKeys.generate();
-        repo.remoteCommit(Map.of("secrets/strano.age",
+        repo.remoteCommit(Map.of("secrets/registry/strano.io.age",
                 repo.crypto.encrypt(KeyTestRepo.bytes("x"), List.of(stranger.recipient()))));
         String remoteHead = repo.remote().head();
 
@@ -82,7 +82,7 @@ class ReencryptServiceTest {
                 () -> service.addRecovery("sef", AgeKeys.generate().recipient(), "ana"));
 
         assertEquals(ReencryptService.UNDECRYPTABLE, code(e));
-        assertTrue(e.violations().stream().anyMatch(v -> v.message().contains("secrets/strano.age")),
+        assertTrue(e.violations().stream().anyMatch(v -> v.message().contains("secrets/registry/strano.io.age")),
                 e.violations().toString());
         assertEquals(remoteHead, repo.remote().head(), "ništa nije commitano");
         assertEquals(remoteHead, repo.git.head());
@@ -187,5 +187,22 @@ class ReencryptServiceTest {
         byte[] cipher = repo.remote().read("secrets/staro.age").orElseThrow();
         assertEquals("staro", repo.text(repo.crypto.decrypt(cipher, repo.cluster.identity())));
         assertFalse(repo.audit.isEmpty());
+    }
+
+    @Test
+    void unknownNonSecretAgeFilesAreSkippedNotBlocking() {
+        // izvor preuzetog projekta s imenom *.age koji nije age, i tuđa age datoteka izvan poznatih vrsta tajni
+        byte[] notAge = KeyTestRepo.bytes("samo tekst\n");
+        byte[] foreign = repo.crypto.encrypt(KeyTestRepo.bytes("x"), List.of(AgeKeys.generate().recipient()));
+        repo.remoteCommit(Map.of("services/legacy/source/notes.age", notAge, "docs/tude.age", foreign));
+
+        ReencryptService.Result r = service.addRecovery("sef", AgeKeys.generate().recipient(), "ana");
+
+        assertEquals(List.of("docs/tude.age", "services/legacy/source/notes.age"), r.skipped());
+        JGitStore remote = repo.remote();
+        assertEquals(r.commit(), remote.head());
+        assertTrue(java.util.Arrays.equals(notAge, remote.read("services/legacy/source/notes.age").orElseThrow()));
+        assertTrue(java.util.Arrays.equals(foreign, remote.read("docs/tude.age").orElseThrow()));
+        assertEquals(3, SecretsInventory.x25519Stanzas(remote.read("secrets/ldap.age").orElseThrow()));
     }
 }

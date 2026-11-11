@@ -97,7 +97,7 @@ public class WebhookService {
     public WebhookService(GitStore git, Audit audit, RepoWatcher watcher, WebhookClock clock,
             AgeIdentity identity,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, audit, new JaggedAgeCrypto(), identity::current, watcher,
+        this(git, audit, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, watcher,
                 clock::nanoTime, repoUrl.filter(u -> !u.isBlank()).isPresent());
     }
 

@@ -826,4 +826,17 @@ class RepoWatcherTest {
         assertFalse(caddy.contains("@beta"), caddy);
         assertTrue(w.lastError().contains("alfa") && w.lastError().contains("beta"), w.lastError());
     }
+
+    @Test
+    void keyRotationReconciledBeforeEverySyncUnderRepoLock() {
+        RepoWatcher w = watcher();
+        java.util.List<Boolean> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        w.beforeSync(() -> {
+            calls.add(net.slavus.spaas.change.RepoLock.heldByCurrentThread());
+            throw new IllegalStateException("usklađivanje puklo");
+        });
+        w.sync();
+        w.sync();
+        assertEquals(java.util.List.of(true, true), calls, "svaki krug, pod RepoLockom; greška ne ruši krug");
+    }
 }

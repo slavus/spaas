@@ -61,6 +61,12 @@ public class ReencryptService {
     private static final Pattern PLUGIN = Pattern.compile("^age1[a-z0-9]+1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+$");
     private static final Logger LOG = Logger.getLogger(ReencryptService.class);
 
+    /**
+     * Ishod ponovnog šifriranja: commit i {@code *.age} datoteke koje nisu poznata vrsta tajne, a ne mogu se
+     * dešifrirati ili nisu age (npr. tuđa šifrirana datoteka u izvoru preuzetog projekta): ostaju kakve jesu.
+     */
+    public record Result(String commit, List<String> skipped) {}
+
     private final GitStore git;
     private final AgeCrypto crypto;
     private final AgeIdentity identity;
@@ -87,20 +93,19 @@ public class ReencryptService {
      *         RECIPIENT_DUPLICATE, REENCRYPT_UNDECRYPTABLE, CLUSTER_KEY_MISMATCH
      * @throws net.slavus.spaas.change.ConflictException push odbijen (ništa nije promijenjeno)
      */
-    public String addRecovery(String label, String recipient, String user) {
+    public Result addRecovery(String label, String recipient, String user) {
         String l = validLabel(label);
         String r = validRecipient(recipient);
         return RepoLock.run(() -> {
-            sync();
-            List<Entry> current = currentEntries();
+            List<Entry> current = syncedEntries();
             if (current.stream().anyMatch(e -> e.recipient().equals(r))) {
                 throw invalid(RECIPIENT_DUPLICATE, "Taj primatelj je već na popisu");
             }
             List<Entry> next = new ArrayList<>(current);
             next.add(new Entry(l, r, Kind.RECOVERY));
-            String commit = reencryptAll(next, "tajne: dodan recovery ključ " + l, user, CommitSource.GUI);
+            Result result = reencryptAll(next, "tajne: dodan recovery ključ " + l, user, CommitSource.GUI);
             audit.record(user, AUDIT_ADDED, l + " " + r);
-            return commit;
+            return result;
         });
     }
 
@@ -111,26 +116,29 @@ public class ReencryptService {
      * @throws ValidationException CLUSTER_RECIPIENT_NOT_REMOVABLE, REENCRYPT_UNDECRYPTABLE, CLUSTER_KEY_MISMATCH
      * @throws NotFoundException primatelja nema na popisu
      */
-    public String removeRecovery(String recipient, String user) {
+    public Result removeRecovery(String recipient, String user) {
         String r = recipient == null ? "" : recipient.strip().toLowerCase(Locale.ROOT);
         return RepoLock.run(() -> {
-            sync();
-            List<Entry> current = currentEntries();
+            List<Entry> current = syncedEntries();
             Entry found = current.stream().filter(e -> e.recipient().equals(r)).findFirst()
                     .orElseThrow(NotFoundException::new);
             if (found.kind() == Kind.CLUSTER) {
                 throw invalid(CLUSTER_NOT_REMOVABLE, "Ključ klastera se ne može ukloniti; rotiraj ga");
             }
             List<Entry> next = current.stream().filter(e -> e != found).toList();
-            String commit = reencryptAll(next, "tajne: uklonjen recovery ključ " + found.label(), user,
+            Result result = reencryptAll(next, "tajne: uklonjen recovery ključ " + found.label(), user,
                     CommitSource.GUI);
             audit.record(user, AUDIT_REMOVED, found.label() + " " + found.recipient());
-            return commit;
+            return result;
         });
     }
 
-    /** Primatelji s HEAD-a; primatelj klastera mora biti trenutni ključ kontrolera. Zovi pod RepoLockom. */
-    List<Entry> currentEntries() {
+    /**
+     * Dohvat s remotea, pa primatelji s HEAD-a (isti RepoLock kao ponovno šifriranje, pa se novi popis gradi iz onoga
+     * što će se i šifrirati); primatelj klastera mora biti trenutni ključ kontrolera. Zovi pod RepoLockom.
+     */
+    List<Entry> syncedEntries() {
+        sync();
         List<Entry> current = RecipientsFile.read(git);
         if (current.isEmpty()) {
             throw new IllegalStateException("U repou nedostaje " + Recipients.PATH);
@@ -148,7 +156,7 @@ public class ReencryptService {
      * Ponovno šifrira sve {@code *.age} za {@code next} (primatelj klastera mora biti trenutni ključ) i upisuje
      * {@code cluster/recipients.txt}; vraća commit.
      */
-    public String reencryptAll(List<Entry> next, String message, String author, CommitSource src) {
+    public Result reencryptAll(List<Entry> next, String message, String author, CommitSource src) {
         return reencryptAll(next, identity.current(), message, author, src);
     }
 
@@ -161,7 +169,7 @@ public class ReencryptService {
      * @throws IllegalArgumentException {@code next} nema točno jedan primatelj klastera ili on nije
      *         {@code clusterIdentity}
      */
-    public String reencryptAll(List<Entry> next, String clusterIdentity, String message, String author,
+    public Result reencryptAll(List<Entry> next, String clusterIdentity, String message, String author,
             CommitSource src) {
         long clusters = next.stream().filter(e -> e.kind() == Kind.CLUSTER).count();
         if (clusters != 1) {
@@ -189,20 +197,32 @@ public class ReencryptService {
             if (!keys.contains(clusterIdentity)) keys.add(clusterIdentity);
             Map<String, byte[]> writes = new LinkedHashMap<>();
             List<String> failed = new ArrayList<>();
+            List<String> skipped = new ArrayList<>();
             for (String path : git.listTree()) {
                 if (!path.endsWith(".age")) continue;
                 Optional<byte[]> cipher = git.read(path);
                 if (cipher.isEmpty()) continue;
+                boolean known = SecretsInventory.knownSecret(path);
+                if (!SecretsInventory.isAge(cipher.get())) {
+                    // ime završava na .age, a nije age datoteka (npr. izvor preuzetog projekta): nema što šifrirati
+                    skipped.add(path);
+                    continue;
+                }
                 byte[] plain;
                 try {
                     plain = crypto.decryptAny(cipher.get(), keys);
                 } catch (RuntimeException e) {
-                    failed.add(path);
+                    // poznata vrsta tajne mora biti čitljiva; nepoznata (tuđa) datoteka ostaje kakva jest
+                    if (known) failed.add(path); else skipped.add(path);
                     continue;
                 }
-                byte[] fresh = crypto.encrypt(plain, recipients);
-                verify(path, fresh, plain, clusterIdentity, recipients.size());
-                Arrays.fill(plain, (byte) 0);
+                byte[] fresh;
+                try {
+                    fresh = crypto.encrypt(plain, recipients);
+                    verify(path, fresh, plain, clusterIdentity, recipients.size());
+                } finally {
+                    Arrays.fill(plain, (byte) 0);
+                }
                 writes.put(path, fresh);
             }
             if (!failed.isEmpty()) {
@@ -214,20 +234,26 @@ public class ReencryptService {
             writes.put(RecipientsFile.MARKER,
                     (RecipientsFile.fingerprint(recipients) + "\n").getBytes(StandardCharsets.UTF_8));
             String commit = CommitPush.run(src, git, oldHead, writes, Set.of(), message, author);
-            LOG.infof("Ponovno šifrirano %d datoteka za %d primatelja (commit %s)", writes.size() - 2,
-                    recipients.size(), commit);
-            return commit;
+            LOG.infof("Ponovno šifrirano %d datoteka za %d primatelja (commit %s); preskočeno %d", writes.size() - 2,
+                    recipients.size(), commit, skipped.size());
+            if (!skipped.isEmpty()) {
+                LOG.warnf("Nisu ponovno šifrirane (nepoznata vrsta, nisu age ili ih kontroler ne čita): %s", skipped);
+            }
+            return new Result(commit, List.copyOf(skipped));
         });
     }
 
     /** Novi šifrat mora dešifrirati ključ klastera u isti sadržaj i imati stanzu za svakog primatelja. */
     private void verify(String path, byte[] fresh, byte[] plain, String clusterIdentity, int expected) {
         boolean ok;
+        byte[] back = null;
         try {
-            ok = Arrays.equals(crypto.decrypt(fresh, clusterIdentity), plain)
-                    && SecretsInventory.x25519Stanzas(fresh) == expected;
+            back = crypto.decrypt(fresh, clusterIdentity);
+            ok = Arrays.equals(back, plain) && SecretsInventory.x25519Stanzas(fresh) == expected;
         } catch (RuntimeException e) {
             ok = false;
+        } finally {
+            if (back != null) Arrays.fill(back, (byte) 0);
         }
         if (!ok) {
             throw new IllegalStateException("Provjera ponovno šifrirane datoteke " + path + " nije uspjela; ništa nije"

@@ -143,7 +143,9 @@ describe('Postavke → Tajne', () => {
 	it('add recovery key: modal with warning, one call, commit link after success', async () => {
 		const calls = routes({
 			'GET /api/secrets': () => ({ body: OVERVIEW }),
-			'POST /api/secrets/recipients': () => ({ body: { commit: COMMIT, nodesJobId: 'j9' } })
+			'POST /api/secrets/recipients': () => ({
+				body: { commit: COMMIT, nodesJobId: 'j9', skipped: ['docs/tude.age'] }
+			})
 		});
 		render(SecretsPage);
 		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.dodajRecovery') }));
@@ -165,6 +167,8 @@ describe('Postavke → Tajne', () => {
 			{ call: 'POST /api/secrets/recipients', body: { label: 'sef', recipient: NEW_KEY } }
 		]);
 		expect(screen.queryByRole('dialog')).toBeNull();
+		// datoteke koje nisu tajne klastera i kontroler ih ne čita: ostale su kakve jesu
+		expect(screen.getByTestId('reencrypt-skipped')).toHaveTextContent('docs/tude.age');
 	});
 
 	it('plugin recipient error from the controller stays in the modal', async () => {

@@ -114,7 +114,7 @@ public class ResticMaintenance {
     @Inject
     public ResticMaintenance(GitStore git, NodeExecutors executors, DataSource ds, JobService jobs,
             AgeIdentity identity) {
-        this(git, executors, ds, jobs, new JaggedAgeCrypto(), identity::current,
+        this(git, executors, ds, jobs, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 Instant::now);
     }
 

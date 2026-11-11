@@ -130,7 +130,7 @@ public class LdapConfig {
         }
         String password;
         try {
-            byte[] plain = crypto.decrypt(cipher.get(), identity.current());
+            byte[] plain = crypto.decryptAny(cipher.get(), identity.all());
             password = EnvFile.parse(plain).entries().stream().filter(e -> BIND_PASSWORD.equals(e.key()))
                     .map(EnvEntry::value).findFirst().orElse(null);
         } catch (RuntimeException e) {
