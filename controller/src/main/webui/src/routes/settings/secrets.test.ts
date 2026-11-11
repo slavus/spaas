@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
 import { settingsTabs, type Me } from '#lib/access.ts';
 
@@ -40,8 +40,31 @@ const OVERVIEW = {
 	recipients: [
 		{ label: 'cluster', recipient: CLUSTER, kind: 'CLUSTER' },
 		{ label: 'papir u sefu', recipient: PAPIR, kind: 'RECOVERY' }
-	]
+	],
+	cluster: 'prod',
+	recipientsState: 'UNKNOWN'
 };
+
+const NEW_KEY = 'age1zzzzcccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+const COMMIT = 'abcdef1234567890abcdef1234567890abcdef12';
+
+/** Odgovori po metodi i putanji; bilježi pozive s tijelom. */
+function routes(map: Record<string, (body: unknown) => { status?: number; body: unknown }>) {
+	const calls: { call: string; body: unknown }[] = [];
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init: RequestInit) => {
+			const call = `${init?.method ?? 'GET'} ${url}`;
+			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+			calls.push({ call, body });
+			const key = Object.keys(map).find((k) => call.startsWith(k));
+			if (!key) return new Response('{}', { status: 404 });
+			const r = map[key](body);
+			return new Response(JSON.stringify(r.body), { status: r.status ?? 200 });
+		})
+	);
+	return calls;
+}
 
 function stub(body: unknown, status = 200) {
 	const calls: string[] = [];
@@ -101,8 +124,13 @@ describe('Postavke → Tajne', () => {
 		expect(within(box).getByText('age1q8x3…v7lt')).toBeInTheDocument();
 		expect(within(box).getByTitle(PAPIR)).toBeInTheDocument();
 		expect(screen.getByText(t('tajne.oporavakNaslov'))).toBeInTheDocument();
-		// dodavanje recovery ključa i rotacija dolaze s ponovnim šifriranjem
-		expect(screen.queryByRole('button')).toBeNull();
+		expect(screen.getByText(t('tajne.povijestNapomena'))).toBeInTheDocument();
+		// ukloni samo uz recovery ključ, ne uz ključ klastera
+		const rows = within(box).getAllByTestId('recipient-row');
+		expect(within(rows[0]).queryByRole('button')).toBeNull();
+		expect(within(rows[1]).getByRole('button', { name: t('tajne.ukloni') })).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: t('tajne.dodajRecovery') })).toBeEnabled();
+		expect(screen.getByRole('button', { name: t('tajne.rotiraj') })).toBeEnabled();
 	});
 
 	it('shows the error from the controller', async () => {
@@ -110,6 +138,110 @@ describe('Postavke → Tajne', () => {
 		render(SecretsPage);
 		await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Nemaš pravo'));
 		expect(screen.queryAllByTestId('secret-row')).toHaveLength(0);
+	});
+
+	it('add recovery key: modal with warning, one call, commit link after success', async () => {
+		const calls = routes({
+			'GET /api/secrets': () => ({ body: OVERVIEW }),
+			'POST /api/secrets/recipients': () => ({ body: { commit: COMMIT, nodesJobId: 'j9' } })
+		});
+		render(SecretsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.dodajRecovery') }));
+		const dialog = screen.getByRole('dialog');
+		expect(within(dialog).getByText(t('tajne.dodajUpozorenje'))).toBeInTheDocument();
+
+		// prazno polje se ne šalje
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('tajne.dodaj') }));
+		expect(within(dialog).getByRole('alert')).toHaveTextContent(t('tajne.obavezno'));
+
+		await fireEvent.input(within(dialog).getByLabelText(t('tajne.oznaka')), { target: { value: ' sef ' } });
+		await fireEvent.input(within(dialog).getByLabelText(t('tajne.primatelj')), { target: { value: NEW_KEY } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('tajne.dodaj') }));
+
+		const done = await screen.findByTestId('reencrypted');
+		expect(done).toHaveTextContent(t('tajne.dodano'));
+		expect(within(done).getByRole('link')).toHaveAttribute('href', `/history?commit=${COMMIT}`);
+		expect(calls.filter((c) => c.call.startsWith('POST'))).toEqual([
+			{ call: 'POST /api/secrets/recipients', body: { label: 'sef', recipient: NEW_KEY } }
+		]);
+		expect(screen.queryByRole('dialog')).toBeNull();
+	});
+
+	it('plugin recipient error from the controller stays in the modal', async () => {
+		routes({
+			'GET /api/secrets': () => ({ body: OVERVIEW }),
+			'POST /api/secrets/recipients': () => ({
+				status: 422,
+				body: { violations: [{ code: 'PLUGIN_RECIPIENT_UNSUPPORTED', message: 'potreban je age-plugin' }] }
+			})
+		});
+		render(SecretsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.dodajRecovery') }));
+		const dialog = screen.getByRole('dialog');
+		await fireEvent.input(within(dialog).getByLabelText(t('tajne.oznaka')), { target: { value: 'yubi' } });
+		await fireEvent.input(within(dialog).getByLabelText(t('tajne.primatelj')), {
+			target: { value: 'age1yubikey1qqq' }
+		});
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('tajne.dodaj') }));
+		await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('age-plugin'));
+	});
+
+	it('remove recovery key asks for confirmation and warns about the last one', async () => {
+		const calls = routes({
+			'GET /api/secrets': () => ({ body: OVERVIEW }),
+			'DELETE /api/secrets/recipients/': () => ({ body: { commit: COMMIT, nodesJobId: null } })
+		});
+		render(SecretsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.ukloni') }));
+		const confirm = screen.getByRole('alertdialog');
+		expect(confirm).toHaveTextContent(t('tajne.ukloniZadnji'));
+		await fireEvent.click(within(confirm).getByRole('button', { name: t('tajne.ukloniDa') }));
+		await screen.findByTestId('reencrypted');
+		expect(calls.map((c) => c.call)).toContain(`DELETE /api/secrets/recipients/${PAPIR}`);
+	});
+
+	it('rotation needs the cluster name, then shows job steps', async () => {
+		const calls = routes({
+			'GET /api/secrets': () => ({ body: OVERVIEW }),
+			'POST /api/secrets/rotate': () => ({ body: { jobId: 'r1' } }),
+			'GET /api/jobs/r1': () => ({
+				body: {
+					id: 'r1',
+					title: 'Rotacija ključa klastera',
+					status: 'ok',
+					steps: [
+						{ name: 'novi ključ', status: 'ok', detail: '' },
+						{ name: 'ponovno šifriranje', status: 'ok', detail: COMMIT },
+						{ name: 'zamjena ključa', status: 'ok', detail: '' }
+					],
+					log: '',
+					startedAt: null,
+					finishedAt: null,
+					code: null
+				}
+			})
+		});
+		render(SecretsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.rotiraj') }));
+		const confirm = screen.getByRole('alertdialog');
+		expect(confirm).toHaveTextContent(t('tajne.povijestNapomena'));
+		const go = within(confirm).getByRole('button', { name: t('tajne.rotirajDa') });
+		expect(go).toBeDisabled();
+		await fireEvent.input(within(confirm).getByRole('textbox'), { target: { value: 'prod' } });
+		expect(go).toBeEnabled();
+		await fireEvent.click(go);
+
+		const job = await screen.findByTestId('rotation-job');
+		await waitFor(() => expect(within(job).getByText('zamjena ključa')).toBeInTheDocument());
+		expect(within(job).getByText(t('tajne.posaoGotov'))).toBeInTheDocument();
+		expect(calls.find((c) => c.call === 'POST /api/secrets/rotate')?.body).toEqual({ confirm: 'prod' });
+	});
+
+	it('recipients state: says current only when the marker matches', async () => {
+		routes({ 'GET /api/secrets': () => ({ body: { ...OVERVIEW, recipientsState: 'STALE' } }) });
+		render(SecretsPage);
+		expect(await screen.findByTestId('recipients-state')).toHaveTextContent(t('tajne.stanjePrimatelja.STALE'));
+		expect(screen.queryByText(t('tajne.stanjePrimatelja.CURRENT'))).toBeNull();
 	});
 
 	it('tab only with cluster.settings', () => {

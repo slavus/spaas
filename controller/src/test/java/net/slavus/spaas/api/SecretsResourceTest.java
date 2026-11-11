@@ -75,4 +75,54 @@ class SecretsResourceTest {
                 .body("perm", equalTo("cluster.settings"));
         given().get("/api/secrets").then().statusCode(401);
     }
+
+    @Test
+    void addAndRemoveRecoveryKey() {
+        var admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        net.slavus.spaas.secrets.AgeKeys.KeyPair safe = net.slavus.spaas.secrets.AgeKeys.generate();
+        String before = git.head();
+
+        String commit = as(admin).contentType("application/json")
+                .body(Map.of("label", "sef", "recipient", safe.recipient()))
+                .post("/api/secrets/recipients").then().statusCode(200)
+                .extract().path("commit");
+        org.junit.jupiter.api.Assertions.assertNotEquals(before, commit);
+        as(admin).get("/api/secrets").then().statusCode(200)
+                .body("recipients.find { it.recipient == '" + safe.recipient() + "' }.label", equalTo("sef"))
+                .body("recipientsState", equalTo("CURRENT"))
+                .body("cluster", org.hamcrest.Matchers.notNullValue());
+
+        as(admin).delete("/api/secrets/recipients/" + identity.recipient()).then().statusCode(422)
+                .body("violations[0].code", equalTo("CLUSTER_RECIPIENT_NOT_REMOVABLE"));
+        as(admin).delete("/api/secrets/recipients/" + safe.recipient()).then().statusCode(200);
+        as(admin).get("/api/secrets").then().statusCode(200)
+                .body("recipients.recipient", org.hamcrest.Matchers.not(hasItem(safe.recipient())));
+    }
+
+    @Test
+    void pluginRecipientAndBadConfirmRejected() {
+        var admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        as(admin).contentType("application/json")
+                .body(Map.of("label", "yubi",
+                        "recipient", "age1yubikey1qwt50d05nh5vutpdzmlg5wn80xq5negm4uj9ghv0snvdd3yysf5yw3rhl3t"))
+                .post("/api/secrets/recipients").then().statusCode(422)
+                .body("violations[0].code", equalTo("PLUGIN_RECIPIENT_UNSUPPORTED"));
+        as(admin).contentType("application/json").body(Map.of("confirm", "nije-ime"))
+                .post("/api/secrets/rotate").then().statusCode(422)
+                .body("violations[0].code", equalTo("CONFIRM_MISMATCH"));
+    }
+
+    @Test
+    void writesNeedClusterSettings() {
+        if (!users.exists("operator")) {
+            users.create("operator", RbacFixture.PASSWORD.toCharArray());
+        }
+        RbacFixture.writeRbac(git, RbacFixture.BOOTSTRAP_RBAC + "- {user: operator, role: operator, scope: cluster}\n");
+        var op = login("operator");
+        as(op).contentType("application/json").body(Map.of("label", "x", "recipient", identity.recipient()))
+                .post("/api/secrets/recipients").then().statusCode(403).body("perm", equalTo("cluster.settings"));
+        as(op).delete("/api/secrets/recipients/" + identity.recipient()).then().statusCode(403);
+        as(op).contentType("application/json").body(Map.of("confirm", "x"))
+                .post("/api/secrets/rotate").then().statusCode(403);
+    }
 }

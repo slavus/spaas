@@ -142,15 +142,21 @@ public class UpgradeRollback {
     private final Function<String, Optional<String>> syncProblem;
     final ServiceDeployer deployer;
     final Clock clock;
+    /**
+     * Dešifriranje .env.age iz povijesti gita (trenutni i umirovljeni ključevi): „.env se promijenio“ se uspoređuje po
+     * sadržaju, jer rotacija ključa ili novi recovery ključ mijenjaju šifrat bez promjene sadržaja.
+     */
+    private final java.util.function.UnaryOperator<byte[]> envDecrypt;
     /** Čekanja prije svakog pokušaja vraćanja direktorija (nova SSH veza); testovi ih skraćuju. */
     volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
 
     @Inject
     public UpgradeRollback(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             BackupStatusService backups, RestoreService restore, ChangeService changes, KeptDirs kept,
-            PostgresMajorUpgrade pgMajor, UpgradeService upgrades) {
+            PostgresMajorUpgrade pgMajor, UpgradeService upgrades, net.slavus.spaas.secrets.AgeIdentity identity) {
         this(git, executors, jobs, nodeOps, busy, backups, restore, changes, kept, pgMajor, upgrades::syncProblem,
-                new ServiceDeployer(), Clock.systemUTC());
+                new ServiceDeployer(), Clock.systemUTC(),
+                cipher -> new net.slavus.spaas.secrets.JaggedAgeCrypto().decryptAny(cipher, identity.all()));
     }
 
     /**
@@ -160,7 +166,8 @@ public class UpgradeRollback {
     public UpgradeRollback(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             BackupStatusService backups, RestoreService restore, ChangeService changes, KeptDirs kept,
             PostgresMajorUpgrade pgMajor, Function<String, Optional<String>> syncProblem, ServiceDeployer deployer,
-            Clock clock) {
+            Clock clock, java.util.function.UnaryOperator<byte[]> envDecrypt) {
+        this.envDecrypt = envDecrypt;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -439,7 +446,17 @@ public class UpgradeRollback {
         byte[] parentEnv = git.readAt(parent, RepoPaths.envAge(svc)).orElse(null);
         byte[] env = git.read(RepoPaths.envAge(svc)).orElse(null);
         return new Resolved(c, svc, spec, base, snapshotTs, parentCompose, parentSpec, current,
-                !Arrays.equals(parentEnv, env), later, pg, keptEntry);
+                envChanged(parentEnv, env), later, pg, keptEntry);
+    }
+
+    /** Po dešifriranom sadržaju; ako se jedan od njih ne može dešifrirati, smatra se promijenjenim (upozorenje). */
+    private boolean envChanged(byte[] parentEnv, byte[] env) {
+        if (parentEnv == null || env == null || Arrays.equals(parentEnv, env)) return !Arrays.equals(parentEnv, env);
+        try {
+            return !Arrays.equals(envDecrypt.apply(parentEnv), envDecrypt.apply(env));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     /**

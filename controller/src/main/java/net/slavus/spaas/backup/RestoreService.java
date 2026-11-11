@@ -88,6 +88,8 @@ public class RestoreService {
     private final BackupStatusService status;
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
+    /** Svi ključevi (trenutni i umirovljeni): env.age u snimci može biti šifriran prije rotacije ključa. */
+    private final Supplier<List<String>> history;
     private final ServiceDeployer deployer;
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
     private final ServiceBusy busy;
@@ -100,7 +102,7 @@ public class RestoreService {
             BackupStatusService status, ServiceBusy busy, NodeOps nodeOps,
             AgeIdentity identity) {
         this(git, executors, jobs, changes, status, busy, nodeOps, new JaggedAgeCrypto(),
-                identity::current, new ServiceDeployer());
+                identity::current, identity::all, new ServiceDeployer());
     }
 
     /**
@@ -110,6 +112,15 @@ public class RestoreService {
     public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
             BackupStatusService status, ServiceBusy busy, NodeOps nodeOps, AgeCrypto crypto,
             Supplier<String> identity, ServiceDeployer deployer) {
+        this(git, executors, jobs, changes, status, busy, nodeOps, crypto, identity, () -> List.of(identity.get()),
+                deployer);
+    }
+
+    /** Kao gornji; {@code history}: svi ključevi za env.age iz snimki ({@code AgeIdentity#all}). */
+    public RestoreService(GitStore git, NodeExecutors executors, JobService jobs, ChangeService changes,
+            BackupStatusService status, ServiceBusy busy, NodeOps nodeOps, AgeCrypto crypto,
+            Supplier<String> identity, Supplier<List<String>> history, ServiceDeployer deployer) {
+        this.history = history;
         this.busy = busy;
         this.nodeOps = nodeOps;
         this.git = git;
@@ -451,7 +462,7 @@ public class RestoreService {
                 s.ok(r.stdout().strip());
 
                 s = job.step("Provjera sadržaja snimke");
-                Snapshot snap = readSnapshot(ex, work, crypto, identity);
+                Snapshot snap = readSnapshot(ex, work, crypto, history);
                 if (!svc.equals(snap.spec().name())) {
                     fail(s, "app.yml u snimci pripada servisu " + snap.spec().name());
                 }
@@ -693,7 +704,7 @@ public class RestoreService {
 
                 // 3. sadržaj snimke i provjere prije promjena
                 s = job.step("Provjera sadržaja snimke");
-                Snapshot snap = readSnapshot(ex, work, crypto, identity);
+                Snapshot snap = readSnapshot(ex, work, crypto, history);
                 boolean copy = !p.inplace();
                 Config config = config(p, state, current, snap, rollback);
                 // compose u kojem kontejneri cilja rade tijekom vraćanja (kopija i zamjena direktorija: compose snimke)
@@ -849,7 +860,7 @@ public class RestoreService {
      * Manifest i config/ iz radnog direktorija; datoteke iz config/ koriste se samo ako su u manifestu. Dijeli ga
      * provjera vraćanja ({@link VerifyService}).
      */
-    static Snapshot readSnapshot(NodeExecutor ex, String work, AgeCrypto crypto, Supplier<String> identity) {
+    static Snapshot readSnapshot(NodeExecutor ex, String work, AgeCrypto crypto, Supplier<List<String>> keys) {
         JsonNode manifest;
         try {
             manifest = JSON.readTree(ex.read(work + "/manifest.json")
@@ -874,7 +885,8 @@ public class RestoreService {
         if (files.contains("config/env.age")) {
             byte[] cipher = ex.read(work + "/config/env.age")
                     .orElseThrow(() -> new IllegalStateException("Snimka nema config/env.age"));
-            env = EnvFile.parse(crypto.decrypt(cipher, identity.get()));
+            // snimka prije rotacije ključa je za stari ključ; .env se sprema ponovno šifriran (ChangeService)
+            env = EnvFile.parse(crypto.decryptAny(cipher, keys.get()));
         }
         ComposeFile cf;
         ServiceSpec spec;

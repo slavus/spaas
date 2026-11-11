@@ -238,7 +238,13 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.RouteResource#upgradeCaddy(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SecretsResource#addRecipient(net.slavus.spaas.api.SecretsResource$AddRecipient,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.SecretsResource#overview()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SecretsResource#removeRecipient(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SecretsResource#rotate(net.slavus.spaas.api.SecretsResource$RotateRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.ServiceResource#action(java.lang.String,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_CONTROL));

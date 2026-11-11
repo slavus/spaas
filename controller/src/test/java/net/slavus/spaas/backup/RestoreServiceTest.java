@@ -172,6 +172,10 @@ class RestoreServiceTest {
         return String.valueOf(c).repeat(64);
     }
 
+    /** Trenutni ključ klastera i svi ključevi za povijest (snimke prije rotacije). */
+    java.util.function.Supplier<String> currentKey = () -> age.identity();
+    java.util.function.Supplier<List<String>> allKeys = () -> List.of(currentKey.get());
+
     private RestoreService service() {
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         Audit audit = new Audit() {
@@ -179,11 +183,11 @@ class RestoreServiceTest {
             public void record(String user, String action, String object) {}
         };
         net.slavus.spaas.change.NodeExecutors executors = n -> n.equals("n2") ? n2 : edge;
-        changes = new ChangeService(store, executors, audit, crypto, age::identity, deployer,
+        changes = new ChangeService(store, executors, audit, crypto, currentKey, deployer,
                 new CaddyApplier(), applyState, null, busy, nodeOps);
         BackupStatusService status = new BackupStatusService(store, executors, ds, new BackupInstallErrors(ds), jobs);
         RestoreService s = new RestoreService(store, executors, jobs, changes, status, busy, nodeOps, crypto,
-                age::identity, deployer);
+                currentKey, allKeys, deployer);
         s.tempNames = () -> TMP_NAME;
         return s;
     }
@@ -1105,6 +1109,28 @@ class RestoreServiceTest {
         List<String> c = commands();
         assertTrue(c.subList(up, c.size()).stream().anyMatch(x -> x.endsWith("bash -c 'rm -rf -- " + WORK + "'")),
                 "radni direktorij se briše: " + c);
+    }
+
+    @Test
+    void snapshotEnvFromBeforeRotationIsReencrypted() throws Exception {
+        // rotacija: novi ključ klastera, .env.age u gitu je ponovno šifriran; env.age u snimci je i dalje za stari ključ
+        AgeKeys.KeyPair rotated = AgeKeys.generate();
+        remoteCommit(Map.of("cluster/recipients.txt", bytes("# cluster\n" + rotated.recipient() + "\n"),
+                "services/alfa/.env.age", crypto.encrypt(bytes("POSTGRES_USER=alfa\nPOSTGRES_PASSWORD=nova123\n"),
+                        List.of(rotated.recipient()))));
+        store.fetchAndFastForward();
+        AgeKeys.KeyPair retired = age;
+        currentKey = rotated::identity;
+        allKeys = () -> List.of(rotated.identity(), retired.identity());
+
+        Job.Snapshot job = restore("all", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        byte[] cipher = remote().read("services/alfa/.env.age").orElseThrow();
+        EnvFile env = EnvFile.parse(crypto.decrypt(cipher, rotated.identity()));
+        assertTrue(env.entries().stream().anyMatch(e -> e.value().equals("stara123")), "env iz snimke");
+        assertThrows(IllegalStateException.class, () -> crypto.decrypt(cipher, retired.identity()),
+                "šifrat iz snimke se ne kopira: novi je samo za trenutne primatelje");
     }
 
     // ---- pomoćno ----

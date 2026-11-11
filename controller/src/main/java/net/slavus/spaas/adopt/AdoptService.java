@@ -109,11 +109,11 @@ public class AdoptService {
         }
 
         List<String> notes = new ArrayList<>();
-        byte[] envCipher = null;
+        byte[] envPlain = null;
         if (envBytes != null) {
             EnvFile.LenientResult parsed = EnvFile.parseLenient(envBytes);
             notes.addAll(parsed.skipped());
-            envCipher = crypto.encrypt(parsed.env().serialize(), Recipients.read(git));
+            envPlain = parsed.env().serialize();
         }
 
         ServiceSpec spec = new ServiceSpec(svc, node, Map.of(), null, null, null, null, null,
@@ -121,18 +121,18 @@ public class AdoptService {
                         List.copyOf(relNames), List.of()));
         Map<String, byte[]> writes = new LinkedHashMap<>();
         writes.put(RepoPaths.appYml(svc), RepoYaml.write(spec));
-        List<String> recipients = Recipients.read(git);
+        Map<String, byte[]> secretFiles = new LinkedHashMap<>();
         sources.forEach((rel, content) -> {
             Set<String> secrets = ComposeSecrets.literalSecretKeys(content);
             if (secrets.isEmpty()) {
                 writes.put(RepoPaths.adoptedFile(svc, rel), content);
             } else {
-                writes.put(RepoPaths.adoptedFileAge(svc, rel), crypto.encrypt(content, recipients));
+                secretFiles.put(RepoPaths.adoptedFileAge(svc, rel), content);
                 notes.add(secretNote(rel, secrets));
             }
         });
-        if (envCipher != null) {
-            writes.put(RepoPaths.adoptedEnvAge(svc), envCipher);
+        if (envPlain != null) {
+            secretFiles.put(RepoPaths.adoptedEnvAge(svc), envPlain);
         }
 
         String commit = RepoLock.run(() -> {
@@ -140,6 +140,10 @@ public class AdoptService {
             if (ClusterState.load(git).services().containsKey(svc) || git.read(RepoPaths.appYml(svc)).isPresent()) {
                 throw violation("SERVICE_EXISTS", "Servis već postoji: " + svc + ". Odaberi drugo ime.");
             }
+            // šifriranje pod RepoLockom nakon dohvata: rotacija ključa ili novi recovery ključ u međuvremenu ne smiju
+            // ostaviti datoteku šifriranu za stare primatelje
+            List<String> recipients = Recipients.read(git);
+            secretFiles.forEach((path, plain) -> writes.put(path, crypto.encrypt(plain, recipients)));
             writes.putAll(backupSecrets.passwordWrites(svc));
             String c = CommitPush.run(git, git.head(), writes, Set.of(),
                     svc + ": preuzet s " + node + " (nije usklađen)", user);

@@ -112,4 +112,87 @@ class AgeIdentityTest {
         assertTrue(assertThrows(IllegalStateException.class,
                 () -> plainIface.decryptAny(cipher, List.of(a.identity()))).getMessage().contains("dešifriranje"));
     }
+
+    @Test
+    void allSkipsInvalidExtraKeys() throws Exception {
+        AgeKeys.KeyPair current = AgeKeys.generate();
+        AgeKeys.KeyPair older = AgeKeys.generate();
+        AgeKeys.save(keys.resolve("age.key"), current.identity());
+        AgeKeys.save(keys.resolve("retired/20250101-120000.key"), older.identity());
+        AgeKeys.save(keys.resolve("retired/20260101-120000.key"), "nije ključ");
+        AgeKeys.save(keys.resolve("age.key.next"), "AGE-SECRET-KEY-1POKVAREN");
+        Files.createDirectories(keys.resolve("retired/20270101-000000.key"));
+
+        // pokvaren ili nečitljiv dodatni ključ ne ruši čitanje povijesti
+        assertEquals(List.of(current.identity(), older.identity()), new AgeIdentity(keys).all());
+        // trenutni ključ mora biti ispravan
+        AgeKeys.save(keys.resolve("age.key"), "nije ključ");
+        assertThrows(IllegalStateException.class, () -> new AgeIdentity(keys).all());
+    }
+
+    @Test
+    void decryptAnySkipsInvalidIdentity() {
+        AgeKeys.KeyPair a = AgeKeys.generate();
+        byte[] plain = "X=1".getBytes(StandardCharsets.UTF_8);
+        byte[] cipher = crypto.encrypt(plain, List.of(a.recipient()));
+        assertArrayEquals(plain, crypto.decryptAny(cipher, List.of("AGE-SECRET-KEY-1LOS", a.identity())));
+        assertThrows(IllegalStateException.class, () -> crypto.decryptAny(cipher, List.of("AGE-SECRET-KEY-1LOS")));
+    }
+
+    @Test
+    void writeNextIsPrivateAndRefusesSecond() throws Exception {
+        AgeKeys.KeyPair current = AgeKeys.generate();
+        AgeKeys.save(keys.resolve("age.key"), current.identity());
+        AgeIdentity id = new AgeIdentity(keys);
+        AgeKeys.KeyPair next = AgeKeys.generate();
+
+        id.writeNext(next.identity());
+
+        Path file = keys.resolve(AgeIdentity.NEXT);
+        assertEquals(next.identity(), Files.readString(file).strip());
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(file)));
+        assertEquals(next.identity(), id.next().orElseThrow());
+        assertThrows(IllegalStateException.class, () -> id.writeNext(AgeKeys.generate().identity()));
+    }
+
+    @Test
+    void promoteKeepsCurrentKeyPresentAndRetiresOld() throws Exception {
+        AgeKeys.KeyPair current = AgeKeys.generate();
+        AgeKeys.KeyPair next = AgeKeys.generate();
+        AgeKeys.save(keys.resolve("age.key"), current.identity());
+        AgeIdentity id = new AgeIdentity(keys);
+        id.writeNext(next.identity());
+        assertEquals(current.recipient(), id.recipient());
+
+        id.promoteNext(java.time.Instant.parse("2026-11-11T10:00:00Z"));
+
+        assertEquals(next.identity(), id.current());
+        assertEquals(current.identity(), Files.readString(keys.resolve("retired/20261111-100000.key")).strip());
+        assertFalse(Files.exists(keys.resolve(AgeIdentity.NEXT)));
+        assertEquals(List.of(next.identity(), current.identity()), id.all());
+        assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(keys.resolve("retired"))));
+
+        // pad nakon kopije u retired, a prije zamjene: ponovljena zamjena ne gubi ni jedan ključ
+        AgeKeys.KeyPair third = AgeKeys.generate();
+        id.writeNext(third.identity());
+        AgeKeys.save(keys.resolve("retired/20261111-110000.key"), next.identity());
+        id.promoteNext(java.time.Instant.parse("2026-11-11T11:00:00Z"));
+        assertEquals(third.identity(), id.current());
+        assertTrue(id.all().containsAll(List.of(third.identity(), next.identity(), current.identity())));
+    }
+
+    @Test
+    void loadWarnsButWorksWithLooseMode() throws Exception {
+        AgeKeys.KeyPair current = AgeKeys.generate();
+        Path file = keys.resolve("age.key");
+        AgeKeys.save(file, current.identity());
+        Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"));
+        AgeIdentity id = new AgeIdentity(keys);
+        assertEquals(current.identity(), id.current());
+        assertTrue(AgeIdentity.looseMode(file));
+        Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        assertFalse(AgeIdentity.looseMode(file));
+    }
 }

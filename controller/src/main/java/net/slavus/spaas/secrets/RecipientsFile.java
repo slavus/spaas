@@ -22,6 +22,8 @@ public final class RecipientsFile {
     static final String CLUSTER_COMMENT = "# cluster";
     static final String RECOVERY_PREFIX = "# recovery:";
     static final String CLUSTER_LABEL = "cluster";
+    /** Sažetak primatelja zadnjeg ponovnog šifriranja svih {@code *.age} ({@link #fingerprint}). */
+    public static final String MARKER = "cluster/recipients.reencrypted";
 
     private RecipientsFile() {}
 
@@ -51,6 +53,10 @@ public final class RecipientsFile {
                 label = null;
             }
             if (kind == Kind.CLUSTER) {
+                if (clusterSeen) {
+                    // dva ključa klastera: nejasno koji kontroler ima; ni šifriranje ni oporavak ne smiju pogađati
+                    throw new IllegalArgumentException("U " + Recipients.PATH + " je više od jednog # cluster");
+                }
                 clusterSeen = true;
                 label = CLUSTER_LABEL;
             } else {
@@ -74,7 +80,11 @@ public final class RecipientsFile {
         return bytes.map(RecipientsFile::parse).orElse(List.of());
     }
 
+    /** Upis s oznakama; mora biti točno jedan {@link Kind#CLUSTER}. */
     public static byte[] write(List<Entry> entries) {
+        if (entries.stream().filter(e -> e.kind() == Kind.CLUSTER).count() != 1) {
+            throw new IllegalArgumentException("Mora biti točno jedan primatelj klastera");
+        }
         StringBuilder sb = new StringBuilder();
         for (Entry e : entries) {
             String recipient = e.recipient();
@@ -94,6 +104,28 @@ public final class RecipientsFile {
             sb.append(recipient).append('\n');
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** Primatelj ključa klastera ({@code # cluster}); greška ako ga nema. */
+    public static String cluster(List<Entry> entries) {
+        return entries.stream().filter(e -> e.kind() == Kind.CLUSTER).map(Entry::recipient).findFirst()
+                .orElseThrow(() -> new IllegalStateException("U " + Recipients.PATH + " nema primatelja klastera"));
+    }
+
+    /**
+     * Sažetak skupa primatelja (redoslijed i oznake nisu bitni): {@code sha256:<hex>}. Ponovno šifriranje svih
+     * {@code *.age} ({@code ReencryptService}) ga upisuje u {@link #MARKER}; pregled tajni po njemu zna jesu li sve
+     * datoteke šifrirane za trenutne primatelje (broj stanza ne vidi zamijenjen recovery ključ).
+     */
+    public static String fingerprint(List<String> recipients) {
+        String joined = String.join("\n", recipients.stream().sorted().distinct().toList());
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(joined.getBytes(StandardCharsets.UTF_8));
+            return "sha256:" + java.util.HexFormat.of().formatHex(d);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Komentar koji je oznaka, ili null. */

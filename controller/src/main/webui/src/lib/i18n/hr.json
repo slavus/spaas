@@ -2127,7 +2127,7 @@
 		"primatelja": "{n} od {od} primatelja",
 		"ponovnoSifrirati": "treba ponovno šifrirati",
 		"neDesifrira": "ključ klastera je ne dešifrira",
-		"zastarjelo": "{n} datoteka nije šifrirana za sve trenutne primatelje ili je ključ klastera ne dešifrira. Ponovno šifriranje svih .age datoteka (jedan commit) ide uz dodavanje recovery ključa ili rotaciju ključa klastera.",
+		"zastarjelo": "{n} datoteka nije šifrirana za sve trenutne primatelje ili je ključ klastera ne dešifrira. Ponovno šifriranje svih .age datoteka (jedan commit) ide uz dodavanje ili uklanjanje recovery ključa i rotaciju ključa klastera.",
 		"nema": "U repou nema šifriranih datoteka.",
 		"primatelji": "age primatelji",
 		"klaster": "klaster",
@@ -2195,6 +2195,36 @@
 			"registry": "Postavke → Registryji",
 			"webhook": "nova tajna webhooka",
 			"other": "-"
-		}
+		},
+		"stanjePrimatelja": {
+			"CURRENT": "Sve .age datoteke šifrirane su za trenutne primatelje.",
+			"STALE": "Popis primatelja promijenio se nakon zadnjeg ponovnog šifriranja: datoteke možda nisu šifrirane za trenutne primatelje. Dodaj ili ukloni recovery ključ ili rotiraj ključ klastera da se sve ponovno šifrira.",
+			"UNKNOWN": "Ne zna se jesu li sve datoteke šifrirane za trenutne primatelje (repo još nije ponovno šifriran); provjerava se samo broj primatelja."
+		},
+		"dodajRecovery": "dodaj recovery ključ",
+		"ukloni": "ukloni",
+		"rotiraj": "rotiraj ključ klastera",
+		"dodajNaslov": "Dodaj recovery ključ",
+		"oznaka": "Oznaka",
+		"oznakaPrimjer": "npr. papir u sefu",
+		"primatelj": "Javni ključ (age1…)",
+		"primateljPomoc": "Samo X25519 javni ključ iz age-keygen (age1…, 62 znaka). Privatni ključ nikad ne upisuj ovdje: drži ga izvan kontrolera.",
+		"dodajUpozorenje": "Sve .age datoteke u repou se ponovno šifriraju za novi popis primatelja, u jednom commitu.",
+		"dodaj": "Dodaj i ponovno šifriraj",
+		"sifriram": "Ponovno šifriram…",
+		"zatvori": "Zatvori",
+		"obavezno": "Oznaka i javni ključ su obavezni.",
+		"dodano": "Recovery ključ je dodan i sve je ponovno šifrirano.",
+		"uklonjeno": "Recovery ključ je uklonjen i sve je ponovno šifrirano.",
+		"commit": "Commit:",
+		"ukloniPotvrda": "Recovery ključ „{oznaka}“ uklonit će se, a sve .age datoteke ponovno šifrirati bez njega (jedan commit). Stare verzije u povijesti gita ostaju čitljive tim ključem.",
+		"ukloniZadnji": "Ovo je zadnji recovery ključ: bez njega se tajne mogu vratiti samo ključem kontrolera.",
+		"ukloniDa": "Ukloni i ponovno šifriraj",
+		"rotirajPotvrda": "Generira se novi ključ klastera, sve .age datoteke ponovno se šifriraju za njega i postojeće recovery ključeve (jedan commit), a stari ključ ostaje na kontroleru samo za čitanje povijesti.",
+		"rotirajDa": "Rotiraj ključ klastera",
+		"rotacijaPosao": "Rotacija ključa klastera",
+		"posaoNijeUspio": "Rotacija nije uspjela; trenutni ključ ostaje dok se ne potvrdi da novi ključ šifrira HEAD.",
+		"posaoGotov": "Ključ klastera je rotiran.",
+		"povijestNapomena": "Stare verzije u povijesti gita ostaju šifrirane starim ključem; kontroler ga čuva samo za čitanje povijesti. Ako je ključ kompromitiran, rotiraj i same tajne."
 	}
 }

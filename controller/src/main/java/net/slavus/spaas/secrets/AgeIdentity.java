@@ -13,9 +13,20 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import java.nio.channels.FileChannel;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.stream.Stream;
 import javax.crypto.spec.SecretKeySpec;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * age ključ klastera iz {@code <keys-dir>}. Jedino mjesto s kojeg CDI beanovi uzimaju ključ (umjesto
@@ -27,7 +38,14 @@ import org.eclipse.microprofile.config.inject.ConfigProperty;
  * <li>{@code retired/*.key}: umirovljeni ključevi, samo za čitanje povijesti gita; ime je vrijeme umirovljenja
  * ({@code yyyyMMdd-HHmmss}), pa abecedni redoslijed odgovara vremenskom</li>
  * </ul>
- * Trenutni ključ se pamti do {@link #reload()}; ostali se čitaju s diska pri svakom {@link #all()}.
+ * Trenutni ključ se pamti do {@link #reload()}; ostali se čitaju s diska pri svakom {@link #all()}. Neispravan ili
+ * nečitljiv dodatni ključ ({@code next}, {@code retired}) se preskače uz upozorenje, a trenutni mora biti ispravan.
+ *
+ * <p>Zamjena ključa ({@link #promoteNext}) drži {@code age.key} prisutnim i ispravnim u svakom trenutku: stari se
+ * najprije kopira u {@code retired/} (0600, fsync), a {@code age.key.next} zatim atomskim preimenovanjem zamjenjuje
+ * {@code age.key}. Pad između ta dva koraka ostavlja stari ključ i u {@code age.key} i u {@code retired/}, a
+ * {@code age.key.next} čeka usklađivanje pri pokretanju ({@link #recoverOnStartup}). Ključevi se nikad ne brišu, osim
+ * {@code age.key.next} za koji je sigurno da ništa u gitu nije šifrirano za njega.
  */
 @ApplicationScoped
 public class AgeIdentity {
@@ -35,6 +53,23 @@ public class AgeIdentity {
     public static final String CURRENT = "age.key";
     public static final String NEXT = "age.key.next";
     public static final String RETIRED_DIR = "retired";
+
+    /** Ishod usklađivanja nedovršene rotacije. */
+    public enum Recovery {
+        /** nema {@code age.key.next} */
+        NONE,
+        /** HEAD je šifriran za novi ključ: zamjena je dovršena */
+        PROMOTED,
+        /** HEAD nije šifriran za novi ključ: novi ključ je obrisan */
+        DISCARDED,
+        /** ishod se ne može utvrditi (remote nedostupan): novi ključ ostaje do sljedećeg usklađivanja */
+        PENDING
+    }
+
+    private static final Logger LOG = Logger.getLogger(AgeIdentity.class);
+    private static final DateTimeFormatter RETIRED_NAME =
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+    private static final Set<PosixFilePermission> PRIVATE = PosixFilePermissions.fromString("rw-------");
 
     private record Loaded(String identity, String recipient) {}
 
@@ -64,25 +99,32 @@ public class AgeIdentity {
         return load().recipient();
     }
 
-    /** Trenutni, zatim {@code age.key.next} ako postoji, zatim umirovljeni od najnovijeg. */
+    /**
+     * Trenutni, zatim {@code age.key.next} ako postoji, zatim umirovljeni od najnovijeg. Dodatni ključ koji se ne može
+     * pročitati ili nije ispravan X25519 identitet se preskače (upozorenje u logu), da jedna pokvarena datoteka ne
+     * zaustavi čitanje povijesti; trenutni mora biti ispravan.
+     */
     public List<String> all() {
         List<String> out = new ArrayList<>();
         out.add(current());
-        Path next = keysDir.resolve(NEXT);
-        if (Files.isRegularFile(next)) {
-            out.add(AgeKeys.load(next));
-        }
-        Path retired = keysDir.resolve(RETIRED_DIR);
-        if (Files.isDirectory(retired)) {
-            try (Stream<Path> files = Files.list(retired)) {
-                files.filter(p -> p.getFileName().toString().endsWith(".key") && Files.isRegularFile(p))
-                        .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed())
-                        .forEach(p -> out.add(AgeKeys.load(p)));
-            } catch (IOException e) {
-                throw new UncheckedIOException("čitanje umirovljenih age ključeva nije uspjelo", e);
-            }
+        next().ifPresent(n -> {
+            if (!out.contains(n)) out.add(n);
+        });
+        for (Path p : retiredFiles()) {
+            optional(p).filter(k -> !out.contains(k)).ifPresent(out::add);
         }
         return out;
+    }
+
+    /** Ključ rotacije u tijeku ({@code age.key.next}) ako postoji i ispravan je. */
+    public Optional<String> next() {
+        Path next = keysDir.resolve(NEXT);
+        return Files.isRegularFile(next) ? optional(next) : Optional.empty();
+    }
+
+    /** Postoji li {@code age.key.next} (ispravan ili ne). */
+    public boolean hasNext() {
+        return Files.exists(keysDir.resolve(NEXT));
     }
 
     /** Zaboravlja učitani ključ; sljedeći poziv ga čita s diska (nakon zamjene ključa pri rotaciji). */
@@ -90,14 +132,168 @@ public class AgeIdentity {
         loaded = null;
     }
 
+    // ---- rotacija ----
+
+    /**
+     * Korak 1 rotacije: novi ključ u {@code age.key.next} (0600, fsync datoteke i direktorija), prije nego išta bude
+     * šifrirano za njega.
+     *
+     * @throws IllegalStateException ako {@code age.key.next} već postoji (nedovršena rotacija)
+     */
+    public void writeNext(String identity) {
+        recipientOf(identity);
+        Path next = keysDir.resolve(NEXT);
+        if (Files.exists(next)) {
+            throw new IllegalStateException("Nedovršena rotacija: " + NEXT + " već postoji");
+        }
+        AgeKeys.save(next, identity);
+        fsync(next);
+        fsync(keysDir);
+    }
+
+    /**
+     * Korak 3 rotacije: trenutni ključ se kopira u {@code retired/<yyyyMMdd-HHmmss>.key} (ako ga tamo još nema), a
+     * {@code age.key.next} atomskim preimenovanjem postaje {@code age.key}; zatim {@link #reload()}.
+     */
+    public void promoteNext(Instant now) {
+        Path next = keysDir.resolve(NEXT);
+        String nextKey = AgeKeys.load(next);
+        recipientOf(nextKey);
+        Path cur = keysDir.resolve(CURRENT);
+        if (Files.exists(cur)) {
+            String curKey = AgeKeys.load(cur);
+            if (!curKey.equals(nextKey) && retiredFiles().stream().noneMatch(p -> optional(p)
+                    .filter(curKey::equals).isPresent())) {
+                Path dir = retiredDir();
+                String base = RETIRED_NAME.format(now);
+                Path target = dir.resolve(base + ".key");
+                for (int i = 2; Files.exists(target); i++) {
+                    target = dir.resolve(base + "-" + i + ".key");
+                }
+                AgeKeys.save(target, curKey);
+                fsync(target);
+                fsync(dir);
+            }
+        }
+        try {
+            Files.move(next, cur, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new UncheckedIOException("zamjena age ključa nije uspjela", e);
+        }
+        fsync(keysDir);
+        reload();
+    }
+
+    /** Briše {@code age.key.next}: ništa u gitu nije šifrirano za njega (rotacija nije commitala). */
+    public void discardNext() {
+        try {
+            Files.deleteIfExists(keysDir.resolve(NEXT));
+        } catch (IOException e) {
+            throw new UncheckedIOException("brisanje " + NEXT + " nije uspjelo", e);
+        }
+        fsync(keysDir);
+    }
+
+    /**
+     * Nedovršena rotacija pri pokretanju (ili nakon neuspjelog pusha): {@code headCluster} je primatelj
+     * {@code # cluster} na HEAD-u nakon dohvata s remotea. Ako je to primatelj {@code age.key.next}, zamjena se dovršava;
+     * inače se {@code age.key.next} briše, ali samo kad je {@code remoteChecked} (dohvat s remotea je uspio, pa se zna
+     * da commit rotacije nije tamo). Neispravan {@code age.key.next} se briše (za njega ništa nije šifrirano).
+     */
+    public Recovery recoverOnStartup(String headCluster, boolean remoteChecked, Instant now) {
+        if (!hasNext()) return Recovery.NONE;
+        Optional<String> next = next();
+        if (next.isPresent() && recipientOf(next.get()).equals(headCluster)) {
+            promoteNext(now);
+            return Recovery.PROMOTED;
+        }
+        if (next.isPresent() && !remoteChecked) return Recovery.PENDING;
+        if (!Files.isRegularFile(keysDir.resolve(CURRENT))) {
+            LOG.errorf("Nema %s, a %s ne odgovara HEAD-u; ključevi ostaju za ručnu provjeru", CURRENT, NEXT);
+            return Recovery.PENDING;
+        }
+        discardNext();
+        return Recovery.DISCARDED;
+    }
+
+    // ---- učitavanje ----
+
     private Loaded load() {
         Loaded l = loaded;
         if (l == null) {
-            String identity = AgeKeys.load(keysDir.resolve(CURRENT));
+            Path file = keysDir.resolve(CURRENT);
+            warnIfLoose(file);
+            String identity = AgeKeys.load(file);
             l = new Loaded(identity, recipientOf(identity));
             loaded = l;
         }
         return l;
+    }
+
+    /** Ispravan ključ iz datoteke ili prazno (upozorenje u logu, bez sadržaja). */
+    private static Optional<String> optional(Path p) {
+        try {
+            warnIfLoose(p);
+            String key = AgeKeys.load(p);
+            recipientOf(key);
+            return Optional.of(key);
+        } catch (RuntimeException e) {
+            LOG.warnf("age ključ %s se preskače: nije čitljiv ili nije ispravan X25519 identitet", p);
+            return Optional.empty();
+        }
+    }
+
+    private List<Path> retiredFiles() {
+        Path retired = keysDir.resolve(RETIRED_DIR);
+        if (!Files.isDirectory(retired)) return List.of();
+        try (Stream<Path> files = Files.list(retired)) {
+            return files.filter(p -> p.getFileName().toString().endsWith(".key") && Files.isRegularFile(p))
+                    .sorted(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed())
+                    .toList();
+        } catch (IOException e) {
+            LOG.warnf("Umirovljeni age ključevi u %s nisu pročitani: %s", retired, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private Path retiredDir() {
+        Path dir = keysDir.resolve(RETIRED_DIR);
+        try {
+            if (!Files.isDirectory(dir)) {
+                Files.createDirectories(dir,
+                        PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+                // umask može oduzeti prava pri stvaranju; postavlja se izričito
+                Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+                fsync(keysDir);
+            }
+            return dir;
+        } catch (IOException e) {
+            throw new UncheckedIOException("direktorij " + RETIRED_DIR + " nije stvoren", e);
+        }
+    }
+
+    /** Datoteka ključa s pravima širim od 0600 (upozorenje se logira, ključ se i dalje koristi). */
+    static boolean looseMode(Path file) {
+        try {
+            return !Files.getPosixFilePermissions(file).equals(PRIVATE);
+        } catch (IOException | UnsupportedOperationException e) {
+            return false;
+        }
+    }
+
+    private static void warnIfLoose(Path file) {
+        if (Files.exists(file) && looseMode(file)) {
+            LOG.warnf("age ključ %s ima prava šira od 0600; postavi chmod 600", file);
+        }
+    }
+
+    /** fsync datoteke ili direktorija (direktorij: na Linuxu radi; inače se tiho preskače). */
+    private static void fsync(Path p) {
+        try (FileChannel ch = FileChannel.open(p, StandardOpenOption.READ)) {
+            ch.force(true);
+        } catch (IOException | UnsupportedOperationException e) {
+            LOG.debugf("fsync %s nije moguć: %s", p, e.getMessage());
+        }
     }
 
     /** Primatelj (javni ključ) age identiteta. */

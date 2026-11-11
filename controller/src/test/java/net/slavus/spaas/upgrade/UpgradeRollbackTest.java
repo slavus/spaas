@@ -152,6 +152,10 @@ class UpgradeRollbackTest {
                 + "{\"Service\":\"db\",\"State\":\"" + (down ? "exited" : "running") + "\",\"Health\":\"\"}\n";
     }
 
+    /** Dešifriranje .env.age iz povijesti (trenutni i umirovljeni ključevi). */
+    java.util.function.UnaryOperator<byte[]> envDecrypt =
+            c -> new JaggedAgeCrypto().decryptAny(c, List.of(repo.age.identity()));
+
     private UpgradeRollback service() {
         ServiceDeployer deployer = new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5));
         ChangeService changes = new ChangeService(repo.store, n -> node, new Audit() {
@@ -164,7 +168,7 @@ class UpgradeRollbackTest {
                     return connect.get();
                 }, jobs, nodeOps, busy, backups, restore, changes,
                 kept, new PostgresMajorUpgrade(kept, deployer, java.time.Clock.systemUTC(), 2, Duration.ZERO),
-                svc -> Optional.ofNullable(outOfSync), deployer, java.time.Clock.systemUTC());
+                svc -> Optional.ofNullable(outOfSync), deployer, java.time.Clock.systemUTC(), envDecrypt);
         s.reconnectDelays = List.of(Duration.ZERO, Duration.ZERO);
         return s;
     }
@@ -712,5 +716,35 @@ class UpgradeRollbackTest {
         assertEquals("ROLLBACK_UNSUPPORTED", code(e));
         assertTrue(e.violations().getFirst().message().contains("limits") || e.violations().getFirst().message()
                 .contains("resources"), e.violations().getFirst().message());
+    }
+
+    @Test
+    void rollbackAfterRotationReencryptsEnv() {
+        // .env prije nadogradnje šifriran starim ključem; rotacija ga ponovno šifrira (isti sadržaj, drugi šifrat)
+        JaggedAgeCrypto crypto = new JaggedAgeCrypto();
+        repo.store.fetchAndFastForward();
+        CommitPush.run(CommitSource.GUI, repo.store, repo.store.head(), Map.of("services/app/.env.age",
+                crypto.encrypt(bytes("A=1\n"), List.of(repo.age.recipient()))), Set.of(), "app: env", "ana");
+        String id = pgMajorCommit();
+        net.slavus.spaas.secrets.AgeKeys.KeyPair rotated = net.slavus.spaas.secrets.AgeKeys.generate();
+        CommitPush.run(CommitSource.JOB, repo.store, repo.store.head(), Map.of(
+                "cluster/recipients.txt", bytes(rotated.recipient() + "\n"),
+                "services/app/.env.age", crypto.encrypt(bytes("A=1\n"), List.of(rotated.recipient()))), Set.of(),
+                "tajne: rotacija ključa klastera", "ana");
+        envDecrypt = c -> crypto.decryptAny(c, List.of(rotated.identity(), repo.age.identity()));
+        kept.keep("app", "edge", keptPath(), PostgresMajorUpgrade.REASON, kept.today().plusDays(7), OLD_INODE);
+
+        RollbackPlan plan = service().plan(id);
+        assertEquals(RollbackPlan.KEPT_DIR, plan.method());
+        assertTrue(plan.warnings().stream().noneMatch(w -> w.startsWith(".env se od tada promijenio")),
+                "rotacija ne mijenja sadržaj .env-a: " + plan.warnings());
+
+        // stvarna promjena sadržaja i dalje se vidi
+        CommitPush.run(CommitSource.GUI, repo.store, repo.store.head(), Map.of("services/app/.env.age",
+                crypto.encrypt(bytes("A=2\n"), List.of(rotated.recipient()))), Set.of(), "app: env", "ana");
+        assertTrue(service().plan(id).warnings().stream().anyMatch(w -> w.startsWith(".env se od tada promijenio")));
+
+        // vraćanje snimke (način restore): .env iz snimke dešifrira i umirovljeni ključ, a sprema se za trenutne
+        // primatelje kroz ChangeService (RestoreServiceTest.snapshotEnvFromBeforeRotationIsReencrypted)
     }
 }

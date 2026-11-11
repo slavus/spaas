@@ -257,6 +257,8 @@ export interface SecretFile {
 	expected: number;
 	/** dešifrira li je trenutni ključ klastera */
 	decryptable: boolean;
+	/** false: popis primatelja se promijenio od zadnjeg ponovnog šifriranja (marker), pa ni broj stanza ne jamči ništa */
+	current?: boolean;
 }
 
 /** age primatelj iz `cluster/recipients.txt` (javni ključ, nije tajna). */
@@ -266,9 +268,24 @@ export interface SecretRecipient {
 	kind: 'CLUSTER' | 'RECOVERY';
 }
 
+/**
+ * `CURRENT`: sve je ponovno šifrirano za točno ove primatelje; `STALE`: popis se od tada promijenio; `UNKNOWN`: repo
+ * još nije ponovno šifriran (odlučuje broj stanza).
+ */
+export type RecipientsState = 'CURRENT' | 'STALE' | 'UNKNOWN';
+
 export interface SecretsOverview {
 	files: SecretFile[];
 	recipients: SecretRecipient[];
+	/** ime klastera (potvrda rotacije ključa) */
+	cluster?: string;
+	recipientsState?: RecipientsState;
+}
+
+/** Commit ponovnog šifriranja i posao koji osvježava kopije env.age na nodeovima. */
+export interface Reencrypted {
+	commit: string;
+	nodesJobId: string | null;
 }
 
 /** Registry za Postavke: lozinka se nikad ne vraća. */
@@ -1919,5 +1936,12 @@ export const api = {
 	deleteRegistryCredentials: (host: string) =>
 		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`),
 	/** Postavke → Tajne: popis .age datoteka i primatelja, bez vrijednosti */
-	secrets: () => request<SecretsOverview>('GET', '/api/secrets')
+	secrets: () => request<SecretsOverview>('GET', '/api/secrets'),
+	/** Dodaje recovery ključ (samo javni age1…): sve .age datoteke se ponovno šifriraju u jednom commitu. */
+	addRecoveryKey: (label: string, recipient: string) =>
+		request<Reencrypted>('POST', '/api/secrets/recipients', { label, recipient }),
+	removeRecoveryKey: (recipient: string) =>
+		request<Reencrypted>('DELETE', `/api/secrets/recipients/${enc(recipient)}`),
+	/** Rotacija ključa klastera kao posao; potvrda je ime klastera. */
+	rotateClusterKey: (confirm: string) => request<{ jobId: string }>('POST', '/api/secrets/rotate', { confirm })
 };

@@ -154,6 +154,10 @@ public class InitCommand implements QuarkusApplication {
             writes.put(RepoPaths.nodeYml(EDGE), RepoYaml.write(edge));
             writes.put(Recipients.PATH, ("# age primatelji za tajne klastera\n" + age.recipient() + "\n")
                     .getBytes(StandardCharsets.UTF_8));
+            // nema još tajni: sve (ništa) je šifrirano za ove primatelje
+            writes.put(net.slavus.spaas.secrets.RecipientsFile.MARKER,
+                    (net.slavus.spaas.secrets.RecipientsFile.fingerprint(List.of(age.recipient())) + "\n")
+                            .getBytes(StandardCharsets.UTF_8));
             writes.put(RepoPaths.caddyfile(),
                     CaddyfileRenderer.render(cluster, List.of(), Map.of(EDGE, edge), null));
             writes.putAll(ProfileStore.builtinRepoFiles());

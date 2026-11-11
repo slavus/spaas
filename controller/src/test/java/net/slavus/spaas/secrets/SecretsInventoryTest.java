@@ -144,4 +144,32 @@ class SecretsInventoryTest {
         SecretFile f = byPath.get(path);
         return List.of(f.kind(), f.usedWhere());
     }
+
+    @Test
+    void replacedRecoveryKeyFlaggedByMarker() {
+        // svi su šifrirani za cluster + papir i marker to potvrđuje
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        files.put("secrets/webhook.age", enc("s", cluster.recipient(), recovery.recipient()));
+        files.put(RecipientsFile.MARKER, (RecipientsFile.fingerprint(List.of(cluster.recipient(),
+                recovery.recipient())) + "\n").getBytes(StandardCharsets.UTF_8));
+        commitRepo(files);
+        assertEquals(SecretsInventory.RecipientsState.CURRENT, inventory.recipientsState());
+        assertFalse(inventory.list().getFirst().needsReencrypt());
+
+        // recovery ključ ručno zamijenjen (isti broj primatelja): broj stanza to ne vidi, marker vidi
+        AgeKeys.KeyPair replaced = AgeKeys.generate();
+        git.commit(Map.of(Recipients.PATH, RecipientsFile.write(List.of(
+                new Entry("cluster", cluster.recipient(), Kind.CLUSTER),
+                new Entry("novi", replaced.recipient(), Kind.RECOVERY)))), Set.of(), "ručno", "test");
+        assertEquals(SecretsInventory.RecipientsState.STALE, inventory.recipientsState());
+        SecretFile f = inventory.list().getFirst();
+        assertEquals(f.expected(), f.stanzas());
+        assertFalse(f.current());
+        assertTrue(f.needsReencrypt());
+
+        // bez markera (repo prije ponovnog šifriranja): ne zna se, odlučuje broj stanza
+        git.commit(Map.of(), Set.of(RecipientsFile.MARKER), "bez markera", "test");
+        assertEquals(SecretsInventory.RecipientsState.UNKNOWN, inventory.recipientsState());
+        assertFalse(inventory.list().getFirst().needsReencrypt());
+    }
 }

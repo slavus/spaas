@@ -29,14 +29,24 @@ public class SecretsInventory {
      * @param expected broj primatelja u {@code cluster/recipients.txt}; razlika znači da datoteku treba ponovno
      *     šifrirati
      * @param decryptable dešifrira li je trenutni ključ klastera
+     * @param current šifrirana je za trenutne primatelje po zadnjem ponovnom šifriranju ({@link RecipientsState}):
+     *     false kad se popis primatelja od tada promijenio (npr. ručno zamijenjen recovery ključ, isti broj stanza)
      */
     public record SecretFile(String path, String kind, String usedWhere, int stanzas, int expected,
-            boolean decryptable) {
+            boolean decryptable, boolean current) {
 
         public boolean needsReencrypt() {
-            return stanzas != expected;
+            return stanzas != expected || !current;
         }
     }
+
+    /**
+     * Jesu li sve datoteke šifrirane za trenutne primatelje, po sažetku u {@link RecipientsFile#MARKER} koji upisuje
+     * ponovno šifriranje svih datoteka: {@code CURRENT} (sažetak odgovara {@code cluster/recipients.txt}),
+     * {@code STALE} (popis se promijenio mimo ponovnog šifriranja), {@code UNKNOWN} (repo još nije ponovno šifriran;
+     * tada odlučuje samo broj stanza).
+     */
+    public enum RecipientsState { CURRENT, STALE, UNKNOWN }
 
     private record Rule(Pattern path, String kind, String usedWhere) {}
 
@@ -78,8 +88,18 @@ public class SecretsInventory {
         this.identity = identity;
     }
 
+    public RecipientsState recipientsState() {
+        List<String> recipients = RecipientsFile.read(git).stream().map(RecipientsFile.Entry::recipient).toList();
+        Optional<byte[]> marker = git.read(RecipientsFile.MARKER);
+        if (marker.isEmpty()) return RecipientsState.UNKNOWN;
+        String recorded = new String(marker.get(), StandardCharsets.UTF_8).strip();
+        return recorded.equals(RecipientsFile.fingerprint(recipients)) ? RecipientsState.CURRENT
+                : RecipientsState.STALE;
+    }
+
     public List<SecretFile> list() {
         int expected = RecipientsFile.read(git).size();
+        boolean current = recipientsState() != RecipientsState.STALE;
         String key = currentKey();
         List<SecretFile> out = new ArrayList<>();
         for (String path : git.listTree()) {
@@ -89,7 +109,7 @@ public class SecretsInventory {
             Rule rule = RULES.stream().filter(r -> r.path().matcher(path).matches()).findFirst().orElse(null);
             out.add(new SecretFile(path, rule == null ? "other" : rule.kind(),
                     rule == null ? "unknown" : rule.usedWhere(), x25519Stanzas(bytes.get()), expected,
-                    key != null && decrypts(bytes.get(), key)));
+                    key != null && decrypts(bytes.get(), key), current));
         }
         return out;
     }
