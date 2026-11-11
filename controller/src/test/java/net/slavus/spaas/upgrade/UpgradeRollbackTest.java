@@ -187,8 +187,15 @@ class UpgradeRollbackTest {
         return id;
     }
 
+    /**
+     * Trenutak čuvanog direktorija, jednom po testu (JUnit stvara novu instancu za svaki test). Oznaka ima sekunde:
+     * računata pri svakom pozivu, pod opterećenjem bi se između upisa i usporedbe (npr. stub {@code eq(keptPath())})
+     * prešla granica sekunde i putanje se ne bi poklopile.
+     */
+    private final Instant keptAt = Instant.now().minusSeconds(120);
+
     private String keptPath() {
-        return "/services/app/_old/db.15-" + KeptDirs.ts(Instant.now().minusSeconds(120));
+        return "/services/app/_old/db.15-" + KeptDirs.ts(keptAt);
     }
 
     private Job await(String id) {
