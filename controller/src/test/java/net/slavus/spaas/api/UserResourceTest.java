@@ -134,6 +134,18 @@ class UserResourceTest {
     }
 
     @Test
+    void adminRoleOnlyOnClusterScope() {
+        String admin = admin();
+        String u = createUser(admin, "adminopseg", null);
+        as(admin).body(List.of(Map.of("role", "admin", "scope", "service:nesto")))
+                .put("/api/users/" + u + "/assignments").then().statusCode(422)
+                .body("violations[0].code", equalTo("RBAC_INVALID"));
+        as(admin).body(List.of(Map.of("role", "admin", "scope", "cluster")))
+                .put("/api/users/" + u + "/assignments").then().statusCode(200);
+        as(admin).body(List.of()).put("/api/users/" + u + "/assignments").then().statusCode(200);
+    }
+
+    @Test
     void deleteBreakglassRefused() {
         String admin = admin();
         as(admin).delete("/api/users/breakglass").then().statusCode(422).body("code", equalTo("BREAKGLASS"));

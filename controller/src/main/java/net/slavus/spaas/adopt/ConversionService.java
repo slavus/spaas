@@ -289,6 +289,10 @@ public class ConversionService {
         byte[] converting = withPorts(managed, exposedName, originalPorts);
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
         ChangeChecks.validateCompose(converting, convertingSpec, state, node);
+        // usklađeni servis ne smije na dijeljenoj mreži zadržati hostname, aliase ni links (preuzimanje tuđeg imena)
+        boolean ldapTarget = svc.equals(net.slavus.spaas.change.ChangeService.ldapService(git));
+        ChangeChecks.validateNetworkIdentity(managed, managedSpec, state, node, ldapTarget);
+        ChangeChecks.validateNetworkIdentity(converting, convertingSpec, state, node, ldapTarget);
 
         EnvFile adopted = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
         EnvFile env = adopted;

@@ -24,7 +24,10 @@
 	let editing = $state<UserView | null | undefined>(undefined);
 
 	let syncing = $state(false);
-	let syncResult = $state<{ ok: boolean; text: string; jobId: string } | null>(null);
+	/** strojni kodovi ishoda LDAP sinkronizacije (job.code) */
+	const SYNC_THRESHOLD = 'LDAP_SYNC_THRESHOLD';
+	const SYNC_EMPTY = 'LDAP_SYNC_EMPTY';
+	let syncResult = $state<{ ok: boolean; text: string; jobId: string; code: string | null } | null>(null);
 	let confirmForce = $state(false);
 
 	const scopes = $derived(
@@ -37,7 +40,11 @@
 		)
 	);
 	/** sinkronizacija je stala na pragu nestalih korisnika: nudi se prisilna, uz potvrdu */
-	const canForce = $derived(syncResult !== null && !syncResult.ok && syncResult.text.includes('(prisilno)'));
+	const canForce = $derived(
+		syncResult !== null && !syncResult.ok && (syncResult.code === SYNC_THRESHOLD || syncResult.code === SYNC_EMPTY)
+	);
+	/** LDAP nije vratio nikoga: prisilna sinkronizacija onemogućuje sve, uz izričitu potvrdu */
+	const forceEmpty = $derived(syncResult?.code === SYNC_EMPTY);
 
 	$effect(() => {
 		load();
@@ -69,19 +76,19 @@
 	const POLL_MS = 1000;
 	const MAX_POLLS = 600;
 
-	async function sync(force: boolean) {
+	async function sync(force: boolean, confirmEmpty = false) {
 		confirmForce = false;
 		syncing = true;
 		syncResult = null;
 		message = null;
 		error = null;
 		try {
-			const { jobId } = await api.syncLdap(force);
+			const { jobId } = await api.syncLdap(force, confirmEmpty);
 			for (let i = 0; i < MAX_POLLS; i++) {
 				const job = await api.job(jobId);
 				if (job.status !== 'running') {
 					const step = job.steps[job.steps.length - 1];
-					syncResult = { ok: job.status === 'ok', text: step?.detail ?? job.status, jobId };
+					syncResult = { ok: job.status === 'ok', text: step?.detail ?? job.status, jobId, code: job.code ?? null };
 					break;
 				}
 				await new Promise((r) => setTimeout(r, POLL_MS));
@@ -189,9 +196,9 @@
 
 <Confirm
 	open={confirmForce}
-	message={t('korisnici.prisilnoPotvrda')}
+	message={forceEmpty ? t('korisnici.prisilnoPraznoPotvrda') : t('korisnici.prisilnoPotvrda')}
 	confirmLabel={t('korisnici.prisilnoPotvrdi')}
-	onconfirm={() => sync(true)}
+	onconfirm={() => sync(true, forceEmpty)}
 	oncancel={() => (confirmForce = false)}
 />
 

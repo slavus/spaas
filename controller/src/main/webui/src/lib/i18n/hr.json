@@ -1924,6 +1924,7 @@
 		"prisilno": "sinkroniziraj prisilno",
 		"prisilnoPotvrda": "Prisilna sinkronizacija onemogućuje sve LDAP korisnike koje LDAP više ne vraća i gasi njihove sesije, i kad ih je više od praga. Nastaviti samo ako su postavke LDAP-a sigurno ispravne. Sinkronizacija se bilježi u audit kao prisilna.",
 		"prisilnoPotvrdi": "Sinkroniziraj prisilno",
+		"prisilnoPraznoPotvrda": "LDAP nije vratio nijednog poznatog korisnika. Prisilna sinkronizacija onemogućit će SVE LDAP korisnike kojih zapisa u LDAP-u više nema i ugasiti njihove sesije. Nastavi samo ako su stvarno svi uklonjeni iz LDAP-a.",
 		"napomena": "Lokalni korisnici žive u bazi kontrolera (lozinka argon2id, TOTP). LDAP korisnici se ne kopiraju: prijava ide na LDAP, a grupe se čitaju pri svakoj prijavi i pri sinkronizaciji. Korisnik bez ijedne uloge ne može se prijaviti.",
 		"ulogaNa": "{uloga} na {opseg}",
 		"imeObavezno": "Upiši korisničko ime.",

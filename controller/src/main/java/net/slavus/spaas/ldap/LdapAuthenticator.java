@@ -102,11 +102,6 @@ public class LdapAuthenticator implements ExternalAuthenticator {
     void onRbacChanged(@jakarta.enterprise.event.Observes net.slavus.spaas.rbac.RbacChanged e) {
         downUntil = Instant.EPOCH;
         down = false;
-        try {
-            revokeOnChange(config.settings().orElse(null));
-        } catch (RuntimeException ex) {
-            LOG.warnf("LDAP postavke nakon promjene rbac.yml nisu pročitane: %s", ex.getMessage());
-        }
     }
 
     /**
@@ -125,32 +120,6 @@ public class LdapAuthenticator implements ExternalAuthenticator {
         downUntil = Instant.EPOCH;
         down = false;
     }
-
-    /**
-     * Isključen LDAP ili druga adresa (URL, interni servis, CA, StartTLS) iz bilo kojeg izvora (GUI, git push,
-     * popravak rbac.yml): postojeće LDAP sesije se opozivaju.
-     */
-    void revokeOnChange(net.slavus.spaas.rbac.LdapSettings now) {
-        net.slavus.spaas.rbac.LdapSettings prev = last;
-        last = now;
-        if (prev != null && prev.enabled() && (now == null || !now.enabled() || LdapConfig.endpointChanged(prev, now))) {
-            sessions.get().deleteSource(net.slavus.spaas.auth.Principal.LDAP);
-            LOG.info("LDAP je isključen ili mu se promijenila adresa: LDAP sesije su opozvane.");
-        }
-    }
-
-    void onStart(@jakarta.enterprise.event.Observes io.quarkus.runtime.StartupEvent e) {
-        try {
-            last = config.settings().orElse(null);
-        } catch (RuntimeException ex) {
-            last = null;
-        }
-    }
-
-    private volatile net.slavus.spaas.rbac.LdapSettings last;
-
-    @Inject
-    jakarta.enterprise.inject.Instance<net.slavus.spaas.auth.SessionStore> sessions;
 
     private static final java.util.regex.Pattern USERNAME = java.util.regex.Pattern.compile("[a-z0-9._-]{1,64}");
 

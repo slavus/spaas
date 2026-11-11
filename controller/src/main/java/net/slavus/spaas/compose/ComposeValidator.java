@@ -211,6 +211,17 @@ public final class ComposeValidator {
         return out;
     }
 
+    private static final java.util.regex.Pattern CONTAINER_DNS = java.util.regex.Pattern.compile(
+            "^[a-z0-9-]+-[^-]+-\\d+$");
+    private static final java.util.Set<String> RESERVED_KEYS = java.util.Set.of("caddy", "spaas",
+            "spaas-controller-1", "controller");
+
+    /** Ključ servisa koji bi kao DNS alias na dijeljenoj mreži preuzeo ime drugog kontejnera. */
+    static boolean reservedServiceKey(String key) {
+        String k = key.toLowerCase(java.util.Locale.ROOT);
+        return RESERVED_KEYS.contains(k) || CONTAINER_DNS.matcher(k).matches();
+    }
+
     /** Zasebna mreža kontrolera i internog LDAP servisa ({@code ldap.service}) na edge nodeu. */
     public static final String LDAP_NETWORK = "spaas-ldap";
     /** Mreže na kojima ime kontejnera određuje kamo idu Caddy i kontroler: tu nitko ne smije preuzeti tuđe ime. */
@@ -238,6 +249,13 @@ public final class ComposeValidator {
                                 + " nisu dopušteni: kontejner bi preuzeo ime drugog servisa"));
                     }
                 }
+            }
+            if (shared && reservedServiceKey(name)) {
+                // ključ servisa je DNS alias kontejnera na svakoj njegovoj mreži: ime oblika <servis>-<kontejner>-<n>
+                // (kontroler, Caddy, upstreami drugih servisa) preuzelo bi tuđi promet
+                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži edge ili "
+                        + LDAP_NETWORK + " nije dopušteno: oblik <servis>-<kontejner>-<broj>, caddy i spaas su imena"
+                        + " drugih kontejnera"));
             }
             if (shared) {
                 for (String key : List.of("hostname", "domainname", "links", "external_links")) {

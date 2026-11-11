@@ -169,10 +169,14 @@ public class ServiceResource {
     @Inject
     net.slavus.spaas.ldap.LdapSync ldapSync;
 
+    @Inject
+    net.slavus.spaas.ldap.LdapNetwork ldapNetwork;
+
     /** Pažnja klastera: breakglass i neuspjela LDAP sinkronizacija. */
     private List<net.slavus.spaas.change.Attention> clusterAttention() {
         List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
         out.addAll(ldapSync.attention());
+        out.addAll(ldapNetwork.attention());
         return out;
     }
 

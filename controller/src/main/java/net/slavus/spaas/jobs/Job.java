@@ -19,8 +19,9 @@ public final class Job {
     public static final String ROLLED_BACK = "rolled-back";
 
     /** Stanje posla za API. */
+    /** {@code code}: strojni ishod posla za GUI (npr. {@code LDAP_SYNC_THRESHOLD}) ili null. */
     public record Snapshot(String id, String title, String status, List<StepView> steps, String log,
-            Instant startedAt, Instant finishedAt) {}
+            Instant startedAt, Instant finishedAt, String code) {}
 
     public record StepView(String name, String status, String detail) {}
 
@@ -35,6 +36,7 @@ public final class Job {
     private volatile String status = RUNNING;
     private volatile boolean rolledBack;
     private volatile Instant finishedAt;
+    private volatile String code;
 
     Job(String id, String title, String user, String service) {
         this.id = id;
@@ -96,9 +98,14 @@ public final class Job {
         }
     }
 
+    /** Strojni ishod posla (GUI ga čita umjesto teksta koraka). */
+    public void code(String c) {
+        this.code = c;
+    }
+
     public synchronized Snapshot snapshot() {
         List<StepView> views = steps.stream().map(s -> new StepView(s.name(), s.status(), s.detail())).toList();
-        return new Snapshot(id, title, status, views, log.toString(), startedAt, finishedAt);
+        return new Snapshot(id, title, status, views, log.toString(), startedAt, finishedAt, code);
     }
 
     /** Završetak bez iznimke: neuspio korak znači {@code failed}. */

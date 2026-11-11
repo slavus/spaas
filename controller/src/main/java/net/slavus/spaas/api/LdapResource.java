@@ -21,7 +21,6 @@ import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.auth.ProxySecret;
 import net.slavus.spaas.auth.SessionStore;
-import net.slavus.spaas.change.ChangeRequest;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.ComposeFile;
@@ -89,8 +88,11 @@ public class LdapResource {
         }
     }
 
-    /** {@code force}: onemogući i kad bi nestalo više korisnika od praga (administrator potvrđuje, audit). */
-    public record SyncRequest(Boolean force) {}
+    /**
+     * {@code force}: onemogući i kad bi nestalo više korisnika od praga (administrator potvrđuje, audit);
+     * {@code confirmEmpty} uz {@code force}: i kad LDAP ne vrati nijednog poznatog korisnika (svi se onemogućuju).
+     */
+    public record SyncRequest(Boolean force, Boolean confirmEmpty) {}
 
     public record TestUserRequest(String username) {}
 
@@ -126,9 +128,6 @@ public class LdapResource {
 
     @Inject
     jakarta.enterprise.inject.Instance<net.slavus.spaas.repo.GitStore> git;
-
-    @Inject
-    net.slavus.spaas.change.ChangeService changes;
 
     @Inject
     net.slavus.spaas.jobs.JobService jobs;
@@ -188,51 +187,18 @@ public class LdapResource {
         audit.record(actor(), AUDIT_SETTINGS, null, (next.enabled() ? "uključen" : "isključen") + ", "
                 + (next.service() != null ? "interni servis " + next.service().service() : String.valueOf(next.url()))
                 + (password != null ? ", nova bind lozinka" : ""), ip(http));
-        // interni servis ulazi u mrežu spaas-ldap (a prethodni izlazi) ponovnim spremanjem i primjenom; zatim se
-        // kontroler spaja na mrežu
-        List<String> warnings = new ArrayList<>(relocate(old.service() == null ? null : old.service().service(),
-                next.service() == null ? null : next.service().service()));
-        if (next.service() != null) {
-            network.ensure().ifPresent(err -> warnings.add("Kontroler nije spojen na mrežu spaas-ldap: " + err));
+        // promijenjen ldap.service: bivši i novi cilj se ponovno spremaju (mreža spaas-ldap) kao posao, a mreža na edgeu
+        // se usklađuje (isti prijelaz radi i za promjenu iz gita)
+        Optional<String> job = network.transition(actor());
+        List<String> warnings = new ArrayList<>();
+        if (job.isPresent()) {
+            warnings.add("Interni LDAP servis se premješta na mrežu spaas-ldap (posao " + job.get() + ")");
         }
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("commit", commit);
+        out.put("jobId", job.orElse(null));
         out.put("warnings", warnings);
         return out;
-    }
-
-    /**
-     * Ponovno spremanje servisa čije se članstvo u mreži spaas-ldap mijenja ({@code ChangeService} ga dodaje samo servisu
-     * iz {@code ldap.service}). Greška je upozorenje: postavke su već spremljene.
-     */
-    private List<String> relocate(String oldService, String newService) {
-        List<String> warnings = new ArrayList<>();
-        java.util.Set<String> affected = new java.util.LinkedHashSet<>();
-        if (oldService != null) affected.add(oldService);
-        if (newService != null) affected.add(newService);
-        for (String svc : affected) {
-            try {
-                ClusterState st = ClusterState.load(git.get());
-                net.slavus.spaas.repo.ServiceSpec spec = st.services().get(svc);
-                byte[] compose = st.compose(svc);
-                if (spec == null || compose == null || spec.expose() == null) {
-                    continue;
-                }
-                boolean has = ComposeFile.parse(compose).networks(spec.expose().container())
-                        .contains(ComposeValidator.LDAP_NETWORK);
-                boolean want = svc.equals(newService) && spec.internalOnly()
-                        && Objects.equals(spec.node(), st.cluster().edgeNode());
-                if (has == want) {
-                    continue;
-                }
-                changes.save(new ChangeRequest(svc, compose, spec, null, svc + ": mreža "
-                        + ComposeValidator.LDAP_NETWORK + (want ? "" : " uklonjena") + " (LDAP postavke)", true,
-                        git.get().head(), actor()));
-            } catch (RuntimeException e) {
-                warnings.add(svc + ": " + (e.getMessage() == null ? e.toString() : e.getMessage()));
-            }
-        }
-        return warnings;
     }
 
     @Requires(value = Perm.USERS_MANAGE, scope = Requires.Target.CLUSTER)
@@ -313,10 +279,12 @@ public class LdapResource {
     @Consumes(MediaType.WILDCARD)
     public Response syncNow(SyncRequest req) {
         boolean force = req != null && Boolean.TRUE.equals(req.force());
+        boolean confirmEmpty = force && Boolean.TRUE.equals(req.confirmEmpty());
         String user = actor();
         String id = jobs.start("LDAP sinkronizacija" + (force ? " (prisilno)" : ""), user, job -> {
             var step = job.step("Sinkronizacija");
-            LdapSync.SyncResult r = sync.syncNow(user, force);
+            LdapSync.SyncResult r = sync.syncNow(user, force, confirmEmpty);
+            job.code(r.code());
             String summary = "korisnika " + r.users() + ", onemogućeno " + r.disabled() + ", promijenjene grupe "
                     + r.changed();
             if (r.error() != null) {

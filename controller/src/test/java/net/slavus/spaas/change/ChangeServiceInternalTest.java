@@ -20,6 +20,7 @@ import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.repo.JGitStore;
+import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeKeys;
@@ -151,6 +152,9 @@ class ChangeServiceInternalTest {
                 edge.commands().toString());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker network connect spaas-ldap"
                 + " spaas-controller-1")), edge.commands().toString());
+        // na mreži ostaju samo kontroler i ovaj kontejner (bivši cilj se odspaja)
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-controller-1|ldap-ldap-1)")),
+                edge.commands().toString());
 
         // na drugom nodeu (nema kontrolera ni mreže) mreža spaas-ldap nestaje; LdapEndpoint takav servis odbija
         byte[] withLdap = remote().read("services/ldap/compose.yml").orElseThrow();
@@ -194,6 +198,48 @@ class ChangeServiceInternalTest {
                 net.slavus.spaas.change.ClusterState.load(store).cluster(),
                 net.slavus.spaas.change.ClusterState.load(store).nodes().get("edge"), false).stream()
                 .map(Violation::code).toList());
+    }
+
+    @Test
+    void serviceKeysThatShadowContainerNamesRefused() {
+        ClusterState st = ClusterState.load(store);
+        NodeConfig edgeNode = st.nodes().get("edge");
+        for (String key : List.of("spaas-controller-1", "caddy", "gitea-web-1", "Spaas")) {
+            String compose = WEB.replace("  web:\n", "  " + key + ":\n");
+            ServiceSpec spec = new ServiceSpec("web", "edge", null, "web.test.local",
+                    new ServiceSpec.Expose(key, 80), null, null, null);
+            List<String> codes = net.slavus.spaas.compose.ComposeValidator.networkIdentity(
+                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode, false)
+                    .stream().map(Violation::code).toList();
+            assertTrue(codes.contains("SERVICE_KEY_RESERVED"), key + " " + codes);
+            // i primjena s remotea (git push) provjerava isto
+            String err = ChangeChecks.violationsForApply("web", spec, compose.getBytes(StandardCharsets.UTF_8), st,
+                    Map.of("web", spec), new ChangeChecks.DomainOwnership(Map.of(), java.util.Set.of("web")), null);
+            assertTrue(err != null && err.contains(key), key + ": " + err);
+        }
+        // obična imena (i s jednom crticom) prolaze; isto ime samo na internoj mreži ne smeta
+        for (String key : List.of("web", "worker-2", "app")) {
+            String compose = WEB.replace("  web:\n", "  " + key + ":\n");
+            ServiceSpec spec = new ServiceSpec("web", "edge", null, "web.test.local",
+                    new ServiceSpec.Expose(key, 80), null, null, null);
+            assertEquals(List.of(), net.slavus.spaas.compose.ComposeValidator.networkIdentity(
+                    ComposeFile.parse(compose.getBytes(StandardCharsets.UTF_8)), spec, st.cluster(), edgeNode, false),
+                    key);
+        }
+        assertEquals(List.of(), net.slavus.spaas.compose.ComposeValidator.networkIdentity(ComposeFile.parse(
+                COMPOSE.replace("  ldap:\n", "  other-svc-1:\n").getBytes(StandardCharsets.UTF_8)),
+                internal("edge", null), st.cluster(), edgeNode, false));
+    }
+
+    @Test
+    void ldapNetworkCommandsCheckInternalAndKeepOnlyTarget() {
+        assertTrue(net.slavus.spaas.deploy.ServiceDeployer.LDAP_NETWORK_CREATE.contains("{{.Internal}}"));
+        String cleanup = net.slavus.spaas.deploy.ServiceDeployer.ldapNetworkCleanup("ldap-ldap-1");
+        assertTrue(cleanup.contains("spaas-controller-1|ldap-ldap-1)"), cleanup);
+        assertTrue(cleanup.contains("docker network disconnect -f spaas-ldap"), cleanup);
+        // bez cilja ostaje samo kontroler
+        assertTrue(net.slavus.spaas.deploy.ServiceDeployer.ldapNetworkCleanup(null)
+                .contains("in spaas-controller-1)"));
     }
 
     static final String RBAC_LDAP = """

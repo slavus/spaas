@@ -210,6 +210,18 @@ class RbacYamlTest {
     }
 
     @Test
+    void adminRoleOnlyOnClusterScope() {
+        for (String yaml : List.of(
+                "assignments:\n- {user: ana, role: admin, scope: 'service:outline'}\n",
+                "assignments:\n- {user: ana, role: admin, scope: 'label:tim=office'}\n",
+                "ldap:\n  groups:\n  - {group: 'cn=x,dc=y', role: admin, scope: 'service:outline'}\n")) {
+            RbacInvalidException e = assertThrows(RbacInvalidException.class, () -> RbacYaml.parse(b(yaml)), yaml);
+            assertTrue(e.getMessage().contains("samo na opsegu cluster"), e.getMessage());
+        }
+        RbacYaml.parse(b("assignments:\n- {user: ana, role: admin, scope: cluster}\n"));
+    }
+
+    @Test
     void scopeTextRoundTrip() {
         for (String s : List.of("cluster", "service:outline", "label:tim=office")) {
             assertEquals(s, Scope.parse(s).text());

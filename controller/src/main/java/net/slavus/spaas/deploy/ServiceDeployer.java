@@ -77,8 +77,21 @@ public final class ServiceDeployer {
     }
 
     /** Mreža internog LDAP-a na edge nodeu: bez izlaza prema van, samo kontroler i izloženi kontejner LDAP servisa. */
-    public static final String LDAP_NETWORK_CREATE = "docker network inspect spaas-ldap >/dev/null 2>&1"
-            + " || docker network create --internal spaas-ldap";
+    public static final String LDAP_NETWORK_CREATE = "if docker network inspect spaas-ldap >/dev/null 2>&1; then"
+            + " [ \"$(docker network inspect -f '{{.Internal}}' spaas-ldap)\" = true ]"
+            + " || { echo 'mreža spaas-ldap postoji, ali nije --internal; ukloni je (docker network rm spaas-ldap)'"
+            + " >&2; exit 1; }; else docker network create --internal spaas-ldap; fi";
+
+    /**
+     * Odspaja s mreže spaas-ldap svaki kontejner osim kontrolera i {@code target} ({@code <svc>-<kontejner>-1}
+     * trenutnog {@code ldap.service}, ili null); bez mreže ništa.
+     */
+    public static String ldapNetworkCleanup(String target) {
+        String keep = target == null ? "" : "|" + ComposeCmd.quote(target);
+        return "docker network inspect spaas-ldap >/dev/null 2>&1 || exit 0; for c in $(docker network inspect -f"
+                + " '{{range .Containers}}{{.Name}} {{end}}' spaas-ldap); do case \"$c\" in spaas-controller-1" + keep
+                + ") ;; *) docker network disconnect -f spaas-ldap \"$c\" || exit 1;; esac; done";
+    }
     /** Kontroler ({@code spaas-controller-1}) na mreži spaas-ldap, ako već nije; bez kontrolera na hostu ništa. */
     public static final String CONTROLLER_ATTACH = "if docker inspect spaas-controller-1 >/dev/null 2>&1; then"
             + " docker inspect -f '{{json .NetworkSettings.Networks}}' spaas-controller-1 | grep -q '\"spaas-ldap\"'"
@@ -113,7 +126,11 @@ public final class ServiceDeployer {
             if (!r.ok()) {
                 return fail(log, r);
             }
+            // na mreži smiju biti samo kontroler i ovaj kontejner (bivši cilj se odspaja)
             ExecResult attach = run(ex, CONTROLLER_ATTACH, log);
+            if (attach.ok() && spec.expose() != null) {
+                attach = run(ex, ldapNetworkCleanup(svc + "-" + spec.expose().container() + "-1"), log);
+            }
             if (!attach.ok()) {
                 log.append("Kontroler nije spojen na mrežu ").append(
                         net.slavus.spaas.compose.ComposeValidator.LDAP_NETWORK).append("; LDAP prijava neće raditi\n");

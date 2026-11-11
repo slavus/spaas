@@ -84,7 +84,7 @@ public final class RbacYaml {
             if (BREAKGLASS.equals(a.user().toLowerCase(java.util.Locale.ROOT))) {
                 throw new RbacInvalidException("Račun breakglass ne može imati dodjele u rbac.yml");
             }
-            assignments.add(new Assignment(a.user(), role(a.role(), roleIds), scope(a.scope())));
+            assignments.add(new Assignment(a.user(), role(a.role(), roleIds), adminScope(a.role(), scope(a.scope()))));
         }
         return new RbacConfig(roles, assignments, ldap(f.ldap(), roleIds));
     }
@@ -137,6 +137,15 @@ public final class RbacYaml {
             throw new RbacInvalidException("Nepoznata uloga: " + id);
         }
         return id;
+    }
+
+    /** Ugrađena uloga admin (sva prava, i ona samo klastera) dodjeljuje se samo na cijelom klasteru. */
+    private static Scope adminScope(String role, Scope scope) {
+        if (Role.ADMIN.equals(role) && !(scope instanceof Scope.Cluster)) {
+            throw new RbacInvalidException("Uloga admin (Admin klastera) dodjeljuje se samo na opsegu cluster, a ne "
+                    + scope.text());
+        }
+        return scope;
     }
 
     private static Scope scope(String text) {
@@ -204,7 +213,7 @@ public final class RbacYaml {
                 throw new RbacInvalidException("ldap.groups: grupa nije zadana");
             }
             dn("ldap.groups", g.group());
-            groups.add(new GroupMapping(g.group(), role(g.role(), roleIds), scope(g.scope())));
+            groups.add(new GroupMapping(g.group(), role(g.role(), roleIds), adminScope(g.role(), scope(g.scope()))));
         }
         return new LdapSettings(enabled, d.url(), Boolean.TRUE.equals(d.startTls()), d.bindDn(), d.userBase(),
                 or(d.userFilter(), def.userFilter()), or(d.uidAttr(), def.uidAttr()),

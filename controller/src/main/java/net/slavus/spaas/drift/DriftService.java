@@ -722,6 +722,8 @@ public class DriftService {
             }
             NodeConfig target = ChangeChecks.preCheck(svc, spec, state);
             ChangeChecks.validateCompose(compose, spec, state, target);
+            ChangeChecks.validateNetworkIdentity(compose, spec, state, target,
+                    svc.equals(net.slavus.spaas.change.ChangeService.ldapService(git)));
 
             EnvFile nodeEnv = env == null ? null : nodeEnvForGit(env);
 

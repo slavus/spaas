@@ -36,7 +36,7 @@ public final class LdapEndpoint {
         }
         if (!joined) {
             throw new LdapUnavailableException("Interni LDAP servis " + in.service() + " još nije na mreži "
-                    + ComposeValidator.LDAP_NETWORK + "; primijeni servis");
+                    + ComposeValidator.LDAP_NETWORK + " (posao premještanja još traje ili nije uspio; spremi LDAP postavke ponovno ili primijeni servis)");
         }
         return "ldap://" + in.service() + "-" + in.container() + "-1:" + in.port();
     }

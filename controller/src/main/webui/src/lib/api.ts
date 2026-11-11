@@ -1002,6 +1002,8 @@ export interface JobSnapshot {
 	log: string;
 	startedAt: string;
 	finishedAt: string | null;
+	/** strojni ishod posla (npr. LDAP_SYNC_THRESHOLD, LDAP_SYNC_EMPTY) ili null */
+	code?: string | null;
 }
 
 export interface ActionResult {
@@ -1552,8 +1554,12 @@ export const api = {
 		request<{ lines: string[] }>('POST', '/api/ldap/test', { settings, bindPassword }),
 	/** korisnik i dodjele iz spremljenih postavki (404 nije pronađen, 503 LDAP ne radi) */
 	testLdapUser: (username: string) => request<LdapTestUser>('POST', '/api/ldap/test-user', { username }),
-	/** sinkronizacija kao posao; `force` onemogućuje i iznad praga (potvrda administratora) */
-	syncLdap: (force: boolean) => request<JobRef>('POST', '/api/ldap/sync', { force }),
+	/**
+	 * sinkronizacija kao posao; `force` onemogućuje i iznad praga (potvrda administratora), a uz `confirmEmpty` i kad
+	 * LDAP ne vrati nijednog poznatog korisnika
+	 */
+	syncLdap: (force: boolean, confirmEmpty = false) =>
+		request<JobRef>('POST', '/api/ldap/sync', { force, confirmEmpty }),
 	audit: (query: AuditQuery) => {
 		const p = new URLSearchParams();
 		if (query.user) p.set('user', query.user);

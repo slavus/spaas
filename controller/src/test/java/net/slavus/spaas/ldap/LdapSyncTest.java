@@ -136,7 +136,7 @@ class LdapSyncTest {
 
         LdapSync.SyncResult r = sync.syncNow("admin");
 
-        assertEquals(new LdapSync.SyncResult(2, 1, 0, null), r);
+        assertEquals(new LdapSync.SyncResult(2, 1, 0), r);
         assertTrue(users.find("marko").orElseThrow().disabled());
         assertTrue(sessions.principal(marko).isEmpty(), "sesija uklonjenog korisnika je opozvana");
         assertTrue(sessions.principal(ana).isPresent());
@@ -144,7 +144,7 @@ class LdapSyncTest {
         assertTrue(sync.attention().isEmpty());
         assertEquals(Optional.of(now.toString()), sync.lastSync());
         // sljedeća sinkronizacija ne broji onemogućenog
-        assertEquals(new LdapSync.SyncResult(1, 0, 0, null), sync.syncNow("admin"));
+        assertEquals(new LdapSync.SyncResult(1, 0, 0), sync.syncNow("admin"));
     }
 
     @Test
@@ -156,6 +156,7 @@ class LdapSyncTest {
         LdapSync.SyncResult r = sync.syncNow("admin");
 
         assertNotNull(r.error());
+        assertEquals(LdapSync.CODE_EMPTY, r.code());
         assertEquals(0, r.disabled());
         assertFalse(users.find("ana").orElseThrow().disabled());
         assertFalse(users.find("marko").orElseThrow().disabled());
@@ -172,7 +173,7 @@ class LdapSyncTest {
 
         LdapSync.SyncResult r = sync.syncNow("admin");
 
-        assertEquals(new LdapSync.SyncResult(1, 0, 0, client.fail.getMessage()), r);
+        assertEquals(new LdapSync.SyncResult(1, 0, 0, client.fail.getMessage(), LdapSync.CODE_UNAVAILABLE), r);
         assertFalse(users.find("ana").orElseThrow().disabled());
         assertEquals(Set.of("cn=office"), sessions.principal(ana).orElseThrow().groups());
         assertEquals("ldap-sync-failed", sync.attention().get(0).kind());
@@ -191,7 +192,7 @@ class LdapSyncTest {
 
         LdapSync.SyncResult r = sync.syncNow("admin");
 
-        assertEquals(new LdapSync.SyncResult(1, 0, 1, null), r);
+        assertEquals(new LdapSync.SyncResult(1, 0, 1), r);
         assertEquals(Set.of("cn=admins"), sessions.principal(ana).orElseThrow().groups());
         assertEquals(Set.of("cn=admins"), users.find("ana").orElseThrow().groups());
         assertEquals(List.of(new UserAccessChanged(Set.of("ana"))), events);
@@ -209,6 +210,7 @@ class LdapSyncTest {
 
         LdapSync.SyncResult r = sync.syncNow("admin");
 
+        assertEquals(LdapSync.CODE_THRESHOLD, r.code());
         assertEquals("3 od 10 korisnika nije pronađeno u LDAP-u; ništa nije promijenjeno. Provjeri postavke ili potvrdi"
                 + " sinkronizaciju (prisilno).", r.error());
         assertEquals(0, r.disabled());
@@ -227,7 +229,7 @@ class LdapSyncTest {
 
         LdapSync.SyncResult r = sync.syncNow("admin");
 
-        assertEquals(new LdapSync.SyncResult(2, 0, 0, null), r);
+        assertEquals(new LdapSync.SyncResult(2, 0, 0), r);
         assertFalse(users.find("ana").orElseThrow().disabled());
         assertTrue(sessions.principal(ana).isPresent());
 
@@ -248,12 +250,28 @@ class LdapSyncTest {
         }
         assertEquals(0, sync.syncNow("admin").disabled());
 
-        LdapSync.SyncResult r = sync.syncNow("admin", true);
+        LdapSync.SyncResult r = sync.syncNow("admin", true, false);
 
-        assertEquals(new LdapSync.SyncResult(5, 3, 0, null), r);
+        assertEquals(new LdapSync.SyncResult(5, 3, 0), r);
         assertTrue(users.find("u0").orElseThrow().disabled());
         assertTrue(TestAudit.of(ds).query("admin", "LDAP sinkronizacija", null, null, 5).entries().get(0).detail()
                 .startsWith("prisilno"));
+    }
+
+    @Test
+    void forceWithConfirmationOverridesEmptyResult() {
+        login(user("ana"));
+        login(user("marko"));
+        client.dir.clear();
+        // samo force (prag) ne dira prazan rezultat
+        assertEquals(LdapSync.CODE_EMPTY, sync.syncNow("admin", true, false).code());
+        assertFalse(users.find("ana").orElseThrow().disabled());
+        // izričita potvrda: nestanak se i dalje potvrđuje na DN-u (ana još postoji)
+        client.stillThere.add("uid=ana,dc=x");
+        LdapSync.SyncResult r = sync.syncNow("admin", true, true);
+        assertEquals(new LdapSync.SyncResult(2, 1, 0), r);
+        assertFalse(users.find("ana").orElseThrow().disabled());
+        assertTrue(users.find("marko").orElseThrow().disabled());
     }
 
     @Test

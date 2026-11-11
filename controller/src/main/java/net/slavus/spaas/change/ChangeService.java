@@ -396,7 +396,7 @@ public class ChangeService {
     }
 
     /** Ime servisa iz {@code ldap.service} u {@code cluster/rbac.yml} (HEAD), ili null (nema, neispravan). */
-    static String ldapService(GitStore git) {
+    public static String ldapService(GitStore git) {
         try {
             return git.read(RepoPaths.rbacYml()).map(net.slavus.spaas.rbac.RbacYaml::parse)
                     .map(c -> c.ldap().service()).map(net.slavus.spaas.rbac.LdapSettings.InternalLdap::service)

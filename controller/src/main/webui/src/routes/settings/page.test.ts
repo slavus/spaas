@@ -169,6 +169,7 @@ describe('Postavke → Korisnici', () => {
 				'/api/jobs/j1': {
 					id: 'j1',
 					status: 'failed',
+					code: 'LDAP_SYNC_THRESHOLD',
 					steps: [{ name: 'Sinkronizacija', status: 'failed', detail: '5 od 6 korisnika nije pronađeno u LDAP-u; ništa nije promijenjeno. Provjeri postavke ili potvrdi sinkronizaciju (prisilno).' }]
 				},
 				'/api/jobs/j2': {
@@ -182,12 +183,52 @@ describe('Postavke → Korisnici', () => {
 		render(UsersPage);
 		await fireEvent.click(await screen.findByRole('button', { name: t('korisnici.sinkroniziraj') }));
 		expect(await screen.findByText(/5 od 6 korisnika/)).toBeInTheDocument();
-		expect(calls.find((c) => c.url === '/api/ldap/sync')!.body).toEqual({ force: false });
+		expect(calls.find((c) => c.url === '/api/ldap/sync')!.body).toEqual({ force: false, confirmEmpty: false });
 		await fireEvent.click(screen.getByRole('button', { name: t('korisnici.prisilno') }));
 		expect(calls.filter((c) => c.url === '/api/ldap/sync')).toHaveLength(1);
 		await fireEvent.click(screen.getByRole('button', { name: t('korisnici.prisilnoPotvrdi') }));
 		expect(await screen.findByText(/onemogućeno 5/)).toBeInTheDocument();
-		expect(calls.filter((c) => c.url === '/api/ldap/sync')[1].body).toEqual({ force: true });
+		expect(calls.filter((c) => c.url === '/api/ldap/sync')[1].body).toEqual({ force: true, confirmEmpty: false });
+	});
+
+	it('sinkronizacija LDAP-a: prisilno po kodu posla, a ne po tekstu; prazan LDAP traži izričitu potvrdu', async () => {
+		let n = 0;
+		const calls = stub(
+			{
+				...BASE,
+				'/api/jobs/e1': {
+					id: 'e1',
+					status: 'failed',
+					code: 'LDAP_SYNC_EMPTY',
+					steps: [{ name: 'Sinkronizacija', status: 'failed', detail: 'LDAP nije vratio nijednog poznatog korisnika' }]
+				},
+				'/api/jobs/e2': {
+					id: 'e2',
+					status: 'ok',
+					steps: [{ name: 'Sinkronizacija', status: 'ok', detail: 'korisnika 2, onemogućeno 2, promijenjene grupe 0' }]
+				},
+				'/api/jobs/e3': {
+					id: 'e3',
+					status: 'failed',
+					code: 'LDAP_UNAVAILABLE',
+					steps: [{ name: 'Sinkronizacija', status: 'failed', detail: 'nema odgovora (prisilno)' }]
+				}
+			},
+			(c) =>
+				c.method === 'POST' && c.url === '/api/ldap/sync' ? { status: 202, body: { jobId: ['e1', 'e2', 'e3'][n++] } } : undefined
+		);
+		render(UsersPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('korisnici.sinkroniziraj') }));
+		expect(await screen.findByText(/nijednog poznatog/)).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('korisnici.prisilno') }));
+		expect(screen.getByText(t('korisnici.prisilnoPraznoPotvrda'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('korisnici.prisilnoPotvrdi') }));
+		expect(await screen.findByText(/onemogućeno 2/)).toBeInTheDocument();
+		expect(calls.filter((c) => c.url === '/api/ldap/sync')[1].body).toEqual({ force: true, confirmEmpty: true });
+		// tekst „(prisilno)“ bez koda ne nudi prisilnu sinkronizaciju
+		await fireEvent.click(screen.getByRole('button', { name: t('korisnici.sinkroniziraj') }));
+		expect(await screen.findByText(/nema odgovora/)).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('korisnici.prisilno') })).toBeNull();
 	});
 });
 

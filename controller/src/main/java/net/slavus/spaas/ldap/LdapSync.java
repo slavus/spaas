@@ -42,10 +42,25 @@ public class LdapSync {
     static final String LAST_ERROR = "ldap-last-error";
     static final String AUDIT = "LDAP sinkronizacija";
     static final String EMPTY = "LDAP nije vratio nijednog poznatog korisnika; nitko nije onemogućen (provjeri"
-            + " userBase i filtar)";
+            + " userBase i filtar ili potvrdi da su svi uklonjeni)";
 
-    /** Ishod: aktivnih korisnika prije sinkronizacije, onemogućenih, s promijenjenim grupama, greška ili null. */
-    public record SyncResult(int users, int disabled, int changed, String error) {}
+    /** Sinkronizacija bi onemogućila više korisnika od praga: potvrda {@code force}. */
+    public static final String CODE_THRESHOLD = "LDAP_SYNC_THRESHOLD";
+    /** LDAP nije vratio nijednog poznatog korisnika: potvrda {@code force} i {@code confirmEmpty}. */
+    public static final String CODE_EMPTY = "LDAP_SYNC_EMPTY";
+    /** LDAP nije dostupan ili postavke ne valjaju. */
+    public static final String CODE_UNAVAILABLE = "LDAP_UNAVAILABLE";
+    public static final String CODE_DISABLED = "LDAP_DISABLED";
+
+    /**
+     * Ishod: aktivnih korisnika prije sinkronizacije, onemogućenih, s promijenjenim grupama, greška ili null i strojni
+     * kod greške ({@value #CODE_THRESHOLD}, {@value #CODE_EMPTY}, {@value #CODE_UNAVAILABLE}) ili null.
+     */
+    public record SyncResult(int users, int disabled, int changed, String error, String code) {
+        public SyncResult(int users, int disabled, int changed) {
+            this(users, disabled, changed, null, null);
+        }
+    }
 
     @Inject
     LdapConfig config;
@@ -114,7 +129,7 @@ public class LdapSync {
 
     /** Sinkronizacija bez potvrde praga (raspored i obični „Sinkroniziraj sada“). */
     public SyncResult syncNow(String user) {
-        return syncNow(user, false);
+        return syncNow(user, false, false);
     }
 
     /**
@@ -126,7 +141,7 @@ public class LdapSync {
      * nasljeđuje dodjele). Kad bi se onemogućilo više od {@link #threshold} korisnika, ne mijenja se ništa dok
      * {@code force} (administrator, uz audit) to ne potvrdi.
      */
-    public synchronized SyncResult syncNow(String user, boolean force) {
+    public synchronized SyncResult syncNow(String user, boolean force, boolean confirmEmpty) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         List<String> active = users.activeNames();
         SyncResult result;
@@ -135,19 +150,19 @@ public class LdapSync {
             Optional<LdapConfig.Active> a = config.active();
             if (a.isEmpty()) {
                 // isključen LDAP nije greška sinkronizacije (bez pažnje i audita)
-                return new SyncResult(active.size(), 0, 0, "LDAP nije uključen");
+                return new SyncResult(active.size(), 0, 0, "LDAP nije uključen", CODE_DISABLED);
             } else if (active.isEmpty()) {
-                result = new SyncResult(0, 0, 0, null);
+                result = new SyncResult(0, 0, 0);
             } else {
                 List<LdapUser> found = client.lookupAll(a.get().settings(), a.get().bindPassword(), active);
-                if (found.isEmpty()) {
-                    result = new SyncResult(active.size(), 0, 0, EMPTY);
+                if (found.isEmpty() && !(force && confirmEmpty)) {
+                    result = new SyncResult(active.size(), 0, 0, EMPTY, CODE_EMPTY);
                 } else {
                     result = plan(a.get(), active, found, now, touched, force);
                 }
             }
         } catch (LdapUnavailableException e) {
-            result = new SyncResult(active.size(), 0, 0, e.getMessage());
+            result = new SyncResult(active.size(), 0, 0, e.getMessage(), CODE_UNAVAILABLE);
         }
         if (result.error() == null) {
             reachable.run();
@@ -186,7 +201,7 @@ public class LdapSync {
         if (gone.size() > threshold(active.size()) && !force) {
             return new SyncResult(active.size(), 0, 0, gone.size() + " od " + active.size() + " korisnika nije"
                     + " pronađeno u LDAP-u; ništa nije promijenjeno. Provjeri postavke ili potvrdi sinkronizaciju"
-                    + " (prisilno).");
+                    + " (prisilno).", CODE_THRESHOLD);
         }
         int disabled = 0;
         int changed = 0;
@@ -203,7 +218,7 @@ public class LdapSync {
                 touched.add(name);
             }
         }
-        return new SyncResult(active.size(), disabled, changed, null);
+        return new SyncResult(active.size(), disabled, changed);
     }
 
     private void record(SyncResult r, Instant now, String user, boolean force) {

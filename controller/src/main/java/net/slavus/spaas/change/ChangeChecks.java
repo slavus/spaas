@@ -343,6 +343,28 @@ public final class ChangeChecks {
         }
     }
 
+    /**
+     * Kao {@link #violations}, uz pravila identiteta na dijeljenim mrežama ({@link #validateNetworkIdentity}) za
+     * servis koji se upravo primjenjuje (s remotea, prihvaćanjem drifta); {@code ldapService} je {@code ldap.service}
+     * iz rbac.yml ili null.
+     */
+    public static String violationsForApply(String svc, ServiceSpec spec, byte[] compose, ClusterState state,
+            Map<String, ServiceSpec> services, DomainOwnership ownership, String ldapService) {
+        String err = violations(svc, spec, compose, state, services, ownership);
+        if (err != null) {
+            return err;
+        }
+        try {
+            NodeConfig node = spec.node() == null ? null : state.nodes().get(spec.node());
+            if (node != null) {
+                validateNetworkIdentity(compose, spec, state, node, svc.equals(ldapService));
+            }
+            return null;
+        } catch (ValidationException e) {
+            return e.getMessage();
+        }
+    }
+
     /** Poruka kršenja pravila (preCheck i compose pravila) ili null kad je servis potpuno ispravan. */
     public static String violations(String svc, ServiceSpec spec, byte[] compose, ClusterState state,
             Map<String, ServiceSpec> services, DomainOwnership ownership) {
