@@ -51,6 +51,10 @@ export interface UserView {
 export interface SshKeyView {
 	key: string | null;
 	fingerprint: string | null;
+	/** tko je ključ zadnji postavio (autor commita) */
+	setBy?: string | null;
+	/** LDAP korisnik: ključ ne ide na nodeove dok periodička LDAP sinkronizacija nije uključena */
+	ldapSyncOff?: boolean;
 }
 
 /** Promjena SSH ključa: commit (izvor gui) i posao upisa na nodeove (null kad korisnik nema `node.manage`). */

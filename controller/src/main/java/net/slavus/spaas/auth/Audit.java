@@ -67,6 +67,32 @@ public class Audit {
         String d = cut(detail, MAX_TEXT);
         String addr = cut(ip, MAX_IP);
         String ts = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
+        // čitanje zadnjeg sažetka pa upis u istoj transakciji: dok drugi spoj piše (npr. posao), SQLite odmah vraća
+        // SQLITE_BUSY umjesto čekanja, pa se upis ponavlja (najviše ~4 s)
+        for (int attempt = 1; ; attempt++) {
+            try {
+                insert(ts, u, action, o, d, addr);
+                return;
+            } catch (IllegalStateException e) {
+                if (attempt >= BUSY_ATTEMPTS || !busy(e.getCause())) throw e;
+                try {
+                    Thread.sleep(20L * attempt);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private static final int BUSY_ATTEMPTS = 20;
+
+    private static boolean busy(Throwable t) {
+        return t instanceof SQLException s && (s.getErrorCode() == 5 || String.valueOf(s.getMessage())
+                .contains("SQLITE_BUSY"));
+    }
+
+    private void insert(String ts, String u, String action, String o, String d, String addr) {
         synchronized (LOCK) {
             try (Connection c = ds.getConnection()) {
                 boolean auto = c.getAutoCommit();

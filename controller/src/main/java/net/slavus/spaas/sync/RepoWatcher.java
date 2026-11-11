@@ -83,6 +83,8 @@ public class RepoWatcher {
     private final List<Consumer<RbacChanged>> rbacListeners = new CopyOnWriteArrayList<>();
     /** {@code cluster/rbac.yml} je stigao s remotea u ovom krugu; događaj ide nakon otpuštanja RepoLocka. */
     private final AtomicBoolean rbacDirty = new AtomicBoolean();
+    private final AtomicBoolean userKeysDirty = new AtomicBoolean();
+    private final List<Runnable> userKeysListeners = new CopyOnWriteArrayList<>();
     private volatile Executor async = r -> Thread.ofVirtual().name("spaas-sync-now").start(r);
     private volatile Consumer<Duration> sleeper = RepoWatcher::sleep;
 
@@ -164,6 +166,19 @@ public class RepoWatcher {
     /** Slušatelj promjene {@code cluster/rbac.yml} s remotea; poziva se izvan RepoLocka. */
     public void onRbacChanged(Consumer<RbacChanged> listener) {
         rbacListeners.add(listener);
+    }
+
+    /** Ključ korisnika ({@code cluster/user-keys/}) pushan mimo kontrolera: usklađivanje nakon RepoLocka. */
+    @Inject
+    void setUserKeys(jakarta.enterprise.inject.Instance<net.slavus.spaas.provision.UserSshKeys> keys) {
+        onUserKeysChanged(() -> {
+            if (keys.isResolvable()) keys.get().safeReconcile("promjena cluster/user-keys/ u gitu");
+        });
+    }
+
+    /** Slušatelj promjene {@code cluster/user-keys/} s remotea; poziva se izvan RepoLocka. */
+    public void onUserKeysChanged(Runnable listener) {
+        userKeysListeners.add(listener);
     }
 
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
@@ -347,6 +362,15 @@ public class RepoWatcher {
         if (rbacDirty.getAndSet(false)) {
             fireRbacChanged();
         }
+        if (userKeysDirty.getAndSet(false)) {
+            for (Runnable l : userKeysListeners) {
+                try {
+                    l.run();
+                } catch (RuntimeException e) {
+                    LOG.warn("Slušatelj promjene ključeva korisnika nije uspio", e);
+                }
+            }
+        }
         fixL4Allow();
         drainEdgeFirewall();
         if (backupInstaller != null) {
@@ -370,6 +394,8 @@ public class RepoWatcher {
         for (String p : git.drainRemoteChanges()) {
             if (p.equals(RepoPaths.rbacYml())) {
                 rbacDirty.set(true);
+            } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {
+                userKeysDirty.set(true);
             } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
                 wgDirty.set(true);
             } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")

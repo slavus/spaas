@@ -343,7 +343,7 @@ public class ProvisionService {
     @Inject
     void setUserKeys(jakarta.enterprise.inject.Instance<UserSshKeys> keys) {
         this.nodeReady = n -> {
-            if (keys.isResolvable()) keys.get().safeReconcile("novi node " + n);
+            if (keys.isResolvable()) keys.get().scriptRan(n);
         };
     }
 

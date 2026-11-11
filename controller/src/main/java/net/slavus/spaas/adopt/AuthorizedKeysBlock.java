@@ -115,6 +115,19 @@ public final class AuthorizedKeysBlock {
     }
 
     /**
+     * Svi retci bloka spaas s komentarom {@code spaas-user:*} (i oni koji nisu oblika koji upisuje spaas), bez razmaka
+     * na rubovima; prazno bez datoteke ili bloka. Neispravan blok baca iznimku.
+     */
+    public static List<String> rawUserLines(String current) {
+        if (current == null || current.isEmpty()) return List.of();
+        List<String> lines = current.lines().toList();
+        int[] b = bounds(lines);
+        if (b == null) return List.of();
+        return lines.subList(b[0] + 1, b[1]).stream().filter(AuthorizedKeysBlock::isUserLine).map(String::strip)
+                .toList();
+    }
+
+    /**
      * Ispravni retci ključeva korisnika u bloku spaas datoteke {@code current} (točno oblika
      * {@link ClusterKeys#userLine}, bez opcija); prazno bez datoteke ili bloka. Neispravan blok baca iznimku.
      */

@@ -57,6 +57,18 @@ class UnboundLdapClientTest {
     }
 
     @Test
+    void failedGroupSearchIsLdapErrorNotEmptyGroups() {
+        // groupBase koji ne postoji: prije su se tiho spremale prazne grupe (gubitak prava i SSH ključeva)
+        LdapSettings g = ldap.groupSearchSettings(ldap.startTlsUrl(), true);
+        LdapSettings missing = new LdapSettings(true, g.url(), true, g.bindDn(), g.userBase(), g.userFilter(),
+                g.uidAttr(), g.mailAttr(), g.nameAttr(), "ou=nema," + LdapTestServer.BASE, g.memberAttr(),
+                g.syncMinutes(), g.caCertPem(), null, List.of());
+        LdapUnavailableException e = assertThrows(LdapUnavailableException.class, () -> client.authenticate(missing,
+                LdapTestServer.BIND_PASSWORD, "ana", pw(LdapTestServer.ANA_PASSWORD)));
+        assertTrue(e.getMessage().contains("groupBase"), e.getMessage());
+    }
+
+    @Test
     void authenticatesWithMemberOf() throws Exception {
         LdapSettings s = ldap.memberOfSettings(ldap.ldapsUrl(), false);
         LdapUser u = client.authenticate(s, LdapTestServer.BIND_PASSWORD, "ana", pw(LdapTestServer.ANA_PASSWORD))

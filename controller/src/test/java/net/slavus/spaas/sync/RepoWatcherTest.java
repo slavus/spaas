@@ -194,6 +194,27 @@ class RepoWatcherTest {
         assertEquals(1, events.size());
     }
 
+    @Test
+    void pushedUserKeyChangeReconcilesAfterRepoLock() throws Exception {
+        RepoWatcher w = settledWatcher();
+        int[] calls = {0};
+        boolean[] underLock = {false};
+        w.onUserKeysChanged(() -> {
+            underLock[0] |= net.slavus.spaas.change.RepoLock.heldByCurrentThread();
+            calls[0]++;
+        });
+
+        remoteCommit(Map.of("cluster/user-keys/ana.pub", utf8(net.slavus.spaas.testsupport.TestKeys.PUBLIC
+                + " spaas-user:ana\n")));
+        w.sync();
+
+        assertEquals(1, calls[0]);
+        assertFalse(underLock[0], "usklađivanje ide nakon otpuštanja RepoLocka");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:4"))));
+        w.sync();
+        assertEquals(1, calls[0]);
+    }
+
     /** syncEdge koji samo broji pozive i pamti je li RepoLock bio držan. */
     static final class CountingWireguard extends net.slavus.spaas.wg.WireguardService {
         int calls;

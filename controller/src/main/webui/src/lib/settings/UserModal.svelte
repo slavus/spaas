@@ -305,6 +305,7 @@
 		load={() => api.userSshKey(username)}
 		save={(k) => api.setUserSshKey(username, k)}
 		remove={() => api.deleteUserSshKey(username)}
+		{self}
 		onclose={closeSshKey}
 	/>
 {/if}

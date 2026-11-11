@@ -21,6 +21,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
+import net.slavus.spaas.adopt.AuthorizedKeysBlock;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.Breakglass;
 import net.slavus.spaas.auth.Principal;
@@ -71,21 +72,41 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Logger LOG = Logger.getLogger(UserSshKeys.class);
 
+    /** Vrsta pažnje noda: node nema bloka spaas, pa ključevi korisnika nisu upisani. */
+    public static final String SKIPPED = "user-key-skipped";
+    /** Pažnja klastera: LDAP korisnici imaju ključ, a periodička LDAP sinkronizacija nije uključena. */
+    public static final String LDAP_SYNC_OFF = "user-keys-ldap-sync-off";
+
     /** Prava korisnika ({@link RbacState} u produkciji); obje metode bacaju kad {@code rbac.yml} nije ispravan. */
     public interface Rights {
         Grants grants(String user, String source, Set<String> groups);
 
-        boolean ldapEnabled();
+        /**
+         * Smiju li ključevi LDAP korisnika na nodeove: LDAP je uključen i periodička sinkronizacija radi
+         * ({@code syncMinutes > 0}), pa se uklonjeni korisnik u LDAP-u otkrije i njegov ključ ukloni.
+         */
+        boolean ldapKeysAllowed();
     }
 
-    /** Ključ korisnika: cijeli redak (s komentarom {@code spaas-user:<korisnik>}) i otisak. */
-    public record Key(String key, String fingerprint) {}
+    /** LDAP korisnik postavlja ključ dok periodička LDAP sinkronizacija nije uključena (422). */
+    public static final class LdapSyncOffException extends IllegalArgumentException {
+        LdapSyncOffException() {
+            super("SSH ključ LDAP korisnika ide na nodeove samo uz uključenu periodičku LDAP sinkronizaciju (Postavke → "
+                    + "LDAP, sinkronizacija svakih N minuta); bez nje se uklonjeni korisnik u LDAP-u ne bi otkrio");
+        }
+    }
+
+    /**
+     * Ključ korisnika: cijeli redak (s komentarom {@code spaas-user:<korisnik>}), otisak i tko ga je zadnji postavio
+     * (autor zadnjeg commita datoteke; null kad se ne zna).
+     */
+    public record Key(String key, String fingerprint, String setBy) {}
 
     /** Promjena ključa: commit, otisak (null kod uklanjanja) i posao upisa na nodeove (null kad ga ne treba). */
     public record Change(String commit, String fingerprint, String jobId) {}
 
     /** Zadnji upis na node. */
-    record NodeRow(String node, String users, boolean ok, String pending, String error) {}
+    record NodeRow(String node, String users, boolean ok, String pending, String error, boolean skipped) {}
 
     private final GitStore git;
     private final DataSource ds;
@@ -105,9 +126,10 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
             }
 
             @Override
-            public boolean ldapEnabled() {
-                return rbac.ldap().map(LdapSettings::enabled).orElseThrow(() -> new RbacInvalidException(
+            public boolean ldapKeysAllowed() {
+                LdapSettings s = rbac.ldap().orElseThrow(() -> new RbacInvalidException(
                         rbac.invalid().orElse("rbac.yml se ne može pročitati")));
+                return s.enabled() && s.syncMinutes() > 0;
             }
         }, clusterKeys, audit);
     }
@@ -127,11 +149,17 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
 
     public Optional<Key> key(String user) {
         if (!validName(user)) return Optional.empty();
-        return RepoLock.run(() -> git.read(path(user))).map(b -> new String(b, StandardCharsets.UTF_8).strip())
+        return RepoLock.run(() -> git.read(path(user)).map(b -> new String(b, StandardCharsets.UTF_8).strip())
                 .map(l -> {
-                    String fp = ClusterKeys.fingerprintOrNull(l);
-                    return new Key(l, fp);
-                });
+                    String setBy;
+                    try {
+                        var log = git.log(1, path(user));
+                        setBy = log.isEmpty() ? null : log.get(0).author();
+                    } catch (RuntimeException e) {
+                        setBy = null;
+                    }
+                    return new Key(l, ClusterKeys.fingerprintOrNull(l), setBy);
+                }));
     }
 
     /** Korisnici koji imaju ključ u gitu. */
@@ -154,6 +182,9 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
     public Change put(String user, String key, String actor) {
         requireUser(user);
         String line = ClusterKeys.userLine(key, user);
+        if (!users.exists(user) && ldapUsers.find(user).isPresent() && !rights.ldapKeysAllowed()) {
+            throw new LdapSyncOffException();
+        }
         String fp = ClusterKeys.fingerprint(line);
         Set<String> clusterFps = clusterFingerprints();
         String commit = RepoLock.run(() -> {
@@ -177,9 +208,19 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
                     Map.of(path(user), (line + "\n").getBytes(StandardCharsets.UTF_8)), Set.of(),
                     "SSH ključ korisnika " + user + (old.isPresent() ? " zamijenjen" : " postavljen"), actor);
         });
-        if (commit == null) return new Change(RepoLock.run(git::head), fp, null);
-        audit.record(actor, "SSH ključ korisnika postavljen", user, fp, null);
-        return new Change(commit, fp, reconcile("SSH ključ korisnika " + user + " postavljen", actor).orElse(null));
+        // ponovljen isti ključ i dalje usklađuje (npr. prethodni upis nije uspio); greška nakon commita nije 500
+        String reason = "SSH ključ korisnika " + user + " postavljen";
+        if (commit == null) return new Change(RepoLock.run(git::head), fp, safeReconcile(reason, actor).orElse(null));
+        safeAudit(actor, "SSH ključ korisnika postavljen", user, fp);
+        return new Change(commit, fp, safeReconcile(reason, actor).orElse(null));
+    }
+
+    private void safeAudit(String actor, String action, String object, String detail) {
+        try {
+            audit.record(actor, action, object, detail, null);
+        } catch (RuntimeException e) {
+            LOG.warnf("Audit '%s' za %s nije zapisan: %s", action, object, e.getMessage());
+        }
     }
 
     /** Uklanja ključ korisnika iz gita i s nodeova. @throws NotFoundException korisnik nema ključ */
@@ -197,20 +238,27 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
                     "SSH ključ korisnika " + user + " uklonjen", actor);
         });
         if (commit == null) return Optional.empty();
-        audit.record(actor, "SSH ključ korisnika uklonjen", user, null, null);
+        safeAudit(actor, "SSH ključ korisnika uklonjen", user, null);
         return Optional.of(new Change(commit, null,
-                reconcile("SSH ključ korisnika " + user + " uklonjen", actor).orElse(null)));
+                safeReconcile("SSH ključ korisnika " + user + " uklonjen", actor).orElse(null)));
     }
 
     // ---- tko dobiva ključ ----
 
     /**
-     * Korisnik → redak ključa, za korisnike s ključem koji imaju {@code node.manage} na klasteru i nisu onemogućeni.
+     * Odluka po korisniku s ključem u gitu:
+     * <ul>
+     *   <li>dopušteno ({@code granted}): {@code node.manage} na klasteru, račun nije onemogućen; LDAP korisnik je u
+     *       {@code ldap_user}, nije onemogućen, a periodička LDAP sinkronizacija je uključena</li>
+     *   <li>odbijeno (nije ni u jednom popisu): nema datoteke, neispravan ili opozvan ključ, lokalni račun onemogućen ili
+     *       obrisan, LDAP korisnik onemogućen ili nepoznat, nema prava</li>
+     *   <li>bez odluke ({@code unknown}): samo kad se prava ne mogu izračunati (npr. {@code rbac.yml} nije ispravan)</li>
+     * </ul>
      *
-     * @throws RuntimeException prava se ne mogu izračunati ({@code rbac.yml}, baza): ništa se ne smije ukloniti
+     * @throws RuntimeException git ili baza se ne mogu pročitati (tada ClusterKeys čuva retke na nodeu, osim opozvanih)
      */
     @Override
-    public Map<String, String> eligible() {
+    public ClusterKeys.Eligible eligible() {
         Map<String, String> files = RepoLock.run(() -> {
             Map<String, String> out = new TreeMap<>();
             for (String f : git.list(DIR)) {
@@ -220,8 +268,8 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
             }
             return out;
         });
-        Map<String, String> out = new TreeMap<>();
-        Boolean ldapEnabled = null;
+        Map<String, String> granted = new TreeMap<>();
+        Map<String, String> unknown = new TreeMap<>();
         for (var e : files.entrySet()) {
             String user = e.getKey();
             if (!validName(user) || Breakglass.isName(user) || UserStore.isReserved(user)) continue;
@@ -233,23 +281,65 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
                 continue;
             }
             Optional<UserStore.LocalUser> local = users.find(user);
-            boolean ok;
-            if (local.isPresent()) {
-                ok = !local.get().disabled() && rights.grants(user, Principal.LOCAL, Set.of())
-                        .canCluster(Perm.NODE_MANAGE);
-            } else {
-                if (ldapEnabled == null) ldapEnabled = rights.ldapEnabled();
-                Optional<LdapUsers.Cached> ldap = ldapUsers.find(user);
-                ok = ldapEnabled && ldap.isPresent() && !ldap.get().disabled()
-                        && rights.grants(user, Principal.LDAP, ldap.get().groups()).canCluster(Perm.NODE_MANAGE);
+            Optional<LdapUsers.Cached> ldap = local.isPresent() ? Optional.empty() : ldapUsers.find(user);
+            if (local.isPresent() ? local.get().disabled() : ldap.isEmpty() || ldap.get().disabled()) continue;
+            try {
+                boolean ok = local.isPresent()
+                        ? rights.grants(user, Principal.LOCAL, Set.of()).canCluster(Perm.NODE_MANAGE)
+                        : rights.ldapKeysAllowed()
+                                && rights.grants(user, Principal.LDAP, ldap.get().groups()).canCluster(Perm.NODE_MANAGE);
+                if (ok) granted.put(user, line);
+            } catch (RuntimeException ex) {
+                // prava nisu poznata: postojeći redak ostaje, ništa se ne dodaje
+                unknown.put(user, line);
             }
-            if (ok) out.put(user, line);
         }
         // opozvan ključ i ključ koji je već u bloku (ključ klastera, drugi korisnik) ne ulaze, kao u ClusterKeys
-        Set<String> skip = new java.util.HashSet<>(ClusterKeys.revoked(git));
+        Set<String> revoked = ClusterKeys.revoked(git);
+        Set<String> skip = new java.util.HashSet<>(revoked);
         skip.addAll(clusterFingerprints());
-        out.values().removeIf(line -> !skip.add(ClusterKeys.fingerprint(line)));
-        return out;
+        granted.values().removeIf(line -> !skip.add(ClusterKeys.fingerprint(line)));
+        unknown.values().removeIf(line -> revoked.contains(ClusterKeys.fingerprint(line)));
+        return new ClusterKeys.Eligible(granted, unknown);
+    }
+
+    /**
+     * Retci korisnika koji smiju biti u bloku spaas (dopušteni i oni bez odluke); prazno kad se ništa ne može
+     * pročitati (provjera drifta tada ne uspoređuje retke korisnika).
+     */
+    public Optional<Set<String>> allowedLines() {
+        try {
+            ClusterKeys.Eligible e = eligible();
+            Set<String> out = new java.util.HashSet<>(e.granted().values());
+            out.addAll(e.unknown().values());
+            return Optional.of(out);
+        } catch (RuntimeException ex) {
+            return Optional.empty();
+        }
+    }
+
+    /** LDAP korisnik (bez lokalnog računa) čiji ključ ne ide na nodeove jer periodička sinkronizacija nije uključena. */
+    public boolean ldapSyncOff(String user) {
+        try {
+            return !users.exists(user) && ldapUsers.find(user).isPresent() && !rights.ldapKeysAllowed();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** Pažnja klastera {@value #LDAP_SYNC_OFF}: LDAP korisnici imaju ključ, a sinkronizacija nije uključena. */
+    public List<net.slavus.spaas.change.Attention> clusterAttention() {
+        try {
+            if (rights.ldapKeysAllowed()) return List.of();
+            List<String> ldap = withKeys().stream().filter(u -> !users.exists(u) && ldapUsers.find(u).isPresent())
+                    .toList();
+            if (ldap.isEmpty()) return List.of();
+            return List.of(new net.slavus.spaas.change.Attention(LDAP_SYNC_OFF, "warn", "LDAP korisnici "
+                    + String.join(", ", ldap) + " imaju SSH ključ, ali periodička LDAP sinkronizacija nije uključena, pa "
+                    + "njihovi ključevi nisu na nodeovima (uključi sinkronizaciju u Postavke → LDAP)"));
+        } catch (RuntimeException e) {
+            return List.of();
+        }
     }
 
     /** Otisci ključeva klastera (i ključa kontrolera kad se može pročitati). */
@@ -283,7 +373,7 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
     public Optional<String> reconcile(String reason, String user) {
         Map<String, String> want;
         try {
-            want = fingerprints(eligible());
+            want = effective(eligible(), state());
         } catch (RuntimeException e) {
             LOG.warnf("Ključevi korisnika nisu usklađeni (%s): %s; na nodeovima ostaje zadnje stanje", reason,
                     e.getMessage());
@@ -293,12 +383,37 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
         return Optional.of(clusterKeys.redeploy(reason, user == null ? SYSTEM : user));
     }
 
+    /**
+     * Skup koji treba biti na nodeovima (korisnik → otisak): dopušteni, i korisnici bez odluke čiji je isti ključ već
+     * upisan ({@code state}).
+     */
+    private static Map<String, String> effective(ClusterKeys.Eligible e, Map<String, String> state) {
+        Map<String, String> want = fingerprints(e.granted());
+        fingerprints(e.unknown()).forEach((u, fp) -> {
+            if (fp.equals(state.get(u))) want.put(u, fp);
+        });
+        return want;
+    }
+
+    /**
+     * Skripta noda (primjena profila, pregazi drift, priprema, korak keys ili profila preuzetog servera) je zamijenila
+     * blok spaas bez ključeva korisnika: zapis noda se briše i ključevi se odmah vraćaju.
+     */
+    public void scriptRan(String node) {
+        try {
+            forget(node);
+        } catch (RuntimeException e) {
+            LOG.warnf("Stanje ključeva korisnika za %s nije obrisano: %s", node, e.getMessage());
+        }
+        safeReconcile("skripta noda " + node);
+    }
+
     /** Svaki sat: upis i kad je stanje isto (ručno pokrenuta skripta noda uklanja ključeve korisnika). */
     @Scheduled(every = "1h", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void hourly() {
         try {
-            Map<String, String> want = fingerprints(eligible());
-            if (want.isEmpty() && !anythingDeployed()) return;
+            ClusterKeys.Eligible e = eligible();
+            if (e.granted().isEmpty() && e.unknown().isEmpty() && !anythingDeployed()) return;
             clusterKeys.redeployQuietly("SSH ključevi korisnika (provjera svaki sat)", SYSTEM);
         } catch (RuntimeException e) {
             LOG.warnf("Provjera ključeva korisnika nije uspjela: %s", e.getMessage());
@@ -315,10 +430,16 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
 
     /** Usklađivanje iz događaja ili drugog toka: greška se samo bilježi. */
     public void safeReconcile(String reason) {
+        safeReconcile(reason, SYSTEM);
+    }
+
+    /** Kao {@link #reconcile}, ali greška se samo bilježi (npr. nakon commita, da zahtjev ne vrati 500). */
+    public Optional<String> safeReconcile(String reason, String user) {
         try {
-            reconcile(reason, SYSTEM);
+            return reconcile(reason, user);
         } catch (RuntimeException ex) {
             LOG.warnf("Usklađivanje ključeva korisnika (%s) nije uspjelo: %s", reason, ex.getMessage());
+            return Optional.empty();
         }
     }
 
@@ -341,44 +462,60 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
 
     /** Ishod posla iz {@link ClusterKeys}: stanje po nodeu, pažnja za neuspjelo uklanjanje i audit promjene. */
     @Override
-    public synchronized void deployed(Map<String, String> lines, Map<String, String> failures, List<String> nodes,
-            String user) {
-        Map<String, String> want = fingerprints(lines);
-        String canon = canon(want);
+    public synchronized void deployed(ClusterKeys.Outcome o, String user) {
         Map<String, String> before = state();
+        Map<String, String> want = effective(new ClusterKeys.Eligible(o.users(), o.unknown()), before);
+        Set<String> undecided = o.unknown().keySet();
+        Map<String, String> failures = o.failures();
+        String canon = canon(want);
         Map<String, NodeRow> rows = rows();
         // audit samo kad se nešto promijenilo (ne pri svakoj satnoj provjeri ni ponovljenom neuspjehu istog noda)
         boolean changed = failures.isEmpty() && !want.equals(before);
         String now = Instant.now().toString();
-        for (String node : nodes) {
+        for (String node : o.nodes()) {
             NodeRow prev = rows.get(node);
             String error = failures.get(node);
             if (error == null) {
                 changed |= prev == null ? !want.isEmpty() : !prev.ok() || !prev.users().equals(canon);
-                upsert(node, canon, true, null, null, now);
+                upsert(node, canon, true, null, null, o.skipped().contains(node), now);
             } else {
-                Map<String, String> had = prev != null ? parse(prev.users()) : before;
+                // novi node bez zapisa: na njemu nema ključeva korisnika, pa nema ni čega ukloniti
+                Map<String, String> had = prev != null ? parse(prev.users()) : Map.of();
                 Set<String> pending = new TreeSet<>();
                 had.forEach((u, fp) -> {
-                    if (!fp.equals(want.get(u))) pending.add(u);
+                    if (!fp.equals(want.get(u)) && !undecided.contains(u)) pending.add(u);
                 });
                 if (prev != null && prev.pending() != null && !prev.pending().isEmpty()) {
                     for (String u : prev.pending().split(",")) {
-                        if (!want.containsKey(u)) pending.add(u);
+                        if (!want.containsKey(u) && !undecided.contains(u)) pending.add(u);
                     }
                 }
-                upsert(node, prev != null ? prev.users() : canon(before), false,
-                        pending.isEmpty() ? null : String.join(",", pending), error, now);
+                upsert(node, prev != null ? prev.users() : "", false,
+                        pending.isEmpty() ? null : String.join(",", pending), error, false, now);
             }
         }
         if (failures.isEmpty()) replaceState(want, now);
         if (changed) {
-            List<String> ok = nodes.stream().filter(n -> !failures.containsKey(n)).toList();
-            String detail = "korisnici: " + (want.isEmpty() ? "nijedan" : String.join(", ", want.keySet()))
-                    + "; nodeovi: " + (ok.isEmpty() ? "nijedan" : String.join(", ", ok))
-                    + (failures.isEmpty() ? "" : "; nije uspjelo: " + String.join(", ", failures.keySet()));
-            audit.record(user == null ? SYSTEM : user, "SSH ključevi korisnika raspoređeni", null, detail, null);
+            List<String> ok = o.nodes().stream().filter(n -> !failures.containsKey(n)).toList();
+            Set<String> added = new TreeSet<>();
+            want.forEach((u, fp) -> {
+                if (!fp.equals(before.get(u))) added.add(u);
+            });
+            Set<String> removed = new TreeSet<>();
+            before.forEach((u, fp) -> {
+                if (!fp.equals(want.get(u))) removed.add(u);
+            });
+            String detail = "dodani: " + list(added) + "; uklonjeni: " + list(removed)
+                    + "; korisnici: " + list(want.keySet())
+                    + "; nodeovi: " + list(ok)
+                    + (o.skipped().isEmpty() ? "" : "; bez bloka spaas: " + list(o.skipped()))
+                    + (failures.isEmpty() ? "" : "; nije uspjelo: " + list(failures.keySet()));
+            safeAudit(user == null ? SYSTEM : user, "SSH ključevi korisnika raspoređeni", null, detail);
         }
+    }
+
+    private static String list(java.util.Collection<String> c) {
+        return c.isEmpty() ? "nijedan" : String.join(", ", c);
     }
 
     // ---- pažnja ----
@@ -391,9 +528,16 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
         } catch (RuntimeException e) {
             return List.of();
         }
-        if (r == null || r.ok() || r.pending() == null || r.pending().isEmpty()) return List.of();
+        if (r == null) return List.of();
+        if (r.ok() && r.skipped() && !r.users().isEmpty()) {
+            return List.of(new NodeAttention.Issue(SKIPPED, "warn", "SSH ključevi korisnika (" + String.join(", ",
+                    parse(r.users()).keySet()) + ") nisu upisani: " + AuthorizedKeysBlock.PATH + " nema bloka spaas "
+                    + "(preuzeti server bez koraka keys ili se kontroler ne spaja kao root)"));
+        }
+        if (r.ok() || r.pending() == null || r.pending().isEmpty()) return List.of();
         return List.of(new NodeAttention.Issue(PENDING, "error", "SSH ključ korisnika " + r.pending().replace(",", ", ")
-                + " nije uklonjen s noda (" + r.error() + "); ponovni pokušaj pri sljedećoj promjeni i svaki sat"));
+                + " je možda još na nodeu: uklanjanje nije uspjelo (" + r.error() + "). Kontroler ponovno upisuje "
+                + "ključeve pri svakoj promjeni i svaki sat; dok node nije dostupan, provjeri ga ručno"));
     }
 
     @Override
@@ -418,11 +562,11 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
     Map<String, NodeRow> rows() {
         Map<String, NodeRow> out = new LinkedHashMap<>();
         try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT node, users, ok, pending, error FROM user_key_node");
+                PreparedStatement ps = c.prepareStatement("SELECT node, users, ok, pending, error, skipped FROM user_key_node");
                 ResultSet rs = ps.executeQuery()) {
             while (rs.next()) {
                 out.put(rs.getString(1), new NodeRow(rs.getString(1), rs.getString(2), rs.getInt(3) != 0,
-                        rs.getString(4), rs.getString(5)));
+                        rs.getString(4), rs.getString(5), rs.getInt(6) != 0));
             }
             return out;
         } catch (SQLException e) {
@@ -458,11 +602,12 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
         }
     }
 
-    private void upsert(String node, String users, boolean ok, String pending, String error, String now) {
-        exec("INSERT INTO user_key_node(node, users, ok, pending, error, at) VALUES (?,?,?,?,?,?)"
+    private void upsert(String node, String users, boolean ok, String pending, String error, boolean skipped,
+            String now) {
+        exec("INSERT INTO user_key_node(node, users, ok, pending, error, skipped, at) VALUES (?,?,?,?,?,?,?)"
                 + " ON CONFLICT(node) DO UPDATE SET users = excluded.users, ok = excluded.ok,"
-                + " pending = excluded.pending, error = excluded.error, at = excluded.at",
-                node, users, ok ? "1" : "0", pending, error, now);
+                + " pending = excluded.pending, error = excluded.error, skipped = excluded.skipped, at = excluded.at",
+                node, users, ok ? "1" : "0", pending, error, skipped ? "1" : "0", now);
     }
 
     private void exec(String sql, String... args) {

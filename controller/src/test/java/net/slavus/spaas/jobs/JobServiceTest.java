@@ -26,6 +26,18 @@ class JobServiceTest {
     }
 
     @Test
+    void failedStartAuditLeavesNoRunningJob() {
+        JobService failing = new JobService(new Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                throw new IllegalStateException("Zapis u audit nije uspio");
+            }
+        });
+        assertThrows(IllegalStateException.class, () -> failing.start("Ključevi", "spaas", job -> {}));
+        assertEquals(List.of(), failing.runningJobs(), "posao bez niti ne smije ostati „running“");
+    }
+
+    @Test
     void stepsAndStatusRecorded() {
         AtomicBoolean virtual = new AtomicBoolean();
         String id = jobs.start("Uvoz demo", "ana", job -> {

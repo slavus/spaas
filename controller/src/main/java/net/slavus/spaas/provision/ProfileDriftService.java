@@ -179,6 +179,47 @@ public class ProfileDriftService implements NodeRemoved {
     private final DataSource ds;
     private final NodeOps ops;
     private final Supplier<String> controlKey;
+    /** Retci ključeva korisnika koji smiju biti u bloku spaas; prazno kad se ne zna (tada se ne uspoređuju). */
+    Supplier<Optional<java.util.Set<String>>> allowedUserLines = Optional::empty;
+    /** Skripta je zamijenila blok spaas (ključevi korisnika se vraćaju). */
+    java.util.function.Consumer<String> scriptRan = n -> {};
+
+    @Inject
+    void setUserKeys(jakarta.enterprise.inject.Instance<UserSshKeys> keys) {
+        this.allowedUserLines = () -> keys.isResolvable() ? keys.get().allowedLines() : Optional.empty();
+        this.scriptRan = n -> {
+            if (keys.isResolvable()) keys.get().scriptRan(n);
+        };
+    }
+
+    /**
+     * Provjera skripte ne gleda retke {@code spaas-user:*} u bloku (upisuje ih kontroler). Ovdje se uspoređuju s
+     * očekivanima: redak korisnika koji ne smije biti na nodeu (ili nije oblika koji upisuje spaas) je odstupanje
+     * koraka keys. Redak koji nedostaje nije odstupanje (vraća ga sljedeći upis ključeva).
+     */
+    List<Item> userKeyDrift(NodeExecutor ex) {
+        Optional<java.util.Set<String>> allowed = allowedUserLines.get();
+        if (allowed.isEmpty()) return List.of();
+        String current;
+        List<String> lines;
+        try {
+            current = ex.read(net.slavus.spaas.adopt.AuthorizedKeysBlock.PATH)
+                    .map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
+            lines = net.slavus.spaas.adopt.AuthorizedKeysBlock.rawUserLines(current);
+        } catch (RuntimeException e) {
+            return List.of();
+        }
+        List<Item> out = new ArrayList<>();
+        for (String l : lines) {
+            if (allowed.get().contains(l)) continue;
+            String[] t = l.split("\\s+");
+            String fp = ClusterKeys.fingerprintOrNull(l);
+            out.add(new Item("keys", net.slavus.spaas.adopt.AuthorizedKeysBlock.PATH + " " + t[t.length - 1],
+                    "nema (ključ korisnika bez prava na nodeu)", "ključ korisnika" + (fp == null ? "" : " " + fp),
+                    false, false));
+        }
+        return out;
+    }
     private final boolean enabled;
     private final HardeningStore hardening;
 
@@ -343,7 +384,8 @@ public class ProfileDriftService implements NodeRemoved {
             if (r.exitCode() != 0 && r.exitCode() != BootstrapRenderer.CHECK_DIFF_EXIT) {
                 throw new IllegalStateException("skripta je vratila " + r.exitCode() + ": " + SshdHardening.tail(r));
             }
-            List<Item> items = parse(r.stdout());
+            List<Item> items = new ArrayList<>(parse(r.stdout()));
+            items.addAll(userKeyDrift(ex));
             if (!src.node().provisionedBySpaas()) items = acceptSkipped(name, items);
             return Status.of(items, now(), src.node().driftAccepted());
         }
@@ -516,6 +558,8 @@ public class ProfileDriftService implements NodeRemoved {
                 } finally {
                     ops.release(name);
                 }
+                // skripta je zamijenila blok spaas: ključevi korisnika se vraćaju odmah (nakon brave noda)
+                scriptRan.accept(name);
             });
             audit.record(user, "ponovna primjena profila", name);
             return id;

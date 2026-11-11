@@ -37,13 +37,14 @@ public class JobService {
      */
     public String start(String title, String user, String service, Consumer<Job> work) {
         Job job = new Job(UUID.randomUUID().toString(), title, user, service);
+        // audit prije upisa u popis: ako ne uspije, ne ostaje posao „running“ bez niti
+        audit.record(user, "posao pokrenut", job.id() + " " + title);
         synchronized (jobs) {
             jobs.put(job.id(), job);
             while (jobs.size() > KEEP) {
                 jobs.remove(jobs.keySet().iterator().next());
             }
         }
-        audit.record(user, "posao pokrenut", job.id() + " " + title);
         Thread.ofVirtual().name("job-" + job.id()).start(() -> run(job, work));
         return job.id();
     }

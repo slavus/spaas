@@ -177,8 +177,12 @@ public class ServiceResource {
         List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
         out.addAll(ldapSync.attention());
         out.addAll(ldapNetwork.attention());
+        out.addAll(userSshKeys.clusterAttention());
         return out;
     }
+
+    @Inject
+    net.slavus.spaas.provision.UserSshKeys userSshKeys;
 
     @Inject
     Access access;

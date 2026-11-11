@@ -49,11 +49,14 @@ class UserSshKeysTest {
             assignments:
             - {user: admin, role: admin, scope: cluster}
             - {user: op, role: operator, scope: cluster}
+            - {user: op2, role: operator, scope: cluster}
+            - {user: op3, role: operator, scope: cluster}
             - {user: vi, role: viewer, scope: cluster}
             - {user: svcop, role: nodeops, scope: "service:web"}
             ldap:
               enabled: true
               url: ldaps://ldap.example.hr:636
+              syncMinutes: 60
               groups:
               - {group: "cn=ops,ou=groups,dc=example,dc=hr", role: operator, scope: cluster}
             """;
@@ -82,12 +85,14 @@ class UserSshKeysTest {
             }
 
             @Override
-            public boolean ldapEnabled() {
-                return rbac().ldap().enabled();
+            public boolean ldapKeysAllowed() {
+                return rbac().ldap().enabled() && rbac().ldap().syncMinutes() > 0;
             }
         }, clusterKeys, f.audit);
         clusterKeys.userKeys(keys);
-        for (String u : List.of("op", "vi", "svcop")) users.create(u, null, "lozinka-12345".toCharArray());
+        for (String u : List.of("op", "op2", "op3", "vi", "svcop")) {
+            users.create(u, null, "lozinka-12345".toCharArray());
+        }
         seed("n1", block());
         seed("edge", block());
     }
@@ -139,7 +144,17 @@ class UserSshKeysTest {
 
     /** Čeka sve poslove koji rade (posao pokrenut iz događaja). */
     void settle() {
-        for (Job j : f.jobs.runningJobs()) assertTrue(j.await(Duration.ofSeconds(30)));
+        for (Job j : f.jobs.runningJobs()) {
+            if (!j.await(Duration.ofSeconds(30))) {
+                StringBuilder dump = new StringBuilder("posao " + j.title() + " nije završio:\n");
+                Thread.getAllStackTraces().forEach((t, st) -> {
+                    dump.append(t).append('\n');
+                    for (StackTraceElement e : st) dump.append("    ").append(e).append('\n');
+                });
+                System.out.println(dump);
+                throw new AssertionError("posao nije završio: " + j.snapshot());
+            }
+        }
     }
 
     List<String> audit(String action) throws Exception {
@@ -183,7 +198,7 @@ class UserSshKeysTest {
         String a = ed25519();
         await(keys.put("admin", a, "admin").jobId());
         assertEquals(block(a + " spaas-user:admin", k + " spaas-user:op"), keysOn("n1"));
-        assertEquals(Map.of("admin", a + " spaas-user:admin", "op", k + " spaas-user:op"), keys.eligible());
+        assertEquals(Map.of("admin", a + " spaas-user:admin", "op", k + " spaas-user:op"), keys.eligible().granted());
         // audit bez ključeva, s korisnicima i nodeovima
         assertEquals(List.of("op|" + ClusterKeys.fingerprint(k), "admin|" + ClusterKeys.fingerprint(a)),
                 audit("SSH ključ korisnika postavljen"));
@@ -203,7 +218,7 @@ class UserSshKeysTest {
         UserSshKeys.Change c = keys.put("vi", k, "vi");
         assertNotNull(c.commit());
         assertNull(c.jobId(), "čitač nema node.manage: nema upisa");
-        assertEquals(Map.of(), keys.eligible());
+        assertEquals(Map.of(), keys.eligible().granted());
         assertEquals(block(), keysOn("n1"));
         assertTrue(f.node("n1").writes().isEmpty());
     }
@@ -211,7 +226,7 @@ class UserSshKeysTest {
     @Test
     void serviceScopedOperatorNotEligible() throws Exception {
         keys.put("svcop", ed25519(), "svcop");
-        assertEquals(Map.of(), keys.eligible());
+        assertEquals(Map.of(), keys.eligible().granted());
         assertEquals(block(), keysOn("edge"));
     }
 
@@ -358,7 +373,7 @@ class UserSshKeysTest {
 
         // ni kad dođe u git mimo API-ja
         f.commit(Map.of("cluster/user-keys/op.pub", TestKeys.PUBLIC + " spaas-user:op\n"));
-        assertEquals(Map.of(), keys.eligible());
+        assertEquals(Map.of(), keys.eligible().granted());
         keys.reconcile("git", "spaas").ifPresent(this::await);
         assertFalse(keysOn("n1").contains(blob(TestKeys.PUBLIC)), keysOn("n1"));
     }
@@ -410,5 +425,156 @@ class UserSshKeysTest {
         seed("n1", block());
         keys.hourly();
         assertEquals(block(k + " spaas-user:op"), keysOn("n1"));
+    }
+
+    // ---- fix round 1 ----
+
+    @Test
+    void scriptRunRemovedKeysRestoredImmediately() throws Exception {
+        String k = deployOp();
+        // primjena profila / pregazi drift / korak keys: skripta je zamijenila blok bez ključeva korisnika
+        seed("n1", block());
+        assertTrue(keys.reconcile("bez promjene u bazi", "spaas").isEmpty(), "bez forget bi upis izostao");
+        keys.scriptRan("n1");
+        settle();
+        assertEquals(block(k + " spaas-user:op"), keysOn("n1"));
+    }
+
+    @Test
+    void scriptRanHooksCallUserKeys() throws Exception {
+        List<String> ran = new ArrayList<>();
+        ProfileDriftService drift = new ProfileDriftService(f.store, f.executors, f.jobs, f.audit, f.ds, f.ops,
+                () -> NodesFixture.KEY);
+        drift.scriptRan = ran::add;
+        NodesFixture.await(f.jobs, drift.startApply("n1", "admin"));
+        assertEquals(List.of("n1"), ran);
+    }
+
+    @Test
+    void rbacInvalidStillRemovesDisabledAndDeletedKeys() throws Exception {
+        String k1 = ed25519();
+        String k2 = ed25519();
+        String k3 = ed25519();
+        keys.put("op", k1, "op");
+        keys.put("op2", k2, "op2");
+        await(keys.put("op3", k3, "op3").jobId());
+        settle();
+        assertEquals(block(k1 + " spaas-user:op", k2 + " spaas-user:op2", k3 + " spaas-user:op3"), keysOn("n1"));
+
+        f.commit(Map.of("cluster/rbac.yml", "assignments: [nije: ispravno\n"));
+        // potvrđeni gubitci: ključ obrisan, račun onemogućen; op3 je bez odluke (rbac.yml) i ostaje
+        keys.remove("op", "op");
+        users.setDisabled("op2", true);
+        keys.reconcile("onemogućen", "admin").ifPresent(this::await);
+        settle();
+
+        for (String node : List.of("n1", "edge")) {
+            assertEquals(block(k3 + " spaas-user:op3"), keysOn(node), node);
+        }
+        // bez odluke se ne dodaje: op3 nije na novom nodeu s blokom
+        assertEquals(Map.of("op3", k3 + " spaas-user:op3"), keys.eligible().unknown());
+        assertEquals(Map.of(), keys.eligible().granted());
+    }
+
+    @Test
+    void ldapKeysOnlyWithPeriodicSync() throws Exception {
+        ldap.recordLogin(new LdapClient.LdapUser("uid=ivana,dc=x", "ivana", "Ivana", null, Set.of(OPS)),
+                Instant.now());
+        String k = ed25519();
+        await(keys.put("ivana", k, "ivana").jobId());
+        assertTrue(keysOn("n1").contains(k + " spaas-user:ivana"));
+        assertTrue(keys.clusterAttention().isEmpty());
+        assertFalse(keys.ldapSyncOff("ivana"));
+
+        // sinkronizacija isključena (samo pri prijavi): ključ se uklanja, novi se ne može postaviti, pažnja klastera
+        f.commit(Map.of("cluster/rbac.yml", RBAC.replace("syncMinutes: 60", "syncMinutes: 0")));
+        keys.onRbacChanged(new RbacChanged(f.store.head()));
+        settle();
+        assertEquals(block(), keysOn("n1"));
+        assertThrows(UserSshKeys.LdapSyncOffException.class, () -> keys.put("ivana", ed25519(), "ivana"));
+        assertTrue(keys.ldapSyncOff("ivana"));
+        List<net.slavus.spaas.change.Attention> att = keys.clusterAttention();
+        assertEquals(1, att.size());
+        assertEquals(UserSshKeys.LDAP_SYNC_OFF, att.get(0).kind());
+        assertTrue(att.get(0).message().contains("ivana"), att.get(0).message());
+        // lokalni korisnik nije pogođen
+        String o = deployOp();
+        assertTrue(keysOn("edge").contains(o + " spaas-user:op"));
+    }
+
+    @Test
+    void retriedPutOfSameKeyStillReconciles() throws Exception {
+        f.unreachable.add("n1");
+        String k = ed25519();
+        settleJob(keys.put("op", k, "op").jobId());
+        assertFalse(keysOn("n1").contains(blob(k)));
+        // novi node bez zapisa čiji prvi upis ne uspije: na njemu nema čega ukloniti, nema pažnje
+        assertEquals(List.of(), keys.attention("n1"));
+        f.unreachable.remove("n1");
+
+        UserSshKeys.Change c = keys.put("op", k, "op");
+        assertNotNull(c.jobId(), "isti ključ ponovno: commita nema, ali usklađivanje radi");
+        await(c.jobId());
+        assertEquals(block(k + " spaas-user:op"), keysOn("n1"));
+    }
+
+    void settleJob(String id) {
+        if (id != null) NodesFixture.await(f.jobs, id);
+    }
+
+    @Test
+    void nodeWithoutBlockGetsSkippedAttention() throws Exception {
+        deployOp();
+        List<NodeAttention.Issue> n2 = keys.attention("n2");
+        assertEquals(1, n2.size(), n2.toString());
+        assertEquals(UserSshKeys.SKIPPED, n2.get(0).kind());
+        assertTrue(n2.get(0).message().contains("op"), n2.get(0).message());
+        assertEquals(List.of(), keys.attention("n1"));
+        assertTrue(audit("SSH ključevi korisnika raspoređeni").get(0).contains("bez bloka spaas: n2"));
+    }
+
+    @Test
+    void auditListsAddedAndRemoved() throws Exception {
+        deployOp();
+        assertTrue(audit("SSH ključevi korisnika raspoređeni").get(0).contains("dodani: op; uklonjeni: nijedan"),
+                audit("SSH ključevi korisnika raspoređeni").toString());
+        f.commit(Map.of("cluster/rbac.yml", RBAC_WITHOUT_OP));
+        keys.onRbacChanged(new RbacChanged(f.store.head()));
+        settle();
+        assertTrue(audit("SSH ključevi korisnika raspoređeni").getLast().contains("dodani: nijedan; uklonjeni: op"),
+                audit("SSH ključevi korisnika raspoređeni").toString());
+    }
+
+    @Test
+    void hourlyDoesNotWaitForBusyNode() throws Exception {
+        String k = deployOp();
+        seed("edge", block());
+        clusterKeys.claimWait = Duration.ofSeconds(30);
+        f.ops.claim("n1", "ažuriranje OS-a");
+        long t0 = System.nanoTime();
+        keys.hourly();
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 5, "satni upis ne čeka zauzeti node");
+        assertEquals(block(k + " spaas-user:op"), keysOn("edge"));
+        f.ops.release("n1");
+    }
+
+    @Test
+    void driftCheckReportsUnexpectedUserLines() throws Exception {
+        String k = deployOp();
+        String stray = ed25519() + " spaas-user:bivsi";
+        String forged = "command=\"/bin/sh\" " + ed25519() + " spaas-user:op";
+        seed("n1", block(k + " spaas-user:op", stray, forged));
+        ProfileDriftService drift = new ProfileDriftService(f.store, f.executors, f.jobs, f.audit, f.ds, f.ops,
+                () -> NodesFixture.KEY);
+        drift.allowedUserLines = keys::allowedLines;
+
+        List<ProfileDriftService.Item> items = drift.userKeyDrift(f.node("n1"));
+
+        assertEquals(2, items.size(), items.toString());
+        assertTrue(items.stream().allMatch(i -> i.step().equals("keys") && i.drift()));
+        assertTrue(items.get(0).item().endsWith("spaas-user:bivsi"), items.toString());
+        // bez poznatog skupa nema usporedbe
+        drift.allowedUserLines = java.util.Optional::empty;
+        assertEquals(List.of(), drift.userKeyDrift(f.node("n1")));
     }
 }

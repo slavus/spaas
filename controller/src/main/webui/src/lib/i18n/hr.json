@@ -1942,7 +1942,9 @@
 		"uklonjen": "Ključ je uklonjen.",
 		"raspored": "Upis na nodeove je pokrenut (Poslovi).",
 		"bezRasporeda": "Na nodeovima nema promjene (ključ ide samo uz node.manage na cijelom klasteru).",
-		"samoCitanje": "U načinu „prikaži kao“ ključ se ne može mijenjati."
+		"samoCitanje": "U načinu „prikaži kao“ ključ se ne može mijenjati.",
+		"postavio": "Postavio: {ime}",
+		"ldapBezSinkronizacije": "Ključ LDAP korisnika ide na nodeove samo uz uključenu periodičku LDAP sinkronizaciju (Postavke → LDAP). Bez nje se korisnik uklonjen u LDAP-u ne bi otkrio, pa ključ sada nije na nodeovima i ne može se postaviti."
 	},
 	"korisnici": {
 		"korisnik": "Korisnik",

@@ -18,10 +18,12 @@
 		remove: () => Promise<SshKeyChange>;
 		/** „prikaži kao“: samo pregled */
 		readonly?: boolean;
+		/** prijavljeni korisnik: „postavio X“ samo kad je ključ postavio netko drugi */
+		self?: string;
 		onclose: () => void;
 	}
 
-	let { title, load, save, remove, readonly = false, onclose }: Props = $props();
+	let { title, load, save, remove, readonly = false, self, onclose }: Props = $props();
 
 	let current = $state<SshKeyView | null>(null);
 	let key = $state('');
@@ -95,12 +97,18 @@
 				<button type="button" class="x" aria-label={t('potvrda.odustani')} onclick={onclose}>×</button>
 			</div>
 			<p class="mu small">{t('sshKljuc.opis')}</p>
+			{#if current?.ldapSyncOff}
+				<div class="note msg" role="note">{t('sshKljuc.ldapBezSinkronizacije')}</div>
+			{/if}
 			<div class="field">
 				<span class="lbl">{t('sshKljuc.trenutni')}</span>
 				{#if current === null && !error}
 					<div class="mu small">{t('sshKljuc.ucitavam')}</div>
 				{:else if current?.key}
 					<code class="fp">{current.fingerprint}</code>
+					{#if current.setBy && current.setBy !== self}
+						<div class="mu small">{t('sshKljuc.postavio', { ime: current.setBy })}</div>
+					{/if}
 				{:else}
 					<div class="mu small">{t('sshKljuc.nema')}</div>
 				{/if}

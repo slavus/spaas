@@ -288,12 +288,18 @@ public class AuthResource {
         return deleteSshKey(sshKeys, user, user);
     }
 
-    /** {@code {key, fingerprint}} ključa korisnika (javni ključ, nije tajna). */
+    /**
+     * {@code {key, fingerprint, setBy, ldapSyncOff}} ključa korisnika (javni ključ, nije tajna). {@code setBy}: tko ga
+     * je zadnji postavio (autor commita); {@code ldapSyncOff}: LDAP korisnik čiji ključ ne ide na nodeove jer
+     * periodička LDAP sinkronizacija nije uključena.
+     */
     public static Map<String, Object> sshKeyView(UserSshKeys keys, String user) {
         Map<String, Object> out = new LinkedHashMap<>();
         var k = keys.key(user);
         out.put("key", k.map(UserSshKeys.Key::key).orElse(null));
         out.put("fingerprint", k.map(UserSshKeys.Key::fingerprint).orElse(null));
+        out.put("setBy", k.map(UserSshKeys.Key::setBy).orElse(null));
+        out.put("ldapSyncOff", keys.ldapSyncOff(user));
         return out;
     }
 
@@ -306,6 +312,8 @@ public class AuthResource {
             out.put("fingerprint", c.fingerprint());
             out.put("jobId", c.jobId());
             return Response.ok(out).build();
+        } catch (UserSshKeys.LdapSyncOffException e) {
+            return error(UNPROCESSABLE, "SSH_KEY_LDAP_SYNC_OFF", e.getMessage());
         } catch (IllegalArgumentException e) {
             return error(UNPROCESSABLE, "SSH_KEY_INVALID", e.getMessage());
         }

@@ -220,6 +220,19 @@ describe('zaglavlje prema pravima', () => {
 		expect(within(ro).queryByRole('button', { name: t('sshKljuc.spremi') })).toBeNull();
 	});
 
+	it('moj SSH ključ: tko ga je postavio i napomena za LDAP bez sinkronizacije', async () => {
+		stub({
+			'/api/auth/ssh-key': { key: 'ssh-ed25519 AAAA spaas-user:hrvoje', fingerprint: 'SHA256:x', setBy: 'admin', ldapSyncOff: true }
+		});
+		session.me = me();
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('sshKljuc.moj') }));
+		const dialog = await screen.findByRole('dialog');
+		expect(await within(dialog).findByText(t('sshKljuc.postavio', { ime: 'admin' }))).toBeInTheDocument();
+		expect(within(dialog).getByText(t('sshKljuc.ldapBezSinkronizacije'))).toBeInTheDocument();
+	});
+
 	it('breakglass nema „moj SSH ključ“', async () => {
 		stub();
 		session.me = me({ username: 'breakglass' });

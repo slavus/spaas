@@ -186,6 +186,8 @@ public class UserResource {
             return error(Response.Status.CONFLICT.getStatusCode(), "USER_EXISTS",
                     "LDAP korisnik " + username.toLowerCase(java.util.Locale.ROOT) + " već postoji");
         }
+        // ključ koji je ostao u gitu pod tim imenom (npr. bivši LDAP korisnik) ne prelazi na novi račun
+        sshKeys.removeIfPresent(username, actor());
         users.create(username, displayName(req.displayName()), req.password().toCharArray());
         audit.record(actor(), "korisnik stvoren", username, null, ip(http));
         return Response.status(Response.Status.CREATED).entity(view(summary(username))).build();
@@ -247,7 +249,7 @@ public class UserResource {
         }
         if (req.disabled() != null) {
             // onemogućen korisnik gubi SSH ključ na nodeovima, omogućen ga dobiva natrag
-            sshKeys.reconcile("korisnik " + username + (req.disabled() ? " onemogućen" : " omogućen"), actor());
+            sshKeys.safeReconcile("korisnik " + username + (req.disabled() ? " onemogućen" : " omogućen"), actor());
         }
         return Response.ok(view(summary(username))).build();
     }

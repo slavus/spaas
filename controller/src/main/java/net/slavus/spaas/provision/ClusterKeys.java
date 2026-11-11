@@ -93,29 +93,48 @@ public class ClusterKeys {
     public record Change(String commit, String jobId, List<String> warnings) {}
 
     /**
+     * Odluka o ključevima korisnika: {@code granted} (korisnik → redak) idu na nodeove; {@code unknown} (korisnik →
+     * redak iz gita) su korisnici čija se prava trenutno ne mogu izračunati (npr. {@code rbac.yml} nije ispravan): njihov
+     * redak ostaje na nodeu ako je već tamo i jednak je ključu u gitu, ali se ne dodaje. Svi ostali se uklanjaju.
+     */
+    public record Eligible(Map<String, String> granted, Map<String, String> unknown) {
+        public Eligible {
+            granted = Map.copyOf(granted);
+            unknown = Map.copyOf(unknown);
+        }
+
+        public static Eligible of(Map<String, String> granted) {
+            return new Eligible(granted, Map.of());
+        }
+    }
+
+    /**
+     * Ishod posla: {@code users} upisani skup (bez opozvanih i ponovljenih), {@code unknown} korisnici bez odluke,
+     * {@code failures} nodeovi (→ greška) na kojima upis nije uspio, {@code skipped} nodeovi bez bloka spaas (ništa nije
+     * upisano), {@code nodes} svi nodeovi posla.
+     */
+    public record Outcome(Map<String, String> users, Map<String, String> unknown, Map<String, String> failures,
+            Set<String> skipped, List<String> nodes) {}
+
+    /**
      * Ključevi korisnika u bloku spaas ({@link UserSshKeys}). {@link #eligible()} se zove jednom po poslu, prije upisa;
-     * kad baci iznimku, ključevi korisnika na nodeovima se ne mijenjaju. {@link #deployed} javlja ishod posla.
+     * kad baci iznimku (ništa se ne može pročitati), retci korisnika na nodeovima koji nisu opozvani ostaju.
+     * {@link #deployed} javlja ishod posla.
      */
     public interface UserKeys {
         UserKeys NONE = new UserKeys() {
             @Override
-            public Map<String, String> eligible() {
-                return Map.of();
+            public Eligible eligible() {
+                return Eligible.of(Map.of());
             }
 
             @Override
-            public void deployed(Map<String, String> users, Map<String, String> failures, List<String> nodes,
-                    String user) {}
+            public void deployed(Outcome outcome, String user) {}
         };
 
-        /** Korisnik → redak ključa ({@link #userLine}) za korisnike čiji ključ treba biti na nodeovima. */
-        Map<String, String> eligible();
+        Eligible eligible();
 
-        /**
-         * Kraj posla: {@code users} je upisani skup, {@code failures} nodeovi (→ greška) na kojima upis nije uspio, a
-         * {@code nodes} svi nodeovi posla.
-         */
-        void deployed(Map<String, String> users, Map<String, String> failures, List<String> nodes, String user);
+        void deployed(Outcome outcome, String user);
     }
 
     /** Ishod upisa na jedan node (za posao ili tihi upis iz rasporeda). */
@@ -456,29 +475,40 @@ public class ClusterKeys {
      * se ne mogu izračunati, retci korisnika na nodeu ostaju. Na kraju {@link UserKeys#deployed} dobiva ishod.
      */
     private void deploy(Steps steps, Supplier<List<String>> nodeList, String user) {
+        deploy(steps, nodeList, user, claimWait);
+    }
+
+    private void deploy(Steps steps, Supplier<List<String>> nodeList, String user, Duration wait) {
         deployLock.lock();
         try {
             List<String> nodes = nodeList.get();
             UserKeys source = userKeys.get();
             Map<String, String> users;
+            Map<String, String> unknown = Map.of();
             try {
-                Map<String, String> eligible = source.eligible();
+                Eligible eligible = source.eligible();
                 // bez opozvanih i ponovljenih: users je točno ono što ide na nodeove (i u stanje ključeva korisnika)
                 users = new TreeMap<>();
-                for (String line : userLines(authorizedKeys(git, controlKey.get()), eligible, revoked(git))) {
-                    users.put(line.substring(line.lastIndexOf(' ') + 1 + USER_TAG.length()), line);
+                for (String line : userLines(authorizedKeys(git, controlKey.get()), eligible.granted(), revoked(git))) {
+                    users.put(userOf(line), line);
+                }
+                unknown = eligible.unknown();
+                if (!unknown.isEmpty()) {
+                    steps.log("prava korisnika " + String.join(", ", new TreeMap<>(unknown).keySet()) + " se ne mogu "
+                            + "izračunati; njihovi postojeći retci na nodeovima ostaju, novi se ne dodaju");
                 }
             } catch (RuntimeException e) {
                 users = null;
                 String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 LOG.warnf("Ključevi korisnika se ne mogu izračunati (%s); retci korisnika na nodeovima ostaju", why);
                 steps.log("ključevi korisnika se ne mogu izračunati (" + why + "); retci korisnika na nodeovima ostaju"
-                        + " kakvi jesu");
+                        + " kakvi jesu (osim opozvanih)");
             }
             Map<String, String> failures = new TreeMap<>();
+            Set<String> skipped = new java.util.TreeSet<>();
             for (String node : nodes) {
                 try {
-                    claim(node);
+                    ops.claim(node, "ključevi klastera", wait);
                 } catch (IllegalArgumentException e) {
                     String why = "preskočeno: " + e.getMessage()
                             + "; ključevi se upisuju sljedećom promjenom ili korakom keys";
@@ -487,7 +517,9 @@ public class ClusterKeys {
                     continue;
                 }
                 try {
-                    steps.ok(node, deployOn(node, users));
+                    NodeResult r = deployOn(node, users, unknown);
+                    if (r.skipped()) skipped.add(node);
+                    steps.ok(node, r.detail());
                 } catch (RuntimeException e) {
                     LOG.warnf("Ključevi klastera na %s nisu upisani: %s", node, e.getMessage());
                     String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -499,7 +531,7 @@ public class ClusterKeys {
             }
             if (users != null) {
                 try {
-                    source.deployed(users, failures, nodes, user);
+                    source.deployed(new Outcome(users, unknown, failures, skipped, nodes), user);
                 } catch (RuntimeException e) {
                     LOG.warnf("Stanje ključeva korisnika nije zapisano: %s", e.getMessage());
                 }
@@ -508,6 +540,14 @@ public class ClusterKeys {
             deployLock.unlock();
         }
     }
+
+    /** Korisnik iz retka {@link #userLine}. */
+    static String userOf(String line) {
+        String s = line.strip();
+        return s.substring(s.lastIndexOf(' ') + 1 + USER_TAG.length());
+    }
+
+    private record NodeResult(String detail, boolean skipped) {}
 
     /**
      * Blok spaas (s ključevima korisnika) iznova na svim nodeovima, kao posao ({@code reason} u logu posla). Dok
@@ -545,7 +585,10 @@ public class ClusterKeys {
         }
     }
 
-    /** Kao {@link #redeploy}, ali u pozivajućoj niti i bez posla (raspored); ishod ide u log. */
+    /**
+     * Kao {@link #redeploy}, ali u pozivajućoj niti i bez posla (raspored); ishod ide u log. Zauzeti node se ne čeka
+     * (preskače se do sljedećeg pokušaja), pa raspored ne drži {@link #deployLock} dugo.
+     */
     public void redeployQuietly(String reason, String user) {
         deploy(new Steps() {
             @Override
@@ -562,34 +605,42 @@ public class ClusterKeys {
             public void log(String line) {
                 LOG.info(line);
             }
-        }, this::currentNodes, user);
+        }, this::currentNodes, user, Duration.ZERO);
     }
 
     private List<String> currentNodes() {
         return RepoLock.run(() -> List.copyOf(ClusterState.load(git).nodes().keySet()));
     }
 
-    /** Brava noda; na zauzeti node čeka do {@link #claimWait}. */
-    private void claim(String node) {
-        ops.claim(node, "ključevi klastera", claimWait);
-    }
-
     /**
      * Blok spaas na nodeu = trenutni ključevi iz repoa (čitaju se sada, pod bravom noda), pa ključevi korisnika
-     * {@code users}; kad je {@code users} null, retci korisnika koji su već u bloku ostaju.
+     * {@code users} i postojeći retci korisnika bez odluke ({@code unknown}: samo redak jednak ključu u gitu). Kad je
+     * {@code users} null, postojeći retci korisnika ostaju, osim opozvanih.
      */
-    private String deployOn(String node, Map<String, String> users) {
+    private NodeResult deployOn(String node, Map<String, String> users, Map<String, String> unknown) {
         List<String> keys = new ArrayList<>(authorizedKeys(git, controlKey.get()));
-        Set<String> revoked = users == null ? Set.of() : revoked(git);
+        Set<String> revoked;
+        try {
+            revoked = revoked(git);
+        } catch (RuntimeException e) {
+            revoked = Set.of();
+        }
         try (NodeExecutor ex = executors.forNode(node)) {
             String current = ex.read(AuthorizedKeysBlock.PATH).map(b -> new String(b, StandardCharsets.UTF_8))
                     .orElse(null);
-            keys.addAll(users == null ? AuthorizedKeysBlock.userLines(current) : userLines(keys, users, revoked));
+            Map<String, String> lines = new TreeMap<>();
+            for (String l : AuthorizedKeysBlock.userLines(current)) {
+                String u = userOf(l);
+                if (users == null || l.equals(unknown.get(u))) lines.put(u, l);
+            }
+            if (users != null) lines.putAll(users);
+            keys.addAll(userLines(keys, lines, revoked));
             String next = AuthorizedKeysBlock.replace(current, keys);
             if (next == null) {
-                return "preskočeno: " + AuthorizedKeysBlock.PATH + " nema bloka spaas (ključevi se dodaju korakom keys)";
+                return new NodeResult("preskočeno: " + AuthorizedKeysBlock.PATH
+                        + " nema bloka spaas (ključevi se dodaju korakom keys)", true);
             }
-            if (next.equals(current)) return "bez promjene (" + keys.size() + " ključ(a))";
+            if (next.equals(current)) return new NodeResult("bez promjene (" + keys.size() + " ključ(a))", false);
             ex.write(AuthorizedKeysBlock.PATH, next.getBytes(StandardCharsets.UTF_8), "600");
             try (NodeExecutor fresh = executors.forNode(node)) {
                 ExecResult t = fresh.exec("true", TIMEOUT);
@@ -599,7 +650,7 @@ public class ClusterKeys {
                 throw new IllegalStateException("Nova SSH sesija nakon promjene ključeva nije uspjela (" + e.getMessage()
                         + "); " + AuthorizedKeysBlock.PATH + " je vraćen", e);
             }
-            return keys.size() + " ključ(a) u bloku spaas; retci izvan bloka ostaju";
+            return new NodeResult(keys.size() + " ključ(a) u bloku spaas; retci izvan bloka ostaju", false);
         }
     }
 

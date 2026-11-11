@@ -376,6 +376,7 @@
 			save={api.setMySshKey}
 			remove={api.deleteMySshKey}
 			readonly={viewing}
+			self={me.username}
 			onclose={() => (sshKeyOpen = false)}
 		/>
 	{/if}

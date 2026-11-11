@@ -47,6 +47,31 @@ class AuditTest {
     }
 
     @Test
+    void recordRetriesWhileAnotherConnectionWrites() throws Exception {
+        audit.record("ana", "prijava", null);
+        // drugi spoj drži upis (npr. posao ključeva korisnika): čitanje pa upis u auditu dobiva SQLITE_BUSY
+        try (Connection writer = ds.getConnection()) {
+            writer.setAutoCommit(false);
+            try (PreparedStatement ps = writer.prepareStatement("INSERT INTO user_key_state(username, fingerprint,"
+                    + " deployed_at) VALUES ('x', 'SHA256:x', 'now')")) {
+                ps.executeUpdate();
+            }
+            Thread t = Thread.ofVirtual().start(() -> {
+                try {
+                    Thread.sleep(300);
+                    writer.commit();
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            audit.record("ben", "prijava", null);
+            t.join();
+        }
+        assertEquals("2", one("SELECT count(*) FROM audit"));
+        assertTrue(audit.verifyChain().isEmpty());
+    }
+
+    @Test
     void updateAndDeleteRejected() throws SQLException {
         audit.record("ana", "prijava", null);
         var up = assertThrows(SQLException.class, () -> sql("UPDATE audit SET object = 'x'"));

@@ -111,8 +111,23 @@ class SshKeyResourceTest {
         as(admin).body(Map.of("key", KEY)).put("/api/users/breakglass/ssh-key").then().statusCode(422);
         as(admin).body(Map.of("key", KEY)).put("/api/users/viewer/ssh-key").then().statusCode(200);
         as(admin).get("/api/users/viewer/ssh-key").then().statusCode(200)
-                .body("key", equalTo(KEY + " spaas-user:viewer"));
+                .body("key", equalTo(KEY + " spaas-user:viewer")).body("setBy", equalTo("admin"))
+                .body("ldapSyncOff", equalTo(false));
+        // korisnik vidi tko mu je postavio ključ
+        as(login("viewer")).get("/api/auth/ssh-key").then().statusCode(200).body("setBy", equalTo("admin"));
         as(admin).delete("/api/users/viewer/ssh-key").then().statusCode(200);
         as(admin).get("/api/users/viewer/ssh-key").then().statusCode(200).body("key", equalTo(null));
+    }
+
+    @Test
+    void newLocalUserDoesNotInheritLeftoverKey() {
+        String name = "ostatak-" + System.nanoTime();
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                Map.of("cluster/user-keys/" + name + ".pub", (KEY + " spaas-user:" + name
+                        + "\n").getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test: ostatak", "test"));
+        String admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        as(admin).body(Map.of("username", name, "displayName", "", "password", RbacFixture.PASSWORD))
+                .post("/api/users").then().statusCode(201).body("hasSshKey", equalTo(false));
+        assertFalse(git.read("cluster/user-keys/" + name + ".pub").isPresent());
     }
 }

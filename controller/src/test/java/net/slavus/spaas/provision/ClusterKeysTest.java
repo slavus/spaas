@@ -342,19 +342,20 @@ class ClusterKeysTest {
     /** Ključevi korisnika koje daje {@code eligible} (null: ne mogu se izračunati) i zadnji javljeni ishod. */
     static final class StubUserKeys implements ClusterKeys.UserKeys {
         volatile Map<String, String> users = Map.of();
+        volatile Map<String, String> unknown = Map.of();
         volatile Map<String, String> deployed;
         volatile Map<String, String> failures;
 
         @Override
-        public Map<String, String> eligible() {
-            if (users == null) throw new IllegalStateException("rbac.yml nije ispravan");
-            return users;
+        public ClusterKeys.Eligible eligible() {
+            if (users == null) throw new IllegalStateException("git se ne može pročitati");
+            return new ClusterKeys.Eligible(users, unknown);
         }
 
         @Override
-        public void deployed(Map<String, String> u, Map<String, String> f, List<String> nodes, String user) {
-            deployed = u;
-            failures = f;
+        public void deployed(ClusterKeys.Outcome o, String user) {
+            deployed = o.users();
+            failures = o.failures();
         }
     }
 
@@ -387,7 +388,9 @@ class ClusterKeysTest {
         String op = ClusterKeys.userLine(ecdsa(), "op");
         // redak s opcijama nije redak koji upisuje spaas: ne prenosi se
         String forged = "command=\"/bin/sh\" " + TestKeys.PUBLIC + " spaas-user:x";
-        seedKeys("n1", file(FOREIGN, "# >>> spaas", NodesFixture.KEY, ALICE, op, forged, "# <<< spaas"));
+        // ključ korisnika jednak ključu alice (koji se ovdje opoziva) se ne prenosi ni kad prava nisu poznata
+        String revokedUser = ClusterKeys.userLine(ALICE, "rev");
+        seedKeys("n1", file(FOREIGN, "# >>> spaas", NodesFixture.KEY, ALICE, op, forged, revokedUser, "# <<< spaas"));
         stub.users = null;
 
         Job job = NodesFixture.await(f.jobs, keys.remove("alice", "admin").jobId());
@@ -397,6 +400,25 @@ class ClusterKeysTest {
                 keysOn("n1"));
         assertNull(stub.deployed, "nepoznat skup se ne javlja kao upisan");
         assertTrue(job.snapshot().log().contains("ne mogu izračunati"), job.snapshot().log());
+    }
+
+    @Test
+    void unknownUserLineKeptOnlyIfMatchingGitAndNeverAdded() throws Exception {
+        StubUserKeys stub = new StubUserKeys();
+        keys.userKeys(stub);
+        String a = ClusterKeys.userLine(ecdsa(), "ana");
+        String b = ClusterKeys.userLine(ecdsa(), "ben");
+        String bNew = ClusterKeys.userLine(ecdsa(), "ben");
+        String c = ClusterKeys.userLine(ecdsa(), "cid");
+        // ana: bez odluke, isti ključ → ostaje; ben: bez odluke, u gitu drugi ključ → uklanja se; cid: nije u
+        // unknown ni granted (odbijen) → uklanja se; dan: bez odluke, nije na nodeu → ne dodaje se
+        seedKeys("n1", file("# >>> spaas", NodesFixture.KEY, a, b, c, "# <<< spaas"));
+        stub.users = Map.of();
+        stub.unknown = Map.of("ana", a, "ben", bNew, "dan", ClusterKeys.userLine(ecdsa(), "dan"));
+
+        NodesFixture.await(f.jobs, keys.redeploy("test", "admin"));
+
+        assertEquals(BootstrapRenderer.authorizedKeysBlock(List.of(NodesFixture.KEY, ALICE, a)), keysOn("n1"));
     }
 
     @Test

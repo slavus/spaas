@@ -194,6 +194,20 @@ public class NodeHardening {
         this.steps.revert = revert;
     }
 
+    /** Korak keys ili profila (i njihov povratak) je zamijenio blok spaas: ključevi korisnika se vraćaju. */
+    java.util.function.Consumer<String> keysRewritten = n -> {};
+
+    @Inject
+    void setUserKeys(jakarta.enterprise.inject.Instance<net.slavus.spaas.provision.UserSshKeys> keys) {
+        this.keysRewritten = n -> {
+            if (keys.isResolvable()) keys.get().scriptRan(n);
+        };
+    }
+
+    private void afterKeysStep(Step step, String node) {
+        if (step == Step.KEYS || step == Step.PROFILE) keysRewritten.accept(node);
+    }
+
     // ---- HTTP ulazi (brzi; sve na nodeu je u poslu) ----
 
     /** Koraci noda sa stanjem i rizicima; ne spaja se na node. */
@@ -246,6 +260,7 @@ public class NodeHardening {
                 } finally {
                     ops.release(name);
                 }
+                afterKeysStep(step, name);
             });
         } catch (RuntimeException e) {
             ops.release(name);
@@ -282,6 +297,7 @@ public class NodeHardening {
                 } finally {
                     ops.release(name);
                 }
+                afterKeysStep(step, name);
             });
         } catch (RuntimeException e) {
             ops.release(name);

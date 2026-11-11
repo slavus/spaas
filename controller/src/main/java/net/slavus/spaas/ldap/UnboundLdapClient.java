@@ -405,17 +405,17 @@ public class UnboundLdapClient implements LdapClient {
             req.setTimeLimitSeconds((int) Math.max(1, operationMs / 1000));
             req.setResponseTimeoutMillis(session.ms(operationMs));
             List<SearchResultEntry> found;
+            // djelomičan ili prazan popis zbog greške ne smije se spremiti kao grupe korisnika (u ldap_user, pa i
+            // prava i SSH ključevi na nodeovima): svaka greška pretrage grupa je greška LDAP-a
             try {
                 found = session.conn().search(req).getSearchEntries();
             } catch (LDAPSearchException ex) {
-                if (ex.getResultCode() == ResultCode.SIZE_LIMIT_EXCEEDED) {
-                    found = ex.getSearchEntries();
-                } else if (ex.getResultCode() == ResultCode.NO_SUCH_OBJECT) {
-                    found = List.of();
-                } else {
-                    throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + reason(ex), ex,
-                            connectionProblem(ex.getResultCode()));
-                }
+                String why = ex.getResultCode() == ResultCode.SIZE_LIMIT_EXCEEDED
+                        ? "korisnik je u više od " + MAX_RESULTS + " grupa (popis bi bio nepotpun)"
+                        : ex.getResultCode() == ResultCode.NO_SUCH_OBJECT ? "groupBase ne postoji u LDAP-u"
+                                : reason(ex);
+                throw new LdapUnavailableException("Pretraga grupa nije uspjela: " + why, ex,
+                        connectionProblem(ex.getResultCode()));
             }
             found.forEach(g -> groups.add(g.getDN()));
         }
