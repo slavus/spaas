@@ -53,7 +53,15 @@ class EnvRevealTest {
             - {user: rev-owner, role: owner, scope: "service:rev-svc"}
             - {user: rev-dev, role: dev, scope: "service:rev-svc"}
             - {user: rev-viewer, role: viewer, scope: "service:rev-svc"}
+            - {user: rev-owner, role: owner, scope: "service:rev-cmt"}
+            - {user: rev-dev, role: dev, scope: "service:rev-cmt"}
+            - {user: rev-owner, role: owner, scope: "service:rev-cmt2"}
+            - {user: rev-dev, role: dev, scope: "service:rev-cmt2"}
             """;
+
+    static final String CMT = "rev-cmt";
+    static final String OLD_SECRET = "Stara-Tajna-99";
+    static final String API_URL = "https://tajni.example.hr/kljuc-77";
 
     @InjectMock
     NodeExecutors executors;
@@ -81,7 +89,60 @@ class EnvRevealTest {
             TestServices.create(saveBody(SVC, Map.of(), COMPOSE, RbacFixture.defaultEnv(),
                     head(login("admin", ADMIN_PASSWORD))));
         }
+        for (String svc : List.of(CMT, CMT + "2")) {
+            if (git.read(RepoPaths.appYml(svc)).isEmpty()) {
+                // API_URL je tajna samo po ručnoj oznaci; komentar TZ-a čuva staru vrijednost i doslovnu kopiju trenutne
+                TestServices.create(saveBody(svc, Map.of(), COMPOSE, List.of(
+                        Map.of("key", "API_URL", "value", API_URL, "secret", true),
+                        Map.of("key", "TZ", "value", "UTC", "secret", false, "comment",
+                                "#API_URL=" + OLD_SECRET + "\n# kopija: " + API_URL)),
+                        head(login("admin", ADMIN_PASSWORD))));
+            }
+        }
         RbacFixture.writeRbac(git, RBAC);
+    }
+
+    private static Map<String, Object> entry(String key, String value, boolean secret, String comment) {
+        Map<String, Object> e = new LinkedHashMap<>();
+        e.put("key", key);
+        e.put("value", value);
+        e.put("secret", secret);
+        e.put("comment", comment);
+        return e;
+    }
+
+    @Test
+    void deletingFlaggedSecretDoesNotUnmaskCommentWithoutSecretsPerm() {
+        String dev = login("rev-dev");
+        String comment = as(dev).get("/api/services/" + CMT).then().statusCode(200)
+                .extract().path("env.find { it.key == 'TZ' }.comment");
+        assertEquals("#API_URL=••••\n# kopija: ••••", comment);
+        String headBefore = head(dev);
+        // obrisati API_URL (tajnu samo po oznaci) i zadržati maskirani komentar: stara vrijednost bi postala vidljiva
+        as(dev).body(saveBody(CMT, Map.of(), COMPOSE, List.of(entry("TZ", "UTC", false, comment)), headBefore))
+                .put("/api/services/" + CMT).then().statusCode(403)
+                .body("code", equalTo("SECRET_FLAG_NEEDS_SECRETS"));
+        assertEquals(headBefore, head(dev));
+
+        // vlasnik smije obrisati tajnu, ali komentar tada ostaje maskiran (stara vrijednost se ne vraća)
+        String owner = login("rev-owner");
+        as(owner).body(saveBody(CMT, Map.of(), COMPOSE, List.of(entry("TZ", "UTC", false, comment)), head(owner)))
+                .put("/api/services/" + CMT).then().statusCode(200);
+        String after = as(owner).get("/api/services/" + CMT).then().statusCode(200)
+                .extract().path("env.find { it.key == 'TZ' }.comment");
+        assertFalse(after.contains(OLD_SECRET) || after.contains(API_URL), after);
+    }
+
+    @Test
+    void commentValueMaskedWithoutSecretsPerm() {
+        String svc = CMT + "2";
+        String devComment = as(login("rev-dev")).get("/api/services/" + svc).then().statusCode(200)
+                .extract().path("env.find { it.key == 'TZ' }.comment");
+        assertEquals("#API_URL=••••\n# kopija: ••••", devComment);
+        String ownerComment = as(login("rev-owner")).get("/api/services/" + svc).then().statusCode(200)
+                .extract().path("env.find { it.key == 'TZ' }.comment");
+        assertTrue(ownerComment.contains(API_URL), "vlasnik ima svc.secrets: " + ownerComment);
+        assertFalse(ownerComment.contains(OLD_SECRET), ownerComment);
     }
 
     @AfterAll

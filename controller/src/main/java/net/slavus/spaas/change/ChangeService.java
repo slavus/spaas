@@ -511,10 +511,18 @@ public class ChangeService {
                             "Tajna " + e.key() + " može postati obična varijabla samo s novom vrijednošću")));
                 }
             }
-            out.add(new EnvEntry(e.key(), value, e.secret(), EnvFile.unmaskComment(e.comment(), old)));
+            out.add(new EnvEntry(e.key(), value, e.secret(), e.comment()));
         }
         try {
-            return new EnvFile(out, EnvFile.unmaskComment(footer, old));
+            // komentari se vraćaju iz maske tek prema novom .env-u: red ostaje maskiran ako tajna iz njega u novom
+            // .env-u više ne bi bila skrivena (obrisana ili bez oznake), da se stara vrijednost ne otkrije
+            EnvFile result = new EnvFile(out, footer);
+            List<EnvEntry> unmasked = new ArrayList<>();
+            for (EnvEntry e : out) {
+                unmasked.add(new EnvEntry(e.key(), e.value(), e.secret(),
+                        EnvFile.unmaskComment(e.comment(), old, result)));
+            }
+            return new EnvFile(unmasked, EnvFile.unmaskComment(footer, old, result));
         } catch (EnvFile.InvalidEntryException ex) {
             throw ValidationException.envInvalid(ex);
         }

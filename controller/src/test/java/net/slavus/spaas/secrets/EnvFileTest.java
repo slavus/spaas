@@ -181,6 +181,40 @@ class EnvFileTest {
         assertEquals("#DB_PASSWORD=nova", EnvFile.unmaskComment("#DB_PASSWORD=nova", old));
     }
 
+    /**
+     * Obrisana tajna s ručnom oznakom (ime nije tajno): maskirani red komentara se ne vraća u izvorni oblik, jer novi
+     * .env ključ više ne bi skrivao. I doslovna vrijednost tajne ostaje maskirana kad tajne više nema.
+     */
+    @Test
+    void unmaskOnlyWhileStillSecretInResult() {
+        EnvFile old = EnvFile.parse("""
+                # spaas:secret API_URL
+                API_URL=https://tajni.example.hr/kljuc-77
+                #API_URL=Stara-Tajna-99
+                # kopija: https://tajni.example.hr/kljuc-77
+                TZ=UTC
+                """.getBytes(StandardCharsets.UTF_8));
+        String comment = old.entries().get(1).comment();
+        String masked = EnvFile.maskComment(comment, old, true);
+        assertEquals("#API_URL=••••\n# kopija: ••••", masked);
+        // bez maskiranja vrijednosti (vlasnik) doslovna kopija ostaje vidljiva
+        assertEquals("#API_URL=••••\n# kopija: https://tajni.example.hr/kljuc-77", EnvFile.maskComment(comment, old));
+
+        // API_URL i dalje tajna s istom vrijednošću: izvorni redovi se vraćaju
+        assertEquals(comment, EnvFile.unmaskComment(masked, old, old));
+        // API_URL obrisan: ništa se ne vraća
+        EnvFile without = new EnvFile(List.of(new EnvEntry("TZ", "UTC", false, masked)), null);
+        assertEquals(masked, EnvFile.unmaskComment(masked, old, without));
+        // API_URL bez oznake tajne (nova vrijednost): ni tada
+        EnvFile plain = new EnvFile(List.of(new EnvEntry("API_URL", "x", false), new EnvEntry("TZ", "UTC", false,
+                masked)), null);
+        assertEquals(masked, EnvFile.unmaskComment(masked, old, plain));
+        // tajna s novom vrijednošću: zakomentirana dodjela se vraća (i dalje tajna), doslovna kopija stare ne
+        EnvFile changed = new EnvFile(List.of(new EnvEntry("API_URL", "nova-vrijednost", true),
+                new EnvEntry("TZ", "UTC", false, masked)), null);
+        assertEquals("#API_URL=Stara-Tajna-99\n# kopija: ••••", EnvFile.unmaskComment(masked, old, changed));
+    }
+
     /** Nezatvoren navodnik u zakomentiranoj tajni ne smije progutati sljedeće retke komentara. */
     @Test
     void unclosedQuoteInCommentedSecretStaysOnItsLine() {

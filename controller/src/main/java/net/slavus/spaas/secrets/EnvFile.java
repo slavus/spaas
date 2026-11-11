@@ -328,22 +328,64 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
                 .map(EnvEntry::secret).orElseGet(() -> isSecretKey(key));
     }
 
+    /** Najkraća vrijednost tajne koja se u komentarima maskira i doslovno (kraće bi maskiralo obične riječi). */
+    public static final int MIN_MASKED_VALUE = 6;
+
     /**
      * Komentar za preglednik: vrijednost svake dodjele tajne u komentaru ({@code #DB_PASSWORD=stara}) zamijenjena je s
      * {@link #MASK}, jer GUI nikad ne dobiva vrijednosti tajni. Tajna je po {@link #isSecret} ovog .env-a.
      */
     public static String maskComment(String comment, EnvFile file) {
+        return maskComment(comment, file, false);
+    }
+
+    /**
+     * Kao {@link #maskComment(String, EnvFile)}; uz {@code maskValues} (korisnik bez prava čitanja tajni) i svaka
+     * doslovna pojava trenutne vrijednosti tajne od barem {@value #MIN_MASKED_VALUE} znakova postaje {@link #MASK}.
+     */
+    public static String maskComment(String comment, EnvFile file, boolean maskValues) {
         if (comment == null) {
             return null;
         }
-        Matcher m = COMMENT_ASSIGNMENT.matcher(comment);
+        List<String> lines = new ArrayList<>();
+        for (String line : comment.split("\n", -1)) {
+            lines.add(maskLine(line, file, maskValues, null));
+        }
+        return String.join("\n", lines);
+    }
+
+    /**
+     * Jedan red: dodjele tajni i (uz {@code maskValues}) doslovne vrijednosti tajni postaju {@link #MASK}. U
+     * {@code deps} (ako nije null) idu ključevi o kojima maska ovisi: dodjela {@code "a:"+ključ}, vrijednost
+     * {@code "v:"+ključ}.
+     */
+    private static String maskLine(String line, EnvFile file, boolean maskValues, Set<String> deps) {
+        Matcher m = COMMENT_ASSIGNMENT.matcher(line);
         StringBuilder out = new StringBuilder();
         while (m.find()) {
-            String replacement = file.isSecret(m.group(1)) ? m.group(1) + m.group(2) + MASK : m.group();
+            boolean secret = file.isSecret(m.group(1));
+            if (secret && deps != null) {
+                deps.add("a:" + m.group(1));
+            }
+            String replacement = secret ? m.group(1) + m.group(2) + MASK : m.group();
             m.appendReplacement(out, Matcher.quoteReplacement(replacement));
         }
         m.appendTail(out);
-        return out.toString();
+        String masked = out.toString();
+        if (maskValues) {
+            List<EnvEntry> secrets = new ArrayList<>(file.entries().stream()
+                    .filter(e -> e.secret() && e.value() != null && e.value().length() >= MIN_MASKED_VALUE).toList());
+            secrets.sort((a, b) -> Integer.compare(b.value().length(), a.value().length()));
+            for (EnvEntry e : secrets) {
+                if (masked.contains(e.value())) {
+                    masked = masked.replace(e.value(), MASK);
+                    if (deps != null) {
+                        deps.add("v:" + e.key());
+                    }
+                }
+            }
+        }
+        return masked;
     }
 
     /**
@@ -351,10 +393,21 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
      * se u izvorni oblik, pa spremanje ne briše zakomentirane tajne. Ostali redovi ostaju kako su poslani.
      */
     public static String unmaskComment(String comment, EnvFile old) {
+        return unmaskComment(comment, old, old);
+    }
+
+    /**
+     * Kao {@link #unmaskComment(String, EnvFile)}, ali izvorni red vraća se samo ako bi u {@code result} (novi .env)
+     * ostao jednako skriven: svaki ključ čija je dodjela bila maskirana i dalje je tajna, a svaka maskirana doslovna
+     * vrijednost i dalje je vrijednost iste tajne. Inače red ostaje s {@link #MASK} (stara vrijednost se ne otkriva,
+     * npr. kad je tajna obrisana ili joj je skinuta oznaka).
+     */
+    public static String unmaskComment(String comment, EnvFile old, EnvFile result) {
         if (comment == null) {
             return null;
         }
         Map<String, String> originals = new HashMap<>();
+        Map<String, Set<String>> depsOf = new HashMap<>();
         List<String> oldComments = new ArrayList<>();
         old.entries().forEach(e -> oldComments.add(e.comment()));
         oldComments.add(old.footer());
@@ -363,17 +416,40 @@ public record EnvFile(List<EnvEntry> entries, String footer) {
                 continue;
             }
             for (String line : c.split("\n", -1)) {
-                String masked = maskComment(line, old);
-                if (!masked.equals(line)) {
-                    originals.putIfAbsent(masked, line);
+                for (boolean values : new boolean[] {false, true}) {
+                    Set<String> deps = new java.util.HashSet<>();
+                    String masked = maskLine(line, old, values, deps);
+                    if (!masked.equals(line) && !originals.containsKey(masked)) {
+                        originals.put(masked, line);
+                        depsOf.put(masked, deps);
+                    }
                 }
             }
         }
         List<String> out = new ArrayList<>();
         for (String line : comment.split("\n", -1)) {
-            out.add(originals.getOrDefault(line, line));
+            String original = originals.get(line);
+            out.add(original != null && stillHidden(depsOf.get(line), old, result) ? original : line);
         }
         return String.join("\n", out);
+    }
+
+    private static boolean stillHidden(Set<String> deps, EnvFile old, EnvFile result) {
+        for (String d : deps) {
+            String key = d.substring(2);
+            if (d.startsWith("a:") && !result.isSecret(key)) {
+                return false;
+            }
+            if (d.startsWith("v:")) {
+                String before = old.entries().stream().filter(e -> e.key().equals(key)).map(EnvEntry::value)
+                        .findFirst().orElse(null);
+                EnvEntry now = result.entries().stream().filter(e -> e.key().equals(key)).findFirst().orElse(null);
+                if (now == null || !now.secret() || !java.util.Objects.equals(before, now.value())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /** PASS, SECRET, KEY ili TOKEN u imenu (spec 7), ili kratica PW na kraju ({@code LDAP_..._PW}, {@code MYSQL_PWD}). */

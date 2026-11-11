@@ -7,6 +7,8 @@ vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/services/demo'), params: { name: 'demo' } } }));
 
 const { default: Page } = await import('../../routes/services/[name]/+page.svelte');
+const { default: EnvEditor } = await import('./EnvEditor.svelte');
+const { envRowsFrom } = await import('./env');
 
 type Call = { method: string; url: string; body: unknown };
 
@@ -247,6 +249,37 @@ describe('kartica .env', () => {
 		await waitFor(() =>
 			expect(within(again).queryByRole('button', { name: t('servis.envPrikaziZa', { kljuc: 'DB_PASSWORD' }) })).toBeNull()
 		);
+	});
+
+	it('revealDroppedAfterServiceSwitch: odgovor za prethodni servis se ne prikazuje', async () => {
+		let resolve: (r: Response) => void = () => {};
+		vi.stubGlobal(
+			'fetch',
+			vi.fn((url: string) =>
+				url.endsWith('/env/reveal')
+					? new Promise<Response>((r) => (resolve = r))
+					: Promise.resolve(json({}))
+			)
+		);
+		const env = [{ key: 'DB_PASSWORD', value: null, secret: true, comment: null }];
+		const props = {
+			service: 'demo',
+			node: 'edge',
+			head: 'h1',
+			loaded: env,
+			rows: envRowsFrom(env),
+			footer: null,
+			message: '',
+			busy: false,
+			onsave: () => {}
+		};
+		const { rerender } = render(EnvEditor, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('servis.envPrikaziZa', { kljuc: 'DB_PASSWORD' }) }));
+		// korisnik prelazi na drugi servis s istim ključem prije odgovora
+		await rerender({ ...props, service: 'drugi', rows: envRowsFrom(env) });
+		resolve(json({ value: 'Tajna-demo' }));
+		await new Promise((r) => setTimeout(r, 20));
+		expect(screen.queryByText('Tajna-demo')).toBeNull();
 	});
 
 	it('uvoz zalijepljenog .env pokazuje pregled prije primjene', async () => {

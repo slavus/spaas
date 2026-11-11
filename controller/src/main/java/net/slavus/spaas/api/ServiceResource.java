@@ -286,10 +286,11 @@ public class ServiceResource {
         }
         byte[] compose = state.compose(name);
         EnvFile envFile = state.env(name, new JaggedAgeCrypto(), ageIdentity.current());
-        // vrijednosti tajni ne izlaze ni iz varijabli ni iz komentara
+        // bez prava čitanja tajni u komentarima se maskiraju i doslovne vrijednosti tajni
+        boolean maskValues = !access.grants().can(Perm.SVC_SECRETS, access.ref(name));
         List<EnvEntry> env = envFile.entries().stream()
                 .map(e -> new EnvEntry(e.key(), e.secret() ? null : e.value(), e.secret(),
-                        EnvFile.maskComment(e.comment(), envFile)))
+                        EnvFile.maskComment(e.comment(), envFile, maskValues)))
                 .toList();
         Map<String, String> sources = new java.util.LinkedHashMap<>();
         if (spec.adoption() != null && spec.adoption().composeFiles() != null) {
@@ -311,7 +312,7 @@ public class ServiceResource {
                 drift.find(Drift.SERVICE, name)
                         .map(d -> new ServiceDetail.DriftInfo(d.diff(), d.files(), d.acceptBlocked())).orElse(null),
                 state.appYml(name) == null ? null : new String(state.appYml(name), StandardCharsets.UTF_8),
-                EnvFile.maskComment(envFile.footer(), envFile), applyState.commitOnly(name).orElse(null),
+                EnvFile.maskComment(envFile.footer(), envFile, maskValues), applyState.commitOnly(name).orElse(null),
                 busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)
                         .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null),
                 upgradeRuns.last(name).map(l -> new ServiceDetail.LastUpgrade(l.job(), l.state())).orElse(null));
@@ -467,6 +468,14 @@ public class ServiceResource {
             }
             EnvFile merged = net.slavus.spaas.change.ChangeService.mergeEnv(oldEnv, req.env(), req.envFooter());
             envChanged = !java.util.Arrays.equals(merged.serialize(), oldEnv.serialize());
+            // tajna koja u novom .env-u više ne bi bila tajna (obrisana varijabla s ručnom oznakom, skinuta oznaka):
+            // zakomentirana stara vrijednost tada se više ne bi maskirala, pa i to traži svc.secrets
+            boolean exposes = oldEnv.entries().stream().map(EnvEntry::key)
+                    .anyMatch(k -> oldEnv.isSecret(k) && !merged.isSecret(k));
+            if (exposes && !g.can(Perm.SVC_SECRETS, ref)) {
+                throw access.deny(SECRET_FLAG_NEEDS_SECRETS, Perm.SVC_SECRETS,
+                        "Brisanje tajne ili skidanje njene oznake traži pravo: " + Perm.SVC_SECRETS.label());
+            }
         }
         byte[] oldCompose = state.compose(name);
         boolean composeChanged = oldCompose == null

@@ -83,8 +83,11 @@
 
 	async function reveal(key: string) {
 		revealError = null;
+		// odgovor za servis s kojeg je korisnik u međuvremenu otišao ne prikazuje se (isti ključ drugog servisa)
+		const svc = service;
 		try {
-			const { value } = await api.revealEnv(service, key);
+			const { value } = await api.revealEnv(svc, key);
+			if (svc !== service) return;
 			hide(key);
 			revealed[key] = value;
 			timers.set(
@@ -92,7 +95,7 @@
 				setTimeout(() => hide(key), REVEAL_MS)
 			);
 		} catch (e) {
-			revealError = e;
+			if (svc === service) revealError = e;
 		}
 	}
 
