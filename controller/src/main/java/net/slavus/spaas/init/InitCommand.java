@@ -195,6 +195,8 @@ public class InitCommand implements QuarkusApplication {
         try {
             org.sqlite.SQLiteDataSource ds = new org.sqlite.SQLiteDataSource();
             ds.setUrl("jdbc:sqlite:" + db);
+            // kontroler koji radi može držati bazu zaključanom: čekaj umjesto odmah SQLITE_BUSY
+            ds.setBusyTimeout(10_000);
             String password = Breakglass.reset(ds, keysDir);
             out.println("Nova lozinka računa breakglass: " + password);
             out.println("Lozinka se ne sprema nigdje; zapiši je sada. TOTP i sesije breakglassa su obrisani.");

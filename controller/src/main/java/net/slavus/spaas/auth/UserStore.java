@@ -83,10 +83,13 @@ public class UserStore {
                 "Promjena lozinke nije uspjela", PasswordHasher.hash(password), now(), username);
     }
 
-    /** Upisan TOTP: zapečaćena tajna i korak kojim je upis potvrđen (taj kod se više ne prihvaća). */
-    public void enableTotp(String username, byte[] sealedSecret, long acceptedStep) {
-        update("UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE username = ?",
-                "Upis TOTP-a nije uspio", sealedSecret, acceptedStep, username);
+    /**
+     * Upisan TOTP: zapečaćena tajna i korak kojim je upis potvrđen (taj kod se više ne prihvaća). False kad je TOTP
+     * u međuvremenu već upisan (istodobni upis): postojeća tajna se ne prepisuje.
+     */
+    public boolean enableTotp(String username, byte[] sealedSecret, long acceptedStep) {
+        return update("UPDATE users SET totp_secret = ?, totp_enabled = 1, totp_last_step = ? WHERE username = ?"
+                + " AND totp_enabled = 0", "Upis TOTP-a nije uspio", sealedSecret, acceptedStep, username) == 1;
     }
 
     /**

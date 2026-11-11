@@ -57,6 +57,9 @@ public class AuthResource {
     @Inject
     Audit audit;
 
+    @Inject
+    ProxySecret proxy;
+
     @Public
     @POST
     @Path("/login")
@@ -108,6 +111,7 @@ public class AuthResource {
                     "Lozinka LDAP računa mijenja se u LDAP-u, ne u spaasu");
             case THROTTLED -> Response.status(429).type(MediaType.APPLICATION_JSON)
                     .entity(Map.of("error", "Previše neuspjelih pokušaja, pokušaj kasnije")).build();
+            case BUSY -> error(Response.Status.SERVICE_UNAVAILABLE, LoginService.BUSY);
         };
     }
 
@@ -177,13 +181,9 @@ public class AuthResource {
         return (Principal) ctx.getProperty(Principal.PROPERTY);
     }
 
-    /** Adresa klijenta; iza Caddyja iz X-Forwarded-For (quarkus.http.proxy, samo od pouzdanih adresa). */
-    static String ip(HttpServerRequest http) {
-        if (http == null || http.remoteAddress() == null) {
-            return "";
-        }
-        String host = http.remoteAddress().hostAddress();
-        return host == null ? "" : host;
+    /** Adresa klijenta; iza Caddyja iz zaglavlja uz tajnu proxyja ({@link ProxySecret}). */
+    private String ip(HttpServerRequest http) {
+        return proxy.clientIp(http);
     }
 
     private static Response error(Response.Status status, String message) {

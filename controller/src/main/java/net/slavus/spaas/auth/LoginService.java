@@ -10,6 +10,8 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import net.slavus.spaas.auth.LoginResult.NeedEnroll;
 import net.slavus.spaas.auth.LoginResult.NeedTotp;
@@ -21,15 +23,22 @@ import net.slavus.spaas.rbac.Grants;
 import net.slavus.spaas.rbac.Rbac;
 import net.slavus.spaas.rbac.RbacInvalidException;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 /**
  * Prijava: lokalni račun (argon2id) ili vanjski ({@link ExternalAuthenticator}), zatim TOTP u drugom koraku s
  * kratkotrajnom kartom ({@link LoginTickets}). Redoslijed: oblik unosa, throttle, lokalni račun (i
  * {@link #DUMMY_HASH} kad ne postoji), vanjski račun, onemogućen račun, uloge, TOTP. Postoji li račun i je li lokalan
  * ne otkriva se prije ispravne lozinke.
+ *
+ * <p>Neautenticirani zahtjevi ne smiju bez granice trošiti argon2 ni audit: argon2 računa najviše
+ * {@value #MAX_CONCURRENT_HASHES} prijava istodobno, a blokiran pokušaj i neispravan unos bilježe se u audit najviše
+ * jednom po adresi u prozoru throttlea (pogrešne lozinke ograničava throttle po adresi).
  */
 @ApplicationScoped
 public class LoginService {
+
+    private static final Logger LOG = Logger.getLogger(LoginService.class);
 
     /** Hash za usporedbu kad korisnik ne postoji, da vrijeme odgovora ne otkriva postojanje računa. */
     static final String DUMMY_HASH = PasswordHasher.hash("nepostojeci-korisnik".toCharArray());
@@ -39,9 +48,14 @@ public class LoginService {
     static final String NO_ROLES = "Korisnik nema nijednu ulogu";
     static final String RBAC_INVALID = "Konfiguracija prava (cluster/rbac.yml) nije ispravna; prijava je moguća"
             + " samo računom breakglass";
+    static final String BUSY = "Previše istodobnih prijava, pokušaj ponovno za nekoliko sekundi";
+    static final String TOTP_UNAVAILABLE = "Provjera TOTP koda trenutno nije moguća; obavijesti administratora";
+    static final String THROTTLED_DETAIL = "privremeno blokirano (previše neuspjelih pokušaja)";
     static final int MAX_USERNAME = 64;
     static final int MAX_PASSWORD = 1024;
     public static final int MIN_PASSWORD = 12;
+    /** Argon2id s 19 MiB po računanju: istodobna računanja su ograničena (memorija kontrolera). */
+    static final int MAX_CONCURRENT_HASHES = 4;
     private static final Pattern USERNAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
 
     /** Provjera lozinke prema hashu (u testu zamjenjiva, da se izbroji računanje argon2). */
@@ -59,7 +73,7 @@ public class LoginService {
         Grants grants(String username, String source, Set<String> groups);
     }
 
-    public enum PasswordChange { OK, WRONG_PASSWORD, TOO_SHORT, TOO_LONG, NOT_LOCAL, THROTTLED }
+    public enum PasswordChange { OK, WRONG_PASSWORD, TOO_SHORT, TOO_LONG, NOT_LOCAL, THROTTLED, BUSY }
 
     @Inject
     UserStore users;
@@ -94,6 +108,9 @@ public class LoginService {
     Clock clock = Clock.systemUTC();
     PasswordVerifier verifier = PasswordHasher::verify;
     GrantsSource grantsSource;
+    final Semaphore hashing = new Semaphore(MAX_CONCURRENT_HASHES, true);
+    /** Koliko prijava čeka slobodno argon2 računanje prije 503. */
+    Duration hashWait = Duration.ofSeconds(10);
 
     @Inject
     Instance<net.slavus.spaas.rbac.RbacState> rbacState;
@@ -107,26 +124,31 @@ public class LoginService {
     public LoginResult login(String username, char[] password, String ip) {
         String user = username == null ? "" : username.strip();
         if (!USERNAME.matcher(user).matches() || password == null || password.length > MAX_PASSWORD) {
-            audit.record(auditName(user), "prijava odbijena", null, "neispravan unos", ip);
+            if (throttle.firstNotice("neispravan-unos", ip)) {
+                audit.record(auditName(user), "prijava odbijena", null, "neispravan unos", ip);
+            }
             return new Refused(GENERIC_FAILURE);
         }
         Optional<Duration> wait = throttle.blocked(user, ip);
         if (wait.isPresent()) {
-            audit.record(user, "prijava odbijena", null, "privremeno blokirano (previše neuspjelih pokušaja)", ip);
-            return new Throttled(wait.get());
+            return throttled(user, ip, wait.get());
         }
 
         Optional<UserStore.LocalUser> local = users.find(user);
-        boolean passwordOk = verifier.verify(password, local.map(UserStore.LocalUser::passwordHash).orElse(DUMMY_HASH));
+        Optional<Boolean> passwordOk = verify(password,
+                local.map(UserStore.LocalUser::passwordHash).orElse(DUMMY_HASH));
+        if (passwordOk.isEmpty()) {
+            return new Unavailable(BUSY);
+        }
         Principal principal;
-        String displayName;
         if (local.isPresent()) {
-            if (!passwordOk) {
+            if (!passwordOk.get()) {
                 return failed(user, ip, "pogrešna lozinka");
             }
             principal = new Principal(local.get().username(), Principal.LOCAL, Set.of(), null);
-        } else if (Breakglass.USER.equals(user)) {
-            // breakglass je samo lokalni račun: vanjski račun tog imena nikad ne dobiva njegova prava
+        } else if (Breakglass.isName(user)) {
+            // breakglass je samo lokalni račun (bez obzira na velika i mala slova): vanjski račun tog imena nikad
+            // ne dobiva njegova prava
             return failed(user, ip, "pogrešna lozinka");
         } else {
             Optional<ExternalAuthenticator.ExternalUser> ext;
@@ -140,7 +162,14 @@ public class LoginService {
             if (ext.isEmpty()) {
                 return failed(user, ip, "pogrešna lozinka");
             }
-            principal = new Principal(ext.get().username(), Principal.LDAP, ext.get().groups(), null);
+            String returned = ext.get().username();
+            // vanjski izvor ne smije podmetnuti drugo ime (npr. breakglass ili tuđi račun) od upisanog
+            if (returned == null || !USERNAME.matcher(returned).matches() || !returned.equalsIgnoreCase(user)
+                    || Breakglass.isName(returned)) {
+                LOG.warnf("Vanjski izvor računa za '%s' vratio je drugo ili neispravno ime; prijava odbijena.", user);
+                return failed(user, ip, "vanjski izvor vratio drugo ime");
+            }
+            principal = new Principal(returned, Principal.LDAP, ext.get().groups(), null);
         }
 
         if (local.isPresent() && local.get().disabled()) {
@@ -153,11 +182,11 @@ public class LoginService {
         }
 
         if (local.isPresent() && local.get().totpEnabled()) {
-            return new NeedTotp(tickets.issue(LoginTickets.Kind.TOTP, principal, null).id());
+            return new NeedTotp(tickets.issue(LoginTickets.Kind.TOTP, principal, null, ip).id());
         }
         if (local.isPresent() && totpRequired) {
             String secret = Totp.newSecret();
-            LoginTickets.Ticket t = tickets.issue(LoginTickets.Kind.ENROLL, principal, secret);
+            LoginTickets.Ticket t = tickets.issue(LoginTickets.Kind.ENROLL, principal, secret, ip);
             return new NeedEnroll(t.id(), secret, Totp.uri(issuer, principal.username(), secret));
         }
         return complete(principal, ip);
@@ -165,23 +194,28 @@ public class LoginService {
 
     /** Drugi korak: TOTP kod za kartu iz {@link #login}. */
     public LoginResult totp(String ticket, String code, String ip) {
-        Optional<LoginTickets.Ticket> t = tickets.peek(ticket, LoginTickets.Kind.TOTP);
+        Optional<LoginTickets.Ticket> t = tickets.peek(ticket, LoginTickets.Kind.TOTP, ip);
         if (t.isEmpty()) {
             return new Refused(TICKET_EXPIRED);
         }
         String user = t.get().principal().username();
-        Optional<Duration> wait = throttle.blocked(user, ip);
-        if (wait.isPresent()) {
-            tickets.remove(t.get().id());
-            audit.record(user, "prijava odbijena", null, "privremeno blokirano (previše neuspjelih pokušaja)", ip);
-            return new Throttled(wait.get());
+        Optional<LoginResult> blocked = secondStepBlocked(t.get(), ip);
+        if (blocked.isPresent()) {
+            return blocked.get();
         }
         Optional<UserStore.LocalUser> u = users.find(user);
         if (u.isEmpty() || u.get().disabled() || !u.get().totpEnabled()) {
             tickets.remove(t.get().id());
             return new Refused(TICKET_EXPIRED);
         }
-        String secret = new String(totpKey.open(u.get().totpSecret()), StandardCharsets.US_ASCII);
+        String secret;
+        try {
+            secret = new String(totpKey.open(u.get().totpSecret()), StandardCharsets.US_ASCII);
+        } catch (RuntimeException e) {
+            LOG.errorf("TOTP tajna korisnika %s se ne može dešifrirati (nedostaje ili je zamijenjen %s/%s): %s",
+                    user, "<keys-dir>", TotpKey.FILE, e.getMessage());
+            return new Unavailable(TOTP_UNAVAILABLE);
+        }
         OptionalLong step = Totp.verify(secret, code, clock.instant(), u.get().totpLastStep());
         if (step.isEmpty() || !users.advanceTotpStep(user, step.getAsLong())) {
             return wrongCode(t.get(), ip);
@@ -194,16 +228,14 @@ public class LoginService {
 
     /** Drugi korak pri prvoj prijavi: potvrda nove TOTP tajne prvim kodom; tek tada se tajna upisuje. */
     public LoginResult enroll(String ticket, String code, String ip) {
-        Optional<LoginTickets.Ticket> t = tickets.peek(ticket, LoginTickets.Kind.ENROLL);
+        Optional<LoginTickets.Ticket> t = tickets.peek(ticket, LoginTickets.Kind.ENROLL, ip);
         if (t.isEmpty()) {
             return new Refused(TICKET_EXPIRED);
         }
         String user = t.get().principal().username();
-        Optional<Duration> wait = throttle.blocked(user, ip);
-        if (wait.isPresent()) {
-            tickets.remove(t.get().id());
-            audit.record(user, "prijava odbijena", null, "privremeno blokirano (previše neuspjelih pokušaja)", ip);
-            return new Throttled(wait.get());
+        Optional<LoginResult> blocked = secondStepBlocked(t.get(), ip);
+        if (blocked.isPresent()) {
+            return blocked.get();
         }
         Optional<UserStore.LocalUser> u = users.find(user);
         if (u.isEmpty() || u.get().disabled() || u.get().totpEnabled()) {
@@ -217,7 +249,17 @@ public class LoginService {
         if (!tickets.consume(t.get())) {
             return new Refused(TICKET_EXPIRED);
         }
-        users.enableTotp(user, totpKey.seal(t.get().secret().getBytes(StandardCharsets.US_ASCII)), step.getAsLong());
+        byte[] sealed;
+        try {
+            sealed = totpKey.seal(t.get().secret().getBytes(StandardCharsets.US_ASCII));
+        } catch (RuntimeException e) {
+            LOG.errorf("TOTP tajna se ne može šifrirati (%s/%s): %s", "<keys-dir>", TotpKey.FILE, e.getMessage());
+            return new Unavailable(TOTP_UNAVAILABLE);
+        }
+        if (!users.enableTotp(user, sealed, step.getAsLong())) {
+            // istodobni upis drugom kartom: postojeća tajna ostaje, ova prijava ne prolazi
+            return new Refused(TICKET_EXPIRED);
+        }
         audit.record(user, "TOTP upisan", null, null, ip);
         return complete(t.get().principal(), ip);
     }
@@ -239,7 +281,11 @@ public class LoginService {
             return PasswordChange.WRONG_PASSWORD;
         }
         Optional<String> hash = users.passwordHash(user);
-        if (hash.isEmpty() || !verifier.verify(oldPassword, hash.get())) {
+        Optional<Boolean> ok = hash.isEmpty() ? Optional.of(false) : verify(oldPassword, hash.get());
+        if (ok.isEmpty()) {
+            return PasswordChange.BUSY;
+        }
+        if (!ok.get()) {
             throttle.fail(user, ip);
             audit.record(user, "lozinka nije promijenjena", null, "pogrešna stara lozinka", ip);
             return PasswordChange.WRONG_PASSWORD;
@@ -259,12 +305,45 @@ public class LoginService {
         return PasswordChange.OK;
     }
 
-    /** Efektivna prava principala (za breakglass uvijek {@link Rbac#breakglass()}). */
+    /** Efektivna prava principala (za lokalni breakglass uvijek {@link Rbac#breakglass()}). */
     public Grants grants(Principal p) {
         if (p.local() && Breakglass.USER.equals(p.username())) {
             return Rbac.breakglass();
         }
         return grantsSource.grants(p.username(), p.source(), p.groups());
+    }
+
+    /** Argon2 uz ograničenje istodobnosti; prazno kad je kontroler prezauzet. */
+    private Optional<Boolean> verify(char[] password, String hash) {
+        boolean acquired;
+        try {
+            acquired = hashing.tryAcquire(hashWait.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            acquired = false;
+        }
+        if (!acquired) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(verifier.verify(password, hash));
+        } finally {
+            hashing.release();
+        }
+    }
+
+    /** Throttle drugog koraka: par i adresa, pa broj pogrešnih kodova korisnika s bilo koje adrese. */
+    private Optional<LoginResult> secondStepBlocked(LoginTickets.Ticket t, String ip) {
+        String user = t.principal().username();
+        Optional<Duration> wait = throttle.blocked(user, ip);
+        if (wait.isEmpty()) {
+            wait = throttle.totpBlocked(user);
+        }
+        if (wait.isEmpty()) {
+            return Optional.empty();
+        }
+        tickets.remove(t.id());
+        return Optional.of(throttled(user, ip, wait.get()));
     }
 
     private Optional<Refused> checkGrants(Principal p, String ip) {
@@ -297,9 +376,18 @@ public class LoginService {
         return new Ok(token);
     }
 
+    /** Blokiran pokušaj: u audit samo prvi put u prozoru s te adrese (bez obzira na ime). */
+    private LoginResult throttled(String user, String ip, Duration wait) {
+        if (throttle.firstNotice("blokirano", ip)) {
+            audit.record(user, "prijava odbijena", null, THROTTLED_DETAIL, ip);
+        }
+        return new Throttled(wait);
+    }
+
     private LoginResult failed(String user, String ip, String reason) {
         throttle.fail(user, ip);
         audit.record(user, "prijava odbijena", null, reason, ip);
+        breakglassFailure(user);
         return new Refused(GENERIC_FAILURE);
     }
 
@@ -307,8 +395,18 @@ public class LoginService {
         String user = t.principal().username();
         tickets.failed(t);
         throttle.fail(user, ip);
+        throttle.totpFail(user);
         audit.record(user, "prijava odbijena", null, "neispravan TOTP kod", ip);
+        breakglassFailure(user);
         return new Refused(WRONG_CODE);
+    }
+
+    /** Niz neuspjeha breakglassa s bilo koje adrese diže pažnju (do pregleda). */
+    private void breakglassFailure(String user) {
+        if (Breakglass.isName(user) && throttle.breakglassFail()) {
+            breakglass.attacked(clock.instant());
+            LOG.warn("Niz neuspjelih prijava računom breakglass.");
+        }
     }
 
     /** Korisničko ime za audit neuspjele prijave: samo dopušteni znakovi, najviše 64. */

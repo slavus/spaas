@@ -213,7 +213,7 @@ class LoginServiceTest {
     void oversizedInputRefused() {
         t.admin("ana", PASS);
         LoginResult longPassword = login("ana", "x".repeat(2000), IP_A);
-        LoginResult longUser = login("a".repeat(65), PASS, IP_A);
+        LoginResult longUser = login("a".repeat(65), PASS, "203.0.113.9");
         LoginResult badChars = login("ana\nlažni", PASS, IP_A);
         assertEquals(0, t.hasherCalls, "argon2 se ne računa za predug ulaz");
         assertEquals(login("nepostojeci", "kriva-lozinka-xx", IP_B), longPassword);
@@ -273,6 +273,142 @@ class LoginServiceTest {
     void externalBreakglassNeverAccepted() {
         t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser(u, u, Set.of()));
         assertInstanceOf(Refused.class, login("breakglass", PASS, IP_A));
+    }
+
+    @Test
+    void breakglassNameCaseInsensitiveNeverExternal() {
+        t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser(u.toLowerCase(), u, Set.of()));
+        for (String name : new String[] {"BREAKGLASS", "BreakGlass", "breakGlass"}) {
+            assertEquals(new Refused(LoginService.GENERIC_FAILURE), login(name, PASS, IP_A));
+        }
+        assertEquals(0, t.externalCalls, "ime breakglassa se nikad ne šalje vanjskom izvoru");
+    }
+
+    @Test
+    void externalReturningOtherNameRefused() {
+        t.admins.add("ana");
+        t.admins.add("breakglass");
+        String[] returned = {"breakglass"};
+        t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser(returned[0], "x", Set.of()));
+        assertInstanceOf(Refused.class, login("ivo", PASS, IP_A));
+        returned[0] = "ana";
+        assertInstanceOf(Refused.class, login("ivo", PASS, IP_A));
+        returned[0] = "ivo\nana";
+        assertInstanceOf(Refused.class, login("ivo", PASS, IP_A));
+        assertTrue(t.auditActions("ivo").contains("prijava odbijena"));
+        // isto ime u drugom obliku slova je ono što je upisano
+        t.admins.add("Ivo");
+        returned[0] = "Ivo";
+        Ok ok = assertInstanceOf(Ok.class, login("ivo", PASS, IP_B));
+        assertEquals("Ivo", t.sessions.principal(ok.token()).orElseThrow().username());
+    }
+
+    @Test
+    void ticketBoundToIpOfPasswordStep() {
+        t.admin("ana", PASS);
+        String secret = enroll("ana");
+        NeedTotp need = assertInstanceOf(NeedTotp.class, login("ana", PASS, IP_A));
+        assertEquals(new Refused(LoginService.TICKET_EXPIRED), t.login.totp(need.ticket(), t.currentCode(secret), IP_B));
+        assertInstanceOf(Ok.class, t.login.totp(need.ticket(), t.currentCode(secret), IP_A));
+    }
+
+    @Test
+    void totpFailuresCappedPerUserAcrossIps() {
+        t.admin("ana", PASS);
+        String secret = enroll("ana");
+        String good = t.currentCode(secret);
+        String wrong = good.equals("000000") ? "111111" : "000000";
+        // 10 pogrešnih kodova s 10 adresa (svaka ispod granice para i adrese)
+        for (int i = 0; i < 10; i++) {
+            String ip = "198.51.100." + (10 + i);
+            NeedTotp need = assertInstanceOf(NeedTotp.class, login("ana", PASS, ip));
+            assertInstanceOf(Refused.class, t.login.totp(need.ticket(), wrong, ip));
+        }
+        NeedTotp fresh = assertInstanceOf(NeedTotp.class, login("ana", PASS, "198.51.100.99"));
+        assertInstanceOf(Throttled.class, t.login.totp(fresh.ticket(), good, "198.51.100.99"));
+        t.clock.advance(Duration.ofMinutes(15).plusSeconds(1));
+        String later = t.currentCode(secret);
+        NeedTotp again = assertInstanceOf(NeedTotp.class, login("ana", PASS, "198.51.100.99"));
+        assertInstanceOf(Ok.class, t.login.totp(again.ticket(), later, "198.51.100.99"));
+    }
+
+    @Test
+    void ipCappedAcrossUsernames() {
+        t.admin("ana", PASS);
+        for (int i = 0; i < 20; i++) {
+            assertInstanceOf(Refused.class, login("pogadjanje-" + i, "kriva-lozinka-xx", IP_A));
+        }
+        int calls = t.hasherCalls;
+        assertInstanceOf(Throttled.class, login("ana", PASS, IP_A));
+        assertInstanceOf(Throttled.class, login("netko-novi", "kriva-lozinka-xx", IP_A));
+        assertEquals(calls, t.hasherCalls, "blokirana adresa ne troši argon2");
+        assertInstanceOf(Ok.class, login("ana", PASS, IP_B));
+    }
+
+    @Test
+    void throttledAndMalformedAuditedOncePerWindow() {
+        t.admin("ana", PASS);
+        for (int i = 0; i < 5; i++) {
+            login("ana", "kriva-lozinka-xx", IP_A);
+        }
+        for (int i = 0; i < 20; i++) {
+            assertInstanceOf(Throttled.class, login("ana", PASS, IP_A));
+            login("los\nunos" + i, PASS, IP_A);
+        }
+        long blocked = t.audit.query("ana", "prijava odbijena", "privremeno", null, 200).entries().size();
+        assertEquals(1, blocked);
+        long malformed = t.audit.query(null, "prijava odbijena", "neispravan unos", null, 200).entries().size();
+        assertEquals(1, malformed);
+    }
+
+    @Test
+    void argon2ConcurrencyLimited() throws Exception {
+        t.admin("ana", PASS);
+        t.login.hashWait = Duration.ZERO;
+        t.login.hashing.acquire(LoginService.MAX_CONCURRENT_HASHES);
+        try {
+            assertEquals(new Unavailable(LoginService.BUSY), login("ana", PASS, IP_A));
+        } finally {
+            t.login.hashing.release(LoginService.MAX_CONCURRENT_HASHES);
+        }
+        assertInstanceOf(Ok.class, login("ana", PASS, IP_A));
+    }
+
+    @Test
+    void concurrentEnrollDoesNotOverwriteSecret() {
+        t.admin("ana", PASS);
+        t.login.totpRequired = true;
+        NeedEnroll first = assertInstanceOf(NeedEnroll.class, login("ana", PASS, IP_A));
+        NeedEnroll second = assertInstanceOf(NeedEnroll.class, login("ana", PASS, IP_A));
+        assertInstanceOf(Ok.class, t.login.enroll(first.ticket(), t.currentCode(first.secret()), IP_A));
+        assertInstanceOf(Refused.class, t.login.enroll(second.ticket(), t.currentCode(second.secret()), IP_A));
+        assertTrue(!t.users.enableTotp("ana", new byte[] {1, 2, 3}, 1), "upisan TOTP se ne prepisuje");
+        assertEquals(first.secret(), new String(t.totpKey.open(t.users.find("ana").orElseThrow().totpSecret()),
+                java.nio.charset.StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    void replacedTotpKeyIs503NotCrash() throws Exception {
+        t.admin("ana", PASS);
+        String secret = enroll("ana");
+        t.login.totpKey = new TotpKey(tmp.resolve("drugi").resolve("totp.key"));
+        NeedTotp need = assertInstanceOf(NeedTotp.class, login("ana", PASS, IP_A));
+        assertEquals(new Unavailable(LoginService.TOTP_UNAVAILABLE),
+                t.login.totp(need.ticket(), t.currentCode(secret), IP_A));
+    }
+
+    @Test
+    void breakglassFailuresRaiseAttention() {
+        t.breakglass.envPassword = Optional.of("lozinka-iz-okoline-1");
+        t.breakglass.bootstrap();
+        for (int i = 0; i < 4; i++) {
+            login("breakglass", "kriva-lozinka-xx", "192.0.2." + (i + 1));
+        }
+        assertTrue(t.breakglass.attention().stream().noneMatch(a -> a.kind().equals("breakglass-attacked")));
+        login("BREAKGLASS", "kriva-lozinka-xx", "192.0.2.50");
+        assertTrue(t.breakglass.attention().stream().anyMatch(a -> a.kind().equals("breakglass-attacked")));
+        t.breakglass.markReviewed("ana");
+        assertTrue(t.breakglass.attention().stream().noneMatch(a -> a.kind().equals("breakglass-attacked")));
     }
 
     @Test

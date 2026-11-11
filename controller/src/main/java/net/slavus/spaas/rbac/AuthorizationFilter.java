@@ -46,6 +46,9 @@ public class AuthorizationFilter implements ContainerRequestFilter {
     @Inject
     RbacState rbac;
 
+    @Inject
+    net.slavus.spaas.auth.ProxySecret proxy;
+
     @Override
     public void filter(ContainerRequestContext ctx) {
         Method m = info.getResourceMethod();
@@ -138,10 +141,6 @@ public class AuthorizationFilter implements ContainerRequestFilter {
     }
 
     private String ip() {
-        if (http == null || http.remoteAddress() == null) {
-            return "";
-        }
-        String host = http.remoteAddress().hostAddress();
-        return host == null ? "" : host;
+        return proxy.clientIp(http);
     }
 }

@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Kratkotrajne karte između koraka lozinke i TOTP koraka, u memoriji. Karta vrijedi {@link #TTL}, vezana je uz
- * korisnika i vrstu koraka, nakon uspjeha se briše ({@link #consume}), a nakon {@value #MAX_ATTEMPTS} pogrešnih kodova
+ * korisnika, vrstu koraka i adresu klijenta iz koraka lozinke, nakon uspjeha se briše ({@link #consume}), a nakon {@value #MAX_ATTEMPTS} pogrešnih kodova
  * propada.
  */
 @ApplicationScoped
@@ -25,7 +25,7 @@ public class LoginTickets {
     public enum Kind { TOTP, ENROLL }
 
     /** Karta: tko je prošao lozinku i, za upis, nova TOTP tajna (još nije u bazi). */
-    public record Ticket(String id, Kind kind, Principal principal, String secret, Instant expires) {}
+    public record Ticket(String id, Kind kind, Principal principal, String secret, String ip, Instant expires) {}
 
     private final Clock clock;
     private final Map<String, Ticket> tickets = new ConcurrentHashMap<>();
@@ -39,7 +39,7 @@ public class LoginTickets {
         this.clock = clock;
     }
 
-    public Ticket issue(Kind kind, Principal principal, String secret) {
+    public Ticket issue(Kind kind, Principal principal, String secret, String ip) {
         Instant now = clock.instant();
         if (tickets.size() >= MAX_TICKETS) {
             tickets.values().removeIf(t -> !t.expires().isAfter(now));
@@ -48,13 +48,13 @@ public class LoginTickets {
         byte[] raw = new byte[32];
         new SecureRandom().nextBytes(raw);
         String id = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        Ticket t = new Ticket(id, kind, principal, secret, now.plus(TTL));
+        Ticket t = new Ticket(id, kind, principal, secret, ip == null ? "" : ip, now.plus(TTL));
         tickets.put(id, t);
         return t;
     }
 
-    /** Važeća karta te vrste (ne briše je). */
-    public Optional<Ticket> peek(String id, Kind kind) {
+    /** Važeća karta te vrste s iste adrese kao korak lozinke (ne briše je). */
+    public Optional<Ticket> peek(String id, Kind kind, String ip) {
         if (id == null) {
             return Optional.empty();
         }
@@ -66,7 +66,7 @@ public class LoginTickets {
             remove(id);
             return Optional.empty();
         }
-        return t.kind() == kind ? Optional.of(t) : Optional.empty();
+        return t.kind() == kind && t.ip().equals(ip == null ? "" : ip) ? Optional.of(t) : Optional.empty();
     }
 
     /** Briše kartu nakon uspjeha; vraća false ako ju je u međuvremenu iskoristio drugi zahtjev. */

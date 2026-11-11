@@ -179,6 +179,15 @@ public class ServiceResource {
         return Map.of("head", String.valueOf(git.head()));
     }
 
+    private boolean canManageUsers() {
+        try {
+            return access.grants().canCluster(net.slavus.spaas.rbac.Perm.USERS_MANAGE);
+        } catch (RuntimeException e) {
+            // neispravan rbac.yml ili bez prijave: bez pažnje klastera
+            return false;
+        }
+    }
+
     @AnyUser
     @GET
     @jakarta.ws.rs.Path("/status")
@@ -187,8 +196,8 @@ public class ServiceResource {
         out.put("head", git.head());
         out.put("repoError", watcher.lastError());
         out.put("driftError", drift.lastError());
-        // pažnja klastera: početna lozinka breakglassa, upotreba breakglassa do pregleda
-        out.put("clusterAttention", breakglass.attention());
+        // pažnja klastera (početna lozinka, upotreba i napadi na breakglass): samo za one koji upravljaju korisnicima
+        out.put("clusterAttention", canManageUsers() ? breakglass.attention() : List.of());
         // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
         try {
             ClusterState state = ClusterState.load(git);

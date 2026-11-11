@@ -25,6 +25,7 @@ public class ApiTestResource implements QuarkusTestResourceLifecycleManager {
     public Map<String, String> start() {
         try {
             delete(ROOT);
+            forgetRbacBootstrap();
             Path bare = ROOT.resolve("remote.git");
             Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
             AgeKeys.KeyPair age = AgeKeys.generate();
@@ -37,6 +38,23 @@ public class ApiTestResource implements QuarkusTestResourceLifecycleManager {
                     "spaas.keys-dir", keys.toString());
         } catch (Exception e) {
             throw new IllegalStateException("Priprema testnog repoa nije uspjela", e);
+        }
+    }
+
+    /**
+     * Novi repo nema {@code rbac.yml}: zajednička testna baza (ostaje između pokretanja) ne smije pamtiti da je
+     * {@code rbac.yml} nekad postojao, inače bi prijelazno pravilo „bez rbac.yml lokalni korisnici su admini“ palo.
+     */
+    private static void forgetRbacBootstrap() {
+        Path db = Path.of("target", "test-spaas.db");
+        if (!Files.exists(db)) return;
+        org.sqlite.SQLiteDataSource ds = new org.sqlite.SQLiteDataSource();
+        ds.setUrl("jdbc:sqlite:" + db);
+        try (var c = ds.getConnection(); var ps = c.prepareStatement("DELETE FROM auth_flag WHERE name = ?")) {
+            ps.setString(1, net.slavus.spaas.auth.AuthFlags.RBAC_BOOTSTRAPPED);
+            ps.executeUpdate();
+        } catch (java.sql.SQLException e) {
+            // baza bez tablice auth_flag (prije migracije): nema što zaboraviti
         }
     }
 

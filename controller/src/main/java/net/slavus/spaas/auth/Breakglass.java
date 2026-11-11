@@ -12,14 +12,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import javax.sql.DataSource;
 import net.slavus.spaas.change.Attention;
@@ -29,8 +26,9 @@ import org.jboss.logging.Logger;
 
 /**
  * Lokalni račun {@code breakglass}: uvijek Admin klastera ({@link Rbac#breakglass()}), neovisno o {@code rbac.yml} i
- * LDAP-u. Pri pokretanju se stvara ako ne postoji, s lozinkom iz {@code SPAAS_BREAKGLASS_PASSWORD} ili generiranom
- * lozinkom u {@code <keys-dir>/}{@value #INITIAL_FILE} (0600), koja se briše čim se lozinka promijeni.
+ * LDAP-u. Pri pokretanju se stvara ako ne postoji, s lozinkom iz {@code SPAAS_BREAKGLASS_PASSWORD} (najmanje
+ * {@value LoginService#MIN_PASSWORD} znakova) ili generiranom lozinkom u {@code <keys-dir>/}{@value #INITIAL_FILE}
+ * (0600), koja se briše čim se lozinka promijeni.
  */
 @ApplicationScoped
 public class Breakglass {
@@ -40,6 +38,10 @@ public class Breakglass {
     public static final String USER = Rbac.BREAKGLASS;
     public static final String INITIAL_FILE = "breakglass-initial.txt";
     static final String USED_FLAG = "breakglass-used";
+    /** Lozinka je iz okoline i još nije promijenjena. */
+    static final String ENV_FLAG = "breakglass-env-password";
+    /** Niz neuspjelih prijava breakglassom (s bilo koje adrese), do pregleda. */
+    static final String ATTACKED_FLAG = "breakglass-attacked";
     static final int PASSWORD_LENGTH = 24;
     /** Bez znakova koji se lako zamijene (0/O, 1/l/I). */
     private static final char[] ALPHABET =
@@ -49,7 +51,7 @@ public class Breakglass {
     UserStore users;
 
     @Inject
-    DataSource ds;
+    AuthFlags flags;
 
     @Inject
     Audit audit;
@@ -64,16 +66,26 @@ public class Breakglass {
         bootstrap();
     }
 
+    /** Je li ime (bez obzira na velika i mala slova) ime računa breakglass. */
+    public static boolean isName(String username) {
+        return username != null && USER.equals(username.toLowerCase(Locale.ROOT));
+    }
+
     /** Stvara {@code breakglass} ako ne postoji. */
     public void bootstrap() {
         if (users.exists(USER)) {
             return;
         }
         String env = envPassword.filter(p -> !p.isEmpty()).orElse(null);
-        if (env != null) {
+        if (env != null && env.length() >= LoginService.MIN_PASSWORD && env.length() <= LoginService.MAX_PASSWORD) {
             users.create(USER, env.toCharArray());
+            flags.set(ENV_FLAG, now());
             LOG.info("Stvoren račun breakglass s lozinkom iz SPAAS_BREAKGLASS_PASSWORD.");
             return;
+        }
+        if (env != null) {
+            LOG.errorf("SPAAS_BREAKGLASS_PASSWORD mora imati od %d do %d znakova i ne koristi se; lozinka se generira.",
+                    LoginService.MIN_PASSWORD, LoginService.MAX_PASSWORD);
         }
         String password = generatePassword();
         writeInitialFile(initialFile(), password);
@@ -86,35 +98,52 @@ public class Breakglass {
         return Path.of(keysDir, INITIAL_FILE);
     }
 
-    /** Pažnja klastera: početna lozinka još postoji, odnosno breakglass je korišten (dok admin ne pregleda). */
+    /**
+     * Pažnja klastera: početna lozinka još postoji ili je lozinka iz okoline nepromijenjena, breakglass je korišten
+     * ili napadnut (dok admin ne pregleda).
+     */
     public List<Attention> attention() {
         List<Attention> out = new ArrayList<>();
         if (Files.exists(initialFile())) {
             out.add(new Attention("breakglass-initial", "warn", "Račun breakglass još ima početnu lozinku iz "
                     + INITIAL_FILE + ". Prijavi se njime i promijeni lozinku."));
         }
-        flag(USED_FLAG).ifPresent(ts -> out.add(new Attention(USED_FLAG, "warn",
+        if (flags.get(ENV_FLAG).isPresent()) {
+            out.add(new Attention(ENV_FLAG, "warn", "Lozinka računa breakglass je iz SPAAS_BREAKGLASS_PASSWORD i još"
+                    + " nije promijenjena. Prijavi se njime, promijeni lozinku i ukloni varijablu iz .env."));
+        }
+        flags.get(USED_FLAG).ifPresent(ts -> out.add(new Attention(USED_FLAG, "warn",
                 "Računom breakglass prijavljeno je " + ts + ". Provjeri audit log i označi kao pregledano.")));
+        flags.get(ATTACKED_FLAG).ifPresent(ts -> out.add(new Attention(ATTACKED_FLAG, "warn",
+                "Niz neuspjelih prijava računom breakglass (zadnji " + ts + "). Provjeri audit log i označi kao"
+                        + " pregledano.")));
         return out;
     }
 
     /** Prijava breakglassom: pažnja do pregleda. */
     void used(Instant at) {
-        setFlag(USED_FLAG, at.truncatedTo(ChronoUnit.SECONDS).toString());
+        flags.set(USED_FLAG, at.truncatedTo(ChronoUnit.SECONDS).toString());
     }
 
-    /** Admin je pregledao upotrebu breakglassa. */
+    /** Previše neuspjelih prijava breakglassom: pažnja do pregleda. */
+    void attacked(Instant at) {
+        flags.set(ATTACKED_FLAG, at.truncatedTo(ChronoUnit.SECONDS).toString());
+    }
+
+    /** Admin je pregledao upotrebu (i neuspjele pokušaje) breakglassa. */
     public void markReviewed(String by) {
-        if (flag(USED_FLAG).isEmpty()) {
+        if (flags.get(USED_FLAG).isEmpty() && flags.get(ATTACKED_FLAG).isEmpty()) {
             return;
         }
-        exec("DELETE FROM auth_flag WHERE name = ?", USED_FLAG);
+        flags.clear(USED_FLAG);
+        flags.clear(ATTACKED_FLAG);
         audit.record(by, "breakglass pregledan", USER);
     }
 
-    /** Lozinka breakglassa je promijenjena: početna datoteka više ne vrijedi. */
+    /** Lozinka breakglassa je promijenjena: početna datoteka i lozinka iz okoline više ne vrijede. */
     void passwordChanged() {
         deleteInitialFile(initialFile());
+        flags.clear(ENV_FLAG);
     }
 
     public static String generatePassword() {
@@ -146,10 +175,15 @@ public class Breakglass {
         sessions.ds = ds;
         sessions.deleteAll(USER);
         deleteInitialFile(keysDir.resolve(INITIAL_FILE));
+        new AuthFlags(ds).clear(ENV_FLAG);
         Audit a = new Audit();
         a.ds = ds;
         a.record(null, "breakglass resetiran", USER);
         return password;
+    }
+
+    private static String now() {
+        return Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
     }
 
     private static void writeInitialFile(Path file, String password) {
@@ -168,34 +202,6 @@ public class Breakglass {
             Files.deleteIfExists(file);
         } catch (IOException e) {
             LOG.warnf("%s se ne može obrisati: %s", file, e.getMessage());
-        }
-    }
-
-    private Optional<String> flag(String name) {
-        try (Connection c = ds.getConnection();
-                PreparedStatement ps = c.prepareStatement("SELECT value FROM auth_flag WHERE name = ?")) {
-            ps.setString(1, name);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Čitanje zastavice prijave nije uspjelo", e);
-        }
-    }
-
-    private void setFlag(String name, String value) {
-        exec("INSERT INTO auth_flag(name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
-                name, value);
-    }
-
-    private void exec(String sql, String... args) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(sql)) {
-            for (int i = 0; i < args.length; i++) {
-                ps.setString(i + 1, args[i]);
-            }
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            throw new IllegalStateException("Upis zastavice prijave nije uspio", e);
         }
     }
 }

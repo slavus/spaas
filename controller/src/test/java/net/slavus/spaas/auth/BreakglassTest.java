@@ -70,6 +70,28 @@ class BreakglassTest {
     }
 
     @Test
+    void shortEnvironmentPasswordIgnored() throws Exception {
+        t.breakglass.envPassword = Optional.of("kratka");
+        t.breakglass.bootstrap();
+        Path file = tmp.resolve(Breakglass.INITIAL_FILE);
+        assertTrue(Files.exists(file), "prekratka lozinka iz okoline se ne koristi");
+        assertInstanceOf(LoginResult.Refused.class, t.login.login("breakglass", "kratka".toCharArray(), IP));
+        assertInstanceOf(Ok.class, t.login.login("breakglass", Files.readString(file).strip().toCharArray(), IP));
+    }
+
+    @Test
+    void environmentPasswordRaisesAttentionUntilChanged() {
+        t.breakglass.envPassword = Optional.of("lozinka-iz-okoline-1");
+        t.breakglass.bootstrap();
+        assertEquals(List.of("breakglass-env-password"), kinds());
+        Ok ok = assertInstanceOf(Ok.class, t.login.login("breakglass", "lozinka-iz-okoline-1".toCharArray(), IP));
+        Principal p = t.sessions.principal(ok.token()).orElseThrow();
+        assertEquals(LoginService.PasswordChange.OK, t.login.changePassword(p, "lozinka-iz-okoline-1".toCharArray(),
+                "nova-breakglass-lozinka".toCharArray(), ok.token(), IP));
+        assertFalse(kinds().contains("breakglass-env-password"));
+    }
+
+    @Test
     void breakglassIgnoresInvalidRbac() {
         t.breakglass.envPassword = Optional.of("lozinka-iz-okoline-1");
         t.breakglass.bootstrap();
@@ -83,15 +105,15 @@ class BreakglassTest {
     void breakglassLoginAuditedAndRaisesAttention() {
         t.breakglass.envPassword = Optional.of("lozinka-iz-okoline-1");
         t.breakglass.bootstrap();
-        assertTrue(kinds().isEmpty());
+        assertFalse(kinds().contains("breakglass-used"));
         assertInstanceOf(Ok.class, t.login.login("breakglass", "lozinka-iz-okoline-1".toCharArray(), IP));
         assertTrue(t.auditActions("breakglass").contains("prijava breakglass"));
-        Attention used = t.breakglass.attention().getFirst();
-        assertEquals("breakglass-used", used.kind());
+        Attention used = t.breakglass.attention().stream().filter(a -> a.kind().equals("breakglass-used"))
+                .findFirst().orElseThrow();
         assertEquals("warn", used.severity());
 
         t.breakglass.markReviewed("ana");
-        assertTrue(kinds().isEmpty());
+        assertFalse(kinds().contains("breakglass-used"));
         assertTrue(t.auditActions("ana").contains("breakglass pregledan"));
     }
 

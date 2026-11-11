@@ -28,15 +28,55 @@ class AuthResourceTest {
     @Inject
     UserStore users;
 
-    /** Adresa klijenta po testu (kontroler vjeruje X-Forwarded-For s loopbacka, kao iza Caddyja). */
+    @Inject
+    ProxySecret proxy;
+
+    /** Adresa klijenta po testu (kao iza Caddyja: X-Spaas-Client-IP uz tajnu proxyja). */
     private static String nextIp() {
         int n = IP.incrementAndGet();
         return "198.18." + (n / 250 % 250) + "." + (n % 250 + 1);
     }
 
-    private static Response login(String body, String ip) {
-        return given().contentType(ContentType.JSON).header("X-Forwarded-For", ip).body(body)
-                .when().post("/api/auth/login");
+    private Response login(String body, String ip) {
+        return given().contentType(ContentType.JSON).header(ProxySecret.CLIENT_IP_HEADER, ip)
+                .header(ProxySecret.SECRET_HEADER, new String(proxy.secret(), java.nio.charset.StandardCharsets.US_ASCII))
+                .body(body).when().post("/api/auth/login");
+    }
+
+    @Test
+    void spoofedClientIpWithoutSecretIgnored() {
+        // bez tajne (npr. kontejner na mreži edge): X-Spaas-Client-IP i X-Forwarded-For ne mijenjaju adresu
+        String body = "{\"username\":\"spoof-" + System.nanoTime() + "\",\"password\":\"kriva-lozinka\"}";
+        for (int i = 0; i < 5; i++) {
+            given().contentType(ContentType.JSON).header(ProxySecret.CLIENT_IP_HEADER, nextIp())
+                    .header("X-Forwarded-For", nextIp()).body(body).post("/api/auth/login").then().statusCode(401);
+        }
+        given().contentType(ContentType.JSON).header(ProxySecret.CLIENT_IP_HEADER, nextIp())
+                .header(ProxySecret.SECRET_HEADER, "kriva-tajna").body(body)
+                .post("/api/auth/login").then().statusCode(429);
+    }
+
+    @Test
+    void crossSiteWritesRefused() {
+        String admin = token(login(LOGIN, nextIp()));
+        given().cookie(SessionFilter.COOKIE, admin).header("Sec-Fetch-Site", "same-site")
+                .post("/api/auth/logout").then().statusCode(403).body("code", equalTo("CROSS_SITE"));
+        given().cookie(SessionFilter.COOKIE, admin).header("Origin", "https://app.test.local")
+                .post("/api/auth/logout").then().statusCode(403).body("code", equalTo("CROSS_SITE"));
+        given().cookie(SessionFilter.COOKIE, admin).header("Origin", "null")
+                .post("/api/auth/logout").then().statusCode(403);
+        given().contentType(ContentType.JSON).header("Sec-Fetch-Site", "cross-site").body(LOGIN)
+                .post("/api/auth/login").then().statusCode(403);
+        // čitanje s druge stranice nije izmjena; webhook ima svoju provjeru potpisa
+        given().cookie(SessionFilter.COOKIE, admin).header("Sec-Fetch-Site", "cross-site")
+                .get("/api/auth/me").then().statusCode(200);
+        int webhook = given().header("Origin", "https://evil.example").contentType(ContentType.JSON).body("{}")
+                .post(SessionFilter.WEBHOOK_PATH).then().extract().statusCode();
+        assertTrue(webhook != 403, "webhook " + webhook);
+        // isti origin prolazi
+        given().cookie(SessionFilter.COOKIE, admin).header("Sec-Fetch-Site", "same-origin")
+                .header("Origin", "http://localhost:" + io.restassured.RestAssured.port)
+                .post("/api/auth/logout").then().statusCode(204);
     }
 
     private static String token(Response r) {

@@ -96,7 +96,11 @@ class CaddyfileRendererTest {
         assertFalse(out.contains("interni"), out);
         assertTrue(out.indexOf("@gitea") < out.indexOf("@zeta"));
         assertTrue(out.contains("@spaas host spaas.apps.example.hr"), out);
-        assertTrue(out.contains("reverse_proxy spaas-controller-1:8080"), out);
+        // adresa klijenta i tajna proxyja (iz datoteke u kontejneru Caddyja, ne iz gita) za kontroler
+        assertTrue(out.contains("\t\treverse_proxy spaas-controller-1:8080 {\n"
+                + "\t\t\theader_up X-Spaas-Client-IP {remote_host}\n"
+                + "\t\t\theader_up X-Spaas-Proxy {file./data/spaas-proxy.secret}\n"
+                + "\t\t}\n"), out);
         assertTrue(out.contains("email ops@example.hr"), out);
         assertTrue(out.contains("dns cloudflare {env.DNS_API_TOKEN}"), out);
         assertTrue(out.endsWith(MARKER + "\n"), out);

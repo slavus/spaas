@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import net.slavus.spaas.auth.AuthFlags;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.repo.GitStore;
@@ -25,12 +26,17 @@ public class RbacState {
 
     private static final Logger LOG = Logger.getLogger(RbacState.class);
     static final String UNREADABLE = "rbac.yml se ne može pročitati";
+    static final String MISSING = "cluster/rbac.yml je postojao, a sada ga nema u gitu";
+    static final String NOT_A_FILE = "cluster/rbac.yml nije datoteka";
 
     /** {@code config} je null kad datoteke nema ({@code invalid} null) ili kad nije ispravna. */
     record Snapshot(String head, RbacConfig config, String invalid, Map<String, ServiceSpec> services) {}
 
     @Inject
     Instance<GitStore> git;
+
+    @Inject
+    AuthFlags flags;
 
     private volatile Snapshot cached;
 
@@ -46,6 +52,10 @@ public class RbacState {
      * @throws RbacInvalidException {@code rbac.yml} nije ispravan ili se ne može pročitati
      */
     public Grants grants(String user, String source, Set<String> groups) {
+        if (!Principal.LOCAL.equals(source) && net.slavus.spaas.auth.Breakglass.isName(user)) {
+            // prava breakglassa ima samo lokalni račun; vanjski račun tog imena (u bilo kojem obliku) nema nikakva
+            return new Grants(List.of(), List.of());
+        }
         Snapshot s = snapshot();
         if (s.invalid() != null) {
             throw new RbacInvalidException(s.invalid());
@@ -74,11 +84,16 @@ public class RbacState {
         return spec == null ? Optional.empty() : Optional.of(ServiceRef.of(spec));
     }
 
+    /** Repo (u testu zamjenjiv). */
+    GitStore gitStore() {
+        return git.get();
+    }
+
     Snapshot snapshot() {
         GitStore g;
         String head;
         try {
-            g = git.get();
+            g = gitStore();
             head = g.head();
         } catch (RuntimeException e) {
             LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
@@ -95,13 +110,41 @@ public class RbacState {
         return s;
     }
 
-    private static Snapshot load(GitStore g, String head) {
+    /**
+     * Fail-closed: prijelazno pravilo „nema rbac.yml → lokalni korisnici su admini“ vrijedi samo dok {@code rbac.yml}
+     * nikad nije postojao ({@link AuthFlags#RBAC_BOOTSTRAPPED} u bazi; postavlja se čim se datoteka prvi put vidi, a
+     * {@code RbacBootstrap} iz Taska 6 kad je zapiše). Nakon toga nestala datoteka, prazan repo bez HEAD-a ili
+     * direktorij na mjestu datoteke daju neispravan {@code rbac.yml} (radi samo breakglass).
+     */
+    private Snapshot load(GitStore g, String head) {
         Optional<byte[]> raw;
+        boolean directory;
         try {
             raw = head == null ? g.read(RepoPaths.rbacYml()) : g.readAt(head, RepoPaths.rbacYml());
+            directory = raw.isEmpty() && head != null && !g.list(RepoPaths.rbacYml()).isEmpty();
         } catch (RuntimeException e) {
             LOG.warnf("rbac.yml se ne može pročitati: %s", e.getMessage());
             return new Snapshot(head, null, UNREADABLE, Map.of());
+        }
+        if (directory) {
+            LOG.warn("cluster/rbac.yml je direktorij, a ne datoteka.");
+            return new Snapshot(head, null, NOT_A_FILE, Map.of());
+        }
+        boolean bootstrapped;
+        try {
+            if (raw.isPresent()) {
+                flags.setIfAbsent(AuthFlags.RBAC_BOOTSTRAPPED, String.valueOf(head));
+                bootstrapped = true;
+            } else {
+                bootstrapped = flags.get(AuthFlags.RBAC_BOOTSTRAPPED).isPresent();
+            }
+        } catch (RuntimeException e) {
+            LOG.warnf("Zastavica %s se ne može pročitati: %s", AuthFlags.RBAC_BOOTSTRAPPED, e.getMessage());
+            return new Snapshot(null, null, UNREADABLE, Map.of());
+        }
+        if (raw.isEmpty() && bootstrapped) {
+            LOG.warn("cluster/rbac.yml je postojao, a sada ga nema.");
+            return new Snapshot(head, null, MISSING, Map.of());
         }
         RbacConfig cfg = null;
         String invalid = null;

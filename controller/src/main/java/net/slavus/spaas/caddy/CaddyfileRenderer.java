@@ -9,6 +9,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import net.slavus.spaas.auth.ProxySecret;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.NodeConfig;
@@ -73,7 +74,13 @@ public final class CaddyfileRenderer {
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
         // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)
         sb.append("\thandle @spaas {\n\t\trequest_body /api/webhook/* {\n\t\t\tmax_size 1MiB\n\t\t}\n");
-        sb.append("\t\treverse_proxy spaas-controller-1:8080\n\t}\n");
+        // adresa klijenta za kontroler (throttle prijave, audit): Caddy prepisuje oba zaglavlja, a kontroler adresu
+        // prihvaća samo uz tajnu iz datoteke u kontejneru Caddyja (ProxySecret), ne iz gita
+        sb.append("\t\treverse_proxy spaas-controller-1:8080 {\n")
+                .append("\t\t\theader_up ").append(ProxySecret.CLIENT_IP_HEADER).append(" {remote_host}\n")
+                .append("\t\t\theader_up ").append(ProxySecret.SECRET_HEADER).append(" {file.")
+                .append(ProxySecret.CADDY_FILE).append("}\n")
+                .append("\t\t}\n\t}\n");
         List<ServiceSpec> routed = services.stream()
                 .filter(ServiceSpec::isRouted)
                 .filter(s -> s.domain() != null)

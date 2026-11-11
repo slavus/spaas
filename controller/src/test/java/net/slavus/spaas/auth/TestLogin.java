@@ -56,6 +56,7 @@ final class TestLogin {
     RuntimeException rbacError;
     ExternalAuthenticator external = (u, p) -> Optional.empty();
     int hasherCalls;
+    int externalCalls;
     final Breakglass breakglass = new Breakglass();
 
     TestLogin(DataSource ds, Path keysDir) {
@@ -67,7 +68,7 @@ final class TestLogin {
         audit = TestAudit.of(ds);
         totpKey = new TotpKey(keysDir.resolve("totp.key"));
         breakglass.users = users;
-        breakglass.ds = ds;
+        breakglass.flags = new AuthFlags(ds);
         breakglass.audit = audit;
         breakglass.keysDir = keysDir.toString();
         breakglass.envPassword = Optional.empty();
@@ -81,7 +82,10 @@ final class TestLogin {
         login.clock = clock;
         login.totpRequired = false;
         login.issuer = "spaas";
-        login.external = (u, p) -> external.authenticate(u, p);
+        login.external = (u, p) -> {
+            externalCalls++;
+            return external.authenticate(u, p);
+        };
         login.verifier = (pw, hash) -> {
             hasherCalls++;
             return PasswordHasher.verify(pw, hash);

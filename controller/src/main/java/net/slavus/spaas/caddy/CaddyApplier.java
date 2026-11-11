@@ -294,6 +294,11 @@ public final class CaddyApplier {
                 previous.put(path, before);
                 edge.write(path, e.getValue(), "0644");
             }
+            String secretError = writeProxySecret(edge, root, log);
+            if (secretError != null) {
+                restore(edge, previous, log);
+                return new DeployResult(false, log.toString(), secretError);
+            }
             edge.write(next, caddyfile, "0644");
         } catch (RuntimeException e) {
             restore(edge, previous, log);
@@ -325,6 +330,26 @@ public final class CaddyApplier {
             return new DeployResult(false, log.toString(), "Caddy reload nije uspio: " + output(reload));
         }
         return new DeployResult(true, log.toString(), "");
+    }
+
+    /**
+     * Tajna proxyja ({@link net.slavus.spaas.auth.ProxySecret}) u {@code <root>/_data/data/} (u Caddyju
+     * {@code /data/spaas-proxy.secret}, 0600), kad se razlikuje od zapisane. Izvan {@code conf/}, pa je drift i
+     * pregazivanje Caddyfilea ne diraju. Bez pokrenutog kontrolera (testovi) ništa. Vraća grešku ili null.
+     */
+    static String writeProxySecret(NodeExecutor edge, String root, StringBuilder log) {
+        return writeProxySecret(edge, root, log, net.slavus.spaas.auth.ProxySecret.forCaddy());
+    }
+
+    static String writeProxySecret(NodeExecutor edge, String root, StringBuilder log, Optional<byte[]> secret) {
+        if (secret.isEmpty()) return null;
+        String path = root + "/" + net.slavus.spaas.auth.ProxySecret.EDGE_FILE;
+        Optional<byte[]> before = edge.read(path);
+        if (before.isPresent() && java.util.Arrays.equals(before.get(), secret.get())) return null;
+        ExecResult mk = run(edge, "mkdir -p " + quote(path.substring(0, path.lastIndexOf('/'))), log);
+        if (!mk.ok()) return "Tajna proxyja za Caddy nije zapisana: " + output(mk);
+        edge.write(path, secret.get(), "0600");
+        return null;
     }
 
     /** Prefiks privremenog direktorija provjere ({@link #validate}) unutar {@code <root>/conf}. */

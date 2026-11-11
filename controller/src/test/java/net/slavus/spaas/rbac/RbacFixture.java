@@ -105,7 +105,13 @@ public final class RbacFixture {
                 yaml.getBytes(StandardCharsets.UTF_8)), Set.of(), "test: rbac.yml", "test"));
     }
 
+    /**
+     * Repo bez {@code rbac.yml} i baza bez zastavice {@code rbac-bootstrapped}: kao instalacija prije prvog
+     * {@code rbac.yml} (inače bi nestala datoteka značila neispravan rbac.yml za sve ostale testove u aplikaciji).
+     */
     public static void removeRbac(GitStore git) {
+        io.quarkus.arc.Arc.container().instance(net.slavus.spaas.auth.AuthFlags.class).get()
+                .clear(net.slavus.spaas.auth.AuthFlags.RBAC_BOOTSTRAPPED);
         if (git.read(RepoPaths.rbacYml()).isPresent()) {
             RepoLock.run(() -> CommitPush.run(git, git.head(), Map.of(), Set.of(RepoPaths.rbacYml()),
                     "test: bez rbac.yml", "test"));
