@@ -3,7 +3,9 @@
 	import { api, describe, type CommitInfo, type Drift, type RunningJob } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import {
+		acceptedInfo,
 		backupLabel,
+		caddyOverwriteInfo,
 		driftActionsBlocked,
 		driftKey,
 		driftTitle,
@@ -45,7 +47,12 @@
 		}
 	}
 
-	const accept = (d: Drift) => act(() => api.acceptDrift(d.kind, d.subject));
+	// Caddy: „ništa nije commitano“, greška primjene i upozorenja spremanja
+	const accept = (d: Drift) =>
+		act(async () => {
+			const r = await api.acceptDrift(d.kind, d.subject);
+			if (d.kind === 'caddy' && (!r.commit || r.applyError || r.warnings?.length)) notice = acceptedInfo(r);
+		});
 
 	function overwrite() {
 		const d = confirmOverwrite;
@@ -56,6 +63,7 @@
 				// drift noda je posao: vodi na njega
 				if (d.kind === 'node' && r?.jobId) await goto(`/jobs/${encodeURIComponent(r.jobId)}`);
 				else if (d.kind === 'node' && r?.note) notice = r.note;
+				else if (d.kind === 'caddy' && r?.applyError) notice = caddyOverwriteInfo(r, d.subject);
 			});
 		}
 	}

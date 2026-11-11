@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { api, describe, type DriftKind } from '#lib/api.ts';
+	import { api, describe, ValidationError, type DriftKind } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
-	import { envMissingOnNode, secretKeys } from '#lib/history.ts';
+	import { acceptedInfo, envMissingOnNode, secretKeys } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -21,7 +21,7 @@
 		/** razlog zašto se drift ne može prihvatiti; null kad može */
 		acceptBlocked?: string | null;
 		/** nakon uspješne akcije; roditelj ponovno učitava servis */
-		onresolved: () => void | Promise<void>;
+		onresolved: (message?: string) => void | Promise<void>;
 	}
 
 	let { service, kind = 'service', diff, files = [], acceptBlocked = null, onresolved }: Props = $props();
@@ -44,6 +44,9 @@
 		skipped = on ? skipped.filter((f) => f !== file) : [...skipped, file];
 	}
 
+	/** Caddy: noviji commit Caddyja još nije primijenjen; prihvaćanje stanja edgea ga poništava (izričita potvrda) */
+	let confirmRevert = $state(false);
+
 	async function run(action: () => Promise<string>) {
 		busy = true;
 		message = null;
@@ -51,9 +54,13 @@
 		try {
 			message = await action();
 			skipped = [];
-			await onresolved();
+			await onresolved(message);
 		} catch (e) {
-			error = describe(e);
+			if (caddy && e instanceof ValidationError && e.violations.some((v) => v.code === 'CADDY_NOT_APPLIED')) {
+				confirmRevert = true;
+			} else {
+				error = describe(e);
+			}
 		} finally {
 			busy = false;
 		}
@@ -73,13 +80,18 @@
 		return doAccept(false);
 	}
 
-	const doAccept = (acceptMissingEnv: boolean) =>
+	const doAccept = (acceptMissingEnv: boolean, revertUnapplied = false) =>
 		run(async () => {
 			confirmMissingEnv = false;
+			confirmRevert = false;
 			// sve odabrano: prazan popis (kontroler tada uzima sve datoteke s noda)
 			const chosen = selected.length === files.length ? [] : selected;
-			const r = await api.acceptDrift(kind, service, { files: chosen, acceptMissingEnv });
-			return t('driftBanner.prihvaceno', { commit: short(r.commit) });
+			const r = await api.acceptDrift(kind, service, {
+				files: chosen,
+				acceptMissingEnv,
+				...(revertUnapplied ? { revertUnapplied: true } : {})
+			});
+			return caddy ? acceptedInfo(r) : t('driftBanner.prihvaceno', { commit: short(r.commit ?? '') });
 		});
 
 	function overwrite() {
@@ -137,6 +149,14 @@
 	confirmLabel={t('driftBanner.envNedostajeDa')}
 	onconfirm={() => doAccept(true)}
 	oncancel={() => (confirmMissingEnv = false)}
+/>
+
+<Confirm
+	open={confirmRevert}
+	message={t('driftBanner.caddyPonisti', { edge: service })}
+	confirmLabel={t('driftBanner.caddyPonistiDa')}
+	onconfirm={() => doAccept(false, true)}
+	oncancel={() => (confirmRevert = false)}
 />
 
 <Confirm

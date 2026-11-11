@@ -240,8 +240,10 @@ class DriftServiceTest extends DriftTestBase {
         node = nodeWith(changed, appBytes, repoEnv.serialize());
         java.util.concurrent.atomic.AtomicInteger commits = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicInteger moves = new java.util.concurrent.atomic.AtomicInteger();
+        // pomak HEAD-a pri svakom otvaranju veze, koliko god veza provjera otvara (servisi, edge za Caddy, nodeovi)
+        AtomicBoolean always = new AtomicBoolean();
         DriftService svc = locked(n -> {
-            if (commits.get() < moves.get()) {
+            if (always.get() || commits.get() < moves.get()) {
                 try {
                     commits.incrementAndGet();
                     remoteCommit(Map.of("services/n8n/compose.yml", changed, "readme-" + commits.get(),
@@ -264,8 +266,7 @@ class DriftServiceTest extends DriftTestBase {
         node = nodeWith(utf8(COMPOSE.replace("1.0", "1.2")), appBytes, repoEnv.serialize());
         svc.check();
         Drift again = svc.list().getFirst();
-        // svaka provjera otvara node servisa i edge (drift Caddyja): dvije veze, pa dva pomaka HEAD-a po provjeri
-        moves.set(5);
+        always.set(true);
         assertEquals(List.of(again), svc.check());
         assertEquals(DriftService.HEAD_MOVED, svc.lastError());
         assertNotEquals(old, again);

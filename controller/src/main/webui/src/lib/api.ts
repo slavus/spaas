@@ -1025,6 +1025,16 @@ export interface Timeline {
 	running: RunningJob[];
 }
 
+/**
+ * Ishod prihvaćanja drifta: `commit` (Caddy: null kad ništa nije commitano), a za Caddy i greška primjene nakon
+ * commita i upozorenja spremanja.
+ */
+export interface DriftAccepted {
+	commit: string | null;
+	applyError?: string;
+	warnings?: string[];
+}
+
 /** Vrsta drifta: servis na nodeu, Caddyfile na edgeu ili node prema profilu. */
 export type DriftKind = 'service' | 'caddy' | 'node';
 
@@ -1382,7 +1392,7 @@ export const api = {
 		subject: string,
 		opts: { files?: string[]; revertUnapplied?: boolean; acceptMissingEnv?: boolean } = {}
 	) =>
-		request<{ commit: string }>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/accept`, {
+		request<DriftAccepted>('POST', `/api/drift/${enc(kind)}/${enc(subject)}/accept`, {
 			files: opts.files ?? [],
 			revertUnapplied: opts.revertUnapplied ?? false,
 			// .env koji na nodeu nedostaje briše vrijednosti iz gita: samo uz izričitu potvrdu (inače 422)

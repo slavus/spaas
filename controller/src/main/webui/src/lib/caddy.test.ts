@@ -364,7 +364,9 @@ describe('Postavke → Caddy', () => {
 			files: ['conf/sites/extra.caddy'],
 			revertUnapplied: false
 		});
-		expect(await screen.findByText(t('caddy.driftRijesen'))).toBeTruthy();
+		expect((await screen.findByRole('status')).textContent).toBe(
+			`${t('caddy.driftRijesen')} ${t('povijest.prihvaceno', { commit: 'ccccccc' })}`
+		);
 		await waitFor(() =>
 			expect(screen.queryAllByText(t('driftBanner.caddyNaslov', { edge: 'edge' }))).toHaveLength(0)
 		);
@@ -389,6 +391,37 @@ describe('Postavke → Caddy', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.pregaziDa') }));
 		await waitFor(() => expect(overwritten).toBe(true));
 		expect(calls.some((c) => c.url.endsWith('/accept'))).toBe(false);
-		expect(await screen.findByText(t('caddy.driftRijesen'))).toBeTruthy();
+		expect((await screen.findByRole('status')).textContent).toBe(
+			`${t('caddy.driftRijesen')} ${t('driftBanner.caddyPregazeno')}`
+		);
+	});
+
+	it('caddyAcceptWhilePendingAsksToRevertAndShowsApplyError', async () => {
+		let attempts = 0;
+		const calls = stub((m, u) => {
+			if (m === 'POST' && u === '/api/drift/caddy/edge/accept') {
+				attempts++;
+				if (attempts === 1) {
+					return json(
+						{ error: 'x', violations: [{ code: 'CADDY_NOT_APPLIED', field: null, message: 'noviji commit' }] },
+						422
+					);
+				}
+				return json({ commit: 'd'.repeat(40), applyError: 'Caddy reload nije uspio' });
+			}
+			return withDrift(CADDY_DRIFT, () => attempts > 1)(m, u);
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('driftBanner.caddyPrihvati') }));
+		expect(await screen.findByText(t('driftBanner.caddyPonisti', { edge: 'edge' }))).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: t('driftBanner.caddyPonistiDa') }));
+		await waitFor(() => expect(attempts).toBe(2));
+		expect(calls.filter((c) => c.url.endsWith('/accept'))[1].body).toEqual({
+			files: [],
+			revertUnapplied: true
+		});
+		expect((await screen.findByRole('status')).textContent).toContain(
+			t('povijest.nijePrimijenjeno', { greska: 'Caddy reload nije uspio' })
+		);
 	});
 });

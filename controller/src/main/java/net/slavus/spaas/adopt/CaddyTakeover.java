@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
@@ -114,10 +115,21 @@ public class CaddyTakeover {
     /** Preuzimanje ili prekid upravo radi. */
     private final java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean();
 
+    /** Osnovica drifta Caddyja nakon preuzimanja (null: ne bilježi se, npr. u testovima). */
+    private volatile net.slavus.spaas.change.ApplyState applyState;
+
     @Inject
-    public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs) {
+    public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs,
+            net.slavus.spaas.change.ApplyState applyState) {
         // novi Caddy možda tek dohvaća certifikate; svaka domena dobiva do minute
         this(git, executors, jobs, 12, Duration.ofSeconds(5));
+        this.applyState = applyState;
+    }
+
+    /** Preuzimanje zapisuje sažetak Caddyfilea i conf datoteka koje je stavilo na edge (osnovica drifta Caddyja). */
+    public CaddyTakeover recordingBaseline(net.slavus.spaas.change.ApplyState applyState) {
+        this.applyState = applyState;
+        return this;
     }
 
     public CaddyTakeover(GitStore git, NodeExecutors executors, JobService jobs, int domainAttempts,
@@ -474,6 +486,24 @@ public class CaddyTakeover {
             } else {
                 // Caddy je preuzet; zapis za prekid nakon pada više ne treba
                 run("rm -f " + quote(RESTART_POLICY_FILE), new ArrayList<>());
+                recordBaseline();
+            }
+        }
+
+        /**
+         * Osnovica drifta Caddyja: bajtovi koje je preuzimanje zapisalo na edge (Caddyfile i conf datoteke), jer
+         * preuzimanje ne ide kroz {@link net.slavus.spaas.caddy.CaddyApplier}.
+         */
+        private void recordBaseline() {
+            if (applyState == null) return;
+            Map<String, String> applied = new LinkedHashMap<>();
+            applied.put(CaddyApplier.CADDYFILE, CaddyApplier.sha256(caddyfile));
+            p.importFiles().forEach((rel, content) -> applied.put(CaddyApplier.CONF_PREFIX + rel,
+                    CaddyApplier.sha256(content)));
+            try {
+                applyState.setCaddyAppliedSha(applied);
+            } catch (RuntimeException e) {
+                job.log("osnovica drifta Caddyja nije zapisana: " + e.getMessage());
             }
         }
 

@@ -6,7 +6,9 @@
 	import { short, when } from '#lib/format.ts';
 	import RestoreDialog from '#lib/backup/RestoreDialog.svelte';
 	import {
+		acceptedInfo,
 		backupLabel,
+		caddyOverwriteInfo,
 		canRollback,
 		driftActionsBlocked,
 		driftKey,
@@ -86,7 +88,7 @@
 		try {
 			if (action === 'accept') {
 				const r = await api.acceptDrift(d.kind, d.subject);
-				info = t('povijest.prihvaceno', { commit: short(r.commit) });
+				info = acceptedInfo(r);
 				await reload(r.commit, null);
 			} else if (d.kind === 'node') {
 				// drift noda je posao (ponovna primjena profila, instalacija backupa): vodi na njega
@@ -96,6 +98,9 @@
 					return;
 				}
 				info = nodeOverwriteInfo(r);
+				await reload(null, null);
+			} else if (d.kind === 'caddy') {
+				info = caddyOverwriteInfo(await api.overwriteDrift(d.kind, d.subject), d.subject);
 				await reload(null, null);
 			} else {
 				await api.overwriteDrift(d.kind, d.subject);

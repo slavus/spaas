@@ -59,7 +59,7 @@ public class DriftResource {
      */
     @POST
     @Path("/{service}/accept")
-    public Map<String, String> accept(@PathParam("service") String service,
+    public Map<String, Object> accept(@PathParam("service") String service,
             @QueryParam("revertUnapplied") @DefaultValue("false") boolean revertUnapplied,
             @Context ContainerRequestContext ctx) {
         return accept(Drift.SERVICE, service, revertUnapplied, null, ctx);
@@ -72,15 +72,20 @@ public class DriftResource {
     @POST
     @Path("/{kind}/{subject}/accept")
     @Consumes(MediaType.APPLICATION_JSON)
-    public Map<String, String> accept(@PathParam("kind") String kind, @PathParam("subject") String subject,
+    public Map<String, Object> accept(@PathParam("kind") String kind, @PathParam("subject") String subject,
             @QueryParam("revertUnapplied") @DefaultValue("false") boolean revertUnapplied, AcceptRequest body,
             @Context ContainerRequestContext ctx) {
         validate(kind, subject);
         boolean revert = revertUnapplied || (body != null && Boolean.TRUE.equals(body.revertUnapplied()));
         Set<String> files = body == null || body.files() == null ? Set.of() : Set.copyOf(body.files());
         boolean missingEnv = body != null && Boolean.TRUE.equals(body.acceptMissingEnv());
-        drift.accept(kind, subject, files, revert, missingEnv, user(ctx));
-        return Map.of("commit", String.valueOf(git.head()));
+        DriftService.AcceptOutcome o = drift.acceptWithOutcome(kind, subject, files, revert, missingEnv, user(ctx));
+        // Caddy: commit spremanja (null: ništa nije commitano), greška primjene i upozorenja; ostalo: HEAD
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("commit", Drift.CADDY.equals(kind) ? o.commit() : String.valueOf(git.head()));
+        if (o.applyError() != null) out.put("applyError", o.applyError());
+        if (!o.warnings().isEmpty()) out.put("warnings", o.warnings());
+        return out;
     }
 
     /**

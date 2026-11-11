@@ -69,9 +69,9 @@
 	}
 
 	/** banner nestaje s driftom, pa ishod ostaje u poruci stranice */
-	async function driftResolved() {
+	async function driftResolved(result?: string) {
 		reset();
-		message = t('caddy.driftRijesen');
+		message = result ? `${t('caddy.driftRijesen')} ${result}` : t('caddy.driftRijesen');
 		await load();
 	}
 

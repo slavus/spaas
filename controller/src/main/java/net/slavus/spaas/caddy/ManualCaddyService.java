@@ -216,10 +216,16 @@ public class ManualCaddyService {
     public Saved acceptFromEdge(String manual, Map<String, byte[]> conf, String expectedHead, String author,
             String message) {
         Map<String, byte[]> files = Map.copyOf(conf);
-        // imena prije brava: samo postojeće datoteke ispod caddy/conf/
+        // imena prije brava: postojeće datoteke ispod caddy/conf/ ili nova s jednostavnim relativnim imenom
         RepoLock.run(() -> {
             ClusterState state = ClusterState.load(git);
-            files.keySet().forEach(p -> confFile(state, p));
+            files.keySet().forEach(p -> {
+                if (!state.caddyConfFiles().containsKey(p) && !isSafeConfName(p)) {
+                    throw new ValidationException(List.of(new Violation("CADDY_CONF_NAME", null, "Ime conf/" + p
+                            + " nije dopušteno u caddy/conf/ (samo slova, brojke, . _ - @ +, bez skrivenih dijelova"
+                            + " i ..)")));
+                }
+            });
             return null;
         });
         return save(expectedHead, author, (state, old) -> new Edit(manual == null ? old : manual, files), AUDIT_DRIFT,
@@ -227,6 +233,20 @@ public class ManualCaddyService {
     }
 
     static final String AUDIT_DRIFT = "drift Caddyfilea prihvaćen";
+    private static final Pattern SAFE_CONF = Pattern.compile("[A-Za-z0-9._/@+-]+");
+
+    /**
+     * Relativno ime nove datoteke u {@code caddy/conf/} (i datoteke koju primjena smije obrisati na edgeu): samo
+     * jednostavni znakovi, bez praznih ili skrivenih dijelova ({@code .}, {@code ..}, {@code .spaas-validate-*}) i bez
+     * samog Caddyfilea.
+     */
+    public static boolean isSafeConfName(String rel) {
+        if (rel == null || !SAFE_CONF.matcher(rel).matches()) return false;
+        for (String part : rel.split("/", -1)) {
+            if (part.isEmpty() || part.startsWith(".")) return false;
+        }
+        return !rel.equals("Caddyfile") && !rel.equals("Caddyfile.new");
+    }
 
     /** Nova verzija ručnog dijela i conf datoteka koje se mijenjaju (relativno ime → sadržaj). */
     private record Edit(String manual, Map<String, byte[]> conf) {}

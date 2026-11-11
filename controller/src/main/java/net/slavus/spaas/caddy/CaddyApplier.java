@@ -83,7 +83,8 @@ public final class CaddyApplier {
      *
      * @param edgeNode ime edge noda za {@link NodeOps} (null: bez zauzimanja)
      * @param dir direktorij spaas Caddyja ({@code ClusterConfig#caddyDir()})
-     * @param confFiles datoteke iz {@code caddy/conf/} repoa po relativnom imenu ({@code ClusterState#caddyConfFiles()})
+     * @param confFiles datoteke iz {@code caddy/conf/} repoa po relativnom imenu ({@code ClusterState#caddyConfFiles()});
+     *     vrijednost null briše tu datoteku na edgeu prije provjere (vraća se kad primjena ne uspije)
      * @param userInitiated false za automatski pokušaj (watcher): neuspjela promjena portova se ne ponavlja
      */
     public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
@@ -163,7 +164,9 @@ public final class CaddyApplier {
         // sažetak bajtova koji su stvarno na edgeu (bez layer4 kad ga image nema): osnovica drifta Caddyja
         Map<String, String> applied = new LinkedHashMap<>();
         applied.put(CADDYFILE, sha256(caddyfile));
-        confFiles.forEach((rel, bytes) -> applied.put(CONF_PREFIX + rel, sha256(bytes)));
+        confFiles.forEach((rel, bytes) -> {
+            if (bytes != null) applied.put(CONF_PREFIX + rel, sha256(bytes));
+        });
         return new DeployResult(true, result.log(), notice.isEmpty() ? result.error() : notice, applied);
     }
 
@@ -276,6 +279,17 @@ public final class CaddyApplier {
             for (var e : confFiles.entrySet()) {
                 String path = conf + "/" + e.getKey();
                 Optional<byte[]> before = edge.read(path);
+                if (e.getValue() == null) {
+                    // datoteka koje nema u gitu (pregazivanje drifta): briše se prije provjere, vraća se uz neuspjeh
+                    if (before.isEmpty()) continue;
+                    previous.put(path, before);
+                    ExecResult rm = run(edge, "rm -f " + quote(path), log);
+                    if (!rm.ok()) {
+                        restore(edge, previous, log);
+                        return new DeployResult(false, log.toString(), output(rm));
+                    }
+                    continue;
+                }
                 if (before.isPresent() && java.util.Arrays.equals(before.get(), e.getValue())) continue;
                 previous.put(path, before);
                 edge.write(path, e.getValue(), "0644");
@@ -314,7 +328,7 @@ public final class CaddyApplier {
     }
 
     /** Prefiks privremenog direktorija provjere ({@link #validate}) unutar {@code <root>/conf}. */
-    static final String VALIDATE_DIR = ".spaas-validate-";
+    public static final String VALIDATE_DIR = ".spaas-validate-";
     /** {@code import /etc/caddy/...} u liniji: putanja koja u provjeri mora pokazivati na privremene kopije. */
     private static final Pattern IMPORT_ETC = Pattern.compile("(?m)^(\\s*import\\s+[\"'`]?)/etc/caddy/");
     /** Putanja privremenog direktorija u poruci Caddyja ({@code /etc/caddy/.spaas-validate-ab12/}). */
@@ -524,7 +538,8 @@ public final class CaddyApplier {
         return out.isEmpty() ? added : out;
     }
 
-    private static String sha256(byte[] b) {
+    /** sha256 (hex), kao u {@link DeployResult#applied()}. */
+    public static String sha256(byte[] b) {
         try {
             return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(b));
         } catch (java.security.NoSuchAlgorithmException e) {

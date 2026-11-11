@@ -338,9 +338,9 @@ public class DriftService {
     private record CaddyCheck(boolean skipped, Optional<Drift> drift, String error) {}
 
     /**
-     * Drift Caddyfilea, izvan RepoLocka. Preskače se (stari red ostaje) dok Caddy čeka primjenu (git je noviji od
-     * edgea), dok na edgeu radi operacija ({@link NodeOps}) ili dok se Caddy primjenjuje ili nadograđuje (brava
-     * Caddyja), i kad čitanje ne uspije.
+     * Drift Caddyfilea, izvan RepoLocka. Preskače se (stari red ostaje) dok na edgeu radi operacija ({@link NodeOps})
+     * ili dok se Caddy primjenjuje ili nadograđuje (brava Caddyja), i kad čitanje ne uspije. Caddy na čekanju (git
+     * noviji od edgea) se provjerava: drift je samo ono što se razlikuje i od osnovice i od gita.
      */
     private CaddyCheck checkCaddy(ClusterState state, byte[] gitCaddyfile) {
         String edge = state.cluster().edgeNode();
@@ -356,8 +356,9 @@ public class DriftService {
 
     private boolean caddyBusy(ClusterState state) {
         NodeConfig n = state.nodes().get(state.cluster().edgeNode());
-        return applyState.caddyPending() || (n != null && (nodeOps.busy(n.name()).isPresent()
-                || EdgeCaddyState.busy(n.basePath(), state.cluster().caddyDir())));
+        // Caddy na čekanju nije razlog za preskakanje: CaddyDrift.detect tada uspoređuje i s osnovicom i s novim gitom
+        return n != null && (nodeOps.busy(n.name()).isPresent()
+                || EdgeCaddyState.busy(n.basePath(), state.cluster().caddyDir()));
     }
 
     /**
@@ -461,6 +462,24 @@ public class DriftService {
      */
     public void accept(String kind, String subject, Set<String> files, boolean revertUnapplied,
             boolean acceptMissingEnv, String user) {
+        acceptWithOutcome(kind, subject, files, revertUnapplied, acceptMissingEnv, user);
+    }
+
+    /**
+     * Ishod prihvaćanja za API: {@code commit} (null kad ništa nije commitano), greška primjene nakon commita i
+     * upozorenja. Za servis i node su prazni (commit je HEAD nakon prihvaćanja).
+     */
+    public record AcceptOutcome(String commit, String applyError, List<String> warnings) {
+        public static final AcceptOutcome NONE = new AcceptOutcome(null, null, List.of());
+    }
+
+    /**
+     * Kao {@link #accept(String, String, Set, boolean, boolean, String)}, s ishodom. Za Caddy {@code revertUnapplied}
+     * izričito prihvaća stanje edgea iako noviji commit Caddyja još nije primijenjen (inače 422
+     * {@value CaddyDrift#NOT_APPLIED_CODE}).
+     */
+    public AcceptOutcome acceptWithOutcome(String kind, String subject, Set<String> files, boolean revertUnapplied,
+            boolean acceptMissingEnv, String user) {
         requireKind(kind);
         Set<String> selected = files == null ? Set.of() : Set.copyOf(files);
         Optional<Drift> row = find(kind, subject);
@@ -478,12 +497,11 @@ public class DriftService {
             }
         }
         if (Drift.CADDY.equals(kind) && caddyDrift != null) {
-            acceptCaddy(subject, row, selected, user);
-            return;
+            return acceptCaddy(subject, row, selected, revertUnapplied, user);
         }
         if (Drift.NODE.equals(kind) && nodeDrift != null) {
             acceptNodeDrift(subject, row, selected, user);
-            return;
+            return AcceptOutcome.NONE;
         }
         if (!Drift.SERVICE.equals(kind)) {
             throw unsupported(kind);
@@ -503,6 +521,7 @@ public class DriftService {
             // djelomično prihvaćanje ne poništava cijeli samo commitan commit
             applyState.clearCommitOnly(svc);
         }
+        return AcceptOutcome.NONE;
     }
 
     /** Pregazivanje drifta vrste {@code kind}; za servis {@link #overwrite(String, String)}. */
@@ -554,15 +573,27 @@ public class DriftService {
      * 422 {@value CaddyDrift#GENERATED_CODE} (i kad je edge od provjere promijenjen). Red ostaje s datotekama koje nisu
      * prihvaćene.
      */
-    private void acceptCaddy(String edge, Optional<Drift> row, Set<String> selected, String user) {
-        Set<String> taken = caddyDrift.accept(edge, selected, user);
-        Optional<Drift> left = taken.isEmpty() ? Optional.empty() : row.map(d -> d.without(taken));
+    private AcceptOutcome acceptCaddy(String edge, Optional<Drift> row, Set<String> selected,
+            boolean revertUnapplied, String user) {
+        CaddyDrift.Accepted a = caddyDrift.accept(edge, selected, revertUnapplied, user);
+        if (a.saved() == null) {
+            // edge više ne odstupa od gita
+            delete(Drift.CADDY, edge);
+            return new AcceptOutcome(null, null, List.of("Caddyfile na edgeu više ne odstupa od gita; ništa nije"
+                    + " commitano"));
+        }
+        if (a.saved().commit() == null) {
+            // „Bez promjene“: ništa nije commitano, red ostaje do sljedeće provjere
+            return new AcceptOutcome(null, null, a.saved().warnings());
+        }
+        Optional<Drift> left = row.map(d -> d.without(a.files()));
         if (left.isPresent()) {
             store(left.get());
         } else {
             delete(Drift.CADDY, edge);
         }
         audit.record(user, AUDIT_ACCEPT, "caddy/" + edge);
+        return new AcceptOutcome(a.saved().commit(), a.saved().applyError(), a.saved().warnings());
     }
 
     private static void requireKind(String kind) {

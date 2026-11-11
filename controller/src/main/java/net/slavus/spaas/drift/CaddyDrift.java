@@ -16,11 +16,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import net.slavus.spaas.adopt.CaddyTakeover;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.caddy.CaddyfileBlocks;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.caddy.EdgeCaddyChange;
+import net.slavus.spaas.caddy.EdgeCaddyState;
 import net.slavus.spaas.caddy.EdgeFirewall;
 import net.slavus.spaas.caddy.ManualCaddyService;
 import net.slavus.spaas.change.ApplyState;
@@ -30,27 +32,32 @@ import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeBusyException;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
+import net.slavus.spaas.routes.ExternalRouteService;
 
 /**
- * Drift Caddyfilea na edgeu ({@link Drift#CADDY}, predmet je edge node): {@code <base>/<dir>/conf/Caddyfile} i
- * {@code conf/<rel>} za svaku datoteku iz {@code caddy/conf/} repoa, jednim {@code sha256sum}.
+ * Drift Caddyfilea na edgeu ({@link Drift#CADDY}, predmet je edge node): sve datoteke ispod {@code <base>/<dir>/conf/}
+ * (Caddyfile, {@code caddy/conf/*} iz repoa i datoteke kojih u repou nema, a Caddyfile ih može uvoziti globom), jednim
+ * {@code find … -exec sha256sum}.
  *
  * <p>Osnovica je sažetak bajtova zadnje uspješne primjene ({@link ApplyState#caddyAppliedSha()}), pa Caddyfile koji je
  * primjena zapisala drugačije od gita (npr. bez {@code layer4} na imageu bez L4 modula) nije drift. Datoteka koja je
  * ista kao iscrtavanje iz gita također nije drift. Bez osnovice se uspoređuje samo s iscrtavanjem iz gita, a drift to
  * kaže ({@link #UNKNOWN_BASELINE}). Dok Caddy čeka primjenu ({@link ApplyState#caddyPending()}: git je noviji od edgea)
- * drift se ne prijavljuje.
+ * drift je samo ono što se razlikuje i od osnovice i od novog gita; bez osnovice se tada ne prijavljuje ništa.
+ * Doslovne tajne se u diffu ne prikazuju.
  *
  * <p>Prihvaćanje ide istim putem kao spremanje ručnog dijela ({@link ManualCaddyService#acceptFromEdge}: provjere,
- * {@code caddy validate} na edgeu prije commita), i to samo za ručni dio i conf datoteke; izmjena generiranog dijela se
- * ne prihvaća ({@value #GENERATED_CODE}). Pregazivanje iscrtava Caddyfile iz gita i primjenjuje ga kroz
- * {@link CaddyApplier} (validacija prije reloada; promjena L4 portova uz {@link NodeOps} edgea), pa neuspjeh ne dira
- * Caddy koji radi.
+ * {@code caddy validate} na edgeu prije commita), i to samo za ručni dio i conf datoteke (i nove); izmjena generiranog
+ * dijela se ne prihvaća ({@value #GENERATED_CODE}), a dok git čeka primjenu samo uz izričito poništavanje
+ * ({@value #NOT_APPLIED_CODE}). Pregazivanje iscrtava Caddyfile iz gita i primjenjuje ga kroz {@link CaddyApplier}
+ * (validacija prije reloada; promjena L4 portova uz {@link NodeOps} edgea; datoteke kojih nema u gitu briše prije
+ * provjere), pa neuspjela provjera ne dira Caddy koji radi.
  */
 public final class CaddyDrift {
 
@@ -101,8 +108,16 @@ public final class CaddyDrift {
      * @throws RuntimeException edge se ne može pročitati
      */
     public static Optional<Drift> detect(ClusterState s, byte[] gitCaddyfile, NodeExecutor edge, ApplyState a) {
-        if (a.caddyPending()) return Optional.empty();
-        return read(s, gitCaddyfile, edge, a.caddyAppliedSha(), a.domainOwners()).map(CaddyDrift::toDrift);
+        Optional<Map<String, String>> applied = a.caddyAppliedSha();
+        // git noviji od edgea bez osnovice: edge se ne bi imao s čim usporediti osim s novim gitom (lažni drift)
+        if (a.caddyPending() && applied.isEmpty()) return Optional.empty();
+        return read(s, gitCaddyfile, edge, applied, a.domainOwners()).map(CaddyDrift::toDrift);
+    }
+
+    /** Sve datoteke ispod {@code <root>/conf} sa sažetkom, bez privremenih provjera i {@code Caddyfile.new}. */
+    static String listCommand(String conf) {
+        return "LC_ALL=C find " + quote(conf) + " -type f ! -path " + quote(conf + "/" + CaddyApplier.VALIDATE_DIR
+                + "*") + " ! -path " + quote(conf + "/Caddyfile.new") + " -exec sha256sum -- {} +";
     }
 
     static Optional<Read> read(ClusterState s, byte[] gitCaddyfile, NodeExecutor edge,
@@ -118,34 +133,48 @@ public final class CaddyDrift {
         Map<String, byte[]> expected = new LinkedHashMap<>();
         expected.put(CaddyApplier.CADDYFILE, rendered);
         s.caddyConfFiles().forEach((rel, b) -> expected.put(CaddyApplier.CONF_PREFIX + rel, b));
-        Map<String, String> paths = new LinkedHashMap<>();
-        expected.keySet().forEach(name -> paths.put(name, root + "/conf/" + (name.equals(CaddyApplier.CADDYFILE)
-                ? CaddyApplier.CADDYFILE : name.substring(CaddyApplier.CONF_PREFIX.length()))));
 
-        ExecResult r = edge.exec("sha256sum -- " + String.join(" ", paths.values().stream().map(p -> quote(p))
-                .toList()), TIMEOUT);
-        Map<String, String> sums = DriftDetector.parseSums(r.stdout());
+        // jedan poziv: sve datoteke u conf/ (i one kojih nema u gitu, a Caddyfile ih uvozi globom)
+        String conf = root + "/conf";
+        ExecResult r = edge.exec(listCommand(conf), TIMEOUT);
+        if (!r.ok()) {
+            throw new IllegalStateException("Popis " + conf + " na edgeu nije uspio: "
+                    + (r.stderr().isBlank() ? "izlaz " + r.exitCode() : r.stderr().strip()));
+        }
+        Map<String, String> sums = new LinkedHashMap<>();
+        DriftDetector.parseSums(r.stdout()).forEach((path, sum) -> {
+            if (path.startsWith(conf + "/")) sums.put(name(path.substring(conf.length() + 1)), sum);
+        });
         Map<String, String> baseline = applied.orElse(Map.of());
         Map<String, byte[]> drifting = new LinkedHashMap<>();
-        for (var e : paths.entrySet()) {
-            String name = e.getKey();
-            String sum = sums.get(e.getValue());
-            boolean missing = sum == null && r.stderr().lines()
-                    .anyMatch(l -> l.contains(e.getValue()) && l.contains("No such file"));
-            if (sum == null && !missing) {
-                // ni sažetak ni „nema datoteke“ (npr. bez prava čitanja): ne zaključuje se ništa
-                throw new IllegalStateException("sha256sum na edgeu nije vratio sažetak za " + e.getValue() + ": "
-                        + (r.stderr().isBlank() ? "izlaz " + r.exitCode() : r.stderr().strip()));
+        Set<String> names = new LinkedHashSet<>(expected.keySet());
+        sums.keySet().stream().sorted().forEach(names::add);
+        for (String name : names) {
+            String sum = sums.get(name);
+            if (sum == null) {
+                drifting.put(name, null);
+                continue;
             }
-            if (sum != null && sum.equals(baseline.get(name))) continue;
-            byte[] actual = sum == null ? null : edge.read(e.getValue()).orElse(null);
-            if (actual != null && sameAsGit(name, actual, expected.get(name))) continue;
+            if (expected.containsKey(name) && sum.equals(baseline.get(name))) continue;
+            byte[] actual = edge.read(conf + "/" + rel(name)).orElse(null);
+            if (actual == null && !expected.containsKey(name)) continue;
+            if (actual != null && expected.containsKey(name) && sameAsGit(name, actual, expected.get(name))) continue;
             drifting.put(name, actual);
         }
         if (drifting.isEmpty()) return Optional.empty();
         boolean manualOnly = !drifting.containsKey(CaddyApplier.CADDYFILE)
                 || manualOnly(s, drifting.get(CaddyApplier.CADDYFILE), rendered, owners);
         return Optional.of(new Read(edgeName, drifting, expected, manualOnly, applied.isPresent()));
+    }
+
+    /** Ime u driftu za datoteku {@code <root>/conf/<rel>}: {@code Caddyfile} ili {@code conf/<rel>}. */
+    private static String name(String rel) {
+        return rel.equals(CaddyApplier.CADDYFILE) ? CaddyApplier.CADDYFILE : CaddyApplier.CONF_PREFIX + rel;
+    }
+
+    /** Putanja ispod {@code <root>/conf} za ime u driftu. */
+    private static String rel(String name) {
+        return name.equals(CaddyApplier.CADDYFILE) ? name : name.substring(CaddyApplier.CONF_PREFIX.length());
     }
 
     /** Iscrtavanje iz gita, ili ono bez {@code layer4} (kako ga primjena zapisuje na imageu bez L4 modula). */
@@ -187,12 +216,37 @@ public final class CaddyDrift {
                     String stripped = DriftDetector.unified(name, CaddyfileRenderer.withoutLayer4(expected), actual);
                     if (stripped.length() < body.length()) body = stripped;
                 }
+                body = maskSecrets(body);
+                if (expected == null) body = EXTRA + "\n" + body;
             }
             DriftDetector.section(out, name, body);
         });
         return new Drift(Drift.CADDY, r.edge(), r.edge(), Instant.now(), out.toString(),
                 List.copyOf(r.drifting().keySet()), r.manualOnly() ? null : GENERATED);
     }
+
+    /**
+     * Redak diffa s doslovnom tajnom ({@link CaddyTakeover#literalSecrets}, npr. {@code api_token sk_…}) ostaje samo s
+     * direktivom i oznakom {@code (tajna)}: diff se sprema u bazu i prikazuje u GUI-ju.
+     */
+    static String maskSecrets(String diff) {
+        StringBuilder out = new StringBuilder();
+        for (String line : diff.split("\n", -1)) {
+            boolean change = !line.isEmpty() && "+- ".indexOf(line.charAt(0)) >= 0 && !line.startsWith("+++")
+                    && !line.startsWith("---");
+            String content = change ? line.substring(1) : "";
+            if (change && !CaddyTakeover.literalSecrets("Caddyfile", content, "").isEmpty()) {
+                String directive = content.strip().split("\\s+", 2)[0];
+                line = line.charAt(0) + content.substring(0, content.indexOf(directive)) + directive + " …" + SECRET;
+            }
+            out.append(line).append('\n');
+        }
+        out.setLength(out.length() - 1);
+        return out.toString();
+    }
+
+    static final String SECRET = " (tajna)";
+    static final String EXTRA = "datoteka postoji samo na edgeu (nije u gitu); Caddyfile je može uvoziti";
 
     // ---------------------------------------------------------------- prihvaćanje
 
@@ -203,17 +257,35 @@ public final class CaddyDrift {
      * @throws ValidationException {@value #GENERATED_CODE} kad se Caddyfile mijenja i u generiranom dijelu,
      *     {@code DRIFT_FILE_UNKNOWN} za datoteku koja ne odstupa, {@code CADDYFILE_INVALID} kad ga Caddy odbija
      */
-    public Set<String> accept(String edgeName, Set<String> files, String user) {
+    public Accepted accept(String edgeName, Set<String> files, boolean revertUnapplied, String user) {
         record Snap(ClusterState state, String head, byte[] caddyfile) {}
         Snap snap = RepoLock.run(() -> new Snap(ClusterState.load(git), git.head(),
                 git.read(RepoPaths.caddyfile()).orElse(null)));
         requireEdge(snap.state(), edgeName);
+        NodeConfig edge = snap.state().nodes().get(edgeName);
+        // operacija na edgeu ili primjena Caddyja u tijeku: stanje edgea nije za git
+        Optional<String> holder = nodeOps.busy(edgeName);
+        if (holder.isPresent()) throw new NodeBusyException(edgeName, holder.get());
+        if (EdgeCaddyState.busy(edge.basePath(), snap.state().cluster().caddyDir())) {
+            throw new NodeBusyException(edgeName, "primjena ili nadogradnja Caddyja");
+        }
+        if (applyState.caddyPending() && !revertUnapplied) {
+            throw new ValidationException(List.of(new Violation(NOT_APPLIED_CODE, null, "Caddyfile iz gita (noviji"
+                    + " commit) još nije primijenjen na edgeu " + edgeName + "; prihvaćanje stanja edgea poništilo bi"
+                    + " ručni dio i conf datoteke iz tog commita. Pričekaj primjenu ili izričito potvrdi"
+                    + " poništavanje.")));
+        }
         Optional<Read> read;
         try (NodeExecutor ex = executors.forNode(edgeName)) {
             read = read(snap.state(), snap.caddyfile(), ex, applyState.caddyAppliedSha(), applyState.domainOwners());
         }
-        if (read.isEmpty()) return Set.of();
+        if (read.isEmpty()) return new Accepted(Set.of(), null);
         Read r = read.get();
+        if (!r.manualOnly()) {
+            // ni conf datoteke same: sljedeća primjena iz gita bi tiho pregazila izmjenu generiranog dijela
+            throw new ValidationException(List.of(new Violation(GENERATED_CODE, null,
+                    "Caddyfile na edgeu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
+        }
         Set<String> selected = files == null || files.isEmpty() ? r.drifting().keySet() : files;
         for (String f : selected) {
             if (!r.drifting().containsKey(f)) {
@@ -226,10 +298,6 @@ public final class CaddyDrift {
         for (String f : selected) {
             byte[] actual = r.drifting().get(f);
             if (f.equals(CaddyApplier.CADDYFILE)) {
-                if (!r.manualOnly()) {
-                    throw new ValidationException(List.of(new Violation(GENERATED_CODE, null,
-                            "Caddyfile na edgeu " + edgeName + " se ne može prihvatiti u git: " + GENERATED)));
-                }
                 manualPart = text(f, CaddyfileBlocks.manualPart(actual), actual);
                 continue;
             }
@@ -242,10 +310,19 @@ public final class CaddyDrift {
             conf.put(f.substring(CaddyApplier.CONF_PREFIX.length()), actual);
         }
         Set<String> taken = new LinkedHashSet<>(selected);
-        manual.acceptFromEdge(manualPart, conf, snap.head(), user, "caddy: prihvaćena ručna izmjena s " + edgeName
-                + " (" + String.join(", ", taken) + ")");
-        return taken;
+        ExternalRouteService.Saved saved = manual.acceptFromEdge(manualPart, conf, snap.head(), user,
+                "caddy: prihvaćena ručna izmjena s " + edgeName + " (" + String.join(", ", taken) + ")");
+        // bez commita („Bez promjene“) ništa nije prihvaćeno: red ostaje do sljedeće provjere
+        return new Accepted(saved.commit() == null ? Set.of() : taken, saved);
     }
+
+    /**
+     * Ishod prihvaćanja: prihvaćene datoteke (prazno: ništa nije commitano) i ishod spremanja ({@code commit},
+     * {@code applyError}, upozorenja); {@code saved} null kad edge više ne odstupa.
+     */
+    public record Accepted(Set<String> files, ExternalRouteService.Saved saved) {}
+
+    public static final String NOT_APPLIED_CODE = "CADDY_NOT_APPLIED";
 
     /** UTF-8 tekst (git i provjere rade s tekstom); inače 422. */
     private static String text(String name, String value, byte[] bytes) {
@@ -273,14 +350,27 @@ public final class CaddyDrift {
     public String overwrite(String edgeName, String user) {
         requireEdge(RepoLock.run(() -> ClusterState.load(git)), edgeName);
         EdgeCaddyChange change = new EdgeCaddyChange(git, executors, audit, applyState, caddy, () -> "");
+        List<String> kept = new java.util.ArrayList<>();
         String err = nodeOps.hold(edgeName, "pregazivanje drifta Caddyfilea", () -> RepoLock.run(() -> {
             change.sync(user);
             ClusterState state = ClusterState.load(git);
             requireEdge(state, edgeName);
-            EdgeCaddyChange.Rendered r = change.render(state, git.read(RepoPaths.caddyfile()).orElse(null),
-                    new HashMap<>());
+            byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+            EdgeCaddyChange.Rendered r = change.render(state, gitCaddyfile, new HashMap<>());
+            // datoteke u conf/ kojih nema u gitu: primjena ih briše prije provjere (vraća ih kad ne uspije)
+            Map<String, byte[]> conf = new java.util.TreeMap<>(state.caddyConfFiles());
+            Optional<Read> read;
+            try (NodeExecutor ex = executors.forNode(edgeName)) {
+                read = read(state, gitCaddyfile, ex, applyState.caddyAppliedSha(), applyState.domainOwners());
+            }
+            read.ifPresent(rd -> rd.drifting().forEach((name, actual) -> {
+                if (rd.expected().containsKey(name) || actual == null) return;
+                String rel = rel(name);
+                if (ManualCaddyService.isSafeConfName(rel)) conf.put(rel, null);
+                else kept.add(name);
+            }));
             String[] notice = {null};
-            String e = change.applyCaddy(state, r, state.caddyConfFiles(), notice);
+            String e = change.applyCaddy(state, r, conf, notice);
             if (e == null) {
                 applyState.setCaddyPending(false);
                 audit.record(user, AUDIT_OVERWRITE, edgeName);
@@ -288,11 +378,31 @@ public final class CaddyDrift {
             return e;
         }));
         if (err != null) {
-            throw new ValidationException(List.of(new Violation("CADDY_OVERWRITE_FAILED", null, "Caddyfile iz gita"
-                    + " nije primijenjen na " + edgeName + " (Caddy radi dalje s dosadašnjom konfiguracijom): " + err)));
+            throw new ValidationException(List.of(new Violation("CADDY_OVERWRITE_FAILED", null,
+                    overwriteFailure(edgeName, err))));
         }
-        return applyState.edgeFirewallReady()
+        String fw = applyState.edgeFirewallReady()
                 ? EdgeFirewall.applyPendingHeld(git, executors, nodeOps, applyState, edgeName) : null;
+        if (kept.isEmpty()) return fw;
+        String note = "Na edgeu ostaju datoteke s imenom koje kontroler ne briše (obriši ih ručno): "
+                + String.join(", ", kept);
+        return fw == null ? note : fw + "; " + note;
+    }
+
+    /** Poruka neuspjelog pregazivanja prema vrsti greške primjene (provjera, zauzeće ili reload/rekreacija). */
+    static String overwriteFailure(String edgeName, String err) {
+        String retry = " Kontroler primjenu iz gita ponavlja automatski.";
+        if (err.startsWith("Caddyfile nije valjan")) {
+            return "Caddy na " + edgeName + " odbija verziju iz gita, pa ništa nije zamijenjeno i Caddy radi dalje s"
+                    + " dosadašnjom konfiguracijom: " + err + "." + retry + " Dok se git ne ispravi, i ta primjena ne"
+                    + " uspijeva.";
+        }
+        if (err.startsWith(CaddyApplier.BUSY) || err.startsWith(CaddyApplier.NOT_TAKEN_OVER)
+                || err.startsWith("Caddyfile čeka razrješenje premještanja")) {
+            return "Caddyfile iz gita nije primijenjen na " + edgeName + ", ništa nije promijenjeno: " + err;
+        }
+        return "Caddyfile iz gita nije potpuno primijenjen na " + edgeName + ": " + err + "." + retry
+                + " Stanje Caddyja provjeri na stranici Rute.";
     }
 
     private static void requireEdge(ClusterState state, String edgeName) {

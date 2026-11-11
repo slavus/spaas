@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
 import {
+	acceptedInfo,
 	backupLabel,
 	canRollback,
 	driftActionsBlocked,
@@ -9,6 +10,7 @@ import {
 	driftTitle,
 	envMissingOnNode,
 	nodeOverwriteInfo,
+	overwriteQuestion,
 	parseDriftKey,
 	secretKeys,
 	sourceLabel
@@ -287,5 +289,33 @@ describe('povijest', () => {
 		await waitFor(() => expect(dialog.textContent).toContain(reason));
 		await fireEvent.input(screen.getByLabelText(t('vracanje.potvrdaPolje')), { target: { value: 'demo' } });
 		expect((screen.getByRole('button', { name: t('vracanje.vrati') }) as HTMLButtonElement).disabled).toBe(true);
+	});
+	it('caddyDriftActionsReportOutcome: bez commita, greška primjene, pitanje po edgeu', async () => {
+		expect(acceptedInfo({ commit: null, warnings: ['Bez promjene: ništa nije commitano'] })).toBe(
+			`${t('povijest.bezCommita')} Bez promjene: ništa nije commitano`
+		);
+		expect(acceptedInfo({ commit: 'abcdef1234', applyError: 'reload' })).toBe(
+			`${t('povijest.prihvaceno', { commit: 'abcdef1' })} ${t('povijest.nijePrimijenjeno', { greska: 'reload' })}`
+		);
+		const caddy = { ...drift, kind: 'caddy' as const, subject: 'edge', files: ['Caddyfile'] };
+		expect(overwriteQuestion(caddy)).toBe(t('povijest.pregaziPotvrdaCaddy', { node: 'edge' }));
+
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				const body = url.endsWith('/overwrite') ? { applyError: 'vatrozid edgea čeka' } : { commit: null };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		render(HistoryCompact, { commits: [], drifts: [caddy], running: [], onchanged: () => {} });
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.prihvati') }));
+		expect((await screen.findByRole('status')).textContent).toBe(t('povijest.bezCommita'));
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregazi') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('povijest.pregaziDa') }));
+		await waitFor(() =>
+			expect(screen.getByRole('status').textContent).toBe(
+				`${t('povijest.pregazenoCaddy', { node: 'edge' })} vatrozid edgea čeka`
+			)
+		);
 	});
 });

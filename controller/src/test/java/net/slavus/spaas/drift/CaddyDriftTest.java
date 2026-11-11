@@ -66,6 +66,7 @@ class CaddyDriftTest {
               web:
                 image: nginx:1.27
                 restart: unless-stopped
+                env_file: [.env]
                 networks: [internal, edge]
                 labels:
                   spaas.backup: none
@@ -113,6 +114,7 @@ class CaddyDriftTest {
     void setUp() throws Exception {
         ExternalRouteService.forgetEdgeFacts();
         EdgeCaddyState.reset();
+        net.slavus.spaas.caddy.MovePins.clear();
         ds = TestDb.create(tmp.resolve("t.db"));
         applyState = new ApplyState(ds);
         Path bare = tmp.resolve("remote.git");
@@ -143,8 +145,9 @@ class CaddyDriftTest {
         store = new JGitStore(tmp.resolve("work"), remoteUrl, null);
         store.fetchAndFastForward();
         edge = new RecordingExecutor().spaasCaddy(ROOT);
-        edge.when(c -> c.startsWith("sha256sum -- "), this::sums)
+        edge.when(c -> c.startsWith("LC_ALL=C find "), this::sums)
                 .when(c -> c.startsWith("mv "), this::move)
+                .when(c -> c.startsWith("rm -f " + ROOT + "/conf/"), this::removeFile)
                 .when(c -> c.contains("docker network inspect"),
                         () -> new ExecResult(0, "172.17.0.0/16 \n172.18.0.0/16 \n", ""))
                 .when(c -> c.equals("ip -4 route show"), () -> new ExecResult(0,
@@ -177,18 +180,27 @@ class CaddyDriftTest {
         return d;
     }
 
-    /** {@code sha256sum -- <putanje>} nad datotekama lažnog edgea (nedostajuća: greška kao GNU sha256sum). */
+    /** Kuka u čitanje edgea (npr. primjena Caddyja za vrijeme provjere). */
+    Runnable duringList = () -> {};
+
+    /**
+     * {@code find <root>/conf -type f … -exec sha256sum} nad datotekama lažnog edgea: sve ispod conf/ osim privremenih
+     * provjera i Caddyfile.new.
+     */
     private ExecResult sums() {
-        String cmd = last();
+        assertEquals(CaddyDrift.listCommand(ROOT + "/conf"), last());
+        duringList.run();
         StringBuilder out = new StringBuilder();
-        StringBuilder err = new StringBuilder();
-        for (String p : cmd.substring("sha256sum -- ".length()).split(" ")) {
-            String path = p.replace("'", "");
-            Optional<byte[]> b = edge.read(path);
-            if (b.isPresent()) out.append(DriftDetector.sha256(b.get())).append("  ").append(path).append('\n');
-            else err.append("sha256sum: ").append(path).append(": No such file or directory\n");
-        }
-        return new ExecResult(err.isEmpty() ? 0 : 1, out.toString(), err.toString());
+        edge.paths().stream().filter(p -> p.startsWith(ROOT + "/conf/") && !p.contains("/.spaas-validate-")
+                && !p.endsWith("/Caddyfile.new")).sorted().forEach(p -> out.append(DriftDetector.sha256(
+                        edge.read(p).orElseThrow())).append("  ").append(p).append('\n'));
+        return new ExecResult(0, out.toString(), "");
+    }
+
+    /** {@code rm -f <conf datoteka>}: lažni edge briše datoteku. */
+    private ExecResult removeFile() {
+        edge.remove(last().substring("rm -f ".length()).replace("'", ""));
+        return new ExecResult(0, "", "");
     }
 
     /** {@code mv <a> <b>}: lažni edge premješta datoteku (Caddyfile.new → Caddyfile). */
@@ -313,6 +325,12 @@ class CaddyDriftTest {
         assertEquals(List.of(CaddyDrift.GENERATED_CODE), codes(e));
         assertTrue(e.getMessage().contains("premjesti izmjenu u ručni dio ili pregazi"), e.getMessage());
         assertEquals(head, store.head());
+        // ni samo conf datoteka (bez reda, kroz API): primjena iz gita bi poslije tiho pregazila generirani dio
+        edge.seed(EXTRA, "extra.example.org {\n\trespond \"novo\"\n}\n".getBytes(StandardCharsets.UTF_8));
+        ValidationException confOnly = assertThrows(ValidationException.class,
+                () -> drift.accept(Drift.CADDY, "edge", Set.of("conf/sites/extra.caddy"), false, "ana"));
+        assertEquals(List.of(CaddyDrift.GENERATED_CODE), codes(confOnly));
+        assertEquals(head, store.head());
         // red s razlogom (nakon provjere): odbija se prije čitanja edgea, s istim razlogom
         drift.check();
         assertEquals(CaddyDrift.GENERATED, caddyRow().orElseThrow().acceptBlocked());
@@ -324,19 +342,173 @@ class CaddyDriftTest {
     }
 
     @Test
-    void pendingCaddyIsNotDrift() {
+    void pendingCaddyIsNotDrift() throws Exception {
         applyFromGit();
-        edge.seed(CADDYFILE, (edgeText(CADDYFILE) + "x.example.org {\n\trespond x\n}\n")
-                .getBytes(StandardCharsets.UTF_8));
-        assertTrue(detect().isPresent());
-        // git je noviji od edgea (watcher ga tek primjenjuje): ne prijavljuje se
+        // novi commit stiže u git, a watcher ga tek primjenjuje: edge je na osnovici, to nije drift
+        remoteCommit(Map.of("services/alfa/app.yml", """
+                name: alfa
+                node: edge
+                domain: alfa2.test.local
+                expose: {container: web, port: 80}
+                """));
+        store.fetchAndFastForward();
         applyState.setCaddyPending(true);
         assertEquals(Optional.empty(), detect());
         drift.check();
         assertTrue(caddyRow().isEmpty());
-        applyState.setCaddyPending(false);
+        // bez osnovice se dok git čeka ne zaključuje ništa (edge bi odstupao od novog gita)
+        applyState.setCaddyAppliedSha(null);
+        assertEquals(Optional.empty(), detect());
+        // primjena novog gita vraća osnovicu (oznaka čekanja ostaje, kao do sljedećeg kruga watchera)
+        applyFromGit();
+        assertTrue(applyState.caddyPending());
+
+        // ručna izmjena na edgeu dok git čeka: različito i od osnovice i od gita, pa se prijavljuje
+        edge.seed(CADDYFILE, (edgeText(CADDYFILE) + "x.example.org {\n\trespond x\n}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        assertTrue(detect().isPresent());
         drift.check();
         assertTrue(caddyRow().isPresent());
+    }
+
+    @Test
+    void acceptWhilePendingNeedsExplicitRevert() {
+        applyFromGit();
+        String edited = edgeText(CADDYFILE) + "novi.example.org {\n\trespond x\n}\n";
+        edge.seed(CADDYFILE, edited.getBytes(StandardCharsets.UTF_8));
+        applyState.setCaddyPending(true);
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> drift.accept(Drift.CADDY, "edge", Set.of(), false, "ana"));
+        assertEquals(List.of(CaddyDrift.NOT_APPLIED_CODE), codes(e));
+        assertEquals(head, store.head());
+
+        DriftService.AcceptOutcome o = drift.acceptWithOutcome(Drift.CADDY, "edge", Set.of(), true, false, "ana");
+        assertNotEquals(head, store.head());
+        assertEquals(store.head(), o.commit());
+        assertNull(o.applyError());
+        assertEquals(CaddyfileBlocks.manualPart(edited.getBytes(StandardCharsets.UTF_8)),
+                CaddyfileBlocks.manualPart(store.read(RepoPaths.caddyfile()).orElseThrow()));
+    }
+
+    @Test
+    void acceptWhileEdgeBusyIsRefused() {
+        applyFromGit();
+        edge.seed(CADDYFILE, (edgeText(CADDYFILE) + "x.example.org {\n\trespond x\n}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        String head = store.head();
+        ops.claimWaiting("edge", "restart noda");
+        try {
+            var e = assertThrows(net.slavus.spaas.node.NodeBusyException.class,
+                    () -> drift.accept(Drift.CADDY, "edge", Set.of(), false, "ana"));
+            assertTrue(e.getMessage().contains("restart noda"), e.getMessage());
+        } finally {
+            ops.release("edge");
+        }
+        assertEquals(head, store.head());
+    }
+
+    @Test
+    void applyDuringCheckKeepsOldRow() {
+        applyFromGit();
+        edge.seed(CADDYFILE, (edgeText(CADDYFILE) + "x.example.org {\n\trespond x\n}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        drift.check();
+        Drift old = caddyRow().orElseThrow();
+        // druga izmjena, a za vrijeme čitanja edgea Caddy se primjenjuje (watcher): rezultat se ne upisuje
+        edge.seed(CADDYFILE, (edgeText(CADDYFILE) + "y.example.org {\n\trespond y\n}\n")
+                .getBytes(StandardCharsets.UTF_8));
+        boolean[] once = {false};
+        duringList = () -> {
+            if (!once[0]) {
+                once[0] = true;
+                applyFromGit();
+            }
+        };
+        drift.check();
+        assertEquals(old, caddyRow().orElseThrow());
+        duringList = () -> {};
+        drift.check();
+        assertTrue(caddyRow().isEmpty(), "primjena je vratila git");
+    }
+
+    @Test
+    void extraEdgeConfFileIsDriftAndOverwriteRemovesIt() {
+        applyFromGit();
+        String extra = ROOT + "/conf/sites/rucno.caddy";
+        edge.seed(extra, "rucno.example.org {\n\trespond x\n}\n".getBytes(StandardCharsets.UTF_8));
+
+        Drift d = detect().orElseThrow();
+        assertEquals(List.of("conf/sites/rucno.caddy"), d.files());
+        assertTrue(d.diff().contains(CaddyDrift.EXTRA), d.diff());
+        assertNull(d.acceptBlocked());
+        drift.check();
+
+        // Caddy odbija: datoteka se vraća, ništa ne nestaje s edgea
+        edge.when(c -> c.contains("validate --config /etc/caddy/Caddyfile.new"),
+                () -> new ExecResult(1, "", "Error: bogus"));
+        assertThrows(ValidationException.class, () -> drift.overwrite(Drift.CADDY, "edge", "ana"));
+        assertTrue(edge.read(extra).isPresent());
+        assertTrue(caddyRow().isPresent());
+    }
+
+    @Test
+    void extraEdgeConfFileRemovedBeforeValidation() {
+        applyFromGit();
+        String extra = ROOT + "/conf/sites/rucno.caddy";
+        edge.seed(extra, "rucno.example.org {\n\trespond x\n}\n".getBytes(StandardCharsets.UTF_8));
+        drift.check();
+        int before = edge.commands().size();
+
+        assertNull(drift.overwrite(Drift.CADDY, "edge", "ana"));
+
+        List<String> after = edge.commands().subList(before, edge.commands().size());
+        int rm = indexOf(after, c -> c.equals("rm -f " + extra));
+        int validate = indexOf(after, c -> c.contains("validate --config /etc/caddy/Caddyfile.new"));
+        assertTrue(rm >= 0 && rm < validate, after.toString());
+        assertTrue(edge.read(extra).isEmpty());
+        assertTrue(caddyRow().isEmpty());
+        assertEquals(Optional.empty(), detect());
+    }
+
+    @Test
+    void extraEdgeConfFileAcceptedIntoGit() {
+        applyFromGit();
+        String text = "rucno.example.org {\n\trespond x\n}\n";
+        edge.seed(ROOT + "/conf/sites/rucno.caddy", text.getBytes(StandardCharsets.UTF_8));
+        drift.check();
+
+        DriftService.AcceptOutcome o = drift.acceptWithOutcome(Drift.CADDY, "edge", Set.of(), false, false, "ana");
+
+        assertEquals(store.head(), o.commit());
+        assertEquals(text, repo("caddy/conf/sites/rucno.caddy"));
+        assertEquals(CommitSource.DRIFT, store.log(1, null).get(0).source());
+        assertTrue(caddyRow().isEmpty());
+        assertEquals(Optional.empty(), detect());
+    }
+
+    @Test
+    void pinnedMoveRouteIsNotDrift() throws Exception {
+        remoteCommit(Map.of("nodes/n2.yml", "name: n2\naddress: 203.0.113.2\nhostKey: SHA256:y\nwgIp: 10.10.0.2\n"));
+        store.fetchAndFastForward();
+        ClusterState s = ClusterState.load(store);
+        var spec = s.services().get("alfa");
+        var moved = new net.slavus.spaas.repo.ServiceSpec(spec.name(), "n2", spec.labels(), spec.domain(),
+                spec.expose(), 18000, spec.backup(), spec.admins(), spec.adoption(), spec.l4());
+        String upstream = net.slavus.spaas.caddy.Upstreams.of(moved, s.cluster(), s.nodes().get("n2"));
+        net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin("alfa", spec.domain(), moved,
+                upstream));
+        try {
+            // čuvani servis: ruta ostaje na izvoru (n2) dok git kaže edge; primjena i provjera iscrtavaju isto
+            applyFromGit();
+            assertTrue(edgeText(CADDYFILE).contains(upstream), edgeText(CADDYFILE));
+            assertEquals(Optional.empty(), detect());
+            applyState.setCaddyAppliedSha(null);
+            assertEquals(Optional.empty(), detect(), "ni bez osnovice: iscrtavanje uz prikvačenu rutu");
+        } finally {
+            net.slavus.spaas.caddy.MovePins.clear();
+        }
     }
 
     @Test
@@ -349,7 +521,7 @@ class CaddyDriftTest {
         drift.check();
         assertTrue(caddyRow().isEmpty());
         assertTrue(edge.commands().subList(before, edge.commands().size()).stream()
-                .noneMatch(c -> c.startsWith("sha256sum -- ")), "edge se ne čita dok je zauzet");
+                .noneMatch(c -> c.startsWith("LC_ALL=C find ")), "edge se ne čita dok je zauzet");
         ops.release("edge");
         drift.check();
         assertTrue(caddyRow().isPresent());
@@ -401,6 +573,12 @@ class CaddyDriftTest {
 
         assertEquals(List.of("CADDY_OVERWRITE_FAILED"), codes(e));
         assertTrue(e.getMessage().contains("unrecognized directive: bogus"), e.getMessage());
+        assertTrue(e.getMessage().contains("radi dalje s dosadašnjom konfiguracijom"), e.getMessage());
+        assertTrue(e.getMessage().contains("ponavlja automatski"), e.getMessage());
+        // reload koji ne uspije nakon zamjene: poruka ne tvrdi da je stara konfiguracija netaknuta
+        String reload = CaddyDrift.overwriteFailure("edge", "Caddy reload nije uspio: x");
+        assertFalse(reload.contains("dosadašnjom"), reload);
+        assertTrue(CaddyDrift.overwriteFailure("edge", CaddyApplier.BUSY + ": x").contains("ništa nije promijenjeno"));
         List<String> after = edge.commands().subList(before, edge.commands().size());
         assertTrue(after.stream().noneMatch(c -> c.contains("caddy reload")), after.toString());
         assertTrue(after.stream().noneMatch(c -> c.startsWith("mv ")), after.toString());
@@ -460,6 +638,10 @@ class CaddyDriftTest {
         edge.seed(EXTRA, "extra.example.org {\n\tapi_token sk_live_abcdefghijklmnopqrstuvwx\n}\n"
                 .getBytes(StandardCharsets.UTF_8));
         drift.check();
+        // diff se sprema i prikazuje: tajna samo kao oznaka
+        String diff = caddyRow().orElseThrow().diff();
+        assertFalse(diff.contains("sk_live"), diff);
+        assertTrue(diff.contains("+\tapi_token …" + CaddyDrift.SECRET), diff);
         String head = store.head();
         ValidationException e = assertThrows(ValidationException.class,
                 () -> drift.accept(Drift.CADDY, "edge", Set.of(), false, "ana"));

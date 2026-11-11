@@ -291,7 +291,9 @@
 		"caddyOpis": "Caddyfile ili datoteka iz caddy/conf/ na edgeu razlikuje se od zadnje primjene. Ručni dio i conf datoteke možeš prihvatiti u git (Caddy ih najprije provjerava), a generirani dio samo pregaziti.",
 		"caddyPrihvati": "Prihvati ručni dio u git",
 		"caddyPregaziPotvrda": "Caddyfile i conf datoteke na edgeu {edge} vratit će se na verziju iz gita, a ručne izmjene na edgeu nestaju. Caddy najprije provjerava novu verziju; ako je odbije, ostaje dosadašnja. Nastaviti?",
-		"caddyPregazeno": "Caddyfile iz gita primijenjen na edgeu."
+		"caddyPregazeno": "Caddyfile iz gita primijenjen na edgeu.",
+		"caddyPonisti": "Noviji commit Caddyja još nije primijenjen na edgeu {edge}. Prihvaćanje stanja edgea poništit će ručni dio i conf datoteke iz tog commita. Nastaviti?",
+		"caddyPonistiDa": "Da, prihvati stanje edgea"
 	},
 	"driftNoda": {
 		"naslov": "Node {node} odstupa od profila",
@@ -343,6 +345,10 @@
 		"nijeMoguce": "Ne može se prihvatiti u git: {razlog}",
 		"vrstaBezAkcija": "Prihvaćanje i pregazivanje ove vrste drifta još se ne radi odavde; riješi ga na nodeu ili u Postavkama.",
 		"pregaziPotvrdaOpce": "Pregaziti „{naslov}“ verzijom iz gita? Ručne izmjene bit će nepovratno izgubljene.",
+		"pregaziPotvrdaCaddy": "Vratiti Caddyfile i caddy/conf na edgeu {node} na verziju iz gita? Ručne izmjene na edgeu (i datoteke kojih nema u gitu) bit će nepovratno izgubljene. Caddy najprije provjerava novu verziju.",
+		"pregazenoCaddy": "Caddyfile iz gita primijenjen na edgeu {node}.",
+		"bezCommita": "Ništa nije commitano.",
+		"nijePrimijenjeno": "Primjena nije uspjela (ponavlja se automatski): {greska}",
 		"prazno": "Povijest je prazna.",
 		"odaberi": "Odaberi commit ili drift s popisa.",
 		"prihvati": "Prihvati u git",

@@ -1,5 +1,5 @@
-import type { CommitInfo, Drift } from '#lib/api.ts';
-import { when } from '#lib/format.ts';
+import type { CommitInfo, Drift, DriftAccepted } from '#lib/api.ts';
+import { short, when } from '#lib/format.ts';
 import { t } from '#lib/i18n/t.ts';
 
 /** „backup <vrijeme> prije promjene“ za commit uz koji je snimka (mockup `c.bk`); null kad snimke nema. */
@@ -48,11 +48,31 @@ export function parseDriftKey(value: string): string {
 	return value.includes('/') ? value : `service/${value}`;
 }
 
-/** Potvrda pregazivanja: za servis kao dosad, za Caddy i node s naslovom drifta. */
+/** Potvrda pregazivanja: za servis kao dosad, za Caddy po edgeu, za node s naslovom drifta. */
 export function overwriteQuestion(d: Pick<Drift, 'kind' | 'subject' | 'node'>): string {
+	if (d.kind === 'caddy') return t('povijest.pregaziPotvrdaCaddy', { node: d.node || d.subject });
 	return d.kind === 'service'
 		? t('povijest.pregaziPotvrda', { servis: d.subject, node: d.node })
 		: t('povijest.pregaziPotvrdaOpce', { naslov: driftTitle(d) });
+}
+
+/**
+ * Poruka nakon prihvaćanja: commit, ili da ništa nije commitano (Caddy: „Bez promjene“, edge više ne odstupa), uz
+ * grešku primjene i upozorenja spremanja.
+ */
+export function acceptedInfo(r: DriftAccepted): string {
+	const parts = [
+		r.commit ? t('povijest.prihvaceno', { commit: short(r.commit) }) : t('povijest.bezCommita'),
+		...(r.warnings ?? [])
+	];
+	if (r.applyError) parts.push(t('povijest.nijePrimijenjeno', { greska: r.applyError }));
+	return parts.join(' ');
+}
+
+/** Poruka nakon pregazivanja drifta Caddyja: primijenjeno, uz grešku vatrozida edgea ako je ima. */
+export function caddyOverwriteInfo(r: { applyError?: string } | undefined, node: string): string {
+	const done = t('povijest.pregazenoCaddy', { node });
+	return r?.applyError ? `${done} ${r.applyError}` : done;
 }
 
 /** Tajni ključevi iz odjeljka .env diffa (redovi `~ KLJUČ (tajna)`), za napomenu uz kvačicu. */
