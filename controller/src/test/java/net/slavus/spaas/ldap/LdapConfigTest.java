@@ -44,7 +44,8 @@ class LdapConfigTest {
     void transientRbacErrorDoesNotDisableLdapUntilNextCommit() throws Exception {
         FakeConfig c = new FakeConfig();
         c.view = new RbacState.LdapView(Optional.empty(), false);
-        assertTrue(c.active().isEmpty(), "dok se rbac.yml ne može pročitati, LDAP se ne koristi");
+        // dok se rbac.yml ne može pročitati, ne zna se je li LDAP uključen: ispad (503), ne „isključen“
+        org.junit.jupiter.api.Assertions.assertThrows(LdapUnavailableException.class, c::active);
         // isti HEAD, greška je prošla: LDAP radi odmah, ne tek od sljedećeg commita
         c.view = new RbacState.LdapView(Optional.of(LdapSyncTest.SETTINGS), true);
         assertTrue(c.active().isPresent());

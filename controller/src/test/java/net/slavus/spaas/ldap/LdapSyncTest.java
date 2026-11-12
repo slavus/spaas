@@ -315,4 +315,32 @@ class LdapSyncTest {
         users.disable("ana", now);
         assertTrue(sessions.principal(ana).isEmpty());
     }
+
+    @Test
+    void ldapUserCollidingWithLocalAccountIsDisabled() throws Exception {
+        String ana = login(user("Ana", "cn=office"));
+        String marko = login(user("marko"));
+        net.slavus.spaas.auth.UserStore local = new net.slavus.spaas.auth.UserStore(ds);
+        local.create("ana", "lozinka-12345".toCharArray());
+        sync.localUsers = local;
+
+        LdapSync.SyncResult r = sync.syncNow("admin");
+
+        assertEquals(1, r.users(), "samo marko se sinkronizira");
+        assertTrue(users.find("Ana").orElseThrow().disabled(), "lokalni račun ana ima prednost");
+        assertTrue(sessions.principal(ana).isEmpty(), "LDAP sesija s istim imenom je opozvana");
+        assertTrue(sessions.principal(marko).isPresent());
+        assertTrue(events.stream().anyMatch(e -> e.usernames().contains("Ana")), events.toString());
+        try (var c = ds.getConnection(); var ps = c.prepareStatement(
+                "SELECT object, detail FROM audit WHERE action = ?")) {
+            ps.setString(1, LdapSync.AUDIT_LOCAL_COLLISION);
+            try (var rs = ps.executeQuery()) {
+                assertTrue(rs.next());
+                assertEquals("Ana", rs.getString(1));
+                assertEquals("lokalni račun ana", rs.getString(2));
+            }
+        }
+        // sljedeća sinkronizacija ga više ne vidi (onemogućen), bez ponovnog audita
+        assertEquals(1, sync.syncNow("admin").users());
+    }
 }

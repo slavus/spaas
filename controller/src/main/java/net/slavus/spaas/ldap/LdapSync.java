@@ -83,6 +83,12 @@ public class LdapSync {
     @Inject
     Event<UserAccessChanged> events;
 
+    /** Lokalni računi: LDAP korisnik s istim imenom (bez obzira na slova) se ne sinkronizira (null u testovima). */
+    @Inject
+    net.slavus.spaas.auth.UserStore localUsers;
+
+    static final String AUDIT_LOCAL_COLLISION = "LDAP korisnik onemogućen (isto ime kao lokalni račun)";
+
     Clock clock = Clock.systemUTC();
     private Consumer<UserAccessChanged> fixedEvents;
     /** Uspješna sinkronizacija: LDAP odgovara (prijava više ne javlja nedostupnost). */
@@ -143,9 +149,10 @@ public class LdapSync {
      */
     public synchronized SyncResult syncNow(String user, boolean force, boolean confirmEmpty) {
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-        List<String> active = users.activeNames();
+        List<String> active = new java.util.ArrayList<>(users.activeNames());
         SyncResult result;
         Set<String> touched = new LinkedHashSet<>();
+        disableLocalCollisions(active, now, user, touched);
         try {
             Optional<LdapConfig.Active> a = config.active();
             if (a.isEmpty()) {
@@ -172,6 +179,34 @@ public class LdapSync {
             fire(new UserAccessChanged(touched));
         }
         return result;
+    }
+
+    /**
+     * LDAP korisnik čije ime se (bez obzira na slova) poklapa s lokalnim računom: lokalni račun ima prednost, pa se
+     * LDAP redak onemogućuje (sesije LDAP-a se brišu, audit) i izlazi iz sinkronizacije. Mijenja {@code active}.
+     */
+    private void disableLocalCollisions(List<String> active, Instant now, String user, Set<String> touched) {
+        net.slavus.spaas.auth.UserStore local = localUsers;
+        if (local == null) return;
+        for (java.util.Iterator<String> it = active.iterator(); it.hasNext(); ) {
+            String name = it.next();
+            Optional<String> clash;
+            try {
+                clash = local.findNameIgnoreCase(name);
+            } catch (RuntimeException e) {
+                continue;
+            }
+            if (clash.isEmpty()) continue;
+            users.disable(name, now);
+            sessions.deleteAll(name, Principal.LDAP);
+            touched.add(name);
+            it.remove();
+            try {
+                audit.record(user, AUDIT_LOCAL_COLLISION, name, "lokalni račun " + clash.get(), null);
+            } catch (RuntimeException e) {
+                LOG.warnf(e, "Audit onemogućenog LDAP korisnika %s nije zapisan", name);
+            }
+        }
     }
 
     /** Najviše onemogućenih u jednoj sinkronizaciji bez potvrde: max(2, 10 % aktivnih). */

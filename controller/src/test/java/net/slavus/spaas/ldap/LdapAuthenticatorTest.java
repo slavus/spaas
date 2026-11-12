@@ -95,16 +95,35 @@ class LdapAuthenticatorTest {
     void stateTokenFollowsAddressAndTrust() {
         String before = auth.stateToken();
         LdapSettings[] current = {LdapSyncTest.SETTINGS};
+        boolean[] stable = {true};
         auth.config = new LdapConfig() {
             @Override
-            public Optional<LdapSettings> settings() {
-                return Optional.of(current[0]);
+            public net.slavus.spaas.rbac.RbacState.LdapView settingsView() {
+                return new net.slavus.spaas.rbac.RbacState.LdapView(
+                        stable[0] ? Optional.of(current[0]) : Optional.empty(), stable[0]);
             }
         };
         String a = auth.stateToken();
         current[0] = current[0].withUrl("ldaps://drugi.example.hr");
-        assertTrue(!a.equals(auth.stateToken()));
+        String b = auth.stateToken();
+        assertTrue(!a.equals(b));
         assertTrue(before != null);
+        // prolazna greška čitanja rbac.yml: zadnje stabilno stanje, ne „off“ (bez lažnog „postavke su se promijenile“)
+        stable[0] = false;
+        assertEquals(b, auth.stateToken());
+    }
+
+    @Test
+    void unstableViewIsOutageWithoutThrottle() {
+        auth.config = new LdapConfig() {
+            @Override
+            public net.slavus.spaas.rbac.RbacState.LdapView settingsView() {
+                return new net.slavus.spaas.rbac.RbacState.LdapView(Optional.empty(), false);
+            }
+        };
+        org.junit.jupiter.api.Assertions.assertThrows(net.slavus.spaas.auth.AuthUnavailableException.class,
+                () -> auth.authenticate("ana", "x".toCharArray()));
+        assertEquals(0, client.calls);
     }
 
     @Test

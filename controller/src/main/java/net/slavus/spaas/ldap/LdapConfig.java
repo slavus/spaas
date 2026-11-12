@@ -62,7 +62,7 @@ public class LdapConfig {
     /**
      * Uključen LDAP spreman za spajanje; prazno kad je isključen (ili {@code rbac.yml} nije ispravan).
      *
-     * @throws LdapUnavailableException bind lozinka se ne može dešifrirati
+     * @throws LdapUnavailableException bind lozinka se ne može dešifrirati ili postavke trenutno nisu stabilne
      */
     public Optional<Active> active() throws LdapUnavailableException {
         String head;
@@ -76,6 +76,10 @@ public class LdapConfig {
             return c.active();
         }
         net.slavus.spaas.rbac.RbacState.LdapView view = settingsView();
+        if (!view.stable()) {
+            // prolazna greška čitanja rbac.yml (HEAD se mijenja): ne zna se je li LDAP uključen; ispad, ne „isključen“
+            throw new LdapUnavailableException("Postavke LDAP-a se trenutno ne mogu pročitati; pokušaj ponovno");
+        }
         Optional<LdapSettings> s = view.settings();
         Optional<Active> out = s.isEmpty() || !s.get().enabled() ? Optional.empty()
                 : Optional.of(resolve(s.get(), bindPassword().orElse(null)));

@@ -70,12 +70,15 @@ public class ClusterKeyRotation {
     private final Supplier<String> refreshNodes;
     private final Clock clock;
     private final AtomicBoolean running = new AtomicBoolean();
-    /** Zamjena nije uspjela, a novi ključ nije pronađen (pažnja klastera, error). */
+    /** Zamjena nije uspjela, a novi ključ nije pronađen (pažnja klastera, error); trajno u {@link #SWAP_ERROR_FLAG}. */
     private volatile String swapError;
+    /** Trajni zapis {@link #swapError} (preživi restart); null u testovima bez baze. */
+    volatile net.slavus.spaas.auth.AuthFlags flags;
+    static final String SWAP_ERROR_FLAG = "key-rotation-swap-error";
 
     @Inject
     public ClusterKeyRotation(GitStore git, AgeIdentity identity, ReencryptService reencrypt, JobService jobs,
-            Audit audit, BackupInstaller installer,
+            Audit audit, BackupInstaller installer, net.slavus.spaas.auth.AuthFlags flags,
             @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.secrets.refresh-nodes",
                     defaultValue = "true") boolean refresh) {
         this(git, identity, reencrypt, jobs, audit, () -> {
@@ -86,6 +89,7 @@ public class ClusterKeyRotation {
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
             return failed.isEmpty() ? null : String.join("; ", failed.values());
         }, Clock.systemUTC());
+        this.flags = flags;
     }
 
     public ClusterKeyRotation(GitStore git, AgeIdentity identity, ReencryptService reencrypt, JobService jobs,
@@ -168,8 +172,8 @@ public class ClusterKeyRotation {
                 // zamjenu ponavlja usklađivanje pri sljedećoj sinkronizaciji s remoteom i pri pokretanju
                 LOG.error("Zamjena ključa klastera nije uspjela; ponavlja se pri sljedećoj sinkronizaciji", e);
                 if (!identity.hasNext()) {
-                    swapError = "HEAD je šifriran za novi ključ klastera " + fresh.recipient() + ", ali on nije ni u "
-                            + AgeIdentity.NEXT + " ni u " + AgeIdentity.RETIRED_DIR + "/; provjeri direktorij ključeva";
+                    setSwapError("HEAD je šifriran za novi ključ klastera " + fresh.recipient() + ", ali on nije ni u "
+                            + AgeIdentity.NEXT + " ni u " + AgeIdentity.RETIRED_DIR + "/; provjeri direktorij ključeva");
                 }
                 swap.fail("zamjena nije uspjela (" + e.getMessage() + "); ponavlja se pri sljedećoj sinkronizaciji,"
                         + " novi ključ je u " + AgeIdentity.NEXT);
@@ -294,6 +298,7 @@ public class ClusterKeyRotation {
             AgeIdentity.Recovery outcome = identity.recoverOnStartup(confirmed, fetched, clock.instant());
             switch (outcome) {
                 case PROMOTED -> {
+                    clearSwapError();
                     if (!confirmed.equals(headCluster())) resetToTracking();
                     safeAudit(user, AUDIT_RECOVERED, confirmed);
                     LOG.infof("Rotacija ključa klastera dovršena pri usklađivanju (%s)", confirmed);
@@ -311,7 +316,7 @@ public class ClusterKeyRotation {
 
     /** Pažnja klastera dok rotacija nije usklađena. */
     public List<net.slavus.spaas.change.Attention> attention() {
-        String error = swapError;
+        String error = swapError();
         if (error != null) {
             return List.of(new net.slavus.spaas.change.Attention(ATTENTION, "error", error));
         }
@@ -336,7 +341,42 @@ public class ClusterKeyRotation {
             }
         }
         identity.promoteNext(clock.instant());
+        clearSwapError();
+    }
+
+    private void setSwapError(String message) {
+        swapError = message;
+        net.slavus.spaas.auth.AuthFlags f = flags;
+        if (f == null) return;
+        try {
+            f.set(SWAP_ERROR_FLAG, message);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Greška zamjene ključa nije trajno zapisana");
+        }
+    }
+
+    private void clearSwapError() {
         swapError = null;
+        net.slavus.spaas.auth.AuthFlags f = flags;
+        if (f == null) return;
+        try {
+            f.clear(SWAP_ERROR_FLAG);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Greška zamjene ključa nije obrisana iz baze");
+        }
+    }
+
+    /** Zadnja neispravljena greška zamjene (memorija, inače baza: preživi restart). */
+    private String swapError() {
+        String e = swapError;
+        if (e != null) return e;
+        net.slavus.spaas.auth.AuthFlags f = flags;
+        if (f == null) return null;
+        try {
+            return f.get(SWAP_ERROR_FLAG).orElse(null);
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     /** Audit nakon commita ili zamjene: greška zapisa se logira, a ishod (već u gitu i na disku) ostaje uspjeh. */

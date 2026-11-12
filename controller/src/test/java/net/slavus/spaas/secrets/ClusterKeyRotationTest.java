@@ -516,4 +516,42 @@ class ClusterKeyRotationTest {
         assertNotEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
         assertEquals(1, refreshed.get(), "osvježavanje nodeova i dalje ide");
     }
+
+    @Test
+    void swapErrorAttentionSurvivesRestartUntilSwapSucceeds() throws Exception {
+        net.slavus.spaas.auth.AuthFlags flags = new net.slavus.spaas.auth.AuthFlags(
+                net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("flags.db")));
+        Path lost = tmp.resolve("izgubljeni.key");
+        // novi ključ nestane i iz age.key.next i iz retired/ prije zamjene (npr. ručno premješten)
+        repo.git.beforePush = () -> {
+            try {
+                if (Files.exists(repo.keys.resolve(AgeIdentity.NEXT))) {
+                    Files.move(repo.keys.resolve(AgeIdentity.NEXT), lost);
+                }
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        ClusterKeyRotation rot = rotation(repo.identity);
+        rot.flags = flags;
+
+        Job job = await(rot.start("test", "ana"));
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().log());
+        assertEquals("error", rot.attention().getFirst().severity());
+        // restart: nova instanca čita grešku iz baze
+        repo.git.beforePush = null;
+        ClusterKeyRotation restarted = rotation(new AgeIdentity(repo.keys));
+        restarted.flags = flags;
+        assertEquals("error", restarted.attention().getFirst().severity());
+        assertTrue(restarted.attention().getFirst().message().contains(AgeIdentity.NEXT));
+
+        // ključ vraćen ručno: usklađivanje dovršava zamjenu i briše grešku
+        Files.move(lost, repo.keys.resolve(AgeIdentity.NEXT));
+        assertEquals(AgeIdentity.Recovery.PROMOTED, restarted.reconcile("sustav"));
+        assertTrue(restarted.attention().isEmpty());
+        ClusterKeyRotation again = rotation(new AgeIdentity(repo.keys));
+        again.flags = flags;
+        assertTrue(again.attention().isEmpty());
+    }
 }

@@ -24,19 +24,19 @@ public final class SqliteTx {
             throw new IllegalStateException("SqliteTx.immediate traži spoj u autocommit načinu");
         }
         exec(c, "BEGIN IMMEDIATE");
-        T result;
         try {
-            result = work.run(c);
-        } catch (SQLException | RuntimeException e) {
+            T result = work.run(c);
+            exec(c, "COMMIT");
+            return result;
+        } catch (Throwable e) {
+            // i neuspjeli COMMIT: spoj se nikad ne vraća u pool s otvorenim BEGIN IMMEDIATE
             try {
                 exec(c, "ROLLBACK");
-            } catch (SQLException r) {
+            } catch (Throwable r) {
                 e.addSuppressed(r);
             }
             throw e;
         }
-        exec(c, "COMMIT");
-        return result;
     }
 
     private static void exec(Connection c, String sql) throws SQLException {

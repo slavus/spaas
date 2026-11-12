@@ -132,11 +132,22 @@ public class LdapAuthenticator implements ExternalAuthenticator {
     @Override
     public String stateToken() {
         try {
-            return config.settings().map(LdapChanges::fingerprint).orElse("off");
+            net.slavus.spaas.rbac.RbacState.LdapView view = config.settingsView();
+            if (!view.stable()) {
+                // prolazna greška čitanja: zadnje stabilno stanje (inače bi prijava dobila lažno „postavke su se
+                // promijenile“)
+                String last = lastStateToken;
+                return last != null ? last : "nepoznato";
+            }
+            String token = view.settings().map(LdapChanges::fingerprint).orElse("off");
+            lastStateToken = token;
+            return token;
         } catch (RuntimeException e) {
             return "nepoznato";
         }
     }
+
+    private volatile String lastStateToken;
 
     /** Nove postavke (rbac.yml): sljedeća prijava odmah pokušava LDAP, bez čekanja kraja pauze nakon greške. */
     void onRbacChanged(@jakarta.enterprise.event.Observes net.slavus.spaas.rbac.RbacChanged e) {
