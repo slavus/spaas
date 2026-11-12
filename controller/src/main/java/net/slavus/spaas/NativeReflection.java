@@ -83,6 +83,11 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.LdapResource.TestUserResult.class,
     net.slavus.spaas.api.LdapResource.SyncRequest.class,
     net.slavus.spaas.ldap.LdapSync.SyncResult.class,
+    // Postavke → Tajne: ugniježđeni tipovi odgovora GET /api/secrets (popis datoteka i primatelja)
+    net.slavus.spaas.secrets.SecretsInventory.SecretFile.class,
+    net.slavus.spaas.secrets.SecretsInventory.RecipientsState.class,
+    net.slavus.spaas.secrets.RecipientsFile.Entry.class,
+    net.slavus.spaas.secrets.RecipientsFile.Kind.class,
     // vanjske rute i WireGuard peerovi izvan klastera (routes/*.yml, wireguard/external/*.yml) i odgovori /api/routes
     net.slavus.spaas.routes.ExternalRoute.class,
     net.slavus.spaas.routes.ExternalRoute.Via.class,
