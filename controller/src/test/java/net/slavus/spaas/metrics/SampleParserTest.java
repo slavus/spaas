@@ -89,6 +89,28 @@ class SampleParserTest {
         assertEquals(new Sample.Du(1_799_999_000L, Map.of("shop", 1_048_576L, "blog", 2048L),
                 Map.of("shop", 5_000_000L)), s.du());
         assertEquals(Map.of(), s.stats(), "sekcija s greškom ostaje prazna");
+        assertEquals(Map.of("stats", "docker stats: context deadline exceeded"), s.errors());
+    }
+
+    @Test
+    void errMessagesKeptPerSectionAndBounded() throws Exception {
+        String text = MINIMAL.replace("@end\n", "@err caddy nije spaas caddy (image spaas/caddy), u njega se ne ulazi\n"
+                + "@err df " + "x".repeat(500) + "\n@err\n@end\n");
+        Sample s = parse(new SampleParser(), text).getFirst();
+        assertEquals("nije spaas caddy (image spaas/caddy), u njega se ne ulazi", s.errors().get("caddy"));
+        assertEquals(SampleParser.MAX_ERROR, s.errors().get("df").length());
+        assertEquals(2, s.errors().size());
+        assertEquals(Map.of(), parse(new SampleParser(), MINIMAL).getFirst().errors());
+    }
+
+    @Test
+    void maxTsIncludesSkippedSamples() throws Exception {
+        SampleParser p = new SampleParser();
+        // drugi uzorak je oštećen (bez @end), ali kursor mora ići i preko njega
+        List<Sample> out = parse(p, MINIMAL + MINIMAL.replace("1800000000", "1800000030").replace("@end\n", ""));
+        assertEquals(1, out.size());
+        assertEquals(1_800_000_030L, p.maxTs());
+        assertEquals(-1, new SampleParser().maxTs());
     }
 
     @Test

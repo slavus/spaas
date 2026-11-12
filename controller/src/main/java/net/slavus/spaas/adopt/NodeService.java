@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -76,6 +77,10 @@ public class NodeService {
     @io.quarkus.arc.All
     List<NodeRemoved> removedListeners;
 
+    /** Zadnji uzorci metrika: dok su svježi, RAM noda je iz njih (bez SSH-a). */
+    @Inject
+    net.slavus.spaas.metrics.LatestMetrics latestMetrics;
+
     private volatile MemoryCache memory;
 
     /**
@@ -110,8 +115,12 @@ public class NodeService {
         if (m == null) {
             synchronized (this) {
                 if (memory == null) {
-                    memory = new MemoryCache(executors::forNode, Clock.systemUTC(),
+                    MemoryCache c = new MemoryCache(executors::forNode, Clock.systemUTC(),
                             Executors.newVirtualThreadPerTaskExecutor(), 16, Duration.ofSeconds(60));
+                    if (latestMetrics != null) {
+                        c.fromSamples = n -> MemoryCache.fromSample(latestMetrics.node(n), Clock.systemUTC());
+                    }
+                    memory = c;
                 }
                 m = memory;
             }
@@ -157,6 +166,16 @@ public class NodeService {
 
         static final Duration TTL = Duration.ofMinutes(5);
         static final Duration FAILURE_TTL = Duration.ofSeconds(30);
+        /** Uzorak metrika zamjenjuje čitanje {@code /proc/meminfo} dok je mlađi od ovoga. */
+        static final Duration SAMPLE_FRESH = Duration.ofMinutes(3);
+
+        /** Memorija u MB iz zadnjeg uzorka noda kad je svjež i ima RAM; inače prazno. */
+        static Optional<Memory> fromSample(Optional<net.slavus.spaas.metrics.LatestMetrics.NodeNow> now, Clock clock) {
+            return now.filter(n -> n.memTotal() > 0 && n.memAvailable() >= 0
+                            && clock.instant().getEpochSecond() - n.ts() < SAMPLE_FRESH.toSeconds())
+                    .map(n -> new Memory(n.memTotal() / (1024 * 1024), n.memAvailable() / (1024 * 1024)));
+        }
+
         private static final Duration READ_TIMEOUT = Duration.ofSeconds(5);
 
         private record Entry(Memory memory, Instant expires) {}
@@ -178,20 +197,35 @@ public class NodeService {
             this.batchDeadline = batchDeadline;
         }
 
+        /**
+         * Memorija iz svježeg uzorka metrika (mlađeg od {@link #SAMPLE_FRESH}); dok je ima, {@code /proc/meminfo} se
+         * ne čita preko SSH-a.
+         */
+        volatile java.util.function.Function<String, Optional<Memory>> fromSamples = n -> Optional.empty();
+
         /** Keširana memorija zadanih nodeova, bez čekanja; zastarjele osvježava u pozadini. */
         Map<String, Memory> snapshot(List<String> nodes) {
             cache.keySet().retainAll(Set.copyOf(nodes));
             Map<String, Memory> out = new LinkedHashMap<>();
+            List<String> stale = new ArrayList<>();
             for (String n : nodes) {
+                Optional<Memory> sampled = fromSamples.apply(n);
+                if (sampled.isPresent()) {
+                    out.put(n, sampled.get());
+                    continue;
+                }
                 Entry e = cache.get(n);
                 out.put(n, e == null ? Memory.UNKNOWN : e.memory());
+                stale.add(n);
             }
-            refresh(nodes);
+            refresh(stale);
             return out;
         }
 
         /** Keširana memorija jednog noda (i istekla), bez osvježavanja i bez izbacivanja ostalih nodeova. */
         Memory peek(String node) {
+            Optional<Memory> sampled = fromSamples.apply(node);
+            if (sampled.isPresent()) return sampled.get();
             Entry e = cache.get(node);
             return e == null ? Memory.UNKNOWN : e.memory();
         }

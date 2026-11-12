@@ -553,7 +553,7 @@ public class BackupInstaller {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         boolean spaasCaddy = node.name().equals(cluster.edgeNode())
                 && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
-        String envText = nodeEnv(node, cluster, spaasCaddy);
+        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval);
         byte[] env = envText.getBytes(StandardCharsets.UTF_8);
         Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
         Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
@@ -616,6 +616,15 @@ public class BackupInstaller {
     /** Interval mjerenja {@code du} po servisu u sekundama. */
     static final int METRICS_DU_INTERVAL = 1800;
 
+    /** {@code spaas.metrics.sample-interval} (zadano {@value #METRICS_INTERVAL} s). */
+    private volatile int metricsInterval = METRICS_INTERVAL;
+
+    @Inject
+    void metricsInterval(@org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.metrics.sample-interval",
+            defaultValue = "15") int seconds) {
+        this.metricsInterval = Math.max(5, seconds);
+    }
+
     /**
      * {@code .env} projekta {@code spaas-node}: bazna putanja, image, intervali kolektora i, samo na edgeu čiji
      * {@code <basePath>/<caddyDir>/compose.yml} pokreće {@code spaas/caddy} (Caddy kojim spaas upravlja),
@@ -623,10 +632,15 @@ public class BackupInstaller {
      * preuzeo kolektor nikad ne dira.
      */
     static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy) {
+        return nodeEnv(node, cluster, spaasCaddy, METRICS_INTERVAL);
+    }
+
+    /** Kao {@link #nodeEnv(NodeConfig, ClusterConfig, boolean)}, s intervalom uzorkovanja u sekundama. */
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
                 .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
-                .append("SPAAS_METRICS_INTERVAL=").append(METRICS_INTERVAL).append('\n')
+                .append("SPAAS_METRICS_INTERVAL=").append(interval).append('\n')
                 .append("SPAAS_METRICS_DU_INTERVAL=").append(METRICS_DU_INTERVAL).append('\n');
         if (spaasCaddy && node.name().equals(cluster.edgeNode())) {
             sb.append("SPAAS_CADDY_COMPOSE=").append(caddyCompose(node, cluster)).append('\n');
@@ -675,7 +689,8 @@ public class BackupInstaller {
     private record CollectorTarget(String edge, String caddyDir, boolean takenOver) {}
 
     /**
-     * Nakon usklađivanja s remoteom ({@code RepoWatcher}), izvan RepoLocka: ako se od zadnjeg poziva promijenio edge
+     * Nakon usklađivanja s remoteom ({@code RepoWatcher}) i periodično iz {@code MetricsCollector} (i bez remotea),
+     * izvan RepoLocka (pozivi su serijalizirani): ako se od zadnjeg poziva promijenio edge
      * node, direktorij spaas Caddyja ili stanje preuzimanja, {@code spaas-node} (ustvari samo {@code .env} i kolektor)
      * se u pozadini ponovno instalira na starom i novom edgeu, da kolektor ne čita zastarjelu ili tuđu Caddy putanju.
      * Prvi poziv samo pamti stanje. Nikad ne baca.
@@ -687,7 +702,7 @@ public class BackupInstaller {
     }
 
     /** Kao {@link #refreshCollectorTarget()}; {@code install} pokreće ponovnu instalaciju noda. */
-    List<String> refreshCollectorTarget(java.util.function.Consumer<String> install) {
+    synchronized List<String> refreshCollectorTarget(java.util.function.Consumer<String> install) {
         CollectorTarget now;
         try {
             ClusterConfig c = git.read(RepoPaths.clusterYml())

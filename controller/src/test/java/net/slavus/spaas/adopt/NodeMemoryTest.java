@@ -216,4 +216,27 @@ class NodeMemoryTest {
         cache.snapshot(List.of("a"));
         assertEquals(Set.of("a"), cache.cachedNodes());
     }
+
+    @Test
+    void freshSampleReplacesMeminfoAndStaleFallsBack() {
+        RecordingExecutor ex = ok();
+        NodeService.MemoryCache cache = cache(n -> ex);
+        long ts = now.get().getEpochSecond() - 30;
+        // 2 GiB ukupno, 1 GiB dostupno (bajtovi iz uzorka metrika)
+        var sample = new net.slavus.spaas.metrics.LatestMetrics.NodeNow(ts, 10, 50, 40, List.of(), 2L << 30, 1L << 30);
+        cache.fromSamples = n -> NodeService.MemoryCache.fromSample(java.util.Optional.of(sample), clock);
+
+        assertEquals(Map.of("a", new NodeService.Memory(2048L, 1024L)), cache.snapshot(List.of("a")));
+        assertEquals(new NodeService.Memory(2048L, 1024L), cache.peek("a"));
+        // bez SSH-a dok uzorci stižu
+        cache.refresh(List.of()).join();
+        assertTrue(ex.commands().isEmpty(), ex.commands().toString());
+
+        // uzorak stariji od 3 min: opet /proc/meminfo
+        now.set(now.get().plus(Duration.ofMinutes(3)));
+        assertEquals(NodeService.Memory.UNKNOWN, cache.peek("a"));
+        cache.refresh(List.of("a")).join();
+        assertEquals(List.of("cat /proc/meminfo"), ex.commands());
+        assertEquals(MEM, cache.peek("a"));
+    }
 }

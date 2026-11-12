@@ -514,6 +514,43 @@ public class MetricsStore {
         return out;
     }
 
+    /** Prosjek CPU-a noda (%) iz sirovih točaka s {@code from <= ts < until}; NaN kad točaka nema. */
+    public double cpuAvg(String node, long from, long until) {
+        double[] v = {Double.NaN};
+        query("SELECT avg(cpu) FROM node_raw WHERE sid = (SELECT id FROM series WHERE kind = 'node' AND key = ?) "
+                + "AND ts >= ? AND ts < ?", rs -> {
+                    double d = rs.getDouble(1);
+                    if (!rs.wasNull()) v[0] = d;
+                }, node, from, until);
+        return v[0];
+    }
+
+    /** Uklonjeni node: brišu se njegov kursor i zauzeće diska (serije ostaju do brisanja nakon 90 dana). */
+    public void forgetNode(String node) {
+        try (Connection c = db.connection()) {
+            SqliteTx.immediate(c, tx -> {
+                for (String table : List.of("du", "cursor")) {
+                    try (PreparedStatement ps = tx.prepareStatement("DELETE FROM " + table + " WHERE node = ?")) {
+                        ps.setString(1, node);
+                        ps.executeUpdate();
+                    }
+                }
+                return null;
+            });
+        } catch (SQLException e) {
+            throw new IllegalStateException("Brisanje stanja noda " + node + " nije uspjelo: " + e.getMessage(), e);
+        }
+    }
+
+    /** Kursori i zauzeće diska nodeova kojih više nema (npr. uklonjenih dok kontroler nije radio); vraća ta imena. */
+    public java.util.Set<String> staleNodes(java.util.Set<String> nodes) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        query("SELECT node FROM cursor UNION SELECT node FROM du", rs -> {
+            if (!nodes.contains(rs.getString(1))) out.add(rs.getString(1));
+        });
+        return out;
+    }
+
     public OptionalLong cursor(String node) {
         long[] v = {Long.MIN_VALUE};
         query("SELECT last_ts FROM cursor WHERE node = ?", rs -> v[0] = rs.getLong(1), node);

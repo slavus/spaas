@@ -44,9 +44,21 @@ public class SampleParser {
     static final int MAX_FILESYSTEMS = 64;
     /** Najviše servisa po vrsti u {@code @du}. */
     static final int MAX_DU = 5000;
+    /** Najviše sekcija s {@code @err} po uzorku i najdulja poruka. */
+    static final int MAX_ERRORS = 16;
+    static final int MAX_ERROR = 200;
 
     private final Predicate<String> knownHost;
     private long skipped;
+    private long maxTs = -1;
+
+    /**
+     * Najveći ts iz zaglavlja {@code @sample} (i uzorka koji je odbačen kao oštećen); -1 bez zaglavlja. Kursor čitanja
+     * ide preko njega, pa paket samo oštećenih uzoraka ne zaustavlja čitanje.
+     */
+    public long maxTs() {
+        return maxTs;
+    }
 
     /** Sve domene iz {@code @caddy} se zadržavaju (testovi, alati). */
     public SampleParser() {
@@ -80,6 +92,7 @@ public class SampleParser {
         long duTs = -1;
         Map<String, Long> duData;
         Map<String, Long> duBackups;
+        final Map<String, String> errors = new LinkedHashMap<>();
 
         Acc(long ts) {
             this.ts = ts;
@@ -90,7 +103,7 @@ public class SampleParser {
             // preljev domena: uzorak bez prometa (kao @err caddy), sljedeći dobar je nova osnova
             CaddyCounters c = caddy == null || caddy.overflow() ? null : caddy.build();
             return new Sample(ts, cpu, load1, memTotal, memAvailable, List.copyOf(fs), Map.copyOf(net),
-                    List.copyOf(ps), Map.copyOf(stats), c, du);
+                    List.copyOf(ps), Map.copyOf(stats), c, du, Map.copyOf(errors));
         }
     }
 
@@ -147,6 +160,9 @@ public class SampleParser {
                         skipSample = false;
                         section = Section.NONE;
                         Long ts = t.length >= 3 ? parseLong(t[1]) : null;
+                        if (t.length >= 2 && parseLong(t[1]) != null) {
+                            maxTs = Math.max(maxTs, parseLong(t[1]));
+                        }
                         Long version = t.length >= 3 ? parseLong(t[2]) : null;
                         if (ts == null || version == null || version != VERSION) {
                             skipSample = true;
@@ -167,8 +183,14 @@ public class SampleParser {
                         skipSample = false;
                         section = Section.NONE;
                     }
-                    // greška sekcije na nodeu: sekcija ostaje prazna
-                    case "err" -> {}
+                    // greška sekcije na nodeu: sekcija ostaje prazna, poruka se pamti (najviše MAX_ERRORS sekcija)
+                    case "err" -> {
+                        if (cur != null && t.length >= 2 && cur.errors.size() < MAX_ERRORS) {
+                            String msg = line.substring(1 + directive.length()).strip();
+                            msg = msg.substring(Math.min(msg.length(), t[1].length())).strip();
+                            cur.errors.put(t[1], msg.length() > MAX_ERROR ? msg.substring(0, MAX_ERROR) : msg);
+                        }
+                    }
                     default -> {
                         // nepoznata sekcija: broje se njeni retci (line vraća false)
                         section = section(directive);

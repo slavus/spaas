@@ -28,6 +28,9 @@ import org.jboss.logging.Logger;
  * <p>Samo čita: ne zauzima node ({@link NodeOps} se samo pita je li zauzet) i preskače zauzete nodeove jer na njima
  * operacija koja zaustavlja kontejnere upravo mijenja stanje; stare vrijednosti ostaju. Nedostupan node gubi svoje
  * vrijednosti (nepoznato, ne zastarjelo), a ostali nodeovi se osvježavaju.
+ *
+ * <p>Dok stižu uzorci kolektora metrika ({@link #feed}, svaku minutu iz {@code metrics.MetricsCollector}), stanje
+ * noda je iz njih i zaseban {@code docker ps} otpada; bez svježeg uzorka 3 min opet radi {@code docker ps}.
  */
 @ApplicationScoped
 public class ContainerStatusCache {
@@ -46,11 +49,28 @@ public class ContainerStatusCache {
     private final NodeOps nodeOps;
     private final Map<String, Running> byService = new ConcurrentHashMap<>();
 
+    /** Uzorak metrika zamjenjuje {@code docker ps} dok je mlađi od ovoga. */
+    static final Duration FEED_FRESH = Duration.ofMinutes(3);
+
+    /** Projekti noda iz zadnjeg uzorka metrika (ts uzorka). */
+    private record Fed(long ts, Map<String, int[]> projects) {}
+
+    private final Map<String, Fed> fed = new ConcurrentHashMap<>();
+    /** Servisi po nodeu iz zadnjeg {@link #refresh} (za {@link #feed} bez čitanja repoa). */
+    private volatile Map<String, List<ServiceSpec>> specsByNode = Map.of();
+    private final java.time.Clock clock;
+
     @Inject
     public ContainerStatusCache(GitStore git, NodeExecutors executors, NodeOps nodeOps) {
+        this(git, executors, nodeOps, java.time.Clock.systemUTC());
+    }
+
+    /** {@code clock}: svježina uzoraka iz {@link #feed} (testovi). */
+    public ContainerStatusCache(GitStore git, NodeExecutors executors, NodeOps nodeOps, java.time.Clock clock) {
         this.git = git;
         this.executors = executors;
         this.nodeOps = nodeOps;
+        this.clock = clock;
     }
 
     @Scheduled(every = "60s", delayed = "20s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -67,25 +87,65 @@ public class ContainerStatusCache {
         return byService.get(svc);
     }
 
-    /** Jedan {@code docker ps} po nodeu koji ima servise i nije zauzet. */
+    /**
+     * Kontejneri noda iz uzorka metrika ({@code @ps} kolektora {@code spaas-metrics}, u {@code ts}): dok je zadnji
+     * takav uzorak mlađi od {@link #FEED_FRESH}, {@link #refresh} na tom nodeu ne pokreće {@code docker ps}. Pozivatelj
+     * ne hrani zauzet node (kao {@link #refresh}). Servisi noda poznati iz zadnjeg osvježavanja odmah dobivaju novo
+     * stanje.
+     */
+    public void feed(String node, List<net.slavus.spaas.metrics.Sample.Ps> ps, long ts) {
+        Map<String, int[]> projects = new HashMap<>();
+        for (net.slavus.spaas.metrics.Sample.Ps p : ps) {
+            if (p.project() == null) continue;
+            int[] c = projects.computeIfAbsent(p.project(), k -> new int[2]);
+            c[1]++;
+            if ("running".equals(p.state())) c[0]++;
+        }
+        Fed before = fed.get(node);
+        if (before != null && before.ts() > ts) return;
+        fed.put(node, new Fed(ts, projects));
+        List<ServiceSpec> specs = specsByNode.get(node);
+        if (specs != null) apply(specs, projects);
+    }
+
+    /** Je li zadnji uzorak noda dovoljno svjež da zamijeni {@code docker ps}. */
+    private Map<String, int[]> freshFeed(String node) {
+        Fed f = fed.get(node);
+        return f != null && clock.instant().getEpochSecond() - f.ts() < FEED_FRESH.toSeconds() ? f.projects() : null;
+    }
+
+    private void apply(List<ServiceSpec> specs, Map<String, int[]> projects) {
+        for (ServiceSpec s : specs) {
+            int[] c = projects.getOrDefault(project(s), new int[2]);
+            byService.put(s.name(), new Running(c[0], c[1]));
+        }
+    }
+
+    /**
+     * Jedan {@code docker ps} po nodeu koji ima servise i nije zauzet, osim nodeova sa svježim uzorkom metrika
+     * ({@link #feed}); kad uzorci prestanu stizati, nakon {@link #FEED_FRESH} opet radi {@code docker ps}.
+     */
     public void refresh() {
         ClusterState state = ClusterState.load(git);
         Map<String, List<ServiceSpec>> byNode = new TreeMap<>();
         state.services().values().stream()
                 .filter(s -> s.node() != null)
                 .forEach(s -> byNode.computeIfAbsent(s.node(), k -> new java.util.ArrayList<>()).add(s));
+        specsByNode = Map.copyOf(byNode);
+        fed.keySet().retainAll(state.nodes().keySet());
         byService.keySet().retainAll(state.services().keySet());
         state.services().values().stream().filter(s -> s.node() == null).forEach(s -> byService.remove(s.name()));
         byNode.forEach((node, specs) -> {
             if (nodeOps.busy(node).isPresent()) {
                 return;
             }
+            Map<String, int[]> fresh = freshFeed(node);
+            if (fresh != null) {
+                apply(specs, fresh);
+                return;
+            }
             try {
-                Map<String, int[]> projects = projects(node);
-                for (ServiceSpec s : specs) {
-                    int[] c = projects.getOrDefault(project(s), new int[2]);
-                    byService.put(s.name(), new Running(c[0], c[1]));
-                }
+                apply(specs, projects(node));
             } catch (RuntimeException e) {
                 LOG.debugf("Stanje kontejnera na nodeu %s nije dostupno: %s", node, e.getMessage());
                 specs.forEach(s -> byService.remove(s.name()));
