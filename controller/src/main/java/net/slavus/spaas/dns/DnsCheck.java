@@ -8,9 +8,7 @@ import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -38,8 +36,6 @@ public final class DnsCheck {
     /** Resolver sustava (InetAddress): A i AAAA. */
     public static final Resolver SYSTEM = host -> Arrays.stream(InetAddress.getAllByName(host))
             .map(InetAddress::getHostAddress).toList();
-
-    private static final ExecutorService RUNNER = Executors.newVirtualThreadPerTaskExecutor();
 
     private final Resolver resolver;
     private final Duration timeout;
@@ -98,7 +94,9 @@ public final class DnsCheck {
     }
 
     private List<String> resolve(String host) throws Exception {
-        Future<List<String>> f = RUNNER.submit(() -> resolver.resolve(host));
+        // nit po upitu, bez statičkog izvršitelja (native image inicijalizira klasu pri buildu)
+        FutureTask<List<String>> f = new FutureTask<>(() -> resolver.resolve(host));
+        Thread.ofVirtual().name("spaas-dns").start(f);
         try {
             return List.copyOf(new LinkedHashSet<>(f.get(timeout.toMillis(), TimeUnit.MILLISECONDS)));
         } catch (TimeoutException e) {
