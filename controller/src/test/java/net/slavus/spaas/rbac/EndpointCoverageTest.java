@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
  * je dopušten samo za korake prijave i webhook gita. {@link EndpointPolicies} (što filtar stvarno koristi, bez
  * refleksije) mora biti točno ono što kažu anotacije.
  */
-class EndpointCoverageTest {
+public class EndpointCoverageTest {
 
     /** Klasa#metoda koje smiju biti bez sesije (i koje {@code SessionFilter} propušta). */
     static final Set<String> PUBLIC_ALLOWED = Set.of(
@@ -46,7 +46,7 @@ class EndpointCoverageTest {
     static final java.nio.file.Path GENERATED = java.nio.file.Path.of("target/EndpointPolicies.java");
 
     /** Metoda resursa: {@code type} je klasa s {@code @Path} (i kad je metoda naslijeđena). */
-    record Endpoint(Class<?> type, Method method) {
+    public record Endpoint(Class<?> type, Method method) {
         String id() {
             return type.getName() + "#" + method.getName();
         }
@@ -56,7 +56,7 @@ class EndpointCoverageTest {
         }
     }
 
-    static List<Class<?>> resourceClasses() throws IOException, ClassNotFoundException {
+    public static List<Class<?>> resourceClasses() throws IOException, ClassNotFoundException {
         java.nio.file.Path root;
         try {
             root = java.nio.file.Path.of(Requires.class.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -78,7 +78,7 @@ class EndpointCoverageTest {
     }
 
     /** Deklarirane i naslijeđene (nadklase, sučelja) metode; JAX-RS anotacije se nasljeđuju s nadmetode. */
-    static List<Endpoint> endpoints() throws Exception {
+    public static List<Endpoint> endpoints() throws Exception {
         List<Endpoint> out = new ArrayList<>();
         for (Class<?> c : resourceClasses()) {
             Map<String, Method> bySignature = new LinkedHashMap<>();
@@ -108,7 +108,7 @@ class EndpointCoverageTest {
     }
 
     /** Anotacija s metode ili iste metode u nadklasi ili sučelju. */
-    static <A extends Annotation> A find(Class<?> type, Method m, Class<A> a) {
+    public static <A extends Annotation> A find(Class<?> type, Method m, Class<A> a) {
         for (Method candidate : hierarchy(type, m)) {
             A found = candidate.getAnnotation(a);
             if (found != null) {
@@ -136,7 +136,7 @@ class EndpointCoverageTest {
         return out;
     }
 
-    static String httpMethod(Class<?> type, Method m) {
+    public static String httpMethod(Class<?> type, Method m) {
         for (Method candidate : hierarchy(type, m)) {
             for (Annotation a : candidate.getAnnotations()) {
                 HttpMethod h = a.annotationType().getAnnotation(HttpMethod.class);
