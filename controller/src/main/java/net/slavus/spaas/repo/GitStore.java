@@ -16,6 +16,15 @@ public interface GitStore {
     /** Names of the direct children of {@code dir}. */
     List<String> list(String dir);
 
+    /**
+     * Imena izravne djece {@code dir} u commitu {@code commit} (kao {@link #list} za HEAD). Zadana implementacija zna
+     * samo trenutni HEAD (testni repoi); {@link JGitStore} čita bilo koji commit.
+     */
+    default List<String> listAt(String commit, String dir) {
+        if (java.util.Objects.equals(commit, head())) return list(dir);
+        throw new UnsupportedOperationException("listAt " + commit);
+    }
+
     /** Sve putanje datoteka na HEAD-u (rekurzivno, abecedno); prazno bez commita. */
     List<String> listTree();
 

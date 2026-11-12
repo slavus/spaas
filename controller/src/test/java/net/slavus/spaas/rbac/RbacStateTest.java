@@ -29,7 +29,11 @@ class RbacStateTest {
     /** Repo u memoriji: datoteke HEAD-a, svaki {@link #put} je novi commit. */
     static final class MemGit implements GitStore {
         final Map<String, byte[]> files = new HashMap<>();
+        /** Datoteke po commitu ({@code c<n>}), za {@link #readAt} i {@link #listAt}. */
+        final Map<String, Map<String, byte[]>> history = new HashMap<>();
         int commits;
+        /** Poziva se pri svakom čitanju popisa HEAD-a (drugi tok commita usred čitanja). */
+        Runnable onList = () -> {};
 
         void put(String path, String content) {
             if (content == null) {
@@ -38,6 +42,7 @@ class RbacStateTest {
                 files.put(path, content.getBytes(StandardCharsets.UTF_8));
             }
             commits++;
+            history.put(head(), new HashMap<>(files));
         }
 
         @Override
@@ -59,11 +64,24 @@ class RbacStateTest {
                 failReads--;
                 throw new IllegalStateException("repo trenutno nečitljiv");
             }
-            return read(path);
+            Map<String, byte[]> at = history.get(commit);
+            return at == null ? read(path) : Optional.ofNullable(at.get(path));
         }
 
         @Override
         public List<String> list(String dir) {
+            onList.run();
+            return names(files, dir);
+        }
+
+        @Override
+        public List<String> listAt(String commit, String dir) {
+            Map<String, byte[]> at = history.get(commit);
+            if (at == null) throw new IllegalArgumentException("nema commita " + commit);
+            return names(at, dir);
+        }
+
+        private static List<String> names(Map<String, byte[]> files, String dir) {
             List<String> out = new ArrayList<>();
             for (String p : files.keySet()) {
                 if (p.startsWith(dir + "/")) {
@@ -185,6 +203,30 @@ class RbacStateTest {
         git.put(RepoPaths.rbacYml() + "/x.yml", RBAC);
         assertThrows(RbacInvalidException.class, () -> state.grants("ivo", Principal.LOCAL, Set.of()));
         assertEquals(Optional.of(RbacState.NOT_A_FILE), state.invalid());
+    }
+
+    /**
+     * Drugi tok commita usred računanja prava (npr. niz commitova restic lozinki ili ključeva backupa): HEAD se pomiče
+     * pri svakom čitanju popisa. Prava se i dalje računaju, i to dosljedno iz jednog commita (rbac.yml i app.yml istog
+     * commita), a ne „rbac.yml nije ispravan“ za prijavu.
+     */
+    @Test
+    void headMovingDuringReadStillGivesConsistentGrants() {
+        git.put(RepoPaths.rbacYml(), "assignments:\n- {user: ana, role: viewer, scope: service:crm}\n");
+        git.put("services/crm/app.yml", "name: crm\nnode: edge\n");
+        int[] moves = {0};
+        git.onList = () -> {
+            moves[0]++;
+            // kasniji commit: ana više nema dodjelu, a crm dobiva oznaku
+            git.files.put("services/crm/app.yml", ("name: crm\nnode: edge\nlabels: {tim: x" + moves[0] + "}\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            git.commits++;
+            git.history.put(git.head(), new HashMap<>(git.files));
+        };
+        Grants g = state.grants("ana", Principal.LOCAL, Set.of());
+        assertTrue(g.can(Perm.SVC_VIEW, new ServiceRef("crm", Map.of())));
+        // servisi su iz istog commita kao rbac.yml (bez oznake iz kasnijih commitova)
+        assertEquals(Map.of(), state.service("crm").orElseThrow().labels());
     }
 
     @Test

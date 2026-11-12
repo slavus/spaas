@@ -73,6 +73,21 @@ class JGitStoreTest {
         assertEquals(java.util.List.of(file, conf), store.log(10, "caddy").stream().map(CommitInfo::id).toList());
     }
 
+    /** {@code listAt} i {@link PinnedGitStore} čitaju zadani commit, a ne kasniji HEAD. */
+    @Test
+    void pinnedViewReadsGivenCommit() {
+        byte[] x = "x".getBytes(StandardCharsets.UTF_8);
+        String first = store.commit(Map.of("s/a/app.yml", x), Set.of(), "a", "ana");
+        store.commit(Map.of("s/b/app.yml", x), Set.of("s/a/app.yml"), "b", "ana");
+        assertEquals(java.util.List.of("a"), store.listAt(first, "s"));
+        assertEquals(java.util.List.of("b"), store.list("s"));
+        GitStore pinned = new PinnedGitStore(store, first);
+        assertEquals(first, pinned.head());
+        assertEquals(java.util.List.of("a"), pinned.list("s"));
+        assertTrue(pinned.read("s/a/app.yml").isPresent());
+        assertTrue(pinned.read("s/b/app.yml").isEmpty());
+    }
+
     @Test
     void noChangeCommitReturnsHead() {
         String head = store.head();

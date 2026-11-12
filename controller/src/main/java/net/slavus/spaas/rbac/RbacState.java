@@ -13,6 +13,7 @@ import net.slavus.spaas.auth.AuthFlags;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.PinnedGitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import org.jboss.logging.Logger;
@@ -148,26 +149,13 @@ public class RbacState {
         if (s != null && head != null && Objects.equals(head, s.head())) {
             return s;
         }
-        // rbac.yml se čita na head, a servisi (ClusterState) na trenutnom HEAD-u: ako se HEAD pomaknuo između, snimka bi
-        // miješala dva commita, pa se čita ponovno (i ne sprema u predmemoriju dok nije dosljedna)
-        for (int attempt = 0; attempt < 3; attempt++) {
-            s = load(g, head);
-            String after;
-            try {
-                after = g.head();
-            } catch (RuntimeException e) {
-                return Snapshot.failed(null, UNREADABLE);
-            }
-            if (Objects.equals(head, after)) {
-                if (head != null && s.cacheable()) {
-                    cached = s;
-                }
-                return s;
-            }
-            head = after;
+        // rbac.yml i servisi (ClusterState) čitaju se iz istog commita: drugi tok smije commitati usred čitanja (npr.
+        // niz commitova restic lozinki), a snimka ostaje dosljedna i prijava ne pada zbog toga
+        s = load(head == null ? g : new PinnedGitStore(g, head), head);
+        if (head != null && s.cacheable()) {
+            cached = s;
         }
-        LOG.warn("HEAD se mijenja dok se čita rbac.yml; prava se privremeno ne mogu izračunati");
-        return Snapshot.failed(null, UNREADABLE);
+        return s;
     }
 
     /**

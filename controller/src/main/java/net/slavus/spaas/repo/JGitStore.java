@@ -159,8 +159,13 @@ public class JGitStore implements GitStore {
 
     @Override
     public synchronized List<String> list(String dir) {
+        return listAt(Constants.HEAD, dir);
+    }
+
+    @Override
+    public synchronized List<String> listAt(String commit, String dir) {
         try {
-            ObjectId head = repo.resolve(Constants.HEAD);
+            ObjectId head = repo.resolve(commit);
             if (head == null) return List.of();
             try (RevWalk rw = new RevWalk(repo)) {
                 var tree = rw.parseCommit(head).getTree();
