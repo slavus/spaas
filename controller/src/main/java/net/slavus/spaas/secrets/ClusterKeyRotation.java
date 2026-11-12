@@ -70,6 +70,8 @@ public class ClusterKeyRotation {
     private final Supplier<String> refreshNodes;
     private final Clock clock;
     private final AtomicBoolean running = new AtomicBoolean();
+    /** Zamjena nije uspjela, a novi ključ nije pronađen (pažnja klastera, error). */
+    private volatile String swapError;
 
     @Inject
     public ClusterKeyRotation(GitStore git, AgeIdentity identity, ReencryptService reencrypt, JobService jobs,
@@ -130,13 +132,14 @@ public class ClusterKeyRotation {
 
     /** Koraci posla (vidi opis klase). */
     public void run(Job job, String user) {
-        JobStep keyStep = job.step("novi ključ");
         AgeKeys.KeyPair fresh = AgeKeys.generate();
-        identity.writeNext(fresh.identity());
-        keyStep.ok(fresh.recipient());
-
-        JobStep reStep = job.step("ponovno šifriranje");
+        // novi ključ, ponovno šifriranje i zamjena pod jednim RepoLockom: usklađivanje (watcher) ne smije vidjeti
+        // age.key.next prije commita i odbaciti ga kao nedovršenu rotaciju
         boolean swapped = RepoLock.run(() -> {
+            JobStep keyStep = job.step("novi ključ");
+            identity.writeNext(fresh.identity());
+            keyStep.ok(fresh.recipient());
+            JobStep reStep = job.step("ponovno šifriranje");
             ReencryptService.Result result;
             try {
                 // dohvat pa primatelji: novi popis se gradi iz istog HEAD-a koji se ponovno šifrira
@@ -153,17 +156,21 @@ public class ClusterKeyRotation {
             // push je prošao: commit je potvrđeno na remoteu
             JobStep swap = job.step("zamjena ključa");
             try {
-                identity.promoteNext(clock.instant());
+                promoteOrRestore(fresh);
             } catch (RuntimeException e) {
-                // HEAD je za novi ključ, a čitači ga i dalje nalaze u age.key.next (KeyringAgeCrypto); zamjenu ponavlja
-                // usklađivanje pri sljedećoj sinkronizaciji s remoteom i pri pokretanju
+                // HEAD je za novi ključ, a čitači ga i dalje nalaze u age.key.next ili retired/ (KeyringAgeCrypto);
+                // zamjenu ponavlja usklađivanje pri sljedećoj sinkronizaciji s remoteom i pri pokretanju
                 LOG.error("Zamjena ključa klastera nije uspjela; ponavlja se pri sljedećoj sinkronizaciji", e);
+                if (!identity.hasNext()) {
+                    swapError = "HEAD je šifriran za novi ključ klastera " + fresh.recipient() + ", ali on nije ni u "
+                            + AgeIdentity.NEXT + " ni u " + AgeIdentity.RETIRED_DIR + "/; provjeri direktorij ključeva";
+                }
                 swap.fail("zamjena nije uspjela (" + e.getMessage() + "); ponavlja se pri sljedećoj sinkronizaciji,"
                         + " novi ključ je u " + AgeIdentity.NEXT);
                 return false;
             }
             swap.ok("stari ključ je u " + AgeIdentity.RETIRED_DIR + "/ (samo za čitanje povijesti)");
-            audit.record(user, AUDIT_ROTATED, fresh.recipient() + " " + result.commit());
+            safeAudit(user, AUDIT_ROTATED, fresh.recipient() + " " + result.commit());
             return true;
         });
         if (!swapped) return;
@@ -193,7 +200,7 @@ public class ClusterKeyRotation {
             case PROMOTED -> {
                 reStep.ok("commit je na remoteu unatoč grešci (" + reason + ")");
                 job.step("zamjena ključa").ok("stari ključ je u " + AgeIdentity.RETIRED_DIR + "/");
-                audit.record(user, AUDIT_ROTATED, recipient);
+                safeAudit(user, AUDIT_ROTATED, recipient);
                 return true;
             }
             case PENDING -> reStep.fail(reason + "; ishod pusha nije poznat (remote nedostupan), novi ključ ostaje u "
@@ -214,6 +221,8 @@ public class ClusterKeyRotation {
      * praćenja remotea ({@code RepoWatcher}), pa se nedovršena zamjena ponavlja dok ne uspije.
      */
     public void reconcileIfPending() {
+        // rotacija koja upravo radi sama vodi svoj age.key.next (i usklađuje ga nakon greške)
+        if (running.get()) return;
         try {
             if (identity.hasNext()) reconcile(Audit.SYSTEM_USER);
         } catch (RuntimeException e) {
@@ -280,11 +289,11 @@ public class ClusterKeyRotation {
             switch (outcome) {
                 case PROMOTED -> {
                     if (!confirmed.equals(headCluster())) resetToTracking();
-                    audit.record(user, AUDIT_RECOVERED, confirmed);
+                    safeAudit(user, AUDIT_RECOVERED, confirmed);
                     LOG.infof("Rotacija ključa klastera dovršena pri usklađivanju (%s)", confirmed);
                 }
                 case DISCARDED -> {
-                    audit.record(user, AUDIT_DISCARDED, nextRecipient == null ? AgeIdentity.NEXT : nextRecipient);
+                    safeAudit(user, AUDIT_DISCARDED, nextRecipient == null ? AgeIdentity.NEXT : nextRecipient);
                     LOG.infof("Nedovršena rotacija ključa klastera odbačena (ključ je u %s/)", AgeIdentity.RETIRED_DIR);
                 }
                 case PENDING -> LOG.warn("Nedovršena rotacija ključa klastera čeka dostupan remote ili ručnu provjeru");
@@ -296,6 +305,10 @@ public class ClusterKeyRotation {
 
     /** Pažnja klastera dok rotacija nije usklađena. */
     public List<net.slavus.spaas.change.Attention> attention() {
+        String error = swapError;
+        if (error != null) {
+            return List.of(new net.slavus.spaas.change.Attention(ATTENTION, "error", error));
+        }
         return switch (identity.nextState()) {
             case NONE -> List.of();
             case INVALID -> List.of(new net.slavus.spaas.change.Attention(ATTENTION, "error", "Datoteka "
@@ -304,6 +317,29 @@ public class ClusterKeyRotation {
             default -> List.of(new net.slavus.spaas.change.Attention(ATTENTION, "warn", "Rotacija ključa klastera"
                     + " nije dovršena (čeka potvrdu da je commit na remoteu); usklađuje se pri svakoj sinkronizaciji."));
         };
+    }
+
+    /**
+     * Korak 3. Ako {@code age.key.next} u međuvremenu nije na mjestu (odbačen u {@code retired/}), a HEAD je šifriran
+     * za taj ključ, ključ se vraća iz {@code retired/} pa se zamjena dovršava.
+     */
+    private void promoteOrRestore(AgeKeys.KeyPair fresh) {
+        if (!identity.hasNext() && fresh.recipient().equals(headCluster())) {
+            if (identity.restoreArchivedAsNext(fresh.recipient())) {
+                LOG.warn("age.key.next je bio odbačen usred rotacije; vraćen iz retired/");
+            }
+        }
+        identity.promoteNext(clock.instant());
+        swapError = null;
+    }
+
+    /** Audit nakon commita ili zamjene: greška zapisa se logira, a ishod (već u gitu i na disku) ostaje uspjeh. */
+    private void safeAudit(String user, String action, String object) {
+        try {
+            audit.record(user, action, object);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Audit „%s“ nije zapisan (%s)", action, object);
+        }
     }
 
     /** Lokalna grana na referencu praćenja (bez mreže); ništa kad je nema. */

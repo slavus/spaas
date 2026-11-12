@@ -579,6 +579,14 @@ public class ClusterKeys {
         }
     }
 
+    /**
+     * Čeka li posao {@link #redeploy} na red ili upravo upisuje ključeve: stanje bloka na nodeovima tada još ne prati
+     * git (provjera drifta ključeve korisnika ne uspoređuje).
+     */
+    public boolean redeployPending() {
+        return queuedRedeploy.get() != null || deployLock.isLocked();
+    }
+
     private void unqueue(String id) {
         synchronized (queuedRedeploy) {
             queuedRedeploy.compareAndSet(id, null);

@@ -183,6 +183,13 @@ public class ProfileDriftService implements NodeRemoved {
     Supplier<Optional<java.util.Set<String>>> allowedUserLines = Optional::empty;
     /** Skripta je zamijenila blok spaas (ključevi korisnika se vraćaju). */
     java.util.function.Consumer<String> scriptRan = n -> {};
+    /** Upis ključeva korisnika na nodeove čeka ili traje (tada odstupanje ključeva nije stvarno). */
+    java.util.function.BooleanSupplier userKeysPending = () -> false;
+
+    @Inject
+    void setClusterKeys(jakarta.enterprise.inject.Instance<ClusterKeys> keys) {
+        this.userKeysPending = () -> keys.isResolvable() && keys.get().redeployPending();
+    }
 
     @Inject
     void setUserKeys(jakarta.enterprise.inject.Instance<UserSshKeys> keys) {
@@ -198,6 +205,8 @@ public class ProfileDriftService implements NodeRemoved {
      * koraka keys. Redak koji nedostaje nije odstupanje (vraća ga sljedeći upis ključeva).
      */
     List<Item> userKeyDrift(NodeExecutor ex) {
+        // promjena ključeva/prava čeka upis na nodeove: kratko odstupanje nije drift
+        if (userKeysPending.getAsBoolean()) return List.of();
         Optional<java.util.Set<String>> allowed = allowedUserLines.get();
         if (allowed.isEmpty()) return List.of();
         String current;

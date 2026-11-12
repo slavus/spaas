@@ -577,4 +577,29 @@ class UserSshKeysTest {
         drift.allowedUserLines = java.util.Optional::empty;
         assertEquals(List.of(), drift.userKeyDrift(f.node("n1")));
     }
+
+    @Test
+    void driftSuppressedWhileUserKeysRedeployPending() throws Exception {
+        String k = deployOp();
+        seed("n1", block(k + " spaas-user:op", ed25519() + " spaas-user:bivsi"));
+        ProfileDriftService drift = new ProfileDriftService(f.store, f.executors, f.jobs, f.audit, f.ds, f.ops,
+                () -> NodesFixture.KEY);
+        drift.allowedUserLines = keys::allowedLines;
+        drift.userKeysPending = clusterKeys::redeployPending;
+        assertFalse(clusterKeys.redeployPending());
+        assertEquals(1, drift.userKeyDrift(f.node("n1")).size());
+
+        // upis ključeva čeka zauzeti node: dok traje, blok na nodeu još ne prati git
+        clusterKeys.claimWait = Duration.ofSeconds(30);
+        f.ops.claim("n1", "ažuriranje OS-a");
+        String id = clusterKeys.redeploy("test", "ana");
+        long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (!clusterKeys.redeployPending() && System.nanoTime() < until) Thread.sleep(10);
+        assertTrue(clusterKeys.redeployPending());
+        assertEquals(List.of(), drift.userKeyDrift(f.node("n1")));
+
+        f.ops.release("n1");
+        assertTrue(f.jobs.get(id).orElseThrow().await(Duration.ofSeconds(30)));
+        assertFalse(clusterKeys.redeployPending());
+    }
 }

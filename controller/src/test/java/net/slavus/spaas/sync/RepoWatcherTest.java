@@ -839,4 +839,30 @@ class RepoWatcherTest {
         w.sync();
         assertEquals(java.util.List.of(true, true), calls, "svaki krug, pod RepoLockom; greška ne ruši krug");
     }
+
+    @Test
+    void reencryptedEnvWithSameContentIsNotRedeployed() throws Exception {
+        RepoWatcher w = settledWatcher();
+        // ponovno šifriranje (npr. novi recovery ključ): drugi šifrat, isti .env
+        AgeKeys.KeyPair recovery = AgeKeys.generate();
+        byte[] same = new EnvFile(List.of()).with("A", "1").serialize();
+        remoteCommit(Map.of(
+                "services/alfa/.env.age", crypto.encrypt(same, List.of(age.recipient(), recovery.recipient())),
+                "services/beta/.env.age", crypto.encrypt(same, List.of(age.recipient(), recovery.recipient()))));
+
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("up -d")), edge.commands().toString());
+        assertTrue(applyState.pendingServices().isEmpty());
+
+        // stvarna promjena .env-a i dalje se primjenjuje
+        remoteCommit(Map.of("services/alfa/.env.age", crypto.encrypt(new EnvFile(List.of()).with("A", "2")
+                .serialize(), List.of(age.recipient()))));
+        w.sync();
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
+                edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--project-name beta")),
+                edge.commands().toString());
+    }
 }

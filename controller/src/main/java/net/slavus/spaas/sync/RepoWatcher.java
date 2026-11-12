@@ -399,6 +399,27 @@ public class RepoWatcher {
         }
     }
 
+    /**
+     * {@code services/<svc>/.env.age} čiji je dešifrirani sadržaj isti kao u osnovi (commit prije prve neprimijenjene
+     * promjene). Nepoznata osnova, nova ili obrisana datoteka i greška dešifriranja znače „promijenjeno“.
+     */
+    private boolean envUnchanged(String path, String base) {
+        if (base == null || !path.startsWith(SERVICES) || !path.endsWith("/.env.age")) return false;
+        try {
+            byte[] before = git.readAt(base, path).orElse(null);
+            byte[] now = git.read(path).orElse(null);
+            if (before == null || now == null) return false;
+            byte[] a = crypto.decrypt(before, identity.get());
+            byte[] b = crypto.decrypt(now, identity.get());
+            boolean same = java.util.Arrays.equals(a, b);
+            java.util.Arrays.fill(a, (byte) 0);
+            java.util.Arrays.fill(b, (byte) 0);
+            return same;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /** {@code applied} dobiva uspješno primijenjene servise. */
     private String doSync(List<String> applied) {
         SyncResult r = git.fetchAndFastForward();
@@ -410,7 +431,12 @@ public class RepoWatcher {
         Set<String> drained = new TreeSet<>();
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
-        for (String p : git.drainRemoteChanges()) {
+        for (var change : git.drainRemoteChangesWithBase().entrySet()) {
+            String p = change.getKey();
+            if (envUnchanged(p, change.getValue())) {
+                // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti .env; servis se ne primjenjuje
+                continue;
+            }
             if (p.equals(RepoPaths.rbacYml())) {
                 rbacDirty.set(true);
             } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {

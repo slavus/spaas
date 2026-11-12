@@ -259,15 +259,18 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
      */
     @Override
     public ClusterKeys.Eligible eligible() {
-        Map<String, String> files = RepoLock.run(() -> {
+        // ključevi i popis opozvanih iz istog stanja repoa (jedan RepoLock)
+        record Read(Map<String, String> files, Set<String> revoked) {}
+        Read read = RepoLock.run(() -> {
             Map<String, String> out = new TreeMap<>();
             for (String f : git.list(DIR)) {
                 if (!f.endsWith(".pub")) continue;
                 git.read(DIR + "/" + f).ifPresent(b -> out.put(f.substring(0, f.length() - 4),
                         new String(b, StandardCharsets.UTF_8).strip()));
             }
-            return out;
+            return new Read(out, ClusterKeys.revoked(git));
         });
+        Map<String, String> files = read.files();
         Map<String, String> granted = new TreeMap<>();
         Map<String, String> unknown = new TreeMap<>();
         for (var e : files.entrySet()) {
@@ -295,7 +298,7 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
             }
         }
         // opozvan ključ i ključ koji je već u bloku (ključ klastera, drugi korisnik) ne ulaze, kao u ClusterKeys
-        Set<String> revoked = ClusterKeys.revoked(git);
+        Set<String> revoked = read.revoked();
         Set<String> skip = new java.util.HashSet<>(revoked);
         skip.addAll(clusterFingerprints());
         granted.values().removeIf(line -> !skip.add(ClusterKeys.fingerprint(line)));

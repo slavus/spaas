@@ -51,6 +51,8 @@ public class JGitStore implements GitStore {
     private final SshdSessionFactory sshFactory;
     /** Putanje koje su stigle s remotea (svaki fast-forward), a watcher ih još nije preuzeo. */
     private final Set<String> remoteChanges = new java.util.LinkedHashSet<>();
+    /** Za svaku putanju iz {@link #remoteChanges}: commit prije prve neprimijenjene promjene (null: nepoznat). */
+    private final Map<String, String> remoteBase = new java.util.HashMap<>();
 
     public JGitStore(Path workDir, String remoteUrl, Path sshKey) {
         this.sshFactory = sshKey == null ? null : sshFactory(sshKey.toAbsolutePath());
@@ -270,7 +272,7 @@ public class JGitStore implements GitStore {
             }
             String newHead = head();
             List<String> changed = changedPaths(local, ObjectId.fromString(newHead));
-            remoteChanges.addAll(changed);
+            recordRemote(changed, oldHead);
             return new SyncResult(oldHead, newHead, true, false, changed);
         } catch (GitAPIException e) {
             throw new IllegalStateException("Dohvat s remotea nije uspio: " + e.getMessage(), e);
@@ -299,7 +301,7 @@ public class JGitStore implements GitStore {
             ObjectId local = repo.resolve(Constants.HEAD);
             git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name()).call();
             List<String> changed = changedPaths(local, remote);
-            remoteChanges.addAll(changed);
+            recordRemote(changed, local == null ? null : local.name());
             return new SyncResult(local == null ? null : local.name(), remote.name(), false, false, changed);
         } catch (GitAPIException e) {
             throw new IllegalStateException("Vraćanje na remote nije uspjelo: " + e.getMessage(), e);
@@ -308,10 +310,26 @@ public class JGitStore implements GitStore {
         }
     }
 
+    private void recordRemote(List<String> changed, String base) {
+        for (String p : changed) {
+            if (remoteChanges.add(p)) remoteBase.put(p, base);
+        }
+    }
+
     @Override
     public synchronized List<String> drainRemoteChanges() {
         List<String> out = List.copyOf(remoteChanges);
         remoteChanges.clear();
+        remoteBase.clear();
+        return out;
+    }
+
+    @Override
+    public synchronized Map<String, String> drainRemoteChangesWithBase() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (String p : remoteChanges) out.put(p, remoteBase.get(p));
+        remoteChanges.clear();
+        remoteBase.clear();
         return out;
     }
 

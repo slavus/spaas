@@ -104,7 +104,7 @@ public class ReencryptService {
             List<Entry> next = new ArrayList<>(current);
             next.add(new Entry(l, r, Kind.RECOVERY));
             Result result = reencryptAll(next, "tajne: dodan recovery ključ " + l, user, CommitSource.GUI);
-            audit.record(user, AUDIT_ADDED, l + " " + r);
+            safeAudit(user, AUDIT_ADDED, l + " " + r);
             return result;
         });
     }
@@ -128,7 +128,7 @@ public class ReencryptService {
             List<Entry> next = current.stream().filter(e -> e != found).toList();
             Result result = reencryptAll(next, "tajne: uklonjen recovery ključ " + found.label(), user,
                     CommitSource.GUI);
-            audit.record(user, AUDIT_REMOVED, found.label() + " " + found.recipient());
+            safeAudit(user, AUDIT_REMOVED, found.label() + " " + found.recipient());
             return result;
         });
     }
@@ -258,6 +258,15 @@ public class ReencryptService {
         if (!ok) {
             throw new IllegalStateException("Provjera ponovno šifrirane datoteke " + path + " nije uspjela; ništa nije"
                     + " commitano");
+        }
+    }
+
+    /** Audit nakon commita: greška zapisa se logira, a commit (već pushan) ostaje uspjeh. */
+    private void safeAudit(String user, String action, String object) {
+        try {
+            audit.record(user, action, object);
+        } catch (RuntimeException e) {
+            LOG.errorf(e, "Audit „%s“ nije zapisan (%s)", action, object);
         }
     }
 

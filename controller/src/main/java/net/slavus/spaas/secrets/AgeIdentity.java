@@ -230,6 +230,28 @@ public class AgeIdentity {
     }
 
     /**
+     * Vraća odbačeni ključ čiji je primatelj {@code recipient} iz {@code retired/} u {@code age.key.next} (atomsko
+     * preimenovanje); false ako ga nema ili {@code age.key.next} već postoji.
+     */
+    public boolean restoreArchivedAsNext(String recipient) {
+        Path next = keysDir.resolve(NEXT);
+        if (Files.exists(next)) return false;
+        for (Path p : retiredFiles()) {
+            Optional<String> key = optional(p);
+            if (key.isPresent() && recipientOf(key.get()).equals(recipient)) {
+                try {
+                    Files.move(p, next, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    throw new UncheckedIOException("vraćanje " + NEXT + " iz " + RETIRED_DIR + " nije uspjelo", e);
+                }
+                fsync(keysDir);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Usklađivanje nedovršene rotacije: {@code confirmedCluster} je primatelj {@code # cluster} u commitu koji je
      * potvrđeno na remoteu (referenca praćenja nakon dohvata ili pusha). Ako je to primatelj {@code age.key.next},
      * zamjena se dovršava. Inače se {@code age.key.next} odbacuje u {@code retired/} ({@link #archiveNext}), ali samo kad

@@ -171,6 +171,7 @@ final class KeyTestRepo {
 
         @Override public SyncResult resetToRemote() { return d.resetToRemote(); }
         @Override public List<String> drainRemoteChanges() { return d.drainRemoteChanges(); }
+        @Override public Map<String, String> drainRemoteChangesWithBase() { return d.drainRemoteChangesWithBase(); }
         @Override public void resetHard(String commit) { d.resetHard(commit); }
         @Override public String remoteHead() { return d.remoteHead(); }
         @Override public List<CommitInfo> log(int limit, String pathPrefix) { return d.log(limit, pathPrefix); }

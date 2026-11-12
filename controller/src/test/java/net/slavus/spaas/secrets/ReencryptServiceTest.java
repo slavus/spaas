@@ -205,4 +205,21 @@ class ReencryptServiceTest {
         assertTrue(java.util.Arrays.equals(foreign, remote.read("docs/tude.age").orElseThrow()));
         assertEquals(3, SecretsInventory.x25519Stanzas(remote.read("secrets/ldap.age").orElseThrow()));
     }
+
+    @Test
+    void auditFailureAfterCommitStillSucceeds() {
+        net.slavus.spaas.auth.Audit failing = new net.slavus.spaas.auth.Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                throw new IllegalStateException("SQLITE_BUSY");
+            }
+        };
+        ReencryptService s = new ReencryptService(repo.git, repo.crypto, repo.identity, failing);
+        AgeKeys.KeyPair safe = AgeKeys.generate();
+
+        ReencryptService.Result r = s.addRecovery("sef", safe.recipient(), "ana");
+
+        assertEquals(r.commit(), repo.remote().head());
+        assertEquals(3, RecipientsFile.read(repo.remote()).size());
+    }
 }

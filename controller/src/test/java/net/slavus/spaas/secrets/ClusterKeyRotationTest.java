@@ -429,4 +429,68 @@ class ClusterKeyRotationTest {
         assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
         assertTrue(retired().getFirst().getFileName().toString().startsWith("discarded-"));
     }
+
+    @Test
+    void watcherSyncDuringRotationDoesNotDiscardNext() throws Exception {
+        ClusterKeyRotation rot = rotation(repo.identity);
+        AtomicReference<Boolean> returnedAtOnce = new AtomicReference<>();
+        AtomicReference<Boolean> nextPresent = new AtomicReference<>();
+        repo.git.beforePush = () -> {
+            if (returnedAtOnce.get() != null) return;
+            // krug watchera (druga nit) usred rotacije: ne čeka RepoLock i ne dira age.key.next
+            Thread w = Thread.ofVirtual().start(rot::reconcileIfPending);
+            try {
+                returnedAtOnce.set(w.join(Duration.ofSeconds(5)));
+            } catch (InterruptedException e) {
+                throw new IllegalStateException(e);
+            }
+            nextPresent.set(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        };
+
+        Job job = await(rot.start("test", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(returnedAtOnce.get(), "usklađivanje se preskače dok rotacija radi");
+        assertTrue(nextPresent.get());
+        assertEquals(1, retired().size(), "ništa nije odbačeno: " + retired());
+        byte[] cipher = repo.remote().read("secrets/ldap.age").orElseThrow();
+        assertEquals("BIND_PASSWORD=ldap-tajna\n", repo.text(repo.crypto.decrypt(cipher, repo.identity.current())));
+    }
+
+    @Test
+    void archivedNextDuringRotationIsRestored() throws Exception {
+        // obrana: age.key.next je nekako odbačen u retired/ prije zamjene, a HEAD je već za njega
+        repo.git.beforePush = () -> {
+            if (Files.exists(repo.keys.resolve(AgeIdentity.NEXT))) repo.identity.archiveNext(NOW);
+        };
+
+        Job job = await(rotation(repo.identity).start("test", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertFalse(Files.exists(repo.keys.resolve(AgeIdentity.NEXT)));
+        byte[] cipher = repo.remote().read("secrets/ldap.age").orElseThrow();
+        assertEquals("BIND_PASSWORD=ldap-tajna\n", repo.text(repo.crypto.decrypt(cipher, repo.identity.current())));
+        assertEquals(List.of("20261111-102030.key"), retired().stream().map(p -> p.getFileName().toString()).toList());
+        assertTrue(rotation(repo.identity).attention().isEmpty());
+    }
+
+    @Test
+    void auditFailureAfterSwapKeepsSuccess() throws Exception {
+        net.slavus.spaas.auth.Audit failing = new net.slavus.spaas.auth.Audit() {
+            @Override
+            public void record(String user, String action, String object) {
+                if (action.equals(ClusterKeyRotation.AUDIT_ROTATED)) throw new IllegalStateException("SQLITE_BUSY");
+            }
+        };
+        ClusterKeyRotation rot = new ClusterKeyRotation(repo.git, repo.identity, reencrypt, jobs, failing, () -> {
+            refreshed.incrementAndGet();
+            return null;
+        }, Clock.fixed(NOW, ZoneOffset.UTC));
+
+        Job job = await(rot.start("test", "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertNotEquals(repo.cluster.identity(), keyFile(AgeIdentity.CURRENT));
+        assertEquals(1, refreshed.get(), "osvježavanje nodeova i dalje ide");
+    }
 }

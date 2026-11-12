@@ -39,6 +39,16 @@ public interface GitStore {
     /** Vraća i prazni skup neprimijenjenih promjena s remotea (preuzima ga samo watcher). */
     List<String> drainRemoteChanges();
 
+    /**
+     * Kao {@link #drainRemoteChanges()}, uz commit u kojem je putanja bila prije prve neprimijenjene promjene (osnova
+     * za usporedbu sadržaja); vrijednost je null kad osnova nije poznata.
+     */
+    default Map<String, String> drainRemoteChangesWithBase() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (String p : drainRemoteChanges()) out.put(p, null);
+        return out;
+    }
+
     void resetHard(String commit);
 
     /**
