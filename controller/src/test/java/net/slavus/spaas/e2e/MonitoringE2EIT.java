@@ -128,6 +128,9 @@ class MonitoringE2EIT {
             m.put("spaas.metrics.read-interval", "5s");
             m.put("spaas.metrics.du-interval", "60");
             m.put("spaas.logs.recheck", "2s");
+            // obavijesti: bez zagrijavanja nakon pokretanja i s kratkim trajanjem nestanka prije „riješeno“
+            m.put("spaas.notify.warmup", "0s");
+            m.put("spaas.notify.resolve-after", "10s");
             return m;
         }
 

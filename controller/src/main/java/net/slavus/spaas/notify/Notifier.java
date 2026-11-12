@@ -121,15 +121,23 @@ public class Notifier {
     private final Clock clock;
     /** Pokretanje kontrolera (početak {@link #WARMUP}); testovi ga pomiču. */
     Instant startedAt;
-    /** Procjena ne drži monitor objekta: probna poruka i {@link #settingsChanged()} je ne čekaju. */
+    /** {@link #WARMUP}, odnosno {@code spaas.notify.warmup} (E2E ga skraćuje). */
+    Duration warmup = WARMUP;
+    /** {@link #RESOLVE_AFTER_SECONDS}, odnosno {@code spaas.notify.resolve-after}. */
+    long resolveAfterSeconds = RESOLVE_AFTER_SECONDS;
+    /** Procjena ne drži monitor objekta: probna poruka i {@link #settingsChanged} je ne čekaju. */
     private final ReentrantLock evaluating = new ReentrantLock();
     private final Map<String, Instant> lastTest = new ConcurrentHashMap<>();
 
     @Inject
     public Notifier(AttentionFeed feed, GitStore git, NotifySecrets secrets, NotifyState state, Vertx vertx,
-            @ConfigProperty(name = "spaas.notify.allow-loopback", defaultValue = "false") boolean allowLoopback) {
+            @ConfigProperty(name = "spaas.notify.allow-loopback", defaultValue = "false") boolean allowLoopback,
+            @ConfigProperty(name = "spaas.notify.warmup", defaultValue = "5m") Duration warmup,
+            @ConfigProperty(name = "spaas.notify.resolve-after", defaultValue = "300s") Duration resolveAfter) {
         this(feed::all, () -> settings(git), secrets::read, production(vertx, allowLoopback), state,
                 Clock.systemUTC());
+        this.warmup = warmup;
+        this.resolveAfterSeconds = resolveAfter.toSeconds();
     }
 
     Notifier(Supplier<List<AttentionItem>> items, Supplier<Settings> settings, Supplier<NotifySecrets.Values> secrets,
@@ -229,7 +237,7 @@ public class Notifier {
             present.add(i.key());
             if (eligible(n, i)) eligible.put(i.key(), i);
         }
-        boolean warmingUp = now.isBefore(startedAt.plus(WARMUP));
+        boolean warmingUp = now.isBefore(startedAt.plus(warmup));
 
         // 1. viđeno stanje: potvrđene stavke (u dvije procjene) i potvrđeno nestale
         Map<String, NotifyState.Row> rows = state.rows();
@@ -259,7 +267,7 @@ public class Notifier {
             } else if (r.resolvedAt() == null) {
                 state.upsert(new NotifyState.Row(r.key(), r.kind(), r.subject(), r.severity(), r.message(),
                         r.firstSeen(), t));
-            } else if (t - r.resolvedAt() >= RESOLVE_AFTER_SECONDS) {
+            } else if (t - r.resolvedAt() >= resolveAfterSeconds) {
                 gone.put(r.key(), r);
             }
         }
