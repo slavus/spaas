@@ -46,6 +46,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.AdoptResource#importProject(net.slavus.spaas.api.AdoptResource$ImportRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
+        put("net.slavus.spaas.api.AttentionResource#all()",
+                Policy.anyUser());
         put("net.slavus.spaas.api.AttentionResource#handshakes()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.AttentionResource#node(java.lang.String)",

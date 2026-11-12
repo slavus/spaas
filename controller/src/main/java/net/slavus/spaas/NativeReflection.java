@@ -147,6 +147,10 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.dto.ServiceDetail.DriftInfo.class,
     net.slavus.spaas.api.dto.ServiceDetail.LastUpgrade.class,
     net.slavus.spaas.change.Attention.class,
+    // jedan popis pažnje (GET /api/attention) i stavke pažnje noda (s ref-om za mount ili domenu)
+    net.slavus.spaas.attention.AttentionItem.class,
+    net.slavus.spaas.provision.NodeAttention.Issue.class,
+    net.slavus.spaas.provision.NodeAttention.HandshakeView.class,
     Violation.class,
     ContainerInfo.class,
     ImportRequest.class,
