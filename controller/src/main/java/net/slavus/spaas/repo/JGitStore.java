@@ -93,7 +93,7 @@ public class JGitStore implements GitStore {
                 .setPreferredAuthentications("publickey")
                 .setHomeDirectory(sshDir)
                 .setSshDirectory(sshDir)
-                .setConfigStoreFactory((home, configFile, localUser) -> EmptySshConfig.INSTANCE)
+                .setConfigStoreFactory((home, configFile, localUser) -> new EmptySshConfig())
                 .setDefaultIdentities(dir -> List.of(abs))
                 .setDefaultKnownHostsFiles(dir -> List.of(knownHosts))
                 .setServerKeyDatabase((home, dir) -> KnownHosts.database(knownHosts))
@@ -101,10 +101,11 @@ public class JGitStore implements GitStore {
                 .build(null);
     }
 
-    /** Prazna SSH konfiguracija: ništa iz {@code ssh_config} ne može dodati identitet, agenta ili proxy. */
-    private enum EmptySshConfig implements SshConfigStore {
-        INSTANCE;
-
+    /**
+     * Prazna SSH konfiguracija: ništa iz {@code ssh_config} ne može dodati identitet, agenta ili proxy. Klasa, ne enum:
+     * JGit se u native imageu inicijalizira u runtimeu, pa konstanta s njegovim sučeljem ne smije u heap imagea.
+     */
+    private static final class EmptySshConfig implements SshConfigStore {
         @Override
         public HostConfig lookup(String hostName, int port, String userName) {
             return SshConfigStore.EMPTY_CONFIG;
