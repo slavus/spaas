@@ -275,6 +275,12 @@ class AuthorizationFilterTest {
         as(viewer).get("/api/services/" + X + "/logs/stream?container=nema").then().statusCode(404)
                 .body("code", equalTo("CONTAINER_NOT_FOUND"));
         as(viewer).get("/api/services/" + X + "/logs/stream?tail=5000").then().statusCode(400);
+        // stranica servisa na poddomeni (EventSource s cookiejem) ne smije otvoriti tok
+        as(viewer).header("Sec-Fetch-Site", "same-site").get("/api/services/" + X + "/logs/stream").then()
+                .statusCode(403).body("code", equalTo("CROSS_SITE"));
+        as(viewer).header("Origin", "https://napad.test.local").header("Host", "spaas.test.local")
+                .get("/api/services/" + X + "/logs/stream").then().statusCode(403)
+                .body("code", equalTo("CROSS_SITE"));
         assertEquals(List.of(), node.commands());
 
         Response r = as(viewer).get("/api/services/" + X + "/logs/stream?container=web&tail=5");

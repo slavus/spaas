@@ -172,7 +172,7 @@ class LogStreamsTest {
                 LogEvent.line("web-db-1", "2026-11-12T10:00:01.5Z", "ready"),
                 LogEvent.line("", "", "bez prefiksa"), LogEvent.end(LogEvent.EXITED)), items);
         // timeout na nodeu: najdulje trajanje toka (u testu 30 s) + 30 s
-        assertEquals(List.of("exec timeout 60 docker compose -f /services/web/compose.yml --project-name web"
+        assertEquals(List.of("exec timeout -k 10 60 docker compose -f /services/web/compose.yml --project-name web"
                 + " logs -f --no-color --timestamps --tail 100"), node.commands());
         verify(audit).record("alice", LogStreams.AUDIT_ACTION, "web", "svi kontejneri", "10.0.0.1");
         await(() -> node.closes() == 1, "zatvaranje izvršitelja");
@@ -420,6 +420,54 @@ class LogStreamsTest {
         assertEquals(LogEvent.line("web-app-1", "", "a | b"), LogStreams.parse("web-app-1 | a | b"));
         assertEquals(LogEvent.line("", "", "x y | z"), LogStreams.parse("x y | z"));
         assertEquals(LogEvent.line("c", "2026-11-12T10:00:00+02:00", ""), LogStreams.parse("c | 2026-11-12T10:00:00+02:00"));
+    }
+
+    /** Rezervacija koja je istekla prije pretplate: tok se ne otvara izvan granica, nego završava s {@code limit}. */
+    @Test
+    void evictedReservationEndsWithLimit() {
+        node.onStream(c -> pipe());
+        LogStreams s = streams();
+        s.unstartedTtl = Duration.ofNanos(-1);
+        Multi<LogEvent> stale = s.open(req(ALICE, null, 10));
+        // sljedeća rezervacija izbaci onu koju nitko nije pretplatio
+        s.open(req(new Principal("bob", Principal.LOCAL, null, null), null, 10));
+        assertEquals(1, s.openCount());
+        assertEquals(List.of(LogEvent.end(LogEvent.LIMIT)),
+                completed(stale.subscribe().withSubscriber(AssertSubscriber.create(10))));
+        assertEquals(List.of(), node.commands());
+        assertEquals(1, s.openCount());
+    }
+
+    @Test
+    void auditFailureReleasesSlot() {
+        org.mockito.Mockito.doThrow(new IllegalStateException("baza zaključana")).when(audit)
+                .record(any(), any(), any(), any(), any());
+        LogStreams s = streams();
+        assertThrows(IllegalStateException.class, () -> s.open(req(ALICE, null, 10)));
+        assertEquals(0, s.openCount());
+        assertEquals(List.of(), node.commands());
+    }
+
+    @Test
+    void droppedConnectionIsNodeUnavailable() {
+        node.onStream(c -> new LineStream() {
+            final BufferedReader r = new BufferedReader(new java.io.StringReader("web-app-1 | x\n"));
+
+            @Override
+            public BufferedReader reader() {
+                return r;
+            }
+
+            @Override
+            public boolean exitedNormally() {
+                return false;
+            }
+
+            @Override
+            public void close() {}
+        });
+        assertEquals(List.of(LogEvent.line("web-app-1", "", "x"), LogEvent.end(LogEvent.NODE_UNAVAILABLE)),
+                completed(streams().open(req(ALICE, null, 10)).subscribe().withSubscriber(AssertSubscriber.create(10))));
     }
 
     @Test

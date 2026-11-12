@@ -859,6 +859,12 @@ public class ServiceResource {
             @QueryParam("q") String q, @Context ContainerRequestContext ctx,
             @Context io.vertx.core.http.HttpServerRequest http) {
         ServiceName.validate(name);
+        if (SessionFilter.fromOtherSite(ctx)) {
+            // stranica servisa na poddomeni (isti „site“) ne smije otvoriti tok logova s korisnikovim cookiejem
+            throw new jakarta.ws.rs.WebApplicationException(jakarta.ws.rs.core.Response.status(403)
+                    .type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("error", "Zahtjev s druge stranice je odbijen", "code", "CROSS_SITE")).build());
+        }
         jakarta.ws.rs.core.Cookie cookie = ctx.getCookies().get(SessionFilter.COOKIE);
         net.slavus.spaas.auth.Principal p =
                 (net.slavus.spaas.auth.Principal) ctx.getProperty(net.slavus.spaas.auth.Principal.PROPERTY);

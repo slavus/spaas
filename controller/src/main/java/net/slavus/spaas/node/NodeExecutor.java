@@ -39,6 +39,14 @@ public interface NodeExecutor extends AutoCloseable {
     interface LineStream extends AutoCloseable {
         BufferedReader reader();
 
+        /**
+         * Poziva se nakon EOF-a: true kad je naredba završila sama (izlazni kod ili signal), false kad je veza s
+         * nodeom pukla.
+         */
+        default boolean exitedNormally() {
+            return true;
+        }
+
         /** Gasi udaljeni proces i zatvara kanal; čitanje nakon toga završava (EOF ili {@link java.io.IOException}). */
         @Override
         void close();

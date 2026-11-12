@@ -91,6 +91,14 @@ public class SessionFilter implements ContainerRequestFilter {
         if (!UNSAFE.contains(ctx.getMethod())) {
             return false;
         }
+        return fromOtherSite(ctx);
+    }
+
+    /**
+     * Zahtjev bilo koje metode koji preglednik šalje s druge stranice ({@code Sec-Fetch-Site}, {@code Origin}): za
+     * čitanja koja se ne smiju otvoriti s poddomene servisa, npr. tok logova ({@code EventSource} s cookiejem).
+     */
+    public static boolean fromOtherSite(ContainerRequestContext ctx) {
         String site = ctx.getHeaderString("Sec-Fetch-Site");
         if (site != null && !site.equalsIgnoreCase("same-origin") && !site.equalsIgnoreCase("none")) {
             return true;

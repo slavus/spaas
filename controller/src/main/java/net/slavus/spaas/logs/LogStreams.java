@@ -65,7 +65,7 @@ public class LogStreams {
     /** Nakon kraja toka preostali reci i {@code end} smiju čekati preglednik najdulje ovoliko. */
     static final Duration DRAIN_GRACE = Duration.ofSeconds(10);
     /** Rezervacija koju nitko nije pretplatio (npr. veza je pukla prije početka) oslobađa se nakon ovoga. */
-    static final Duration UNSTARTED_TTL = Duration.ofMinutes(1);
+    Duration unstartedTtl = Duration.ofMinutes(1);
     private static final Pattern CONTAINER = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,127}");
     private static final Pattern TS = Pattern.compile(
             "(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2}))(?: |$)");
@@ -171,19 +171,25 @@ public class LogStreams {
         String filter = r.filter() == null || r.filter().isEmpty() ? null : r.filter().toLowerCase(Locale.ROOT);
         Stream stream = reserve(r, spec.node(), cmd, filter);
         Principal p = r.principal();
-        audit.record(p.username(), AUDIT_ACTION, r.service(),
-                (container == null ? "svi kontejneri" : "kontejner " + container)
-                        + (p.viewAs() != null ? ", kao " + p.viewAs() : ""), r.ip());
+        try {
+            audit.record(p.username(), AUDIT_ACTION, r.service(),
+                    (container == null ? "svi kontejneri" : "kontejner " + container)
+                            + (p.viewAs() != null ? ", kao " + p.viewAs() : ""), r.ip());
+        } catch (RuntimeException e) {
+            // bez zapisa u auditu nema toka; mjesto se odmah oslobađa
+            open.remove(stream);
+            throw e;
+        }
         return Multi.createFrom().<LogEvent>emitter(stream::start, BackPressureStrategy.DROP);
     }
 
     /**
-     * {@code exec timeout <s> <compose> logs -f --no-color --timestamps --tail <n> [<kontejner>]}: {@code timeout}
-     * gasi udaljeni proces i kad kanal ne bi bio uredno zatvoren (malo nakon najduljeg trajanja toka, da kontroler
-     * prvi pošalje {@code end timeout}).
+     * {@code exec timeout -k 10 <s> <compose> logs -f --no-color --timestamps --tail <n> [<kontejner>]}:
+     * {@code timeout} gasi udaljeni proces i kad kanal ne bi bio uredno zatvoren (malo nakon najduljeg trajanja toka,
+     * da kontroler prvi pošalje {@code end timeout}), a {@code -k} ga ubija ako TERM ne pomogne.
      */
     static String command(String composePrefix, int tail, String container, long timeoutSeconds) {
-        return "exec timeout " + timeoutSeconds + " " + composePrefix + " logs -f --no-color --timestamps --tail "
+        return "exec timeout -k 10 " + timeoutSeconds + " " + composePrefix + " logs -f --no-color --timestamps --tail "
                 + tail + (container == null ? "" : " " + ComposeCmd.quote(container));
     }
 
@@ -200,7 +206,7 @@ public class LogStreams {
 
     private synchronized Stream reserve(Request r, String node, String cmd, String filter) {
         long now = System.nanoTime();
-        open.removeIf(x -> !x.started && now - x.created > UNSTARTED_TTL.toNanos());
+        open.removeIf(x -> !x.started && now - x.created > unstartedTtl.toNanos());
         Settings s = settings();
         String user = r.principal().username();
         if (open.size() >= s.maxStreams()) {
@@ -318,15 +324,28 @@ public class LogStreams {
         }
 
         void start(MultiEmitter<? super LogEvent> emitter) {
-            synchronized (lock) {
-                if (started) {
-                    // isti Multi pretplaćen drugi put: tok je jedan
-                    emitter.complete();
-                    return;
+            boolean evicted;
+            synchronized (LogStreams.this) {
+                // isto zaključavanje kao reserve(): rezervacija se ne može izbaciti između provjere i početka
+                synchronized (lock) {
+                    if (started) {
+                        // isti Multi pretplaćen drugi put: tok je jedan
+                        emitter.complete();
+                        return;
+                    }
+                    started = true;
+                    evicted = !open.contains(this);
+                    em = emitter;
+                    windowStart = System.nanoTime();
                 }
-                started = true;
-                em = emitter;
-                windowStart = System.nanoTime();
+            }
+            if (evicted) {
+                // rezervacija je istekla i oslobođena: tok bi bio izvan granica
+                if (emitter.requested() > 0) {
+                    emitter.emit(LogEvent.end(LogEvent.LIMIT));
+                }
+                emitter.complete();
+                return;
             }
             emitter.onTermination(this::terminated);
             emitter.onRequest(n -> {
@@ -384,7 +403,8 @@ public class LogStreams {
                         }
                     }
                 }
-                finish(LogEvent.EXITED);
+                // EOF: naredba je završila, ili je veza s nodeom pukla (bez izlaznog koda)
+                finish(ls.exitedNormally() ? LogEvent.EXITED : LogEvent.NODE_UNAVAILABLE);
             } catch (IOException | RuntimeException e) {
                 // i tok zatvoren nakon kraja ili otkazivanja: finish je tada bez učinka
                 finish(LogEvent.NODE_UNAVAILABLE);

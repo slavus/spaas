@@ -246,6 +246,8 @@ public class SshNodeExecutor implements NodeExecutor {
     /** Lokalni SSH prozor kanala toka: toliko neočitanog izlaza najviše čeka u heapu, dalje udaljena strana čeka. */
     static final long STREAM_WINDOW = 256 * 1024;
     private static final Duration STREAM_OPEN_TIMEOUT = Duration.ofSeconds(30);
+    /** Koliko se nakon EOF-a toka čeka izlazni kod. */
+    private static final Duration EXIT_WAIT = Duration.ofSeconds(5);
 
     @Override
     public LineStream stream(String command) {
@@ -265,23 +267,56 @@ public class SshNodeExecutor implements NodeExecutor {
         }
     }
 
+    /** Koliko sekundi stražar čeka nakon TERM-a prije KILL-a. */
+    static final int STREAM_KILL_GRACE = 5;
+
     /**
-     * Skripta oko naredbe toka koja jamči da je udaljeni proces ugašen kad tok završi: naredba radi u pozadini
-     * (stdout i stderr zajedno), a stražar čita stdin kanala. Zatvaranje kanala ili EOF na stdinu (i signal
-     * {@code TERM} sesiji) gasi naredbu s {@code TERM}; {@code timeout} prosljeđuje TERM procesu koji nadzire. Kad
-     * naredba sama završi, ljuska izlazi s njezinim kodom. Pozadinski proces u sh dobiva {@code /dev/null} kao stdin,
-     * pa stražar čita stdin kanala preko kopije na fd 3.
+     * Skripta oko naredbe toka koja jamči da je udaljeni proces ugašen kad tok završi (OpenSSH pri zatvaranju kanala
+     * bez pty-ja procesu ne šalje signal):
+     * <ul>
+     *   <li>naredba radi u pozadini u vlastitoj sesiji ({@code setsid}, kad postoji), stdout i stderr zajedno;
+     *   <li>stražar čita stdin kanala (preko kopije na fd 3, jer pozadinski proces u sh dobiva {@code /dev/null});
+     *       EOF ili zatvaranje kanala, kao i signal ljusci, gase <b>cijelu sesiju naredbe</b>: TERM svima, do
+     *       {@value #STREAM_KILL_GRACE} s čekanja, zatim KILL svima koji su ostali. Članovi sesije se nalaze u
+     *       {@code /proc/<pid>/stat} (sid), pa se gase i potomci u drugoj grupi procesa (npr. plugin
+     *       {@code docker compose}) i oni koji ignoriraju TERM;
+     *   <li>kad naredba završi (sama ili na TERM), ljuska ugasi ostatak njezine sesije (stražar može biti prekinut
+     *       prije KILL-a) i stražara te izlazi s kodom naredbe.
+     * </ul>
      */
     static String streamScript(String command) {
         return "exec 3<&0\n"
-                + "{ " + command + "\n} </dev/null 3<&- 2>&1 &\n"
+                + "S=\n"
+                + "command -v setsid >/dev/null 2>&1 && S=setsid\n"
+                + "$S /bin/sh -c " + quote(command) + " </dev/null 3<&- 2>&1 &\n"
                 + "p=$!\n"
-                + "trap 'kill $p 2>/dev/null; exit 143' HUP INT TERM\n"
-                + "{ cat <&3 >/dev/null 2>&1; kill $p 2>/dev/null; } >/dev/null 2>&1 &\n"
+                // članovi sesije $p (bez zombija); comm može sadržavati razmake, pa se reže do zadnje ')'. Čita se
+                // kroz cat: gawk prekida rad kad datoteka iz popisa nestane (proces je završio u međuvremenu)
+                + "sess() { cat /proc/[0-9]*/stat 2>/dev/null | awk -v s=\"$p\" '{ l = $0; sub(/^.*[)] /, \"\", l);"
+                + " split(l, a, \" \"); if (a[4] == s && a[1] != \"Z\") print $1 }'; }\n"
+                // $p još radi (nije zombi ni nestao): signal samo tada, da ne pogodi tuđi proces s istim PID-om
+                + "d=\n"
+                + "alive() { [ -z \"$d\" ] || return 1\n"
+                + "  case \"$(sed 's/^.*[)] //' /proc/$p/stat 2>/dev/null)\" in ''|Z*) return 1;; esac; }\n"
+                + "k() {\n"
+                + "  alive && kill -TERM $p 2>/dev/null; for q in $(sess); do kill -TERM $q 2>/dev/null; done\n"
+                + "  i=0\n"
+                + "  while [ $i -lt " + STREAM_KILL_GRACE + " ] && { alive || [ -n \"$(sess)\" ]; }; do\n"
+                + "    sleep 1; i=$((i+1))\n"
+                + "  done\n"
+                + "  alive && kill -KILL $p 2>/dev/null; for q in $(sess); do kill -KILL $q 2>/dev/null; done\n"
+                + "}\n"
+                + "w=\n"
+                + "trap 'k; [ -n \"$w\" ] && kill $w 2>/dev/null; exit 143' HUP INT TERM\n"
+                + "{ cat <&3 >/dev/null 2>&1; k; } >/dev/null 2>&1 &\n"
                 + "w=$!\n"
                 + "exec 3<&-\n"
                 + "wait $p\n"
                 + "s=$?\n"
+                // naredba je završila (sama ili na TERM stražara): ostatak sesije (npr. potomak u drugoj grupi)
+                // gasi i glavna ljuska, jer stražar može biti prekinut prije KILL-a
+                + "d=1\n"
+                + "k\n"
                 + "kill $w 2>/dev/null\n"
                 + "exit $s\n";
     }
@@ -299,6 +334,14 @@ public class SshNodeExecutor implements NodeExecutor {
         @Override
         public BufferedReader reader() {
             return reader;
+        }
+
+        /** Nakon EOF-a: poslužitelj je javio izlazni kod ili signal (inače je veza pukla). */
+        @Override
+        public boolean exitedNormally() {
+            ch.waitFor(EnumSet.of(ClientChannelEvent.EXIT_STATUS, ClientChannelEvent.EXIT_SIGNAL,
+                    ClientChannelEvent.CLOSED), EXIT_WAIT);
+            return ch.getExitStatus() != null || ch.getExitSignal() != null;
         }
 
         /** Signal TERM sesiji, EOF na stdin (stražar gasi naredbu) i zatvaranje kanala; ne blokira. */

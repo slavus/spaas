@@ -8,7 +8,7 @@ package net.slavus.spaas.logs;
  *   <li>{@code gap}: {@code dropped} redaka je preskočeno (više od granice u sekundi ili preglednik ne stiže čitati);
  *   <li>{@code ping}: održavanje veze;
  *   <li>{@code end}: kraj toka, {@code reason} je {@value #FORBIDDEN}, {@value #TIMEOUT}, {@value #EXITED},
- *       {@value #NODE_UNAVAILABLE} ili {@value #LIMIT}.
+ *       {@value #NODE_UNAVAILABLE} (i pukla veza) ili {@value #LIMIT} (rezervacija mjesta je istekla prije početka).
  * </ul>
  */
 public record LogEvent(String type, String c, String ts, String text, long dropped, String reason) {

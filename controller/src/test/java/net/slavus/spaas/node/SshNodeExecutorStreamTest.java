@@ -1,6 +1,7 @@
 package net.slavus.spaas.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -20,6 +21,7 @@ import org.apache.sshd.server.SshServer;
 import org.apache.sshd.server.shell.InvertedShellWrapper;
 import org.apache.sshd.server.shell.ProcessShell;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -93,7 +95,7 @@ class SshNodeExecutorStreamTest {
     }
 
     static void awaitGone(long marker) throws Exception {
-        long end = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        long end = System.nanoTime() + Duration.ofSeconds(20).toNanos();
         while (sleeping(marker) > 0) {
             if (System.nanoTime() > end) {
                 throw new AssertionError("udaljeni proces sleep " + marker + " još radi");
@@ -114,7 +116,69 @@ class SshNodeExecutorStreamTest {
             assertEquals("drugi", s.reader().readLine());
             assertEquals("treći s razmakom", s.reader().readLine());
             assertNull(s.reader().readLine());
+            assertTrue(s.exitedNormally());
         }
+    }
+
+    /** Naredba koja ignorira TERM: nakon roka dobiva KILL. */
+    @Test
+    void termIgnoringChildKilled() throws Exception {
+        long m = marker();
+        try (var ex = new SshNodeExecutor(node, SshKeys.generateEd25519())) {
+            var s = ex.stream("trap '' TERM; echo spreman; exec sleep " + m);
+            assertEquals("spreman", s.reader().readLine());
+            awaitRunning(m);
+            s.close();
+            awaitGone(m);
+        }
+    }
+
+    /**
+     * Potomak u vlastitoj grupi procesa (kao plugin {@code docker compose}, kojeg docker CLI pokreće sa setpgid):
+     * gasi se cijela sesija naredbe, ne samo grupa.
+     */
+    @Test
+    void grandchildInOtherProcessGroupKilled() throws Exception {
+        Assumptions.assumeTrue(Files.isExecutable(Path.of("/bin/python3")) || Files.isExecutable(
+                Path.of("/usr/bin/python3")), "treba python3 za setpgid");
+        long m = marker();
+        try (var ex = new SshNodeExecutor(node, SshKeys.generateEd25519())) {
+            var s = ex.stream("echo spreman; python3 -c 'import os; os.setpgid(0, 0); "
+                    + "os.execvp(\"sleep\", [\"sleep\", \"" + m + "\"])' & wait");
+            assertEquals("spreman", s.reader().readLine());
+            awaitRunning(m);
+            s.close();
+            awaitGone(m);
+        }
+    }
+
+    /** Veza s nodeom pukne: EOF bez izlaznog koda nije „naredba je završila“. */
+    @Test
+    void droppedConnectionIsNotNormalExit() throws Exception {
+        long m = marker();
+        var ex = new SshNodeExecutor(node, SshKeys.generateEd25519());
+        try {
+            var s = ex.stream("echo spreman; exec timeout 60 sleep " + m);
+            assertEquals("spreman", s.reader().readLine());
+            server.stop(true);
+            try {
+                assertNull(s.reader().readLine());
+                assertFalse(s.exitedNormally());
+            } catch (IOException e) {
+                // i greška čitanja je ispravan ishod (LogStreams daje node-unavailable)
+            }
+        } finally {
+            ex.close();
+        }
+        awaitGone(m);
+    }
+
+    static void awaitRunning(long m) throws Exception {
+        long end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (sleeping(m) == 0 && System.nanoTime() < end) {
+            Thread.sleep(20);
+        }
+        assertEquals(1, sleeping(m), "proces radi dok tok traje");
     }
 
     @Test
