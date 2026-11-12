@@ -136,13 +136,17 @@ describe('logovi uživo', () => {
 	});
 
 	it('bez „prati“: filter kontejnera je točan (app ne uključuje app2)', async () => {
-		plainText = 'demo-app-1  | INFO iz app\ndemo-app2-1  | INFO iz app2\n';
+		// docker compose logs: prefiks je <kontejner>-<broj>
+		plainText = 'app-1  | INFO iz app\napp2-1  | INFO iz app2\n';
 		render(ServiceLogs, { ...props, containers: ['app', 'app2'] });
 		await waitFor(() => expect(streams).toHaveLength(1));
 		await fireEvent.click(screen.getByLabelText(t('logovi.prati')));
+		await waitFor(() => expect(box()).toHaveTextContent('iz app2'));
 		await fireEvent.change(screen.getByLabelText(t('logovi.kontejner')), { target: { value: 'app' } });
-		await waitFor(() => expect(box()).toHaveTextContent('iz app'));
-		expect(box()).not.toHaveTextContent('iz app2');
+		// drugo čitanje (s kontejnerom) mora završiti prije provjere
+		await waitFor(() => expect(plain).toHaveLength(2));
+		await waitFor(() => expect(box()).not.toHaveTextContent('iz app2'));
+		expect(box()).toHaveTextContent('iz app');
 	});
 
 	it('endForbiddenShowsMessageAndCloses', async () => {
@@ -200,5 +204,25 @@ describe('logovi uživo', () => {
 		await waitFor(() => expect(box()).toHaveTextContent('stari redak'));
 		await fireEvent.click(screen.getByRole('button', { name: t('preuzet.logOsvjezi') }));
 		await waitFor(() => expect(plain.filter((u) => u.includes('/logs?'))).toHaveLength(2));
+	});
+
+	it('filter upisan bez „prati“ ide kontroleru kad se praćenje uključi (i obrisan ne ostaje)', async () => {
+		render(ServiceLogs, props);
+		await waitFor(() => expect(streams).toHaveLength(1));
+		const q = screen.getByPlaceholderText(t('logovi.filtriraj'));
+		expect(q).toHaveAttribute('maxlength', '200');
+		const prati = screen.getByLabelText(t('logovi.prati'));
+		await fireEvent.click(prati);
+		await fireEvent.input(q, { target: { value: 'x' } });
+		await new Promise((r) => setTimeout(r, 700));
+		await fireEvent.click(prati);
+		await waitFor(() => expect(streams).toHaveLength(2));
+		expect(streams[1].url).toContain('&q=x');
+		await fireEvent.click(prati);
+		await fireEvent.input(q, { target: { value: '' } });
+		await new Promise((r) => setTimeout(r, 700));
+		await fireEvent.click(prati);
+		await waitFor(() => expect(streams).toHaveLength(3));
+		expect(streams[2].url).not.toContain('&q=');
 	});
 });

@@ -9,6 +9,7 @@
 		type MonitoringConfig,
 		type MonitoringView,
 		type NotifyLogRow,
+		type NodeOverride,
 		type Thresholds
 	} from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
@@ -40,9 +41,20 @@
 		'clock-skew'
 	];
 
+	type ThKey = keyof Thresholds;
+	const TH_KEYS: ThKey[] = ['cpu', 'mem', 'disk', 'diskCritical', 'cpuWindowMinutes'];
+	const TH_LABEL: Record<ThKey, string> = {
+		cpu: 'nadzor.cpu',
+		mem: 'nadzor.ram',
+		disk: 'nadzor.disk',
+		diskCritical: 'nadzor.diskKriticno',
+		cpuWindowMinutes: 'nadzor.prozor'
+	};
+
 	interface Form {
 		thresholds: Thresholds;
-		nodes: { node: string; t: Thresholds }[];
+		/** nadjačanja: prazno polje (null ili '') prati globalni prag */
+		nodes: { node: string; o: Record<ThKey, number | string | null> }[];
 		minSeverity: string;
 		kinds: string[];
 		repeatHours: number;
@@ -83,6 +95,15 @@
 	}
 
 	const ro = $derived(viewingAs(session.me));
+	/** kritični prag diska ispod praga diska (globalno ili spojeno za node): kontroler bi odbio, spremanje je ugašeno */
+	const diskInvalid = $derived(
+		!!form &&
+			(form.thresholds.diskCritical < form.thresholds.disk ||
+				form.nodes.some((x) => {
+					const m = withFallback(x.o, form!.thresholds);
+					return m.diskCritical < m.disk;
+				}))
+	);
 	const allKinds = $derived([...new Set([...KINDS, ...(form?.kinds ?? [])])]);
 	const freeNodes = $derived(
 		(session.status?.nodes ?? []).filter((n) => !(form?.nodes ?? []).some((x) => x.node === n))
@@ -93,13 +114,22 @@
 		void loadLog();
 	});
 
-	function toForm(c: MonitoringConfig): Form {
+	/**
+	 * Nadjačanja iz `overrides` (kako su zapisana); bez njih iz spojenih pragova, gdje polje jednako globalnom znači
+	 * „prati globalni“.
+	 */
+	function toForm(c: MonitoringConfig, raw?: Record<string, NodeOverride>): Form {
 		const n = c.notifications;
+		const fromMerged = (x: Thresholds): Record<ThKey, number | null> =>
+			Object.fromEntries(TH_KEYS.map((k) => [k, x[k] === c.thresholds[k] ? null : x[k]])) as Record<
+				ThKey,
+				number | null
+			>;
 		return {
 			thresholds: { ...c.thresholds },
 			nodes: Object.entries(c.nodes ?? {})
 				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([node, x]) => ({ node, t: { ...x } })),
+				.map(([node, x]) => ({ node, o: raw?.[node] ? { ...raw[node] } : fromMerged(x) })),
 			minSeverity: n.minSeverity,
 			kinds: [...n.kinds],
 			repeatHours: n.repeatHours,
@@ -116,8 +146,21 @@
 		};
 	}
 
-	/** prazno ili neispravno polje nadjačavanja preuzima globalnu vrijednost */
-	function withFallback(o: Thresholds, g: Thresholds): Thresholds {
+	/** polje nadjačanja: broj ili null (prazno ili neispravno prati globalni prag) */
+	function overrideValue(v: unknown): number | null {
+		if (v === '' || v == null) return null;
+		const n = typeof v === 'number' ? v : Number(v);
+		return Number.isFinite(n) ? Math.round(n) : null;
+	}
+
+	function overrides(f: Form): Record<string, NodeOverride> {
+		return Object.fromEntries(
+			f.nodes.map((x) => [x.node, Object.fromEntries(TH_KEYS.map((k) => [k, overrideValue(x.o[k])])) as NodeOverride])
+		);
+	}
+
+	/** spojeni pragovi noda (za provjeru): prazno polje preuzima globalnu vrijednost */
+	function withFallback(o: Record<ThKey, unknown>, g: Thresholds): Thresholds {
 		const pick = (v: unknown, d: number) => {
 			const n = typeof v === 'number' ? v : Number(v);
 			return v === '' || v == null || !Number.isFinite(n) ? d : Math.round(n);
@@ -139,7 +182,7 @@
 				.filter(Boolean);
 		return {
 			thresholds: { ...f.thresholds },
-			nodes: Object.fromEntries(f.nodes.map((x) => [x.node, withFallback(x.t, f.thresholds)])),
+			nodes: Object.fromEntries(f.nodes.map((x) => [x.node, withFallback(x.o, f.thresholds)])),
 			notifications: {
 				minSeverity: f.minSeverity,
 				kinds: [...f.kinds],
@@ -155,7 +198,8 @@
 							to: list(f.to)
 						}
 					: null,
-				webhook: { format: f.webhookFormat },
+				// oblik webhooka samo kad URL postoji ili se upisuje (bez URL-a se ne zapisuje)
+				webhook: webhookUrl || (view?.secrets.webhookUrl && !delUrl) ? { format: f.webhookFormat } : null,
 				allowHosts: list(f.allowHosts)
 			}
 		};
@@ -165,7 +209,7 @@
 		try {
 			const v = await api.monitoring();
 			view = v;
-			form = toForm(v.config);
+			form = toForm(v.config, v.overrides);
 		} catch (e) {
 			error = describe(e);
 		}
@@ -210,7 +254,8 @@
 				smtpPassword: secret(smtpPassword, delPassword),
 				webhookUrl: secret(webhookUrl, delUrl),
 				webhookSecret: secret(webhookSecret, delSecret),
-				expectedHead: view.head
+				expectedHead: view.head,
+				overrides: overrides(form)
 			});
 			message = t('nadzor.spremljeno', { commit: short(r.commit) });
 			delPassword = delUrl = delSecret = false;
@@ -283,7 +328,8 @@
 
 	function addOverride() {
 		if (!form || !addNode) return;
-		form.nodes = [...form.nodes, { node: addNode, t: { ...form.thresholds } }].sort((a, b) =>
+		const empty = Object.fromEntries(TH_KEYS.map((k) => [k, null])) as Record<ThKey, null>;
+		form.nodes = [...form.nodes, { node: addNode, o: empty }].sort((a, b) =>
 			a.node.localeCompare(b.node)
 		);
 		addNode = '';
@@ -331,8 +377,8 @@
 					/>
 				</div>
 			</div>
-			{#if form.thresholds.diskCritical < form.thresholds.disk}
-				<p class="err">{t('nadzor.kriticnoIspod')}</p>
+			{#if diskInvalid}
+				<p class="err" data-testid="disk-invalid">{t('nadzor.kriticnoIspod')}</p>
 			{/if}
 
 			<h3 class="s">{t('nadzor.poNodeu')}</h3>
@@ -353,15 +399,16 @@
 						{#each form.nodes as o (o.node)}
 							<tr>
 								<td><b>{o.node}</b></td>
-								{#each ['cpu', 'mem', 'disk', 'diskCritical', 'cpuWindowMinutes'] as const as k (k)}
+								{#each TH_KEYS as k (k)}
 									<td>
 										<input
 											type="number"
 											class="num"
 											min="1"
 											max={k === 'cpuWindowMinutes' ? 60 : 100}
-											bind:value={o.t[k]}
-											aria-label="{o.node}: {k}"
+											bind:value={o.o[k]}
+											placeholder={t('nadzor.globalno', { v: form.thresholds[k] })}
+											aria-label="{o.node}: {t(TH_LABEL[k])}"
 											disabled={ro}
 										/>
 									</td>
@@ -573,7 +620,7 @@
 		</Panel>
 
 		<div class="btns">
-			<Btn variant="primary" disabled={ro || busy} onclick={requestSave}>{t('nadzor.spremi')}</Btn>
+			<Btn variant="primary" disabled={ro || busy || diskInvalid} onclick={requestSave}>{t('nadzor.spremi')}</Btn>
 			{#if view.secrets.smtpPassword || view.secrets.webhookUrl || view.secrets.webhookSecret || view.secrets.error}
 				<Btn variant="danger" disabled={ro || busy} onclick={deleteAllSecrets}>{t('nadzor.obrisiSve')}</Btn>
 			{/if}

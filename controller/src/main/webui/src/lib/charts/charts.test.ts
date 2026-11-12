@@ -131,3 +131,12 @@ describe('LineChart (popravci)', () => {
 		expect(slider.getAttribute('aria-describedby')).toBe(img.id);
 	});
 });
+
+describe('Sparkline: osamljena točka', () => {
+	it('vidljiva kao kratka crta (±1 px)', () => {
+		const { container } = render(Sparkline, { values: [null, 5, null], width: 100, height: 20 });
+		const pts = container.querySelector('polyline')!.getAttribute('points')!.split(' ');
+		expect(pts).toHaveLength(2);
+		expect(Number(pts[1].split(',')[0]) - Number(pts[0].split(',')[0])).toBeCloseTo(2, 5);
+	});
+});

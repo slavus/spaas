@@ -85,6 +85,8 @@
 	);
 	const usage = $derived(new Map((metrics?.services ?? []).map((x) => [x.service, x])));
 	const G = 1024 ** 3;
+	/** du radi svakih 30 min; starije od 2 h znači da mjerenje kasni (kao DiskTree) */
+	const DU_STALE_MIN = 120;
 	const gFmt = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 1 });
 
 	const wg = $derived(issues.filter((i) => i.kind === 'wg-handshake'));
@@ -264,6 +266,7 @@
 			<tbody>
 				{#each services as s (s.name)}
 					{@const u = usage.get(s.name)}
+					{@const age = ageMinutes(u?.duTs)}
 					<tr class="click" onclick={() => goto(`/services/${s.name}`)}>
 						<td><Led state={stateLed[s.state] ?? 'off'} /></td>
 						<td><a href="/services/{s.name}">{s.name}</a>{#if s.adoption && s.adoption !== 'managed'} <Chip variant="ghost">{t('nodeovi.preuzet')}</Chip>{/if}</td>
@@ -273,8 +276,14 @@
 						<td>{#if u}<UsageMeter value={u.mem} limit={u.memLimit} kind="mem" />{:else}<span class="mu">–</span>{/if}</td>
 						<td
 							data-testid="svc-data"
-							title={u?.duTs != null ? t('servisMetrike.izmjerenoPrije', { n: ageMinutes(u.duTs) ?? 0 }) : undefined}
-							>{u?.dataBytes != null ? fmtBytes(u.dataBytes) : '–'}</td
+							class:du-stale={age != null && age > DU_STALE_MIN}
+							title={age == null
+								? undefined
+								: age > DU_STALE_MIN
+									? t('node.duKasni', { n: Math.round(age / 60) })
+									: t('servisMetrike.izmjerenoPrije', { n: age })}
+							>{u?.dataBytes != null ? fmtBytes(u.dataBytes) : '–'}{#if age != null && age > DU_STALE_MIN}
+								<span class="stale-mark" aria-label={t('node.duKasni', { n: Math.round(age / 60) })}>!</span>{/if}</td
 						>
 						<td data-testid="svc-backup">{u?.backupBytes != null ? fmtBytes(u.backupBytes) : '–'}</td>
 						<td>
@@ -404,5 +413,14 @@
 
 	.small {
 		font-size: 11.5px;
+	}
+
+	.du-stale {
+		color: var(--or2);
+	}
+
+	.stale-mark {
+		font-weight: 700;
+		margin-left: 4px;
 	}
 </style>

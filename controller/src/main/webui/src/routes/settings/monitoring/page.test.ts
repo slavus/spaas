@@ -24,7 +24,8 @@ const VIEW = {
 		}
 	},
 	error: null,
-	secrets: { smtpPassword: true, webhookUrl: true, webhookHost: 'hooks.example.net', webhookSecret: false, error: null }
+	secrets: { smtpPassword: true, webhookUrl: true, webhookHost: 'hooks.example.net', webhookSecret: false, error: null },
+	overrides: { n2: { cpu: 90, mem: null, disk: null, diskCritical: null, cpuWindowMinutes: null } }
 };
 
 type Call = { method: string; url: string; body: unknown };
@@ -230,11 +231,14 @@ describe('Postavke → Nadzor (popravci)', () => {
 	it('emptyOverrideFallsBackToGlobal: prazno polje nadjačavanja preuzima globalnu vrijednost', async () => {
 		render(Page);
 		await screen.findByDisplayValue('smtp.example.com');
-		await fireEvent.input(screen.getByLabelText('n2: cpu'), { target: { value: '' } });
+		const cpu = screen.getByLabelText(`n2: ${t('nadzor.cpu')}`) as HTMLInputElement;
+		expect(cpu.value).toBe('90');
+		await fireEvent.input(cpu, { target: { value: '' } });
 		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
 		await waitFor(() => expect(put()).toBeTruthy());
 		const nodes = (put()!.config as { nodes: Record<string, { cpu: number }> }).nodes;
 		expect(nodes.n2.cpu).toBe(75);
+		expect((put()!.overrides as Record<string, { cpu: number | null }>).n2.cpu).toBeNull();
 	});
 
 	it('webhook URL ne nudi spremanje lozinke; gumbi proba navode spremljene postavke', async () => {
@@ -242,5 +246,42 @@ describe('Postavke → Nadzor (popravci)', () => {
 		await screen.findByDisplayValue('smtp.example.com');
 		expect(field('nadzor.webhookUrl').getAttribute('autocomplete')).toBe('new-password');
 		expect(screen.getAllByText(t('nadzor.probaSpremljeno'))).toHaveLength(2);
+	});
+});
+
+describe('Postavke → Nadzor (završni popravci)', () => {
+	const put = () => calls.filter((c) => c.method === 'PUT').at(-1)?.body as Record<string, unknown> | undefined;
+
+	it('inheritedOverrideFollowsGlobal: polje bez nadjačanja je „globalno“ i prati podignut globalni prag', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		const mem = screen.getByLabelText(`n2: ${t('nadzor.ram')}`) as HTMLInputElement;
+		expect(mem.value).toBe('');
+		expect(mem.placeholder).toBe(t('nadzor.globalno', { v: 75 }));
+		const slider = screen.getAllByRole('slider').find((x) => x.getAttribute('aria-label') === t('nadzor.ram'))!;
+		await fireEvent.input(slider, { target: { value: '85' } });
+		expect(mem.placeholder).toBe(t('nadzor.globalno', { v: 85 }));
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		await waitFor(() => expect(put()).toBeTruthy());
+		expect(put()!.overrides).toEqual({ n2: { cpu: 90, mem: null, disk: null, diskCritical: null, cpuWindowMinutes: null } });
+		const nodes = (put()!.config as { nodes: Record<string, { mem: number; cpu: number }> }).nodes;
+		expect(nodes.n2).toMatchObject({ cpu: 90, mem: 85 });
+	});
+
+	it('kritični disk ispod diska u nadjačanju gasi spremanje', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.input(screen.getByLabelText(`n2: ${t('nadzor.diskKriticno')}`), { target: { value: '50' } });
+		expect(screen.getByRole('button', { name: t('nadzor.spremi') })).toBeDisabled();
+		expect(screen.getByTestId('disk-invalid')).toBeInTheDocument();
+	});
+
+	it('bez URL-a webhooka oblik se ne šalje', async () => {
+		view = { ...VIEW, secrets: { ...VIEW.secrets, webhookUrl: false, webhookHost: null } };
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		await waitFor(() => expect(put()).toBeTruthy());
+		expect((put()!.config as { notifications: { webhook: unknown } }).notifications.webhook).toBeNull();
 	});
 });

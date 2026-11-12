@@ -258,4 +258,17 @@ describe('pregled noda s metrikama', () => {
 		await waitFor(() => expect(rack.querySelector('[data-testid="rack-cpu"] .meter')).not.toBeNull());
 		expect(rack.querySelector('[data-testid="rack-cpu"] .meter.hot')).toBeNull();
 	});
+
+	it('_data s mjerenjem starijim od 2 h je označen', async () => {
+		state.tab = '';
+		as(['node.view']);
+		const old = Math.round(Date.now() / 1000) - 3 * 3600;
+		stubMetrics({ ...VIEW, services: [{ ...VIEW.services[0], duTs: old }] }, [
+			{ name: 'wiki', node: 'n1', domain: null, state: 'ok', containers: [{ name: 'app', image: 'x', backup: 'files' }] }
+		]);
+		render(Page);
+		const row = (await screen.findByText('wiki')).closest('tr') as HTMLElement;
+		await waitFor(() => expect(row.querySelector('[data-testid="svc-data"]')).toHaveClass('du-stale'));
+		expect(row.querySelector('[data-testid="svc-data"]')).toHaveAttribute('title', t('node.duKasni', { n: 3 }));
+	});
 });

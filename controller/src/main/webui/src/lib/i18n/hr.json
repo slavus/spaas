@@ -1271,7 +1271,8 @@
 		"rps": "{v} req/s",
 		"cert": "cert {domena} {n} d",
 		"miniCpu": "CPU {v}",
-		"miniRam": "RAM {v}"
+		"miniRam": "RAM {v}",
+		"certIstekao": "cert {domena} istekao prije {n} d"
 	},
 	"vrijeme": {
 		"s": "{n} s",
@@ -1334,7 +1335,8 @@
 		"stupacRam": "RAM",
 		"stupacData": "_data",
 		"stupacBackup": "backup",
-		"ponoviInstalaciju": "Ponovi instalaciju spaas-node"
+		"ponoviInstalaciju": "Ponovi instalaciju spaas-node",
+		"duKasni": "mjerenje du kasni: zadnje prije {n} h"
 	},
 	"sustav": {
 		"sustav": "Sustav",
@@ -2344,7 +2346,9 @@
 			"other": "nepoznati hostovi (_other)"
 		},
 		"upZdrav": "upstream odgovara",
-		"upNezdrav": "upstream ne odgovara"
+		"upNezdrav": "upstream ne odgovara",
+		"istekao": "istekao prije {n} dana",
+		"istekao_jedan": "istekao prije {n} dan"
 	},
 	"servisMetrike": {
 		"cpu": "CPU, servis",
@@ -2396,7 +2400,7 @@
 		"disk": "disk",
 		"diskKriticno": "disk kritično",
 		"prozor": "prozor CPU-a",
-		"kriticnoIspod": "Kritični prag diska mora biti barem jednak pragu diska.",
+		"kriticnoIspod": "Kritični prag diska mora biti barem jednak pragu diska (globalno i za svaki node).",
 		"poNodeu": "Nadjačavanja po nodeu",
 		"node": "Node",
 		"ukloni": "ukloni",
@@ -2472,6 +2476,7 @@
 		"konflikt": "Repo se promijenio od učitavanja. Tvoje izmjene su ostale u obrascu; učitaj novo stanje pa spremi ponovno (tajne upiši ponovno).",
 		"ucitajPonovno": "Učitaj ponovno",
 		"obrisiSve": "Obriši sve tajne",
-		"probaSpremljeno": "šalje sa spremljenim postavkama"
+		"probaSpremljeno": "šalje sa spremljenim postavkama",
+		"globalno": "globalno ({v})"
 	}
 }

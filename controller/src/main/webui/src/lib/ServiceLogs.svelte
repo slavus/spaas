@@ -138,7 +138,8 @@
 		if (qTimer) clearTimeout(qTimer);
 		qTimer = setTimeout(() => {
 			qTimer = null;
-			if (follow) serverQ = q;
+			// i bez „prati“: kad se praćenje uključi, kontroler dobiva upravo ono što je u polju
+			serverQ = q;
 		}, Q_DELAY);
 		return () => {
 			if (qTimer) clearTimeout(qTimer);
@@ -179,12 +180,15 @@
 		flushTimer = null;
 	});
 
-	/** redak `docker compose logs` pripada kontejneru: točno ime ili `<projekt>-<kontejner>-<broj>` */
+	/**
+	 * Redak `docker compose logs` pripada kontejneru: prefiks je `<kontejner>-<broj>` (npr. `app-1`), kod starijih
+	 * verzija i `<projekt>-<kontejner>-<broj>`; točno ime vrijedi za `container_name`.
+	 */
 	function ofContainer(name: string, c: string): boolean {
 		if (!c || !name) return true;
 		if (name === c) return true;
 		const esc = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-		return new RegExp(`-${esc}-\\d+$`).test(name);
+		return new RegExp(`(^|-)${esc}-\\d+$`).test(name);
 	}
 
 	$effect(() => {
@@ -258,6 +262,7 @@
 		placeholder={t('logovi.filtriraj')}
 		aria-label={t('logovi.filtriraj')}
 		bind:value={query}
+		maxlength="200"
 		onkeydown={onQueryKey}
 	/>
 </div>

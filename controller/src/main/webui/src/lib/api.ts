@@ -1495,6 +1495,8 @@ export interface MonitoringView {
 	config: MonitoringConfig;
 	/** monitoring.yml nije ispravan (prikazane su zadane vrijednosti) */
 	error: string | null;
+	/** nadjačanja po nodeu kako su zapisana: null polje prati globalni prag */
+	overrides?: Record<string, NodeOverride>;
 	secrets: {
 		smtpPassword: boolean;
 		webhookUrl: boolean;
@@ -1505,6 +1507,9 @@ export interface MonitoringView {
 	};
 }
 
+/** Nadjačanje praga noda: null polje nije nadjačano i prati globalni prag. */
+export type NodeOverride = { [K in keyof Thresholds]: number | null };
+
 /** Tajne pri spremanju: null zadržava, `""` briše, inače nova vrijednost. */
 export interface MonitoringSave {
 	config: MonitoringConfig;
@@ -1512,6 +1517,8 @@ export interface MonitoringSave {
 	webhookUrl: string | null;
 	webhookSecret: string | null;
 	expectedHead: string;
+	/** nadjačanja s null poljima (prate globalni prag); kontroler zapisuje samo zadana polja */
+	overrides?: Record<string, NodeOverride>;
 }
 
 /** Zapis slanja obavijesti (`ts` u sekundama). */

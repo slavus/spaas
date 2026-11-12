@@ -236,3 +236,14 @@ export function portKey(p: FirewallPort): string {
 export function osLabel(n: NodeSummary): string | null {
 	return n.os?.id ? `${n.os.id} ${n.os.version ?? ''}`.trim() : null;
 }
+
+/**
+ * Redoslijed popisa dok je pokazivač nad tablicom: osvježene metrike ne premještaju retke ispod kursora. Kad je
+ * `freeze` uključen i skup nodeova je isti, ostaje prethodni redoslijed; inače vrijedi novo sortiranje.
+ */
+export function stableOrder(prev: string[], sorted: NodeSummary[], freeze: boolean): NodeSummary[] {
+	if (!freeze || prev.length !== sorted.length) return sorted;
+	const byName = new Map(sorted.map((n) => [n.name, n]));
+	if (!prev.every((n) => byName.has(n))) return sorted;
+	return prev.map((n) => byName.get(n)!);
+}

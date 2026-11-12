@@ -92,8 +92,10 @@
 		<div class="tp-box tp-caddy">
 			<b>caddy {t('topologija.na')} {edge?.name ?? '?'}</b>
 			<small>*.{baseDomain ?? '…'}, {t('topologija.ruta', { n: routes })}</small>
-			{#if cert}<small class:soon={cert.days < 14} data-testid="tp-cert"
-					>{t('topologija.cert', { domena: cert.domain, n: cert.days })}</small
+			{#if cert}<small class:soon={cert.days < 14} class:expired={cert.days < 0} data-testid="tp-cert"
+					>{cert.days < 0
+						? t('topologija.certIstekao', { domena: cert.domain, n: -cert.days })
+						: t('topologija.cert', { domena: cert.domain, n: cert.days })}</small
 				>{/if}
 		</div>
 		<span class="tp-lbl">{t('topologija.mreza', { mreza: network, n: view.used.length })}</span>
@@ -262,6 +264,9 @@
 	}
 	.tp-caddy small.soon {
 		color: var(--or);
+	}
+	.tp-caddy small.expired {
+		color: #ff9b9b;
 	}
 	.tp-wire-wrap {
 		position: relative;

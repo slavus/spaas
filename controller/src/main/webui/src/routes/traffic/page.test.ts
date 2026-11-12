@@ -100,4 +100,14 @@ describe('Promet', () => {
 		expect(screen.queryByText(t('promet.naslov'))).toBeNull();
 		expect(calls).toHaveLength(0);
 	});
+
+	it('istekao certifikat: „istekao prije N dana“', async () => {
+		session.status = { head: 'h', repoError: null, driftError: null, cluster: 'c', baseDomain: 'x.hr', nodes: [] };
+		stub({ ...VIEW, certDays: { 'a.x.hr': -3 } });
+		render(Page);
+		const days = await screen.findByTestId('cert-days');
+		expect(days).toHaveClass('expired');
+		expect(days).toHaveTextContent(t('promet.istekao', { n: 3 }));
+		session.status = null;
+	});
 });

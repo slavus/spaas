@@ -155,3 +155,11 @@ describe('topologija s pragovima', () => {
 		expect(screen.getByTestId('tp-node-n2').querySelector('.mbar.hot')).not.toBeNull();
 	});
 });
+
+describe('topologija: istekao certifikat', () => {
+	it('Caddy kutija piše „istekao“', () => {
+		render(Topology, { nodes: [node('edge', true)], services: [], baseDomain: 'x.hr', certDays: { 'a.x.hr': -2 } });
+		expect(screen.getByTestId('tp-cert')).toHaveTextContent(t('topologija.certIstekao', { domena: '*.x.hr', n: 2 }));
+		expect(screen.getByTestId('tp-cert')).toHaveClass('expired');
+	});
+});

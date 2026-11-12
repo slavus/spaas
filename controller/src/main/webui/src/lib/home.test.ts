@@ -235,4 +235,12 @@ describe('Pregled klastera', () => {
 		// ključ bez posebnih oblika ostaje kakav jest
 		expect(tn('registryji.spremljeno', 1, { commit: 'abc' })).toBe(t('registryji.spremljeno', { commit: 'abc' }));
 	});
+
+	it('pažnja nadzora vodi na nodeove', () => {
+		const items = fromServer([
+			item({ source: 'cluster', kind: 'metrics-disk-low', message: 'disk' }),
+			item({ source: 'node', kind: 'metrics-rollout-failed', subject: 'n1', node: 'n1', message: 'x' })
+		]);
+		expect(items.map((i) => i.href)).toEqual(['/nodes', '/nodes/n1']);
+	});
 });

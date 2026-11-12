@@ -88,3 +88,32 @@ describe('openStream', () => {
 		}
 	});
 });
+
+describe('openStream bez odgovora', () => {
+	it('čuvar radi i dok zahtjev visi: nakon 45 s ondrop i abort', async () => {
+		const { openStream } = await import('./logs');
+		const { vi } = await import('vitest');
+		vi.useFakeTimers();
+		let signal: AbortSignal | null = null;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(
+				(_u: string, init: RequestInit) =>
+					new Promise<Response>((_res, rej) => {
+						signal = init.signal as AbortSignal;
+						signal.addEventListener('abort', () => rej(new DOMException('aborted', 'AbortError')));
+					})
+			)
+		);
+		let dropped = 0;
+		try {
+			openStream('/x', { onevent: () => {}, onfail: () => {}, ondrop: () => dropped++ });
+			await vi.advanceTimersByTimeAsync(46_000);
+			expect(dropped).toBe(1);
+			expect(signal!.aborted).toBe(true);
+		} finally {
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}
+	});
+});

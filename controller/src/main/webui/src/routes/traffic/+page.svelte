@@ -73,8 +73,10 @@
 				<b>{realRoutes.length}</b>
 				{tn('promet.ruta', realRoutes.length)}{#if cert},
 					{t('promet.certifikat')} <b>{cert.domain}</b>
-					<span class:warn={cert.days < 14} data-testid="cert-days"
-						>{tn('promet.josDana', cert.days, { n: cert.days })}</span
+					<span class:warn={cert.days < 14} class:expired={cert.days < 0} data-testid="cert-days"
+						>{cert.days < 0
+							? tn('promet.istekao', -cert.days, { n: -cert.days })
+							: tn('promet.josDana', cert.days, { n: cert.days })}</span
 					>{/if}
 			</div>
 		{/if}
@@ -172,6 +174,10 @@
 	.warn {
 		color: var(--or2);
 		font-weight: 700;
+	}
+
+	.expired {
+		color: var(--err);
 	}
 
 	td.bad {

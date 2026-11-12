@@ -15,6 +15,7 @@
 		nodeLed,
 		osLabel,
 		sortNodes,
+		stableOrder,
 		totals,
 		visibleRange,
 		type SortKey
@@ -47,7 +48,18 @@
 	const labels = $derived(labelOptions(nodes ?? []));
 	const loads = $derived(metrics?.nodes ?? {});
 	const ths = $derived(metrics?.thresholds ?? {});
-	const shown = $derived(sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads));
+	/** pokazivač nad tablicom: osvježene metrike ne premještaju retke (sortiranje, filter i izlaz ih ponovno slažu) */
+	let hovering = $state(false);
+	let order: string[] = [];
+	let orderKey = '';
+	const shown = $derived.by(() => {
+		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads);
+		const key = `${sort}|${q}|${label}`;
+		const out = stableOrder(order, sorted, hovering && key === orderKey);
+		order = out.map((n) => n.name);
+		orderKey = key;
+		return out;
+	});
 	const sum = $derived(totals(nodes ?? []));
 	const virtual = $derived(shown.length > VIRTUAL_FROM);
 	const range = $derived(virtual ? visibleRange(scrollTop, viewport, ROW, shown.length) : { start: 0, end: shown.length });
@@ -162,7 +174,15 @@
 		{:else if shown.length === 0}
 			<p class="empty">{t('nodeovi.nemaRezultata')}</p>
 		{:else}
-			<div class="vwrap" class:virtual bind:clientHeight={viewport} onscroll={virtual ? onscroll : undefined}>
+			<div
+				class="vwrap"
+				class:virtual
+				bind:clientHeight={viewport}
+				onscroll={virtual ? onscroll : undefined}
+				onpointerenter={() => (hovering = true)}
+				onpointerleave={() => (hovering = false)}
+				role="presentation"
+			>
 				<table>
 					<thead>
 						<tr>

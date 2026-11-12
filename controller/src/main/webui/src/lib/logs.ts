@@ -130,6 +130,8 @@ export function openStream(url: string, h: StreamHandlers, idleMs = STREAM_IDLE_
 	};
 	void (async () => {
 		let res: Response;
+		// i sam zahtjev može visjeti (proxy bez odgovora): čuvar radi od početka
+		arm();
 		try {
 			res = await fetch(url, {
 				credentials: 'same-origin',
@@ -137,7 +139,10 @@ export function openStream(url: string, h: StreamHandlers, idleMs = STREAM_IDLE_
 				signal: ctrl.signal
 			});
 		} catch {
-			if (!closed) h.ondrop();
+			if (!closed) {
+				close();
+				h.ondrop();
+			}
 			return;
 		}
 		if (!res.ok || !res.body) {

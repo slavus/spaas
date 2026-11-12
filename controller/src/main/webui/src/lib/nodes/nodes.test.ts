@@ -18,6 +18,7 @@ const {
 	sortNodes,
 	nodeLed,
 	loadLevel,
+	stableOrder,
 	sshCommand,
 	sshFingerprint,
 	visibleRange
@@ -798,5 +799,16 @@ describe('opterećenje nodeova (metrike)', () => {
 		expect(nodeLed(node('a'), [], load('a', 10, 20, 86), th)).toBe('warn');
 		// bez metrika kao prije: samo pažnja
 		expect(nodeLed(node('a'), [{ kind: 'k', severity: 'error', message: 'm' }])).toBe('err');
+	});
+});
+
+describe('stableOrder', () => {
+	it('pod kursorom isti skup nodeova zadržava redoslijed; izvan njega novo sortiranje', () => {
+		const a = node('a');
+		const b = node('b');
+		expect(stableOrder(['a', 'b'], [b, a], true).map((n) => n.name)).toEqual(['a', 'b']);
+		expect(stableOrder(['a', 'b'], [b, a], false).map((n) => n.name)).toEqual(['b', 'a']);
+		// promijenjen skup (novi node): novo sortiranje i pod kursorom
+		expect(stableOrder(['a'], [b, a], true).map((n) => n.name)).toEqual(['b', 'a']);
 	});
 });

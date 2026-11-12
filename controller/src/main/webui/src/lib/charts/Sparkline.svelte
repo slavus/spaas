@@ -33,7 +33,12 @@
 			cur.push(`${x.toFixed(1)},${(height - 2 - ((v - mn) / span) * (height - 4)).toFixed(1)}`);
 		});
 		if (cur.length) out.push(cur.join(' '));
-		return out.map((s) => (s.includes(' ') ? s : `${s} ${s}`));
+		// osamljena točka: kratka vodoravna crta (±1 px), inače se ne vidi
+		return out.map((s) => {
+			if (s.includes(' ')) return s;
+			const [x, y] = s.split(',').map(Number);
+			return `${(x - 1).toFixed(1)},${y.toFixed(1)} ${(x + 1).toFixed(1)},${y.toFixed(1)}`;
+		});
 	});
 </script>
 
