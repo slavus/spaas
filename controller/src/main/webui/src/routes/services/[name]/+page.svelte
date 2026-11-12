@@ -394,7 +394,12 @@
 					{/each}
 				</div>
 			{:else if allowed('svc.logs')}
-				<ServiceLogs service={name} />
+				<ServiceLogs
+					service={name}
+					containers={(summary?.containers ?? []).map((c) => c.name)}
+					node={detail.spec.node}
+					composePath={detail.diskTree?.find((p) => p.endsWith('/compose.yml')) ?? null}
+				/>
 			{:else}
 				<Deny perm="svc.logs" />
 			{/if}
@@ -491,7 +496,12 @@
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
 			{/key}
 		{:else if tab === 'logovi'}
-			{#if allowed('svc.logs')}<ServiceLogs service={name} />{:else}<Deny perm="svc.logs" />{/if}
+			{#if allowed('svc.logs')}<ServiceLogs
+					service={name}
+					containers={(summary?.containers ?? []).map((c) => c.name)}
+					node={detail.spec.node}
+					composePath={detail.diskTree?.find((p) => p.endsWith('/compose.yml')) ?? null}
+				/>{:else}<Deny perm="svc.logs" />{/if}
 		{:else if tab === 'postavke'}
 			{#key name}
 				<ServiceSettings

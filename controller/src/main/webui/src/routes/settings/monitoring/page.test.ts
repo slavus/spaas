@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { t } from '#lib/i18n/t.ts';
+import { session } from '#lib/session.svelte.ts';
+
+vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
+vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/settings/monitoring'), params: {} } }));
+
+const { default: Page } = await import('./+page.svelte');
+
+const VIEW = {
+	head: 'abc123',
+	config: {
+		thresholds: { cpu: 75, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 },
+		nodes: { n2: { cpu: 90, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 } },
+		notifications: {
+			minSeverity: 'error',
+			kinds: ['node-disk', 'cert-expiring'],
+			repeatHours: 24,
+			resolved: true,
+			email: { host: 'smtp.example.com', port: 587, security: 'starttls', user: 'spaas', from: 'spaas@example.com', to: ['ops@example.com'] },
+			webhook: { format: 'generic' },
+			allowHosts: []
+		}
+	},
+	error: null,
+	secrets: { smtpPassword: true, webhookUrl: true, webhookHost: 'hooks.example.net', webhookSecret: false, error: null }
+};
+
+type Call = { method: string; url: string; body: unknown };
+let calls: Call[] = [];
+let putResponse: () => Response = () => new Response(JSON.stringify({ commit: 'def4567890' }), { status: 200 });
+let testResponse: () => Response = () => new Response(JSON.stringify({ ok: true, error: null }), { status: 200 });
+
+beforeEach(() => {
+	calls = [];
+	putResponse = () => new Response(JSON.stringify({ commit: 'def4567890' }), { status: 200 });
+	testResponse = () => new Response(JSON.stringify({ ok: true, error: null }), { status: 200 });
+	vi.stubGlobal(
+		'fetch',
+		vi.fn(async (url: string, init: RequestInit = {}) => {
+			const method = init.method ?? 'GET';
+			calls.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : null });
+			if (url === '/api/monitoring' && method === 'GET') return new Response(JSON.stringify(VIEW), { status: 200 });
+			if (url === '/api/monitoring' && method === 'PUT') return putResponse();
+			if (url === '/api/monitoring/test') return testResponse();
+			if (url === '/api/monitoring/log')
+				return new Response(
+					JSON.stringify([{ id: 1, ts: 1_700_000_000, channel: 'webhook', event: 'digest', items: 3, ok: false, error: 'HTTP 503' }]),
+					{ status: 200 }
+				);
+			return new Response('{}', { status: 200 });
+		})
+	);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+const field = (key: string) => screen.getByLabelText(t(key)) as HTMLInputElement;
+
+describe('Postavke → Nadzor', () => {
+	it('secretsWriteOnly: tajne se ne popunjavaju; prazno polje ih ne mijenja', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		const pass = field('nadzor.smtpLozinka');
+		expect(pass.type).toBe('password');
+		expect(pass.value).toBe('');
+		expect(screen.getByTestId('smtp-password-state')).toHaveTextContent(t('nadzor.postavljeno'));
+		expect(field('nadzor.webhookTajna').value).toBe('');
+		expect(screen.getByTestId('webhook-secret-state')).toHaveTextContent(t('nadzor.nijePostavljeno'));
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		const put = calls.find((c) => c.method === 'PUT')!.body as Record<string, unknown>;
+		expect(put.smtpPassword).toBeNull();
+		expect(put.webhookUrl).toBeNull();
+		expect(put.webhookSecret).toBeNull();
+		expect(put.expectedHead).toBe('abc123');
+		expect((put.config as { notifications: unknown }).notifications).toBeTruthy();
+		expect(await screen.findByText(t('nadzor.spremljeno', { commit: 'def4567' }))).toBeInTheDocument();
+	});
+
+	it('webhookShowsHostOnly: URL webhooka se ne prikazuje, samo host', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		expect(field('nadzor.webhookUrl').value).toBe('');
+		expect(screen.getByTestId('webhook-url-state')).toHaveTextContent(t('nadzor.webhookHost', { host: 'hooks.example.net' }));
+	});
+
+	it('brisanje tajne traži potvrdu i šalje prazan tekst', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByLabelText(t('nadzor.obrisiWebhook')));
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('nadzor.spremiDa') }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT')).toBe(true));
+		expect((calls.find((c) => c.method === 'PUT')!.body as { webhookUrl: string }).webhookUrl).toBe('');
+	});
+
+	it('testButtonShowsResult: probni webhook i e-mail pokazuju ishod', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.probniWebhook') }));
+		expect(await screen.findByText(t('nadzor.probaUspjela'))).toBeInTheDocument();
+		expect(calls.find((c) => c.url === '/api/monitoring/test')!.body).toEqual({ channel: 'webhook' });
+		testResponse = () => new Response(JSON.stringify({ ok: false, error: 'SMTP 535' }), { status: 200 });
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.probniEmail') }));
+		expect(await screen.findByText(t('nadzor.probaNeuspjela', { greska: 'SMTP 535' }))).toBeInTheDocument();
+		// zadnja slanja iz loga
+		expect(screen.getByTestId('notify-log')).toHaveTextContent('HTTP 503');
+	});
+
+	it('targetNotAllowedOnField: greška odredišta stoji kod polja', async () => {
+		putResponse = () =>
+			new Response(
+				JSON.stringify({
+					violations: [
+						{
+							code: 'NOTIFY_TARGET_NOT_ALLOWED',
+							container: null,
+							message: 'Obavijesti na unutarnje adrese nisu dopuštene: smtp.example.com (10.0.0.5)'
+						}
+					]
+				}),
+				{ status: 422 }
+			);
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		const err = await screen.findByTestId('err-email-host');
+		expect(err).toHaveTextContent('nisu dopuštene: smtp.example.com');
+		expect(screen.queryByTestId('err-webhook-url')).toBeNull();
+	});
+
+	it('readOnlyInViewAs: sve je onemogućeno', async () => {
+		session.me = { ...session.me!, viewAs: 'ana' };
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		expect(screen.getByRole('button', { name: t('nadzor.spremi') })).toBeDisabled();
+		expect(screen.getByRole('button', { name: t('nadzor.probniWebhook') })).toBeDisabled();
+		expect(field('nadzor.smtpHost')).toBeDisabled();
+		expect(screen.getAllByRole('slider').every((s) => (s as HTMLInputElement).disabled)).toBe(true);
+		expect(screen.getByRole('button', { name: t('nadzor.probniEmail') })).toBeDisabled();
+		session.me = { ...session.me!, viewAs: null };
+	});
+});
+
+describe('kartica Nadzor', () => {
+	it('uz cluster.settings u karticama Postavki', async () => {
+		const { settingsTabs } = await import('#lib/access.ts');
+		expect(settingsTabs(session.me).map((x) => x.href)).toContain('/settings/monitoring');
+		expect(settingsTabs({ ...session.me!, cluster: ['users.manage'] }).map((x) => x.href)).not.toContain('/settings/monitoring');
+	});
+});
+
+describe('targetField', () => {
+	it('poruka o SMTP-u ili hostu e-pošte ide uz e-poštu, inače uz webhook', async () => {
+		const { targetField } = await import('#lib/monitoring.ts');
+		expect(targetField('SMTP je dopušten samo na port 25', null, null)).toBe('email');
+		expect(targetField('Webhook mora biti https', 'smtp.x.hr', null)).toBe('webhook');
+		expect(targetField('nisu dopuštene: hooks.x.net (10.0.0.1)', 'smtp.x.hr', 'https://hooks.x.net/abc')).toBe('webhook');
+		expect(targetField('nisu dopuštene: smtp.x.hr (10.0.0.1)', 'smtp.x.hr', 'hooks.x.net')).toBe('email');
+	});
+});
