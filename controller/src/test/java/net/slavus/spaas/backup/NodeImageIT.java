@@ -252,11 +252,11 @@ class NodeImageIT {
             assertTrue(last.fs().stream().anyMatch(f -> f.mount().equals("/host") && f.total() > 0 && f.avail() >= 0
                     && f.used() + f.avail() <= f.total()), last.fs()
                     .toString());
-            assertTrue(last.ps().stream().anyMatch(p -> p.id().equals(cid) && p.name().equals(name)),
-                    last.ps().toString());
-            assertTrue(last.stats().containsKey(cid), "ID iz docker stats = ID iz docker ps: " + last.stats());
-            assertTrue(last.ps().stream().anyMatch(p -> project.equals(p.project()) && "caddy".equals(p.service())),
-                    last.ps().toString());
+            // @ps ima samo compose kontejnere: kolektor ovdje radi s docker run, pa ga nema
+            assertTrue(last.ps().stream().noneMatch(p -> p.id().equals(cid)), last.ps().toString());
+            var caddyPs = last.ps().stream().filter(p -> project.equals(p.project()) && "caddy".equals(p.service()))
+                    .findFirst().orElseThrow(() -> new AssertionError(last.ps().toString()));
+            assertTrue(last.stats().containsKey(caddyPs.id()), "ID iz docker stats = ID iz docker ps: " + last.stats());
             assertTrue(last.caddy() != null && last.caddy().hosts().containsKey("shop.it.local"), text);
             assertTrue(last.caddy().hosts().keySet().stream().allMatch(h -> h.equals("shop.it.local")
                     || h.equals("_other")), last.caddy().hosts().keySet().toString());
