@@ -1,5 +1,6 @@
 package net.slavus.spaas.node;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -239,6 +240,97 @@ public class SshNodeExecutor implements NodeExecutor {
                     err.toString(StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new IllegalStateException("Izvršavanje naredbe nije uspjelo: " + command, e);
+        }
+    }
+
+    /** Lokalni SSH prozor kanala toka: toliko neočitanog izlaza najviše čeka u heapu, dalje udaljena strana čeka. */
+    static final long STREAM_WINDOW = 256 * 1024;
+    private static final Duration STREAM_OPEN_TIMEOUT = Duration.ofSeconds(30);
+
+    @Override
+    public LineStream stream(String command) {
+        ChannelExec ch = null;
+        try {
+            ch = session.createExecChannel(wrap(streamScript(command)));
+            org.apache.sshd.core.CoreModuleProperties.WINDOW_SIZE.set(ch, STREAM_WINDOW);
+            // greške same skripte se odbacuju (naredba ih sama preusmjeri u stdout); nečitan stderr bi trošio prozor
+            ch.setErr(java.io.OutputStream.nullOutputStream());
+            ch.open().verify(STREAM_OPEN_TIMEOUT);
+            return new SshLineStream(ch);
+        } catch (IOException | RuntimeException e) {
+            if (ch != null) {
+                ch.close(true);
+            }
+            throw new IllegalStateException("Pokretanje toka naredbe nije uspjelo: " + command, e);
+        }
+    }
+
+    /**
+     * Skripta oko naredbe toka koja jamči da je udaljeni proces ugašen kad tok završi: naredba radi u pozadini
+     * (stdout i stderr zajedno), a stražar čita stdin kanala. Zatvaranje kanala ili EOF na stdinu (i signal
+     * {@code TERM} sesiji) gasi naredbu s {@code TERM}; {@code timeout} prosljeđuje TERM procesu koji nadzire. Kad
+     * naredba sama završi, ljuska izlazi s njezinim kodom. Pozadinski proces u sh dobiva {@code /dev/null} kao stdin,
+     * pa stražar čita stdin kanala preko kopije na fd 3.
+     */
+    static String streamScript(String command) {
+        return "exec 3<&0\n"
+                + "{ " + command + "\n} </dev/null 3<&- 2>&1 &\n"
+                + "p=$!\n"
+                + "trap 'kill $p 2>/dev/null; exit 143' HUP INT TERM\n"
+                + "{ cat <&3 >/dev/null 2>&1; kill $p 2>/dev/null; } >/dev/null 2>&1 &\n"
+                + "w=$!\n"
+                + "exec 3<&-\n"
+                + "wait $p\n"
+                + "s=$?\n"
+                + "kill $w 2>/dev/null\n"
+                + "exit $s\n";
+    }
+
+    private static final class SshLineStream implements LineStream {
+        private final ChannelExec ch;
+        private final BufferedReader reader;
+        private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+
+        SshLineStream(ChannelExec ch) {
+            this.ch = ch;
+            this.reader = new BufferedReader(new java.io.InputStreamReader(ch.getInvertedOut(), StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public BufferedReader reader() {
+            return reader;
+        }
+
+        /** Signal TERM sesiji, EOF na stdin (stražar gasi naredbu) i zatvaranje kanala; ne blokira. */
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                if (ch.isOpen()) {
+                    org.apache.sshd.common.util.buffer.Buffer buf = ch.getSession().createBuffer(
+                            org.apache.sshd.common.SshConstants.SSH_MSG_CHANNEL_REQUEST, 32);
+                    buf.putUInt(ch.getRecipient());
+                    buf.putString("signal");
+                    buf.putBoolean(false);
+                    buf.putString("TERM");
+                    ch.writePacket(buf);
+                }
+            } catch (IOException | RuntimeException e) {
+                // poslužitelj ne mora podržavati signale; EOF i zatvaranje kanala ga ionako gase
+            }
+            try {
+                ch.getInvertedIn().close();
+            } catch (IOException | RuntimeException e) {
+                // kanal je već zatvoren
+            }
+            ch.close(false);
+            try {
+                reader.close();
+            } catch (IOException e) {
+                // ništa
+            }
         }
     }
 

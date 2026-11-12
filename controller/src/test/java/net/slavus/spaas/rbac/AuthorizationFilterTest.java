@@ -262,6 +262,83 @@ class AuthorizationFilterTest {
         as(token).post("/api/auth/logout").then().statusCode(204);
     }
 
+    /** Tok logova: svc.logs na servisu (403 bez njega, 404 za nevidljiv servis), SSE događaji u JSON-u. */
+    @Test
+    void logStreamNeedsSvcLogs() {
+        RecordingExecutor node = new RecordingExecutor().onStream(c -> RecordingExecutor.textStream(
+                "rbac-x-web-1  | 2026-11-12T10:00:00.5Z pokrenut\n"));
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(node);
+        String viewer = login("viewer");
+        as(login("deployer-x")).get("/api/services/" + X + "/logs/stream").then().statusCode(403)
+                .body("code", equalTo("FORBIDDEN")).body("perm", equalTo("svc.logs"));
+        as(viewer).get("/api/services/" + Y + "/logs/stream").then().statusCode(404);
+        as(viewer).get("/api/services/" + X + "/logs/stream?container=nema").then().statusCode(404)
+                .body("code", equalTo("CONTAINER_NOT_FOUND"));
+        as(viewer).get("/api/services/" + X + "/logs/stream?tail=5000").then().statusCode(400);
+        assertEquals(List.of(), node.commands());
+
+        Response r = as(viewer).get("/api/services/" + X + "/logs/stream?container=web&tail=5");
+        assertEquals(200, r.statusCode(), r.asString());
+        assertTrue(r.contentType().startsWith("text/event-stream"), r.contentType());
+        String body = r.asString();
+        assertTrue(body.contains("\"type\":\"line\"") && body.contains("\"c\":\"rbac-x-web-1\"")
+                && body.contains("\"ts\":\"2026-11-12T10:00:00.5Z\"") && body.contains("\"text\":\"pokrenut\""), body);
+        assertTrue(body.contains("\"type\":\"end\"") && body.contains("\"reason\":\"exited\""), body);
+        assertTrue(node.commands().getFirst().endsWith(" logs -f --no-color --timestamps --tail 5 web"),
+                node.commands().toString());
+        assertTrue(audit.query("viewer", net.slavus.spaas.logs.LogStreams.AUDIT_ACTION, null, null, 10).entries()
+                .size() >= 1);
+    }
+
+    /** Preglednik zatvori vezu: Multi se otkazuje, tok (udaljeni proces) i izvršitelj se zatvaraju. */
+    @Test
+    void logStreamClosedByClientClosesRemote() throws Exception {
+        java.io.PipedWriter w = new java.io.PipedWriter();
+        java.io.BufferedReader r = new java.io.BufferedReader(new java.io.PipedReader(w));
+        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        RecordingExecutor node = new RecordingExecutor().onStream(c -> new net.slavus.spaas.node.NodeExecutor.LineStream() {
+            @Override
+            public java.io.BufferedReader reader() {
+                return r;
+            }
+
+            @Override
+            public void close() {
+                closed.set(true);
+                try {
+                    w.close();
+                } catch (java.io.IOException e) {
+                    // ništa
+                }
+            }
+        });
+        Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(node);
+        String viewer = login("viewer");
+        var client = java.net.http.HttpClient.newHttpClient();
+        var req = java.net.http.HttpRequest.newBuilder(java.net.URI.create("http://localhost:"
+                + io.restassured.RestAssured.port + "/api/services/" + X + "/logs/stream"))
+                .header("Cookie", "spaas_session=" + viewer).GET().build();
+        var resp = client.send(req, java.net.http.HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, resp.statusCode());
+        w.write("rbac-x-web-1 | 2026-11-12T10:00:00Z jedan\n");
+        w.flush();
+        var in = new java.io.BufferedReader(new java.io.InputStreamReader(resp.body(),
+                java.nio.charset.StandardCharsets.UTF_8));
+        String first;
+        do {
+            first = in.readLine();
+        } while (first != null && !first.startsWith("data:"));
+        assertTrue(first != null && first.contains("jedan"), String.valueOf(first));
+        in.close();
+        client.close();
+        long end = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+        while (!(closed.get() && node.closes() == 1) && System.nanoTime() < end) {
+            Thread.sleep(20);
+        }
+        assertTrue(closed.get(), "tok nije zatvoren");
+        assertEquals(1, node.closes());
+    }
+
     @Test
     void endpointWithoutPolicyIsRefusedEvenForAdmin() {
         as(login("admin", RbacFixture.ADMIN_PASSWORD)).get("/api/test-no-policy").then().statusCode(403)

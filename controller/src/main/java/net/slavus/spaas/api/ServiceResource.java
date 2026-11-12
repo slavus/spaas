@@ -96,6 +96,9 @@ public class ServiceResource {
     GitStore git;
 
     @Inject
+    net.slavus.spaas.logs.LogStreams logStreams;
+
+    @Inject
     ChangeService changes;
 
     @Inject
@@ -836,6 +839,31 @@ public class ServiceResource {
             @QueryParam("tail") @DefaultValue("" + ServiceActions.DEFAULT_TAIL) int tail) {
         ServiceName.validate(name);
         return Map.of("text", actions.logs(name, tail));
+    }
+
+    /**
+     * Praćenje logova uživo (SSE, {@link net.slavus.spaas.logs.LogEvent}): {@code container} je compose servis iz
+     * composea (inače 404), {@code tail} 0–1000, {@code q} tekst koji redak mora sadržavati. Prava se ponovno
+     * provjeravaju dok tok traje; u načinu „prikaži kao“ vrijede prava gledanog korisnika. 429
+     * {@value net.slavus.spaas.logs.LogStreams#LIMIT_CODE} kad je otvoreno previše tokova.
+     */
+    @Requires(value = SVC_LOGS, scope = SERVICE)
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/logs/stream")
+    @Produces(MediaType.SERVER_SENT_EVENTS)
+    @org.jboss.resteasy.reactive.RestStreamElementType(MediaType.APPLICATION_JSON)
+    @io.smallrye.common.annotation.Blocking
+    public io.smallrye.mutiny.Multi<net.slavus.spaas.logs.LogEvent> logStream(@PathParam("name") String name,
+            @QueryParam("container") String container,
+            @QueryParam("tail") @DefaultValue("" + net.slavus.spaas.logs.LogStreams.DEFAULT_TAIL) int tail,
+            @QueryParam("q") String q, @Context ContainerRequestContext ctx,
+            @Context io.vertx.core.http.HttpServerRequest http) {
+        ServiceName.validate(name);
+        jakarta.ws.rs.core.Cookie cookie = ctx.getCookies().get(SessionFilter.COOKIE);
+        net.slavus.spaas.auth.Principal p =
+                (net.slavus.spaas.auth.Principal) ctx.getProperty(net.slavus.spaas.auth.Principal.PROPERTY);
+        return logStreams.open(new net.slavus.spaas.logs.LogStreams.Request(cookie == null ? null : cookie.getValue(),
+                p, name, container, tail, q, proxy.clientIp(http)));
     }
 
     private static List<ContainerInfo> containers(byte[] compose) {

@@ -188,6 +188,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.notify.WebhookChannel.GenericBody.class,
     net.slavus.spaas.notify.WebhookChannel.GenericItem.class,
     net.slavus.spaas.notify.WebhookChannel.TextBody.class,
+    // praćenje logova uživo: događaji SSE toka (JSON)
+    net.slavus.spaas.logs.LogEvent.class,
     Violation.class,
     ContainerInfo.class,
     ImportRequest.class,

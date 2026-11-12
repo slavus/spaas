@@ -2,10 +2,8 @@ package net.slavus.spaas.rbac;
 
 import jakarta.enterprise.context.RequestScoped;
 import jakarta.inject.Inject;
-import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.auth.Audit;
-import net.slavus.spaas.auth.Breakglass;
 import net.slavus.spaas.auth.Principal;
 import net.slavus.spaas.auth.UserStore;
 import net.slavus.spaas.change.ServiceNotFoundException;
@@ -34,6 +32,9 @@ public class Access {
     @Inject
     net.slavus.spaas.ldap.LdapUsers ldapUsers;
 
+    @Inject
+    GrantsResolver resolver;
+
     private Principal principal;
     private Grants grants;
     private String request = "";
@@ -56,8 +57,7 @@ public class Access {
      * ima prava gledanog korisnika, pa ovdje nije breakglass.
      */
     public boolean breakglass() {
-        return principal != null && principal.viewAs() == null && principal.local()
-                && Breakglass.USER.equals(principal.username());
+        return GrantsResolver.breakglass(principal);
     }
 
     /** Korisnik čija se prava primjenjuju: gledani korisnik u načinu „prikaži kao“, inače prijavljeni. */
@@ -77,53 +77,11 @@ public class Access {
             if (principal == null) {
                 throw deny(ForbiddenException.FORBIDDEN, null, "Prijava je obavezna");
             }
-            if (principal.viewAs() != null) {
-                // „prikaži kao“ vrijedi samo dok stvarni korisnik ima users.manage: bez njega nema prava, a način se
-                // gasi u svim njegovim sesijama
-                if (realCanViewAs()) {
-                    grants = viewedGrants(principal.viewAs());
-                } else {
-                    sessions.clearViewAs(principal.username());
-                    grants = new Grants(List.of(), List.of());
-                }
-            } else {
-                grants = breakglass() ? Rbac.breakglass()
-                        : rbac.grants(principal.username(), principal.source(), principal.groups());
-            }
+            // breakglass, „prikaži kao“ (samo dok stvarni korisnik ima users.manage) i LDAP grupe: GrantsResolver
+            grants = (resolver != null ? resolver : new GrantsResolver(rbac, users, sessions, ldapUsers))
+                    .grants(principal);
         }
         return grants;
-    }
-
-    /**
-     * Ima li prijavljeni (stvarni) korisnik {@code users.manage} na klasteru; lokalni breakglass uvijek.
-     *
-     * @throws RbacInvalidException {@code rbac.yml} nije ispravan
-     */
-    private boolean realCanViewAs() {
-        if (principal.local() && Breakglass.USER.equals(principal.username())) {
-            return true;
-        }
-        return rbac.grants(principal.username(), principal.source(), principal.groups())
-                .canCluster(Perm.USERS_MANAGE);
-    }
-
-    /**
-     * Prava gledanog korisnika u načinu „prikaži kao“: lokalni račun kao da se sam prijavio, a poznati aktivni LDAP
-     * korisnik s grupama iz predmemorije ({@code ldap_user}; lokalni račun istog imena ima prednost, kao pri prijavi).
-     * Nepoznat ili onemogućen korisnik i breakglass nemaju prava (breakglass se ne može gledati).
-     */
-    private Grants viewedGrants(String user) {
-        if (Breakglass.isName(user)) {
-            return new Grants(List.of(), List.of());
-        }
-        if (users.exists(user)) {
-            return rbac.grants(user, Principal.LOCAL, java.util.Set.of());
-        }
-        java.util.Optional<net.slavus.spaas.ldap.LdapUsers.Cached> ldap = ldapUsers.active(user);
-        if (ldap.isPresent()) {
-            return rbac.grants(user, Principal.LDAP, ldap.get().groups());
-        }
-        return new Grants(List.of(), List.of());
     }
 
     public boolean canCluster(Perm p) {

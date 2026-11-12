@@ -286,6 +286,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
         put("net.slavus.spaas.api.ServiceResource#list(java.lang.String)",
                 Policy.anyUser());
+        put("net.slavus.spaas.api.ServiceResource#logStream(java.lang.String,java.lang.String,int,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_LOGS));
         put("net.slavus.spaas.api.ServiceResource#logs(java.lang.String,int)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_LOGS));
         put("net.slavus.spaas.api.ServiceResource#move(java.lang.String,net.slavus.spaas.api.ServiceResource$MoveRequest,jakarta.ws.rs.container.ContainerRequestContext)",

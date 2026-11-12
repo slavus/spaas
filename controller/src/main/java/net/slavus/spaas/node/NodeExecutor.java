@@ -1,5 +1,6 @@
 package net.slavus.spaas.node;
 
+import java.io.BufferedReader;
 import java.time.Duration;
 import java.util.Optional;
 
@@ -20,6 +21,27 @@ public interface NodeExecutor extends AutoCloseable {
             throw new OutputTooLargeException(maxOutput);
         }
         return r;
+    }
+
+    /**
+     * Dugotrajna naredba čiji se izlaz (stdout i stderr zajedno) čita redak po redak dok radi, npr.
+     * {@code docker compose logs -f}. Izlaz se ne sprema: dok čitatelj ne čita, udaljena strana čeka (SSH prozor).
+     * {@link LineStream#close()} gasi udaljeni proces (i kad je naredba utihnula) i zatvara kanal; izvršitelja
+     * zatvara pozivatelj.
+     *
+     * @throws UnsupportedOperationException izvršitelj ne podržava tok
+     */
+    default LineStream stream(String command) {
+        throw new UnsupportedOperationException("Tok naredbe nije podržan");
+    }
+
+    /** Izlaz naredbe iz {@link #stream}. */
+    interface LineStream extends AutoCloseable {
+        BufferedReader reader();
+
+        /** Gasi udaljeni proces i zatvara kanal; čitanje nakon toga završava (EOF ili {@link java.io.IOException}). */
+        @Override
+        void close();
     }
 
     /** Atomičan zapis: privremena datoteka pa {@code mv}. {@code mode} je oktalni, npr. {@code 600}. */
