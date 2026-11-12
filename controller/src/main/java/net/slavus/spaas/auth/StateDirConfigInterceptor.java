@@ -13,13 +13,15 @@ import java.nio.file.Path;
  */
 public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
 
-    private static final String URL_PROPERTY = "quarkus.datasource.jdbc.url";
+    /** Glavna baza i baza metrika ({@code metrics.db}). */
+    private static final java.util.Set<String> URL_PROPERTIES =
+            java.util.Set.of("quarkus.datasource.jdbc.url", "quarkus.datasource.metrics.jdbc.url");
     private static final String PREFIX = "jdbc:sqlite:";
 
     @Override
     public ConfigValue getValue(ConfigSourceInterceptorContext context, String name) {
         ConfigValue value = context.proceed(name);
-        if (URL_PROPERTY.equals(name) && value != null && value.getValue() != null
+        if (URL_PROPERTIES.contains(name) && value != null && value.getValue() != null
                 && value.getValue().startsWith(PREFIX)) {
             String file = value.getValue().substring(PREFIX.length());
             int q = file.indexOf('?');
