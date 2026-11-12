@@ -67,45 +67,23 @@ public class Audit {
         String d = cut(detail, MAX_TEXT);
         String addr = cut(ip, MAX_IP);
         String ts = Instant.now().truncatedTo(ChronoUnit.SECONDS).toString();
-        // čitanje zadnjeg sažetka pa upis u istoj transakciji: dok drugi spoj piše (npr. posao), SQLite odmah vraća
-        // SQLITE_BUSY umjesto čekanja, pa se upis ponavlja (najviše ~4 s)
-        for (int attempt = 1; ; attempt++) {
-            try {
-                insert(ts, u, action, o, d, addr);
-                return;
-            } catch (IllegalStateException e) {
-                if (attempt >= BUSY_ATTEMPTS || !busy(e.getCause())) throw e;
-                try {
-                    Thread.sleep(20L * attempt);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                    throw e;
-                }
-            }
-        }
-    }
-
-    private static final int BUSY_ATTEMPTS = 20;
-
-    private static boolean busy(Throwable t) {
-        return t instanceof SQLException s && (s.getErrorCode() == 5 || String.valueOf(s.getMessage())
-                .contains("SQLITE_BUSY"));
+        // čitanje zadnjeg sažetka pa upis u istoj transakciji (BEGIN IMMEDIATE): dok drugi spoj piše, SQLite čeka
+        // bravu do busy_timeout (application.properties), bez ponavljanja ovdje
+        insert(ts, u, action, o, d, addr);
     }
 
     private void insert(String ts, String u, String action, String o, String d, String addr) {
         synchronized (LOCK) {
             try (Connection c = ds.getConnection()) {
-                boolean auto = c.getAutoCommit();
-                c.setAutoCommit(false);
-                try {
-                    String prev = lastHash(c);
+                net.slavus.spaas.db.SqliteTx.immediate(c, tx -> {
+                    String prev = lastHash(tx);
                     if (prev == null) {
                         // stari redovi bez lanca, a nijedan ulančan (upis prije backfillChain pri pokretanju)
-                        backfill(c);
-                        prev = lastHash(c);
+                        backfill(tx);
+                        prev = lastHash(tx);
                     }
                     prev = nz(prev);
-                    try (PreparedStatement ps = c.prepareStatement("INSERT INTO audit(ts, username, action, object,"
+                    try (PreparedStatement ps = tx.prepareStatement("INSERT INTO audit(ts, username, action, object,"
                             + " detail, ip, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?)")) {
                         ps.setString(1, ts);
                         ps.setString(2, u);
@@ -117,13 +95,8 @@ public class Audit {
                         ps.setString(8, hash(prev, ts, u, action, o, d));
                         ps.executeUpdate();
                     }
-                    c.commit();
-                } catch (SQLException e) {
-                    c.rollback();
-                    throw e;
-                } finally {
-                    c.setAutoCommit(auto);
-                }
+                    return null;
+                });
             } catch (SQLException e) {
                 throw new IllegalStateException("Zapis u audit nije uspio", e);
             }
@@ -137,18 +110,7 @@ public class Audit {
     public int backfillChain() {
         synchronized (LOCK) {
             try (Connection c = ds.getConnection()) {
-                boolean auto = c.getAutoCommit();
-                c.setAutoCommit(false);
-                try {
-                    int n = backfill(c);
-                    c.commit();
-                    return n;
-                } catch (SQLException e) {
-                    c.rollback();
-                    throw e;
-                } finally {
-                    c.setAutoCommit(auto);
-                }
+                return net.slavus.spaas.db.SqliteTx.immediate(c, Audit::backfill);
             } catch (SQLException e) {
                 throw new IllegalStateException("Upis lanca audita nije uspio", e);
             }

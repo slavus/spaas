@@ -47,9 +47,9 @@ class AuditTest {
     }
 
     @Test
-    void recordRetriesWhileAnotherConnectionWrites() throws Exception {
+    void recordWaitsWhileAnotherConnectionWrites() throws Exception {
         audit.record("ana", "prijava", null);
-        // drugi spoj drži upis (npr. posao ključeva korisnika): čitanje pa upis u auditu dobiva SQLITE_BUSY
+        // drugi spoj drži upis (npr. posao ključeva korisnika): BEGIN IMMEDIATE audita čeka bravu (busy_timeout), bez petlje ponavljanja
         try (Connection writer = ds.getConnection()) {
             writer.setAutoCommit(false);
             try (PreparedStatement ps = writer.prepareStatement("INSERT INTO user_key_state(username, fingerprint,"
@@ -217,5 +217,14 @@ class AuditTest {
         long forged = Long.parseLong(one("SELECT max(id) FROM audit"));
         audit.backfillChain();
         assertEquals(OptionalLong.of(forged), audit.verifyChain());
+    }
+
+    @Test
+    void applicationWaitsForLockInsteadOfFailing() throws Exception {
+        java.util.Properties p = new java.util.Properties();
+        try (var in = Audit.class.getResourceAsStream("/application.properties")) {
+            p.load(in);
+        }
+        assertEquals("10000", p.getProperty("quarkus.datasource.jdbc.additional-jdbc-properties.busy_timeout"));
     }
 }

@@ -16,6 +16,8 @@ public final class TestDb {
     public static SQLiteDataSource create(Path file) {
         SQLiteDataSource ds = new SQLiteDataSource();
         ds.setUrl("jdbc:sqlite:" + file);
+        // kao u aplikaciji (application.properties: additional-jdbc-properties)
+        ds.setBusyTimeout(10_000);
         try (var c = ds.getConnection(); var st = c.createStatement()) {
             for (String m : List.of("V1__init.sql", "V2__apply_state.sql", "V3__backup.sql",
                     "V4__restic_maintenance.sql", "V5__backup_verify.sql", "V6__node_hardening.sql",
