@@ -28,13 +28,21 @@ public class LatestMetrics {
 
     /**
      * Node: CPU (% svih jezgri; NaN dok nema dvaju uzastopnih uzoraka), RAM i najpuniji disk u %, datotečni sustavi i
-     * RAM u bajtovima ({@code -1} kad nije poznat).
+     * RAM u bajtovima ({@code -1} kad nije poznat). {@code ts} je ts uzorka (sat noda), a {@code receivedAt} trenutak
+     * prijema po satu kontrolera (za uzorak iz zaostatka koji se još čita: ts uzorka, najviše sada); svježina se
+     * procjenjuje po {@code receivedAt}, pa pomaknut sat noda ne čini podatke svježima ni zastarjelima.
      */
     public record NodeNow(long ts, double cpu, double memPct, double diskPct, List<Sample.Fs> fs, long memTotal,
-            long memAvailable) {}
+            long memAvailable, long receivedAt) {}
 
-    /** Kontejner: compose servis, CPU (% jedne jezgre), memorija u bajtovima i stanje iz {@code docker ps}. */
-    public record CtrNow(String container, double cpu, long mem, String state) {}
+    /**
+     * Kontejner: compose servis, CPU (% jedne jezgre), memorija u bajtovima (null kad nisu poznati: {@code @err stats}
+     * ili kontejner koji radi nema očitanje), stanje iz {@code docker ps} i trenutak prijema (sat kontrolera).
+     */
+    public record CtrNow(String container, Double cpu, Long mem, String state, long receivedAt) {}
+
+    /** Kontejneri bez uzorka mlađeg od ovoga ne ulaze u {@link #containers(String)}. */
+    static final Duration CTR_STALE = Duration.ofMinutes(3);
 
     /** Domena u zadnjoj minuti: zahtjevi i 5xx u sekundi (prosjek), p95 u ms (najveći; null bez zahtjeva). */
     public record HostNow(double rps, double e5, Double p95Ms) {}
@@ -44,6 +52,8 @@ public class LatestMetrics {
     private final Map<String, NodeNow> nodes = new ConcurrentHashMap<>();
     /** node → servis → ime kontejnera → očitanje */
     private final Map<String, Map<String, Map<String, CtrNow>>> containers = new ConcurrentHashMap<>();
+    /** node → ts uzorka zadnjeg popisa kontejnera */
+    private final Map<String, Long> containersTs = new ConcurrentHashMap<>();
     /** domena → točke zadnje minute (uzlazno po ts) */
     private final Map<String, Deque<HostPoint>> hosts = new ConcurrentHashMap<>();
 
@@ -56,12 +66,16 @@ public class LatestMetrics {
         return Optional.ofNullable(nodes.get(node));
     }
 
-    /** Kontejneri servisa sa svih nodeova, po imenu Docker kontejnera. */
+    /** Kontejneri servisa sa svih nodeova, po imenu Docker kontejnera; bez očitanja starijih od 3 min. */
     public Map<String, CtrNow> containers(String service) {
+        long cutoff = clock.instant().getEpochSecond() - CTR_STALE.toSeconds();
         Map<String, CtrNow> out = new TreeMap<>();
         for (Map<String, Map<String, CtrNow>> byService : containers.values()) {
             Map<String, CtrNow> c = byService.get(service);
-            if (c != null) out.putAll(c);
+            if (c == null) continue;
+            c.forEach((name, v) -> {
+                if (v.receivedAt() >= cutoff) out.put(name, v);
+            });
         }
         return out;
     }
@@ -95,8 +109,16 @@ public class LatestMetrics {
 
     // ---------------------------------------------------------------- upis (MetricsCollector)
 
-    /** Uzorak noda; {@code point} je null kad brzina nije izračunata (prvi uzorak, reset brojača). */
+    /** Uzorak noda primljen u trenutku uzorka (najviše sada). */
     void node(String node, Sample s, NodePoint point) {
+        node(node, s, point, Math.min(s.ts(), clock.instant().getEpochSecond()));
+    }
+
+    /**
+     * Uzorak noda; {@code point} je null kad brzina nije izračunata (prvi uzorak, reset brojača). {@code receivedAt}
+     * je trenutak prijema po satu kontrolera.
+     */
+    void node(String node, Sample s, NodePoint point, long receivedAt) {
         NodeNow before = nodes.get(node);
         if (before != null && before.ts() > s.ts()) return;
         double cpu = point != null ? point.cpu() : before != null ? before.cpu() : Double.NaN;
@@ -110,18 +132,38 @@ public class LatestMetrics {
             }
         }
         nodes.put(node, new NodeNow(s.ts(), cpu, memPct, diskPct, s.fs(), memKnown ? s.memTotal() : -1,
-                memKnown ? s.memAvailable() : -1));
+                memKnown ? s.memAvailable() : -1, receivedAt));
     }
 
-    /** Kontejneri noda iz uzorka (zamjenjuju prethodne); {@code serviceOf} daje spaas servis ili null. */
-    void containers(String node, Sample s, java.util.function.Function<Sample.Ps, String> serviceOf) {
+    /**
+     * Kontejneri noda iz uzorka (zamjenjuju prethodne); {@code serviceOf} daje spaas servis ili null. Uzorak s
+     * {@code @err ps} ne mijenja ništa (popis kontejnera se ne zna, ne znači da ih nema). Uz {@code @err stats} CPU i
+     * memorija su nepoznati (null); zaustavljeni kontejner bez očitanja ima 0, a pokrenuti bez očitanja null.
+     */
+    void containers(String node, Sample s, java.util.function.Function<Sample.Ps, String> serviceOf,
+            long receivedAt) {
+        if (s.errors().containsKey("ps")) return;
+        // stariji uzorak (ponovno čitanje nakon vraćanja sata) ne zamjenjuje noviji popis
+        Long before = containersTs.get(node);
+        if (before != null && before > s.ts()) return;
+        containersTs.put(node, s.ts());
+        boolean statsKnown = !s.errors().containsKey("stats");
         Map<String, Map<String, CtrNow>> byService = new LinkedHashMap<>();
         for (Sample.Ps ps : s.ps()) {
             String svc = serviceOf.apply(ps);
             if (svc == null) continue;
             Sample.CtrStat st = s.stats().get(ps.id());
-            byService.computeIfAbsent(svc, k -> new TreeMap<>()).put(ps.name(), new CtrNow(ps.service(),
-                    st == null ? 0 : st.cpuPct(), st == null ? 0 : st.memBytes(), ps.state()));
+            Double cpu = null;
+            Long mem = null;
+            if (st != null) {
+                cpu = st.cpuPct();
+                mem = st.memBytes();
+            } else if (statsKnown && !"running".equals(ps.state())) {
+                cpu = 0.0;
+                mem = 0L;
+            }
+            byService.computeIfAbsent(svc, k -> new TreeMap<>()).put(ps.name(),
+                    new CtrNow(ps.service(), cpu, mem, ps.state(), receivedAt));
         }
         containers.put(node, byService);
     }
@@ -151,5 +193,6 @@ public class LatestMetrics {
     void forget(String node) {
         nodes.remove(node);
         containers.remove(node);
+        containersTs.remove(node);
     }
 }

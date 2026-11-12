@@ -166,14 +166,69 @@ public class SshNodeExecutor implements NodeExecutor {
 
     @Override
     public ExecResult exec(String command, byte[] stdin, Duration timeout) {
-        var out = new ByteArrayOutputStream();
+        return run(command, stdin, timeout, new ByteArrayOutputStream());
+    }
+
+    @Override
+    public ExecResult exec(String command, Duration timeout, long maxOutput) {
+        LimitedOutputStream out = new LimitedOutputStream(maxOutput);
+        try {
+            return run(command, new byte[0], timeout, out);
+        } catch (RuntimeException e) {
+            if (out.exceeded()) throw new OutputTooLargeException(maxOutput);
+            throw e;
+        }
+    }
+
+    /**
+     * Izlaz koji prestaje primati podatke iznad granice: pisanje baca {@link IOException}, a MINA tada zatvara kanal
+     * (udaljena naredba dobiva SIGPIPE), pa se ostatak ne čita u heap.
+     */
+    static final class LimitedOutputStream extends ByteArrayOutputStream {
+        private final long limit;
+        private volatile boolean exceeded;
+        /** Zatvara kanal čim granica prijeđe (bez čekanja roka naredbe). */
+        volatile Runnable onExceeded = () -> {};
+
+        LimitedOutputStream(long limit) {
+            this.limit = limit;
+        }
+
+        boolean exceeded() {
+            return exceeded;
+        }
+
+        @Override
+        public synchronized void write(byte[] b, int off, int len) {
+            if (exceeded || size() + (long) len > limit) {
+                if (!exceeded) {
+                    exceeded = true;
+                    onExceeded.run();
+                }
+                throw new java.io.UncheckedIOException(new IOException("izlaz veći od " + limit + " bajtova"));
+            }
+            super.write(b, off, len);
+        }
+
+        @Override
+        public synchronized void write(int b) {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+    }
+
+    private ExecResult run(String command, byte[] stdin, Duration timeout, ByteArrayOutputStream out) {
         var err = new ByteArrayOutputStream();
         try (ChannelExec ch = session.createExecChannel(wrap(command))) {
             ch.setOut(out);
             ch.setErr(err);
             ch.setIn(new ByteArrayInputStream(stdin == null ? new byte[0] : stdin));
+            if (out instanceof LimitedOutputStream l) l.onExceeded = () -> ch.close(true);
             ch.open().verify(timeout);
             var events = ch.waitFor(EnumSet.of(ClientChannelEvent.CLOSED), timeout);
+            if (out instanceof LimitedOutputStream l && l.exceeded()) {
+                ch.close(true);
+                throw new OutputTooLargeException(l.limit);
+            }
             if (events.contains(ClientChannelEvent.TIMEOUT)) {
                 throw new IllegalStateException("Naredba nije završila u roku od " + timeout + ": " + command);
             }

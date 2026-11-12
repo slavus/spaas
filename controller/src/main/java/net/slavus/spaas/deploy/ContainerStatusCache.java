@@ -58,6 +58,8 @@ public class ContainerStatusCache {
     private final Map<String, Fed> fed = new ConcurrentHashMap<>();
     /** Servisi po nodeu iz zadnjeg {@link #refresh} (za {@link #feed} bez čitanja repoa). */
     private volatile Map<String, List<ServiceSpec>> specsByNode = Map.of();
+    /** HEAD repoa pri zadnjem {@link #refresh} (specsByNode vrijedi samo uz njega). */
+    private volatile String specsHead;
     private final java.time.Clock clock;
 
     @Inject
@@ -88,10 +90,11 @@ public class ContainerStatusCache {
     }
 
     /**
-     * Kontejneri noda iz uzorka metrika ({@code @ps} kolektora {@code spaas-metrics}, u {@code ts}): dok je zadnji
-     * takav uzorak mlađi od {@link #FEED_FRESH}, {@link #refresh} na tom nodeu ne pokreće {@code docker ps}. Pozivatelj
-     * ne hrani zauzet node (kao {@link #refresh}). Servisi noda poznati iz zadnjeg osvježavanja odmah dobivaju novo
-     * stanje.
+     * Kontejneri noda iz uzorka metrika ({@code @ps} kolektora {@code spaas-metrics}); {@code ts} je trenutak prijema
+     * po satu kontrolera (ne sat noda). Dok je zadnji takav uzorak mlađi od {@link #FEED_FRESH}, {@link #refresh} na tom
+     * nodeu ne pokreće {@code docker ps}. Pozivatelj ne hrani zauzet node (kao {@link #refresh}) ni uzorak s
+     * {@code @err ps}. Servisi noda iz zadnjeg osvježavanja odmah dobivaju novo stanje, ali samo dok je HEAD isti kao
+     * pri tom osvježavanju (inače, npr. nakon premještanja servisa, čeka se sljedeći {@link #refresh}).
      */
     public void feed(String node, List<net.slavus.spaas.metrics.Sample.Ps> ps, long ts) {
         Map<String, int[]> projects = new HashMap<>();
@@ -105,7 +108,7 @@ public class ContainerStatusCache {
         if (before != null && before.ts() > ts) return;
         fed.put(node, new Fed(ts, projects));
         List<ServiceSpec> specs = specsByNode.get(node);
-        if (specs != null) apply(specs, projects);
+        if (specs != null && java.util.Objects.equals(git.head(), specsHead)) apply(specs, projects);
     }
 
     /** Je li zadnji uzorak noda dovoljno svjež da zamijeni {@code docker ps}. */
@@ -126,12 +129,14 @@ public class ContainerStatusCache {
      * ({@link #feed}); kad uzorci prestanu stizati, nakon {@link #FEED_FRESH} opet radi {@code docker ps}.
      */
     public void refresh() {
+        String head = git.head();
         ClusterState state = ClusterState.load(git);
         Map<String, List<ServiceSpec>> byNode = new TreeMap<>();
         state.services().values().stream()
                 .filter(s -> s.node() != null)
                 .forEach(s -> byNode.computeIfAbsent(s.node(), k -> new java.util.ArrayList<>()).add(s));
         specsByNode = Map.copyOf(byNode);
+        specsHead = head;
         fed.keySet().retainAll(state.nodes().keySet());
         byService.keySet().retainAll(state.services().keySet());
         state.services().values().stream().filter(s -> s.node() == null).forEach(s -> byService.remove(s.name()));

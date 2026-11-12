@@ -150,7 +150,7 @@ public class MetricsAttention implements NodeRemoved {
     private void thresholds(String node, Thresholds t, List<Issue> out) {
         long now = clock.instant().getEpochSecond();
         LatestMetrics.NodeNow n = latest.node(node).orElse(null);
-        if (n == null || n.ts() < now - FRESH.toSeconds()) {
+        if (n == null || n.receivedAt() < now - FRESH.toSeconds()) {
             forget(node);
             return;
         }

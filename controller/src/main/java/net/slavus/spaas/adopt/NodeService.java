@@ -172,7 +172,7 @@ public class NodeService {
         /** Memorija u MB iz zadnjeg uzorka noda kad je svjež i ima RAM; inače prazno. */
         static Optional<Memory> fromSample(Optional<net.slavus.spaas.metrics.LatestMetrics.NodeNow> now, Clock clock) {
             return now.filter(n -> n.memTotal() > 0 && n.memAvailable() >= 0
-                            && clock.instant().getEpochSecond() - n.ts() < SAMPLE_FRESH.toSeconds())
+                            && clock.instant().getEpochSecond() - n.receivedAt() < SAMPLE_FRESH.toSeconds())
                     .map(n -> new Memory(n.memTotal() / (1024 * 1024), n.memAvailable() / (1024 * 1024)));
         }
 

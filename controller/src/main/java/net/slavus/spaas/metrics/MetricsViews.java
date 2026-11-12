@@ -139,7 +139,7 @@ public class MetricsViews {
 
     private LatestMetrics.NodeNow fresh(String node) {
         LatestMetrics.NodeNow n = latest.node(node).orElse(null);
-        return n == null || n.ts() < now() - STALE_MINUTES * 60 ? null : n;
+        return n == null || n.receivedAt() < now() - STALE_MINUTES * 60 ? null : n;
     }
 
     private static Double num(double v) {
@@ -161,8 +161,11 @@ public class MetricsViews {
         state.services().forEach((svc, spec) -> {
             if (!name.equals(spec.node()) || !canView.test(svc)) return;
             Map<String, LatestMetrics.CtrNow> ctrs = latest.containers(svc);
-            Double cpu = ctrs.isEmpty() ? null : ctrs.values().stream().mapToDouble(LatestMetrics.CtrNow::cpu).sum();
-            Long mem = ctrs.isEmpty() ? null : ctrs.values().stream().mapToLong(LatestMetrics.CtrNow::mem).sum();
+            // zbroj poznatih očitanja; null kad nijedno nije poznato (npr. @err stats)
+            Double cpu = ctrs.values().stream().map(LatestMetrics.CtrNow::cpu).filter(Objects::nonNull)
+                    .reduce(Double::sum).orElse(null);
+            Long mem = ctrs.values().stream().map(LatestMetrics.CtrNow::mem).filter(Objects::nonNull)
+                    .reduce(Long::sum).orElse(null);
             Limits l = limits(state.compose(svc));
             services.add(new NodeMetricsView.ServiceOnNode(svc, cpu, mem, l.cpuTotal(), l.memTotal(), data.get(svc),
                     backups.get(svc)));

@@ -44,6 +44,8 @@ public class CertExpiry {
     static final int MAX_FILES = 500;
     /** Najviše znakova PEM-a po datoteci (jedan certifikat ima nekoliko kB). */
     static final int MAX_PEM = 64 * 1024;
+    /** Najveći izlaz naredbe (500 certifikata po nekoliko kB); veći prekida čitanje. */
+    static final long MAX_OUTPUT = 8L * 1024 * 1024;
     /** Direktorij certifikata lokalnog CA Caddyja ({@code tls internal}); oni nisu istek za pažnju. */
     static final String LOCAL_ISSUER_DIR = "/certificates/local/";
     private static final String BEGIN = "-----BEGIN CERTIFICATE-----";
@@ -115,7 +117,7 @@ public class CertExpiry {
                     error = "Caddy na edgeu nije spaas Caddy (" + compose + ")";
                     return;
                 }
-                ExecResult r = ex.exec(command(compose), TIMEOUT);
+                ExecResult r = ex.exec(command(compose), TIMEOUT, MAX_OUTPUT);
                 if (!r.ok()) {
                     String err = r.stderr().strip();
                     error = "certifikati s edgea: " + (err.isEmpty() ? "izlaz " + r.exitCode()

@@ -223,7 +223,9 @@ class NodeMemoryTest {
         NodeService.MemoryCache cache = cache(n -> ex);
         long ts = now.get().getEpochSecond() - 30;
         // 2 GiB ukupno, 1 GiB dostupno (bajtovi iz uzorka metrika)
-        var sample = new net.slavus.spaas.metrics.LatestMetrics.NodeNow(ts, 10, 50, 40, List.of(), 2L << 30, 1L << 30);
+        // ts uzorka (sat noda) je sat unaprijed: svježina je po trenutku prijema
+        var sample = new net.slavus.spaas.metrics.LatestMetrics.NodeNow(ts + 3600, 10, 50, 40, List.of(), 2L << 30,
+                1L << 30, ts);
         cache.fromSamples = n -> NodeService.MemoryCache.fromSample(java.util.Optional.of(sample), clock);
 
         assertEquals(Map.of("a", new NodeService.Memory(2048L, 1024L)), cache.snapshot(List.of("a")));

@@ -41,6 +41,7 @@ import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
 import net.slavus.spaas.node.NodeRemoved;
+import net.slavus.spaas.node.OutputTooLargeException;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -104,6 +105,19 @@ public class MetricsCollector implements NodeRemoved {
     static final Duration DROPPED_WINDOW = Duration.ofHours(1);
     /** Točke kontejnera i domena u jednom upisu; više ide u sljedeći upis istog paketa. */
     static final int FLUSH_POINTS = 2000;
+    /** Najveća odgoda čitanja nedostupnog noda. */
+    static final Duration MAX_BACKOFF = Duration.ofMinutes(10);
+    /** Node bez kolektora čita se ovako rijetko. */
+    static final Duration NO_COLLECTOR_RETRY = Duration.ofMinutes(5);
+    /** Najveći izlaz čitanja (base64 paketa); veći prekida naredbu. */
+    static final long MAX_OUTPUT = 8L * 1024 * 1024;
+    /** Rokovi unutar naredbe čitanja na nodeu ({@code timeout}, kad postoji): provjera kontejnera i čitanje. */
+    static final int INSPECT_TIMEOUT = 10;
+    static final int EXEC_TIMEOUT = 20;
+    /** Toliko uzastopnih neuspjelih upisa istog paketa daje pažnju. */
+    static final int INSERT_FAILURES_ATTENTION = 3;
+    /** Upozorenje o neuspjelom čitanju repoa najviše jednom u ovoliko. */
+    static final Duration TOPOLOGY_WARN_EVERY = Duration.ofMinutes(10);
 
     /** Stanje noda; mijenja ga samo čitanje tog noda (najviše jedno istodobno). */
     private static final class NodeState {
@@ -118,6 +132,7 @@ public class MetricsCollector implements NodeRemoved {
         volatile Instant caddyMissingSince;
         volatile String caddyError;
         volatile Instant lastReinstall;
+        volatile int insertFailures;
     }
 
     /** Snimka repoa za čitanja: edge, upravlja li spaas Caddyjem i compose projekt → servis po nodeu. */
@@ -145,6 +160,14 @@ public class MetricsCollector implements NodeRemoved {
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
     private final Deque<long[]> dropped = new ArrayDeque<>();
     private volatile Topology topology;
+    private final Object topologyLock = new Object();
+    /** Najviše toliko istodobnih čitanja nodeova sa SSH greškom (pola čitača). */
+    volatile int suspectSlots = 2;
+    private final java.util.concurrent.atomic.AtomicInteger suspectInFlight =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private volatile long lastTopologyWarn = 0;
+    /** Nodeovi kojih nije bilo u repou pri prošlom rollupu (brišu se tek kad ih nema dvaput zaredom). */
+    private volatile Set<String> staleOnce = Set.of();
     /** Zadnje osvježavanje cilja kolektora (epoch s); 0: još nije (bez preljeva u razlici). */
     private volatile long lastTargetRefresh = 0;
 
@@ -157,6 +180,7 @@ public class MetricsCollector implements NodeRemoved {
             @ConfigProperty(name = "spaas.metrics.read-concurrency", defaultValue = "4") int concurrency) {
         this(store, latest, containers, executors, git, nodeOps, hosts::domains, enabled, readInterval,
                 pool(concurrency));
+        this.suspectSlots = Math.max(1, concurrency / 2);
         this.reinstall = n -> {
             if (installer.isResolvable()) {
                 Thread.ofVirtual().name("spaas-metrics-reinstall-" + n).start(() -> installer.get().installNode(n));
@@ -211,11 +235,23 @@ public class MetricsCollector implements NodeRemoved {
         if (!enabled) return;
         try {
             store.rollup(clock.instant().getEpochSecond());
-            Topology t = topology();
-            for (String gone : store.staleNodes(t.nodes())) forget(gone);
+            forgetGoneNodes();
         } catch (RuntimeException e) {
             LOG.warn("Rollup metrika nije uspio", e);
         }
+    }
+
+    /**
+     * Kursor i zauzeće diska nodeova kojih nema u repou dva rollupa zaredom (npr. uklonjenih dok kontroler nije radio).
+     * Jedno čitanje bez noda (npr. radna kopija usred toka) ga ne briše.
+     */
+    void forgetGoneNodes() {
+        Set<String> stale = store.staleNodes(topology().nodes());
+        Set<String> before = staleOnce;
+        for (String gone : stale) {
+            if (before.contains(gone)) forget(gone);
+        }
+        staleOnce = Set.copyOf(stale);
     }
 
     /**
@@ -227,13 +263,19 @@ public class MetricsCollector implements NodeRemoved {
         Topology t = topology();
         nodes.keySet().retainAll(t.nodes());
         int cap = (int) Math.ceilDiv(t.nodes().size() * TICK.toSeconds(), interval) + 1;
-        List<String> due = t.nodes().stream()
+        List<String> candidates = t.nodes().stream()
                 .filter(n -> !inFlight.contains(n))
                 .filter(n -> state(n, now).nextDue <= now)
                 .sorted(Comparator.comparingLong((String n) -> state(n, now).nextDue).thenComparing(n -> n))
-                .limit(cap)
                 .toList();
-        for (String n : due) {
+        List<String> due = new ArrayList<>();
+        for (String n : candidates) {
+            if (due.size() >= cap) break;
+            boolean suspect = state(n, now).failures > 0;
+            // nodeovi s SSH greškom (često istek od 30 s) zauzimaju najviše pola čitača, pa zdravi ne čekaju
+            if (suspect && suspectInFlight.get() >= suspectSlots) continue;
+            if (suspect) suspectInFlight.incrementAndGet();
+            due.add(n);
             inFlight.add(n);
             try {
                 runner.execute(() -> {
@@ -242,10 +284,12 @@ public class MetricsCollector implements NodeRemoved {
                     } catch (RuntimeException e) {
                         LOG.warnf(e, "Čitanje metrika noda %s nije uspjelo", n);
                     } finally {
+                        if (suspect) suspectInFlight.decrementAndGet();
                         inFlight.remove(n);
                     }
                 });
             } catch (RuntimeException e) {
+                if (suspect) suspectInFlight.decrementAndGet();
                 inFlight.remove(n);
                 throw e;
             }
@@ -278,7 +322,33 @@ public class MetricsCollector implements NodeRemoved {
         long now = clock.instant().getEpochSecond();
         String head = git.head();
         Topology t = topology;
-        if (t != null && Objects.equals(head, t.head()) && now - t.at() < TOPOLOGY_MAX_AGE.toSeconds()) return t;
+        if (fresh(t, head, now)) return t;
+        synchronized (topologyLock) {
+            // jedno čitanje repoa odjednom; ostali čekaju i uzimaju njegov rezultat
+            t = topology;
+            if (fresh(t, head, now)) return t;
+            try {
+                t = loadTopology(now, head);
+            } catch (RuntimeException e) {
+                if (t == null) throw e;
+                // zadnja dobra snimka ostaje (pokušaj ponovno za minutu), upozorenje najviše jednom u 10 min
+                if (now - lastTopologyWarn >= TOPOLOGY_WARN_EVERY.toSeconds()) {
+                    lastTopologyWarn = now;
+                    LOG.warnf("Metrike: repo se ne može pročitati (%s); ostaje zadnja poznata snimka", message(e));
+                }
+                t = new Topology(now, t.head(), t.nodes(), t.edge(), t.caddyManaged(), t.services());
+            }
+            topology = t;
+            return t;
+        }
+    }
+
+    private static boolean fresh(Topology t, String head, long now) {
+        return t != null && Objects.equals(head, t.head()) && now - t.at() < TOPOLOGY_MAX_AGE.toSeconds();
+    }
+
+    private Topology loadTopology(long now, String head) {
+        Topology t;
         ClusterState state = ClusterState.load(git);
         Map<String, Map<String, String>> services = new HashMap<>();
         for (ServiceSpec s : state.services().values()) {
@@ -289,7 +359,6 @@ public class MetricsCollector implements NodeRemoved {
         ClusterConfig c = state.cluster();
         t = new Topology(now, head, Set.copyOf(state.nodes().keySet()), c.edgeNode(),
                 c.caddy() == null || c.caddy().takenOver(), services);
-        topology = t;
         return t;
     }
 
@@ -306,14 +375,17 @@ public class MetricsCollector implements NodeRemoved {
                 + "if [ \"$after\" -gt $((now + " + FUTURE_TOLERANCE + ")) ]; then after=$((now - "
                 + STEP_BACK_REREAD + ")); fi; "
                 + "echo \"@now $now $after\"; "
-                + "s=$(docker inspect --type container -f '{{.Id}} {{.State.Running}} "
-                + "{{index .Config.Labels \"com.docker.compose.project\"}}' spaas-metrics 2>&1) || { "
+                + "t1=; t2=; if command -v timeout >/dev/null 2>&1; then t1='timeout " + INSPECT_TIMEOUT
+                + "'; t2='timeout " + EXEC_TIMEOUT + "'; fi; "
+                + "s=$($t1 docker inspect --type container -f '{{.Id}} {{.State.Running}} "
+                + "{{index .Config.Labels \"com.docker.compose.project\"}}' spaas-metrics 2>&1) || { rc=$?; "
+                + "[ -n \"$s\" ] || s=\"docker inspect: izlaz $rc\"; "
                 + "printf '@nocollector %s\\n' \"$(printf %s \"$s\" | tr -c '[:print:]' ' ' | head -c 200)\"; exit 0; }; "
                 + "set -- $s; "
                 + "if [ \"$2\" != true ]; then echo '@nocollector kontejner spaas-metrics ne radi'; exit 0; fi; "
                 + "if [ \"$3\" != spaas-node ]; then "
                 + "echo '@nocollector kontejner spaas-metrics nije iz projekta spaas-node'; exit 0; fi; "
-                + "exec docker exec \"$1\" spaas-metrics read \"$after\"";
+                + "exec $t2 docker exec \"$1\" spaas-metrics read \"$after\"";
     }
 
     /** Čita nove uzorke noda, upisuje ih i tek onda pomiče kursor. Ne baca zbog noda; greška je u rezultatu. */
@@ -325,9 +397,19 @@ public class MetricsCollector implements NodeRemoved {
         long cursor = store.cursor(node).orElse(0);
         ExecResult r;
         try (NodeExecutor ex = executors.forNode(node)) {
-            r = ex.exec(readCommand(cursor), READ_TIMEOUT);
+            r = ex.exec(readCommand(cursor), READ_TIMEOUT, MAX_OUTPUT);
+        } catch (OutputTooLargeException e) {
+            // SSH radi, ali paket je neočekivano velik: kolektor nije ispravan, ne node
+            st.failures = 0;
+            st.lastOk = started;
+            if (st.firstOk == null) st.firstOk = started;
+            return noCollector(st, now, "paket uzoraka veći od " + MAX_OUTPUT / (1024 * 1024) + " MB");
         } catch (RuntimeException e) {
             st.failures++;
+            if (st.failures >= UNREACHABLE_AFTER) {
+                // nedostupan ili spor node ne zauzima čitače svaku minutu: odgoda raste do 10 min
+                st.nextDue = now + backoff(st.failures);
+            }
             String msg = "SSH: " + message(e);
             LOG.debugf("Metrike noda %s: %s", node, msg);
             return new ReadResult(0, 0, msg);
@@ -343,7 +425,7 @@ public class MetricsCollector implements NodeRemoved {
         Long nodeNow = now3.length == 3 && now3[0].equals("@now") ? parseLong(now3[1]) : null;
         Long after = now3.length == 3 ? parseLong(now3[2]) : null;
         if (nodeNow == null || after == null) {
-            return noCollector(st, output(r));
+            return noCollector(st, now, output(r));
         }
         long skew = nodeNow - now;
         st.skew = Math.abs(skew) > SKEW_TOLERANCE ? skew : null;
@@ -351,16 +433,16 @@ public class MetricsCollector implements NodeRemoved {
         String header = (nl2 < 0 ? out.substring(nl1 + 1) : out.substring(nl1 + 1, nl2)).strip();
         if (header.startsWith("@nocollector")) {
             String why = header.substring("@nocollector".length()).strip();
-            return noCollector(st, why.isEmpty() ? "spaas-metrics ne radi" : why);
+            return noCollector(st, now, why.isEmpty() ? "spaas-metrics ne radi" : why);
         }
         String[] h = header.split(" ");
         Long version = h.length == 3 && h[0].equals("spaas-metrics") ? parseLong(h[1]) : null;
         Long remaining = h.length == 3 ? parseLong(h[2]) : null;
         if (version == null || remaining == null) {
-            return noCollector(st, output(r));
+            return noCollector(st, now, output(r));
         }
         if (version != FORMAT) {
-            return noCollector(st, "nepoznat format uzoraka " + version + " (očekuje se " + FORMAT + ")");
+            return noCollector(st, now, "nepoznat format uzoraka " + version + " (očekuje se " + FORMAT + ")");
         }
         st.collectorError = null;
         int rest = (int) Math.min(Integer.MAX_VALUE, Math.max(0, remaining));
@@ -368,6 +450,8 @@ public class MetricsCollector implements NodeRemoved {
 
         Batch b = new Batch(node, now);
         Sample before = st.prev;
+        // sat vraćen unatrag (after < kursor): novi kursor smije biti manji od starog
+        long newCursor;
         try {
             if (nl2 >= 0) {
                 read(out, nl2 + 1, st, b);
@@ -377,37 +461,57 @@ public class MetricsCollector implements NodeRemoved {
                 store.putDu(node, "data", b.du.data(), b.du.ts());
                 store.putDu(node, "backups", b.du.backups(), b.du.ts());
             }
+            newCursor = after < cursor ? Math.max(after, b.maxTs) : Math.max(cursor, b.maxTs);
+            if (newCursor != cursor) {
+                store.setCursor(node, newCursor);
+            }
         } catch (IOException | RuntimeException e) {
             // kursor ostaje: isti paket se čita ponovno (upis je idempotentan); niz brzina kreće od istog uzorka
             st.prev = before;
             st.nextDue = now + interval;
+            st.insertFailures++;
             String msg = "upis uzoraka: " + message(e);
+            if (st.insertFailures >= INSERT_FAILURES_ATTENTION) {
+                // isti paket ne prolazi više puta zaredom (npr. oštećen uzorak ili baza): pažnja metrics-unavailable
+                st.collectorError = msg + " (" + st.insertFailures + " puta zaredom)";
+            }
             LOG.warnf("Metrike noda %s: %s", node, msg);
             return new ReadResult(0, rest, msg);
         }
-        // sat vraćen unatrag (after < kursor): novi kursor smije biti manji od starog
-        long newCursor = after < cursor ? Math.max(after, b.maxTs) : Math.max(cursor, b.maxTs);
-        if (newCursor != cursor) {
-            store.setCursor(node, newCursor);
-        }
+        st.insertFailures = 0;
+        // odbijene serije broje se tek kad je cijeli paket upisan (ponovljeni paket ih ne broji dvaput)
+        if (b.dropped > 0) recordDropped(b.dropped);
         if (b.future > 0 && st.skew == null) {
             st.skew = b.maxFuture - now;
         }
+        // prijem po satu kontrolera kad je zaostatak pročitan; inače ts uzorka (stari podaci nisu „svježi“)
+        long receivedAt = b.last == null ? now : rest == 0 ? now : Math.min(b.last.ts(), now);
         if (b.last != null) {
-            latest.node(node, b.last, b.lastPoint);
-            Function<Sample.Ps, String> serviceOf = serviceOf(node);
-            latest.containers(node, b.last, serviceOf);
-            if (nodeOps.busy(node).isEmpty()) {
-                containers.feed(node, b.last.ps(), b.last.ts());
-            }
+            latest.node(node, b.last, b.lastPoint, receivedAt);
             caddy(node, st, b.last, started);
+        }
+        if (b.lastPs != null) {
+            // uzorak s @err ps ne znači „nema kontejnera“: koristi se zadnji uzorak s ispravnim popisom
+            long psReceived = rest == 0 && b.lastPs == b.last ? now : Math.min(b.lastPs.ts(), now);
+            latest.containers(node, b.lastPs, serviceOf(node), psReceived);
+            if (nodeOps.busy(node).isEmpty()) {
+                containers.feed(node, b.lastPs.ps(), psReceived);
+            }
         }
         if (b.accepted > 0) st.lastSample = started;
         return new ReadResult(b.accepted, rest, null);
     }
 
-    private ReadResult noCollector(NodeState st, String why) {
+    /** Odgoda čitanja nakon {@code failures} uzastopnih SSH grešaka (od trećeg): interval·2^(n−3), najviše 10 min. */
+    long backoff(int failures) {
+        int shift = Math.min(10, Math.max(0, failures - UNREACHABLE_AFTER));
+        return Math.min(interval << shift, Math.max(interval, MAX_BACKOFF.toSeconds()));
+    }
+
+    private ReadResult noCollector(NodeState st, long now, String why) {
         st.collectorError = why;
+        // bez kolektora se node čita rjeđe (stari image, neuspjela instalacija): svakih 5 min
+        st.nextDue = now + Math.max(interval, NO_COLLECTOR_RETRY.toSeconds());
         return new ReadResult(0, 0, "spaas-metrics: " + why);
     }
 
@@ -423,8 +527,11 @@ public class MetricsCollector implements NodeRemoved {
         int future;
         long maxFuture;
         Sample last;
+        /** Najnoviji uzorak bez {@code @err ps}. */
+        Sample lastPs;
         NodePoint lastPoint;
         Sample.Du du;
+        int dropped;
 
         Batch(String node, long now) {
             this.node = node;
@@ -433,8 +540,8 @@ public class MetricsCollector implements NodeRemoved {
 
         void flush() {
             if (nodePoints.isEmpty() && ctrPoints.isEmpty() && hostPoints.isEmpty()) return;
-            int d = store.insert(nodePoints, ctrPoints, hostPoints);
-            if (d > 0) recordDropped(d);
+            // isti odbijeni ključevi dolaze u svakom dijelu paketa: broji se najveći broj, ne zbroj
+            dropped = Math.max(dropped, store.insert(nodePoints, ctrPoints, hostPoints));
             nodePoints.clear();
             ctrPoints.clear();
             hostPoints.clear();
@@ -480,6 +587,9 @@ public class MetricsCollector implements NodeRemoved {
         if (b.last == null || s.ts() >= b.last.ts()) {
             b.last = s;
             b.lastPoint = np;
+        }
+        if (!s.errors().containsKey("ps") && (b.lastPs == null || s.ts() >= b.lastPs.ts())) {
+            b.lastPs = s;
         }
         if (b.ctrPoints.size() + b.hostPoints.size() >= FLUSH_POINTS) b.flush();
     }

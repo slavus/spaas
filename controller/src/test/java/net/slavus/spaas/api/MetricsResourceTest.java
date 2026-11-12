@@ -144,7 +144,7 @@ class MetricsResourceTest {
     @Test
     void serviceMetricsHasContainerLimits() {
         Mockito.when(latest.containers(WEB)).thenReturn(Map.of(WEB + "-web-1",
-                new LatestMetrics.CtrNow("web", 1.5, 1000, "running")));
+                new LatestMetrics.CtrNow("web", 1.5, 1000L, "running", 0)));
         Mockito.when(latest.hosts()).thenReturn(Map.of("mtr.test.local", new LatestMetrics.HostNow(2.0, 0.5, 120.0)));
         var r = as(admin()).get("/api/metrics/services/" + WEB + "?range=1h").then().statusCode(200);
         r.body("containers[0].container", equalTo("web"))

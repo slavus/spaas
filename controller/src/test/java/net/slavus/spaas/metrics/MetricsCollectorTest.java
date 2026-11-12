@@ -284,7 +284,9 @@ class MetricsCollectorTest {
         assertTrue(cmd.contains("com.docker.compose.project"), cmd);
         assertTrue(cmd.contains("spaas-node"), cmd);
         // exec po ID-u kontejnera koji je provjeren, ne po imenu
-        assertTrue(cmd.contains("exec docker exec \"$1\" spaas-metrics read \"$after\""), cmd);
+        assertTrue(cmd.contains("exec $t2 docker exec \"$1\" spaas-metrics read \"$after\""), cmd);
+        // kratki rokovi na nodeu (kad postoji timeout): provjera kontejnera 10 s, čitanje 20 s
+        assertTrue(cmd.contains("t1='timeout 10'; t2='timeout 20'"), cmd);
     }
 
     @Test
@@ -618,9 +620,15 @@ class MetricsCollectorTest {
         assertEquals(Set.of("old-main-1"), old.keySet());
         assertEquals("main", old.get("old-main-1").container());
         assertEquals(0.5, old.get("old-main-1").cpu(), 1e-9);
+        assertEquals(5L * 1024 * 1024, old.get("old-main-1").mem());
+        // zaustavljeni kontejner bez očitanja: 0, ne nepoznato
+        assertEquals(0.0, latest.containers("web").get("web-db-1").cpu());
         assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
         assertEquals("exited", latest.containers("web").get("web-db-1").state());
         assertTrue(latest.containers("stranger").isEmpty());
+        // očitanje starije od 3 min (po satu kontrolera) ne ulazi u popis
+        clock.plus(Duration.ofMinutes(4));
+        assertTrue(latest.containers("old").isEmpty());
     }
 
     @Test
@@ -734,5 +742,301 @@ class MetricsCollectorTest {
 
         assertEquals(25.0, latest.cpuAvg("n1", Duration.ofMinutes(5)), 1e-9);
         assertTrue(Double.isNaN(latest.cpuAvg("edge", Duration.ofMinutes(5))));
+    }
+
+    // ---------------------------------------------------------------- krug ispravaka 1
+
+    /** Uzorak u kojem {@code docker ps} i {@code docker stats} nisu uspjeli ({@code @err}), ili samo stats. */
+    static String sampleWithErr(long ts, boolean psErr) {
+        String s = sample(ts);
+        String ps = s.substring(s.indexOf("@ps\n"), s.indexOf("@stats\n"));
+        String stats = s.substring(s.indexOf("@stats\n"), s.indexOf("@end\n"));
+        return s.replace(stats, "@err stats docker stats: istek vremena (10 s)\n")
+                .replace(ps, psErr ? "@err ps istek vremena (10 s)\n" : ps);
+    }
+
+    @Test
+    void psErrorDoesNotReportZeroContainers() {
+        out("n1", readOutput(NOW, 0, 0, samples(NOW - 30, 2))).when("docker ps -a", new ExecResult(0, "", ""));
+        cache.refresh();
+        collector.readNode("n1");
+        assertEquals(new ContainerStatusCache.Running(1, 2), cache.running("web"));
+
+        // sljedeći paket: docker ps na nodeu nije uspio — to nije „nula kontejnera“
+        clock.plus(Duration.ofMinutes(1));
+        out("n1", readOutput(NOW + 60, NOW - 15, 0, sampleWithErr(NOW + 45, true)));
+        assertEquals(1, collector.readNode("n1").samples());
+
+        assertEquals(new ContainerStatusCache.Running(1, 2), cache.running("web"));
+        assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
+        // uzorak s greškom ne produljuje svježinu: nakon 3 min od zadnjeg ispravnog popisa opet docker ps
+        clock.plus(Duration.ofMinutes(3));
+        int ps = psCount("n1");
+        cache.refresh();
+        assertEquals(ps + 1, psCount("n1"));
+
+        // u paketu s više uzoraka vrijedi zadnji s ispravnim popisom
+        out("n1", readOutput(NOW + 240, NOW + 45, 0, sample(NOW + 225) + sampleWithErr(NOW + 240, true)));
+        collector.readNode("n1");
+        assertEquals(new ContainerStatusCache.Running(1, 2), cache.running("web"));
+    }
+
+    @Test
+    void statsErrorGivesUnknownCpuAndMem() {
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 30) + sampleWithErr(NOW - 15, false)));
+
+        collector.readNode("n1");
+
+        Map<String, LatestMetrics.CtrNow> web = latest.containers("web");
+        assertEquals(Set.of("web-app-1", "web-db-1"), web.keySet());
+        // nepoznato, ne 0: i zaustavljeni, jer bez docker stats ništa se ne zna
+        assertNull(web.get("web-app-1").cpu());
+        assertNull(web.get("web-app-1").mem());
+        assertNull(web.get("web-db-1").cpu());
+        assertEquals("running", web.get("web-app-1").state());
+    }
+
+    /** Tickovi kroz {@code minutes} minuta (sinkrono): broj čitanja po nodeu. */
+    private Map<String, Integer> reads(int minutes) {
+        Map<String, Integer> reads = new TreeMap<>();
+        for (int t = 0; t < minutes * 12; t++) {
+            collector.tick().forEach(n -> reads.merge(n, 1, Integer::sum));
+            clock.plus(Duration.ofSeconds(5));
+        }
+        return reads;
+    }
+
+    @Test
+    void unreachableNodeBacksOffAndRecovers() {
+        out("edge", readOutput(NOW, 0, 0, ""));
+        sshDown.put("n1", new IllegalStateException("Connection timed out"));
+
+        Map<String, Integer> r = reads(30);
+
+        // bez odgode 30 čitanja; s odgodom 3 + 1, 2, 4, 8 min … (najviše 10 min)
+        assertTrue(r.get("n1") <= 8, r.toString());
+        assertTrue(r.get("edge") >= 29, r.toString());
+        assertEquals("unreachable", collector.health().get("n1").state());
+        assertEquals(60, collector.backoff(3));
+        assertEquals(120, collector.backoff(4));
+        assertEquals(600, collector.backoff(8));
+        assertEquals(600, collector.backoff(40));
+
+        // node se vrati: čita se najkasnije za 10 min, a zatim opet svaku minutu
+        sshDown.clear();
+        out("n1", readOutput(NOW, 0, 0, ""));
+        Map<String, Integer> after = reads(20);
+        assertTrue(after.get("n1") >= 9, after.toString());
+        assertEquals(0, collector.health().get("n1").failures());
+    }
+
+    @Test
+    void nodeWithoutCollectorReadEveryFiveMinutes() {
+        out("edge", readOutput(NOW, 0, 0, ""));
+        out("n1", new ExecResult(0, "@now " + NOW + " 0\n@nocollector Error: No such container: spaas-metrics\n", ""));
+
+        Map<String, Integer> r = reads(30);
+
+        assertTrue(r.get("n1") >= 5 && r.get("n1") <= 7, r.toString());
+        assertEquals("no-collector", collector.health().get("n1").state());
+    }
+
+    @Test
+    void slowNodesDoNotStarveHealthyOnes() {
+        // 10 sporih nodeova (SSH istek nakon 35 s) i 50 zdravih; 4 čitača, interval 60 s. Bez odgode spori nodeovi
+        // traže 10 × 35 s svake minute, više od 4 × 60 s čitača, pa red raste i zdravi nodeovi čekaju sve dulje.
+        files.keySet().removeIf(k -> k.startsWith("nodes/") || k.startsWith("services/"));
+        Set<String> slow = new java.util.TreeSet<>();
+        for (int i = 0; i < 60; i++) {
+            String n = String.format("s%02d", i);
+            node(n);
+            if (i < 10) {
+                slow.add(n);
+                sshDown.put(n, new IllegalStateException("istek veze"));
+            } else {
+                out(n, readOutput(NOW, 0, 0, ""));
+            }
+        }
+        files.put("cluster.yml", utf8("name: test\nbaseDomain: test.local\nacmeEmail: a@test.local\nedgeNode: s59\n"));
+        // simulirani pool: posao zauzima čitača 35 s (spori node) ili 1 s; redoslijed kao u fiksnom poolu (FIFO)
+        java.util.ArrayDeque<Runnable> queue = new java.util.ArrayDeque<>();
+        String[] who = new String[1];
+        MetricsCollector c = new MetricsCollector(store, latest, cache, n -> {
+            who[0] = n;
+            RuntimeException down = sshDown.get(n);
+            if (down != null) throw down;
+            return exec(n);
+        }, git, ops, () -> Set.of(), true, Duration.ofSeconds(60), queue::add);
+        c.clock = clock;
+        long[] busyUntil = new long[4];
+        Map<String, List<Long>> readAt = new TreeMap<>();
+        for (int t = 0; t < 12 * 30; t++) {
+            long now = clock.instant().getEpochSecond();
+            c.tick();
+            for (int w = 0; w < busyUntil.length; w++) {
+                while (busyUntil[w] <= now && !queue.isEmpty()) {
+                    queue.poll().run();
+                    readAt.computeIfAbsent(who[0], k -> new ArrayList<>()).add(now);
+                    busyUntil[w] = Math.max(busyUntil[w], now) + (slow.contains(who[0]) ? 35 : 1);
+                }
+            }
+            clock.plus(Duration.ofSeconds(5));
+        }
+        // nakon prvih 10 min svaki zdravi node čitan barem jednom u dva intervala
+        long start = NOW + 600;
+        for (int i = 10; i < 60; i++) {
+            String n = String.format("s%02d", i);
+            List<Long> at = readAt.getOrDefault(n, List.of()).stream().filter(x -> x >= start).toList();
+            assertTrue(at.size() >= 9, n + ": " + at);
+            long prev = start;
+            for (long x : at) {
+                assertTrue(x - prev <= 120, n + " čeka " + (x - prev) + " s: " + at);
+                prev = x;
+            }
+        }
+    }
+
+    @Test
+    void topologyKeptWhenRepoUnreadable() {
+        out("n1", readOutput(NOW, 0, 0, samples(NOW - 30, 2)));
+        collector.readNode("n1");
+        // cluster.yml se ne može pročitati (npr. radna kopija usred toka): zadnja snimka ostaje
+        when(git.read("cluster.yml")).thenThrow(new IllegalStateException("U repou nedostaje cluster.yml"));
+        clock.plus(Duration.ofMinutes(2));
+
+        org.junit.jupiter.api.Assertions.assertDoesNotThrow(() -> collector.tick());
+        out("n1", readOutput(NOW + 120, NOW - 15, 0, sample(NOW + 105)));
+        assertNull(collector.readNode("n1").error());
+        assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
+    }
+
+    @Test
+    void goneNodeForgottenOnlyAfterTwoRollups() {
+        store.setCursor("old-node", NOW);
+        collector.forgetGoneNodes();
+        assertTrue(store.cursor("old-node").isPresent());
+        collector.forgetGoneNodes();
+        assertTrue(store.cursor("old-node").isEmpty());
+
+        // node koji se vrati između dvaju rollupa ostaje
+        store.setCursor("n1", NOW);
+        files.remove("nodes/n1.yml");
+        clock.plus(Duration.ofMinutes(2));
+        collector.forgetGoneNodes();
+        node("n1");
+        clock.plus(Duration.ofMinutes(2));
+        collector.forgetGoneNodes();
+        assertTrue(store.cursor("n1").isPresent());
+    }
+
+    @Test
+    void repeatedInsertFailureGivesAttention() {
+        out("n1", readOutput(NOW, 0, 0, samples(NOW - 45, 3)));
+        failInsert.set(true);
+        collector.readNode("n1");
+        collector.readNode("n1");
+        assertEquals("ok", collector.health().get("n1").state());
+
+        collector.readNode("n1");
+
+        assertEquals("no-collector", collector.health().get("n1").state());
+        assertTrue(collector.collectorError("n1").contains("disk je pun"), collector.collectorError("n1"));
+        failInsert.set(false);
+        collector.readNode("n1");
+        assertEquals("ok", collector.health().get("n1").state());
+    }
+
+    @Test
+    void droppedSeriesCountedOncePerPacket() {
+        // granica 10 serija kontejnera, paket 40 × 60 kontejnera u dva upisa; drugi upis prvi put ne uspije
+        AtomicInteger inserts = new AtomicInteger();
+        store = new MetricsStore(new MetricsDb(ds), 10, 2000) {
+            @Override
+            public int insert(List<NodePoint> n, List<CtrPoint> c, List<HostPoint> h) {
+                if (inserts.incrementAndGet() == 2) throw new IllegalStateException("prekid");
+                return super.insert(n, c, h);
+            }
+        };
+        collector = collector(n -> exec(n), Duration.ofSeconds(60));
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            String s = sample(NOW - 600 + 15L * i);
+            StringBuilder ps = new StringBuilder("@ps\n");
+            StringBuilder stats = new StringBuilder("@stats\n");
+            for (int k = 0; k < 60; k++) {
+                ps.append("c").append(k).append("\tweb-r").append(k).append("\trunning\tweb\tr").append(k).append('\n');
+                stats.append("c").append(k).append("\t1.00%\t1MiB / 1GiB\n");
+            }
+            b.append(s, 0, s.indexOf("@ps\n")).append(ps).append(stats).append("@end\n");
+        }
+        out("n1", readOutput(NOW, 0, 0, b.toString()));
+
+        assertNotNull(collector.readNode("n1").error());
+        assertEquals(0, collector.droppedSeries());
+        assertNull(collector.readNode("n1").error());
+
+        // 60 kontejnera, 10 dopušteno: 50 odbijenih, jednom (iako su i oba upisa i ponovljeno čitanje odbili iste)
+        assertEquals(50, collector.droppedSeries());
+    }
+
+    @Test
+    void oversizedOutputIsCollectorProblemNotUnreachable() {
+        out("n1", new ExecResult(0, "@now " + NOW + " 0\nspaas-metrics 1 0\n"
+                + "A".repeat((int) MetricsCollector.MAX_OUTPUT + 1) + "\n", ""));
+
+        for (int i = 0; i < 3; i++) collector.readNode("n1");
+
+        MetricsCollector.NodeHealth h = collector.health().get("n1");
+        assertEquals("no-collector", h.state());
+        assertEquals(0, h.failures());
+        assertTrue(collector.collectorError("n1").contains("8 MB"), collector.collectorError("n1"));
+    }
+
+    @Test
+    void feedIgnoredForServicesMovedSinceRefresh() {
+        when(git.head()).thenReturn("a");
+        out("n1", readOutput(NOW, 0, 0, samples(NOW - 30, 2))).when("docker ps -a", new ExecResult(0, "", ""));
+        cache.refresh();
+        assertEquals(new ContainerStatusCache.Running(0, 0), cache.running("web"));
+
+        // web je premješten (novi commit) prije sljedećeg refresha: uzorak s n1 ga ne smije prepisati
+        when(git.head()).thenReturn("b");
+        collector.readNode("n1");
+        assertEquals(new ContainerStatusCache.Running(0, 0), cache.running("web"));
+
+        // nakon refresha (isti HEAD) uzorak opet vrijedi
+        cache.refresh();
+        assertEquals(new ContainerStatusCache.Running(1, 2), cache.running("web"));
+    }
+
+    @Test
+    void freshnessByReceiveTimeNotNodeClock() {
+        // sat noda 10 min iza: uzorci su stari po satu noda, ali upravo primljeni
+        out("n1", readOutput(NOW - 600, 0, 0, samples(NOW - 630, 2))).when("docker ps -a", new ExecResult(0, "", ""));
+        cache.refresh();
+        int ps = psCount("n1");
+        collector.readNode("n1");
+
+        assertEquals(NOW, latest.node("n1").orElseThrow().receivedAt());
+        assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
+        cache.refresh();
+        assertEquals(ps, psCount("n1"));
+
+        // stariji paket (npr. ponovno čitanje nakon vraćanja sata) ne zamjenjuje novije kontejnere
+        out("n1", readOutput(NOW - 600, NOW - 615, 50, samples(NOW - 3000, 2)));
+        collector.readNode("n1");
+        assertEquals(NOW, latest.node("n1").orElseThrow().receivedAt());
+        assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
+    }
+
+    @Test
+    void backlogIsNotFresh() {
+        // zaostatak se još čita (preostalo > 0): prijem je ts uzorka, pa stari podaci nisu svježi
+        out("n1", readOutput(NOW, 0, 50, samples(NOW - 3000, 2)));
+        collector.readNode("n1");
+
+        assertEquals(NOW - 2985, latest.node("n1").orElseThrow().receivedAt());
+        assertTrue(latest.containers("web").isEmpty());
+        assertTrue(net.slavus.spaas.metrics.LatestMetrics.CTR_STALE.toSeconds() < 2985);
     }
 }
