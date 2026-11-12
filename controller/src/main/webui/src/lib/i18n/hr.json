@@ -2188,6 +2188,7 @@
 			"ldap": "LDAP bind lozinka",
 			"registry": "vjerodajnice registryja",
 			"webhook": "tajna webhooka",
+			"notify": "tajne obavijesti (SMTP lozinka, URL i tajna webhooka)",
 			"other": "ostalo"
 		},
 		"koristi": {
@@ -2209,6 +2210,7 @@
 			"ldap": "Postavke → LDAP",
 			"registry": "Postavke → Registryji",
 			"webhook": "nova tajna webhooka",
+			"notify": "Postavke → Nadzor",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

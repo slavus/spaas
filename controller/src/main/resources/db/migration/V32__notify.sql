@@ -1,5 +1,5 @@
 -- Obavijesti o stavkama pažnje (Notifier): stanje po ključu stavke (deduplikacija, podsjetnik, riješeno) i zapis
--- slanja. Vremena su epoch sekunde. Tajne (URL webhooka, lozinka) ovdje nikad ne idu; error je klasa greške i status.
+-- slanja. Vremena su epoch sekunde. Tajne (URL webhooka, lozinka) ovdje nikad ne idu, a error je klasa greške i status.
 CREATE TABLE notify_state (
     key TEXT PRIMARY KEY,
     kind TEXT,

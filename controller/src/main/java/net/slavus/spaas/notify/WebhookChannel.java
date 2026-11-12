@@ -76,6 +76,8 @@ public final class WebhookChannel implements Notifier.Channel {
     private final NotifyGuard.Resolver resolver;
     private final int connectMs;
     private final int totalMs;
+    /** Povjerenje za TLS; null = sustavni CA-ovi (samo test zadaje vlastiti CA). */
+    io.vertx.core.net.TrustOptions trust;
 
     public WebhookChannel(String url, String secret, String format, String cluster, String guiUrl,
             List<String> allowHosts, String wgSubnet, Vertx vertx, NotifyGuard.Resolver resolver) {
@@ -150,6 +152,9 @@ public final class WebhookChannel implements Notifier.Channel {
         boolean tls = t.scheme().equals(NotifyGuard.HTTPS);
         HttpClientOptions options = new HttpClientOptions().setConnectTimeout(connectMs).setKeepAlive(false)
                 .setMaxRedirects(0).setVerifyHost(true).setTrustAll(false).setForceSni(true).setMaxPoolSize(1);
+        if (trust != null) {
+            options.setTrustOptions(trust);
+        }
         RequestOptions req = new RequestOptions().setMethod(HttpMethod.POST)
                 .setServer(SocketAddress.inetSocketAddress(t.port(), address.getHostAddress()))
                 .setHost(t.host()).setPort(t.port()).setSsl(tls).setURI(t.pathAndQuery())

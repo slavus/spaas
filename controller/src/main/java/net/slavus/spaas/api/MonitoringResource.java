@@ -53,6 +53,8 @@ import net.slavus.spaas.repo.RepoPaths;
 @Produces(MediaType.APPLICATION_JSON)
 public class MonitoringResource {
 
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(MonitoringResource.class);
+
     static final String AUDIT_SETTINGS = "postavke nadzora";
     static final String AUDIT_TEST = "probna obavijest";
     static final String COMMIT_MESSAGE = "nadzor: postavke";
@@ -165,7 +167,13 @@ public class MonitoringResource {
         byte[] yaml = MonitoringYaml.write(next);
         String author = actor();
         String commit = RepoLock.run(() -> {
-            git.fetchAndFastForward();
+            net.slavus.spaas.repo.SyncResult sync = git.fetchAndFastForward();
+            if (sync.diverged()) {
+                // lokalni commit koji remote nema (push pukao nakon commita) blokirao bi svako spremanje
+                net.slavus.spaas.repo.SyncResult reset = git.resetToRemote();
+                LOG.warnf("Lokalna grana se razišla s remoteom; odbačen lokalni commit %s, grana vraćena na %s",
+                        reset.oldHead(), reset.newHead());
+            }
             String head = git.head();
             NotifySecrets.Values locked = secrets.read();
             if (!locked.equals(before)) {
@@ -217,6 +225,8 @@ public class MonitoringResource {
                     .header("Retry-After", Math.max(1, (e.retryAfter().toMillis() + 999) / 1000))
                     .entity(Map.of("code", THROTTLED, "error", "Probna obavijest najviše jednom u 10 sekundi"))
                     .build();
+        } catch (NotifySecrets.Unavailable e) {
+            return error(422, "NOTIFY_SECRETS_UNAVAILABLE", e.getMessage());
         }
         if (r == null) {
             return error(422, NOT_CONFIGURED, "Kanal " + channel + " nije postavljen");
@@ -234,7 +244,8 @@ public class MonitoringResource {
     }
 
     private static boolean smtpEndpointChanged(MonitoringConfig.Email old, MonitoringConfig.Email next) {
-        return old == null || !NotifyGuard.allowed(old.host(), List.of(next.host())) || old.port() != next.port() || !Objects.equals(old.security(), next.security())
+        return old == null || !NotifyGuard.allowed(old.host(), List.of(next.host())) || old.port() != next.port()
+                || !Objects.equals(old.security(), next.security())
                 || !Objects.equals(old.user(), next.user());
     }
 
