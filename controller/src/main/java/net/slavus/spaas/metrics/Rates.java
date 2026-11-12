@@ -57,8 +57,11 @@ public final class Rates {
                 disk = f;
             }
         }
-        return Optional.of(new NodePoint(node, cur.ts(), busy * 100.0 / total, cur.memTotal() - cur.memAvailable(),
-                cur.memTotal(), disk == null ? 0 : disk.used(), disk == null ? 0 : disk.total(), (double) rx / dt,
+        // bez MemTotal ili MemAvailable memorija se ne zna: 0/0 (pohrana daje null, ne 100 %)
+        boolean memKnown = cur.memTotal() > 0 && cur.memAvailable() >= 0 && cur.memAvailable() <= cur.memTotal();
+        return Optional.of(new NodePoint(node, cur.ts(), busy * 100.0 / total,
+                memKnown ? cur.memTotal() - cur.memAvailable() : 0, memKnown ? cur.memTotal() : 0,
+                disk == null ? 0 : disk.used(), disk == null ? 0 : disk.total(), (double) rx / dt,
                 (double) tx / dt, cur.load1()));
     }
 
@@ -68,9 +71,22 @@ public final class Rates {
     }
 
     /**
-     * Točke domena za interval {@code dt} sekundi. Domena koje nema u prethodnom uzorku broji se od nule (Caddy je
-     * stvara pri prvom zahtjevu); {@code prev == null} (prvi uzorak nakon pokretanja) ne daje točke. p95 je linearna
-     * interpolacija unutar kante (kao {@code histogram_quantile}), null kad u intervalu nije bilo zahtjeva.
+     * Točke domena između dvaju uzastopnih uzoraka istog noda. Uzorak bez sekcije {@code @caddy} (greška čitanja,
+     * {@code @err caddy}) prekida niz: s njim kao prethodnim ili trenutnim nema točaka, a sljedeći dobar uzorak je tek
+     * nova osnova. Pozivatelj zato pamti prethodni uzorak, ne zadnje poznate brojače.
+     */
+    public static List<HostPoint> hosts(Sample prev, Sample cur) {
+        if (prev == null || cur == null) {
+            return new ArrayList<>();
+        }
+        return hosts(prev.caddy(), cur.caddy(), cur.ts() - prev.ts(), cur.ts());
+    }
+
+    /**
+     * Točke domena za interval {@code dt} sekundi. Domena koje nema u prethodnim brojačima tek dobiva osnovu (bez
+     * točke): njen brojač može biti od reloada ili od prije, pa bi razlika od nule dala lažni vrh. {@code prev == null}
+     * (prvi uzorak nakon pokretanja ili nakon uzorka bez Caddyja) ne daje točke. p95 je linearna interpolacija unutar
+     * kante (kao {@code histogram_quantile}), null kad u intervalu nije bilo zahtjeva. 5xx nikad nije više od ukupnog.
      */
     public static List<HostPoint> hosts(CaddyCounters prev, CaddyCounters cur, long dt, long ts) {
         List<HostPoint> out = new ArrayList<>();
@@ -80,27 +96,25 @@ public final class Rates {
         cur.hosts().entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(e -> {
             CaddyCounters.Host c = e.getValue();
             CaddyCounters.Host p = prev.hosts().get(e.getKey());
-            double total = c.total() - (p == null ? 0 : p.total());
-            double e5 = c.e5() - (p == null ? 0 : p.e5());
+            if (p == null) {
+                return;
+            }
+            double total = c.total() - p.total();
+            double e5 = c.e5() - p.e5();
             if (total < 0 || e5 < 0) {
                 return;
             }
+            e5 = Math.min(e5, total);
             Double p95 = null;
-            if (total > 0) {
+            if (total > 0 && Arrays.equals(p.le(), c.le())) {
                 double[] delta = c.buckets().clone();
-                if (p != null) {
-                    if (!Arrays.equals(p.le(), c.le())) {
-                        delta = null;
-                    } else {
-                        for (int i = 0; i < delta.length; i++) {
-                            delta[i] -= p.buckets()[i];
-                            if (delta[i] < 0) {
-                                return;
-                            }
-                        }
+                for (int i = 0; i < delta.length; i++) {
+                    delta[i] -= p.buckets()[i];
+                    if (delta[i] < 0) {
+                        return;
                     }
                 }
-                p95 = delta == null ? null : quantileMs(P95, c.le(), delta, total);
+                p95 = quantileMs(P95, c.le(), delta, total);
             }
             out.add(new HostPoint(e.getKey(), ts, total / dt, e5 / dt, p95));
         });

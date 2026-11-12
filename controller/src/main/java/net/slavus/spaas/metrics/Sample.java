@@ -6,7 +6,8 @@ import java.util.Map;
 /**
  * Jedan uzorak kolektora {@code spaas-metrics} (format u {@link SampleParser}). {@code cpu} je null kad sekcija
  * {@code @stat} nije uspjela; {@code caddy} je null izvan edgea, a {@code du} kad uzorak nema mjerenje diska po
- * servisu (svakih 30 min).
+ * servisu (svakih 30 min). {@code caddy} je null i na edgeu kad čitanje Caddyja nije uspjelo ({@code @err caddy}), pa se
+ * promet tada ne zna (ne znači nula). {@code memTotal} i {@code memAvailable} su -1 kad ih nema u {@code /proc/meminfo}.
  */
 public record Sample(long ts, CpuTimes cpu, double load1, long memTotal, long memAvailable, List<Fs> fs,
         Map<String, NetDev> net, List<Ps> ps, Map<String, CtrStat> stats, CaddyCounters caddy, Du du) {

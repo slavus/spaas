@@ -16,15 +16,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.OptionalLong;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.HashMap;
 import net.slavus.spaas.db.SqliteTx;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * Pohrana metrika u {@code metrics.db}: sirove točke ({@code *_raw}, 15 s, 24 h) i petominutni prosjeci
  * ({@code *_5m}, 90 dana). Upit za raspon do 24 h čita sirove retke, dulji petominutne; korak je najmanji višekratnik
- * izvorne rezolucije uz koji serija ima najviše {@value #MAX_POINTS} točaka. U heapu je samo donja granica još
- * nesažetih upisa ({@link #rollup}).
+ * izvorne rezolucije uz koji serija ima najviše {@value #MAX_POINTS} točaka. Stanje (i granica još nesažetih upisa,
+ * {@link #rollup}) je u bazi, ne u heapu.
  */
 @ApplicationScoped
 public class MetricsStore {
@@ -37,16 +37,21 @@ public class MetricsStore {
     static final long SPARK_STEP = 120;
     static final int SPARK_POINTS = 30;
 
+    /** Serija se broji u granicu kardinalnosti dok je imala podatke u zadnja 24 h (starije ostaju za upite). */
+    static final long ACTIVE_WINDOW = 86_400;
+    static final long SUM_MIN_STEP = 30;
+
     private final MetricsDb db;
-    private final int maxSeries;
-    /** Najraniji ts upisan od zadnjeg rollupa (0 = još nepoznato, rollup čita sve sirove retke). */
-    private final AtomicLong dirtyFrom = new AtomicLong(0);
+    private final int maxCtrSeries;
+    private final int maxHostSeries;
 
     @Inject
-    public MetricsStore(MetricsDb db, @ConfigProperty(name = "spaas.metrics.max-series", defaultValue = "5000")
-            int maxSeries) {
+    public MetricsStore(MetricsDb db,
+            @ConfigProperty(name = "spaas.metrics.max-series", defaultValue = "5000") int maxCtrSeries,
+            @ConfigProperty(name = "spaas.metrics.max-host-series", defaultValue = "2000") int maxHostSeries) {
         this.db = db;
-        this.maxSeries = maxSeries;
+        this.maxCtrSeries = maxCtrSeries;
+        this.maxHostSeries = maxHostSeries;
     }
 
     // ---------------------------------------------------------------- upis
@@ -56,8 +61,9 @@ public class MetricsStore {
 
     /**
      * Upis paketa u jednoj transakciji ({@code INSERT OR IGNORE}, ponovljeni paket ne mijenja ništa). Nove serije
-     * kontejnera i hostova ne nastaju preko {@code spaas.metrics.max-series}; vraća broj takvih odbačenih serija.
-     * Kontejneri bez servisa se ne pohranjuju.
+     * kontejnera ne nastaju preko {@code spaas.metrics.max-series}, a domena preko
+     * {@code spaas.metrics.max-host-series} (odvojene granice: domene ne mogu istisnuti kontejnere); broje se serije s
+     * podacima u zadnja 24 h. Vraća broj odbačenih novih serija. Kontejneri bez servisa se ne pohranjuju.
      */
     public int insert(List<NodePoint> n, List<CtrPoint> c, List<HostPoint> h) {
         Map<String, SeriesRef> refs = new LinkedHashMap<>();
@@ -80,11 +86,13 @@ public class MetricsStore {
         if (refs.isEmpty()) {
             return 0;
         }
-        // prije upisa: rollup koji se izvodi istodobno ostavlja ove odsječke za sljedeći krug
-        dirtyFrom.accumulateAndGet(minTs, Math::min);
+        long first = minTs;
+        long last = refs.values().stream().mapToLong(SeriesRef::lastTs).max().orElse(first);
         try (Connection con = db.connection()) {
             int dropped = SqliteTx.immediate(con, tx -> {
-                Map<String, Long> ids = resolveSeries(tx, refs);
+                // u istoj transakciji kao upis: rollup (također BEGIN IMMEDIATE) vidi oboje ili ništa
+                update(tx, "UPDATE meta SET value = min(value, ?) WHERE key = 'dirty_from'", first);
+                Map<String, Long> ids = resolveSeries(tx, refs, last);
                 try (PreparedStatement ps = tx.prepareStatement("INSERT OR IGNORE INTO node_raw(sid, ts, cpu, "
                         + "mem_used, mem_total, disk_used, disk_total, rx_bps, tx_bps, load1) VALUES (?,?,?,?,?,?,?,?,?,?)")) {
                     for (NodePoint p : n) {
@@ -166,10 +174,13 @@ public class MetricsStore {
                 (a, b) -> b.lastTs() >= a.lastTs() ? b : a);
     }
 
-    /** Id serija iz paketa; nova serija kontejnera ili hosta preko granice nema id. */
-    private Map<String, Long> resolveSeries(Connection tx, Map<String, SeriesRef> refs) throws SQLException {
+    /**
+     * Id serija iz paketa; nova serija kontejnera ili hosta preko granice svoje vrste nema id. Aktivne su serije s
+     * podacima u {@value #ACTIVE_WINDOW} s prije najnovije točke paketa.
+     */
+    private Map<String, Long> resolveSeries(Connection tx, Map<String, SeriesRef> refs, long now) throws SQLException {
         Map<String, Long> ids = new LinkedHashMap<>();
-        long limited = -1;
+        Map<String, Long> active = new HashMap<>();
         try (PreparedStatement find = tx.prepareStatement("SELECT id FROM series WHERE kind = ? AND key = ?");
                 PreparedStatement touch = tx.prepareStatement("UPDATE series SET last_ts = max(last_ts, ?), "
                         + "node = ?, service = ?, container = ? WHERE id = ?");
@@ -196,13 +207,13 @@ public class MetricsStore {
                     continue;
                 }
                 if (!r.kind().equals("node")) {
-                    if (limited < 0) {
-                        limited = countLimited(tx);
-                    }
-                    if (limited >= maxSeries) {
+                    long count = active.containsKey(r.kind()) ? active.get(r.kind())
+                            : countActive(tx, r.kind(), now - ACTIVE_WINDOW);
+                    if (count >= (r.kind().equals("host") ? maxHostSeries : maxCtrSeries)) {
+                        active.put(r.kind(), count);
                         continue;
                     }
-                    limited++;
+                    active.put(r.kind(), count + 1);
                 }
                 add.setString(1, r.kind());
                 add.setString(2, r.key());
@@ -220,11 +231,15 @@ public class MetricsStore {
         return ids;
     }
 
-    private static long countLimited(Connection tx) throws SQLException {
-        try (Statement st = tx.createStatement();
-                ResultSet rs = st.executeQuery("SELECT count(*) FROM series WHERE kind IN ('ctr', 'host')")) {
-            rs.next();
-            return rs.getLong(1);
+    private static long countActive(Connection tx, String kind, long since) throws SQLException {
+        try (PreparedStatement ps = tx.prepareStatement(
+                "SELECT count(*) FROM series WHERE kind = ? AND last_ts > ?")) {
+            ps.setString(1, kind);
+            ps.setLong(2, since);
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
         }
     }
 
@@ -243,11 +258,20 @@ public class MetricsStore {
     }
 
     static Grid grid(Range r, long now) {
+        return grid(r, now, 0);
+    }
+
+    /**
+     * Mreža s korakom barem {@code minStep}: zbrojevi preko više serija ({@link #containers}, {@link #hostsTotal})
+     * koriste {@value #SUM_MIN_STEP} s, da uzorci različitih nodeova pomaknuti za sekundu-dvije ne padnu u susjedne
+     * korake i zbroj ne titra.
+     */
+    static Grid grid(Range r, long now, long minStep) {
         long length = r.length().toSeconds();
         boolean raw = length <= RAW_KEEP;
         long base = raw ? RAW_STEP : STEP_5M;
         long step = base;
-        while ((length + step - 1) / step > MAX_POINTS) {
+        while (step < minStep || (length + step - 1) / step > MAX_POINTS) {
             step += base;
         }
         int n = (int) ((length + step - 1) / step);
@@ -301,7 +325,7 @@ public class MetricsStore {
      * {@code mem:<kontejner>} po compose servisu (zbroj replika i nodeova).
      */
     public Map<String, Points> containers(String service, Range r, long now) {
-        Grid g = grid(r, now);
+        Grid g = grid(r, now, SUM_MIN_STEP);
         Double[] cpu = empty(g.n());
         Double[] mem = empty(g.n());
         Map<String, Double[]> perCpu = new java.util.TreeMap<>();
@@ -365,7 +389,7 @@ public class MetricsStore {
 
     /** Ukupno preko svih domena: {@code rps} (zahtjeva u sekundi) i {@code e5pct} (udio 5xx u %). */
     public Map<String, Points> hostsTotal(Range r, long now) {
-        Grid g = grid(r, now);
+        Grid g = grid(r, now, SUM_MIN_STEP);
         Double[] rps = empty(g.n());
         Double[] e5pct = empty(g.n());
         String sql = "SELECT b, sum(r), sum(e) FROM (SELECT (ts / ?) * ? AS b, avg(rps) AS r, avg(e5) AS e FROM host_"
@@ -511,33 +535,38 @@ public class MetricsStore {
 
     /**
      * Puni {@code *_5m} za završene petominutne odsječke od najranijeg upisa nakon prethodnog rollupa (prosjek, za
-     * {@code p95_ms} maksimum odsječka). Odsječak se ponovno računa iz sirovih redaka kad u njega stignu zaostali
-     * uzorci, pa je ponovljeni rollup idempotentan. Zatim briše sirove retke starije od 24 h (granica na početku
-     * odsječka, pa se nijedan odsječak ne sažme djelomično), petominutne starije od 90 dana i serije bez podataka 90
-     * dana.
+     * {@code p95_ms} maksimum odsječka). Granica {@code dirty_from} je u bazi i mijenja se u istoj transakciji kao upis
+     * (oboje {@code BEGIN IMMEDIATE}), pa istodobni upis i rollup ne gube odsječak, a restart kontrolera ne znači
+     * ponovno čitanje svih sirovih redaka.
+     * <ul>
+     *   <li>Odsječak čiji su sirovi retci još svi u bazi (nakon granice brisanja od 24 h) ponovno se računa iz njih kad
+     *       u njega stignu zaostali uzorci, pa je ponovljeni rollup idempotentan.</li>
+     *   <li>Odsječak stariji od te granice ima samo zaostale retke (ostali su obrisani), pa se ne prepisuje: upisuje se
+     *       samo kad ga još nema. Ponovljeni stari paket tako ne kvari dobar prosjek.</li>
+     * </ul>
+     * Zatim briše sirove retke starije od 24 h (granica na početku odsječka, pa se nijedan odsječak ne sažme
+     * djelomično), petominutne starije od 90 dana i serije bez podataka 90 dana.
      */
     public void rollup(long now) {
         long end = Math.floorDiv(now, STEP_5M) * STEP_5M;
-        long seen = dirtyFrom.getAndSet(end);
-        long from = Math.floorDiv(Math.min(seen, end), STEP_5M) * STEP_5M;
         long rawCutoff = Math.floorDiv(now - RAW_KEEP, STEP_5M) * STEP_5M;
         long cutoff5m = now - KEEP_5M;
         try (Connection c = db.connection()) {
             SqliteTx.immediate(c, tx -> {
-                if (from < end) {
-                    update(tx, "INSERT OR REPLACE INTO node_5m(sid, ts, cpu, mem_used, mem_total, disk_used, "
-                            + "disk_total, rx_bps, tx_bps, load1) SELECT sid, (ts / 300) * 300 AS b, avg(cpu), "
-                            + "CAST(avg(mem_used) AS INTEGER), CAST(avg(mem_total) AS INTEGER), "
-                            + "CAST(avg(disk_used) AS INTEGER), CAST(avg(disk_total) AS INTEGER), avg(rx_bps), "
-                            + "avg(tx_bps), avg(load1) FROM node_raw WHERE ts >= ? AND ts < ? GROUP BY sid, b",
-                            from, end);
-                    update(tx, "INSERT OR REPLACE INTO ctr_5m(sid, ts, cpu, mem) SELECT sid, (ts / 300) * 300 AS b, "
-                            + "avg(cpu), CAST(avg(mem) AS INTEGER) FROM ctr_raw WHERE ts >= ? AND ts < ? "
-                            + "GROUP BY sid, b", from, end);
-                    update(tx, "INSERT OR REPLACE INTO host_5m(sid, ts, rps, e5, p95_ms) SELECT sid, "
-                            + "(ts / 300) * 300 AS b, avg(rps), avg(e5), max(p95_ms) FROM host_raw "
-                            + "WHERE ts >= ? AND ts < ? GROUP BY sid, b", from, end);
+                long dirty;
+                try (Statement st = tx.createStatement();
+                        ResultSet rs = st.executeQuery("SELECT value FROM meta WHERE key = 'dirty_from'")) {
+                    dirty = rs.next() ? rs.getLong(1) : 0;
                 }
+                long from = Math.floorDiv(Math.min(dirty, end), STEP_5M) * STEP_5M;
+                long split = Math.max(from, Math.min(rawCutoff, end));
+                if (from < split) {
+                    summarize(tx, "INSERT OR IGNORE", from, split);
+                }
+                if (split < end) {
+                    summarize(tx, "INSERT OR REPLACE", split, end);
+                }
+                update(tx, "UPDATE meta SET value = ? WHERE key = 'dirty_from'", end);
                 for (String t : List.of("node", "ctr", "host")) {
                     update(tx, "DELETE FROM " + t + "_raw WHERE ts < ?", rawCutoff);
                     update(tx, "DELETE FROM " + t + "_5m WHERE ts < ?", cutoff5m);
@@ -545,11 +574,21 @@ public class MetricsStore {
                 update(tx, "DELETE FROM series WHERE last_ts < ?", cutoff5m);
                 return null;
             });
-        } catch (SQLException | RuntimeException e) {
-            dirtyFrom.accumulateAndGet(from, Math::min);
-            throw e instanceof RuntimeException re ? re
-                    : new IllegalStateException("Sažimanje metrika nije uspjelo: " + e.getMessage(), e);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Sažimanje metrika nije uspjelo: " + e.getMessage(), e);
         }
+    }
+
+    private static void summarize(Connection tx, String verb, long from, long until) throws SQLException {
+        update(tx, verb + " INTO node_5m(sid, ts, cpu, mem_used, mem_total, disk_used, disk_total, rx_bps, tx_bps, "
+                + "load1) SELECT sid, (ts / 300) * 300 AS b, avg(cpu), CAST(avg(mem_used) AS INTEGER), "
+                + "CAST(avg(mem_total) AS INTEGER), CAST(avg(disk_used) AS INTEGER), CAST(avg(disk_total) AS INTEGER), "
+                + "avg(rx_bps), avg(tx_bps), avg(load1) FROM node_raw WHERE ts >= ? AND ts < ? GROUP BY sid, b",
+                from, until);
+        update(tx, verb + " INTO ctr_5m(sid, ts, cpu, mem) SELECT sid, (ts / 300) * 300 AS b, avg(cpu), "
+                + "CAST(avg(mem) AS INTEGER) FROM ctr_raw WHERE ts >= ? AND ts < ? GROUP BY sid, b", from, until);
+        update(tx, verb + " INTO host_5m(sid, ts, rps, e5, p95_ms) SELECT sid, (ts / 300) * 300 AS b, avg(rps), "
+                + "avg(e5), max(p95_ms) FROM host_raw WHERE ts >= ? AND ts < ? GROUP BY sid, b", from, until);
     }
 
     private static void update(Connection tx, String sql, long... args) throws SQLException {

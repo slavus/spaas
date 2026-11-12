@@ -23,6 +23,8 @@ public class MetricsDb {
     /** {@code cache_size} u KiB (negativno): 8 MB. */
     public static final int CACHE_KIB = -8000;
     public static final int BUSY_TIMEOUT_MS = 10_000;
+    /** WAL se nakon checkpointa skraćuje na najviše 16 MB. */
+    public static final long JOURNAL_SIZE_LIMIT = 16L * 1024 * 1024;
 
     private final javax.sql.DataSource ds;
 
@@ -45,6 +47,7 @@ public class MetricsDb {
         cfg.setJournalMode(SQLiteConfig.JournalMode.WAL);
         cfg.setCacheSize(CACHE_KIB);
         cfg.setBusyTimeout(BUSY_TIMEOUT_MS);
+        cfg.setPragma(SQLiteConfig.Pragma.JOURNAL_SIZE_LIMIT, String.valueOf(JOURNAL_SIZE_LIMIT));
         SQLiteDataSource ds = new SQLiteDataSource(cfg);
         ds.setUrl("jdbc:sqlite:" + file);
         return ds;

@@ -1,10 +1,6 @@
 package net.slavus.spaas.metrics;
 
-import jakarta.ws.rs.WebApplicationException;
-import jakarta.ws.rs.core.MediaType;
-import jakarta.ws.rs.core.Response;
 import java.time.Duration;
-import java.util.Map;
 
 /** Raspon grafova: do 24 h iz sirovih točaka (15 s), dulji iz petominutnih prosjeka. */
 public enum Range {
@@ -13,6 +9,16 @@ public enum Range {
     D7("7d", Duration.ofDays(7)),
     D30("30d", Duration.ofDays(30)),
     D90("90d", Duration.ofDays(90));
+
+    /** Neispravan raspon; REST sloj ({@code api.ErrorMapper}) ga vraća kao 400 {@code RANGE_INVALID}. */
+    public static final class InvalidException extends RuntimeException {
+        public static final String CODE = "RANGE_INVALID";
+
+        InvalidException(String value) {
+            super("Raspon mora biti 1h, 24h, 7d, 30d ili 90d, a ne „"
+                    + (value == null ? "" : value.length() > 20 ? value.substring(0, 20) + "…" : value) + "“");
+        }
+    }
 
     private final String text;
     private final Duration length;
@@ -26,21 +32,18 @@ public enum Range {
         return length;
     }
 
-    /** {@code 1h}, {@code 24h}, {@code 7d}, {@code 30d} ili {@code 90d}; ostalo je 400 {@code RANGE_INVALID}. */
+    /** Oblik iz upita ({@code 24h}). */
+    public String text() {
+        return text;
+    }
+
+    /** {@code 1h}, {@code 24h}, {@code 7d}, {@code 30d} ili {@code 90d}; ostalo je {@link InvalidException}. */
     public static Range parse(String s) {
         for (Range r : values()) {
             if (r.text.equals(s)) {
                 return r;
             }
         }
-        throw new WebApplicationException(Response.status(Response.Status.BAD_REQUEST)
-                .type(MediaType.APPLICATION_JSON)
-                .entity(Map.of("code", "RANGE_INVALID", "error", "Raspon mora biti 1h, 24h, 7d, 30d ili 90d"))
-                .build());
-    }
-
-    /** Oblik iz upita ({@code 24h}). */
-    public String text() {
-        return text;
+        throw new InvalidException(s);
     }
 }

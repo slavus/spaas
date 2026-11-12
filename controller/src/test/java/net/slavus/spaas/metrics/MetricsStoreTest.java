@@ -36,7 +36,7 @@ class MetricsStoreTest {
     void setUp() {
         ds = MetricsDb.file(tmp.resolve("metrics.db"));
         Flyway.configure().dataSource(ds).locations("classpath:db/metrics").load().migrate();
-        store = new MetricsStore(new MetricsDb(ds), 5000);
+        store = new MetricsStore(new MetricsDb(ds), 5000, 2000);
     }
 
     static NodePoint node(long ts, double cpu) {
@@ -224,7 +224,7 @@ class MetricsStoreTest {
 
     @Test
     void cardinalityLimitDropsNewSeries() throws Exception {
-        store = new MetricsStore(new MetricsDb(ds), 2);
+        store = new MetricsStore(new MetricsDb(ds), 2, 1);
         List<CtrPoint> c = List.of(
                 new CtrPoint("n1", "shop", "web", "shop-web-1", NOW, 10, 100),
                 new CtrPoint("n1", "shop", "db", "shop-db-1", NOW, 20, 200),
@@ -235,11 +235,124 @@ class MetricsStoreTest {
         assertEquals(2, count("SELECT count(*) FROM series WHERE kind = 'ctr'"));
         assertEquals(2, count("SELECT count(*) FROM ctr_raw"));
         assertEquals(1, count("SELECT count(*) FROM series WHERE kind = 'node'"), "nodeovi nisu pod granicom");
-        // postojeće serije se i dalje pune; nova serija hosta je također pod granicom
-        assertEquals(1, store.insert(List.of(), List.of(new CtrPoint("n1", "shop", "web", "shop-web-1", NOW + 15, 11,
-                110)), List.of(new HostPoint("a.example.com", NOW, 1, 0, null))));
+        // postojeće serije se i dalje pune
+        assertEquals(0, store.insert(List.of(), List.of(new CtrPoint("n1", "shop", "web", "shop-web-1", NOW + 15, 11,
+                110)), List.of()));
         assertEquals(3, count("SELECT count(*) FROM ctr_raw"));
-        assertEquals(0, count("SELECT count(*) FROM host_raw"));
+    }
+
+    @Test
+    void hostAndContainerCapsAreSeparate() throws Exception {
+        store = new MetricsStore(new MetricsDb(ds), 2, 1);
+        // domene ne istiskuju kontejnere: puna granica kontejnera ne smeta prvoj domeni, i obrnuto
+        store.insert(List.of(), List.of(
+                new CtrPoint("n1", "shop", "web", "shop-web-1", NOW, 10, 100),
+                new CtrPoint("n1", "shop", "db", "shop-db-1", NOW, 20, 200)), List.of());
+        assertEquals(1, store.insert(List.of(), List.of(), List.of(
+                new HostPoint("a.example.com", NOW, 1, 0, null),
+                new HostPoint("b.example.com", NOW, 1, 0, null))));
+        assertEquals(1, count("SELECT count(*) FROM series WHERE kind = 'host'"));
+        assertEquals(2, count("SELECT count(*) FROM series WHERE kind = 'ctr'"));
+    }
+
+    @Test
+    void staleSeriesDoNotCountAgainstCap() throws Exception {
+        store = new MetricsStore(new MetricsDb(ds), 1, 1);
+        store.insert(List.of(), List.of(new CtrPoint("n1", "old", "web", "old-web-1", NOW - 2 * DAY, 1, 1)),
+                List.of(new HostPoint("old.example.com", NOW - 2 * DAY, 1, 0, null)));
+        // stara serija (bez podataka 24 h) ostaje za upite, ali ne zauzima mjesto novoj
+        assertEquals(0, store.insert(List.of(), List.of(new CtrPoint("n1", "new", "web", "new-web-1", NOW, 1, 1)),
+                List.of(new HostPoint("new.example.com", NOW, 1, 0, null))));
+        assertEquals(2, count("SELECT count(*) FROM series WHERE kind = 'ctr'"));
+        assertEquals(2, count("SELECT count(*) FROM series WHERE kind = 'host'"));
+        // aktivne sada popunjavaju granicu
+        assertEquals(1, store.insert(List.of(), List.of(new CtrPoint("n1", "x", "web", "x-web-1", NOW, 1, 1)),
+                List.of()));
+    }
+
+    @Test
+    void concurrentInsertAndRollupLoseNoBucket() throws Exception {
+        long base = NOW - 6 * 3600;
+        int buckets = 48;
+        java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+        Thread roller = new Thread(() -> {
+            while (!done.get()) {
+                store.rollup(NOW);
+            }
+        });
+        roller.start();
+        try {
+            // zaostali uzorci starih odsječaka stižu dok rollup radi
+            for (int b = 0; b < buckets; b++) {
+                for (int i = 0; i < 20; i++) {
+                    long ts = base + b * 300L + i * 15;
+                    store.insert(List.of(node(ts, i % 2 == 0 ? 10 : 30)), List.of(), List.of());
+                }
+            }
+        } finally {
+            done.set(true);
+            roller.join();
+        }
+        store.rollup(NOW);
+        assertEquals(buckets, count("SELECT count(*) FROM node_5m"));
+        assertEquals(0, count("SELECT count(*) FROM node_5m WHERE abs(cpu - 20) > 1e-9"),
+                "svaki odsječak je prosjek svih svojih uzoraka");
+    }
+
+    @Test
+    void dirtyMarkSurvivesRestart() throws Exception {
+        long b = NOW - 3600;
+        store.insert(List.of(node(b, 10)), List.of(), List.of());
+        store.rollup(NOW);
+        store.insert(List.of(node(b + 15, 30)), List.of(), List.of());
+        // novi proces (restart kontrolera): granica nesažetih upisa je u bazi
+        MetricsStore restarted = new MetricsStore(new MetricsDb(ds), 5000, 2000);
+        restarted.rollup(NOW + 5);
+        assertEquals(20, count("SELECT CAST(cpu AS INTEGER) FROM node_5m WHERE ts = " + b));
+        assertEquals(NOW, count("SELECT value FROM meta WHERE key = 'dirty_from'"));
+    }
+
+    @Test
+    void oldBacklogDoesNotOverwriteGood5m() throws Exception {
+        long b = NOW - 2 * DAY;
+        List<NodePoint> full = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            full.add(node(b + i * 15, 10));
+        }
+        store.insert(full, List.of(), List.of());
+        store.rollup(b + 600);
+        assertEquals(10, count("SELECT CAST(cpu AS INTEGER) FROM node_5m WHERE ts = " + b));
+        // sirovi retci tog odsječka su obrisani; ponovljeni dio paketa (drugačije vrijednosti) ne kvari prosjek
+        store.rollup(NOW);
+        assertEquals(0, count("SELECT count(*) FROM node_raw"));
+        store.insert(List.of(node(b + 30, 90)), List.of(), List.of());
+        store.rollup(NOW + 1);
+        assertEquals(10, count("SELECT CAST(cpu AS INTEGER) FROM node_5m WHERE ts = " + b));
+        // odsječak kojeg nema se ipak upisuje
+        store.insert(List.of(node(b + 3000, 50)), List.of(), List.of());
+        store.rollup(NOW + 2);
+        assertEquals(50, count("SELECT CAST(cpu AS INTEGER) FROM node_5m WHERE ts = " + (b + 3000)));
+    }
+
+    @Test
+    void summedSeriesUseAtLeast30sStep() {
+        // dva noda uzorkuju pomaknuto za 5 s: zbroj u koraku od 15 s bi titrao između jednog i dva kontejnera
+        List<CtrPoint> c = new ArrayList<>();
+        for (long ts = NOW - 600; ts <= NOW; ts += 15) {
+            c.add(new CtrPoint("n1", "shop", "web", "shop-web-1", ts, 10, 100));
+            c.add(new CtrPoint("n2", "shop", "web", "shop-web-2", ts + 5, 10, 100));
+        }
+        store.insert(List.of(), c, List.of());
+        Points cpu = store.containers("shop", Range.H1, NOW).get("cpu");
+        assertEquals(30, cpu.step());
+        assertEquals(30, store.hostsTotal(Range.H1, NOW).get("rps").step());
+        for (int i = 0; i < cpu.values().size() - 1; i++) {
+            Double v = cpu.values().get(i);
+            if (v != null) {
+                assertEquals(20.0, v, 1e-9, "korak " + (cpu.from() + i * cpu.step()));
+            }
+        }
+        assertEquals(15, store.node("n1", Range.H1, NOW).get("cpu").step(), "serija jednog noda ostaje 15 s");
     }
 
     @Test
@@ -299,11 +412,9 @@ class MetricsStoreTest {
         assertEquals(Range.H1, Range.parse("1h"));
         assertEquals(Range.D90, Range.parse("90d"));
         assertEquals(java.time.Duration.ofDays(7), Range.D7.length());
-        var e = org.junit.jupiter.api.Assertions.assertThrows(jakarta.ws.rs.WebApplicationException.class,
-                () -> Range.parse("2h"));
-        assertEquals(400, e.getResponse().getStatus());
-        assertNotNull(e.getResponse().getEntity());
-        assertTrue(e.getResponse().getEntity().toString().contains("RANGE_INVALID"));
+        var e = org.junit.jupiter.api.Assertions.assertThrows(Range.InvalidException.class, () -> Range.parse("2h"));
+        assertNotNull(e.getMessage());
+        org.junit.jupiter.api.Assertions.assertThrows(Range.InvalidException.class, () -> Range.parse(null));
     }
 
     private static Double last(Points p) {

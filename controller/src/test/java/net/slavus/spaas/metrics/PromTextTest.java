@@ -78,6 +78,41 @@ class PromTextTest {
         return PromTextTest.class.getResourceAsStream("/metrics/" + name);
     }
 
+    private static CaddyCounters build(CaddyCounters.Builder b, String... lines) {
+        for (String l : lines) {
+            b.line(l);
+        }
+        return b.build();
+    }
+
+    @Test
+    void unknownHostsFoldedIntoOther() {
+        String c = "caddy_http_request_duration_seconds_count";
+        CaddyCounters out = build(new CaddyCounters.Builder("shop.example.com"::equals, 10),
+                c + "{code=\"200\",host=\"SHOP.example.com:443\"} 5",
+                c + "{code=\"200\",host=\"scanner-1.evil\"} 3",
+                c + "{code=\"502\",host=\"scanner-2.evil\"} 2",
+                c + "{code=\"404\",host=\"_other\"} 1");
+        assertEquals(java.util.Set.of("shop.example.com", "_other"), out.hosts().keySet());
+        assertEquals(5, out.hosts().get("shop.example.com").total(), 1e-9);
+        assertEquals(6, out.hosts().get("_other").total(), 1e-9);
+        assertEquals(2, out.hosts().get("_other").e5(), 1e-9);
+    }
+
+    @Test
+    void tooManyHostsIsOverflow() {
+        CaddyCounters.Builder b = new CaddyCounters.Builder(h -> true, 3);
+        for (int i = 0; i < 5; i++) {
+            b.line("caddy_http_request_duration_seconds_count{code=\"200\",host=\"h" + i + ".example.com\"} 1");
+        }
+        assertTrue(b.overflow());
+        CaddyCounters.Builder buckets = new CaddyCounters.Builder();
+        for (int i = 0; i < 100; i++) {
+            buckets.line("caddy_http_request_duration_seconds_bucket{host=\"a\",le=\"" + i + "\"} 1");
+        }
+        assertTrue(buckets.overflow(), "kante su također ograničene");
+    }
+
     @Test
     void caddyRawAndAggregatedEqual() throws Exception {
         CaddyCounters raw = counters("caddy-2.11-raw.txt");

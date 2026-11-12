@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.function.Predicate;
 
 /**
  * Brojači Caddyja po domeni (labela {@code host} uz {@code metrics { per_host }}; nepoznate su {@code _other}) iz
@@ -15,6 +16,20 @@ public record CaddyCounters(Map<String, Host> hosts) {
 
     static final String COUNT = "caddy_http_request_duration_seconds_count";
     static final String BUCKET = "caddy_http_request_duration_seconds_bucket";
+    /** Caddy pod ovim imenom skuplja nekonfigurirane domene; kontroler i kolektor tu svode i nepoznate. */
+    public static final String OTHER = "_other";
+    public static final int MAX_HOSTS = 2000;
+    static final int MAX_BUCKETS = 64;
+
+    /** Domena malim slovima, bez porta ({@code shop.example.com:443} → {@code shop.example.com}). */
+    public static String normalize(String host) {
+        String h = host.strip().toLowerCase(java.util.Locale.ROOT);
+        int colon = h.lastIndexOf(':');
+        if (colon > 0 && colon == h.indexOf(':') && h.substring(colon + 1).chars().allMatch(Character::isDigit)) {
+            h = h.substring(0, colon);
+        }
+        return h;
+    }
 
     public CaddyCounters {
         hosts = Map.copyOf(hosts);
@@ -52,6 +67,30 @@ public record CaddyCounters(Map<String, Host> hosts) {
         }
 
         private final Map<String, Acc> hosts = new HashMap<>();
+        private final Predicate<String> known;
+        private final int maxHosts;
+        private boolean overflow;
+
+        /** Sve domene se zadržavaju (testovi, alati); granica je {@value #MAX_HOSTS} domena. */
+        public Builder() {
+            this(h -> true, MAX_HOSTS);
+        }
+
+        /**
+         * {@code known} prima domenu malim slovima bez porta; domena koju ne prepoznaje broji se pod {@value #OTHER}.
+         * Caddy bilježi i domene koje klijenti s interneta pošalju u SNI-ju ili zaglavlju Host, pa bez toga svaki
+         * skener stvara novu seriju. Više od {@code maxHosts} različitih domena nakon toga je preljev
+         * ({@link #overflow()}): uzorak tada nema prometa umjesto da raste bez granice.
+         */
+        public Builder(Predicate<String> known, int maxHosts) {
+            this.known = known;
+            this.maxHosts = maxHosts;
+        }
+
+        /** Previše različitih domena ili kanti; {@link #build()} tada nema smisla. */
+        public boolean overflow() {
+            return overflow;
+        }
 
         /** Vraća false za oštećen redak. */
         public boolean line(String line) {
@@ -59,8 +98,17 @@ public record CaddyCounters(Map<String, Host> hosts) {
                 return PromText.forEach(line, (m, v) -> {});
             }
             return PromText.forEach(line, (m, v) -> {
-                String host = m.labels().get("host");
-                if (host == null) {
+                String raw = m.labels().get("host");
+                if (raw == null || overflow) {
+                    return;
+                }
+                String host = normalize(raw);
+                if (!host.equals(OTHER) && !known.test(host)) {
+                    host = OTHER;
+                }
+                if (!hosts.containsKey(host) && hosts.size() >= maxHosts) {
+                    overflow = true;
+                    hosts.clear();
                     return;
                 }
                 if (m.name().equals(COUNT)) {
@@ -73,7 +121,13 @@ public record CaddyCounters(Map<String, Host> hosts) {
                 } else if (m.name().equals(BUCKET)) {
                     Double le = le(m.labels().get("le"));
                     if (le != null) {
-                        hosts.computeIfAbsent(host, k -> new Acc()).buckets.merge(le, v, Double::sum);
+                        TreeMap<Double, Double> b = hosts.computeIfAbsent(host, k -> new Acc()).buckets;
+                        if (!b.containsKey(le) && b.size() >= MAX_BUCKETS) {
+                            overflow = true;
+                            hosts.clear();
+                            return;
+                        }
+                        b.merge(le, v, Double::sum);
                     }
                 }
             });

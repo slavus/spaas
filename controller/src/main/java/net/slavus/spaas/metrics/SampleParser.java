@@ -7,6 +7,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * Parser uzoraka kolektora {@code spaas-metrics} (isti format šalje agent u planu 9). Jedan ili više uzoraka zaredom:
@@ -27,13 +28,38 @@ import java.util.function.Consumer;
  * </pre>
  *
  * Obrađuje redak po redak; u heapu je samo uzorak koji se upravo čita. Uzorak bez {@code @end} ili s nepoznatom
- * verzijom se preskače. Nepoznata sekcija i oštećen redak se preskaču i broje u {@link #skippedLines()}.
+ * verzijom se preskače. Nepoznata sekcija i oštećen redak se preskaču i broje u {@link #skippedLines()}. Granice
+ * drže heap ograničenim i kad je ulaz neispravan: redak do {@value #MAX_LINE} znakova, a uzorak s više od
+ * {@value #MAX_CONTAINERS} kontejnera (ili sučelja, datotečnih sustava, servisa u {@code @du} preko svojih granica) se
+ * odbacuje. {@code memTotal} i {@code memAvailable} su -1 kad ih {@code @mem} nema.
  */
 public class SampleParser {
 
     public static final int VERSION = 1;
+    /** Najdulji redak u znakovima; dulji se preskače (i broji) bez čitanja u heap. */
+    static final int MAX_LINE = 64 * 1024;
+    /** Najviše kontejnera ({@code @ps}, {@code @stats}) po uzorku; više znači da se uzorak odbacuje. */
+    static final int MAX_CONTAINERS = 2000;
+    static final int MAX_INTERFACES = 512;
+    static final int MAX_FILESYSTEMS = 64;
+    /** Najviše servisa po vrsti u {@code @du}. */
+    static final int MAX_DU = 5000;
 
+    private final Predicate<String> knownHost;
     private long skipped;
+
+    /** Sve domene iz {@code @caddy} se zadržavaju (testovi, alati). */
+    public SampleParser() {
+        this(h -> true);
+    }
+
+    /**
+     * {@code knownHost} su domene konfigurirane u klasteru (mala slova, bez porta); ostale se broje pod
+     * {@link CaddyCounters#OTHER}. Više od {@link CaddyCounters#MAX_HOSTS} domena u uzorku znači uzorak bez prometa.
+     */
+    public SampleParser(Predicate<String> knownHost) {
+        this.knownHost = knownHost;
+    }
 
     private enum Section { NONE, STAT, LOAD, MEM, DF, NET, PS, STATS, CADDY, DU, UNKNOWN }
 
@@ -42,8 +68,10 @@ public class SampleParser {
         final long ts;
         Sample.CpuTimes cpu;
         double load1;
-        long memTotal;
-        long memAvailable;
+        long memTotal = -1;
+        long memAvailable = -1;
+        /** Sekcija premašuje granicu: uzorak se odbacuje. */
+        boolean overflow;
         final List<Sample.Fs> fs = new ArrayList<>();
         final Map<String, Sample.NetDev> net = new LinkedHashMap<>();
         final List<Sample.Ps> ps = new ArrayList<>();
@@ -59,16 +87,53 @@ public class SampleParser {
 
         Sample build() {
             Sample.Du du = duTs < 0 ? null : new Sample.Du(duTs, Map.copyOf(duData), Map.copyOf(duBackups));
+            // preljev domena: uzorak bez prometa (kao @err caddy), sljedeći dobar je nova osnova
+            CaddyCounters c = caddy == null || caddy.overflow() ? null : caddy.build();
             return new Sample(ts, cpu, load1, memTotal, memAvailable, List.copyOf(fs), Map.copyOf(net),
-                    List.copyOf(ps), Map.copyOf(stats), caddy == null ? null : caddy.build(), du);
+                    List.copyOf(ps), Map.copyOf(stats), c, du);
         }
+    }
+
+    /** Oznaka predugog retka (usporedba po referenci). */
+    private static final String TOO_LONG = new String("\u0000predugo");
+
+    /** Redak do {@value #MAX_LINE} znakova; ostatak duljeg se pročita i odbaci, a vraća se {@link #TOO_LONG}. */
+    static String readLine(BufferedReader in) throws IOException {
+        StringBuilder sb = new StringBuilder(128);
+        boolean tooLong = false;
+        int ch;
+        while ((ch = in.read()) >= 0) {
+            if (ch == '\n') {
+                break;
+            }
+            if (sb.length() < MAX_LINE) {
+                sb.append((char) ch);
+            } else {
+                tooLong = true;
+            }
+        }
+        if (ch < 0 && sb.isEmpty() && !tooLong) {
+            return null;
+        }
+        if (tooLong) {
+            return TOO_LONG;
+        }
+        int n = sb.length();
+        if (n > 0 && sb.charAt(n - 1) == '\r') {
+            sb.setLength(n - 1);
+        }
+        return sb.toString();
     }
 
     public void parse(BufferedReader in, Consumer<Sample> out) throws IOException {
         Acc cur = null;
         boolean skipSample = false;
         Section section = Section.NONE;
-        for (String line; (line = in.readLine()) != null; ) {
+        for (String line; (line = readLine(in)) != null; ) {
+            if (line == TOO_LONG) {
+                skipped++;
+                continue;
+            }
             if (line.startsWith("@")) {
                 String[] t = line.substring(1).split("\\s+");
                 String directive = t[0];
@@ -91,7 +156,9 @@ public class SampleParser {
                         }
                     }
                     case "end" -> {
-                        if (cur != null) {
+                        if (cur != null && cur.overflow) {
+                            skipped++;
+                        } else if (cur != null) {
                             out.accept(cur.build());
                         } else if (!skipSample) {
                             skipped++;
@@ -116,7 +183,7 @@ public class SampleParser {
                                 cur.duBackups = new LinkedHashMap<>();
                             }
                         } else if (section == Section.CADDY && cur != null) {
-                            cur.caddy = new CaddyCounters.Builder();
+                            cur.caddy = new CaddyCounters.Builder(knownHost, CaddyCounters.MAX_HOSTS);
                         }
                     }
                 }
@@ -126,6 +193,21 @@ public class SampleParser {
                 if (!skipSample && !line.isBlank()) {
                     skipped++;
                 }
+                continue;
+            }
+            if (cur.overflow) {
+                continue;
+            }
+            if (full(cur, section)) {
+                // uzorak preko granice se odbacuje cijeli (broji se jednom, kod @end)
+                cur.overflow = true;
+                cur.fs.clear();
+                cur.net.clear();
+                cur.ps.clear();
+                cur.stats.clear();
+                cur.caddy = null;
+                cur.duData = null;
+                cur.duBackups = null;
                 continue;
             }
             if (!line(cur, section, line)) {
@@ -140,6 +222,18 @@ public class SampleParser {
 
     public long skippedLines() {
         return skipped;
+    }
+
+    /** Sekcija je već puna, pa bi sljedeći redak prešao granicu. */
+    private static boolean full(Acc a, Section section) {
+        return switch (section) {
+            case DF -> a.fs.size() >= MAX_FILESYSTEMS;
+            case NET -> a.net.size() >= MAX_INTERFACES;
+            case PS -> a.ps.size() >= MAX_CONTAINERS;
+            case STATS -> a.stats.size() >= MAX_CONTAINERS;
+            case DU -> a.duData != null && (a.duData.size() >= MAX_DU || a.duBackups.size() >= MAX_DU);
+            default -> false;
+        };
     }
 
     private static Section section(String name) {

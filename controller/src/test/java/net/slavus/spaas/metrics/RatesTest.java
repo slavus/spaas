@@ -94,13 +94,64 @@ class RatesTest {
     }
 
     @Test
-    void newHostCountsFromZeroAndOtherKept() throws Exception {
+    void newHostIsBaselineOnlyAndOtherKept() throws Exception {
         CaddyCounters cur = SampleParserTest.parseResource("sample-edge.smp").get(0).caddy();
-        CaddyCounters prev = new CaddyCounters(Map.of());
-        List<HostPoint> out = Rates.hosts(prev, cur, 10, T);
-        assertEquals(2, out.size());
-        assertTrue(out.stream().anyMatch(h -> h.host().equals("_other") && h.rps() == 100_000.0));
+        // domena koja se tek pojavila (ili se vratila nakon reloada) s velikim brojačem ne daje lažni vrh
+        assertEquals(List.of(), Rates.hosts(new CaddyCounters(Map.of()), cur, 10, T));
         assertEquals(List.of(), Rates.hosts(null, cur, 10, T), "prvi uzorak nakon pokretanja je samo baza");
+        CaddyCounters next = new CaddyCounters(Map.of(
+                "_other", grow(cur.hosts().get("_other"), 1000),
+                "shop.example.com", grow(cur.hosts().get("shop.example.com"), 10)));
+        List<HostPoint> out = Rates.hosts(cur, next, 10, T + 10);
+        assertEquals(2, out.size());
+        assertTrue(out.stream().anyMatch(h -> h.host().equals("_other") && h.rps() == 100.0), out.toString());
+    }
+
+    private static CaddyCounters.Host grow(CaddyCounters.Host h, double n) {
+        double[] b = h.buckets().clone();
+        for (int i = 0; i < b.length; i++) {
+            b[i] += n;
+        }
+        return new CaddyCounters.Host(h.total() + n, h.e5(), h.le(), b);
+    }
+
+    @Test
+    void sampleWithoutCaddyBreaksChain() {
+        double[] le = {0.05, 0.1};
+        Sample a = withCaddy(sample(T, 1000, 4000), caddy(100, 0, le, new double[] {90, 100}));
+        Sample gap = withCaddy(sample(T + 15, 1100, 4400), null);
+        Sample b = withCaddy(sample(T + 30, 1200, 4800), caddy(400, 0, le, new double[] {390, 400}));
+        Sample c = withCaddy(sample(T + 45, 1300, 5200), caddy(430, 0, le, new double[] {420, 430}));
+        assertEquals(List.of(), Rates.hosts(a, gap), "@err caddy: promet se ne zna");
+        assertEquals(List.of(), Rates.hosts(gap, b), "nakon praznine je b tek nova osnova (ne razlika prema a)");
+        assertEquals(2.0, Rates.hosts(b, c).get(0).rps(), 1e-9);
+    }
+
+    private static Sample withCaddy(Sample s, CaddyCounters c) {
+        return new Sample(s.ts(), s.cpu(), s.load1(), s.memTotal(), s.memAvailable(), s.fs(), s.net(), s.ps(),
+                s.stats(), c, s.du());
+    }
+
+    @Test
+    void e5NeverExceedsTotal() {
+        double[] le = {0.05, 0.1};
+        CaddyCounters prev = caddy(100, 10, le, new double[] {90, 100});
+        CaddyCounters cur = caddy(110, 30, le, new double[] {100, 110});
+        HostPoint h = Rates.hosts(prev, cur, 10, T).get(0);
+        assertEquals(1.0, h.rps(), 1e-9);
+        assertEquals(1.0, h.e5(), 1e-9);
+    }
+
+    @Test
+    void missingMemAvailableSkipsMem() {
+        Sample a = sample(T, 1000, 4000);
+        Sample b = sample(T + 15, 1150, 4500);
+        Sample noAvail = new Sample(b.ts(), b.cpu(), b.load1(), 1000, -1, b.fs(), b.net(), b.ps(), b.stats(), null,
+                null);
+        NodePoint p = Rates.node("n1", a, noAvail).orElseThrow();
+        assertEquals(0, p.memTotal(), "nepoznata memorija nije 100 %");
+        assertEquals(0, p.memUsed());
+        assertEquals(30.0, p.cpu(), 1e-9);
     }
 
     @Test

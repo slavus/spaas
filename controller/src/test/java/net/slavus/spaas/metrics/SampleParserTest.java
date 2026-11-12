@@ -119,6 +119,49 @@ class SampleParserTest {
     }
 
     @Test
+    void overlongLineSkippedWithoutBreakingSample() throws Exception {
+        SampleParser p = new SampleParser();
+        String huge = "x".repeat(SampleParser.MAX_LINE + 10);
+        List<Sample> out = parse(p, MINIMAL.replace("@mem", "@df\n" + huge + "\n@mem"));
+        assertEquals(1, out.size());
+        assertEquals(1, p.skippedLines());
+        assertEquals(List.of(), out.get(0).fs());
+    }
+
+    @Test
+    void tooManyContainersDropsSample() throws Exception {
+        StringBuilder ps = new StringBuilder("@ps\n");
+        for (int i = 0; i <= SampleParser.MAX_CONTAINERS; i++) {
+            ps.append("id").append(i).append("\tc").append(i).append("\trunning\tp\ts\n");
+        }
+        SampleParser p = new SampleParser();
+        List<Sample> out = parse(p, MINIMAL.replace("@end", ps + "@end") + MINIMAL.replace("1800000000",
+                "1800000015"));
+        assertEquals(1, out.size(), "uzorak preko granice se odbacuje, sljedeći prolazi");
+        assertEquals(1_800_000_015L, out.get(0).ts());
+        assertEquals(1, p.skippedLines());
+    }
+
+    @Test
+    void unknownHostsFoldedByParser() throws Exception {
+        List<Sample> out = new ArrayList<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                getClass().getResourceAsStream("/metrics/sample-edge.smp"), StandardCharsets.UTF_8))) {
+            new SampleParser(h -> false).parse(in, out::add);
+        }
+        CaddyCounters c = out.get(0).caddy();
+        assertEquals(java.util.Set.of("_other"), c.hosts().keySet());
+        assertEquals(1_001_379, c.hosts().get("_other").total(), 1e-9);
+    }
+
+    @Test
+    void missingMemIsMinusOne() throws Exception {
+        Sample s = parse(new SampleParser(), MINIMAL.replace("MemAvailable: 400 kB\n", "")).get(0);
+        assertEquals(1000L * 1024, s.memTotal());
+        assertEquals(-1, s.memAvailable());
+    }
+
+    @Test
     void damagedLinesCountedAndSkipped() throws Exception {
         SampleParser p = new SampleParser();
         String text = MINIMAL.replace("@end", """
