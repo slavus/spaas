@@ -2,6 +2,7 @@ package net.slavus.spaas.notify;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -17,6 +18,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -30,7 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /** E-pošta: postavke Vert.x MailClienta, lažni SMTP poslužitelj (socket u testu) i lažni {@code MailSender}. */
-class EmailChannelTest {
+public class EmailChannelTest {
 
     static final String PASSWORD = "Sm7p-lozinka-xyz";
     static final String LOCAL = "127.0.0.1";
@@ -39,20 +41,26 @@ class EmailChannelTest {
     FakeSmtp smtp;
 
     /** Minimalni SMTP: bilježi naredbe; {@code AUTH} odbija porukom koja ponavlja dekodiranu lozinku. */
-    static final class FakeSmtp implements AutoCloseable {
+    public static final class FakeSmtp implements AutoCloseable {
         final ServerSocket socket;
-        final List<String> commands = new CopyOnWriteArrayList<>();
+        public final List<String> commands = new CopyOnWriteArrayList<>();
         final StringBuilder data = new StringBuilder();
         final boolean rejectAuth;
         final Thread thread;
 
-        FakeSmtp(boolean rejectAuth) throws Exception {
+        public FakeSmtp(boolean rejectAuth) throws Exception {
+            this(rejectAuth, null);
+        }
+
+        /** {@code ssl} != null: TLS od početka (kao port 465). */
+        FakeSmtp(boolean rejectAuth, javax.net.ssl.SSLContext ssl) throws Exception {
             this.rejectAuth = rejectAuth;
-            socket = new ServerSocket(0, 5, InetAddress.getByName(LOCAL));
+            socket = ssl == null ? new ServerSocket(0, 5, InetAddress.getByName(LOCAL))
+                    : ssl.getServerSocketFactory().createServerSocket(0, 5, InetAddress.getByName(LOCAL));
             thread = Thread.ofVirtual().start(this::serve);
         }
 
-        int port() {
+        public int port() {
             return socket.getLocalPort();
         }
 
@@ -137,7 +145,77 @@ class EmailChannelTest {
     EmailChannel channel(MonitoringConfig.Email e, String password, List<String> allowHosts,
             EmailChannel.MailSender sender) {
         return new EmailChannel(e, password, "https://spaas.example.com/", allowHosts, "10.100.0.0/24", sender,
-                h -> new InetAddress[] {InetAddress.getByName(LOCAL)});
+                h -> new InetAddress[] {InetAddress.getByName(LOCAL)}, true);
+    }
+
+    /** PKCS12 s ključem i certifikatom za {@code dns}. */
+    static java.security.KeyStore keystore(Path dir, String dns) throws Exception {
+        Path ks = dir.resolve(dns + ".p12");
+        Process p = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "keytool").toString(),
+                "-genkeypair", "-alias", "test", "-keyalg", "EC", "-groupname", "secp256r1", "-validity", "2",
+                "-dname", "CN=" + dns, "-ext", "san=dns:" + dns, "-keystore", ks.toString(), "-storetype", "PKCS12",
+                "-storepass", "changeit").redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), out);
+        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(ks)) {
+            store.load(in, "changeit".toCharArray());
+        }
+        return store;
+    }
+
+    static javax.net.ssl.SSLContext serverSsl(java.security.KeyStore store) throws Exception {
+        javax.net.ssl.KeyManagerFactory kmf = javax.net.ssl.KeyManagerFactory.getInstance(
+                javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm());
+        kmf.init(store, "changeit".toCharArray());
+        javax.net.ssl.SSLContext ssl = javax.net.ssl.SSLContext.getInstance("TLS");
+        ssl.init(kmf.getKeyManagers(), null, null);
+        return ssl;
+    }
+
+    static javax.net.ssl.X509TrustManager trusting(java.security.KeyStore store) throws Exception {
+        javax.net.ssl.TrustManagerFactory tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+                javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        tmf.init(store);
+        return (javax.net.ssl.X509TrustManager) tmf.getTrustManagers()[0];
+    }
+
+    @org.junit.jupiter.api.io.TempDir
+    Path tmp;
+
+    @Test
+    void pinnedAddressWithNameVerification() throws Exception {
+        java.security.KeyStore good = keystore(tmp, "smtp.test");
+        java.security.KeyStore other = keystore(tmp, "drugi.test");
+        // smtp.test se ne razrješava sustavnim DNS-om: veza ide samo na adresu koju je provjerio NotifyGuard
+        for (java.security.KeyStore served : List.of(good, other)) {
+            try (FakeSmtp tls = new FakeSmtp(false, serverSsl(served))) {
+                EmailChannel ch = channel(email("smtp.test", tls.port(), "tls", null), null, List.of("smtp.test"),
+                        EmailChannel.vertx(vertx));
+                ch.trust = trusting(served);
+                if (served == good) {
+                    ch.send(message("web1"));
+                    assertTrue(tls.commands.contains("MAIL FROM:<spaas@example.com>"), tls.commands.toString());
+                } else {
+                    // vjerodostojan lanac, ali certifikat za drugo ime: odbijeno prije ijedne naredbe
+                    Notifier.SendFailed e = assertThrows(Notifier.SendFailed.class, () -> ch.send(message("web1")));
+                    assertFalse(e.reason().startsWith("SMTP"), e.reason());
+                    assertTrue(tls.commands.isEmpty(), tls.commands.toString());
+                }
+            }
+        }
+        // nepoznat CA (sustavni CA-ovi): odbijeno
+        try (FakeSmtp tls = new FakeSmtp(false, serverSsl(good))) {
+            EmailChannel ch = channel(email("smtp.test", tls.port(), "tls", null), null, List.of("smtp.test"),
+                    EmailChannel.vertx(vertx));
+            assertThrows(Notifier.SendFailed.class, () -> ch.send(message("web1")));
+            assertTrue(tls.commands.isEmpty(), tls.commands.toString());
+        }
+        // pravila imena (SAN, zamjenski znak samo za jednu oznaku)
+        assertTrue(EmailChannel.NameCheckingTrustManager.dnsMatches("*.example.com", "smtp.example.com"));
+        assertFalse(EmailChannel.NameCheckingTrustManager.dnsMatches("*.example.com", "a.b.example.com"));
+        assertFalse(EmailChannel.NameCheckingTrustManager.dnsMatches("*.com", "example.com"));
+        assertFalse(EmailChannel.NameCheckingTrustManager.dnsMatches("smtp.example.com", "smtp.example.com.evil"));
     }
 
     static Message message(String subjectName) {
@@ -149,15 +227,18 @@ class EmailChannelTest {
 
     @Test
     void starttlsRequired() throws Exception {
+        InetAddress pinned = InetAddress.getByName("93.184.216.34");
         MailConfig c = channel(email("smtp.example.com", 587, "starttls", "spaas"), PASSWORD, List.of(),
-                (cfg, m) -> {}).config();
+                (cfg, m) -> {}).config(pinned);
         assertEquals(StartTLSOptions.REQUIRED, c.getStarttls());
         assertFalse(c.isSsl());
         assertFalse(c.isTrustAll());
-        assertEquals("HTTPS", c.getHostnameVerificationAlgorithm());
+        // veza na provjerenu adresu; ime provjerava NameCheckingTrustManager
+        assertEquals("93.184.216.34", c.getHostname());
+        assertNotNull(c.getTrustOptions());
         assertEquals(LoginOption.REQUIRED, c.getLogin());
         MailConfig tls = channel(email("smtp.example.com", 465, "tls", null), null, List.of(), (cfg, m) -> {})
-                .config();
+                .config(pinned);
         assertTrue(tls.isSsl());
         assertFalse(tls.isTrustAll());
         assertEquals(LoginOption.DISABLED, tls.getLogin());
@@ -173,7 +254,7 @@ class EmailChannelTest {
 
         // security: none samo za host iz allowHosts
         ValidationException refused = assertThrows(ValidationException.class, () -> EmailChannel.check(
-                email("smtp.example.com", 587, "none", null), List.of(), null, NotifyGuard.DNS));
+                email("smtp.example.com", 587, "none", null), List.of(), null, NotifyGuard.DNS, false));
         assertEquals(NotifyGuard.CODE, refused.violations().get(0).code());
     }
 

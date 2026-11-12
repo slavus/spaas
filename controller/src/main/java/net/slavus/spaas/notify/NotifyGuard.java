@@ -14,7 +14,8 @@ import net.slavus.spaas.net.PublicAddress;
  * {@code cluster.settings}, pa se ne smiju koristiti za pristup unutarnjoj mreži, metapodacima oblaka ni wg mreži
  * klastera:
  * <ul>
- *   <li>host s popisa {@code notify.allowHosts} iz {@code monitoring.yml} prolazi uvijek (interni primatelj);</li>
+ *   <li>host s popisa {@code notify.allowHosts} iz {@code monitoring.yml} prolazi (interni primatelj), osim na
+ *       loopback, {@code 0.0.0.0/8} i link-local adrese (metapodaci oblaka), koje nisu dopuštene nikad;</li>
  *   <li>inače webhook samo preko {@code https}, a SMTP samo na portove 25, 465, 587 i 2525;</li>
  *   <li>i sve razriješene adrese moraju biti javne ({@link PublicAddress}).</li>
  * </ul>
@@ -50,6 +51,15 @@ public final class NotifyGuard {
 
     public static InetAddress check(String host, int port, String scheme, List<String> allowHosts, String wgSubnet,
             Resolver resolver) {
+        return check(host, port, scheme, allowHosts, wgSubnet, resolver, false);
+    }
+
+    /**
+     * @param allowLoopback loopback za host iz {@code allowHosts} (samo testovi, {@code spaas.notify.allow-loopback});
+     *     neodređene i link-local adrese (metapodaci) nisu dopuštene nikad
+     */
+    public static InetAddress check(String host, int port, String scheme, List<String> allowHosts, String wgSubnet,
+            Resolver resolver, boolean allowLoopback) {
         if (host == null || host.isBlank()) {
             throw refused("Primatelj obavijesti nema host");
         }
@@ -82,6 +92,13 @@ public final class NotifyGuard {
         }
         if (all == null || all.length == 0) {
             throw refused("Host primatelja se ne može razriješiti: " + shown);
+        }
+        for (InetAddress a : all) {
+            // ni host iz allowHosts ne smije na loopback, 0.0.0.0/8 ni link-local (metapodaci oblaka)
+            if (PublicAddress.neverAllowed(a) && !(allowLoopback && a.isLoopbackAddress())) {
+                throw refused("Obavijesti na lokalne i link-local adrese nisu dopuštene: " + shown + " ("
+                        + a.getHostAddress() + ")");
+            }
         }
         if (!allowed) {
             for (InetAddress a : all) {

@@ -35,16 +35,27 @@ class NotifierTest {
     final List<AttentionItem> items = new ArrayList<>();
     MonitoringConfig.Notify notify = MonitoringConfig.Notify.DEFAULTS;
     final FakeChannel channel = new FakeChannel();
+    /** Postavljeni kanali (zadano samo {@link #channel}). */
+    List<? extends Notifier.Channel> active;
 
     /** Bilježi poruke; {@code failWith} != null daje neuspjeh s tim razlogom. */
     static final class FakeChannel implements Notifier.Channel {
+        final String name;
         final List<Message> sent = new ArrayList<>();
         int attempts;
         String failWith;
 
+        FakeChannel() {
+            this(WebhookChannel.NAME);
+        }
+
+        FakeChannel(String name) {
+            this.name = name;
+        }
+
         @Override
         public String name() {
-            return WebhookChannel.NAME;
+            return name;
         }
 
         @Override
@@ -81,7 +92,8 @@ class NotifierTest {
         return new Notifier(() -> List.copyOf(items),
                 () -> new Notifier.Settings(new MonitoringConfig(null, null, notify), null, "prod", "example.com",
                         "10.100.0.0/24"),
-                () -> NotifySecrets.Values.NONE, (s, v) -> List.of(channel), state, clock);
+                () -> NotifySecrets.Values.NONE, (s, v) -> new ArrayList<Notifier.Channel>(active == null ? List.of(channel) : active),
+                state, clock);
     }
 
     static AttentionItem item(String kind, String severity, String subject) {
@@ -214,7 +226,8 @@ class NotifierTest {
         at(n, 420);
         at(n, 480);
         assertEquals(2, channel.sent.size());
-        assertEquals(Map.of(), withoutMarker(state.rows()));
+        assertEquals(Map.of(), state.rows());
+        assertEquals(java.util.Set.of(NotifyState.SNAPSHOT_MARKER), state.sent(WebhookChannel.NAME).keySet());
     }
 
     @Test
@@ -311,7 +324,10 @@ class NotifierTest {
         assertEquals("warn", a.get(0).severity());
         assertEquals("webhook", a.get(0).ref());
         assertTrue(a.get(0).message().contains("HTTP 503"), a.get(0).message());
-        assertNull(state.rows().get("node:node-unreachable:web1").lastSent(), "stavka nije označena kao poslana");
+        assertNull(state.sent(WebhookChannel.NAME).get("node:node-unreachable:web1"),
+                "stavka nije označena kao poslana");
+        // stanje kanala je u bazi: nakon restarta pažnja ostaje (nema lažnog „riješeno“ za notify-failed)
+        assertEquals(1, new NotifyState(ds).attention().size());
         List<NotifyState.LogRow> log = state.log();
         assertEquals(4, log.size());
         assertTrue(log.stream().noneMatch(NotifyState.LogRow::ok));
@@ -346,9 +362,153 @@ class NotifierTest {
         assertFalse(keys.contains("node:metrics-unavailable:web3"), keys.toString());
     }
 
-    private static Map<String, NotifyState.Row> withoutMarker(Map<String, NotifyState.Row> rows) {
-        Map<String, NotifyState.Row> out = new java.util.LinkedHashMap<>(rows);
-        out.remove(NotifyState.SNAPSHOT_MARKER);
-        return out;
+    @Test
+    void perChannelStateBacklogReachesRecoveredChannel() {
+        FakeChannel email = new FakeChannel(EmailChannel.NAME);
+        active = List.of(email, channel);
+        Notifier n = enabled();
+        assertTrue(email.sent.isEmpty());
+        email.failWith = "SMTP 421";
+        items.add(item("node-unreachable", "error", "web1"));
+        at(n, 60);
+        at(n, 120);
+        assertEquals(1, channel.sent.size(), "webhook radi");
+        assertTrue(email.sent.isEmpty());
+        // druga stavka dok e-pošta i dalje ne radi
+        items.add(item("node-unreachable", "error", "web2"));
+        at(n, 180); // e-pošta: 2. pokušaj (stavka web1)
+        at(n, 240);
+        assertEquals(2, channel.sent.size());
+        // e-pošta se oporavi: dobiva sve što je propustila u jednoj poruci, webhook ništa dvaput
+        email.failWith = null;
+        at(n, 180 + 300);
+        assertEquals(1, email.sent.size());
+        assertEquals(List.of("node:node-unreachable:web1", "node:node-unreachable:web2"), email.sent.get(0).items()
+                .stream().map(AttentionItem::key).toList());
+        assertEquals(2, channel.sent.size());
+        // riješeno: svaki kanal dobiva svoje
+        items.clear();
+        at(n, 540);
+        at(n, 600);
+        assertEquals(Message.RESOLVED, email.sent.get(1).event());
+        assertEquals(Message.RESOLVED, channel.sent.get(2).event());
+        assertEquals(2, channel.sent.get(2).items().size());
+        assertTrue(state.rows().isEmpty(), "nijedan kanal više ne čeka stavke");
+    }
+
+    @Test
+    void cappedChannelGetsBacklogNextHour() {
+        FakeChannel email = new FakeChannel(EmailChannel.NAME);
+        active = List.of(email, channel);
+        Notifier n = enabled();
+        // e-pošta je već na satnoj granici (20 poslanih), webhook nije
+        for (int i = 0; i < Notifier.MAX_PER_HOUR; i++) {
+            state.log(T0.getEpochSecond() + 1, EmailChannel.NAME, Message.OPEN, 1, true, null);
+        }
+        items.add(item("node-unreachable", "error", "web1"));
+        at(n, 60);
+        at(n, 120);
+        assertEquals(1, channel.sent.size());
+        assertTrue(email.sent.isEmpty());
+        at(n, 3600 + 60);
+        assertEquals(1, email.sent.size(), "nakon sata e-pošta dobiva zaostatak");
+        assertEquals(1, channel.sent.size());
+    }
+
+    @Test
+    void escalationSendsOnce() {
+        Notifier n = enabled();
+        items.add(item("node-disk", "warn", "web1"));
+        at(n, 60);
+        at(n, 120);
+        assertEquals(1, channel.sent.size());
+        items.set(0, item("node-disk", "error", "web1"));
+        at(n, 180);
+        assertEquals(2, channel.sent.size());
+        assertEquals(Message.ESCALATED, channel.sent.get(1).event());
+        assertEquals("[spaas prod] 1 stavka treba pažnju", channel.sent.get(1).subject());
+        // titranje error/warn ne šalje ponovno, ni lakša težina
+        for (long t = 240; t <= 600; t += 60) {
+            items.set(0, item("node-disk", t % 120 == 0 ? "warn" : "error", "web1"));
+            at(n, t);
+        }
+        assertEquals(2, channel.sent.size(), channel.sent.toString());
+    }
+
+    @Test
+    void notifierErrorIsAttention() {
+        Notifier n = new Notifier(() -> List.copyOf(items), () -> new Notifier.Settings(new MonitoringConfig(null,
+                null, notify), null, "prod", null, null), () -> {
+                    throw new NotifySecrets.Unavailable("secrets/notify.age se ne može dešifrirati");
+                }, (s, v) -> List.of(channel), state, Clock.fixed(T0, ZoneOffset.UTC));
+        n.run();
+        List<Attention> a = state.attention();
+        assertEquals(1, a.size());
+        assertEquals("notify-failed", a.get(0).kind());
+        assertEquals(NotifyState.SECRETS, a.get(0).ref());
+        assertTrue(a.get(0).message().contains("notify.age"), a.get(0).message());
+        // procjena koja radi briše tu pažnju
+        notifier().run();
+        assertTrue(state.attention().isEmpty());
+        Notifier broken = new Notifier(() -> {
+            throw new IllegalStateException("baza");
+        }, () -> new Notifier.Settings(new MonitoringConfig(null, null, notify), null, "prod", null, null),
+                () -> NotifySecrets.Values.NONE, (s, v) -> List.of(channel), state, Clock.fixed(T0, ZoneOffset.UTC));
+        broken.run();
+        assertEquals(NotifyState.NOTIFIER, state.attention().get(0).ref());
+    }
+
+    @Test
+    void settingsChangedNotBlockedBySendingEvaluation() throws Exception {
+        java.util.concurrent.CountDownLatch inSend = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        Notifier.Channel slow = new Notifier.Channel() {
+            @Override
+            public String name() {
+                return WebhookChannel.NAME;
+            }
+
+            @Override
+            public void send(Message m) {
+                inSend.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        items.add(item("node-unreachable", "error", "web1"));
+        Notifier n = new Notifier(() -> List.copyOf(items), () -> new Notifier.Settings(new MonitoringConfig(null,
+                null, notify), null, "prod", null, null), () -> NotifySecrets.Values.NONE, (s, v) -> List.of(slow),
+                state, Clock.fixed(T0, ZoneOffset.UTC));
+        Thread t = Thread.ofVirtual().start(n::evaluate);
+        assertTrue(inSend.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        java.util.concurrent.CompletableFuture<Void> change = java.util.concurrent.CompletableFuture.runAsync(
+                n::settingsChanged);
+        change.get(2, java.util.concurrent.TimeUnit.SECONDS); // ne čeka procjenu koja šalje
+        release.countDown();
+        t.join(5000);
+    }
+
+    @Test
+    void testSendThrottledPerChannelAndNotByUnconfigured() {
+        Notifier n = notifier();
+        assertNull(n.test(EmailChannel.NAME), "e-pošta nije postavljena");
+        assertTrue(n.test(WebhookChannel.NAME).ok());
+        org.junit.jupiter.api.Assertions.assertThrows(Notifier.TestThrottled.class, () -> n.test(WebhookChannel.NAME));
+        now = now.plusSeconds(11);
+        assertTrue(n.test(WebhookChannel.NAME).ok());
+        // probni redovi imaju vlastitu granicu i ne istiskuju zapis redovnih slanja
+        state.log(1, WebhookChannel.NAME, Message.OPEN, 1, true, null);
+        for (int i = 0; i < NotifyState.MAX_TEST_LOG + 20; i++) {
+            state.log(2 + i, WebhookChannel.NAME, Message.TEST, 0, true, null);
+        }
+        java.util.List<NotifyState.LogRow> log = state.log();
+        assertEquals(NotifyState.LOG_PAGE, log.size());
+        assertEquals(NotifyState.MAX_TEST_LOG, state.log().stream().filter(l -> l.event().equals(Message.TEST))
+                .count());
+        // redovni red je još u bazi (izvan zadnjih 100 za API, ali nije obrisan)
+        assertEquals(1, state.sentSince(WebhookChannel.NAME, 0));
     }
 }

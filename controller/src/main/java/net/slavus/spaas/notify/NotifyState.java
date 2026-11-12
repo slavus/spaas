@@ -8,9 +8,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import net.slavus.spaas.change.Attention;
@@ -18,61 +22,82 @@ import net.slavus.spaas.change.Attention;
 /**
  * Stanje obavijesti u glavnoj bazi ({@code V32__notify.sql}):
  * <ul>
- *   <li>{@code notify_state}: po ključu stavke pažnje kad je prvi put viđena, kad je zadnji put poslana i od kad je
- *       nema (deduplikacija, podsjetnik, riješeno; preživi restart kontrolera);</li>
- *   <li>{@code notify_log}: zapis slanja (najviše {@value #MAX_LOG} redaka); {@code error} je samo klasa greške i
- *       status, nikad URL, tijelo odgovora ni tajna.</li>
+ *   <li>{@code notify_state}: što je viđeno po ključu stavke pažnje (prvo viđenje, zadnja težina i poruka, od kad je
+ *       nema);</li>
+ *   <li>{@code notify_sent}: što je koji kanal primio (po kanalu: deduplikacija, podsjetnik, eskalacija, riješeno i
+ *       oznaka zbirne poruke pri uključivanju); preživi restart kontrolera;</li>
+ *   <li>{@code notify_channel}: kanal koji ne radi (broj neuspjeha zaredom, sljedeći pokušaj, razlog); iz njega nastaje
+ *       pažnja klastera {@code notify-failed} i nakon restarta;</li>
+ *   <li>{@code notify_log}: zapis slanja (najviše {@value #MAX_LOG} redovnih i {@value #MAX_TEST_LOG} probnih
+ *       redaka); {@code error} je samo klasa greške i status, nikad URL, tijelo odgovora ni tajna.</li>
  * </ul>
- * Kanali koji nakon ponavljanja i dalje ne rade su u heapu: iz njih nastaje pažnja klastera {@code notify-failed}.
+ * Greške samog Notifiera (npr. {@code notify.age} se ne može dešifrirati) su u heapu i također daju
+ * {@code notify-failed}.
  */
 @ApplicationScoped
 public class NotifyState {
 
     static final int MAX_LOG = 1000;
+    static final int MAX_TEST_LOG = 100;
     public static final int LOG_PAGE = 100;
-    /** Oznaka da je prvo stanje (zbirna poruka pri uključivanju) već obrađeno; nije stavka pažnje. */
+    /** Oznaka da je kanal dobio zbirnu poruku stanja pri uključivanju; nije stavka pažnje. */
     static final String SNAPSHOT_MARKER = "#snapshot";
     public static final String FAILED_KIND = "notify-failed";
+    /** Ref pažnje kad se tajne obavijesti ne mogu pročitati. */
+    public static final String SECRETS = "secrets";
+    /** Ref pažnje kad procjena obavijesti ne uspije (npr. baza). */
+    public static final String NOTIFIER = "notifier";
 
     /** Red {@code notify_state}; vremena su epoch sekunde. */
     public record Row(String key, String kind, String subject, String severity, String message, long firstSeen,
-            Long lastSent, Long resolvedAt) {}
+            Long resolvedAt) {}
+
+    /** Što je kanal primio za stavku. */
+    public record Sent(String severity, long lastSent) {}
+
+    /** Kanal koji ne radi: {@code failures} neuspjeha zaredom, sljedeći pokušaj u {@code nextAt}. */
+    public record ChannelFailure(int failures, long nextAt, String reason) {}
 
     /** Red {@code notify_log} za API. */
     public record LogRow(long id, long ts, String channel, String event, int items, boolean ok, String error) {}
 
     private final DataSource ds;
-    private final Map<String, String> failed = new ConcurrentHashMap<>();
+    /** Greške Notifiera (ne kanala): ref → razlog. */
+    private final Map<String, String> internal = new ConcurrentHashMap<>();
+    /** Nakon koliko neuspjeha zaredom kanal daje {@code notify-failed}. */
+    private final int failedAfter;
 
     @Inject
     public NotifyState(DataSource ds) {
-        this.ds = ds;
+        this(ds, Notifier.RETRY.size() + 1);
     }
 
-    /** Svi redovi stanja (uz oznaku prvog stanja), po ključu. */
+    NotifyState(DataSource ds, int failedAfter) {
+        this.ds = ds;
+        this.failedAfter = failedAfter;
+    }
+
+    /** Svi viđeni redovi, po ključu. */
     public Map<String, Row> rows() {
         Map<String, Row> out = new LinkedHashMap<>();
-        query("SELECT key, kind, subject, severity, message, first_seen, last_sent, resolved_at FROM notify_state"
-                + " ORDER BY key", ps -> {}, rs -> out.put(rs.getString(1), new Row(rs.getString(1), rs.getString(2),
-                        rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6), longOrNull(rs, 7),
-                        longOrNull(rs, 8))));
+        query("SELECT key, kind, subject, severity, message, first_seen, resolved_at FROM notify_state ORDER BY key",
+                ps -> {}, rs -> out.put(rs.getString(1), new Row(rs.getString(1), rs.getString(2), rs.getString(3),
+                        rs.getString(4), rs.getString(5), rs.getLong(6), longOrNull(rs, 7))));
         return out;
     }
 
     public void upsert(Row r) {
-        update("INSERT INTO notify_state(key, kind, subject, severity, message, first_seen, last_sent, resolved_at)"
-                + " VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind,"
+        update("INSERT INTO notify_state(key, kind, subject, severity, message, first_seen, resolved_at)"
+                + " VALUES (?,?,?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET kind = excluded.kind,"
                 + " subject = excluded.subject, severity = excluded.severity, message = excluded.message,"
-                + " first_seen = excluded.first_seen, last_sent = excluded.last_sent,"
-                + " resolved_at = excluded.resolved_at", ps -> {
+                + " first_seen = excluded.first_seen, resolved_at = excluded.resolved_at", ps -> {
                     ps.setString(1, r.key());
                     ps.setString(2, r.kind());
                     ps.setString(3, r.subject());
                     ps.setString(4, r.severity());
                     ps.setString(5, r.message());
                     ps.setLong(6, r.firstSeen());
-                    setLong(ps, 7, r.lastSent());
-                    setLong(ps, 8, r.resolvedAt());
+                    setLong(ps, 7, r.resolvedAt());
                 });
     }
 
@@ -80,18 +105,89 @@ public class NotifyState {
         update("DELETE FROM notify_state WHERE key = ?", ps -> ps.setString(1, key));
     }
 
-    /** Briše cijelo stanje (nijedan kanal nije postavljen): sljedeće uključivanje šalje zbirnu poruku stanja. */
-    public void clear() {
-        update("DELETE FROM notify_state", ps -> {});
-        failed.clear();
+    /** Što je kanal primio (uz oznaku zbirne poruke), po ključu. */
+    public Map<String, Sent> sent(String channel) {
+        Map<String, Sent> out = new LinkedHashMap<>();
+        query("SELECT key, severity, last_sent FROM notify_sent WHERE channel = ? ORDER BY key",
+                ps -> ps.setString(1, channel), rs -> out.put(rs.getString(1), new Sent(rs.getString(2),
+                        rs.getLong(3))));
+        return out;
     }
 
-    /** Oznaka prvog stanja (zbirna poruka pri uključivanju je obrađena). */
-    void markSnapshot(long ts) {
-        upsert(new Row(SNAPSHOT_MARKER, null, null, null, null, ts, ts, null));
+    /** Ključevi stavki koje je primio barem jedan kanal (bez oznake zbirne poruke). */
+    public Set<String> sentKeys() {
+        Set<String> out = new HashSet<>();
+        query("SELECT DISTINCT key FROM notify_sent WHERE key <> ?", ps -> ps.setString(1, SNAPSHOT_MARKER),
+                rs -> out.add(rs.getString(1)));
+        return out;
     }
 
-    /** Zapis slanja; čuva se najviše {@value #MAX_LOG} zadnjih redaka. */
+    public void markSent(String channel, String key, String severity, long ts) {
+        update("INSERT INTO notify_sent(channel, key, severity, last_sent) VALUES (?,?,?,?) ON CONFLICT(channel, key)"
+                + " DO UPDATE SET severity = excluded.severity, last_sent = excluded.last_sent", ps -> {
+                    ps.setString(1, channel);
+                    ps.setString(2, key);
+                    ps.setString(3, severity);
+                    ps.setLong(4, ts);
+                });
+    }
+
+    public void unmarkSent(String channel, String key) {
+        update("DELETE FROM notify_sent WHERE channel = ? AND key = ?", ps -> {
+            ps.setString(1, channel);
+            ps.setString(2, key);
+        });
+    }
+
+    /**
+     * Zadržava stanje samo za postavljene kanale: uklonjeni kanal zaboravlja što je primio (ponovno uključivanje opet
+     * šalje zbirnu poruku stanja). Bez ijednog kanala briše se i viđeno stanje.
+     */
+    public void retainChannels(Collection<String> channels) {
+        if (channels.isEmpty()) {
+            update("DELETE FROM notify_sent", ps -> {});
+            update("DELETE FROM notify_channel", ps -> {});
+            update("DELETE FROM notify_state", ps -> {});
+            return;
+        }
+        String in = String.join(",", java.util.Collections.nCopies(channels.size(), "?"));
+        List<String> names = List.copyOf(channels);
+        for (String table : List.of("notify_sent", "notify_channel")) {
+            update("DELETE FROM " + table + " WHERE channel NOT IN (" + in + ")", ps -> {
+                for (int i = 0; i < names.size(); i++) ps.setString(i + 1, names.get(i));
+            });
+        }
+    }
+
+    /** Odgoda i greška kanala ili null kad kanal radi. */
+    public ChannelFailure channel(String channel) {
+        ChannelFailure[] out = {null};
+        query("SELECT failures, next_at, reason FROM notify_channel WHERE channel = ?", ps -> ps.setString(1, channel),
+                rs -> out[0] = new ChannelFailure(rs.getInt(1), rs.getLong(2), rs.getString(3)));
+        return out[0];
+    }
+
+    public void channelFailed(String channel, ChannelFailure f) {
+        update("INSERT INTO notify_channel(channel, failures, next_at, reason) VALUES (?,?,?,?) ON CONFLICT(channel)"
+                + " DO UPDATE SET failures = excluded.failures, next_at = excluded.next_at, reason = excluded.reason",
+                ps -> {
+                    ps.setString(1, channel);
+                    ps.setInt(2, f.failures());
+                    ps.setLong(3, f.nextAt());
+                    ps.setString(4, f.reason());
+                });
+    }
+
+    public void channelOk(String channel) {
+        update("DELETE FROM notify_channel WHERE channel = ?", ps -> ps.setString(1, channel));
+    }
+
+    /** Postavke su promijenjene: kanali kreću bez odgode, stare greške kanala se zaboravljaju. */
+    public void resetChannels() {
+        update("DELETE FROM notify_channel", ps -> {});
+    }
+
+    /** Zapis slanja; čuva se najviše {@value #MAX_LOG} redovnih i {@value #MAX_TEST_LOG} probnih redaka. */
     public void log(long ts, String channel, String event, int items, boolean ok, String error) {
         update("INSERT INTO notify_log(ts, channel, event, items, ok, error) VALUES (?,?,?,?,?,?)", ps -> {
             ps.setLong(1, ts);
@@ -101,8 +197,14 @@ public class NotifyState {
             ps.setInt(5, ok ? 1 : 0);
             ps.setString(6, error);
         });
-        update("DELETE FROM notify_log WHERE id <= (SELECT id FROM notify_log ORDER BY id DESC LIMIT 1 OFFSET ?)",
-                ps -> ps.setInt(1, MAX_LOG));
+        boolean test = Message.TEST.equals(event);
+        String same = test ? "event = ?" : "event <> ?";
+        update("DELETE FROM notify_log WHERE " + same + " AND id <= (SELECT id FROM notify_log WHERE " + same
+                + " ORDER BY id DESC LIMIT 1 OFFSET ?)", ps -> {
+                    ps.setString(1, Message.TEST);
+                    ps.setString(2, Message.TEST);
+                    ps.setInt(3, test ? MAX_TEST_LOG : MAX_LOG);
+                });
     }
 
     /** Zadnjih {@value #LOG_PAGE} redaka, najnoviji prvi. */
@@ -125,24 +227,33 @@ public class NotifyState {
         return n[0];
     }
 
-    /** Kanal ni nakon ponavljanja ne radi: pažnja {@code notify-failed} s kratkim razlogom (bez URL-a i tajni). */
-    public void failed(String channel, String reason) {
-        failed.put(channel, reason);
+    /** Greška Notifiera ({@value #SECRETS}, {@value #NOTIFIER}): pažnja {@code notify-failed} dok traje. */
+    public void internalFailed(String ref, String reason) {
+        internal.put(ref, reason);
     }
 
-    public void recovered(String channel) {
-        failed.remove(channel);
+    public void internalRecovered() {
+        internal.clear();
     }
 
-    public void clearFailures() {
-        failed.clear();
-    }
-
-    /** Pažnja klastera {@code notify-failed} (warn) po kanalu. */
+    /**
+     * Pažnja klastera {@code notify-failed} (warn): kanal koji ni nakon ponavljanja ne radi (iz baze, pa i nakon
+     * restarta) i greške samog Notifiera.
+     */
     public List<Attention> attention() {
+        Map<String, String> byRef = new TreeMap<>();
+        try {
+            query("SELECT channel, reason FROM notify_channel WHERE failures >= ? ORDER BY channel",
+                    ps -> ps.setInt(1, failedAfter), rs -> byRef.put(rs.getString(1), "obavijesti kanalom "
+                            + label(rs.getString(1)) + " se ne mogu poslati (" + rs.getString(2) + ")"));
+        } catch (RuntimeException e) {
+            byRef.put(NOTIFIER, "obavijesti se ne šalju: stanje obavijesti se ne može pročitati");
+        }
+        internal.forEach((ref, reason) -> byRef.putIfAbsent(ref, SECRETS.equals(ref)
+                ? "obavijesti se ne šalju: " + reason
+                : "obavijesti se ne šalju: procjena nije uspjela (" + reason + ")"));
         List<Attention> out = new ArrayList<>();
-        new java.util.TreeMap<>(failed).forEach((channel, reason) -> out.add(new Attention(FAILED_KIND, "warn",
-                "obavijesti kanalom " + label(channel) + " se ne mogu poslati (" + reason + ")", channel)));
+        byRef.forEach((ref, message) -> out.add(new Attention(FAILED_KIND, "warn", message, ref)));
         return out;
     }
 

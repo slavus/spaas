@@ -29,8 +29,11 @@ import net.slavus.spaas.change.ValidationException;
  * <ul>
  *   <li>{@code generic}: {@code {cluster, event, items:[{key, kind, severity, subject, message, since, event}],
  *       sentAt}}; {@code text}: {@code {"text": "..."}} (Slack, Mattermost; Telegram s {@code chat_id} u URL-u);</li>
- *   <li>zaglavlja {@code X-Spaas-Event} i, uz tajnu, {@code X-Spaas-Signature: sha256=<hex HMAC-SHA256(tajna,
- *       tijelo)>} (tijelo {@code generic} nosi {@code sentAt}, pa potpis pokriva i vrijeme);</li>
+ *   <li>zaglavlja {@code X-Spaas-Event}, {@code X-Spaas-Timestamp} (epoch sekunde) i, uz tajnu,
+ *       {@code X-Spaas-Signature: sha256=<hex HMAC-SHA256(tajna, timestamp + "." + tijelo)>}: potpis pokriva i
+ *       vrijeme, pa primatelj može odbiti ponovljeni stari zahtjev (u oba formata);</li>
+ *   <li>u formatu {@code text} su {@code &}, {@code <} i {@code >} zamijenjeni s {@code &amp;}, {@code &lt;} i
+ *       {@code &gt;} (Slack i Mattermost bi inače poruke stavki čitali kao oznake i poveznice);</li>
  *   <li>veza ide na adresu koju je provjerio {@link NotifyGuard} ({@code RequestOptions.setServer}), a {@code Host} i
  *       SNI ostaju ime (provjera certifikata po imenu); ponovno razrješavanje ne može promijeniti cilj;</li>
  *   <li>bez praćenja preusmjeravanja, veza {@value #CONNECT_MS} ms, ukupno {@value #TOTAL_MS} ms; tijelo odgovora se
@@ -78,14 +81,19 @@ public final class WebhookChannel implements Notifier.Channel {
     private final int totalMs;
     /** Povjerenje za TLS; null = sustavni CA-ovi (samo test zadaje vlastiti CA). */
     io.vertx.core.net.TrustOptions trust;
+    private final boolean allowLoopback;
 
     public WebhookChannel(String url, String secret, String format, String cluster, String guiUrl,
-            List<String> allowHosts, String wgSubnet, Vertx vertx, NotifyGuard.Resolver resolver) {
-        this(url, secret, format, cluster, guiUrl, allowHosts, wgSubnet, vertx, resolver, CONNECT_MS, TOTAL_MS);
+            List<String> allowHosts, String wgSubnet, Vertx vertx, NotifyGuard.Resolver resolver,
+            boolean allowLoopback) {
+        this(url, secret, format, cluster, guiUrl, allowHosts, wgSubnet, vertx, resolver, allowLoopback, CONNECT_MS,
+                TOTAL_MS);
     }
 
     WebhookChannel(String url, String secret, String format, String cluster, String guiUrl, List<String> allowHosts,
-            String wgSubnet, Vertx vertx, NotifyGuard.Resolver resolver, int connectMs, int totalMs) {
+            String wgSubnet, Vertx vertx, NotifyGuard.Resolver resolver, boolean allowLoopback, int connectMs,
+            int totalMs) {
+        this.allowLoopback = allowLoopback;
         this.url = url;
         this.secret = secret;
         this.format = format == null ? "generic" : format;
@@ -144,7 +152,8 @@ public final class WebhookChannel implements Notifier.Channel {
         InetAddress address;
         try {
             t = parse(url);
-            address = NotifyGuard.check(t.host(), t.port(), t.scheme(), allowHosts, wgSubnet, resolver);
+            address = NotifyGuard.check(t.host(), t.port(), t.scheme(), allowHosts, wgSubnet, resolver,
+                    allowLoopback);
         } catch (ValidationException e) {
             throw new Notifier.SendFailed(e.violations().get(0).code());
         }
@@ -162,8 +171,10 @@ public final class WebhookChannel implements Notifier.Channel {
                 .putHeader("Content-Type", "application/json")
                 .putHeader("User-Agent", "spaas")
                 .putHeader("X-Spaas-Event", m.event());
+        String ts = Long.toString(m.sentAt().getEpochSecond());
+        req.putHeader("X-Spaas-Timestamp", ts);
         if (secret != null && !secret.isEmpty()) {
-            req.putHeader("X-Spaas-Signature", "sha256=" + hmacHex(secret, body));
+            req.putHeader("X-Spaas-Signature", "sha256=" + signature(secret, ts, body));
         }
         HttpClient client = vertx.createHttpClient(options);
         int status;
@@ -190,7 +201,7 @@ public final class WebhookChannel implements Notifier.Channel {
     byte[] body(Message m) {
         try {
             if ("text".equals(format)) {
-                return JSON.writeValueAsBytes(new TextBody(m.subject() + "\n" + m.text(guiUrl)));
+                return JSON.writeValueAsBytes(new TextBody(escape(m.subject() + "\n" + m.text(guiUrl))));
             }
             List<GenericItem> items = m.items().stream().map((AttentionItem i) -> new GenericItem(i.key(), i.kind(),
                     i.severity(), i.subject(), i.message(), i.since() == null ? null : i.since().toString(),
@@ -201,7 +212,21 @@ public final class WebhookChannel implements Notifier.Channel {
         }
     }
 
-    /** {@code hex(HMAC-SHA256(tajna, tijelo))}. */
+    /** {@code hex(HMAC-SHA256(tajna, timestamp + "." + tijelo))}. */
+    public static String signature(String secret, String timestamp, byte[] body) {
+        byte[] prefix = (timestamp + ".").getBytes(StandardCharsets.UTF_8);
+        byte[] signed = new byte[prefix.length + body.length];
+        System.arraycopy(prefix, 0, signed, 0, prefix.length);
+        System.arraycopy(body, 0, signed, prefix.length, body.length);
+        return hmacHex(secret, signed);
+    }
+
+    /** Oznake Slacka i Mattermosta ({@code <!channel>}, {@code <url|tekst>}) iz poruke stavke ne vrijede. */
+    static String escape(String text) {
+        return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    /** {@code hex(HMAC-SHA256(tajna, podaci))}. */
     public static String hmacHex(String secret, byte[] body) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");

@@ -67,11 +67,15 @@ public class MonitoringResource {
     public record SecretsView(boolean smtpPassword, boolean webhookUrl, String webhookHost, boolean webhookSecret,
             String error) {}
 
-    /** {@code error}: {@code monitoring.yml} nije ispravan (prikazane su zadane vrijednosti). */
-    public record View(MonitoringConfig config, String error, SecretsView secrets) {}
+    /**
+     * @param head HEAD repoa (šalje se natrag kao {@code expectedHead})
+     * @param error {@code monitoring.yml} nije ispravan (prikazane su zadane vrijednosti)
+     */
+    public record View(String head, MonitoringConfig config, String error, SecretsView secrets) {}
 
     /** Tajne: null = zadrži, {@code ""} = obriši, inače nova vrijednost. */
-    public record PutRequest(MonitoringConfig config, String smtpPassword, String webhookUrl, String webhookSecret) {
+    public record PutRequest(MonitoringConfig config, String smtpPassword, String webhookUrl, String webhookSecret,
+            String expectedHead) {
         @Override
         public String toString() {
             return "PutRequest";
@@ -104,9 +108,15 @@ public class MonitoringResource {
     /** Razrješavanje za provjeru odredišta (u testu zamjenjivo). */
     NotifyGuard.Resolver resolver = NotifyGuard.DNS;
 
+    /** Loopback za host iz {@code allowHosts}: samo testovi. */
+    @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.notify.allow-loopback",
+            defaultValue = "false")
+    boolean allowLoopback;
+
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     public View get() {
+        String head = git.head();
         Notifier.Settings s = Notifier.settings(git);
         SecretsView sv;
         try {
@@ -116,7 +126,7 @@ public class MonitoringResource {
         } catch (NotifySecrets.Unavailable e) {
             sv = new SecretsView(false, false, null, false, e.getMessage());
         }
-        return new View(s.config(), s.configError(), sv);
+        return new View(head, s.config(), s.configError(), sv);
     }
 
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
@@ -142,30 +152,43 @@ public class MonitoringResource {
             }
         }
         Notifier.Settings cur = Notifier.settings(git);
+        Optional<byte[]> cipherBefore = git.read(RepoPaths.notifySecret());
         NotifySecrets.Values before;
         try {
             before = secrets.read();
         } catch (NotifySecrets.Unavailable e) {
-            throw invalid("NOTIFY_SECRETS_UNAVAILABLE", e.getMessage());
+            // notify.age se ne može dešifrirati (npr. šifriran za drugi ključ): oporavak je samo upis svih tajni
+            if (req.smtpPassword() == null || req.webhookUrl() == null || req.webhookSecret() == null) {
+                throw invalid("NOTIFY_SECRETS_UNAVAILABLE", e.getMessage()
+                        + "; upiši ponovno sve tri tajne (SMTP lozinku, URL i tajnu webhooka) ili ih obriši");
+            }
+            before = null;
         }
-        NotifySecrets.Values merged = NotifySecrets.merge(before, update);
+        NotifySecrets.Values merged = NotifySecrets.merge(before == null ? NotifySecrets.Values.NONE : before,
+                update);
         MonitoringConfig.Notify n = next.notifications();
-        MonitoringConfig.Email oldEmail = cur.configError() == null ? cur.config().notifications().email() : null;
-        if (n.email() != null && req.smtpPassword() == null && before.smtpPassword() != null
+        MonitoringConfig.Notify oldNotify = cur.configError() == null ? cur.config().notifications() : null;
+        MonitoringConfig.Email oldEmail = oldNotify == null ? null : oldNotify.email();
+        boolean allowChanged = oldNotify == null || !oldNotify.allowHosts().equals(n.allowHosts());
+        if (n.email() != null && req.smtpPassword() == null && before != null && before.smtpPassword() != null
                 && smtpEndpointChanged(oldEmail, n.email())) {
             // spremljena lozinka ne ide automatski na drugi poslužitelj: tko mijenja SMTP, upisuje i lozinku
             throw invalid(PASSWORD_REQUIRED, "Promijenjen je SMTP poslužitelj: upiši SMTP lozinku ponovno");
         }
-        // provjera odredišta (DNS) izvan RepoLocka
-        if (n.email() != null) {
-            EmailChannel.check(n.email(), n.allowHosts(), cur.wgSubnet(), resolver);
+        // provjera odredišta (DNS) izvan RepoLocka, samo za promijenjeno odredište ili allowHosts (Notifier ga
+        // ionako provjerava prije svakog slanja)
+        if (n.email() != null && (allowChanged || smtpEndpointChanged(oldEmail, n.email()))) {
+            EmailChannel.check(n.email(), n.allowHosts(), cur.wgSubnet(), resolver, allowLoopback);
         }
-        if (merged.webhookUrl() != null) {
+        if (merged.webhookUrl() != null && (allowChanged || before == null
+                || !merged.webhookUrl().equals(before.webhookUrl()))) {
             WebhookChannel.Target t = WebhookChannel.parse(merged.webhookUrl());
-            NotifyGuard.check(t.host(), t.port(), t.scheme(), n.allowHosts(), cur.wgSubnet(), resolver);
+            NotifyGuard.check(t.host(), t.port(), t.scheme(), n.allowHosts(), cur.wgSubnet(), resolver,
+                    allowLoopback);
         }
         byte[] yaml = MonitoringYaml.write(next);
         String author = actor();
+        NotifySecrets.Values known = before;
         String commit = RepoLock.run(() -> {
             net.slavus.spaas.repo.SyncResult sync = git.fetchAndFastForward();
             if (sync.diverged()) {
@@ -175,8 +198,11 @@ public class MonitoringResource {
                         reset.oldHead(), reset.newHead());
             }
             String head = git.head();
-            NotifySecrets.Values locked = secrets.read();
-            if (!locked.equals(before)) {
+            if (req.expectedHead() != null && !req.expectedHead().equals(head)) {
+                throw new ConflictException(head);
+            }
+            Optional<byte[]> cipherLocked = git.read(RepoPaths.notifySecret());
+            if (!sameBytes(cipherBefore, cipherLocked)) {
                 // tajne su se promijenile nakon provjere odredišta: provjera bi vrijedila za stari URL
                 throw new ConflictException(head);
             }
@@ -186,18 +212,18 @@ public class MonitoringResource {
             if (old.isEmpty() || !java.util.Arrays.equals(old.get(), yaml)) {
                 writes.put(RepoPaths.monitoringYml(), yaml);
             }
-            if (update.any() && !merged.equals(locked)) {
+            if (update.any() && (known == null || !merged.equals(known))) {
                 Optional<byte[]> cipher = secrets.encrypt(merged, Recipients.read(git));
                 if (cipher.isPresent()) {
                     writes.put(RepoPaths.notifySecret(), cipher.get());
-                } else if (git.read(RepoPaths.notifySecret()).isPresent()) {
+                } else if (cipherLocked.isPresent()) {
                     deletes.add(RepoPaths.notifySecret());
                 }
             }
             if (writes.isEmpty() && deletes.isEmpty()) return head;
             return CommitPush.run(CommitSource.GUI, git, head, writes, deletes, COMMIT_MESSAGE, author);
         });
-        audit.record(author, AUDIT_SETTINGS, null, auditDetail(next, merged, update, before), ip(http));
+        audit.record(author, AUDIT_SETTINGS, null, auditDetail(oldNotify, next, merged, update, before), ip(http));
         notifier.settingsChanged();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("commit", commit);
@@ -205,7 +231,7 @@ public class MonitoringResource {
     }
 
     /**
-     * Probna poruka ({@code event: test}) kanalu {@code email} ili {@code webhook}: najviše jedna u 10 s (429
+     * Probna poruka ({@code event: test}) kanalu {@code email} ili {@code webhook}: najviše jedna u 10 s po kanalu (429
      * {@value #THROTTLED}). Odgovor {@code {ok, error}}; {@code error} je klasa greške ili SMTP/HTTP status.
      */
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
@@ -249,23 +275,35 @@ public class MonitoringResource {
                 || !Objects.equals(old.user(), next.user());
     }
 
-    /** Što je spremljeno, bez vrijednosti tajni. */
-    private static String auditDetail(MonitoringConfig c, NotifySecrets.Values merged, NotifySecrets.Update u,
-            NotifySecrets.Values before) {
+    /** Što je spremljeno, bez vrijednosti tajni; promjena allowHosts i SMTP bez TLS-a se navode. */
+    static String auditDetail(MonitoringConfig.Notify old, MonitoringConfig c, NotifySecrets.Values merged,
+            NotifySecrets.Update u, NotifySecrets.Values before) {
+        NotifySecrets.Values b = before == null ? NotifySecrets.Values.NONE : before;
         List<String> changed = new ArrayList<>();
-        if (u.smtpPassword() != null && !Objects.equals(before.smtpPassword(), merged.smtpPassword())) {
+        if (u.smtpPassword() != null && (before == null || !Objects.equals(b.smtpPassword(), merged.smtpPassword()))) {
             changed.add(merged.smtpPassword() == null ? "SMTP lozinka obrisana" : "nova SMTP lozinka");
         }
-        if (u.webhookUrl() != null && !Objects.equals(before.webhookUrl(), merged.webhookUrl())) {
+        if (u.webhookUrl() != null && (before == null || !Objects.equals(b.webhookUrl(), merged.webhookUrl()))) {
             changed.add(merged.webhookUrl() == null ? "URL webhooka obrisan" : "novi URL webhooka");
         }
-        if (u.webhookSecret() != null && !Objects.equals(before.webhookSecret(), merged.webhookSecret())) {
+        if (u.webhookSecret() != null && (before == null
+                || !Objects.equals(b.webhookSecret(), merged.webhookSecret()))) {
             changed.add(merged.webhookSecret() == null ? "tajna webhooka obrisana" : "nova tajna webhooka");
         }
         MonitoringConfig.Notify n = c.notifications();
+        if (old == null || !old.allowHosts().equals(n.allowHosts())) {
+            changed.add("allowHosts: " + (n.allowHosts().isEmpty() ? "-" : String.join(", ", n.allowHosts())));
+        }
+        if (n.email() != null && "none".equals(n.email().security())) {
+            changed.add("SMTP bez TLS-a (security: none) na " + n.email().host());
+        }
         return "obavijesti " + n.minSeverity() + ", e-pošta " + (n.email() != null ? "da" : "ne") + ", webhook "
                 + (merged.webhookUrl() != null ? "da" : "ne") + (changed.isEmpty() ? "" : "; " + String.join(", ",
                         changed));
+    }
+
+    private static boolean sameBytes(Optional<byte[]> a, Optional<byte[]> b) {
+        return a.isPresent() == b.isPresent() && (a.isEmpty() || java.util.Arrays.equals(a.get(), b.get()));
     }
 
     private static String webhookHost(String url) {

@@ -460,42 +460,51 @@ Danas GUI sam spaja drift, servise i nodeove (`lib/home.ts` `attentionItems`). O
   - `V32__notify.sql`:
     ```sql
     notify_state(key TEXT PRIMARY KEY, kind TEXT, subject TEXT, severity TEXT, message TEXT,
-                 first_seen INTEGER, last_sent INTEGER, resolved_at INTEGER)
+                 first_seen INTEGER, resolved_at INTEGER)                      -- viđeno
+    notify_sent(channel TEXT, key TEXT, severity TEXT, last_sent INTEGER,
+                PRIMARY KEY (channel, key))                                    -- primljeno po kanalu (+ #snapshot)
+    notify_channel(channel TEXT PRIMARY KEY, failures INTEGER, next_at INTEGER, reason TEXT)  -- kanal ne radi
     notify_log(id INTEGER PRIMARY KEY, ts INTEGER, channel TEXT, event TEXT, items INTEGER, ok INTEGER, error TEXT)
     ```
+    (Ispravak nakon reviewa Taska 8: stanje slanja je po kanalu, a odgoda i greška kanala su u bazi i nakon restarta.)
   - `Notifier` (`@Scheduled(every = "60s")`):
     - stavka je za obavijest kad je `severity >= minSeverity` ili je `kind` u `kinds`
     - **otvaranje:** nova stavka šalje se kad je viđena u dvije uzastopne procjene (najmanje 60 s); prag ima još i vlastito trajanje iz Taska 5
+    - **eskalacija:** poslana stavka koja postane teža (warn → error) šalje se ponovno kao `escalated`; lakša težina i druga poruka ne šalju ništa
     - **podsjetnik:** svakih `repeatHours`
     - **riješeno:** kad nestane, ako je `resolved: true`
+    - stanje slanja je po kanalu: kanal koji je bio nedostupan ili na satnoj granici dobiva sve propušteno u prvoj sljedećoj poruci
     - sve promjene jedne procjene idu u jednu poruku po kanalu (zbirna poruka)
     - najviše 20 poruka na sat po kanalu; višak se spaja u jednu poruku sa sljedećim satom
-    - prvo uključivanje (prazan `notify_state`) šalje jednu zbirnu poruku s trenutnim stanjem; restart kontrolera ne šalje ništa ponovno
-    - neuspjelo slanje se ponavlja nakon 1, 5 i 15 min. Nakon toga ide pažnja klastera `notify-failed` (warn) s kanalom i kratkim razlogom, a stanje stavki se ne označava kao poslano
-  - `record Message(String cluster, String event, List<AttentionItem> items, Instant sentAt)`; `event` je `open`, `reminder`, `resolved` ili `test`
+    - prvo uključivanje kanala (nema oznake u `notify_sent`) šalje jednu zbirnu poruku s trenutnim stanjem; restart kontrolera ne šalje ništa ponovno
+    - neuspjelo slanje se ponavlja nakon 1, 5 i 15 min. Nakon toga ide pažnja klastera `notify-failed` (warn) s kanalom i kratkim razlogom (ostaje i nakon restarta), a stanje stavki se ne označava kao poslano. Greška same procjene (npr. `notify.age` se ne može dešifrirati) daje `notify-failed` s ref `secrets` ili `notifier`
+  - `record Message(String cluster, String event, List<AttentionItem> items, Instant sentAt)`; `event` je `open`, `escalated`, `reminder`, `resolved` ili `test`
     - naslov e-maila: `[spaas {klaster}] {n} stavki treba pažnju` (ili `riješeno`)
     - tijelo je običan tekst, jedna stavka po retku: `{težina} {subjekt}: {poruka}`, uz poveznicu na GUI kad je `baseDomain` poznat
   - `WebhookChannel`:
     - POST JSON. `generic` šalje `{cluster, event, items:[{key, kind, severity, subject, message, since}], sentAt}`, a `text` šalje `{"text": "..."}` (Slack, Mattermost; Telegram s `chat_id` u URL-u)
-    - zaglavlja `X-Spaas-Event` i, kad je `WEBHOOK_SECRET` postavljen, `X-Spaas-Signature: sha256=<hex HMAC-SHA256(tajna, tijelo)>`
+    - zaglavlja `X-Spaas-Event`, `X-Spaas-Timestamp` (epoch sekunde) i, kad je `WEBHOOK_SECRET` postavljen, `X-Spaas-Signature: sha256=<hex HMAC-SHA256(tajna, timestamp + "." + tijelo)>` (potpis pokriva vrijeme u oba formata; primatelj odbija stare zahtjeve)
+    - u formatu `text` su `&`, `<` i `>` zamijenjeni s `&amp;`, `&lt;` i `&gt;` (oznake Slacka i Mattermosta)
     - Vert.x `HttpClient` sa `RequestOptions.setServer(<adresa koju je provjerio NotifyGuard>)`, pa `Host` i SNI ostaju ime, a ponovno razrješavanje (DNS rebinding) ne može promijeniti cilj
     - bez praćenja preusmjeravanja; veza 5 s, ukupno 10 s
     - tijelo odgovora se ne čita dalje od statusa
-  - `EmailChannel`: Vert.x `MailClient.create(vertx, MailConfig)` s postavkama iz `monitoring.yml` i lozinkom iz `notify.age`; `starttls` je `REQUIRED`
+  - `EmailChannel`: Vert.x `MailClient.create(vertx, MailConfig)` s postavkama iz `monitoring.yml` i lozinkom iz `notify.age`; `starttls` je `REQUIRED`. Veza ide na adresu koju je provjerio `NotifyGuard` (`hostname` = ta adresa), a certifikat se provjerava sustavnim CA-ovima i po imenu iz `monitoring.yml` (vlastiti `X509ExtendedTrustManager`, SAN); SNI se zato ne šalje
   - `NotifyGuard.check(String host, int port, String scheme, List<String> allowHosts, String wgSubnet) -> InetAddress` (baca 422 `NOTIFY_TARGET_NOT_ALLOWED`):
-    - host iz `allowHosts` prolazi uvijek
+    - host iz `allowHosts` prolazi, osim na loopback, `0.0.0.0/8`, link-local (`169.254/16`, `fe80::/10`) i `fd00:ec2::254`, koji nisu dopušteni nikad (loopback samo u testovima, `spaas.notify.allow-loopback`)
     - inače: samo `https` (webhook), odnosno SMTP portovi 25, 465, 587 i 2525
     - sve razriješene adrese moraju biti javne. Odbijaju se loopback, privatne, link-local (i `169.254.169.254`), CGNAT `100.64/10`, wg podmreža klastera, `host.docker.internal`, `0.0.0.0/8`, IPv6 ULA i mapirane adrese. Pravila se dijele s `backup/ProbeGuard` (izdvojiti zajednički `net/PublicAddress.isPublic(InetAddress, String wgSubnet)`).
   - `NotifySecrets`: čitanje i pisanje `secrets/notify.age` (`.env` oblik); `null` = zadrži, `""` = obriši
   - REST (`MonitoringResource`):
-    - `GET /api/monitoring` (`cluster.settings`) → `{config, secrets: {smtpPassword: bool, webhookUrl: bool, webhookHost: String|null, webhookSecret: bool}}`
-    - `PUT /api/monitoring` (`cluster.settings`) `{config, smtpPassword?, webhookUrl?, webhookSecret?}`:
-      - provjerava `NotifyGuard` za webhook i SMTP host
+    - `GET /api/monitoring` (`cluster.settings`) → `{head, config, error, secrets: {smtpPassword: bool, webhookUrl: bool, webhookHost: String|null, webhookSecret: bool, error}}` (ključ obavijesti u JSON-u je `notifications`, u YAML-u `notify`)
+    - `PUT /api/monitoring` (`cluster.settings`) `{config, smtpPassword?, webhookUrl?, webhookSecret?, expectedHead?}`:
+      - `expectedHead` različit od HEAD-a daje 409 (GUI ga uvijek šalje)
+      - provjerava `NotifyGuard` za webhook i SMTP host kad su se odredište ili `allowHosts` promijenili
+      - nečitljiv `notify.age` se popravlja samo upisom (ili brisanjem) sve tri tajne
       - jedan commit `monitoring.yml` + `notify.age` pod `RepoLock`
-      - audit `postavke nadzora` (bez vrijednosti)
+      - audit `postavke nadzora` (bez vrijednosti; navodi promjenu `allowHosts` i SMTP bez TLS-a)
     - `POST /api/monitoring/test {channel: "email"|"webhook"}` (`cluster.settings`):
       - šalje poruku `event: test`
-      - najviše jednom u 10 s (429 `NOTIFY_TEST_THROTTLED`)
+      - najviše jednom u 10 s po kanalu (429 `NOTIFY_TEST_THROTTLED`); nepostavljen kanal ne troši granicu, a probni redovi u `notify_log` imaju vlastitu granicu (100)
       - audit `probna obavijest`
       - vraća `{ok, error}`; `error` je klasa greške i SMTP ili HTTP status, nikad tijelo odgovora, URL ni tajna
     - `GET /api/monitoring/log` (`cluster.settings`) → zadnjih 100 redaka `notify_log`; čuva se najviše 1000 redaka

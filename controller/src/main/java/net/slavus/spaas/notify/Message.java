@@ -6,17 +6,20 @@ import java.util.Map;
 import net.slavus.spaas.attention.AttentionItem;
 
 /**
- * Zbirna obavijest jedne procjene (ista za sve kanale).
+ * Zbirna obavijest jedne procjene za jedan kanal.
  *
- * @param event {@value #OPEN}, {@value #REMINDER}, {@value #RESOLVED} ili {@value #TEST}; za zbirnu poruku s više
- *     vrsta promjena najvažnija ({@code open} pa {@code reminder} pa {@code resolved})
- * @param itemEvents ključ stavke → {@code open}, {@code reminder} ili {@code resolved}; stavka koje nema ima
+ * @param event {@value #OPEN}, {@value #ESCALATED} (poslana stavka je postala teža), {@value #REMINDER},
+ *     {@value #RESOLVED} ili {@value #TEST}; za zbirnu poruku s više vrsta promjena najvažnija ({@code open}, pa
+ *     {@code escalated}, {@code reminder}, {@code resolved})
+ * @param itemEvents ključ stavke → {@code open}, {@code escalated}, {@code reminder} ili {@code resolved}; stavka
+ *     koje nema ima
  *     {@code event} poruke
  */
 public record Message(String cluster, String event, List<AttentionItem> items, Instant sentAt,
         Map<String, String> itemEvents) {
 
     public static final String OPEN = "open";
+    public static final String ESCALATED = "escalated";
     public static final String REMINDER = "reminder";
     public static final String RESOLVED = "resolved";
     public static final String TEST = "test";
@@ -94,7 +97,7 @@ public record Message(String cluster, String event, List<AttentionItem> items, I
 
     /** Za zbirnu poruku: najvažniji događaj među stavkama. */
     static String strongest(List<String> events) {
-        return java.util.stream.Stream.of(OPEN, REMINDER, RESOLVED).filter(events::contains).findFirst()
+        return java.util.stream.Stream.of(OPEN, ESCALATED, REMINDER, RESOLVED).filter(events::contains).findFirst()
                 .orElse(OPEN);
     }
 }

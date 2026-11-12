@@ -69,6 +69,46 @@ public final class PublicAddress {
         return false;
     }
 
+    /**
+     * Adresa koja nije dopuštena ni za host s popisa iznimki (npr. {@code notify.allowHosts}): neodređena
+     * ({@code 0.0.0.0/8}, {@code ::}), loopback, link-local ({@code 169.254/16} s metapodacima oblaka,
+     * {@code fe80::/10}) i AWS IPv6 metapodaci {@code fd00:ec2::254}, i kad su skrivene u IPv4-kompatibilnoj, mapiranoj
+     * ili NAT64 IPv6 adresi.
+     */
+    public static boolean neverAllowed(InetAddress a) {
+        if (a == null || a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress()) {
+            return true;
+        }
+        byte[] b = a.getAddress();
+        if (a instanceof Inet4Address) {
+            int b0 = b[0] & 0xff;
+            return b0 == 0 || b0 == 127 || (b0 == 169 && (b[1] & 0xff) == 254);
+        }
+        if (b.length != 16) {
+            return true;
+        }
+        // fd00:ec2::254
+        byte[] ec2 = {(byte) 0xfd, 0, 0x0e, (byte) 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54};
+        if (java.util.Arrays.equals(b, ec2)) {
+            return true;
+        }
+        boolean zero10 = true;
+        for (int i = 0; i < 10; i++) {
+            zero10 &= b[i] == 0;
+        }
+        boolean embedded = (zero10 && ((b[10] == 0 && b[11] == 0) || ((b[10] & 0xff) == 0xff
+                && (b[11] & 0xff) == 0xff)))
+                || (b[0] == 0 && b[1] == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b);
+        if (embedded) {
+            try {
+                return neverAllowed(InetAddress.getByAddress(new byte[] {b[12], b[13], b[14], b[15]}));
+            } catch (UnknownHostException e) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean publicV4(byte[] b) {
         int b0 = b[0] & 0xff;
         int b1 = b[1] & 0xff;

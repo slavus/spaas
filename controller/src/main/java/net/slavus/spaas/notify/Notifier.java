@@ -8,10 +8,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import net.slavus.spaas.attention.AttentionFeed;
 import net.slavus.spaas.attention.AttentionItem;
@@ -21,6 +24,7 @@ import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 /**
@@ -28,19 +32,19 @@ import org.jboss.logging.Logger;
  * <ul>
  *   <li>stavka ide u obavijest kad je {@code severity >= minSeverity} ili je njezin {@code kind} u {@code kinds};</li>
  *   <li><b>otvaranje:</b> nova stavka se šalje kad je viđena u dvije uzastopne procjene (barem {@value #CONFIRM_SECONDS}
- *       s razmaka, uz toleranciju rasporeda); stavka koja nestane prije toga se ne šalje (prag ima i vlastitu
- *       histerezu i trajanje);</li>
+ *       s razmaka); stavka koja nestane prije nego što ju je primio ijedan kanal se zaboravlja;</li>
+ *   <li><b>eskalacija:</b> poslana stavka koja postane teža (warn → error) šalje se ponovno ({@code escalated});
+ *       lakša težina ili druga poruka ne šalju ništa;</li>
  *   <li><b>podsjetnik:</b> svakih {@code repeatHours} dok je stavka tu;</li>
- *   <li><b>riješeno:</b> kad poslana stavka nestane i ne vrati se u sljedećoj procjeni (uz {@code resolved: true});
- *       ako se vrati prije toga, ništa se ne šalje;</li>
- *   <li>sve promjene jedne procjene idu u jednu poruku po kanalu;</li>
- *   <li>najviše {@value #MAX_PER_HOUR} poruka na sat po kanalu: dok je kanal na granici, promjene se ne označavaju kao
- *       poslane i idu zajedno u prvu sljedeću poruku;</li>
- *   <li>prvo uključivanje (prazan {@code notify_state}) šalje jednu zbirnu poruku s trenutnim stanjem; stanje je u
- *       bazi, pa restart kontrolera ne šalje ništa ponovno; kad nijedan kanal nije postavljen, stanje se briše;</li>
- *   <li>neuspjelo slanje se ponavlja nakon 1, 5 i 15 min, zatim svakih 15 min uz pažnju klastera {@code notify-failed}.
- *       Stanje stavki se označava kao poslano tek kad ih je primio barem jedan kanal (kanal koji je u međuvremenu bio
- *       nedostupan propušta ono što je drugi kanal već isporučio).</li>
+ *   <li><b>riješeno:</b> kad poslana stavka nestane i ne vrati se u sljedećoj procjeni (uz {@code resolved: true});</li>
+ *   <li>stanje slanja je po kanalu ({@code notify_sent}): kanal koji je bio nedostupan ili na satnoj granici dobiva
+ *       sve propušteno u prvoj sljedećoj poruci; sve promjene jedne procjene idu u jednu poruku po kanalu;</li>
+ *   <li>najviše {@value #MAX_PER_HOUR} poruka na sat po kanalu;</li>
+ *   <li>kanal koji prvi put radi (nema oznake u {@code notify_sent}) dobiva jednu zbirnu poruku s trenutnim stanjem;
+ *       stanje je u bazi, pa restart kontrolera ne šalje ništa ponovno; uklonjeni kanal zaboravlja svoje stanje;</li>
+ *   <li>neuspjelo slanje se ponavlja nakon 1, 5 i 15 min, zatim svakih 15 min uz pažnju klastera {@code notify-failed}
+ *       (stanje kanala je u bazi, pa pažnja ostaje i nakon restarta); greška same procjene (npr. {@code notify.age}
+ *       se ne može dešifrirati) također daje {@code notify-failed}.</li>
  * </ul>
  * Mrežni pozivi su izvan RepoLocka; tajne ne idu u log.
  */
@@ -98,20 +102,21 @@ public class Notifier {
 
     public record TestResult(boolean ok, String error) {}
 
-    private record Backoff(int failures, Instant next) {}
-
     private final Supplier<List<AttentionItem>> items;
     private final Supplier<Settings> settings;
     private final Supplier<NotifySecrets.Values> secrets;
     private final Channels channels;
     private final NotifyState state;
     private final Clock clock;
-    private final Map<String, Backoff> backoff = new HashMap<>();
-    private Instant lastTest;
+    /** Procjena ne drži monitor objekta: probna poruka i {@link #settingsChanged()} je ne čekaju. */
+    private final ReentrantLock evaluating = new ReentrantLock();
+    private final Map<String, Instant> lastTest = new ConcurrentHashMap<>();
 
     @Inject
-    public Notifier(AttentionFeed feed, GitStore git, NotifySecrets secrets, NotifyState state, Vertx vertx) {
-        this(feed::all, () -> settings(git), secrets::read, production(vertx), state, Clock.systemUTC());
+    public Notifier(AttentionFeed feed, GitStore git, NotifySecrets secrets, NotifyState state, Vertx vertx,
+            @ConfigProperty(name = "spaas.notify.allow-loopback", defaultValue = "false") boolean allowLoopback) {
+        this(feed::all, () -> settings(git), secrets::read, production(vertx, allowLoopback), state,
+                Clock.systemUTC());
     }
 
     Notifier(Supplier<List<AttentionItem>> items, Supplier<Settings> settings, Supplier<NotifySecrets.Values> secrets,
@@ -133,19 +138,23 @@ public class Notifier {
                 c == null ? null : c.wgSubnet());
     }
 
-    /** Pravi kanali: Vert.x MailClient i HttpClient, provjera odredišta s DNS-om. */
-    public static Channels production(Vertx vertx) {
+    /**
+     * Pravi kanali: Vert.x MailClient i HttpClient, provjera odredišta s DNS-om.
+     *
+     * @param allowLoopback samo testovi ({@code spaas.notify.allow-loopback})
+     */
+    public static Channels production(Vertx vertx, boolean allowLoopback) {
         return (s, v) -> {
             List<Channel> out = new ArrayList<>();
             MonitoringConfig.Notify n = s.config().notifications();
             if (n.email() != null) {
                 out.add(new EmailChannel(n.email(), v.smtpPassword(), s.guiUrl(), n.allowHosts(), s.wgSubnet(),
-                        EmailChannel.vertx(vertx), NotifyGuard.DNS));
+                        EmailChannel.vertx(vertx), NotifyGuard.DNS, allowLoopback));
             }
             if (v.webhookUrl() != null) {
                 out.add(new WebhookChannel(v.webhookUrl(), v.webhookSecret(),
                         n.webhook() == null ? "generic" : n.webhook().format(), s.cluster(), s.guiUrl(),
-                        n.allowHosts(), s.wgSubnet(), vertx, NotifyGuard.DNS));
+                        n.allowHosts(), s.wgSubnet(), vertx, NotifyGuard.DNS, allowLoopback));
             }
             return out;
         };
@@ -153,18 +162,35 @@ public class Notifier {
 
     @Scheduled(every = "60s", delayed = "90s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduled() {
+        run();
+    }
+
+    /** Procjena s greškama Notifiera kao pažnjom {@code notify-failed} (umjesto da obavijesti tiho prestanu). */
+    void run() {
         try {
             evaluate();
+            state.internalRecovered();
         } catch (NotifySecrets.Unavailable e) {
+            state.internalFailed(NotifyState.SECRETS, e.getMessage());
             LOG.warnf("Obavijesti: %s", e.getMessage());
         } catch (RuntimeException e) {
             // poruka iznimke se ne piše (može sadržavati odgovor primatelja)
+            state.internalFailed(NotifyState.NOTIFIER, e.getClass().getSimpleName());
             LOG.warnf("Obavijesti: procjena nije uspjela (%s)", e.getClass().getSimpleName());
         }
     }
 
-    /** Jedna procjena: stanje stavki, zbirna poruka i slanje. */
-    public synchronized void evaluate() {
+    /** Jedna procjena: viđeno stanje, zatim zbirna poruka i slanje po kanalu. */
+    public void evaluate() {
+        evaluating.lock();
+        try {
+            evaluateLocked();
+        } finally {
+            evaluating.unlock();
+        }
+    }
+
+    private void evaluateLocked() {
         Instant now = clock.instant();
         long t = now.getEpochSecond();
         Settings s = settings.get();
@@ -172,9 +198,8 @@ public class Notifier {
             return; // neispravan monitoring.yml: pažnja monitoring-invalid; stanje obavijesti se ne dira
         }
         List<Channel> chans = channels.of(s, secrets.get());
+        state.retainChannels(chans.stream().map(Channel::name).toList());
         if (chans.isEmpty()) {
-            state.clear();
-            backoff.clear();
             return;
         }
         MonitoringConfig.Notify n = s.config().notifications();
@@ -182,76 +207,106 @@ public class Notifier {
         for (AttentionItem i : items.get()) {
             if (eligible(n, i)) eligible.put(i.key(), i);
         }
-        Map<String, NotifyState.Row> rows = state.rows();
-        boolean snapshot = rows.isEmpty();
-        if (snapshot) state.markSnapshot(t);
 
-        List<AttentionItem> due = new ArrayList<>();
-        Map<String, String> events = new LinkedHashMap<>();
+        // 1. viđeno stanje: potvrđene stavke (u dvije procjene) i potvrđeno nestale
+        Map<String, NotifyState.Row> rows = state.rows();
+        Set<String> sentAnywhere = state.sentKeys();
+        Set<String> confirmed = new HashSet<>();
+        Map<String, NotifyState.Row> gone = new LinkedHashMap<>();
         for (AttentionItem i : eligible.values()) {
             NotifyState.Row r = rows.get(i.key());
             if (r == null) {
-                state.upsert(row(i, t, null, null));
-                if (snapshot) due(due, events, i, Message.OPEN);
-            } else if (r.lastSent() == null) {
-                state.upsert(row(i, r.firstSeen(), null, null));
-                if (t - r.firstSeen() >= CONFIRM_SECONDS) due(due, events, i, Message.OPEN);
+                state.upsert(row(i, t));
             } else {
-                if (r.resolvedAt() != null || changed(r, i)) state.upsert(row(i, r.firstSeen(), r.lastSent(), null));
-                if (n.repeatHours() > 0 && t - r.lastSent() >= n.repeatHours() * 3600L) {
-                    due(due, events, i, Message.REMINDER);
-                }
+                if (r.resolvedAt() != null || changed(r, i)) state.upsert(row(i, r.firstSeen()));
+                if (t - r.firstSeen() >= CONFIRM_SECONDS) confirmed.add(i.key());
             }
         }
         for (NotifyState.Row r : rows.values()) {
-            if (NotifyState.SNAPSHOT_MARKER.equals(r.key()) || eligible.containsKey(r.key())) continue;
-            if (r.lastSent() == null) {
-                state.delete(r.key()); // nestala prije potvrde: nikad najavljena
+            if (eligible.containsKey(r.key())) continue;
+            if (!sentAnywhere.contains(r.key())) {
+                state.delete(r.key()); // nestala prije nego što ju je primio ijedan kanal: nikad najavljena
             } else if (r.resolvedAt() == null) {
                 state.upsert(new NotifyState.Row(r.key(), r.kind(), r.subject(), r.severity(), r.message(),
-                        r.firstSeen(), r.lastSent(), t));
+                        r.firstSeen(), t));
             } else if (t - r.resolvedAt() >= CONFIRM_SECONDS) {
-                if (n.resolved()) due(due, events, item(r), Message.RESOLVED);
-                else state.delete(r.key());
+                gone.put(r.key(), r);
             }
         }
-        if (due.isEmpty()) return;
 
-        Message m = new Message(s.cluster(), Message.strongest(List.copyOf(events.values())), due, now, events);
-        if (!deliver(chans, m, now)) return;
-        for (AttentionItem i : due) {
-            if (Message.RESOLVED.equals(events.get(i.key()))) {
-                state.delete(i.key());
-            } else {
-                NotifyState.Row r = rows.get(i.key());
-                state.upsert(row(i, r == null ? t : r.firstSeen(), t, null));
+        // 2. po kanalu: što taj kanal još nije primio
+        for (Channel c : chans) {
+            Map<String, NotifyState.Sent> sent = state.sent(c.name());
+            boolean snapshot = !sent.containsKey(NotifyState.SNAPSHOT_MARKER);
+            if (snapshot) state.markSent(c.name(), NotifyState.SNAPSHOT_MARKER, null, t);
+            List<AttentionItem> due = new ArrayList<>();
+            Map<String, String> events = new LinkedHashMap<>();
+            for (AttentionItem i : eligible.values()) {
+                NotifyState.Sent x = sent.get(i.key());
+                if (x == null) {
+                    if (snapshot || confirmed.contains(i.key())) due(due, events, i, Message.OPEN);
+                } else if (rank(i.severity()) > rank(x.severity())) {
+                    due(due, events, i, Message.ESCALATED);
+                } else if (n.repeatHours() > 0 && t - x.lastSent() >= n.repeatHours() * 3600L) {
+                    due(due, events, i, Message.REMINDER);
+                }
+            }
+            for (Map.Entry<String, NotifyState.Sent> e : sent.entrySet()) {
+                String key = e.getKey();
+                if (NotifyState.SNAPSHOT_MARKER.equals(key) || eligible.containsKey(key)) continue;
+                NotifyState.Row r = gone.get(key);
+                if (r == null && rows.containsKey(key)) continue; // nestala, čeka potvrdu
+                if (r != null && n.resolved()) {
+                    due(due, events, item(r), Message.RESOLVED);
+                } else {
+                    state.unmarkSent(c.name(), key);
+                }
+            }
+            if (due.isEmpty() || !deliver(c, new Message(s.cluster(), Message.strongest(List.copyOf(
+                    events.values())), due, now, events), now)) {
+                continue;
+            }
+            for (AttentionItem i : due) {
+                String ev = events.get(i.key());
+                if (Message.RESOLVED.equals(ev)) {
+                    state.unmarkSent(c.name(), i.key());
+                } else {
+                    // eskalacija pamti najtežu poslanu težinu (titranje warn/error ne šalje ponovno); podsjetnik
+                    // i otvaranje pamte trenutnu
+                    NotifyState.Sent x = sent.get(i.key());
+                    String sev = Message.REMINDER.equals(ev) || x == null || rank(i.severity()) > rank(x.severity())
+                            ? i.severity() : x.severity();
+                    state.markSent(c.name(), i.key(), sev, t);
+                }
+            }
+        }
+
+        // 3. potvrđeno nestale stavke koje više nijedan kanal ne čeka
+        if (!gone.isEmpty()) {
+            Set<String> still = state.sentKeys();
+            for (String key : gone.keySet()) {
+                if (!still.contains(key)) state.delete(key);
             }
         }
     }
 
-    /** Šalje poruku svim kanalima koji nisu u odgodi ni na satnoj granici; true kad ju je primio barem jedan. */
-    private boolean deliver(List<Channel> chans, Message m, Instant now) {
+    /** Šalje poruku kanalu ako nije u odgodi ni na satnoj granici; true kad je primljena. */
+    private boolean deliver(Channel c, Message m, Instant now) {
         long t = now.getEpochSecond();
-        boolean delivered = false;
-        for (Channel c : chans) {
-            Backoff b = backoff.get(c.name());
-            if (b != null && now.isBefore(b.next())) continue;
-            if (state.sentSince(c.name(), t - 3600) >= MAX_PER_HOUR) continue;
-            String error = send(c, m);
-            state.log(t, c.name(), m.event(), m.items().size(), error == null, error);
-            if (error == null) {
-                backoff.remove(c.name());
-                state.recovered(c.name());
-                delivered = true;
-                continue;
-            }
-            int failures = b == null ? 1 : b.failures() + 1;
-            Duration wait = RETRY.get(Math.min(failures, RETRY.size()) - 1);
-            backoff.put(c.name(), new Backoff(failures, now.plus(wait)));
-            if (failures > RETRY.size()) state.failed(c.name(), error);
-            LOG.warnf("Obavijest kanalom %s nije poslana (%s); ponovno za %d min", c.name(), error, wait.toMinutes());
+        NotifyState.ChannelFailure f = state.channel(c.name());
+        if (f != null && t < f.nextAt()) return false;
+        if (state.sentSince(c.name(), t - 3600) >= MAX_PER_HOUR) return false;
+        String error = send(c, m);
+        state.log(t, c.name(), m.event(), m.items().size(), error == null, error);
+        if (error == null) {
+            if (f != null) state.channelOk(c.name());
+            return true;
         }
-        return delivered;
+        int failures = f == null ? 1 : f.failures() + 1;
+        Duration wait = RETRY.get(Math.min(failures, RETRY.size()) - 1);
+        state.channelFailed(c.name(), new NotifyState.ChannelFailure(failures, t + wait.toSeconds(), error));
+        LOG.warnf("Obavijest kanalom %s nije poslana (%s); ponovno za %d min", c.name(), error, wait.toMinutes());
+        return false;
     }
 
     /** null kad je poslano, inače razlog bez tajni. */
@@ -267,23 +322,25 @@ public class Notifier {
     }
 
     /**
-     * Probna poruka ({@code event: test}) kanalu, izvan redovnog stanja; najviše jedna u {@link #TEST_INTERVAL}.
+     * Probna poruka ({@code event: test}) kanalu, izvan redovnog stanja; najviše jedna u {@link #TEST_INTERVAL} po
+     * kanalu (nepostavljen kanal ne troši tu granicu).
      *
      * @return null kad kanal nije postavljen
      * @throws TestThrottled prečesto
      */
     public TestResult test(String channel) {
-        Instant now = clock.instant();
-        synchronized (this) {
-            if (lastTest != null && now.isBefore(lastTest.plus(TEST_INTERVAL))) {
-                throw new TestThrottled(Duration.between(now, lastTest.plus(TEST_INTERVAL)));
-            }
-            lastTest = now;
-        }
         Settings s = settings.get();
         Channel c = channels.of(s, secrets.get()).stream().filter(x -> x.name().equals(channel)).findFirst()
                 .orElse(null);
         if (c == null) return null;
+        Instant now = clock.instant();
+        synchronized (lastTest) {
+            Instant last = lastTest.get(channel);
+            if (last != null && now.isBefore(last.plus(TEST_INTERVAL))) {
+                throw new TestThrottled(Duration.between(now, last.plus(TEST_INTERVAL)));
+            }
+            lastTest.put(channel, now);
+        }
         String error = send(c, new Message(s.cluster(), Message.TEST, List.of(), now));
         state.log(now.getEpochSecond(), c.name(), Message.TEST, 0, error == null, error);
         return new TestResult(error == null, error);
@@ -303,10 +360,10 @@ public class Notifier {
         }
     }
 
-    /** Postavke su promijenjene: kanali kreću bez odgode, a stare greške kanala se zaboravljaju. */
-    public synchronized void settingsChanged() {
-        backoff.clear();
-        state.clearFailures();
+    /** Postavke su promijenjene: kanali kreću bez odgode (ne čeka procjenu koja upravo šalje). */
+    public void settingsChanged() {
+        state.resetChannels();
+        state.internalRecovered();
     }
 
     static boolean eligible(MonitoringConfig.Notify n, AttentionItem i) {
@@ -315,6 +372,16 @@ public class Notifier {
             case "warn" -> "warn".equals(i.severity()) || "error".equals(i.severity());
             case "error" -> "error".equals(i.severity());
             default -> false;
+        };
+    }
+
+    /** info 0, warn 1, error 2 (nepoznato kao info). */
+    static int rank(String severity) {
+        if (severity == null) return 0;
+        return switch (severity) {
+            case "error" -> 2;
+            case "warn" -> 1;
+            default -> 0;
         };
     }
 
@@ -328,9 +395,8 @@ public class Notifier {
                 i.message());
     }
 
-    private static NotifyState.Row row(AttentionItem i, long firstSeen, Long lastSent, Long resolvedAt) {
-        return new NotifyState.Row(i.key(), i.kind(), i.subject(), i.severity(), i.message(), firstSeen, lastSent,
-                resolvedAt);
+    private static NotifyState.Row row(AttentionItem i, long firstSeen) {
+        return new NotifyState.Row(i.key(), i.kind(), i.subject(), i.severity(), i.message(), firstSeen, null);
     }
 
     /** Riješena stavka iz zapisanog stanja (u popisu je više nema). */

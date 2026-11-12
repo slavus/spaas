@@ -68,6 +68,27 @@ class NotifyGuardTest {
     }
 
     @Test
+    void allowHostsNeverLoopbackOrMetadata() {
+        for (String ip : List.of("127.0.0.1", "0.0.0.0", "0.1.2.3", "169.254.169.254", "169.254.10.1", "::1", "::",
+                "fe80::1", "fd00:ec2::254", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1")) {
+            NotifyGuard.Resolver dns = dns(Map.of("intern.lan", List.of(ip)));
+            assertEquals(NotifyGuard.CODE, refusedCode(() -> NotifyGuard.check("intern.lan", 443, "https",
+                    List.of("intern.lan"), WG, dns)), ip);
+            assertEquals(NotifyGuard.CODE, refusedCode(() -> NotifyGuard.check("intern.lan", 25, "smtp",
+                    List.of("intern.lan"), WG, dns)), ip);
+        }
+        // privatna adresa iz allowHosts i dalje prolazi
+        assertEquals("10.0.0.5", NotifyGuard.check("intern.lan", 443, "https", List.of("intern.lan"), WG,
+                dns(Map.of("intern.lan", List.of("10.0.0.5")))).getHostAddress());
+        // loopback samo uz izričitu dozvolu (testovi), metapodaci ni tada
+        NotifyGuard.Resolver lo = dns(Map.of("intern.lan", List.of("127.0.0.1")));
+        assertEquals("127.0.0.1", NotifyGuard.check("intern.lan", 8080, "http", List.of("intern.lan"), WG, lo, true)
+                .getHostAddress());
+        assertEquals(NotifyGuard.CODE, refusedCode(() -> NotifyGuard.check("intern.lan", 443, "https",
+                List.of("intern.lan"), WG, dns(Map.of("intern.lan", List.of("169.254.169.254"))), true)));
+    }
+
+    @Test
     void wgSubnetRefused() {
         NotifyGuard.Resolver dns = dns(Map.of("wg.example.com", List.of("10.100.0.7")));
         assertEquals(NotifyGuard.CODE, refusedCode(() -> NotifyGuard.check("wg.example.com", 443, "https", List.of(),

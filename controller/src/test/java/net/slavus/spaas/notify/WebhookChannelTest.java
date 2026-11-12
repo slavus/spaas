@@ -79,7 +79,7 @@ class WebhookChannelTest {
     WebhookChannel channel(String path, String secret, String format, int totalMs) {
         return new WebhookChannel("http://" + HOST + ":" + port + path, secret, format, "prod",
                 "https://spaas.example.com/", List.of(HOST), "10.100.0.0/24", vertx, WebhookChannelTest::loopback,
-                1000, totalMs);
+                true, 1000, totalMs);
     }
 
     static Message message() {
@@ -98,11 +98,14 @@ class WebhookChannelTest {
         assertEquals(HOST + ":" + port, r.headers().get("host"));
         assertEquals("open", r.headers().get("x-spaas-event"));
         assertEquals("application/json", r.headers().get("content-type"));
-        assertEquals("sha256=" + WebhookChannel.hmacHex(SECRET, r.body()), r.headers().get("x-spaas-signature"));
+        // potpis: HMAC-SHA256(tajna, timestamp + "." + tijelo), timestamp u zaglavlju
+        String ts = r.headers().get("x-spaas-timestamp");
+        assertEquals(String.valueOf(NOW.getEpochSecond()), ts);
         javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
         mac.init(new javax.crypto.spec.SecretKeySpec(SECRET.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
-        assertEquals(java.util.HexFormat.of().formatHex(mac.doFinal(r.body())),
-                WebhookChannel.hmacHex(SECRET, r.body()));
+        mac.update((ts + ".").getBytes(StandardCharsets.UTF_8));
+        assertEquals("sha256=" + java.util.HexFormat.of().formatHex(mac.doFinal(r.body())),
+                r.headers().get("x-spaas-signature"));
 
         JsonNode body = JSON.readTree(r.body());
         assertEquals("prod", body.get("cluster").asText());
@@ -150,7 +153,8 @@ class WebhookChannelTest {
             int tlsPort = tls.listen(0, "127.0.0.1").toCompletionStage().toCompletableFuture()
                     .get(5, TimeUnit.SECONDS).actualPort();
             WebhookChannel ch = new WebhookChannel("https://" + HOST + ":" + tlsPort + "/hook", null, "generic",
-                    "prod", null, List.of(HOST), null, vertx, WebhookChannelTest::loopback, 2000, 5000);
+                    "prod", null, List.of(HOST), null, vertx, WebhookChannelTest::loopback, true, 2000,
+                    5000);
             // bez povjerenja u CA: certifikat se ne prihvaća (nema trustAll)
             Notifier.SendFailed untrusted = assertThrows(Notifier.SendFailed.class, () -> ch.send(message()));
             assertFalse(untrusted.reason().startsWith("HTTP"), untrusted.reason());
@@ -175,6 +179,19 @@ class WebhookChannelTest {
         assertEquals(1, body.size(), body.toString());
         assertEquals("[spaas prod] 1 stavka treba pažnju\nwarn web1: disk / 80 % (prag 75 %)\n\n"
                 + "https://spaas.example.com/\n", body.get("text").asText());
+
+        // oznake Slacka/Mattermosta iz poruke stavke ne vrijede: & < > su zamijenjeni
+        received.clear();
+        AttentionItem evil = new AttentionItem("service:x:a", "service", "x", "error", "a & <b>", null, null, null,
+                "<!channel> <https://zlo.example|klikni>", NOW);
+        channel("/slack", SECRET, "text", 10_000).send(new Message("prod", Message.OPEN, List.of(evil), NOW));
+        String text = JSON.readTree(received.get(0).body()).get("text").asText();
+        assertTrue(text.contains("error a &amp; &lt;b&gt;: &lt;!channel&gt; &lt;https://zlo.example|klikni&gt;"), text);
+        assertFalse(text.contains("<!channel>"), text);
+        // potpis i za text format pokriva vrijeme
+        assertEquals(String.valueOf(NOW.getEpochSecond()), received.get(0).headers().get("x-spaas-timestamp"));
+        assertEquals("sha256=" + WebhookChannel.signature(SECRET, String.valueOf(NOW.getEpochSecond()),
+                received.get(0).body()), received.get(0).headers().get("x-spaas-signature"));
     }
 
     @Test
@@ -245,14 +262,14 @@ class WebhookChannelTest {
             errors.add(String.valueOf(e.getMessage()));
             // veza odbijena (nitko ne sluša)
             WebhookChannel refused = new WebhookChannel("http://" + HOST + ":1" + path, SECRET, "generic", "prod",
-                    null, List.of(HOST), null, vertx, WebhookChannelTest::loopback, 1000, 2000);
+                    null, List.of(HOST), null, vertx, WebhookChannelTest::loopback, true, 1000, 2000);
             Notifier.SendFailed e2 = assertThrows(Notifier.SendFailed.class, () -> refused.send(message()));
             errors.add(e2.reason());
             // neispravan URL i host koji se ne razrješava
             for (String bad : List.of("http://" + HOST + ":" + port + "/a b" + token, "https://nema" + token
                     + ".invalid/x")) {
                 WebhookChannel c = new WebhookChannel(bad, SECRET, "generic", "prod", null, List.of(), null, vertx,
-                        WebhookChannelTest::loopback, 1000, 2000);
+                        WebhookChannelTest::loopback, true, 1000, 2000);
                 errors.add(assertThrows(Notifier.SendFailed.class, () -> c.send(message())).reason());
             }
             assertTrue(state.attention().isEmpty());

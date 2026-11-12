@@ -136,6 +136,7 @@ class MonitoringResourceTest {
         assertEquals("93.184.216.34", r.path("secrets.webhookHost"));
         assertEquals(80, (Integer) r.path("config.thresholds.cpu"));
         assertEquals("93.184.216.34", r.path("config.notifications.email.host"));
+        assertEquals(git.head(), r.path("head"));
         // ni u gitu u čistom tekstu
         String yaml = new String(git.read(RepoPaths.monitoringYml()).orElseThrow(), StandardCharsets.UTF_8);
         assertFalse(yaml.contains(SMTP_PASSWORD) || yaml.contains(TOKEN), yaml);
@@ -278,5 +279,128 @@ class MonitoringResourceTest {
         assertTrue(e.detail().contains("nova SMTP lozinka") && e.detail().contains("novi URL webhooka"), e.detail());
         // poruka commita ni u gitu ne nosi vrijednosti
         assertFalse(git.log(1, null).get(0).message().contains(TOKEN));
+
+        // promjena allowHosts i SMTP bez TLS-a se vide u auditu
+        Map<String, Object> plain = smtp("relay.lan", 25);
+        plain.put("security", "none");
+        plain.put("user", null);
+        // allowHosts se promijenio, pa se i URL webhooka provjerava ponovno (pravim razrješavanjem IP adrese)
+        resource.resolver = h -> h.equals("relay.lan")
+                ? new java.net.InetAddress[] {java.net.InetAddress.getByName("10.0.0.25")}
+                : net.slavus.spaas.notify.NotifyGuard.DNS.resolve(h);
+        try {
+            put(admin, body(config(List.of("relay.lan"), plain), "", null, null)).then().statusCode(200);
+        } finally {
+            resource.resolver = net.slavus.spaas.notify.NotifyGuard.DNS;
+        }
+        String detail = audit.query(null, "postavke nadzora", null, null, 1).entries().get(0).detail();
+        assertTrue(detail.contains("allowHosts: relay.lan"), detail);
+        assertTrue(detail.contains("SMTP bez TLS-a (security: none) na relay.lan"), detail);
+    }
+
+    @Inject
+    MonitoringResource resource;
+
+    @Test
+    void putWithStaleHeadConflicts() {
+        String admin = admin();
+        String head = as(admin).get("/api/monitoring").then().statusCode(200).extract().path("head");
+        Map<String, Object> first = body(config(List.of(), null), null, null, null);
+        first.put("expectedHead", head);
+        put(admin, first).then().statusCode(200);
+        // drugi prozor s istim (sada starim) HEAD-om ne gazi prvo spremanje
+        Map<String, Object> stale = body(config(List.of("intern.lan"), null), null, null, null);
+        stale.put("expectedHead", head);
+        Response r = put(admin, stale);
+        r.then().statusCode(409);
+        assertEquals(git.head(), r.path("currentHead"));
+        stale.put("expectedHead", git.head());
+        put(admin, stale).then().statusCode(200);
+    }
+
+    @Test
+    void unreadableSecretsRecoveredBySettingAll() {
+        String admin = admin();
+        // notify.age koji kontroler ne može dešifrirati (npr. šifriran za drugi ključ)
+        RepoLock.run(() -> CommitPush.run(git, git.head(), Map.of(RepoPaths.notifySecret(),
+                "age-encryption.org/v1\n-> X25519 nije-za-nas\n---\n".getBytes(StandardCharsets.UTF_8)), Set.of(),
+                "test: nečitljiv notify.age", "test"));
+        Response view = as(admin).get("/api/monitoring");
+        view.then().statusCode(200);
+        assertTrue(view.path("secrets.error") != null);
+        Response partial = put(admin, body(config(List.of(), null), null, PUBLIC_HOOK, null));
+        partial.then().statusCode(422);
+        assertEquals("NOTIFY_SECRETS_UNAVAILABLE", partial.path("violations[0].code"));
+        // sve tri tajne iznova: spremanje bez dešifriranja starih
+        put(admin, body(config(List.of(), null), "", PUBLIC_HOOK, SIGNING)).then().statusCode(200);
+        NotifySecrets.Values v = secrets.read();
+        assertEquals(PUBLIC_HOOK, v.webhookUrl());
+        assertEquals(SIGNING, v.webhookSecret());
+        assertNull(v.smtpPassword());
+    }
+
+    @Test
+    void putResolvesTargetsOnlyWhenChanged() {
+        String admin = admin();
+        java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
+        resource.resolver = h -> {
+            lookups.incrementAndGet();
+            return new java.net.InetAddress[] {java.net.InetAddress.getByName("93.184.216.34")};
+        };
+        try {
+            put(admin, body(config(List.of(), smtp("smtp.example.test", 587)), SMTP_PASSWORD,
+                    "https://hooks.example.test/x/" + TOKEN, null)).then().statusCode(200);
+            assertEquals(2, lookups.get());
+            // DNS ne radi: spremanje pragova bez promjene odredišta i dalje prolazi
+            resource.resolver = h -> {
+                throw new java.net.UnknownHostException(h);
+            };
+            Map<String, Object> c = config(List.of(), smtp("smtp.example.test", 587));
+            put(admin, body(c, null, null, null)).then().statusCode(200);
+            // promijenjen SMTP poslužitelj se ponovno provjerava
+            Response moved = put(admin, body(config(List.of(), smtp("smtp.example.test", 465)), SMTP_PASSWORD, null,
+                    null));
+            moved.then().statusCode(422);
+            assertEquals("NOTIFY_TARGET_NOT_ALLOWED", moved.path("violations[0].code"));
+        } finally {
+            resource.resolver = net.slavus.spaas.notify.NotifyGuard.DNS;
+        }
+    }
+
+    @Test
+    void mailClientLogsNothing() throws Exception {
+        String admin = admin();
+        List<String> logged = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler capture = new java.util.logging.Handler() {
+            @Override
+            public void publish(java.util.logging.LogRecord rec) {
+                logged.add(rec.getLoggerName() + " " + rec.getMessage() + (rec.getThrown() == null ? ""
+                        : " " + rec.getThrown()));
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        java.util.logging.Logger root = java.util.logging.Logger.getLogger("");
+        try (net.slavus.spaas.notify.EmailChannelTest.FakeSmtp smtp =
+                new net.slavus.spaas.notify.EmailChannelTest.FakeSmtp(true)) {
+            Map<String, Object> e = smtp("127.0.0.1", smtp.port());
+            e.put("security", "none");
+            put(admin, body(config(List.of("127.0.0.1"), e), SMTP_PASSWORD, null, null)).then().statusCode(200);
+            root.addHandler(capture);
+            Response r = as(admin).body(Map.of("channel", "email")).post("/api/monitoring/test");
+            r.then().statusCode(200);
+            assertEquals("SMTP 535", r.path("error"));
+            assertTrue(smtp.commands.stream().anyMatch(c -> c.toUpperCase().startsWith("AUTH")), smtp.commands
+                    .toString());
+        } finally {
+            root.removeHandler(capture);
+        }
+        assertTrue(logged.stream().noneMatch(l -> l.startsWith("io.vertx.ext.mail")), logged.toString());
+        assertTrue(logged.stream().noneMatch(l -> l.contains(SMTP_PASSWORD) || l.contains("neispravna lozinka")),
+                logged.toString());
     }
 }

@@ -126,8 +126,13 @@ class AttentionFeedTest {
                 null), "svc-b", new UpgradeCheckService.UpgradeHint("web", "3.0", null)));
         feed.metrics = mock(MetricsAttention.class);
         when(feed.metrics.clusterIssues()).thenAnswer(i -> List.copyOf(metricsCluster));
-        // greške kanala obavijesti su u heapu (baza se ovdje ne koristi)
-        feed.notifyState = new net.slavus.spaas.notify.NotifyState(null);
+        // greške kanala obavijesti su u bazi (notify_channel)
+        try {
+            feed.notifyState = new net.slavus.spaas.notify.NotifyState(net.slavus.spaas.testsupport.TestDb.create(
+                    java.nio.file.Files.createTempDirectory("attention-notify").resolve("t.db")));
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static byte[] utf8(String s) {
@@ -298,7 +303,8 @@ class AttentionFeedTest {
         metricsCluster.add(new Attention("monitoring-invalid", "warn", "monitoring.yml nije ispravan"));
         metricsCluster.add(new Attention("metrics-cardinality", "info", "granica serija"));
         // proizvođač notify-failed: kanal koji ni nakon ponavljanja ne radi (Notifier)
-        feed.notifyState.failed("webhook", "HTTP 500");
+        feed.notifyState.channelFailed("webhook", new net.slavus.spaas.notify.NotifyState.ChannelFailure(4, 0,
+                "HTTP 500"));
         Access usersManage = access(Set.of(), Set.of(Perm.USERS_MANAGE));
         List<String> um = keys(feed.visible(usersManage));
         assertTrue(um.stream().noneMatch(k -> k.contains("notify-failed") || k.contains("monitoring-invalid")
