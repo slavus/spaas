@@ -67,6 +67,20 @@ class NodeAttentionTest {
     }
 
     @Test
+    void metricsAttentionIsNodeAttention() {
+        attention.metrics = (n, edge) -> edge ? List.of(new NodeAttention.Issue("cert-expiring", "warn",
+                "certifikat a.hr istječe za 5 dana", "a.hr")) : n.equals("n2")
+                ? List.of(new NodeAttention.Issue("node-disk", "error", "disk / 95 % (prag 90 %)", "/")) : List.of();
+
+        var all = attention.all();
+
+        assertTrue(kinds(all.get("edge")).contains("cert-expiring"), all.get("edge").toString());
+        assertTrue(kinds(all.get("n2")).contains("node-disk"), all.get("n2").toString());
+        assertTrue(kinds(all.get("n1")).stream().noneMatch(k -> k.startsWith("node-") || k.startsWith("cert")));
+        assertTrue(kinds(attention.issues("n2")).contains("node-disk"));
+    }
+
+    @Test
     void driftCheckErrorIsNodeAttention() {
         attention.driftCheckError = n -> n.equals("n1") ? "Provjera noda n1 nije uspjela: host ključ" : null;
 

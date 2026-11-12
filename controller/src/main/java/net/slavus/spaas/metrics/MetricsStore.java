@@ -525,6 +525,15 @@ public class MetricsStore {
         return v[0];
     }
 
+    /** Zauzeće RAM-a noda (%) u zadnjih najviše {@code n} sirovih točaka s {@code ts >= from}, najnovija prva. */
+    public List<Double> lastMemPct(String node, long from, int n) {
+        List<Double> out = new ArrayList<>();
+        query("SELECT mem_used * 100.0 / mem_total FROM node_raw WHERE sid = (SELECT id FROM series WHERE kind = "
+                + "'node' AND key = ?) AND ts >= ? AND mem_total > 0 ORDER BY ts DESC LIMIT ?",
+                rs -> out.add(rs.getDouble(1)), node, from, n);
+        return out;
+    }
+
     /** Uklonjeni node: brišu se njegov kursor i zauzeće diska (serije ostaju do brisanja nakon 90 dana). */
     public void forgetNode(String node) {
         try (Connection c = db.connection()) {

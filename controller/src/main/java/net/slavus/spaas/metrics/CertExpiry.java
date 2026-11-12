@@ -44,6 +44,8 @@ public class CertExpiry {
     static final int MAX_FILES = 500;
     /** Najviše znakova PEM-a po datoteci (jedan certifikat ima nekoliko kB). */
     static final int MAX_PEM = 64 * 1024;
+    /** Direktorij certifikata lokalnog CA Caddyja ({@code tls internal}); oni nisu istek za pažnju. */
+    static final String LOCAL_ISSUER_DIR = "/certificates/local/";
     private static final String BEGIN = "-----BEGIN CERTIFICATE-----";
     private static final String END = "-----END CERTIFICATE-----";
 
@@ -143,7 +145,8 @@ public class CertExpiry {
         for (String line : (Iterable<String>) out.lines()::iterator) {
             if (line.startsWith("@cert ")) {
                 add(m, pem);
-                pem = new StringBuilder();
+                // tls internal: lokalni CA Caddyja izdaje kratke certifikate (~12 h) i sam ih obnavlja
+                pem = line.contains(LOCAL_ISSUER_DIR) ? null : new StringBuilder();
                 done = false;
                 continue;
             }

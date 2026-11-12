@@ -50,6 +50,19 @@ public final class RepoPaths {
         return "cluster/rbac.yml";
     }
 
+    /** Pragovi pažnje i postavke obavijesti (bez tajni). */
+    public static String monitoringYml() {
+        return "cluster/monitoring.yml";
+    }
+
+    /**
+     * Šifrirane tajne obavijesti ({@code .env} oblik: {@code SMTP_PASSWORD=}, {@code WEBHOOK_URL=},
+     * {@code WEBHOOK_SECRET=}).
+     */
+    public static String notifySecret() {
+        return "secrets/notify.age";
+    }
+
     /** Šifrirana LDAP bind lozinka ({@code .env} oblik {@code BIND_PASSWORD=}). */
     public static String ldapSecret() {
         return "secrets/ldap.age";

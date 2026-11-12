@@ -129,6 +129,19 @@ class CertExpiryTest {
     }
 
     @Test
+    void localIssuerIgnored() throws Exception {
+        // tls internal: Caddyjev lokalni CA izdaje certifikate od ~12 h i sam ih obnavlja; to nije istek za pažnju
+        output("@cert /data/caddy/certificates/local/shop.example.com/shop.example.com.crt\n"
+                + pem(1, "shop.example.com")
+                + "@cert /data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/good.example.com/"
+                + "good.example.com.crt\n" + pem(20, "good.example.com"));
+
+        certs.refresh();
+
+        assertEquals(java.util.Set.of("good.example.com"), certs.notAfter().keySet());
+    }
+
+    @Test
     void edgeUnavailableKeepsLastKnown() throws Exception {
         output("@cert /data/caddy/certificates/a/good.crt\n" + pem(20, "good.example.com"));
         certs.refresh();
