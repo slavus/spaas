@@ -79,6 +79,11 @@
             <artifactId>quarkus-scheduler</artifactId>
         </dependency>
         <dependency>
+            <!-- samo Vert.x MailClient.create(vertx, MailConfig) s postavkama iz monitoring.yml (obavijesti) -->
+            <groupId>io.quarkus</groupId>
+            <artifactId>quarkus-mailer</artifactId>
+        </dependency>
+        <dependency>
             <groupId>io.quarkus</groupId>
             <artifactId>quarkus-rest-jackson</artifactId>
         </dependency>

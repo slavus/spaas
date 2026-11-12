@@ -28,7 +28,8 @@ public final class TestDb {
                     "V20__move_run.sql", "V21__drift_kinds.sql", "V22__caddy_applied.sql",
                     "V23__drift_blocked.sql", "V24__kept_dir_op.sql", "V25__audit_append_only.sql",
                     "V26__users_mfa_sessions.sql", "V27__audit_insert_order.sql", "V28__ldap_users.sql",
-                    "V29__user_key_state.sql", "V30__user_key_skipped.sql", "V31__ldap_external_only.sql")) {
+                    "V29__user_key_state.sql", "V30__user_key_skipped.sql", "V31__ldap_external_only.sql",
+                    "V32__notify.sql")) {
                 String ddl;
                 try (InputStream in = TestDb.class.getResourceAsStream("/db/migration/" + m)) {
                     ddl = new String(in.readAllBytes(), StandardCharsets.UTF_8);

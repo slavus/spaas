@@ -43,7 +43,8 @@ import org.jboss.logging.Logger;
  *   <li>{@code node}: pažnja nodeova ({@link NodeAttention}, s pragovima iz metrika), bez {@code profile-drift} kad
  *       drift noda već postoji;</li>
  *   <li>{@code cluster}: breakglass, LDAP, ključevi korisnika i rotacija ključa klastera te {@code monitoring-invalid}
- *       i {@code metrics-cardinality} ({@link MetricsAttention});</li>
+ *       i {@code metrics-cardinality} ({@link MetricsAttention}) te {@code notify-failed} (kanal obavijesti ne radi,
+ *       {@link net.slavus.spaas.notify.NotifyState});</li>
  *   <li>{@code upgrade}: jedna informativna stavka s brojem servisa s novijom verzijom.</li>
  * </ul>
  * {@link #all()} je sustavni pogled bez filtra, u predmemoriji {@code spaas.attention.cache-seconds}. Izvor koji
@@ -100,6 +101,9 @@ public class AttentionFeed {
 
     @Inject
     MetricsAttention metrics;
+
+    @Inject
+    net.slavus.spaas.notify.NotifyState notifyState;
 
     @ConfigProperty(name = "spaas.attention.cache-seconds", defaultValue = "15")
     long cacheSeconds;
@@ -373,6 +377,7 @@ public class AttentionFeed {
     private List<AttentionItem> cluster() {
         List<Attention> all = new ArrayList<>(clusterAttention());
         all.addAll(metrics.clusterIssues());
+        all.addAll(notifyState.attention());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
                 a.ref(), a.message())).toList();
     }

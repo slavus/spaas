@@ -126,6 +126,8 @@ class AttentionFeedTest {
                 null), "svc-b", new UpgradeCheckService.UpgradeHint("web", "3.0", null)));
         feed.metrics = mock(MetricsAttention.class);
         when(feed.metrics.clusterIssues()).thenAnswer(i -> List.copyOf(metricsCluster));
+        // greške kanala obavijesti su u heapu (baza se ovdje ne koristi)
+        feed.notifyState = new net.slavus.spaas.notify.NotifyState(null);
     }
 
     private static byte[] utf8(String s) {
@@ -295,15 +297,19 @@ class AttentionFeedTest {
     void notifyFailedNeedsClusterSettings() {
         metricsCluster.add(new Attention("monitoring-invalid", "warn", "monitoring.yml nije ispravan"));
         metricsCluster.add(new Attention("metrics-cardinality", "info", "granica serija"));
-        when(feed.breakglass.attention()).thenReturn(List.of(new Attention("notify-failed", "error",
-                "obavijest nije poslana")));
+        // proizvođač notify-failed: kanal koji ni nakon ponavljanja ne radi (Notifier)
+        feed.notifyState.failed("webhook", "HTTP 500");
         Access usersManage = access(Set.of(), Set.of(Perm.USERS_MANAGE));
         List<String> um = keys(feed.visible(usersManage));
         assertTrue(um.stream().noneMatch(k -> k.contains("notify-failed") || k.contains("monitoring-invalid")
                 || k.contains("metrics-cardinality")), um.toString());
         List<String> settings = keys(feed.visible(access(Set.of(), Set.of(Perm.CLUSTER_SETTINGS))));
-        assertTrue(settings.containsAll(List.of("cluster:notify-failed:", "cluster:monitoring-invalid:")),
+        assertTrue(settings.containsAll(List.of("cluster:notify-failed::webhook", "cluster:monitoring-invalid:")),
                 settings.toString());
+        AttentionItem failed = feed.all().stream().filter(i -> i.kind().equals("notify-failed")).findFirst()
+                .orElseThrow();
+        assertEquals("warn", failed.severity());
+        assertEquals("obavijesti kanalom webhook se ne mogu poslati (HTTP 500)", failed.message());
         assertFalse(settings.contains("cluster:breakglass-used:"), settings.toString());
         List<String> nodeView = keys(feed.visible(access(Set.of(), Set.of(Perm.NODE_VIEW))));
         assertTrue(nodeView.contains("cluster:metrics-cardinality:"), nodeView.toString());
