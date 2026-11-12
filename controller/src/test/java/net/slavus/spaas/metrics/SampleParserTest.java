@@ -1,0 +1,138 @@
+package net.slavus.spaas.metrics;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class SampleParserTest {
+
+    static List<Sample> parseResource(String name) throws Exception {
+        List<Sample> out = new ArrayList<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                SampleParserTest.class.getResourceAsStream("/metrics/" + name), StandardCharsets.UTF_8))) {
+            new SampleParser().parse(in, out::add);
+        }
+        return out;
+    }
+
+    static List<Sample> parse(SampleParser p, String text) throws Exception {
+        List<Sample> out = new ArrayList<>();
+        p.parse(new BufferedReader(new StringReader(text)), out::add);
+        return out;
+    }
+
+    static final String MINIMAL = """
+            @sample 1800000000 1
+            @stat
+            cpu  100 0 100 800 0 0 0 0
+            @load
+            0.10 0.20 0.30 1/2 3
+            @mem
+            MemTotal: 1000 kB
+            MemAvailable: 400 kB
+            @end
+            """;
+
+    @Test
+    void parsesNodeSampleFixture() throws Exception {
+        SampleParser p = new SampleParser();
+        List<Sample> out = new ArrayList<>();
+        try (BufferedReader in = new BufferedReader(new InputStreamReader(
+                getClass().getResourceAsStream("/metrics/sample-node.smp"), StandardCharsets.UTF_8))) {
+            p.parse(in, out::add);
+        }
+        assertEquals(0, p.skippedLines());
+        assertEquals(2, out.size());
+        Sample s = out.get(0);
+        assertEquals(1_800_000_000L, s.ts());
+        // user+nice+system+irq+softirq+steal; + idle + iowait
+        assertEquals(new Sample.CpuTimes(6005, 22775), s.cpu());
+        assertEquals(0.52, s.load1(), 1e-9);
+        assertEquals(2_048_000L * 1024, s.memTotal());
+        assertEquals(1_024_000L * 1024, s.memAvailable());
+        assertEquals(List.of(new Sample.Fs("/host", 42_000_000_000L, 21_000_000_000L),
+                new Sample.Fs("/host/opt/spaas", 42_000_000_000L, 21_000_000_000L),
+                new Sample.Fs("/host/backups", 100_000_000_000L, 90_000_000_000L)), s.fs());
+        assertEquals(new Sample.NetDev(5_000_000, 2_000_000), s.net().get("eth0"));
+        assertEquals(new Sample.NetDev(1000, 1000), s.net().get("lo"));
+        assertEquals(6, s.net().size());
+        assertEquals(4, s.ps().size());
+        assertEquals(new Sample.Ps("a1b2c3d4e5f6", "shop-web-1", "running", "shop", "web"), s.ps().get(0));
+        assertEquals(new Sample.Ps("d4e5f6a1b2c3", "old-thing", "exited", null, null), s.ps().get(3));
+        assertEquals(3, s.stats().size());
+        assertEquals(1.25, s.stats().get("a1b2c3d4e5f6").cpuPct(), 1e-9);
+        assertEquals(Math.round(12.5 * 1024 * 1024), s.stats().get("a1b2c3d4e5f6").memBytes());
+        assertEquals(Math.round(1.2 * 1024 * 1024 * 1024), s.stats().get("b2c3d4e5f6a1").memBytes());
+        assertNull(s.caddy());
+        assertNull(s.du());
+        assertEquals(1_800_000_015L, out.get(1).ts());
+    }
+
+    @Test
+    void parsesEdgeSampleWithCaddyAndDu() throws Exception {
+        List<Sample> out = parseResource("sample-edge.smp");
+        assertEquals(1, out.size());
+        Sample s = out.get(0);
+        assertNotNull(s.caddy());
+        assertEquals(1379, s.caddy().hosts().get("shop.example.com").total(), 1e-9);
+        assertEquals(14, s.caddy().hosts().get("shop.example.com").e5(), 1e-9);
+        assertEquals(1_000_000, s.caddy().hosts().get("_other").total(), 1e-9);
+        assertEquals(new Sample.Du(1_799_999_000L, Map.of("shop", 1_048_576L, "blog", 2048L),
+                Map.of("shop", 5_000_000L)), s.du());
+        assertEquals(Map.of(), s.stats(), "sekcija s greškom ostaje prazna");
+    }
+
+    @Test
+    void incompleteSampleSkipped() throws Exception {
+        String text = MINIMAL + MINIMAL.replace("1800000000", "1800000015").replace("@end\n", "");
+        List<Sample> out = parse(new SampleParser(), text);
+        assertEquals(1, out.size());
+        assertEquals(1_800_000_000L, out.get(0).ts());
+        // uzorak prekinut novim @sample također se preskače
+        out = parse(new SampleParser(), MINIMAL.replace("@end\n", "") + MINIMAL);
+        assertEquals(1, out.size());
+    }
+
+    @Test
+    void unknownVersionSkipped() throws Exception {
+        List<Sample> out = parse(new SampleParser(), MINIMAL.replace("1800000000 1", "1800000000 2") + MINIMAL);
+        assertEquals(1, out.size());
+    }
+
+    @Test
+    void unknownSectionIgnored() throws Exception {
+        SampleParser p = new SampleParser();
+        String text = MINIMAL.replace("@mem", "@gpu\nnvidia 42 %\nnešto drugo\n@mem");
+        List<Sample> out = parse(p, text);
+        assertEquals(1, out.size());
+        assertEquals(1000L * 1024, out.get(0).memTotal());
+        assertEquals(2, p.skippedLines());
+    }
+
+    @Test
+    void damagedLinesCountedAndSkipped() throws Exception {
+        SampleParser p = new SampleParser();
+        String text = MINIMAL.replace("@end", """
+                @df
+                /host	nije-broj	5
+                /host/backups	100	50
+                @stats
+                abc	--	--
+                def	1.5%	10MiB / 1GiB
+                @end""");
+        List<Sample> out = parse(p, text);
+        assertEquals(1, out.size());
+        assertEquals(List.of(new Sample.Fs("/host/backups", 100, 50)), out.get(0).fs());
+        assertEquals(1, out.get(0).stats().size());
+        assertEquals(2, p.skippedLines());
+    }
+}

@@ -1,0 +1,53 @@
+@sample 1800000000 1
+@stat
+cpu  4705 150 1120 16250 520 0 30 0 0 0
+@load
+0.52 0.48 0.40 1/123 4567
+@mem
+MemTotal:        2048000 kB
+MemAvailable:    1024000 kB
+@df
+/host	42000000000	21000000000
+@net
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+  eth0: 5000000    4000    0    0    0     0          0         0  2000000    3000    0    0    0     0       0          0
+@ps
+e5f6a1b2c3d4	caddy	running	caddy	caddy
+@stats
+@err stats docker stats: context deadline exceeded
+@caddy
+caddy_http_request_duration_seconds_bucket{host="_other",le="+Inf"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.005"} 900000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.01"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.025"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.05"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.1"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.25"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="0.5"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="1"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="10"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="2.5"} 1000000
+caddy_http_request_duration_seconds_bucket{host="_other",le="5"} 1000000
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="+Inf"} 1379
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.005"} 127
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.01"} 432
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.025"} 882
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.05"} 1192
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.1"} 1312
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.25"} 1354
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="0.5"} 1367
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="1"} 1373
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="10"} 1378
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="2.5"} 1377
+caddy_http_request_duration_seconds_bucket{host="shop.example.com",le="5"} 1378
+caddy_http_request_duration_seconds_count{host="_other",code="404"} 1000000
+caddy_http_request_duration_seconds_count{host="shop.example.com",code="200"} 1365
+caddy_http_request_duration_seconds_count{host="shop.example.com",code="502"} 7
+caddy_http_request_duration_seconds_count{host="shop.example.com",code="503"} 7
+caddy_reverse_proxy_upstreams_healthy{upstream="shop-web-1:8080"} 1
+@du 1799999000
+1048576	data	shop
+2048	data	blog
+5000000	backups	shop
+@end
