@@ -59,6 +59,7 @@ public final class RecordingRestic extends ResticProcess {
     public ExecResult run(List<String> args, Map<String, String> env, Duration timeout) {
         // ista provjera kao pravi proces: tajna u argumentu je greška i u testu
         ResticProcess.checkArgs(args, env);
+        ResticProcess.checkRepository(env);
         Call call = new Call(List.copyOf(args), Map.copyOf(env));
         calls.add(call);
         for (Rule r : rules) {

@@ -11,9 +11,13 @@
 ###
 # restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
 # vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
-# GitHub releasea restic/restic, pinano 2026-11-12: v0.18.1 (>= 0.17 zbog RESTIC_REST_USERNAME/PASSWORD), sha256 po
-# arhitekturi iz SHA256SUMS releasea (poklapa se sa sha256 izračunatim nad preuzetim .bz2). Oko 27 MB.
+# GitHub releasea restic/restic, pinano 2026-11-12: v0.18.1, sha256 po arhitekturi iz SHA256SUMS releasea (poklapa
+# se sa sha256 izračunatim nad preuzetim .bz2); oko 31 MB. Verzija: zadnje stabilno izdanje (novija Go biblioteka).
+# Nodeovi (spaas/node, alpine 3.20) imaju restic 0.16.4; oba koriste format repozitorija v2 i iste lockove, a
+# RESTIC_REST_USERNAME/PASSWORD postoje od 0.16. BackupE2EIT održavanje izvodi baš s 0.18.1 (restic/restic:0.18.1).
 # Micro image nema CA certifikate, a restic (Go) ih traži za https cilj: bundle iz istog alpinea kao spaas/node.
+# CA bundle je zamrznut s ovim alpineom: pri svakom podizanju taga ili digesta alpinea (ovdje i u images/node)
+# osvježi ga, a barem jednom godišnje podigni pin, da novi i opozvani korijenski certifikati stignu u image.
 FROM alpine:3.20.10@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc AS restic
 ARG TARGETARCH
 ARG RESTIC_VERSION=0.18.1
@@ -49,4 +53,6 @@ VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080
 USER 1001
 
-ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0"]
+# -Xmx256m: native heap bi inače rastao do ~80 % limita kontejnera, a restic (check, forget --prune) dijeli isti
+# cgroup (deploy/edge/spaas/compose.yml: limit 1G = kontroler ~320M + restic GOMEMLIMIT 512MiB + rezerva).
+ENTRYPOINT ["./application", "-Xmx256m", "-Dquarkus.http.host=0.0.0.0"]

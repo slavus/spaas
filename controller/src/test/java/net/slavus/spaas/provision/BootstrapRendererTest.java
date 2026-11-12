@@ -407,6 +407,28 @@ class BootstrapRendererTest {
         assertTrue(b64var(render(open, Family.RHEL), "FIREWALLD_ZONE_B64").contains("<zone target=\"ACCEPT\">"));
     }
 
+    /**
+     * Kontroler u Dockeru na edgeu održava S3/rest repozitorij i kad je cilj u klasteru (npr. Garage na wg IP-u):
+     * promet iz mostova Dockera prema wg0 je proslijeđen (forward bez DNAT-a), a vatrozid noda smije odbaciti samo
+     * nove DNAT veze na neobjavljene portove. Promet na wg IP vlastitog hosta ide kroz ulaz s mosta ({@code br-*}).
+     */
+    @Test
+    void containerTrafficToWgIsNotDropped() {
+        for (Family f : Family.values()) {
+            String nft = b64var(render(all(), f), "NFT_B64");
+            String forward = nft.substring(nft.indexOf("\tchain forward {"), nft.indexOf("\t}", nft.indexOf(
+                    "\tchain forward {")));
+            assertTrue(forward.contains("policy accept;"), forward);
+            assertFalse(forward.contains("drop"), forward);
+            assertTrue(forward.lines().filter(l -> l.contains("jump")).allMatch(l -> l.contains("ct status dnat")),
+                    forward);
+            assertFalse(nft.contains("oifname \"wg0\""), "ništa ne filtrira izlaz prema wg0: " + nft);
+            if (f == Family.DEBIAN) {
+                assertTrue(nft.contains("\t\tiifname \"br-*\" accept\n"), nft);
+            }
+        }
+    }
+
     @Test
     void fail2banRendersOnlySetFieldsAndExpandsAdminIps() {
         String s = BootstrapRenderer.render(builtins("base"), Family.DEBIAN, node("n1", 22, "/services"),

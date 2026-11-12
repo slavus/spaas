@@ -26,18 +26,38 @@ import org.jboss.logging.Logger;
  * Tajne (lozinka repozitorija, administratorske vjerodajnice backupa) idu samo u okolinu podprocesa: nikad u argv,
  * datoteku ni log. Zato se argumenti provjeravaju: nijedan ne smije sadržavati vrijednost iz okoline.
  *
- * <p>Okolina počinje prazna (ništa od okoline kontrolera): samo {@code PATH}, {@code HOME} u privatnom privremenom
- * direktoriju (0700, briše se nakon izvođenja) i {@code RESTIC_CACHE_DIR} pod {@code spaas.state-dir} (0700; cache
- * je šifriran ključem repozitorija), plus zadana okolina. stdin je prazan, stdout i stderr su ograničeni na
+ * <p>Okolina počinje prazna (ništa od okoline kontrolera): zadana okolina, pa {@code PATH}, {@code HOME} u privatnom
+ * privremenom direktoriju (0700, briše se nakon izvođenja), {@code RESTIC_CACHE_DIR} pod {@code spaas.state-dir}
+ * (0700; cache je šifriran ključem repozitorija), {@code GOMEMLIMIT} ({@value #GO_MEMORY_LIMIT}) i
+ * {@code AWS_EC2_METADATA_DISABLED=true}; te zadnje zadana okolina ne može promijeniti. Repozitorij
+ * ({@code RESTIC_REPOSITORY}) smije biti samo {@code s3:} ili {@code rest:} ({@code rclone:} bi pokretao program,
+ * {@code local:} pisao po disku kontrolera). stdin je prazan, stdout i stderr su ograničeni na
  * {@value #MAX_OUTPUT_BYTES} bajtova (višak se čita i odbacuje). Istek vremena prekida proces (SIGTERM, da restic
  * stigne maknuti svoj lock, pa SIGKILL nakon {@link #KILL_GRACE}).
+ *
+ * <p>Memorija: restic dijeli cgroup kontejnera s kontrolerom. Pokreće se kroz {@code /bin/sh} koji prije
+ * {@code exec} upiše {@value #OOM_SCORE_ADJ} u {@code /proc/self/oom_score_adj}, pa OOM killer bira restic, a ne
+ * kontroler; {@code GOMEMLIMIT} tjera Go GC da ostane ispod mekane granice.
  */
 @ApplicationScoped
 public class ResticProcess {
 
     static final int MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
     static final Duration KILL_GRACE = Duration.ofSeconds(30);
+    static final Duration REAP_WAIT = Duration.ofSeconds(10);
     static final String PATH = "/usr/local/bin:/usr/bin:/bin";
+    static final String GO_MEMORY_LIMIT = "512MiB";
+    static final String OOM_SCORE_ADJ = "1000";
+    /** Privremeni cache {@code restic check}; ostaje samo ako je restic ubijen. */
+    static final String CHECK_CACHE_PREFIX = "restic-check-cache-";
+    /** Stariji od najduljeg održavanja (6 h) i sigurno nije u upotrebi. */
+    static final Duration STALE_CHECK_CACHE = Duration.ofHours(7);
+    /**
+     * {@code /bin/sh -c SCRIPT restic args...}: {@code $0} je restic, {@code "$@"} argumenti (bez ljuske nad
+     * argumentima); neuspjeli upis u oom_score_adj nije greška.
+     */
+    static final String OOM_WRAPPER = "{ echo " + OOM_SCORE_ADJ + " > /proc/self/oom_score_adj; } 2>/dev/null;"
+            + " exec \"$0\" \"$@\"";
     /** Najkraća vrijednost iz okoline koja se traži u argumentima (kao {@link ResticMaintenance#redact}). */
     static final int MIN_SECRET_LENGTH = 4;
     static final int EXIT_TIMEOUT = 124;
@@ -67,8 +87,13 @@ public class ResticProcess {
      */
     public ExecResult run(List<String> args, Map<String, String> env, Duration timeout) {
         checkArgs(args, env);
-        List<String> cmd = new ArrayList<>(args.size() + 1);
-        cmd.add(binary.toString());
+        checkRepository(env);
+        if (!Files.isRegularFile(binary) || !Files.isExecutable(binary)) {
+            throw new IllegalStateException("restic se ne može pokrenuti na kontroleru: nema izvršnog " + binary
+                    + " (spaas.restic-binary)");
+        }
+        List<String> cmd = new ArrayList<>(args.size() + 4);
+        cmd.addAll(List.of("/bin/sh", "-c", OOM_WRAPPER, binary.toString()));
         cmd.addAll(args);
         Path home = null;
         try {
@@ -76,13 +101,16 @@ public class ResticProcess {
                     PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
             Files.createDirectories(cacheDir);
             Files.setPosixFilePermissions(cacheDir, PosixFilePermissions.fromString("rwx------"));
+            removeStaleCheckCaches();
             ProcessBuilder pb = new ProcessBuilder(cmd);
             Map<String, String> penv = pb.environment();
             penv.clear();
+            penv.putAll(env);
             penv.put("PATH", PATH);
             penv.put("HOME", home.toString());
             penv.put("RESTIC_CACHE_DIR", cacheDir.toString());
-            penv.putAll(env);
+            penv.put("GOMEMLIMIT", GO_MEMORY_LIMIT);
+            penv.put("AWS_EC2_METADATA_DISABLED", "true");
             pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")));
             Process p;
             try {
@@ -119,6 +147,36 @@ public class ResticProcess {
         }
     }
 
+    /**
+     * {@code RESTIC_REPOSITORY} mora biti {@code s3:} ili {@code rest:} (drugi backendi bi u kontroleru pokretali
+     * programe ili pisali po disku).
+     *
+     * @throws IllegalArgumentException bez adrese u poruci (može sadržavati vjerodajnice)
+     */
+    public static void checkRepository(Map<String, String> env) {
+        String repo = env.get("RESTIC_REPOSITORY");
+        if (repo == null || !(repo.startsWith("s3:") || repo.startsWith("rest:"))) {
+            throw new IllegalArgumentException("restic u kontroleru radi samo sa s3: i rest: repozitorijem");
+        }
+    }
+
+    /** Privremeni cacheovi {@code restic check} koje je ostavio ubijeni restic. */
+    private void removeStaleCheckCaches() {
+        java.time.Instant before = java.time.Instant.now().minus(STALE_CHECK_CACHE);
+        try (Stream<Path> s = Files.list(cacheDir)) {
+            s.filter(d -> d.getFileName().toString().startsWith(CHECK_CACHE_PREFIX) && Files.isDirectory(d))
+                    .filter(d -> {
+                        try {
+                            return Files.getLastModifiedTime(d).toInstant().isBefore(before);
+                        } catch (IOException e) {
+                            return false;
+                        }
+                    }).forEach(ResticProcess::deleteTree);
+        } catch (IOException e) {
+            LOG.debugf("Pregled cachea restica nije uspio: %s", e.getMessage());
+        }
+    }
+
     private static ExecResult await(Process p, Duration timeout) {
         Capture out = new Capture(p.getInputStream());
         Capture err = new Capture(p.getErrorStream());
@@ -133,7 +191,7 @@ public class ResticProcess {
                 if (!p.waitFor(KILL_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
                     p.descendants().forEach(ProcessHandle::destroyForcibly);
                     p.destroyForcibly();
-                    p.waitFor();
+                    p.waitFor(REAP_WAIT.toMillis(), TimeUnit.MILLISECONDS);
                 }
             }
             // potomak koji drži cijev otvorenom ne smije zadržati poziv zauvijek
@@ -142,6 +200,12 @@ public class ResticProcess {
         } catch (InterruptedException e) {
             p.descendants().forEach(ProcessHandle::destroyForcibly);
             p.destroyForcibly();
+            try {
+                // HOME se briše tek kad proces stvarno završi (ograničeno čekanje)
+                p.waitFor(REAP_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException again) {
+                // svejedno dalje
+            }
             Thread.currentThread().interrupt();
             throw new IllegalStateException("restic prekinut", e);
         } finally {
