@@ -631,4 +631,16 @@ class NodeResourceTest {
             nodeOps.requestWait = net.slavus.spaas.node.NodeOps.REQUEST_WAIT;
         }
     }
+
+    /**
+     * GUI šalje POST bez tijela i bez Content-Typea ({@code request('POST', path)}): akcije noda bez tijela ne smiju dati
+     * 415 zbog {@code @Consumes(JSON)} klase (gumb „Ponovi instalaciju spaas-node“ je zato padao).
+     */
+    @Test
+    void bodylessNodeActionsAcceptRequestWithoutContentType() {
+        for (String action : java.util.List.of("install", "provision", "profile/check", "profile/apply")) {
+            int code = given().cookie("spaas_session", token).post("/api/nodes/nema/" + action).statusCode();
+            assertTrue(code != 415, action + ": " + code);
+        }
+    }
 }

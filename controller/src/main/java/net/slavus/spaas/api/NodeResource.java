@@ -189,6 +189,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/install")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> install(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         net.slavus.spaas.repo.ServiceName.validate(name);
         if (!net.slavus.spaas.change.ClusterState.load(git).nodes().containsKey(name)) {
@@ -207,6 +208,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/provision")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> resume(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", provision.resume(name, String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY))));
     }
@@ -297,6 +299,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/check")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> profileCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", drift.startCheck(name, user(ctx)));
     }
@@ -305,6 +308,7 @@ public class NodeResource {
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/apply")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> profileApply(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", drift.startApply(name, user(ctx)));
     }
