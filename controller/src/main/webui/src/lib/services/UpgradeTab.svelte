@@ -10,7 +10,9 @@
 		type UpgradeOptions,
 		type UpgradePlan
 	} from '../api';
+	import { viewingAs } from '../access';
 	import { t } from '../i18n/t';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Code from '../ui/Code.svelte';
 	import Confirm from '../ui/Confirm.svelte';
@@ -324,13 +326,16 @@
 			.filter((s) => s !== null)
 			.join(' ')
 	);
+
+	/** „prikaži kao“: pregled bez izmjena (kartica se bez `svc.upgrade` ni ne prikazuje) */
+	const readOnly = $derived(viewingAs(session.me));
 </script>
 
 {#if upAttention.length > 0}
 	<div class="note bad attn" role="alert">
 		<b>{t('nadogradnja.pazanjaNaslov')}</b>
 		{#each upAttention as a (a)}<div>{a}</div>{/each}
-		<div class="btns"><Btn disabled={dismissing} onclick={dismiss}>{t('nadogradnja.pregledano')}</Btn></div>
+		<div class="btns"><Btn disabled={dismissing || readOnly} onclick={dismiss}>{t('nadogradnja.pregledano')}</Btn></div>
 		{#if dismissError}<div role="alert">{dismissError}</div>{/if}
 	</div>
 {/if}
@@ -342,7 +347,7 @@
 		{#if !running}
 			<!-- dok posao radi, podaci se još premještaju: puštanje se ne nudi -->
 			<div class="btns">
-				<Btn variant="danger" disabled={releasing} onclick={() => (confirmRelease = true)}
+				<Btn variant="danger" disabled={releasing || readOnly} onclick={() => (confirmRelease = true)}
 					>{t('nadogradnja.pgPusti')}</Btn
 				>
 			</div>
@@ -356,7 +361,7 @@
 		<b>{t('nadogradnja.staroNaslov')}</b>
 		{#each keptAttention as a (a)}<div>{a}</div>{/each}
 		<div class="btns">
-			<Btn disabled={checkingKept} onclick={checkKept}>{t('nadogradnja.staroProvjeri')}</Btn>
+			<Btn disabled={checkingKept || readOnly} onclick={checkKept}>{t('nadogradnja.staroProvjeri')}</Btn>
 		</div>
 		{#if keptResult}<div role="status">{keptResult}</div>{/if}
 	</div>
@@ -504,7 +509,7 @@
 				{#if planError}<div class="note bad" role="alert">{planError}</div>{/if}
 				{#if startError}<div class="note bad" role="alert">{startError}</div>{/if}
 				<div class="btns go">
-					<Btn variant="primary" disabled={!canStart} onclick={() => (confirmStart = true)}
+					<Btn variant="primary" disabled={!canStart || readOnly} onclick={() => (confirmStart = true)}
 						>{t('nadogradnja.pokreni')}</Btn
 					>
 				</div>

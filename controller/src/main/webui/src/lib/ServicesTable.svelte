@@ -2,7 +2,7 @@
 	import { goto } from '$app/navigation';
 	import type { ServiceSummary } from './api';
 	import { t } from './i18n/t';
-	import { containerLabel, stateKey, type StateKey } from './services/list';
+	import { containerLabel, stateKey, teamOf, type StateKey } from './services/list';
 	import { upgradeLabel } from './upgrade';
 	import Chip from './ui/Chip.svelte';
 	import Led from './ui/Led.svelte';
@@ -65,7 +65,10 @@
 			{#each services as s (s.name)}
 				{@const k = stateKey(s)}
 				<tr class="click" onclick={() => goto(`/services/${s.name}`)}>
-					<td><Led state={led[k]} /> <a href="/services/{s.name}"><b>{s.name}</b></a></td>
+					<td>
+						<Led state={led[k]} /> <a href="/services/{s.name}"><b>{s.name}</b></a>
+						{#if teamOf(s)}<span class="team" title={t('servisi.tim')}>{teamOf(s)}</span>{/if}
+					</td>
 					<td class="ctrs">
 						{#each s.containers as c (c.name)}<Chip variant="ghost">{containerLabel(c, s.exposed)}</Chip>{/each}
 					</td>
@@ -99,6 +102,12 @@
 
 	.run {
 		font-size: 11.5px;
+		margin-left: 6px;
+	}
+
+	.team {
+		font: 500 11px var(--mono);
+		color: var(--mu);
 		margin-left: 6px;
 	}
 </style>

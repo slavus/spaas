@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { can, canCluster, viewingAs } from '#lib/access.ts';
 	import { api, describe, type BackupSummary, type BackupTarget, type ServiceSummary } from '#lib/api.ts';
 	import { DEFAULT_KEEP, effectiveKeep, effectiveMode } from '#lib/backup/backup.ts';
 	import DeletedServices from '#lib/backup/DeletedServices.svelte';
@@ -18,6 +19,9 @@
 	/** sažetak zadnja 24 h; null dok nije učitan ili ako čitanje ne uspije (stranica radi i bez njega) */
 	let last24 = $state<{ ok: number; failed: number } | null>(null);
 
+	/** cilj backupa i obrisani servisi traže cluster.settings; popis backupa kontroler filtrira po servisima */
+	const settings = $derived(canCluster(session.me, 'cluster.settings'));
+
 	$effect(() => {
 		load();
 	});
@@ -28,7 +32,7 @@
 			const [b, s, tgt, l24] = await Promise.all([
 				api.backups(),
 				api.services(),
-				api.backupTarget(),
+				settings ? api.backupTarget() : Promise.resolve(null),
 				api.backupsLast24h().catch(() => null)
 			]);
 			rows = [...b].sort((x, y) => x.service.localeCompare(y.service));
@@ -84,12 +88,12 @@
 	<div class="note bad" role="alert">{error}</div>
 {:else if rows}
 	<div class="stack">
-		{#if !target}
+		{#if settings && !target}
 			<div class="note">
 				<b>{t('backupi.bezCilja')}</b>{t('backupi.bezCiljaOpis')}{' '}
 				<a class="u" href="/settings/backup">{t('backupi.postavi')}</a>
 			</div>
-		{:else if target.offsiteInCluster}
+		{:else if target?.offsiteInCluster}
 			<div class="note bad">{t('postavke.nijeOffsite')}</div>
 		{/if}
 
@@ -165,9 +169,15 @@
 								</td>
 								<td class="mu keep">{t('backupi.cuvaVrijednost', { l: k.local, d: k.daily, w: k.weekly, m: k.monthly })}</td>
 								<td class="end">
-									<button type="button" class="u linkbtn" aria-label={t('backupi.sadaZa', { ime: r.service })} onclick={() => runNow(r.service)}
-										>{t('backupi.sada')}</button
-									>
+									{#if can(session.me, 'svc.backup', r.service)}
+										<button
+											type="button"
+											class="u linkbtn"
+											disabled={viewingAs(session.me)}
+											aria-label={t('backupi.sadaZa', { ime: r.service })}
+											onclick={() => runNow(r.service)}>{t('backupi.sada')}</button
+										>
+									{/if}
 								</td>
 							</tr>
 						{/each}
@@ -177,7 +187,7 @@
 			{#if jobError}<div class="note bad job-err" role="alert">{jobError}</div>{/if}
 		</Panel>
 
-		<DeletedServices />
+		{#if settings}<DeletedServices />{/if}
 
 		<Panel legend={t('backupi.strategije')} sub={t('backup.strategijeOpis')}>
 			<table class="tight strat">
@@ -212,14 +222,17 @@
 					<span>{t('backupi.lokalno')}</span>
 					<span class="mu">{t('backupi.lokalnoN', { n: defaults.local })}</span>
 				</div>
-				<div class="att">
-					<Led state={target ? (target.offsiteInCluster ? 'warn' : 'ok') : 'off'} />
-					<span>{#if target}{t('backupi.restic')} <code>{target.url}</code>{:else}{t('backupi.offsiteNema')}{/if}</span>
-					<span class="mu">{t('backupi.offsiteN', { d: defaults.daily, w: defaults.weekly, m: defaults.monthly })}</span>
-				</div>
+				<!-- cilj backupa vidi samo cluster.settings -->
+				{#if settings}
+					<div class="att">
+						<Led state={target ? (target.offsiteInCluster ? 'warn' : 'ok') : 'off'} />
+						<span>{#if target}{t('backupi.restic')} <code>{target.url}</code>{:else}{t('backupi.offsiteNema')}{/if}</span>
+						<span class="mu">{t('backupi.offsiteN', { d: defaults.daily, w: defaults.weekly, m: defaults.monthly })}</span>
+					</div>
+				{/if}
 				{#snippet foot()}
 					<span>{t('backupi.odredisteFoot')}</span>
-					<a class="u" href="/settings/backup">{t('backupi.uredi')}</a>
+					{#if settings}<a class="u" href="/settings/backup">{t('backupi.uredi')}</a>{/if}
 				{/snippet}
 			</Panel>
 			<Panel legend={t('backupi.pravila')}>

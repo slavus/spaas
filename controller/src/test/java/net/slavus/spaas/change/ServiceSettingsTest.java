@@ -154,6 +154,41 @@ class ServiceSettingsTest {
         return new String(remote().read(path).orElseThrow(), StandardCharsets.UTF_8);
     }
 
+    private static ServiceSettings.Request teamRequest(String team, String head) {
+        return new ServiceSettings.Request(null, null, Map.of(), head, null, team);
+    }
+
+    private ServiceSpec savedSpec() {
+        return RepoYaml.read(remote().read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+    }
+
+    @Test
+    void teamSetAndCleared() {
+        create("n8n", "edge", "n8n.test.local", COMPOSE);
+
+        ChangeResult set = settings().save("n8n", teamRequest(" web ", store.head()), "ana");
+        assertTrue(set.applied(), set.applyError());
+        assertEquals(Map.of("tim", "web"), savedSpec().labels());
+        String msg = remote().log(1, null).get(0).message();
+        assertTrue(msg.contains("tim"), msg);
+        assertEquals("n8n.test.local", savedSpec().domain());
+
+        // null ne mijenja tim (i bez ikakve promjene nema commita)
+        ValidationException same = assertThrows(ValidationException.class,
+                () -> settings().save("n8n", teamRequest(null, store.head()), "ana"));
+        assertEquals("SETTINGS_UNCHANGED", same.violations().get(0).code());
+        assertEquals(Map.of("tim", "web"), savedSpec().labels());
+
+        ValidationException bad = assertThrows(ValidationException.class,
+                () -> settings().save("n8n", teamRequest("ne valja/tim", store.head()), "ana"));
+        assertEquals("TEAM_INVALID", bad.violations().get(0).code());
+
+        // prazno uklanja labels.tim
+        settings().save("n8n", teamRequest("", store.head()), "ana");
+        ServiceSpec cleared = savedSpec();
+        assertTrue(cleared.labels() == null || !cleared.labels().containsKey("tim"), String.valueOf(cleared.labels()));
+    }
+
     @Test
     void changingDomainMovesCaddyRouteInOneCommit() {
         create("n8n", "edge", "n8n.test.local", COMPOSE);

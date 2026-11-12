@@ -59,7 +59,7 @@ import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -115,10 +115,11 @@ public class ConversionService {
 
     @Inject
     public ConversionService(GitStore git, NodeExecutors executors, JobService jobs, ApplyState applyState,
-            BackupInstaller backupInstaller, NodeOps nodeOps, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
+            BackupInstaller backupInstaller, NodeOps nodeOps, AgeIdentity identity,
+            @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
         // servis možda tek dohvaća certifikat ili se pokreće; domena dobiva do minute
-        this(git, executors, jobs, applyState, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
+        this(git, executors, jobs, applyState, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
+                identity::current, new ServiceDeployer(), new CaddyApplier(nodeOps), 12,
                 Duration.ofSeconds(5), backupInstaller, nodeOps);
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;
@@ -289,6 +290,9 @@ public class ConversionService {
         byte[] converting = withPorts(managed, exposedName, originalPorts);
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
         ChangeChecks.validateCompose(converting, convertingSpec, state, node);
+        // usklađeni servis ne smije na dijeljenoj mreži zadržati hostname, aliase ni links (preuzimanje tuđeg imena)
+        ChangeChecks.validateNetworkIdentity(managed, managedSpec, state, node);
+        ChangeChecks.validateNetworkIdentity(converting, convertingSpec, state, node);
 
         EnvFile adopted = state.adoptedEnv(svc, crypto, identity.get()).orElse(new EnvFile(List.of()));
         EnvFile env = adopted;
@@ -383,7 +387,7 @@ public class ConversionService {
             node = claimNode(svc, "usklađivanje servisa " + svc);
             ConversionPlan p = plan(svc, domain, exposeContainer, exposePort);
             String held = node;
-            return jobs.start("Usklađivanje servisa " + svc, user, job -> {
+            return jobs.start("Usklađivanje servisa " + svc, user, svc, job -> {
                 try {
                     nodeOps.asOwner(held, () -> run(p, user, job));
                 } finally {
@@ -431,7 +435,7 @@ public class ConversionService {
             }
             node = claimNode(svc, "prekid usklađivanja servisa " + svc);
             String held = node;
-            return jobs.start("Prekid usklađivanja servisa " + svc, user, job -> {
+            return jobs.start("Prekid usklađivanja servisa " + svc, user, svc, job -> {
                 try {
                     nodeOps.asOwner(held, () -> runAbort(svc, user, job));
                 } finally {

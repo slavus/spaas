@@ -33,6 +33,8 @@ import net.slavus.spaas.provision.NodeSecurity;
 import net.slavus.spaas.provision.ProfileDriftService;
 import net.slavus.spaas.provision.ProfileService;
 import net.slavus.spaas.provision.ProvisionService;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 
 @Path("/api/nodes")
 @Produces(MediaType.APPLICATION_JSON)
@@ -73,6 +75,7 @@ public class NodeResource {
     net.slavus.spaas.node.NodeOps nodeOps;
 
     /** Nodeovi iz gita uz stanje profila i ažuriranja iz baze kontrolera (bez SSH-a). */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     public List<NodeSummary> list() {
         Map<String, String> busy = nodeOps.all();
@@ -102,6 +105,7 @@ public class NodeResource {
      * {@code access}, a kad je pristup moguć i {@code os, version, family, supported, cpu, memMb, diskGb,
      * dockerVersion} (i {@code message} za nepodržanu distribuciju).
      */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/probe")
     public Response probe(ProbeRequest req) {
@@ -149,6 +153,7 @@ public class NodeResource {
      * Inače ({@code existing}, zadano): već pripremljen node, {@code {commit, jobId}} gdje je posao instalacija
      * {@code spaas-node}.
      */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     public Response add(AddNodeRequest req, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
@@ -161,6 +166,7 @@ public class NodeResource {
     }
 
     /** Generirana skripta pripreme za odabrane profile: {@code {script}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/preview")
     public Map<String, String> preview(ProvisionService.PreviewRequest req) {
@@ -168,6 +174,7 @@ public class NodeResource {
     }
 
     /** Nastavak neuspjele pripreme od zapisanog koraka: {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/provision")
     public Map<String, String> resume(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -177,6 +184,7 @@ public class NodeResource {
     public record SchedulableRequest(Boolean value) {}
 
     /** Cordon: node (ne) prima nove servise; {@code {commit}}. Postojeći servisi se ne diraju. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/{name}/schedulable")
     public Map<String, String> setSchedulable(@PathParam("name") String name, SchedulableRequest req,
@@ -190,6 +198,7 @@ public class NodeResource {
     public record BasePathRequest(String basePath) {}
 
     /** Promjena osnovne putanje noda; 422 dok na nodeu ima upravljanih servisa. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @PATCH
     @Path("/{name}")
     public Response update(@PathParam("name") String name, BasePathRequest req, @Context ContainerRequestContext ctx) {
@@ -203,6 +212,7 @@ public class NodeResource {
     }
 
     /** Uklanjanje noda: {@code {commit}}, uz {@code warning} ako peer nije maknut s edgea; 422 za edge i servise. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/{name}")
     public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -212,6 +222,7 @@ public class NodeResource {
                 : Map.of("commit", r.commit(), "warning", r.warning());
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/discovery")
     public DiscoveryReport discovery(@PathParam("name") String name) {
@@ -219,12 +230,14 @@ public class NodeResource {
     }
 
     /** Samo imena ključeva vjerodajnica backup cilja za node; vrijednosti se nikad ne vraćaju. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/backup-credentials")
     public Map<String, List<String>> nodeCredentials(@PathParam("name") String name) {
         return Map.of("keys", backup.nodeCredentialKeys(name));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/{name}/backup-credentials")
     public Map<String, Object> putNodeCredentials(@PathParam("name") String name, BackupResource.CredentialsRequest req,
@@ -242,6 +255,7 @@ public class NodeResource {
     // ---- profil noda (Task 8) ----
 
     /** Zadnja provjera profila: {@code {inSync, checkedAt, items, error}}; inSync null znači nepoznato. */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/profile")
     public ProfileDriftService.Status profile(@PathParam("name") String name) {
@@ -250,6 +264,7 @@ public class NodeResource {
     }
 
     /** Suha proba skripte profila na nodeu: {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/check")
     public Map<String, String> profileCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -257,6 +272,7 @@ public class NodeResource {
     }
 
     /** Ponovna primjena profila (node iz čarobnjaka; sshd preko SshdHardening): {@code {jobId}}. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/apply")
     public Map<String, String> profileApply(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -264,6 +280,7 @@ public class NodeResource {
     }
 
     /** Profili, dodatni paketi i hook noda; isti commit regenerira {@code bootstrap/<n>.sh}: {@code {commit}}. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/{name}/profiles")
     public Map<String, String> setProfiles(@PathParam("name") String name, ProfileService.NodeProfiles req,
@@ -273,6 +290,7 @@ public class NodeResource {
 
     // ---- sigurnost noda (Task 8) ----
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/security")
     public NodeSecurity.Status security(@PathParam("name") String name) {
@@ -280,6 +298,7 @@ public class NodeResource {
     }
 
     /** Jailovi i blokirane adrese: {@code {jails:[{name, banned:[ip]}]}}. */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/fail2ban")
     public Map<String, List<NodeSecurity.Jail>> fail2ban(@PathParam("name") String name) {
@@ -288,6 +307,7 @@ public class NodeResource {
 
     public record UnbanRequest(String jail, String ip) {}
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/fail2ban/unban")
     public Response unban(@PathParam("name") String name, UnbanRequest req, @Context ContainerRequestContext ctx) {
@@ -297,6 +317,7 @@ public class NodeResource {
     }
 
     /** Sadržaj {@code /etc/fail2ban/jail.d/spaas.local}, samo za čitanje. */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/fail2ban/config")
     public NodeSecurity.Fail2banConfig fail2banConfig(@PathParam("name") String name) {
@@ -308,6 +329,7 @@ public class NodeResource {
     /**
      * Zadnje stanje ažuriranja: {@code {status, error, errorAt, plannedReboot}}; status null dok provjere nije bilo.
      */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{name}/os-updates")
     public OsUpdateStatusService.View osUpdates(@PathParam("name") String name) {
@@ -316,6 +338,7 @@ public class NodeResource {
     }
 
     /** Nova provjera ažuriranja (samo čitanje na nodeu; 422 dok na nodeu radi druga operacija): {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/os-updates/check")
     public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -326,6 +349,7 @@ public class NodeResource {
      * Ažuriranje noda {@code {backup, reboot: if-needed|never|window, dockerRestart}}: {@code {jobId}}. Zadano za
      * preuzeti server: backup i politika never; za node iz čarobnjaka: bez backupa, if-needed.
      */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/update")
     public Map<String, String> update(@PathParam("name") String name, NodeUpdateJob.UpdateRequest req,
@@ -334,6 +358,7 @@ public class NodeResource {
     }
 
     /** Samo restart, uz čekanje SSH-a i WG-a i health check: {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/reboot")
     public Map<String, String> reboot(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
@@ -344,6 +369,7 @@ public class NodeResource {
      * Postupno ažuriranje {@code {nodes, backup, reboot, parallel: 1|2|4, dockerRestart}}: {@code {jobId}}. Prvo
      * nodeovi bez servisa, pa sa servisima, edge zadnji i sam; staje na prvom neuspjehu.
      */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/update")
     public Map<String, String> rollingUpdate(NodeUpdateJob.RollingRequest req, @Context ContainerRequestContext ctx) {

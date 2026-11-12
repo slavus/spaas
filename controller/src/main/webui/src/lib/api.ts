@@ -1,5 +1,8 @@
 import { goto } from '$app/navigation';
+import type { Me } from './access';
 import { t } from './i18n/t';
+
+export type { Me } from './access';
 
 export interface Status {
 	head: string | null;
@@ -11,6 +14,158 @@ export interface Status {
 	edgeNode?: string | null;
 	/** cluster.yml: smiju li novi servisi na edge node */
 	allowServicesOnEdge?: boolean;
+	/** pažnja klastera (breakglass, LDAP sinkronizacija); samo uz `users.manage` */
+	clusterAttention?: Issue[];
+}
+
+/**
+ * Sljedeći korak prijave (200 na `/api/auth/login`): `totp` traži kod iz aplikacije, `enroll` prvi upis TOTP-a
+ * (QR iz `uri`, tajna kao tekst i prvi kod). 204 (`null`) znači da je prijava gotova.
+ */
+export type LoginStep =
+	| { step: 'totp'; ticket: string }
+	| { step: 'enroll'; ticket: string; secret: string; uri: string };
+
+/** Dodjela uloge: `scope` je `cluster`, `service:<ime>` ili `label:<ključ>=<vrijednost>`; `origin` izravno ili LDAP grupa. */
+export interface UserGrant {
+	role: string;
+	scope: string;
+	origin: string;
+}
+
+/** Korisnik iz `GET /api/users` (lokalni, breakglass i poznati LDAP korisnici). */
+export interface UserView {
+	username: string;
+	displayName: string | null;
+	/** local | ldap */
+	source: string;
+	groups: string[];
+	grants: UserGrant[];
+	mfa: boolean;
+	lastLogin: string | null;
+	disabled: boolean;
+	hasSshKey: boolean;
+}
+
+/** SSH ključ korisnika za nodeove (javni ključ s komentarom `spaas-user:<korisnik>`); null kad ga nema. */
+export interface SshKeyView {
+	key: string | null;
+	fingerprint: string | null;
+	/** tko je ključ zadnji postavio (autor commita) */
+	setBy?: string | null;
+	/** LDAP korisnik: ključ ne ide na nodeove dok periodička LDAP sinkronizacija nije uključena */
+	ldapSyncOff?: boolean;
+}
+
+/** Promjena SSH ključa: commit (izvor gui) i posao upisa na nodeove (null kad korisnik nema `node.manage`). */
+export interface SshKeyChange {
+	commit: string;
+	fingerprint?: string | null;
+	jobId: string | null;
+}
+
+/** Uloga iz `GET /api/rbac` (za imena uloga). */
+export interface RoleView {
+	id: string;
+	name: string;
+	perms: string[];
+	builtin: boolean;
+	locked: boolean;
+}
+
+/** Pravo iz kataloga (`GET /api/rbac`): skupina u matrici (Servisi, Infrastruktura, Klaster) i opis. */
+export interface PermView {
+	id: string;
+	group: string;
+	label: string;
+}
+
+/** `GET /api/rbac`: `head` ide kao `expectedHead` pri spremanju uloga. */
+export interface RbacView {
+	head: string;
+	roles: RoleView[];
+	perms: PermView[];
+}
+
+/** `GET /api/rbac/raw`: tekst `rbac.yml` (null kad ga nema) i razlog zašto nije ispravan (null kad jest). */
+export interface RbacRaw {
+	head: string;
+	yaml: string | null;
+	invalid: string | null;
+}
+
+/** Izmjena `rbac.yml` (uloge, dodjele, LDAP): commit, ili HEAD kad se ništa nije promijenilo. */
+export interface CommitResult {
+	commit: string;
+}
+
+/** Mapiranje LDAP grupe na ulogu; `scope` je tekst (`cluster`, `service:x`, `label:tim=y`). */
+export interface LdapGroupMapping {
+	group: string;
+	role: string;
+	scope: string;
+}
+
+/** LDAP postavke iz `rbac.yml` (bind lozinka nikad nije ovdje): veza na postojeći vanjski LDAP ili AD. */
+export interface LdapSettings {
+	enabled: boolean;
+	url: string | null;
+	startTls: boolean;
+	bindDn: string | null;
+	userBase: string | null;
+	userFilter: string | null;
+	uidAttr: string | null;
+	mailAttr: string | null;
+	nameAttr: string | null;
+	groupBase: string | null;
+	memberAttr: string | null;
+	/** 15, 60 ili 0 (samo pri prijavi) */
+	syncMinutes: number | null;
+	caCertPem: string | null;
+	groups: LdapGroupMapping[];
+}
+
+/** `GET /api/ldap`: `hasPassword` kaže samo je li bind lozinka spremljena. */
+export interface LdapView {
+	head: string;
+	settings: LdapSettings;
+	hasPassword: boolean;
+	lastSync: string | null;
+	lastError: string | null;
+}
+
+/** `POST /api/ldap/test-user`: korisnik iz LDAP-a i dodjele koje bi dobio (bez prijave). */
+export interface LdapTestUser {
+	dn: string;
+	username: string;
+	displayName: string | null;
+	groups: string[];
+	grants: UserGrant[];
+}
+
+/** Red audit loga. */
+export interface AuditEntry {
+	id: number;
+	ts: string;
+	username: string;
+	action: string;
+	object: string | null;
+	detail: string | null;
+	ip: string | null;
+}
+
+/** Stranica audit loga; `next` je `before` za sljedeću (stariju) stranicu, null kad je kraj. */
+export interface AuditPage {
+	entries: AuditEntry[];
+	next: number | null;
+}
+
+export interface AuditQuery {
+	user?: string;
+	action?: string;
+	q?: string;
+	before?: number | null;
+	limit?: number;
 }
 
 export interface ContainerInfo {
@@ -51,6 +206,8 @@ export interface ServiceSummary {
 	upgrade?: UpgradeHint | null;
 	/** razlog zauzeća dugotrajnim poslom (npr. „nadogradnja u tijeku“); null kad je slobodan */
 	busy?: string | null;
+	/** oznake iz app.yml; tim je `labels.tim` */
+	labels?: Record<string, string> | null;
 }
 
 export type UpgradeKind = 'PATCH' | 'MINOR' | 'MAJOR';
@@ -86,6 +243,53 @@ export interface UpgradeOptions {
 	containers: ContainerUpgradeOptions[];
 	/** ručno osvježavanje je u tijeku (dohvat ide u pozadini) */
 	refreshing: boolean;
+}
+
+/**
+ * Šifrirana datoteka u repou (Postavke → Tajne). Vrijednost se nikad ne vraća. `kind` i `usedWhere` su kodovi
+ * (prijevod `tajne.vrsta.*` i `tajne.koristi.*`); `stanzas !== expected` znači da datoteku treba ponovno šifrirati.
+ */
+export interface SecretFile {
+	path: string;
+	kind: string;
+	usedWhere: string;
+	stanzas: number;
+	expected: number;
+	/** dešifrira li je trenutni ključ klastera */
+	decryptable: boolean;
+	/** false: popis primatelja se promijenio od zadnjeg ponovnog šifriranja (marker), pa ni broj stanza ne jamči ništa */
+	current?: boolean;
+}
+
+/** age primatelj iz `cluster/recipients.txt` (javni ključ, nije tajna). */
+export interface SecretRecipient {
+	label: string;
+	recipient: string;
+	kind: 'CLUSTER' | 'RECOVERY';
+}
+
+/**
+ * `CURRENT`: sve je ponovno šifrirano za točno ove primatelje; `STALE`: popis se od tada promijenio; `UNKNOWN`: repo
+ * još nije ponovno šifriran (odlučuje broj stanza).
+ */
+export type RecipientsState = 'CURRENT' | 'STALE' | 'UNKNOWN';
+
+export interface SecretsOverview {
+	files: SecretFile[];
+	recipients: SecretRecipient[];
+	/** ime klastera (potvrda rotacije ključa) */
+	cluster?: string;
+	recipientsState?: RecipientsState;
+	/** posao rotacije ključa klastera koji upravo traje; null kad ga nema */
+	rotationJob?: string | null;
+}
+
+/** Commit ponovnog šifriranja i posao koji osvježava kopije env.age na nodeovima. */
+export interface Reencrypted {
+	commit: string;
+	nodesJobId: string | null;
+	/** .age datoteke koje nisu poznata vrsta tajne, a kontroler ih ne čita: ostale su kakve jesu */
+	skipped?: string[];
 }
 
 /** Registry za Postavke: lozinka se nikad ne vraća. */
@@ -861,6 +1065,8 @@ export interface JobSnapshot {
 	log: string;
 	startedAt: string;
 	finishedAt: string | null;
+	/** strojni ishod posla (npr. LDAP_SYNC_THRESHOLD, LDAP_SYNC_EMPTY) ili null */
+	code?: string | null;
 }
 
 export interface ActionResult {
@@ -877,6 +1083,25 @@ export interface EnvEntry {
 	value: string | null;
 	secret: boolean;
 	comment?: string | null;
+}
+
+/**
+ * Redak kartice Pristup: korisnik s pristupom servisu iz bilo kojeg izvora. `source` je `local` ili `ldap` (null za
+ * ime koje kontroler još ne zna), `origin` `izravno`, `LDAP <grupa>` ili `app.yml`.
+ */
+export interface AccessRow {
+	user: string;
+	source: 'local' | 'ldap' | null;
+	role: string;
+	roleName: string;
+	scope: string;
+	origin: string;
+}
+
+/** Izbor za dodjelu na servis: aktivni korisnici i uloge koje dodjeljivač smije dati. */
+export interface AccessOptions {
+	users: { username: string; displayName: string | null; source: 'local' | 'ldap' }[];
+	roles: { id: string; name: string }[];
 }
 
 /** Zadnja promjena vrijednosti ključa .env-a (nikad vrijednost). */
@@ -977,6 +1202,8 @@ export interface SettingsRequest {
 	expectedHead: string;
 	/** samo kad se mijenjaju; prazan popis uklanja L4 rute */
 	l4?: L4Entry[];
+	/** samo kad se mijenja; prazan tekst uklanja tim (`labels.tim`) */
+	team?: string;
 }
 
 export interface SaveResponse {
@@ -1107,6 +1334,8 @@ export interface WizardRequest {
 	domain: string | null;
 	expose: { container: string; port: number } | null;
 	allowDraft: boolean;
+	/** tim (`labels.tim`); prazno ili izostavljeno: bez tima */
+	team?: string | null;
 	message?: string;
 	apply?: boolean;
 	expectedHead?: string | null;
@@ -1231,6 +1460,30 @@ export class ApiError extends Error {
 export class UnauthorizedError extends ApiError {}
 
 /**
+ * 403: nedostaje pravo (`code` FORBIDDEN i `perm`), „prikaži kao“ je samo za čitanje (VIEW_AS_READ_ONLY), neispravan
+ * rbac.yml (RBAC_INVALID) i slično. Poruka je iz tijela odgovora; nema preusmjeravanja.
+ */
+export class ForbiddenError extends ApiError {
+	constructor(
+		message: string,
+		readonly code: string | null,
+		readonly perm: string | null
+	) {
+		super(403, message);
+	}
+}
+
+/** 429: previše neuspjelih pokušaja prijave; `retryAfter` u sekundama iz zaglavlja Retry-After. */
+export class ThrottledError extends ApiError {
+	constructor(
+		message: string,
+		readonly retryAfter: number | null
+	) {
+		super(429, message);
+	}
+}
+
+/**
  * 409: remote HEAD se pomaknuo od učitavanja, ili je servis zauzet (`code` SERVICE_BUSY, npr. vraćanje) ili node
  * (`code` NODE_BUSY, npr. restart ili ažuriranje noda).
  */
@@ -1309,6 +1562,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 		violations?: Violation[];
 		currentHead?: string;
 		code?: string;
+		perm?: string;
 		errorId?: string;
 	};
 	const message = err.error ?? res.statusText;
@@ -1317,6 +1571,13 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 			await goto('/login');
 		}
 		throw new UnauthorizedError(401, message);
+	}
+	if (res.status === 403) {
+		throw new ForbiddenError(message, err.code ?? null, err.perm ?? null);
+	}
+	if (res.status === 429) {
+		const after = Number(res.headers.get('Retry-After'));
+		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null);
 	}
 	if (res.status === 409) {
 		throw new ConflictError(message, err.currentHead ?? null, err.code ?? null);
@@ -1330,10 +1591,84 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 const enc = encodeURIComponent;
 
 export const api = {
+	/** 204 (`null`): prijavljen; 200: sljedeći korak (TOTP ili upis TOTP-a) */
 	login: (username: string, password: string) =>
-		request<void>('POST', '/api/auth/login', { username, password }, { redirectOn401: false }),
+		request<LoginStep | null>('POST', '/api/auth/login', { username, password }, { redirectOn401: false }),
+	/** drugi korak prijave: kod iz aplikacije za kartu iz koraka lozinke */
+	loginTotp: (ticket: string, code: string) =>
+		request<LoginStep | null>('POST', '/api/auth/totp', { ticket, code }, { redirectOn401: false }),
+	/** prvi upis TOTP-a: prvi kod iz aplikacije potvrđuje tajnu i završava prijavu */
+	loginEnroll: (ticket: string, code: string) =>
+		request<LoginStep | null>('POST', '/api/auth/totp/enroll', { ticket, code }, { redirectOn401: false }),
 	logout: () => request<void>('POST', '/api/auth/logout'),
-	me: () => request<{ username: string }>('GET', '/api/auth/me'),
+	/** promjena vlastite lozinke lokalnog računa (i breakglassa); ostale sesije korisnika se opozivaju */
+	changePassword: (old: string, password: string) =>
+		request<void>('POST', '/api/auth/password', { old, new: password }),
+	me: () => request<Me>('GET', '/api/auth/me'),
+	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
+	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),
+	/** kraj načina „prikaži kao“ */
+	endViewAs: () => request<void>('DELETE', '/api/auth/view-as'),
+	/** pažnja „breakglass je korišten“ je pregledana (ne smije je označiti sam breakglass) */
+	breakglassReviewed: () => request<void>('DELETE', '/api/auth/breakglass-used'),
+	users: () => request<UserView[]>('GET', '/api/users'),
+	roles: () => request<RbacView>('GET', '/api/rbac'),
+	/** novi lokalni korisnik (201); lozinka najmanje 12 znakova */
+	createUser: (req: { username: string; displayName: string; password: string }) =>
+		request<UserView>('POST', '/api/users', req),
+	/** polja koja nisu poslana se ne mijenjaju; lozinka i `disabled: true` opozivaju sesije korisnika */
+	updateUser: (username: string, req: { displayName?: string; password?: string; disabled?: boolean }) =>
+		request<UserView>('PUT', `/api/users/${enc(username)}`, req),
+	/** briše račun (ili poznatog LDAP korisnika), njegove sesije i izravne dodjele */
+	deleteUser: (username: string) => request<void>('DELETE', `/api/users/${enc(username)}`),
+	resetTotp: (username: string) => request<void>('POST', `/api/users/${enc(username)}/totp/reset`),
+	/** moj javni SSH ključ za nodeove (ide na nodeove samo uz `node.manage` na cijelom klasteru) */
+	mySshKey: () => request<SshKeyView>('GET', '/api/auth/ssh-key'),
+	/** 422 `SSH_KEY_INVALID`; nije dopušteno u načinu „prikaži kao“ */
+	setMySshKey: (key: string) => request<SshKeyChange>('PUT', '/api/auth/ssh-key', { key }),
+	deleteMySshKey: () => request<SshKeyChange>('DELETE', '/api/auth/ssh-key'),
+	userSshKey: (username: string) => request<SshKeyView>('GET', `/api/users/${enc(username)}/ssh-key`),
+	setUserSshKey: (username: string, key: string) =>
+		request<SshKeyChange>('PUT', `/api/users/${enc(username)}/ssh-key`, { key }),
+	deleteUserSshKey: (username: string) => request<SshKeyChange>('DELETE', `/api/users/${enc(username)}/ssh-key`),
+	/** zamjenjuje izravne dodjele korisnika jednim commitom `rbac.yml` */
+	setAssignments: (username: string, list: { role: string; scope: string }[]) =>
+		request<CommitResult>('PUT', `/api/users/${enc(username)}/assignments`, list),
+	/** sve uloge osim `admin`; 409 kad se repo pomaknuo od `expectedHead` */
+	saveRoles: (roles: { id: string; name: string; perms: string[] }[], expectedHead: string) =>
+		request<CommitResult>('PUT', '/api/rbac/roles', { roles, expectedHead }),
+	/** tekst `rbac.yml` za popravak (dok je neispravan, smije samo breakglass) */
+	rbacRaw: () => request<RbacRaw>('GET', '/api/rbac/raw'),
+	saveRbacRaw: (yaml: string, expectedHead: string) =>
+		request<CommitResult>('PUT', '/api/rbac/raw', { yaml, expectedHead }),
+	ldap: () => request<LdapView>('GET', '/api/ldap'),
+	/** `bindPassword` null: lozinka se ne mijenja (promjena adrese je traži, 422 BIND_PASSWORD_REQUIRED) */
+	saveLdap: (settings: LdapSettings, bindPassword: string | null, expectedHead: string) =>
+		request<{ commit: string; warnings: string[] }>('PUT', '/api/ldap', { settings, bindPassword, expectedHead }),
+	/** test veze s upisanim postavkama (bez lozinke: spremljena, samo za istu adresu); retci ishoda */
+	testLdap: (settings: LdapSettings, bindPassword: string | null) =>
+		request<{ lines: string[] }>('POST', '/api/ldap/test', { settings, bindPassword }),
+	/** korisnik i dodjele iz spremljenih postavki (404 nije pronađen, 503 LDAP ne radi) */
+	testLdapUser: (username: string) => request<LdapTestUser>('POST', '/api/ldap/test-user', { username }),
+	/**
+	 * sinkronizacija kao posao; `force` onemogućuje i iznad praga (potvrda administratora), a uz `confirmEmpty` i kad
+	 * LDAP ne vrati nijednog poznatog korisnika
+	 */
+	syncLdap: (force: boolean, confirmEmpty = false) =>
+		request<JobRef>('POST', '/api/ldap/sync', { force, confirmEmpty }),
+	audit: (query: AuditQuery) => {
+		const p = new URLSearchParams();
+		if (query.user) p.set('user', query.user);
+		if (query.action) p.set('action', query.action);
+		if (query.q) p.set('q', query.q);
+		if (query.before != null) p.set('before', String(query.before));
+		if (query.limit) p.set('limit', String(query.limit));
+		return request<AuditPage>('GET', `/api/audit?${p.toString().replace(/\+/g, '%20')}`);
+	},
+	auditActions: () => request<string[]>('GET', '/api/audit/actions'),
+	/** `full`: cijeli lanac (inače od zadnjeg provjerenog reda) */
+	auditVerify: (full = false) =>
+		request<{ ok: boolean; brokenAt: number | null }>('GET', `/api/audit/verify${full ? '?full=true' : ''}`),
 	status: () => request<Status>('GET', '/api/status'),
 	services: () => request<ServiceSummary[]>('GET', '/api/services'),
 	service: (name: string) => request<ServiceDetail>('GET', `/api/services/${enc(name)}`),
@@ -1341,6 +1676,21 @@ export const api = {
 	/** stupac „Promijenjeno“ kartice .env: ključ → zadnja promjena (samo vrijeme i autor) */
 	envHistory: (name: string) =>
 		request<Record<string, EnvKeyChange>>('GET', `/api/services/${enc(name)}/env-history`),
+	/** kartica Pristup: svi koji imaju pristup servisu (izravno, oznaka, LDAP grupa, app.yml) */
+	serviceAccess: (name: string) => request<AccessRow[]>('GET', `/api/services/${enc(name)}/access`),
+	accessOptions: (name: string) => request<AccessOptions>('GET', `/api/services/${enc(name)}/access/options`),
+	/** izravna dodjela uloge na servis (commit rbac.yml) */
+	grantAccess: (name: string, user: string, role: string) =>
+		request<{ commit: string }>('POST', `/api/services/${enc(name)}/access`, { user, role }),
+	/** uklanja samo izravnu dodjelu s opsegom tog servisa */
+	revokeAccess: (name: string, user: string, role: string) =>
+		request<{ commit: string }>('DELETE', `/api/services/${enc(name)}/access`, { user, role }),
+	/**
+	 * „Prikaži“ tajnu .env-a (traži `svc.secrets`; svaki prikaz je u auditu, odgovor se ne sprema u predmemoriju).
+	 * Vrijednost se drži samo u memoriji kartice i skriva nakon 30 s.
+	 */
+	revealEnv: (name: string, key: string) =>
+		request<{ value: string }>('POST', `/api/services/${enc(name)}/env/reveal`, { key }),
 	saveSettings: (name: string, req: SettingsRequest) =>
 		request<SaveResponse>('PUT', `/api/services/${enc(name)}/settings`, req),
 	/** brisanje usklađenog servisa kao posao (završni backup prije svega); `confirmName` mora biti točno ime */
@@ -1591,5 +1941,14 @@ export const api = {
 	deleteRegistry: (host: string) => request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}`),
 	/** uklanja samo vjerodajnice; zapis registryja ostaje */
 	deleteRegistryCredentials: (host: string) =>
-		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`)
+		request<{ commit: string }>('DELETE', `/api/registries/${enc(host)}/credentials`),
+	/** Postavke → Tajne: popis .age datoteka i primatelja, bez vrijednosti */
+	secrets: () => request<SecretsOverview>('GET', '/api/secrets'),
+	/** Dodaje recovery ključ (samo javni age1…): sve .age datoteke se ponovno šifriraju u jednom commitu. */
+	addRecoveryKey: (label: string, recipient: string) =>
+		request<Reencrypted>('POST', '/api/secrets/recipients', { label, recipient }),
+	removeRecoveryKey: (recipient: string) =>
+		request<Reencrypted>('DELETE', `/api/secrets/recipients/${enc(recipient)}`),
+	/** Rotacija ključa klastera kao posao; potvrda je ime klastera. */
+	rotateClusterKey: (confirm: string) => request<{ jobId: string }>('POST', '/api/secrets/rotate', { confirm })
 };

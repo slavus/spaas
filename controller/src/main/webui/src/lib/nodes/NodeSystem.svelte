@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { canCluster, viewingAs } from '../access';
+	import { session } from '../session.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { api, describe, type NodeSummary, type OsUpdatesView } from '../api';
 	import { when } from '../format';
@@ -47,6 +49,10 @@
 			busy = false;
 		}
 	}
+
+	/** ažuriranje, provjera i restart traže node.manage; u „prikaži kao“ samo pregled */
+	const manage = $derived(canCluster(session.me, 'node.manage'));
+	const ro = $derived(viewingAs(session.me));
 </script>
 
 <div class="gm">
@@ -121,15 +127,17 @@
 			</table>
 		{/if}
 
-		<div class="btns acts">
-			<Btn variant="primary" disabled={busy || (s?.available ?? 0) === 0} onclick={() => (modal = 'single')}
-				>{t('sustav.azuriraj')}</Btn
-			>
-			<Btn disabled={busy} onclick={check}>{t('sustav.provjeri')}</Btn>
-			<Btn variant={s?.rebootRequired ? 'dark' : 'default'} disabled={busy} onclick={() => (modal = 'reboot')}
-				>{t('sustav.samoRestart')}</Btn
-			>
-		</div>
+		{#if manage}
+			<div class="btns acts">
+				<Btn variant="primary" disabled={busy || ro || (s?.available ?? 0) === 0} onclick={() => (modal = 'single')}
+					>{t('sustav.azuriraj')}</Btn
+				>
+				<Btn disabled={busy || ro} onclick={check}>{t('sustav.provjeri')}</Btn>
+				<Btn variant={s?.rebootRequired ? 'dark' : 'default'} disabled={busy || ro} onclick={() => (modal = 'reboot')}
+					>{t('sustav.samoRestart')}</Btn
+				>
+			</div>
+		{/if}
 	</div>
 	<Code
 		title={t('sustav.stoRadi')}

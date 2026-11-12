@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { can, viewingAs } from '#lib/access.ts';
 	import { api, describe, type ActionResult, type ContainerState } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 
@@ -14,7 +16,9 @@
 	}
 
 	let { service, disabled: disabledProp = false, busyReason = null }: Props = $props();
-	const disabled = $derived(disabledProp || !!busyReason);
+	/** start, stop i restart traže `svc.control`; stanje kontejnera vidi svatko tko vidi servis */
+	const allowed = $derived(can(session.me, 'svc.control', service));
+	const disabled = $derived(disabledProp || !!busyReason || viewingAs(session.me));
 
 	let states = $state<ContainerState[] | null>(null);
 	let stateError = $state<string | null>(null);
@@ -73,11 +77,13 @@
 	<span class="st {summary.cls}" title={states?.map((c) => `${c.name}: ${c.state}${c.health ? ' (' + c.health + ')' : ''}`).join('\n')}>
 		<i></i>{summary.text}
 	</span>
-	<Btn disabled={disabled || !!busy || states === null || (total > 0 && running === total)} onclick={() => run('start')}>{t('akcije.start')}</Btn>
-	<Btn disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'restart')}>{t('akcije.restart')}</Btn>
-	<Btn variant="danger" disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'stop')}
-		>{t('akcije.stop')}</Btn
-	>
+	{#if allowed}
+		<Btn disabled={disabled || !!busy || states === null || (total > 0 && running === total)} onclick={() => run('start')}>{t('akcije.start')}</Btn>
+		<Btn disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'restart')}>{t('akcije.restart')}</Btn>
+		<Btn variant="danger" disabled={disabled || !!busy || running === 0} onclick={() => (confirm = 'stop')}
+			>{t('akcije.stop')}</Btn
+		>
+	{/if}
 </div>
 
 {#if busy}

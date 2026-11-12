@@ -116,7 +116,8 @@ class CatalogDraftsTest {
         List<Template> all = new ArrayList<>(drafts());
         TemplateStore.BUILTIN.forEach(id -> all.add(TemplateStore.builtin(id)));
         for (Template t : all) {
-            TemplateRenderer.Rendered r = TemplateRenderer.render(t, "svc", "svc.example.com", "example.com");
+            TemplateRenderer.Rendered r = TemplateRenderer.render(t, "svc", "svc.example.com",
+                    "example.com");
             assertEquals(List.of(), CatalogPolicy.problems(t, ComposeFile.parse(r.compose())), t.id());
         }
     }

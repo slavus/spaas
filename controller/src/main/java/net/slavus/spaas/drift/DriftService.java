@@ -3,7 +3,6 @@ package net.slavus.spaas.drift;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -57,7 +56,7 @@ import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.ComposeSecrets;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -99,9 +98,9 @@ public class DriftService {
     public DriftService(GitStore git, NodeExecutors executors, Audit audit, DataSource ds, ServiceBusy busy,
             NodeOps nodeOps, BackupInstaller backupInstaller,
             ManualCaddyService manualCaddy, ProfileDriftService profileDrift, JobService jobs,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            AgeIdentity identity,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, audit, ds, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+        this(git, executors, audit, ds, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));
@@ -722,6 +721,7 @@ public class DriftService {
             }
             NodeConfig target = ChangeChecks.preCheck(svc, spec, state);
             ChangeChecks.validateCompose(compose, spec, state, target);
+            ChangeChecks.validateNetworkIdentity(compose, spec, state, target);
 
             EnvFile nodeEnv = env == null ? null : nodeEnvForGit(env);
 

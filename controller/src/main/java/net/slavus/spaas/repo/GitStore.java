@@ -16,6 +16,9 @@ public interface GitStore {
     /** Names of the direct children of {@code dir}. */
     List<String> list(String dir);
 
+    /** Sve putanje datoteka na HEAD-u (rekurzivno, abecedno); prazno bez commita. */
+    List<String> listTree();
+
     /** Commits the changes; returns the current head without a new commit when nothing changed. */
     String commit(Map<String, byte[]> writes, Set<String> deletes, String message, String author);
 
@@ -36,10 +39,31 @@ public interface GitStore {
     /** Vraća i prazni skup neprimijenjenih promjena s remotea (preuzima ga samo watcher). */
     List<String> drainRemoteChanges();
 
+    /**
+     * Kao {@link #drainRemoteChanges()}, uz commit u kojem je putanja bila prije prve neprimijenjene promjene (osnova
+     * za usporedbu sadržaja); vrijednost je null kad osnova nije poznata.
+     */
+    default Map<String, String> drainRemoteChangesWithBase() {
+        Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (String p : drainRemoteChanges()) out.put(p, null);
+        return out;
+    }
+
     void resetHard(String commit);
+
+    /**
+     * Commit grane na remoteu kakav je bio kod zadnjeg uspješnog dohvata ili pusha (lokalna referenca praćenja), bez
+     * mrežnog poziva; null kad ga nema (ili implementacija ne prati remote).
+     */
+    default String remoteHead() {
+        return null;
+    }
 
     List<CommitInfo> log(int limit, String pathPrefix);
 
     /** Unified diff of the commit against its parent. */
     String diff(String commit);
+
+    /** Putanje koje commit mijenja prema prvom roditelju (kao {@link CommitInfo#paths()}). */
+    List<String> changedPaths(String commit);
 }

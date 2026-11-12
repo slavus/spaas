@@ -117,6 +117,8 @@ class ServiceResourceTest {
 
     @Test
     void putThenGetRoundTrip() throws Exception {
+        // PUT samo mijenja postojeći servis: stvara se kao u čarobnjaku, zatim se sprema druga domena
+        TestServices.create(body("rt-app", "rt0.test.local", head()));
         String before = head();
         String commit = api().contentType(ContentType.JSON).body(body("rt-app", "rt.test.local", before))
                 .put("/api/services/rt-app")
@@ -158,15 +160,13 @@ class ServiceResourceTest {
                 .body("commits[0].message", equalTo("rt-app: test"))
                 .body("commits[0].author", equalTo("admin"))
                 .body("commits[0].paths", hasItem("services/rt-app/app.yml"));
-        api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("compose.yml"));
+        api().get("/api/history/" + commit).then().statusCode(200).body("diff", containsString("app.yml"));
     }
 
     @Test
     void detailContainsCaddySnippetAndDiskTree() throws Exception {
-        api().contentType(ContentType.JSON).body(body("sn-app", "sn-app.test.local", head()))
-                .put("/api/services/sn-app").then().statusCode(200);
-        api().contentType(ContentType.JSON).body(body("sn-own", "sn.example.org", head()))
-                .put("/api/services/sn-own").then().statusCode(200);
+        TestServices.create(body("sn-app", "sn-app.test.local", head()));
+        TestServices.create(body("sn-own", "sn.example.org", head()));
 
         Response wild = api().get("/api/services/sn-app");
         wild.then().statusCode(200)
@@ -198,8 +198,7 @@ class ServiceResourceTest {
                         .replace("  edge:\n    external: true\n", ""),
                 "env", List.of(Map.of("key", "POSTGRES_PASSWORD", "value", PASSWORD, "secret", true)),
                 "message", "sn: bez domene", "apply", false, "expectedHead", head());
-        api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
-                .put("/api/services/sn-nodom").then().statusCode(200);
+        TestServices.create(req);
         api().get("/api/services/sn-nodom").then().statusCode(200)
                 .body("caddySnippet", nullValue())
                 .body("diskTree", hasItem("_data/db"));
@@ -208,6 +207,12 @@ class ServiceResourceTest {
     /** Pregled čarobnjaka ne commita i ne vraća tajne; stvaranje iz predloška vraća lozinku admina jednom. */
     @Test
     void wizardPreviewDoesNotCommitAndCreateReturnsCredentialsOnce() throws Exception {
+        // openldap nije ugrađen predložak (samo za razvoj i testove): ovdje je predložak iz repoa
+        if (git.read("templates/openldap/template.yml").isEmpty()) {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    net.slavus.spaas.testsupport.DevTemplates.repoFiles(), java.util.Set.of(), "test: openldap",
+                    "test"));
+        }
         String before = head();
         Map<String, Object> req = new java.util.HashMap<>(Map.of("template", "openldap", "name", "ldap-wz",
                 "node", "edge"));
@@ -285,8 +290,7 @@ class ServiceResourceTest {
 
     @Test
     void secretsNeverReturned() throws Exception {
-        api().contentType(ContentType.JSON).body(body("sec-app", "sec.test.local", head()))
-                .put("/api/services/sec-app").then().statusCode(200);
+        TestServices.create(body("sec-app", "sec.test.local", head()));
 
         Response detail = api().get("/api/services/sec-app");
         detail.then().statusCode(200)
@@ -300,8 +304,7 @@ class ServiceResourceTest {
 
     @Test
     void nullSecretValueKeepsOldSecret() throws Exception {
-        api().contentType(ContentType.JSON).body(body("keep-app", "keep.test.local", head()))
-                .put("/api/services/keep-app").then().statusCode(200);
+        TestServices.create(body("keep-app", "keep.test.local", head()));
         Map<String, Object> req = Map.of(
                 "spec", Map.of("name", "keep-app", "node", "edge", "domain", "keep.test.local",
                         "expose", Map.of("container", "web", "port", 5678)),
@@ -347,8 +350,7 @@ class ServiceResourceTest {
 
     @Test
     void envKeepsCommentsManualFlagsAndMasksCommentedSecrets() throws Exception {
-        api().contentType(ContentType.JSON).body(body("cm-app", "cm.test.local", head()))
-                .put("/api/services/cm-app").then().statusCode(200);
+        TestServices.create(body("cm-app", "cm.test.local", head()));
         List<Map<String, Object>> env = List.of(
                 entry("N8N_HOST", "cm.test.local", false, "# domena\n#POSTGRES_PASSWORD=" + PASSWORD),
                 entry("POSTGRES_PASSWORD", null, true, null),
@@ -387,8 +389,7 @@ class ServiceResourceTest {
 
     @Test
     void secretTurnedPlainNeedsNewValueAndDuplicatesAreRejected() throws Exception {
-        api().contentType(ContentType.JSON).body(body("dg-app", "dg.test.local", head()))
-                .put("/api/services/dg-app").then().statusCode(200);
+        TestServices.create(body("dg-app", "dg.test.local", head()));
 
         // stara vrijednost tajne ne smije postati čitljiva samo skidanjem oznake
         api().contentType(ContentType.JSON)
@@ -410,8 +411,7 @@ class ServiceResourceTest {
 
     @Test
     void envHistoryReturnsTimesNeverValues() throws Exception {
-        api().contentType(ContentType.JSON).body(body("eh-app", "eh.test.local", head()))
-                .put("/api/services/eh-app").then().statusCode(200);
+        TestServices.create(body("eh-app", "eh.test.local", head()));
         api().contentType(ContentType.JSON).body(envSave("eh-app", "eh.test.local", List.of(
                 entry("N8N_HOST", "eh2.test.local", false, null),
                 entry("POSTGRES_PASSWORD", null, true, null)), null))
@@ -439,8 +439,7 @@ class ServiceResourceTest {
                         {"Service":"web","State":"running","Health":""}
                         {"Service":"db","State":"running","Health":""}
                         """, "")));
-        api().contentType(ContentType.JSON).body(body("set-app", "set.test.local", head()))
-                .put("/api/services/set-app").then().statusCode(200);
+        TestServices.create(body("set-app", "set.test.local", head()));
         api().get("/api/services").then().statusCode(200)
                 .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.cpus", equalTo(1))
                 .body("find { it.name == 'set-app' }.containers.find { it.name == 'db' }.memoryMb", equalTo(512));
@@ -472,8 +471,7 @@ class ServiceResourceTest {
 
     @Test
     void settingsWithEmptyPortIs422() throws Exception {
-        api().contentType(ContentType.JSON).body(body("port-app", "port.test.local", head()))
-                .put("/api/services/port-app").then().statusCode(200);
+        TestServices.create(body("port-app", "port.test.local", head()));
         java.util.Map<String, Object> expose = new java.util.HashMap<>();
         expose.put("container", "web");
         expose.put("port", null);
@@ -500,8 +498,7 @@ class ServiceResourceTest {
 
     @Test
     void deleteNeedsExactNameAndRunsAsJob() throws Exception {
-        api().contentType(ContentType.JSON).body(body("del-app", "del.test.local", head()))
-                .put("/api/services/del-app").then().statusCode(200);
+        TestServices.create(body("del-app", "del.test.local", head()));
         String before = head();
 
         api().contentType(ContentType.JSON).body("{\"confirmName\":\"Del-app\"}").delete("/api/services/del-app")
@@ -545,14 +542,14 @@ class ServiceResourceTest {
 
         assertEquals(commit, head());
         api().get("/api/services/preuzet-rel").then().statusCode(404);
-        api().contentType(ContentType.JSON).body(body("rel-managed", "relm.test.local", head()))
-                .put("/api/services/rel-managed").then().statusCode(200);
+        TestServices.create(body("rel-managed", "relm.test.local", head()));
         api().post("/api/services/rel-managed/release").then().statusCode(422)
                 .body("violations.code", hasItem("SERVICE_MANAGED"));
     }
 
     @Test
     void staleHeadIs409() throws Exception {
+        TestServices.create(body("stale-app", "stale.test.local", head()));
         String current = head();
         api().contentType(ContentType.JSON)
                 .body(body("stale-app", "stale.test.local", "0000000000000000000000000000000000000000"))
@@ -577,10 +574,7 @@ class ServiceResourceTest {
 
     @Test
     void createOfExistingServiceIs422AndNothingOverwritten() throws Exception {
-        Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("dup-app2", "dup2.test.local", head()),
-                Map.class));
-        api().contentType(ContentType.JSON).body(writeJson(req)).put("/api/services/dup-app2")
-                .then().statusCode(200);
+        TestServices.create(body("dup-app2", "dup2.test.local", head()));
         String after = head();
 
         Map<String, Object> create = new java.util.HashMap<>(Map.of("name", "dup-app2", "node", "edge",
@@ -595,6 +589,7 @@ class ServiceResourceTest {
 
     @Test
     void invalidEnvIs422ViolationNamingKey() throws Exception {
+        TestServices.create(body("env-app", "env.test.local", head()));
         String before = head();
         Map<String, Object> req = new java.util.HashMap<>(json.readValue(body("env-app", "env.test.local", before),
                 Map.class));
@@ -618,19 +613,33 @@ class ServiceResourceTest {
         assertEquals(before, head());
     }
 
+    /** PUT ne stvara servis (stvaranje je POST /api/services) i ne premješta ga (node se mijenja kroz Premjesti). */
     @Test
-    void violationsAre422() throws Exception {
+    void putOnUnknownServiceOrOtherNodeIs422() throws Exception {
+        String before = head();
         Map<String, Object> req = Map.of(
-                "spec", Map.of("name", "bad-app", "node", "nepoznat"),
+                "spec", Map.of("name", "bad-app", "node", "edge"),
                 "compose", COMPOSE,
                 "env", List.of(),
                 "apply", false,
-                "expectedHead", head());
+                "expectedHead", before);
         api().contentType(ContentType.JSON).body(json.writeValueAsString(req))
                 .put("/api/services/bad-app")
                 .then().statusCode(422)
-                .body("violations.code", hasItem("NODE_NOT_FOUND"))
-                .body("violations[0].message", notNullValue());
+                .body("violations[0].code", equalTo("USE_POST_SERVICES"))
+                .body("violations[0].message", containsString("POST /api/services"));
+        assertEquals(before, head());
+
+        TestServices.create(body("node-app", "node.test.local", head()));
+        Map<String, Object> moved = new java.util.HashMap<>(json.readValue(body("node-app", "node.test.local",
+                head()), Map.class));
+        moved.put("spec", Map.of("name", "node-app", "node", "nepoznat", "domain", "node.test.local",
+                "expose", Map.of("container", "web", "port", 5678)));
+        String created = head();
+        api().contentType(ContentType.JSON).body(writeJson(moved)).put("/api/services/node-app")
+                .then().statusCode(422)
+                .body("violations[0].code", equalTo("USE_MOVE"));
+        assertEquals(created, head());
     }
 
     @Test

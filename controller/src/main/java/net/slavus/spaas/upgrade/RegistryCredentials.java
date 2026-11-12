@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.NotFoundException;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -28,11 +27,10 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 /**
  * Registryji u {@code cluster.yml} ({@code registries: [{host, insecure}]}) i njihove vjerodajnice u
@@ -65,8 +63,8 @@ public class RegistryCredentials {
     private final Audit audit;
 
     @Inject
-    public RegistryCredentials(GitStore git, Audit audit, @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")), audit);
+    public RegistryCredentials(GitStore git, Audit audit, AgeIdentity identity) {
+        this(git, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, audit);
     }
 
     public RegistryCredentials(GitStore git, AgeCrypto crypto, Supplier<String> identity, Audit audit) {

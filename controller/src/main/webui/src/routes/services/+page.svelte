@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { canAnyService, viewingAs } from '#lib/access.ts';
 	import { api, type ServiceSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import ServicesTable from '#lib/ServicesTable.svelte';
@@ -9,8 +10,10 @@
 		isFiltered,
 		nodesOf,
 		STATE_FILTERS as STATES,
+		teamsOf,
 		stateFilterFrom
 	} from '#lib/services/list.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
@@ -21,6 +24,7 @@
 
 	const shown = $derived(filterServices(services, filter));
 	const nodes = $derived(nodesOf(services));
+	const teams = $derived(teamsOf(services));
 	const containers = $derived(services.reduce((n, s) => n + s.containers.length, 0));
 
 	onMount(async () => {
@@ -36,7 +40,9 @@
 	<h1>{t('servisi.naslov')}</h1>
 	<div class="meta">{t('servisi.meta', { s: services.length, k: containers })}</div>
 	<span class="sp"></span>
-	<Btn variant="primary" href="/new">{t('nav.noviServis')}</Btn>
+	{#if canAnyService(session.me, 'svc.create')}
+		<Btn variant="primary" href="/new" disabled={viewingAs(session.me)}>{t('nav.noviServis')}</Btn>
+	{/if}
 </div>
 
 {#if error}
@@ -49,6 +55,12 @@
 			<option value="">{t('servisi.sviNodeovi')}</option>
 			{#each nodes as n (n)}<option value={n}>{n}</option>{/each}
 		</select>
+		{#if teams.length}
+			<select aria-label={t('servisi.filterTim')} bind:value={filter.team}>
+				<option value="">{t('servisi.sviTimovi')}</option>
+				{#each teams as tm (tm)}<option value={tm}>{tm}</option>{/each}
+			</select>
+		{/if}
 		<select aria-label={t('servisi.filterStanje')} bind:value={filter.state}>
 			<option value="">{t('servisi.svaStanja')}</option>
 			{#each STATES as st (st)}<option value={st}>{t(`servisi.filter.${st}`)}</option>{/each}

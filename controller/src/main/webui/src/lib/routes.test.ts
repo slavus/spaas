@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
+import { session } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/routes'), params: {} } }));
@@ -225,6 +226,23 @@ describe('stranica Rute', () => {
 		await fireEvent.click(within(dialog).getByRole('button', { name: t('rute.obrisiDa') }));
 		await waitFor(() => expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/routes/stari-vps')).toBe(true));
 		expect(JSON.parse(calls.find((c) => c.method === 'DELETE')!.body)).toEqual({ expectedHead: 'h1' });
+	});
+
+	it('routesActionsNeedClusterSettings: s node.view samo pregled; u „prikaži kao“ onemogućeno', async () => {
+		stub((method, url) => (method === 'GET' && url === '/api/routes' ? json(overview) : undefined));
+		session.me = { ...session.me!, cluster: ['node.view'], anyService: [] };
+		const first = render(Page);
+		expect(await screen.findByText('vps.test.local')).toBeInTheDocument();
+		for (const key of ['rute.provjeri', 'rute.uredi', 'rute.obrisi', 'rute.novaRuta', 'rute.noviPeer', 'l4.nova']) {
+			expect(screen.queryByRole('button', { name: t(key) })).toBeNull();
+		}
+		first.unmount();
+
+		session.me = { ...session.me!, cluster: ['node.view', 'cluster.settings'], viewAs: 'ana' };
+		render(Page);
+		expect(await screen.findByText('vps.test.local')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: t('rute.novaRuta') })).toBeDisabled();
+		for (const b of screen.getAllByRole('button', { name: t('rute.obrisi') })) expect(b).toBeDisabled();
 	});
 
 	it('novi peer: konfiguracija s privatnim ključem prikazana jednom, ključ nije poslan', async () => {

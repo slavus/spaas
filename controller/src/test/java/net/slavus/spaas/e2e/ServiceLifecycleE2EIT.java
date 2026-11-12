@@ -436,6 +436,32 @@ class ServiceLifecycleE2EIT {
         assertFalse(body.contains("tajna-iz-uvoza-91f2"), "tajna u odgovoru API-ja");
     }
 
+    /**
+     * openldap nije ugrađen predložak (LDAP je vanjski): za test se gura u {@code templates/openldap/} repoa, a webhook
+     * javlja kontroleru novi commit.
+     */
+    private void pushOpenldapTemplate() throws Exception {
+        Path clone = Path.of(cfg("e2e.tmp")).resolve("openldap-template");
+        try (Git g = Git.cloneRepository().setURI(cfg("spaas.repo-url")).setDirectory(clone.toFile()).call()) {
+            for (var e : net.slavus.spaas.testsupport.DevTemplates.repoFiles().entrySet()) {
+                Path f = clone.resolve(e.getKey());
+                Files.createDirectories(f.getParent());
+                Files.write(f, e.getValue());
+                g.add().addFilepattern(e.getKey()).call();
+            }
+            PersonIdent who = new PersonIdent("E2E", "e2e@test.local");
+            g.commit().setMessage("test: predložak openldap").setAuthor(who).setCommitter(who).call();
+            g.push().call();
+        }
+        String secret = ok(api().post("/api/webhook/secret")).getString("secret");
+        byte[] payload = "{\"ref\":\"refs/heads/main\"}".getBytes(StandardCharsets.UTF_8);
+        given().contentType(ContentType.JSON).header("X-Hub-Signature-256", "sha256=" + hmac(secret, payload))
+                .body(payload).post("/api/webhook/git").then().statusCode(202);
+        for (int i = 0; i < 60 && !api().get("/api/templates").asString().contains("\"openldap\""); i++) {
+            Thread.sleep(500);
+        }
+    }
+
     /** 5. Webhook s ispravnim potpisom nakon ručnog pusha: servis je primijenjen. */
     @Test
     @Order(5)
@@ -551,12 +577,13 @@ class ServiceLifecycleE2EIT {
     }
 
     /**
-     * 9. L4: OpenLDAP (ugrađeni predložak) izvana kao LDAPS na edgeu ({@code tls terminate}, {@code ldapsearch -H
+     * 9. L4: OpenLDAP (predložak samo za razvoj i testove, gurnut u repo) izvana kao LDAPS na edgeu ({@code tls terminate}, {@code ldapsearch -H
      * ldaps://…} s druge strane mreže); TCP ruta prema vanjskom kontejneru.
      */
     @Test
     @Order(8)
     void l4LdapsAndTcpRoute() throws Exception {
+        pushOpenldapTemplate();
         JsonPath created = ok(api().body(create("openldap", "ldap", null, null, head())).post("/api/services"));
         assertTrue(created.getBoolean("applied"), created.prettify());
         assertEquals("ok", awaitJob(created.getString("jobId")).get("status"));

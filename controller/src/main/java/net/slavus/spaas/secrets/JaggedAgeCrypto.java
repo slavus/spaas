@@ -18,6 +18,8 @@ import java.util.List;
 
 public class JaggedAgeCrypto implements AgeCrypto {
 
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(JaggedAgeCrypto.class);
+
     @Override
     public byte[] encrypt(byte[] plain, List<String> recipients) {
         try {
@@ -38,10 +40,30 @@ public class JaggedAgeCrypto implements AgeCrypto {
 
     @Override
     public byte[] decrypt(byte[] cipher, String identity) {
+        return decryptAny(cipher, List.of(identity));
+    }
+
+    /** Svi ključevi idu u jedan prolaz kroz zaglavlje: jagged isprobava svaki čitač nad svakom stanzom. */
+    @Override
+    public byte[] decryptAny(byte[] cipher, List<String> identities) {
+        if (identities.isEmpty()) {
+            throw new IllegalArgumentException("nema age ključa za dešifriranje");
+        }
         try {
-            RecipientStanzaReader reader = X25519RecipientStanzaReaderFactory.newRecipientStanzaReader(identity);
+            List<RecipientStanzaReader> readers = new ArrayList<>();
+            for (String identity : identities) {
+                try {
+                    readers.add(X25519RecipientStanzaReaderFactory.newRecipientStanzaReader(identity));
+                } catch (GeneralSecurityException | RuntimeException e) {
+                    // neispravan dodatni ključ (npr. pokvarena datoteka u retired/) ne smije zaustaviti ostale
+                    LOG.warn("Neispravan age ključ se preskače pri dešifriranju");
+                }
+            }
+            if (readers.isEmpty()) {
+                throw new IllegalStateException("age dešifriranje nije uspjelo: nijedan ključ nije ispravan");
+            }
             try (ReadableByteChannel ch = new StandardDecryptingChannelFactory()
-                    .newDecryptingChannel(Channels.newChannel(new ByteArrayInputStream(cipher)), List.of(reader));
+                    .newDecryptingChannel(Channels.newChannel(new ByteArrayInputStream(cipher)), readers);
                     var in = Channels.newInputStream(ch)) {
                 return in.readAllBytes();
             }

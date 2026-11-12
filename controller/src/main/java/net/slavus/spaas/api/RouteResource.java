@@ -26,6 +26,8 @@ import net.slavus.spaas.change.ChangeChecks;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.provision.NodeAttention;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceName;
@@ -88,6 +90,7 @@ public class RouteResource {
 
     public record DeleteRequest(String expectedHead) {}
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/routes")
     public Overview overview() {
@@ -124,12 +127,14 @@ public class RouteResource {
     }
 
     /** Posao nadogradnje Caddyja na edgeu ({@link CaddyImageUpgrade}); 409 NODE_BUSY dok edge radi drugo. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/routes/caddy-image")
     public JobStarted upgradeCaddy(@Context ContainerRequestContext ctx) {
         return new JobStarted(caddyImage.start(author(ctx)));
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/routes/{name}")
     public RouteView route(@PathParam("name") String name) {
@@ -140,6 +145,7 @@ public class RouteResource {
         return view(state, r, null);
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/routes/{name}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -148,6 +154,7 @@ public class RouteResource {
         return routes.save(name, req, author(ctx));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/routes/{name}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -157,18 +164,21 @@ public class RouteResource {
     }
 
     /** Doseg upstreama s edgea (curl, 5 s): samo HTTP kod ili vrsta greške. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/routes/{name}/probe")
     public ExternalRouteService.Probe probe(@PathParam("name") String name) {
         return routes.probe(name);
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/wg/external")
     public List<PeerView> peers() {
         return overview().peers();
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/wg/external/{name}")
     public PeerView peer(@PathParam("name") String name) {
@@ -182,6 +192,7 @@ public class RouteResource {
     }
 
     /** Samo javni ključ; odgovor nosi javni ključ i adresu edgea za {@code wg0.conf} koji slaže preglednik. */
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/wg/external/{name}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -190,6 +201,7 @@ public class RouteResource {
         return routes.savePeer(name, req, author(ctx));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/wg/external/{name}")
     @Consumes(MediaType.APPLICATION_JSON)

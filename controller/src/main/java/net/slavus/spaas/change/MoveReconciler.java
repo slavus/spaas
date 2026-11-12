@@ -298,7 +298,8 @@ final class MoveReconciler {
         ServiceMove.Target t = new ServiceMove.Target(state, spec, state.compose(svc), row.source(), row.target(),
                 ServiceMove.base(src, state.cluster()), ServiceMove.base(tgt, state.cluster()));
         try {
-            return m.jobs.start("Gašenje servisa " + svc + " na " + row.target() + " nakon povratka", "spaas", job -> {
+            return m.jobs.start("Gašenje servisa " + svc + " na " + row.target() + " nakon povratka",
+                    "spaas", svc, job -> {
                 MoveJob run = new MoveJob(m, job, t, "spaas");
                 try {
                     boolean down = m.nodeOps.asOwner(row.target(), run::moveTargetAside);
@@ -394,7 +395,7 @@ final class MoveReconciler {
         MoveJob.Landed result = landed;
         try {
             return m.jobs.start("Razrješenje premještanja " + svc + " (" + row.source() + " na " + row.target() + ")",
-                    "spaas", job -> {
+                    "spaas", svc, job -> {
                         MoveJob run = new MoveJob(m, job, t, "spaas");
                         run.guard = true;
                         try {

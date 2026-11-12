@@ -64,7 +64,7 @@ import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -144,6 +144,8 @@ public class VerifyService {
     private final DataSource ds;
     private final AgeCrypto crypto;
     private final Supplier<String> identity;
+    /** Svi ključevi (trenutni i umirovljeni) za env.age iz snimke. */
+    private final Supplier<java.util.List<String>> history;
     private final ServiceDeployer deployer;
     private final Supplier<Instant> now;
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
@@ -153,10 +155,10 @@ public class VerifyService {
 
     @Inject
     public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
-            ServiceBusy busy, DataSource ds, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            ServiceBusy busy, DataSource ds, AgeIdentity identity,
             @ConfigProperty(name = "spaas.verify.sweep-on-start", defaultValue = "true") boolean sweepOnStart) {
-        this(git, executors, jobs, status, busy, ds, new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+        this(git, executors, jobs, status, busy, ds, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
+                identity::current, identity::all,
                 new ServiceDeployer(VerifyService::sleep, Duration.ofSeconds(2), HEALTH_TIMEOUT), Instant::now);
         this.sweepOnStart = sweepOnStart;
     }
@@ -165,6 +167,15 @@ public class VerifyService {
     public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
             ServiceBusy busy, DataSource ds, AgeCrypto crypto, Supplier<String> identity, ServiceDeployer deployer,
             Supplier<Instant> now) {
+        this(git, executors, jobs, status, busy, ds, crypto, identity, () -> java.util.List.of(identity.get()),
+                deployer, now);
+    }
+
+    /** Kao gornji; {@code history}: svi ključevi za env.age iz snimke ({@code AgeIdentity#all}). */
+    public VerifyService(GitStore git, NodeExecutors executors, JobService jobs, BackupStatusService status,
+            ServiceBusy busy, DataSource ds, AgeCrypto crypto, Supplier<String> identity,
+            Supplier<java.util.List<String>> history, ServiceDeployer deployer, Supplier<Instant> now) {
+        this.history = history;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -384,7 +395,7 @@ public class VerifyService {
                     "Za servis " + svc + " već radi provjera vraćanja")));
         }
         try {
-            return jobs.start("Provjera vraćanja servisa " + svc, user, job -> {
+            return jobs.start("Provjera vraćanja servisa " + svc, user, svc, job -> {
                 try {
                     run(svc, job);
                 } finally {
@@ -533,7 +544,7 @@ public class VerifyService {
 
         // 3. sadržaj snimke i izolacija kopije
         s = job.step("Provjera sadržaja snimke i izolacije kopije");
-        RestoreService.Snapshot snap = RestoreService.readSnapshot(ex, work, crypto, identity);
+        RestoreService.Snapshot snap = RestoreService.readSnapshot(ex, work, crypto, history);
         // restart "no": kopija koju ostavi pad kontrolera ne diže se sama nakon restarta noda ili dockera
         ComposeFile copy = snap.compose().isolatedCopy().withRestart("no");
         RestoreSteps steps = new RestoreSteps(work, dir, cmd, snap.compose(), snap.strategies(), snap.files(), true,

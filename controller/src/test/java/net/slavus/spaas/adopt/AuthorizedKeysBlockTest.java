@@ -51,6 +51,19 @@ class AuthorizedKeysBlockTest {
     }
 
     @Test
+    void userKeyInOldBlockIsDroppedNotMovedOut() {
+        // ključ korisnika je spaasov: ne seli se van bloka (gdje ga uklanjanje pri gubitku uloge ne bi vidjelo)
+        String user = net.slavus.spaas.provision.ClusterKeys.userLine(ADMIN, "op");
+        String current = A + "\n# >>> spaas\n" + B + "\n" + user + "\n# <<< spaas\n";
+        var m = AuthorizedKeysBlock.merge(current, List.of(KEY));
+        assertEquals(A + "\n" + B + "\n" + AuthorizedKeysBlock.block(List.of(KEY)), m.content());
+        assertEquals(List.of(B), m.kept());
+        assertEquals(List.of(user), AuthorizedKeysBlock.userLines(current));
+        assertEquals(List.of(), AuthorizedKeysBlock.userLines(A + "\n" + user + "\n"));
+        assertEquals(List.of(), AuthorizedKeysBlock.userLines(null));
+    }
+
+    @Test
     void replaceTreatsBlockAsSpaasOwned() {
         String current = A + "\n# >>> spaas\n" + B + "\n" + ADMIN + "\n# <<< spaas\nC x\n";
         assertEquals(A + "\n" + AuthorizedKeysBlock.block(List.of(KEY)) + "C x\n",

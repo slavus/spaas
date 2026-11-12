@@ -172,7 +172,7 @@ public class ServiceRemoval {
                 throw new ServiceBusyException(svc, busy.reason(svc).orElse("zauzet"));
             }
             claimed = true;
-            return jobs.start("Brisanje servisa " + svc, user, job -> {
+            return jobs.start("Brisanje servisa " + svc, user, svc, job -> {
                 try {
                     nodeOps.asOwner(node, () -> run(job, svc, user));
                 } finally {

@@ -26,16 +26,25 @@ public class JobService {
         this.audit = audit;
     }
 
-    /** Vraća id posla odmah; {@code work} se izvodi u novoj virtualnoj niti. */
+    /** Posao klastera ili noda (bez servisa); vraća id posla odmah, {@code work} se izvodi u novoj virtualnoj niti. */
     public String start(String title, String user, Consumer<Job> work) {
-        Job job = new Job(UUID.randomUUID().toString(), title, user);
+        return start(title, user, null, work);
+    }
+
+    /**
+     * Posao nad servisom {@code service} (vidi ga tko vidi servis); vraća id posla odmah, {@code work} se izvodi u
+     * novoj virtualnoj niti.
+     */
+    public String start(String title, String user, String service, Consumer<Job> work) {
+        Job job = new Job(UUID.randomUUID().toString(), title, user, service);
+        // audit prije upisa u popis: ako ne uspije, ne ostaje posao „running“ bez niti
+        audit.record(user, "posao pokrenut", job.id() + " " + title);
         synchronized (jobs) {
             jobs.put(job.id(), job);
             while (jobs.size() > KEEP) {
                 jobs.remove(jobs.keySet().iterator().next());
             }
         }
-        audit.record(user, "posao pokrenut: " + title, job.id());
         Thread.ofVirtual().name("job-" + job.id()).start(() -> run(job, work));
         return job.id();
     }
@@ -48,10 +57,14 @@ public class JobService {
 
     /** Poslovi koji još traju, od najstarijeg. */
     public List<Job.Snapshot> running() {
+        return runningJobs().stream().map(Job::snapshot).toList();
+    }
+
+    /** Poslovi koji još traju, od najstarijeg (s pokretačem i servisom, za filtriranje po pravima). */
+    public List<Job> runningJobs() {
         synchronized (jobs) {
             return jobs.values().stream()
                     .filter(j -> Job.RUNNING.equals(j.status()))
-                    .map(Job::snapshot)
                     .toList();
         }
     }
@@ -65,7 +78,7 @@ public class JobService {
                 LOG.warn("Posao " + job.title() + " nije uspio", e);
                 job.completeExceptionally(e);
             }
-            audit.record(job.user(), "posao završen: " + job.title() + " (" + job.status() + ")", job.id());
+            audit.record(job.user(), "posao završen", job.id() + " " + job.title() + " (" + job.status() + ")");
         } catch (RuntimeException e) {
             LOG.error("Zapis kraja posla " + job.title() + " u audit nije uspio", e);
         } finally {

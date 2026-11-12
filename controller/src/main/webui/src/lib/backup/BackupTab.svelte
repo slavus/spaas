@@ -12,6 +12,7 @@
 		type ServiceDetail,
 		type Snapshot
 	} from '../api';
+	import { can, viewingAs } from '../access';
 	import { short, when } from '../format';
 	import { t } from '../i18n/t';
 	import SaveFeedback from '../SaveFeedback.svelte';
@@ -19,6 +20,7 @@
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
 	import Code from '../ui/Code.svelte';
+	import Deny from '../ui/Deny.svelte';
 	import Led from '../ui/Led.svelte';
 	import Slider from '../ui/Slider.svelte';
 	import {
@@ -54,6 +56,11 @@
 	}
 
 	let { service, detail, containers, onsaved }: Props = $props();
+
+	/** plan, „Backup sada“ i provjera traže `svc.backup`, vraćanje `svc.restore`; u „prikaži kao“ sve onemogućeno */
+	const canBackup = $derived(can(session.me, 'svc.backup', service));
+	const canRestore = $derived(can(session.me, 'svc.restore', service));
+	const readOnly = $derived(viewingAs(session.me));
 
 	/** glavni kontejner: izložen preko Caddyja, inače prvi u composeu */
 	const mainContainer = $derived(detail.spec.expose?.container ?? containers[0]?.name ?? null);
@@ -349,16 +356,23 @@
 				</div>
 			</div>
 
-			<div class="btns actions">
-				<Btn variant="dark" disabled={busy || !dirty} onclick={save}
-					>{busy ? t('servis.spremam') : t('backup.spremiPlan')}</Btn
-				>
-				<Btn onclick={() => startJob(() => api.runBackup(service))}>{t('backup.sada')}</Btn>
-				<button type="button" class="u linkbtn" onclick={() => startJob(() => api.verifyBackup(service))}
-					>{t('backup.provjeriSada')}</button
-				>
-				{#if dirty}<span class="mu small">{t('backup.nespremljeno')}</span>{/if}
-			</div>
+			{#if canBackup}
+				<div class="btns actions">
+					<Btn variant="dark" disabled={busy || !dirty || readOnly} onclick={save}
+						>{busy ? t('servis.spremam') : t('backup.spremiPlan')}</Btn
+					>
+					<Btn disabled={readOnly} onclick={() => startJob(() => api.runBackup(service))}>{t('backup.sada')}</Btn>
+					<button
+						type="button"
+						class="u linkbtn"
+						disabled={readOnly}
+						onclick={() => startJob(() => api.verifyBackup(service))}>{t('backup.provjeriSada')}</button
+					>
+					{#if dirty}<span class="mu small">{t('backup.nespremljeno')}</span>{/if}
+				</div>
+			{:else}
+				<Deny perm="svc.backup" />
+			{/if}
 			<div class="fb">
 				{#if labelError}<div class="note bad" role="alert">{labelError}</div>{/if}
 				<SaveFeedback {result} error={saveError} />
@@ -439,27 +453,30 @@
 						<td><time datetime={s.ts}>{when(s.ts)}</time></td>
 						<td class="mu">
 							{#if !ok}<span class="bad-t">{t('backup.neuspjeliPokusaj')}</span>{#if s.reason}, {/if}{/if}
-							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}—{/if}
+							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}{t('backup.crtica')}{/if}
 						</td>
-						<td class="mu">{s.mode ?? '—'}</td>
+						<td class="mu">{s.mode ?? t('backup.crtica')}</td>
 						<td class="mu">
-							{#if mainImage(s)}<code title={mainImage(s)}>{imageTag(mainImage(s))}</code>{:else}—{/if}
+							{#if mainImage(s)}<code title={mainImage(s)}>{imageTag(mainImage(s))}</code>{:else}{t('backup.crtica')}{/if}
 						</td>
-						<td>{ok ? bytes(s.sizeBytes) : '—'}</td>
+						<td>{ok ? bytes(s.sizeBytes) : t('backup.crtica')}</td>
 						<td class="mu">{duration(s.durationSec)}</td>
-						<td class="mu"><code>{short(s.commit) || '—'}</code></td>
+						<td class="mu"><code>{short(s.commit) || t('backup.crtica')}</code></td>
 						<td class="mu">{t(location[s.location] ?? s.location)}</td>
 						<td>
-							{#if s.verified}<span class="ok-t">{t('backup.provjerena')}</span>{:else}<span class="mu">—</span>{/if}
+							{#if s.verified}<span class="ok-t">{t('backup.provjerena')}</span>{:else}<span class="mu">{t('backup.crtica')}</span>{/if}
 						</td>
 						<td class="end">
-							{#if ok}
+							{#if ok && canRestore}
 								<button
 									type="button"
 									class="u linkbtn"
+									disabled={readOnly}
 									aria-label={t('backup.vratiSnimku', { vrijeme: when(s.ts) })}
 									onclick={() => (restoreTs = s.ts)}>{t('backup.vrati')}</button
 								>
+							{:else if ok}
+								<span class="mu">{t('backup.crtica')}</span>
 							{:else}
 								<span class="bad-t">{t('backup.nijeUspio')}</span>
 							{/if}

@@ -25,18 +25,18 @@ class TemplateResourceTest {
     @Test
     void listsOnlyBuiltinTemplatesWithContainers() {
         given().cookie("spaas_session", login()).get("/api/templates").then().statusCode(200)
-                .body("id", contains("garage", "openldap"))
-                .body("find { it.id == 'openldap' }.containers.backup", contains("files"))
-                .body("find { it.id == 'openldap' }.exposed", equalTo(false))
+                // openldap više nije ugrađen (LDAP je vanjski)
+                .body("findAll { it.builtin }.id", contains("garage"))
+                .body("find { it.id == 'garage' }.containers.backup", contains("files"))
                 .body("find { it.id == 'garage' }.exposed", equalTo(true));
     }
 
     @Test
     void getReturnsTemplateWithoutGeneratedSecrets() {
-        given().cookie("spaas_session", login()).get("/api/templates/openldap").then().statusCode(200)
+        given().cookie("spaas_session", login()).get("/api/templates/garage").then().statusCode(200)
                 .body("backup.mode", equalTo("app-stop"))
-                .body("secrets", hasItem("LDAP_ADMIN_PASSWORD"))
-                .body("env.LDAP_INIT_ROOT_USER_PW", equalTo("${secret:LDAP_ADMIN_PASSWORD}"))
+                .body("secrets", hasItem("GARAGE_ADMIN_TOKEN"))
+                .body("env.GARAGE_ADMIN_TOKEN", equalTo("${secret:GARAGE_ADMIN_TOKEN}"))
                 .body("compose", not(containsString("${secret:")));
     }
 

@@ -29,7 +29,7 @@ import net.slavus.spaas.repo.ServiceName;
 public class TemplateStore {
 
     /** Ugrađeni predlošci, redom kojim ih čarobnjak nudi. */
-    public static final List<String> BUILTIN = List.of("garage", "openldap");
+    public static final List<String> BUILTIN = List.of("garage");
 
     /** Direktorij predložaka u repou. */
     public static final String DIR = "templates";

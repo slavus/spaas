@@ -391,7 +391,7 @@ public class UpgradeService {
             // posao je vidljiv kao aktivan čim start vrati id (GUI odmah prati korake)
             active.put(svc, PENDING);
             registered = true;
-            String id = jobs.start("Nadogradnja " + svc + " (" + detail + ")", user, job -> {
+            String id = jobs.start("Nadogradnja " + svc + " (" + detail + ")", user, svc, job -> {
                 active.put(svc, job.id());
                 Run[] run = {null};
                 try {

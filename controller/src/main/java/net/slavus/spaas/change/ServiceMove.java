@@ -278,7 +278,7 @@ public class ServiceMove {
             refuseOutOfSync(svc);
             refuseWhileBackupRunning(svc);
             return jobs.start("Premještanje servisa " + svc + " (" + t.source() + " na " + t.target() + ")", user,
-                    job -> {
+                    svc, job -> {
                         MoveJob run = new MoveJob(this, job, t, user);
                         try {
                             runs.start(job.id(), svc, t.source(), t.target());

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { canCluster, viewingAs } from '#lib/access.ts';
 	import {
 		api,
 		describe,
@@ -19,6 +20,7 @@
 	import { copyText, duration, osLabel, sshCommand } from '#lib/nodes/nodes.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import { session } from '#lib/session.svelte.ts';
 	import LinkTabs from '#lib/ui/LinkTabs.svelte';
 
 	const name = $derived(page.params.name ?? '');
@@ -35,6 +37,8 @@
 
 	const node = $derived(nodes.find((n) => n.name === name) ?? null);
 	const adopted = $derived(node !== null && node.origin !== 'spaas');
+	/** smještaj, ojačavanje i preuzimanje traže node.manage; pregled noda node.view */
+	const manage = $derived(canCluster(session.me, 'node.manage'));
 	const tabs = $derived.by(() => {
 		const base = `/nodes/${name}`;
 		const list = [
@@ -53,7 +57,7 @@
 				hot: true
 			}
 		];
-		if (adopted) {
+		if (adopted && manage) {
 			list.push({ href: `${base}?tab=hardening`, label: t('node.kartice.ojacavanje') });
 			list.push({ href: `${base}?tab=discovery`, label: t('node.kartice.preuzimanje') });
 		}
@@ -138,9 +142,11 @@
 	<span class="sp"></span>
 	{#if node}
 		<div class="btns">
-			<Btn onclick={toggleSchedulable} disabled={cordonBusy}
-				>{node.schedulable === false ? t('smjestaj.ukljuci') : t('smjestaj.iskljuci')}</Btn
-			>
+			{#if manage}
+				<Btn onclick={toggleSchedulable} disabled={cordonBusy || viewingAs(session.me)}
+					>{node.schedulable === false ? t('smjestaj.ukljuci') : t('smjestaj.iskljuci')}</Btn
+				>
+			{/if}
 			<Btn onclick={copySsh}>{t('node.kopirajSsh')}</Btn>
 		</div>
 	{/if}
@@ -157,15 +163,16 @@
 {:else}
 	<LinkTabs {tabs} {active}>
 		{#key node.name}
+			<!-- kartice same nude akcije prema pravima (node.manage, cluster.settings) i „prikaži kao“ -->
 			{#if tab === 'system'}
 				<NodeSystem {node} {nodes} />
 			{:else if tab === 'security'}
 				<NodeSecurity {node} />
 			{:else if tab === 'profile'}
 				<NodeProfile {node} onsaved={() => load(name, true)} />
-			{:else if tab === 'hardening' && adopted}
+			{:else if tab === 'hardening' && adopted && manage}
 				<NodeHardening node={node.name} />
-			{:else if tab === 'discovery' && adopted}
+			{:else if tab === 'discovery' && adopted && manage}
 				<NodeDiscovery node={node.name} />
 			{:else}
 				<NodeOverview

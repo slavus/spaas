@@ -2,6 +2,7 @@ package net.slavus.spaas.sync;
 
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -30,13 +31,14 @@ import net.slavus.spaas.deploy.DeployResult;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.node.NodeExecutor;
 import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.rbac.RbacChanged;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.repo.SyncResult;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
 import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
@@ -77,6 +79,12 @@ public class RepoWatcher {
     /** {@link #syncSoon()} je već zakazao odgođeni krug. */
     private final AtomicBoolean soonScheduled = new AtomicBoolean();
     private final List<Runnable> listeners = new CopyOnWriteArrayList<>();
+    /** Slušatelji promjene {@code cluster/rbac.yml} s remotea (CDI {@link RbacChanged}). */
+    private final List<Consumer<RbacChanged>> rbacListeners = new CopyOnWriteArrayList<>();
+    /** {@code cluster/rbac.yml} je stigao s remotea u ovom krugu; događaj ide nakon otpuštanja RepoLocka. */
+    private final AtomicBoolean rbacDirty = new AtomicBoolean();
+    private final AtomicBoolean userKeysDirty = new AtomicBoolean();
+    private final List<Runnable> userKeysListeners = new CopyOnWriteArrayList<>();
     private volatile Executor async = r -> Thread.ofVirtual().name("spaas-sync-now").start(r);
     private volatile Consumer<Duration> sleeper = RepoWatcher::sleep;
 
@@ -86,10 +94,10 @@ public class RepoWatcher {
     @Inject
     public RepoWatcher(GitStore git, NodeExecutors executors,
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
-            @ConfigProperty(name = "spaas.keys-dir") String keysDir,
+            AgeIdentity identity, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new JaggedAgeCrypto(),
-                () -> AgeKeys.load(Path.of(keysDir, "age.key")), applyState, backupInstaller, busy, nodeOps,
+        this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
+                identity::current, applyState, backupInstaller, busy, nodeOps,
                 repoUrl.filter(u -> !u.isBlank()).isPresent());
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;
@@ -147,6 +155,30 @@ public class RepoWatcher {
     @Inject
     public void setWireguard(WireguardService wireguard) {
         this.wireguard = wireguard;
+    }
+
+    /** Promjena {@code cluster/rbac.yml} pushana mimo kontrolera javlja se kao CDI {@link RbacChanged}. */
+    @Inject
+    public void setRbacEvents(Event<RbacChanged> events) {
+        onRbacChanged(events::fire);
+    }
+
+    /** Slušatelj promjene {@code cluster/rbac.yml} s remotea; poziva se izvan RepoLocka. */
+    public void onRbacChanged(Consumer<RbacChanged> listener) {
+        rbacListeners.add(listener);
+    }
+
+    /** Ključ korisnika ({@code cluster/user-keys/}) pushan mimo kontrolera: usklađivanje nakon RepoLocka. */
+    @Inject
+    void setUserKeys(jakarta.enterprise.inject.Instance<net.slavus.spaas.provision.UserSshKeys> keys) {
+        onUserKeysChanged(() -> {
+            if (keys.isResolvable()) keys.get().safeReconcile("promjena cluster/user-keys/ u gitu");
+        });
+    }
+
+    /** Slušatelj promjene {@code cluster/user-keys/} s remotea; poziva se izvan RepoLocka. */
+    public void onUserKeysChanged(Runnable listener) {
+        userKeysListeners.add(listener);
     }
 
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
@@ -249,6 +281,24 @@ public class RepoWatcher {
         }
     }
 
+    /** Izvan RepoLocka: slušatelji (npr. SSH ključevi korisnika) smiju čekati NodeOps i sami uzeti RepoLock. */
+    private void fireRbacChanged() {
+        String head;
+        try {
+            head = git.head();
+        } catch (RuntimeException e) {
+            head = null;
+        }
+        RbacChanged event = new RbacChanged(head);
+        for (Consumer<RbacChanged> l : rbacListeners) {
+            try {
+                l.accept(event);
+            } catch (RuntimeException e) {
+                LOG.warn("Slušatelj promjene rbac.yml nije uspio", e);
+            }
+        }
+    }
+
     private static void sleep(Duration d) {
         try {
             Thread.sleep(d);
@@ -286,10 +336,29 @@ public class RepoWatcher {
         }
     }
 
+    /** Prije svakog kruga, pod RepoLockom (usklađivanje nedovršene rotacije ključa klastera); nikad ne baca. */
+    private volatile Runnable beforeSync = () -> {};
+
+    @Inject
+    void setKeyRotation(jakarta.enterprise.inject.Instance<net.slavus.spaas.secrets.ClusterKeyRotation> rotation) {
+        beforeSync(() -> {
+            if (rotation.isResolvable()) rotation.get().reconcileIfPending();
+        });
+    }
+
+    public void beforeSync(Runnable hook) {
+        this.beforeSync = hook;
+    }
+
     /** Jedan krug: nikad ne baca; greške se bilježe u {@link #lastError()}, a neuspjeli servisi ponavljaju. */
     public void sync() {
         List<String> applied = new ArrayList<>();
         RepoLock.run(() -> {
+            try {
+                beforeSync.run();
+            } catch (RuntimeException e) {
+                LOG.warn("Usklađivanje prije praćenja remotea nije uspjelo", e);
+            }
             try {
                 lastError = doSync(applied);
             } catch (RuntimeException e) {
@@ -309,12 +378,45 @@ public class RepoWatcher {
                 lastError = lastError == null ? err : lastError + "; " + err;
             }
         }
+        if (rbacDirty.getAndSet(false)) {
+            fireRbacChanged();
+        }
+        if (userKeysDirty.getAndSet(false)) {
+            for (Runnable l : userKeysListeners) {
+                try {
+                    l.run();
+                } catch (RuntimeException e) {
+                    LOG.warn("Slušatelj promjene ključeva korisnika nije uspio", e);
+                }
+            }
+        }
         fixL4Allow();
         drainEdgeFirewall();
         if (backupInstaller != null) {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
             // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
             applied.forEach(backupInstaller::installAfterApply);
+        }
+    }
+
+    /**
+     * {@code services/<svc>/.env.age} čiji je dešifrirani sadržaj isti kao u osnovi (commit prije prve neprimijenjene
+     * promjene). Nepoznata osnova, nova ili obrisana datoteka i greška dešifriranja znače „promijenjeno“.
+     */
+    private boolean envUnchanged(String path, String base) {
+        if (base == null || !path.startsWith(SERVICES) || !path.endsWith("/.env.age")) return false;
+        try {
+            byte[] before = git.readAt(base, path).orElse(null);
+            byte[] now = git.read(path).orElse(null);
+            if (before == null || now == null) return false;
+            byte[] a = crypto.decrypt(before, identity.get());
+            byte[] b = crypto.decrypt(now, identity.get());
+            boolean same = java.util.Arrays.equals(a, b);
+            java.util.Arrays.fill(a, (byte) 0);
+            java.util.Arrays.fill(b, (byte) 0);
+            return same;
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 
@@ -329,8 +431,17 @@ public class RepoWatcher {
         Set<String> drained = new TreeSet<>();
         Set<String> appYmlChanged = new TreeSet<>();
         boolean caddyFile = false;
-        for (String p : git.drainRemoteChanges()) {
-            if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
+        for (var change : git.drainRemoteChangesWithBase().entrySet()) {
+            String p = change.getKey();
+            if (envUnchanged(p, change.getValue())) {
+                // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti .env; servis se ne primjenjuje
+                continue;
+            }
+            if (p.equals(RepoPaths.rbacYml())) {
+                rbacDirty.set(true);
+            } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {
+                userKeysDirty.set(true);
+            } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
                 wgDirty.set(true);
             } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
                     || p.startsWith(RepoPaths.routesDir() + "/")) {
@@ -373,7 +484,7 @@ public class RepoWatcher {
                 continue;
             }
             // s remotea vrijede ista pravila kao za spremanje iz GUI-ja; neispravan servis čeka ispravak
-            String err = ChangeChecks.violations(svc, spec, compose, state, state.services(), ownership);
+            String err = ChangeChecks.violationsForApply(svc, spec, compose, state, state.services(), ownership);
             if (err == null) {
                 // pod RepoLockom: node se samo pokuša zauzeti (bez čekanja); zauzet node (restart, ažuriranje,
                 // ojačavanje) odgađa primjenu do sljedećeg kruga

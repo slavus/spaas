@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { canCluster, viewingAs } from '../access';
 	import { api, describe, type Issue, type NodeSummary, type ServiceSummary } from '../api';
+	import { session } from '../session.svelte.ts';
 	import { t } from '../i18n/t';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
@@ -53,7 +55,11 @@
 	<div class="note bad mb">
 		<b>{t('nodeovi.priprema.failed')}</b>
 		{t('node.pripremaNijeUspjela', { korak: node.provisioningStep ?? '?' })}
-		<div class="btns in"><Btn variant="dark" disabled={busy} onclick={resume}>{t('node.nastaviPripremu')}</Btn></div>
+		{#if canCluster(session.me, 'node.manage')}
+			<div class="btns in">
+				<Btn variant="dark" disabled={busy || viewingAs(session.me)} onclick={resume}>{t('node.nastaviPripremu')}</Btn>
+			</div>
+		{/if}
 	</div>
 {:else if node.provisioning === 'running'}
 	<div class="note info mb">{t('node.pripremaTraje')}</div>

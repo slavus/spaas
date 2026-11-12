@@ -17,10 +17,15 @@ services:
     # ports: ["127.0.0.1:8080:8080"]
     networks:
       - edge
+    # Veličina: kontroler (native, heap ograničen s -Xmx256m u Dockerfile.native) ~320M; restic check i forget --prune
+    # S3/rest repozitorija izvode se u ovom kontejneru (backup/ResticProcess) s mekanom granicom GOMEMLIMIT=512MiB
+    # (indeks repozitorija je u memoriji i raste s brojem blobova); ostatak je rezerva.
+    # restic ima oom_score_adj 1000, pa pri prekoračenju OOM killer gasi njega, a ne kontroler (sljedeći prune
+    # zastarjeli lock makne s restic unlock). Za vrlo velike repozitorije povećaj limit (isto kao spaas/node).
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 1G
 
 networks:
   edge:

@@ -129,17 +129,28 @@ public record ClusterConfig(
      * {@code POST /api/backup/target/probe}); iz njega nastaje {@code /etc/spaas/ssh/known_hosts} na nodeovima.
      */
     public record BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String sftpHostKey) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sftpHostKey,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> probeAllow) {
 
         public static final ServiceSpec.Keep DEFAULT_KEEP = new ServiceSpec.Keep(3, 7, 4, 6);
 
+        /**
+         * {@code probeAllow}: hostovi na koje {@code POST /api/backup/target/probe} smije i kad nisu javni ili nisu
+         * na portu 22/23 (SFTP u vlastitoj mreži); mijenja se samo u {@code cluster.yml}.
+         */
         public BackupTarget {
             if (type == null && url != null) type = typeOf(url);
             if (defaults == null) defaults = DEFAULT_KEEP;
+            probeAllow = probeAllow == null ? List.of() : List.copyOf(probeAllow);
+        }
+
+        public BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster,
+                String sftpHostKey) {
+            this(type, url, defaults, offsiteInCluster, sftpHostKey, null);
         }
 
         public BackupTarget(String type, String url, ServiceSpec.Keep defaults, boolean offsiteInCluster) {
-            this(type, url, defaults, offsiteInCluster, null);
+            this(type, url, defaults, offsiteInCluster, null, null);
         }
 
         /** Tip izveden iz prefiksa adrese ({@code s3:}, {@code sftp:}, {@code rest:}); null ako je nepoznat. */

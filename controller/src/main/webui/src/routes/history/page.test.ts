@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
+import { session } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/history'), params: {} } }));
@@ -113,6 +114,57 @@ describe('povijest', () => {
 			)
 		);
 		expect(screen.queryByText('noviji commit')).toBeNull();
+	});
+
+	it('historyActionsGatedByPerms: bez svc.deploy nema prihvati/pregazi, bez svc.restore nema „vrati prije“', async () => {
+		const commit = {
+			id: 'c1aaaaaaaaaa',
+			shortId: 'c1aaaaa',
+			message: 'demo: promjena',
+			author: 'ana',
+			time: '2026-11-08T09:00:00Z',
+			paths: ['services/demo/compose.yml'],
+			source: 'gui',
+			service: 'demo',
+			backupTs: '2026-11-08T08:59:00Z'
+		};
+		const drift = {
+			kind: 'service',
+			subject: 'demo',
+			node: 'edge',
+			detectedAt: '2026-11-08T10:00:00Z',
+			diff: '-a\n+b\n',
+			files: ['compose.yml'],
+			acceptBlocked: null
+		};
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				let body: unknown = {};
+				if (url.startsWith('/api/history/')) body = { diff: '' };
+				else if (url.startsWith('/api/history')) body = { commits: [commit], running: [] };
+				else if (url === '/api/drift') body = [drift];
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		const viewer = ['svc.view', 'svc.logs'];
+		session.me = { ...session.me!, cluster: [], services: { demo: viewer }, anyService: viewer };
+		const first = render(Page);
+		await waitFor(() => expect(screen.getAllByText(/demo/).length).toBeGreaterThan(0));
+		expect(screen.queryByRole('button', { name: t('povijest.pregazi') })).toBeNull();
+		expect(screen.queryByRole('button', { name: t('povijest.prihvati') })).toBeNull();
+		await fireEvent.click(screen.getAllByText('demo: promjena')[0]);
+		await waitFor(() => expect(screen.getByRole('link', { name: t('povijest.otvoriServis') })).toBeInTheDocument());
+		expect(screen.queryByRole('button', { name: t('povijest.vratiPrije') })).toBeNull();
+		first.unmount();
+
+		// vlasnik (svc.deploy, svc.restore) ih ima; u „prikaži kao“ su onemogućeni
+		const owner = ['svc.view', 'svc.deploy', 'svc.restore'];
+		session.me = { ...session.me!, viewAs: 'ana', services: { demo: owner }, anyService: owner };
+		render(Page);
+		expect(await screen.findByRole('button', { name: t('povijest.pregazi') })).toBeDisabled();
+		await fireEvent.click(screen.getAllByText('demo: promjena')[0]);
+		expect(await screen.findByRole('button', { name: t('povijest.vratiPrije') })).toBeDisabled();
 	});
 
 	it('posao u tijeku vodi na stranicu posla', async () => {

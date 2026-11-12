@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
+	import { can, canCluster, viewingAs } from '#lib/access.ts';
 	import {
 		api,
 		ApiError,
@@ -15,6 +16,7 @@
 	} from '#lib/api.ts';
 	import { rememberedJob, rememberJob } from '#lib/adopt.ts';
 	import BackupTab from '#lib/backup/BackupTab.svelte';
+	import AccessTab from '#lib/services/AccessTab.svelte';
 	import { effectiveMode } from '#lib/backup/backup.ts';
 	import UpgradeTab from '#lib/services/UpgradeTab.svelte';
 	import ConvertWizard from '#lib/ConvertWizard.svelte';
@@ -40,6 +42,7 @@
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
+	import Deny from '#lib/ui/Deny.svelte';
 	import Led from '#lib/ui/Led.svelte';
 	import Tabs from '#lib/ui/Tabs.svelte';
 	import {
@@ -85,6 +88,9 @@
 	let abortError = $state<string | null>(null);
 
 	const dirty = $derived(detail !== null && drafts.compose !== detail.compose);
+	/** prava na ovom servisu (u „prikaži kao“ gledanog korisnika); kontroler ih provjerava na svakom pozivu */
+	const allowed = (perm: string) => can(session.me, perm, name);
+	const readOnly = $derived(viewingAs(session.me));
 	const led = { ok: 'ok', drift: 'drift', 'apply-failed': 'err', 'not-applied': 'drift' } as const;
 
 	$effect(() => {
@@ -216,7 +222,8 @@
 			? [
 					{ id: 'pregled', label: t('servis.karticaPregled') },
 					{ id: 'izvorne', label: t('preuzet.karticaIzvorne') },
-					{ id: 'logovi', label: t('preuzet.karticaLogovi') }
+					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
+					{ id: 'pristup', label: t('pristup.kartica') }
 				]
 			: [
 					{ id: 'pregled', label: t('servis.karticaPregled') },
@@ -225,7 +232,8 @@
 					{ id: 'nadogradnja', label: t('nadogradnja.kartica') },
 					{ id: 'backup', label: t('backup.kartica') },
 					{ id: 'logovi', label: t('preuzet.karticaLogovi') },
-					{ id: 'postavke', label: t('servisPostavke.kartica') }
+					{ id: 'postavke', label: t('servisPostavke.kartica') },
+					{ id: 'pristup', label: t('pristup.kartica') }
 				]
 	);
 </script>
@@ -254,7 +262,7 @@
 			{t('servis.metaNa')} <a class="u" href="/nodes/{detail.spec.node}">{detail.spec.node}</a>,
 			{t('servis.metaKontejnera', { n: summary?.containers.length ?? 0 })}
 		</div>
-		{#if summary?.upgrade && !adoption}
+		{#if summary?.upgrade && !adoption && allowed('svc.upgrade')}
 			{@const up = summary.upgrade}
 			<span class="sp"></span>
 			<span title={t('nadogradnja.gumbTitle', { tag: up.tag, kontejner: up.container })}>
@@ -302,7 +310,9 @@
 		<BackupBanner lastBackup={detail.lastBackup} onopen={() => (tab = 'backup')} />
 	{/if}
 	<Tabs {tabs} bind:active={tab}>
-		{#if adoption}
+		{#if tab === 'pristup'}
+			{#key name}<AccessTab service={name} team={detail.spec.labels?.tim ?? null} />{/key}
+		{:else if adoption}
 			{#if tab === 'pregled'}
 				<div class="g2">
 					<dl class="dl2">
@@ -327,7 +337,11 @@
 						{#if adoption.state === 'unmanaged'}
 							<p class="mu desc">{t('servisPostavke.neuskladen')}</p>
 							<div class="btns">
-								<Btn variant="primary" disabled={wizard} onclick={() => (wizard = true)}>{t('preuzet.uskladi')}</Btn>
+								{#if canCluster(session.me, 'node.manage')}
+									<Btn variant="primary" disabled={wizard || readOnly} onclick={() => (wizard = true)}
+										>{t('preuzet.uskladi')}</Btn
+									>
+								{/if}
 							</div>
 							{#if !wizard}<ServiceRelease service={name} project={adoption.project} />{/if}
 						{/if}
@@ -338,7 +352,11 @@
 								<div class="note">
 									{t('preuzet.vratiOpis')}
 									<div class="btns abort">
-										<Btn variant="danger" onclick={() => (confirmAbort = true)}>{t('preuzet.vrati')}</Btn>
+										<Btn
+											variant="danger"
+											disabled={readOnly || !canCluster(session.me, 'node.manage')}
+											onclick={() => (confirmAbort = true)}>{t('preuzet.vrati')}</Btn
+										>
 									</div>
 								</div>
 								{#if abortError}<div class="note bad" role="alert">{abortError}</div>{/if}
@@ -365,8 +383,10 @@
 						<p class="empty">{t('preuzet.bezIzvornih')}</p>
 					{/each}
 				</div>
-			{:else}
+			{:else if allowed('svc.logs')}
 				<ServiceLogs service={name} />
+			{:else}
+				<Deny perm="svc.logs" />
 			{/if}
 		{:else if tab === 'pregled'}
 			<div class="g2">
@@ -430,6 +450,8 @@
 				onsave={() => save('compose')}
 				{feedback}
 			/>
+		{:else if tab === 'nadogradnja' && !allowed('svc.upgrade')}
+			<Deny perm="svc.upgrade" />
 		{:else if tab === 'nadogradnja'}
 			{#key name}
 				<UpgradeTab
@@ -446,7 +468,7 @@
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
 			{/key}
 		{:else if tab === 'logovi'}
-			<ServiceLogs service={name} />
+			{#if allowed('svc.logs')}<ServiceLogs service={name} />{:else}<Deny perm="svc.logs" />{/if}
 		{:else if tab === 'postavke'}
 			{#key name}
 				<ServiceSettings

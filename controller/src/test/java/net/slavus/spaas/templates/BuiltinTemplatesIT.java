@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.testsupport.DevTemplates;
 import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.deploy.ServiceDeployer;
 import net.slavus.spaas.repo.ServiceSpec;
@@ -87,7 +88,8 @@ class BuiltinTemplatesIT {
         assumeTrue(docker(30, "image", "inspect", SpaasImages.NODE).code == 0, SpaasImages.NODE + " nije izgrađen");
 
         String project = "spaas-it-" + id + "-" + HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
-        Template t = TemplateStore.builtin(id);
+        // openldap više nije ugrađen (LDAP je vanjski); ostaje kao predložak za razvoj i testove
+        Template t = id.equals(DevTemplates.OPENLDAP) ? DevTemplates.openldap() : TemplateStore.builtin(id);
         TemplateRenderer.Rendered r = TemplateRenderer.render(t, project, t.expose() == null ? null : domain,
                 "it.test.local");
         // bez mreže edge (nju na nodeu drži Caddy); sve ostalo kao što ide u git

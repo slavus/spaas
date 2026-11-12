@@ -73,7 +73,7 @@ public class UpgradeRollback {
     /** Razlog upisa direktorija koji je povratak stavio na stranu (rok {@value #KEEP_DAYS} dana). */
     static final String REASON = "rollback";
     static final int KEEP_DAYS = 7;
-    static final int LOG_LIMIT = 500;
+    public static final int LOG_LIMIT = 500;
     static final int INODE_MISMATCH_EXIT = DataDirShell.INODE_MISMATCH_EXIT;
     static final Duration SHORT = Duration.ofMinutes(2);
     static final Duration STOP = Duration.ofMinutes(10);
@@ -120,11 +120,12 @@ public class UpgradeRollback {
             return svcDir() + "/compose.yml";
         }
 
-        /** {@code app.yml} roditelja s trenutnim nodeom i stanjem preuzimanja (kao vraćanje snimke). */
+        /**
+         * {@code app.yml} roditelja s trenutnim nodeom, stanjem preuzimanja, oznakama, {@code admins}, {@code hostPort}
+         * i L4 rutama (kao vraćanje snimke; prava pristupa i javni portovi se povratkom ne vraćaju).
+         */
         ServiceSpec rollbackSpec() {
-            ServiceSpec p = parentSpec;
-            return new ServiceSpec(p.name(), spec.node(), p.labels(), p.domain(), p.expose(), p.hostPort(), p.backup(),
-                    p.admins(), spec.adoption(), p.l4());
+            return UpgradeRollback.rollbackSpec(parentSpec, spec);
         }
     }
 
@@ -141,15 +142,21 @@ public class UpgradeRollback {
     private final Function<String, Optional<String>> syncProblem;
     final ServiceDeployer deployer;
     final Clock clock;
+    /**
+     * Dešifriranje .env.age iz povijesti gita (trenutni i umirovljeni ključevi): „.env se promijenio“ se uspoređuje po
+     * sadržaju, jer rotacija ključa ili novi recovery ključ mijenjaju šifrat bez promjene sadržaja.
+     */
+    private final java.util.function.UnaryOperator<byte[]> envDecrypt;
     /** Čekanja prije svakog pokušaja vraćanja direktorija (nova SSH veza); testovi ih skraćuju. */
     volatile List<Duration> reconnectDelays = List.of(Duration.ZERO, Duration.ofSeconds(5), Duration.ofSeconds(15));
 
     @Inject
     public UpgradeRollback(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             BackupStatusService backups, RestoreService restore, ChangeService changes, KeptDirs kept,
-            PostgresMajorUpgrade pgMajor, UpgradeService upgrades) {
+            PostgresMajorUpgrade pgMajor, UpgradeService upgrades, net.slavus.spaas.secrets.AgeIdentity identity) {
         this(git, executors, jobs, nodeOps, busy, backups, restore, changes, kept, pgMajor, upgrades::syncProblem,
-                new ServiceDeployer(), Clock.systemUTC());
+                new ServiceDeployer(), Clock.systemUTC(),
+                cipher -> new net.slavus.spaas.secrets.JaggedAgeCrypto().decryptAny(cipher, identity.all()));
     }
 
     /**
@@ -159,7 +166,8 @@ public class UpgradeRollback {
     public UpgradeRollback(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps, ServiceBusy busy,
             BackupStatusService backups, RestoreService restore, ChangeService changes, KeptDirs kept,
             PostgresMajorUpgrade pgMajor, Function<String, Optional<String>> syncProblem, ServiceDeployer deployer,
-            Clock clock) {
+            Clock clock, java.util.function.UnaryOperator<byte[]> envDecrypt) {
+        this.envDecrypt = envDecrypt;
         this.git = git;
         this.executors = executors;
         this.jobs = jobs;
@@ -290,7 +298,7 @@ public class UpgradeRollback {
                         + " pregled povratka ponovno");
             }
             refuseOutOfSync(svc);
-            return jobs.start(r.title(), user, job -> {
+            return jobs.start(r.title(), user, svc, job -> {
                 try {
                     nodeOps.asOwner(node, () -> busy.asOwner(svc, () -> {
                         new KeptDirRollback(this, job, r, user, KeptDirs.ts(clock.instant())).run();
@@ -425,9 +433,7 @@ public class UpgradeRollback {
         }
         if (keptEntry != null) {
             // način kept-dir commita compose i app.yml roditelja: moraju proći današnja pravila prije ikakve promjene
-            ServiceSpec target = new ServiceSpec(parentSpec.name(), spec.node(), parentSpec.labels(),
-                    parentSpec.domain(), parentSpec.expose(), parentSpec.hostPort(), parentSpec.backup(),
-                    parentSpec.admins(), spec.adoption(), parentSpec.l4());
+            ServiceSpec target = rollbackSpec(parentSpec, spec);
             try {
                 NodeConfig n = net.slavus.spaas.change.ChangeChecks.preCheck(svc, target, state);
                 net.slavus.spaas.change.ChangeChecks.validateCompose(parentCompose, target, state, n);
@@ -440,7 +446,17 @@ public class UpgradeRollback {
         byte[] parentEnv = git.readAt(parent, RepoPaths.envAge(svc)).orElse(null);
         byte[] env = git.read(RepoPaths.envAge(svc)).orElse(null);
         return new Resolved(c, svc, spec, base, snapshotTs, parentCompose, parentSpec, current,
-                !Arrays.equals(parentEnv, env), later, pg, keptEntry);
+                envChanged(parentEnv, env), later, pg, keptEntry);
+    }
+
+    /** Po dešifriranom sadržaju; ako se jedan od njih ne može dešifrirati, smatra se promijenjenim (upozorenje). */
+    private boolean envChanged(byte[] parentEnv, byte[] env) {
+        if (parentEnv == null || env == null || Arrays.equals(parentEnv, env)) return !Arrays.equals(parentEnv, env);
+        try {
+            return !Arrays.equals(envDecrypt.apply(parentEnv), envDecrypt.apply(env));
+        } catch (RuntimeException e) {
+            return true;
+        }
     }
 
     /**
@@ -510,6 +526,15 @@ public class UpgradeRollback {
     /** {@code 2026-11-10T09:00:00Z}, {@code 2026-11-10T09:00:00.123Z} i {@code 20261110T090000Z} su isto vrijeme. */
     static String normalizeTs(String ts) {
         return ts == null ? "" : ts.replaceAll("\\.\\d+", "").replace("-", "").replace(":", "");
+    }
+
+    /**
+     * {@code app.yml} povratka: roditeljev, ali node, stanje preuzimanja, oznake, {@code admins}, {@code hostPort} i L4
+     * su trenutni (prava pristupa i portovi na edgeu traže druga prava i povratkom se ne vraćaju).
+     */
+    static ServiceSpec rollbackSpec(ServiceSpec parent, ServiceSpec current) {
+        return new ServiceSpec(parent.name(), current.node(), current.labels(), parent.domain(), parent.expose(),
+                current.hostPort(), parent.backup(), current.admins(), current.adoption(), current.l4());
     }
 
     private static ValidationException invalid(String code, String message) {

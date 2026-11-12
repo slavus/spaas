@@ -88,14 +88,21 @@ function quote(v: string): string {
 
 /**
  * Tablica kao .env tekst: komentari na svom mjestu, ručna oznaka tajne kao `# spaas:secret|plain KLJUČ` (samo kad
- * se razlikuje od zadane iz imena), skrivena tajna kao `KLJUČ=••••`.
+ * se razlikuje od zadane iz imena), skrivena tajna kao `KLJUČ=••••`. `hiddenMark` (korisnik bez prava čitanja tajni):
+ * skrivena tajna je `KLJUČ=` s redom `hiddenMark` iznad, a prazno tada znači „zadrži staru“ (šalje se kao null).
  */
-export function rowsToText(rows: EnvRow[], footer: string | null): string {
+export function rowsToText(rows: EnvRow[], footer: string | null, hiddenMark: string | null = null): string {
 	const lines: string[] = [];
 	for (const r of rows) {
 		if (r.comment !== null) lines.push(...r.comment.split('\n'));
 		if (r.secret !== isSecretKey(r.key)) lines.push(`# spaas:${r.secret ? 'secret' : 'plain'} ${r.key}`);
-		lines.push(`${r.key}=${r.hidden && r.value === '' && !r.cleared ? MASK : quote(r.value)}`);
+		const keep = r.hidden && r.value === '' && !r.cleared;
+		if (keep && hiddenMark) {
+			lines.push(hiddenMark);
+			lines.push(`${r.key}=`);
+		} else {
+			lines.push(`${r.key}=${keep ? MASK : quote(r.value)}`);
+		}
 	}
 	if (footer !== null) lines.push(...footer.split('\n'));
 	return lines.length ? lines.join('\n') + '\n' : '';
@@ -212,11 +219,20 @@ export interface TextResult {
 	invalid: Invalid[];
 }
 
+/** Komentar bez reda `hiddenMark` na kraju (oznaka skrivene tajne iz {@link rowsToText}); null kad ništa ne ostane. */
+function withoutMark(comment: string | null, hiddenMark: string | null): string | null {
+	if (comment === null || !hiddenMark) return comment;
+	const lines = comment.split('\n');
+	if (lines[lines.length - 1].trim() !== hiddenMark) return comment;
+	lines.pop();
+	return lines.length ? lines.join('\n') : null;
+}
+
 /**
  * Tekst natrag u tablicu. `KLJUČ=••••` zadržava skrivenu tajnu iz `base`; ista oznaka za ključ koji nije skrivena
- * tajna je greška (vrijednost bi postala doslovno „••••“).
+ * tajna je greška (vrijednost bi postala doslovno „••••“). Red `hiddenMark` iznad skrivene tajne nije komentar.
  */
-export function textToRows(text: string, base: EnvRow[]): TextResult {
+export function textToRows(text: string, base: EnvRow[], hiddenMark: string | null = null): TextResult {
 	const p = parseEnv(text);
 	const invalid = [...p.invalid];
 	const rows: EnvRow[] = [];
@@ -235,7 +251,7 @@ export function textToRows(text: string, base: EnvRow[]): TextResult {
 			secret: e.secret ?? isSecretKey(e.key),
 			existing: before?.existing ?? false,
 			hidden,
-			comment: e.comment,
+			comment: hidden ? withoutMark(e.comment, hiddenMark) : e.comment,
 			...(cleared ? { cleared } : {})
 		});
 	}

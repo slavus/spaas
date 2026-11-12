@@ -19,6 +19,8 @@ import net.slavus.spaas.adopt.ConversionPlan;
 import net.slavus.spaas.adopt.ConversionService;
 import net.slavus.spaas.adopt.NodeHardening;
 import net.slavus.spaas.auth.SessionFilter;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 
 @Path("/api/adopt")
 @Produces(MediaType.APPLICATION_JSON)
@@ -50,6 +52,7 @@ public class AdoptResource {
     @Inject
     NodeHardening hardening;
 
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/import")
     public AdoptService.ImportResult importProject(ImportRequest req, @Context ContainerRequestContext ctx) {
@@ -60,6 +63,7 @@ public class AdoptResource {
         return adopt.importProject(req.node(), req.project(), req.service(), user);
     }
 
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/caddy/plan")
     public CaddyPlanView caddyPlan(NodeRequest req) {
@@ -68,6 +72,7 @@ public class AdoptResource {
     }
 
     /** Pokreće preuzimanje kao posao; stanje se prati na {@code /api/jobs/{jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/caddy/takeover")
     public Map<String, String> caddyTakeover(NodeRequest req, @Context ContainerRequestContext ctx) {
@@ -76,6 +81,7 @@ public class AdoptResource {
     }
 
     /** Prekid preuzimanja Caddyja koje je prekinuo pad kontrolera; vraća {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/caddy/abort")
     public Map<String, String> caddyAbort(NodeRequest req, @Context ContainerRequestContext ctx) {
@@ -83,6 +89,7 @@ public class AdoptResource {
         return Map.of("jobId", caddy.abort(requireNode(req), user));
     }
 
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/convert/plan")
     public ConversionPlanView convertPlan(ConvertRequest req) {
@@ -93,6 +100,7 @@ public class AdoptResource {
     }
 
     /** Pokreće usklađivanje kao posao; stanje se prati na {@code /api/jobs/{jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/convert")
     public Map<String, String> convert(ConvertRequest req, @Context ContainerRequestContext ctx) {
@@ -102,6 +110,7 @@ public class AdoptResource {
     }
 
     /** Prekid usklađivanja koje je ostalo u stanju {@code converting} bez aktivnog posla; vraća {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/convert/abort")
     public Map<String, String> convertAbort(ConvertRequest req, @Context ContainerRequestContext ctx) {
@@ -110,6 +119,7 @@ public class AdoptResource {
     }
 
     /** Postupno ojačavanje preuzetog servera: koraci sa stanjem ({@code todo|done|skipped}) i rizicima. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/{node}/hardening")
     public NodeHardening.HardeningView hardening(@PathParam("node") String node) {
@@ -120,6 +130,7 @@ public class AdoptResource {
      * Pokreće korak ojačavanja kao posao; tijelo {@code {confirm: true}} (za {@code firewall-deny} i
      * {@code ports}, za {@code profile} po potrebi {@code confirmSelinux}). Vraća {@code {jobId}}.
      */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{node}/hardening/{id}")
     public Map<String, String> hardeningStep(@PathParam("node") String node, @PathParam("id") String id,
@@ -129,6 +140,7 @@ public class AdoptResource {
     }
 
     /** Povratak koraka iz kopije na nodeu ({@code {confirm: true}}); vraća {@code {jobId}}. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{node}/hardening/{id}/revert")
     public Map<String, String> hardeningRevert(@PathParam("node") String node, @PathParam("id") String id,
@@ -138,6 +150,7 @@ public class AdoptResource {
     }
 
     /** Preskakanje koraka ({@code {confirm: true}}); vraća korake noda. */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{node}/hardening/{id}/skip")
     public NodeHardening.HardeningView hardeningSkip(@PathParam("node") String node, @PathParam("id") String id,

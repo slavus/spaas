@@ -14,6 +14,8 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import net.slavus.spaas.auth.SessionFilter;
 import net.slavus.spaas.caddy.ManualCaddyService;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.routes.ExternalRouteService;
 
 /**
@@ -34,12 +36,14 @@ public class CaddyResource {
 
     public record ConfRequest(String path, String text, String expectedHead) {}
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/manual")
     public ManualCaddyService.View view() {
         return manual.view();
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/manual")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -48,6 +52,7 @@ public class CaddyResource {
         return manual.saveManual(req.text(), req.expectedHead(), author(ctx));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/manual/blocks/{index}")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -57,6 +62,7 @@ public class CaddyResource {
         return manual.saveBlock(index, req.text(), req.expectedBlock(), req.expectedHead(), author(ctx));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/manual/blocks/{index}/convert")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -65,12 +71,14 @@ public class CaddyResource {
         return manual.convert(index, req, author(ctx));
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/conf")
     public ManualCaddyService.ConfView conf(@QueryParam("path") String path) {
         return manual.conf(path);
     }
 
+    @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @PUT
     @Path("/conf")
     @Consumes(MediaType.APPLICATION_JSON)

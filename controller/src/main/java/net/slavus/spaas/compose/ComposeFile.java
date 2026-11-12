@@ -127,19 +127,24 @@ public final class ComposeFile {
 
     /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži {@code edge} (L4 na edge nodeu). */
     public ComposeFile withEdgeNetwork(java.util.Collection<String> containers) {
+        return withExternalNetwork(EDGE, containers);
+    }
+
+    /** Kopija u kojoj su kontejneri {@code containers} na vanjskoj mreži {@code network} (dodaje je na vrh). */
+    public ComposeFile withExternalNetwork(String network, java.util.Collection<String> containers) {
         ComposeFile c = parse(toYaml());
         boolean any = false;
         for (String name : containers) {
-            if (!c.containers().contains(name) || c.networks(name).contains(EDGE)) continue;
+            if (!c.containers().contains(name) || c.networks(name).contains(network)) continue;
             Map<String, Object> s = c.service(name);
             Object nets = s.get("networks");
             if (nets instanceof Map<?, ?> m) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> mm = (Map<String, Object>) m;
-                mm.put(EDGE, null);
+                mm.put(network, null);
             } else {
                 List<Object> l = nets instanceof List<?> x ? new ArrayList<>(x) : new ArrayList<>();
-                l.add(EDGE);
+                l.add(network);
                 s.put("networks", l);
             }
             any = true;
@@ -148,7 +153,9 @@ public final class ComposeFile {
             @SuppressWarnings("unchecked")
             Map<String, Object> top = c.root.get("networks") instanceof Map<?, ?> t ? (Map<String, Object>) t
                     : new LinkedHashMap<>();
-            if (!(top.get(EDGE) instanceof Map<?, ?>)) top.put(EDGE, new LinkedHashMap<>(Map.of("external", true)));
+            if (!(top.get(network) instanceof Map<?, ?>)) {
+                top.put(network, new LinkedHashMap<>(Map.of("external", true)));
+            }
             c.root.put("networks", top);
         }
         return c;

@@ -1,10 +1,16 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import { can, viewingAs } from '../access';
 	import { t } from '../i18n/t';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Code from '../ui/Code.svelte';
+	import Deny from '../ui/Deny.svelte';
 
-	/** Kartica Compose: uređivanje compose.yml, poruka commita, „samo commitaj“ i app.yml samo za čitanje. */
+	/**
+	 * Kartica Compose: uređivanje compose.yml, poruka commita, „samo commitaj“ i app.yml samo za čitanje.
+	 * Bez `svc.deploy` na servisu compose je samo za čitanje, a u načinu „prikaži kao“ spremanje je onemogućeno.
+	 */
 	interface Props {
 		service: string;
 		compose: string;
@@ -28,27 +34,34 @@
 		onsave,
 		feedback
 	}: Props = $props();
+
+	const allowed = $derived(can(session.me, 'svc.deploy', service));
+	const locked = $derived(!allowed || viewingAs(session.me));
 </script>
 
 <div class="gm">
 	<Code title="services/{service}/compose.yml" meta={dirty ? t('servis.izmijenjeno') : t('servis.bezIzmjena')}>
-		<textarea class="ed" spellcheck="false" aria-label="compose.yml" bind:value={compose}></textarea>
+		<textarea class="ed" spellcheck="false" aria-label="compose.yml" readonly={locked} bind:value={compose}></textarea>
 	</Code>
 	<div class="side">
 		<div class="note info">{t('servis.composeOpis')}</div>
-		<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
-		<input id="cmsg" type="text" bind:value={message} />
-		<label class="chk">
-			<input type="checkbox" bind:checked={commitOnly} />
-			{t('servis.samoCommitaj')}
-		</label>
-		{#if commitOnly}<p class="mu desc">{t('servis.samoCommitajOpis')}</p>{/if}
-		<div class="btns">
-			<Btn variant="primary" disabled={busy || !message.trim()} onclick={onsave}
-				>{busy ? t('servis.spremam') : commitOnly ? t('servis.spremiSamoCommit') : t('servis.spremi')}</Btn
-			>
-		</div>
-		{@render feedback?.()}
+		{#if allowed}
+			<label class="lbl" for="cmsg">{t('servis.porukaCommita')}</label>
+			<input id="cmsg" type="text" disabled={locked} bind:value={message} />
+			<label class="chk">
+				<input type="checkbox" disabled={locked} bind:checked={commitOnly} />
+				{t('servis.samoCommitaj')}
+			</label>
+			{#if commitOnly}<p class="mu desc">{t('servis.samoCommitajOpis')}</p>{/if}
+			<div class="btns">
+				<Btn variant="primary" disabled={locked || busy || !message.trim()} onclick={onsave}
+					>{busy ? t('servis.spremam') : commitOnly ? t('servis.spremiSamoCommit') : t('servis.spremi')}</Btn
+				>
+			</div>
+			{@render feedback?.()}
+		{:else}
+			<Deny perm="svc.deploy" />
+		{/if}
 		{#if appYml}
 			<div>
 				<p class="mu desc">{t('servis.appYmlOpis')}</p>

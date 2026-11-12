@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { can, canAnyService, canCluster, viewingAs } from '../access';
 	import {
 		api,
 		ConflictError,
@@ -10,8 +11,10 @@
 	} from '../api';
 	import { t } from '../i18n/t';
 	import SaveFeedback from '../SaveFeedback.svelte';
+	import { session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
+	import Deny from '../ui/Deny.svelte';
 	import Slider from '../ui/Slider.svelte';
 	import DnsWarning from './DnsWarning.svelte';
 	import ServiceDelete from './ServiceDelete.svelte';
@@ -106,7 +109,26 @@
 		loadNode(detail.spec.node);
 	});
 
+	/** domena, izloženi kontejner i limiti traže `svc.deploy`; bez njega (i u „prikaži kao“) samo za čitanje */
+	const allowed = $derived(can(session.me, 'svc.deploy', service));
+	const locked = $derived(!allowed || viewingAs(session.me));
+	/**
+	 * Tim je opseg dodjela: promjena traži `svc.access` na servisu i `svc.create` u novom timu (na klasteru ili oznaci
+	 * tima); servis bez tima samo uz `svc.create` na klasteru. Bez toga kontroler spremanje uvijek odbija.
+	 */
+	const teamAllowed = $derived(can(session.me, 'svc.access', service) && canAnyService(session.me, 'svc.create'));
+	/** `svc.create` na klasteru: bilo koji tim (i bez tima); inače samo timovi iz dodjela i trenutni */
+	const anyTeam = $derived(canCluster(session.me, 'svc.create'));
+	const teamChoices = $derived(
+		[...new Set([...(session.me?.createTeams ?? []), ...(initial.team ? [initial.team] : [])])].sort()
+	);
+
 	async function loadNode(name: string) {
+		// popis nodeova traži node.view; bez njega klizači koriste procjenu
+		if (!canCluster(session.me, 'node.view')) {
+			node = null;
+			return;
+		}
 		try {
 			node = (await api.nodes()).find((n) => n.name === name) ?? null;
 		} catch {
@@ -174,7 +196,7 @@
 </script>
 
 <div class="gm">
-	<div>
+	<fieldset class="bare" disabled={locked}>
 		<div class="field">
 			<span class="flabel">{t('servisPostavke.domena')}<small>{t('servisPostavke.domenaOpis')}</small></span>
 			<div class="dom">
@@ -201,6 +223,27 @@
 				{:else}
 					<DnsWarning domain={routeDomain} />
 				{/if}
+			</div>
+		</div>
+		<div class="field">
+			<label for="set-team">{t('servisPostavke.tim')}<small>{t('servisPostavke.timOpis')}</small></label>
+			<div>
+				{#if anyTeam || !teamAllowed}
+					<input
+						id="set-team"
+						type="text"
+						autocomplete="off"
+						placeholder={t('servisPostavke.bezTima')}
+						disabled={!teamAllowed}
+						bind:value={draft.team}
+					/>
+				{:else}
+					<select id="set-team" bind:value={draft.team}>
+						{#if !initial.team}<option value="">{t('servisPostavke.bezTima')}</option>{/if}
+						{#each teamChoices as tm (tm)}<option value={tm}>{tm}</option>{/each}
+					</select>
+				{/if}
+				{#if !teamAllowed}<p class="mu small">{t('servisPostavke.timBezPrava')}</p>{/if}
 			</div>
 		</div>
 		<div class="field">
@@ -309,12 +352,16 @@
 				<div class="note info small">{t('l4.prekidUpozorenje')}</div>
 			</div>
 		</div>
-		<div class="btns actions">
-			<Btn variant="primary" disabled={busy || !dirty || !portOk || domainErr !== null || !l4Ok} onclick={onsave}
-				>{busy ? t('servisPostavke.spremam') : t('servisPostavke.spremi')}</Btn
-			>
-		</div>
-	</div>
+		{#if allowed}
+			<div class="btns actions">
+				<Btn variant="primary" disabled={locked || busy || !dirty || !portOk || domainErr !== null || !l4Ok} onclick={onsave}
+					>{busy ? t('servisPostavke.spremam') : t('servisPostavke.spremi')}</Btn
+				>
+			</div>
+		{:else}
+			<Deny perm="svc.deploy" />
+		{/if}
+	</fieldset>
 	<div class="side">
 		<div class="note info">{t('servisPostavke.opis')}</div>
 		{#if node && known}
@@ -354,6 +401,13 @@
 />
 
 <style>
+	fieldset.bare {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
+
 	.inl {
 		display: flex;
 		align-items: center;

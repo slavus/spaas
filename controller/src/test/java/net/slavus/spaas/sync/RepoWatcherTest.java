@@ -170,6 +170,51 @@ class RepoWatcherTest {
         assertNull(w.lastError());
     }
 
+    @Test
+    void pushedRbacChangeFiresEvent() throws Exception {
+        RepoWatcher w = settledWatcher();
+        List<net.slavus.spaas.rbac.RbacChanged> events = new java.util.ArrayList<>();
+        boolean[] underLock = {false};
+        w.onRbacChanged(e -> {
+            underLock[0] |= net.slavus.spaas.change.RepoLock.heldByCurrentThread();
+            events.add(e);
+        });
+
+        String id = remoteCommit(Map.of("cluster/rbac.yml", utf8("assignments:\n- {user: ana, role: viewer,"
+                + " scope: cluster}\n")));
+        w.sync();
+
+        assertEquals(List.of(new net.slavus.spaas.rbac.RbacChanged(id)), events);
+        assertFalse(underLock[0], "događaj ide nakon otpuštanja RepoLocka");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("up -d")), edge.commands().toString());
+
+        // push bez rbac.yml ne javlja promjenu prava
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:3"))));
+        w.sync();
+        assertEquals(1, events.size());
+    }
+
+    @Test
+    void pushedUserKeyChangeReconcilesAfterRepoLock() throws Exception {
+        RepoWatcher w = settledWatcher();
+        int[] calls = {0};
+        boolean[] underLock = {false};
+        w.onUserKeysChanged(() -> {
+            underLock[0] |= net.slavus.spaas.change.RepoLock.heldByCurrentThread();
+            calls[0]++;
+        });
+
+        remoteCommit(Map.of("cluster/user-keys/ana.pub", utf8(net.slavus.spaas.testsupport.TestKeys.PUBLIC
+                + " spaas-user:ana\n")));
+        w.sync();
+
+        assertEquals(1, calls[0]);
+        assertFalse(underLock[0], "usklađivanje ide nakon otpuštanja RepoLocka");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:4"))));
+        w.sync();
+        assertEquals(1, calls[0]);
+    }
+
     /** syncEdge koji samo broji pozive i pamti je li RepoLock bio držan. */
     static final class CountingWireguard extends net.slavus.spaas.wg.WireguardService {
         int calls;
@@ -780,5 +825,44 @@ class RepoWatcherTest {
         assertTrue(caddy.contains("@alfa host x.test.local"), caddy);
         assertFalse(caddy.contains("@beta"), caddy);
         assertTrue(w.lastError().contains("alfa") && w.lastError().contains("beta"), w.lastError());
+    }
+
+    @Test
+    void keyRotationReconciledBeforeEverySyncUnderRepoLock() {
+        RepoWatcher w = watcher();
+        java.util.List<Boolean> calls = new java.util.concurrent.CopyOnWriteArrayList<>();
+        w.beforeSync(() -> {
+            calls.add(net.slavus.spaas.change.RepoLock.heldByCurrentThread());
+            throw new IllegalStateException("usklađivanje puklo");
+        });
+        w.sync();
+        w.sync();
+        assertEquals(java.util.List.of(true, true), calls, "svaki krug, pod RepoLockom; greška ne ruši krug");
+    }
+
+    @Test
+    void reencryptedEnvWithSameContentIsNotRedeployed() throws Exception {
+        RepoWatcher w = settledWatcher();
+        // ponovno šifriranje (npr. novi recovery ključ): drugi šifrat, isti .env
+        AgeKeys.KeyPair recovery = AgeKeys.generate();
+        byte[] same = new EnvFile(List.of()).with("A", "1").serialize();
+        remoteCommit(Map.of(
+                "services/alfa/.env.age", crypto.encrypt(same, List.of(age.recipient(), recovery.recipient())),
+                "services/beta/.env.age", crypto.encrypt(same, List.of(age.recipient(), recovery.recipient()))));
+
+        w.sync();
+
+        assertNull(w.lastError());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("up -d")), edge.commands().toString());
+        assertTrue(applyState.pendingServices().isEmpty());
+
+        // stvarna promjena .env-a i dalje se primjenjuje
+        remoteCommit(Map.of("services/alfa/.env.age", crypto.encrypt(new EnvFile(List.of()).with("A", "2")
+                .serialize(), List.of(age.recipient()))));
+        w.sync();
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("--project-name alfa") && c.contains("up -d")),
+                edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("--project-name beta")),
+                edge.commands().toString());
     }
 }

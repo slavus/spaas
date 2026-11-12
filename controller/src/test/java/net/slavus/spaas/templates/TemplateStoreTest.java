@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.slavus.spaas.compose.ComposeFile;
+import net.slavus.spaas.testsupport.DevTemplates;
 import net.slavus.spaas.compose.ComposeValidator;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.ClusterConfig;
@@ -59,7 +60,7 @@ class TemplateStoreTest {
 
     @Test
     void everyBuiltinTemplatePassesComposeValidator() {
-        assertEquals(List.of("garage", "openldap"),
+        assertEquals(List.of("garage"),
                 TemplateStore.BUILTIN);
         for (String id : TemplateStore.BUILTIN) {
             Template t = store.get(id);
@@ -132,29 +133,27 @@ class TemplateStoreTest {
 
     @Test
     void renderSubstitutesBaseDnNameAndDomain() {
-        TemplateRenderer.Rendered r = TemplateRenderer.render(store.get("openldap"), "imenik", null, "apps.example.hr");
+        TemplateRenderer.Rendered r = TemplateRenderer.render(DevTemplates.openldap(), "imenik", null, "apps.example.hr");
 
         assertEquals("dc=apps,dc=example,dc=hr", value(r, "LDAP_INIT_ORG_DN"));
         assertEquals("uid=admin,dc=apps,dc=example,dc=hr", value(r, "LDAP_INIT_ROOT_USER_DN"));
         assertEquals("imenik", value(r, "LDAP_INIT_ORG_NAME"));
         assertEquals(32, value(r, "LDAP_INIT_ROOT_USER_PW").length());
         // bez bazne domene ${baseDn} se ne može iscrtati
-        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(store.get("openldap"), "imenik", null));
+        assertThrows(IllegalArgumentException.class, () -> TemplateRenderer.render(DevTemplates.openldap(), "imenik", null));
         // garage: ${domain} u ugrađenoj konfiguraciji
         TemplateRenderer.Rendered g = TemplateRenderer.render(store.get("garage"), "s3", "s3.example.com");
         assertTrue(new String(g.compose(), StandardCharsets.UTF_8).contains("root_domain = \".s3.example.com\""));
     }
 
     @Test
-    void openldapIsInternalOnlyWithHealthcheck() {
-        ComposeFile c = ComposeFile.parse(utf8(store.get("openldap").compose()));
-        assertEquals(List.of("ldap"), c.containers());
+    void openldapIsNoLongerBuiltin() {
+        // LDAP je uvijek vanjski: openldap ostaje samo kao predložak za razvoj i testove
+        assertFalse(TemplateStore.BUILTIN.contains("openldap"));
+        assertTrue(store.list().stream().noneMatch(i -> i.id().equals("openldap")));
+        ComposeFile c = ComposeFile.parse(utf8(DevTemplates.openldap().compose()));
         assertEquals(List.of("internal"), c.networks("ldap"));
-        assertTrue(c.ports("ldap").isEmpty());
-        assertEquals("files", c.labels("ldap").get("spaas.backup"));
         assertNotNull(c.definitions("services").get("ldap").get("healthcheck"));
-        assertEquals("app-stop", store.get("openldap").backup().mode());
-        assertNull(store.get("openldap").expose());
     }
 
     @Test
@@ -200,8 +199,6 @@ class TemplateStoreTest {
         assertTrue(info.builtin());
         assertTrue(info.inRepo());
         assertEquals(List.of("g"), info.containers().stream().map(TemplateStore.Container::name).toList());
-        // ostali ostaju ugrađeni
-        assertFalse(store.list().stream().filter(i -> i.id().equals("openldap")).findFirst().orElseThrow().inRepo());
     }
 
     @Test
@@ -213,7 +210,7 @@ class TemplateStoreTest {
                 store.list().stream().filter(i -> i.id().equals("moj-servis")).findFirst().orElseThrow();
         assertFalse(info.builtin());
         assertTrue(info.inRepo());
-        assertEquals(3, store.list().size());
+        assertEquals(2, store.list().size());
     }
 
     /** Neispravan {@code .source.yml}: podrijetlo se ne može provjeriti, pa je predložak nacrt (zatvoreno) i iz kataloga. */
@@ -305,7 +302,7 @@ class TemplateStoreTest {
         rejects("name: T\ndescription: d\nenv: {URL: x}\ncredentials: [URL]\n", COMPOSE, "URL");
 
         assertEquals(List.of("GARAGE_ADMIN_TOKEN"), store.get("garage").credentials());
-        assertEquals(List.of("LDAP_INIT_ROOT_USER_PW"), store.get("openldap").credentials());
+        assertEquals(List.of("LDAP_INIT_ROOT_USER_PW"), DevTemplates.openldap().credentials());
     }
 
     /** {@code ${domain}} u env, composeu ili naredbama: predložak se ne može stvoriti bez domene (bez „Izloži“). */
@@ -317,7 +314,7 @@ class TemplateStoreTest {
         assertTrue(Template.parse("t3", utf8("name: T\ndescription: d\n"),
                 utf8(COMPOSE + "    environment: {HOST: '${domain}'}\n")).requiresDomain());
         assertTrue(store.get("garage").requiresDomain());
-        assertFalse(store.get("openldap").requiresDomain());
+        assertFalse(DevTemplates.openldap().requiresDomain());
         assertTrue(store.list().stream().filter(i -> i.id().equals("garage")).findFirst().orElseThrow()
                 .requiresDomain());
     }
@@ -401,7 +398,8 @@ class TemplateStoreTest {
         for (Template t : all) {
             String id = t.id();
             TemplateRenderer.Rendered r =
-                    TemplateRenderer.render(t, "svc", t.expose() == null ? null : "svc.example.com", "example.com");
+                    TemplateRenderer.render(t, "svc", t.expose() == null ? null : "svc.example.com",
+                            "example.com");
             Path dir = java.nio.file.Files.createDirectory(tmp.resolve("cfg-" + id));
             java.nio.file.Files.write(dir.resolve("compose.yml"), r.compose());
             java.nio.file.Files.write(dir.resolve(".env"), r.env().serialize());

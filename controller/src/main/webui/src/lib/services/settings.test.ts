@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
+import { session } from '#lib/session.svelte.ts';
 import type { ContainerInfo, NodeSummary, ServiceDetail } from '#lib/api.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -300,11 +301,55 @@ describe('L4 rute u Postavkama', () => {
 		expect(settingsRequest({ ...initial, l4: [] }, initial, 'test.local', 'h').l4).toEqual([]);
 	});
 
+	it('tim: šalje se samo kad se mijenja, prazno ga uklanja', () => {
+		const tagged = { ...withL4, spec: { ...withL4.spec, labels: { tim: 'office' } } };
+		const initial = initialSettings(tagged, containers, 'test.local');
+		expect(initial.team).toBe('office');
+		expect(settingsRequest(initial, initial, 'test.local', 'h').team).toBeUndefined();
+		expect(settingsChanged({ ...initial, team: ' web ' }, initial)).toBe(true);
+		expect(settingsRequest({ ...initial, team: ' web ' }, initial, 'test.local', 'h').team).toBe('web');
+		expect(settingsRequest({ ...initial, team: '' }, initial, 'test.local', 'h').team).toBe('');
+	});
+
 	it('neispravan zapis blokira spremanje s porukom', () => {
 		const initial = initialSettings(withL4, containers, 'test.local');
 		expect(l4RowError({ ...initial.l4[0], port: 443 })).toBe('l4.portRezerviran');
 		expect(l4RowError({ ...initial.l4[0], containerPort: 0 })).toBe('l4.portKontejnera');
 		expect(l4RowError(initial.l4[0])).toBeNull();
+	});
+
+	it('teamFieldGatedByAccessAndCreate: tim samo uz svc.access i svc.create; bez klastera samo timovi iz dodjela', async () => {
+		stub((method, url) => (url === '/api/nodes' ? json([node({ cores: 4, memMb: 8192, diskGb: 40 })]) : undefined));
+		const tagged = { ...withL4, spec: { ...withL4.spec, labels: { tim: 'office' } } };
+		const base = { ...session.me!, cluster: [] as string[] };
+		const props = { service: 'app', detail: tagged, containers, baseDomain: 'test.local', onsaved: () => {} };
+
+		// svc.access bez svc.create igdje: polje onemogućeno (kontroler bi uvijek odbio)
+		session.me = { ...base, services: { app: ['svc.view', 'svc.deploy', 'svc.access'] }, anyService: ['svc.view'] };
+		const a = render(ServiceSettings, props);
+		expect(screen.getByLabelText(new RegExp(t('servisPostavke.tim')))).toBeDisabled();
+		expect(screen.getByText(t('servisPostavke.timBezPrava'))).toBeInTheDocument();
+		a.unmount();
+
+		// svc.create samo u timu web: izbor između trenutnog i timova iz dodjela, bez „bez tima“
+		session.me = {
+			...base,
+			services: { app: ['svc.view', 'svc.deploy', 'svc.access'] },
+			anyService: ['svc.view', 'svc.create'],
+			createTeams: ['web']
+		};
+		const b = render(ServiceSettings, props);
+		const select = screen.getByLabelText(new RegExp(t('servisPostavke.tim'))) as HTMLSelectElement;
+		expect(select.tagName).toBe('SELECT');
+		expect([...select.options].map((o) => o.value)).toEqual(['office', 'web']);
+		b.unmount();
+
+		// svc.create na klasteru: slobodan unos (i prazno)
+		session.me = { ...base, cluster: ['svc.create'], services: { app: ['svc.view', 'svc.deploy', 'svc.access'] }, anyService: ['svc.view', 'svc.create'] };
+		render(ServiceSettings, props);
+		const input = screen.getByLabelText(new RegExp(t('servisPostavke.tim'))) as HTMLInputElement;
+		expect(input.tagName).toBe('INPUT');
+		expect(input).not.toBeDisabled();
 	});
 
 	it('na ne-edge nodeu napominje gubitak komentara u composeu', async () => {

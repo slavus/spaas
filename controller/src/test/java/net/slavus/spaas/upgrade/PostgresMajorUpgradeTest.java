@@ -557,6 +557,7 @@ class PostgresMajorUpgradeTest {
             public Optional<byte[]> read(String path) { return store.read(path); }
             public Optional<byte[]> readAt(String commit, String path) { return store.readAt(commit, path); }
             public List<String> list(String dir) { return store.list(dir); }
+            public List<String> listTree() { return store.listTree(); }
             public String commit(Map<String, byte[]> writes, java.util.Set<String> deletes, String message,
                     String author) {
                 return store.commit(writes, deletes, message, author);
@@ -575,6 +576,7 @@ class PostgresMajorUpgradeTest {
             public void resetHard(String commit) { store.resetHard(commit); }
             public List<CommitInfo> log(int limit, String pathPrefix) { return store.log(limit, pathPrefix); }
             public String diff(String commit) { return store.diff(commit); }
+            public List<String> changedPaths(String commit) { return store.changedPaths(commit); }
         };
 
         Job job = run("16-alpine");

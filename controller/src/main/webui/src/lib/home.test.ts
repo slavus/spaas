@@ -176,6 +176,53 @@ describe('Pregled klastera', () => {
 		expect(att.querySelector('a')?.getAttribute('href')).toBe('/services?filter=upgrade');
 	});
 
+	it('homeShowsMyServicesWithoutNodeView', async () => {
+		const urls: string[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				urls.push(url);
+				let body: unknown = {};
+				if (url === '/api/services')
+					body = [
+						svc('nextcloud', { domain: 'oblak.example.hr', containers: [{ name: 'app', image: 'x', backup: 'files' }] }),
+						svc('wiki', { state: 'drift' })
+					];
+				else if (url === '/api/backups')
+					body = [{ service: 'nextcloud', node: 'n1', lastStatus: 'ok', lastTs: '2026-11-11T03:00:00Z', lastOkTs: '2026-11-11T03:00:00Z', snapshots: 3, offsite: true, attention: [], backup: null, verify: false, issues: [] }];
+				else if (url === '/api/drift') body = [];
+				else if (url.startsWith('/api/history')) body = { commits: [], running: [] };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		session.me = {
+			username: 'ana',
+			displayName: null,
+			source: 'ldap',
+			mfa: false,
+			viewAs: null,
+			cluster: [],
+			services: { nextcloud: ['svc.view'], wiki: ['svc.view'] },
+			anyService: ['svc.view'],
+			rbacInvalid: null
+		};
+		render(Page);
+
+		expect(await screen.findByRole('heading', { name: t('mojiServisi.naslov') })).toBeInTheDocument();
+		const card = (await screen.findByRole('link', { name: /nextcloud/ })) as HTMLAnchorElement;
+		expect(card.getAttribute('href')).toBe('/services/nextcloud');
+		expect(card).toHaveTextContent('oblak.example.hr');
+		await waitFor(() => expect(card).toHaveTextContent(t('mojiServisi.zadnjiBackup', { kada: '' }).trim()));
+		expect(screen.getByRole('link', { name: /wiki/ })).toHaveTextContent(t('stanje.drift'));
+		// bez topologije i najopterećenijih nodeova; nodeovi se ni ne traže (kontroler bi dao 403)
+		expect(screen.queryByText(t('pregled.topologija'))).toBeNull();
+		expect(urls.some((u) => u.startsWith('/api/nodes') || u.startsWith('/api/attention'))).toBe(false);
+		// pažnja i povijest samo iz filtriranih API-ja
+		expect(screen.getByText(t('pregled.pazi'))).toBeInTheDocument();
+		expect(urls).toEqual(expect.arrayContaining(['/api/services', '/api/drift']));
+		expect(urls.some((u) => u.startsWith('/api/history'))).toBe(true);
+	});
+
 	it('tn bira oblik po hrvatskom broju (1, 2–4, ostalo)', () => {
 		const forms = [1, 2, 4, 5, 11, 12, 14, 21, 22, 25, 101, 111].map((n) => tn('pregled.nadogradnje', n));
 		expect(forms).toEqual([

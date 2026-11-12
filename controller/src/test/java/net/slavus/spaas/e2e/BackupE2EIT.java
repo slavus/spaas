@@ -38,6 +38,7 @@ import net.slavus.spaas.backup.BackupTargetService;
 import net.slavus.spaas.backup.RestorePlan;
 import net.slavus.spaas.backup.RestoreService;
 import net.slavus.spaas.backup.ResticMaintenance;
+import net.slavus.spaas.backup.ResticProcess;
 import net.slavus.spaas.backup.VerifyService;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ApplyState;
@@ -92,6 +93,9 @@ class BackupE2EIT {
     private static final Duration JOB_TIMEOUT = Duration.ofMinutes(10);
     private static final Duration T = Duration.ofMinutes(5);
     private static final String REST_IMAGE = "restic/rest-server:0.13.0";
+    /** Ista verzija kao u imageu kontrolera (Dockerfile.native), zakucana digestom. */
+    private static final String CONTROLLER_RESTIC_IMAGE =
+            "restic/restic:0.18.1@sha256:39d9072fb5651c80d75c7a811612eb60b4c06b32ffe87c2e9f3c7222e1797e76";
     private static final String CRONTAB = "/etc/spaas/backup/crontab";
     private static final Pattern SNAP_TS = Pattern.compile("\\d{8}T\\d{6}Z");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -215,6 +219,8 @@ class BackupE2EIT {
                         .withStartupTimeout(Duration.ofMinutes(3)));
         node.start();
         loadNodeImage();
+        assertEquals(0, host(300, "docker", "pull", "-q", CONTROLLER_RESTIC_IMAGE),
+                "pull " + CONTROLLER_RESTIC_IMAGE);
 
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -249,7 +255,8 @@ class BackupE2EIT {
                 new ServiceDeployer());
         verify = new VerifyService(git, executors, jobs, status, busy, db, crypto, identity, new ServiceDeployer(),
                 Instant::now);
-        maintenance = new ResticMaintenance(git, executors, db, jobs, crypto, identity, Instant::now);
+        maintenance = new ResticMaintenance(git, executors, db, jobs, crypto, identity, Instant::now,
+                new ResticProcess(controllerRestic(), state));
         targets = new BackupTargetService(git, audit, new BackupSecrets(git, crypto), identity);
     }
 
@@ -415,7 +422,7 @@ class BackupE2EIT {
         assertEquals("", onNode("docker volume ls -q --filter label=com.docker.compose.project=notes-verify").strip());
         assertEquals(List.of(), status.attention(NOTES));
 
-        // 9. restic check i prune s administratorskim vjerodajnicama na edge nodeu
+        // 9. restic check i prune s administratorskim vjerodajnicama samo u procesu kontrolera (ništa na nodeu)
         Job.Snapshot check = awaitJob(maintenance.start(ResticMaintenance.Kind.CHECK, "e2e"));
         assertEquals(Job.OK, check.status(), check.log());
         Job.Snapshot prune = awaitJob(maintenance.start(ResticMaintenance.Kind.PRUNE, "e2e"));
@@ -475,6 +482,28 @@ class BackupE2EIT {
         node.copyFileToContainer(MountableFile.forHostPath(tar), "/root/spaas-node.tar");
         onNode("docker load -q -i /root/spaas-node.tar && rm -f /root/spaas-node.tar");
         Files.delete(tar);
+    }
+
+    /**
+     * restic „u kontroleru“: test nema restic na hostu, pa omotač pokreće restic 0.18.1 (kao image kontrolera) u
+     * testnoj mreži (kao kontroler na edgeu, koji vidi cilj). Tajne idu samo kroz okolinu ({@code -e IME} bez vrijednosti
+     * preuzima vrijednost iz okoline omotača), nikad u argv.
+     */
+    private static Path controllerRestic() throws IOException {
+        Path script = tmp.resolve("restic-wrapper.sh");
+        // ResticProcess daje resticu prazan privremeni HOME; docker CLI zadržava svoju konfiguraciju i kontekst
+        String dockerConfig = System.getenv().getOrDefault("DOCKER_CONFIG",
+                Path.of(System.getProperty("user.home"), ".docker").toString());
+        String dockerHost = System.getenv("DOCKER_HOST");
+        Files.writeString(script, "#!/bin/sh\n"
+                + "export DOCKER_CONFIG='" + dockerConfig + "'\n"
+                + (dockerHost == null ? "" : "export DOCKER_HOST='" + dockerHost + "'\n")
+                + "exec docker run --rm --pull never --network " + network.getId()
+                + " -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e RESTIC_REST_USERNAME -e RESTIC_REST_PASSWORD"
+                + " -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e GOMEMLIMIT " + CONTROLLER_RESTIC_IMAGE
+                + " \"$@\"\n");
+        Files.setPosixFilePermissions(script, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        return script;
     }
 
     private static int host(int timeoutSec, String... cmd) throws Exception {

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { canCluster, viewingAs } from '../access';
+	import { session } from '../session.svelte.ts';
 	import {
 		api,
 		describe,
@@ -80,6 +82,9 @@
 		const l = t(`sigurnost.provjera.${key}`);
 		return l.startsWith('sigurnost.') ? c.id : l;
 	}
+
+	/** odblokiranje adrese traži cluster.settings (kao i ostale postavke vatrozida); u „prikaži kao“ onemogućeno */
+	const mayUnban = $derived(canCluster(session.me, 'cluster.settings'));
 </script>
 
 <div class="g2">
@@ -129,7 +134,11 @@
 							<td>{b.ip}</td>
 							<td class="mu">{b.jail}</td>
 							<td class="r">
-								<button type="button" class="link" onclick={() => (unbanning = b)}>{t('sigurnost.odbanaj')}</button>
+								{#if mayUnban}
+									<button type="button" class="link" disabled={viewingAs(session.me)} onclick={() => (unbanning = b)}
+										>{t('sigurnost.odbanaj')}</button
+									>
+								{/if}
 							</td>
 						</tr>
 					{:else}

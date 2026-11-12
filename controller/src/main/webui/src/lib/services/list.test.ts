@@ -5,7 +5,7 @@ import { t } from '#lib/i18n/t.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
-const { emptyFilter, filterServices, matchesQuery } = await import('./list');
+const { emptyFilter, filterServices, matchesQuery, teamsOf } = await import('./list');
 const { default: Page } = await import('../../routes/services/+page.svelte');
 
 function svc(name: string, over: Partial<ServiceSummary> = {}): ServiceSummary {
@@ -59,7 +59,7 @@ describe('Popis servisa', () => {
 		expect(names(filterServices(SERVICES, { ...f, node: 'n2', state: 'attention', q: 'wik' }))).toEqual(['wiki']);
 		expect(names(filterServices(SERVICES, { ...f, state: 'backupFailed' }))).toEqual(['wiki']);
 		expect(names(filterServices(SERVICES, { ...f, state: 'internal' }))).toEqual(['interni']);
-		expect(names(filterServices(SERVICES, { node: 'n1', state: 'attention', q: '' }))).toEqual([]);
+		expect(names(filterServices(SERVICES, { node: 'n1', state: 'attention', q: '', team: '' }))).toEqual([]);
 	});
 
 	it('stoppedStateShown: zaustavljen servis ima filter i oznaku, nepoznato stanje nije zaustavljeno', async () => {
@@ -93,6 +93,28 @@ describe('Popis servisa', () => {
 		render(Page);
 		await screen.findByRole('link', { name: 'ghost' });
 		await fireEvent.input(screen.getByPlaceholderText(t('servisi.trazi')), { target: { value: 'wiki' } });
+		expect(urls).toEqual(['/api/services']);
+	});
+
+	it('listFilterByTeam: filter po timu (labels.tim), oznaka tima u retku, i dalje jedan zahtjev', async () => {
+		const list = [
+			svc('n8n', { labels: { tim: 'office' } }),
+			svc('wiki', { labels: { tim: 'web' } }),
+			svc('ghost', { labels: null })
+		];
+		expect(names(filterServices(list, { ...emptyFilter(), team: 'web' }))).toEqual(['wiki']);
+		expect(names(filterServices(list, { ...emptyFilter(), team: '' }))).toEqual(['n8n', 'wiki', 'ghost']);
+		expect(teamsOf(list)).toEqual(['office', 'web']);
+
+		const urls = stubApi(list);
+		render(Page);
+		const row = (await screen.findByRole('link', { name: 'n8n' })).closest('tr') as HTMLElement;
+		expect(within(row).getByText('office')).toBeTruthy();
+		const select = screen.getByLabelText(t('servisi.filterTim')) as HTMLSelectElement;
+		expect([...select.options].map((o) => o.value)).toEqual(['', 'office', 'web']);
+		await fireEvent.change(select, { target: { value: 'office' } });
+		expect(screen.queryByRole('link', { name: 'wiki' })).toBeNull();
+		expect(screen.getByRole('link', { name: 'n8n' })).toBeTruthy();
 		expect(urls).toEqual(['/api/services']);
 	});
 

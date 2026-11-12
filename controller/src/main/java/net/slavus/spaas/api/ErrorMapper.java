@@ -75,9 +75,34 @@ public class ErrorMapper {
                 .build();
     }
 
+    /** Nedostaje pravo (provjera u kodu, {@code Access}): 403 {@code {error, code, perm}}; već je u auditu. */
+    @ServerExceptionMapper
+    public Response forbidden(net.slavus.spaas.rbac.ForbiddenException e) {
+        return json(Response.Status.FORBIDDEN.getStatusCode(), e.body());
+    }
+
+    /** Neispravan {@code rbac.yml} otkriven tek u kodu: 403 {@code RBAC_INVALID}. */
+    @ServerExceptionMapper
+    public Response rbacInvalid(net.slavus.spaas.rbac.RbacInvalidException e) {
+        return json(Response.Status.FORBIDDEN.getStatusCode(), Map.of("code",
+                net.slavus.spaas.rbac.ForbiddenException.RBAC_INVALID, "error", String.valueOf(e.getMessage())));
+    }
+
     @ServerExceptionMapper
     public Response validation(ValidationException e) {
-        return json(422, Map.of("violations", e.violations()));
+        return json(422, Map.of("violations", visibleViolations(e.violations())));
+    }
+
+    /** Kršenja (npr. sukob domene ili host porta) ne otkrivaju imena servisa koje korisnik ne vidi. */
+    static java.util.List<net.slavus.spaas.compose.Violation> visibleViolations(
+            java.util.List<net.slavus.spaas.compose.Violation> violations) {
+        io.quarkus.arc.ArcContainer arc = io.quarkus.arc.Arc.container();
+        if (arc == null || !arc.requestContext().isActive()) {
+            return violations;
+        }
+        net.slavus.spaas.rbac.Access access = arc.instance(net.slavus.spaas.rbac.Access.class).get();
+        return violations.stream().map(v -> new net.slavus.spaas.compose.Violation(v.code(), v.container(),
+                access.hideInvisibleServices(v.message()))).toList();
     }
 
     @ServerExceptionMapper

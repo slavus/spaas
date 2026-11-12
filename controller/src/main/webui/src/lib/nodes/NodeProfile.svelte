@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { canCluster, viewingAs } from '../access';
+	import { session } from '../session.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { api, describe, type NodeSummary, type ProfileInfo, type ProfileStatus } from '../api';
 	import { short, when } from '../format';
@@ -86,6 +88,11 @@
 			busy = false;
 		}
 	}
+
+	/** profili noda i primjena: cluster.settings; suha proba: node.manage; u „prikaži kao“ samo pregled */
+	const editProfiles = $derived(canCluster(session.me, 'cluster.settings'));
+	const mayCheck = $derived(canCluster(session.me, 'node.manage'));
+	const ro = $derived(viewingAs(session.me));
 </script>
 
 {#if loadError}<div class="note bad" role="alert">{loadError}</div>{/if}
@@ -124,6 +131,7 @@
 			{#if status.checkedAt}<p class="mu small">{t('profil.provjereno', { kada: when(status.checkedAt) })}</p>{/if}
 		{/if}
 
+		<fieldset class="bare" disabled={!editProfiles || ro} data-testid="profile-form">
 		<h3 class="s">{t('profil.profiliNaNodeu')} <span class="mu">{t('profil.profiliPod')}</span></h3>
 		{#each profiles as p (p.name)}
 			<div class="chk" class:locked={AUTO_PROFILES.includes(p.name)}>
@@ -147,12 +155,15 @@
 			<label for="np-hook">{t('noviNode.hook')}<small>{t('noviNode.hookOpis')}</small></label>
 			<input id="np-hook" type="text" spellcheck="false" placeholder={t('noviNode.hookPrimjer')} bind:value={hook} />
 		</div>
+		</fieldset>
 		{#if msg}<p class="ok-t small" role="status">{msg}</p>{/if}
 		{#if error}<div class="note bad" role="alert">{error}</div>{/if}
 		<div class="btns acts">
-			<Btn variant="dark" disabled={busy} onclick={save}>{t('profil.spremi')}</Btn>
-			<Btn disabled={busy} onclick={() => job('check')}>{t('profil.suhaProba')}</Btn>
-			<Btn variant="primary" disabled={busy} onclick={() => (confirmApply = true)}>{t('profil.primijeni')}</Btn>
+			{#if editProfiles}<Btn variant="dark" disabled={busy || ro} onclick={save}>{t('profil.spremi')}</Btn>{/if}
+			{#if mayCheck}<Btn disabled={busy || ro} onclick={() => job('check')}>{t('profil.suhaProba')}</Btn>{/if}
+			{#if editProfiles}
+				<Btn variant="primary" disabled={busy || ro} onclick={() => (confirmApply = true)}>{t('profil.primijeni')}</Btn>
+			{/if}
 		</div>
 	</div>
 	<div class="note info">{t('profil.info', { node: node.name })}</div>
@@ -167,6 +178,13 @@
 />
 
 <style>
+	fieldset.bare {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
+
 	.state {
 		margin-bottom: 6px;
 	}

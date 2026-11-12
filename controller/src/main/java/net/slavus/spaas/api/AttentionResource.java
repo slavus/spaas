@@ -9,6 +9,8 @@ import jakarta.ws.rs.core.MediaType;
 import java.util.List;
 import java.util.Map;
 import net.slavus.spaas.provision.NodeAttention;
+import net.slavus.spaas.rbac.Perm;
+import net.slavus.spaas.rbac.Requires;
 import net.slavus.spaas.repo.ServiceName;
 
 /** Popis "treba pažnju" (Nodeovi, Detalj noda). */
@@ -20,6 +22,7 @@ public class AttentionResource {
     NodeAttention attention;
 
     /** Za sve nodeove: {@code {node: [{kind, severity, message}]}}. */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/nodes")
     public Map<String, List<NodeAttention.Issue>> nodes() {
@@ -30,12 +33,14 @@ public class AttentionResource {
      * Starost WireGuard handshakea po nodeu u sekundama ({@code {ages: {node: s|null}, error}}), za popis nodeova;
      * isti keš kao pažnja, pa najviše jedno čitanje edgea u 45 s.
      */
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/handshakes")
     public NodeAttention.HandshakeView handshakes() {
         return attention.handshakes();
     }
 
+    @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/nodes/{name}")
     public List<NodeAttention.Issue> node(@PathParam("name") String name) {

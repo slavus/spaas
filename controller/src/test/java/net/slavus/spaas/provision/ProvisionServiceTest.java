@@ -362,7 +362,7 @@ class ProvisionServiceTest {
             for (Job.StepView s : j.snapshot().steps()) assertNoPassword("korak " + s.name(), s.detail());
         }
         String db = dumpDb();
-        assertTrue(db.contains("posao pokrenut: Priprema noda n4"), "audit je u SQLiteu: " + db);
+        assertTrue(db.contains("posao pokrenut") && db.contains("Priprema noda n4"), "audit je u SQLiteu: " + db);
         assertNoPassword("SQLite", db);
         assertNoPassword("git", allRepoFiles());
         assertFalse(logs.isEmpty(), "log se hvata");

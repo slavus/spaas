@@ -34,7 +34,7 @@ import net.slavus.spaas.repo.ServiceName;
 import net.slavus.spaas.repo.ServiceSpec;
 import net.slavus.spaas.routes.ExternalRoute;
 import net.slavus.spaas.secrets.AgeCrypto;
-import net.slavus.spaas.secrets.AgeKeys;
+import net.slavus.spaas.secrets.AgeIdentity;
 import net.slavus.spaas.secrets.EnvEntry;
 import net.slavus.spaas.secrets.EnvFile;
 import net.slavus.spaas.secrets.JaggedAgeCrypto;
@@ -71,9 +71,9 @@ public class ChangeService {
 
     @Inject
     public ChangeService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
-            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
+            BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps, AgeIdentity identity,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir) {
-        this(git, executors, audit, new JaggedAgeCrypto(), () -> AgeKeys.load(Path.of(keysDir, "age.key")),
+        this(git, executors, audit, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 new ServiceDeployer(), new CaddyApplier(nodeOps), applyState, backupInstaller, busy, nodeOps,
                 () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                         + net.slavus.spaas.provision.ClusterKeys.CONTROL);
@@ -269,6 +269,9 @@ public class ChangeService {
 
         // 4. pravila
         ChangeChecks.validateCompose(compose, spec, state, node);
+        // identitet na mreži edge samo za servis koji se sprema: postojeći servisi s
+        // aliasom ne gube rutu zbog tuđeg spremanja
+        ChangeChecks.validateNetworkIdentity(compose, spec, state, node);
 
         // 5. datoteke
         byte[] appYml = RepoYaml.write(spec);
@@ -485,7 +488,7 @@ public class ChangeService {
      * komentari se vraćaju iz maske ({@link EnvFile#unmaskComment}). Postojeća tajna postaje obična varijabla samo uz
      * novu vrijednost, inače bi skidanje oznake otkrilo staru vrijednost. Dupli ključ se odbija, ne spaja tiho.
      */
-    private static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested, String footer) {
+    public static EnvFile mergeEnv(EnvFile old, List<EnvEntry> requested, String footer) {
         if (requested == null) return old;
         Map<String, String> oldValues = new HashMap<>();
         old.entries().forEach(e -> oldValues.put(e.key(), e.value()));
@@ -508,10 +511,18 @@ public class ChangeService {
                             "Tajna " + e.key() + " može postati obična varijabla samo s novom vrijednošću")));
                 }
             }
-            out.add(new EnvEntry(e.key(), value, e.secret(), EnvFile.unmaskComment(e.comment(), old)));
+            out.add(new EnvEntry(e.key(), value, e.secret(), e.comment()));
         }
         try {
-            return new EnvFile(out, EnvFile.unmaskComment(footer, old));
+            // komentari se vraćaju iz maske tek prema novom .env-u: red ostaje maskiran ako tajna iz njega u novom
+            // .env-u više ne bi bila skrivena (obrisana ili bez oznake), da se stara vrijednost ne otkrije
+            EnvFile result = new EnvFile(out, footer);
+            List<EnvEntry> unmasked = new ArrayList<>();
+            for (EnvEntry e : out) {
+                unmasked.add(new EnvEntry(e.key(), e.value(), e.secret(),
+                        EnvFile.unmaskComment(e.comment(), old, result)));
+            }
+            return new EnvFile(unmasked, EnvFile.unmaskComment(footer, old, result));
         } catch (EnvFile.InvalidEntryException ex) {
             throw ValidationException.envInvalid(ex);
         }

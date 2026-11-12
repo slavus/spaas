@@ -174,4 +174,22 @@ class JGitStoreTest {
         assertNotNull(s.head());
         assertEquals(1, s.log(10, null).size());
     }
+
+    @Test
+    void listTreeRecursive() throws Exception {
+        store.commit(Map.of(
+                "a/b/c.age", "1".getBytes(StandardCharsets.UTF_8),
+                "a/d.txt", "2".getBytes(StandardCharsets.UTF_8),
+                "z.yml", "3".getBytes(StandardCharsets.UTF_8)), Set.of(), "tree", "ana");
+        // datoteka samo u radnom direktoriju (nije commitana) se ne vidi
+        Files.writeString(tmp.resolve("work/untracked.age"), "x");
+        assertEquals(java.util.List.of("README", "a/b/c.age", "a/d.txt", "z.yml"), store.listTree());
+
+        store.commit(Map.of(), Set.of("a/b/c.age"), "rm", "ana");
+        assertEquals(java.util.List.of("README", "a/d.txt", "z.yml"), store.listTree());
+
+        Path bare = tmp.resolve("empty.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        assertEquals(java.util.List.of(), new JGitStore(tmp.resolve("work2"), bare.toUri().toString(), null).listTree());
+    }
 }

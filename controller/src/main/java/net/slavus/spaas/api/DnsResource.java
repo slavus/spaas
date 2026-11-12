@@ -24,6 +24,8 @@ public class DnsResource {
     private final DnsCheck dns = new DnsCheck(DnsCheck.SYSTEM, DnsCheck.TIMEOUT);
 
     /** 422 za neispravno ime hosta; inače 200 i kad domena ne postoji (razlog je u {@code error}). */
+    @net.slavus.spaas.rbac.Requires(value = {net.slavus.spaas.rbac.Perm.SVC_CREATE,
+            net.slavus.spaas.rbac.Perm.SVC_DEPLOY}, scope = net.slavus.spaas.rbac.Requires.Target.ANY_SERVICE)
     @GET
     @Path("/check")
     public DnsCheck.Result check(@QueryParam("domain") String domain) {

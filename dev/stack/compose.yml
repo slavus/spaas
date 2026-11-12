@@ -41,7 +41,29 @@ services:
         # stalna adresa: kontejneri unutar edgea (spaas-node) ne vide DNS ove mreže
         ipv4_address: 10.250.77.10
 
+  # Vanjski LDAP za razvoj (proizvod nema ugrađeni LDAP): kontroler na hostu se spaja na ldap://127.0.0.1:3890,
+  # nešifrirano samo zato što profil stack ima spaas.ldap.allow-plain=true. Vidi dev/stack/README.md (LDAP).
+  ldap:
+    image: vegardit/openldap:2.6.10
+    restart: unless-stopped
+    environment:
+      LDAP_INIT_ORG_DN: "dc=spaas,dc=dev"
+      LDAP_INIT_ORG_NAME: "spaas dev"
+      LDAP_INIT_ROOT_USER_DN: "uid=admin,dc=spaas,dc=dev"
+      LDAP_INIT_ROOT_USER_PW: "ldap-admin-dev"
+      LDAP_INIT_ALLOW_ANONYMOUS_ROOT_DSE: "false"
+    ports:
+      - "127.0.0.1:${SPAAS_DEV_LDAP_PORT:-3890}:389"
+    volumes:
+      - ldap-data:/var/lib/ldap
+      - ldap-config:/etc/ldap/slapd.d
+    networks:
+      dev:
+        ipv4_address: 10.250.77.11
+
 volumes:
+  ldap-data: {}
+  ldap-config: {}
   edge-docker: {}
   edge-services: {}
   edge-backups: {}

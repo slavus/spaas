@@ -45,6 +45,16 @@ public final class RepoPaths {
         return adoptedFile(svc, ".env.age");
     }
 
+    /** Uloge, dodjele, LDAP postavke i mapiranja grupa (bez lozinki). */
+    public static String rbacYml() {
+        return "cluster/rbac.yml";
+    }
+
+    /** Šifrirana LDAP bind lozinka ({@code .env} oblik {@code BIND_PASSWORD=}). */
+    public static String ldapSecret() {
+        return "secrets/ldap.age";
+    }
+
     public static String caddyfile() {
         return "caddy/Caddyfile";
     }

@@ -208,6 +208,57 @@ public final class ComposeValidator {
         return out;
     }
 
+    private static final java.util.regex.Pattern CONTAINER_DNS = java.util.regex.Pattern.compile(
+            "^[a-z0-9-]+-[^-]+-\\d+$");
+    private static final java.util.Set<String> RESERVED_KEYS = java.util.Set.of("caddy", "spaas",
+            "spaas-controller-1", "controller");
+
+    /** Ključ servisa koji bi kao DNS alias na dijeljenoj mreži preuzeo ime drugog kontejnera. */
+    static boolean reservedServiceKey(String key) {
+        String k = key.toLowerCase(java.util.Locale.ROOT);
+        return RESERVED_KEYS.contains(k) || CONTAINER_DNS.matcher(k).matches();
+    }
+
+    /** Mreže na kojima ime kontejnera određuje kamo ide Caddy: tu nitko ne smije preuzeti tuđe ime. */
+    static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge");
+
+    /**
+     * Identitet na mreži {@code edge}: Docker DNS bi drugo ime usmjerio na kontejner koji ga preuzme ({@code aliases},
+     * {@code hostname}, {@code links} ili ključ servisa oblika imena drugog kontejnera), pa bi Caddy (i kontroler, čiji
+     * je upstream {@code spaas-controller-1}) slali promet napadaču.
+     */
+    public static List<Violation> networkIdentity(ComposeFile f, ServiceSpec spec, ClusterConfig c, NodeConfig node) {
+        List<Violation> out = new ArrayList<>();
+        for (String name : f.containers()) {
+            Map<String, Object> svc = f.service(name);
+            List<String> nets = f.networks(name);
+            boolean shared = nets.stream().anyMatch(SHARED_NETWORKS::contains);
+            if (svc.get("networks") instanceof Map<?, ?> m) {
+                for (String net : SHARED_NETWORKS) {
+                    if (m.get(net) instanceof Map<?, ?> cfg && cfg.containsKey("aliases")) {
+                        out.add(new Violation("NETWORK_ALIAS_FORBIDDEN", name, "aliases na mreži " + net
+                                + " nisu dopušteni: kontejner bi preuzeo ime drugog servisa"));
+                    }
+                }
+            }
+            if (shared && reservedServiceKey(name)) {
+                // ključ servisa je DNS alias kontejnera na svakoj njegovoj mreži: ime oblika <servis>-<kontejner>-<n>
+                // (kontroler, Caddy, upstreami drugih servisa) preuzelo bi tuđi promet
+                out.add(new Violation("SERVICE_KEY_RESERVED", name, "Ime kontejnera " + name + " na mreži edge nije"
+                        + " dopušteno: oblik <servis>-<kontejner>-<broj>, caddy i spaas su imena drugih kontejnera"));
+            }
+            if (shared) {
+                for (String key : List.of("hostname", "domainname", "links", "external_links")) {
+                    if (svc.containsKey(key)) {
+                        out.add(new Violation("NETWORK_IDENTITY_FORBIDDEN", name, key + " nije dopušten na kontejneru"
+                                + " na mreži edge"));
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     /** Objava L4 zapisa na wg IP-u noda: {@code <wgIp>:<hostPort>:<containerPort>} (UDP sa {@code /udp}). */
     public static String l4WgPublish(NodeConfig node, ServiceSpec.L4 l) {
         return node.wgIp() + ":" + l.hostPort() + ":" + l.containerPort() + ("udp".equals(l.protocol()) ? "/udp" : "");

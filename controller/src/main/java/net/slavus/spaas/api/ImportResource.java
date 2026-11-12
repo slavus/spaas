@@ -34,6 +34,8 @@ public class ImportResource {
     @Inject
     GitStore git;
 
+    @net.slavus.spaas.rbac.Requires(value = {net.slavus.spaas.rbac.Perm.SVC_CREATE,
+            net.slavus.spaas.rbac.Perm.SVC_DEPLOY}, scope = net.slavus.spaas.rbac.Requires.Target.ANY_SERVICE)
     @POST
     public ImportResponse preview(ImportRequest req) {
         if (req == null || req.name() == null || req.compose() == null) {
