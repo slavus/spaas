@@ -11,7 +11,7 @@ pri instalaciji backupa; privatni ključ ne napušta node).
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.4.0 images/node
+docker build -t spaas/node:0.5.0 images/node
 ```
 
 Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag
@@ -59,9 +59,31 @@ neprivilegirani korisnik ne bi dodao sigurnost, a skripte moraju:
 
 Zato kontejner ne izlažite ni na jednu mrežu i ne montirajte u njega ništa osim gore navedenog.
 
-## 4. Provjera
+## 4. Kolektor metrika `spaas-metrics`
+
+Isti image pokreće i drugi servis projekta, `metrics` (kontejner `spaas-metrics`, skripta
+`images/node/spaas-metrics`). Svakih 15 s (`SPAAS_METRICS_INTERVAL`, poravnato na višekratnik po satu) zapisuje
+jedan tekstni uzorak u `/var/lib/spaas/metrics/<ts>.smp`: `/proc` (CPU, load, memorija, mreža), `df`,
+`docker ps`/`docker stats`, svakih 30 min `du` po servisu (`SPAAS_METRICS_DU_INTERVAL`, u pozadini), a na edgeu i
+zbrojeni Caddy `/metrics` (`SPAAS_CADDY_COMPOSE`). Kontroler svakih 60 s pokupi nove uzorke s
+`docker exec spaas-metrics spaas-metrics read <zadnji ts>`, što ujedno briše potvrđene.
+
+- Samo čita: `/` hosta je montiran `ro,rslave` na `/host`, korijen kontejnera je read-only, sve sposobnosti osim
+  `DAC_READ_SEARCH` (za `du`) su uklonjene. Ne pokreće, ne zaustavlja i ne mijenja nijedan kontejner.
+- Nema portova ni slušatelja; host mreža je samo zato da `/proc/net/dev` pokazuje sučelja hosta. Caddy admin API
+  (`localhost:2019`) čita se iznutra, s `docker compose exec` u kontejner `caddy`; port 2019 se nikad ne objavljuje.
+  Hostovi koji nisu domene iz Caddyfilea edgea zbrajaju se pod `_other`.
+- Granice: `mem_limit: 96m`, `cpus: 0.25`, `pids_limit: 64`, naredbe pod `nice -n 19` i `timeout 10` (`du` 600 s).
+  Na disku najviše 6 h uzoraka i najviše 64 MB (najstariji se brišu), i kad kontroler dulje ne čita.
+- SELinux: `label=disable` samo za ovaj kontejner.
+- Ako se ne može pokrenuti (npr. `/` nije shared mount, pa `rslave` ne prolazi), kontroler uklanja samo njegov
+  kontejner; `spaas-node` i backup rade dalje, a nadzor noda koristi stare izvore.
+
+## 5. Provjera
 
 ```sh
 docker exec spaas-node sh -c 'restic version && docker compose version && sqlite3 --version'
 docker inspect -f '{{.State.Health.Status}}' spaas-node   # healthy
+docker inspect -f '{{.State.Health.Status}}' spaas-metrics   # healthy
+docker exec spaas-metrics spaas-metrics read 0 | head -c 200
 ```

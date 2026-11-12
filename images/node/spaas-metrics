@@ -1,0 +1,332 @@
+#!/usr/bin/env bash
+# spaas-metrics: kolektor metrika na nodeu (kontejner spaas-metrics iz imagea spaas/node, deploy/node/compose.yml).
+#
+#   spaas-metrics run             svakih SPAAS_METRICS_INTERVAL s (zadano 15, najmanje 5; poravnato na višekratnik
+#                                 intervala po satu, bez klizanja) jedan uzorak u <dir>/<ts>.smp
+#   spaas-metrics once            jedan uzorak (uz du) pa izlaz (provjera i testovi)
+#   spaas-metrics read <after>    briše potvrđene uzorke (ts <= after), ispisuje "spaas-metrics 1 <preostalo>" i
+#                                 jedan redak base64(gzip(najviše 40 uzoraka s ts > after, uzlazno)); kontroler ga
+#                                 zove kao `docker exec spaas-metrics spaas-metrics read <after>`
+#   spaas-metrics health          healthcheck: zadnji krug nije stariji od tri intervala (+60 s)
+#   spaas-metrics caddy-agg [hosts]   stdin: Caddy /metrics; stdout: zbrojevi _count po (host, code) i _bucket po
+#                                 (host, le) uz caddy_reverse_proxy_upstreams_healthy, sortirano (LC_ALL=C)
+#   spaas-metrics caddy-hosts <Caddyfile>   domene iz Caddyfilea (adrese siteova i `host` matcheri), jedna po retku
+#
+# Format uzorka čita net.slavus.spaas.metrics.SampleParser u kontroleru. Sekcija čija naredba ne uspije izostaje, a
+# umjesto nje ide "@err <sekcija> <poruka>" (najviše 200 znakova; za caddy samo izlazni kod, jer greška compose
+# datoteke može citirati redak iz .env).
+#
+# Skripta samo čita: ne pokreće, ne zaustavlja i ne mijenja nijedan kontejner, ne sluša na mreži i piše samo u svoj
+# direktorij uzoraka. Caddy admin API (localhost:2019) čita se iznutra, s docker compose exec u kontejner caddy na
+# edgeu; port se nikad ne objavljuje. Hostovi koji nisu domene iz Caddyfilea edgea zbrajaju se pod _other (Caddy
+# bilježi svaki Host zaglavlja, pa bi ih inače bilo neograničeno).
+#
+# Zadržavanje na nodeu: uzorci stariji od 6 h i najstariji iznad 64 MB ukupno se brišu u svakom krugu, pa direktorij
+# nikad ne raste preko toga (zadnji uzorak + 64 MB) ni kad kontroler dulje ne čita.
+set -uo pipefail
+export LC_ALL=C
+
+DIR="${SPAAS_METRICS_DIR:-/var/lib/spaas/metrics}"
+HOST="${SPAAS_HOST_ROOT:-/host}"
+PROC="${SPAAS_PROC:-/proc}"
+BASE="${SPAAS_BASE:-}"
+CADDY_COMPOSE="${SPAAS_CADDY_COMPOSE:-}"
+FORMAT=1
+CMD_TIMEOUT=10
+KEEP_SECONDS=21600
+MAX_BYTES=$((64 * 1024 * 1024))
+READ_MAX=40
+
+num() { # num <vrijednost> <zadano> <najmanje>
+  local v="$1"
+  [[ "$v" =~ ^[0-9]{1,6}$ ]] || v="$2"
+  (( 10#$v < $3 )) && v="$3"
+  printf '%d' "$((10#$v))"
+}
+INTERVAL="$(num "${SPAAS_METRICS_INTERVAL:-}" 15 5)"
+DU_INTERVAL="$(num "${SPAAS_METRICS_DU_INTERVAL:-}" 1800 60)"
+DU_TIMEOUT="$(num "${SPAAS_METRICS_DU_TIMEOUT:-}" 600 10)"
+
+CADDY_AWK="$(cat <<'AWK'
+BEGIN {
+	if (hosts != "") {
+		while ((getline h < hosts) > 0) {
+			h = tolower(h)
+			sub(/:[0-9]+$/, "", h)
+			if (h != "") known[h] = 1
+		}
+		close(hosts)
+	}
+}
+/^caddy_http_request_duration_seconds_(count|bucket)\{/ {
+	name = substr($0, 1, index($0, "{") - 1)
+	if (!match($0, /[{,]host="[^"]*"/)) next
+	host = tolower(substr($0, RSTART + 7, RLENGTH - 8))
+	sub(/:[0-9]+$/, "", host)
+	if (host != "_other" && !(host in known)) host = "_other"
+	if (name ~ /_count$/) { k = "code"; ok = match($0, /[{,]code="[^"]*"/); off = 7 }
+	else { k = "le"; ok = match($0, /[{,]le="[^"]*"/); off = 5 }
+	if (!ok) next
+	v = substr($0, RSTART + off, RLENGTH - off - 1)
+	if ($NF !~ /^[-+]?[0-9.]+([eE][-+]?[0-9]+)?$/) { bad = 1; exit }
+	sum[name "{host=\"" host "\"," k "=\"" v "\"}"] += $NF
+	next
+}
+/^caddy_reverse_proxy_upstreams_healthy\{/ { print }
+END {
+	if (bad) exit 2
+	for (key in sum) printf "%s %.0f\n", key, sum[key]
+}
+AWK
+)"
+
+HOSTS_AWK="$(cat <<'AWK'
+function emit(d) {
+	d = tolower(d)
+	sub(/^https?:\/\//, "", d)
+	sub(/\/.*$/, "", d)
+	sub(/:[0-9]+$/, "", d)
+	if (d ~ /^[a-z0-9.-]+$/ && d ~ /[a-z]/) print d
+}
+/^[^[:space:]#({@}][^{]*\{[[:space:]]*$/ {
+	line = $0
+	sub(/\{[[:space:]]*$/, "", line)
+	n = split(line, a, /[ ,]+/)
+	for (i = 1; i <= n; i++) emit(a[i])
+	next
+}
+/^[[:space:]]*@[^[:space:]]+[[:space:]]+host[[:space:]]/ { for (i = 3; i <= NF; i++) emit($i); next }
+/^[[:space:]]*host[[:space:]]/ { for (i = 2; i <= NF; i++) emit($i); next }
+AWK
+)"
+
+# Svaka naredba koja dira sustav: najniži prioritet i rok.
+q() { nice -n 19 timeout "$CMD_TIMEOUT" "$@"; }
+
+caddy_agg() { awk -v hosts="${1:-}" "$CADDY_AWK" | sort; }
+
+caddy_hosts() { awk "$HOSTS_AWK" "$1" | sort -u; }
+
+valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }
+
+err_text() { # err_text <sekcija> <izlaz>
+  if [ "$2" -eq 124 ]; then
+    printf 'istek vremena (%s s)' "$CMD_TIMEOUT"
+    return
+  fi
+  local msg=""
+  if [ "$1" != caddy ]; then
+    msg="$(tr -c '[:print:]' ' ' < "$WORK/err" | head -c 200)"
+    msg="${msg#"${msg%%[! ]*}"}"
+    msg="${msg%"${msg##*[! ]}"}"
+  fi
+  printf '%s' "${msg:-izlaz $2}"
+}
+
+# section <ime> <funkcija>: ispis ide u uzorak samo kad naredba uspije; inače samo "@err <ime> <poruka>".
+section() {
+  local name="$1" rc
+  shift
+  if "$@" > "$WORK/out" 2> "$WORK/err" < /dev/null; then
+    printf '@%s\n' "$name"
+    cat "$WORK/out"
+  else
+    rc=$?
+    printf '@err %s %s\n' "$name" "$(err_text "$name" "$rc")"
+  fi
+}
+
+s_stat() { head -n 1 "$PROC/stat" | grep '^cpu '; }
+s_load() { cat "$PROC/loadavg"; }
+s_mem() { grep -E '^(MemTotal|MemAvailable):' "$PROC/meminfo"; }
+s_net() { cat "$PROC/net/dev"; }
+
+s_df() {
+  local p out seen=""
+  for p in "$HOST" "$HOST$BASE" "$HOST/backups"; do
+    case "$seen" in *"|$p|"*) continue ;; esac
+    seen="$seen|$p|"
+    [ -d "$p" ] || continue
+    out="$(q df -P -B1 -- "$p" | awk 'NR == 2 { print $2 "\t" $3 }')" || return 1
+    [ -n "$out" ] || return 1
+    printf '%s\t%s\n' "$p" "$out"
+  done
+}
+
+s_ps() {
+  q docker ps -a --format \
+    '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}'
+}
+
+s_stats() { q docker stats --no-stream --format '{{.ID}}\t{{.CPUPerc}}\t{{.MemUsage}}'; }
+
+s_caddy() {
+  local compose="$HOST$CADDY_COMPOSE" caddyfile
+  caddyfile="${compose%/*}/conf/Caddyfile"
+  : > "$WORK/hosts"
+  [ -f "$caddyfile" ] && caddy_hosts "$caddyfile" > "$WORK/hosts"
+  q docker compose -f "$compose" exec -T caddy wget -qO- http://127.0.0.1:2019/metrics | caddy_agg "$WORK/hosts"
+}
+
+# du u pozadini (ne usporava uzorkovanje); gotov rezultat je <dir>/.du, a sljedeći uzorak ga preuzme.
+du_bytes() {
+  nice -n 19 timeout "$DU_TIMEOUT" du -sb -- "$1" 2> /dev/null | awk 'NR == 1 && $1 ~ /^[0-9]+$/ { print $1 }'
+}
+
+du_run() {
+  local d svc bytes
+  {
+    printf '@du %s\n' "$(date +%s)"
+    if [ -n "$BASE" ]; then
+      for d in "$HOST$BASE"/*/_data; do
+        [ -d "$d" ] || continue
+        svc="${d%/_data}"
+        svc="${svc##*/}"
+        valid_name "$svc" || continue
+        bytes="$(du_bytes "$d")"
+        [ -n "$bytes" ] && printf '%s\tdata\t%s\n' "$bytes" "$svc"
+      done
+    fi
+    for d in "$HOST/backups"/*/; do
+      d="${d%/}"
+      [ -d "$d" ] || continue
+      svc="${d##*/}"
+      valid_name "$svc" || continue
+      bytes="$(du_bytes "$d")"
+      [ -n "$bytes" ] && printf '%s\tbackups\t%s\n' "$bytes" "$svc"
+    done
+    true
+  } > "$DIR/.du.part" 2> /dev/null && mv -f "$DIR/.du.part" "$DIR/.du"
+}
+
+write_sample() {
+  local ts="$1" tmp="$DIR/$1.smp.tmp"
+  {
+    printf '@sample %s %s\n' "$ts" "$FORMAT"
+    section stat s_stat
+    section load s_load
+    section mem s_mem
+    section df s_df
+    section net s_net
+    section ps s_ps
+    section stats s_stats
+    if [ -n "$CADDY_COMPOSE" ]; then
+      section caddy s_caddy
+    fi
+    if mv -f "$DIR/.du" "$WORK/du" 2> /dev/null; then
+      cat "$WORK/du"
+    fi
+    printf '@end\n'
+  } > "$tmp" 2> /dev/null
+  if [ $? -ne 0 ] || ! mv -f "$tmp" "$DIR/$ts.smp"; then
+    rm -f "$tmp"
+  fi
+}
+
+# Uzorci stariji od 6 h, pa najstariji dok ukupno ne padne na 64 MB.
+cleanup() {
+  ( cd "$DIR" 2> /dev/null || exit 0
+    find . -maxdepth 1 -name '*.smp' -printf '%f %s\n' | sort -n \
+      | awk -v cut="$(($1 - KEEP_SECONDS))" -v max="$MAX_BYTES" '
+          { name[NR] = $1; size[NR] = $2; total += $2 }
+          END {
+            for (i = 1; i <= NR; i++) {
+              if (substr(name[i], 1, index(name[i], ".") - 1) + 0 < cut || total > max) {
+                print name[i]
+                total -= size[i]
+              }
+            }
+          }' \
+      | xargs -r rm -f -- )
+}
+
+start() {
+  mkdir -p "$DIR" || exit 1
+  WORK="$(mktemp -d)" || exit 1
+  rm -f "$DIR"/*.smp.tmp "$DIR/.du.part"
+}
+
+DU_PID=""
+du_running() { [ -n "$DU_PID" ] && kill -0 "$DU_PID" 2> /dev/null; }
+
+cmd_run() {
+  start
+  trap 'du_running && kill "$DU_PID" 2> /dev/null; rm -rf "$WORK"; exit 0' TERM INT
+  local now next last_du=0
+  while :; do
+    now="$(date +%s)"
+    if (( now - last_du >= DU_INTERVAL )) && ! du_running; then
+      last_du="$now"
+      du_run &
+      DU_PID=$!
+    fi
+    write_sample "$now"
+    cleanup "$now"
+    touch "$DIR/.heartbeat"
+    now="$(date +%s)"
+    next=$(( (now / INTERVAL + 1) * INTERVAL ))
+    sleep "$(( next - now ))" &
+    wait $!
+  done
+}
+
+cmd_once() {
+  start
+  du_run
+  local now
+  now="$(date +%s)"
+  write_sample "$now"
+  cleanup "$now"
+  touch "$DIR/.heartbeat"
+  rm -rf "$WORK"
+}
+
+cmd_read() {
+  local after="${1:-}" f ts rest=0 files=() acked=()
+  if ! [[ "$after" =~ ^[0-9]{1,18}$ ]]; then
+    echo "spaas-metrics read: očekuje se ts (cijeli broj)" >&2
+    exit 2
+  fi
+  if [ ! -d "$DIR" ]; then
+    printf 'spaas-metrics %s 0\n\n' "$FORMAT"
+    return
+  fi
+  while read -r f; do
+    ts="${f%.smp}"
+    [[ "$ts" =~ ^[0-9]{1,18}$ ]] || continue
+    if (( 10#$ts <= 10#$after )); then
+      acked+=("$DIR/$f")
+    elif (( ${#files[@]} < READ_MAX )); then
+      files+=("$DIR/$f")
+    else
+      rest=$((rest + 1))
+    fi
+  done < <(cd "$DIR" && find . -maxdepth 1 -name '*.smp' -printf '%f\n' | sort -n)
+  (( ${#acked[@]} > 0 )) && rm -f -- "${acked[@]}"
+  printf 'spaas-metrics %s %s\n' "$FORMAT" "$rest"
+  if (( ${#files[@]} == 0 )); then
+    echo
+    return
+  fi
+  cat -- "${files[@]}" 2> /dev/null | gzip -c | base64 -w0
+  echo
+}
+
+cmd_health() {
+  local hb="$DIR/.heartbeat" at
+  at="$(stat -c %Y "$hb" 2> /dev/null)" || exit 1
+  (( $(date +%s) - at <= 3 * INTERVAL + 60 ))
+}
+
+case "${1:-}" in
+  run) cmd_run ;;
+  once) cmd_once ;;
+  read) shift; cmd_read "$@" ;;
+  health) cmd_health ;;
+  caddy-agg) shift; caddy_agg "${1:-}" ;;
+  caddy-hosts) shift; caddy_hosts "${1:?Caddyfile}" ;;
+  *)
+    echo "upotreba: spaas-metrics run|once|read <after>|health|caddy-agg [hosts]|caddy-hosts <Caddyfile>" >&2
+    exit 2
+    ;;
+esac

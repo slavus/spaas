@@ -76,6 +76,8 @@ public class BackupInstaller {
     static final String NODE_COMPOSE = ETC_NODE + "/compose.yml";
     static final String NODE_DOTENV = ETC_NODE + "/.env";
     static final String NODE_PROJECT = "spaas-node";
+    /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#NODE}). */
+    public static final String METRICS_CONTAINER = "spaas-metrics";
     static final String BACKUPS = "/backups";
     static final String SCHEDULE_SMALL = "0 */6 * * *";
     static final String SCHEDULE_LARGE = "0 3 * * *";
@@ -138,6 +140,16 @@ public class BackupInstaller {
     public void skipWith(Supplier<Set<String>> skip) {
         this.alwaysSkip = skip == null ? Set::of : skip;
     }
+
+    /**
+     * Zadnja greška pokretanja kolektora metrika na nodeu (od pokretanja kontrolera; uspješno pokretanje je briše).
+     * Neuspjeh kolektora ne ruši pripremu noda: uklanja se samo njegov kontejner.
+     */
+    public Optional<String> metricsError(String node) {
+        return Optional.ofNullable(metricsErrors.get(node));
+    }
+
+    private final Map<String, String> metricsErrors = new ConcurrentHashMap<>();
 
     /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
     public Map<String, String> errors() {
@@ -459,7 +471,7 @@ public class BackupInstaller {
         byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
         ex.write(NODE_ENV, creds, "600");
         // spaas-node (novi image) prije SFTP koraka: neuspjeh ključa ili host ključa ne smije ostaviti stari kontejner
-        ensureSpaasNode(ex, in.node().basePath());
+        ensureSpaasNode(ex, in.node(), in.cluster());
         ClusterConfig.BackupTarget target = in.cluster().backup();
         boolean sftp = target != null && SftpTarget.isSftp(target.url());
         String pub;
@@ -519,16 +531,29 @@ public class BackupInstaller {
      * obnovu ponavlja sljedeća instalacija na tom nodeu (spremanje servisa, watcher, ponovna instalacija noda).
      * Backup koji počne između provjere i obnove i dalje može biti prekinut; njegove zaustavljene kontejnere pokreće
      * {@code entrypoint.sh} novog kontejnera ({@link BackupScript#STOPPED_FILE}).
+     *
+     * <p>Servisi se pokreću zasebno, {@code node} pa {@code metrics}, i samo unutar projekta {@code spaas-node}:
+     * <ul>
+     *   <li>novi {@code node} koji se ne pokrene vraća prijašnji compose i {@code .env} (stari image je lokalno) i
+     *       ponovno ga pokreće; instalacija tada završava greškom noda;</li>
+     *   <li>kolektor ({@link #METRICS_CONTAINER}) nije obavezan: ako se ne pokrene (npr. {@code /} hosta nije shared
+     *       mount, pa {@code rslave} ne prolazi), uklanja se samo njegov kontejner i greška ide u
+     *       {@link #metricsError}; priprema noda uspijeva;</li>
+     *   <li>nepromijenjen {@code spaas-node} koji radi uz kolektor koji ne radi: pokreće se samo kolektor.</li>
+     * </ul>
      */
-    private void ensureSpaasNode(NodeExecutor ex, String base) {
+    private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
-        byte[] env = ("SPAAS_BASE=" + base + "\nSPAAS_NODE_IMAGE=" + SpaasImages.NODE + "\n")
-                .getBytes(StandardCharsets.UTF_8);
-        boolean same = ex.read(NODE_COMPOSE).map(b -> Arrays.equals(b, compose)).orElse(false)
-                && ex.read(NODE_DOTENV).map(b -> Arrays.equals(b, env)).orElse(false);
-        ExecResult running = ex.exec("docker inspect -f '{{.State.Running}}' " + NODE_PROJECT, TIMEOUT);
-        boolean isRunning = running.ok() && running.stdout().strip().equals("true");
+        byte[] env = nodeEnv(node, cluster).getBytes(StandardCharsets.UTF_8);
+        Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
+        Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
+        boolean same = oldCompose.map(b -> Arrays.equals(b, compose)).orElse(false)
+                && oldEnv.map(b -> Arrays.equals(b, env)).orElse(false);
+        boolean isRunning = running(ex, NODE_PROJECT);
         if (same && isRunning) {
+            if (!running(ex, METRICS_CONTAINER)) {
+                startMetrics(ex, node.name());
+            }
             return;
         }
         if (isRunning) {
@@ -537,7 +562,72 @@ public class BackupInstaller {
         ensureNodeImage(ex);
         ex.write(NODE_COMPOSE, compose, "644");
         ex.write(NODE_DOTENV, env, "644");
-        must(ex, "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT + " up -d");
+        ExecResult up = ex.exec(COMPOSE_UP + "node", TIMEOUT);
+        if (!up.ok()) {
+            String error = COMPOSE_UP + "node: " + output(up);
+            if (oldCompose.isPresent() && oldEnv.isPresent()) {
+                ex.write(NODE_COMPOSE, oldCompose.get(), "644");
+                ex.write(NODE_DOTENV, oldEnv.get(), "644");
+                ExecResult back = ex.exec(COMPOSE_UP + "node", TIMEOUT);
+                error += back.ok() ? "; vraćen prijašnji spaas-node"
+                        : "; vraćanje prijašnjeg spaas-node nije uspjelo: " + output(back);
+            }
+            throw new IllegalStateException(error);
+        }
+        startMetrics(ex, node.name());
+    }
+
+    private static final String COMPOSE = "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT;
+    private static final String COMPOSE_UP = COMPOSE + " up -d ";
+
+    /** Interval uzorkovanja kolektora u sekundama (kontroler čita pakete svakih 60 s). */
+    static final int METRICS_INTERVAL = 15;
+    /** Interval mjerenja {@code du} po servisu u sekundama. */
+    static final int METRICS_DU_INTERVAL = 1800;
+
+    /**
+     * {@code .env} projekta {@code spaas-node}: bazna putanja, image, intervali kolektora i na edgeu
+     * {@code SPAAS_CADDY_COMPOSE} (putanja na hostu; kolektor je čita ispod {@code /host}).
+     */
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster) {
+        StringBuilder sb = new StringBuilder()
+                .append("SPAAS_BASE=").append(node.basePath()).append('\n')
+                .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
+                .append("SPAAS_METRICS_INTERVAL=").append(METRICS_INTERVAL).append('\n')
+                .append("SPAAS_METRICS_DU_INTERVAL=").append(METRICS_DU_INTERVAL).append('\n');
+        if (node.name().equals(cluster.edgeNode())) {
+            sb.append("SPAAS_CADDY_COMPOSE=").append(node.basePath()).append('/').append(cluster.caddyDir())
+                    .append("/compose.yml\n");
+        }
+        return sb.toString();
+    }
+
+    private static boolean running(NodeExecutor ex, String container) {
+        ExecResult r = ex.exec("docker inspect -f '{{.State.Running}}' " + container, TIMEOUT);
+        return r.ok() && r.stdout().strip().equals("true");
+    }
+
+    /** Pokreće kolektor; neuspjeh uklanja samo njegov kontejner (ne ostaje u petlji ponovnog pokretanja). */
+    private void startMetrics(NodeExecutor ex, String nodeName) {
+        ExecResult r = ex.exec(COMPOSE_UP + "metrics", TIMEOUT);
+        if (r.ok()) {
+            metricsErrors.remove(nodeName);
+            return;
+        }
+        String error = "Kolektor metrika " + METRICS_CONTAINER + " na nodeu " + nodeName + " se nije pokrenuo: "
+                + output(r);
+        ExecResult rm = ex.exec(COMPOSE + " rm -fs metrics", TIMEOUT);
+        if (!rm.ok()) {
+            error += "; uklanjanje kontejnera nije uspjelo: " + output(rm);
+        }
+        metricsErrors.put(nodeName, error);
+        LOG.warn(error);
+    }
+
+    private static String output(ExecResult r) {
+        String err = r.stderr().strip();
+        String out = err.isEmpty() ? r.stdout().strip() : err;
+        return out.isEmpty() ? "izlaz " + r.exitCode() : out;
     }
 
     /**
@@ -584,6 +674,7 @@ public class BackupInstaller {
         must(ex, "mkdir -p " + NODE_IMAGE_DIR);
         ex.write(NODE_IMAGE_DIR + "/Dockerfile", resource(NODE_IMAGE_RESOURCE + "/Dockerfile"), "644");
         ex.write(NODE_IMAGE_DIR + "/entrypoint.sh", resource(NODE_IMAGE_RESOURCE + "/entrypoint.sh"), "755");
+        ex.write(NODE_IMAGE_DIR + "/spaas-metrics", resource(NODE_IMAGE_RESOURCE + "/spaas-metrics"), "755");
         must(ex, "docker build -t " + SpaasImages.NODE + " " + NODE_IMAGE_DIR, BUILD_TIMEOUT);
     }
 

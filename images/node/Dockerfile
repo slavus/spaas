@@ -39,10 +39,13 @@ RUN { apk list -I docker-cli docker-cli-compose restic rsync sqlite zstd jq bash
           | cut -d' ' -f1; \
       echo "supercronic-${SUPERCRONIC_VERSION}"; } | sort > /etc/spaas-node-versions
 
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod 0755 /usr/local/bin/entrypoint.sh
+# spaas-metrics: kolektor metrika (servis metrics u deploy/node/compose.yml); treba bash, GNU coreutils/findutils
+# (df -B1, du -sb, find -printf, base64 -w0), gzip, awk (busybox) i docker compose, sve već gore.
+COPY entrypoint.sh spaas-metrics /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/spaas-metrics
 
-# Radi kao root: treba docker.sock i pisanje u /backups (vidi deploy/node/README.md).
+# Radi kao root: treba docker.sock i pisanje u /backups (vidi deploy/node/README.md). Kontejner spaas-metrics
+# ima vlastiti healthcheck (spaas-metrics health) u compose datoteci.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
     CMD pgrep -x supercronic >/dev/null || exit 1
 
