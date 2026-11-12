@@ -46,11 +46,22 @@ public class MetricsResource {
         };
     }
 
+    /** Vidljivi servisi i ručne stranice Caddyfilea ({@code cluster.settings}, kao Caddyfile u Postavkama). */
+    private MetricsViews.Viewer viewer() {
+        boolean settings;
+        try {
+            settings = access.canCluster(Perm.CLUSTER_SETTINGS);
+        } catch (RuntimeException e) {
+            settings = false;
+        }
+        return new MetricsViews.Viewer(visible(), settings);
+    }
+
     @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
     @GET
     @Path("/overview")
     public OverviewMetrics overview() {
-        return views.overview(visible());
+        return views.overview(viewer());
     }
 
     @Requires(value = Perm.NODE_VIEW, scope = Requires.Target.CLUSTER)
@@ -84,6 +95,6 @@ public class MetricsResource {
     @GET
     @Path("/traffic")
     public TrafficView traffic(@QueryParam("range") @DefaultValue("24h") String range) {
-        return views.traffic(Range.parse(range), visible());
+        return views.traffic(Range.parse(range), viewer());
     }
 }

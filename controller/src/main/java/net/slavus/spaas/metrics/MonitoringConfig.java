@@ -14,7 +14,9 @@ import java.util.Map;
 public record MonitoringConfig(Thresholds thresholds, Map<String, Thresholds> nodes, Notify notifications) {
 
     public MonitoringConfig {
+        thresholds = thresholds == null ? Thresholds.DEFAULTS : thresholds;
         nodes = nodes == null ? Map.of() : Map.copyOf(nodes);
+        notifications = notifications == null ? Notify.DEFAULTS : notifications;
     }
 
     /**

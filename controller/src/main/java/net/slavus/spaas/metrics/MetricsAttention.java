@@ -169,7 +169,10 @@ public class MetricsAttention implements NodeRemoved {
         }
         Set<String> seen = new HashSet<>();
         Set<String> mounts = new HashSet<>();
-        for (Sample.Fs f : n.fs()) {
+        // najkraći mount prvi: ista stavka (i ref) bez obzira na redoslijed u uzorku
+        List<Sample.Fs> byMount = n.fs().stream().sorted(java.util.Comparator.comparingInt((Sample.Fs f) ->
+                f.mount().length()).thenComparing(Sample.Fs::mount)).toList();
+        for (Sample.Fs f : byMount) {
             // isti datotečni sustav pod više mountova (npr. / i /opt/spaas): jedna stavka
             if (f.total() <= 0 || !seen.add(f.total() + "/" + f.used())) continue;
             String mount = displayMount(f.mount());

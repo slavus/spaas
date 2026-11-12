@@ -62,7 +62,8 @@ class NodeAttentionTest {
         problems.set("wg-route:192.168.5.0/24", "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu");
         var all = attention.all();
         assertTrue(all.get("edge").contains(new NodeAttention.Issue("wg-route", "warn",
-                "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu")), all.get("edge").toString());
+                "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu", "192.168.5.0/24")),
+                all.get("edge").toString());
         assertTrue(all.get("n1").stream().noneMatch(i -> i.kind().equals("wg-route")));
     }
 

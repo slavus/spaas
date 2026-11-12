@@ -38,6 +38,19 @@ public final class RepoYaml {
         }
     }
 
+    /** Kao {@link #readStrict}, uz isključene značajke čitanja (npr. {@code ACCEPT_FLOAT_AS_INT}: 75.5 nije 75). */
+    public static <T> T readStrict(byte[] yaml, Class<T> type,
+            com.fasterxml.jackson.databind.DeserializationFeature... disabled) {
+        try {
+            com.fasterxml.jackson.databind.ObjectReader r = MAPPER.readerFor(type)
+                    .with(com.fasterxml.jackson.core.StreamReadFeature.STRICT_DUPLICATE_DETECTION);
+            for (com.fasterxml.jackson.databind.DeserializationFeature f : disabled) r = r.without(f);
+            return r.readValue(yaml);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     public static byte[] write(Object value) {
         try {
             return MAPPER.writeValueAsBytes(value);

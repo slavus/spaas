@@ -80,8 +80,9 @@ class AttentionFeedTest {
         }
         for (String s : List.of("svc-a", "svc-b")) {
             files.put("services/" + s + "/app.yml", RepoYaml.write(new ServiceSpec(s, s.equals("svc-a") ? "n1" : "n2",
-                    null, null, null, null, null, null)));
+                    null, s.equals("svc-a") ? "shop.example.com" : null, null, null, null, null)));
         }
+        files.put("routes/stari.yml", utf8("name: stari\ndomain: stari.example.com\nupstream: 203.0.113.5:80\n"));
         GitStore git = mock(GitStore.class);
         when(git.read(anyString())).thenAnswer(i -> Optional.ofNullable(files.get(i.<String>getArgument(0))));
         when(git.list(anyString())).thenAnswer(i -> {
@@ -178,12 +179,75 @@ class AttentionFeedTest {
         List<String> first = keys(feed.all());
         clock.now = clock.now.plus(Duration.ofMinutes(1));
         assertEquals(first, keys(feed.all()));
-        // dvije stavke iste vrste na istom servisu bez ref-a dobiju redni broj
-        serviceIssues.put("svc-a", List.of(new Attention("kept-dir", "info", "x"), new Attention("kept-dir", "info",
+        // dvije stavke iste vrste na istom servisu: ključ po ref-u, pa uklanjanje prve ne mijenja ključ druge
+        serviceIssues.put("svc-a", List.of(new Attention("kept-dir", "warn", "x", "n1:/srv/a/_old/x"),
+                new Attention("kept-dir", "warn", "y", "n1:/srv/a/_old/y")));
+        clock.now = clock.now.plus(Duration.ofMinutes(1));
+        List<AttentionItem> both = feed.all();
+        assertTrue(keys(both).containsAll(List.of("service:kept-dir:svc-a:n1:/srv/a/_old/x",
+                "service:kept-dir:svc-a:n1:/srv/a/_old/y")), keys(both).toString());
+        Instant secondSince = item(both, "service:kept-dir:svc-a:n1:/srv/a/_old/y").since();
+        serviceIssues.put("svc-a", List.of(new Attention("kept-dir", "warn", "y", "n1:/srv/a/_old/y")));
+        clock.now = clock.now.plus(Duration.ofMinutes(1));
+        List<AttentionItem> one = feed.all();
+        assertEquals(secondSince, item(one, "service:kept-dir:svc-a:n1:/srv/a/_old/y").since());
+        assertEquals("n1:/srv/a/_old/y", item(one, "service:kept-dir:svc-a:n1:/srv/a/_old/y").ref());
+        // izvor bez ref-a: redni broj kao zadnja mogućnost
+        serviceIssues.put("svc-a", List.of(new Attention("x-kind", "info", "x"), new Attention("x-kind", "info",
                 "y")));
         clock.now = clock.now.plus(Duration.ofMinutes(1));
-        List<String> keys = keys(feed.all());
-        assertTrue(keys.containsAll(List.of("service:kept-dir:svc-a", "service:kept-dir:svc-a:2")), keys.toString());
+        assertTrue(keys(feed.all()).containsAll(List.of("service:x-kind:svc-a", "service:x-kind:svc-a:2")));
+    }
+
+    @Test
+    void certExpiringVisibleByDomainOwner() {
+        nodeIssues.put("edge", List.of(
+                new NodeAttention.Issue("cert-expiring", "warn", "certifikat shop.example.com istječe za 5 dana",
+                        "shop.example.com"),
+                new NodeAttention.Issue("cert-expiring", "warn", "certifikat stari.example.com istječe za 5 dana",
+                        "stari.example.com"),
+                new NodeAttention.Issue("cert-expiring", "warn", "certifikat rucno.example.com istječe za 5 dana",
+                        "rucno.example.com")));
+        String shop = "node:cert-expiring:edge:shop.example.com";
+        String route = "node:cert-expiring:edge:stari.example.com";
+        String manual = "node:cert-expiring:edge:rucno.example.com";
+        // node.view bez servisa: samo vanjska ruta
+        List<String> nodeOnly = keys(feed.visible(access(Set.of(), Set.of(Perm.NODE_VIEW))));
+        assertTrue(nodeOnly.contains(route), nodeOnly.toString());
+        assertFalse(nodeOnly.contains(shop) || nodeOnly.contains(manual), nodeOnly.toString());
+        // vidi servis: i njegovu domenu; ručna stranica traži cluster.settings
+        List<String> withSvc = keys(feed.visible(access(Set.of("svc-a"), Set.of(Perm.NODE_VIEW))));
+        assertTrue(withSvc.containsAll(List.of(shop, route)), withSvc.toString());
+        assertFalse(withSvc.contains(manual), withSvc.toString());
+        List<String> settings = keys(feed.visible(access(Set.of(), Set.of(Perm.NODE_VIEW, Perm.CLUSTER_SETTINGS))));
+        assertTrue(settings.containsAll(List.of(route, manual)), settings.toString());
+        // isto pravilo za /api/attention/nodes
+        Map<String, List<NodeAttention.Issue>> filtered = feed.visibleNodeIssues(nodeIssues,
+                access(Set.of(), Set.of(Perm.NODE_VIEW)));
+        assertEquals(List.of("stari.example.com"), filtered.get("edge").stream().map(NodeAttention.Issue::ref)
+                .toList());
+        assertEquals(nodeIssues.get("n2"), filtered.get("n2"));
+    }
+
+    @Test
+    void concurrentCallersGetLastListWhileRefreshing() throws Exception {
+        List<String> first = keys(feed.all());
+        clock.now = clock.now.plus(Duration.ofMinutes(1));
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        when(feed.nodes.all()).thenAnswer(i -> {
+            entered.countDown();
+            release.await();
+            return Map.of();
+        });
+        Thread refresher = new Thread(feed::all);
+        refresher.start();
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        // dok jedna nit čita izvore (npr. SSH na edge), druga odmah dobije zadnji popis
+        assertEquals(first, keys(feed.all()));
+        release.countDown();
+        refresher.join(5000);
+        assertTrue(keys(feed.all()).stream().noneMatch(k -> k.startsWith("node:")));
     }
 
     @Test

@@ -389,11 +389,26 @@ public class MetricsStore {
 
     /** Ukupno preko svih domena: {@code rps} (zahtjeva u sekundi) i {@code e5pct} (udio 5xx u %). */
     public Map<String, Points> hostsTotal(Range r, long now) {
+        return hostsTotal(r, now, null);
+    }
+
+    /** Kao {@link #hostsTotal(Range, long)}, samo preko domena {@code hosts} (null = sve). */
+    public Map<String, Points> hostsTotal(Range r, long now, Collection<String> hosts) {
         Grid g = grid(r, now, SUM_MIN_STEP);
+        if (hosts != null && hosts.isEmpty()) {
+            Map<String, Points> out = new LinkedHashMap<>();
+            out.put("rps", points(g, empty(g.n())));
+            out.put("e5pct", points(g, empty(g.n())));
+            return out;
+        }
+        String only = hosts == null ? "" : " AND sid IN (SELECT id FROM series WHERE kind = 'host' AND key IN ("
+                + String.join(",", Collections.nCopies(hosts.size(), "?")) + "))";
+        List<Object> args = new ArrayList<>(List.of(g.step(), g.step(), g.from(), g.until()));
+        if (hosts != null) args.addAll(hosts);
         Double[] rps = empty(g.n());
         Double[] e5pct = empty(g.n());
         String sql = "SELECT b, sum(r), sum(e) FROM (SELECT (ts / ?) * ? AS b, avg(rps) AS r, avg(e5) AS e FROM host_"
-                + g.suffix() + " WHERE ts >= ? AND ts < ? GROUP BY sid, b) GROUP BY b";
+                + g.suffix() + " WHERE ts >= ? AND ts < ?" + only + " GROUP BY sid, b) GROUP BY b";
         query(sql, rs -> {
             int i = g.index(rs.getLong(1));
             if (i >= 0) {
@@ -402,7 +417,7 @@ public class MetricsStore {
                 rps[i] = total;
                 e5pct[i] = total == null || errors == null || total <= 0 ? null : errors * 100.0 / total;
             }
-        }, g.step(), g.step(), g.from(), g.until());
+        }, args.toArray());
         Map<String, Points> out = new LinkedHashMap<>();
         out.put("rps", points(g, rps));
         out.put("e5pct", points(g, e5pct));

@@ -116,6 +116,27 @@ class AttentionResourceTest {
     }
 
     @Test
+    void manualSiteCertificateNeedsClusterSettings() {
+        List<NodeAttention.Issue> edge = List.of(new NodeAttention.Issue("cert-expiring", "warn",
+                "certifikat rucno.test.local istječe za 5 dana", "rucno.test.local"),
+                new NodeAttention.Issue("node-disk", "warn", "disk / 80 % (prag 75 %)", "/"));
+        Mockito.when(nodes.all()).thenReturn(Map.of("edge", edge));
+        Mockito.when(nodes.issues("edge")).thenReturn(edge);
+        String operator = login("operator");
+        assertFalse(keys(operator).contains("node:cert-expiring:edge:rucno.test.local"));
+        List<String> perNode = as(operator).get("/api/attention/nodes/edge").then().statusCode(200).extract()
+                .jsonPath().getList("kind");
+        assertTrue(perNode.contains("node-disk") && !perNode.contains("cert-expiring"), perNode.toString());
+        List<String> all = as(operator).get("/api/attention/nodes").then().statusCode(200).extract().jsonPath()
+                .getList("edge.kind");
+        assertFalse(all.contains("cert-expiring"), all.toString());
+        String admin = login("admin", RbacFixture.ADMIN_PASSWORD);
+        assertTrue(keys(admin).contains("node:cert-expiring:edge:rucno.test.local"));
+        assertTrue(as(admin).get("/api/attention/nodes/edge").then().statusCode(200).extract().jsonPath()
+                .<String>getList("kind").contains("cert-expiring"));
+    }
+
+    @Test
     void anonymousIsRejected() {
         io.restassured.RestAssured.given().get("/api/attention").then().statusCode(401);
     }

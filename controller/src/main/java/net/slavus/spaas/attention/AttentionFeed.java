@@ -12,7 +12,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import net.slavus.spaas.api.ApplyStatus;
 import net.slavus.spaas.auth.Breakglass;
@@ -107,8 +106,8 @@ public class AttentionFeed {
 
     Clock clock = Clock.systemUTC();
 
-    private Instant cachedAt;
-    private List<AttentionItem> cached = List.of();
+    private volatile Snapshot snapshot;
+    private final java.util.concurrent.locks.ReentrantLock refresh = new java.util.concurrent.locks.ReentrantLock();
     private Map<String, List<AttentionItem>> lastBySource = Map.of();
     private final Map<String, Instant> since = new HashMap<>();
 
@@ -121,10 +120,31 @@ public class AttentionFeed {
         return out;
     }
 
-    /** Sve stavke bez filtra po pravima (obavijesti), poredane: težina, izvor, predmet. */
-    public synchronized List<AttentionItem> all() {
-        Instant now = clock.instant();
-        if (cachedAt != null && now.isBefore(cachedAt.plusSeconds(cacheSeconds))) return cached;
+    /**
+     * Sve stavke bez filtra po pravima (obavijesti), poredane: težina, izvor, predmet. Osvježava jedna nit (izvori
+     * mogu čitati edge preko SSH-a); ostale za to vrijeme dobiju zadnji popis, a čekaju samo prije prvog.
+     */
+    public List<AttentionItem> all() {
+        Snapshot s = snapshot;
+        if (s != null && clock.instant().isBefore(s.at().plusSeconds(cacheSeconds))) return s.items();
+        if (s != null && !refresh.tryLock()) return s.items();
+        if (s == null) refresh.lock();
+        try {
+            Snapshot again = snapshot;
+            if (again != null && again != s && clock.instant().isBefore(again.at().plusSeconds(cacheSeconds))) {
+                return again.items();
+            }
+            snapshot = compute(clock.instant());
+            return snapshot.items();
+        } finally {
+            refresh.unlock();
+        }
+    }
+
+    /** Popis s vlasnicima domena certifikata (za filtar); {@code at} je trenutak čitanja izvora. */
+    private record Snapshot(Instant at, List<AttentionItem> items, Map<String, String> certOwners) {}
+
+    private Snapshot compute(Instant now) {
         ClusterState state;
         try {
             state = ClusterState.load(git);
@@ -152,12 +172,12 @@ public class AttentionFeed {
         Set<String> keys = new HashSet<>();
         for (String src : SOURCES) {
             for (AttentionItem i : bySource.getOrDefault(src, List.of())) {
-                // ista vrsta na istom predmetu bez ref-a: redni broj
+                // zadnja mogućnost: ista vrsta na istom predmetu bez ref-a (izvor bez ref-a) dobije redni broj
                 String key = i.key();
                 for (int n = 2; !keys.add(key); n++) key = i.key() + ":" + n;
                 Instant first = since.computeIfAbsent(key, k -> now);
                 items.add(new AttentionItem(key, i.source(), i.kind(), i.severity(), i.subject(), i.node(),
-                        i.driftKind(), i.message(), first));
+                        i.driftKind(), i.ref(), i.message(), first));
             }
         }
         since.keySet().retainAll(keys);
@@ -165,26 +185,90 @@ public class AttentionFeed {
                 .thenComparingInt(i -> rank(SOURCES, i.source()))
                 .thenComparing(i -> i.subject() == null ? "" : i.subject()));
         lastBySource = bySource;
-        cached = List.copyOf(items);
-        cachedAt = now;
-        return cached;
+        Map<String, String> owners = s != null ? certOwners(s)
+                : snapshot != null ? snapshot.certOwners() : Map.of();
+        return new Snapshot(now, List.copyOf(items), owners);
+    }
+
+    /** Prava korisnika u jednom zahtjevu (svaka provjera jednom). */
+    private static final class Rights {
+        private final Map<Perm, Boolean> cluster = new HashMap<>();
+        private final Map<String, Boolean> view = new HashMap<>();
+        private final Access a;
+
+        Rights(Access a) {
+            this.a = a;
+        }
+
+        boolean can(Perm p) {
+            return cluster.computeIfAbsent(p, k -> safe(() -> a.canCluster(k)));
+        }
+
+        boolean sees(String svc) {
+            return view.computeIfAbsent(svc, k -> safe(() -> a.canView(k)));
+        }
     }
 
     /** Stavke koje korisnik smije vidjeti (u načinu „prikaži kao“ po pravima gledanog korisnika). */
     public List<AttentionItem> visible(Access a) {
-        Map<Perm, Boolean> cluster = new HashMap<>();
-        Map<String, Boolean> view = new HashMap<>();
-        Function<Perm, Boolean> can = p -> cluster.computeIfAbsent(p, k -> safe(() -> a.canCluster(k)));
-        Function<String, Boolean> sees = svc -> view.computeIfAbsent(svc, k -> safe(() -> a.canView(k)));
-        return all().stream().filter(i -> switch (i.source()) {
-            case AttentionItem.DRIFT -> Drift.SERVICE.equals(i.driftKind()) ? sees.apply(i.subject())
-                    : can.apply(Perm.NODE_VIEW);
-            case AttentionItem.APPLY, AttentionItem.SERVICE -> sees.apply(i.subject());
-            case AttentionItem.NODE, AttentionItem.UPGRADE -> can.apply(Perm.NODE_VIEW);
-            case AttentionItem.CLUSTER -> SETTINGS_KINDS.contains(i.kind()) ? can.apply(Perm.CLUSTER_SETTINGS)
-                    : NODE_VIEW_KINDS.contains(i.kind()) ? can.apply(Perm.NODE_VIEW) : can.apply(Perm.USERS_MANAGE);
+        all();
+        Snapshot s = snapshot;
+        Rights r = new Rights(a);
+        return s.items().stream().filter(i -> switch (i.source()) {
+            case AttentionItem.DRIFT -> Drift.SERVICE.equals(i.driftKind()) ? r.sees(i.subject())
+                    : r.can(Perm.NODE_VIEW);
+            case AttentionItem.APPLY, AttentionItem.SERVICE -> r.sees(i.subject());
+            case AttentionItem.NODE -> r.can(Perm.NODE_VIEW) && (!CERT_KIND.equals(i.kind())
+                    || certVisible(s.certOwners(), i.ref(), r));
+            case AttentionItem.UPGRADE -> r.can(Perm.NODE_VIEW);
+            case AttentionItem.CLUSTER -> SETTINGS_KINDS.contains(i.kind()) ? r.can(Perm.CLUSTER_SETTINGS)
+                    : NODE_VIEW_KINDS.contains(i.kind()) ? r.can(Perm.NODE_VIEW) : r.can(Perm.USERS_MANAGE);
             default -> false;
         }).toList();
+    }
+
+    /**
+     * Pažnja nodeova ({@code /api/attention/nodes}) bez certifikata domena koje korisnik ne smije vidjeti (isto
+     * pravilo kao {@link #visible}).
+     */
+    public Map<String, List<NodeAttention.Issue>> visibleNodeIssues(Map<String, List<NodeAttention.Issue>> issues,
+            Access a) {
+        boolean anyCert = issues.values().stream().flatMap(List::stream).anyMatch(i -> CERT_KIND.equals(i.kind()));
+        if (!anyCert) return issues;
+        Map<String, String> owners = certOwners(ClusterState.load(git));
+        Rights r = new Rights(a);
+        Map<String, List<NodeAttention.Issue>> out = new LinkedHashMap<>();
+        issues.forEach((node, list) -> out.put(node, list.stream()
+                .filter(i -> !CERT_KIND.equals(i.kind()) || certVisible(owners, i.ref(), r)).toList()));
+        return out;
+    }
+
+    static final String CERT_KIND = "cert-expiring";
+    private static final String OWNER_SERVICE = "service:";
+    private static final String OWNER_ROUTE = "route";
+    private static final String OWNER_MANUAL = "manual";
+
+    /**
+     * Domena certifikata: servisa (vidi ga tko vidi servis), vanjske rute ({@code node.view}, kao popis ruta) ili
+     * ručne stranice Caddyfilea ({@code cluster.settings}). Nepoznata domena je ručna.
+     */
+    private static boolean certVisible(Map<String, String> owners, String domain, Rights r) {
+        String owner = domain == null ? OWNER_MANUAL : owners.getOrDefault(domain, OWNER_MANUAL);
+        if (owner.startsWith(OWNER_SERVICE)) return r.sees(owner.substring(OWNER_SERVICE.length()));
+        if (owner.equals(OWNER_ROUTE)) return r.can(Perm.NODE_VIEW);
+        return r.can(Perm.CLUSTER_SETTINGS);
+    }
+
+    /** Domena (mala slova) → vlasnik: {@code service:<ime>} ili {@code route}; ostale su ručne. */
+    static Map<String, String> certOwners(ClusterState state) {
+        Map<String, String> out = new HashMap<>();
+        state.routes().values().forEach(r -> {
+            if (r.domain() != null) out.put(r.domain().toLowerCase(java.util.Locale.ROOT), OWNER_ROUTE);
+        });
+        state.services().forEach((name, spec) -> {
+            if (spec.domain() != null) out.put(spec.domain().toLowerCase(java.util.Locale.ROOT), OWNER_SERVICE + name);
+        });
+        return out;
     }
 
     /** Neispravan rbac.yml i slično: bez prava. */
@@ -221,7 +305,7 @@ public class AttentionFeed {
             String driftKind, String ref, String message) {
         String key = source + ":" + kind + ":" + (subject == null ? "" : subject)
                 + (driftKind != null ? ":" + driftKind : "") + (ref != null ? ":" + ref : "");
-        return new AttentionItem(key, source, kind, severity, subject == null ? "" : subject, node, driftKind,
+        return new AttentionItem(key, source, kind, severity, subject == null ? "" : subject, node, driftKind, ref,
                 message, null);
     }
 
@@ -264,7 +348,7 @@ public class AttentionFeed {
         for (Map.Entry<String, ServiceSpec> e : state.services().entrySet()) {
             for (Attention a : services.issues(e.getKey(), e.getValue())) {
                 out.add(item(AttentionItem.SERVICE, a.kind(), severity(a.severity()), e.getKey(),
-                        e.getValue().node(), null, null, a.message()));
+                        e.getValue().node(), null, a.ref(), a.message()));
             }
         }
         return out;
@@ -290,7 +374,7 @@ public class AttentionFeed {
         List<Attention> all = new ArrayList<>(clusterAttention());
         all.addAll(metrics.clusterIssues());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
-                null, a.message())).toList();
+                a.ref(), a.message())).toList();
     }
 
     private List<AttentionItem> upgrade(ClusterState state) {

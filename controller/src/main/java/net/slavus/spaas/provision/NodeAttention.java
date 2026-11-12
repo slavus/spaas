@@ -181,13 +181,11 @@ public class NodeAttention implements NodeRemoved {
         String driftError = driftCheckError.apply(node);
         if (driftError != null) out.add(new Issue("drift-check-failed", "warn", driftError));
         if (node.equals(peers.edge())) {
-            // npr. wg-route:<cidr> → vrsta wg-route
-            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(
-                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key, "warn", msg)));
+            // npr. wg-route:<cidr> → vrsta wg-route, ref <cidr>
+            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(kindOf(key), "warn", msg, refOf(key))));
             // Caddy ne radi (ni vraćanje nije uspjelo) je kritično; nedostupan L4 port je upozorenje
-            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(
-                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key,
-                    key.equals("caddy-down") ? "error" : "warn", msg)));
+            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(kindOf(key),
+                    key.equals("caddy-down") ? "error" : "warn", msg, refOf(key))));
         }
         handshake(peers.keys().get(node)).ifPresent(out::add);
         try {
@@ -211,6 +209,18 @@ public class NodeAttention implements NodeRemoved {
             });
         }
         return out;
+    }
+
+    /** Vrsta iz ključa problema edgea ({@code wg-route:<cidr>} → {@code wg-route}). */
+    private static String kindOf(String key) {
+        int i = key.indexOf(':');
+        return i < 0 ? key : key.substring(0, i);
+    }
+
+    /** Ostatak ključa problema edgea ({@code wg-route:<cidr>} → {@code <cidr>}), ili null. */
+    private static String refOf(String key) {
+        int i = key.indexOf(':');
+        return i < 0 ? null : key.substring(i + 1);
     }
 
     private Peers peers() {

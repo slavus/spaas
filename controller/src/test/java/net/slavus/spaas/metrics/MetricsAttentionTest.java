@@ -79,8 +79,9 @@ class MetricsAttentionTest {
         long diskUsed = Math.round(diskPct * 10);
         NodePoint p = new NodePoint(node, ts, cpu, memUsed, 1000, diskUsed, 1000, 0, 0, 0);
         store.insert(List.of(p), List.of(), List.of());
-        latest.node(node, new Sample(ts, null, 0, 1000, 1000 - memUsed, List.of(new Sample.Fs("/host", 1000,
-                diskUsed), new Sample.Fs("/host/opt/spaas", 1000, diskUsed)), Map.of(), List.of(), Map.of(), null,
+        // dulji mount prvi: stavka (i ref) je ipak za najkraći mount istog datotečnog sustava
+        latest.node(node, new Sample(ts, null, 0, 1000, 1000 - memUsed, List.of(new Sample.Fs("/host/opt/spaas",
+                1000, diskUsed), new Sample.Fs("/host", 1000, diskUsed)), Map.of(), List.of(), Map.of(), null,
                 null), p);
     }
 
@@ -127,6 +128,7 @@ class MetricsAttentionTest {
         NodeAttention.Issue warn = find(attention.issues("n1"), "node-disk");
         assertEquals("warn", warn.severity());
         assertEquals("disk / 80 % (prag 75 %)", warn.message());
+        assertEquals("/", warn.ref());
         // isti datotečni sustav pod dva mounta daje jednu stavku
         assertEquals(1, kinds(attention.issues("n1")).stream().filter("node-disk"::equals).count());
 

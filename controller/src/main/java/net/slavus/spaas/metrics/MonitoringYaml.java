@@ -75,7 +75,9 @@ public final class MonitoringYaml {
     public static MonitoringConfig parse(byte[] yaml) {
         FileDto f;
         try {
-            f = yaml.length == 0 ? null : RepoYaml.readStrict(yaml, FileDto.class);
+            // postotak 75.5 nije tiho 75
+            f = yaml.length == 0 ? null : RepoYaml.readStrict(yaml, FileDto.class,
+                    com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
         } catch (UncheckedIOException e) {
             String msg = e.getCause() instanceof JsonProcessingException j ? j.getOriginalMessage() : e.getMessage();
             throw new MonitoringInvalidException("monitoring.yml nije ispravan YAML: " + msg);
@@ -209,7 +211,8 @@ public final class MonitoringYaml {
             ThresholdsDto d = new ThresholdsDto(diff(t.cpu(), g.cpu()), diff(t.mem(), g.mem()),
                     diff(t.disk(), g.disk()), diff(t.diskCritical(), g.diskCritical()),
                     diff(t.cpuWindowMinutes(), g.cpuWindowMinutes()));
-            if (!d.equals(new ThresholdsDto(null, null, null, null, null))) nodes.put(node, d);
+            // i nadjačanje jednako globalnom ostaje (node zadržava svoj unos ako se globalni prag promijeni)
+            nodes.put(node, d);
         });
         MonitoringConfig.Notify n = c.notifications();
         MonitoringConfig.Email e = n.email();

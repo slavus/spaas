@@ -34,7 +34,8 @@ public class ServiceAttention {
     public List<Attention> issues(String name, ServiceSpec spec) {
         List<Attention> out = new ArrayList<>();
         if (spec.isManaged()) {
-            backupStatus.issues(name).forEach(i -> out.add(new Attention(i.kind(), i.severity(), i.message())));
+            backupStatus.issues(name).forEach(i -> out.add(new Attention(i.kind(), i.severity(), i.message(),
+                    i.ref())));
         }
         out.addAll(upgradeRuns.issues(name));
         out.addAll(keptDirs.issues(name));

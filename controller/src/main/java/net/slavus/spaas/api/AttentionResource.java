@@ -46,7 +46,8 @@ public class AttentionResource {
     @GET
     @Path("/nodes")
     public Map<String, List<NodeAttention.Issue>> nodes() {
-        return attention.all();
+        // certifikat domene skrivenog servisa ili ručne stranice Caddyja nije za svakog s node.view
+        return feed.visibleNodeIssues(attention.all(), access);
     }
 
     /**
@@ -65,6 +66,6 @@ public class AttentionResource {
     @Path("/nodes/{name}")
     public List<NodeAttention.Issue> node(@PathParam("name") String name) {
         ServiceName.validate(name);
-        return attention.issues(name);
+        return feed.visibleNodeIssues(Map.of(name, attention.issues(name)), access).get(name);
     }
 }

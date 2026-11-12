@@ -59,6 +59,9 @@ public class MetricsViews {
     @Inject
     MetricsCollector collector;
 
+    @Inject
+    ConfiguredHosts configuredHosts;
+
     Clock clock = Clock.systemUTC();
 
     private long now() {
@@ -67,19 +70,32 @@ public class MetricsViews {
 
     // ---------------------------------------------------------------- Pregled
 
-    public OverviewMetrics overview(Predicate<String> canView) {
+    /**
+     * Tko gleda: servisi koje vidi i ima li {@code cluster.settings} (ručne stranice Caddyfilea). Ukupni promet je
+     * preko svih domena samo kad vidi sve servise i ručne stranice; inače je zbroj ruta koje vidi.
+     */
+    public record Viewer(Predicate<String> canView, boolean settings) {
+
+        boolean seesAll(ClusterState state) {
+            return settings && state.services().keySet().stream().allMatch(canView);
+        }
+    }
+
+    public OverviewMetrics overview(Viewer viewer) {
         ClusterState state = ClusterState.load(git);
         Map<String, NodeLoad> nodes = loads(state);
         Map<String, LatestMetrics.HostNow> hosts = latest.hosts();
+        List<RouteRow> routes = routes(state, viewer, hosts);
+        java.util.Collection<LatestMetrics.HostNow> counted = viewer.seesAll(state) ? hosts.values()
+                : routes.stream().map(r -> hosts.get(r.domain())).filter(Objects::nonNull).toList();
         Double rps = null;
         Double e5pct = null;
-        if (!hosts.isEmpty()) {
-            double total = hosts.values().stream().mapToDouble(LatestMetrics.HostNow::rps).sum();
-            double errors = hosts.values().stream().mapToDouble(LatestMetrics.HostNow::e5).sum();
+        if (!counted.isEmpty()) {
+            double total = counted.stream().mapToDouble(LatestMetrics.HostNow::rps).sum();
+            double errors = counted.stream().mapToDouble(LatestMetrics.HostNow::e5).sum();
             rps = total;
             e5pct = total > 0 ? errors * 100.0 / total : null;
         }
-        List<RouteRow> routes = routes(state, canView, hosts);
         List<RouteRow> top = routes.stream()
                 .filter(r -> !CaddyCounters.OTHER.equals(r.domain()) && mean(r.spark()) != null)
                 .sorted(Comparator.comparing((RouteRow r) -> mean(r.spark())).reversed()).limit(TOP).toList();
@@ -265,19 +281,27 @@ public class MetricsViews {
 
     // ---------------------------------------------------------------- Promet
 
-    public TrafficView traffic(Range r, Predicate<String> canView) {
+    public TrafficView traffic(Range r, Viewer viewer) {
         ClusterState state = ClusterState.load(git);
-        List<RouteRow> routes = routes(state, canView, latest.hosts());
-        return new TrafficView(store.hostsTotal(r, now()), routes, certDays(routes), state.cluster().edgeNode());
+        List<RouteRow> routes = routes(state, viewer, latest.hosts());
+        Map<String, Points> totals = viewer.seesAll(state) ? store.hostsTotal(r, now())
+                : store.hostsTotal(r, now(), routes.stream().map(RouteRow::domain).distinct().toList());
+        return new TrafficView(totals, routes, certDays(routes), state.cluster().edgeNode());
     }
 
-    /** Servisi s domenom koje korisnik vidi, vanjske HTTP rute i {@code _other}, sa sparkovima zadnjih 60 min. */
-    private List<RouteRow> routes(ClusterState state, Predicate<String> canView,
-            Map<String, LatestMetrics.HostNow> hosts) {
-        record Route(String domain, String service, String container, String upstream) {}
+    /**
+     * Servisi s domenom koje korisnik vidi, vanjske HTTP rute, ručne stranice Caddyfilea (uz {@code cluster.settings};
+     * bez wildcarda) i {@code _other}, sa sparkovima zadnjih 60 min.
+     */
+    private List<RouteRow> routes(ClusterState state, Viewer viewer, Map<String, LatestMetrics.HostNow> hosts) {
+        record Route(String domain, String kind, String service, String container, String upstream) {}
+        Predicate<String> canView = viewer.canView();
         List<Route> rows = new ArrayList<>();
+        java.util.Set<String> owned = new java.util.HashSet<>();
         state.services().forEach((svc, spec) -> {
-            if (spec.domain() == null || spec.domain().isBlank() || !canView.test(svc)) return;
+            if (spec.domain() == null || spec.domain().isBlank()) return;
+            owned.add(CaddyCounters.normalize(spec.domain()));
+            if (!canView.test(svc)) return;
             String upstream = null;
             if (spec.expose() != null) {
                 try {
@@ -286,20 +310,28 @@ public class MetricsViews {
                     // node nije u repou: bez upstreama
                 }
             }
-            rows.add(new Route(CaddyCounters.normalize(spec.domain()), svc,
+            rows.add(new Route(CaddyCounters.normalize(spec.domain()), TrafficView.SERVICE, svc,
                     spec.expose() == null ? null : spec.expose().container(), upstream));
         });
         for (ExternalRoute er : state.routes().values()) {
             if (er.domain() == null || er.domain().isBlank()) continue;
-            rows.add(new Route(CaddyCounters.normalize(er.domain()), null, null, er.upstream()));
+            String d = CaddyCounters.normalize(er.domain());
+            owned.add(d);
+            rows.add(new Route(d, TrafficView.ROUTE, null, null, er.upstream()));
         }
-        rows.add(new Route(CaddyCounters.OTHER, null, null, null));
+        if (viewer.settings()) {
+            new java.util.TreeSet<>(configuredHosts.domains()).forEach(d -> {
+                if (!d.startsWith("*.") && !owned.contains(d)) rows.add(new Route(d, TrafficView.MANUAL, null, null,
+                        null));
+            });
+        }
+        rows.add(new Route(CaddyCounters.OTHER, TrafficView.OTHER, null, null, null));
         Map<String, List<Double>> sparks = store.sparks("host:rps", rows.stream().map(Route::domain).distinct()
                 .toList(), now());
         List<RouteRow> out = new ArrayList<>();
         for (Route row : rows) {
             LatestMetrics.HostNow h = hosts.get(row.domain());
-            out.add(new RouteRow(row.domain(), row.service(), row.container(), row.upstream(), null,
+            out.add(new RouteRow(row.domain(), row.kind(), row.service(), row.container(), row.upstream(), null,
                     h == null ? null : h.rps(), h == null ? null : h.p95Ms(),
                     h == null || h.rps() <= 0 ? null : h.e5() * 100.0 / h.rps(), sparks.get(row.domain())));
         }

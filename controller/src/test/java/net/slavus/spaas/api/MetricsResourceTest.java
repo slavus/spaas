@@ -25,6 +25,9 @@ import net.slavus.spaas.auth.UserStore;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.RepoLock;
 import net.slavus.spaas.metrics.CertExpiry;
+import net.slavus.spaas.metrics.ConfiguredHosts;
+import net.slavus.spaas.metrics.HostPoint;
+import net.slavus.spaas.metrics.MetricsStore;
 import net.slavus.spaas.metrics.LatestMetrics;
 import net.slavus.spaas.metrics.MetricsCollector;
 import net.slavus.spaas.metrics.MetricsViews;
@@ -78,6 +81,12 @@ class MetricsResourceTest {
     @InjectMock
     CertExpiry certs;
 
+    @InjectMock
+    ConfiguredHosts configured;
+
+    @Inject
+    MetricsStore store;
+
     @BeforeEach
     void setUp() {
         RbacFixture.ensure(users, git);
@@ -94,6 +103,52 @@ class MetricsResourceTest {
         }
         Mockito.when(collector.health()).thenReturn(Map.of());
         Mockito.when(certs.daysLeft(Mockito.anyString())).thenReturn(java.util.OptionalLong.empty());
+        Mockito.when(configured.domains()).thenReturn(Set.of("mtr.test.local", "stari.test.local",
+                "rucno.test.local", "*.wild.test.local"));
+    }
+
+    private static final String NODE_ONLY_RBAC = RbacFixture.RBAC.replace("assignments:\n", """
+            - id: nodeonly
+              name: Samo nodeovi
+              perms: [node.view]
+            assignments:
+            - {user: viewer-office, role: nodeonly, scope: cluster}
+            """);
+
+    private static double maxTotal(String token) {
+        List<Float> values = as(token).get("/api/metrics/traffic?range=1h").then().statusCode(200).extract()
+                .jsonPath().getList("totals.rps.values", Float.class);
+        return values.stream().filter(java.util.Objects::nonNull).mapToDouble(Float::doubleValue).max().orElse(-1);
+    }
+
+    @Test
+    void totalsFromVisibleRoutesUnlessUserSeesAll() {
+        long ts = java.time.Instant.now().getEpochSecond() - 30;
+        store.insert(List.of(), List.of(), List.of(new HostPoint("mtr.test.local", ts, 10, 0, null),
+                new HostPoint("stari.test.local", ts, 1, 0, null), new HostPoint("rucno.test.local", ts, 100, 0,
+                        null)));
+        Mockito.when(latest.hosts()).thenReturn(Map.of("mtr.test.local", new LatestMetrics.HostNow(10, 0, null),
+                "stari.test.local", new LatestMetrics.HostNow(1, 0, null)));
+        String admin = admin();
+        // admin vidi sve: ručna stranica je redak, a ukupno je preko svih domena
+        as(admin).get("/api/metrics/traffic").then().statusCode(200)
+                .body("routes.find { it.domain == 'rucno.test.local' }.kind", equalTo("manual"))
+                .body("routes.find { it.domain == 'mtr.test.local' }.kind", equalTo("service"))
+                .body("routes.find { it.domain == 'stari.test.local' }.kind", equalTo("route"))
+                .body("routes.domain", not(hasItem("*.wild.test.local")));
+        assertEquals(111.0, maxTotal(admin), 0.01);
+        as(admin).get("/api/metrics/overview").then().statusCode(200).body("rps", equalTo(11.0f));
+        RbacFixture.writeRbac(git, NODE_ONLY_RBAC);
+        try {
+            String nodeOnly = login("viewer-office");
+            as(nodeOnly).get("/api/metrics/traffic").then().statusCode(200)
+                    .body("routes.domain", not(hasItem("rucno.test.local")));
+            // samo vanjska ruta (servis i ručna stranica se ne vide)
+            assertEquals(1.0, maxTotal(nodeOnly), 0.01);
+            as(nodeOnly).get("/api/metrics/overview").then().statusCode(200).body("rps", equalTo(1.0f));
+        } finally {
+            RbacFixture.writeRbac(git, RbacFixture.RBAC);
+        }
     }
 
     @AfterAll

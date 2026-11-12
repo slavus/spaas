@@ -92,6 +92,26 @@ class MonitoringYamlTest {
     }
 
     @Test
+    void fractionalPercentRejected() {
+        MonitoringInvalidException e = assertThrows(MonitoringInvalidException.class, () -> MonitoringYaml.parse(
+                utf8("thresholds: { cpu: 75.5 }\n")));
+        assertNotNull(e.getMessage());
+        assertThrows(MonitoringInvalidException.class, () -> MonitoringYaml.parse(
+                utf8("nodes: { n1: { disk: 80.9 } }\n")));
+    }
+
+    @Test
+    void overrideEqualToGlobalIsKeptAndNullsAreDefaults() {
+        MonitoringConfig c = MonitoringYaml.parse(utf8("nodes: { web01: { disk: 75 } }\n"));
+        String text = new String(MonitoringYaml.write(c), StandardCharsets.UTF_8);
+        assertTrue(text.contains("web01:"), text);
+        assertEquals(c, MonitoringYaml.parse(utf8(text)));
+        MonitoringConfig empty = new MonitoringConfig(null, null, null);
+        assertEquals(MonitoringConfig.defaults(), empty);
+        assertEquals(MonitoringConfig.defaults(), MonitoringYaml.parse(MonitoringYaml.write(empty)));
+    }
+
+    @Test
     void writeIsStable() {
         MonitoringConfig c = MonitoringYaml.parse(utf8(FULL));
         byte[] once = MonitoringYaml.write(c);
