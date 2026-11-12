@@ -86,6 +86,14 @@ public class SessionStore {
      * Usput osvježava {@code last_seen}.
      */
     public Optional<Principal> principal(String token) {
+        return principal(token, true);
+    }
+
+    /**
+     * Kao {@link #principal(String)}; s {@code touch == false} ne osvježava {@code last_seen}, pa provjera u pozadini
+     * (npr. tok logova) ne drži neaktivnu sesiju živom.
+     */
+    public Optional<Principal> principal(String token, boolean touch) {
         if (token == null || token.isEmpty()) {
             return Optional.empty();
         }
@@ -113,7 +121,7 @@ public class SessionStore {
                     lastSeen = rs.getString(5);
                 }
             }
-            if (!Instant.parse(lastSeen).plus(TOUCH).isAfter(now)) {
+            if (touch && !Instant.parse(lastSeen).plus(TOUCH).isAfter(now)) {
                 try (PreparedStatement ps = c.prepareStatement("UPDATE sessions SET last_seen = ? WHERE token = ?")) {
                     ps.setString(1, now.toString());
                     ps.setString(2, h);

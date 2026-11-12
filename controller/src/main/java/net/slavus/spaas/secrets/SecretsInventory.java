@@ -22,7 +22,8 @@ public class SecretsInventory {
      * Datoteka u pregledu.
      *
      * @param kind vrsta tajne (kod): {@code env}, {@code adopted}, {@code restic}, {@code backup-node},
-     *     {@code backup-reader}, {@code backup-admin}, {@code ldap}, {@code registry}, {@code webhook}, {@code other}
+     *     {@code backup-reader}, {@code backup-admin}, {@code ldap}, {@code registry}, {@code webhook}, {@code notify},
+     *     {@code other}
      * @param usedWhere gdje se koristi (kod): {@code service-node}, {@code adopted-service}, {@code node-own-prefixes},
      *     {@code target-node-copy}, {@code controller}, {@code controller-and-node-pull}, {@code unknown}
      * @param stanzas broj X25519 stanza u zaglavlju
@@ -62,7 +63,8 @@ public class SecretsInventory {
             rule("secrets/backup-admin\\.age", "backup-admin", "controller"),
             rule("secrets/ldap\\.age", "ldap", "controller"),
             rule("secrets/registry/" + SEG + "\\.age", "registry", "controller-and-node-pull"),
-            rule("secrets/webhook\\.age", "webhook", "controller"));
+            rule("secrets/webhook\\.age", "webhook", "controller"),
+            rule("secrets/notify\\.age", "notify", "controller"));
 
     private static Rule rule(String regex, String kind, String usedWhere) {
         return new Rule(Pattern.compile(regex), kind, usedWhere);

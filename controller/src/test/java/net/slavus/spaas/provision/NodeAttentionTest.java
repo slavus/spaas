@@ -62,8 +62,36 @@ class NodeAttentionTest {
         problems.set("wg-route:192.168.5.0/24", "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu");
         var all = attention.all();
         assertTrue(all.get("edge").contains(new NodeAttention.Issue("wg-route", "warn",
-                "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu")), all.get("edge").toString());
+                "Podmreža 192.168.5.0/24 iza vanjskog peera nema rutu na edgeu", "192.168.5.0/24")),
+                all.get("edge").toString());
         assertTrue(all.get("n1").stream().noneMatch(i -> i.kind().equals("wg-route")));
+    }
+
+    @Test
+    void metricsAttentionIsNodeAttention() {
+        attention.metrics = (n, edge) -> edge ? List.of(new NodeAttention.Issue("cert-expiring", "warn",
+                "certifikat a.hr istječe za 5 dana", "a.hr")) : n.equals("n2")
+                ? List.of(new NodeAttention.Issue("node-disk", "error", "disk / 95 % (prag 90 %)", "/")) : List.of();
+
+        var all = attention.all();
+
+        assertTrue(kinds(all.get("edge")).contains("cert-expiring"), all.get("edge").toString());
+        assertTrue(kinds(all.get("n2")).contains("node-disk"), all.get("n2").toString());
+        assertTrue(kinds(all.get("n1")).stream().noneMatch(k -> k.startsWith("node-") || k.startsWith("cert")));
+        assertTrue(kinds(attention.issues("n2")).contains("node-disk"));
+    }
+
+    @Test
+    void metricsAttentionFailureHasOwnKindAndFixedMessage() {
+        attention.metrics = (n, edge) -> {
+            throw new IllegalStateException("[SQLITE_BUSY] /data/state/metrics.db tajni detalj");
+        };
+        var issue = attention.issues("n1").stream().filter(i -> i.kind().equals("metrics-attention-failed"))
+                .findFirst().orElseThrow();
+        assertEquals("info", issue.severity());
+        assertEquals("pažnja iz metrika nije dostupna (baza metrika)", issue.message());
+        // ne sudara se s metrics-unavailable iz stanja kolektora
+        assertTrue(kinds(attention.issues("n1")).stream().noneMatch("metrics-unavailable"::equals));
     }
 
     @Test

@@ -13,13 +13,18 @@ import java.nio.file.Path;
  */
 public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
 
-    private static final String URL_PROPERTY = "quarkus.datasource.jdbc.url";
+    /** Glavna baza i baza metrika ({@code metrics.db}). */
+    private static final java.util.Set<String> URL_PROPERTIES =
+            java.util.Set.of("quarkus.datasource.jdbc.url", "quarkus.datasource.metrics.jdbc.url");
     private static final String PREFIX = "jdbc:sqlite:";
+    private static final String METRICS_URL = "quarkus.datasource.metrics.jdbc.url";
+    /** Baze metrika već provjerene u ovom procesu ({@code MetricsDb.quarantineIfCorrupt}). */
+    private static final java.util.Set<String> CHECKED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     @Override
     public ConfigValue getValue(ConfigSourceInterceptorContext context, String name) {
         ConfigValue value = context.proceed(name);
-        if (URL_PROPERTY.equals(name) && value != null && value.getValue() != null
+        if (URL_PROPERTIES.contains(name) && value != null && value.getValue() != null
                 && value.getValue().startsWith(PREFIX)) {
             String file = value.getValue().substring(PREFIX.length());
             int q = file.indexOf('?');
@@ -33,6 +38,14 @@ public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
                 } catch (IOException | RuntimeException e) {
                     // neuspjeh (npr. build okolina bez prava) ne smije rušiti čitanje konfiguracije;
                     // stvarna greška pojavit će se pri otvaranju baze
+                }
+            }
+            // pokvarena baza metrika ne smije spriječiti pokretanje (Flyway): jednom po datoteci, prije prvog spoja
+            if (name.equals(METRICS_URL) && CHECKED.add(Path.of(file).toAbsolutePath().toString())) {
+                try {
+                    net.slavus.spaas.metrics.MetricsDb.quarantineIfCorrupt(Path.of(file).toAbsolutePath());
+                } catch (RuntimeException e) {
+                    // provjera nije uspjela: pokretanje ide dalje kao prije
                 }
             }
         }

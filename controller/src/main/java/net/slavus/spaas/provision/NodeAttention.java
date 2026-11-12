@@ -33,6 +33,7 @@ import net.slavus.spaas.wg.WireguardService;
  *   <li>{@code wg-handshake}: zadnji WireGuard handshake s edgeom stariji od 3 min, ili ga nema (samo node s javnim
  *       ključem u gitu, ne edge)</li>
  *   <li>{@code security-updates} i {@code reboot-required}: iz {@link OsUpdateHints} (ažuriranja OS-a, Task 9)</li>
+ *   <li>pragovi, dostupnost metrika, sat noda i certifikati: iz {@code metrics.MetricsAttention}</li>
  * </ul>
  * Handshakeovi svih peerova čitaju se jednom naredbom na edgeu ({@link WireguardService#handshakeAges}) i drže u kešu
  * {@value #CACHE_SECONDS} s; i greška edgea se kešira, pa nedostupan edge ne znači SSH pokušaj po nodeu i zahtjevu.
@@ -43,8 +44,19 @@ public class NodeAttention implements NodeRemoved {
     static final Duration HANDSHAKE_MAX_AGE = ProvisionSteps.HANDSHAKE_MAX_AGE;
     static final long CACHE_SECONDS = 45;
 
-    /** Upozorenje: vrsta, težina ({@code info}, {@code warn} ili {@code error}) i poruka za GUI. */
-    public record Issue(String kind, String severity, String message) {}
+    /**
+     * Upozorenje: vrsta, težina ({@code info}, {@code warn} ili {@code error}) i poruka za GUI. {@code ref} razlikuje
+     * više stavki iste vrste na istom nodeu (mount diska, domena certifikata), za stabilan ključ u popisu pažnje i
+     * obavijestima; null kad je stavka vrste na nodeu jedna (tada ga nema ni u JSON-u).
+     */
+    public record Issue(String kind, String severity, String message,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String ref) {
+
+        public Issue(String kind, String severity, String message) {
+            this(kind, severity, message, null);
+        }
+    }
 
     /**
      * Starost zadnjeg WireGuard handshakea s edgeom po nodeu, u sekundama, za popis nodeova: samo nodeovi s javnim
@@ -85,6 +97,14 @@ public class NodeAttention implements NodeRemoved {
     @Inject
     void setUserKeys(Instance<UserSshKeys> keys) {
         this.userKeys = n -> keys.isResolvable() ? keys.get().attention(n) : List.of();
+    }
+
+    /** Pažnja iz metrika (pragovi, dostupnost, sat, certifikati; {@code MetricsAttention}): node i je li edge. */
+    java.util.function.BiFunction<String, Boolean, List<Issue>> metrics = (n, edge) -> List.of();
+
+    @Inject
+    void setMetrics(Instance<net.slavus.spaas.metrics.MetricsAttention> m) {
+        this.metrics = (n, edge) -> m.isResolvable() ? m.get().issues(n, edge) : List.of();
     }
 
     /** Problemi edgea (vanjski peerovi, rute, sinkronizacija WireGuarda) kao pažnja edge noda. */
@@ -161,15 +181,20 @@ public class NodeAttention implements NodeRemoved {
         String driftError = driftCheckError.apply(node);
         if (driftError != null) out.add(new Issue("drift-check-failed", "warn", driftError));
         if (node.equals(peers.edge())) {
-            // npr. wg-route:<cidr> → vrsta wg-route
-            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(
-                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key, "warn", msg)));
+            // npr. wg-route:<cidr> → vrsta wg-route, ref <cidr>
+            edgeProblems.all().forEach((key, msg) -> out.add(new Issue(kindOf(key), "warn", msg, refOf(key))));
             // Caddy ne radi (ni vraćanje nije uspjelo) je kritično; nedostupan L4 port je upozorenje
-            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(
-                    key.contains(":") ? key.substring(0, key.indexOf(':')) : key,
-                    key.equals("caddy-down") ? "error" : "warn", msg)));
+            net.slavus.spaas.caddy.EdgeCaddyState.attention().forEach((key, msg) -> out.add(new Issue(kindOf(key),
+                    key.equals("caddy-down") ? "error" : "warn", msg, refOf(key))));
         }
         handshake(peers.keys().get(node)).ifPresent(out::add);
+        try {
+            out.addAll(metrics.apply(node, node.equals(peers.edge())));
+        } catch (RuntimeException e) {
+            // baza metrika nedostupna: ostala pažnja noda i dalje vrijedi; vlastita vrsta (ne sudara se s
+            // metrics-unavailable kolektora) i stalna poruka (tekst iznimke može imati putanje i ide u obavijesti)
+            out.add(new Issue("metrics-attention-failed", "info", "pažnja iz metrika nije dostupna (baza metrika)"));
+        }
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {
                 if (hint.securityUpdates() > 0) {
@@ -185,6 +210,18 @@ public class NodeAttention implements NodeRemoved {
             });
         }
         return out;
+    }
+
+    /** Vrsta iz ključa problema edgea ({@code wg-route:<cidr>} → {@code wg-route}). */
+    private static String kindOf(String key) {
+        int i = key.indexOf(':');
+        return i < 0 ? key : key.substring(0, i);
+    }
+
+    /** Ostatak ključa problema edgea ({@code wg-route:<cidr>} → {@code <cidr>}), ili null. */
+    private static String refOf(String key) {
+        int i = key.indexOf(':');
+        return i < 0 ? null : key.substring(i + 1);
     }
 
     private Peers peers() {

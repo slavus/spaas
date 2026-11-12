@@ -608,4 +608,46 @@ class NodeResourceTest {
         given().contentType(ContentType.JSON).body("{}").post("/api/nodes/probe").then().statusCode(401);
         given().delete("/api/nodes/edge").then().statusCode(401);
     }
+
+    @Test
+    void installStartsJobForKnownIdleNode() {
+        nodeOps.requestWait = java.time.Duration.ofMillis(50);
+        try {
+            api().post("/api/nodes/nema/install").then().statusCode(404);
+            nodeOps.claim("edge", "restart noda");
+            try {
+                api().post("/api/nodes/edge/install").then().statusCode(409)
+                        .body("code", equalTo("NODE_BUSY"))
+                        .body("holder", equalTo("restart noda"));
+            } finally {
+                nodeOps.release("edge");
+            }
+            String jobId = api().post("/api/nodes/edge/install").then().statusCode(200)
+                    .extract().path("jobId");
+            assertTrue(jobId != null && !jobId.isBlank());
+            api().queryParam("action", NodeResource.AUDIT_INSTALL).get("/api/audit").then().statusCode(200)
+                    .body("entries.object", hasItem("edge"));
+        } finally {
+            nodeOps.requestWait = net.slavus.spaas.node.NodeOps.REQUEST_WAIT;
+        }
+    }
+
+    /**
+     * GUI šalje POST bez tijela i bez Content-Typea ({@code request('POST', path)}): akcije noda bez tijela ne smiju dati
+     * 415 zbog {@code @Consumes(JSON)} klase (gumb „Ponovi instalaciju spaas-node“ je zato padao).
+     */
+    @Test
+    void bodylessNodeActionsAcceptRequestWithoutContentType() {
+        for (String action : java.util.List.of("install", "provision", "profile/check", "profile/apply",
+                "os-updates/check", "reboot")) {
+            int code = given().cookie("spaas_session", token).post("/api/nodes/nema/" + action).statusCode();
+            assertTrue(code != 415, action + ": " + code);
+        }
+        // i brisanja bez tijela (ostale akcije pokriva BodylessActionConsumesTest)
+        for (String path : java.util.List.of("/api/nodes/nema", "/api/cluster/ssh-keys/nema",
+                "/api/templates/catalogs/nema")) {
+            int code = given().cookie("spaas_session", token).delete(path).statusCode();
+            assertTrue(code != 415, path + ": " + code);
+        }
+    }
 }

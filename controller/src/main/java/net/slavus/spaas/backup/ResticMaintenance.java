@@ -679,7 +679,12 @@ public class ResticMaintenance {
 
     /** Isto kao {@link #attention(String)}, za {@link BackupStatusService} (ista baza). Ne baca. */
     static List<String> attention(DataSource ds, String svc) {
-        List<String> out = new ArrayList<>();
+        return new ArrayList<>(attentionByKind(ds, svc).values());
+    }
+
+    /** Kao {@link #attention}, po vrsti održavanja ({@code check}, {@code forget}, …), redom vrsta. */
+    static java.util.Map<String, String> attentionByKind(DataSource ds, String svc) {
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
         try (Connection c = ds.getConnection();
                 PreparedStatement ps = c.prepareStatement("SELECT ok, output FROM restic_maintenance"
                         + " WHERE service = ? AND kind = ? ORDER BY ts DESC LIMIT 1")) {
@@ -689,7 +694,7 @@ public class ResticMaintenance {
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next() && rs.getInt(1) == 0) {
                         String s = summary(rs.getString(2));
-                        out.add("restic " + kind.id() + " nije uspio" + (s.isEmpty() ? "" : ": " + s));
+                        out.put(kind.id(), "restic " + kind.id() + " nije uspio" + (s.isEmpty() ? "" : ": " + s));
                     }
                 }
             }

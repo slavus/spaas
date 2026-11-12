@@ -41,6 +41,19 @@ class ErrorMapperTest {
     }
 
     @Test
+    void rangeInvalidIs400() {
+        Response r = new ErrorMapper().rangeInvalid(org.junit.jupiter.api.Assertions.assertThrows(
+                net.slavus.spaas.metrics.Range.InvalidException.class,
+                () -> net.slavus.spaas.metrics.Range.parse("2h")));
+
+        assertEquals(400, r.getStatus());
+        @SuppressWarnings("unchecked")
+        Map<String, String> body = (Map<String, String>) r.getEntity();
+        assertEquals("RANGE_INVALID", body.get("code"));
+        assertTrue(body.get("error").contains("2h"), body.toString());
+    }
+
+    @Test
     void serviceBusyIs409() {
         Response r = new ErrorMapper().serviceBusy(
                 new net.slavus.spaas.change.ServiceBusyException("alfa", "vraćanje backupa u tijeku"));

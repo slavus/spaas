@@ -105,7 +105,15 @@ public class BackupStatusService {
      * Upozorenje za GUI. {@code kind}: backup-failed | backup-late | install-failed | maintenance-failed |
      * verify-failed; {@code severity}: error | warn.
      */
-    public record Issue(String kind, String severity, String message) {}
+    public record Issue(String kind, String severity, String message,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String ref) {
+
+        /** {@code ref} razlikuje više stavki iste vrste (vrsta održavanja restica); null kad je stavka jedna. */
+        public Issue(String kind, String severity, String message) {
+            this(kind, severity, message, null);
+        }
+    }
 
     /** Zadnji pokušaj backupa za GUI (status ok ili failed, greška samo kad nije uspio). */
     public record LastBackup(String status, String error, String ts) {}
@@ -317,7 +325,8 @@ public class BackupStatusService {
         if (installError != null) {
             out.add(new Issue("install-failed", "error", "instalacija backupa nije uspjela: " + installError));
         }
-        ResticMaintenance.attention(ds, svc).forEach(m -> out.add(new Issue("maintenance-failed", "error", m)));
+        ResticMaintenance.attentionByKind(ds, svc).forEach((kind, m) -> out.add(new Issue("maintenance-failed",
+                "error", m, kind)));
         VerifyService.attention(ds, svc, s -> VerifyService.enabledInRepo(git, s))
                 .forEach(m -> out.add(m.startsWith(VerifyService.SKIPPED_ATTENTION)
                         ? new Issue("verify-skipped", "warn", m) : new Issue("verify-failed", "error", m)));

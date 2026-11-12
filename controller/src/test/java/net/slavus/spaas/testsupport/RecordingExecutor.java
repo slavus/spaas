@@ -143,6 +143,46 @@ public final class RecordingExecutor implements NodeExecutor {
         return Optional.ofNullable(files.get(path));
     }
 
+    private volatile java.util.function.Function<String, LineStream> streams;
+    private final java.util.concurrent.atomic.AtomicInteger closes = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Odgovor na {@link #stream}: tok za naredbu (bez pravila stream baca {@link UnsupportedOperationException}). */
+    public RecordingExecutor onStream(java.util.function.Function<String, LineStream> f) {
+        this.streams = f;
+        return this;
+    }
+
+    /** Tok koji vrati zadani tekst i završi (EOF). */
+    public static LineStream textStream(String text) {
+        java.io.BufferedReader r = new java.io.BufferedReader(new java.io.StringReader(text));
+        return new LineStream() {
+            @Override
+            public java.io.BufferedReader reader() {
+                return r;
+            }
+
+            @Override
+            public void close() {}
+        };
+    }
+
     @Override
-    public void close() {}
+    public synchronized LineStream stream(String command) {
+        events.add(new Event(command, null, null, null));
+        var f = streams;
+        if (f == null) {
+            throw new UnsupportedOperationException("Tok naredbe nije podržan");
+        }
+        return f.apply(command);
+    }
+
+    /** Koliko puta je izvršitelj zatvoren. */
+    public int closes() {
+        return closes.get();
+    }
+
+    @Override
+    public void close() {
+        closes.incrementAndGet();
+    }
 }

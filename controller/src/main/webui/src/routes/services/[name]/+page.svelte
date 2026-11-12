@@ -26,6 +26,10 @@
 	import BackupNow from '#lib/services/BackupNow.svelte';
 	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
 	import DiskTree from '#lib/services/DiskTree.svelte';
+	import ServiceMetrics from '#lib/services/ServiceMetrics.svelte';
+	import UsageMeter from '#lib/services/UsageMeter.svelte';
+	import { containerUsage } from '#lib/services/metrics.ts';
+	import type { ServiceMetricsView } from '#lib/metrics.ts';
 	import DriftBanner from '#lib/services/DriftBanner.svelte';
 	import NotAppliedBanner from '#lib/services/NotAppliedBanner.svelte';
 	import ComposeEditor from '#lib/services/ComposeEditor.svelte';
@@ -59,6 +63,12 @@
 	let summary = $state<ServiceSummary | null>(null);
 	let loadError = $state<string | null>(null);
 	let tab = $state('pregled');
+	/** metrike kartice Pregled (grafovi, kontejneri, veličine na disku); null dok nisu učitane ili za drugi servis */
+	let svcMetrics = $state<ServiceMetricsView | null>(null);
+	$effect(() => {
+		void name;
+		svcMetrics = null;
+	});
 
 	// ?tab=backup (npr. s popisa backupa) otvara tu karticu, i pri navigaciji unutar aplikacije
 	$effect(() => {
@@ -384,11 +394,19 @@
 					{/each}
 				</div>
 			{:else if allowed('svc.logs')}
-				<ServiceLogs service={name} />
+				{#key name}
+					<ServiceLogs
+						service={name}
+						containers={(summary?.containers ?? []).map((c) => c.name)}
+						node={detail.spec.node}
+						composePath={adoption.composeFiles.map((f) => `${adoption.sourceDir}/${f}`).join(' -f ') || null}
+					/>
+				{/key}
 			{:else}
 				<Deny perm="svc.logs" />
 			{/if}
 		{:else if tab === 'pregled'}
+			<ServiceMetrics service={name} bind:view={svcMetrics} />
 			<div class="g2">
 				<dl class="dl2">
 					<dt>{t('servis.node')}</dt>
@@ -409,12 +427,14 @@
 							<tr>
 								<th>{t('servis.kontejneri')}</th>
 								<th>{t('servis.slika')}</th>
-								<th>{t('servis.limiti')}</th>
+								<th>{t('servisMetrike.cpuLimit')}</th>
+								<th>{t('servisMetrike.ramLimit')}</th>
 								<th>{t('servis.backup')}</th>
 							</tr>
 						</thead>
 						<tbody>
 							{#each summary?.containers ?? [] as c (c.name)}
+								{@const u = containerUsage(svcMetrics, c.name)}
 								<tr>
 									<td>
 										<b>{c.name}</b>
@@ -422,7 +442,13 @@
 										{#if detail.spec.expose?.container === c.name}<Chip variant="dark">{t('servis.izlozen')}</Chip>{/if}
 									</td>
 									<td>{c.image}</td>
-									<td>{limitText(c)}</td>
+									<td data-testid="ctr-cpu">
+										{#if u}<UsageMeter value={u.cpu} limit={u.cpuLimit} kind="cpu" />
+										{:else}<span class="mu small-l">{limitText(c)}</span>{/if}
+									</td>
+									<td data-testid="ctr-mem">
+										{#if u}<UsageMeter value={u.mem} limit={u.memLimit} kind="mem" />{:else}<span class="mu">–</span>{/if}
+									</td>
 									<td><Chip variant="ghost">{c.backup}</Chip></td>
 								</tr>
 							{/each}
@@ -435,7 +461,12 @@
 					{#if detail.caddySnippet}<CaddySnippet snippet={detail.caddySnippet} />{/if}
 				</div>
 				<div>
-					{#if detail.diskTree?.length}<DiskTree paths={detail.diskTree} />{/if}
+					{#if detail.diskTree?.length}<DiskTree
+							paths={detail.diskTree}
+							dataBytes={svcMetrics ? svcMetrics.dataBytes : undefined}
+							backupBytes={svcMetrics ? svcMetrics.backupBytes : undefined}
+							duTs={svcMetrics?.duTs ?? null}
+						/>{/if}
 				</div>
 			</div>
 		{:else if tab === 'compose'}
@@ -468,7 +499,16 @@
 				<BackupTab service={name} {detail} containers={summary?.containers ?? []} onsaved={onTabSaved} />
 			{/key}
 		{:else if tab === 'logovi'}
-			{#if allowed('svc.logs')}<ServiceLogs service={name} />{:else}<Deny perm="svc.logs" />{/if}
+			{#if allowed('svc.logs')}
+				{#key name}
+					<ServiceLogs
+						service={name}
+						containers={(summary?.containers ?? []).map((c) => c.name)}
+						node={detail.spec.node}
+						composePath={detail.diskTree?.find((p) => p.endsWith('/compose.yml')) ?? null}
+					/>
+				{/key}
+			{:else}<Deny perm="svc.logs" />{/if}
 		{:else if tab === 'postavke'}
 			{#key name}
 				<ServiceSettings

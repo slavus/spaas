@@ -82,6 +82,46 @@ public class DevNodeExecutors implements NodeExecutors {
         @Override
         public void close() {}
 
+        /** Tok: jedan izmišljeni redak loga svake sekunde dok se tok ne zatvori. */
+        @Override
+        public LineStream stream(String command) {
+            LOG.infof("[dev %s] $ (tok) %s", node, command);
+            try {
+                java.io.PipedWriter w = new java.io.PipedWriter();
+                java.io.BufferedReader r = new java.io.BufferedReader(new java.io.PipedReader(w, 8192));
+                Thread t = Thread.ofVirtual().name("dev-tok-" + node).start(() -> {
+                    try {
+                        for (int i = 1; !Thread.currentThread().isInterrupted(); i++) {
+                            w.write("dev-web-1  | " + java.time.Instant.now() + " dev redak " + i
+                                    + (i % 7 == 0 ? " WARN upozorenje" : "") + "\n");
+                            w.flush();
+                            Thread.sleep(1000);
+                        }
+                    } catch (java.io.IOException | InterruptedException e) {
+                        // tok je zatvoren
+                    }
+                });
+                return new LineStream() {
+                    @Override
+                    public java.io.BufferedReader reader() {
+                        return r;
+                    }
+
+                    @Override
+                    public void close() {
+                        t.interrupt();
+                        try {
+                            w.close();
+                        } catch (java.io.IOException e) {
+                            // ništa
+                        }
+                    }
+                };
+            } catch (java.io.IOException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+
         private String sums(List<String> paths) {
             StringBuilder out = new StringBuilder();
             for (String p : paths) {

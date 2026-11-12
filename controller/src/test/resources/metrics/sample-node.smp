@@ -1,0 +1,62 @@
+@sample 1800000000 1
+@stat
+cpu  4705 150 1120 16250 520 0 30 0 0 0
+@load
+0.52 0.48 0.40 1/123 4567
+@mem
+MemTotal:        2048000 kB
+MemAvailable:    1024000 kB
+@df
+/host	42000000000	21000000000
+/host/opt/spaas	42000000000	21000000000
+/host/backups	100000000000	90000000000
+@net
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:    1000      10    0    0    0     0          0         0     1000      10    0    0    0     0       0          0
+  eth0: 5000000    4000    0    0    0     0          0         0  2000000    3000    0    0    0     0       0          0
+   wg0:  100000     100    0    0    0     0          0         0    50000      50    0    0    0     0       0          0
+docker0:     999       1    0    0    0     0          0         0      999       1    0    0    0     0       0          0
+br-1a2b3c4d5e6f:     500       1    0    0    0     0          0         0      500       1    0    0    0     0       0          0
+vethd00d1e:     700       1    0    0    0     0          0         0      700       1    0    0    0     0       0          0
+@ps
+a1b2c3d4e5f6	shop-web-1	running	shop	web
+b2c3d4e5f6a1	shop-db-1	running	shop	db
+c3d4e5f6a1b2	spaas-metrics	running	spaas-node	metrics
+d4e5f6a1b2c3	old-thing	exited
+@stats
+a1b2c3d4e5f6	1.25%	12.5MiB / 256MiB
+b2c3d4e5f6a1	0.50%	1.2GiB / 1.944GiB
+c3d4e5f6a1b2	0.10%	3.5MiB / 96MiB
+@end
+@sample 1800000015 1
+@stat
+cpu  4805 150 1170 16600 520 0 30 0 0 0
+@load
+0.60 0.50 0.41 2/124 4570
+@mem
+MemTotal:        2048000 kB
+MemAvailable:     998000 kB
+@df
+/host	42000000000	21000000000
+/host/opt/spaas	42000000000	21000000000
+/host/backups	100000000000	90000000000
+@net
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo:  901000    1010    0    0    0     0          0         0   901000    1010    0    0    0     0       0          0
+  eth0: 5150000    4100    0    0    0     0          0         0  2030000    3020    0    0    0     0       0          0
+   wg0:  100150     101    0    0    0     0          0         0    50150      51    0    0    0     0       0          0
+docker0:  900999      10    0    0    0     0          0         0   900999      10    0    0    0     0       0          0
+br-1a2b3c4d5e6f:  900500       1    0    0    0     0          0         0   900500       1    0    0    0     0       0          0
+vethd00d1e:  900700       1    0    0    0     0          0         0   900700       1    0    0    0     0       0          0
+@ps
+a1b2c3d4e5f6	shop-web-1	running	shop	web
+b2c3d4e5f6a1	shop-db-1	running	shop	db
+c3d4e5f6a1b2	spaas-metrics	running	spaas-node	metrics
+d4e5f6a1b2c3	old-thing	exited
+@stats
+a1b2c3d4e5f6	2.00%	13MiB / 256MiB
+b2c3d4e5f6a1	0.75%	1.2GiB / 1.944GiB
+c3d4e5f6a1b2	0.10%	3.5MiB / 96MiB
+@end

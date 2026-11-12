@@ -74,6 +74,7 @@ public class TemplateResource {
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/catalogs/{name}")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> removeSource(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("commit", catalogs.removeSource(name, user(ctx)));
     }

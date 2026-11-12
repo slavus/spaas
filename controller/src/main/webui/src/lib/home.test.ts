@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/svelte';
-import type { Drift, Issue, NodeSummary, ServiceSummary } from '#lib/api.ts';
+import type { Drift, NodeSummary, ServiceSummary } from '#lib/api.ts';
+import type { AttentionItem } from '#lib/metrics.ts';
 import { t, tn } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
-const { attentionItems, clusterSummary } = await import('./home');
+const { fromServer, clusterSummary } = await import('./home');
 const { default: Page } = await import('../routes/+page.svelte');
 
 function node(name: string, over: Partial<NodeSummary> = {}): NodeSummary {
@@ -17,11 +18,25 @@ function svc(name: string, over: Partial<ServiceSummary> = {}): ServiceSummary {
 	return { name, node: 'n1', domain: null, state: 'ok', containers: [], ...over };
 }
 
+function item(over: Partial<AttentionItem> & Pick<AttentionItem, 'source' | 'kind'>): AttentionItem {
+	return {
+		key: `${over.source}:${over.kind}:${over.subject ?? ''}`,
+		severity: 'warn',
+		subject: '',
+		node: null,
+		driftKind: null,
+		ref: null,
+		message: 'poruka',
+		since: '2026-11-11T10:00:00Z',
+		...over
+	};
+}
+
 function stubApi(data: {
 	nodes: NodeSummary[];
 	services: ServiceSummary[];
 	drifts?: Drift[];
-	attention?: Record<string, Issue[]>;
+	attention?: AttentionItem[];
 }) {
 	vi.stubGlobal(
 		'fetch',
@@ -31,7 +46,9 @@ function stubApi(data: {
 			else if (url === '/api/services') body = data.services;
 			else if (url === '/api/drift') body = data.drifts ?? [];
 			else if (url.startsWith('/api/history')) body = { commits: [], running: [] };
-			else if (url === '/api/attention/nodes') body = data.attention ?? {};
+			else if (url === '/api/attention') body = data.attention ?? [];
+			else if (url === '/api/metrics/overview')
+				body = { rps: null, e5pct: null, busiest: [], top5: [], certDays: {}, nodes: {}, ts: 0 };
 			return new Response(JSON.stringify(body), { status: 200 });
 		})
 	);
@@ -76,11 +93,11 @@ describe('Pregled klastera', () => {
 	it('homeShowsBackupAttention', async () => {
 		stubApi({
 			nodes: [node('n1')],
-			services: [
-				svc('wiki', { attention: [{ kind: 'backup-failed', severity: 'error', message: 'backup nije uspio: disk pun' }] }),
-				svc('ok-servis')
-			],
-			attention: { n1: [{ kind: 'wg-handshake', severity: 'warn', message: 'WireGuard handshake star 5 min' }] }
+			services: [svc('wiki'), svc('ok-servis')],
+			attention: [
+				item({ source: 'service', kind: 'backup-failed', subject: 'wiki', severity: 'error', message: 'backup nije uspio: disk pun' }),
+				item({ source: 'node', kind: 'wg-handshake', subject: 'n1', node: 'n1', message: 'WireGuard handshake star 5 min' })
+			]
 		});
 		render(Page);
 		const backup = await screen.findByText(/backup nije uspio: disk pun/);
@@ -91,30 +108,20 @@ describe('Pregled klastera', () => {
 		expect(screen.queryByText(t('pregled.paziPrazno'))).toBeNull();
 	});
 
-	it('attentionItems: svi izvori, redoslijed drift, neuspjelo, backup, node', () => {
-		const items = attentionItems(
-			[
-				{ kind: 'service', subject: 'd', node: 'n1', detectedAt: '', diff: '', files: [], acceptBlocked: null },
-				{ kind: 'caddy', subject: 'edge', node: 'edge', detectedAt: '', diff: '', files: [], acceptBlocked: null },
-				{ kind: 'node', subject: 'n1', node: 'n1', detectedAt: '', diff: '', files: [], acceptBlocked: null }
-			],
-			[
-				svc('f', { state: 'apply-failed' }),
-				svc('w', {
-					attention: [
-						{ kind: 'backup-late', severity: 'warn', message: 'a' },
-						{ kind: 'upgrade-failed', severity: 'error', message: 'b' },
-						{ kind: 'move-interrupted', severity: 'warn', message: 'c' },
-						{ kind: 'kept-dir', severity: 'warn', message: 'd' }
-					]
-				})
-			],
-			{ n1: [{ kind: 'k', severity: 'error', message: 'm' }] }
-		);
-		expect(items.filter((i) => i.kind === 'drift').map((i) => `${i.driftKind}:${i.subject}`)).toEqual([
-			'service:d',
-			'caddy:edge',
-			'node:n1'
+	it('attentionFromServerKeepsHrefs: drift, backup, nadogradnja i node vode na iste putanje', () => {
+		const items = fromServer([
+			item({ source: 'drift', kind: 'drift', subject: 'd', node: 'n1', driftKind: 'service' }),
+			item({ source: 'drift', kind: 'drift', subject: 'edge', node: 'edge', driftKind: 'caddy' }),
+			item({ source: 'drift', kind: 'drift', subject: 'n1', node: 'n1', driftKind: 'node' }),
+			item({ source: 'apply', kind: 'apply-failed', subject: 'f', severity: 'error' }),
+			item({ source: 'service', kind: 'backup-late', subject: 'w', message: 'a' }),
+			item({ source: 'service', kind: 'upgrade-failed', subject: 'w', severity: 'error', message: 'b' }),
+			item({ source: 'service', kind: 'move-interrupted', subject: 'w', message: 'c' }),
+			item({ source: 'service', kind: 'kept-dir', subject: 'w', message: 'd' }),
+			item({ source: 'node', kind: 'node-disk', subject: 'n1', node: 'n1', severity: 'error', message: 'm' }),
+			item({ source: 'cluster', kind: 'notify-failed', message: 'webhook ne radi' }),
+			item({ source: 'cluster', kind: 'ldap-sync-failed', message: 'ldap' }),
+			item({ source: 'upgrade', kind: 'upgrade-available', severity: 'info', message: '2 servisa imaju noviju verziju' })
 		]);
 		expect(items.map((i) => `${i.kind}:${i.href}`)).toEqual([
 			'drift:/history?drift=service/d',
@@ -127,48 +134,29 @@ describe('Pregled klastera', () => {
 			'service:/services/w?tab=postavke',
 			// stari direktorij se razrješava na kartici Nadogradnja (provjera na nodeu)
 			'service:/services/w?tab=nadogradnja',
-			'node:/nodes/n1'
+			'node:/nodes/n1',
+			'cluster:/settings/monitoring',
+			'cluster:/settings/ldap',
+			'upgrade:/services?filter=upgrade'
 		]);
+		expect(items.filter((i) => i.kind === 'drift').map((i) => `${i.driftKind}:${i.subject}:${i.node}`)).toEqual([
+			'service:d:n1',
+			'caddy:edge:edge',
+			'node:n1:n1'
+		]);
+		// tekst drifta i neuspjele primjene je prijevod po vrsti; ostalo poruka poslužitelja
+		expect(items[0].text).toBeNull();
+		expect(items[3].text).toBeNull();
+		expect(items[4].text).toBe('a');
+		expect(items.at(-1)).toMatchObject({ severity: 'info', text: '2 servisa imaju noviju verziju' });
 	});
 
-	it('attentionCountsUpgrades: jedna stavka za sve servise s novom verzijom, zelena LED', async () => {
-		const up = { container: 'app', tag: '2.0', kind: 'MAJOR' as const };
-		const services = [svc('a', { upgrade: up }), svc('b', { upgrade: up }), svc('c', { upgrade: null })];
-		const items = attentionItems([], services, {});
-		expect(items).toHaveLength(1);
-		expect(items[0]).toMatchObject({
-			kind: 'upgrade',
-			severity: 'info',
-			text: '2 servisa imaju noviju verziju',
-			href: '/services?filter=upgrade'
+	it('nadogradnja ima zelenu LED na Pregledu', async () => {
+		stubApi({
+			nodes: [node('n1')],
+			services: [svc('a')],
+			attention: [item({ source: 'upgrade', kind: 'upgrade-available', severity: 'info', message: '2 servisa imaju noviju verziju' })]
 		});
-		expect(attentionItems([], [svc('c')], {})).toEqual([]);
-		// nodeDriftNotDuplicatedInAttention: drift noda zamjenjuje stavku profile-drift tog noda, ostale ostaju
-		const nodeDrift = {
-			kind: 'node' as const,
-			subject: 'n1',
-			node: 'n1',
-			detectedAt: '2026-11-11T10:00:00Z',
-			diff: '',
-			files: ['packages/htop'],
-			acceptBlocked: null
-		};
-		const issues = {
-			n1: [
-				{ kind: 'profile-drift', severity: 'warn', message: 'node odstupa od profila: 1 razlika' },
-				{ kind: 'wg-handshake', severity: 'warn', message: 'handshake star' }
-			],
-			n2: [{ kind: 'profile-drift', severity: 'warn', message: 'n2 odstupa' }]
-		};
-		const deduped = attentionItems([nodeDrift], [], issues);
-		expect(deduped.map((i) => `${i.kind}:${i.subject}:${i.text ?? ''}`)).toEqual([
-			'drift:n1:',
-			'node:n1:handshake star',
-			'node:n2:n2 odstupa'
-		]);
-		expect(attentionItems([], [svc('a', { upgrade: up })], {})[0].text).toBe('1 servis ima noviju verziju');
-
-		stubApi({ nodes: [node('n1')], services });
 		render(Page);
 		const line = await screen.findByText('2 servisa imaju noviju verziju');
 		const att = line.closest('.att') as HTMLElement;
@@ -192,6 +180,8 @@ describe('Pregled klastera', () => {
 					body = [{ service: 'nextcloud', node: 'n1', lastStatus: 'ok', lastTs: '2026-11-11T03:00:00Z', lastOkTs: '2026-11-11T03:00:00Z', snapshots: 3, offsite: true, attention: [], backup: null, verify: false, issues: [] }];
 				else if (url === '/api/drift') body = [];
 				else if (url.startsWith('/api/history')) body = { commits: [], running: [] };
+				else if (url === '/api/attention')
+					body = [item({ source: 'service', kind: 'backup-late', subject: 'wiki', message: 'backup kasni' })];
 				return new Response(JSON.stringify(body), { status: 200 });
 			})
 		);
@@ -216,10 +206,13 @@ describe('Pregled klastera', () => {
 		expect(screen.getByRole('link', { name: /wiki/ })).toHaveTextContent(t('stanje.drift'));
 		// bez topologije i najopterećenijih nodeova; nodeovi se ni ne traže (kontroler bi dao 403)
 		expect(screen.queryByText(t('pregled.topologija'))).toBeNull();
-		expect(urls.some((u) => u.startsWith('/api/nodes') || u.startsWith('/api/attention'))).toBe(false);
-		// pažnja i povijest samo iz filtriranih API-ja
+		expect(
+			urls.some((u) => u.startsWith('/api/nodes') || u.startsWith('/api/attention/') || u.startsWith('/api/metrics'))
+		).toBe(false);
+		// pažnja i povijest samo iz filtriranih API-ja: isti popis pažnje kao za admina, filtriran na poslužitelju
 		expect(screen.getByText(t('pregled.pazi'))).toBeInTheDocument();
-		expect(urls).toEqual(expect.arrayContaining(['/api/services', '/api/drift']));
+		expect(await screen.findByText(/backup kasni/)).toBeInTheDocument();
+		expect(urls).toEqual(expect.arrayContaining(['/api/services', '/api/drift', '/api/attention']));
 		expect(urls.some((u) => u.startsWith('/api/history'))).toBe(true);
 	});
 
@@ -241,5 +234,13 @@ describe('Pregled klastera', () => {
 		]);
 		// ključ bez posebnih oblika ostaje kakav jest
 		expect(tn('registryji.spremljeno', 1, { commit: 'abc' })).toBe(t('registryji.spremljeno', { commit: 'abc' }));
+	});
+
+	it('pažnja nadzora vodi na nodeove', () => {
+		const items = fromServer([
+			item({ source: 'cluster', kind: 'metrics-disk-low', message: 'disk' }),
+			item({ source: 'node', kind: 'metrics-rollout-failed', subject: 'n1', node: 'n1', message: 'x' })
+		]);
+		expect(items.map((i) => i.href)).toEqual(['/nodes', '/nodes/n1']);
 	});
 });

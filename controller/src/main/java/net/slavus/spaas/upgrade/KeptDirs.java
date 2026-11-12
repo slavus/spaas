@@ -540,12 +540,12 @@ public class KeptDirs {
                 if (INTERRUPTED.equals(e.reason()) && e.problem() == null) {
                     out.add(new net.slavus.spaas.change.Attention(KEPT_DIR_KIND, "warn", "Stari direktorij "
                             + e.path() + " na nodeu " + e.node() + " ostaje (ne briše se automatski); ukloni ga ručno"
-                            + " kad više ne treba"));
+                            + " kad više ne treba", e.node() + ":" + e.path()));
                 }
                 if (e.problem() != null) {
                     out.add(new net.slavus.spaas.change.Attention(KEPT_DIR_KIND, "warn", "Stari direktorij "
                             + e.path() + " na nodeu " + e.node() + " nije obrisan: " + e.problem()
-                            + "; provjeri ga i ukloni ručno"));
+                            + "; provjeri ga i ukloni ručno", e.node() + ":" + e.path()));
                 }
             }
             return out;

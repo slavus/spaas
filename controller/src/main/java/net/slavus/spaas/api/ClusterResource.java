@@ -60,6 +60,7 @@ public class ClusterResource {
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/ssh-keys/{name}")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, Object> delete(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return result(keys.remove(name, user(ctx)));
     }

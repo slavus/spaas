@@ -173,10 +173,99 @@ public class NodeResource {
         return Map.of("script", provision.preview(req));
     }
 
+    @Inject
+    net.slavus.spaas.repo.GitStore git;
+
+    @Inject
+    net.slavus.spaas.auth.Audit audit;
+
+    static final String AUDIT_INSTALL = "ponovna instalacija spaas-node";
+
+    /**
+     * Ponovna instalacija {@code spaas-node} (kolektor metrika, skripte i raspored backupa) kao posao: {@code {jobId}}.
+     * Za node bez kolektora ({@code no-collector}); 404 za nepoznat node, 409 {@code NODE_BUSY} dok na nodeu radi
+     * druga operacija.
+     */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/{name}/install")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
+    public Map<String, String> install(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        net.slavus.spaas.repo.ServiceName.validate(name);
+        if (!net.slavus.spaas.change.ClusterState.load(git).nodes().containsKey(name)) {
+            throw new jakarta.ws.rs.NotFoundException();
+        }
+        // posao drži node do kraja; ponovljeni klik dok radi dobiva isti posao (ne 409 ni drugu instalaciju)
+        synchronized (installing) {
+            String running = installing.get(name);
+            if (running != null && nodeOps.busy(name).filter(INSTALL_HOLDER::equals).isPresent()) {
+                return Map.of("jobId", running);
+            }
+            if (!nodeOps.tryClaim(name, INSTALL_HOLDER)) {
+                throw new net.slavus.spaas.node.NodeBusyException(name, nodeOps.busy(name).orElse(INSTALL_HOLDER));
+            }
+            String author = user(ctx);
+            String job;
+            try {
+                job = installJobs.node(name, author, nodeOps, () -> {
+                    synchronized (installing) {
+                        installing.remove(name);
+                        nodeOps.release(name);
+                    }
+                });
+            } catch (RuntimeException e) {
+                nodeOps.release(name);
+                throw e;
+            }
+            installing.put(name, job);
+            audit.record(author, AUDIT_INSTALL, name);
+            return Map.of("jobId", job);
+        }
+    }
+
+    static final String AUDIT_INSTALL_ALL = "ponovna instalacija spaas-node na svim nodeovima";
+    /** Ključ posla instalacije na svim nodeovima u {@link #installing} (nije ispravno ime noda). */
+    static final String ALL_NODES = "*";
+
+    /**
+     * Ponovna instalacija {@code spaas-node} (kolektor metrika, skripte i raspored backupa) na svim nodeovima, jedan po
+     * jedan, kao jedan posao: {@code {jobId}}. Svaki node se zauzima samo za svoju instalaciju; zauzet node se preskače
+     * (korak posla kaže zašto). Ponovljeni klik dok posao radi dobiva isti posao.
+     */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/install-all")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
+    public Map<String, String> installAll(@Context ContainerRequestContext ctx) {
+        synchronized (installing) {
+            String running = installing.get(ALL_NODES);
+            if (running != null) {
+                return Map.of("jobId", running);
+            }
+            java.util.List<String> nodes = java.util.List.copyOf(
+                    net.slavus.spaas.change.ClusterState.load(git).nodes().keySet());
+            String author = user(ctx);
+            String job = installJobs.installEach(nodes, author, nodeOps, INSTALL_HOLDER, () -> {
+                synchronized (installing) {
+                    installing.remove(ALL_NODES);
+                }
+            });
+            // done (kraj posla) čeka ovu bravu, pa unos uvijek uklanja tek nakon što je upisan
+            installing.put(ALL_NODES, job);
+            audit.record(author, AUDIT_INSTALL_ALL, nodes.size() + " nodeova");
+            return Map.of("jobId", job);
+        }
+    }
+
+    static final String INSTALL_HOLDER = "ponovna instalacija spaas-node";
+    /** Node → posao ponovne instalacije koji upravo radi. */
+    private static final Map<String, String> installing = new java.util.HashMap<>();
+
     /** Nastavak neuspjele pripreme od zapisanog koraka: {@code {jobId}}. */
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/provision")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> resume(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", provision.resume(name, String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY))));
     }
@@ -215,6 +304,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/{name}")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         NodeService.RemoveResult r = nodes.remove(name, author);
@@ -267,6 +357,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/check")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> profileCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", drift.startCheck(name, user(ctx)));
     }
@@ -275,6 +366,7 @@ public class NodeResource {
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/profile/apply")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> profileApply(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", drift.startApply(name, user(ctx)));
     }
@@ -341,6 +433,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/os-updates/check")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osStatus.startCheck(name, user(ctx)));
     }
@@ -361,6 +454,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/reboot")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> reboot(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osUpdates.startReboot(name, user(ctx)));
     }

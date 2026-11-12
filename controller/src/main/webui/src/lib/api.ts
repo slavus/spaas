@@ -1,6 +1,15 @@
 import { goto } from '$app/navigation';
 import type { Me } from './access';
 import { t } from './i18n/t';
+import type {
+	AttentionItem,
+	NodeMetricsAll,
+	NodeMetricsView,
+	OverviewMetrics,
+	Range,
+	ServiceMetricsView,
+	TrafficView
+} from './metrics';
 
 export type { Me } from './access';
 
@@ -1439,6 +1448,90 @@ export interface VendorRequest {
 	replaceCatalog: boolean;
 }
 
+/** Pragovi noda u postocima (1–100); `diskCritical >= disk`, prozor CPU-a u minutama (1–60). */
+export interface Thresholds {
+	cpu: number;
+	mem: number;
+	disk: number;
+	diskCritical: number;
+	cpuWindowMinutes: number;
+}
+
+/** SMTP bez lozinke (lozinka je tajna u `secrets/notify.age`). */
+export interface NotifyEmail {
+	host: string;
+	port: number;
+	/** starttls | tls | none */
+	security: string;
+	user: string | null;
+	from: string;
+	to: string[];
+}
+
+/** Obavijesti iz `cluster/monitoring.yml` (ključ `notify` u YAML-u, `notifications` u JSON-u). */
+export interface NotifySettings {
+	/** error | warn | off */
+	minSeverity: string;
+	/** vrste koje idu bez obzira na težinu */
+	kinds: string[];
+	repeatHours: number;
+	resolved: boolean;
+	email: NotifyEmail | null;
+	/** URL webhooka je tajna; ovdje je samo oblik tijela (generic | text) */
+	webhook: { format: string } | null;
+	allowHosts: string[];
+}
+
+export interface MonitoringConfig {
+	thresholds: Thresholds;
+	/** pragovi po nodeu, spojeni s globalnima */
+	nodes: Record<string, Thresholds>;
+	notifications: NotifySettings;
+}
+
+/** `GET /api/monitoring`: tajne samo kao „postavljeno“ i host webhooka. */
+export interface MonitoringView {
+	head: string;
+	config: MonitoringConfig;
+	/** monitoring.yml nije ispravan (prikazane su zadane vrijednosti) */
+	error: string | null;
+	/** nadjačanja po nodeu kako su zapisana: null polje prati globalni prag */
+	overrides?: Record<string, NodeOverride>;
+	secrets: {
+		smtpPassword: boolean;
+		webhookUrl: boolean;
+		webhookHost: string | null;
+		webhookSecret: boolean;
+		/** notify.age se ne može dešifrirati */
+		error: string | null;
+	};
+}
+
+/** Nadjačanje praga noda: null polje nije nadjačano i prati globalni prag. */
+export type NodeOverride = { [K in keyof Thresholds]: number | null };
+
+/** Tajne pri spremanju: null zadržava, `""` briše, inače nova vrijednost. */
+export interface MonitoringSave {
+	config: MonitoringConfig;
+	smtpPassword: string | null;
+	webhookUrl: string | null;
+	webhookSecret: string | null;
+	expectedHead: string;
+	/** nadjačanja s null poljima (prate globalni prag); kontroler zapisuje samo zadana polja */
+	overrides?: Record<string, NodeOverride>;
+}
+
+/** Zapis slanja obavijesti (`ts` u sekundama). */
+export interface NotifyLogRow {
+	id: number;
+	ts: number;
+	channel: string;
+	event: string;
+	items: number;
+	ok: boolean;
+	error: string | null;
+}
+
 export interface Violation {
 	code: string;
 	container: string | null;
@@ -1781,12 +1874,34 @@ export const api = {
 	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
 	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
 	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
+	/** ponovna instalacija spaas-node (kolektor metrika, backup) kao posao; 409 NODE_BUSY dok node radi drugo */
+	installNode: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/install`),
+	/** ponovna instalacija spaas-node na svim nodeovima, jedan po jedan, kao jedan posao (zauzeti se preskaču) */
+	installAllNodes: () => request<JobRef>('POST', '/api/nodes/install-all'),
 	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
 	setSchedulable: (node: string, value: boolean) =>
 		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),
 	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
 	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
 	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),
+	/** jedan popis „treba pažnju“, filtriran po pravima (u „prikaži kao“ prava gledanog korisnika) */
+	attentionAll: () => request<AttentionItem[]>('GET', '/api/attention'),
+	// metrike (Pregled, Promet i nodeovi traže `node.view`; servis `svc.view`, nevidljiv daje 404)
+	metricsOverview: () => request<OverviewMetrics>('GET', '/api/metrics/overview'),
+	metricsNodes: () => request<NodeMetricsAll>('GET', '/api/metrics/nodes'),
+	metricsNode: (node: string, range: Range) =>
+		request<NodeMetricsView>('GET', `/api/metrics/nodes/${enc(node)}?range=${range}`),
+	metricsService: (service: string, range: Range) =>
+		request<ServiceMetricsView>('GET', `/api/metrics/services/${enc(service)}?range=${range}`),
+	metricsTraffic: (range: Range) => request<TrafficView>('GET', `/api/metrics/traffic?range=${range}`),
+	// Postavke → Nadzor (`cluster.settings`; u „prikaži kao“ izmjene daju 403 VIEW_AS_READ_ONLY)
+	monitoring: () => request<MonitoringView>('GET', '/api/monitoring'),
+	/** jedan commit (monitoring.yml i notify.age); 422 NOTIFY_TARGET_NOT_ALLOWED, 409 kad se repo pomaknuo */
+	saveMonitoring: (req: MonitoringSave) => request<{ commit: string }>('PUT', '/api/monitoring', req),
+	/** probna poruka; 429 najviše jednom u 10 s po kanalu, 422 kanal nije postavljen */
+	testNotify: (channel: 'email' | 'webhook') =>
+		request<{ ok: boolean; error: string | null }>('POST', '/api/monitoring/test', { channel }),
+	monitoringLog: () => request<NotifyLogRow[]>('GET', '/api/monitoring/log'),
 	// profili
 	profiles: () => request<ProfileInfo[]>('GET', '/api/profiles'),
 	profileYaml: (name: string) => request<string>('GET', `/api/profiles/${enc(name)}`, undefined, { text: true }),

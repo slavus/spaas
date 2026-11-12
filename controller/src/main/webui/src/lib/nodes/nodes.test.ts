@@ -16,6 +16,9 @@ const {
 	profileBody,
 	rollingOrder,
 	sortNodes,
+	nodeLed,
+	loadLevel,
+	stableOrder,
 	sshCommand,
 	sshFingerprint,
 	visibleRange
@@ -760,5 +763,52 @@ describe('Postavke → Profili', () => {
 		const put = calls.find((c) => c.method === 'PUT')!;
 		expect(put.body).toBe('name: base\npackages:\n  common: jq\n');
 		expect(put.headers['Content-Type']).toBe('application/yaml');
+	});
+});
+
+describe('opterećenje nodeova (metrike)', () => {
+	const load = (n: string, cpu: number | null, mem: number | null, disk: number | null, state = 'ok') => ({
+		node: n,
+		cpu,
+		mem,
+		disk,
+		state
+	});
+
+	it('nodesSortedByLoad: najveći od CPU-a, RAM-a i diska prvi, bez podataka na kraju', () => {
+		const ns = [node('a'), node('b'), node('c'), node('d')];
+		const loads = {
+			a: load('a', 10, 20, 30),
+			b: load('b', 5, 90, 10),
+			c: load('c', null, null, null, 'unreachable'),
+			d: load('d', 50, 40, 60)
+		};
+		expect(sortNodes(ns, 'load', {}, loads).map((n) => n.name)).toEqual(['b', 'd', 'a', 'c']);
+		expect(loadLevel(loads.b)).toBe(90);
+		expect(loadLevel(undefined)).toBeNull();
+	});
+
+	it('nodeLedOrangeAboveThreshold: iznad 75 % narančasto, nedostupan crveno', () => {
+		expect(nodeLed(node('a'), [], load('a', 10, 20, 30))).toBe('ok');
+		expect(nodeLed(node('a'), [], load('a', 10, 20, 80))).toBe('warn');
+		expect(nodeLed(node('a'), [], load('a', 76, 20, 30))).toBe('warn');
+		expect(nodeLed(node('a'), [], load('a', null, null, null, 'unreachable'))).toBe('err');
+		// pragovi noda iz monitoring.yml: CPU 80 % ispod praga 90 je u redu, disk prema pragu upozorenja
+		const th = { cpu: 90, mem: 75, disk: 85, diskCritical: 95, cpuWindowMinutes: 5 };
+		expect(nodeLed(node('a'), [], load('a', 80, 20, 30), th)).toBe('ok');
+		expect(nodeLed(node('a'), [], load('a', 10, 20, 86), th)).toBe('warn');
+		// bez metrika kao prije: samo pažnja
+		expect(nodeLed(node('a'), [{ kind: 'k', severity: 'error', message: 'm' }])).toBe('err');
+	});
+});
+
+describe('stableOrder', () => {
+	it('pod kursorom isti skup nodeova zadržava redoslijed; izvan njega novo sortiranje', () => {
+		const a = node('a');
+		const b = node('b');
+		expect(stableOrder(['a', 'b'], [b, a], true).map((n) => n.name)).toEqual(['a', 'b']);
+		expect(stableOrder(['a', 'b'], [b, a], false).map((n) => n.name)).toEqual(['b', 'a']);
+		// promijenjen skup (novi node): novo sortiranje i pod kursorom
+		expect(stableOrder(['a'], [b, a], true).map((n) => n.name)).toEqual(['b', 'a']);
 	});
 });

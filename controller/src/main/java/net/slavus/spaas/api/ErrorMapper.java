@@ -26,6 +26,13 @@ public class ErrorMapper {
                 "error", e.getMessage()));
     }
 
+    /** Neispravan raspon grafa ({@code ?range=}): 400 {@code {code: RANGE_INVALID, error}}. */
+    @ServerExceptionMapper
+    public Response rangeInvalid(net.slavus.spaas.metrics.Range.InvalidException e) {
+        return json(Response.Status.BAD_REQUEST.getStatusCode(),
+                Map.of("code", net.slavus.spaas.metrics.Range.InvalidException.CODE, "error", e.getMessage()));
+    }
+
     /** Servis je zauzet dugotrajnim poslom (vraćanje backupa): 409 {@code {code: SERVICE_BUSY, error}}. */
     @ServerExceptionMapper
     public Response serviceBusy(ServiceBusyException e) {

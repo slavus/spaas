@@ -1,5 +1,6 @@
 import type { FirewallPort, Issue, NodeProfilesRequest, NodeSummary } from '../api';
 import { t } from '../i18n/t';
+import { overThreshold, type NodeLoad, type Thresholds } from '../metrics';
 
 /** Profili koje kontroler dodaje sam (base svakom nodeu, edge edge nodeu) i koji se ne šalju u PUT …/profiles. */
 export const AUTO_PROFILES = ['base', 'edge'];
@@ -43,7 +44,7 @@ export function filterNodes(nodes: NodeSummary[], f: ListFilter): NodeSummary[] 
 	);
 }
 
-export type SortKey = 'name' | 'free' | 'updates' | 'attention';
+export type SortKey = 'load' | 'name' | 'free' | 'updates' | 'attention';
 
 const SEVERITY: Record<string, number> = { error: 3, warn: 2, info: 1 };
 
@@ -53,10 +54,22 @@ export function attentionLevel(issues: Issue[] | undefined): number {
 }
 
 /** Sortiranje popisa; nepoznata vrijednost (npr. RAM nedostupnog noda) ide na kraj. */
-export function sortNodes(nodes: NodeSummary[], key: SortKey, issues: Record<string, Issue[]> = {}): NodeSummary[] {
+/** Opterećenje noda za sortiranje: najveći od CPU-a, RAM-a i diska (%); null bez očitanja. */
+export function loadLevel(l: NodeLoad | undefined): number | null {
+	const vs = [l?.cpu, l?.mem, l?.disk].filter((v): v is number => v != null && Number.isFinite(v));
+	return vs.length ? Math.max(...vs) : null;
+}
+
+export function sortNodes(
+	nodes: NodeSummary[],
+	key: SortKey,
+	issues: Record<string, Issue[]> = {},
+	loads: Record<string, NodeLoad> = {}
+): NodeSummary[] {
 	const byName = (a: NodeSummary, b: NodeSummary) => a.name.localeCompare(b.name);
 	const desc = (v: (n: NodeSummary) => number) => (a: NodeSummary, b: NodeSummary) => v(b) - v(a) || byName(a, b);
 	const cmp = {
+		load: desc((n) => loadLevel(loads[n.name]) ?? -1),
 		name: byName,
 		free: desc((n) => n.memAvailableMb ?? -1),
 		updates: desc((n) => (n.updates ? n.updates.security * 1000 + n.updates.available : -1)),
@@ -66,11 +79,18 @@ export function sortNodes(nodes: NodeSummary[], key: SortKey, issues: Record<str
 }
 
 /** LED noda u popisu: greška pripreme ili pažnje crveno, upozorenje narančasto. */
-export function nodeLed(n: NodeSummary, issues: Issue[] | undefined): 'ok' | 'warn' | 'err' {
-	if (n.provisioning === 'failed') return 'err';
+export function nodeLed(
+	n: NodeSummary,
+	issues: Issue[] | undefined,
+	load?: NodeLoad,
+	th?: Thresholds | null
+): 'ok' | 'warn' | 'err' {
+	if (n.provisioning === 'failed' || load?.state === 'unreachable') return 'err';
 	const level = attentionLevel(issues);
 	if (level >= 3) return 'err';
 	if (level === 2 || n.provisioning === 'running') return 'warn';
+	// bilo što iznad praga noda (monitoring.yml): narančasto, i prije nego pažnja potvrdi prag
+	if (overThreshold(load, th)) return 'warn';
 	return 'ok';
 }
 
@@ -215,4 +235,15 @@ export function portKey(p: FirewallPort): string {
 /** Ime OS-a za prikaz: `rocky 9.4`; null kad distribucija nije zapisana (node dodan prije plana 4). */
 export function osLabel(n: NodeSummary): string | null {
 	return n.os?.id ? `${n.os.id} ${n.os.version ?? ''}`.trim() : null;
+}
+
+/**
+ * Redoslijed popisa dok je pokazivač nad tablicom: osvježene metrike ne premještaju retke ispod kursora. Kad je
+ * `freeze` uključen i skup nodeova je isti, ostaje prethodni redoslijed; inače vrijedi novo sortiranje.
+ */
+export function stableOrder(prev: string[], sorted: NodeSummary[], freeze: boolean): NodeSummary[] {
+	if (!freeze || prev.length !== sorted.length) return sorted;
+	const byName = new Map(sorted.map((n) => [n.name, n]));
+	if (!prev.every((n) => byName.has(n))) return sorted;
+	return prev.map((n) => byName.get(n)!);
 }

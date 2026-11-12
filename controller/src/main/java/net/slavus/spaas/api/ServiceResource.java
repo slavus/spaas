@@ -96,6 +96,9 @@ public class ServiceResource {
     GitStore git;
 
     @Inject
+    net.slavus.spaas.logs.LogStreams logStreams;
+
+    @Inject
     ChangeService changes;
 
     @Inject
@@ -147,9 +150,6 @@ public class ServiceResource {
     net.slavus.spaas.upgrade.UpgradeRuns upgradeRuns;
 
     @Inject
-    net.slavus.spaas.upgrade.KeptDirs keptDirs;
-
-    @Inject
     net.slavus.spaas.jobs.JobService jobs;
 
     @Inject
@@ -161,27 +161,12 @@ public class ServiceResource {
     @Inject
     AgeIdentity ageIdentity;
 
+    /** Pažnja klastera (breakglass, LDAP, ključevi korisnika, rotacija ključa) i pažnja servisa. */
     @Inject
-    net.slavus.spaas.auth.Breakglass breakglass;
-
-    @Inject
-    net.slavus.spaas.ldap.LdapSync ldapSync;
-
-
-    /** Pažnja klastera: breakglass i neuspjela LDAP sinkronizacija. */
-    private List<net.slavus.spaas.change.Attention> clusterAttention() {
-        List<net.slavus.spaas.change.Attention> out = new ArrayList<>(breakglass.attention());
-        out.addAll(ldapSync.attention());
-        out.addAll(userSshKeys.clusterAttention());
-        out.addAll(keyRotation.attention());
-        return out;
-    }
+    net.slavus.spaas.attention.AttentionFeed attentionFeed;
 
     @Inject
-    net.slavus.spaas.provision.UserSshKeys userSshKeys;
-
-    @Inject
-    net.slavus.spaas.secrets.ClusterKeyRotation keyRotation;
+    net.slavus.spaas.attention.ServiceAttention serviceAttention;
 
     @Inject
     Access access;
@@ -222,7 +207,7 @@ public class ServiceResource {
         out.put("repoError", nodeView ? watcher.lastError() : null);
         out.put("driftError", nodeView ? drift.lastError() : null);
         // pažnja klastera (početna lozinka, upotreba i napadi na breakglass, LDAP sinkronizacija): samo za one koji upravljaju korisnicima
-        out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? clusterAttention() : List.of());
+        out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? attentionFeed.clusterAttention() : List.of());
         // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
         try {
             ClusterState state = ClusterState.load(git);
@@ -269,7 +254,7 @@ public class ServiceResource {
             BackupStatusService.BackupState backup = spec.isManaged() ? backupStatus.state(name)
                     : new BackupStatusService.BackupState("none", null);
             out.add(new ServiceSummary(name, spec.node(), spec.domain(), s, containers(state.compose(name)),
-                    attention(name, spec),
+                    serviceAttention.issues(name, spec),
                     spec.expose() == null ? null : spec.expose().container(),
                     spec.adoption() == null ? "managed" : spec.adoption().state().yamlValue(),
                     spec.backup() == null ? null : spec.backup().mode(), backup.state(), backup.percent(),
@@ -320,19 +305,6 @@ public class ServiceResource {
                 busy.reason(name).orElse(null), upgrades.activeJob(name).flatMap(jobs::get)
                         .map(j -> new ServiceDetail.ActiveJob(j.id(), j.title())).orElse(null),
                 upgradeRuns.last(name).map(l -> new ServiceDetail.LastUpgrade(l.job(), l.state())).orElse(null));
-    }
-
-    /** Upozorenja backupa, prekinute nadogradnje (pad kontrolera usred posla) i starih direktorija koji se ne brišu. */
-    private List<net.slavus.spaas.change.Attention> attention(String name, ServiceSpec spec) {
-        List<net.slavus.spaas.change.Attention> out = new ArrayList<>();
-        if (spec.isManaged()) {
-            backupStatus.issues(name).forEach(i -> out.add(
-                    new net.slavus.spaas.change.Attention(i.kind(), i.severity(), i.message())));
-        }
-        out.addAll(upgradeRuns.issues(name));
-        out.addAll(keptDirs.issues(name));
-        out.addAll(moveRuns.issues(name));
-        return out;
     }
 
     /**
@@ -586,6 +558,8 @@ public class ServiceResource {
         ServiceCreation.Created r = creation.create(req, author);
         if (req.apply()) {
             applyStatus.record(req.name().strip(), r.applied());
+        } else {
+            applyStatus.forget(req.name().strip());
         }
         return r;
     }
@@ -867,6 +841,37 @@ public class ServiceResource {
             @QueryParam("tail") @DefaultValue("" + ServiceActions.DEFAULT_TAIL) int tail) {
         ServiceName.validate(name);
         return Map.of("text", actions.logs(name, tail));
+    }
+
+    /**
+     * Praćenje logova uživo (SSE, {@link net.slavus.spaas.logs.LogEvent}): {@code container} je compose servis iz
+     * composea (inače 404), {@code tail} 0–1000, {@code q} tekst koji redak mora sadržavati. Prava se ponovno
+     * provjeravaju dok tok traje; u načinu „prikaži kao“ vrijede prava gledanog korisnika. 429
+     * {@value net.slavus.spaas.logs.LogStreams#LIMIT_CODE} kad je otvoreno previše tokova.
+     */
+    @Requires(value = SVC_LOGS, scope = SERVICE)
+    @GET
+    @jakarta.ws.rs.Path("/services/{name}/logs/stream")
+    @Produces(MediaType.SERVER_SENT_EVENTS)
+    @org.jboss.resteasy.reactive.RestStreamElementType(MediaType.APPLICATION_JSON)
+    @io.smallrye.common.annotation.Blocking
+    public io.smallrye.mutiny.Multi<net.slavus.spaas.logs.LogEvent> logStream(@PathParam("name") String name,
+            @QueryParam("container") String container,
+            @QueryParam("tail") @DefaultValue("" + net.slavus.spaas.logs.LogStreams.DEFAULT_TAIL) int tail,
+            @QueryParam("q") String q, @Context ContainerRequestContext ctx,
+            @Context io.vertx.core.http.HttpServerRequest http) {
+        ServiceName.validate(name);
+        if (SessionFilter.fromOtherSite(ctx)) {
+            // stranica servisa na poddomeni (isti „site“) ne smije otvoriti tok logova s korisnikovim cookiejem
+            throw new jakarta.ws.rs.WebApplicationException(jakarta.ws.rs.core.Response.status(403)
+                    .type(MediaType.APPLICATION_JSON)
+                    .entity(Map.of("error", "Zahtjev s druge stranice je odbijen", "code", "CROSS_SITE")).build());
+        }
+        jakarta.ws.rs.core.Cookie cookie = ctx.getCookies().get(SessionFilter.COOKIE);
+        net.slavus.spaas.auth.Principal p =
+                (net.slavus.spaas.auth.Principal) ctx.getProperty(net.slavus.spaas.auth.Principal.PROPERTY);
+        return logStreams.open(new net.slavus.spaas.logs.LogStreams.Request(cookie == null ? null : cookie.getValue(),
+                p, name, container, tail, q, proxy.clientIp(http)));
     }
 
     private static List<ContainerInfo> containers(byte[] compose) {

@@ -1,4 +1,5 @@
-# spaas/node na svakom nodeu: scheduler backupa (supercronic) i skripte backupa iz /etc/spaas/backup.
+# spaas/node na svakom nodeu: scheduler backupa (supercronic) i skripte backupa iz /etc/spaas/backup (servis node)
+# te kolektor metrika spaas-metrics (servis metrics, isti image).
 # Vlastiti compose spaasa (nije validirani compose servisa), pa je container_name dopušten.
 # SPAAS_BASE (npr. /apps) dolazi iz .env pored ovog filea; ista putanja unutra i vani, da putanje
 # u `docker compose` naredbama skripti vrijede i na hostu.
@@ -6,7 +7,7 @@ name: spaas-node
 
 services:
   node:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.4.0}
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.5.0}
     container_name: spaas-node
     restart: unless-stopped
     # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke
@@ -20,3 +21,47 @@ services:
       - /backups:/backups
       - /etc/spaas:/etc/spaas
       - ${SPAAS_BASE:?SPAAS_BASE nije postavljen u .env}:${SPAAS_BASE}
+
+  # Kolektor metrika (images/node/spaas-metrics): svakih 15 s uzorak u /var/lib/spaas/metrics, kontroler ga čita s
+  # `docker exec spaas-metrics spaas-metrics read`. Samo čita: / hosta je montiran read-only, docker.sock služi za
+  # docker ps/stats i compose exec u Caddy edgea (admin 2019 ostaje na localhostu kontejnera caddy). Nema portova ni
+  # slušatelja; host mreža samo zato da /proc/net/dev pokazuje sučelja hosta. Ne dira nijedan drugi kontejner.
+  metrics:
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.5.0}
+    container_name: spaas-metrics
+    command: ["spaas-metrics", "run"]
+    restart: unless-stopped
+    network_mode: host
+    mem_limit: 96m
+    cpus: 0.25
+    pids_limit: 64
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop: [ALL]
+    # du nad _data servisa s proizvoljnim vlasnicima i pravima
+    cap_add: [DAC_READ_SEARCH]
+    # label=disable: čitanje / na SELinux hostu samo za ovaj kontejner (docker.sock je ionako ekvivalent roota)
+    security_opt: ["label=disable", "no-new-privileges:true"]
+    environment:
+      TZ: ${TZ:-UTC}
+      SPAAS_BASE: ${SPAAS_BASE:?SPAAS_BASE nije postavljen u .env}
+      SPAAS_METRICS_INTERVAL: ${SPAAS_METRICS_INTERVAL:-15}
+      SPAAS_METRICS_DU_INTERVAL: ${SPAAS_METRICS_DU_INTERVAL:-1800}
+      SPAAS_CADDY_COMPOSE: ${SPAAS_CADDY_COMPOSE:-}
+      # docker CLI i compose su Go: bez ovoga po jedna nit po jezgri hosta (pids_limit 64)
+      GOMAXPROCS: "2"
+    healthcheck:
+      test: ["CMD", "spaas-metrics", "health"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+    # /:/host:ro je rekurzivno read-only (i podmountovi, npr. /boot, /var) tek od Dockera 25 na kernelu 5.12+; na
+    # starijima su podmountovi upisivi. Duga sintaksa (bind.recursive: readonly) se namjerno ne koristi: stariji
+    # compose je ne razumije, pa ne bi radio ni servis node. Kolektor ionako ima docker.sock (ekvivalent roota) i piše
+    # samo u /var/lib/spaas/metrics; korijen kontejnera je read-only, sposobnosti uklonjene.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /:/host:ro,rslave
+      - /var/lib/spaas/metrics:/var/lib/spaas/metrics

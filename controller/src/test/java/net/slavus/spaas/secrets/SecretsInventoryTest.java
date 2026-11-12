@@ -71,6 +71,7 @@ class SecretsInventoryTest {
         files.put("secrets/registry/ghcr.io.age", enc("USERNAME=a", c, r));
         files.put("secrets/webhook.age", enc("s", c, r));
         files.put("secrets/caddy.age", enc("s", c, r));
+        files.put("secrets/notify.age", enc("s", c, r));
         commitRepo(files);
 
         Map<String, SecretFile> byPath = inventory.list().stream()
@@ -78,7 +79,8 @@ class SecretsInventoryTest {
         assertEquals(Set.of("services/n8n/.env.age", "services/legacy/source/.env.age",
                 "services/legacy/source/docker-compose.yml.age", "secrets/restic/n8n.age", "secrets/backup/edge.age",
                 "secrets/backup-reader.age", "secrets/backup-admin.age", "secrets/ldap.age",
-                "secrets/registry/ghcr.io.age", "secrets/webhook.age", "secrets/caddy.age"), byPath.keySet());
+                "secrets/registry/ghcr.io.age", "secrets/webhook.age", "secrets/caddy.age", "secrets/notify.age"),
+                byPath.keySet());
 
         assertEquals(List.of("env", "service-node"), kindWhere(byPath, "services/n8n/.env.age"));
         assertEquals(List.of("adopted", "adopted-service"), kindWhere(byPath, "services/legacy/source/.env.age"));
@@ -93,6 +95,7 @@ class SecretsInventoryTest {
                 kindWhere(byPath, "secrets/registry/ghcr.io.age"));
         assertEquals(List.of("webhook", "controller"), kindWhere(byPath, "secrets/webhook.age"));
         assertEquals(List.of("other", "unknown"), kindWhere(byPath, "secrets/caddy.age"));
+        assertEquals(List.of("notify", "controller"), kindWhere(byPath, "secrets/notify.age"));
 
         for (SecretFile f : byPath.values()) {
             assertEquals(2, f.stanzas(), f.path());

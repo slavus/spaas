@@ -5,14 +5,16 @@
 		max?: number;
 		large?: boolean;
 		title?: string;
+		/** prag u postocima iznad kojeg je traka narančasta (npr. prag noda iz monitoring.yml) */
+		hot?: number;
 	}
 
-	let { value, max = 100, large = false, title }: Props = $props();
+	let { value, max = 100, large = false, title, hot = 75 }: Props = $props();
 
 	const pct = $derived(Math.max(0, Math.min(100, max > 0 ? (value / max) * 100 : 0)));
 </script>
 
-<div class="meter" class:hot={pct > 75} class:lg={large} {title}>
+<div class="meter" class:hot={pct > hot} class:lg={large} {title}>
 	<i style:width="{pct}%"></i>
 </div>
 

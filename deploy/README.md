@@ -174,3 +174,16 @@ preuzme iz GUI-ja.
 
 - Caddy admin API sluša samo na `localhost:2019` unutar kontejnera; port 2019 se nigdje ne objavljuje.
 - Kontroler je ograničen na 256 MB (`deploy.resources.limits.memory`); u mirovanju troši manje od 150 MB.
+
+### Metrike (`metrics.db`)
+
+- Baza metrika je zasebna datoteka `metrics.db` u direktoriju stanja kontrolera (uz `spaas.db`). Može se obrisati bez
+  gubitka stanja klastera (gubi se samo povijest grafova); kontroler je pri pokretanju stvara iznova.
+- Veličina ovisi o broju serija (node, kontejner, domena): otprilike 0,3 MB po seriji za 24 h u punoj rezoluciji (15 s)
+  i 1,5 MB po seriji za 90 dana petominutnih prosjeka. Primjer: 20 nodeova, 200 kontejnera i 50 domena (270 serija)
+  zauzimaju oko 0,5 GB. Granice su 5000 serija kontejnera i 2000 domena (`spaas.metrics.max-series`,
+  `spaas.metrics.max-host-series`).
+- Kad na disku baze ostane manje od `spaas.metrics.min-free-bytes` (zadano 2 GB), nove točke se ne spremaju, a
+  „treba pažnju“ ima stavku `metrics-disk-low`. Prikaz trenutnog stanja (Pregled, Nodeovi) i dalje radi.
+- Pokvarena `metrics.db` (npr. nakon punog diska) ne sprječava pokretanje: kontroler je premješta u
+  `metrics.db.pokvarena-<vrijeme>` i stvara novu (u logu je greška s putanjom). Staru datoteku nakon pregleda obrišite.

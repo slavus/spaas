@@ -1,7 +1,5 @@
 package net.slavus.spaas.backup;
 
-import java.net.Inet4Address;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.util.List;
@@ -9,7 +7,7 @@ import java.util.Locale;
 import net.slavus.spaas.change.ValidationException;
 import net.slavus.spaas.compose.Violation;
 import net.slavus.spaas.repo.ClusterConfig.BackupTarget;
-import net.slavus.spaas.wg.WgAddressing;
+import net.slavus.spaas.net.PublicAddress;
 
 /**
  * Proba host ključa SFTP cilja ({@code POST /api/backup/target/probe}) otvara TCP vezu s kontrolera, pa ne smije
@@ -71,11 +69,8 @@ public final class ProbeGuard {
         if (all == null || all.length == 0) {
             throw refused("Host se ne može razriješiti: " + host);
         }
-        WgAddressing.Cidr wg = wgSubnet != null && WgAddressing.isValidSubnet(wgSubnet)
-                ? WgAddressing.subnet(wgSubnet) : null;
         for (InetAddress a : all) {
-            if (!isPublic(a) || (wg != null && a instanceof Inet4Address
-                    && wg.contains(WgAddressing.address(a.getHostAddress())))) {
+            if (!PublicAddress.isPublic(a, wgSubnet)) {
                 throw refused("Proba unutarnjih adresa nije dopuštena: " + host + " (" + a.getHostAddress() + ");"
                         + " za cilj u vlastitoj mreži dodaj host u backup.probeAllow u cluster.yml");
             }
@@ -93,38 +88,6 @@ public final class ProbeGuard {
         } catch (IllegalArgumentException e) {
             return false;
         }
-    }
-
-    /** Javna unicast adresa (IPv4 i IPv6). */
-    static boolean isPublic(InetAddress a) {
-        if (a.isAnyLocalAddress() || a.isLoopbackAddress() || a.isLinkLocalAddress() || a.isSiteLocalAddress()
-                || a.isMulticastAddress()) {
-            return false;
-        }
-        byte[] b = a.getAddress();
-        if (a instanceof Inet4Address) {
-            int b0 = b[0] & 0xff;
-            int b1 = b[1] & 0xff;
-            return b0 != 0 // 0.0.0.0/8
-                    && !(b0 == 100 && (b1 & 0xc0) == 64) // CGNAT 100.64/10
-                    && !(b0 == 192 && b1 == 0 && (b[2] & 0xff) == 0) // 192.0.0/24
-                    && !(b0 == 198 && (b1 == 18 || b1 == 19)) // 198.18/15
-                    && b0 < 224; // multicast, rezervirano, broadcast
-        }
-        if (a instanceof Inet6Address) {
-            int b0 = b[0] & 0xff;
-            if ((b0 & 0xfe) == 0xfc) { // jedinstvene lokalne fc00::/7
-                return false;
-            }
-            boolean zeroPrefix = true;
-            for (int i = 0; i < 12; i++) {
-                zeroPrefix &= b[i] == 0;
-            }
-            // ::/96 (IPv4 kompatibilne) i NAT64 64:ff9b::/96 mogu skrivati unutarnju IPv4 adresu
-            boolean nat64 = b[0] == 0 && b[1] == 0x64 && (b[2] & 0xff) == 0xff && (b[3] & 0xff) == 0x9b;
-            return !zeroPrefix && !nat64;
-        }
-        return false;
     }
 
     private static String normalize(String host) {

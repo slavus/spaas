@@ -46,6 +46,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.AdoptResource#importProject(net.slavus.spaas.api.AdoptResource$ImportRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
+        put("net.slavus.spaas.api.AttentionResource#all()",
+                Policy.anyUser());
         put("net.slavus.spaas.api.AttentionResource#handshakes()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.AttentionResource#node(java.lang.String)",
@@ -152,6 +154,24 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.LdapResource#testUser(net.slavus.spaas.api.LdapResource$TestUserRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.MetricsResource#node(java.lang.String,java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#nodes()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#overview()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#service(java.lang.String,java.lang.String)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#traffic(java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MonitoringResource#get()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.MonitoringResource#log()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.MonitoringResource#put(net.slavus.spaas.api.MonitoringResource$PutRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.MonitoringResource#test(net.slavus.spaas.api.MonitoringResource$TestRequest,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.NodeResource#add(net.slavus.spaas.api.dto.AddNodeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#discovery(java.lang.String)",
@@ -160,6 +180,10 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.NodeResource#fail2banConfig(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.NodeResource#install(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
+        put("net.slavus.spaas.api.NodeResource#installAll(jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#list()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.NodeResource#nodeCredentials(java.lang.String)",
@@ -266,6 +290,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
         put("net.slavus.spaas.api.ServiceResource#list(java.lang.String)",
                 Policy.anyUser());
+        put("net.slavus.spaas.api.ServiceResource#logStream(java.lang.String,java.lang.String,int,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_LOGS));
         put("net.slavus.spaas.api.ServiceResource#logs(java.lang.String,int)",
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_LOGS));
         put("net.slavus.spaas.api.ServiceResource#move(java.lang.String,net.slavus.spaas.api.ServiceResource$MoveRequest,jakarta.ws.rs.container.ContainerRequestContext)",

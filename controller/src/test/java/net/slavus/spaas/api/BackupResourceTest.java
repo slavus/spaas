@@ -50,14 +50,45 @@ class BackupResourceTest {
         return given().cookie("spaas_session", token).contentType(ContentType.JSON);
     }
 
+    @Inject
+    net.slavus.spaas.jobs.JobService jobs;
+
+    /** Čeka da završe svi poslovi (npr. instalacija backupa na sve nodeove iz prethodnog testa). */
+    private void awaitJobs() {
+        for (net.slavus.spaas.jobs.Job j : jobs.runningJobs()) {
+            assertTrue(j.await(java.time.Duration.ofSeconds(60)), "posao " + j.title() + " nije završio");
+        }
+    }
+
+    /**
+     * PUT cilja commita {@code cluster.yml} i pokreće instalaciju backupa na sve nodeove kao posao, koji smije
+     * commitati odmah iza (restic lozinke, ključevi backupa). Zato se ne uspoređuje HEAD u trenutku odgovora (utrka s
+     * tim poslom), nego se nakon posla traži da je vraćeni commit u povijesti s porukom „backup: cilj“ i da nakon
+     * njega nitko nije mijenjao {@code cluster.yml}.
+     */
     @Test
     void targetRoundTrip() {
+        awaitJobs();
+        String before = git.head();
         Map<String, Object> body = Map.of("type", "s3", "url", S3, "offsiteInCluster", true,
                 "defaults", Map.of("local", 2, "daily", 5, "weekly", 3, "monthly", 1));
-        String commit = api().body(body).put("/api/backup/target").then().statusCode(200).extract().path("commit");
+        var put = api().body(body).put("/api/backup/target").then().statusCode(200).extract();
+        String commit = put.path("commit");
+        String jobId = put.path("jobId");
+        assertTrue(jobs.get(jobId).orElseThrow().await(java.time.Duration.ofSeconds(60)), "instalacija backupa");
 
-        assertEquals(commit, git.head());
-        assertEquals("backup: cilj", git.log(1, null).get(0).message());
+        java.util.List<net.slavus.spaas.repo.CommitInfo> log = git.log(50, null);
+        int at = -1;
+        for (int i = 0; i < log.size(); i++) {
+            if (log.get(i).id().equals(commit)) at = i;
+        }
+        assertTrue(at >= 0, "commit " + commit + " nije u povijesti");
+        assertEquals("backup: cilj", log.get(at).message());
+        assertNotEquals(before, commit);
+        assertEquals(java.util.List.of("cluster.yml"), log.get(at).paths(), "commit cilja mijenja samo cluster.yml");
+        for (int i = 0; i < at; i++) {
+            assertFalse(log.get(i).paths().contains("cluster.yml"), "nakon cilja: " + log.get(i));
+        }
         api().get("/api/backup/target").then().statusCode(200)
                 .body("type", equalTo("s3"))
                 .body("url", equalTo(S3))

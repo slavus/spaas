@@ -11,7 +11,7 @@ pri instalaciji backupa; privatni ključ ne napušta node).
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.4.0 images/node
+docker build -t spaas/node:0.5.0 images/node
 ```
 
 Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag
@@ -59,9 +59,42 @@ neprivilegirani korisnik ne bi dodao sigurnost, a skripte moraju:
 
 Zato kontejner ne izlažite ni na jednu mrežu i ne montirajte u njega ništa osim gore navedenog.
 
-## 4. Provjera
+## 4. Kolektor metrika `spaas-metrics`
+
+Isti image pokreće i drugi servis projekta, `metrics` (kontejner `spaas-metrics`, skripta
+`images/node/spaas-metrics`). Svakih 15 s (`SPAAS_METRICS_INTERVAL`, poravnato na višekratnik po satu) zapisuje
+jedan tekstni uzorak u `/var/lib/spaas/metrics/<ts>.smp`: `/proc` (CPU, load, memorija, mreža), `df`,
+`docker ps`/`docker stats`, svakih 30 min `du` po servisu (`SPAAS_METRICS_DU_INTERVAL`, u pozadini), a na edgeu i
+zbrojeni Caddy `/metrics` (`SPAAS_CADDY_COMPOSE`). Kontroler svakih 60 s pokupi nove uzorke s
+`docker exec spaas-metrics spaas-metrics read <zadnji ts>`, što ujedno briše potvrđene.
+
+- Samo čita: `/` hosta je montiran `ro,rslave` na `/host`, korijen kontejnera je read-only, sve sposobnosti osim
+  `DAC_READ_SEARCH` (za `du`) su uklonjene. Ne pokreće, ne zaustavlja i ne mijenja nijedan kontejner.
+- Rekurzivno read-only `/host` (i podmountovi poput `/boot` ili zasebnog `/var`) traži Docker 25+ na kernelu
+  5.12+; na starijima su podmountovi upisivi (kolektor ionako ima docker.sock i piše samo u svoj direktorij).
+- Nema portova ni slušatelja; host mreža je samo zato da `/proc/net/dev` pokazuje sučelja hosta. Caddy admin API
+  (`localhost:2019`) čita se iznutra, s `docker compose exec` u kontejner `caddy`, i to samo kad
+  `SPAAS_CADDY_COMPOSE` pokazuje na compose s imageom `spaas/caddy`: kontroler ga postavlja tek kad spaas upravlja
+  Caddyjem edgea, a skripta to ponovno provjerava prije svakog čitanja (Caddy koji spaas nije preuzeo se ne dira).
+  Promjena edgea, direktorija ili preuzimanja Caddyja ponovno instalira `.env` na starom i novom edgeu.
+- Domene: stranice iz `conf/` Caddyja (Caddyfile i uvezene datoteke); wildcard `*.example.com` pokriva točno jednu
+  oznaku, kao Caddy. Ostale domene idu pod `_other`, a više od 2000 domena u zbroju daje uzorak bez prometa. Poplava
+  lažnih `Host` zaglavlja ipak povećava sam Caddyjev `/metrics`; kad se ne stigne pročitati u 10 s, uzorak ima
+  `@err caddy`.
+- Granice: `mem_limit: 96m`, `cpus: 0.25`, `pids_limit: 64` (uz `GOMAXPROCS=2`), naredbe pod `nice -n 19` i
+  `timeout 10`; `du` u pozadini uz `ionice -c3`, unutar jednog datotečnog sustava, rok 600 s, a vrijeme zadnjeg
+  mjerenja (`.du-at`) preživi restart. Na disku najviše 6 h uzoraka i najviše 64 MB (najstariji se brišu, kao i
+  uzorci više od 5 min u budućnosti nakon pomaka sata), i kad kontroler dulje ne čita.
+- SELinux: `label=disable` samo za ovaj kontejner.
+- Ako se ne može pokrenuti (npr. `/` nije shared mount, pa `rslave` ne prolazi), kontroler uklanja samo njegov
+  kontejner i ne pokušava ponovno dok se compose ili `.env` ne promijene; `spaas-node` i backup rade dalje, a nadzor
+  noda koristi stare izvore.
+
+## 5. Provjera
 
 ```sh
 docker exec spaas-node sh -c 'restic version && docker compose version && sqlite3 --version'
 docker inspect -f '{{.State.Health.Status}}' spaas-node   # healthy
+docker inspect -f '{{.State.Health.Status}}' spaas-metrics   # healthy
+docker exec spaas-metrics spaas-metrics read 0 | head -c 200
 ```

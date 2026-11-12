@@ -396,6 +396,9 @@ public class RepoWatcher {
             // nakon otpuštanja RepoLocka: lozinka ako nedostaje (servis iz git pusha), skripta i raspored prate
             // primijenjeni app.yml; greška ne ruši primjenu (bilježi je instalater)
             applied.forEach(backupInstaller::installAfterApply);
+            // promjena edgea, direktorija ili preuzimanja Caddyja (git push ili preuzimanje): kolektor metrika na
+            // starom i novom edgeu dobiva novi .env (SPAAS_CADDY_COMPOSE), u pozadini
+            backupInstaller.refreshCollectorTarget();
         }
     }
 

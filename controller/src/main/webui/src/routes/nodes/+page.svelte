@@ -3,6 +3,8 @@
 	import { canCluster, viewingAs } from '#lib/access.ts';
 	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { poll } from '#lib/live.svelte.ts';
+	import { DEFAULT_THRESHOLDS, fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
 	import {
 		filterNodes,
 		gb,
@@ -13,6 +15,7 @@
 		nodeLed,
 		osLabel,
 		sortNodes,
+		stableOrder,
 		totals,
 		visibleRange,
 		type SortKey
@@ -35,13 +38,28 @@
 	let error = $state<string | null>(null);
 	let q = $state('');
 	let label = $state('');
-	let sort = $state<SortKey>('attention');
+	let sort = $state<SortKey>('load');
+	/** opterećenje iz metrika (popis ne čeka na njih); osvježava se svakih 15 s */
+	let metrics = $state<NodeMetricsAll | null>(null);
 	let rolling = $state(false);
 	let scrollTop = $state(0);
 	let viewport = $state(600);
 
 	const labels = $derived(labelOptions(nodes ?? []));
-	const shown = $derived(sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues));
+	const loads = $derived(metrics?.nodes ?? {});
+	const ths = $derived(metrics?.thresholds ?? {});
+	/** pokazivač nad tablicom: osvježene metrike ne premještaju retke (sortiranje, filter i izlaz ih ponovno slažu) */
+	let hovering = $state(false);
+	let order: string[] = [];
+	let orderKey = '';
+	const shown = $derived.by(() => {
+		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads);
+		const key = `${sort}|${q}|${label}`;
+		const out = stableOrder(order, sorted, hovering && key === orderKey);
+		order = out.map((n) => n.name);
+		orderKey = key;
+		return out;
+	});
 	const sum = $derived(totals(nodes ?? []));
 	const virtual = $derived(shown.length > VIRTUAL_FROM);
 	const range = $derived(virtual ? visibleRange(scrollTop, viewport, ROW, shown.length) : { start: 0, end: shown.length });
@@ -50,6 +68,16 @@
 	$effect(() => {
 		load();
 	});
+
+	$effect(() =>
+		poll(async () => {
+			try {
+				metrics = await api.metricsNodes();
+			} catch {
+				// bez metrika popis ostaje kakav je (stupci pokazuju crticu)
+			}
+		}, 15_000)
+	);
 
 	async function load() {
 		error = null;
@@ -65,6 +93,22 @@
 			handshakes = hs;
 		} catch (e) {
 			error = describe(e);
+		}
+	}
+
+	let installingAll = $state(false);
+
+	/** ponovna instalacija spaas-node na svim nodeovima kao jedan posao; otvara se stranica posla */
+	async function installAll() {
+		installingAll = true;
+		error = null;
+		try {
+			const r = await api.installAllNodes();
+			await goto(`/jobs/${r.jobId}`);
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			installingAll = false;
 		}
 	}
 
@@ -102,6 +146,10 @@
 			<Btn disabled={!nodes || nodes.length === 0 || viewingAs(session.me)} onclick={() => (rolling = true)}
 				>{t('nodeovi.azurirajOs')}</Btn
 			>
+			<Btn
+				disabled={!nodes || nodes.length === 0 || viewingAs(session.me) || installingAll}
+				onclick={installAll}>{t('nodeovi.instalirajSve')}</Btn
+			>
 			<Btn variant="dark" href="/nodes/add" disabled={viewingAs(session.me)}>{t('nodeovi.dodaj')}</Btn>
 		{/if}
 	</div>
@@ -117,7 +165,7 @@
 				{#each labels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
 			<select aria-label={t('nodeovi.sortiraj')} bind:value={sort}>
-				{#each ['attention', 'name', 'free', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}
+				{#each ['load', 'name', 'free', 'attention', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}
 			</select>
 			<input type="text" spellcheck="false" placeholder={t('nodeovi.trazi')} aria-label={t('nodeovi.trazi')} bind:value={q} />
 		</div>
@@ -126,7 +174,15 @@
 		{:else if shown.length === 0}
 			<p class="empty">{t('nodeovi.nemaRezultata')}</p>
 		{:else}
-			<div class="vwrap" class:virtual bind:clientHeight={viewport} onscroll={virtual ? onscroll : undefined}>
+			<div
+				class="vwrap"
+				class:virtual
+				bind:clientHeight={viewport}
+				onscroll={virtual ? onscroll : undefined}
+				onpointerenter={() => (hovering = true)}
+				onpointerleave={() => (hovering = false)}
+				role="presentation"
+			>
 				<table>
 					<thead>
 						<tr>
@@ -134,7 +190,9 @@
 							<th>{t('nodeovi.stupac.node')}</th>
 							<th>{t('nodeovi.stupac.oznake')}</th>
 							<th>{t('nodeovi.stupac.wg')}</th>
-							<th class="c-ram">{t('nodeovi.stupac.ram')}</th>
+							<th class="c-m">{t('nodeovi.stupac.cpu')}</th>
+							<th class="c-m">{t('nodeovi.stupac.ramPct')}</th>
+							<th class="c-m">{t('nodeovi.stupac.disk')}</th>
 							<th>{t('nodeovi.stupac.servisi')}</th>
 							<th>{t('nodeovi.stupac.os')}</th>
 							<th>{t('nodeovi.stupac.azuriranja')}</th>
@@ -143,12 +201,13 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="10"></td></tr>{/if}
+						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="12"></td></tr>{/if}
 						{#each shown.slice(range.start, range.end) as n (n.name)}
 							{@const h = hs(n)}
+							{@const th = ths[n.name] ?? DEFAULT_THRESHOLDS}
 							{@const used = n.memTotalMb != null && n.memAvailableMb != null ? n.memTotalMb - n.memAvailableMb : null}
 							<tr class="click" onclick={() => goto(`/nodes/${n.name}`)}>
-								<td><Led state={nodeLed(n, issues[n.name])} title={(issues[n.name] ?? []).map((i) => i.message).join('; ')} /></td>
+								<td><Led state={nodeLed(n, issues[n.name], loads[n.name], ths[n.name])} title={(issues[n.name] ?? []).map((i) => i.message).join('; ')} /></td>
 								<td class="nm">
 									<a href="/nodes/{n.name}"><b>{n.name}</b></a>
 									{#if n.edge}<Chip variant="ghost">edge</Chip>{/if}
@@ -161,14 +220,18 @@
 								</td>
 								<td><span class="lbl">{#each labelChips(n.labels) as l (l)}<i>{l}</i>{/each}</span></td>
 								<td class="mu mono">{n.wgIp ?? '—'}</td>
-								<td>
-									{#if used !== null && n.memTotalMb}
-										<div class="ram">
-											<Meter value={used} max={n.memTotalMb} />
-											<small>{t('nodeovi.ramVrijednost', { used: gb(used), total: gb(n.memTotalMb, 0) })}</small>
-										</div>
-									{:else}<span class="mu">?</span>{/if}
-								</td>
+								{#each [[loads[n.name]?.cpu, th.cpu], [loads[n.name]?.mem, th.mem], [loads[n.name]?.disk, th.disk]] as [v, lim], k (k)}
+									<td data-testid="load-{k}">
+										{#if v == null}<span class="mu">–</span>{:else}
+											<div class="mrow" class:hot={v > (lim ?? 75)}>
+												<Meter value={v} hot={lim ?? 75} title={fmtPct(v)} /><b>{fmtPct(v)}</b>
+											</div>
+										{/if}
+										{#if k === 1 && used !== null && n.memTotalMb}
+											<small class="ramg">{t('nodeovi.ramVrijednost', { used: gb(used), total: gb(n.memTotalMb, 0) })}</small>
+										{/if}
+									</td>
+								{/each}
 								<td>{n.services.length || ''}{#if !n.services.length}<span class="mu">0</span>{/if}</td>
 								<td class="mu small">{osLabel(n) ?? '—'}</td>
 								<td class="small">
@@ -185,7 +248,7 @@
 								<td class="small" class:bad-t={h?.bad} class:mu={!h?.bad}>{h?.text ?? '—'}</td>
 							</tr>
 						{/each}
-						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="10"></td></tr>{/if}
+						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="12"></td></tr>{/if}
 					</tbody>
 				</table>
 			</div>
@@ -251,8 +314,32 @@
 		width: 24px;
 	}
 
-	.c-ram {
-		width: 150px;
+	.c-m {
+		width: 130px;
+	}
+
+	.mrow {
+		display: grid;
+		grid-template-columns: 1fr 46px;
+		gap: 6px;
+		align-items: center;
+	}
+
+	.mrow b {
+		font-weight: 500;
+		text-align: right;
+		font-size: 12px;
+	}
+
+	.mrow.hot b {
+		color: var(--or2);
+	}
+
+	.ramg {
+		display: block;
+		font-size: 10.5px;
+		color: var(--mu);
+		line-height: 1.2;
 	}
 
 	.nm {
@@ -293,16 +380,6 @@
 
 	.mono {
 		font-size: 12px;
-	}
-
-	.ram {
-		display: grid;
-		gap: 3px;
-	}
-
-	.ram small {
-		font-size: 11px;
-		color: var(--mu);
 	}
 
 	.small {

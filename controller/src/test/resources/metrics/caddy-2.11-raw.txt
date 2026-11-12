@@ -1,0 +1,133 @@
+# HELP caddy_admin_http_requests_total Counter of requests made to the Admin API's HTTP endpoints.
+# TYPE caddy_admin_http_requests_total counter
+caddy_admin_http_requests_total{code="200",handler="metrics",method="GET",path="/metrics"} 42
+# HELP caddy_http_request_duration_seconds Histogram of round-trip request durations.
+# TYPE caddy_http_request_duration_seconds histogram
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.005"} 120
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.01"} 420
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.025"} 830
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.05"} 1080
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.1"} 1170
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.25"} 1200
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.5"} 1210
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="1"} 1214
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="2.5"} 1215
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="5"} 1215
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="10"} 1215
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="+Inf"} 1215
+caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 1215
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.005"} 0
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.01"} 5
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.025"} 45
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.05"} 105
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.1"} 135
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.25"} 147
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="0.5"} 150
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="1"} 150
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="2.5"} 150
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="5"} 150
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="10"} 150
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0",le="+Inf"} 150
+caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="shop.example.com",method="POST",server="srv0"} 150
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.005"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.01"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.025"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.05"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.1"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.25"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.5"} 0
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="1"} 2
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="2.5"} 5
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="5"} 6
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="10"} 6
+caddy_http_request_duration_seconds_bucket{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="+Inf"} 7
+caddy_http_request_duration_seconds_sum{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="502",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.005"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.01"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.025"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.05"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.1"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.25"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="0.5"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="1"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="2.5"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="5"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="10"} 7
+caddy_http_request_duration_seconds_bucket{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="+Inf"} 7
+caddy_http_request_duration_seconds_sum{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="503",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 7
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.005"} 800
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.01"} 2000
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.025"} 2300
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.05"} 2340
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.1"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.25"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.5"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="1"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="2.5"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="5"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="10"} 2342
+caddy_http_request_duration_seconds_bucket{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="+Inf"} 2342
+caddy_http_request_duration_seconds_sum{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="200",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0"} 2342
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.005"} 500
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.01"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.025"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.05"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.1"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.25"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="0.5"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="1"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="2.5"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="5"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="10"} 520
+caddy_http_request_duration_seconds_bucket{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0",le="+Inf"} 520
+caddy_http_request_duration_seconds_sum{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="304",handler="reverse_proxy",host="blog.example.com",method="GET",server="srv0"} 520
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.005"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.01"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.025"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.05"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.1"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.25"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="0.5"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="1"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="2.5"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="5"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="10"} 3
+caddy_http_request_duration_seconds_bucket{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0",le="+Inf"} 3
+caddy_http_request_duration_seconds_sum{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="200",handler="static_response",host="blog.example.com",method="HEAD",server="srv0"} 3
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.005"} 900000
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.01"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.025"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.05"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.1"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.25"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="0.5"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="1"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="2.5"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="5"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="10"} 1e+06
+caddy_http_request_duration_seconds_bucket{code="404",handler="",host="_other",method="GET",server="srv0",le="+Inf"} 1e+06
+caddy_http_request_duration_seconds_sum{code="404",handler="",host="_other",method="GET",server="srv0"} 12.345
+caddy_http_request_duration_seconds_count{code="404",handler="",host="_other",method="GET",server="srv0"} 1e+06
+# HELP caddy_http_requests_in_flight Number of requests currently handled by this server.
+# TYPE caddy_http_requests_in_flight gauge
+caddy_http_requests_in_flight{handler="reverse_proxy",server="srv0"} 1
+# HELP caddy_http_response_size_bytes Size of the returned response.
+# TYPE caddy_http_response_size_bytes histogram
+caddy_http_response_size_bytes_bucket{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0",le="256"} 10
+caddy_http_response_size_bytes_count{code="200",handler="reverse_proxy",host="shop.example.com",method="GET",server="srv0"} 1215
+# HELP caddy_reverse_proxy_upstreams_healthy Health status of reverse proxy upstreams.
+# TYPE caddy_reverse_proxy_upstreams_healthy gauge
+caddy_reverse_proxy_upstreams_healthy{upstream="shop-web-1:8080"} 1
+caddy_reverse_proxy_upstreams_healthy{upstream="blog-web-1:2368"} 0
+# HELP go_gc_duration_seconds A summary of the wall-time pause (stop-the-world) duration in garbage collection cycles.
+# TYPE go_gc_duration_seconds summary
+go_gc_duration_seconds{quantile="0"} NaN
+go_gc_duration_seconds_sum 0.0123
+process_max_fds +Inf

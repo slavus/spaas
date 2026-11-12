@@ -1,4 +1,5 @@
 import type { ContainerInfo, NodeSummary, ServiceSummary } from '#lib/api.ts';
+import type { AttentionItem, NodeLoad } from '#lib/metrics.ts';
 
 /** Uloga kontejnera u topologiji (boja): izvedena iz strategije backupa i izloženosti. */
 export type Role = 'app' | 'db' | 'cache' | 'worker';
@@ -29,14 +30,32 @@ export interface NodeView {
 	services: ServiceSummary[];
 }
 
+/** Pragovi noda (Task 5): CPU, RAM i disk. */
+const THRESHOLD_KINDS = new Set(['node-cpu', 'node-mem', 'node-disk']);
+
+/**
+ * Okvir noda u topologiji: crven kad je node nedostupan ili ima stavku pažnje težine error (prag ili
+ * `node-unreachable`), narančast za prag s upozorenjem; inače null.
+ */
+export function nodeAlert(load: NodeLoad | undefined, items: AttentionItem[], name = load?.node): 'err' | 'warn' | null {
+	if (load?.state === 'unreachable') return 'err';
+	const own = items.filter((i) => i.source === 'node' && i.subject === name);
+	if (own.some((i) => i.severity === 'error' && (THRESHOLD_KINDS.has(i.kind) || i.kind === 'node-unreachable')))
+		return 'err';
+	if (own.some((i) => i.severity === 'warn' && THRESHOLD_KINDS.has(i.kind))) return 'warn';
+	return null;
+}
+
 /**
  * Nodeovi s barem jednim vidljivim servisom (edge prvi, ostali po imenu) i nodeovi bez vidljivih servisa
- * (prikazuju se skupljeni u jedan red, spec 17).
+ * (prikazuju se skupljeni u jedan red, spec 17). Uz filter „treba pažnju“ i nodeovi iz `alerted` (crveni ili
+ * narančasti okvir), i bez servisa koji trebaju pažnju.
  */
 export function layout(
 	nodes: NodeSummary[],
 	services: ServiceSummary[],
-	f: Filter
+	f: Filter,
+	alerted: Set<string> = new Set()
 ): { used: NodeView[]; empty: NodeSummary[] } {
 	const byNode = new Map<string, ServiceSummary[]>();
 	for (const s of services) {
@@ -50,7 +69,8 @@ export function layout(
 	const empty: NodeSummary[] = [];
 	for (const n of sorted) {
 		const list = byNode.get(n.name);
-		if (list?.length) used.push({ node: n, services: [...list].sort((a, b) => a.name.localeCompare(b.name)) });
+		if (list?.length || (f === 'attention' && alerted.has(n.name)))
+			used.push({ node: n, services: [...(list ?? [])].sort((a, b) => a.name.localeCompare(b.name)) });
 		else empty.push(n);
 	}
 	return { used, empty };
