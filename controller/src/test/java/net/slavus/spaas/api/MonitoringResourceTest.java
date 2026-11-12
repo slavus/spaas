@@ -422,4 +422,39 @@ class MonitoringResourceTest {
         assertTrue(logged.stream().noneMatch(l -> l.contains(SMTP_PASSWORD) || l.contains("neispravna lozinka")),
                 logged.toString());
     }
+
+    @Test
+    void inheritedOverrideFieldsFollowGlobal() {
+        String admin = admin();
+        RepoLock.run(() -> CommitPush.run(git, git.head(), Map.of(RepoPaths.monitoringYml(), """
+                thresholds: {cpu: 75, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5}
+                nodes:
+                  n2: {cpu: 90}
+                """.getBytes(java.nio.charset.StandardCharsets.UTF_8)), Set.of(), "test: nadjačanje", "test"));
+        as(admin).get("/api/monitoring").then().statusCode(200)
+                .body("overrides.n2.cpu", org.hamcrest.Matchers.equalTo(90))
+                .body("overrides.n2.mem", org.hamcrest.Matchers.nullValue())
+                .body("config.nodes.n2.mem", org.hamcrest.Matchers.equalTo(75));
+        // podignut globalni RAM (80): nadjačanje šalje samo CPU, RAM noda prati globalni
+        Map<String, Object> c = config(List.of(), null);
+        c.put("thresholds", Map.of("cpu", 75, "mem", 80, "disk", 75, "diskCritical", 90, "cpuWindowMinutes", 5));
+        Map<String, Object> b = body(c, null, null, null);
+        Map<String, Object> o = new HashMap<>();
+        o.put("cpu", 90);
+        o.put("mem", null);
+        b.put("overrides", Map.of("n2", o));
+        put(admin, b).then().statusCode(200);
+        String yml = new String(git.read(RepoPaths.monitoringYml()).orElseThrow(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(yml.contains("n2:"), yml);
+        assertFalse(yml.replaceAll("(?s).*nodes:", "").contains("mem"), yml);
+        as(admin).get("/api/monitoring").then().statusCode(200)
+                .body("config.nodes.n2.mem", org.hamcrest.Matchers.equalTo(80))
+                .body("config.nodes.n2.cpu", org.hamcrest.Matchers.equalTo(90));
+        // ponovno podizanje globalnog slijedi i dalje
+        c.put("thresholds", Map.of("cpu", 75, "mem", 85, "disk", 75, "diskCritical", 90, "cpuWindowMinutes", 5));
+        put(admin, b).then().statusCode(200);
+        as(admin).get("/api/monitoring").then().statusCode(200).body("config.nodes.n2.mem",
+                org.hamcrest.Matchers.equalTo(85));
+    }
 }

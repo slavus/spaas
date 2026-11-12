@@ -70,12 +70,18 @@ public class MonitoringResource {
     /**
      * @param head HEAD repoa (šalje se natrag kao {@code expectedHead})
      * @param error {@code monitoring.yml} nije ispravan (prikazane su zadane vrijednosti)
+     * @param overrides nadjačanja po nodeu kako su zapisana (null polje prati globalni prag); {@code config.nodes} su
+     *     ista nadjačanja spojena s globalnima
      */
-    public record View(String head, MonitoringConfig config, String error, SecretsView secrets) {}
+    public record View(String head, MonitoringConfig config, String error, SecretsView secrets,
+            Map<String, MonitoringYaml.NodeOverride> overrides) {}
 
-    /** Tajne: null = zadrži, {@code ""} = obriši, inače nova vrijednost. */
+    /**
+     * Tajne: null = zadrži, {@code ""} = obriši, inače nova vrijednost. {@code overrides} (kad je zadan) su nadjačanja
+     * po nodeu s null poljima koja prate globalni prag; inače se nadjačanja čitaju iz {@code config.nodes}.
+     */
     public record PutRequest(MonitoringConfig config, String smtpPassword, String webhookUrl, String webhookSecret,
-            String expectedHead) {
+            String expectedHead, Map<String, MonitoringYaml.NodeOverride> overrides) {
         @Override
         public String toString() {
             return "PutRequest";
@@ -126,7 +132,8 @@ public class MonitoringResource {
         } catch (NotifySecrets.Unavailable e) {
             sv = new SecretsView(false, false, null, false, e.getMessage());
         }
-        return new View(head, s.config(), s.configError(), sv);
+        return new View(head, s.config(), s.configError(), sv,
+                s.configError() == null ? MonitoringYaml.overrides(git.read(RepoPaths.monitoringYml())) : Map.of());
     }
 
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
@@ -139,7 +146,7 @@ public class MonitoringResource {
         MonitoringConfig next;
         try {
             // ista pravila kao za datoteku u gitu (zapis pa strogo čitanje)
-            next = MonitoringYaml.parse(MonitoringYaml.write(req.config()));
+            next = MonitoringYaml.parse(yamlOf(req, req.config()));
         } catch (MonitoringInvalidException e) {
             throw invalid(MonitoringInvalidException.CODE, e.getMessage());
         }
@@ -186,7 +193,7 @@ public class MonitoringResource {
             NotifyGuard.check(t.host(), t.port(), t.scheme(), n.allowHosts(), cur.wgSubnet(), resolver,
                     allowLoopback);
         }
-        byte[] yaml = MonitoringYaml.write(next);
+        byte[] yaml = yamlOf(req, next);
         String author = actor();
         NotifySecrets.Values known = before;
         String commit = RepoLock.run(() -> {
@@ -267,6 +274,11 @@ public class MonitoringResource {
     @Path("/log")
     public List<NotifyState.LogRow> log() {
         return state.log();
+    }
+
+    /** Zapis: s nadjačanjima iz zahtjeva (null polja prate globalno) ili, bez njih, iz {@code config.nodes}. */
+    private static byte[] yamlOf(PutRequest req, MonitoringConfig c) {
+        return req.overrides() == null ? MonitoringYaml.write(c) : MonitoringYaml.write(c, req.overrides());
     }
 
     private static boolean smtpEndpointChanged(MonitoringConfig.Email old, MonitoringConfig.Email next) {

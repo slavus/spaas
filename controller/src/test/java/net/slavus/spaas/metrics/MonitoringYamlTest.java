@@ -130,4 +130,19 @@ class MonitoringYamlTest {
         assertEquals(MonitoringConfig.defaults(), MonitoringYaml.parse(MonitoringYaml.write(
                 MonitoringConfig.defaults())));
     }
+
+    @Test
+    void defaultWebhookFormatNotWritten() {
+        String y = new String(MonitoringYaml.write(MonitoringConfig.defaults()), java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertFalse(y.contains("webhook"), y);
+        MonitoringConfig text = new MonitoringConfig(Thresholds.DEFAULTS, java.util.Map.of(),
+                new MonitoringConfig.Notify("error", java.util.List.of(), 24, true, null,
+                        new MonitoringConfig.Webhook("text"), java.util.List.of()));
+        String t = new String(MonitoringYaml.write(text), java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertTrue(t.contains("format: text"), t);
+        // čitanje bez ključa daje zadani oblik
+        org.junit.jupiter.api.Assertions.assertEquals("generic",
+                MonitoringYaml.parse(y.getBytes(java.nio.charset.StandardCharsets.UTF_8)).notifications().webhook()
+                        .format());
+    }
 }

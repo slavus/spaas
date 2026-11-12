@@ -182,6 +182,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.api.MonitoringResource.View.class,
     net.slavus.spaas.api.MonitoringResource.SecretsView.class,
     net.slavus.spaas.api.MonitoringResource.PutRequest.class,
+    net.slavus.spaas.metrics.MonitoringYaml.NodeOverride.class,
     net.slavus.spaas.api.MonitoringResource.TestRequest.class,
     net.slavus.spaas.notify.Notifier.TestResult.class,
     net.slavus.spaas.notify.NotifyState.LogRow.class,

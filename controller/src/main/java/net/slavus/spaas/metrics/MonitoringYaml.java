@@ -59,7 +59,30 @@ public final class MonitoringYaml {
     @JsonPropertyOrder({"format"})
     record WebhookDto(String format) {}
 
+    /**
+     * Nadjačanje noda kako je zapisano u datoteci: null polje nije nadjačano i prati globalni prag (GUI ga prikazuje
+     * kao „globalno“).
+     */
+    public record NodeOverride(Integer cpu, Integer mem, Integer disk, Integer diskCritical,
+            Integer cpuWindowMinutes) {}
+
     private MonitoringYaml() {}
+
+    /** Nadjačanja po nodeu iz datoteke, bez spajanja s globalnim pragovima; neispravna ili nepostojeća daje prazno. */
+    public static Map<String, NodeOverride> overrides(Optional<byte[]> yaml) {
+        if (yaml.isEmpty() || yaml.get().length == 0) return Map.of();
+        try {
+            FileDto f = RepoYaml.readStrict(yaml.get(), FileDto.class,
+                    com.fasterxml.jackson.databind.DeserializationFeature.ACCEPT_FLOAT_AS_INT);
+            if (f == null || f.nodes() == null) return Map.of();
+            Map<String, NodeOverride> out = new TreeMap<>();
+            f.nodes().forEach((n, d) -> out.put(n, d == null ? new NodeOverride(null, null, null, null, null)
+                    : new NodeOverride(d.cpu(), d.mem(), d.disk(), d.diskCritical(), d.cpuWindowMinutes())));
+            return out;
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
 
     /** Sadržaj datoteke (ako postoji): neispravna daje zadane vrijednosti i grešku, nikad iznimku. */
     public static Loaded load(Optional<byte[]> yaml) {
@@ -221,8 +244,26 @@ public final class MonitoringYaml {
                 nodes.isEmpty() ? null : nodes,
                 new NotifyDto(n.minSeverity(), n.kinds(), n.repeatHours(), n.resolved(),
                         e == null ? null : new EmailDto(e.host(), e.port(), e.security(), e.user(), e.from(), e.to()),
-                        new WebhookDto(n.webhook() == null ? "generic" : n.webhook().format()),
+                        // zadani oblik (generic) se ne zapisuje: bez URL-a webhooka GUI ga ni ne šalje
+                        n.webhook() == null || "generic".equals(n.webhook().format()) ? null
+                                : new WebhookDto(n.webhook().format()),
                         n.allowHosts().isEmpty() ? null : n.allowHosts())));
+    }
+
+    /**
+     * Kao {@link #write(MonitoringConfig)}, ali nadjačanja po nodeu su točno {@code overrides} (null polje se ne
+     * zapisuje i prati globalni prag); {@code c.nodes()} se ne gleda.
+     */
+    public static byte[] write(MonitoringConfig c, Map<String, NodeOverride> overrides) {
+        Map<String, Thresholds> none = Map.of();
+        byte[] base = write(new MonitoringConfig(c.thresholds(), none, c.notifications()));
+        if (overrides == null || overrides.isEmpty()) return base;
+        FileDto f = RepoYaml.readStrict(base, FileDto.class);
+        Map<String, ThresholdsDto> nodes = new LinkedHashMap<>();
+        new TreeMap<>(overrides).forEach((node, o) -> nodes.put(node, o == null
+                ? new ThresholdsDto(null, null, null, null, null)
+                : new ThresholdsDto(o.cpu(), o.mem(), o.disk(), o.diskCritical(), o.cpuWindowMinutes())));
+        return RepoYaml.write(new FileDto(f.thresholds(), nodes, f.notifications()));
     }
 
     private static Integer diff(int v, int global) {
