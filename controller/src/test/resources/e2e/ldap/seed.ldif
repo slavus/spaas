@@ -1,0 +1,47 @@
+# Testni imenik za UsersRbacE2EIT (vegardit/openldap s LDAP_INIT_ORG_DN=dc=spaas,dc=test).
+# ou=Groups već stvara init imagea (init_org_tree.ldif), pa se ovdje dodaju samo grupe u njoj; DN-ovi su neovisni o
+# velikim i malim slovima (ou=groups == ou=Groups). Lozinke su samo za ovaj test.
+# cn=spaas-ops ima i člana bez zapisa (groupOfNames traži barem jednog člana), da se ivo može ukloniti iz grupe.
+
+dn: ou=people,dc=spaas,dc=test
+objectClass: top
+objectClass: organizationalUnit
+ou: people
+
+dn: uid=ana,ou=people,dc=spaas,dc=test
+objectClass: inetOrgPerson
+uid: ana
+cn: Ana Anić
+sn: Anić
+displayName: Ana Anić
+mail: ana@test.local
+userPassword: Ana-Lozinka-2026!
+
+dn: uid=ivo,ou=people,dc=spaas,dc=test
+objectClass: inetOrgPerson
+uid: ivo
+cn: Ivo Ivić
+sn: Ivić
+displayName: Ivo Ivić
+mail: ivo@test.local
+userPassword: Ivo-Lozinka-2026!
+
+dn: uid=tomo,ou=people,dc=spaas,dc=test
+objectClass: inetOrgPerson
+uid: tomo
+cn: Tomo Tomić
+sn: Tomić
+displayName: Tomo Tomić
+mail: tomo@test.local
+userPassword: Tomo-Lozinka-2026!
+
+dn: cn=spaas-ops,ou=groups,dc=spaas,dc=test
+objectClass: groupOfNames
+cn: spaas-ops
+member: uid=ivo,ou=people,dc=spaas,dc=test
+member: uid=nitko,ou=people,dc=spaas,dc=test
+
+dn: cn=office,ou=groups,dc=spaas,dc=test
+objectClass: groupOfNames
+cn: office
+member: uid=ana,ou=people,dc=spaas,dc=test
