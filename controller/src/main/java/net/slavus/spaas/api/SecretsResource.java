@@ -38,9 +38,10 @@ public class SecretsResource {
      * @param cluster ime klastera (potvrda rotacije)
      * @param recipientsState jesu li sve datoteke šifrirane za trenutne primatelje ({@code CURRENT}, {@code STALE},
      *     {@code UNKNOWN})
+     * @param rotationJob posao rotacije ključa klastera koji upravo traje (GUI ga prati i nakon povratka na stranicu)
      */
     public record Overview(List<SecretsInventory.SecretFile> files, List<RecipientsFile.Entry> recipients,
-            String cluster, SecretsInventory.RecipientsState recipientsState) {}
+            String cluster, SecretsInventory.RecipientsState recipientsState, String rotationJob) {}
 
     public record AddRecipient(String label, String recipient) {}
 
@@ -75,7 +76,8 @@ public class SecretsResource {
     @GET
     public Overview overview() {
         return RepoLock.run(() -> new Overview(inventory.list(), RecipientsFile.read(git),
-                ClusterState.load(git).cluster().name(), inventory.recipientsState()));
+                ClusterState.load(git).cluster().name(), inventory.recipientsState(),
+                rotation.runningJobId().orElse(null)));
     }
 
     /** Dodaje recovery ključ: sve {@code *.age} se ponovno šifriraju u jednom commitu. */

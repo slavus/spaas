@@ -176,11 +176,45 @@ describe('Postavke → Korisnici', () => {
 		expect(calls.filter((c) => c.method === 'PUT')[1].body).toEqual([{ role: 'viewer', scope: 'label:tim=web' }]);
 	});
 
+	it('ldapSyncPollStopsOnDestroy: napuštanje stranice prekida praćenje posla', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const calls = stub(
+				{ ...BASE, '/api/jobs/j1': { id: 'j1', status: 'running', steps: [] } },
+				(c) => (c.method === 'POST' && c.url === '/api/ldap/sync' ? { status: 202, body: { jobId: 'j1' } } : undefined)
+			);
+			const page = render(UsersPage);
+			await fireEvent.click(await screen.findByRole('button', { name: t('korisnici.sinkroniziraj') }));
+			await waitFor(() => expect(calls.some((c) => c.url === '/api/jobs/j1')).toBe(true));
+			page.unmount();
+			const before = calls.filter((c) => c.url === '/api/jobs/j1').length;
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(calls.filter((c) => c.url === '/api/jobs/j1').length).toBeLessThanOrEqual(before + 1);
+			await vi.advanceTimersByTimeAsync(5_000);
+			expect(calls.filter((c) => c.url === '/api/jobs/j1').length).toBeLessThanOrEqual(before + 1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('viewAsUserModalReadOnly: „uredi“ je poveznica (radi i u onemogućenim Postavkama), obrazac samo za pregled', async () => {
+		stub(BASE);
+		session.me = { ...session.me!, viewAs: 'ana' };
+		render(UsersPage);
+		const tomo = (await screen.findByText('tomo')).closest('tr')!;
+		const edit = within(tomo).getByRole('link', { name: t('korisnici.uredi') });
+		expect(edit.tagName).toBe('A');
+		await fireEvent.click(edit);
+		const dlg = screen.getByRole('dialog');
+		expect(within(dlg).getByTestId('user-modal-form')).toBeDisabled();
+		expect(within(dlg).getByRole('button', { name: t('korisnici.spremi') })).toBeDisabled();
+	});
+
 	it('LDAP korisnik: bez lozinke, napomena o dodjelama iz grupa; brisanje traži potvrdu', async () => {
 		const calls = stub(BASE);
 		render(UsersPage);
 		const ana = (await screen.findByText('ana')).closest('tr')!;
-		await fireEvent.click(within(ana).getByRole('button', { name: t('korisnici.uredi') }));
+		await fireEvent.click(within(ana).getByRole('link', { name: t('korisnici.uredi') }));
 		const dlg = screen.getByRole('dialog');
 		expect(within(dlg).queryByLabelText(t('korisnici.lozinka'))).toBeNull();
 		expect(dlg).toHaveTextContent(t('korisnici.ldapDodjele'));
@@ -274,8 +308,11 @@ describe('Postavke → Uloge i prava', () => {
 		expect(head[2]).toHaveTextContent(t('uloge.ugradena'));
 		expect(within(head[3]).getByRole('button', { name: t('uloge.obrisi') })).toBeInTheDocument();
 		// skupine prava
-		expect(screen.getByText('Infrastruktura')).toBeInTheDocument();
+		expect(screen.getByText(t('uloge.grupa.infrastruktura'))).toBeInTheDocument();
 		expect(screen.getByText(/Prava Infrastruktura i Klaster vrijede samo/)).toBeInTheDocument();
+		// opis prava iz hr.json, ne tekst kontrolera (PERMS u testu imaju drugačiji label)
+		expect(screen.getByText(t('pravo.opis.svc.view'))).toBeInTheDocument();
+		expect(screen.queryByText('pregled, metrike, stanje')).toBeNull();
 	});
 
 	it('spremanje pokazuje sažetak promjena prije commita', async () => {

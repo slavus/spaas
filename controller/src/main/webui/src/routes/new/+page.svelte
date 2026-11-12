@@ -20,6 +20,7 @@
 	import { gb, placement } from '#lib/nodes/nodes.ts';
 	import SaveFeedback from '#lib/SaveFeedback.svelte';
 	import DnsWarning from '#lib/services/DnsWarning.svelte';
+	import { canCluster } from '#lib/access.ts';
 	import { teamsOf } from '#lib/services/list.ts';
 	import { wizardDomain } from '#lib/services/settings.ts';
 	import { blockingWarnings, nameProblem } from '#lib/services/wizard.ts';
@@ -55,6 +56,15 @@
 	/** tim (`labels.tim`): opseg dodjela; prazno je servis bez tima */
 	let team = $state('');
 	let teams = $state<string[]>([]);
+	/**
+	 * `svc.create` na klasteru: slobodan unos tima (i bez tima). Inače kontroler dopušta samo timove iz dodjela
+	 * (`me.createTeams`), pa se bira među njima, s prvim unaprijed izabranim.
+	 */
+	const anyTeam = $derived(canCluster(session.me, 'svc.create'));
+	const createTeams = $derived(session.me?.createTeams ?? []);
+	$effect(() => {
+		if (!anyTeam && !createTeams.includes(team)) team = createTeams[0] ?? '';
+	});
 
 	// 3. smještaj
 	let node = $state('');
@@ -393,10 +403,16 @@
 			<div class="field">
 				<label for="tim">{t('novi.tim')}<small>{t('novi.timOpis')}</small></label>
 				<div>
-					<input id="tim" type="text" list="timovi" bind:value={team} autocomplete="off" />
-					<datalist id="timovi">
-						{#each teams as tm (tm)}<option value={tm}></option>{/each}
-					</datalist>
+					{#if anyTeam}
+						<input id="tim" type="text" list="timovi" bind:value={team} autocomplete="off" />
+						<datalist id="timovi">
+							{#each teams as tm (tm)}<option value={tm}></option>{/each}
+						</datalist>
+					{:else}
+						<select id="tim" bind:value={team}>
+							{#each createTeams as tm (tm)}<option value={tm}>{tm}</option>{/each}
+						</select>
+					{/if}
 				</div>
 			</div>
 			<div class="field">

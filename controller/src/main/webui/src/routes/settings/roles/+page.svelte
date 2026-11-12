@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { refreshMe } from '#lib/session.svelte.ts';
 	import { ConflictError, ForbiddenError, api, describe, type PermView, type RbacRaw, type RoleView } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
@@ -39,6 +40,10 @@
 		return out;
 	});
 	const diff = $derived(matrixDiff(saved, draft));
+	/** opis prava i skupine iz hr.json (kontroler šalje hrvatske nazive, ali tekst za korisnika je samo u prijevodu) */
+	const permLabel = (p: PermView) => t(`pravo.opis.${p.id}`);
+	const GROUPS: Record<string, string> = { svc: 'servisi', node: 'infrastruktura' };
+	const groupLabel = (p: PermView) => t(`uloge.grupa.${GROUPS[p.id.split('.')[0]] ?? 'klaster'}`);
 
 	$effect(() => {
 		load();
@@ -110,6 +115,7 @@
 			);
 			message = t('uloge.spremljeno', { commit: short(r.commit) });
 			await load();
+			void refreshMe();
 		} catch (e) {
 			error = e instanceof ConflictError ? t('greska.konflikt') : describe(e);
 		} finally {
@@ -127,6 +133,7 @@
 			const r = await api.saveRbacRaw(rawText, raw.head);
 			message = t('uloge.rawSpremljeno', { commit: short(r.commit) });
 			await load();
+			void refreshMe();
 		} catch (e) {
 			rawError = e instanceof ConflictError ? t('greska.konflikt') : describe(e);
 		} finally {
@@ -180,10 +187,10 @@
 			</thead>
 			<tbody>
 				{#each groups as g (g.name)}
-					<tr class="grp"><td colspan={draft.length + 1}>{g.name}</td></tr>
+					<tr class="grp"><td colspan={draft.length + 1}>{groupLabel(g.perms[0])}</td></tr>
 					{#each g.perms as p (p.id)}
 						<tr>
-							<td><b class="nm">{p.label}</b><div class="mu id">{p.id}</div></td>
+							<td><b class="nm">{permLabel(p)}</b><div class="mu id">{p.id}</div></td>
 							{#each draft as r (r.id)}
 								<td>
 									<input

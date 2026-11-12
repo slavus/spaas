@@ -330,7 +330,7 @@
 										{:else}
 											<input type="text" aria-label={row.key || t('servis.envVrijednost')} bind:value={row.value} />
 										{/if}
-										{#if row.hidden && row.existing && revealed[row.key] !== undefined}
+										{#if allowed && row.hidden && row.existing && revealed[row.key] !== undefined}
 											<p class="revealed">
 												<code data-testid="revealed-{row.key}">{revealed[row.key]}</code>
 												<span class="mu">{t('servis.envPrikazano30')}</span>
@@ -355,7 +355,7 @@
 									</td>
 									<td class="mu when">{changedLabel(row)}</td>
 									<td class="acts">
-										{#if row.hidden && row.existing && canReveal}
+										{#if row.hidden && row.existing && canReveal && allowed}
 											{#if revealed[row.key] !== undefined}
 												<button type="button" class="u act" onclick={() => hide(row.key)}>{t('servis.envSakrij')}</button>
 											{:else}
@@ -442,6 +442,28 @@
 				{/if}
 			{/if}
 		</fieldset>
+		{#if canReveal && !allowed && mode === 'table'}
+			<!-- svc.secrets bez svc.env: obrazac je zaključan, ali tajne se mogu prikazati -->
+			<section class="reveal-list" aria-label={t('servis.envTajneCitanje')}>
+				<h3 class="s">{t('servis.envTajneCitanje')}</h3>
+				{#each rows.filter((r) => r.hidden && r.existing) as row (row.key)}
+					<div class="rl">
+						<code>{row.key}</code>
+						{#if revealed[row.key] !== undefined}
+							<code data-testid="revealed-{row.key}">{revealed[row.key]}</code>
+							<button type="button" class="u act" onclick={() => hide(row.key)}>{t('servis.envSakrij')}</button>
+						{:else}
+							<button
+								type="button"
+								class="u act"
+								aria-label={t('servis.envPrikaziZa', { kljuc: row.key })}
+								onclick={() => reveal(row.key)}>{t('servis.envPrikazi')}</button
+							>
+						{/if}
+					</div>
+				{/each}
+			</section>
+		{/if}
 		{#if revealError}<div class="note bad" role="alert">{describe(revealError)}</div>{/if}
 		{#if duplicates.length}
 			<div class="note bad" role="alert">{t('servis.envDupli', { kljucevi: duplicates.join(', ') })}</div>
@@ -566,6 +588,20 @@ services/{service}/.env.age
 
 	.acts .act + .act {
 		margin-left: 10px;
+	}
+
+	.reveal-list {
+		margin-top: 16px;
+		display: grid;
+		gap: 6px;
+		font-size: 12.5px;
+	}
+
+	.rl {
+		display: flex;
+		gap: 10px;
+		align-items: baseline;
+		word-break: break-all;
 	}
 
 	.revealed {

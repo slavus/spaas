@@ -101,6 +101,9 @@ describe('kartica Pristup', () => {
 		expect(within(row('petra')).getByText(t('pristup.izLdapa'))).toBeInTheDocument();
 		expect(within(row('petra')).getByText('cn=dev,ou=groups,dc=x')).toBeInTheDocument();
 		expect(within(row('zoran')).getByText(t('pristup.izAppYml'))).toBeInTheDocument();
+		// porijeklo iz prijevoda, ne sirovi tekst kontrolera
+		expect(within(row('zoran')).getByText(t('pristup.porijekloAppYml'))).toBeInTheDocument();
+		expect(within(row('breakglass')).getByText(t('pristup.porijekloUgradeno'))).toBeInTheDocument();
 
 		await fireEvent.click(within(row('ana')).getByRole('button', { name: /ukloni/ }));
 		await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true));
@@ -126,6 +129,8 @@ describe('kartica Pristup', () => {
 			body: { user: 'marko', role: 'viewer' }
 		});
 		expect(await screen.findByText(t('pristup.dodijeljenoKorisniku', { korisnik: 'marko' }))).toBeInTheDocument();
+		// prava prijavljenog korisnika se ponovno čitaju (dodjela mu može promijeniti prava)
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/auth/me')).toBe(true));
 	});
 
 	it('breakglass je „ugrađeno“; ukloni samo za uloge koje smije dodijeliti; vlastita dodjela uz potvrdu', async () => {

@@ -17,6 +17,7 @@
 	import Confirm from '#lib/ui/Confirm.svelte';
 	import JobSteps from '#lib/ui/JobSteps.svelte';
 	import { portal } from '#lib/ui/portal.ts';
+	import { focusTrap } from '#lib/ui/focusTrap.ts';
 
 	/**
 	 * Tajne klastera (mockup `setSecrets`): stalni retci za ključeve koji nisu u gitu i po redak za svaku .age datoteku.
@@ -48,6 +49,8 @@
 
 	onDestroy(() => stopPoll?.());
 
+	/** rotacija traje (i dok se posao koji je već tekao još nije učitao): izmjene primatelja čekaju */
+	const rotating = $derived(job ? job.status === 'running' : !!data?.rotationJob);
 	const recoveryCount = $derived(data?.recipients.filter((r) => r.kind === 'RECOVERY').length ?? 0);
 
 	function openAdd() {
@@ -97,23 +100,27 @@
 		}
 	}
 
+	/** Prati posao rotacije (pokrenut ovdje ili, nakon povratka na stranicu, onaj koji već traje). */
+	function follow(jobId: string) {
+		stopPoll?.();
+		stopPoll = pollJob(
+			jobId,
+			api.job,
+			(j) => {
+				job = j;
+				if (j.status !== 'running') void load();
+			},
+			1500,
+			(e) => (error = describe(e))
+		);
+	}
+
 	async function confirmRotate(typed: string) {
 		rotateOpen = false;
 		error = null;
 		done = null;
 		try {
-			const r = await api.rotateClusterKey(typed);
-			stopPoll?.();
-			stopPoll = pollJob(
-				r.jobId,
-				api.job,
-				(j) => {
-					job = j;
-					if (j.status !== 'running') void load();
-				},
-				1500,
-				(e) => (error = describe(e))
-			);
+			follow((await api.rotateClusterKey(typed)).jobId);
 		} catch (e) {
 			error = describe(e);
 		}
@@ -129,6 +136,8 @@
 	async function load() {
 		try {
 			data = await api.secrets();
+			// rotacija pokrenuta prije (druga kartica, povratak na stranicu): prati se i gumbi su onemogućeni
+			if (data.rotationJob && job?.id !== data.rotationJob) follow(data.rotationJob);
 		} catch (e) {
 			error = describe(e);
 		}
@@ -229,7 +238,7 @@
 							<td class="mu">{r.kind === 'CLUSTER' ? t('tajne.kontroler') : t('tajne.recoveryOpis')}</td>
 							<td class="act">
 								{#if r.kind === 'RECOVERY'}
-									<Btn disabled={readonly || busy || job?.status === 'running'} onclick={() => (removing = r)}
+									<Btn disabled={readonly || busy || rotating} onclick={() => (removing = r)}
 										>{t('tajne.ukloni')}</Btn
 									>
 								{/if}
@@ -241,12 +250,12 @@
 				</tbody>
 			</table>
 			<div class="btns">
-				<Btn variant="primary" disabled={readonly || busy || job?.status === 'running'} onclick={openAdd}
+				<Btn variant="primary" disabled={readonly || busy || rotating} onclick={openAdd}
 					>{t('tajne.dodajRecovery')}</Btn
 				>
 				<Btn
 					variant="danger"
-					disabled={readonly || busy || job?.status === 'running' || !data.cluster}
+					disabled={readonly || busy || rotating || !data.cluster}
 					onclick={() => (rotateOpen = true)}>{t('tajne.rotiraj')}</Btn
 				>
 			</div>
@@ -302,14 +311,20 @@
 	oncancel={() => (rotateOpen = false)}
 />
 
+<svelte:window
+	onkeydown={(e) => {
+		if (addOpen && e.key === 'Escape') closeAdd();
+	}}
+/>
+
 {#if addOpen}
 	<div class="scrim" use:portal>
 		<div class="sh wrap">
-			<div class="box" role="dialog" aria-modal="true" aria-labelledby="add-title">
+			<div class="box" role="dialog" aria-modal="true" aria-labelledby="add-title" use:focusTrap>
 				<h2 id="add-title">{t('tajne.dodajNaslov')}</h2>
 				<label class="f">
 					<span>{t('tajne.oznaka')}</span>
-					<input type="text" maxlength="64" placeholder={t('tajne.oznakaPrimjer')} bind:value={label} />
+					<input type="text" maxlength="64" placeholder={t('tajne.oznakaPrimjer')} data-autofocus bind:value={label} />
 				</label>
 				<label class="f">
 					<span>{t('tajne.primatelj')}</span>

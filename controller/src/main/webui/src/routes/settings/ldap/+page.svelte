@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { refreshMe } from '#lib/session.svelte.ts';
 	import { ConflictError, api, describe, type LdapGroupMapping, type LdapSettings, type LdapView, type RoleView } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
@@ -102,6 +103,7 @@
 			const r = await api.saveLdap(settings(), password === '' ? null : password, view.head);
 			message = [t('ldapPostavke.spremljeno', { commit: short(r.commit) }), ...(r.warnings ?? [])].join(' ');
 			await load();
+			void refreshMe();
 		} catch (e) {
 			error = e instanceof ConflictError ? t('greska.konflikt') : describe(e);
 		} finally {
@@ -133,7 +135,7 @@
 				u.dn,
 				`  ${t('ldapPostavke.grupeRed', { grupe: u.groups.join(', ') || '-' })}`,
 				...(u.grants.length
-					? u.grants.map((g) => `  → ${grantText(roles, g)}${g.origin === 'izravno' ? ` (${g.origin})` : ''}`)
+					? u.grants.map((g) => `  → ${grantText(roles, g)}${g.origin === 'izravno' ? ` (${t('pristup.izravno')})` : ''}`)
 					: [`  ${t('ldapPostavke.bezUloga')}`])
 			];
 		} catch (e) {
@@ -177,15 +179,21 @@
 			}}
 		>
 			<div class="field">
-				<span class="lbl">LDAP</span>
+				<span class="lbl">{t('ldapPostavke.ldap')}</span>
 				<label class="check"><input type="checkbox" bind:checked={form.enabled} /> {t('ldapPostavke.ukljucen')}</label>
 			</div>
 				<div class="field">
-					<label for="ldap-url">URL</label>
-					<input id="ldap-url" type="text" spellcheck="false" placeholder="ldaps://ldap.example.hr" bind:value={form.url} />
+					<label for="ldap-url">{t('ldapPostavke.url')}</label>
+					<input
+						id="ldap-url"
+						type="text"
+						spellcheck="false"
+						placeholder={t('ldapPostavke.urlPrimjer')}
+						bind:value={form.url}
+					/>
 				</div>
 				<div class="field">
-					<span class="lbl">TLS</span>
+					<span class="lbl">{t('ldapPostavke.tls')}</span>
 					<label class="check"><input type="checkbox" bind:checked={form.startTls} /> {t('ldapPostavke.startTls')}</label>
 				</div>
 				<div class="field">
@@ -290,7 +298,7 @@
 			<div class="g3 add">
 				<div class="sel">
 					<label for="map-group">{t('ldapPostavke.grupa')}</label>
-					<input id="map-group" type="text" spellcheck="false" placeholder="cn=grupa,ou=groups,…" bind:value={mapGroup} />
+					<input id="map-group" type="text" spellcheck="false" placeholder={t('ldapPostavke.grupaPrimjer')} bind:value={mapGroup} />
 				</div>
 				<div class="sel">
 					<label for="map-role">{t('ldapPostavke.mapUloga')}</label>

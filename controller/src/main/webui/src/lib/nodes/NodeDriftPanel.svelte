@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { canCluster, viewingAs } from '#lib/access.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import { goto } from '$app/navigation';
 	import { api, describe, type Drift } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
@@ -98,6 +100,9 @@
 			busy = false;
 		}
 	}
+
+	/** drift noda (prihvati u git, pregazi) traži cluster.settings; u „prikaži kao“ onemogućeno */
+	const mayResolve = $derived(canCluster(session.me, 'cluster.settings'));
 </script>
 
 {#if drift}
@@ -121,14 +126,18 @@
 		</fieldset>
 		<Code title={t('driftNoda.razlika')} text={drift.diff} diff />
 		{#if drift.acceptBlocked}<p class="mu">{t('driftBanner.nijeMoguce', { razlog: drift.acceptBlocked })}</p>{/if}
-		<div class="btns">
-			<Btn
-				variant="primary"
-				disabled={busy || !!drift.acceptBlocked || acceptable.length === 0 || chosen.length === 0}
-				onclick={accept}>{t('driftNoda.prihvati')}</Btn
-			>
-			<Btn variant="danger" disabled={busy} onclick={() => (confirm = true)}>{t('driftNoda.pregazi')}</Btn>
-		</div>
+		{#if mayResolve}
+			<div class="btns">
+				<Btn
+					variant="primary"
+					disabled={busy || viewingAs(session.me) || !!drift.acceptBlocked || acceptable.length === 0 || chosen.length === 0}
+					onclick={accept}>{t('driftNoda.prihvati')}</Btn
+				>
+				<Btn variant="danger" disabled={busy || viewingAs(session.me)} onclick={() => (confirm = true)}
+					>{t('driftNoda.pregazi')}</Btn
+				>
+			</div>
+		{/if}
 		{#if adopted}<p class="mu">{t('driftNoda.preuzetiNapomena')}</p>{/if}
 		{#if message}<p class="ok" role="status">{message}</p>{/if}
 		{#if note}

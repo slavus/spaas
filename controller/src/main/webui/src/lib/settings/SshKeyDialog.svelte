@@ -5,6 +5,7 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import { portal } from '../ui/portal';
+	import { focusTrap } from '../ui/focusTrap';
 
 	/**
 	 * SSH ključ korisnika za nodeove (moj ključ iz izbornika korisnika ili ključ korisnika u Postavke → Korisnici).
@@ -91,7 +92,7 @@
 
 <div class="scrim" use:portal>
 	<div class="sh wrap">
-		<div class="box" role="dialog" aria-modal="true" aria-labelledby="ssh-title">
+		<div class="box" role="dialog" aria-modal="true" aria-labelledby="ssh-title" use:focusTrap>
 			<div class="hd">
 				<h2 id="ssh-title">{title}</h2>
 				<button type="button" class="x" aria-label={t('potvrda.odustani')} onclick={onclose}>×</button>
@@ -123,7 +124,7 @@
 				>
 					<div class="field">
 						<label for="ssh-key">{current?.key ? t('sshKljuc.zamijeni') : t('sshKljuc.novi')}</label>
-						<textarea id="ssh-key" rows="3" spellcheck="false" placeholder={t('sshKljuc.placeholder')} bind:value={key}
+						<textarea id="ssh-key" data-autofocus rows="3" spellcheck="false" placeholder={t('sshKljuc.placeholder')} bind:value={key}
 						></textarea>
 					</div>
 					{#if error}<div class="note bad msg" role="alert">{error}</div>{/if}

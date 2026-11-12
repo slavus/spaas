@@ -104,6 +104,12 @@ public class ClusterKeyRotation {
      *
      * @throws ValidationException CONFIRM_MISMATCH, ROTATION_RUNNING, ROTATION_PENDING
      */
+    /** Posao rotacije koji upravo traje (za GUI nakon povratka na stranicu); prazno kad ga nema. */
+    public java.util.Optional<String> runningJobId() {
+        return jobs.runningJobs().stream().filter(j -> TITLE.equals(j.title()))
+                .map(net.slavus.spaas.jobs.Job::id).findFirst();
+    }
+
     public String start(String confirm, String user) {
         String name = RepoLock.run(() -> ClusterState.load(git).cluster().name());
         if (name == null || !name.equals(confirm)) {

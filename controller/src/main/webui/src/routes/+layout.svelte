@@ -15,6 +15,7 @@
 	import { t } from '#lib/i18n/t.ts';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
+	import PasswordDialog from '#lib/PasswordDialog.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
 	import type { LayoutProps } from './$types';
 
@@ -135,7 +136,7 @@
 	let userEl = $state<HTMLElement | null>(null);
 
 	const menuItems = (): HTMLElement[] =>
-		menuEl ? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]')] : [];
+		menuEl ? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')] : [];
 
 	/** Otvoren izbornik: fokus na prvu stavku (i kad se popis „prikaži kao“ učita kasnije, ako fokus još nije u izborniku). */
 	function focusFirst() {
@@ -202,7 +203,7 @@
 			return;
 		}
 		const label = t('prikaziKao.opis', {
-			izvor: u.source,
+			izvor: t(`izbornik.izvor.${u.source}`),
 			uloge: grantsText(u.grants, roleNames, 'na') || t('prikaziKao.bezUloga')
 		});
 		menuOpen = false;
@@ -217,6 +218,14 @@
 	function openSshKey() {
 		menuOpen = false;
 		sshKeyOpen = true;
+	}
+
+	// promjena vlastite lozinke: samo lokalni računi (i breakglass); LDAP lozinka mijenja se u LDAP-u
+	let passwordOpen = $state(false);
+
+	function openPassword() {
+		menuOpen = false;
+		passwordOpen = true;
 	}
 
 	async function endViewAs() {
@@ -326,7 +335,12 @@
 						{/if}
 						{#if !isBreakglass(me.username)}
 							<button type="button" class="it" role="menuitem" onclick={openSshKey}
-								><span>{t('sshKljuc.moj')}</span></button
+								><span>{t('sshKljuc.moj')}</span>{#if viewing}<small class="mu">{t('sshKljuc.mojUPrikaziKao', { ime: me.username })}</small>{/if}</button
+							>
+						{/if}
+						{#if me.source === 'local'}
+							<button type="button" class="it" role="menuitem" disabled={viewing} onclick={openPassword}
+								><span>{t('lozinka.izbornik')}</span></button
 							>
 						{/if}
 						<button type="button" class="it" role="menuitem" onclick={logout}><span>{t('nav.odjava')}</span></button>
@@ -369,6 +383,9 @@
 		{/if}
 		<main>{@render children()}</main>
 	</div>
+	{#if passwordOpen}
+		<PasswordDialog onclose={() => (passwordOpen = false)} />
+	{/if}
 	{#if sshKeyOpen}
 		<SshKeyDialog
 			title={t('sshKljuc.moj')}

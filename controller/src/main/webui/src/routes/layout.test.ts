@@ -147,9 +147,11 @@ describe('zaglavlje prema pravima', () => {
 			expect(calls.find((c) => c.method === 'POST')).toMatchObject({ url: '/api/auth/view-as', body: { username: 'ana' } })
 		);
 		await waitFor(() => expect(session.me?.viewAs).toBe('ana'));
-		expect(session.viewAsLabel).toBe(t('prikaziKao.opis', { izvor: 'ldap', uloge: 'Vlasnik servisa na servis nextcloud' }));
+		expect(session.viewAsLabel).toBe(
+			t('prikaziKao.opis', { izvor: t('izbornik.izvor.ldap'), uloge: 'Vlasnik servisa na servis nextcloud' })
+		);
 		expect(screen.getByRole('status', { name: t('prikaziKao.banner') })).toHaveTextContent(
-			'(ldap): Vlasnik servisa na servis nextcloud'
+			'(LDAP): Vlasnik servisa na servis nextcloud'
 		);
 	});
 
@@ -164,7 +166,10 @@ describe('zaglavlje prema pravima', () => {
 		await waitFor(() => expect(document.activeElement).toBe(items[0]));
 		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
 		expect(document.activeElement).toBe(items[1]);
-		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
+		await fireEvent.keyDown(menu, { key: 'ArrowUp' });
+		await fireEvent.keyDown(menu, { key: 'ArrowUp' });
+		expect(document.activeElement).toBe(items[items.length - 1]);
+		await fireEvent.keyDown(menu, { key: 'Home' });
 		expect(document.activeElement).toBe(items[0]);
 		await fireEvent.keyDown(menu, { key: 'End' });
 		expect(document.activeElement).toBe(items[items.length - 1]);
@@ -178,6 +183,46 @@ describe('zaglavlje prema pravima', () => {
 		expect(screen.getByRole('menu')).toBeInTheDocument();
 		await fireEvent.pointerDown(document.body);
 		expect(screen.queryByRole('menu')).toBeNull();
+	});
+
+	it('ownPasswordChange: lokalni račun mijenja lozinku iz izbornika; LDAP ne, „prikaži kao“ onemogućeno', async () => {
+		const calls = stub();
+		session.me = me({ source: 'local' });
+		const first = render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('lozinka.izbornik') }));
+		const dialog = await screen.findByRole('dialog', { name: t('lozinka.naslov') });
+		const old = within(dialog).getByLabelText(t('lozinka.stara'));
+		await waitFor(() => expect(document.activeElement).toBe(old));
+		await fireEvent.input(old, { target: { value: 'stara-lozinka-1' } });
+		await fireEvent.input(within(dialog).getByLabelText(t('lozinka.nova')), { target: { value: 'kratka' } });
+		await fireEvent.input(within(dialog).getByLabelText(t('lozinka.ponovi')), { target: { value: 'kratka' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('lozinka.spremi') }));
+		expect(within(dialog).getByRole('alert')).toHaveTextContent(t('lozinka.prekratka', { n: 12 }));
+		expect(calls.some((c) => c.url === '/api/auth/password')).toBe(false);
+
+		await fireEvent.input(within(dialog).getByLabelText(t('lozinka.nova')), { target: { value: 'nova-dovoljno-duga' } });
+		await fireEvent.input(within(dialog).getByLabelText(t('lozinka.ponovi')), { target: { value: 'nova-dovoljno-duga' } });
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('lozinka.spremi') }));
+		await waitFor(() =>
+			expect(calls.find((c) => c.url === '/api/auth/password')).toMatchObject({
+				method: 'POST',
+				body: { old: 'stara-lozinka-1', new: 'nova-dovoljno-duga' }
+			})
+		);
+		expect(await within(dialog).findByText(t('lozinka.promijenjena'))).toBeInTheDocument();
+		first.unmount();
+
+		session.me = me({ source: 'ldap' });
+		const ldap = render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: t('lozinka.izbornik') })).toBeNull();
+		ldap.unmount();
+
+		session.me = me({ source: 'local', viewAs: 'ana' });
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('lozinka.izbornik') })).toBeDisabled();
 	});
 
 	it('bez users.manage izbornik nema „prikaži kao“', async () => {
@@ -214,7 +259,10 @@ describe('zaglavlje prema pravima', () => {
 		session.me = me({ viewAs: 'ana' });
 		render(Layout, props);
 		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
-		await fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name: t('sshKljuc.moj') }));
+		const item = within(screen.getByRole('menu')).getByRole('menuitem', { name: new RegExp(t('sshKljuc.moj')) });
+		// u „prikaži kao“ napomena da je to moj ključ, ne gledanog korisnika
+		expect(item).toHaveTextContent(t('sshKljuc.mojUPrikaziKao', { ime: 'hrvoje' }));
+		await fireEvent.click(item);
 		const ro = await screen.findByRole('dialog');
 		expect(within(ro).getByText(t('sshKljuc.samoCitanje'))).toBeInTheDocument();
 		expect(within(ro).queryByRole('button', { name: t('sshKljuc.spremi') })).toBeNull();

@@ -280,6 +280,8 @@ export interface SecretsOverview {
 	/** ime klastera (potvrda rotacije ključa) */
 	cluster?: string;
 	recipientsState?: RecipientsState;
+	/** posao rotacije ključa klastera koji upravo traje; null kad ga nema */
+	rotationJob?: string | null;
 }
 
 /** Commit ponovnog šifriranja i posao koji osvježava kopije env.age na nodeovima. */
@@ -1599,6 +1601,9 @@ export const api = {
 	loginEnroll: (ticket: string, code: string) =>
 		request<LoginStep | null>('POST', '/api/auth/totp/enroll', { ticket, code }, { redirectOn401: false }),
 	logout: () => request<void>('POST', '/api/auth/logout'),
+	/** promjena vlastite lozinke lokalnog računa (i breakglassa); ostale sesije korisnika se opozivaju */
+	changePassword: (old: string, password: string) =>
+		request<void>('POST', '/api/auth/password', { old, new: password }),
 	me: () => request<Me>('GET', '/api/auth/me'),
 	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
 	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),

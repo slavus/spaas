@@ -4,7 +4,9 @@
 	import Btn from '../ui/Btn.svelte';
 	import Confirm from '../ui/Confirm.svelte';
 	import { portal } from '../ui/portal';
-	import { isBreakglass } from '../access';
+	import { focusTrap } from '../ui/focusTrap';
+	import { isBreakglass, viewingAs } from '../access';
+	import { session } from '../session.svelte.ts';
 	import { CLUSTER_ONLY_ROLES, directGrants, grantText, originText } from './rbac';
 	import SshKeyDialog from './SshKeyDialog.svelte';
 
@@ -167,11 +169,13 @@
 
 <div class="scrim" use:portal>
 	<div class="sh wrap">
-		<div class="box" role="dialog" aria-modal="true" aria-labelledby="user-title">
+		<div class="box" role="dialog" aria-modal="true" aria-labelledby="user-title" use:focusTrap>
 			<div class="hd">
 				<h2 id="user-title">{isNew ? t('korisnici.noviNaslov') : t('korisnici.naslovKorisnik', { ime: username })}</h2>
 				<button type="button" class="x" aria-label={t('potvrda.odustani')} onclick={onclose}>×</button>
 			</div>
+			<!-- u načinu „prikaži kao“ samo pregled (modal je izvan fieldseta Postavki) -->
+			<fieldset class="bare" disabled={viewingAs(session.me)} data-testid="user-modal-form">
 			<form
 				autocomplete="off"
 				onsubmit={(e) => {
@@ -181,11 +185,24 @@
 			>
 				<div class="field">
 					<label for="um-user">{t('korisnici.korisnik')}</label>
-					<input id="um-user" type="text" spellcheck="false" disabled={!creating} bind:value={username} />
+					<input
+						id="um-user"
+						type="text"
+						spellcheck="false"
+						disabled={!creating}
+						data-autofocus={creating ? '' : undefined}
+						bind:value={username}
+					/>
 				</div>
 				<div class="field">
 					<label for="um-name">{t('korisnici.ime')}</label>
-					<input id="um-name" type="text" disabled={ldap} bind:value={displayName} />
+					<input
+						id="um-name"
+						type="text"
+						disabled={ldap}
+						data-autofocus={!creating && !ldap ? '' : undefined}
+						bind:value={displayName}
+					/>
 				</div>
 				{#if ldap}
 					<div class="field">
@@ -287,6 +304,7 @@
 					{/if}
 				</div>
 			</form>
+			</fieldset>
 		</div>
 	</div>
 </div>
@@ -319,6 +337,13 @@
 />
 
 <style>
+	fieldset.bare {
+		border: 0;
+		margin: 0;
+		padding: 0;
+		min-width: 0;
+	}
+
 	.scrim {
 		position: fixed;
 		inset: 0;

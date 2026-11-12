@@ -2,7 +2,7 @@
 	import { can, scopeText, viewingAs } from '../access';
 	import { api, describe, type AccessOptions, type AccessRow } from '../api';
 	import { t } from '../i18n/t';
-	import { session } from '../session.svelte.ts';
+	import { refreshMe, session } from '../session.svelte.ts';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
 	import Confirm from '../ui/Confirm.svelte';
@@ -71,6 +71,9 @@
 			await action();
 			done = message;
 			await load(service);
+			// vlastita dodjela (ili dodjela drugome koja mijenja ponudu) mijenja i moja prava
+			void refreshMe();
+			if (manage) void loadOptions(service);
 		} catch (e) {
 			error = e;
 		} finally {
@@ -100,7 +103,8 @@
 	function originLabel(r: AccessRow): string {
 		if (r.origin === 'izravno') return t('pristup.izravno');
 		if (r.origin.startsWith('LDAP ')) return r.origin.slice('LDAP '.length);
-		return r.origin;
+		if (r.origin === 'app.yml') return t('pristup.porijekloAppYml');
+		return t('pristup.porijekloUgradeno');
 	}
 </script>
 

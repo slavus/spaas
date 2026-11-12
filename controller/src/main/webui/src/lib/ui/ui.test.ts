@@ -66,3 +66,27 @@ describe('ui', () => {
 		expect(t('nepostojeci.kljuc')).toBe('nepostojeci.kljuc');
 	});
 });
+
+describe('focusTrap', () => {
+	it('modalFocusTrap: početni fokus, Tab kruži unutar dijaloga, fokus se vraća pri zatvaranju', async () => {
+		const { focusTrap } = await import('./focusTrap');
+		const opener = document.createElement('button');
+		document.body.appendChild(opener);
+		opener.focus();
+		const box = document.createElement('div');
+		box.innerHTML = '<button id="a">a</button><input id="b" data-autofocus /><button id="c">c</button>';
+		document.body.appendChild(box);
+		const trap = focusTrap(box);
+		await Promise.resolve();
+		expect(document.activeElement?.id).toBe('b');
+		(box.querySelector('#c') as HTMLElement).focus();
+		box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+		expect(document.activeElement?.id).toBe('a');
+		box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+		expect(document.activeElement?.id).toBe('c');
+		trap.destroy();
+		box.remove();
+		expect(document.activeElement).toBe(opener);
+		opener.remove();
+	});
+});

@@ -282,6 +282,21 @@ describe('kartica .env', () => {
 		expect(screen.queryByText('Tajna-demo')).toBeNull();
 	});
 
+	it('revealWithoutEnvPerm: svc.secrets bez svc.env može prikazati tajnu (izvan zaključanog obrasca)', async () => {
+		const perms = ['svc.view', 'svc.secrets'];
+		session.me = { ...session.me!, cluster: [], services: { demo: perms }, anyService: perms };
+		const calls = stub();
+		await openEnv();
+		const list = await screen.findByRole('region', { name: t('servis.envTajneCitanje') });
+		const show = within(list).getByRole('button', { name: t('servis.envPrikaziZa', { kljuc: 'DB_PASSWORD' }) });
+		expect(show).not.toBeDisabled();
+		await fireEvent.click(show);
+		expect(await within(list).findByText('Tajna-123')).toBeInTheDocument();
+		expect(calls.some((c) => c.url === '/api/services/demo/env/reveal')).toBe(true);
+		// obrazac ostaje zaključan
+		expect(screen.getByLabelText('DB_HOST')).toBeDisabled();
+	});
+
 	it('uvoz zalijepljenog .env pokazuje pregled prije primjene', async () => {
 		stub();
 		await openEnv();

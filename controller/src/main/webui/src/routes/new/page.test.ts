@@ -212,6 +212,31 @@ describe('novi servis', () => {
 		});
 	});
 
+	it('wizardTeamFromCreateTeams: bez svc.create na klasteru izbor samo timova iz dodjela, prvi unaprijed izabran', async () => {
+		const calls: Call[] = [];
+		stubApi(calls);
+		session.me = {
+			...session.me!,
+			cluster: [],
+			anyService: ['svc.view', 'svc.create'],
+			createTeams: ['office', 'web']
+		};
+		render(Page);
+		await chooseCustomCompose();
+		await typeName('demo');
+		const team = screen.getByLabelText(new RegExp(t('novi.tim'))) as HTMLSelectElement;
+		expect(team.tagName).toBe('SELECT');
+		expect([...team.options].map((o) => o.value)).toEqual(['office', 'web']);
+		await waitFor(() => expect(team.value).toBe('office'));
+		await fireEvent.change(team, { target: { value: 'web' } });
+		await fireEvent.click(next());
+		await fireEvent.click(next());
+		await waitFor(() => expect(screen.getByText(t('novi.stvori'))).toBeTruthy());
+		await fireEvent.click(screen.getByText(t('novi.stvori')));
+		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/services')).toBe(true));
+		expect(calls.find((c) => c.method === 'POST' && c.url === '/api/services')!.body).toMatchObject({ team: 'web' });
+	});
+
 	it('duplicateNameCheckedBeforeSubmit', async () => {
 		const calls: Call[] = [];
 		stubApi(calls, EDGE_ONLY, true, [{ name: 'demo' }]);

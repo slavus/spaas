@@ -453,18 +453,18 @@
 						<td><time datetime={s.ts}>{when(s.ts)}</time></td>
 						<td class="mu">
 							{#if !ok}<span class="bad-t">{t('backup.neuspjeliPokusaj')}</span>{#if s.reason}, {/if}{/if}
-							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}—{/if}
+							{#if s.reason}{t(`backup.povodi.${s.reason}`)}{:else if ok}{t('backup.crtica')}{/if}
 						</td>
-						<td class="mu">{s.mode ?? '—'}</td>
+						<td class="mu">{s.mode ?? t('backup.crtica')}</td>
 						<td class="mu">
-							{#if mainImage(s)}<code title={mainImage(s)}>{imageTag(mainImage(s))}</code>{:else}—{/if}
+							{#if mainImage(s)}<code title={mainImage(s)}>{imageTag(mainImage(s))}</code>{:else}{t('backup.crtica')}{/if}
 						</td>
-						<td>{ok ? bytes(s.sizeBytes) : '—'}</td>
+						<td>{ok ? bytes(s.sizeBytes) : t('backup.crtica')}</td>
 						<td class="mu">{duration(s.durationSec)}</td>
-						<td class="mu"><code>{short(s.commit) || '—'}</code></td>
+						<td class="mu"><code>{short(s.commit) || t('backup.crtica')}</code></td>
 						<td class="mu">{t(location[s.location] ?? s.location)}</td>
 						<td>
-							{#if s.verified}<span class="ok-t">{t('backup.provjerena')}</span>{:else}<span class="mu">—</span>{/if}
+							{#if s.verified}<span class="ok-t">{t('backup.provjerena')}</span>{:else}<span class="mu">{t('backup.crtica')}</span>{/if}
 						</td>
 						<td class="end">
 							{#if ok && canRestore}
@@ -476,7 +476,7 @@
 									onclick={() => (restoreTs = s.ts)}>{t('backup.vrati')}</button
 								>
 							{:else if ok}
-								<span class="mu">—</span>
+								<span class="mu">{t('backup.crtica')}</span>
 							{:else}
 								<span class="bad-t">{t('backup.nijeUspio')}</span>
 							{/if}

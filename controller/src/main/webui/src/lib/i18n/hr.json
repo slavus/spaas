@@ -369,7 +369,8 @@
 		"envPrikaziZa": "prikaži {kljuc}",
 		"envSakrij": "sakrij",
 		"envPrikazano30": "vidljivo 30 s, prikaz je zapisan u audit",
-		"envTekstOpisBezCitanja": "Tajne su prikazane kao „KLJUČ=“ s redom „# tajna, vrijednost skrivena“ iznad; prazno zadržava staru vrijednost, a upisana vrijednost je zamjenjuje. Staru vrijednost bez prava čitanja tajni ne možeš vidjeti."
+		"envTekstOpisBezCitanja": "Tajne su prikazane kao „KLJUČ=“ s redom „# tajna, vrijednost skrivena“ iznad; prazno zadržava staru vrijednost, a upisana vrijednost je zamjenjuje. Staru vrijednost bez prava čitanja tajni ne možeš vidjeti.",
+		"envTajneCitanje": "Tajne (samo prikaz)"
 	},
 	"driftBanner": {
 		"naslov": "Stanje na nodeu odstupa od gita",
@@ -937,7 +938,8 @@
 		},
 		"snimkaImage": "Image",
 		"osvjezavanjePalo": "Plan je spremljen, ali ponovno učitavanje nije uspjelo. Osvježi stranicu prije daljnjih izmjena.",
-		"prikaziShell": "bash"
+		"prikaziShell": "bash",
+		"crtica": "—"
 	},
 	"vracanje": {
 		"naslov": "vrati {ime}",
@@ -1944,7 +1946,8 @@
 		"bezRasporeda": "Na nodeovima nema promjene (ključ ide samo uz node.manage na cijelom klasteru).",
 		"samoCitanje": "U načinu „prikaži kao“ ključ se ne može mijenjati.",
 		"postavio": "Postavio: {ime}",
-		"ldapBezSinkronizacije": "Ključ LDAP korisnika ide na nodeove samo uz uključenu periodičku LDAP sinkronizaciju (Postavke → LDAP). Bez nje se korisnik uklonjen u LDAP-u ne bi otkrio, pa ključ sada nije na nodeovima i ne može se postaviti."
+		"ldapBezSinkronizacije": "Ključ LDAP korisnika ide na nodeove samo uz uključenu periodičku LDAP sinkronizaciju (Postavke → LDAP). Bez nje se korisnik uklonjen u LDAP-u ne bi otkrio, pa ključ sada nije na nodeovima i ne može se postaviti.",
+		"mojUPrikaziKao": "tvoj ključ ({ime}), ne gledanog korisnika"
 	},
 	"korisnici": {
 		"korisnik": "Korisnik",
@@ -2027,7 +2030,12 @@
 		"rawSpremi": "Spremi rbac.yml",
 		"rawPotvrda": "Spremiti uređeni cluster/rbac.yml? Mijenja prava svih korisnika (commit u git).",
 		"rawSpremiPotvrdi": "Spremi i commitaj",
-		"rawSpremljeno": "rbac.yml spremljen ({commit})."
+		"rawSpremljeno": "rbac.yml spremljen ({commit}).",
+		"grupa": {
+			"servisi": "Servisi",
+			"infrastruktura": "Infrastruktura",
+			"klaster": "Klaster"
+		}
 	},
 	"ldapPostavke": {
 		"ukljucen": "uključen",
@@ -2075,7 +2083,12 @@
 		"mapiranjeSpremi": "Mapiranja se spremaju gumbom Spremi, s ostalim postavkama.",
 		"breakglass": "Ako LDAP ne radi, LDAP korisnici se ne mogu prijaviti, a lokalni (breakglass) mogu. Mapiranje je u cluster/rbac.yml, pa i ono ima povijest u gitu.",
 		"potvrdaIskljuci": "Isključuješ LDAP: svi LDAP korisnici bit će odjavljeni i neće se moći prijaviti dok se LDAP ponovno ne uključi. Lokalni računi i breakglass rade dalje. Spremiti?",
-		"potvrdaAdresa": "Mijenjaš adresu LDAP poslužitelja: prijava ide na novi poslužitelj, a prijavljeni LDAP korisnici se odjavljuju. Spremiti?"
+		"potvrdaAdresa": "Mijenjaš adresu LDAP poslužitelja: prijava ide na novi poslužitelj, a prijavljeni LDAP korisnici se odjavljuju. Spremiti?",
+		"ldap": "LDAP",
+		"url": "URL",
+		"urlPrimjer": "ldaps://ldap.example.hr",
+		"tls": "TLS",
+		"grupaPrimjer": "cn=grupa,ou=groups,…"
 	},
 	"audit": {
 		"korisnik": "Korisnik",
@@ -2116,7 +2129,9 @@
 		"izvorNepoznat": "—",
 		"bezTima": "—",
 		"korisnikLdap": "{ime} (LDAP)",
-		"potvrdaSebe": "Uklanjaš vlastitu dodjelu ({uloga}) na ovom servisu. Možeš izgubiti pristup servisu i pravo dodjele. Nastaviti?"
+		"potvrdaSebe": "Uklanjaš vlastitu dodjelu ({uloga}) na ovom servisu. Možeš izgubiti pristup servisu i pravo dodjele. Nastaviti?",
+		"porijekloAppYml": "app.yml (admins)",
+		"porijekloUgradeno": "ugrađeno"
 	},
 	"tajne": {
 		"tajna": "Tajna",
@@ -2227,5 +2242,19 @@
 		"posaoGotov": "Ključ klastera je rotiran.",
 		"povijestNapomena": "Stare verzije u povijesti gita i env.age u već napravljenim restic snimkama ostaju šifrirani starim ključem (i tada važećim recovery ključevima); kontroler stari ključ čuva samo za čitanje povijesti i vraćanje snimki. Ako je ključ kompromitiran, rotiraj i same tajne (lozinke, tokene, restic lozinke).",
 		"preskoceno": "Ove .age datoteke nisu poznata vrsta tajne i kontroler ih ne čita, pa su ostale kakve jesu: {datoteke}. Provjeri ih u tablici iznad."
+	},
+	"lozinka": {
+		"izbornik": "promijeni lozinku",
+		"naslov": "Promjena lozinke",
+		"stara": "Trenutna lozinka",
+		"nova": "Nova lozinka",
+		"ponovi": "Ponovi novu lozinku",
+		"najmanje": "najmanje {n} znakova",
+		"prekratka": "Nova lozinka mora imati najmanje {n} znakova.",
+		"neJednake": "Nove lozinke nisu jednake.",
+		"opis": "Nakon promjene ostale tvoje sesije se odjavljuju; ova ostaje prijavljena.",
+		"spremi": "Promijeni lozinku",
+		"promijenjena": "Lozinka je promijenjena. Ostale sesije su odjavljene.",
+		"zatvori": "Zatvori"
 	}
 }

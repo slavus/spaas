@@ -134,6 +134,29 @@ class ClusterKeyRotationTest {
     }
 
     @Test
+    void runningJobIdOnlyWhileRotationRuns() throws Exception {
+        ClusterKeyRotation rotation = rotation(repo.identity);
+        assertTrue(rotation.runningJobId().isEmpty());
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        jobs.start("Nešto drugo", "ana", j -> awaitLatch(release));
+        String id = jobs.start(ClusterKeyRotation.TITLE, "ana", j -> awaitLatch(release));
+        assertEquals(java.util.Optional.of(id), rotation.runningJobId());
+        release.countDown();
+        for (int i = 0; i < 200 && rotation.runningJobId().isPresent(); i++) {
+            Thread.sleep(10);
+        }
+        assertTrue(rotation.runningJobId().isEmpty());
+    }
+
+    private static void awaitLatch(java.util.concurrent.CountDownLatch l) {
+        try {
+            l.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Test
     void confirmationAndSingleRotation() {
         ValidationException e = assertThrows(ValidationException.class,
                 () -> rotation(repo.identity).start("krivo", "ana"));

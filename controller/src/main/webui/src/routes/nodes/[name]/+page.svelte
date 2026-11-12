@@ -163,17 +163,13 @@
 {:else}
 	<LinkTabs {tabs} {active}>
 		{#key node.name}
-			{#if tab === 'system' || tab === 'security' || tab === 'profile'}
-				<!-- ažuriranje OS-a, unban, profili: node.manage; bez njega i u „prikaži kao“ samo za čitanje -->
-				<fieldset class="bare" disabled={!manage || viewingAs(session.me)} data-testid="node-tab-ro">
-					{#if tab === 'system'}
-						<NodeSystem {node} {nodes} />
-					{:else if tab === 'security'}
-						<NodeSecurity {node} />
-					{:else}
-						<NodeProfile {node} onsaved={() => load(name, true)} />
-					{/if}
-				</fieldset>
+			<!-- kartice same nude akcije prema pravima (node.manage, cluster.settings) i „prikaži kao“ -->
+			{#if tab === 'system'}
+				<NodeSystem {node} {nodes} />
+			{:else if tab === 'security'}
+				<NodeSecurity {node} />
+			{:else if tab === 'profile'}
+				<NodeProfile {node} onsaved={() => load(name, true)} />
 			{:else if tab === 'hardening' && adopted && manage}
 				<NodeHardening node={node.name} />
 			{:else if tab === 'discovery' && adopted && manage}
@@ -191,13 +187,6 @@
 {/if}
 
 <style>
-	fieldset.bare {
-		border: 0;
-		margin: 0;
-		padding: 0;
-		min-width: 0;
-	}
-
 	h1 :global(.chip) {
 		vertical-align: middle;
 		margin-left: 6px;

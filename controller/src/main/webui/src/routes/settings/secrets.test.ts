@@ -241,6 +241,40 @@ describe('Postavke → Tajne', () => {
 		expect(calls.find((c) => c.call === 'POST /api/secrets/rotate')?.body).toEqual({ confirm: 'prod' });
 	});
 
+	it('runningRotationFollowedAfterNavigation: posao koji već traje prati se, gumbi onemogućeni', async () => {
+		routes({
+			'GET /api/secrets': () => ({ body: { ...OVERVIEW, rotationJob: 'r7' } }),
+			'GET /api/jobs/r7': () => ({
+				body: {
+					id: 'r7',
+					title: 'Rotacija ključa klastera',
+					status: 'running',
+					steps: [{ name: 'ponovno šifriranje', status: 'running', detail: '' }],
+					log: '',
+					startedAt: null,
+					finishedAt: null,
+					code: null
+				}
+			})
+		});
+		render(SecretsPage);
+		const job = await screen.findByTestId('rotation-job');
+		await waitFor(() => expect(within(job).getByText('ponovno šifriranje')).toBeInTheDocument());
+		expect(screen.getByRole('button', { name: t('tajne.rotiraj') })).toBeDisabled();
+		expect(screen.getByRole('button', { name: t('tajne.dodajRecovery') })).toBeDisabled();
+	});
+
+	it('addRecoveryModalFocusAndEscape: fokus na oznaku, Escape zatvara bez poziva', async () => {
+		const calls = routes({ 'GET /api/secrets': () => ({ body: OVERVIEW }) });
+		render(SecretsPage);
+		await fireEvent.click(await screen.findByRole('button', { name: t('tajne.dodajRecovery') }));
+		const dialog = screen.getByRole('dialog');
+		await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByLabelText(t('tajne.oznaka'))));
+		await fireEvent.keyDown(window, { key: 'Escape' });
+		expect(screen.queryByRole('dialog')).toBeNull();
+		expect(calls.some((c) => c.call.startsWith('POST'))).toBe(false);
+	});
+
 	it('recipients state: says current only when the marker matches', async () => {
 		routes({ 'GET /api/secrets': () => ({ body: { ...OVERVIEW, recipientsState: 'STALE' } }) });
 		render(SecretsPage);

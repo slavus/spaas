@@ -1,9 +1,10 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { ApiError, api, describe, type RoleView, type UserView } from '#lib/api.ts';
 	import { isBreakglass } from '#lib/access.ts';
 	import { when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { session } from '#lib/session.svelte.ts';
+	import { session, refreshMe } from '#lib/session.svelte.ts';
 	import { grantText, loadServiceFacts, originText, scopeOptions, teamsFrom, type ServiceFacts } from '#lib/settings/rbac.ts';
 	import UserModal from '#lib/settings/UserModal.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -71,10 +72,15 @@
 		message = msg;
 		error = null;
 		load();
+		void refreshMe();
 	}
 
 	const POLL_MS = 1000;
 	const MAX_POLLS = 600;
+
+	/** stranica je napuštena: praćenje posla sinkronizacije prestaje (bez zahtjeva i stanja nakon izlaska) */
+	let destroyed = false;
+	onDestroy(() => (destroyed = true));
 
 	async function sync(force: boolean, confirmEmpty = false) {
 		confirmForce = false;
@@ -85,6 +91,7 @@
 		try {
 			const { jobId } = await api.syncLdap(force, confirmEmpty);
 			for (let i = 0; i < MAX_POLLS; i++) {
+				if (destroyed) return;
 				const job = await api.job(jobId);
 				if (job.status !== 'running') {
 					const step = job.steps[job.steps.length - 1];
@@ -93,6 +100,7 @@
 				}
 				await new Promise((r) => setTimeout(r, POLL_MS));
 			}
+			if (destroyed) return;
 			await load();
 		} catch (e) {
 			error = e instanceof ApiError ? describe(e) : t('greska.mreza');
@@ -157,7 +165,16 @@
 						{#if isBreakglass(u.username)}
 							<span class="mu small">{t('korisnici.ugradeni')}</span>
 						{:else}
-							<button type="button" class="link" onclick={() => ((message = null), (editing = u))}>{t('korisnici.uredi')}</button>
+							<!-- poveznica, ne gumb: ostaje upotrebljiva i u onemogućenom fieldsetu „prikaži kao“ (modal je tada samo pregled) -->
+							<a
+								class="link"
+								href="/settings/users?u={encodeURIComponent(u.username)}"
+								onclick={(e) => {
+									e.preventDefault();
+									message = null;
+									editing = u;
+								}}>{t('korisnici.uredi')}</a
+							>
 						{/if}
 					</td>
 				</tr>
