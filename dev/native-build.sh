@@ -67,8 +67,8 @@ end=$(date +%s)
 
 {
     echo "== izlaz $status, trajanje $((end - start)) s"
-    # međuslojevi builda; viseći imageovi samo ovog imagea (labela), tuđi viseći imageovi se ne diraju
-    docker builder prune -f
+    # samo viseći imageovi ovog imagea (labela); build cache i tuđi imageovi se NE diraju
+    # (globalni `docker builder prune` bi obrisao cache drugih projekata na istom stroju)
     docker image prune -f --filter label=org.opencontainers.image.title=spaas-controller
     echo "== docker system df (poslije)"
     docker system df
