@@ -122,3 +122,65 @@ describe('kartice noda prema pravima', () => {
 		expect(await screen.findByRole('button', { name: t('node.nastaviPripremu') })).toBeDisabled();
 	});
 });
+
+describe('pregled noda s metrikama', () => {
+	const pts = (values: (number | null)[]) => ({ from: 1_700_000_000, step: 240, values });
+
+	function stubMetrics(metrics: Record<string, unknown>, services: unknown[] = []) {
+		const calls: string[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string) => {
+				calls.push(url);
+				let body: unknown = {};
+				if (url === '/api/nodes') body = [{ ...NODE, hw: { cores: 4, memMb: 8192, diskGb: 80 } }];
+				else if (url === '/api/attention/nodes/n1') body = [];
+				else if (url === '/api/attention/handshakes') body = { ages: {} };
+				else if (url === '/api/services') body = services;
+				else if (url.startsWith('/api/metrics/nodes/n1')) body = metrics;
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		return calls;
+	}
+
+	const VIEW = {
+		now: { node: 'n1', cpu: 82, mem: 50, disk: 40, state: 'ok' },
+		series: { cpu: pts([10, 82]), mem: pts([40, 50]), disk: pts([40, 40]), rx: pts([100, 200]), tx: pts([10, 20]) },
+		fs: [{ mount: '/', total: 100 * 1024 ** 3, used: 40 * 1024 ** 3, avail: 60 * 1024 ** 3 }],
+		memTotal: 8 * 1024 ** 3,
+		rxBps: 2048,
+		txBps: 1024,
+		services: [
+			{ service: 'wiki', cpu: 12, mem: 300 * 1024 ** 2, cpuLimit: 1, memLimit: 1024 ** 3, dataBytes: 2 * 1024 ** 3, backupBytes: 700 * 1024 ** 2 }
+		]
+	};
+
+	it('nodeServicesTableHasData: CPU, RAM, _data i backup po servisu; rack s tri mjerača', async () => {
+		state.tab = '';
+		as(['node.view']);
+		const calls = stubMetrics(VIEW, [
+			{ name: 'wiki', node: 'n1', domain: null, state: 'ok', containers: [{ name: 'app', image: 'x', backup: 'files' }] }
+		]);
+		render(Page);
+		const row = (await screen.findByText('wiki')).closest('tr') as HTMLElement;
+		await waitFor(() => expect(row.querySelector('[data-testid="svc-data"]')).toHaveTextContent('2 G'));
+		expect(row.querySelector('[data-testid="svc-backup"]')).toHaveTextContent('700 M');
+		expect(row.querySelectorAll('.meter')).toHaveLength(2);
+		const rack = screen.getByTestId('rack');
+		expect(rack.querySelectorAll('.meter')).toHaveLength(3);
+		// CPU iznad 75 %: narančasti mjerač
+		expect(rack.querySelector('[data-testid="rack-cpu"] .meter.hot')).not.toBeNull();
+		expect(screen.getByText(t('node.mreza'))).toBeInTheDocument();
+		expect(screen.getAllByRole('img', { name: /CPU, zadnja 24 h|RAM, zadnja 24 h/ })).toHaveLength(2);
+		expect(calls).toContain('/api/metrics/nodes/n1?range=24h');
+	});
+
+	it('nodeOverviewNoCollectorNote: napomena bez kolektora, bez grafova', async () => {
+		state.tab = '';
+		as(['node.view']);
+		stubMetrics({ ...VIEW, now: { node: 'n1', cpu: null, mem: null, disk: null, state: 'no-collector' }, services: [] });
+		render(Page);
+		expect(await screen.findByText(t('node.bezKolektora'))).toBeInTheDocument();
+	});
+});

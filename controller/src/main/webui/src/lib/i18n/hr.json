@@ -593,7 +593,8 @@
 			"name": "sortiraj: ime",
 			"free": "sortiraj: slobodan RAM",
 			"updates": "sortiraj: ažuriranja",
-			"attention": "sortiraj: pažnja"
+			"attention": "sortiraj: pažnja",
+			"load": "sortiraj: opterećenje"
 		},
 		"stupac": {
 			"stanje": "stanje",
@@ -605,7 +606,10 @@
 			"os": "OS",
 			"azuriranja": "Ažuriranja",
 			"profil": "Profil",
-			"handshake": "WireGuard"
+			"handshake": "WireGuard",
+			"cpu": "CPU",
+			"ramPct": "RAM",
+			"disk": "Disk"
 		},
 		"azurno": "ažurno",
 		"nijeProvjereno": "nije provjereno",
@@ -1313,7 +1317,21 @@
 		"nema": "—",
 		"jezgreJed": "jezgri",
 		"diskNaslov": "disk",
-		"ledPriprema": "priprema noda"
+		"ledPriprema": "priprema noda",
+		"mreza": "mreža (rx / tx)",
+		"mrezaVrijednost": "{rx}/s / {tx}/s",
+		"bezKolektora": "Metrike nisu dostupne (spaas-metrics ne radi), ponovi instalaciju spaas-node.",
+		"zastarjelo": "Metrike kasne: zadnji uzorak je stariji od 5 minuta.",
+		"nedostupan": "Node nije dostupan: metrike se ne mogu pročitati.",
+		"cpuGraf": "CPU, zadnja 24 h",
+		"ramGraf": "RAM, zadnja 24 h",
+		"rackCpu": "CPU, {n} jezgri",
+		"rackRam": "RAM, {n} G",
+		"rackDisk": "disk, {n} G",
+		"stupacCpu": "CPU",
+		"stupacRam": "RAM",
+		"stupacData": "_data",
+		"stupacBackup": "backup"
 	},
 	"sustav": {
 		"sustav": "Sustav",
@@ -2324,5 +2342,22 @@
 		},
 		"upZdrav": "upstream odgovara",
 		"upNezdrav": "upstream ne odgovara"
+	},
+	"servisMetrike": {
+		"cpu": "CPU, servis",
+		"ram": "RAM, servis",
+		"zahtjevi": "Zahtjevi",
+		"cpuOd": "{v} od {limit} CPU",
+		"cpuJezgra": "{v} jedne jezgre (bez limita)",
+		"ramOd": "{v} od {limit}",
+		"zahtjeviNow": "{rps} req/s, p95 {p95}",
+		"interni": "interni",
+		"nijeIzlozen": "nije izložen",
+		"odLimita": "{v} od {limit}",
+		"cpuLimit": "CPU / limit",
+		"ramLimit": "RAM / limit",
+		"backupLokalno": "lokalne kopije backupa",
+		"nijeIzmjereno": "još nije izmjereno",
+		"izmjereno": "veličine mjeri du na nodeu, svakih 30 min"
 	}
 }
