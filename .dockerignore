@@ -1,0 +1,11 @@
+# kontekst buildova iz korijena repoa (controller/src/main/docker/Dockerfile.native)
+**/target
+**/node_modules
+controller/src/main/webui/build
+controller/src/main/webui/.svelte-kit
+.git
+.superpowers
+.playwright-mcp
+docs
+dev/stack/.data
+${spaas.state-dir}

@@ -1,14 +1,39 @@
 ####
-# spaas kontroler, native (bez JVM-a).
+# spaas kontroler, native (bez JVM-a). Višefazni build iz korijena repoa (pom čita i deploy/node i images/*):
 #
-#   controller/mvnw -f controller/pom.xml package -Dnative -Dquarkus.native.container-build=true
-#   docker build -f controller/src/main/docker/Dockerfile.native -t spaas/controller controller
+#   dev/native-build.sh <tag>
+#   (ili: docker build -f controller/src/main/docker/Dockerfile.native --build-arg SPAAS_VERSION=<tag> \
+#             --build-arg NATIVE_XMX=5g -t spaas/controller:<tag> .)
 #
-# Poslužitelj:  docker run --rm -p 8080:8080 -e SPAAS_ADMIN_PASSWORD=... -e SPAAS_REPO_URL=... spaas/controller
-# Init klastera: docker run --rm -v ./_data/keys:/data/keys -v ./_data/state:/data/state spaas/controller init ...
+# Faza build (Mandrel) prevodi GUI (Quinoa) i native binary; maven i npm cache su BuildKit cache mountovi, pa
+# ponovljeni build ne skida ovisnosti ponovno, a ništa od toga nije na hostu (Docker root, /var/lib/docker).
+#
+# Poslužitelj:  docker run --rm -p 8080:8080 -e SPAAS_ADMIN_PASSWORD=... -e SPAAS_REPO_URL=... spaas/controller:<tag>
+# Init klastera: docker run --rm -v ./_data/keys:/data/keys -v ./_data/state:/data/state spaas/controller:<tag> init ...
 #
 # /data/state: SQLite, git radna kopija i restic cache; /data/keys: age ključ, SSH ključ, known_hosts (0600).
 ###
+FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 AS build
+ARG SPAAS_VERSION=0.0.0-dev
+# heap native-image procesa (Quarkus: quarkus.native.native-image-xmx); stroj s malo memorije treba gornju granicu
+ARG NATIVE_XMX=5g
+USER quarkus
+WORKDIR /code
+COPY --chown=quarkus:quarkus controller/mvnw controller/pom.xml controller/
+COPY --chown=quarkus:quarkus controller/.mvn controller/.mvn
+# resursi koje pom uzima izvan controller/ (compose i build konteksti spaas-node i spaas/caddy)
+COPY --chown=quarkus:quarkus deploy/node deploy/node
+COPY --chown=quarkus:quarkus images images
+COPY --chown=quarkus:quarkus controller/src/main controller/src/main
+RUN --mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2,uid=1001,gid=1001 \
+    --mount=type=cache,id=spaas-npm,target=/home/quarkus/.npm,uid=1001,gid=1001 \
+    cd controller \
+    && ./mvnw -B -ntp package -Dnative -Dmaven.test.skip=true \
+        -Dquarkus.native.container-build=false \
+        -Dquarkus.native.native-image-xmx="${NATIVE_XMX}" \
+        -Dquarkus.application.version="${SPAAS_VERSION}" \
+    && cp target/*-runner /code/application
+
 # restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
 # vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
 # GitHub releasea restic/restic, pinano 2026-11-12: v0.18.1, sha256 po arhitekturi iz SHA256SUMS releasea (poklapa
@@ -40,6 +65,10 @@ RUN set -eu; \
 # UBI9 varijanta micro imagea: Mandrel builder (UBI9) linka protiv glibc 2.34, a quarkus-micro-image:2.0 je UBI8
 # (glibc 2.28) i binarni ne krene ("GLIBC_2.34 not found").
 FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0
+ARG SPAAS_VERSION=0.0.0-dev
+LABEL org.opencontainers.image.title="spaas-controller" \
+      org.opencontainers.image.version="${SPAAS_VERSION}" \
+      org.opencontainers.image.source="https://github.com/slavus/spaas"
 WORKDIR /work/
 RUN mkdir -p /data/state /data/keys \
     && chown 1001:root /work /data/state /data/keys \
@@ -47,7 +76,7 @@ RUN mkdir -p /data/state /data/keys \
     && chmod 0700 /data/keys
 COPY --from=restic --chmod=0755 /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=restic /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --chown=1001:root --chmod=0755 target/*-runner /work/application
+COPY --from=build --chown=1001:root --chmod=0755 /code/application /work/application
 
 VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080

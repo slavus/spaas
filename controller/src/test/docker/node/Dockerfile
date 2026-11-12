@@ -1,8 +1,9 @@
-# Testni node za SingleNodeE2EIT: Docker (dind) + sshd, prijava kao root samo ključem.
+# Testni node za SingleNodeE2EIT i NativeImageSmokeIT: Docker (dind) + sshd, prijava kao root samo ključem; git
+# (NativeImageSmokeIT: bare repo klastera na nodeu, kontroler ga klonira preko ssh://).
 # Javni ključ dolazi iz testa kroz varijablu AUTHORIZED_KEY.
 FROM docker:27-dind
 
-RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl perl \
+RUN apk add --no-cache --upgrade openssh-client-default openssh-server curl perl git \
     && ssh-keygen -A \
     && mkdir -p /root/.ssh \
     && chmod 700 /root/.ssh \

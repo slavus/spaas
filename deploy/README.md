@@ -10,10 +10,15 @@ je ispod bazne putanje upravlja spaas, a kontroler ne smije upravljati samim sob
 Iz korijena repoa:
 
 ```sh
-controller/mvnw -f controller/pom.xml package -Dnative -Dquarkus.native.container-build=true
-docker build -f controller/src/main/docker/Dockerfile.native -t spaas/controller controller
+dev/native-build.sh 0.9.0
+docker tag spaas/controller:0.9.0 spaas/controller
 docker build -t spaas/caddy:0.5.0 images/caddy
 ```
+
+`dev/native-build.sh <tag>` gradi native image kontrolera u Dockeru (višefazni
+`controller/src/main/docker/Dockerfile.native`: Mandrel builder, pa micro image s resticom), pa na hostu ne trebaju
+ni Java ni Node. Treba oko 7 GB slobodne memorije (`NATIVE_XMX`, zadano `5g`) i 15 GB mjesta za Docker; skripta to
+provjerava prije builda. Maven i npm cache ostaju u BuildKitu, a log je u `controller/target/native-build.log`.
 
 Tag Caddyja (`spaas/caddy:0.5.0`, `SpaasImages.CADDY`) je isti u `deploy/edge/caddy/compose.yml`. Image ima DNS plugin
 (Hetzner) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute). Edge s ranijim imageom (`spaas/caddy` bez taga)
