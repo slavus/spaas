@@ -74,9 +74,11 @@ BEGIN {
 	host = tolower(substr($0, RSTART + 7, RLENGTH - 8))
 	sub(/:[0-9]+$/, "", host)
 	if (host != "_other" && !(host in known)) {
-		# wildcard stranica (*.example.com) pokriva točno jednu oznaku, kao u Caddyju
+		# wildcard stranica (*.example.com) pokriva točno jednu oznaku, kao u Caddyju; sve njene poddomene su jedna
+		# serija pod ključem wildcarda (inače nasumične poddomene pune granicu domena)
 		w = host
-		if (sub(/^[^.]+\./, "*.", w) != 1 || !(w in known)) host = "_other"
+		if (sub(/^[^.]+\./, "*.", w) == 1 && (w in known)) host = w
+		else host = "_other"
 	}
 	if (!(host in seen)) {
 		seen[host] = 1
@@ -171,7 +173,11 @@ section() {
 s_stat() { head -n 1 "$PROC/stat" | grep '^cpu '; }
 s_load() { cat "$PROC/loadavg"; }
 s_mem() { grep -E '^(MemTotal|MemAvailable):' "$PROC/meminfo"; }
-s_net() { cat "$PROC/net/dev"; }
+# Sučelja kontejnera (veth*, br-*, docker*) se ne zbrajaju u promet noda, pa ne ulaze ni u uzorak (na nodeu s
+# mnogo kontejnera to su stotine redaka); zaglavlje (s |) ostaje.
+s_net() {
+  awk '/\|/ { print; next } { i = $1; sub(/:.*/, "", i); if (i !~ /^(veth|br-|docker)/) print }' "$PROC/net/dev"
+}
 
 s_df() {
   local p out seen=""
@@ -186,8 +192,9 @@ s_df() {
   done
 }
 
+# Samo compose kontejneri (servisi su compose projekti); ostali bi samo trošili granicu kontejnera u uzorku.
 s_ps() {
-  q docker ps -a --format \
+  q docker ps -a --filter label=com.docker.compose.project --format \
     '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}'
 }
 

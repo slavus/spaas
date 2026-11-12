@@ -61,7 +61,7 @@ public class AttentionFeed {
     /** Pažnja klastera koja traži {@code cluster.settings} (postavke nadzora i obavijesti). */
     static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid");
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
-    static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality");
+    static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
     @Inject
     GitStore git;

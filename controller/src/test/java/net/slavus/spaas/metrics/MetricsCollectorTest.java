@@ -460,15 +460,148 @@ class MetricsCollectorTest {
 
     @Test
     void sampleOlderThan24hSkippedButCursorMoves() throws Exception {
-        out("n1", readOutput(NOW - 2 * 86_400, 0, 0,
-                sample(NOW - 2 * 86_400) + sample(NOW - 2 * 86_400 + 15)));
+        // sat noda je točan, ali uzorci su od prije dva dana (kontroler nije radio): preskaču se
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 2 * 86_400) + sample(NOW - 2 * 86_400 + 15)));
 
         collector.readNode("n1");
 
         assertEquals(0, count("SELECT count(*) FROM node_raw"));
         assertEquals(NOW - 2 * 86_400 + 15, store.cursor("n1").getAsLong());
-        // sat noda dva dana iza: pažnja (ne tiho brisanje)
+        assertNull(collector.health().get("n1").skewSeconds());
+    }
+
+    @Test
+    void clockSkewIsNormalisedToControllerTime() throws Exception {
+        // sat noda dva dana iza: uzorci se pomiču na sat kontrolera (ne gube se), kursor ostaje u satu noda, a
+        // odstupanje je pažnja
+        long nodeNow = NOW - 2 * 86_400;
+        String withDu = sample(nodeNow - 15).replace("@end\n", "@du " + (nodeNow - 20) + "\n7\tdata\tweb\n@end\n");
+        out("n1", readOutput(nodeNow, 0, 0, sample(nodeNow - 30) + withDu));
+
+        collector.readNode("n1");
+
+        assertEquals(1, count("SELECT count(*) FROM node_raw"));
+        assertEquals(NOW - 15, count("SELECT max(ts) FROM node_raw"));
+        assertEquals(nodeNow - 15, store.cursor("n1").getAsLong());
         assertEquals(-2 * 86_400L, collector.health().get("n1").skewSeconds());
+        assertEquals(NOW - 15, latest.node("n1").orElseThrow().ts());
+        // nijedna točka nije dva dana u prošlosti (rollup ne kreće unatrag), du je na satu kontrolera
+        assertEquals(0, count("SELECT count(*) FROM node_raw WHERE ts < " + (NOW - 60)));
+        assertEquals(NOW - 20, count("SELECT max(ts) FROM du WHERE node = 'n1'"));
+
+        // sat noda sat vremena naprijed: uzorci nisu „iz budućnosti“, nego pomaknuti
+        out("edge", readOutput(NOW + 3600, 0, 0, sample(NOW + 3600 - 30) + sample(NOW + 3600 - 15)));
+        assertEquals(2, collector.readNode("edge").samples());
+        assertEquals(3600L, collector.health().get("edge").skewSeconds());
+        assertEquals(NOW + 3585, store.cursor("edge").getAsLong());
+        assertEquals(0, count("SELECT count(*) FROM node_raw WHERE ts > " + NOW));
+    }
+
+    @Test
+    void sshFailureWhileNodeBusyIsNotCounted() {
+        // planirani restart: node drži ažuriranje OS-a, SSH ne radi
+        ops.claim("n1", "restart noda");
+        sshDown.put("n1", new IllegalStateException("Connection refused"));
+        for (int i = 0; i < 5; i++) collector.readNode("n1");
+        assertTrue(collector.health().get("n1") == null || collector.health().get("n1").failures() == 0);
+
+        // nakon operacije node se čita u sljedećem ticku, bez odgode
+        sshDown.clear();
+        out("n1", readOutput(NOW, 0, 0, ""));
+        out("edge", readOutput(NOW, 0, 0, ""));
+        ops.release("n1");
+        clock.plus(Duration.ofSeconds(5));
+        assertTrue(collector.tick().contains("n1"));
+        assertEquals("ok", collector.health().get("n1").state());
+    }
+
+    @Test
+    void suspectLimitOnlyForUnreachableNodes() {
+        collector.suspectSlots = 0;
+        out("edge", readOutput(NOW, 0, 0, ""));
+        sshDown.put("n1", new IllegalStateException("prolazna greška"));
+        collector.readNode("n1");
+        assertEquals(1, collector.health().getOrDefault("n1",
+                new MetricsCollector.NodeHealth(null, 1, "", null, null)).failures());
+
+        // jedna prolazna greška: ponovni pokušaj nije ograničen
+        Map<String, Integer> r = reads(3);
+        assertTrue(r.getOrDefault("n1", 0) >= 2, r.toString());
+        // nakon tri greške (unreachable) i bez slobodnog mjesta za sumnjive: n1 se ne čita
+        assertTrue(collector.health().get("n1").failures() >= 3);
+        Map<String, Integer> later = reads(30);
+        assertEquals(0, later.getOrDefault("n1", 0), later.toString());
+        assertTrue(later.get("edge") >= 29);
+    }
+
+    @Test
+    void oneOffRunContainersAreIgnored() throws Exception {
+        String s = sample(NOW - 15).replace("@stats\n",
+                "id9\tweb-app-run-3f2a9c1b\trunning\tweb\tapp\n@stats\nid9\t50.00%\t1MiB / 1GiB\n");
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 30) + s));
+
+        collector.readNode("n1");
+
+        assertEquals(Set.of("web-app-1", "web-db-1"), latest.containers("web").keySet());
+        assertEquals(0, count("SELECT count(*) FROM series WHERE key LIKE '%-run-%'"));
+    }
+
+    @Test
+    void backlogDoesNotFeedContainerCache() {
+        out("n1", readOutput(NOW, 0, 30, samples(NOW - 60, 2))).when("docker ps -a", new ExecResult(0, "", ""));
+        cache.refresh();
+        int ps = psCount("n1");
+
+        collector.readNode("n1");
+
+        // zaostatak se još čita: stanje kontejnera ostaje iz docker ps
+        assertEquals(new ContainerStatusCache.Running(0, 0), cache.running("web"));
+        cache.refresh();
+        assertEquals(ps + 1, psCount("n1"));
+    }
+
+    @Test
+    void caddyOnlyFromEdge() throws Exception {
+        out("n1", readOutput(NOW, 0, 0, edgeSample(NOW - 30, 1000L, null) + edgeSample(NOW - 15, 1300L, null)));
+
+        collector.readNode("n1");
+
+        assertEquals(0, count("SELECT count(*) FROM host_raw"));
+        assertTrue(latest.hosts().isEmpty());
+    }
+
+    @Test
+    void lowDiskSkipsInsertsButKeepsLiveViewAndCursor() throws Exception {
+        collector.freeBytes = () -> 100L * 1024 * 1024;
+        collector.minFree = 2L * 1024 * 1024 * 1024;
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 30) + sample(NOW - 15)
+                .replace("@end\n", "@du " + (NOW - 20) + "\n5\tdata\tweb\n@end\n")));
+
+        assertNull(collector.readNode("n1").error());
+
+        assertEquals(0, count("SELECT count(*) FROM node_raw"));
+        assertTrue(store.du("n1", "data").isEmpty());
+        assertEquals(NOW - 15, store.cursor("n1").getAsLong());
+        assertTrue(latest.node("n1").isPresent());
+        assertTrue(collector.diskLow().contains("100 MB"), collector.diskLow());
+
+        collector.freeBytes = () -> 10L * 1024 * 1024 * 1024;
+        clock.plus(Duration.ofMinutes(2));
+        assertNull(collector.diskLow());
+    }
+
+    @Test
+    void duTimeoutKeepsPreviousValueForServiceStillOnNode() {
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 30).replace("@end\n",
+                "@du " + (NOW - 40) + "\n100\tdata\tweb\n200\tdata\told\n300\tdata\tgone\n@end\n")));
+        collector.readNode("n1");
+        assertEquals(Map.of("web", 100L, "old", 200L, "gone", 300L), store.du("n1", "data"));
+
+        // du za old nije stigao (rok): ostaje prethodna vrijednost; gone više nije na nodeu i ispada
+        out("n1", readOutput(NOW, NOW - 30, 0, sample(NOW - 15).replace("@end\n",
+                "@du " + (NOW - 20) + "\n150\tdata\tweb\n@end\n")));
+        collector.readNode("n1");
+        assertEquals(Map.of("web", 150L, "old", 200L), store.du("n1", "data"));
     }
 
     @Test

@@ -135,7 +135,8 @@ public class CertExpiry {
 
     static String command(String compose) {
         return "docker compose -f " + ComposeCmd.quote(compose) + " exec -T caddy sh -c "
-                + ComposeCmd.quote("find /data/caddy/certificates -name '*.crt' | head -n " + MAX_FILES
+                // sortirano prije granice: isti izbor datoteka u svakom čitanju
+                + ComposeCmd.quote("find /data/caddy/certificates -name '*.crt' | sort | head -n " + MAX_FILES
                         + " | while read f; do echo \"@cert $f\"; sed -n '1,/" + END + "/p' \"$f\"; done");
     }
 

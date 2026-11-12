@@ -84,6 +84,22 @@
 		}
 	}
 
+	let installingAll = $state(false);
+
+	/** ponovna instalacija spaas-node na svim nodeovima kao jedan posao; otvara se stranica posla */
+	async function installAll() {
+		installingAll = true;
+		error = null;
+		try {
+			const r = await api.installAllNodes();
+			await goto(`/jobs/${r.jobId}`);
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			installingAll = false;
+		}
+	}
+
 	function onscroll(e: Event) {
 		scrollTop = (e.currentTarget as HTMLElement).scrollTop;
 	}
@@ -117,6 +133,10 @@
 		{#if canCluster(session.me, 'node.manage')}
 			<Btn disabled={!nodes || nodes.length === 0 || viewingAs(session.me)} onclick={() => (rolling = true)}
 				>{t('nodeovi.azurirajOs')}</Btn
+			>
+			<Btn
+				disabled={!nodes || nodes.length === 0 || viewingAs(session.me) || installingAll}
+				onclick={installAll}>{t('nodeovi.instalirajSve')}</Btn
 			>
 			<Btn variant="dark" href="/nodes/add" disabled={viewingAs(session.me)}>{t('nodeovi.dodaj')}</Btn>
 		{/if}

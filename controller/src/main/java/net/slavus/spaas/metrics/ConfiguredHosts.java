@@ -68,13 +68,9 @@ public class ConfiguredHosts implements Predicate<String> {
             } else {
                 String caddyfile = git.readAt(head, RepoPaths.caddyfile())
                         .map(b -> new String(b, StandardCharsets.UTF_8)).orElse(null);
+                // sve iz istog commita (HEAD se može pomaknuti tijekom čitanja)
                 Map<String, String> conf = new TreeMap<>();
-                String prefix = RepoPaths.caddyConfDir() + "/";
-                for (String p : git.listTree()) {
-                    if (p.startsWith(prefix)) {
-                        git.readAt(head, p).ifPresent(b -> conf.put(p, new String(b, StandardCharsets.UTF_8)));
-                    }
-                }
+                confFiles(head, RepoPaths.caddyConfDir(), 0, conf);
                 domains = caddyfile == null ? Set.of() : patterns(caddyfile, conf);
             }
         } catch (IllegalArgumentException e) {
@@ -84,6 +80,19 @@ public class ConfiguredHosts implements Predicate<String> {
         }
         cached = new Cached(head, domains);
         return domains;
+    }
+
+    /** Datoteke ispod {@code dir} u commitu {@code head} (do dubine 4). */
+    private void confFiles(String head, String dir, int depth, Map<String, String> out) {
+        if (depth > 4) return;
+        for (String name : git.listAt(head, dir)) {
+            String p = dir + "/" + name;
+            if (!git.listAt(head, p).isEmpty()) {
+                confFiles(head, p, depth + 1, out);
+            } else {
+                git.readAt(head, p).ifPresent(b -> out.put(p, new String(b, StandardCharsets.UTF_8)));
+            }
+        }
     }
 
     /**
@@ -137,8 +146,18 @@ public class ConfiguredHosts implements Predicate<String> {
     }
 
     static boolean matches(Set<String> domains, String host) {
-        if (domains.contains(host)) return true;
+        return key(domains, host) != null;
+    }
+
+    /**
+     * Ključ serije domene: sama domena kad je stranica, wildcard stranice ({@code *.example.com}) kad je ispod njega
+     * (sve poddomene wildcarda su jedna serija, kao u kolektoru na nodeu), inače null ({@code _other}).
+     */
+    static String key(Set<String> domains, String host) {
+        if (domains.contains(host)) return host;
         int dot = host.indexOf('.');
-        return dot > 0 && domains.contains("*" + host.substring(dot));
+        if (dot <= 0) return null;
+        String wildcard = "*" + host.substring(dot);
+        return domains.contains(wildcard) ? wildcard : null;
     }
 }

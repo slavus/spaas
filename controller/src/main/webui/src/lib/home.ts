@@ -51,7 +51,7 @@ export interface HomeAttention {
 /** Kartica Postavki na kojoj se rješava pažnja klastera. */
 function clusterHref(kind: string): string {
 	if (kind === 'notify-failed' || kind === 'monitoring-invalid') return '/settings/monitoring';
-	if (kind === 'metrics-cardinality') return '/nodes';
+	if (kind === 'metrics-cardinality' || kind === 'metrics-disk-low') return '/nodes';
 	if (kind.startsWith('ldap') || kind.startsWith('user-keys')) return '/settings/ldap';
 	if (kind.startsWith('breakglass')) return '/settings/users';
 	return '/settings';

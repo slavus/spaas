@@ -87,6 +87,23 @@ public class MetricsAttention implements NodeRemoved {
         this.domains = domains;
     }
 
+    /** Greška pokretanja kolektora pri instalaciji noda ({@code BackupInstaller.metricsError}). */
+    java.util.function.Function<String, java.util.Optional<String>> installError = n -> java.util.Optional.empty();
+
+    @Inject
+    void setInstallError(jakarta.enterprise.inject.Instance<net.slavus.spaas.backup.BackupInstaller> installer) {
+        this.installError = n -> installer.isResolvable() ? installer.get().metricsError(n)
+                : java.util.Optional.empty();
+    }
+
+    /** Neuspjelo uvođenje kolektora ({@link CollectorRollout#problems()}) po nodeu. */
+    java.util.function.Function<String, String> rolloutProblem = n -> null;
+
+    @Inject
+    void setRollout(jakarta.enterprise.inject.Instance<CollectorRollout> rollout) {
+        this.rolloutProblem = n -> rollout.isResolvable() ? rollout.get().problems().get(n) : null;
+    }
+
     /** Važeća konfiguracija nadzora (zadana kad datoteke nema ili nije ispravna). */
     public MonitoringConfig config() {
         return repo().monitoring().config();
@@ -103,6 +120,10 @@ public class MetricsAttention implements NodeRemoved {
         String error = configError();
         if (error != null) {
             out.add(new Attention("monitoring-invalid", "warn", error + "; vrijede zadani pragovi"));
+        }
+        String disk = collector.diskLow();
+        if (disk != null) {
+            out.add(new Attention("metrics-disk-low", "warn", disk));
         }
         long dropped = collector.droppedSeries();
         if (dropped > 0) {
@@ -130,9 +151,12 @@ public class MetricsAttention implements NodeRemoved {
             }
         } else if (h != null) {
             if ("no-collector".equals(h.state()) || "stale".equals(h.state())) {
-                String why = collector.collectorError(node);
+                // razlog iz instalacije (kolektor se nije pokrenuo) je korisniji od „No such container“
+                String why = installError.apply(node).orElse(collector.collectorError(node));
                 out.add(new Issue("metrics-unavailable", "info", "metrike nisu dostupne (spaas-metrics ne radi)"
                         + (why == null ? "" : ": " + why)));
+                String rollout = rolloutProblem.apply(node);
+                if (rollout != null) out.add(new Issue("metrics-rollout-failed", "warn", rollout));
             }
             if (h.skewSeconds() != null) {
                 out.add(new Issue("clock-skew", "warn", "sat noda odstupa " + h.skewSeconds() + " s"));

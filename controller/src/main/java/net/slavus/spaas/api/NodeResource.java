@@ -223,6 +223,40 @@ public class NodeResource {
         }
     }
 
+    static final String AUDIT_INSTALL_ALL = "ponovna instalacija spaas-node na svim nodeovima";
+    /** Ključ posla instalacije na svim nodeovima u {@link #installing} (nije ispravno ime noda). */
+    static final String ALL_NODES = "*";
+
+    /**
+     * Ponovna instalacija {@code spaas-node} (kolektor metrika, skripte i raspored backupa) na svim nodeovima, jedan po
+     * jedan, kao jedan posao: {@code {jobId}}. Svaki node se zauzima samo za svoju instalaciju; zauzet node se preskače
+     * (korak posla kaže zašto). Ponovljeni klik dok posao radi dobiva isti posao.
+     */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/install-all")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
+    public Map<String, String> installAll(@Context ContainerRequestContext ctx) {
+        synchronized (installing) {
+            String running = installing.get(ALL_NODES);
+            if (running != null) {
+                return Map.of("jobId", running);
+            }
+            java.util.List<String> nodes = java.util.List.copyOf(
+                    net.slavus.spaas.change.ClusterState.load(git).nodes().keySet());
+            String author = user(ctx);
+            String job = installJobs.installEach(nodes, author, nodeOps, INSTALL_HOLDER, () -> {
+                synchronized (installing) {
+                    installing.remove(ALL_NODES);
+                }
+            });
+            // done (kraj posla) čeka ovu bravu, pa unos uvijek uklanja tek nakon što je upisan
+            installing.put(ALL_NODES, job);
+            audit.record(author, AUDIT_INSTALL_ALL, nodes.size() + " nodeova");
+            return Map.of("jobId", job);
+        }
+    }
+
     static final String INSTALL_HOLDER = "ponovna instalacija spaas-node";
     /** Node → posao ponovne instalacije koji upravo radi. */
     private static final Map<String, String> installing = new java.util.HashMap<>();

@@ -585,6 +585,7 @@
 		"prazno": "Još nema nodeova.",
 		"otkrivanje": "otkrivanje",
 		"azurirajOs": "Ažuriraj OS",
+		"instalirajSve": "Instaliraj na sve nodeove",
 		"filterOznaka": "oznaka",
 		"sveOznake": "oznaka: sve",
 		"trazi": "traži node ili IP…",

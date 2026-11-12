@@ -67,7 +67,7 @@ public record CaddyCounters(Map<String, Host> hosts) {
         }
 
         private final Map<String, Acc> hosts = new HashMap<>();
-        private final Predicate<String> known;
+        private final java.util.function.Function<String, String> known;
         private final int maxHosts;
         private boolean overflow;
 
@@ -83,8 +83,21 @@ public record CaddyCounters(Map<String, Host> hosts) {
          * ({@link #overflow()}): uzorak tada nema prometa umjesto da raste bez granice.
          */
         public Builder(Predicate<String> known, int maxHosts) {
-            this.known = known;
+            this(maxHosts, h -> known.test(h) ? h : null);
+        }
+
+        private Builder(int maxHosts, java.util.function.Function<String, String> canonical) {
+            this.known = canonical;
             this.maxHosts = maxHosts;
+        }
+
+        /**
+         * {@code canonical} daje ključ serije za domenu (malim slovima, bez porta): samu domenu, wildcard stranice
+         * ({@code *.example.com}) kojoj pripada ili null (tada {@value #OTHER}). Tako nasumične poddomene wildcard
+         * stranice ne stvaraju po seriju.
+         */
+        public static Builder keyed(java.util.function.Function<String, String> canonical, int maxHosts) {
+            return new Builder(maxHosts, canonical);
         }
 
         /** Previše različitih domena ili kanti; {@link #build()} tada nema smisla. */
@@ -103,8 +116,9 @@ public record CaddyCounters(Map<String, Host> hosts) {
                     return;
                 }
                 String host = normalize(raw);
-                if (!host.equals(OTHER) && !known.test(host)) {
-                    host = OTHER;
+                if (!host.equals(OTHER)) {
+                    String key = known.apply(host);
+                    host = key == null ? OTHER : key;
                 }
                 if (!hosts.containsKey(host) && hosts.size() >= maxHosts) {
                     overflow = true;

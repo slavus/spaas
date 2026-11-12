@@ -52,6 +52,14 @@ class ConfiguredHostsTest {
             throw new UnsupportedOperationException();
         }
 
+        /** Djeca direktorija iz putanja conf (isto u svakom commitu). */
+        @Override
+        public List<String> listAt(String commit, String dir) {
+            String prefix = dir + "/";
+            return conf.keySet().stream().filter(p -> p.startsWith(prefix))
+                    .map(p -> p.substring(prefix.length()).split("/")[0]).distinct().sorted().toList();
+        }
+
         @Override
         public List<String> listTree() {
             List<String> out = new java.util.ArrayList<>(conf.keySet());

@@ -42,6 +42,7 @@ class MetricsAttentionTest {
     MetricsStore store;
     LatestMetrics latest;
     MetricsAttention attention;
+    MetricsCollector collector;
     String head = "h1";
 
     @BeforeEach
@@ -55,7 +56,7 @@ class MetricsAttentionTest {
         GitStore git = mock(GitStore.class);
         when(git.head()).thenAnswer(i -> head);
         when(git.read(anyString())).thenAnswer(i -> Optional.ofNullable(files.get(i.<String>getArgument(0))));
-        MetricsCollector collector = mock(MetricsCollector.class);
+        collector = mock(MetricsCollector.class);
         when(collector.health()).thenAnswer(i -> Map.copyOf(health));
         when(collector.collectorError(anyString())).thenAnswer(i -> i.getArgument(0).equals("n2")
                 ? "No such container: spaas-metrics" : null);
@@ -265,5 +266,25 @@ class MetricsAttentionTest {
         // zadani pragovi i dalje vrijede
         point("n1", NOW, 5, 10, 80);
         assertTrue(kinds(attention.issues("n1")).contains("node-disk"));
+    }
+
+    @Test
+    void collectorProblemsUseInstallReasonRolloutAndDiskLow() {
+        health.put("n2", new MetricsCollector.NodeHealth(Instant.ofEpochSecond(NOW), 0, "no-collector", null, null));
+        // razlog iz instalacije ima prednost pred „No such container“
+        attention.installError = n -> Optional.of("Kolektor metrika spaas-metrics na nodeu n2 se nije pokrenuo: "
+                + "not a shared mount");
+        attention.rolloutProblem = n -> n.equals("n2") ? "kolektor metrika se ne može uvesti (3 pokušaja zaredom)"
+                : null;
+
+        List<NodeAttention.Issue> issues = attention.issues("n2");
+
+        assertTrue(find(issues, "metrics-unavailable").message().contains("not a shared mount"),
+                find(issues, "metrics-unavailable").message());
+        assertEquals("warn", find(issues, "metrics-rollout-failed").severity());
+
+        when(collector.diskLow()).thenReturn("na disku baze metrika ostalo je 100 MB");
+        assertTrue(attention.clusterIssues().stream().anyMatch(a -> a.kind().equals("metrics-disk-low")
+                && a.severity().equals("warn")), attention.clusterIssues().toString());
     }
 }

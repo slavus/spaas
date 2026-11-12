@@ -48,7 +48,7 @@ public class SampleParser {
     static final int MAX_ERRORS = 16;
     static final int MAX_ERROR = 200;
 
-    private final Predicate<String> knownHost;
+    private final java.util.function.Function<String, String> hostKey;
     private long skipped;
     private long maxTs = -1;
 
@@ -62,7 +62,7 @@ public class SampleParser {
 
     /** Sve domene iz {@code @caddy} se zadržavaju (testovi, alati). */
     public SampleParser() {
-        this(h -> true);
+        this((Predicate<String>) h -> true);
     }
 
     /**
@@ -70,7 +70,19 @@ public class SampleParser {
      * {@link CaddyCounters#OTHER}. Više od {@link CaddyCounters#MAX_HOSTS} domena u uzorku znači uzorak bez prometa.
      */
     public SampleParser(Predicate<String> knownHost) {
-        this.knownHost = knownHost;
+        this.hostKey = h -> knownHost.test(h) ? h : null;
+    }
+
+    private SampleParser(java.util.function.Function<String, String> hostKey) {
+        this.hostKey = hostKey;
+    }
+
+    /**
+     * Parser s ključem serije domene ({@link CaddyCounters.Builder#keyed}): domena, wildcard stranice kojoj pripada
+     * ili null ({@link CaddyCounters#OTHER}).
+     */
+    public static SampleParser keyed(java.util.function.Function<String, String> hostKey) {
+        return new SampleParser(hostKey);
     }
 
     private enum Section { NONE, STAT, LOAD, MEM, DF, NET, PS, STATS, CADDY, DU, UNKNOWN }
@@ -205,7 +217,7 @@ public class SampleParser {
                                 cur.duBackups = new LinkedHashMap<>();
                             }
                         } else if (section == Section.CADDY && cur != null) {
-                            cur.caddy = new CaddyCounters.Builder(knownHost, CaddyCounters.MAX_HOSTS);
+                            cur.caddy = CaddyCounters.Builder.keyed(hostKey, CaddyCounters.MAX_HOSTS);
                         }
                     }
                 }

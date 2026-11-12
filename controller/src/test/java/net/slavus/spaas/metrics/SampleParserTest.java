@@ -104,6 +104,25 @@ class SampleParserTest {
     }
 
     @Test
+    void wildcardSubdomainsAreOneSeriesInController() throws Exception {
+        // stari kolektor (ili agent) šalje svaku poddomenu: kontroler ih svodi na ključ wildcarda, bez preljeva
+        StringBuilder caddy = new StringBuilder("@caddy\n");
+        for (int i = 0; i < 3000; i++) {
+            caddy.append("caddy_http_request_duration_seconds_count{host=\"x").append(i)
+                    .append(".apps.example.com\",code=\"404\"} 1\n");
+        }
+        caddy.append("caddy_http_request_duration_seconds_count{host=\"shop.example.com\",code=\"200\"} 5\n");
+        java.util.Set<String> known = java.util.Set.of("*.apps.example.com", "shop.example.com");
+        List<Sample> out = parse(SampleParser.keyed(h -> ConfiguredHosts.key(known, h)),
+                MINIMAL.replace("@end\n", caddy + "@end\n"));
+
+        CaddyCounters c = out.getFirst().caddy();
+        assertNotNull(c);
+        assertEquals(java.util.Set.of("*.apps.example.com", "shop.example.com"), c.hosts().keySet());
+        assertEquals(3000, c.hosts().get("*.apps.example.com").total(), 1e-9);
+    }
+
+    @Test
     void maxTsIncludesSkippedSamples() throws Exception {
         SampleParser p = new SampleParser();
         // drugi uzorak je oštećen (bez @end), ali kursor mora ići i preko njega

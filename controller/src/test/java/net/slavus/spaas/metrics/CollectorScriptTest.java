@@ -175,35 +175,58 @@ class CollectorScriptTest {
 
     /** Wildcard stranica pokriva točno jednu oznaku (kao Caddy i ConfiguredHosts); takva domena ostaje svoja. */
     @Test
-    void wildcardSiteKeepsSubdomain() throws Exception {
+    void wildcardSiteFoldsIntoPatternKey() throws Exception {
         String raw = """
                 caddy_http_request_duration_seconds_count{code="200",host="crm.apps.example.com"} 4
+                caddy_http_request_duration_seconds_count{code="200",host="erp.apps.example.com"} 5
+                caddy_http_request_duration_seconds_count{code="200",host="shop.example.com"} 7
                 caddy_http_request_duration_seconds_count{code="200",host="a.b.apps.example.com"} 1
                 caddy_http_request_duration_seconds_count{code="200",host="apps.example.com"} 2
                 """;
         Out o = run(Map.of(), raw.getBytes(StandardCharsets.UTF_8), "caddy-agg",
-                hostsFile("*.apps.example.com").toString());
+                hostsFile("*.apps.example.com", "shop.example.com").toString());
         assertEquals(0, o.code(), o.stderr());
+        // poddomene wildcarda su jedna serija pod ključem wildcarda; točna stranica ostaje svoja
         assertEquals("""
+                caddy_http_request_duration_seconds_count{host="*.apps.example.com",code="200"} 9
                 caddy_http_request_duration_seconds_count{host="_other",code="200"} 3
-                caddy_http_request_duration_seconds_count{host="crm.apps.example.com",code="200"} 4
+                caddy_http_request_duration_seconds_count{host="shop.example.com",code="200"} 7
                 """, o.stdout());
-        for (String h : List.of("crm.apps.example.com", "a.b.apps.example.com", "apps.example.com")) {
-            boolean kept = o.stdout().contains("host=\"" + h + "\"");
-            assertEquals(ConfiguredHosts.matches(java.util.Set.of("*.apps.example.com"), h), kept, h);
+        java.util.Set<String> known = java.util.Set.of("*.apps.example.com", "shop.example.com");
+        for (String h : List.of("crm.apps.example.com", "a.b.apps.example.com", "apps.example.com",
+                "shop.example.com")) {
+            String key = ConfiguredHosts.key(known, h);
+            assertTrue(o.stdout().contains("host=\"" + (key == null ? "_other" : key) + "\""), h);
         }
     }
 
-    /** Više od 2000 domena (kao CaddyCounters.MAX_HOSTS) daje grešku, pa uzorak nema prometa (@err caddy). */
+    /** Nasumične poddomene wildcard stranice (skeneri) ne pune granicu domena: jedna serija, bez @err caddy. */
     @Test
-    void tooManyHostsFails() throws Exception {
+    void manyRandomSubdomainsAreOneSeries() throws Exception {
         StringBuilder raw = new StringBuilder();
-        for (int i = 0; i <= CaddyCounters.MAX_HOSTS; i++) {
-            raw.append("caddy_http_request_duration_seconds_count{code=\"200\",host=\"h").append(i)
+        for (int i = 0; i < 3000; i++) {
+            raw.append("caddy_http_request_duration_seconds_count{code=\"404\",host=\"x").append(i)
                     .append(".apps.example.com\"} 1\n");
         }
         Out o = run(Map.of(), raw.toString().getBytes(StandardCharsets.UTF_8), "caddy-agg",
                 hostsFile("*.apps.example.com").toString());
+        assertEquals(0, o.code(), o.stdout());
+        assertEquals("caddy_http_request_duration_seconds_count{host=\"*.apps.example.com\",code=\"404\"} 3000\n",
+                o.stdout());
+    }
+
+    /** Više od 2000 konfiguriranih domena (kao CaddyCounters.MAX_HOSTS) daje grešku (@err caddy). */
+    @Test
+    void tooManyHostsFails() throws Exception {
+        StringBuilder raw = new StringBuilder();
+        String[] known = new String[CaddyCounters.MAX_HOSTS + 1];
+        for (int i = 0; i <= CaddyCounters.MAX_HOSTS; i++) {
+            known[i] = "h" + i + ".example.com";
+            raw.append("caddy_http_request_duration_seconds_count{code=\"200\",host=\"h").append(i)
+                    .append(".example.com\"} 1\n");
+        }
+        Out o = run(Map.of(), raw.toString().getBytes(StandardCharsets.UTF_8), "caddy-agg",
+                hostsFile(known).toString());
         assertEquals(3, o.code(), o.stdout());
         assertEquals("", o.stdout());
     }
@@ -372,6 +395,9 @@ class CollectorScriptTest {
                 Inter-|   Receive                                                |  Transmit
                  face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
                   eth0: 5000000    4000    0    0    0     0          0         0  2000000    3000    0    0    0     0       0          0
+                docker0:  700    1    0    0    0     0          0         0      700    1    0    0    0     0       0          0
+                vethab12: 800    1    0    0    0     0          0         0      800    1    0    0    0     0       0          0
+                br-1a2b3c:900    1    0    0    0     0          0         0      900    1    0    0    0     0       0          0
                 """);
         Path host = tmp.resolve("host");
         Files.createDirectories(host.resolve("srv/shop/_data"));
@@ -422,7 +448,8 @@ class CollectorScriptTest {
     void onceWritesParsableSample() throws Exception {
         Map<String, String> env = fakeNode("""
                 case "$1" in
-                  ps) printf 'a1b2c3d4e5f6\\tshop-web-1\\trunning\\tshop\\tweb\\nd4e5f6a1b2c3\\told-thing\\texited\\t\\t\\n' ;;
+                  ps) [[ "$*" == *"--filter label=com.docker.compose.project"* ]] || exit 7
+                    printf 'a1b2c3d4e5f6\\tshop-web-1\\trunning\\tshop\\tweb\\nd4e5f6a1b2c3\\told-thing\\texited\\t\\t\\n' ;;
                   stats) printf 'a1b2c3d4e5f6\\t2.00%%\\t13MiB / 256MiB\\n' ;;
                   compose) cat <<'EOF'
                 caddy_http_request_duration_seconds_count{code="200",host="shop.example.com"} 7
@@ -446,6 +473,10 @@ class CollectorScriptTest {
         assertTrue(s.fs().stream().allMatch(f -> f.avail() >= 0 && f.used() + f.avail() <= f.total()),
                 "df stupac slobodno: " + s.fs());
         assertEquals(5000000L, s.net().get("eth0").rx());
+        // sučelja kontejnera ne ulaze u uzorak (ni u promet noda)
+        assertEquals(java.util.Set.of("eth0"), s.net().keySet());
+        // samo compose kontejneri (filtar po oznaci projekta)
+        assertTrue(s.errors().isEmpty(), s.errors().toString());
         assertEquals(new Sample.Ps("d4e5f6a1b2c3", "old-thing", "exited", null, null), s.ps().get(1));
         assertEquals(2.0, s.stats().get("a1b2c3d4e5f6").cpuPct());
         assertEquals(7.0, s.caddy().hosts().get("shop.example.com").total());

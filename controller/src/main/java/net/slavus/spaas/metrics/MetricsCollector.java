@@ -133,6 +133,8 @@ public class MetricsCollector implements NodeRemoved {
         volatile String caddyError;
         volatile Instant lastReinstall;
         volatile int insertFailures;
+        /** SSH greška dok je node bio zauzet (NodeOps): po završetku operacije čita se odmah. */
+        volatile boolean busySeen;
     }
 
     /** Snimka repoa za čitanja: edge, upravlja li spaas Caddyjem i compose projekt → servis po nodeu. */
@@ -225,9 +227,18 @@ public class MetricsCollector implements NodeRemoved {
         try {
             tick();
         } catch (RuntimeException e) {
-            LOG.warn("Raspored čitanja metrika nije uspio", e);
+            // npr. repo još nije spreman (prije inita): upozorenje najviše jednom u 10 min, ne svakih 5 s
+            long now = clock.instant().getEpochSecond();
+            if (now - lastTickWarn >= TOPOLOGY_WARN_EVERY.toSeconds()) {
+                lastTickWarn = now;
+                LOG.warn("Raspored čitanja metrika nije uspio", e);
+            } else {
+                LOG.debugf("Raspored čitanja metrika nije uspio: %s", message(e));
+            }
         }
     }
+
+    private volatile long lastTickWarn = Long.MIN_VALUE / 2;
 
     /** Rollup i brisanje starih točaka; stanje uklonjenih nodeova (i dok kontroler nije radio). */
     @Scheduled(every = "5m", delayed = "1m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
@@ -263,6 +274,13 @@ public class MetricsCollector implements NodeRemoved {
         Topology t = topology();
         nodes.keySet().retainAll(t.nodes());
         int cap = (int) Math.ceilDiv(t.nodes().size() * TICK.toSeconds(), interval) + 1;
+        for (String n : t.nodes()) {
+            NodeState st = state(n, now);
+            if (st.busySeen && nodeOps.busy(n).isEmpty()) {
+                st.busySeen = false;
+                st.nextDue = Math.min(st.nextDue, now);
+            }
+        }
         List<String> candidates = t.nodes().stream()
                 .filter(n -> !inFlight.contains(n))
                 .filter(n -> state(n, now).nextDue <= now)
@@ -271,8 +289,9 @@ public class MetricsCollector implements NodeRemoved {
         List<String> due = new ArrayList<>();
         for (String n : candidates) {
             if (due.size() >= cap) break;
-            boolean suspect = state(n, now).failures > 0;
-            // nodeovi s SSH greškom (često istek od 30 s) zauzimaju najviše pola čitača, pa zdravi ne čekaju
+            boolean suspect = state(n, now).failures >= UNREACHABLE_AFTER;
+            // nedostupni nodeovi (često istek od 30 s) zauzimaju najviše pola čitača, pa zdravi ne čekaju; jedna
+            // prolazna greška ne ograničava ponovni pokušaj
             if (suspect && suspectInFlight.get() >= suspectSlots) continue;
             if (suspect) suspectInFlight.incrementAndGet();
             due.add(n);
@@ -405,6 +424,13 @@ public class MetricsCollector implements NodeRemoved {
             if (st.firstOk == null) st.firstOk = started;
             return noCollector(st, now, "paket uzoraka veći od " + MAX_OUTPUT / (1024 * 1024) + " MB");
         } catch (RuntimeException e) {
+            if (nodeOps.busy(node).isPresent()) {
+                // planirani restart ili ažuriranje OS-a drže node: greška se ne broji i nema odgode; kad operacija
+                // završi, node se čita odmah (tick)
+                st.busySeen = true;
+                LOG.debugf("Metrike noda %s: node je zauzet (%s)", node, message(e));
+                return new ReadResult(0, 0, "node je zauzet: " + message(e));
+            }
             st.failures++;
             if (st.failures >= UNREACHABLE_AFTER) {
                 // nedostupan ili spor node ne zauzima čitače svaku minutu: odgoda raste do 10 min
@@ -449,6 +475,11 @@ public class MetricsCollector implements NodeRemoved {
         if (rest > 0) st.nextDue = now;
 
         Batch b = new Batch(node, now);
+        // pomaknut sat noda: točke idu na sat kontrolera (inače bi bile u budućnosti ili prošlosti i vukle rollup
+        // unatrag); odstupanje ostaje pažnja clock-skew
+        b.shift = st.skew == null ? 0 : -skew;
+        b.edge = node.equals(topology().edge());
+        b.lowDisk = lowDisk();
         Sample before = st.prev;
         // sat vraćen unatrag (after < kursor): novi kursor smije biti manji od starog
         long newCursor;
@@ -457,9 +488,10 @@ public class MetricsCollector implements NodeRemoved {
                 read(out, nl2 + 1, st, b);
             }
             b.flush();
-            if (b.du != null) {
-                store.putDu(node, "data", b.du.data(), b.du.ts());
-                store.putDu(node, "backups", b.du.backups(), b.du.ts());
+            if (b.du != null && !b.lowDisk) {
+                Set<String> onNode = Set.copyOf(topology().services().getOrDefault(node, Map.of()).values());
+                store.putDu(node, "data", keepMissing(node, "data", b.du.data(), onNode), b.du.ts());
+                store.putDu(node, "backups", keepMissing(node, "backups", b.du.backups(), onNode), b.du.ts());
             }
             newCursor = after < cursor ? Math.max(after, b.maxTs) : Math.max(cursor, b.maxTs);
             if (newCursor != cursor) {
@@ -494,7 +526,8 @@ public class MetricsCollector implements NodeRemoved {
             // uzorak s @err ps ne znači „nema kontejnera“: koristi se zadnji uzorak s ispravnim popisom
             long psReceived = rest == 0 && b.lastPs == b.last ? now : Math.min(b.lastPs.ts(), now);
             latest.containers(node, b.lastPs, serviceOf(node), psReceived);
-            if (nodeOps.busy(node).isEmpty()) {
+            // stanje kontejnera samo iz pročitanog zaostatka (inače bi stari popis zamijenio docker ps)
+            if (nodeOps.busy(node).isEmpty() && rest == 0) {
                 containers.feed(node, b.lastPs.ps(), psReceived);
             }
         }
@@ -532,6 +565,12 @@ public class MetricsCollector implements NodeRemoved {
         NodePoint lastPoint;
         Sample.Du du;
         int dropped;
+        /** Pomak ts uzoraka (−odstupanje sata noda) kad sat noda odstupa više od 60 s; inače 0. */
+        long shift;
+        /** Samo uzorci edgea nose promet Caddyja (drugi node s @caddy se zanemaruje). */
+        boolean edge;
+        /** Malo slobodnog mjesta za bazu metrika: točke se ne upisuju. */
+        boolean lowDisk;
 
         Batch(String node, long now) {
             this.node = node;
@@ -540,6 +579,12 @@ public class MetricsCollector implements NodeRemoved {
 
         void flush() {
             if (nodePoints.isEmpty() && ctrPoints.isEmpty() && hostPoints.isEmpty()) return;
+            if (lowDisk) {
+                nodePoints.clear();
+                ctrPoints.clear();
+                hostPoints.clear();
+                return;
+            }
             // isti odbijeni ključevi dolaze u svakom dijelu paketa: broji se najveći broj, ne zbroj
             dropped = Math.max(dropped, store.insert(nodePoints, ctrPoints, hostPoints));
             nodePoints.clear();
@@ -548,13 +593,25 @@ public class MetricsCollector implements NodeRemoved {
         }
     }
 
+    /** Uzorak s ts (i ts mjerenja diska) pomaknutim za {@code by} sekundi. */
+    static Sample shifted(Sample s, long by) {
+        Sample.Du du = s.du() == null ? null : new Sample.Du(s.du().ts() + by, s.du().data(), s.du().backups());
+        return new Sample(s.ts() + by, s.cpu(), s.load1(), s.memTotal(), s.memAvailable(), s.fs(), s.net(), s.ps(),
+                s.stats(), s.caddy(), du, s.errors());
+    }
+
+    private static Sample withoutCaddy(Sample s) {
+        return new Sample(s.ts(), s.cpu(), s.load1(), s.memTotal(), s.memAvailable(), s.fs(), s.net(), s.ps(),
+                s.stats(), null, s.du(), s.errors());
+    }
+
     /** base64(gzip(uzorci)) od {@code start} do kraja izlaza, u toku. */
     private void read(String out, int start, NodeState st, Batch b) throws IOException {
         int end = out.length();
         while (end > start && Character.isWhitespace(out.charAt(end - 1))) end--;
         if (end <= start) return;
         Set<String> known = domains.get();
-        SampleParser parser = new SampleParser(h -> ConfiguredHosts.matches(known, h));
+        SampleParser parser = SampleParser.keyed(h -> ConfiguredHosts.key(known, h));
         Function<Sample.Ps, String> serviceOf = serviceOf(b.node);
         InputStream chars = new CharsInputStream(out, start, end);
         try (BufferedReader in = new BufferedReader(new InputStreamReader(
@@ -565,7 +622,10 @@ public class MetricsCollector implements NodeRemoved {
     }
 
     private void sample(Sample s, NodeState st, Batch b, Function<Sample.Ps, String> serviceOf) {
+        // kursor je u satu noda; točke se pomiču na sat kontrolera
         b.maxTs = Math.max(b.maxTs, s.ts());
+        if (b.shift != 0) s = shifted(s, b.shift);
+        if (!b.edge && s.caddy() != null) s = withoutCaddy(s);
         if (s.ts() > b.now + FUTURE_TOLERANCE) {
             b.future++;
             b.maxFuture = Math.max(b.maxFuture, s.ts());
@@ -597,7 +657,27 @@ public class MetricsCollector implements NodeRemoved {
     /** Spaas servis kontejnera na nodeu: compose projekt je ime servisa ili projekt preuzetog neusklađenog servisa. */
     private Function<Sample.Ps, String> serviceOf(String node) {
         Map<String, String> byProject = topology().services().getOrDefault(node, Map.of());
-        return ps -> ps.project() == null ? null : byProject.get(ps.project());
+        // jednokratni kontejneri (docker compose run: <projekt>-<servis>-run-<hash>) nisu dio servisa i ne
+        // stvaraju serije
+        return ps -> ps.project() == null || ONE_OFF.matcher(ps.name()).find() ? null : byProject.get(ps.project());
+    }
+
+    private static final java.util.regex.Pattern ONE_OFF = java.util.regex.Pattern.compile("-run-[0-9a-f]+$");
+
+    /**
+     * Mjerenje diska za koje {@code du} nije stigao (rok) izostavlja servis: za servise koji su još na nodeu ostaje
+     * prethodna vrijednost, a servisi kojih više nema ispadaju.
+     */
+    private Map<String, Long> keepMissing(String node, String kind, Map<String, Long> fresh, Set<String> onNode) {
+        Map<String, Long> out = new TreeMap<>(fresh);
+        Map<String, Long> before = null;
+        for (String svc : onNode) {
+            if (out.containsKey(svc)) continue;
+            if (before == null) before = store.du(node, kind);
+            Long v = before.get(svc);
+            if (v != null) out.put(svc, v);
+        }
+        return out;
     }
 
     /**
@@ -656,6 +736,12 @@ public class MetricsCollector implements NodeRemoved {
         return out;
     }
 
+    /** Node se čita u sljedećem ticku (npr. nakon instalacije kolektora), bez čekanja intervala ili odgode. */
+    public void readSoon(String node) {
+        NodeState st = nodes.get(node);
+        if (st != null) st.nextDue = Math.min(st.nextDue, clock.instant().getEpochSecond());
+    }
+
     /** Razlog zašto {@code spaas-metrics} na nodeu ne radi, ili null. */
     public String collectorError(String node) {
         NodeState st = nodes.get(node);
@@ -663,6 +749,49 @@ public class MetricsCollector implements NodeRemoved {
     }
 
     /** Serije koje pohrana u zadnjem satu nije stvorila zbog granice kardinalnosti. */
+    /** Slobodno mjesto na datotečnom sustavu baze metrika u bajtovima (−1: nepoznato). */
+    java.util.function.LongSupplier freeBytes = () -> -1;
+    /** Ispod ovoliko slobodnog mjesta točke se ne upisuju ({@code spaas.metrics.min-free-bytes}). */
+    volatile long minFree = 2L * 1024 * 1024 * 1024;
+    private volatile long freeCheckedAt = Long.MIN_VALUE / 2;
+    private volatile long lastFree = -1;
+
+    @Inject
+    void diskGuard(@ConfigProperty(name = "quarkus.datasource.metrics.jdbc.url") java.util.Optional<String> url,
+            @ConfigProperty(name = "spaas.metrics.min-free-bytes", defaultValue = "2147483648") long minFree) {
+        this.minFree = minFree;
+        url.filter(u -> u.startsWith("jdbc:sqlite:")).ifPresent(u -> {
+            String file = u.substring("jdbc:sqlite:".length());
+            int q = file.indexOf('?');
+            java.nio.file.Path dir = java.nio.file.Path.of(q >= 0 ? file.substring(0, q) : file).toAbsolutePath()
+                    .getParent();
+            freeBytes = () -> {
+                try {
+                    return java.nio.file.Files.getFileStore(dir).getUsableSpace();
+                } catch (IOException | RuntimeException e) {
+                    return -1;
+                }
+            };
+        });
+    }
+
+    /** Je li slobodnog mjesta za bazu metrika manje od granice (provjera najviše jednom u minuti). */
+    boolean lowDisk() {
+        long now = clock.instant().getEpochSecond();
+        if (now - freeCheckedAt >= 60) {
+            freeCheckedAt = now;
+            lastFree = freeBytes.getAsLong();
+        }
+        return lastFree >= 0 && lastFree < minFree;
+    }
+
+    /** Poruka za pažnju kad se metrike ne upisuju zbog malo mjesta na disku, inače null. */
+    public String diskLow() {
+        if (!lowDisk()) return null;
+        return "na disku baze metrika ostalo je " + lastFree / (1024 * 1024) + " MB (granica "
+                + minFree / (1024 * 1024) + " MB): nove točke metrika se ne spremaju";
+    }
+
     public long droppedSeries() {
         long cutoff = clock.instant().getEpochSecond() - DROPPED_WINDOW.toSeconds();
         synchronized (dropped) {

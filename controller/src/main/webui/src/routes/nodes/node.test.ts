@@ -121,6 +121,41 @@ describe('kartice noda prema pravima', () => {
 		render(Page);
 		expect(await screen.findByRole('button', { name: t('node.nastaviPripremu') })).toBeDisabled();
 	});
+
+	it('installAllNodes: „Instaliraj na sve nodeove“ uz node.manage šalje POST i otvara posao; čitač ga nema', async () => {
+		stub();
+		as(['node.view']);
+		const view = render(ListPage);
+		await screen.findByText(t('nodeovi.jedNodeova'), { exact: false });
+		expect(button('nodeovi.instalirajSve')).toBeNull();
+		view.unmount();
+
+		as(['node.view', 'node.manage'], 'ana');
+		const viewAs = render(ListPage);
+		expect(await screen.findByRole('button', { name: t('nodeovi.instalirajSve') })).toBeDisabled();
+		viewAs.unmount();
+
+		as(['node.view', 'node.manage']);
+		const posts: string[] = [];
+		const base = globalThis.fetch;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				if (init?.method === 'POST') {
+					posts.push(url);
+					return new Response(JSON.stringify({ jobId: 'job-all' }), { status: 200 });
+				}
+				return base(url, init);
+			})
+		);
+		render(ListPage);
+		const btn = await screen.findByRole('button', { name: t('nodeovi.instalirajSve') });
+		await waitFor(() => expect(btn).not.toBeDisabled());
+		await fireEvent.click(btn);
+		await waitFor(() => expect(posts).toEqual(['/api/nodes/install-all']));
+		const { goto } = await import('$app/navigation');
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/job-all'));
+	});
 });
 
 describe('pregled noda s metrikama', () => {

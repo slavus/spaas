@@ -401,8 +401,10 @@ public class MetricsStore {
             out.put("e5pct", points(g, empty(g.n())));
             return out;
         }
-        String only = hosts == null ? "" : " AND sid IN (SELECT id FROM series WHERE kind = 'host' AND key IN ("
-                + String.join(",", Collections.nCopies(hosts.size(), "?")) + "))";
+        // uvijek po serijama domena: upit ide kroz primarni ključ (sid, ts), i na petominutnim tablicama bez indeksa
+        String only = hosts == null ? " AND sid IN (SELECT id FROM series WHERE kind = 'host')"
+                : " AND sid IN (SELECT id FROM series WHERE kind = 'host' AND key IN ("
+                        + String.join(",", Collections.nCopies(hosts.size(), "?")) + "))";
         List<Object> args = new ArrayList<>(List.of(g.step(), g.step(), g.from(), g.until()));
         if (hosts != null) args.addAll(hosts);
         Double[] rps = empty(g.n());
@@ -638,7 +640,13 @@ public class MetricsStore {
                 update(tx, "UPDATE meta SET value = ? WHERE key = 'dirty_from'", end);
                 for (String t : List.of("node", "ctr", "host")) {
                     update(tx, "DELETE FROM " + t + "_raw WHERE ts < ?", rawCutoff);
-                    update(tx, "DELETE FROM " + t + "_5m WHERE ts < ?", cutoff5m);
+                    // po seriji kroz primarni ključ (sid, ts): petominutne tablice nemaju indeks po ts
+                    try (PreparedStatement ps = tx.prepareStatement("DELETE FROM " + t + "_5m WHERE sid IN "
+                            + "(SELECT id FROM series WHERE kind = ?) AND ts < ?")) {
+                        ps.setString(1, t);
+                        ps.setLong(2, cutoff5m);
+                        ps.executeUpdate();
+                    }
                 }
                 update(tx, "DELETE FROM series WHERE last_ts < ?", cutoff5m);
                 return null;

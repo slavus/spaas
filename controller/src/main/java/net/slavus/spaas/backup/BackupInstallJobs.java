@@ -44,6 +44,33 @@ public class BackupInstallJobs {
         });
     }
 
+    /**
+     * Ponovna instalacija {@code spaas-node} (i kolektora metrika) na nodeove redom, jedan po jedan: svaki node posao
+     * zauzima ({@link net.slavus.spaas.node.NodeOps#tryClaim}, bez čekanja) za vrijeme svoje instalacije; zauzet node
+     * (druga operacija ili instalacija tog noda) se preskače uz neuspio korak. {@code done} se zove na kraju posla.
+     */
+    public String installEach(java.util.List<String> nodes, String user, net.slavus.spaas.node.NodeOps ops,
+            String holder, Runnable done) {
+        return jobs.start("Instalacija spaas-node na sve nodeove", user, job -> {
+            try {
+                for (String n : nodes) {
+                    JobStep step = job.step("spaas-node na " + n);
+                    if (!ops.tryClaim(n, holder)) {
+                        step.fail("node je zauzet (" + ops.busy(n).orElse("druga operacija") + "), preskočen");
+                        continue;
+                    }
+                    try {
+                        ops.asOwner(n, () -> installer.installNode(n, step));
+                    } finally {
+                        ops.release(n);
+                    }
+                }
+            } finally {
+                done.run();
+            }
+        });
+    }
+
     /** Svi nodeovi (promjena cilja backupa); vraća id posla. */
     public String all(String user) {
         return jobs.start("Instalacija backupa na sve nodeove", user, job -> {

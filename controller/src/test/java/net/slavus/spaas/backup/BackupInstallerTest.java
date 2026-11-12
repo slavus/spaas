@@ -1152,6 +1152,42 @@ class BackupInstallerTest {
         assertTrue(installer.errors().getOrDefault("node:edge", "").contains("OCI runtime create failed"),
                 installer.errors().toString());
         assertTrue(installer.errors().get("node:edge").contains("vraćen"), installer.errors().toString());
+        // skripte i raspored ovise o spaas-node: bez njega se ne pišu (pokazivale bi na image kojeg nema)
+        assertTrue(lastWrite("/etc/spaas/backup/alfa.sh").isEmpty(), node.writes().toString());
+        assertTrue(node.read(BackupInstaller.CRONTAB).isEmpty(), node.writes().toString());
+    }
+
+    /**
+     * Izričita instalacija (posao „ponovno instaliraj“) ponovno pokušava kolektor i s istim composeom i .env, a kad se
+     * ni tad ne pokrene, korak je uspješan uz upozorenje, ne „spaas-node radi“ bez napomene.
+     */
+    @Test
+    void explicitInstallRetriesCollectorAndWarns() {
+        edge = new RecordingExecutor()
+                .when("docker inspect", new ExecResult(1, "", "No such object"))
+                .when(UP + "metrics", new ExecResult(1, "", "not a shared or slave mount"));
+        BackupInstaller installer = installer();
+        installer.installNode("edge");
+        assertTrue(installer.metricsError("edge").isPresent());
+        byte[] compose = lastWrite(BackupInstaller.NODE_COMPOSE).orElseThrow().content();
+        byte[] env = lastWrite(BackupInstaller.NODE_DOTENV).orElseThrow().content();
+        RecordingExecutor same = new RecordingExecutor()
+                .seed(BackupInstaller.NODE_COMPOSE, compose).seed(BackupInstaller.NODE_DOTENV, env)
+                .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-node"),
+                        () -> new ExecResult(0, "true spaas-node\n", ""))
+                .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-metrics"),
+                        () -> new ExecResult(1, "", "No such container"))
+                .when(UP + "metrics", new ExecResult(1, "", "i dalje nije shared mount"));
+        edge = same;
+        net.slavus.spaas.jobs.JobStep step = org.mockito.Mockito.mock(net.slavus.spaas.jobs.JobStep.class);
+
+        assertTrue(installer.installNode("edge", step));
+
+        assertTrue(same.commands().contains(UP + "metrics"), same.commands().toString());
+        org.mockito.Mockito.verify(step).ok(org.mockito.ArgumentMatchers.contains(
+                "kolektor metrika nije pokrenut: Kolektor metrika spaas-metrics na nodeu edge se nije pokrenuo: "
+                        + "i dalje nije shared mount"));
+        assertTrue(installer.metricsError("edge").orElseThrow().contains("i dalje nije shared mount"));
     }
 
     /** Kolektor ne mijenja ništa što drift noda uspoređuje (compose i .env spaas-node se namjerno ne uspoređuju). */

@@ -153,6 +153,11 @@ public class BackupInstaller {
 
     private final Map<String, MetricsFailure> metricsFailures = new ConcurrentHashMap<>();
 
+    /** Sljedeća instalacija noda ponovno pokušava kolektor i s istim composeom i .env (izričit ili odgođen pokušaj). */
+    public void retryCollector(String node) {
+        metricsFailures.remove(node);
+    }
+
     /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
     public Map<String, String> errors() {
         return errors.all();
@@ -263,9 +268,13 @@ public class BackupInstaller {
      * skripta i redak crontaba ostaju kakvi su na nodeu: njihov compose iz gita na nodeu još ne radi. Drift noda.
      */
     public boolean installNode(String node, JobStep step, Set<String> skip) {
+        // izričita instalacija ponovno pokušava i kolektor koji se s istim composeom i .env već nije pokrenuo
+        metricsFailures.remove(node);
         String error = installNodeResult(node, skip == null ? Set.of() : skip);
         if (error == null) {
-            step.ok("spaas-node radi");
+            String metrics = metricsError(node).orElse(null);
+            step.ok(metrics == null ? "spaas-node radi"
+                    : "spaas-node radi, ali kolektor metrika nije pokrenut: " + metrics);
             return true;
         }
         step.fail(error);
@@ -450,6 +459,8 @@ public class BackupInstaller {
             } catch (RuntimeException e) {
                 nodeError = "Priprema noda " + nodeName + " za backup nije uspjela: " + message(e);
                 record(NODE_ERROR_PREFIX + nodeName, nodeError, e);
+                // skripte i raspored ovise o spaas-node (image, kontejner): bez njega ostaju kakvi jesu na nodeu
+                return new NodeResult(nodeError, backupKey);
             }
             Map<String, String> lines = readCrontab(ex);
             for (ServiceSpec s : in.services()) {
