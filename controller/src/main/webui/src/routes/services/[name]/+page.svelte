@@ -463,6 +463,7 @@
 							paths={detail.diskTree}
 							dataBytes={svcMetrics ? svcMetrics.dataBytes : undefined}
 							backupBytes={svcMetrics ? svcMetrics.backupBytes : undefined}
+							duTs={svcMetrics?.duTs ?? null}
 						/>{/if}
 				</div>
 			</div>

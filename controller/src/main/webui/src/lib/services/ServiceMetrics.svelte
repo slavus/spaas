@@ -65,7 +65,10 @@
 		<div class="ch">
 			<b>{t('servisMetrike.cpu')}</b>
 			<span class="mu">
-				{#if limits.cpu}{t('servisMetrike.cpuOd', { v: fmtPct(cpuNow), limit: cores.format(limits.cpu) })}
+				{#if limits.cpu}{t('servisMetrike.cpuOd', {
+						v: fmtPct(cpuNow == null ? null : cpuNow / limits.cpu),
+						limit: cores.format(limits.cpu)
+					})}
 				{:else}{t('servisMetrike.cpuJezgra', { v: fmtPct(cpuNow) })}{/if}
 			</span>
 		</div>

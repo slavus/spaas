@@ -105,3 +105,29 @@ describe('Sparkline', () => {
 		expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
 	});
 });
+
+describe('LineChart (popravci)', () => {
+	it('readoutShowsDateForLongRange: za raspon dulji od 12 h očitanje ima i datum', async () => {
+		const day = { from: 1_700_000_000, step: 3600, values: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14] };
+		render(LineChart, { points: day, unit: '%', max: 100, label: 'CPU' });
+		const slider = screen.getByRole('slider');
+		await fireEvent.keyDown(slider, { key: 'Home' });
+		// datum (dan i mjesec) uz sat
+		expect(slider.getAttribute('aria-valuetext')).toMatch(/\d{1,2}\.\s?\d{1,2}\./);
+	});
+
+	it('kratki raspon: samo sat', async () => {
+		render(LineChart, { points: pts([1, 2, 3]), unit: '%', max: 100, label: 'CPU' });
+		const slider = screen.getByRole('slider');
+		await fireEvent.keyDown(slider, { key: 'Home' });
+		expect(slider.getAttribute('aria-valuetext')).not.toMatch(/\d{1,2}\.\s?\d{1,2}\./);
+	});
+
+	it('summaryOutsideSlider: sažetak (img) nije unutar klizača, klizač ga navodi', () => {
+		render(LineChart, { points: pts([1, 2]), unit: '%', max: 100, label: 'CPU' });
+		const img = screen.getByRole('img');
+		const slider = screen.getByRole('slider');
+		expect(slider.contains(img)).toBe(false);
+		expect(slider.getAttribute('aria-describedby')).toBe(img.id);
+	});
+});

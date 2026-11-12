@@ -1,7 +1,15 @@
 <script lang="ts">
 	import type { NodeSummary, ServiceSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { baseCert, fmtPct, fmtRate, type AttentionItem, type NodeLoad } from '#lib/metrics.ts';
+	import {
+		baseCert,
+		DEFAULT_THRESHOLDS,
+		fmtPct,
+		fmtRate,
+		type AttentionItem,
+		type NodeLoad,
+		type Thresholds
+	} from '#lib/metrics.ts';
 	import { layout, needsAttention, nodeAlert, role, type Filter } from '#lib/topology.ts';
 
 	interface Props {
@@ -17,6 +25,8 @@
 		rps?: number | null;
 		/** dani do isteka certifikata po domeni */
 		certDays?: Record<string, number>;
+		/** pragovi po nodeu (mini trake narančaste iznad praga) */
+		thresholds?: Record<string, Thresholds>;
 	}
 
 	let {
@@ -27,7 +37,8 @@
 		load = {},
 		attention = [],
 		rps = null,
-		certDays = {}
+		certDays = {},
+		thresholds = {}
 	}: Props = $props();
 
 	const alerts = $derived(
@@ -93,6 +104,7 @@
 			<div class="tp-row">
 				{#each row as v (v.node.name)}
 					{@const l = load[v.node.name]}
+					{@const th = thresholds[v.node.name] ?? DEFAULT_THRESHOLDS}
 					<div
 						class="tp-node {alerts[v.node.name] ?? ''}"
 						data-testid="tp-node-{v.node.name}"
@@ -103,10 +115,10 @@
 						</a>
 						{#if l}
 							<div class="tp-mm">
-								{#each [['cpu', 'topologija.miniCpu', l.cpu], ['mem', 'topologija.miniRam', l.mem]] as const as [k, key, val] (k)}
+								{#each [['cpu', 'topologija.miniCpu', l.cpu, th.cpu], ['mem', 'topologija.miniRam', l.mem, th.mem]] as const as [k, key, val, lim] (k)}
 									<span
 										class="mbar"
-										class:hot={val != null && val > 75}
+										class:hot={val != null && val > lim}
 										role="img"
 										aria-label={t(key, { v: fmtPct(val) })}
 										title={t(key, { v: fmtPct(val) })}

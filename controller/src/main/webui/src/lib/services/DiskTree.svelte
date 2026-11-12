@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { t } from '#lib/i18n/t.ts';
-	import { fmtBytes } from '#lib/metrics.ts';
+	import { ageMinutes, fmtBytes } from '#lib/metrics.ts';
 
 	/**
 	 * Putanje u direktoriju servisa na nodeu; nikad sadržaj, pa ni za .env. Uz metrike i veličine `_data` i lokalnih
@@ -11,9 +11,15 @@
 		/** bajtovi; null dok nisu izmjereni, undefined bez metrika */
 		dataBytes?: number | null;
 		backupBytes?: number | null;
+		/** zadnje mjerenje (epoch s) */
+		duTs?: number | null;
 	}
 
-	let { paths, dataBytes, backupBytes }: Props = $props();
+	let { paths, dataBytes, backupBytes, duTs }: Props = $props();
+
+	/** du radi svakih 30 min; starije od 2 h znači da mjerenje zapinje */
+	const STALE_MIN = 120;
+	const age = $derived(ageMinutes(duTs));
 
 	const measured = $derived(dataBytes !== undefined || backupBytes !== undefined);
 </script>
@@ -32,7 +38,11 @@
 		<dt>{t('servisMetrike.backupLokalno')}</dt>
 		<dd data-testid="size-backup">{backupBytes == null ? t('servisMetrike.nijeIzmjereno') : fmtBytes(backupBytes)}</dd>
 	</dl>
-	<p class="mu note-du">{t('servisMetrike.izmjereno')}</p>
+	<p class="mu note-du" class:stale={age != null && age > STALE_MIN} data-testid="du-age">
+		{#if age == null}{t('servisMetrike.izmjereno')}
+		{:else if age > STALE_MIN}{t('servisMetrike.izmjerenoStaro', { n: Math.round(age / 60) })}
+		{:else}{t('servisMetrike.izmjerenoPrije', { n: age })}{/if}
+	</p>
 {/if}
 
 <style>
@@ -70,5 +80,9 @@
 	.note-du {
 		font-size: 11.5px;
 		margin-top: 6px;
+	}
+
+	.note-du.stale {
+		color: var(--or2);
 	}
 </style>

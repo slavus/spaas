@@ -4,7 +4,7 @@
 	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
-	import { fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
+	import { DEFAULT_THRESHOLDS, fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
 	import {
 		filterNodes,
 		gb,
@@ -46,6 +46,7 @@
 
 	const labels = $derived(labelOptions(nodes ?? []));
 	const loads = $derived(metrics?.nodes ?? {});
+	const ths = $derived(metrics?.thresholds ?? {});
 	const shown = $derived(sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads));
 	const sum = $derived(totals(nodes ?? []));
 	const virtual = $derived(shown.length > VIRTUAL_FROM);
@@ -163,9 +164,10 @@
 						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="12"></td></tr>{/if}
 						{#each shown.slice(range.start, range.end) as n (n.name)}
 							{@const h = hs(n)}
+							{@const th = ths[n.name] ?? DEFAULT_THRESHOLDS}
 							{@const used = n.memTotalMb != null && n.memAvailableMb != null ? n.memTotalMb - n.memAvailableMb : null}
 							<tr class="click" onclick={() => goto(`/nodes/${n.name}`)}>
-								<td><Led state={nodeLed(n, issues[n.name], loads[n.name])} title={(issues[n.name] ?? []).map((i) => i.message).join('; ')} /></td>
+								<td><Led state={nodeLed(n, issues[n.name], loads[n.name], ths[n.name])} title={(issues[n.name] ?? []).map((i) => i.message).join('; ')} /></td>
 								<td class="nm">
 									<a href="/nodes/{n.name}"><b>{n.name}</b></a>
 									{#if n.edge}<Chip variant="ghost">edge</Chip>{/if}
@@ -178,11 +180,11 @@
 								</td>
 								<td><span class="lbl">{#each labelChips(n.labels) as l (l)}<i>{l}</i>{/each}</span></td>
 								<td class="mu mono">{n.wgIp ?? '—'}</td>
-								{#each [loads[n.name]?.cpu, loads[n.name]?.mem, loads[n.name]?.disk] as v, k (k)}
+								{#each [[loads[n.name]?.cpu, th.cpu], [loads[n.name]?.mem, th.mem], [loads[n.name]?.disk, th.disk]] as [v, lim], k (k)}
 									<td data-testid="load-{k}">
 										{#if v == null}<span class="mu">–</span>{:else}
-											<div class="mrow" class:hot={v > 75}>
-												<Meter value={v} title={fmtPct(v)} /><b>{fmtPct(v)}</b>
+											<div class="mrow" class:hot={v > (lim ?? 75)}>
+												<Meter value={v} hot={lim ?? 75} title={fmtPct(v)} /><b>{fmtPct(v)}</b>
 											</div>
 										{/if}
 										{#if k === 1 && used !== null && n.memTotalMb}

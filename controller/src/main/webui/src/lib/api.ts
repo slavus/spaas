@@ -1867,6 +1867,8 @@ export const api = {
 	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
 	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
 	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
+	/** ponovna instalacija spaas-node (kolektor metrika, backup) kao posao; 409 NODE_BUSY dok node radi drugo */
+	installNode: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/install`),
 	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
 	setSchedulable: (node: string, value: boolean) =>
 		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),

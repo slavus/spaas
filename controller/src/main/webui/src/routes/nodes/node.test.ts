@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { t } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 
@@ -176,11 +176,51 @@ describe('pregled noda s metrikama', () => {
 		expect(calls).toContain('/api/metrics/nodes/n1?range=24h');
 	});
 
-	it('nodeOverviewNoCollectorNote: napomena bez kolektora, bez grafova', async () => {
+	it('nodeOverviewNoCollectorNote: napomena i gumb ponovne instalacije uz node.manage (POST, pa posao)', async () => {
+		state.tab = '';
+		as(['node.view', 'node.manage']);
+		const calls = stubMetrics({ ...VIEW, now: { node: 'n1', cpu: null, mem: null, disk: null, state: 'no-collector' }, services: [] });
+		const posts: string[] = [];
+		const base = globalThis.fetch;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				if (init?.method === 'POST') {
+					posts.push(url);
+					return new Response(JSON.stringify({ jobId: 'job-9' }), { status: 200 });
+				}
+				return base(url, init);
+			})
+		);
+		render(Page);
+		expect(await screen.findByText(t('node.bezKolektora'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('node.ponoviInstalaciju') }));
+		await waitFor(() => expect(posts).toEqual(['/api/nodes/n1/install']));
+		const { goto } = await import('$app/navigation');
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/job-9'));
+		expect(calls.length).toBeGreaterThan(0);
+	});
+
+	it('bez node.manage ili u „prikaži kao“ gumba nema ili je onemogućen', async () => {
 		state.tab = '';
 		as(['node.view']);
 		stubMetrics({ ...VIEW, now: { node: 'n1', cpu: null, mem: null, disk: null, state: 'no-collector' }, services: [] });
-		render(Page);
+		const view = render(Page);
 		expect(await screen.findByText(t('node.bezKolektora'))).toBeInTheDocument();
+		expect(screen.queryByRole('button', { name: t('node.ponoviInstalaciju') })).toBeNull();
+		view.unmount();
+		as(['node.view', 'node.manage'], 'ana');
+		render(Page);
+		expect(await screen.findByRole('button', { name: t('node.ponoviInstalaciju') })).toBeDisabled();
+	});
+
+	it('pragovi noda: CPU 82 % ispod praga 90 nije narančast', async () => {
+		state.tab = '';
+		as(['node.view']);
+		stubMetrics({ ...VIEW, thresholds: { cpu: 90, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 } });
+		render(Page);
+		const rack = await screen.findByTestId('rack');
+		await waitFor(() => expect(rack.querySelector('[data-testid="rack-cpu"] .meter')).not.toBeNull());
+		expect(rack.querySelector('[data-testid="rack-cpu"] .meter.hot')).toBeNull();
 	});
 });

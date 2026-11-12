@@ -97,8 +97,8 @@ const dayClock = new Intl.DateTimeFormat('hr-HR', {
 	minute: '2-digit'
 });
 
-/** Vrijeme točke za očitanje: unutar dana samo sat, inače i datum (`ts` u sekundama). */
-export function pointTime(ts: number, step: number): string {
+/** Vrijeme točke za očitanje (`ts` u sekundama): za raspon do 12 h samo sat, za dulji i datum. */
+export function pointTime(ts: number, spanSeconds: number): string {
 	const d = new Date(ts * 1000);
-	return step >= 300 ? dayClock.format(d) : clock.format(d);
+	return spanSeconds > 12 * 3600 ? dayClock.format(d) : clock.format(d);
 }

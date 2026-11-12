@@ -16,7 +16,14 @@
 	import { clusterSummary, fromServer, type HomeAttention } from '#lib/home.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
-	import { fmtMs, fmtPct, fmtRate, type AttentionItem, type OverviewMetrics } from '#lib/metrics.ts';
+	import {
+		DEFAULT_THRESHOLDS,
+		fmtMs,
+		fmtPct,
+		fmtRate,
+		type AttentionItem,
+		type OverviewMetrics
+	} from '#lib/metrics.ts';
 	import { gb } from '#lib/nodes/nodes.ts';
 	import ServicesTable from '#lib/ServicesTable.svelte';
 	import { session } from '#lib/session.svelte.ts';
@@ -170,6 +177,7 @@
 				{attention}
 				rps={overview?.rps ?? null}
 				certDays={overview?.certDays ?? {}}
+				thresholds={overview?.thresholds ?? {}}
 			/>
 		</Panel>
 	</div>
@@ -213,13 +221,14 @@
 					</thead>
 					<tbody>
 						{#each overview.busiest as n (n.node)}
+							{@const th = overview.thresholds?.[n.node] ?? DEFAULT_THRESHOLDS}
 							<tr data-testid="busy-row">
 								<td><a href="/nodes/{n.node}"><b class="nb">{n.node}</b></a></td>
-								{#each [n.cpu, n.mem, n.disk] as v, k (k)}
+								{#each [[n.cpu, th.cpu], [n.mem, th.mem], [n.disk, th.disk]] as [v, lim], k (k)}
 									<td class="w-m">
 										{#if v == null}<span class="mu">–</span>{:else}
-											<div class="mrow" class:hot={v > 75}>
-												<Meter value={v} title={fmtPct(v)} /><b>{fmtPct(v)}</b>
+											<div class="mrow" class:hot={v > (lim ?? 75)}>
+												<Meter value={v} hot={lim ?? 75} title={fmtPct(v)} /><b>{fmtPct(v)}</b>
 											</div>
 										{/if}
 									</td>

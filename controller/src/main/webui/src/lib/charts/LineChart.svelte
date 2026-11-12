@@ -76,7 +76,7 @@
 	const readout = $derived.by(() => {
 		if (cursor == null || cursor >= values.length) return null;
 		const v = values[cursor];
-		const time = pointTime(points.from + cursor * points.step, points.step);
+		const time = pointTime(points.from + cursor * points.step, span);
 		return { v, time, text: `${v == null ? t('graf.praznina') : show(v)} · ${time}` };
 	});
 
@@ -111,10 +111,13 @@
 
 <div class="lc" class:err={tone === 'err'}>
 	<div class="readout" aria-hidden="true">{readout?.text ?? ''}</div>
+	<!-- sažetak je zaseban element (img), a klizač za kursor ga samo navodi (aria-describedby) -->
+	<span class="sr" role="img" id="{id}-sum" aria-label={summary}></span>
 	<div
 		class="focus"
 		role="slider"
 		tabindex="0"
+		aria-describedby="{id}-sum"
 		aria-label={t('graf.kursor', { naziv: label })}
 		aria-valuemin={0}
 		aria-valuemax={Math.max(0, values.length - 1)}
@@ -127,8 +130,7 @@
 			bind:this={svgEl}
 			viewBox="0 0 {W} {height}"
 			width="100%"
-			role="img"
-			aria-label={summary}
+			aria-hidden="true"
 			onpointermove={move}
 			onpointerleave={() => (cursor = null)}
 		>
@@ -199,6 +201,15 @@
 		padding: 0 4px;
 		min-height: 1em;
 		pointer-events: none;
+	}
+
+	.sr {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip: rect(0 0 0 0);
+		white-space: nowrap;
 	}
 
 	.focus:focus-visible {

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { api, describe } from './api';
 	import { t } from './i18n/t';
 	import { level, matches, openStream, Ring, stripAnsi, type LogEvent, type OpenFailure } from './logs';
@@ -50,7 +51,15 @@
 
 	const ring = new Ring<Line>(2000);
 	let seq = 0;
-	let pending = false;
+	let flushTimer: ReturnType<typeof setTimeout> | null = null;
+	/** filter koji ide kontroleru (`q`): postavlja se nakon 600 ms bez tipkanja ili na Enter */
+	let serverQ = $state('');
+	let qTimer: ReturnType<typeof setTimeout> | null = null;
+	/** zatvaranje trenutnog toka (za skrivenu karticu) */
+	let closeStream: (() => void) | null = null;
+	const Q_DELAY = 600;
+	/** skrivena kartica dulje od ovoga zatvara tok (ne drži mjesto ni udaljeni proces) */
+	const HIDDEN_CLOSE_MS = 5 * 60_000;
 
 	const shown = $derived(
 		query ? lines.filter((l) => l.kind === 'gap' || matches(`${l.c} ${l.text}`, query)) : lines
@@ -61,11 +70,10 @@
 
 	function add(l: Omit<Line, 'id'>) {
 		ring.push({ ...l, id: ++seq });
-		if (pending) return;
-		pending = true;
-		// prikaz se osvježava najviše jednom po okviru, ne za svaki redak
-		setTimeout(() => {
-			pending = false;
+		if (flushTimer) return;
+		// prikaz se osvježava najviše svakih 50 ms, ne za svaki redak
+		flushTimer = setTimeout(() => {
+			flushTimer = null;
 			lines = ring.items();
 		}, 50);
 	}
@@ -87,6 +95,10 @@
 	}
 
 	function onfail(f: OpenFailure) {
+		if (f.status === 401) {
+			void goto('/login');
+			return;
+		}
 		ended = {
 			message:
 				f.status === 429
@@ -100,19 +112,80 @@
 
 	$effect(() => {
 		if (!follow) return;
-		const url = `/api/services/${encodeURIComponent(service)}/logs/stream?container=${encodeURIComponent(container)}&tail=${FOLLOW_TAIL}`;
+		const q = serverQ ? `&q=${encodeURIComponent(serverQ)}` : '';
+		const url = `/api/services/${encodeURIComponent(service)}/logs/stream?container=${encodeURIComponent(container)}&tail=${FOLLOW_TAIL}${q}`;
 		void epoch;
 		ring.clear();
 		lines = [];
 		ended = null;
 		error = null;
 		atBottom = true;
-		return openStream(url, {
+		const close = openStream(url, {
 			onevent,
 			onfail,
 			ondrop: () => (ended = { message: t('logovi.prekinuto'), resume: true })
 		});
+		closeStream = close;
+		return () => {
+			closeStream = null;
+			close();
+		};
 	});
+
+	// filter kontroleru (manje prometa i granica brzine broji samo tražene retke); lokalni filter odmah
+	$effect(() => {
+		const q = query;
+		if (qTimer) clearTimeout(qTimer);
+		qTimer = setTimeout(() => {
+			qTimer = null;
+			if (follow) serverQ = q;
+		}, Q_DELAY);
+		return () => {
+			if (qTimer) clearTimeout(qTimer);
+		};
+	});
+
+	function onQueryKey(e: KeyboardEvent) {
+		if (e.key !== 'Enter') return;
+		if (qTimer) clearTimeout(qTimer);
+		qTimer = null;
+		serverQ = query;
+	}
+
+	// skrivena kartica: nakon 5 min tok se zatvara, „nastavi“ ga otvara ponovno
+	$effect(() => {
+		let hiddenTimer: ReturnType<typeof setTimeout> | null = null;
+		const onVis = () => {
+			if (hiddenTimer) clearTimeout(hiddenTimer);
+			hiddenTimer = null;
+			if (!document.hidden) return;
+			hiddenTimer = setTimeout(() => {
+				if (!closeStream) return;
+				closeStream();
+				closeStream = null;
+				ended = { message: t('logovi.skriveno'), resume: true };
+			}, HIDDEN_CLOSE_MS);
+		};
+		document.addEventListener('visibilitychange', onVis);
+		return () => {
+			document.removeEventListener('visibilitychange', onVis);
+			if (hiddenTimer) clearTimeout(hiddenTimer);
+		};
+	});
+
+	// zakazano osvježavanje prikaza ne smije pisati u uništenu komponentu
+	$effect(() => () => {
+		if (flushTimer) clearTimeout(flushTimer);
+		flushTimer = null;
+	});
+
+	/** redak `docker compose logs` pripada kontejneru: točno ime ili `<projekt>-<kontejner>-<broj>` */
+	function ofContainer(name: string, c: string): boolean {
+		if (!c || !name) return true;
+		if (name === c) return true;
+		const esc = c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		return new RegExp(`-${esc}-\\d+$`).test(name);
+	}
 
 	$effect(() => {
 		if (follow) return;
@@ -132,7 +205,7 @@
 				// docker compose logs: „kontejner  | redak“
 				const m = /^(\S+)\s+\|\s?(.*)$/.exec(clean);
 				const name = m ? m[1] : '';
-				if (c && name && !name.includes(c)) continue;
+				if (!ofContainer(name, c)) continue;
 				const body = m ? m[2] : clean;
 				ring.push({ id: ++seq, kind: 'line', ts: '', c: name, text: body, lv: level(body), dropped: 0 });
 			}
@@ -185,6 +258,7 @@
 		placeholder={t('logovi.filtriraj')}
 		aria-label={t('logovi.filtriraj')}
 		bind:value={query}
+		onkeydown={onQueryKey}
 	/>
 </div>
 {#if error}<div class="note bad" role="alert">{error}</div>{/if}

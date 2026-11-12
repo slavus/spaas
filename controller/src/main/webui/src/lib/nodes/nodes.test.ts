@@ -792,6 +792,10 @@ describe('opterećenje nodeova (metrike)', () => {
 		expect(nodeLed(node('a'), [], load('a', 10, 20, 80))).toBe('warn');
 		expect(nodeLed(node('a'), [], load('a', 76, 20, 30))).toBe('warn');
 		expect(nodeLed(node('a'), [], load('a', null, null, null, 'unreachable'))).toBe('err');
+		// pragovi noda iz monitoring.yml: CPU 80 % ispod praga 90 je u redu, disk prema pragu upozorenja
+		const th = { cpu: 90, mem: 75, disk: 85, diskCritical: 95, cpuWindowMinutes: 5 };
+		expect(nodeLed(node('a'), [], load('a', 80, 20, 30), th)).toBe('ok');
+		expect(nodeLed(node('a'), [], load('a', 10, 20, 86), th)).toBe('warn');
 		// bez metrika kao prije: samo pažnja
 		expect(nodeLed(node('a'), [{ kind: 'k', severity: 'error', message: 'm' }])).toBe('err');
 	});

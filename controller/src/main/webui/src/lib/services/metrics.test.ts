@@ -87,3 +87,32 @@ describe('metrike servisa', () => {
 		expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(2);
 	});
 });
+
+describe('metrike servisa (popravci)', () => {
+	it('duAgeShownAndStaleWarned: izmjereno prije N min; starije od 2 h narančasto', () => {
+		const now = Date.now() / 1000;
+		const fresh = render(DiskTree, { paths: [], dataBytes: 1, backupBytes: 1, duTs: now - 20 * 60 });
+		expect(screen.getByTestId('du-age')).toHaveTextContent(t('servisMetrike.izmjerenoPrije', { n: 20 }));
+		expect(screen.getByTestId('du-age')).not.toHaveClass('stale');
+		fresh.unmount();
+		render(DiskTree, { paths: [], dataBytes: 1, backupBytes: 1, duTs: now - 3 * 3600 });
+		expect(screen.getByTestId('du-age')).toHaveClass('stale');
+		expect(screen.getByTestId('du-age')).toHaveTextContent(t('servisMetrike.izmjerenoStaro', { n: 3 }));
+	});
+
+	it('cpuHeaderAsPercentOfLimit: zaglavlje CPU-a je u % limita kao i graf', async () => {
+		stub(view({ series: { cpu: pts([10, 25]), mem: pts([1]) } }));
+		render(ServiceMetrics, { service: 'demo' });
+		// app 0,5 + db bez limita: zbroj limita nije poznat, % jedne jezgre
+		expect(await screen.findByText(t('servisMetrike.cpuJezgra', { v: '25 %' }))).toBeInTheDocument();
+	});
+
+	it('cpuHeader uz limite svih kontejnera', async () => {
+		const v = view({ series: { cpu: pts([10, 25]), mem: pts([1]) } });
+		v.containers = v.containers.map((c) => ({ ...c, cpuLimit: 0.25 }));
+		stub(v);
+		render(ServiceMetrics, { service: 'demo' });
+		// 25 % jedne jezgre od 0,5 jezgre = 50 % limita
+		expect(await screen.findByText(t('servisMetrike.cpuOd', { v: '50 %', limit: '0,5' }))).toBeInTheDocument();
+	});
+});

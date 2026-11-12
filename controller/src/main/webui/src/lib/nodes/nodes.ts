@@ -1,6 +1,6 @@
 import type { FirewallPort, Issue, NodeProfilesRequest, NodeSummary } from '../api';
 import { t } from '../i18n/t';
-import { hot, type NodeLoad } from '../metrics';
+import { overThreshold, type NodeLoad, type Thresholds } from '../metrics';
 
 /** Profili koje kontroler dodaje sam (base svakom nodeu, edge edge nodeu) i koji se ne šalju u PUT …/profiles. */
 export const AUTO_PROFILES = ['base', 'edge'];
@@ -79,13 +79,18 @@ export function sortNodes(
 }
 
 /** LED noda u popisu: greška pripreme ili pažnje crveno, upozorenje narančasto. */
-export function nodeLed(n: NodeSummary, issues: Issue[] | undefined, load?: NodeLoad): 'ok' | 'warn' | 'err' {
+export function nodeLed(
+	n: NodeSummary,
+	issues: Issue[] | undefined,
+	load?: NodeLoad,
+	th?: Thresholds | null
+): 'ok' | 'warn' | 'err' {
 	if (n.provisioning === 'failed' || load?.state === 'unreachable') return 'err';
 	const level = attentionLevel(issues);
 	if (level >= 3) return 'err';
 	if (level === 2 || n.provisioning === 'running') return 'warn';
-	// bilo što iznad praga (75 %): narančasto, i prije nego pažnja potvrdi prag
-	if ([load?.cpu, load?.mem, load?.disk].some((v) => hot(v))) return 'warn';
+	// bilo što iznad praga noda (monitoring.yml): narančasto, i prije nego pažnja potvrdi prag
+	if (overThreshold(load, th)) return 'warn';
 	return 'ok';
 }
 

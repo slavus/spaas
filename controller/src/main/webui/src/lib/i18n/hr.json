@@ -1332,7 +1332,8 @@
 		"stupacCpu": "CPU",
 		"stupacRam": "RAM",
 		"stupacData": "_data",
-		"stupacBackup": "backup"
+		"stupacBackup": "backup",
+		"ponoviInstalaciju": "Ponovi instalaciju spaas-node"
 	},
 	"sustav": {
 		"sustav": "Sustav",
@@ -2348,7 +2349,7 @@
 		"cpu": "CPU, servis",
 		"ram": "RAM, servis",
 		"zahtjevi": "Zahtjevi",
-		"cpuOd": "{v} od {limit} CPU",
+		"cpuOd": "{v} limita od {limit} CPU",
 		"cpuJezgra": "{v} jedne jezgre (bez limita)",
 		"ramOd": "{v} od {limit}",
 		"zahtjeviNow": "{rps} req/s, p95 {p95}",
@@ -2359,7 +2360,9 @@
 		"ramLimit": "RAM / limit",
 		"backupLokalno": "lokalne kopije backupa",
 		"nijeIzmjereno": "još nije izmjereno",
-		"izmjereno": "veličine mjeri du na nodeu, svakih 30 min"
+		"izmjereno": "veličine mjeri du na nodeu, svakih 30 min",
+		"izmjerenoPrije": "izmjereno prije {n} min",
+		"izmjerenoStaro": "izmjereno prije {n} h: mjerenje kasni (du na nodeu radi svakih 30 min)"
 	},
 	"logovi": {
 		"kontejner": "Kontejner",
@@ -2378,7 +2381,8 @@
 			"limit": "Praćenje nije počelo: previše otvorenih praćenja.",
 			"node-unavailable": "Node nije dostupan: praćenje je prekinuto.",
 			"exited": "Kontejneri su prestali slati logove."
-		}
+		},
+		"skriveno": "Praćenje je zatvoreno jer je kartica bila skrivena dulje od 5 min."
 	},
 	"nadzor": {
 		"ucitavam": "Učitavam…",
@@ -2461,6 +2465,11 @@
 		"stavki": "Stavki",
 		"ishod": "Ishod",
 		"poslano": "poslano",
-		"neuspjelo": "nije uspjelo"
+		"neuspjelo": "nije uspjelo",
+		"potvrdaNeispravno": "cluster/monitoring.yml trenutno nije ispravan: spremanje ga zamjenjuje postavkama s ove stranice.",
+		"konflikt": "Repo se promijenio od učitavanja. Tvoje izmjene su ostale u obrascu; učitaj novo stanje pa spremi ponovno (tajne upiši ponovno).",
+		"ucitajPonovno": "Učitaj ponovno",
+		"obrisiSve": "Obriši sve tajne",
+		"probaSpremljeno": "šalje sa spremljenim postavkama"
 	}
 }

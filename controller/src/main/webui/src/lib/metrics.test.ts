@@ -65,3 +65,21 @@ describe('promet', () => {
 		expect(baseCert({}, 'x.hr')).toBeNull();
 	});
 });
+
+describe('pragovi i starost mjerenja', () => {
+	it('overThreshold: pragovi noda, disk prema pragu upozorenja', async () => {
+		const { overThreshold } = await import('./metrics');
+		const th = { cpu: 90, mem: 80, disk: 70, diskCritical: 95, cpuWindowMinutes: 5 };
+		expect(overThreshold({ cpu: 85, mem: 10, disk: 10 }, th)).toBe(false);
+		expect(overThreshold({ cpu: 91, mem: 10, disk: 10 }, th)).toBe(true);
+		expect(overThreshold({ cpu: 10, mem: 10, disk: 71 }, th)).toBe(true);
+		// bez pragova zadani 75
+		expect(overThreshold({ cpu: 76, mem: null, disk: null })).toBe(true);
+	});
+
+	it('ageMinutes', async () => {
+		const { ageMinutes } = await import('./metrics');
+		expect(ageMinutes(1000, 1000 * 1000 + 30 * 60_000)).toBe(30);
+		expect(ageMinutes(null)).toBeNull();
+	});
+});

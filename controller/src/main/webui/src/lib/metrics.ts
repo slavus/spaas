@@ -1,3 +1,7 @@
+import type { Thresholds } from './api';
+
+export type { Thresholds } from './api';
+
 /**
  * Tipovi API-ja metrika (`/api/metrics/*`, `/api/attention`) i formatiranje očitanja na hrvatskom. Bez podataka
  * vrijednosti su null (ne nula) i prikazuju se kao crtica.
@@ -59,6 +63,8 @@ export interface OverviewMetrics {
 	certDays: Record<string, number>;
 	nodes: Record<string, NodeLoad>;
 	ts: number;
+	/** pragovi po nodeu iz monitoring.yml (samo za čitanje) */
+	thresholds?: Record<string, Thresholds>;
 }
 
 /** Datotečni sustav noda; `avail` je -1 kod starog kolektora. */
@@ -78,6 +84,8 @@ export interface ServiceOnNode {
 	memLimit: number | null;
 	dataBytes: number | null;
 	backupBytes: number | null;
+	/** zadnje mjerenje du (epoch s); null dok nije izmjereno */
+	duTs?: number | null;
 }
 
 /** `GET /api/metrics/nodes/{name}`: serije `cpu`, `mem`, `disk` (%), `rx`, `tx` (B/s). */
@@ -89,6 +97,8 @@ export interface NodeMetricsView {
 	rxBps: number | null;
 	txBps: number | null;
 	services: ServiceOnNode[];
+	/** pragovi noda iz monitoring.yml (samo za čitanje) */
+	thresholds?: Thresholds | null;
 }
 
 /** `GET /api/metrics/nodes`: opterećenje i sparkovi zadnjih 60 min po nodeu. */
@@ -97,6 +107,7 @@ export interface NodeMetricsAll {
 	cpu: Record<string, (number | null)[]>;
 	mem: Record<string, (number | null)[]>;
 	disk: Record<string, (number | null)[]>;
+	thresholds?: Record<string, Thresholds>;
 }
 
 /** Kontejner servisa: CPU (% jedne jezgre), RAM (bajtovi), limiti (jezgre, bajtovi; null bez limita). */
@@ -126,6 +137,8 @@ export interface ServiceMetricsView {
 	containers: ContainerNow[];
 	dataBytes: number | null;
 	backupBytes: number | null;
+	/** zadnje mjerenje du (epoch s); null dok nije izmjereno */
+	duTs?: number | null;
 	domain: string | null;
 	traffic: HostNow | null;
 }
@@ -189,6 +202,21 @@ export function fmtPct(v: number | null | undefined): string {
 /** Iznad praga (zadano 75 %): narančasti mjerač i LED. */
 export function hot(v: number | null | undefined, prag = 75): boolean {
 	return v != null && Number.isFinite(v) && v > prag;
+}
+
+/** Zadani pragovi (kao `Thresholds.DEFAULTS` na kontroleru) dok pravi nisu poznati. */
+export const DEFAULT_THRESHOLDS: Thresholds = { cpu: 75, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 };
+
+/** Je li očitanje noda iznad praga (CPU, RAM ili disk; disk prema pragu upozorenja, ne kritičnom). */
+export function overThreshold(l: Pick<NodeLoad, 'cpu' | 'mem' | 'disk'> | null | undefined, th?: Thresholds | null): boolean {
+	const t = th ?? DEFAULT_THRESHOLDS;
+	return hot(l?.cpu, t.cpu) || hot(l?.mem, t.mem) || hot(l?.disk, t.disk);
+}
+
+/** Starost mjerenja u minutama (epoch s); null bez vremena. */
+export function ageMinutes(ts: number | null | undefined, nowMs = Date.now()): number | null {
+	if (ts == null) return null;
+	return Math.max(0, Math.round((nowMs / 1000 - ts) / 60));
 }
 
 /** Zadnja poznata vrijednost serije (null kad je nema). */

@@ -20,17 +20,19 @@ interface Stream {
 let streams: Stream[] = [];
 let streamStatus = 200;
 let plain: string[] = [];
+let plainText = 'app | INFO stari redak\n';
 
 beforeEach(() => {
 	streams = [];
 	streamStatus = 200;
 	plain = [];
+	plainText = 'app | INFO stari redak\n';
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit) => {
 			if (url.includes('/logs/stream')) {
 				if (streamStatus !== 200) {
-					return new Response(JSON.stringify({ code: 'LOG_STREAMS_LIMIT', error: 'Previše tokova' }), {
+					return new Response(JSON.stringify({ code: streamStatus === 429 ? 'LOG_STREAMS_LIMIT' : 'X', error: 'greška' }), {
 						status: streamStatus
 					});
 				}
@@ -54,7 +56,7 @@ beforeEach(() => {
 				return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
 			}
 			plain.push(url);
-			return new Response(JSON.stringify({ text: 'app | INFO stari redak\n' }), { status: 200 });
+			return new Response(JSON.stringify({ text: plainText }), { status: 200 });
 		})
 	);
 });
@@ -81,7 +83,7 @@ describe('logovi uživo', () => {
 		expect(screen.getByText(/isto kao: ssh n1 docker compose -f \/services\/demo\/compose.yml logs -f/)).toBeInTheDocument();
 	});
 
-	it('filter se primjenjuje na prikaz bez ponovnog spajanja', async () => {
+	it('filter odmah lokalno, a kontroleru (q) nakon 600 ms bez tipkanja', async () => {
 		render(ServiceLogs, props);
 		await waitFor(() => expect(streams).toHaveLength(1));
 		streams[0].send(line('INFO prvi'));
@@ -90,7 +92,57 @@ describe('logovi uživo', () => {
 		await fireEvent.input(screen.getByPlaceholderText(t('logovi.filtriraj')), { target: { value: 'DRUGI' } });
 		await waitFor(() => expect(box()).not.toHaveTextContent('prvi'));
 		expect(box()).toHaveTextContent('drugi');
+		// lokalni filter bez ponovnog spajanja; filter kontroleru tek nakon pauze u tipkanju
 		expect(streams).toHaveLength(1);
+		await waitFor(() => expect(streams).toHaveLength(2), { timeout: 2000 });
+		expect(streams[0].signal.aborted).toBe(true);
+		expect(streams[1].url).toBe('/api/services/demo/logs/stream?container=&tail=200&q=DRUGI');
+	});
+
+	it('Enter šalje filter kontroleru odmah', async () => {
+		render(ServiceLogs, props);
+		await waitFor(() => expect(streams).toHaveLength(1));
+		const q = screen.getByPlaceholderText(t('logovi.filtriraj'));
+		await fireEvent.input(q, { target: { value: 'greška x' } });
+		await fireEvent.keyDown(q, { key: 'Enter' });
+		await waitFor(() => expect(streams).toHaveLength(2), { timeout: 300 });
+		expect(streams[1].url).toContain('&q=gre%C5%A1ka%20x');
+	});
+
+	it('401 pri otvaranju vodi na prijavu', async () => {
+		streamStatus = 401;
+		const { goto } = await import('$app/navigation');
+		render(ServiceLogs, props);
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'));
+	});
+
+	it('skrivena kartica dulje od 5 min zatvara tok i nudi „nastavi“', async () => {
+		render(ServiceLogs, props);
+		await waitFor(() => expect(streams).toHaveLength(1));
+		vi.useFakeTimers();
+		let hidden = true;
+		Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+		try {
+			document.dispatchEvent(new Event('visibilitychange'));
+			await vi.advanceTimersByTimeAsync(5 * 60_000 + 10);
+			expect(streams[0].signal.aborted).toBe(true);
+		} finally {
+			hidden = false;
+			vi.useRealTimers();
+		}
+		expect(await screen.findByText(t('logovi.skriveno'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('logovi.nastavi') }));
+		await waitFor(() => expect(streams).toHaveLength(2));
+	});
+
+	it('bez „prati“: filter kontejnera je točan (app ne uključuje app2)', async () => {
+		plainText = 'demo-app-1  | INFO iz app\ndemo-app2-1  | INFO iz app2\n';
+		render(ServiceLogs, { ...props, containers: ['app', 'app2'] });
+		await waitFor(() => expect(streams).toHaveLength(1));
+		await fireEvent.click(screen.getByLabelText(t('logovi.prati')));
+		await fireEvent.change(screen.getByLabelText(t('logovi.kontejner')), { target: { value: 'app' } });
+		await waitFor(() => expect(box()).toHaveTextContent('iz app'));
+		expect(box()).not.toHaveTextContent('iz app2');
 	});
 
 	it('endForbiddenShowsMessageAndCloses', async () => {

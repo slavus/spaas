@@ -75,6 +75,12 @@
 	let addNode = $state('');
 	let confirmSave = $state<string | null>(null);
 	let testResult = $state<Record<string, { ok: boolean; text: string }>>({});
+	/** 409: repo se pomaknuo; obrazac ostaje, „učitaj ponovno“ osvježava samo HEAD i stanje tajni */
+	let conflict = $state(false);
+	/** tajne se mogu brisati kad su postavljene ili kad se notify.age ne može pročitati (oporavak) */
+	function canDelete(set: boolean): boolean {
+		return set || !!view?.secrets.error;
+	}
 
 	const ro = $derived(viewingAs(session.me));
 	const allKinds = $derived([...new Set([...KINDS, ...(form?.kinds ?? [])])]);
@@ -110,6 +116,21 @@
 		};
 	}
 
+	/** prazno ili neispravno polje nadjačavanja preuzima globalnu vrijednost */
+	function withFallback(o: Thresholds, g: Thresholds): Thresholds {
+		const pick = (v: unknown, d: number) => {
+			const n = typeof v === 'number' ? v : Number(v);
+			return v === '' || v == null || !Number.isFinite(n) ? d : Math.round(n);
+		};
+		return {
+			cpu: pick(o.cpu, g.cpu),
+			mem: pick(o.mem, g.mem),
+			disk: pick(o.disk, g.disk),
+			diskCritical: pick(o.diskCritical, g.diskCritical),
+			cpuWindowMinutes: pick(o.cpuWindowMinutes, g.cpuWindowMinutes)
+		};
+	}
+
 	function toConfig(f: Form): MonitoringConfig {
 		const list = (s: string) =>
 			s
@@ -118,7 +139,7 @@
 				.filter(Boolean);
 		return {
 			thresholds: { ...f.thresholds },
-			nodes: Object.fromEntries(f.nodes.map((x) => [x.node, { ...x.t }])),
+			nodes: Object.fromEntries(f.nodes.map((x) => [x.node, withFallback(x.t, f.thresholds)])),
 			notifications: {
 				minSeverity: f.minSeverity,
 				kinds: [...f.kinds],
@@ -162,12 +183,13 @@
 	function requestSave() {
 		if (!form || !view) return;
 		const reasons: string[] = [];
-		if (delPassword && view.secrets.smtpPassword) reasons.push(t('nadzor.potvrdaLozinka'));
-		if (delUrl && view.secrets.webhookUrl) reasons.push(t('nadzor.potvrdaWebhook'));
-		if (delSecret && view.secrets.webhookSecret) reasons.push(t('nadzor.potvrdaTajna'));
+		if (delPassword) reasons.push(t('nadzor.potvrdaLozinka'));
+		if (delUrl) reasons.push(t('nadzor.potvrdaWebhook'));
+		if (delSecret) reasons.push(t('nadzor.potvrdaTajna'));
 		if (form.minSeverity === 'off' && view.config.notifications.minSeverity !== 'off')
 			reasons.push(t('nadzor.potvrdaIskljuceno'));
 		if (!form.emailOn && view.config.notifications.email) reasons.push(t('nadzor.potvrdaEmail'));
+		if (view.error) reasons.push(t('nadzor.potvrdaNeispravno'));
 		if (reasons.length) confirmSave = t('nadzor.potvrda', { razlozi: reasons.join(' ') });
 		else void save();
 	}
@@ -180,6 +202,7 @@
 		busy = true;
 		error = null;
 		message = null;
+		conflict = false;
 		fieldErr = {};
 		try {
 			const r = await api.saveMonitoring({
@@ -193,7 +216,7 @@
 			delPassword = delUrl = delSecret = false;
 			await load();
 		} catch (e) {
-			if (e instanceof ConflictError) error = t('greska.konflikt');
+			if (e instanceof ConflictError) conflict = true;
 			else if (e instanceof ValidationError && e.violations.length) {
 				const rest: string[] = [];
 				for (const v of e.violations) {
@@ -215,6 +238,22 @@
 			webhookSecret = '';
 			busy = false;
 		}
+	}
+
+	/** nakon 409: novi HEAD i stanje tajni, obrazac ostaje kakav je */
+	async function reloadHead() {
+		try {
+			view = await api.monitoring();
+			conflict = false;
+		} catch (e) {
+			error = describe(e);
+		}
+	}
+
+	function deleteAllSecrets() {
+		delPassword = true;
+		delUrl = true;
+		delSecret = true;
 	}
 
 	async function test(channel: 'email' | 'webhook') {
@@ -255,6 +294,12 @@
 {#if message}<div class="note info msg" role="status">{message}</div>{/if}
 {#if view?.error}<div class="note msg" role="alert">{t('nadzor.neispravno', { greska: view.error })}</div>{/if}
 {#if view?.secrets.error}<div class="note bad msg" role="alert">{t('nadzor.tajneNedostupne', { greska: view.secrets.error })}</div>{/if}
+{#if conflict}
+	<div class="note bad msg conflict" role="alert">
+		<span>{t('nadzor.konflikt')}</span>
+		<Btn onclick={reloadHead}>{t('nadzor.ucitajPonovno')}</Btn>
+	</div>
+{/if}
 
 {#if form && view}
 	<div class="stack">
@@ -424,7 +469,7 @@
 							<small class="mu" data-testid="smtp-password-state"
 								>{view.secrets.smtpPassword ? t('nadzor.postavljeno') : t('nadzor.nijePostavljeno')}</small
 							>
-							{#if view.secrets.smtpPassword}
+							{#if canDelete(view.secrets.smtpPassword)}
 								<label class="check small"
 									><input type="checkbox" bind:checked={delPassword} disabled={ro} aria-label={t('nadzor.obrisiLozinku')} />
 									{t('nadzor.obrisiLozinku')}</label
@@ -444,6 +489,7 @@
 				{/if}
 				<div class="btns test">
 					<Btn disabled={ro || busy} onclick={() => test('email')}>{t('nadzor.probniEmail')}</Btn>
+					<small class="mu">{t('nadzor.probaSpremljeno')}</small>
 					{#if testResult.email}<span class:ok-t={testResult.email.ok} class:bad-t={!testResult.email.ok} role="status"
 							>{testResult.email.text}</span
 						>{/if}
@@ -457,7 +503,7 @@
 						<input
 							id="wurl"
 							type="password"
-							autocomplete="off"
+							autocomplete="new-password"
 							spellcheck="false"
 							bind:value={webhookUrl}
 							disabled={ro || delUrl}
@@ -468,7 +514,7 @@
 								? t('nadzor.webhookHost', { host: view.secrets.webhookHost ?? '?' })
 								: t('nadzor.nijePostavljeno')}</small
 						>
-						{#if view.secrets.webhookUrl}
+						{#if canDelete(view.secrets.webhookUrl)}
 							<label class="check small"
 								><input type="checkbox" bind:checked={delUrl} disabled={ro} aria-label={t('nadzor.obrisiWebhook')} />
 								{t('nadzor.obrisiWebhook')}</label
@@ -499,7 +545,7 @@
 						<small class="mu" data-testid="webhook-secret-state"
 							>{view.secrets.webhookSecret ? t('nadzor.postavljeno') : t('nadzor.nijePostavljeno')}</small
 						>
-						{#if view.secrets.webhookSecret}
+						{#if canDelete(view.secrets.webhookSecret)}
 							<label class="check small"
 								><input type="checkbox" bind:checked={delSecret} disabled={ro} aria-label={t('nadzor.obrisiTajnu')} />
 								{t('nadzor.obrisiTajnu')}</label
@@ -509,6 +555,7 @@
 				</div>
 				<div class="btns test">
 					<Btn disabled={ro || busy} onclick={() => test('webhook')}>{t('nadzor.probniWebhook')}</Btn>
+					<small class="mu">{t('nadzor.probaSpremljeno')}</small>
 					{#if testResult.webhook}<span
 							class:ok-t={testResult.webhook.ok}
 							class:bad-t={!testResult.webhook.ok}
@@ -526,6 +573,9 @@
 
 		<div class="btns">
 			<Btn variant="primary" disabled={ro || busy} onclick={requestSave}>{t('nadzor.spremi')}</Btn>
+			{#if view.secrets.smtpPassword || view.secrets.webhookUrl || view.secrets.webhookSecret || view.secrets.error}
+				<Btn variant="danger" disabled={ro || busy} onclick={deleteAllSecrets}>{t('nadzor.obrisiSve')}</Btn>
+			{/if}
 			<span class="mu">{t('nadzor.spremiOpis')}</span>
 		</div>
 
@@ -573,6 +623,13 @@
 <style>
 	.msg {
 		margin-bottom: 16px;
+	}
+
+	.conflict {
+		display: flex;
+		gap: 14px;
+		align-items: center;
+		justify-content: space-between;
 	}
 
 	.desc {

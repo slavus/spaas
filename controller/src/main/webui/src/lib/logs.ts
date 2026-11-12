@@ -90,6 +90,9 @@ export function parseSse(text: string): { events: LogEvent[]; rest: string } {
 	return { events, rest };
 }
 
+/** Bez ijednog dijela toka ovoliko dugo (kontroler pinga svakih 15 s) veza se smatra prekinutom. */
+export const STREAM_IDLE_MS = 45_000;
+
 /** Ishod otvaranja toka koji nije uspio (prije prvog događaja). */
 export type OpenFailure = { status: number; code: string | null; message: string | null };
 
@@ -106,13 +109,24 @@ export interface StreamHandlers {
  * praćenja“), a pukla veza se ne spaja sama ponovno (ponovno spajanje bi opet poslalo zadnjih N redaka). Vraća
  * funkciju za zatvaranje; nakon zatvaranja nijedan handler se više ne poziva.
  */
-export function openStream(url: string, h: StreamHandlers): () => void {
+export function openStream(url: string, h: StreamHandlers, idleMs = STREAM_IDLE_MS): () => void {
 	const ctrl = new AbortController();
 	let closed = false;
+	let watchdog: ReturnType<typeof setTimeout> | null = null;
 	const close = () => {
 		if (closed) return;
 		closed = true;
+		if (watchdog) clearTimeout(watchdog);
 		ctrl.abort();
+	};
+	/** kontroler šalje ping svakih 15 s: bez ičega dulje od `idleMs` veza je mrtva (npr. proxy ju je pustio visjeti) */
+	const arm = () => {
+		if (watchdog) clearTimeout(watchdog);
+		watchdog = setTimeout(() => {
+			if (closed) return;
+			close();
+			h.ondrop();
+		}, idleMs);
 	};
 	void (async () => {
 		let res: Response;
@@ -143,11 +157,13 @@ export function openStream(url: string, h: StreamHandlers): () => void {
 		const reader = res.body.getReader();
 		const dec = new TextDecoder();
 		let buf = '';
+		arm();
 		try {
 			for (;;) {
 				const { done, value } = await reader.read();
 				if (closed) return;
 				if (done) break;
+				arm();
 				const r = parseSse(buf + dec.decode(value, { stream: true }));
 				buf = r.rest;
 				for (const e of r.events) {
@@ -163,7 +179,7 @@ export function openStream(url: string, h: StreamHandlers): () => void {
 			// prekid čitanja (abort ili mreža)
 		}
 		if (!closed) {
-			closed = true;
+			close();
 			h.ondrop();
 		}
 	})();

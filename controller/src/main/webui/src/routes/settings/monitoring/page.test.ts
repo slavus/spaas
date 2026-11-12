@@ -29,11 +29,13 @@ const VIEW = {
 
 type Call = { method: string; url: string; body: unknown };
 let calls: Call[] = [];
+let view: Record<string, unknown> = VIEW;
 let putResponse: () => Response = () => new Response(JSON.stringify({ commit: 'def4567890' }), { status: 200 });
 let testResponse: () => Response = () => new Response(JSON.stringify({ ok: true, error: null }), { status: 200 });
 
 beforeEach(() => {
 	calls = [];
+	view = VIEW;
 	putResponse = () => new Response(JSON.stringify({ commit: 'def4567890' }), { status: 200 });
 	testResponse = () => new Response(JSON.stringify({ ok: true, error: null }), { status: 200 });
 	vi.stubGlobal(
@@ -41,7 +43,7 @@ beforeEach(() => {
 		vi.fn(async (url: string, init: RequestInit = {}) => {
 			const method = init.method ?? 'GET';
 			calls.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : null });
-			if (url === '/api/monitoring' && method === 'GET') return new Response(JSON.stringify(VIEW), { status: 200 });
+			if (url === '/api/monitoring' && method === 'GET') return new Response(JSON.stringify(view), { status: 200 });
 			if (url === '/api/monitoring' && method === 'PUT') return putResponse();
 			if (url === '/api/monitoring/test') return testResponse();
 			if (url === '/api/monitoring/log')
@@ -161,5 +163,78 @@ describe('targetField', () => {
 		expect(targetField('Webhook mora biti https', 'smtp.x.hr', null)).toBe('webhook');
 		expect(targetField('nisu dopuštene: hooks.x.net (10.0.0.1)', 'smtp.x.hr', 'https://hooks.x.net/abc')).toBe('webhook');
 		expect(targetField('nisu dopuštene: smtp.x.hr (10.0.0.1)', 'smtp.x.hr', 'hooks.x.net')).toBe('email');
+	});
+});
+
+describe('Postavke → Nadzor (popravci)', () => {
+	const put = () => calls.filter((c) => c.method === 'PUT').at(-1)?.body as Record<string, unknown> | undefined;
+
+	it('deleteAllSecrets: „obriši sve tajne“ uz potvrdu šalje tri prazna teksta', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.obrisiSve') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		const dialog = await screen.findByRole('alertdialog');
+		await fireEvent.click(within(dialog).getByRole('button', { name: t('nadzor.spremiDa') }));
+		await waitFor(() => expect(put()).toBeTruthy());
+		expect([put()!.smtpPassword, put()!.webhookUrl, put()!.webhookSecret]).toEqual(['', '', '']);
+	});
+
+	it('nečitljiv notify.age: kvačice brisanja vidljive i za tajne koje nisu „postavljene“', async () => {
+		view = {
+			...VIEW,
+			secrets: { smtpPassword: false, webhookUrl: false, webhookHost: null, webhookSecret: false, error: 'age: ključ ne odgovara' }
+		};
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		expect(screen.getByLabelText(t('nadzor.obrisiLozinku'))).toBeInTheDocument();
+		expect(screen.getByLabelText(t('nadzor.obrisiWebhook'))).toBeInTheDocument();
+		expect(screen.getByLabelText(t('nadzor.obrisiTajnu'))).toBeInTheDocument();
+	});
+
+	it('conflictKeepsForm: 409 ostavlja obrazac, „učitaj ponovno“ osvježava HEAD', async () => {
+		putResponse = () => new Response(JSON.stringify({ error: 'konflikt', currentHead: 'new' }), { status: 409 });
+		render(Page);
+		const host = await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.input(host, { target: { value: 'mail.example.org' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		expect(await screen.findByText(t('nadzor.konflikt'))).toBeInTheDocument();
+		view = { ...VIEW, head: 'novi-head' };
+		putResponse = () => new Response(JSON.stringify({ commit: 'abcdef1234' }), { status: 200 });
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.ucitajPonovno') }));
+		await waitFor(() => expect(screen.queryByText(t('nadzor.konflikt'))).toBeNull());
+		// obrazac je zadržao izmjenu
+		expect(screen.getByDisplayValue('mail.example.org')).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		await waitFor(() => expect(put()?.expectedHead).toBe('novi-head'));
+		const email = (put()!.config as { notifications: { email: { host: string } } }).notifications.email;
+		expect(email.host).toBe('mail.example.org');
+	});
+
+	it('invalidMonitoringYmlNeedsConfirmation', async () => {
+		view = { ...VIEW, error: 'nepoznat ključ foo' };
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		const dialog = await screen.findByRole('alertdialog');
+		expect(dialog).toHaveTextContent(t('nadzor.potvrdaNeispravno'));
+		expect(calls.some((c) => c.method === 'PUT')).toBe(false);
+	});
+
+	it('emptyOverrideFallsBackToGlobal: prazno polje nadjačavanja preuzima globalnu vrijednost', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		await fireEvent.input(screen.getByLabelText('n2: cpu'), { target: { value: '' } });
+		await fireEvent.click(screen.getByRole('button', { name: t('nadzor.spremi') }));
+		await waitFor(() => expect(put()).toBeTruthy());
+		const nodes = (put()!.config as { nodes: Record<string, { cpu: number }> }).nodes;
+		expect(nodes.n2.cpu).toBe(75);
+	});
+
+	it('webhook URL ne nudi spremanje lozinke; gumbi proba navode spremljene postavke', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		expect(field('nadzor.webhookUrl').getAttribute('autocomplete')).toBe('new-password');
+		expect(screen.getAllByText(t('nadzor.probaSpremljeno'))).toHaveLength(2);
 	});
 });

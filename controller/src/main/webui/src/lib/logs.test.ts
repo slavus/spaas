@@ -54,3 +54,37 @@ describe('logovi', () => {
 		expect(b.rest).toBe('');
 	});
 });
+
+describe('openStream', () => {
+	it('watchdog: bez ijednog dijela 45 s veza je prekinuta (abort i ondrop)', async () => {
+		const { openStream } = await import('./logs');
+		const { vi } = await import('vitest');
+		vi.useFakeTimers();
+		let signal: AbortSignal | null = null;
+		let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (_u: string, init: RequestInit) => {
+				signal = init.signal as AbortSignal;
+				return new Response(new ReadableStream<Uint8Array>({ start: (c) => (ctrl = c) }), { status: 200 });
+			})
+		);
+		const events: string[] = [];
+		let dropped = 0;
+		try {
+			openStream('/x', { onevent: (e) => events.push(e.type), onfail: () => {}, ondrop: () => dropped++ });
+			await vi.advanceTimersByTimeAsync(30_000);
+			ctrl.enqueue(new TextEncoder().encode('data:{"type":"ping"}\n\n'));
+			await vi.advanceTimersByTimeAsync(30_000);
+			// ping je obnovio rok: nakon 60 s ukupno veza još živi
+			expect(dropped).toBe(0);
+			expect(events).toEqual(['ping']);
+			await vi.advanceTimersByTimeAsync(16_000);
+			expect(dropped).toBe(1);
+			expect(signal!.aborted).toBe(true);
+		} finally {
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		}
+	});
+});

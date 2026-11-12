@@ -141,3 +141,17 @@ describe('topologija s metrikama', () => {
 		expect(screen.getByTestId('tp-cert')).toHaveTextContent(t('topologija.cert', { domena: '*.x.hr', n: 61 }));
 	});
 });
+
+describe('topologija s pragovima', () => {
+	it('mini traka narančasta prema pragu noda', () => {
+		render(Topology, {
+			nodes: [node('n1'), node('n2')],
+			services: [svc('a', 'n1'), svc('b', 'n2')],
+			baseDomain: 'x.hr',
+			load: { n1: load('n1', { cpu: 80 }), n2: load('n2', { cpu: 80 }) },
+			thresholds: { n1: { cpu: 90, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 } }
+		});
+		expect(screen.getByTestId('tp-node-n1').querySelector('.mbar.hot')).toBeNull();
+		expect(screen.getByTestId('tp-node-n2').querySelector('.mbar.hot')).not.toBeNull();
+	});
+});

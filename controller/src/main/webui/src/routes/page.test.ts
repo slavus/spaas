@@ -35,7 +35,9 @@ const OVERVIEW = {
 	top5: [route('a.x.hr', 9), route('b.x.hr', 7, 3), route('c.x.hr', 5), route('d.x.hr', 3), route('e.x.hr', 1)],
 	certDays: { 'a.x.hr': 30 },
 	nodes: {},
-	ts: 1_700_000_000
+	ts: 1_700_000_000,
+	// prag CPU-a noda b je 85: 80 % nije iznad praga
+	thresholds: { b: { cpu: 85, mem: 75, disk: 75, diskCritical: 90, cpuWindowMinutes: 5 } }
 };
 
 let urls: string[] = [];
@@ -69,6 +71,7 @@ describe('Pregled s metrikama', () => {
 		for (const r of rows) expect(r.querySelectorAll('.meter')).toHaveLength(3);
 		expect(rows[0].querySelector('.meter.hot')).not.toBeNull();
 		expect(rows[2].querySelector('.meter.hot')).toBeNull();
+		expect(rows[1].querySelector('.meter.hot')).toBeNull();
 		expect(within(panel).getByRole('link', { name: t('pregled.sviNodeovi') })).toHaveAttribute('href', '/nodes');
 	});
 

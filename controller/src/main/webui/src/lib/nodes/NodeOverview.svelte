@@ -14,7 +14,15 @@
 	import Sparkline from '../charts/Sparkline.svelte';
 	import UsageMeter from '../services/UsageMeter.svelte';
 	import { poll } from '../live.svelte';
-	import { fmtBytes, fmtPct, hot, type NodeMetricsView, type Points } from '../metrics';
+	import {
+		ageMinutes,
+		DEFAULT_THRESHOLDS,
+		fmtBytes,
+		fmtPct,
+		hot,
+		type NodeMetricsView,
+		type Points
+	} from '../metrics';
 
 	/**
 	 * Pregled noda: upozorenja (WG handshake s uputom), kućište s mjeračima CPU-a, RAM-a i diska (sparkline 60 min),
@@ -47,6 +55,22 @@
 	});
 
 	const now = $derived(metrics?.now ?? null);
+	const th = $derived(metrics?.thresholds ?? DEFAULT_THRESHOLDS);
+	let installing = $state(false);
+
+	/** ponovna instalacija spaas-node kao posao (napomena bez kolektora) */
+	async function reinstall() {
+		installing = true;
+		error = null;
+		try {
+			const r = await api.installNode(node.name);
+			await goto(`/jobs/${r.jobId}`);
+		} catch (e) {
+			error = describe(e);
+		} finally {
+			installing = false;
+		}
+	}
 	/** zadnjih 60 min serije za sparkline */
 	function lastHour(p: Points | undefined): (number | null)[] {
 		if (!p || p.values.length === 0) return [];
@@ -104,7 +128,16 @@
 	<div class="note mb">{t('node.wgUpozorenje', { poruka: w.message })}</div>
 {/each}
 {#if now?.state === 'no-collector'}
-	<div class="note mb" role="status">{t('node.bezKolektora')}</div>
+	<div class="note mb" role="status">
+		{t('node.bezKolektora')}
+		{#if canCluster(session.me, 'node.manage')}
+			<div class="btns in">
+				<Btn variant="dark" disabled={installing || viewingAs(session.me)} onclick={reinstall}
+					>{t('node.ponoviInstalaciju')}</Btn
+				>
+			</div>
+		{/if}
+	</div>
 {:else if now?.state === 'stale'}
 	<div class="note info mb" role="status">{t('node.zastarjelo')}</div>
 {:else if now?.state === 'unreachable'}
@@ -135,16 +168,16 @@
 			<div class="rd" data-testid="rack-cpu">
 				<small>{t('node.rackCpu', { n: node.hw?.cores ?? '?' })}</small>
 				<span class="v">{now.cpu == null ? '–' : Math.round(now.cpu)}<em>%</em></span>
-				<Sparkline values={lastHour(metrics?.series?.cpu)} height={34} tone={hot(now.cpu) ? 'hot' : 'ink'} />
-				{#if now.cpu != null}<Meter value={now.cpu} large title={fmtPct(now.cpu)} />{/if}
+				<Sparkline values={lastHour(metrics?.series?.cpu)} height={34} tone={hot(now.cpu, th.cpu) ? 'hot' : 'ink'} />
+				{#if now.cpu != null}<Meter value={now.cpu} hot={th.cpu} large title={fmtPct(now.cpu)} />{/if}
 			</div>
 			<div class="rd" data-testid="rack-ram">
 				<small>{t('node.rackRam', { n: metrics?.memTotal ? gFmt.format(metrics.memTotal / G) : gb(total, 0) })}</small>
 				<span class="v"
 					>{now.mem != null && metrics?.memTotal ? gFmt.format((metrics.memTotal * now.mem) / 100 / G) : '–'}<em>G</em></span
 				>
-				<Sparkline values={lastHour(metrics?.series?.mem)} height={34} tone={hot(now.mem) ? 'hot' : 'ink'} />
-				{#if now.mem != null}<Meter value={now.mem} large title={fmtPct(now.mem)} />{/if}
+				<Sparkline values={lastHour(metrics?.series?.mem)} height={34} tone={hot(now.mem, th.mem) ? 'hot' : 'ink'} />
+				{#if now.mem != null}<Meter value={now.mem} hot={th.mem} large title={fmtPct(now.mem)} />{/if}
 			</div>
 			<div class="rd" data-testid="rack-disk">
 				<small
@@ -153,8 +186,8 @@
 					})}</small
 				>
 				<span class="v">{fullest ? gFmt.format(fullest.used / G) : '–'}<em>G</em></span>
-				<Sparkline values={lastHour(metrics?.series?.disk)} height={34} tone={hot(now.disk) ? 'hot' : 'ink'} />
-				{#if now.disk != null}<Meter value={now.disk} large title={fmtPct(now.disk)} />{/if}
+				<Sparkline values={lastHour(metrics?.series?.disk)} height={34} tone={hot(now.disk, th.disk) ? 'hot' : 'ink'} />
+				{#if now.disk != null}<Meter value={now.disk} hot={th.disk} large title={fmtPct(now.disk)} />{/if}
 				{#if fullest}<small class="sub">{fullest.mount}</small>{/if}
 			</div>
 		{:else}
@@ -238,7 +271,11 @@
 						<td class="mu">{s.containers.map((c) => c.name).join(', ')}</td>
 						<td>{#if u}<UsageMeter value={u.cpu} limit={u.cpuLimit} kind="cpu" />{:else}<span class="mu">–</span>{/if}</td>
 						<td>{#if u}<UsageMeter value={u.mem} limit={u.memLimit} kind="mem" />{:else}<span class="mu">–</span>{/if}</td>
-						<td data-testid="svc-data">{u?.dataBytes != null ? fmtBytes(u.dataBytes) : '–'}</td>
+						<td
+							data-testid="svc-data"
+							title={u?.duTs != null ? t('servisMetrike.izmjerenoPrije', { n: ageMinutes(u.duTs) ?? 0 }) : undefined}
+							>{u?.dataBytes != null ? fmtBytes(u.dataBytes) : '–'}</td
+						>
 						<td data-testid="svc-backup">{u?.backupBytes != null ? fmtBytes(u.backupBytes) : '–'}</td>
 						<td>
 							<Chip variant={s.state === 'ok' ? 'ok' : s.state === 'drift' ? 'drift' : 'dark'}>{t(`stanje.${s.state}`)}</Chip>
