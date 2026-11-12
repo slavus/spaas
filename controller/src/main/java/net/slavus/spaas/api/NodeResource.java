@@ -195,14 +195,37 @@ public class NodeResource {
         if (!net.slavus.spaas.change.ClusterState.load(git).nodes().containsKey(name)) {
             throw new jakarta.ws.rs.NotFoundException();
         }
-        nodeOps.busy(name).ifPresent(holder -> {
-            throw new net.slavus.spaas.node.NodeBusyException(name, holder);
-        });
-        String author = user(ctx);
-        String job = installJobs.node(name, author);
-        audit.record(author, AUDIT_INSTALL, name);
-        return Map.of("jobId", job);
+        // posao drži node do kraja; ponovljeni klik dok radi dobiva isti posao (ne 409 ni drugu instalaciju)
+        synchronized (installing) {
+            String running = installing.get(name);
+            if (running != null && nodeOps.busy(name).filter(INSTALL_HOLDER::equals).isPresent()) {
+                return Map.of("jobId", running);
+            }
+            if (!nodeOps.tryClaim(name, INSTALL_HOLDER)) {
+                throw new net.slavus.spaas.node.NodeBusyException(name, nodeOps.busy(name).orElse(INSTALL_HOLDER));
+            }
+            String author = user(ctx);
+            String job;
+            try {
+                job = installJobs.node(name, author, nodeOps, () -> {
+                    synchronized (installing) {
+                        installing.remove(name);
+                        nodeOps.release(name);
+                    }
+                });
+            } catch (RuntimeException e) {
+                nodeOps.release(name);
+                throw e;
+            }
+            installing.put(name, job);
+            audit.record(author, AUDIT_INSTALL, name);
+            return Map.of("jobId", job);
+        }
     }
+
+    static final String INSTALL_HOLDER = "ponovna instalacija spaas-node";
+    /** Node → posao ponovne instalacije koji upravo radi. */
+    private static final Map<String, String> installing = new java.util.HashMap<>();
 
     /** Nastavak neuspjele pripreme od zapisanog koraka: {@code {jobId}}. */
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
@@ -247,6 +270,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @DELETE
     @Path("/{name}")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> remove(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         NodeService.RemoveResult r = nodes.remove(name, author);
@@ -375,6 +399,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/os-updates/check")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> osUpdatesCheck(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osStatus.startCheck(name, user(ctx)));
     }
@@ -395,6 +420,7 @@ public class NodeResource {
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST
     @Path("/{name}/reboot")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Map<String, String> reboot(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
         return Map.of("jobId", osUpdates.startReboot(name, user(ctx)));
     }

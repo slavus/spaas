@@ -30,6 +30,20 @@ public class BackupInstallJobs {
                 job -> installer.installNode(node, job.step("spaas-node i backup na " + node)));
     }
 
+    /**
+     * Kao {@link #node(String, String)}, ali posao radi kao vlasnik noda koji je pozivatelj već zauzeo
+     * ({@code NodeOps.claim}), a {@code done} (otpuštanje noda) se zove na kraju posla, i kad ne uspije.
+     */
+    public String node(String node, String user, net.slavus.spaas.node.NodeOps ops, Runnable done) {
+        return jobs.start("Instalacija backupa na node " + node, user, job -> {
+            try {
+                ops.asOwner(node, () -> installer.installNode(node, job.step("spaas-node i backup na " + node)));
+            } finally {
+                done.run();
+            }
+        });
+    }
+
     /** Svi nodeovi (promjena cilja backupa); vraća id posla. */
     public String all(String user) {
         return jobs.start("Instalacija backupa na sve nodeove", user, job -> {

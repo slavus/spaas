@@ -98,6 +98,7 @@ public class BackupResource {
     @DELETE
     @Requires(value = Perm.CLUSTER_SETTINGS, scope = Requires.Target.CLUSTER)
     @Path("/backup/target")
+    @Consumes(MediaType.WILDCARD) // bez tijela: GUI ne šalje Content-Type
     public Response deleteTarget(@Context ContainerRequestContext ctx) {
         String commit = backup.removeTarget(author(ctx));
         if (commit == null) {

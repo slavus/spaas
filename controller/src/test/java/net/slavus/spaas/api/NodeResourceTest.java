@@ -638,9 +638,16 @@ class NodeResourceTest {
      */
     @Test
     void bodylessNodeActionsAcceptRequestWithoutContentType() {
-        for (String action : java.util.List.of("install", "provision", "profile/check", "profile/apply")) {
+        for (String action : java.util.List.of("install", "provision", "profile/check", "profile/apply",
+                "os-updates/check", "reboot")) {
             int code = given().cookie("spaas_session", token).post("/api/nodes/nema/" + action).statusCode();
             assertTrue(code != 415, action + ": " + code);
+        }
+        // i brisanja bez tijela (ostale akcije pokriva BodylessActionConsumesTest)
+        for (String path : java.util.List.of("/api/nodes/nema", "/api/cluster/ssh-keys/nema",
+                "/api/templates/catalogs/nema")) {
+            int code = given().cookie("spaas_session", token).delete(path).statusCode();
+            assertTrue(code != 415, path + ": " + code);
         }
     }
 }
