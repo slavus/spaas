@@ -51,7 +51,12 @@ public class LdapConfig {
 
     /** Postavke iz {@code rbac.yml}; prazno dok {@code rbac.yml} nije ispravan. */
     public Optional<LdapSettings> settings() {
-        return rbac.ldap();
+        return settingsView().settings();
+    }
+
+    /** Postavke i jesu li stabilne (prolazna greška čitanja rbac.yml nije isključen LDAP). */
+    public net.slavus.spaas.rbac.RbacState.LdapView settingsView() {
+        return rbac.ldapView();
     }
 
     /**
@@ -62,7 +67,7 @@ public class LdapConfig {
     public Optional<Active> active() throws LdapUnavailableException {
         String head;
         try {
-            head = git.get().head();
+            head = headFn.get();
         } catch (RuntimeException e) {
             head = null;
         }
@@ -70,11 +75,13 @@ public class LdapConfig {
         if (head != null && c != null && head.equals(c.head())) {
             return c.active();
         }
-        Optional<LdapSettings> s = settings();
+        net.slavus.spaas.rbac.RbacState.LdapView view = settingsView();
+        Optional<LdapSettings> s = view.settings();
         Optional<Active> out = s.isEmpty() || !s.get().enabled() ? Optional.empty()
                 : Optional.of(resolve(s.get(), bindPassword().orElse(null)));
-        if (head != null) {
-            // samo uspješno razriješeno (greške se ne pamte); sve ovisi o HEAD-u (rbac.yml, ldap.age)
+        if (head != null && view.stable()) {
+            // samo stabilno stanje (prolazna greška čitanja rbac.yml bi do sljedećeg commita isključila LDAP); sve
+            // ovisi o HEAD-u (rbac.yml, ldap.age)
             activeCache = new Cached(head, out);
         }
         return out;
@@ -83,6 +90,9 @@ public class LdapConfig {
     private record Cached(String head, Optional<Active> active) {}
 
     private volatile Cached activeCache;
+
+    /** HEAD gita (u testu zamjenjiv). */
+    java.util.function.Supplier<String> headFn = () -> git.get().head();
 
     /** Postavke {@code s} i bind lozinka za spajanje (LDAP je uvijek vanjski, na {@code s.url()}). */
     public Active resolve(LdapSettings s, String bindPassword) {

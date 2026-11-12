@@ -6,6 +6,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Semaphore;
 import net.slavus.spaas.auth.AuthUnavailableException;
 import net.slavus.spaas.auth.ExternalAuthenticator;
@@ -39,6 +40,19 @@ public class LdapAuthenticator implements ExternalAuthenticator {
 
     @Inject
     LdapUsers users;
+
+    @Inject
+    UserStore localUsers;
+
+    @Inject
+    jakarta.enterprise.inject.Instance<net.slavus.spaas.auth.SessionStore> sessions;
+
+    @Inject
+    jakarta.enterprise.event.Event<UserAccessChanged> events;
+
+    /** Zamjenjivo u testovima (bez CDI-ja). */
+    java.util.function.Supplier<net.slavus.spaas.auth.SessionStore> sessionStore = () -> sessions.get();
+    java.util.function.Consumer<UserAccessChanged> accessEvents = e -> events.fire(e);
 
     Clock clock = Clock.systemUTC();
     final Semaphore slots = new Semaphore(MAX_CONCURRENT);
@@ -94,8 +108,34 @@ public class LdapAuthenticator implements ExternalAuthenticator {
                     + " ukloni u Postavke → Korisnici.", u.username(), u.dn(), known.get().dn());
             return Optional.empty();
         }
+        // lokalni račun istog imena (bilo koja slova) ima prednost: LDAP korisnik ga ne smije preuzeti ni u predmemoriji
+        if (localUsers.findNameIgnoreCase(u.username()).isPresent()) {
+            LOG.warnf("LDAP korisnik %s ima isto ime kao lokalni račun; prijava LDAP-om odbijena.", u.username());
+            return Optional.empty();
+        }
+        boolean groupsChanged = known.isPresent() && !known.get().groups().equals(new java.util.TreeSet<>(u.groups()));
         users.recordLogin(u, clock.instant());
+        if (groupsChanged) {
+            // nove grupe vrijede odmah i u drugim otvorenim sesijama (ne tek pri sinkronizaciji); slušatelji (SSH
+            // ključevi) ponovno računaju pristup
+            sessionStore.get().setGroups(u.username(), net.slavus.spaas.auth.Principal.LDAP, u.groups());
+            try {
+                accessEvents.accept(new UserAccessChanged(Set.of(u.username())));
+            } catch (RuntimeException ex) {
+                LOG.warnf(ex, "Slušatelj promjene pristupa korisnika nije uspio");
+            }
+        }
         return Optional.of(new ExternalUser(u.username(), u.displayName(), u.groups()));
+    }
+
+    /** Otisak adrese i povjerenja trenutnih postavki ({@link LdapChanges#fingerprint}); {@code off} kad ih nema. */
+    @Override
+    public String stateToken() {
+        try {
+            return config.settings().map(LdapChanges::fingerprint).orElse("off");
+        } catch (RuntimeException e) {
+            return "nepoznato";
+        }
     }
 
     /** Nove postavke (rbac.yml): sljedeća prijava odmah pokušava LDAP, bez čekanja kraja pauze nakon greške. */

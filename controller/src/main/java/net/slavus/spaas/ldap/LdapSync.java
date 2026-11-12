@@ -212,10 +212,14 @@ public class LdapSync {
                 sessions.deleteAll(name, Principal.LDAP);
                 disabled++;
                 touched.add(name);
-            } else if (u != null && users.refresh(u, now)) {
+            } else if (u != null) {
+                boolean groupsChanged = users.refresh(u, now);
+                // otvorene sesije uvijek dobivaju grupe iz LDAP-a (i kad je predmemoriju već osvježila prijava)
                 sessions.setGroups(name, Principal.LDAP, u.groups());
-                changed++;
-                touched.add(name);
+                if (groupsChanged) {
+                    changed++;
+                    touched.add(name);
+                }
             }
         }
         return new SyncResult(active.size(), disabled, changed);

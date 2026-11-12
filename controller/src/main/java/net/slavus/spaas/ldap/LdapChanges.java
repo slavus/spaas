@@ -53,7 +53,12 @@ public class LdapChanges {
     /** Usporedba sa zapamćenim stanjem; true kad su LDAP sesije opozvane. */
     public synchronized boolean check() {
         try {
-            Optional<LdapSettings> s = config.settings();
+            net.slavus.spaas.rbac.RbacState.LdapView view = config.settingsView();
+            if (!view.stable()) {
+                // prolazna greška čitanja rbac.yml: ni opoziv ni novo zapamćeno stanje
+                return false;
+            }
+            Optional<LdapSettings> s = view.settings();
             String endpoint = s.map(LdapChanges::fingerprint).orElse("0");
             Optional<String> prev = flags.get(FLAG_ENDPOINT);
             boolean revoke = prev.isPresent() && prev.get().startsWith("1|") && !prev.get().equals(endpoint);

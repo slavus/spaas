@@ -288,6 +288,16 @@ class LdapSyncTest {
     }
 
     @Test
+    void syncAlignsSessionGroupsEvenWhenCacheIsCurrent() {
+        login(user("ana", "cn=office"));
+        // sesija sa starim grupama (npr. otvorena prije prijave koja je osvježila ldap_user)
+        String stale = sessions.create(new Principal("ana", Principal.LDAP, Set.of("cn=office", "cn=admins"), null));
+        LdapSync.SyncResult r = sync.syncNow("admin");
+        assertEquals(0, r.changed());
+        assertEquals(Set.of("cn=office"), sessions.principal(stale).orElseThrow().groups());
+    }
+
+    @Test
     void scheduledSyncHonoursInterval() {
         login(user("ana"));
         sync.tick();

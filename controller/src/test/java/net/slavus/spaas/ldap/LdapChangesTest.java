@@ -39,8 +39,8 @@ class LdapChangesTest {
         c.sessionStore = () -> sessions;
         c.config = new LdapConfig() {
             @Override
-            public Optional<LdapSettings> settings() {
-                return Optional.ofNullable(current);
+            public net.slavus.spaas.rbac.RbacState.LdapView settingsView() {
+                return new net.slavus.spaas.rbac.RbacState.LdapView(Optional.ofNullable(current), true);
             }
         };
         return c;

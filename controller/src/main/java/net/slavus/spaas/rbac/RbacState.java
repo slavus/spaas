@@ -82,11 +82,22 @@ public class RbacState {
      * (tada se prijavljuje samo breakglass, pa ni LDAP ne treba). Bez datoteke: zadane (isključen LDAP).
      */
     public Optional<LdapSettings> ldap() {
+        return ldapView().settings();
+    }
+
+    /**
+     * LDAP postavke i jesu li stabilne: {@code stable} je false kad se rbac.yml privremeno ne može pročitati (repo,
+     * baza); tada se ishod ne smije pamtiti ni tumačiti kao isključen LDAP.
+     */
+    public record LdapView(Optional<LdapSettings> settings, boolean stable) {}
+
+    public LdapView ldapView() {
         Snapshot s = snapshot();
         if (s.invalid() != null) {
-            return Optional.empty();
+            return new LdapView(Optional.empty(), s.cacheable());
         }
-        return Optional.of(s.config() != null ? s.config().ldap() : LdapSettings.defaults());
+        return new LdapView(Optional.of(s.config() != null ? s.config().ldap() : LdapSettings.defaults()),
+                s.cacheable());
     }
 
     /** Novi {@code rbac.yml}: predmemorija se ionako mijenja s HEAD-om, a ovo je ne čeka. */

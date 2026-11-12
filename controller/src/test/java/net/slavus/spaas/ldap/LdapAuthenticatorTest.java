@@ -28,10 +28,16 @@ class LdapAuthenticatorTest {
     LdapSyncTest.FakeClient client;
     LdapUsers users;
     Instant now = Instant.parse("2026-11-11T10:00:00Z");
+    net.slavus.spaas.auth.UserStore localUsers;
+    net.slavus.spaas.auth.SessionStore sessions;
+    final List<UserAccessChanged> events = new java.util.ArrayList<>();
 
     @BeforeEach
     void setUp() {
-        users = new LdapUsers(TestDb.create(tmp.resolve("t.db")));
+        javax.sql.DataSource ds = TestDb.create(tmp.resolve("t.db"));
+        users = new LdapUsers(ds);
+        localUsers = new net.slavus.spaas.auth.UserStore(ds);
+        sessions = new net.slavus.spaas.auth.SessionStore(ds);
         client = new LdapSyncTest.FakeClient() {
             @Override
             public Optional<LdapUser> authenticate(LdapSettings s, String bp, String u, char[] p)
@@ -46,6 +52,9 @@ class LdapAuthenticatorTest {
         auth = new LdapAuthenticator();
         auth.client = client;
         auth.users = users;
+        auth.localUsers = localUsers;
+        auth.sessionStore = () -> sessions;
+        auth.accessEvents = events::add;
         auth.config = new LdapConfig() {
             @Override
             public Optional<Active> active() {
@@ -53,6 +62,49 @@ class LdapAuthenticatorTest {
             }
         };
         auth.clock = Clock.fixed(now, ZoneOffset.UTC);
+    }
+
+    @Test
+    void localAccountNameNeverRecordedAsLdapUser() throws Exception {
+        localUsers.create("Marko", "lokalna-lozinka-1".toCharArray());
+        client.dir.put("marko", new LdapUser("uid=marko,dc=x", "marko", "Marko", null, Set.of("cn=admins")));
+        assertTrue(auth.authenticate("marko", "x".toCharArray()).isEmpty());
+        assertTrue(users.find("marko").isEmpty(), "ne upisuje se u ldap_user");
+    }
+
+    @Test
+    void reloginWithFewerGroupsUpdatesOtherSessions() throws Exception {
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "ana", "Ana", null, Set.of("cn=admins", "cn=office")));
+        auth.authenticate("ana", "x".toCharArray()).orElseThrow();
+        String older = sessions.create(new net.slavus.spaas.auth.Principal("ana", net.slavus.spaas.auth.Principal.LDAP,
+                Set.of("cn=admins", "cn=office"), null));
+        assertTrue(events.isEmpty());
+
+        client.dir.put("ana", new LdapUser("uid=ana,dc=x", "ana", "Ana", null, Set.of("cn=office")));
+        auth.authenticate("ana", "x".toCharArray()).orElseThrow();
+
+        assertEquals(Set.of("cn=office"), sessions.principal(older).orElseThrow().groups(),
+                "starija sesija gubi grupu odmah, ne tek pri sinkronizaciji");
+        assertEquals(List.of(new UserAccessChanged(Set.of("ana"))), events);
+        // ista prijava bez promjene grupa ne šalje događaj
+        auth.authenticate("ana", "x".toCharArray()).orElseThrow();
+        assertEquals(1, events.size());
+    }
+
+    @Test
+    void stateTokenFollowsAddressAndTrust() {
+        String before = auth.stateToken();
+        LdapSettings[] current = {LdapSyncTest.SETTINGS};
+        auth.config = new LdapConfig() {
+            @Override
+            public Optional<LdapSettings> settings() {
+                return Optional.of(current[0]);
+            }
+        };
+        String a = auth.stateToken();
+        current[0] = current[0].withUrl("ldaps://drugi.example.hr");
+        assertTrue(!a.equals(auth.stateToken()));
+        assertTrue(before != null);
     }
 
     @Test
