@@ -154,6 +154,16 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.LdapResource#testUser(net.slavus.spaas.api.LdapResource$TestUserRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
+        put("net.slavus.spaas.api.MetricsResource#node(java.lang.String,java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#nodes()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#overview()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#service(java.lang.String,java.lang.String)",
+                Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_VIEW));
+        put("net.slavus.spaas.api.MetricsResource#traffic(java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.NodeResource#add(net.slavus.spaas.api.dto.AddNodeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#discovery(java.lang.String)",
