@@ -138,6 +138,20 @@ class MetricsAttentionTest {
         assertEquals("disk / 93 % (prag 90 %)", error.message());
     }
 
+    /** Disk kao df (used/(used+avail)): 1000 B, zauzeto 720, slobodno 230 (rezerva roota 50) je 76 %, ne 72 %. */
+    @Test
+    void diskPercentIsDfLike() {
+        long ts = NOW;
+        Sample.Fs fs = new Sample.Fs("/host", 1000, 720, 230);
+        NodePoint p = new NodePoint("n1", ts, 5, 100, 1000, 720, 950, 0, 0, 0);
+        store.insert(List.of(p), List.of(), List.of());
+        latest.node("n1", new Sample(ts, null, 0, 1000, 900, List.of(fs), Map.of(), List.of(), Map.of(), null, null),
+                p);
+        assertEquals(75.789, latest.node("n1").orElseThrow().diskPct(), 1e-3);
+        NodeAttention.Issue warn = find(attention.issues("n1"), "node-disk");
+        assertEquals("disk / 76 % (prag 75 %)", warn.message());
+    }
+
     @Test
     void hysteresisClearsBelowThresholdMinus5() {
         point("n1", NOW - 2, 5, 10, 76);

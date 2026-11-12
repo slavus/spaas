@@ -200,4 +200,23 @@ class SampleParserTest {
         assertEquals(1, out.get(0).stats().size());
         assertEquals(2, p.skippedLines());
     }
+
+    /**
+     * Novi kolektor piše i slobodno ({@code mount \t ukupno \t zauzeto \t slobodno}); stari tri stupca (slobodno
+     * nepoznato, -1). Mount s razmakom i brojem na kraju se ne miješa sa stupcima kad su odvojeni tabom.
+     */
+    @Test
+    void dfWithAvailableColumnAndOldFormat() throws Exception {
+        SampleParser p = new SampleParser();
+        List<Sample> out = parse(p, """
+                @sample 1800000000 1
+                @df
+                /host\t100\t90\t5
+                /host/backups\t100\t50
+                /host/moj disk 2\t300\t30\t270
+                @end""");
+        assertEquals(List.of(new Sample.Fs("/host", 100, 90, 5), new Sample.Fs("/host/backups", 100, 50, -1),
+                new Sample.Fs("/host/moj disk 2", 300, 30, 270)), out.get(0).fs());
+        assertEquals(0, p.skippedLines());
+    }
 }

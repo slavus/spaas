@@ -175,6 +175,26 @@ class RatesTest {
         assertEquals(0.0, p.rxBps());
     }
 
+    /**
+     * Postotak diska kao df: used/(used+avail), jer root rezervira blokove (ext4 5 %): disk 100 GB, zauzeto 90,
+     * slobodno 5 je 95 %, ne 90 %. Bez stupca avail (stari kolektor) vrijedi used/total.
+     */
+    @Test
+    void diskPercentIsDfLike() {
+        Sample.Fs reserved = new Sample.Fs("/host", 100, 90, 5);
+        assertEquals(94.736842, reserved.pct(), 1e-5);
+        assertEquals(95, reserved.size());
+        assertEquals(40.0, new Sample.Fs("/host", 100, 40).pct(), 1e-9, "bez avail: used/total");
+        assertTrue(Double.isNaN(new Sample.Fs("/host", 0, 0, 0).pct()));
+
+        // drugi disk ima veći used/total (91 %), ali manji df postotak (91/(91+9) = 91 % < 94,7 %)
+        List<Sample.Fs> fs = List.of(reserved, new Sample.Fs("/host/backups", 100, 91, 9));
+        NodePoint p = Rates.node("n1", sample(T, 1000, 4000, Map.of(), fs), sample(T + 15, 1100, 4400, Map.of(), fs))
+                .orElseThrow();
+        assertEquals(90, p.diskUsed());
+        assertEquals(95, p.diskTotal(), "pohrana računa used/total, pa je total ovdje used+avail");
+    }
+
     @Test
     void containersMappedToServices() throws Exception {
         Sample s = SampleParserTest.parseResource("sample-node.smp").get(0);

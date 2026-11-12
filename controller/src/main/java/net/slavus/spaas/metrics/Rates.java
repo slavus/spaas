@@ -51,9 +51,11 @@ public final class Rates {
             rx += drx;
             tx += dtx;
         }
+        // najpuniji datotečni sustav po postotku kao df (used/(used+avail)); pohrana računa disk_used/disk_total, pa
+        // je disk_total ovdje used+avail (bez rezerve roota), a bez avail ukupna veličina
         Sample.Fs disk = null;
         for (Sample.Fs f : cur.fs()) {
-            if (f.total() > 0 && (disk == null || (double) f.used() / f.total() > (double) disk.used() / disk.total())) {
+            if (f.size() > 0 && (disk == null || f.pct() > disk.pct())) {
                 disk = f;
             }
         }
@@ -61,7 +63,7 @@ public final class Rates {
         boolean memKnown = cur.memTotal() > 0 && cur.memAvailable() >= 0 && cur.memAvailable() <= cur.memTotal();
         return Optional.of(new NodePoint(node, cur.ts(), busy * 100.0 / total,
                 memKnown ? cur.memTotal() - cur.memAvailable() : 0, memKnown ? cur.memTotal() : 0,
-                disk == null ? 0 : disk.used(), disk == null ? 0 : disk.total(), (double) rx / dt,
+                disk == null ? 0 : disk.used(), disk == null ? 0 : disk.size(), (double) rx / dt,
                 (double) tx / dt, cur.load1()));
     }
 

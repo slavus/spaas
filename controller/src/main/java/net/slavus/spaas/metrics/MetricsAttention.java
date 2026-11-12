@@ -174,11 +174,12 @@ public class MetricsAttention implements NodeRemoved {
                 f.mount().length()).thenComparing(Sample.Fs::mount)).toList();
         for (Sample.Fs f : byMount) {
             // isti datotečni sustav pod više mountova (npr. / i /opt/spaas): jedna stavka
-            if (f.total() <= 0 || !seen.add(f.total() + "/" + f.used())) continue;
+            if (f.size() <= 0 || !seen.add(f.total() + "/" + f.used() + "/" + f.avail())) continue;
             String mount = displayMount(f.mount());
             mounts.add(mount);
             String key = node + "|node-disk|" + mount;
-            double pct = f.used() * 100.0 / f.total();
+            // kao df: used/(used+avail), bez stupca slobodno used/total
+            double pct = f.pct();
             int raise = pct > t.diskCritical() ? 2 : pct > t.disk() ? 1 : 0;
             int lvl = level(key, raise, keep(key, pct, t.disk(), t.diskCritical()));
             if (lvl > 0) {

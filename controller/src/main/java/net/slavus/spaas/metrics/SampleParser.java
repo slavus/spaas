@@ -374,8 +374,26 @@ public class SampleParser {
         return true;
     }
 
-    /** {@code mount \t ukupno \t zauzeto}; zadnja dva polja su brojevi, mount je ostatak. */
+    /**
+     * {@code mount \t ukupno \t zauzeto \t slobodno} (kolektor od plana 8) ili {@code mount \t ukupno \t zauzeto}
+     * (slobodno nepoznato); bez tabova zadnja dva polja su brojevi, a mount je ostatak.
+     */
     private static boolean df(Acc a, String line) {
+        if (line.indexOf('\t') >= 0) {
+            String[] f = line.split("\t", -1);
+            if (f.length != 3 && f.length != 4 || f[0].isEmpty()) {
+                return false;
+            }
+            Long total = parseLong(f[1].strip());
+            Long used = parseLong(f[2].strip());
+            Long avail = f.length == 4 ? parseLong(f[3].strip()) : Long.valueOf(-1);
+            if (total == null || used == null || avail == null || total < 0 || used < 0
+                    || f.length == 4 && avail < 0) {
+                return false;
+            }
+            a.fs.add(new Sample.Fs(f[0], total, used, avail));
+            return true;
+        }
         String[] t = line.strip().split("\\s+");
         if (t.length < 3) {
             return false;

@@ -249,7 +249,8 @@ class NodeImageIT {
             assertTrue(samples.stream().skip(1).allMatch(x -> x.ts() % 5 == 0),
                     "poravnato na višekratnik intervala: " + samples.stream().map(x -> x.ts()).toList());
             assertTrue(last.cpu() != null && last.memTotal() > 0 && !last.net().isEmpty(), last.toString());
-            assertTrue(last.fs().stream().anyMatch(f -> f.mount().equals("/host") && f.total() > 0), last.fs()
+            assertTrue(last.fs().stream().anyMatch(f -> f.mount().equals("/host") && f.total() > 0 && f.avail() >= 0
+                    && f.used() + f.avail() <= f.total()), last.fs()
                     .toString());
             assertTrue(last.ps().stream().anyMatch(p -> p.id().equals(cid) && p.name().equals(name)),
                     last.ps().toString());

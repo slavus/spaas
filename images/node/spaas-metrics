@@ -179,7 +179,8 @@ s_df() {
     case "$seen" in *"|$p|"*) continue ;; esac
     seen="$seen|$p|"
     [ -d "$p" ] || continue
-    out="$(q df -P -B1 -- "$p" | awk 'NR == 2 { print $2 "\t" $3 }')" || return 1
+    # ukupno, zauzeto, slobodno za korisnike (postotak kao df: zauzeto/(zauzeto+slobodno))
+    out="$(q df -P -B1 -- "$p" | awk 'NR == 2 { print $2 "\t" $3 "\t" $4 }')" || return 1
     [ -n "$out" ] || return 1
     printf '%s\t%s\n' "$p" "$out"
   done

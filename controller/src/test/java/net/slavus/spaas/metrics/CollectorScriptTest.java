@@ -443,6 +443,8 @@ class CollectorScriptTest {
         assertEquals(List.of(tmp.resolve("host").toString(), tmp.resolve("host/srv").toString(),
                 tmp.resolve("host/backups").toString()), s.fs().stream().map(Sample.Fs::mount).toList());
         assertTrue(s.fs().get(0).total() > 0);
+        assertTrue(s.fs().stream().allMatch(f -> f.avail() >= 0 && f.used() + f.avail() <= f.total()),
+                "df stupac slobodno: " + s.fs());
         assertEquals(5000000L, s.net().get("eth0").rx());
         assertEquals(new Sample.Ps("d4e5f6a1b2c3", "old-thing", "exited", null, null), s.ps().get(1));
         assertEquals(2.0, s.stats().get("a1b2c3d4e5f6").cpuPct());

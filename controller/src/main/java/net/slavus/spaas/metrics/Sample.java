@@ -23,8 +23,30 @@ public record Sample(long ts, CpuTimes cpu, double load1, long memTotal, long me
     /** Zbroj jiffyja: {@code busy} bez idle i iowait, {@code total} sa svima. */
     public record CpuTimes(long busy, long total) {}
 
-    /** Datotečni sustav: mount u kontejneru kolektora ({@code /host...}), veličina i zauzeće u bajtovima. */
-    public record Fs(String mount, long total, long used) {}
+    /**
+     * Datotečni sustav: mount u kontejneru kolektora ({@code /host...}), veličina, zauzeće i slobodno za korisnike u
+     * bajtovima ({@code avail} je -1 kod starog kolektora bez tog stupca).
+     */
+    public record Fs(String mount, long total, long used, long avail) {
+
+        public Fs(String mount, long total, long used) {
+            this(mount, total, used, -1);
+        }
+
+        /**
+         * Veličina na koju se odnosi postotak: kao df {@code used + avail} (bez rezerve roota, npr. 5 % na ext4), bez
+         * {@code avail} ukupna veličina.
+         */
+        public long size() {
+            return avail >= 0 ? used + avail : total;
+        }
+
+        /** Zauzeće u postocima kao df ({@code used/(used+avail)}); bez avail {@code used/total}; NaN za prazan. */
+        public double pct() {
+            long size = size();
+            return size > 0 ? used * 100.0 / size : Double.NaN;
+        }
+    }
 
     /** Brojači sučelja iz {@code /proc/net/dev} u bajtovima. */
     public record NetDev(long rx, long tx) {}

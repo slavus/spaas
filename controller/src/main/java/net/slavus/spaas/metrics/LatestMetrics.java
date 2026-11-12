@@ -126,10 +126,9 @@ public class LatestMetrics {
         double memPct = memKnown ? (s.memTotal() - s.memAvailable()) * 100.0 / s.memTotal() : Double.NaN;
         double diskPct = Double.NaN;
         for (Sample.Fs f : s.fs()) {
-            if (f.total() > 0) {
-                double pct = f.used() * 100.0 / f.total();
-                if (Double.isNaN(diskPct) || pct > diskPct) diskPct = pct;
-            }
+            // kao df: used/(used+avail), bez stupca slobodno used/total
+            double pct = f.pct();
+            if (!Double.isNaN(pct) && (Double.isNaN(diskPct) || pct > diskPct)) diskPct = pct;
         }
         nodes.put(node, new NodeNow(s.ts(), cpu, memPct, diskPct, s.fs(), memKnown ? s.memTotal() : -1,
                 memKnown ? s.memAvailable() : -1, receivedAt));

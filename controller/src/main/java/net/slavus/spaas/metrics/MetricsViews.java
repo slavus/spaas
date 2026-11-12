@@ -169,7 +169,8 @@ public class MetricsViews {
         Map<String, Points> series = store.node(name, r, now);
         LatestMetrics.NodeNow n = fresh(name);
         List<Sample.Fs> fs = n == null ? List.of() : n.fs().stream()
-                .map(f -> new Sample.Fs(MetricsAttention.displayMount(f.mount()), f.total(), f.used())).toList();
+                .map(f -> new Sample.Fs(MetricsAttention.displayMount(f.mount()), f.total(), f.used(), f.avail()))
+                .toList();
         Long memTotal = n == null || n.memTotal() < 0 ? null : n.memTotal();
         Map<String, Long> data = store.du(name, "data");
         Map<String, Long> backups = store.du(name, "backups");
