@@ -529,6 +529,14 @@ public class MetricsStore {
         return out;
     }
 
+    /** Vrijeme zadnjeg mjerenja du po servisu (epoch s), za {@code kind} {@code data} ili {@code backups}. */
+    public Map<String, Long> duTs(String node, String kind) {
+        Map<String, Long> out = new LinkedHashMap<>();
+        query("SELECT service, ts FROM du WHERE node = ? AND kind = ? ORDER BY service",
+                rs -> out.put(rs.getString(1), rs.getLong(2)), node, kind);
+        return out;
+    }
+
     /** Prosjek CPU-a noda (%) iz sirovih točaka s {@code from <= ts < until}; NaN kad točaka nema. */
     public double cpuAvg(String node, long from, long until) {
         double[] v = {Double.NaN};

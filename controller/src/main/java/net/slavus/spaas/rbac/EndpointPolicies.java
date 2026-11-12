@@ -180,6 +180,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.NodeResource#fail2banConfig(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.NodeResource#install(java.lang.String,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#list()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.NodeResource#nodeCredentials(java.lang.String)",

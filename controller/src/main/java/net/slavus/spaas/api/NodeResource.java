@@ -173,6 +173,36 @@ public class NodeResource {
         return Map.of("script", provision.preview(req));
     }
 
+    @Inject
+    net.slavus.spaas.repo.GitStore git;
+
+    @Inject
+    net.slavus.spaas.auth.Audit audit;
+
+    static final String AUDIT_INSTALL = "ponovna instalacija spaas-node";
+
+    /**
+     * Ponovna instalacija {@code spaas-node} (kolektor metrika, skripte i raspored backupa) kao posao: {@code {jobId}}.
+     * Za node bez kolektora ({@code no-collector}); 404 za nepoznat node, 409 {@code NODE_BUSY} dok na nodeu radi
+     * druga operacija.
+     */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
+    @POST
+    @Path("/{name}/install")
+    public Map<String, String> install(@PathParam("name") String name, @Context ContainerRequestContext ctx) {
+        net.slavus.spaas.repo.ServiceName.validate(name);
+        if (!net.slavus.spaas.change.ClusterState.load(git).nodes().containsKey(name)) {
+            throw new jakarta.ws.rs.NotFoundException();
+        }
+        nodeOps.busy(name).ifPresent(holder -> {
+            throw new net.slavus.spaas.node.NodeBusyException(name, holder);
+        });
+        String author = user(ctx);
+        String job = installJobs.node(name, author);
+        audit.record(author, AUDIT_INSTALL, name);
+        return Map.of("jobId", job);
+    }
+
     /** Nastavak neuspjele pripreme od zapisanog koraka: {@code {jobId}}. */
     @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
     @POST

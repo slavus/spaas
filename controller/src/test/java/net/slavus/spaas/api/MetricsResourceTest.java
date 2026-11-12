@@ -285,4 +285,33 @@ class MetricsResourceTest {
         as(admin()).get("/api/metrics/traffic").then().statusCode(200)
                 .body("routes.find { it.domain == 'mtr.test.local' }.rps", nullValue());
     }
+
+    @Test
+    void thresholdsAndDuTimeExposedReadOnly() {
+        Mockito.when(latest.node(Mockito.anyString())).thenReturn(Optional.empty());
+        Mockito.when(latest.hosts()).thenReturn(Map.of());
+        commit(Map.of(RepoPaths.monitoringYml(), """
+                thresholds: {cpu: 80, mem: 70, disk: 60, diskCritical: 95, cpuWindowMinutes: 5}
+                nodes:
+                  edge: {cpu: 90}
+                """), Set.of());
+        store.putDu("edge", "data", Map.of(WEB, 1000L), 1_700_000_000L);
+        store.putDu("edge", "backups", Map.of(WEB, 500L), 1_700_000_100L);
+        try {
+            String admin = admin();
+            as(admin).get("/api/metrics/nodes/edge").then().statusCode(200)
+                    .body("thresholds.cpu", equalTo(90)).body("thresholds.disk", equalTo(60))
+                    .body("services.find { it.service == '" + WEB + "' }.duTs", equalTo(1_700_000_100));
+            as(admin).get("/api/metrics/nodes").then().statusCode(200)
+                    .body("thresholds.edge.cpu", equalTo(90)).body("thresholds.edge.mem", equalTo(70));
+            as(admin).get("/api/metrics/overview").then().statusCode(200)
+                    .body("thresholds.edge.diskCritical", equalTo(95));
+            as(admin).get("/api/metrics/services/" + WEB).then().statusCode(200)
+                    .body("duTs", equalTo(1_700_000_100)).body("dataBytes", equalTo(1000));
+        } finally {
+            store.putDu("edge", "data", Map.of(), 0);
+            store.putDu("edge", "backups", Map.of(), 0);
+            commit(Map.of(), Set.of(RepoPaths.monitoringYml()));
+        }
+    }
 }

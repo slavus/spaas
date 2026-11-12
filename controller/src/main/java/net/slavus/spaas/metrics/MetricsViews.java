@@ -62,6 +62,24 @@ public class MetricsViews {
     @Inject
     ConfiguredHosts configuredHosts;
 
+    @Inject
+    MetricsAttention attention;
+
+    /** Pragovi noda iz {@code monitoring.yml} (nadjačani ili globalni); neispravna datoteka daje zadane. */
+    private Thresholds thresholds(String node) {
+        try {
+            return attention.config().forNode(node);
+        } catch (RuntimeException e) {
+            return Thresholds.DEFAULTS;
+        }
+    }
+
+    private Map<String, Thresholds> thresholds(java.util.Collection<String> nodes) {
+        Map<String, Thresholds> out = new TreeMap<>();
+        for (String n : nodes) out.put(n, thresholds(n));
+        return out;
+    }
+
     Clock clock = Clock.systemUTC();
 
     private long now() {
@@ -99,7 +117,8 @@ public class MetricsViews {
         List<RouteRow> top = routes.stream()
                 .filter(r -> !CaddyCounters.OTHER.equals(r.domain()) && mean(r.spark()) != null)
                 .sorted(Comparator.comparing((RouteRow r) -> mean(r.spark())).reversed()).limit(TOP).toList();
-        return new OverviewMetrics(rps, e5pct, busiest(nodes.values()), top, certDays(routes), nodes, now());
+        return new OverviewMetrics(rps, e5pct, busiest(nodes.values()), top, certDays(routes), nodes, now(),
+                thresholds(nodes.keySet()));
     }
 
     /** {@value #BUSIEST} nodeova po najvećem od CPU-a, RAM-a i diska; nodeovi bez podataka na kraju. */
@@ -136,7 +155,8 @@ public class MetricsViews {
         Map<String, NodeLoad> loads = loads(state);
         long now = now();
         return new NodeMetricsView.All(loads, store.sparks("node:cpu", loads.keySet(), now),
-                store.sparks("node:mem", loads.keySet(), now), store.sparks("node:disk", loads.keySet(), now));
+                store.sparks("node:mem", loads.keySet(), now), store.sparks("node:disk", loads.keySet(), now),
+                thresholds(loads.keySet()));
     }
 
     private Map<String, NodeLoad> loads(ClusterState state) {
@@ -174,6 +194,7 @@ public class MetricsViews {
         Long memTotal = n == null || n.memTotal() < 0 ? null : n.memTotal();
         Map<String, Long> data = store.du(name, "data");
         Map<String, Long> backups = store.du(name, "backups");
+        Map<String, Long> duTs = duTs(name);
         List<NodeMetricsView.ServiceOnNode> services = new ArrayList<>();
         state.services().forEach((svc, spec) -> {
             if (!name.equals(spec.node()) || !canView.test(svc)) return;
@@ -185,10 +206,17 @@ public class MetricsViews {
                     .reduce(Long::sum).orElse(null);
             Limits l = limits(state.compose(svc));
             services.add(new NodeMetricsView.ServiceOnNode(svc, cpu, mem, l.cpuTotal(), l.memTotal(), data.get(svc),
-                    backups.get(svc)));
+                    backups.get(svc), duTs.get(svc)));
         });
         return new NodeMetricsView(load(name, collector.health().get(name)), series, fs, memTotal,
-                last(series.get("rx")), last(series.get("tx")), services);
+                last(series.get("rx")), last(series.get("tx")), services, thresholds(name));
+    }
+
+    /** Zadnje mjerenje du po servisu: novije od {@code _data} i backupa (epoch s). */
+    private Map<String, Long> duTs(String node) {
+        Map<String, Long> out = new java.util.HashMap<>(store.duTs(node, "data"));
+        store.duTs(node, "backups").forEach((k, v) -> out.merge(k, v, Math::max));
+        return out;
     }
 
     private static Double last(Points p) {
@@ -276,7 +304,8 @@ public class MetricsViews {
         }
         String node = spec.node();
         return new ServiceMetricsView(series, containers, node == null ? null : store.du(node, "data").get(name),
-                node == null ? null : store.du(node, "backups").get(name), spec.domain(),
+                node == null ? null : store.du(node, "backups").get(name), node == null ? null : duTs(node).get(name),
+                spec.domain(),
                 domain == null ? null : latest.hosts().get(domain));
     }
 
