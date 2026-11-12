@@ -1,21 +1,45 @@
 <script lang="ts">
 	import type { NodeSummary, ServiceSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { layout, needsAttention, role, type Filter } from '#lib/topology.ts';
+	import { baseCert, fmtPct, fmtRate, type AttentionItem, type NodeLoad } from '#lib/metrics.ts';
+	import { layout, needsAttention, nodeAlert, role, type Filter } from '#lib/topology.ts';
 
 	interface Props {
 		nodes: NodeSummary[];
 		services: ServiceSummary[];
 		baseDomain: string | null;
 		network?: string;
+		/** zadnje opterećenje po nodeu (`/api/metrics/overview`); bez njega nema mini traka */
+		load?: Record<string, NodeLoad>;
+		/** stavke pažnje (okvir noda i filter „treba pažnju“) */
+		attention?: AttentionItem[];
+		/** ukupno zahtjeva u sekundi (na žici internet → Caddy) */
+		rps?: number | null;
+		/** dani do isteka certifikata po domeni */
+		certDays?: Record<string, number>;
 	}
 
-	let { nodes, services, baseDomain, network = 'wg0' }: Props = $props();
+	let {
+		nodes,
+		services,
+		baseDomain,
+		network = 'wg0',
+		load = {},
+		attention = [],
+		rps = null,
+		certDays = {}
+	}: Props = $props();
+
+	const alerts = $derived(
+		Object.fromEntries(nodes.map((n) => [n.name, nodeAlert(load[n.name], attention, n.name)] as const))
+	);
+	const alerted = $derived(new Set(Object.entries(alerts).filter(([, a]) => a).map(([n]) => n)));
+	const cert = $derived(baseCert(certDays, baseDomain));
 
 	let filter = $state<Filter>('all');
 	let showEmpty = $state(false);
 
-	const view = $derived(layout(nodes, services, filter));
+	const view = $derived(layout(nodes, services, filter, alerted));
 	const edge = $derived(nodes.find((n) => n.edge));
 	const routes = $derived(services.filter((s) => s.domain).length);
 	const rows = $derived.by(() => {
@@ -50,10 +74,16 @@
 <div class="tp" data-testid="topology">
 	<div class="tp-top">
 		<div class="tp-box"><b>internet</b><small>:443</small></div>
-		<div class="tp-wire"></div>
+		<div class="tp-wire-wrap">
+			{#if rps != null}<span class="tp-rps" data-testid="tp-wire-rps">{t('topologija.rps', { v: fmtRate(rps) })}</span>{/if}
+			<div class="tp-wire"></div>
+		</div>
 		<div class="tp-box tp-caddy">
 			<b>caddy {t('topologija.na')} {edge?.name ?? '?'}</b>
 			<small>*.{baseDomain ?? '…'}, {t('topologija.ruta', { n: routes })}</small>
+			{#if cert}<small class:soon={cert.days < 14} data-testid="tp-cert"
+					>{t('topologija.cert', { domena: cert.domain, n: cert.days })}</small
+				>{/if}
 		</div>
 		<span class="tp-lbl">{t('topologija.mreza', { mreza: network, n: view.used.length })}</span>
 	</div>
@@ -62,11 +92,29 @@
 		{#each rows as row, i (i)}
 			<div class="tp-row">
 				{#each row as v (v.node.name)}
-					<div class="tp-node">
+					{@const l = load[v.node.name]}
+					<div
+						class="tp-node {alerts[v.node.name] ?? ''}"
+						data-testid="tp-node-{v.node.name}"
+					>
 						<a class="tp-nh" href="/nodes/{v.node.name}">
 							<b>{v.node.name}{#if v.node.edge}<span class="edge">&nbsp;◆ edge</span>{/if}</b>
 							<span>{v.node.address}</span>
 						</a>
+						{#if l}
+							<div class="tp-mm">
+								{#each [['cpu', 'topologija.miniCpu', l.cpu], ['mem', 'topologija.miniRam', l.mem]] as const as [k, key, val] (k)}
+									<span
+										class="mbar"
+										class:hot={val != null && val > 75}
+										role="img"
+										aria-label={t(key, { v: fmtPct(val) })}
+										title={t(key, { v: fmtPct(val) })}
+										><i style:width="{Math.max(0, Math.min(100, val ?? 0))}%"></i></span
+									>
+								{/each}
+							</div>
+						{/if}
 						<div class="tp-svcs">
 							{#each v.services as s (s.name)}
 								<a
@@ -200,9 +248,52 @@
 		border-color: #4fc1a6;
 		cursor: default;
 	}
+	.tp-caddy small.soon {
+		color: var(--or);
+	}
+	.tp-wire-wrap {
+		position: relative;
+	}
+	.tp-rps {
+		position: absolute;
+		left: 0;
+		right: 0;
+		bottom: 6px;
+		text-align: center;
+		font-size: 10.5px;
+		color: #4fc1a6;
+		white-space: nowrap;
+	}
+	.tp-node.err {
+		border-color: var(--err);
+		box-shadow: 0 0 0 1px var(--err);
+	}
+	.tp-node.warn {
+		border-color: var(--or);
+	}
+	.tp-mm {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 6px;
+		padding: 5px 10px 0;
+	}
+	.mbar {
+		display: block;
+		height: 5px;
+		border: 1px solid var(--scr2);
+		position: relative;
+	}
+	.mbar i {
+		position: absolute;
+		inset: 0 auto 0 0;
+		background: #7fb4ff;
+	}
+	.mbar.hot i {
+		background: var(--or);
+	}
 	.tp-wire {
 		height: 2px;
-		width: 46px;
+		width: 90px;
 		background: repeating-linear-gradient(90deg, #4fc1a6 0 5px, transparent 5px 10px);
 		background-size: 20px 2px;
 		animation: wire 1.2s linear infinite;

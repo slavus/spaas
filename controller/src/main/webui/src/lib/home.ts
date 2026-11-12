@@ -1,5 +1,5 @@
-import type { Drift, Issue, NodeSummary, ServiceSummary } from './api';
-import { t, tn } from './i18n/t';
+import type { Drift, NodeSummary, ServiceSummary } from './api';
+import type { AttentionItem } from './metrics';
 import { attentionTab } from './upgrade';
 
 export interface ClusterSummary {
@@ -28,10 +28,15 @@ export function clusterSummary(nodes: NodeSummary[], services: ServiceSummary[],
 	};
 }
 
-export interface AttentionItem {
-	/** service: pažnja servisa (backup, nadogradnja, Postgres, stari direktoriji, premještanje) */
-	kind: 'drift' | 'failed' | 'service' | 'node' | 'upgrade';
-	/** servis ili node na koji se stavka odnosi (prazno za zbirnu stavku nadogradnji) */
+export interface HomeAttention {
+	/**
+	 * service: pažnja servisa (backup, nadogradnja, Postgres, stari direktoriji, premještanje); cluster: pažnja
+	 * klastera (breakglass, LDAP, obavijesti, postavke nadzora)
+	 */
+	kind: 'drift' | 'failed' | 'service' | 'node' | 'cluster' | 'upgrade';
+	/** stabilan ključ s poslužitelja (za `#each`) */
+	key: string;
+	/** servis ili node na koji se stavka odnosi (prazno za klaster i zbirnu stavku nadogradnji) */
 	subject: string;
 	/** tekst upozorenja; null za drift i neuspjelu primjenu (tekst je prijevod po vrsti) */
 	text: string | null;
@@ -43,81 +48,48 @@ export interface AttentionItem {
 	href: string;
 }
 
+/** Kartica Postavki na kojoj se rješava pažnja klastera. */
+function clusterHref(kind: string): string {
+	if (kind === 'notify-failed' || kind === 'monitoring-invalid') return '/settings/monitoring';
+	if (kind === 'metrics-cardinality') return '/nodes';
+	if (kind.startsWith('ldap') || kind.startsWith('user-keys')) return '/settings/ldap';
+	if (kind.startsWith('breakglass')) return '/settings/users';
+	return '/settings';
+}
+
 /**
- * Sve što treba pažnju, redom: drift, neuspjela primjena, upozorenja backupa po servisu, stavke nodeova (Task 8) i
- * na kraju jedna zbirna stavka „N servisa ima noviju verziju“ (info, vodi na filtrirani popis).
- * Servis s driftom ili neuspjelom primjenom i dalje navodi svoja upozorenja backupa.
+ * Stavke „treba pažnju“ s poslužitelja (`GET /api/attention`, već filtrirane po pravima i poredane) s poveznicom
+ * na mjesto gdje se rješavaju: drift na povijest, servis na karticu po vrsti, node na detalj noda, nadogradnje na
+ * filtrirani popis servisa.
  */
-export function attentionItems(
-	drifts: Drift[],
-	services: ServiceSummary[],
-	nodeIssues: Record<string, Issue[]>
-): AttentionItem[] {
-	const severity = (s: string): AttentionItem['severity'] => (s === 'error' || s === 'warn' ? s : 'info');
-	// isti skup kao filter ?filter=upgrade, da broj odgovara popisu
-	const upgrades = services.filter((s) => !!s.upgrade).length;
-	// drift noda već navodi odstupanje od profila: bez iste stavke još jednom iz pažnje noda
-	const nodeDrifts = new Set(drifts.filter((d) => d.kind === 'node').map((d) => d.subject));
-	return [
-		...drifts.map(
-			(d): AttentionItem => ({
-				kind: 'drift',
-				// Caddy: edge na kojem je Caddyfile; servis i node: sam predmet
-				subject: d.kind === 'caddy' ? d.node || d.subject : d.subject,
-				text: null,
-				node: d.node,
-				driftKind: d.kind,
-				severity: 'warn',
-				href: `/history?drift=${d.kind}/${encodeURIComponent(d.subject)}`
-			})
-		),
-		...services
-			.filter((s) => s.state === 'apply-failed')
-			.map(
-				(s): AttentionItem => ({
-					kind: 'failed',
-					subject: s.name,
-					text: null,
-					severity: 'error',
-					href: `/services/${s.name}`
-				})
-			),
-		...services.flatMap((s) =>
-			(s.attention ?? []).map((a): AttentionItem => {
-				// vrsta pažnje vodi na karticu na kojoj se rješava (Nadogradnja, Postavke, Backup)
-				const tab = attentionTab(a.kind);
+export function fromServer(items: AttentionItem[]): HomeAttention[] {
+	return items.map((i): HomeAttention => {
+		const base = { key: i.key, subject: i.subject ?? '', severity: i.severity };
+		switch (i.source) {
+			case 'drift': {
+				const driftKind = (i.driftKind ?? 'service') as Drift['kind'];
 				return {
-					kind: 'service',
-					subject: s.name,
-					text: a.message,
-					severity: severity(a.severity),
-					href: `/services/${s.name}${tab ? `?tab=${tab}` : ''}`
+					...base,
+					kind: 'drift',
+					text: null,
+					node: i.node ?? undefined,
+					driftKind,
+					href: `/history?drift=${driftKind}/${encodeURIComponent(i.subject)}`
 				};
-			})
-		),
-		...Object.entries(nodeIssues)
-			.sort(([a], [b]) => a.localeCompare(b))
-			.flatMap(([node, issues]) =>
-				issues.filter((i) => !(i.kind === 'profile-drift' && nodeDrifts.has(node))).map(
-					(i): AttentionItem => ({
-						kind: 'node',
-						subject: node,
-						text: i.message,
-						severity: severity(i.severity),
-						href: `/nodes/${node}`
-					})
-				)
-			),
-		...(upgrades > 0
-			? [
-					{
-						kind: 'upgrade',
-						subject: '',
-						text: tn('pregled.nadogradnje', upgrades),
-						severity: 'info',
-						href: '/services?filter=upgrade'
-					} satisfies AttentionItem
-				]
-			: [])
-	];
+			}
+			case 'apply':
+				return { ...base, kind: 'failed', text: null, href: `/services/${i.subject}` };
+			case 'service': {
+				// vrsta pažnje vodi na karticu na kojoj se rješava (Nadogradnja, Postavke, Backup)
+				const tab = attentionTab(i.kind);
+				return { ...base, kind: 'service', text: i.message, href: `/services/${i.subject}${tab ? `?tab=${tab}` : ''}` };
+			}
+			case 'node':
+				return { ...base, kind: 'node', text: i.message, href: `/nodes/${i.subject}` };
+			case 'upgrade':
+				return { ...base, kind: 'upgrade', text: i.message, href: '/services?filter=upgrade' };
+			default:
+				return { ...base, kind: 'cluster', text: i.message, href: clusterHref(i.kind) };
+		}
+	});
 }

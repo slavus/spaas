@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/svelte';
 import type { NodeSummary, ServiceSummary } from '#lib/api.ts';
-import { layout, role } from '#lib/topology.ts';
+import type { AttentionItem, NodeLoad } from '#lib/metrics.ts';
+import { t } from '#lib/i18n/t.ts';
+import { layout, nodeAlert, role } from '#lib/topology.ts';
+import Topology from '#lib/Topology.svelte';
 
 const node = (name: string, edge = false): NodeSummary => ({
 	name,
@@ -56,5 +60,84 @@ describe('topologija', () => {
 		expect(role({ name: 'r', image: 'redis', backup: 'redis', detected: 'redis' }, 'web')).toBe('cache');
 		expect(role({ name: 'web', image: 'nginx', backup: 'none', detected: 'none' }, 'web')).toBe('app');
 		expect(role({ name: 'cron', image: 'x', backup: 'none', detected: 'none' }, 'web')).toBe('worker');
+	});
+});
+
+const load = (n: string, over: Partial<NodeLoad> = {}): NodeLoad => ({
+	node: n,
+	cpu: 10,
+	mem: 20,
+	disk: 30,
+	state: 'ok',
+	...over
+});
+
+const nodeItem = (n: string, kind: string, severity: AttentionItem['severity']): AttentionItem => ({
+	key: `node:${kind}:${n}`,
+	source: 'node',
+	kind,
+	severity,
+	subject: n,
+	node: n,
+	driftKind: null,
+	ref: null,
+	message: kind,
+	since: ''
+});
+
+describe('topologija s metrikama', () => {
+	it('nodeAlert: nedostupan i prag error crveni, prag warn narančast', () => {
+		expect(nodeAlert(load('a', { state: 'unreachable' }), [])).toBe('err');
+		expect(nodeAlert(load('a'), [nodeItem('a', 'node-disk', 'error')])).toBe('err');
+		expect(nodeAlert(load('a'), [nodeItem('a', 'node-cpu', 'warn')])).toBe('warn');
+		expect(nodeAlert(load('a'), [nodeItem('b', 'node-cpu', 'error')])).toBeNull();
+		expect(nodeAlert(undefined, [])).toBeNull();
+	});
+
+	it('topologyNodeRedWhenUnreachable: crveni okvir, mini trake CPU i RAM', () => {
+		render(Topology, {
+			nodes: [node('edge', true), node('n1'), node('n2')],
+			services: [svc('a', 'n1'), svc('b', 'n2'), svc('c', 'edge')],
+			baseDomain: 'x.hr',
+			load: { n1: load('n1', { state: 'unreachable', cpu: null, mem: null }), n2: load('n2', { cpu: 80 }) },
+			attention: [nodeItem('n2', 'node-mem', 'warn')]
+		});
+		const n1 = screen.getByTestId('tp-node-n1');
+		const n2 = screen.getByTestId('tp-node-n2');
+		expect(n1).toHaveClass('err');
+		expect(n2).toHaveClass('warn');
+		expect(screen.getByTestId('tp-node-edge')).not.toHaveClass('err');
+		const bars = within(n2).getAllByRole('img');
+		expect(bars.map((b) => b.getAttribute('aria-label'))).toEqual([
+			t('topologija.miniCpu', { v: '80 %' }),
+			t('topologija.miniRam', { v: '20 %' })
+		]);
+	});
+
+	it('filter „treba pažnju“ uključuje node sa stavkom praga', async () => {
+		render(Topology, {
+			nodes: [node('n1'), node('n2')],
+			services: [svc('a', 'n1'), svc('b', 'n2')],
+			baseDomain: 'x.hr',
+			attention: [nodeItem('n2', 'node-disk', 'error')]
+		});
+		await fireEvent.click(screen.getByLabelText(t('topologija.pazi')));
+		expect(screen.queryByTestId('tp-node-n1')).toBeNull();
+		expect(screen.getByTestId('tp-node-n2')).toBeInTheDocument();
+	});
+
+	it('topologyWireShowsRps', () => {
+		render(Topology, { nodes: [node('edge', true)], services: [], baseDomain: 'x.hr', rps: 12.34 });
+		expect(screen.getByTestId('tp-wire-rps')).toHaveTextContent(t('topologija.rps', { v: '12' }));
+	});
+
+	it('caddyBoxShowsCertDays', () => {
+		render(Topology, {
+			nodes: [node('edge', true)],
+			services: [],
+			baseDomain: 'x.hr',
+			certDays: { 'a.x.hr': 61, 'b.x.hr': 70 }
+		});
+		expect(screen.getByTestId('tp-cert')).toHaveTextContent(t('topologija.cert', { domena: '*.x.hr', n: 61 }));
 	});
 });

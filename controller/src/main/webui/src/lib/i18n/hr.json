@@ -230,7 +230,28 @@
 		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera",
 		"nadogradnje": "{n} servisa ima noviju verziju",
 		"nadogradnje_jedan": "{n} servis ima noviju verziju",
-		"nadogradnje_nekoliko": "{n} servisa imaju noviju verziju"
+		"nadogradnje_nekoliko": "{n} servisa imaju noviju verziju",
+		"najopterecenije": "najopterećeniji nodeovi",
+		"sviNodeovi": "svi nodeovi",
+		"prikazanoNodeova": "prikazano {k} od {n}",
+		"promet": "promet",
+		"prometSub": "top 5, 60 min",
+		"savPromet": "sav promet",
+		"prometIzvor": "iz Caddy /metrics po domeni",
+		"prometPrazno": "Još nema prometa.",
+		"zahtjeva": "zahtjeva/s",
+		"osvjezeno": "osvježeno prije {n} s",
+		"osvjezenoNikad": "još nije osvježeno",
+		"stupacNode": "Node",
+		"stupacCpu": "CPU",
+		"stupacRam": "RAM",
+		"stupacDisk": "disk",
+		"stupacDomena": "Domena",
+		"stupacReqs": "req/s",
+		"stupacP95": "p95",
+		"stupac5xx": "5xx",
+		"stupacPromet": "Promet",
+		"nemaOcitanja": "nema očitanja"
 	},
 	"servisi": {
 		"naslov": "Servisi",
@@ -1240,7 +1261,11 @@
 			"worker": "worker",
 			"izlozen": "izložen preko Caddyja"
 		},
-		"okviri": "žuti okvir: drift, narančasti: treba pažnju, iscrtkani: preuzet, nije usklađen"
+		"okviri": "žuti okvir: drift, narančasti: treba pažnju, iscrtkani: preuzet, nije usklađen; okvir noda crven: nedostupan ili prag prekoračen",
+		"rps": "{v} req/s",
+		"cert": "cert {domena} {n} d",
+		"miniCpu": "CPU {v}",
+		"miniRam": "RAM {v}"
 	},
 	"vrijeme": {
 		"s": "{n} s",
