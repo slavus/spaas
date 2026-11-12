@@ -21,4 +21,12 @@ public interface ExternalAuthenticator {
     default Optional<String> outage() {
         return Optional.empty();
     }
+
+    /**
+     * Otisak trenutnih postavki izvora (adresa, povjerenje); prijava ga uzima prije provjere lozinke i uspoređuje
+     * nakon upisa sesije, pa promjena postavki usred prijave ne ostavlja sesiju sa starog poslužitelja.
+     */
+    default String stateToken() {
+        return "";
+    }
 }

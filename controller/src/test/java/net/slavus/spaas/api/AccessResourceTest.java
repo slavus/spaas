@@ -209,6 +209,28 @@ class AccessResourceTest {
     }
 
     @Test
+    void grantToDisabledUserRefused() throws Exception {
+        String owner = login("acc-owner");
+        String before = rbacYml();
+        if (!users.exists("acc-off")) {
+            users.create("acc-off", RbacFixture.PASSWORD.toCharArray());
+        }
+        users.setDisabled("acc-off", true);
+        as(owner).body(grant("acc-off", "viewer")).post(url()).then().statusCode(422)
+                .body("code", equalTo("USER_DISABLED"));
+        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO ldap_user(username, dn, groups, disabled) VALUES ('acc-ldap-off',"
+                        + " 'uid=acc-ldap-off,dc=x', '[]', 1) ON CONFLICT(username) DO UPDATE SET disabled = 1")) {
+            ps.executeUpdate();
+        }
+        as(owner).body(grant("acc-ldap-off", "viewer")).post(url()).then().statusCode(422)
+                .body("code", equalTo("USER_DISABLED"));
+        // LDAP imena su malim slovima: drugi oblik slova nije poznat korisnik
+        as(owner).body(grant("ACC-LDAP", "viewer")).post(url()).then().statusCode(404);
+        assertEquals(before, rbacYml());
+    }
+
+    @Test
     void removeOnlyDirect() {
         String owner = login("acc-owner");
         // oznaka, LDAP grupa i app.yml se ne uklanjaju ovdje

@@ -83,6 +83,12 @@ public class LoginTickets {
         }
     }
 
+    /** Briše sve karte korisnika (bez obzira na slova): nova lozinka ili reset TOTP-a poništava započete prijave. */
+    public void removeFor(String username) {
+        tickets.values().removeIf(t -> t.principal().username().equalsIgnoreCase(username));
+        attempts.keySet().retainAll(tickets.keySet());
+    }
+
     public void remove(String id) {
         tickets.remove(id);
         attempts.remove(id);

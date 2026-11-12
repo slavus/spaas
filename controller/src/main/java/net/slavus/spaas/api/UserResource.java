@@ -77,6 +77,9 @@ public class UserResource {
     SessionStore sessions;
 
     @Inject
+    net.slavus.spaas.auth.LoginTickets tickets;
+
+    @Inject
     RbacService rbac;
 
     @Inject
@@ -229,6 +232,7 @@ public class UserResource {
         }
         if (req.password() != null) {
             users.setPassword(username, req.password().toCharArray());
+            tickets.removeFor(username);
             if (self) {
                 sessions.deleteOthers(username, token);
             } else {
@@ -311,6 +315,7 @@ public class UserResource {
             return notFound();
         }
         users.clearTotp(username);
+        tickets.removeFor(username);
         sessions.deleteAll(username);
         audit.record(actor(), "TOTP resetiran", username, null, ip(http));
         return Response.noContent().build();

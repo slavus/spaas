@@ -185,6 +185,13 @@ public class AccessResource {
         if (user.isEmpty() || (!users.exists(user) && ldapUsers.find(user).isEmpty())) {
             return error(Response.Status.NOT_FOUND.getStatusCode(), "USER_NOT_FOUND", "Korisnik ne postoji");
         }
+        // onemogućen lokalni račun ili LDAP korisnik kojeg sinkronizacija više ne nalazi: dodjela ne bi bila vidljiva
+        // (popis ih ne nudi), a vrijedila bi čim se račun vrati
+        boolean disabled = users.exists(user) ? users.find(user).map(UserStore.LocalUser::disabled).orElse(false)
+                : ldapUsers.find(user).map(LdapUsers.Cached::disabled).orElse(false);
+        if (disabled) {
+            return error(UNPROCESSABLE, "USER_DISABLED", "Korisnik je onemogućen");
+        }
         Optional<Response> bad = checkRole(req.role(), ref);
         if (bad.isPresent()) {
             return bad.get();

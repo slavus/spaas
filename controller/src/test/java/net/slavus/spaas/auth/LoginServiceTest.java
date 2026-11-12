@@ -270,6 +270,95 @@ class LoginServiceTest {
     }
 
     @Test
+    void ldapCannotTakeOverLocalAccountByCase() {
+        t.admin("admin", PASS);
+        // LDAP bi prihvatio bilo koju lozinku i vratio upisano ime
+        t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser(u.toLowerCase(), u, Set.of()));
+        for (String name : new String[] {"ADMIN", "Admin", "aDmin"}) {
+            assertEquals(new Refused(LoginService.GENERIC_FAILURE), login(name, "ldap-lozinka-napadaca", IP_A),
+                    name);
+        }
+        assertEquals(0, t.externalCalls, "ime lokalnog računa (u bilo kojem obliku slova) nikad ne ide u LDAP");
+    }
+
+    @Test
+    void localCaseVariantUsesLocalPath() {
+        t.admin("Marko", PASS);
+        Ok ok = assertInstanceOf(Ok.class, login("marko", PASS, IP_A));
+        assertEquals(new Principal("Marko", Principal.LOCAL, Set.of(), null),
+                t.sessions.principal(ok.token()).orElseThrow());
+        // vanjski izvor koji vrati ime lokalnog računa (drugo upisano ime nije moguće, ali obrana u dubinu)
+        t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser("MARKO", "x", Set.of()));
+        t.admins.add("MARKO");
+        assertInstanceOf(Refused.class, login("ivo", PASS, IP_A));
+    }
+
+    @Test
+    void ldapOutageDoesNotThrottleAfterRecovery() {
+        t.admins.add("ivo");
+        boolean[] down = {true};
+        t.external = (u, p) -> {
+            if (down[0]) {
+                throw new AuthUnavailableException("LDAP ne odgovara");
+            }
+            return Optional.of(new ExternalAuthenticator.ExternalUser("ivo", "Ivo", Set.of()));
+        };
+        for (int i = 0; i < 25; i++) {
+            assertInstanceOf(Unavailable.class, login(i < 10 ? "ivo" : "user" + i, PASS, IP_A));
+        }
+        down[0] = false;
+        assertInstanceOf(Ok.class, login("ivo", PASS, IP_A), "ispad LDAP-a ne broji se u throttle");
+    }
+
+    @Test
+    void breakglassNotBlockedByPerIpLimit() {
+        t.admin("breakglass", PASS);
+        for (int i = 0; i < 25; i++) {
+            login("netko" + i, "kriva-lozinka-xx", IP_A);
+        }
+        assertInstanceOf(LoginResult.Throttled.class, login("netko-novi", "kriva-lozinka-xx", IP_A));
+        assertInstanceOf(Ok.class, login("breakglass", PASS, IP_A), "breakglass s iste (NAT) adrese");
+    }
+
+    @Test
+    void ticketsDroppedWhenAdminResetsUser() {
+        t.login.totpRequired = true;
+        t.admin("ana", PASS);
+        LoginResult.NeedEnroll enroll = assertInstanceOf(LoginResult.NeedEnroll.class, login("ana", PASS, IP_A));
+        t.login.tickets.removeFor("ANA");
+        assertEquals(new Refused(LoginService.TICKET_EXPIRED),
+                t.login.enroll(enroll.ticket(), t.currentCode(enroll.secret()), IP_A),
+                "nakon nove lozinke ili reseta TOTP-a stara karta ne vrijedi");
+    }
+
+    @Test
+    void ldapSettingsChangedDuringLoginLeaveNoSession() {
+        t.admins.add("ivo");
+        String[] token = {"stara-adresa"};
+        t.login.external = new ExternalAuthenticator() {
+            @Override
+            public Optional<ExternalUser> authenticate(String u, char[] p) {
+                // administrator mijenja adresu LDAP-a dok se provjerava lozinka
+                token[0] = "nova-adresa";
+                return Optional.of(new ExternalUser("ivo", "Ivo", Set.of()));
+            }
+
+            @Override
+            public String stateToken() {
+                return token[0];
+            }
+        };
+        assertInstanceOf(Unavailable.class, login("ivo", PASS, IP_A));
+        try (var c = t.ds.getConnection(); var ps = c.prepareStatement(
+                "SELECT count(*) FROM sessions WHERE username = 'ivo'"); var rs = ps.executeQuery()) {
+            rs.next();
+            assertEquals(0, rs.getInt(1), "sesija sa starog poslužitelja je opozvana");
+        } catch (java.sql.SQLException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
     void externalBreakglassNeverAccepted() {
         t.external = (u, p) -> Optional.of(new ExternalAuthenticator.ExternalUser(u, u, Set.of()));
         assertInstanceOf(Refused.class, login("breakglass", PASS, IP_A));

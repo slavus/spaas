@@ -17,7 +17,7 @@ import java.util.Optional;
  *   <li>{@value #MAX_FAILURES} neuspjeha po paru (korisničko ime malim slovima, IP) blokira taj par; uspjeh briše
  *       brojač. Neuspjesi s jedne adrese ne zaključavaju račun (ni {@code breakglass}) s druge.</li>
  *   <li>{@value #MAX_IP_FAILURES} neuspjeha s jedne adrese (bilo koje ime) blokira tu adresu: pogađanje po mnogo
- *       imena ne troši argon2 i audit bez granice.</li>
+ *       imena ne troši argon2 i audit bez granice. Ne vrijedi za breakglass (njega štite par, TOTP i pažnja).</li>
  *   <li>{@value #MAX_TOTP_FAILURES} pogrešnih TOTP kodova po korisniku (s bilo koje adrese) blokira drugi korak za
  *       tog korisnika, neovisno o adresi.</li>
  * </ul>
@@ -56,7 +56,10 @@ public class LoginThrottle {
     public synchronized Optional<Duration> blocked(String username, String ip) {
         Instant now = clock.instant();
         Optional<Duration> pair = wait(pairKey(username, ip), MAX_FAILURES, now);
-        Optional<Duration> addr = wait(ipKey(ip), MAX_IP_FAILURES, now);
+        // breakglass mora raditi i s adrese (npr. ured iza NAT-a) s koje je netko pogađao druga imena; za njega
+        // vrijede par, TOTP i pažnja pri nizu neuspjeha
+        Optional<Duration> addr = Breakglass.isName(username) ? Optional.empty()
+                : wait(ipKey(ip), MAX_IP_FAILURES, now);
         if (pair.isPresent() && addr.isPresent()) {
             return Optional.of(pair.get().compareTo(addr.get()) >= 0 ? pair.get() : addr.get());
         }

@@ -134,13 +134,19 @@ public class LoginService {
             return throttled(user, ip, wait.get());
         }
 
+        // lokalni račun bez obzira na velika i mala slova: ime koje odgovara lokalnom računu nikad ne ide u LDAP (inače
+        // bi LDAP račun „ADMIN“ preuzeo prava, poslove i ključ lokalnog „admin“)
         Optional<UserStore.LocalUser> local = users.find(user);
+        if (local.isEmpty()) {
+            local = users.findNameIgnoreCase(user).flatMap(users::find);
+        }
         Optional<Boolean> passwordOk = verify(password,
                 local.map(UserStore.LocalUser::passwordHash).orElse(DUMMY_HASH));
         if (passwordOk.isEmpty()) {
             return new Unavailable(BUSY);
         }
         Principal principal;
+        String externalState = null;
         if (local.isPresent()) {
             if (!passwordOk.get()) {
                 LoginResult refused = failed(user, ip, "pogrešna lozinka");
@@ -157,12 +163,12 @@ public class LoginService {
             return outage.isPresent() ? new Unavailable(outage.get()) : refused;
         } else {
             Optional<ExternalAuthenticator.ExternalUser> ext;
+            externalState = external.stateToken();
             try {
                 ext = external.authenticate(user, password);
             } catch (AuthUnavailableException e) {
-                // broji se kao neuspjeh (isto kao pogrešna lozinka lokalnog računa dok izvor ne radi), a u audit ide
-                // najviše jednom po adresi u prozoru, da nedostupan LDAP ne puni audit
-                throttle.fail(user, ip);
+                // ispad izvora nije pogrešna lozinka: ne broji se u throttle (korisnici ne ostaju blokirani nakon
+                // oporavka, a adresa s mnogo korisnika iza NAT-a ne blokira se); u audit najviše jednom po adresi
                 if (throttle.firstNotice("izvor-nedostupan", ip)) {
                     audit.record(user, "prijava odbijena", null, "vanjski izvor računa nije dostupan", ip);
                 }
@@ -175,7 +181,7 @@ public class LoginService {
             String returned = ext.get().username();
             // vanjski izvor ne smije podmetnuti drugo ime (npr. breakglass ili tuđi račun) od upisanog
             if (returned == null || !USERNAME.matcher(returned).matches() || !returned.equalsIgnoreCase(user)
-                    || Breakglass.isName(returned)) {
+                    || Breakglass.isName(returned) || users.findNameIgnoreCase(returned).isPresent()) {
                 LOG.warnf("Vanjski izvor računa za '%s' vratio je drugo ili neispravno ime; prijava odbijena.", user);
                 return failed(user, ip, "vanjski izvor vratio drugo ime");
             }
@@ -199,7 +205,24 @@ public class LoginService {
             LoginTickets.Ticket t = tickets.issue(LoginTickets.Kind.ENROLL, principal, secret, ip);
             return new NeedEnroll(t.id(), secret, Totp.uri(issuer, principal.username(), secret));
         }
+        if (externalState != null) {
+            return completeExternal(principal, ip, externalState);
+        }
         return complete(principal, ip);
+    }
+
+    /**
+     * Vanjski račun: sesija vrijedi samo ako se postavke izvora (adresa, povjerenje) nisu promijenile od provjere
+     * lozinke. Provjera ide nakon upisa sesije, pa promjena s opozivom LDAP sesija u međuvremenu ne propušta ovu.
+     */
+    private LoginResult completeExternal(Principal p, String ip, String state) {
+        LoginResult r = complete(p, ip);
+        if (r instanceof Ok ok && !state.equals(external.stateToken())) {
+            sessions.delete(ok.token());
+            LOG.infof("Postavke vanjskog izvora promijenile su se tijekom prijave %s; sesija je opozvana.", p.username());
+            return new Unavailable("Postavke LDAP-a su se upravo promijenile; prijavi se ponovno");
+        }
+        return r;
     }
 
     /** Drugi korak: TOTP kod za kartu iz {@link #login}. */
