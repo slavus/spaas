@@ -553,7 +553,7 @@ public class BackupInstaller {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         boolean spaasCaddy = node.name().equals(cluster.edgeNode())
                 && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
-        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval);
+        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval);
         byte[] env = envText.getBytes(StandardCharsets.UTF_8);
         Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
         Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
@@ -625,6 +625,20 @@ public class BackupInstaller {
         this.metricsInterval = Math.max(5, seconds);
     }
 
+    /** {@code spaas.metrics.du-interval} u sekundama (zadano {@value #METRICS_DU_INTERVAL}). */
+    private volatile int metricsDuInterval = METRICS_DU_INTERVAL;
+
+    @Inject
+    void metricsDuInterval(@org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.metrics.du-interval",
+            defaultValue = "1800") int seconds) {
+        this.metricsDuInterval = duInterval(seconds);
+    }
+
+    /** Interval {@code du} kakav ga kolektor prihvaća: najmanje 60 s (manji skripta zamjenjuje zadanim). */
+    static int duInterval(int seconds) {
+        return Math.max(60, seconds);
+    }
+
     /**
      * {@code .env} projekta {@code spaas-node}: bazna putanja, image, intervali kolektora i, samo na edgeu čiji
      * {@code <basePath>/<caddyDir>/compose.yml} pokreće {@code spaas/caddy} (Caddy kojim spaas upravlja),
@@ -632,16 +646,19 @@ public class BackupInstaller {
      * preuzeo kolektor nikad ne dira.
      */
     static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy) {
-        return nodeEnv(node, cluster, spaasCaddy, METRICS_INTERVAL);
+        return nodeEnv(node, cluster, spaasCaddy, METRICS_INTERVAL, METRICS_DU_INTERVAL);
     }
 
-    /** Kao {@link #nodeEnv(NodeConfig, ClusterConfig, boolean)}, s intervalom uzorkovanja u sekundama. */
-    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval) {
+    /**
+     * Kao {@link #nodeEnv(NodeConfig, ClusterConfig, boolean)}, s intervalom uzorkovanja i mjerenja {@code du} u
+     * sekundama.
+     */
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval, int duInterval) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
                 .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
                 .append("SPAAS_METRICS_INTERVAL=").append(interval).append('\n')
-                .append("SPAAS_METRICS_DU_INTERVAL=").append(METRICS_DU_INTERVAL).append('\n');
+                .append("SPAAS_METRICS_DU_INTERVAL=").append(duInterval).append('\n');
         if (spaasCaddy && node.name().equals(cluster.edgeNode())) {
             sb.append("SPAAS_CADDY_COMPOSE=").append(caddyCompose(node, cluster)).append('\n');
         }

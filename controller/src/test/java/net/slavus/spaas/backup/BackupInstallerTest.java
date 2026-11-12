@@ -884,6 +884,18 @@ class BackupInstallerTest {
         assertTrue(env.contains("SPAAS_METRICS_DU_INTERVAL=1800"), env.toString());
     }
 
+    /** {@code spaas.metrics.du-interval} ide u {@code .env} kolektora; ispod 60 s (najmanje u skripti) je 60. */
+    @Test
+    void duIntervalFromProperty() {
+        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        BackupInstaller i = installer();
+        i.metricsDuInterval(120);
+        i.installNode("edge");
+        assertTrue(deployedEnv().lines().anyMatch("SPAAS_METRICS_DU_INTERVAL=120"::equals), deployedEnv());
+        assertEquals(60, BackupInstaller.duInterval(10));
+        assertEquals(1800, BackupInstaller.duInterval(1800));
+    }
+
     @Test
     void edgeEnvHasCaddyCompose() {
         edge = new RecordingExecutor().spaasCaddy("/services/caddy")
