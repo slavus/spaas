@@ -115,6 +115,14 @@ function emit(d) {
 	n = split(line, a, /[ ,]+/)
 	for (i = 1; i <= n; i++) emit(a[i])
 }
+# host matcheri (servisi i rute u wildcard bloku: @web host web.example.com): točne domene, svaka svoja serija
+/^[[:space:]]*@[^[:space:]]+[[:space:]]+host[[:space:]]/ {
+	for (i = 3; i <= NF; i++) emit($i)
+	next
+}
+/^[[:space:]]*host[[:space:]]/ {
+	for (i = 2; i <= NF; i++) emit($i)
+}
 AWK
 )"
 

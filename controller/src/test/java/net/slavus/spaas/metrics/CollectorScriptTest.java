@@ -200,6 +200,39 @@ class CollectorScriptTest {
         }
     }
 
+    /**
+     * Servisi su host matcheri u wildcard bloku bazne domene ({@code @web host web.test.local}): njihove domene su točne
+     * (svaka svoja serija), a samo ostale poddomene idu pod wildcard. Isto u kontroleru.
+     */
+    @Test
+    void serviceUnderWildcardSiteKeepsOwnSeries() throws Exception {
+        Path conf = Files.createDirectories(tmp.resolve("conf-svc"));
+        String caddyfile = "*.test.local {\n\ttls internal\n\t@web host web.test.local\n\thandle @web {\n"
+                + "\t\treverse_proxy 10.10.0.2:18000\n\t}\n\t@route-bad host bad.test.local\n}\n";
+        Files.writeString(conf.resolve("Caddyfile"), caddyfile);
+        Out hosts = run(Map.of(), null, "caddy-hosts", conf.toString());
+        Path hostsFile = tmp.resolve("hosts-svc");
+        Files.writeString(hostsFile, hosts.stdout());
+        String raw = """
+                caddy_http_request_duration_seconds_count{code="200",host="web.test.local"} 201
+                caddy_http_request_duration_seconds_count{code="502",host="bad.test.local"} 21
+                caddy_http_request_duration_seconds_count{code="404",host="scan1.test.local"} 3
+                caddy_http_request_duration_seconds_count{code="404",host="scan2.test.local"} 4
+                """;
+        Out o = run(Map.of(), raw.getBytes(StandardCharsets.UTF_8), "caddy-agg", hostsFile.toString());
+        assertEquals(0, o.code(), o.stderr());
+        assertEquals("""
+                caddy_http_request_duration_seconds_count{host="*.test.local",code="404"} 7
+                caddy_http_request_duration_seconds_count{host="bad.test.local",code="502"} 21
+                caddy_http_request_duration_seconds_count{host="web.test.local",code="200"} 201
+                """, o.stdout());
+        java.util.Set<String> controller = ConfiguredHosts.patterns(caddyfile, Map.of());
+        for (String h : List.of("web.test.local", "bad.test.local", "scan1.test.local")) {
+            String key = ConfiguredHosts.key(controller, h);
+            assertTrue(o.stdout().contains("host=\"" + key + "\""), h + " → " + key);
+        }
+    }
+
     /** Nasumične poddomene wildcard stranice (skeneri) ne pune granicu domena: jedna serija, bez @err caddy. */
     @Test
     void manyRandomSubdomainsAreOneSeries() throws Exception {
@@ -299,8 +332,9 @@ class CollectorScriptTest {
         Out o = run(Map.of(), null, "caddy-hosts", conf.toString());
         assertEquals(0, o.code(), o.stderr());
         List<String> node = o.stdout().lines().toList();
-        assertEquals(List.of("*.apps.example.org", "*.test.local", "app.example.org", "blog.example.com",
-                "www.blog.example.com"), node);
+        // host matcheri (servisi u wildcard bloku) su točne domene: svaka svoja serija, ne pod wildcardom
+        assertEquals(List.of("*.apps.example.org", "*.test.local", "a.test.local", "app.example.org", "b.test.local",
+                "blog.example.com", "shop.test.local", "spaas.test.local", "www.blog.example.com"), node);
         java.util.Set<String> controller = ConfiguredHosts.patterns(Files.readString(caddyfile),
                 Map.of("caddy/conf/sites/app.caddy", imported, "caddy/conf/frag.caddy", fragment));
         assertEquals(new java.util.TreeSet<>(controller), new java.util.TreeSet<>(node),

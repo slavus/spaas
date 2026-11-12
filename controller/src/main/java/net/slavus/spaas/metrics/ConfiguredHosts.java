@@ -104,14 +104,38 @@ public class ConfiguredHosts implements Predicate<String> {
     static Set<String> patterns(String caddyfile, Map<String, String> conf) {
         Set<String> out = new LinkedHashSet<>();
         sites(CaddyfileBlocks.parse(caddyfile), out);
+        hostMatchers(caddyfile, out);
         conf.forEach((path, text) -> {
             try {
                 sites(CaddyfileBlocks.parse(text), out);
             } catch (IllegalArgumentException e) {
                 LOG.debugf("Domene za metrike: %s se ne raščlanjuje kao Caddyfile (%s)", path, e.getMessage());
             }
+            hostMatchers(text, out);
         });
         return Set.copyOf(out);
+    }
+
+    private static final Pattern NAMED_HOST = Pattern.compile("^\\s*@\\S+\\s+host\\s+(.*)$");
+    private static final Pattern HOST = Pattern.compile("^\\s*host\\s+(.*)$");
+
+    /**
+     * Domene iz {@code host} matchera ({@code @web host web.example.com} i {@code host a b} u bloku matchera): servisi
+     * i rute u wildcard bloku su točne domene, svaka svoja serija (inače bi ih wildcard progutao). Isto pravilo kao
+     * {@code caddy-hosts} na nodeu.
+     */
+    private static void hostMatchers(String text, Set<String> out) {
+        for (String line : (Iterable<String>) text.lines()::iterator) {
+            java.util.regex.Matcher m = NAMED_HOST.matcher(line);
+            if (!m.matches()) {
+                m = HOST.matcher(line);
+                if (!m.matches()) continue;
+            }
+            for (String token : m.group(1).trim().split("\\s+")) {
+                String p = sitePattern(token);
+                if (p != null) out.add(p);
+            }
+        }
     }
 
     private static void sites(java.util.List<CaddyfileBlocks.Block> blocks, Set<String> out) {
