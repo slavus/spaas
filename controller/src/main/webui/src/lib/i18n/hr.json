@@ -8,7 +8,8 @@
 		"odjava": "odjava",
 		"backupi": "Backupi",
 		"rute": "Rute",
-		"postavke": "Postavke"
+		"postavke": "Postavke",
+		"promet": "Promet"
 	},
 	"rute": {
 		"mrvice": "{ime} / rute",
@@ -2258,5 +2259,45 @@
 		"spremi": "Promijeni lozinku",
 		"promijenjena": "Lozinka je promijenjena. Ostale sesije su odjavljene.",
 		"zatvori": "Zatvori"
+	},
+	"graf": {
+		"sada": "sada",
+		"raspon": "Raspon grafova",
+		"kursor": "{naziv}: točka na grafu (strelice lijevo i desno)",
+		"sazetak": "{naziv}: zadnje {zadnje}, najviše {najvise}, prosjek {prosjek}",
+		"nemaPodatakaZa": "{naziv}: nema podataka",
+		"nemaPodataka": "nema podataka",
+		"praznina": "nema podatka"
+	},
+	"promet": {
+		"naslov": "Promet",
+		"mrvice": "caddy na {edge}",
+		"reqs": "req/s",
+		"ruta": "ruta",
+		"ruta_jedan": "ruta",
+		"ruta_nekoliko": "rute",
+		"certifikat": "certifikat",
+		"josDana": "još {n} dana",
+		"josDana_jedan": "još {n} dan",
+		"zahtjevaS": "Zahtjeva/s",
+		"pet": "5xx",
+		"petOpis": "Udio odgovora 5xx (%)",
+		"rute": "rute",
+		"prazno": "Caddy još nije javio promet.",
+		"ucitavam": "Učitavam…",
+		"domena": "Domena",
+		"servis": "Servis / kontejner",
+		"upstream": "Upstream",
+		"p95": "p95",
+		"min60": "60 min",
+		"ostalo": "ostali hostovi",
+		"vrsta": {
+			"service": "servis",
+			"route": "vanjska ruta",
+			"manual": "ručno u Caddyfileu",
+			"other": "nepoznati hostovi (_other)"
+		},
+		"upZdrav": "upstream odgovara",
+		"upNezdrav": "upstream ne odgovara"
 	}
 }

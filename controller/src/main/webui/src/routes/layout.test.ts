@@ -73,6 +73,7 @@ describe('zaglavlje prema pravima', () => {
 			t('nav.pregled'),
 			t('nav.servisi'),
 			t('nav.nodeovi'),
+			t('nav.promet'),
 			t('nav.backupi'),
 			t('nav.rute'),
 			t('nav.povijest')

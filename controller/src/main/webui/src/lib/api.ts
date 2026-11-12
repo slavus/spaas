@@ -1,6 +1,15 @@
 import { goto } from '$app/navigation';
 import type { Me } from './access';
 import { t } from './i18n/t';
+import type {
+	AttentionItem,
+	NodeMetricsAll,
+	NodeMetricsView,
+	OverviewMetrics,
+	Range,
+	ServiceMetricsView,
+	TrafficView
+} from './metrics';
 
 export type { Me } from './access';
 
@@ -1787,6 +1796,16 @@ export const api = {
 	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
 	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
 	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),
+	/** jedan popis „treba pažnju“, filtriran po pravima (u „prikaži kao“ prava gledanog korisnika) */
+	attentionAll: () => request<AttentionItem[]>('GET', '/api/attention'),
+	// metrike (Pregled, Promet i nodeovi traže `node.view`; servis `svc.view`, nevidljiv daje 404)
+	metricsOverview: () => request<OverviewMetrics>('GET', '/api/metrics/overview'),
+	metricsNodes: () => request<NodeMetricsAll>('GET', '/api/metrics/nodes'),
+	metricsNode: (node: string, range: Range) =>
+		request<NodeMetricsView>('GET', `/api/metrics/nodes/${enc(node)}?range=${range}`),
+	metricsService: (service: string, range: Range) =>
+		request<ServiceMetricsView>('GET', `/api/metrics/services/${enc(service)}?range=${range}`),
+	metricsTraffic: (range: Range) => request<TrafficView>('GET', `/api/metrics/traffic?range=${range}`),
 	// profili
 	profiles: () => request<ProfileInfo[]>('GET', '/api/profiles'),
 	profileYaml: (name: string) => request<string>('GET', `/api/profiles/${enc(name)}`, undefined, { text: true }),

@@ -44,6 +44,12 @@
 				show: canCluster(me, 'node.view')
 			},
 			{
+				href: '/traffic',
+				label: 'nav.promet',
+				match: (p: string) => p.startsWith('/traffic'),
+				show: canCluster(me, 'node.view')
+			},
+			{
 				href: '/backups',
 				label: 'nav.backupi',
 				match: (p: string) => p.startsWith('/backups'),
