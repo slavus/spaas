@@ -72,7 +72,18 @@ class NotifierTest {
         state = new NotifyState(ds);
     }
 
+    /** Neispravan monitoring.yml (null = ispravan). */
+    String configError;
+
     Notifier notifier() {
+        Notifier n = restarted();
+        // zadano: kontroler radi dulje od WARMUP (testovi restarta koriste restarted())
+        n.startedAt = T0.minus(Notifier.WARMUP);
+        return n;
+    }
+
+    /** Notifier upravo pokrenutog kontrolera (WARMUP počinje sada). */
+    Notifier restarted() {
         Clock clock = new Clock() {
             @Override
             public ZoneOffset getZone() {
@@ -90,8 +101,11 @@ class NotifierTest {
             }
         };
         return new Notifier(() -> List.copyOf(items),
-                () -> new Notifier.Settings(new MonitoringConfig(null, null, notify), null, "prod", "example.com",
-                        "10.100.0.0/24"),
+                () -> configError == null
+                        ? new Notifier.Settings(new MonitoringConfig(null, null, notify), null, "prod", "example.com",
+                                "10.100.0.0/24")
+                        : new Notifier.Settings(MonitoringConfig.defaults(), configError, "prod", "example.com",
+                                "10.100.0.0/24"),
                 () -> NotifySecrets.Values.NONE, (s, v) -> new ArrayList<Notifier.Channel>(active == null ? List.of(channel) : active),
                 state, clock);
     }
@@ -208,23 +222,25 @@ class NotifierTest {
         at(n, 120);
         assertEquals(1, channel.sent.size());
         items.remove(0);
-        at(n, 180);
-        assertEquals(1, channel.sent.size(), "nestanak se potvrđuje u sljedećoj procjeni");
-        at(n, 240);
+        for (long t = 180; t < 180 + Notifier.RESOLVE_AFTER_SECONDS; t += 60) {
+            at(n, t);
+        }
+        assertEquals(1, channel.sent.size(), "nestanak traje barem RESOLVE_AFTER_SECONDS");
+        at(n, 180 + Notifier.RESOLVE_AFTER_SECONDS);
         assertEquals(2, channel.sent.size());
         Message m = channel.sent.get(1);
         assertEquals(Message.RESOLVED, m.event());
         assertEquals("[spaas prod] riješeno: 1 stavka", m.subject());
         assertEquals("riješeno web1: node-unreachable na web1\n", m.text(null));
-        at(n, 300);
+        at(n, 540);
         assertEquals(2, channel.sent.size());
 
         // resolved: false → nestanak se ne javlja
         notify = new MonitoringConfig.Notify("error", List.of(), 24, false, null, null, List.of());
         items.clear();
-        at(n, 360);
-        at(n, 420);
-        at(n, 480);
+        for (long t = 600; t <= 1200; t += 60) {
+            at(n, t);
+        }
         assertEquals(2, channel.sent.size());
         assertEquals(Map.of(), state.rows());
         assertEquals(java.util.Set.of(NotifyState.SNAPSHOT_MARKER), state.sent(WebhookChannel.NAME).keySet());
@@ -389,7 +405,7 @@ class NotifierTest {
         // riješeno: svaki kanal dobiva svoje
         items.clear();
         at(n, 540);
-        at(n, 600);
+        at(n, 540 + Notifier.RESOLVE_AFTER_SECONDS);
         assertEquals(Message.RESOLVED, email.sent.get(1).event());
         assertEquals(Message.RESOLVED, channel.sent.get(2).event());
         assertEquals(2, channel.sent.get(2).items().size());
@@ -413,6 +429,92 @@ class NotifierTest {
         at(n, 3600 + 60);
         assertEquals(1, email.sent.size(), "nakon sata e-pošta dobiva zaostatak");
         assertEquals(1, channel.sent.size());
+    }
+
+    @Test
+    void restartSendsNoFalseResolved() {
+        Notifier n = enabled();
+        items.add(item("node-unreachable", "error", "web1"));
+        at(n, 60);
+        at(n, 120);
+        assertEquals(1, channel.sent.size());
+        // restart kontrolera: izvori su prazni prvih nekoliko minuta (npr. stanje primjene, certifikati)
+        List<AttentionItem> before = List.copyOf(items);
+        items.clear();
+        now = T0.plusSeconds(600);
+        Notifier restarted = restarted();
+        // izvor se puni tek nakon 6 min (dulje od RESOLVE_AFTER_SECONDS: bez WARMUP bi to bilo „riješeno“)
+        for (long t = 600; t < 960; t += 60) {
+            at(restarted, t);
+        }
+        items.addAll(before);
+        for (long t = 960; t <= 1800; t += 60) {
+            at(restarted, t);
+        }
+        assertEquals(1, channel.sent.size(), "bez lažnog „riješeno“ i ponovnog otvaranja: " + channel.sent);
+
+        // stvarno nestala stavka se javlja tek nakon WARMUP + RESOLVE_AFTER_SECONDS
+        items.clear();
+        now = T0.plusSeconds(2400);
+        Notifier again = restarted();
+        long t = 2400;
+        for (; t < 2400 + Notifier.WARMUP.toSeconds() + Notifier.RESOLVE_AFTER_SECONDS; t += 60) {
+            at(again, t);
+        }
+        assertEquals(1, channel.sent.size());
+        at(again, t);
+        assertEquals(2, channel.sent.size());
+        assertEquals(Message.RESOLVED, channel.sent.get(1).event());
+    }
+
+    @Test
+    void raisedMinSeverityDropsItemsSilently() {
+        notify = new MonitoringConfig.Notify("warn", List.of(), 24, true, null, null, List.of());
+        Notifier n = enabled();
+        items.add(item("profile-drift", "warn", "web1"));
+        at(n, 60);
+        at(n, 120);
+        assertEquals(1, channel.sent.size());
+        notify = new MonitoringConfig.Notify("error", List.of(), 24, true, null, null, List.of());
+        for (long t = 180; t <= 1200; t += 60) {
+            at(n, t);
+        }
+        assertEquals(1, channel.sent.size(), "stavka je i dalje tu: nema „riješeno“ " + channel.sent);
+        assertEquals(java.util.Set.of(NotifyState.SNAPSHOT_MARKER), state.sent(WebhookChannel.NAME).keySet());
+        assertTrue(state.rows().isEmpty());
+    }
+
+    @Test
+    void brokenMonitoringYmlUsesLastValidAndSendsMonitoringInvalid() {
+        enabled(); // ispravne postavke se pamte
+        configError = "monitoring.yml: nepoznat ključ";
+        items.add(new AttentionItem("cluster:monitoring-invalid:", AttentionItem.CLUSTER, "monitoring-invalid", "warn",
+                null, null, null, null, "monitoring.yml nije ispravan", T0));
+        // i nakon restarta (zadnje ispravne postavke su u bazi)
+        state = new NotifyState(ds);
+        Notifier restarted = notifier();
+        at(restarted, 60);
+        at(restarted, 120);
+        assertEquals(1, channel.sent.size());
+        assertEquals("cluster:monitoring-invalid:", channel.sent.get(0).items().get(0).key());
+        // bez ikad ispravnih postavki obavijesti miruju
+        state = new NotifyState(TestDb.create(tmp.resolve("prazna.db")));
+        Notifier fresh = notifier();
+        at(fresh, 180);
+        at(fresh, 240);
+        assertEquals(1, channel.sent.size());
+    }
+
+    @Test
+    void settingsChangedResetsOnlyChangedChannels() {
+        Notifier n = notifier();
+        state.channelFailed(EmailChannel.NAME, new NotifyState.ChannelFailure(4, T0.getEpochSecond() + 900, "SMTP 421"));
+        state.channelFailed(WebhookChannel.NAME, new NotifyState.ChannelFailure(4, T0.getEpochSecond() + 900,
+                "HTTP 500"));
+        n.settingsChanged(List.of(WebhookChannel.NAME));
+        assertEquals(null, state.channel(WebhookChannel.NAME));
+        assertEquals("SMTP 421", state.channel(EmailChannel.NAME).reason());
+        assertEquals(List.of(EmailChannel.NAME), state.attention().stream().map(Attention::ref).toList());
     }
 
     @Test
@@ -485,7 +587,7 @@ class NotifierTest {
         Thread t = Thread.ofVirtual().start(n::evaluate);
         assertTrue(inSend.await(5, java.util.concurrent.TimeUnit.SECONDS));
         java.util.concurrent.CompletableFuture<Void> change = java.util.concurrent.CompletableFuture.runAsync(
-                n::settingsChanged);
+                () -> n.settingsChanged(List.of(WebhookChannel.NAME)));
         change.get(2, java.util.concurrent.TimeUnit.SECONDS); // ne čeka procjenu koja šalje
         release.countDown();
         t.join(5000);

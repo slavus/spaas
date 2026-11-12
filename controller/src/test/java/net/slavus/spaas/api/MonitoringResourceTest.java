@@ -302,6 +302,25 @@ class MonitoringResourceTest {
     MonitoringResource resource;
 
     @Test
+    void onlyChangedChannelsLoseBackoff() {
+        net.slavus.spaas.metrics.MonitoringConfig.Notify base = net.slavus.spaas.metrics.MonitoringConfig.Notify
+                .DEFAULTS;
+        NotifySecrets.Values v = new NotifySecrets.Values("p", "https://a/x", "s");
+        // samo pragovi ili težina: nijedan kanal
+        assertEquals(Set.of(), MonitoringResource.changedChannels(base, new net.slavus.spaas.metrics.MonitoringConfig
+                .Notify("warn", List.of(), 1, false, null, base.webhook(), List.of()), v, v));
+        // novi URL webhooka: samo webhook
+        assertEquals(Set.of("webhook"), MonitoringResource.changedChannels(base, base, v,
+                new NotifySecrets.Values("p", "https://b/x", "s")));
+        // nova SMTP lozinka: samo e-pošta; allowHosts: oba
+        assertEquals(Set.of("email"), MonitoringResource.changedChannels(base, base, v,
+                new NotifySecrets.Values("q", "https://a/x", "s")));
+        assertEquals(Set.of("email", "webhook"), MonitoringResource.changedChannels(base,
+                new net.slavus.spaas.metrics.MonitoringConfig.Notify("error", base.kinds(), 24, true, null,
+                        base.webhook(), List.of("intern.lan")), v, v));
+    }
+
+    @Test
     void putWithStaleHeadConflicts() {
         String admin = admin();
         String head = as(admin).get("/api/monitoring").then().statusCode(200).extract().path("head");

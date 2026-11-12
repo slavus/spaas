@@ -36,7 +36,12 @@ import org.jboss.logging.Logger;
  *   <li><b>eskalacija:</b> poslana stavka koja postane teža (warn → error) šalje se ponovno ({@code escalated});
  *       lakša težina ili druga poruka ne šalju ništa;</li>
  *   <li><b>podsjetnik:</b> svakih {@code repeatHours} dok je stavka tu;</li>
- *   <li><b>riješeno:</b> kad poslana stavka nestane i ne vrati se u sljedećoj procjeni (uz {@code resolved: true});</li>
+ *   <li><b>riješeno:</b> kad poslana stavka nestane i ne vrati se barem {@value #RESOLVE_AFTER_SECONDS} s (uz
+ *       {@code resolved: true}); prvih {@link #WARMUP} nakon pokretanja kontrolera nestanak se ne broji, jer se
+ *       izvori pažnje tek pune (nema lažnog „riješeno“ pa ponovnog otvaranja nakon restarta). Stavka koja je i dalje
+ *       u popisu, ali više nije za obavijest (viši {@code minSeverity}, uklonjena vrsta), zaboravlja se bez poruke;</li>
+ *   <li>neispravan {@code monitoring.yml}: obavijesti rade sa zadnjim ispravnim postavkama (u bazi), a
+ *       {@code monitoring-invalid} ide u obavijest uvijek;</li>
  *   <li>stanje slanja je po kanalu ({@code notify_sent}): kanal koji je bio nedostupan ili na satnoj granici dobiva
  *       sve propušteno u prvoj sljedećoj poruci; sve promjene jedne procjene idu u jednu poruku po kanalu;</li>
  *   <li>najviše {@value #MAX_PER_HOUR} poruka na sat po kanalu;</li>
@@ -54,6 +59,12 @@ public class Notifier {
     private static final Logger LOG = Logger.getLogger(Notifier.class);
     /** Dvije procjene u razmaku od 60 s (5 s tolerancije za raspored). */
     static final long CONFIRM_SECONDS = 55;
+    /** Stavka mora nestati barem toliko prije „riješeno“ (titranje, i s više kanala). */
+    static final long RESOLVE_AFTER_SECONDS = 300;
+    /** Nakon pokretanja kontrolera nestanak stavki se ne broji (izvori pažnje se tek pune). */
+    static final Duration WARMUP = Duration.ofMinutes(5);
+    /** Vrsta koja ide u obavijest uvijek (neispravan monitoring.yml ide kroz zadnje ispravne postavke). */
+    static final String MONITORING_INVALID = "monitoring-invalid";
     static final int MAX_PER_HOUR = 20;
     static final List<Duration> RETRY = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5), Duration.ofMinutes(15));
     static final Duration TEST_INTERVAL = Duration.ofSeconds(10);
@@ -108,6 +119,8 @@ public class Notifier {
     private final Channels channels;
     private final NotifyState state;
     private final Clock clock;
+    /** Pokretanje kontrolera (početak {@link #WARMUP}); testovi ga pomiču. */
+    Instant startedAt;
     /** Procjena ne drži monitor objekta: probna poruka i {@link #settingsChanged()} je ne čekaju. */
     private final ReentrantLock evaluating = new ReentrantLock();
     private final Map<String, Instant> lastTest = new ConcurrentHashMap<>();
@@ -127,6 +140,7 @@ public class Notifier {
         this.channels = channels;
         this.state = state;
         this.clock = clock;
+        this.startedAt = clock.instant();
     }
 
     /** Postavke iz HEAD-a; neispravan {@code monitoring.yml} daje grešku (obavijesti tada miruju). */
@@ -195,7 +209,13 @@ public class Notifier {
         long t = now.getEpochSecond();
         Settings s = settings.get();
         if (s.configError() != null) {
-            return; // neispravan monitoring.yml: pažnja monitoring-invalid; stanje obavijesti se ne dira
+            // neispravan monitoring.yml: obavijesti rade dalje sa zadnjim ispravnim postavkama (iz baze, pa i nakon
+            // restarta), a monitoring-invalid ide kroz njih; bez ijednih ispravnih postavki obavijesti miruju
+            MonitoringConfig last = state.lastValidConfig();
+            if (last == null) return;
+            s = new Settings(last, null, s.cluster(), s.baseDomain(), s.wgSubnet());
+        } else {
+            state.rememberValidConfig(s.config());
         }
         List<Channel> chans = channels.of(s, secrets.get());
         state.retainChannels(chans.stream().map(Channel::name).toList());
@@ -204,9 +224,12 @@ public class Notifier {
         }
         MonitoringConfig.Notify n = s.config().notifications();
         Map<String, AttentionItem> eligible = new LinkedHashMap<>();
+        Set<String> present = new HashSet<>();
         for (AttentionItem i : items.get()) {
+            present.add(i.key());
             if (eligible(n, i)) eligible.put(i.key(), i);
         }
+        boolean warmingUp = now.isBefore(startedAt.plus(WARMUP));
 
         // 1. viđeno stanje: potvrđene stavke (u dvije procjene) i potvrđeno nestale
         Map<String, NotifyState.Row> rows = state.rows();
@@ -224,12 +247,19 @@ public class Notifier {
         }
         for (NotifyState.Row r : rows.values()) {
             if (eligible.containsKey(r.key())) continue;
-            if (!sentAnywhere.contains(r.key())) {
+            if (present.contains(r.key())) {
+                // stavka je još tu, ali više nije za obavijest (viši minSeverity, uklonjena vrsta): bez „riješeno“
+                state.forget(r.key());
+            } else if (!sentAnywhere.contains(r.key())) {
                 state.delete(r.key()); // nestala prije nego što ju je primio ijedan kanal: nikad najavljena
+            } else if (warmingUp) {
+                // nakon pokretanja kontrolera izvori se tek pune (stanje primjene, certifikati, nedostupni nodeovi,
+                // histereza pragova): nestanak se ne broji dok ne prođe WARMUP
+                continue;
             } else if (r.resolvedAt() == null) {
                 state.upsert(new NotifyState.Row(r.key(), r.kind(), r.subject(), r.severity(), r.message(),
                         r.firstSeen(), t));
-            } else if (t - r.resolvedAt() >= CONFIRM_SECONDS) {
+            } else if (t - r.resolvedAt() >= RESOLVE_AFTER_SECONDS) {
                 gone.put(r.key(), r);
             }
         }
@@ -360,14 +390,17 @@ public class Notifier {
         }
     }
 
-    /** Postavke su promijenjene: kanali kreću bez odgode (ne čeka procjenu koja upravo šalje). */
-    public void settingsChanged() {
-        state.resetChannels();
+    /**
+     * Postavke kanala su promijenjene (odredište, tajna, allowHosts): ti kanali kreću bez odgode, a njihove stare
+     * greške se zaboravljaju; ostali kanali zadržavaju odgodu (ne čeka procjenu koja upravo šalje).
+     */
+    public void settingsChanged(java.util.Collection<String> changedChannels) {
+        state.resetChannels(changedChannels);
         state.internalRecovered();
     }
 
     static boolean eligible(MonitoringConfig.Notify n, AttentionItem i) {
-        if (n.kinds().contains(i.kind())) return true;
+        if (MONITORING_INVALID.equals(i.kind()) || n.kinds().contains(i.kind())) return true;
         return switch (n.minSeverity()) {
             case "warn" -> "warn".equals(i.severity()) || "error".equals(i.severity());
             case "error" -> "error".equals(i.severity());

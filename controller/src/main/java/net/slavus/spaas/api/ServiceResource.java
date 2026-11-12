@@ -558,6 +558,8 @@ public class ServiceResource {
         ServiceCreation.Created r = creation.create(req, author);
         if (req.apply()) {
             applyStatus.record(req.name().strip(), r.applied());
+        } else {
+            applyStatus.forget(req.name().strip());
         }
         return r;
     }

@@ -390,6 +390,7 @@
 		</Panel>
 
 		<Panel legend={t('nadzor.obavijesti')}>
+			<p class="mu desc">{t('nadzor.obavijestiPrimatelji')}</p>
 			<div class="field">
 				<label for="sev">{t('nadzor.tezina')}<small>{t('nadzor.tezinaOpis')}</small></label>
 				<select id="sev" aria-label={t('nadzor.tezina')} bind:value={form.minSeverity} disabled={ro}>

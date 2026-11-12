@@ -82,6 +82,19 @@ class NodeAttentionTest {
     }
 
     @Test
+    void metricsAttentionFailureHasOwnKindAndFixedMessage() {
+        attention.metrics = (n, edge) -> {
+            throw new IllegalStateException("[SQLITE_BUSY] /data/state/metrics.db tajni detalj");
+        };
+        var issue = attention.issues("n1").stream().filter(i -> i.kind().equals("metrics-attention-failed"))
+                .findFirst().orElseThrow();
+        assertEquals("info", issue.severity());
+        assertEquals("pažnja iz metrika nije dostupna (baza metrika)", issue.message());
+        // ne sudara se s metrics-unavailable iz stanja kolektora
+        assertTrue(kinds(attention.issues("n1")).stream().noneMatch("metrics-unavailable"::equals));
+    }
+
+    @Test
     void driftCheckErrorIsNodeAttention() {
         attention.driftCheckError = n -> n.equals("n1") ? "Provjera noda n1 nije uspjela: host ključ" : null;
 

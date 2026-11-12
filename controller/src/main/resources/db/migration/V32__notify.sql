@@ -29,6 +29,12 @@ CREATE TABLE notify_channel (
     reason TEXT
 );
 
+-- notify_config: zadnji ispravan monitoring.yml (obavijesti rade dalje kad je datoteka u gitu neispravna).
+CREATE TABLE notify_config (
+    id INTEGER PRIMARY KEY,
+    yaml BLOB
+);
+
 CREATE TABLE notify_log (
     id INTEGER PRIMARY KEY,
     ts INTEGER,

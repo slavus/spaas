@@ -224,7 +224,7 @@ public class MonitoringResource {
             return CommitPush.run(CommitSource.GUI, git, head, writes, deletes, COMMIT_MESSAGE, author);
         });
         audit.record(author, AUDIT_SETTINGS, null, auditDetail(oldNotify, next, merged, update, before), ip(http));
-        notifier.settingsChanged();
+        notifier.settingsChanged(changedChannels(oldNotify, n, before, merged));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("commit", commit);
         return out;
@@ -300,6 +300,23 @@ public class MonitoringResource {
         return "obavijesti " + n.minSeverity() + ", e-pošta " + (n.email() != null ? "da" : "ne") + ", webhook "
                 + (merged.webhookUrl() != null ? "da" : "ne") + (changed.isEmpty() ? "" : "; " + String.join(", ",
                         changed));
+    }
+
+    /** Kanali kojima su se promijenili odredište, tajna ili allowHosts (samo njima se briše odgoda i greška). */
+    static Set<String> changedChannels(MonitoringConfig.Notify old, MonitoringConfig.Notify n,
+            NotifySecrets.Values before, NotifySecrets.Values merged) {
+        boolean all = old == null || before == null || !old.allowHosts().equals(n.allowHosts());
+        Set<String> out = new java.util.TreeSet<>();
+        if (all || !Objects.equals(old.email(), n.email())
+                || !Objects.equals(before.smtpPassword(), merged.smtpPassword())) {
+            out.add(EmailChannel.NAME);
+        }
+        if (all || !Objects.equals(old.webhook(), n.webhook())
+                || !Objects.equals(before.webhookUrl(), merged.webhookUrl())
+                || !Objects.equals(before.webhookSecret(), merged.webhookSecret())) {
+            out.add(WebhookChannel.NAME);
+        }
+        return out;
     }
 
     private static boolean sameBytes(Optional<byte[]> a, Optional<byte[]> b) {

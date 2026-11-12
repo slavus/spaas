@@ -191,8 +191,9 @@ public class NodeAttention implements NodeRemoved {
         try {
             out.addAll(metrics.apply(node, node.equals(peers.edge())));
         } catch (RuntimeException e) {
-            // baza metrika nedostupna: ostala pažnja noda i dalje vrijedi
-            out.add(new Issue("metrics-unavailable", "info", "pažnja iz metrika nije dostupna: " + e.getMessage()));
+            // baza metrika nedostupna: ostala pažnja noda i dalje vrijedi; vlastita vrsta (ne sudara se s
+            // metrics-unavailable kolektora) i stalna poruka (tekst iznimke može imati putanje i ide u obavijesti)
+            out.add(new Issue("metrics-attention-failed", "info", "pažnja iz metrika nije dostupna (baza metrika)"));
         }
         for (OsUpdateHints h : hints) {
             h.hint(node).ifPresent(hint -> {

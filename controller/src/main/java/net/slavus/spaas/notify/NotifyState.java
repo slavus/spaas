@@ -105,6 +105,37 @@ public class NotifyState {
         update("DELETE FROM notify_state WHERE key = ?", ps -> ps.setString(1, key));
     }
 
+    /** Stavka više nije za obavijest: zaboravlja se i ono što su kanali primili (bez „riješeno“). */
+    public void forget(String key) {
+        update("DELETE FROM notify_sent WHERE key = ?", ps -> ps.setString(1, key));
+        delete(key);
+    }
+
+    private volatile byte[] lastValid;
+
+    /** Pamti ispravne postavke (zapis u bazu samo kad se promijene). */
+    public void rememberValidConfig(net.slavus.spaas.metrics.MonitoringConfig config) {
+        byte[] yaml = net.slavus.spaas.metrics.MonitoringYaml.write(config);
+        if (lastValid != null && java.util.Arrays.equals(lastValid, yaml)) return;
+        update("INSERT INTO notify_config(id, yaml) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET yaml = excluded.yaml",
+                ps -> ps.setBytes(1, yaml));
+        lastValid = yaml;
+    }
+
+    /** Zadnje ispravne postavke ili null. */
+    public net.slavus.spaas.metrics.MonitoringConfig lastValidConfig() {
+        byte[][] out = {lastValid};
+        if (out[0] == null) {
+            query("SELECT yaml FROM notify_config WHERE id = 1", ps -> {}, rs -> out[0] = rs.getBytes(1));
+        }
+        if (out[0] == null) return null;
+        try {
+            return net.slavus.spaas.metrics.MonitoringYaml.parse(out[0]);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     /** Što je kanal primio (uz oznaku zbirne poruke), po ključu. */
     public Map<String, Sent> sent(String channel) {
         Map<String, Sent> out = new LinkedHashMap<>();
@@ -182,9 +213,11 @@ public class NotifyState {
         update("DELETE FROM notify_channel WHERE channel = ?", ps -> ps.setString(1, channel));
     }
 
-    /** Postavke su promijenjene: kanali kreću bez odgode, stare greške kanala se zaboravljaju. */
-    public void resetChannels() {
-        update("DELETE FROM notify_channel", ps -> {});
+    /** Postavke tih kanala su promijenjene: kreću bez odgode, njihove stare greške se zaboravljaju. */
+    public void resetChannels(Collection<String> channels) {
+        for (String c : channels) {
+            channelOk(c);
+        }
     }
 
     /** Zapis slanja; čuva se najviše {@value #MAX_LOG} redovnih i {@value #MAX_TEST_LOG} probnih redaka. */

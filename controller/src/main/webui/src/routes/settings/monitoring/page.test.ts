@@ -88,6 +88,12 @@ describe('Postavke → Nadzor', () => {
 		expect(screen.getByTestId('webhook-url-state')).toHaveTextContent(t('nadzor.webhookHost', { host: 'hooks.example.net' }));
 	});
 
+	it('recipientsHint: upozorava da obavijesti nose sve stavke (i skrivene servise)', async () => {
+		render(Page);
+		await screen.findByDisplayValue('smtp.example.com');
+		expect(screen.getByText(t('nadzor.obavijestiPrimatelji'))).toBeInTheDocument();
+	});
+
 	it('brisanje tajne traži potvrdu i šalje prazan tekst', async () => {
 		render(Page);
 		await screen.findByDisplayValue('smtp.example.com');

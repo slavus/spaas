@@ -482,7 +482,9 @@ Danas GUI sam spaja drift, servise i nodeove (`lib/home.ts` `attentionItems`). O
     - naslov e-maila: `[spaas {klaster}] {n} stavki treba pažnju` (ili `riješeno`)
     - tijelo je običan tekst, jedna stavka po retku: `{težina} {subjekt}: {poruka}`, uz poveznicu na GUI kad je `baseDomain` poznat
   - `WebhookChannel`:
-    - POST JSON. `generic` šalje `{cluster, event, items:[{key, kind, severity, subject, message, since}], sentAt}`, a `text` šalje `{"text": "..."}` (Slack, Mattermost; Telegram s `chat_id` u URL-u)
+    - POST JSON. `generic` šalje `{cluster, event, items:[{key, kind, severity, subject, message, since, event}], sentAt}`, a `text` šalje `{"text": "..."}` (Slack, Mattermost; Telegram s `chat_id` u URL-u)
+    - `since` je trenutak kad je kontroler prvi put vidio stavku u ovom pokretanju (heap `AttentionFeed`): nakon restarta kontrolera kreće ispočetka. Za trajanje problema primatelj treba prvu poruku `open` za taj `key`, ne `since`
+    - nakon pokretanja kontrolera prvih 5 min nestanak stavki se ne broji (izvori se pune), a „riješeno“ ide tek kad stavke nema barem 5 min
     - zaglavlja `X-Spaas-Event`, `X-Spaas-Timestamp` (epoch sekunde) i, kad je `WEBHOOK_SECRET` postavljen, `X-Spaas-Signature: sha256=<hex HMAC-SHA256(tajna, timestamp + "." + tijelo)>` (potpis pokriva vrijeme u oba formata; primatelj odbija stare zahtjeve)
     - u formatu `text` su `&`, `<` i `>` zamijenjeni s `&amp;`, `&lt;` i `&gt;` (oznake Slacka i Mattermosta)
     - Vert.x `HttpClient` sa `RequestOptions.setServer(<adresa koju je provjerio NotifyGuard>)`, pa `Host` i SNI ostaju ime, a ponovno razrješavanje (DNS rebinding) ne može promijeniti cilj
