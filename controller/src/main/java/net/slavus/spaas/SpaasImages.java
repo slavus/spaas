@@ -11,7 +11,7 @@ public final class SpaasImages {
      * Nodeovi grade image samo kad taga nema, pa svaka izmjena u {@code images/node} traži novi tag i novi hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "b45e06fa7d30bc5bbfef3e935253d58643079664d299f6e121a8de231509cc5d";
+            "3ff0a14961d57ef2bc9426580bf0eabbc92a411f86f3cf524cb82c259dc2c683";
 
     /**
      * Caddy na edgeu s DNS pluginom i L4 modulom ({@code images/caddy}). Bez taga ({@code spaas/caddy}) je image

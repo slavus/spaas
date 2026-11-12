@@ -142,7 +142,7 @@ class NodeDriftTest {
         audit = TestAudit.of(ds);
         jobs = new JobService(audit);
         for (String n : List.of("n1", "edge")) {
-            nodes.put(n, new RecordingExecutor().when("docker inspect", new ExecResult(0, "true\n", "")));
+            nodes.put(n, new RecordingExecutor().when("docker inspect", new ExecResult(0, "true spaas-node\n", "")));
         }
         installer = new BackupInstaller(store, executors, crypto, age::identity,
                 new BackupInstallErrors(ds));

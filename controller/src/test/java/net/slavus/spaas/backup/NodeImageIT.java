@@ -199,14 +199,17 @@ class NodeImageIT {
                 	respond "ok"
                 }
                 """);
+        // kolektor ulazi samo u spaas Caddy (image spaas/caddy): lokalni caddy:2-alpine pod privremenim tagom
+        String caddyImage = "spaas/caddy:metrics-it-" + id;
         Path compose = tmp.resolve("caddy/compose.yml");
-        Files.writeString(compose, "name: " + project + "\nservices:\n  caddy:\n    image: caddy:2-alpine\n"
+        Files.writeString(compose, "name: " + project + "\nservices:\n  caddy:\n    image: " + caddyImage + "\n"
                 + "    volumes:\n      - ./conf:/etc/caddy:ro\n");
         Path base = Files.createDirectories(tmp.resolve("base/shop/_data"));
         Files.writeString(base.resolve("x"), "x".repeat(10000));
         Path metrics = Files.createDirectories(tmp.resolve("metrics"));
         Files.setPosixFilePermissions(metrics, java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
         try {
+            assertEquals(0, docker(30, "tag", "caddy:2-alpine", caddyImage).code);
             Out up = docker(120, "compose", "-f", compose.toString(), "up", "-d", "--pull", "never");
             assertEquals(0, up.code, up.text);
             String cfile = compose.toString();
@@ -273,6 +276,7 @@ class NodeImageIT {
         } finally {
             docker(30, "rm", "-f", name);
             docker(60, "compose", "-f", compose.toString(), "down", "-t", "1");
+            docker(30, "rmi", caddyImage);
         }
     }
 

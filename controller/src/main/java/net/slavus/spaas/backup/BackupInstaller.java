@@ -27,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.NodeExecutors;
@@ -143,13 +144,14 @@ public class BackupInstaller {
 
     /**
      * Zadnja greška pokretanja kolektora metrika na nodeu (od pokretanja kontrolera; uspješno pokretanje je briše).
-     * Neuspjeh kolektora ne ruši pripremu noda: uklanja se samo njegov kontejner.
+     * Neuspjeh kolektora ne ruši pripremu noda: uklanja se samo njegov kontejner, a ponovni pokušaj čeka promjenu
+     * compose datoteke ili {@code .env} (ili restart kontrolera).
      */
     public Optional<String> metricsError(String node) {
-        return Optional.ofNullable(metricsErrors.get(node));
+        return Optional.ofNullable(metricsFailures.get(node)).map(MetricsFailure::error);
     }
 
-    private final Map<String, String> metricsErrors = new ConcurrentHashMap<>();
+    private final Map<String, MetricsFailure> metricsFailures = new ConcurrentHashMap<>();
 
     /** Zadnje greške instalacije po servisu ({@code backupInstallError}) ili nodeu ({@code node:<ime>}). */
     public Map<String, String> errors() {
@@ -539,20 +541,34 @@ public class BackupInstaller {
      *   <li>kolektor ({@link #METRICS_CONTAINER}) nije obavezan: ako se ne pokrene (npr. {@code /} hosta nije shared
      *       mount, pa {@code rslave} ne prolazi), uklanja se samo njegov kontejner i greška ide u
      *       {@link #metricsError}; priprema noda uspijeva;</li>
-     *   <li>nepromijenjen {@code spaas-node} koji radi uz kolektor koji ne radi: pokreće se samo kolektor.</li>
+     *   <li>nepromijenjen {@code spaas-node} koji radi uz kolektor koji ne radi: pokreće se samo kolektor, osim kad
+     *       se s istim compose i {@code .env} već nije pokrenuo (ponovni pokušaj tek nakon promjene);</li>
+     *   <li>promjena samo varijabli kolektora u {@code .env} (npr. {@code SPAAS_CADDY_COMPOSE}): novi {@code .env} i
+     *       ponovno samo kolektor, bez provjere backupa i bez obnove {@code spaas-node}.</li>
      * </ul>
+     * Kontejner se smatra našim samo kad radi i ima oznaku compose projekta {@code spaas-node} (tuđi kontejner istog
+     * imena se ne dira; {@code up} tada ne uspije zbog imena).
      */
     private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
-        byte[] env = nodeEnv(node, cluster).getBytes(StandardCharsets.UTF_8);
+        boolean spaasCaddy = node.name().equals(cluster.edgeNode())
+                && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
+        String envText = nodeEnv(node, cluster, spaasCaddy);
+        byte[] env = envText.getBytes(StandardCharsets.UTF_8);
         Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
         Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
-        boolean same = oldCompose.map(b -> Arrays.equals(b, compose)).orElse(false)
-                && oldEnv.map(b -> Arrays.equals(b, env)).orElse(false);
+        boolean sameCompose = oldCompose.map(b -> Arrays.equals(b, compose)).orElse(false);
+        boolean sameEnv = oldEnv.map(b -> Arrays.equals(b, env)).orElse(false);
+        boolean sameNode = sameCompose && oldEnv.map(b -> nodePart(new String(b, StandardCharsets.UTF_8))
+                .equals(nodePart(envText))).orElse(false);
+        String key = CaddyApplier.sha256(compose) + ":" + CaddyApplier.sha256(env);
         boolean isRunning = running(ex, NODE_PROJECT);
-        if (same && isRunning) {
-            if (!running(ex, METRICS_CONTAINER)) {
-                startMetrics(ex, node.name());
+        if (sameNode && isRunning) {
+            if (!sameEnv) {
+                ex.write(NODE_DOTENV, env, "644");
+                startMetrics(ex, node.name(), key);
+            } else if (!running(ex, METRICS_CONTAINER)) {
+                startMetrics(ex, node.name(), key);
             }
             return;
         }
@@ -574,7 +590,22 @@ public class BackupInstaller {
             }
             throw new IllegalStateException(error);
         }
-        startMetrics(ex, node.name());
+        startMetrics(ex, node.name(), key);
+    }
+
+    /** Varijable {@code .env} koje koristi servis {@code node} (ostale su samo za kolektor). */
+    private static final Set<String> NODE_VARS = Set.of("SPAAS_BASE", "SPAAS_NODE_IMAGE", "TZ");
+
+    private static List<String> nodePart(String env) {
+        return env.lines().filter(l -> {
+            int eq = l.indexOf('=');
+            return eq < 0 || NODE_VARS.contains(l.substring(0, eq).strip());
+        }).toList();
+    }
+
+    /** {@code compose.yml} spaas Caddyja na edgeu (putanja na hostu). */
+    static String caddyCompose(NodeConfig node, ClusterConfig cluster) {
+        return node.basePath() + "/" + cluster.caddyDir() + "/compose.yml";
     }
 
     private static final String COMPOSE = "docker compose -f " + NODE_COMPOSE + " --project-name " + NODE_PROJECT;
@@ -586,32 +617,42 @@ public class BackupInstaller {
     static final int METRICS_DU_INTERVAL = 1800;
 
     /**
-     * {@code .env} projekta {@code spaas-node}: bazna putanja, image, intervali kolektora i na edgeu
-     * {@code SPAAS_CADDY_COMPOSE} (putanja na hostu; kolektor je čita ispod {@code /host}).
+     * {@code .env} projekta {@code spaas-node}: bazna putanja, image, intervali kolektora i, samo na edgeu čiji
+     * {@code <basePath>/<caddyDir>/compose.yml} pokreće {@code spaas/caddy} (Caddy kojim spaas upravlja),
+     * {@code SPAAS_CADDY_COMPOSE} (putanja na hostu; kolektor je čita ispod {@code /host}). Caddy koji spaas još nije
+     * preuzeo kolektor nikad ne dira.
      */
-    static String nodeEnv(NodeConfig node, ClusterConfig cluster) {
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
                 .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
                 .append("SPAAS_METRICS_INTERVAL=").append(METRICS_INTERVAL).append('\n')
                 .append("SPAAS_METRICS_DU_INTERVAL=").append(METRICS_DU_INTERVAL).append('\n');
-        if (node.name().equals(cluster.edgeNode())) {
-            sb.append("SPAAS_CADDY_COMPOSE=").append(node.basePath()).append('/').append(cluster.caddyDir())
-                    .append("/compose.yml\n");
+        if (spaasCaddy && node.name().equals(cluster.edgeNode())) {
+            sb.append("SPAAS_CADDY_COMPOSE=").append(caddyCompose(node, cluster)).append('\n');
         }
         return sb.toString();
     }
 
+    /** Radi li kontejner {@code container} i je li iz compose projekta {@code spaas-node}. */
     private static boolean running(NodeExecutor ex, String container) {
-        ExecResult r = ex.exec("docker inspect -f '{{.State.Running}}' " + container, TIMEOUT);
-        return r.ok() && r.stdout().strip().equals("true");
+        ExecResult r = ex.exec("docker inspect --type container -f '{{.State.Running}} "
+                + "{{index .Config.Labels \"com.docker.compose.project\"}}' " + container, TIMEOUT);
+        return r.ok() && r.stdout().strip().equals("true " + NODE_PROJECT);
     }
 
-    /** Pokreće kolektor; neuspjeh uklanja samo njegov kontejner (ne ostaje u petlji ponovnog pokretanja). */
-    private void startMetrics(NodeExecutor ex, String nodeName) {
+    /**
+     * Pokreće kolektor; neuspjeh uklanja samo njegov kontejner (ne ostaje u petlji ponovnog pokretanja) i pamti se uz
+     * {@code key} (compose i {@code .env}): s istim ključem se ne pokušava ponovno.
+     */
+    private void startMetrics(NodeExecutor ex, String nodeName, String key) {
+        MetricsFailure failed = metricsFailures.get(nodeName);
+        if (failed != null && failed.key().equals(key)) {
+            return;
+        }
         ExecResult r = ex.exec(COMPOSE_UP + "metrics", TIMEOUT);
         if (r.ok()) {
-            metricsErrors.remove(nodeName);
+            metricsFailures.remove(nodeName);
             return;
         }
         String error = "Kolektor metrika " + METRICS_CONTAINER + " na nodeu " + nodeName + " se nije pokrenuo: "
@@ -620,8 +661,53 @@ public class BackupInstaller {
         if (!rm.ok()) {
             error += "; uklanjanje kontejnera nije uspjelo: " + output(rm);
         }
-        metricsErrors.put(nodeName, error);
+        metricsFailures.put(nodeName, new MetricsFailure(key, error));
         LOG.warn(error);
+    }
+
+    private record MetricsFailure(String key, String error) {}
+
+    // ---- cilj kolektora na edgeu ----
+
+    /** Zadnji viđeni (edge, direktorij Caddyja, preuzet) iz cluster.yml; null do prvog čitanja. */
+    private volatile CollectorTarget collectorTarget;
+
+    private record CollectorTarget(String edge, String caddyDir, boolean takenOver) {}
+
+    /**
+     * Nakon usklađivanja s remoteom ({@code RepoWatcher}), izvan RepoLocka: ako se od zadnjeg poziva promijenio edge
+     * node, direktorij spaas Caddyja ili stanje preuzimanja, {@code spaas-node} (ustvari samo {@code .env} i kolektor)
+     * se u pozadini ponovno instalira na starom i novom edgeu, da kolektor ne čita zastarjelu ili tuđu Caddy putanju.
+     * Prvi poziv samo pamti stanje. Nikad ne baca.
+     *
+     * @return nodeovi za ponovnu instalaciju (prazno: nema promjene)
+     */
+    public List<String> refreshCollectorTarget() {
+        return refreshCollectorTarget(n -> Thread.ofVirtual().name("spaas-metrics-" + n).start(() -> installNode(n)));
+    }
+
+    /** Kao {@link #refreshCollectorTarget()}; {@code install} pokreće ponovnu instalaciju noda. */
+    List<String> refreshCollectorTarget(java.util.function.Consumer<String> install) {
+        CollectorTarget now;
+        try {
+            ClusterConfig c = git.read(RepoPaths.clusterYml())
+                    .map(b -> RepoYaml.read(b, ClusterConfig.class)).orElse(null);
+            if (c == null) return List.of();
+            now = new CollectorTarget(c.edgeNode(), c.caddyDir(), c.caddy() != null && c.caddy().takenOver());
+        } catch (RuntimeException e) {
+            LOG.debugf("cluster.yml za cilj kolektora nije pročitan: %s", message(e));
+            return List.of();
+        }
+        CollectorTarget before = collectorTarget;
+        collectorTarget = now;
+        if (before == null || before.equals(now)) return List.of();
+        Set<String> nodes = new TreeSet<>();
+        if (before.edge() != null) nodes.add(before.edge());
+        if (now.edge() != null) nodes.add(now.edge());
+        List<String> out = nodes.stream().filter(n -> ServiceName.isValid(n)
+                && git.read(RepoPaths.nodeYml(n)).isPresent()).toList();
+        out.forEach(install);
+        return out;
     }
 
     private static String output(ExecResult r) {

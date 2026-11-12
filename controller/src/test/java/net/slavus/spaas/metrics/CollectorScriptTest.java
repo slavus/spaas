@@ -173,6 +173,41 @@ class CollectorScriptTest {
         assertTrue(none.stdout().lines().allMatch(l -> l.contains("host=\"_other\"")), none.stdout());
     }
 
+    /** Wildcard stranica pokriva točno jednu oznaku (kao Caddy i ConfiguredHosts); takva domena ostaje svoja. */
+    @Test
+    void wildcardSiteKeepsSubdomain() throws Exception {
+        String raw = """
+                caddy_http_request_duration_seconds_count{code="200",host="crm.apps.example.com"} 4
+                caddy_http_request_duration_seconds_count{code="200",host="a.b.apps.example.com"} 1
+                caddy_http_request_duration_seconds_count{code="200",host="apps.example.com"} 2
+                """;
+        Out o = run(Map.of(), raw.getBytes(StandardCharsets.UTF_8), "caddy-agg",
+                hostsFile("*.apps.example.com").toString());
+        assertEquals(0, o.code(), o.stderr());
+        assertEquals("""
+                caddy_http_request_duration_seconds_count{host="_other",code="200"} 3
+                caddy_http_request_duration_seconds_count{host="crm.apps.example.com",code="200"} 4
+                """, o.stdout());
+        for (String h : List.of("crm.apps.example.com", "a.b.apps.example.com", "apps.example.com")) {
+            boolean kept = o.stdout().contains("host=\"" + h + "\"");
+            assertEquals(ConfiguredHosts.matches(java.util.Set.of("*.apps.example.com"), h), kept, h);
+        }
+    }
+
+    /** Više od 2000 domena (kao CaddyCounters.MAX_HOSTS) daje grešku, pa uzorak nema prometa (@err caddy). */
+    @Test
+    void tooManyHostsFails() throws Exception {
+        StringBuilder raw = new StringBuilder();
+        for (int i = 0; i <= CaddyCounters.MAX_HOSTS; i++) {
+            raw.append("caddy_http_request_duration_seconds_count{code=\"200\",host=\"h").append(i)
+                    .append(".apps.example.com\"} 1\n");
+        }
+        Out o = run(Map.of(), raw.toString().getBytes(StandardCharsets.UTF_8), "caddy-agg",
+                hostsFile("*.apps.example.com").toString());
+        assertEquals(3, o.code(), o.stdout());
+        assertEquals("", o.stdout());
+    }
+
     /** Odrezan ili oštećen redak ne daje djelomičan zbroj nego grešku (uzorak tada ima @err caddy). */
     @Test
     void damagedCaddyValueFails() throws Exception {
@@ -182,9 +217,20 @@ class CollectorScriptTest {
         assertNotEquals(0, o.code());
     }
 
+    /**
+     * Domene iz {@code conf/} edgea (Caddyfile i uvezene datoteke, bez kandidata {@code *.new}) su iste kao one koje
+     * kontroler čita iz gita ({@link ConfiguredHosts#patterns}).
+     */
     @Test
     void caddyHostsFromCaddyfile() throws Exception {
-        Path caddyfile = tmp.resolve("Caddyfile");
+        Path conf = Files.createDirectories(tmp.resolve("conf"));
+        Files.createDirectories(conf.resolve("sites"));
+        Path caddyfile = conf.resolve("Caddyfile");
+        String imported = "*.apps.example.org, app.example.org:443 {\n\trespond \"x\"\n}\n";
+        Files.writeString(conf.resolve("sites/app.caddy"), imported);
+        String fragment = "reverse_proxy x:80 {\n\tlb_policy first\n}\n";
+        Files.writeString(conf.resolve("frag.caddy"), fragment);
+        Files.writeString(conf.resolve("Caddyfile.new"), "kandidat.example.com {\n}\n");
         Files.writeString(caddyfile, """
                 # spaas: generirano iz gita.
                 {
@@ -222,11 +268,20 @@ class CollectorScriptTest {
                 Blog.Example.com, https://www.blog.example.com:443 {
                 	reverse_proxy blog-web-1:2368
                 }
+
+                localhost, :8080, 10.0.0.1 {
+                	respond "lokalno"
+                }
                 """);
-        Out o = run(Map.of(), null, "caddy-hosts", caddyfile.toString());
+        Out o = run(Map.of(), null, "caddy-hosts", conf.toString());
         assertEquals(0, o.code(), o.stderr());
-        assertEquals(List.of("a.test.local", "b.test.local", "blog.example.com", "shop.test.local",
-                "spaas.test.local", "www.blog.example.com"), o.stdout().lines().toList());
+        List<String> node = o.stdout().lines().toList();
+        assertEquals(List.of("*.apps.example.org", "*.test.local", "app.example.org", "blog.example.com",
+                "www.blog.example.com"), node);
+        java.util.Set<String> controller = ConfiguredHosts.patterns(Files.readString(caddyfile),
+                Map.of("caddy/conf/sites/app.caddy", imported, "caddy/conf/frag.caddy", fragment));
+        assertEquals(new java.util.TreeSet<>(controller), new java.util.TreeSet<>(node),
+                "kolektor i kontroler broje iste domene");
     }
 
     // ---- read ----
@@ -323,6 +378,8 @@ class CollectorScriptTest {
         Files.writeString(host.resolve("srv/shop/_data/a"), "x".repeat(5000));
         Files.createDirectories(host.resolve("srv/caddy/conf"));
         Files.writeString(host.resolve("srv/caddy/conf/Caddyfile"), "shop.example.com {\n}\n");
+        Files.writeString(host.resolve("srv/caddy/compose.yml"),
+                "name: caddy\nservices:\n  caddy:\n    image: spaas/caddy:0.5.0\n");
         Files.createDirectories(host.resolve("backups/shop"));
         Files.writeString(host.resolve("backups/shop/b"), "y".repeat(3000));
         Path bin = Files.createDirectories(tmp.resolve("bin"));
@@ -453,6 +510,7 @@ class CollectorScriptTest {
             }
         }
         Files.writeString(dir.resolve((now - 30) + ".smp.tmp"), "prekinut");
+        Files.writeString(dir.resolve((now + 3600) + ".smp"), "iz budućnosti (sat vraćen unatrag)");
         assertEquals(0, run(env, null, "once").code());
         List<String> left;
         try (var s = Files.list(dir)) {
@@ -464,6 +522,54 @@ class CollectorScriptTest {
         assertTrue(left.contains((now - 60) + ".smp"), left.toString());
         assertFalse(left.stream().anyMatch(n -> n.endsWith(".tmp")), left.toString());
         assertEquals(2, left.size(), left.toString());
+    }
+
+    /**
+     * Caddy koji spaas nije preuzeo (compose bez imagea spaas/caddy) se nikad ne dira: nema docker compose exec, a
+     * uzorak ima samo stalan opis greške.
+     */
+    @Test
+    void foreignCaddyIsNeverExecuted() throws Exception {
+        Path marker = tmp.resolve("compose-called");
+        Map<String, String> env = fakeNode("case \"$1\" in compose) touch '" + marker + "'; exit 0 ;; esac\n");
+        Files.writeString(tmp.resolve("host/srv/caddy/compose.yml"),
+                "services:\n  caddy:\n    image: caddy:2.8   # korisnikov Caddy, spaas/caddy u komentaru\n");
+        env.put("SPAAS_CADDY_COMPOSE", "/srv/caddy/compose.yml");
+        assertEquals(0, run(env, null, "once").code());
+        String text = onlySampleText();
+        assertTrue(text.contains("@err caddy nije spaas caddy"), text);
+        assertFalse(Files.exists(marker), "docker compose se ne smije pozvati za tuđi Caddy");
+
+        // nema compose datoteke (Caddy premješten ili još nije postavljen)
+        Files.delete(tmp.resolve("host/srv/caddy/compose.yml"));
+        try (var s = Files.list(tmp.resolve("metrics"))) {
+            s.filter(p -> p.toString().endsWith(".smp")).forEach(p -> p.toFile().delete());
+        }
+        assertEquals(0, run(env, null, "once").code());
+        assertTrue(onlySampleText().contains("@err caddy nema compose datoteke"), onlySampleText());
+        assertFalse(Files.exists(marker));
+    }
+
+    /** {@code once} bilježi početak du u .du-at; {@code run} s nedavnim .du-at ne pokreće odmah novi puni du. */
+    @Test
+    void duStampSurvivesRestart() throws Exception {
+        Map<String, String> env = fakeNode("exit 0\n");
+        assertEquals(0, run(env, null, "once").code());
+        Path stamp = tmp.resolve("metrics/.du-at");
+        assertTrue(Files.exists(stamp));
+        java.nio.file.attribute.FileTime at = Files.getLastModifiedTime(stamp);
+        Thread.sleep(1100);
+        env.put("SPAAS_METRICS_INTERVAL", "5");
+        // run 2 s pa TERM
+        List<String> cmd = List.of("timeout", "-s", "TERM", "2", "bash", SCRIPT.toString(), "run");
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        pb.environment().putAll(env);
+        pb.environment().put("SPAAS_METRICS_DIR", tmp.resolve("metrics").toString());
+        Process p = pb.start();
+        p.getInputStream().readAllBytes();
+        assertTrue(p.waitFor(20, TimeUnit.SECONDS));
+        assertEquals(at, Files.getLastModifiedTime(stamp), "du se nije ponovno pokrenuo nakon restarta");
+        assertFalse(Files.exists(tmp.resolve("metrics/.du")) || Files.exists(tmp.resolve("metrics/.du.part")));
     }
 
     @Test

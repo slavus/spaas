@@ -22,6 +22,8 @@ class ConfiguredHostsTest {
     static final class FakeGit implements GitStore {
         String head;
         final Map<String, String> caddyfileAt = new HashMap<>();
+        /** Datoteke ispod caddy/conf/ (putanja → sadržaj), iste u svakom commitu. */
+        final Map<String, String> conf = new java.util.TreeMap<>();
         int reads;
 
         @Override
@@ -31,6 +33,9 @@ class ConfiguredHostsTest {
 
         @Override
         public Optional<byte[]> readAt(String commit, String path) {
+            if (conf.containsKey(path)) {
+                return Optional.of(conf.get(path).getBytes(StandardCharsets.UTF_8));
+            }
             reads++;
             return RepoPaths.caddyfile().equals(path)
                     ? Optional.ofNullable(caddyfileAt.get(commit)).map(s -> s.getBytes(StandardCharsets.UTF_8))
@@ -49,7 +54,10 @@ class ConfiguredHostsTest {
 
         @Override
         public List<String> listTree() {
-            throw new UnsupportedOperationException();
+            List<String> out = new java.util.ArrayList<>(conf.keySet());
+            out.add(RepoPaths.caddyfile());
+            java.util.Collections.sort(out);
+            return out;
         }
 
         @Override
@@ -126,11 +134,28 @@ class ConfiguredHostsTest {
         git.head = "c1";
         git.caddyfileAt.put("c1", CADDYFILE);
         ConfiguredHosts hosts = new ConfiguredHosts(git);
-        assertEquals(Set.of("shop.example.com", "www.shop.example.com", "blog.example.com"), hosts.domains());
+        assertEquals(Set.of("shop.example.com", "www.shop.example.com", "*.wild.example.com", "blog.example.com"),
+                hosts.domains());
         assertTrue(hosts.test("SHOP.example.com:443"));
         assertFalse(hosts.test("scanner.evil"));
-        assertFalse(hosts.test("a.wild.example.com"), "wildcard se ne širi (poddomene su _other)");
+        assertTrue(hosts.test("a.wild.example.com"), "domena ispod wildcard stranice broji se kao ona sama");
+        assertFalse(hosts.test("a.b.wild.example.com"), "wildcard pokriva točno jednu oznaku, kao Caddy");
+        assertFalse(hosts.test("wild.example.com"));
         assertFalse(hosts.test("_other"));
+    }
+
+    /** Uvezene datoteke iz caddy/conf/ daju domene; ulomak koji nije Caddyfile se preskače. */
+    @Test
+    void confImportsAndNonDomainSitesIgnored() {
+        FakeGit git = new FakeGit();
+        git.head = "c1";
+        git.caddyfileAt.put("c1", "import conf/*.caddy\n\nlocalhost, :8080, 10.0.0.1 {\n\trespond \"x\"\n}\n\n"
+                + "http://Api.Example.com:8443/v1 {\n\trespond \"x\"\n}\n");
+        git.conf.put("caddy/conf/sites.caddy", "*.apps.example.com, app.example.org {\n\trespond \"x\"\n}\n");
+        git.conf.put("caddy/conf/broken.caddy", "reverse_proxy x:80 {\n");
+        ConfiguredHosts hosts = new ConfiguredHosts(git);
+        assertEquals(Set.of("api.example.com", "*.apps.example.com", "app.example.org"), hosts.domains());
+        assertTrue(hosts.test("crm.apps.example.com"));
     }
 
     @Test
@@ -156,9 +181,9 @@ class ConfiguredHostsTest {
         assertEquals(Set.of(), hosts.domains(), "bez commita");
         git.head = "c1";
         git.caddyfileAt.put("c1", CADDYFILE);
-        assertEquals(3, hosts.domains().size());
+        assertEquals(4, hosts.domains().size());
         git.head = "c2";
         git.caddyfileAt.put("c2", "shop.example.com {\n\trespond \"x\"\n");
-        assertEquals(3, hosts.domains().size(), "neispravan Caddyfile: zadnji poznati skup");
+        assertEquals(4, hosts.domains().size(), "neispravan Caddyfile: zadnji poznati skup");
     }
 }

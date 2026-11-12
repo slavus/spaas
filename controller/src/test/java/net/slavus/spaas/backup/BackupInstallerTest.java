@@ -116,7 +116,7 @@ class BackupInstallerTest {
         edge = new RecordingExecutor()
                 .spaasCaddy("/services/caddy")
                 .when(" ps --format json", new ExecResult(0, PS, ""))
-                .when("docker inspect", new ExecResult(0, "true\n", ""));
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""));
     }
 
     private BackupInstaller installer() {
@@ -494,7 +494,7 @@ class BackupInstallerTest {
     void spaasNodeNotRecreatedWhileBackupHoldsLock() throws Exception {
         java.util.concurrent.atomic.AtomicBoolean busy = new java.util.concurrent.atomic.AtomicBoolean(true);
         edge = new RecordingExecutor()
-                .when("docker inspect", new ExecResult(0, "true\n", ""))
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""))
                 .when(c -> c.contains("flock -n"),
                         () -> busy.get() ? new ExecResult(3, "web crm\n", "") : new ExecResult(0, "", ""));
         BackupInstaller installer = installer();
@@ -600,7 +600,7 @@ class BackupInstallerTest {
         RecordingExecutor running = new RecordingExecutor()
                 .seed("/etc/spaas/node/compose.yml", expected)
                 .seed("/etc/spaas/node/.env", utf8(env))
-                .when("docker inspect", new ExecResult(0, "true\n", ""));
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""));
         edge = running;
         installer().installNode("edge");
         assertTrue(running.writes().stream().noneMatch(e -> e.path().startsWith("/etc/spaas/node/")));
@@ -886,10 +886,28 @@ class BackupInstallerTest {
 
     @Test
     void edgeEnvHasCaddyCompose() {
-        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        edge = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
         installer().installNode("edge");
         assertTrue(deployedEnv().lines().anyMatch("SPAAS_CADDY_COMPOSE=/services/caddy/compose.yml"::equals),
                 deployedEnv());
+    }
+
+    /**
+     * Caddy koji spaas nije preuzeo (korisnikov compose u istom direktoriju, ili ga još nema): bez
+     * {@code SPAAS_CADDY_COMPOSE}, pa kolektor nikad ne radi exec u tuđi Caddy.
+     */
+    @Test
+    void edgeWithoutSpaasCaddyHasNoCaddyCompose() {
+        edge = new RecordingExecutor()
+                .seed("/services/caddy/compose.yml", utf8("services:\n  caddy:\n    image: caddy:2.8\n"))
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        assertFalse(deployedEnv().contains("SPAAS_CADDY_COMPOSE"), deployedEnv());
+
+        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        assertFalse(deployedEnv().contains("SPAAS_CADDY_COMPOSE"), deployedEnv());
     }
 
     @Test
@@ -942,6 +960,7 @@ class BackupInstallerTest {
                 "SPAAS_CADDY_COMPOSE")) {
             assertTrue(env.has(k), k);
         }
+        assertEquals("2", env.path("GOMAXPROCS").asText(), "Go niti docker CLI-ja unutar pids_limit");
         assertEquals("[\"CMD\",\"spaas-metrics\",\"health\"]", m.path("healthcheck").path("test").toString(),
                 "healthcheck imagea (supercronic) ne vrijedi za kolektor");
     }
@@ -976,10 +995,102 @@ class BackupInstallerTest {
         assertFalse(installer.errors().containsKey("node:edge"), installer.errors().toString());
         assertTrue(installer.metricsError("edge").orElseThrow().contains("not a shared or slave mount"));
 
-        // sljedeća instalacija ga uspješno pokreće: greška nestaje
+        // ista compose datoteka i .env: bez ponovnog pokušaja pri svakoj instalaciji
+        byte[] compose = lastWrite(BackupInstaller.NODE_COMPOSE).orElseThrow().content();
+        byte[] env = lastWrite(BackupInstaller.NODE_DOTENV).orElseThrow().content();
+        RecordingExecutor same = new RecordingExecutor()
+                .seed(BackupInstaller.NODE_COMPOSE, compose).seed(BackupInstaller.NODE_DOTENV, env)
+                .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-node"),
+                        () -> new ExecResult(0, "true spaas-node\n", ""))
+                .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-metrics"),
+                        () -> new ExecResult(1, "", "No such container"));
+        edge = same;
+        installer.installNode("edge");
+        assertFalse(same.commands().contains(UP + "metrics"), same.commands().toString());
+        assertTrue(installer.metricsError("edge").isPresent());
+
+        // nova instanca (restart kontrolera) pokušava ponovno; uspjeh briše grešku
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
         installer.installNode("edge");
-        assertTrue(installer.metricsError("edge").isEmpty());
+        assertTrue(installer.metricsError("edge").isPresent(), "ista instanca, isti ključ");
+        BackupInstaller restarted = installer();
+        restarted.installNode("edge");
+        assertTrue(edge.commands().contains(UP + "metrics"), edge.commands().toString());
+        assertTrue(restarted.metricsError("edge").isEmpty());
+    }
+
+    /**
+     * Promjena samo varijabli kolektora u .env (npr. Caddy preuzet, pa SPAAS_CADDY_COMPOSE): novi .env i samo
+     * kolektor, bez provjere backupa i bez obnove spaas-node (backup koji radi se ne prekida).
+     */
+    @Test
+    void collectorOnlyEnvChangeDoesNotTouchSpaasNode() throws Exception {
+        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        byte[] compose = lastWrite(BackupInstaller.NODE_COMPOSE).orElseThrow().content();
+        byte[] oldEnv = lastWrite(BackupInstaller.NODE_DOTENV).orElseThrow().content();
+        assertFalse(text(oldEnv).contains("SPAAS_CADDY_COMPOSE"));
+
+        RecordingExecutor running = new RecordingExecutor().spaasCaddy("/services/caddy")
+                .seed(BackupInstaller.NODE_COMPOSE, compose).seed(BackupInstaller.NODE_DOTENV, oldEnv)
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""))
+                .when(c -> c.contains("flock -n"), () -> new ExecResult(3, "alfa\n", ""));
+        edge = running;
+        BackupInstaller installer = installer();
+        installer.installNode("edge");
+        List<String> cmds = running.commands();
+        assertTrue(cmds.contains(UP + "metrics"), cmds.toString());
+        assertFalse(cmds.contains(UP + "node"), cmds.toString());
+        assertTrue(cmds.stream().noneMatch(c -> c.contains("flock -n")), cmds.toString());
+        assertTrue(text(running.read(BackupInstaller.NODE_DOTENV).orElseThrow())
+                .contains("SPAAS_CADDY_COMPOSE=/services/caddy/compose.yml"));
+        assertFalse(installer.errors().containsKey("node:edge"), installer.errors().toString());
+    }
+
+    /** Tuđi kontejner koji se zove spaas-node ili spaas-metrics (bez oznake projekta spaas-node) nije naš. */
+    @Test
+    void foreignContainerWithSameNameIsNotOurs() throws Exception {
+        edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        byte[] compose = lastWrite(BackupInstaller.NODE_COMPOSE).orElseThrow().content();
+        byte[] env = lastWrite(BackupInstaller.NODE_DOTENV).orElseThrow().content();
+        RecordingExecutor foreign = new RecordingExecutor()
+                .seed(BackupInstaller.NODE_COMPOSE, compose).seed(BackupInstaller.NODE_DOTENV, env)
+                .when("docker inspect", new ExecResult(0, "true <no value>\n", ""));
+        edge = foreign;
+        installer().installNode("edge");
+        String inspect = foreign.commands().stream().filter(c -> c.startsWith("docker inspect")).findFirst()
+                .orElseThrow();
+        assertTrue(inspect.contains("--type container") && inspect.contains("com.docker.compose.project"), inspect);
+        assertTrue(foreign.commands().contains(UP + "node"), "nije naš: deploy (up ne uspije zbog imena), "
+                + foreign.commands());
+        assertTrue(foreign.commands().stream().noneMatch(c -> c.startsWith("docker rm") || c.startsWith("docker stop")),
+                foreign.commands().toString());
+    }
+
+    /**
+     * Promjena edgea, direktorija spaas Caddyja ili preuzimanja: ponovna instalacija starog i novog edgea; prvi poziv
+     * samo pamti stanje.
+     */
+    @Test
+    void collectorTargetChangeReinstallsOldAndNewEdge() throws Exception {
+        remoteCommit(Map.of("nodes/radnik.yml", utf8("name: radnik\naddress: 127.0.0.2\nhostKey: SHA256:y\n")));
+        store.fetchAndFastForward();
+        BackupInstaller installer = installer();
+        List<String> installed = new java.util.ArrayList<>();
+        assertEquals(List.of(), installer.refreshCollectorTarget(installed::add), "prvi poziv: osnova");
+        assertEquals(List.of(), installer.refreshCollectorTarget(installed::add), "bez promjene");
+
+        String cluster = text(store.read("cluster.yml").orElseThrow());
+        remoteCommit(Map.of("cluster.yml", utf8(cluster.replace("edgeNode: edge", "edgeNode: radnik"))));
+        store.fetchAndFastForward();
+        assertEquals(List.of("edge", "radnik"), installer.refreshCollectorTarget(installed::add));
+
+        remoteCommit(Map.of("cluster.yml", utf8(cluster.replace("edgeNode: edge", "edgeNode: radnik")
+                + "caddy:\n  takenOver: true\n  dir: spaas-caddy\n")));
+        store.fetchAndFastForward();
+        assertEquals(List.of("radnik"), installer.refreshCollectorTarget(installed::add));
+        assertEquals(List.of("edge", "radnik", "radnik"), installed);
     }
 
     /** spaas-node i .env nepromijenjeni, a kolektor ne radi: pokreće se samo on, bez obnove spaas-node. */
@@ -994,9 +1105,9 @@ class BackupInstallerTest {
                 .seed(BackupInstaller.NODE_COMPOSE, compose)
                 .seed(BackupInstaller.NODE_DOTENV, env)
                 .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-node"),
-                        () -> new ExecResult(0, "true\n", ""))
+                        () -> new ExecResult(0, "true spaas-node\n", ""))
                 .when(c -> c.startsWith("docker inspect") && c.endsWith(" spaas-metrics"),
-                        () -> new ExecResult(0, "false\n", ""));
+                        () -> new ExecResult(0, "false spaas-node\n", ""));
         edge = running;
         installer().installNode("edge");
         List<String> cmds = running.commands();
@@ -1015,7 +1126,7 @@ class BackupInstallerTest {
         RecordingExecutor node = new RecordingExecutor()
                 .seed(BackupInstaller.NODE_COMPOSE, oldCompose)
                 .seed(BackupInstaller.NODE_DOTENV, oldEnv)
-                .when("docker inspect", new ExecResult(0, "true\n", ""))
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""))
                 .when(c -> c.equals(UP + "node"), () -> ups.incrementAndGet() == 1
                         ? new ExecResult(1, "", "Error response from daemon: OCI runtime create failed")
                         : new ExecResult(0, "", ""));

@@ -144,7 +144,7 @@ class ProvisionServiceTest {
             // ostale naredbe koje koraci smiju izvesti (WireGuard, spaas-node, hostname, povratak sshd-a)
             for (String allowed : List.of("bash -s", "mkdir -p", "umask 077", "rm -f", "sshd -t", "systemctl ",
                     "rm -rf /etc/spaas/sshd-previous",
-                    "if systemctl", "bash -c 'wg syncconf", "docker compose -f", "docker inspect -f",
+                    "if systemctl", "bash -c 'wg syncconf", "docker compose -f", "docker inspect -f", "docker inspect --type container",
                     "[ \"$(hostname)\"", "crontab ", "docker network inspect edge",
                     // rute na wg0 za podmreže vanjskih peerova (syncEdge)
                     "ip -4 route show table ")) {

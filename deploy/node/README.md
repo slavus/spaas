@@ -70,14 +70,25 @@ zbrojeni Caddy `/metrics` (`SPAAS_CADDY_COMPOSE`). Kontroler svakih 60 s pokupi 
 
 - Samo čita: `/` hosta je montiran `ro,rslave` na `/host`, korijen kontejnera je read-only, sve sposobnosti osim
   `DAC_READ_SEARCH` (za `du`) su uklonjene. Ne pokreće, ne zaustavlja i ne mijenja nijedan kontejner.
+- Rekurzivno read-only `/host` (i podmountovi poput `/boot` ili zasebnog `/var`) traži Docker 25+ na kernelu
+  5.12+; na starijima su podmountovi upisivi (kolektor ionako ima docker.sock i piše samo u svoj direktorij).
 - Nema portova ni slušatelja; host mreža je samo zato da `/proc/net/dev` pokazuje sučelja hosta. Caddy admin API
-  (`localhost:2019`) čita se iznutra, s `docker compose exec` u kontejner `caddy`; port 2019 se nikad ne objavljuje.
-  Hostovi koji nisu domene iz Caddyfilea edgea zbrajaju se pod `_other`.
-- Granice: `mem_limit: 96m`, `cpus: 0.25`, `pids_limit: 64`, naredbe pod `nice -n 19` i `timeout 10` (`du` 600 s).
-  Na disku najviše 6 h uzoraka i najviše 64 MB (najstariji se brišu), i kad kontroler dulje ne čita.
+  (`localhost:2019`) čita se iznutra, s `docker compose exec` u kontejner `caddy`, i to samo kad
+  `SPAAS_CADDY_COMPOSE` pokazuje na compose s imageom `spaas/caddy`: kontroler ga postavlja tek kad spaas upravlja
+  Caddyjem edgea, a skripta to ponovno provjerava prije svakog čitanja (Caddy koji spaas nije preuzeo se ne dira).
+  Promjena edgea, direktorija ili preuzimanja Caddyja ponovno instalira `.env` na starom i novom edgeu.
+- Domene: stranice iz `conf/` Caddyja (Caddyfile i uvezene datoteke); wildcard `*.example.com` pokriva točno jednu
+  oznaku, kao Caddy. Ostale domene idu pod `_other`, a više od 2000 domena u zbroju daje uzorak bez prometa. Poplava
+  lažnih `Host` zaglavlja ipak povećava sam Caddyjev `/metrics`; kad se ne stigne pročitati u 10 s, uzorak ima
+  `@err caddy`.
+- Granice: `mem_limit: 96m`, `cpus: 0.25`, `pids_limit: 64` (uz `GOMAXPROCS=2`), naredbe pod `nice -n 19` i
+  `timeout 10`; `du` u pozadini uz `ionice -c3`, unutar jednog datotečnog sustava, rok 600 s, a vrijeme zadnjeg
+  mjerenja (`.du-at`) preživi restart. Na disku najviše 6 h uzoraka i najviše 64 MB (najstariji se brišu, kao i
+  uzorci više od 5 min u budućnosti nakon pomaka sata), i kad kontroler dulje ne čita.
 - SELinux: `label=disable` samo za ovaj kontejner.
 - Ako se ne može pokrenuti (npr. `/` nije shared mount, pa `rslave` ne prolazi), kontroler uklanja samo njegov
-  kontejner; `spaas-node` i backup rade dalje, a nadzor noda koristi stare izvore.
+  kontejner i ne pokušava ponovno dok se compose ili `.env` ne promijene; `spaas-node` i backup rade dalje, a nadzor
+  noda koristi stare izvore.
 
 ## 5. Provjera
 
