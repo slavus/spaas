@@ -695,7 +695,8 @@ public class ClusterSettingsService {
                 KnownHosts.replace(keysDir.resolve("known_hosts"), u.getHost(), GitRemoteCheck.port(u), pinnedKey);
             }
             writeStateUrl(url);
-            pending.set(new PendingRestart(url, pinnedConnect, pinnedHostKey));
+            // bez automatskog izlaza nema ni čekanja restarta (izmjene bi inače bile odbijane do ručnog restarta)
+            if (exitOnRemoteChange) pending.set(new PendingRestart(url, pinnedConnect, pinnedHostKey));
             audit.record(author, AUDIT_REMOTE, url, r.empty() ? "prazan remote, gurnut main " + head
                     : r.behind() ? "remote je zaostajao, gurnut main " + head : "remote sadrži " + head, null);
             return null;
@@ -737,39 +738,92 @@ public class ClusterSettingsService {
         return pending.get() != null;
     }
 
-    /** Samo za testove (proces ne izlazi): poništava čekanje restarta. */
+    /** Samo za testove (proces ne izlazi): poništava čekanje restarta i zabranu commitova. */
     public void clearPendingRestart() {
         pending.set(null);
+        CommitPush.unfreeze();
     }
+
+    /** Oznaka u {@code <state-dir>}: zadnji push na novi remote prije restarta nije uspio (pažnja nakon restarta). */
+    static final String REMOTE_BEHIND_FILE = "remote-push-failed";
+    static final String KIND_REMOTE_BEHIND = "git-remote-behind";
 
     /**
      * Neposredno prije izlaza, pod RepoLockom: HEAD (s commitovima poslova nastalima dok je restart čekao) ide
-     * fast-forwardom na novi remote, s potvrđenim host ključem (kao {@link GitRemoteCheck#pushHead}). Vraća grešku ili
-     * null; neuspjeh se samo bilježi (nakon restarta watcher javlja razilaženje).
+     * fast-forwardom na novi remote, s potvrđenim host ključem (kao {@link GitRemoteCheck#pushHead}); zatim, još pod
+     * RepoLockom, {@link CommitPush} odbija svaki daljnji commit do izlaza (posao zakazan za vrijeme gašenja ne može
+     * commitati samo lokalno). Neuspio push se zapisuje u {@value #REMOTE_BEHIND_FILE}: nakon restarta watcher ne javlja
+     * ništa kad novi remote samo zaostaje (lokalno ispred je za njega „nema promjene“), pa pažnju
+     * {@value #KIND_REMOTE_BEHIND} daje {@link #attention()} dok remote ne sustigne HEAD. Vraća grešku ili null.
      */
     public String pushToNewRemote() {
         PendingRestart p = pending.get();
         if (p == null) return null;
+        return RepoLock.run(() -> {
+            String error = null;
+            String head = git.head();
+            try {
+                GitRemoteCheck.pushHead(workDir(), p.url(), p.connect(), sshKey(), p.hostKey(), head, allowFileRemote);
+                Files.deleteIfExists(stateDir.resolve(REMOTE_BEHIND_FILE));
+            } catch (RuntimeException | IOException e) {
+                error = String.valueOf(e.getMessage());
+                LOG.warnf("Novi git remote: zadnji push prije restarta nije uspio: %s", error);
+                writeRemoteBehind("Novi git remote " + p.url() + " nema zadnje commitove (do " + head + "): push prije "
+                        + "restarta nije uspio (" + error + "). Sljedeće spremanje ih gura; provjeri remote.");
+            }
+            CommitPush.freeze("Kontroler se ponovno pokreće s novim git remoteom");
+            return error;
+        });
+    }
+
+    private void writeRemoteBehind(String message) {
         try {
-            RepoLock.run(() -> {
-                GitRemoteCheck.pushHead(workDir(), p.url(), p.connect(), sshKey(), p.hostKey(), git.head(),
-                        allowFileRemote);
-                return null;
-            });
-            return null;
-        } catch (RuntimeException e) {
-            LOG.warnf("Novi git remote: zadnji push prije restarta nije uspio: %s", e.getMessage());
-            return String.valueOf(e.getMessage());
+            Files.writeString(stateDir.resolve(REMOTE_BEHIND_FILE), message + "\n", StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            LOG.warnf("Zapis %s nije uspio: %s", REMOTE_BEHIND_FILE, e.getMessage());
+        }
+    }
+
+    /**
+     * Pažnja klastera (cluster.settings): novi remote nema commitove koje je kontroler imao pri restartu. Nestaje kad
+     * remote sustigne HEAD (bilo koji uspješan push).
+     */
+    public List<Attention> attention() {
+        Path f = stateDir.resolve(REMOTE_BEHIND_FILE);
+        if (!Files.isRegularFile(f)) return List.of();
+        try {
+            String remote = git.remoteHead();
+            if (remote != null && remote.equals(git.head())) {
+                Files.deleteIfExists(f);
+                return List.of();
+            }
+            return List.of(new Attention(KIND_REMOTE_BEHIND, "error", Files.readString(f, StandardCharsets.UTF_8)
+                    .strip()));
+        } catch (IOException | RuntimeException e) {
+            return List.of();
         }
     }
 
     /** Najdulje čekanje da poslovi završe prije restarta nakon promjene remotea. */
     static final Duration RESTART_WAIT = Duration.ofMinutes(30);
 
+    /** Zadnji korak restarta (push na novi remote, izlaz); u testu zamjenjiv, jer proces ne smije izaći. */
+    private volatile Runnable finalStep = () -> {
+        pushToNewRemote();
+        LOG.info("Novi git remote: kontroler se zaustavlja radi ponovnog pokretanja");
+        io.quarkus.runtime.Quarkus.asyncExit(0);
+    };
+
+    /** Samo za testove: zadnji korak restarta (zadano push i izlaz). */
+    public void replaceRestartStepForTests(Runnable step) {
+        finalStep = step;
+    }
+
     /**
      * Izlaz iz procesa nakon odgovora; Docker ({@code restart: unless-stopped}) kontroler pokreće s novim remoteom.
      * Neposredno prije izlaza provjerava se ponovno: dok radi posao ili operacija na nodeu (pokrenuti nakon odgovora),
-     * izlaz čeka da završe.
+     * izlaz čeka da završe. Uz {@code spaas.exit-on-remote-change=false} nema izlaza ni čekanja restarta: adresa je
+     * zapisana i vrijedi nakon ručnog restarta, a izmjene se ne odbijaju.
      */
     public void requestRestart() {
         if (!exitOnRemoteChange) return;
@@ -785,9 +839,7 @@ public class ClusterSettingsService {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            pushToNewRemote();
-            LOG.info("Novi git remote: kontroler se zaustavlja radi ponovnog pokretanja");
-            io.quarkus.runtime.Quarkus.asyncExit(0);
+            finalStep.run();
         });
     }
 

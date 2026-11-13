@@ -163,5 +163,44 @@ class ClusterSettingsServiceTest {
             assertEquals(head, g.getRepository().resolve("refs/heads/main").name());
         }
         assertEquals(behind.toUri().toString(), Files.readString(state.resolve("repo-url")).strip());
+        // bez automatskog izlaza (spaas.exit-on-remote-change=false) nema čekanja restarta: izmjene se ne odbijaju
+        assertFalse(s.restartPending());
+    }
+
+    /**
+     * Zadnji push prije restarta ne uspije (novi remote se u međuvremenu razišao): oznaka u state-diru daje pažnju
+     * nakon restarta, a commitovi su do izlaza zabranjeni.
+     */
+    @Test
+    void failedFinalPushRaisesAttention() throws Exception {
+        Path target = bare("novi.git");
+        ClusterSettingsService s = new ClusterSettingsService(git, null, Mockito.mock(Audit.class), null,
+                new NodeOps(), null, null, state.toString(), keys.toString(), true, true);
+        try {
+            s.changeRemote(new ClusterSettingsService.RemoteRequest(target.toUri().toString(), null, git.head()),
+                    "ana");
+            assertTrue(s.restartPending());
+            assertTrue(s.attention().isEmpty());
+            // netko gura tuđi commit na novi remote, a kontroler za to vrijeme commita lokalno
+            Path other = tmp.resolve("drugi-w");
+            try (Git g = Git.cloneRepository().setURI(target.toUri().toString()).setDirectory(other.toFile()).call()) {
+                Files.writeString(other.resolve("tudje"), "x");
+                g.add().addFilepattern("tudje").call();
+                PersonIdent p = new PersonIdent("x", "x@x");
+                g.commit().setMessage("tuđe").setAuthor(p).setCommitter(p).call();
+                g.push().call();
+            }
+            git.commit(Map.of("lokalno", "l".getBytes(StandardCharsets.UTF_8)), Set.of(), "lokalno", "t");
+
+            assertNotNull(s.pushToNewRemote());
+            var att = s.attention();
+            assertEquals(1, att.size());
+            assertEquals("git-remote-behind", att.getFirst().kind());
+            assertTrue(Files.exists(state.resolve("remote-push-failed")));
+            assertThrows(RestartPendingException.class, () -> RepoLock.run(() -> CommitPush.run(git, git.head(),
+                    Map.of("kasno", "k".getBytes(StandardCharsets.UTF_8)), Set.of(), "kasno", "t")));
+        } finally {
+            s.clearPendingRestart();
+        }
     }
 }

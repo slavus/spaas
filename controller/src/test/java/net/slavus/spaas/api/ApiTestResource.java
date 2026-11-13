@@ -35,9 +35,7 @@ public class ApiTestResource implements QuarkusTestResourceLifecycleManager {
             return Map.of(
                     "spaas.repo-url", bare.toUri().toString(),
                     "spaas.state-dir", ROOT.resolve("state").toString(),
-                    "spaas.keys-dir", keys.toString(),
-                    // promjena git remotea (ClusterSettingsResourceTest) ne smije zaustaviti testnu aplikaciju
-                    "spaas.exit-on-remote-change", "false");
+                    "spaas.keys-dir", keys.toString());
         } catch (Exception e) {
             throw new IllegalStateException("Priprema testnog repoa nije uspjela", e);
         }

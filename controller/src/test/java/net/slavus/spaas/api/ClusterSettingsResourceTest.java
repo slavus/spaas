@@ -78,6 +78,8 @@ class ClusterSettingsResourceTest {
 
     @BeforeEach
     void setUp() {
+        // promjena remotea ne smije zaustaviti testnu aplikaciju: zadnji korak restarta (push, izlaz) ne radi ništa
+        settingsService.replaceRestartStepForTests(() -> {});
         edge = new RecordingExecutor().spaasCaddy("/services/caddy");
         Mockito.when(executors.forNode(Mockito.anyString())).thenReturn(edge);
         token = given().contentType(ContentType.JSON)
@@ -462,6 +464,15 @@ class ClusterSettingsResourceTest {
         api().body(settings("drugi.local", "admin@test.local", "hr")).put("/api/cluster/settings")
                 .then().statusCode(409).body("code", equalTo("RESTART_PENDING"));
         api().get("/api/cluster/settings").then().statusCode(200);
+        // prijava i ono što ne mijenja git prolazi (po metodi resursa)
+        given().contentType(ContentType.JSON).body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
+                .post("/api/auth/login").then().statusCode(204);
+        int totp = given().contentType(ContentType.JSON).body("{\"ticket\":\"x\",\"code\":\"123456\"}")
+                .post("/api/auth/totp").then().extract().statusCode();
+        assertNotEquals(409, totp);
+        api().body(Map.of("lang", "en")).put("/api/auth/lang").then().statusCode(204);
+        api().body(Map.of("lang", "hr")).put("/api/auth/lang").then().statusCode(204);
+        assertNotEquals(409, api().delete("/api/auth/view-as").then().extract().statusCode());
 
         // posao koji je radio dok je restart čekao commita (na stari remote)
         String jobCommit = net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git,
@@ -471,10 +482,30 @@ class ClusterSettingsResourceTest {
         try (Git g = Git.open(bare.toFile())) {
             assertEquals(jobCommit, g.getRepository().resolve("refs/heads/main").name());
         }
+        // nakon zadnjeg pusha do izlaza nijedan commit (ni posla) ne prolazi
+        org.junit.jupiter.api.Assertions.assertThrows(net.slavus.spaas.change.RestartPendingException.class,
+                () -> net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git,
+                        git.head(), Map.of("test/kasno.txt", "x".getBytes(StandardCharsets.UTF_8)),
+                        java.util.Set.of(), "test: kasno", "test")));
         // vraćanje testnog commita (ostali testovi ne očekuju datoteku)
         settingsService.clearPendingRestart();
         net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
                 java.util.Set.of("test/posao.txt"), "test: vraćeno", "test"));
+    }
+
+    /** Iznimke filtra su metode resursa koje postoje (preimenovanje bi tiho blokiralo prijavu). */
+    @Test
+    void restartPendingAllowedMethodsExist() {
+        for (String k : RestartPendingFilter.ALLOWED) {
+            String cls = k.substring(0, k.indexOf('#'));
+            String method = k.substring(k.indexOf('#') + 1);
+            try {
+                assertTrue(java.util.Arrays.stream(Class.forName(cls).getMethods())
+                        .anyMatch(m -> m.getName().equals(method)), k);
+            } catch (ClassNotFoundException e) {
+                throw new AssertionError(k, e);
+            }
+        }
     }
 
     /** Neuspjelo vraćanje .env: posao to kaže, a provider u gitu se ne vraća (git i edge i dalje kažu isto). */

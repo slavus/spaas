@@ -11,6 +11,22 @@ public final class CommitPush {
 
     private CommitPush() {}
 
+    /** Razlog zabrane commitova (kontroler upravo izlazi radi novog remotea) ili null. */
+    private static volatile String frozen;
+
+    /**
+     * Od sada svaki commit baca {@link RestartPendingException} (zovi pod RepoLockom, nakon zadnjeg pusha prije
+     * izlaza): commit nastao za vrijeme gašenja otišao bi samo na stari remote.
+     */
+    public static void freeze(String reason) {
+        frozen = reason;
+    }
+
+    /** Samo za testove (proces ne izlazi). */
+    public static void unfreeze() {
+        frozen = null;
+    }
+
     /** Commit pozadinskog posla ({@link CommitSource#JOB}); GUI i drift prosljeđuju izvor izravno. */
     public static String run(GitStore git, String oldHead, Map<String, byte[]> writes, Set<String> deletes,
             String message, String author) {
@@ -33,6 +49,8 @@ public final class CommitPush {
      */
     public static String run(CommitSource source, GitStore git, String oldHead, Map<String, byte[]> writes,
             Set<String> deletes, String message, String author, Map<String, String> trailers) {
+        String reason = frozen;
+        if (reason != null) throw new RestartPendingException(reason);
         String tagged = source.tag(message, trailers);
         try {
             String commit = git.commit(writes, deletes, tagged, author);

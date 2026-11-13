@@ -1,42 +1,56 @@
 package net.slavus.spaas.api;
 
-import jakarta.annotation.Priority;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
-import jakarta.ws.rs.container.ContainerRequestFilter;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.ext.Provider;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import net.slavus.spaas.auth.AuthResource;
 import net.slavus.spaas.change.ClusterSettingsService;
+import net.slavus.spaas.change.RestartPendingException;
+import net.slavus.spaas.sync.WebhookResource;
+import org.jboss.resteasy.reactive.server.ServerRequestFilter;
+import org.jboss.resteasy.reactive.server.SimpleResourceInfo;
 
 /**
- * Dok kontroler čeka restart nakon promjene git remotea, izmjene se odbijaju s 409 {@value #CODE}: radna kopija još
- * gura na stari remote, pa bi nova izmjena mogla ostati samo tamo. Čitanja, prijava, odjava i webhook (samo dohvat)
- * prolaze. Commitovi poslova koji još rade idu na novi remote prije izlaza
- * ({@link ClusterSettingsService#pushToNewRemote()}).
+ * Dok kontroler čeka restart nakon promjene git remotea, izmjene se odbijaju s 409 {@code RESTART_PENDING}: radna
+ * kopija još gura na stari remote, pa bi nova izmjena mogla ostati samo tamo. Čitanja prolaze, kao i metode koje ne
+ * commitaju u git ({@link #ALLOWED}, po resursu i metodi, ne po putanji): cijela prijava (lozinka, TOTP, upis TOTP-a),
+ * odjava, lozinka i jezik korisnika, „prikaži kao“ i izlaz iz njega te webhook (samo dohvat). Commitovi poslova koji
+ * još rade idu na novi remote prije izlaza ({@link ClusterSettingsService#pushToNewRemote()}). Poslovi se ne mogu
+ * otkazati kroz API, pa za to nema iznimke.
  */
-@Provider
-@Priority(Priorities.USER)
-public class RestartPendingFilter implements ContainerRequestFilter {
+public class RestartPendingFilter {
 
-    public static final String CODE = "RESTART_PENDING";
     private static final Set<String> READS = Set.of("GET", "HEAD", "OPTIONS");
-    private static final Set<String> ALLOWED = Set.of("/api/auth/login", "/api/auth/logout");
+
+    /** {@code Klasa#metoda} resursa koje ne mijenjaju git. */
+    static final Set<String> ALLOWED = Set.of(
+            key(AuthResource.class, "login"), key(AuthResource.class, "totp"), key(AuthResource.class, "enroll"),
+            key(AuthResource.class, "logout"), key(AuthResource.class, "password"),
+            key(AuthResource.class, "setLang"), key(AuthResource.class, "viewAs"),
+            key(AuthResource.class, "endViewAs"), key(WebhookResource.class, "receive"));
 
     @Inject
     ClusterSettingsService settings;
 
-    @Override
-    public void filter(ContainerRequestContext ctx) {
-        if (READS.contains(ctx.getMethod()) || !settings.restartPending()) return;
-        String path = "/" + ctx.getUriInfo().getPath().replaceFirst("^/", "");
-        if (ALLOWED.contains(path) || path.startsWith("/api/auth/login/") || path.startsWith("/api/webhook/")) return;
-        ctx.abortWith(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
-                .entity(Map.of("code", CODE, "error", "Kontroler se ponovno pokreće s novim git remoteom; izmjene "
-                        + "su moguće nakon restarta"))
+    static String key(Class<?> type, String method) {
+        return type.getName() + "#" + method;
+    }
+
+    @ServerRequestFilter(priority = Priorities.USER)
+    public Optional<Response> filter(ContainerRequestContext ctx, SimpleResourceInfo info) {
+        if (READS.contains(ctx.getMethod()) || !settings.restartPending()) return Optional.empty();
+        if (info != null && info.getResourceClass() != null
+                && ALLOWED.contains(key(info.getResourceClass(), info.getMethodName()))) {
+            return Optional.empty();
+        }
+        return Optional.of(Response.status(Response.Status.CONFLICT).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("code", RestartPendingException.CODE, "error", "Kontroler se ponovno pokreće s novim "
+                        + "git remoteom; izmjene su moguće nakon restarta"))
                 .build());
     }
 }

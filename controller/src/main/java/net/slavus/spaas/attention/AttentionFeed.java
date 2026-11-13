@@ -61,7 +61,7 @@ public class AttentionFeed {
     private static final List<String> SEVERITIES = List.of("error", "warn", "info");
     /** Pažnja klastera koja traži {@code cluster.settings} (postavke nadzora i obavijesti). */
     static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid", "network-switch-failed",
-            "network-switch-interrupted");
+            "network-switch-interrupted", "git-remote-behind");
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
@@ -109,6 +109,9 @@ public class AttentionFeed {
 
     @Inject
     net.slavus.spaas.notify.NotifyState notifyState;
+
+    @Inject
+    net.slavus.spaas.change.ClusterSettingsService clusterSettings;
 
     @ConfigProperty(name = "spaas.attention.cache-seconds", defaultValue = "15")
     long cacheSeconds;
@@ -384,6 +387,7 @@ public class AttentionFeed {
         all.addAll(metrics.clusterIssues());
         all.addAll(notifyState.attention());
         if (networkSwitch != null) all.addAll(networkSwitch.attention());
+        if (clusterSettings != null) all.addAll(clusterSettings.attention());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
                 a.ref(), a.message())).toList();
     }

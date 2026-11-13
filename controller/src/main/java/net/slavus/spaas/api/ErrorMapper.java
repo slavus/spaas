@@ -46,6 +46,13 @@ public class ErrorMapper {
                 Map.of("code", net.slavus.spaas.change.JobsRunningException.CODE, "error", e.getMessage()));
     }
 
+    /** Commit nakon zadnjeg pusha prije restarta (novi git remote): 409 {@code {code: RESTART_PENDING, error}}. */
+    @ServerExceptionMapper
+    public Response restartPending(net.slavus.spaas.change.RestartPendingException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.change.RestartPendingException.CODE, "error", e.getMessage()));
+    }
+
     /** Na nodeu radi druga operacija: 409 {@code {code: NODE_BUSY, error, node, holder}}. */
     @ServerExceptionMapper
     public Response nodeBusy(NodeBusyException e) {
