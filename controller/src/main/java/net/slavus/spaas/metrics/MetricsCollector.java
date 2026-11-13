@@ -757,7 +757,7 @@ public class MetricsCollector implements NodeRemoved {
     private volatile long lastFree = -1;
 
     @Inject
-    void diskGuard(@ConfigProperty(name = "quarkus.datasource.metrics.jdbc.url") java.util.Optional<String> url,
+    void diskGuard(@ConfigProperty(name = "quarkus.datasource.metricsdb.jdbc.url") java.util.Optional<String> url,
             @ConfigProperty(name = "spaas.metrics.min-free-bytes", defaultValue = "2147483648") long minFree) {
         this.minFree = minFree;
         url.filter(u -> u.startsWith("jdbc:sqlite:")).ifPresent(u -> {

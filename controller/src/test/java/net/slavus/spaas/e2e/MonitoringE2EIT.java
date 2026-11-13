@@ -215,7 +215,7 @@ class MonitoringE2EIT {
             cfg.put("spaas.keys-dir", keys.toString());
             cfg.put("quarkus.datasource.jdbc.url", "jdbc:sqlite:" + state.resolve("spaas.db"));
             // vlastita baza metrika (zadana testna je zajednička s unit testovima)
-            cfg.put("quarkus.datasource.metrics.jdbc.url", "jdbc:sqlite:" + state.resolve("metrics.db"));
+            cfg.put("quarkus.datasource.metricsdb.jdbc.url", "jdbc:sqlite:" + state.resolve("metrics.db"));
             cfg.put("e2e.tmp", tmp.toString());
             cfg.put("e2e.remote", bare.toString());
             cfg.put("e2e.edge", edge.getContainerId());

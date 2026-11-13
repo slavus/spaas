@@ -11,10 +11,10 @@ import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteDataSource;
 
 /**
- * Baza metrika {@code metrics.db}: imenovani datasource {@code metrics} s vlastitim Flyway migracijama
+ * Baza metrika {@code metrics.db}: imenovani datasource {@code metricsdb} s vlastitim Flyway migracijama
  * ({@code db/metrics}). Odvojena je od {@code spaas.db}, pa česti upisi metrika ne drže zaključanu glavnu bazu (audit,
  * sesije), a datoteka se može obrisati bez gubitka stanja. Spoj otvara WAL i predmemoriju od 8 MB (izvan heapa); u
- * aplikaciji to rade svojstva {@code quarkus.datasource.metrics.jdbc.additional-jdbc-properties.*}, a {@link #file}
+ * aplikaciji to rade svojstva {@code quarkus.datasource.metricsdb.jdbc.additional-jdbc-properties.*}, a {@link #file}
  * isto postavlja za testove i alate bez Quarkusa.
  */
 @ApplicationScoped
@@ -29,7 +29,7 @@ public class MetricsDb {
     private final javax.sql.DataSource ds;
 
     @Inject
-    public MetricsDb(@DataSource("metrics") AgroalDataSource ds) {
+    public MetricsDb(@DataSource("metricsdb") AgroalDataSource ds) {
         this.ds = ds;
     }
 
