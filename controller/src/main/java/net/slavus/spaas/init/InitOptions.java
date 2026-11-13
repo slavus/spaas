@@ -86,8 +86,14 @@ public record InitOptions(String baseDomain, String acmeEmail, String dnsProvide
             throw new IllegalArgumentException("--public-address mora biti javna IPv4 adresa ili ime hosta edgea"
                     + " (ne host.docker.internal ni localhost)");
         }
+        String edgeAddress = opts.getOrDefault("--edge-address", DEFAULT_EDGE_ADDRESS);
+        if (publicAddress == null && edgeAddress.equalsIgnoreCase(DEFAULT_EDGE_ADDRESS)) {
+            // ostali nodeovi bi dobili nedostižan WireGuard endpoint (install.sh odbija isto)
+            throw new IllegalArgumentException("nedostaje --public-address: edge je na " + DEFAULT_EDGE_ADDRESS
+                    + ", pa ostali nodeovi trebaju javnu IPv4 adresu ili ime hosta edgea (WireGuard endpoint)");
+        }
         return new InitOptions(opts.get("--base-domain"), opts.get("--acme-email"), opts.get("--dns-provider"),
-                opts.get("--repo"), opts.getOrDefault("--edge-address", DEFAULT_EDGE_ADDRESS),
+                opts.get("--repo"), edgeAddress,
                 edgePort == null ? SSH_PORT : Integer.parseInt(edgePort), tls != null,
                 basePath == null ? null : trimSlash(basePath), null, repoHostKey, null, edgeKeys,
                 opts.get("--write-caddyfile"), publicAddress);

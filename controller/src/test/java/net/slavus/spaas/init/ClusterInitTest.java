@@ -59,7 +59,9 @@ class ClusterInitTest {
                 "--dns-provider", "hetzner",
                 "--repo", bare.toUri().toString(),
                 // bez TOFU-a: otisak ključa edgea je poznat unaprijed (install.sh ga čita iz /etc/ssh)
-                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey)));
+                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey),
+                // zadana adresa edgea je host.docker.internal: bez javne adrese init odbija (wg endpoint)
+                "--public-address", "203.0.113.10"));
         args.addAll(List.of(extra));
         return args;
     }
@@ -68,7 +70,8 @@ class ClusterInitTest {
     @Test
     void edgeWithoutHostKeysRefused() throws Exception {
         List<String> noEdgeKeys = new ArrayList<>(args());
-        noEdgeKeys.subList(noEdgeKeys.size() - 2, noEdgeKeys.size()).clear();
+        int k = noEdgeKeys.indexOf("--edge-host-keys");
+        noEdgeKeys.subList(k, k + 2).clear();
 
         ClusterInit.Result r = run(InitOptions.parse(noEdgeKeys));
 
@@ -92,7 +95,7 @@ class ClusterInitTest {
         };
         InitOptions o = InitOptions.parse(List.of("--base-domain", "apps.example.hr", "--acme-email",
                 "admin@example.hr", "--tls", "internal", "--repo", "ssh://git@git.example.hr/infra/klaster.git",
-                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey)));
+                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey), "--public-address", "203.0.113.10"));
 
         ClusterInit.Result r = ClusterInit.run(o, keys, state, gitProbe, new PrintStream(out, true, StandardCharsets.UTF_8));
 
@@ -291,7 +294,8 @@ class ClusterInitTest {
         PublicKey gitKey = SshKeys.generateEd25519().getPublic();
         // port 1: nitko ne sluša, kloniranje ne uspije; host ključ git poslužitelja se ipak ne dohvaća (bez TOFU-a)
         InitOptions o = InitOptions.parse(List.of("--base-domain", "apps.example.hr", "--acme-email",
-                "admin@example.hr", "--tls", "internal", "--repo", "ssh://git@127.0.0.1:1/infra/klaster.git"))
+                "admin@example.hr", "--tls", "internal", "--repo", "ssh://git@127.0.0.1:1/infra/klaster.git",
+                "--public-address", "203.0.113.10"))
                 .withRepoHostKey(PublicKeyEntry.toString(gitKey));
 
         ClusterInit.Result r = run(o);
@@ -331,7 +335,26 @@ class ClusterInitTest {
         for (String bad : List.of("host.docker.internal", "127.0.0.1", "a b", "edge:51820")) {
             assertThrows(IllegalArgumentException.class, () -> InitOptions.parse(args("--public-address", bad)), bad);
         }
-        assertEquals(null, InitOptions.parse(args()).publicAddress());
+    }
+
+    /**
+     * Edge na {@code host.docker.internal} (zadano, ručna instalacija) bez {@code --public-address} dao bi ostalim
+     * nodeovima nedostižan WireGuard endpoint: init odbija prije ikakvog zapisa (izlaz 2), kao install.sh.
+     */
+    @Test
+    void hostDockerInternalEdgeNeedsPublicAddress() {
+        List<String> without = new ArrayList<>(args());
+        int i = without.indexOf("--public-address");
+        without.subList(i, i + 2).clear();
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> InitOptions.parse(without));
+        assertTrue(e.getMessage().contains("--public-address"), e.getMessage());
+        List<String> explicit = new ArrayList<>(without);
+        explicit.addAll(List.of("--edge-address", "host.docker.internal"));
+        assertThrows(IllegalArgumentException.class, () -> InitOptions.parse(explicit));
+        // edge na stvarnoj adresi: ona je i endpoint, javna adresa nije obavezna
+        List<String> real = new ArrayList<>(without);
+        real.addAll(List.of("--edge-address", "198.51.100.7"));
+        assertNull(InitOptions.parse(real).publicAddress());
     }
 
     @Test

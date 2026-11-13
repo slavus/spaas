@@ -231,6 +231,7 @@ docker compose run --rm controller init \
   --dns-provider hetzner \
   --repo git@git.example.com:infra/cluster.git \
   --repo-host-key "$(awk '{print $2" "$3}' /tmp/git.key)" \
+  --public-address <public IPv4 or host name of the edge> \
   --edge-host-keys "$(for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" | awk '{print $2}'; done | paste -sd,)"
 ```
 
@@ -244,7 +245,7 @@ docker compose run --rm controller init \
 | `--repo-host-key "<type> <base64>"` | Confirmed git server key (SSH repositories) |
 | `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the edge's host key must match |
 | `--edge-address <host>` | Where the controller reaches the edge over SSH (default `host.docker.internal`, the container's host) |
-| `--public-address <host>` | Public address of the edge (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of other nodes. Without it `--edge-address` is used, so pass it whenever the edge address is `host.docker.internal` |
+| `--public-address <host>` | Public address of the edge (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of other nodes. Without it `--edge-address` is used. Required when the edge address is `host.docker.internal` (the default): `init` exits with 2 otherwise |
 | `--edge-port <port>` | SSH port of the edge (default `22`) |
 | `--base-path <dir>` | Base path for services on the edge (default `/services`) |
 
@@ -258,6 +259,7 @@ command again.
 | Exit | Meaning |
 |---|---|
 | `0` | Done |
+| `2` | Wrong or missing option (for example `--public-address` with the default edge address); nothing changed |
 | `3` | The repository could not be cloned or pushed (usually the deploy key) |
 | `5` | The repository already has a `cluster.yml`; nothing changed |
 | `6` | The repository has the cluster that this controller pushed earlier (interrupted install); `install.sh` continues |
