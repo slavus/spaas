@@ -244,11 +244,11 @@
 	}
 
 	td :global(.chip) {
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 		white-space: nowrap;
 	}
 
@@ -259,7 +259,7 @@
 		text-decoration: underline;
 		text-decoration-color: var(--soft);
 		font-size: 12.5px;
-		margin-left: 12px;
+		margin-inline-start: 12px;
 	}
 
 	.add {

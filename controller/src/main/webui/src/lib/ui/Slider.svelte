@@ -23,7 +23,7 @@
 	const pct = $derived(max > min ? ((value - min) / (max - min)) * 100 : 0);
 </script>
 
-<div class="rng">
+<div class="rng" dir="ltr">
 	<span class="tip" style:left="{pct}%">{label ?? value}</span>
 	<input
 		type="range"

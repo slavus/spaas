@@ -439,7 +439,7 @@
 
 	.kv {
 		display: inline-block;
-		margin-right: 12px;
+		margin-inline-end: 12px;
 		white-space: nowrap;
 	}
 
@@ -460,7 +460,7 @@
 	}
 
 	.r {
-		text-align: right;
+		text-align: end;
 	}
 
 	td {

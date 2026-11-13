@@ -256,7 +256,7 @@
 
 	.matrix td:first-child,
 	.matrix th:first-child {
-		text-align: left;
+		text-align: start;
 	}
 
 	.matrix input {
@@ -268,7 +268,7 @@
 	.matrix tr.grp td {
 		font-weight: 700;
 		background: #eef0f3;
-		text-align: left;
+		text-align: start;
 	}
 
 	.lock {
@@ -350,6 +350,7 @@
 
 	.box ul {
 		font-size: 13px;
-		margin: 0 0 18px 18px;
+		margin-block: 0 18px;
+		margin-inline: 18px 0;
 	}
 </style>

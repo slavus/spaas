@@ -40,7 +40,7 @@
 
 <style>
 	.err {
-		margin-left: 10px;
+		margin-inline-start: 10px;
 		display: inline-block;
 	}
 </style>

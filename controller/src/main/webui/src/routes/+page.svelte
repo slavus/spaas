@@ -325,7 +325,7 @@
 	}
 	.mrow b {
 		font-weight: 500;
-		text-align: right;
+		text-align: end;
 		font-size: 12.5px;
 		white-space: nowrap;
 	}

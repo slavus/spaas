@@ -22,8 +22,9 @@ describe('formatiranje (hr)', () => {
 	it('fmtMs i fmtPct', () => {
 		expect(fmtMs(120.4)).toBe('120 ms');
 		expect(fmtMs(1530)).toBe('1,5 s');
-		expect(fmtPct(0.42)).toBe('0,4 %');
-		expect(fmtPct(75.4)).toBe('75 %');
+		// postotak kroz Intl (tvrdi razmak u hr, bez razmaka u en)
+		expect(sp(fmtPct(0.42))).toBe('0,4 %');
+		expect(sp(fmtPct(75.4))).toBe('75 %');
 		expect(fmtPct(NaN)).toBe('–');
 	});
 

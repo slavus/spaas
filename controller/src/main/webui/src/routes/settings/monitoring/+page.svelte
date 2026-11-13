@@ -743,7 +743,7 @@
 
 	.check.small {
 		font-size: 12px;
-		margin-left: 10px;
+		margin-inline-start: 10px;
 	}
 
 	.check.top {

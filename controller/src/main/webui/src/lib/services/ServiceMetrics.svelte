@@ -3,6 +3,7 @@
 	import LineChart from '../charts/LineChart.svelte';
 	import RangePicker from '../charts/RangePicker.svelte';
 	import { t } from '../i18n/t';
+	import { num } from '../format';
 	import { poll } from '../live.svelte';
 	import {
 		emptyPoints,
@@ -53,7 +54,6 @@
 	const cpuNow = $derived(lastValue(view?.series?.cpu));
 	const memNow = $derived(lastValue(view?.series?.mem));
 	const exposed = $derived(!!view?.domain);
-	const cores = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 2 });
 </script>
 
 <div class="head">
@@ -67,7 +67,7 @@
 			<span class="mu">
 				{#if limits.cpu}{t('servisMetrike.cpuOd', {
 						v: fmtPct(cpuNow == null ? null : cpuNow / limits.cpu),
-						limit: cores.format(limits.cpu)
+						limit: num(limits.cpu, 2)
 					})}
 				{:else}{t('servisMetrike.cpuJezgra', { v: fmtPct(cpuNow) })}{/if}
 			</span>

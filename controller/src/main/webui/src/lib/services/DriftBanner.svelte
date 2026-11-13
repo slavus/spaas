@@ -208,8 +208,8 @@
 	}
 
 	.files legend {
-		float: left;
-		margin-right: 4px;
+		float: inline-start;
+		margin-inline-end: 4px;
 		font-weight: 600;
 	}
 

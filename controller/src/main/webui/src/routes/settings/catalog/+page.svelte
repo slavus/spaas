@@ -376,7 +376,7 @@
 	}
 
 	td :global(.chip) {
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.desc {
@@ -389,7 +389,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.add {

@@ -242,6 +242,9 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.change.ServiceCreation.Created.class,
     net.slavus.spaas.dns.DnsCheck.Result.class,
     AuthResource.LoginRequest.class,
+    // jezik korisnika i javni podaci stranice prijave
+    AuthResource.LangRequest.class,
+    net.slavus.spaas.api.PublicResource.PublicInfo.class,
     // ojačavanje preuzetog servera: revizija vatrozida je JSON u SQLiteu, a ugniježđena je i u odgovoru
     FirewallAudit.Port.class,
     FirewallAudit.Result.class,

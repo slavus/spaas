@@ -972,11 +972,11 @@
 
 	.acts {
 		white-space: nowrap;
-		text-align: right;
+		text-align: end;
 	}
 
 	.acts .link + .link {
-		margin-left: 12px;
+		margin-inline-start: 12px;
 	}
 
 	.lbl {

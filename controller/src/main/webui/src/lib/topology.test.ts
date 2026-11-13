@@ -108,7 +108,8 @@ describe('topologija s metrikama', () => {
 		expect(n2).toHaveClass('warn');
 		expect(screen.getByTestId('tp-node-edge')).not.toHaveClass('err');
 		const bars = within(n2).getAllByRole('img');
-		expect(bars.map((b) => b.getAttribute('aria-label'))).toEqual([
+		// postotak iz Intl ima tvrdi razmak
+		expect(bars.map((b) => b.getAttribute('aria-label')?.replace(/ /g, ' '))).toEqual([
 			t('topologija.miniCpu', { v: '80 %' }),
 			t('topologija.miniRam', { v: '20 %' })
 		]);

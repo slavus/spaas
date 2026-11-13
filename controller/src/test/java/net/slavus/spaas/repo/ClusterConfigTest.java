@@ -37,6 +37,15 @@ class ClusterConfigTest {
     }
 
     @Test
+    void unknownDefaultLanguageFallsBackToHr() {
+        assertEquals("hr", read(BASE).defaultLanguage());
+        assertEquals("ar", read(BASE + "defaultLanguage: ar\n").defaultLanguage());
+        // ručno upisana nepoznata vrijednost ne ruši učitavanje klastera
+        assertEquals("hr", read(BASE + "defaultLanguage: klingon\n").defaultLanguage());
+        assertEquals("hr", read(BASE + "defaultLanguage: EN\n").defaultLanguage());
+    }
+
+    @Test
     void emptyAdminIpsNotWritten() {
         String yaml = new String(RepoYaml.write(read(BASE)), StandardCharsets.UTF_8);
         assertTrue(!yaml.contains("adminIps"), yaml);

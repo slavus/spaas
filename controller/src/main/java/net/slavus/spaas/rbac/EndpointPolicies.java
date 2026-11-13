@@ -234,6 +234,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.ProfileResource#yaml(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.PublicResource#info()",
+                Policy.open());
         put("net.slavus.spaas.api.RbacResource#get()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
         put("net.slavus.spaas.api.RbacResource#raw()",
@@ -391,6 +393,8 @@ public final class EndpointPolicies {
         put("net.slavus.spaas.auth.AuthResource#password(net.slavus.spaas.auth.AuthResource$PasswordRequest,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
                 Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#putMySshKey(net.slavus.spaas.auth.AuthResource$SshKeyRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.anyUser());
+        put("net.slavus.spaas.auth.AuthResource#setLang(net.slavus.spaas.auth.AuthResource$LangRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.anyUser());
         put("net.slavus.spaas.auth.AuthResource#totp(net.slavus.spaas.auth.AuthResource$TotpRequest,java.lang.String,io.vertx.core.http.HttpServerRequest)",
                 Policy.open());

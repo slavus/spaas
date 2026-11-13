@@ -1,5 +1,6 @@
 import type { Points, Range } from '../metrics';
 import { t } from '../i18n/t';
+import { dateFmt, numFmt } from '../format';
 
 /**
  * Gornja granica osi: najveća vrijednost s 15 % prostora, zaokružena na 1, 2, 2,5 ili 5 × 10^n; najmanje `floor`.
@@ -61,14 +62,14 @@ export function rangeSeconds(range: Range): number {
 }
 
 const unitFmt = (unit: 'minute' | 'hour' | 'day') =>
-	new Intl.NumberFormat('hr-HR', {
+	numFmt({
 		style: 'unit',
 		unit,
 		unitDisplay: unit === 'minute' ? 'short' : 'narrow',
 		maximumFractionDigits: 1
 	});
 
-const dayMonth = new Intl.DateTimeFormat('hr-HR', { day: 'numeric', month: 'numeric' });
+const dayMonth = () => dateFmt({ day: 'numeric', month: 'numeric' });
 
 /**
  * Oznake ispod osi x (početak, sredina, sada): za 1 h u minutama, za 24 h u satima („-24 h“, „-12 h“, „sada“), za
@@ -86,19 +87,19 @@ export function timeLabels(range: Range, now: number): string[] {
 		return [f.format(-s / 3600), f.format(-s / 7200), sada];
 	}
 	const f = unitFmt('day');
-	return [f.format(-s / 86400), dayMonth.format(new Date((now - s / 2) * 1000)), sada];
+	return [f.format(-s / 86400), dayMonth().format(new Date((now - s / 2) * 1000)), sada];
 }
 
-const clock = new Intl.DateTimeFormat('hr-HR', { hour: '2-digit', minute: '2-digit' });
-const dayClock = new Intl.DateTimeFormat('hr-HR', {
+const CLOCK: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+const DAY_CLOCK: Intl.DateTimeFormatOptions = {
 	day: 'numeric',
 	month: 'numeric',
 	hour: '2-digit',
 	minute: '2-digit'
-});
+};
 
 /** Vrijeme točke za očitanje (`ts` u sekundama): za raspon do 12 h samo sat, za dulji i datum. */
 export function pointTime(ts: number, spanSeconds: number): string {
 	const d = new Date(ts * 1000);
-	return spanSeconds > 12 * 3600 ? dayClock.format(d) : clock.format(d);
+	return dateFmt(spanSeconds > 12 * 3600 ? DAY_CLOCK : CLOCK).format(d);
 }

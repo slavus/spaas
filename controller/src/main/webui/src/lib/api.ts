@@ -27,6 +27,12 @@ export interface Status {
 	clusterAttention?: Issue[];
 }
 
+/** `GET /api/public`: bez prijave, za stranicu prijave. `setupRequired` puni način postavljanja (Task 11). */
+export interface PublicInfo {
+	setupRequired: boolean;
+	defaultLanguage: string;
+}
+
 /**
  * Sljedeći korak prijave (200 na `/api/auth/login`): `totp` traži kod iz aplikacije, `enroll` prvi upis TOTP-a
  * (QR iz `uri`, tajna kao tekst i prvi kod). 204 (`null`) znači da je prijava gotova.
@@ -1698,6 +1704,10 @@ export const api = {
 	changePassword: (old: string, password: string) =>
 		request<void>('POST', '/api/auth/password', { old, new: password }),
 	me: () => request<Me>('GET', '/api/auth/me'),
+	/** jezik sučelja prijavljenog korisnika; dopušten i u načinu „prikaži kao“; 422 `LANG_UNKNOWN` */
+	setLang: (lang: string) => request<void>('PUT', '/api/auth/lang', { lang }),
+	/** bez prijave: zadani jezik klastera za stranicu prijave (ništa osjetljivo) */
+	publicInfo: () => request<PublicInfo>('GET', '/api/public', undefined, { redirectOn401: false }),
 	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
 	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),
 	/** kraj načina „prikaži kao“ */

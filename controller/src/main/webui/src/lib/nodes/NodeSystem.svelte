@@ -168,7 +168,7 @@
 	}
 
 	.dl2 dd :global(.chip) {
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.gap {
@@ -190,7 +190,7 @@
 
 	.small {
 		font-size: 11.5px;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.empty {

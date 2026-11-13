@@ -31,9 +31,9 @@
 	{#if children}
 		{@render children()}
 	{:else if diff}
-		<pre>{#each text.split('\n') as line, i (i)}<span class="dl {kind(line)}">{line || ' '}</span>{/each}</pre>
+		<pre dir="ltr">{#each text.split('\n') as line, i (i)}<span class="dl {kind(line)}">{line || ' '}</span>{/each}</pre>
 	{:else}
-		<pre>{text}</pre>
+		<pre dir="ltr">{text}</pre>
 	{/if}
 </div>
 

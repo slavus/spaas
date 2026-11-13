@@ -597,7 +597,7 @@
 
 	.ok-line {
 		font-size: 12.5px;
-		border-left: 3px solid var(--ok);
+		border-inline-start: 3px solid var(--ok);
 		padding: 4px 10px;
 		background: #eef8f3;
 	}

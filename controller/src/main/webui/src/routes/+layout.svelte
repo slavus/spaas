@@ -13,6 +13,9 @@
 	} from '#lib/access.ts';
 	import { api, describe, UnauthorizedError, type UserView } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { LANGUAGES, type Lang } from '#lib/i18n/languages.ts';
+	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
+	import '#lib/styles/fonts.css';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import PasswordDialog from '#lib/PasswordDialog.svelte';
@@ -85,6 +88,8 @@
 		bootError = null;
 		try {
 			const m = await api.me();
+			// jezik se bira usporedno s učitavanjem stanja; greška pri tome ne smeta sučelju (ostaje dosadašnji)
+			void initLang(m.lang, async () => (await api.publicInfo()).defaultLanguage).catch(() => {});
 			session.me = m;
 			session.viewAsLabel = m.viewAs ? (session.viewAsLabel ?? storedLabel(m.viewAs)) : null;
 			await refreshStatus();
@@ -142,7 +147,24 @@
 	let userEl = $state<HTMLElement | null>(null);
 
 	const menuItems = (): HTMLElement[] =>
-		menuEl ? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')] : [];
+		menuEl
+			? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemradio"]')]
+			: [];
+
+	/**
+	 * Jezik sučelja prijavljenog korisnika: odmah u ovom pregledniku, zatim na poslužitelju (i u načinu „prikaži
+	 * kao“, jer je to jezik prijavljenog, ne gledanog korisnika).
+	 */
+	async function chooseLang(lang: Lang) {
+		menuError = null;
+		await setLang(lang);
+		try {
+			await api.setLang(lang);
+			closeMenu(true);
+		} catch (e) {
+			menuError = describe(e);
+		}
+	}
 
 	/** Otvoren izbornik: fokus na prvu stavku (i kad se popis „prikaži kao“ učita kasnije, ako fokus još nije u izborniku). */
 	function focusFirst() {
@@ -339,6 +361,25 @@
 								</button>
 							{/each}
 						{/if}
+						<h4 id="menu-lang">{t('izbornik.jezik')}</h4>
+						<div class="langs" role="group" aria-labelledby="menu-lang">
+							{#each LANGUAGES as l (l.code)}
+								<button
+									type="button"
+									class="it"
+									class:on={l.code === locale.lang}
+									role="menuitemradio"
+									aria-checked={l.code === locale.lang}
+									onclick={() => chooseLang(l.code)}
+									><span lang={l.code} dir={l.dir}>{l.name}</span><small
+										>{l.code}{#if l.beta}<abbr title={t('jezik.betaOpis')}> · {t('jezik.beta')}</abbr>{/if}</small
+									></button
+								>
+							{/each}
+						</div>
+						{#if menuError && !canViewAs}
+							<p class="note bad small" role="alert">{menuError}</p>
+						{/if}
 						{#if !isBreakglass(me.username)}
 							<button type="button" class="it" role="menuitem" onclick={openSshKey}
 								><span>{t('sshKljuc.moj')}</span>{#if viewing}<small class="mu">{t('sshKljuc.mojUPrikaziKao', { ime: me.username })}</small>{/if}</button
@@ -459,7 +500,7 @@
 		white-space: nowrap;
 		font-size: 12px;
 		color: var(--mu);
-		text-align: right;
+		text-align: end;
 		line-height: 1.35;
 	}
 
@@ -496,7 +537,7 @@
 
 	.menu {
 		position: absolute;
-		right: 0;
+		inset-inline-end: 0;
 		top: calc(100% + 8px);
 		z-index: 20;
 		width: 320px;
@@ -521,7 +562,7 @@
 	.it {
 		display: grid;
 		gap: 2px;
-		text-align: left;
+		text-align: start;
 		background: none;
 		border: 0;
 		padding: 6px 14px;
@@ -538,6 +579,19 @@
 	.it small {
 		font-size: 11px;
 		color: var(--mu);
+	}
+
+	.langs {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+	}
+
+	.it.on {
+		font-weight: 700;
+	}
+
+	.it abbr {
+		text-decoration: none;
 	}
 
 	.small {

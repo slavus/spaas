@@ -24,6 +24,8 @@ export interface Me {
 	createTeams?: string[];
 	/** razlog zbog kojeg je `cluster/rbac.yml` neispravan (točan samo za breakglass); null kad je ispravan */
 	rbacInvalid: string | null;
+	/** jezik sučelja prijavljenog korisnika (i u načinu „prikaži kao“); null dok ga nije birao */
+	lang?: string | null;
 }
 
 /** Prava koja vrijede samo s opsegom cijeli klaster (dodjela na servis ili oznaku ih ne daje). */

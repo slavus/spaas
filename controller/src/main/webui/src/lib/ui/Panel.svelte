@@ -37,7 +37,7 @@
 		font-weight: 700;
 		font-size: 15px;
 		padding: 0 10px;
-		margin-left: -4px;
+		margin-inline-start: -4px;
 		background: var(--white);
 	}
 
@@ -45,7 +45,7 @@
 		font-weight: 400;
 		color: var(--mu);
 		font-size: 12.5px;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.foot {

@@ -140,7 +140,7 @@
 	.src {
 		border: 1px solid var(--ink);
 		padding: 0 4px;
-		margin-left: 4px;
+		margin-inline-start: 4px;
 		font-size: 10.5px;
 	}
 </style>

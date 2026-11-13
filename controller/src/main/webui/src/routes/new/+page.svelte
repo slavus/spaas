@@ -650,7 +650,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		text-align: left;
+		text-align: start;
 		font: inherit;
 		color: inherit;
 	}
@@ -719,7 +719,7 @@
 	}
 
 	.notes {
-		margin-left: 18px;
+		margin-inline-start: 18px;
 		font-size: 13px;
 		display: grid;
 		gap: 4px;

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Locale;
+import net.slavus.spaas.i18n.Languages;
 import net.slavus.spaas.templates.CatalogSource;
 
 /**
@@ -69,7 +70,13 @@ public record ClusterConfig(
         if (tlsMode == null) tlsMode = TlsMode.DNS;
         if (network == null) network = Network.WIREGUARD;
         if (basePath == null) basePath = "/services";
-        if (defaultLanguage == null) defaultLanguage = "hr";
+        if (defaultLanguage == null) defaultLanguage = Languages.DEFAULT;
+        if (!Languages.isSupported(defaultLanguage)) {
+            // ručno upisan cluster.yml: nepoznat jezik ne ruši učitavanje klastera
+            org.jboss.logging.Logger.getLogger(ClusterConfig.class).warnf(
+                    "cluster.yml: nepoznat defaultLanguage '%s', koristi se %s", defaultLanguage, Languages.DEFAULT);
+            defaultLanguage = Languages.DEFAULT;
+        }
         if (wgSubnet == null) wgSubnet = "10.10.0.0/24";
         if (hostPortStart == 0) hostPortStart = 18000;
         if (adminIps == null) adminIps = List.of();

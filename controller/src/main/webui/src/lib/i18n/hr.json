@@ -135,7 +135,13 @@
 		"izvor": {
 			"local": "lokalni",
 			"ldap": "LDAP"
-		}
+		},
+		"jezik": "jezik"
+	},
+	"jezik": {
+		"oznaka": "Jezik",
+		"beta": "beta",
+		"betaOpis": "strojni prijevod, još nije pregledan"
 	},
 	"prikaziKao": {
 		"naslov": "prikaži kao (provjera prava)",
@@ -229,8 +235,8 @@
 		"topologija": "topologija",
 		"topologijaBroj": "{n} nodeova, {s} servisa, {k} kontejnera",
 		"nadogradnje": "{n} servisa ima noviju verziju",
-		"nadogradnje_jedan": "{n} servis ima noviju verziju",
-		"nadogradnje_nekoliko": "{n} servisa imaju noviju verziju",
+		"nadogradnje_one": "{n} servis ima noviju verziju",
+		"nadogradnje_few": "{n} servisa imaju noviju verziju",
 		"najopterecenije": "najopterećeniji nodeovi",
 		"sviNodeovi": "svi nodeovi",
 		"prikazanoNodeova": "prikazano {k} od {n}",
@@ -2322,11 +2328,11 @@
 		"mrvice": "caddy na {edge}",
 		"reqs": "req/s",
 		"ruta": "ruta",
-		"ruta_jedan": "ruta",
-		"ruta_nekoliko": "rute",
+		"ruta_one": "ruta",
+		"ruta_few": "rute",
 		"certifikat": "certifikat",
 		"josDana": "još {n} dana",
-		"josDana_jedan": "još {n} dan",
+		"josDana_one": "još {n} dan",
 		"zahtjevaS": "Zahtjeva/s",
 		"pet": "5xx",
 		"petOpis": "Udio odgovora 5xx (%)",
@@ -2348,7 +2354,7 @@
 		"upZdrav": "upstream odgovara",
 		"upNezdrav": "upstream ne odgovara",
 		"istekao": "istekao prije {n} dana",
-		"istekao_jedan": "istekao prije {n} dan"
+		"istekao_one": "istekao prije {n} dan"
 	},
 	"servisMetrike": {
 		"cpu": "CPU, servis",

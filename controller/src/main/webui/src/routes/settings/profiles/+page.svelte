@@ -239,7 +239,7 @@
 		grid-template-columns: 16px 1fr auto;
 		gap: 6px;
 		align-items: start;
-		text-align: left;
+		text-align: start;
 		background: none;
 		border: 0;
 		border-bottom: 1px dashed var(--soft);
@@ -284,7 +284,7 @@
 
 	.go {
 		border: 2px solid var(--ink);
-		border-left: 0;
+		border-inline-start: 0;
 		background: var(--ink);
 		color: #fff;
 		padding: 0 12px;
@@ -343,7 +343,7 @@
 	}
 
 	.right {
-		text-align: right;
+		text-align: end;
 		margin-top: 6px;
 	}
 </style>

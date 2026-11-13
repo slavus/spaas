@@ -189,7 +189,7 @@
 <style>
 	h1 :global(.chip) {
 		vertical-align: middle;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 		font-family: var(--mono);
 	}
 

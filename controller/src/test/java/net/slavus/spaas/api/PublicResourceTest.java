@@ -1,0 +1,57 @@
+package net.slavus.spaas.api;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+import io.quarkus.test.common.WithTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoPaths;
+import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+
+/** {@code GET /api/public}: što stranica prijave smije znati prije prijave (bez ičega osjetljivog). */
+@QuarkusTest
+@WithTestResource(ApiTestResource.class)
+class PublicResourceTest {
+
+    @Test
+    void defaultLanguageWithoutAuth() {
+        // testni repo nema defaultLanguage: zadani hr; samo ta dva polja, ništa o klasteru
+        Map<String, Object> body = given().when().get("/api/public").then().statusCode(200)
+                .body("defaultLanguage", equalTo("hr")).body("setupRequired", equalTo(false))
+                .extract().jsonPath().getMap("");
+        assertEquals(Set.of("setupRequired", "defaultLanguage"), body.keySet());
+
+        GitStore git = Mockito.mock(GitStore.class);
+        Mockito.when(git.read(RepoPaths.clusterYml())).thenReturn(Optional.of("""
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                edgeNode: edge
+                defaultLanguage: de
+                """.getBytes(StandardCharsets.UTF_8)));
+        assertEquals(new PublicResource.PublicInfo(false, "de"), new PublicResource(git).info());
+    }
+
+    @Test
+    void brokenRepoGivesHr() {
+        GitStore broken = Mockito.mock(GitStore.class);
+        Mockito.when(broken.read(RepoPaths.clusterYml())).thenThrow(new IllegalStateException("repo ne radi"));
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(broken).info());
+
+        GitStore garbage = Mockito.mock(GitStore.class);
+        Mockito.when(garbage.read(RepoPaths.clusterYml()))
+                .thenReturn(Optional.of("{{{ nije yaml".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(garbage).info());
+
+        GitStore empty = Mockito.mock(GitStore.class);
+        Mockito.when(empty.read(RepoPaths.clusterYml())).thenReturn(Optional.empty());
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(empty).info());
+    }
+}

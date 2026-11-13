@@ -132,7 +132,7 @@
 		align-items: center;
 		gap: 6px;
 		font-size: 12.5px;
-		margin-right: 6px;
+		margin-inline-end: 6px;
 	}
 	.st i {
 		width: 9px;

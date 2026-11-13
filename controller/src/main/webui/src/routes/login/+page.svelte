@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, ApiError, ThrottledError, type LoginStep } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { isLang, LANGUAGES } from '#lib/i18n/languages.ts';
+	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
 	import { qrPath } from '#lib/qr.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -19,6 +22,17 @@
 	let error = $state<string | null>(null);
 
 	const qr = $derived(step?.step === 'enroll' ? qrPath(step.uri) : null);
+
+	// prije prijave: zadnji izbor u pregledniku, jezik preglednika ili zadani jezik klastera (GET /api/public)
+	onMount(() => {
+		void initLang(null, async () => (await api.publicInfo()).defaultLanguage).catch(() => {});
+	});
+
+	/** Izbor na prijavi vrijedi u ovom pregledniku; nakon prijave prednost ima jezik spremljen uz korisnika. */
+	function chooseLang(e: Event) {
+		const v = (e.currentTarget as HTMLSelectElement).value;
+		if (isLang(v)) void setLang(v);
+	}
 
 	function message(err: unknown): string {
 		if (err instanceof ThrottledError) {
@@ -74,6 +88,14 @@
 	<div class="logo">spaas<i>/</i></div>
 	<form onsubmit={submit}>
 		<Panel legend={step?.step === 'enroll' ? t('prijava.upisNaslov') : t('prijava.legenda')}>
+			<div class="field">
+				<label for="ll">{t('jezik.oznaka')}</label>
+				<select id="ll" value={locale.lang} onchange={chooseLang}>
+					{#each LANGUAGES as l (l.code)}
+						<option value={l.code} lang={l.code}>{l.name}{l.beta ? ` (${t('jezik.beta')})` : ''}</option>
+					{/each}
+				</select>
+			</div>
 			{#if !step}
 				<div class="field">
 					<label for="lu">{t('prijava.korisnik')}</label>

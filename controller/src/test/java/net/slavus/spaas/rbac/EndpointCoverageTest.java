@@ -29,7 +29,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Svaka metoda resursa (klasa s {@code @Path} u {@code net.slavus.spaas}, i naslijeđene metode) ima točno jednu od
  * {@link Requires}, {@link AnyUser} ili {@link Public}; novi endpoint bez zadanih prava ruši ovaj test. {@link Public}
- * je dopušten samo za korake prijave i webhook gita. {@link EndpointPolicies} (što filtar stvarno koristi, bez
+ * je dopušten samo za korake prijave, webhook gita i javne podatke stranice prijave. {@link EndpointPolicies} (što filtar stvarno koristi, bez
  * refleksije) mora biti točno ono što kažu anotacije.
  */
 public class EndpointCoverageTest {
@@ -39,7 +39,9 @@ public class EndpointCoverageTest {
             "net.slavus.spaas.auth.AuthResource#login",
             "net.slavus.spaas.auth.AuthResource#totp",
             "net.slavus.spaas.auth.AuthResource#enroll",
-            "net.slavus.spaas.sync.WebhookResource#receive");
+            "net.slavus.spaas.sync.WebhookResource#receive",
+            // stranica prijave: zadani jezik klastera (i od Taska 11 način postavljanja), ništa osjetljivo
+            "net.slavus.spaas.api.PublicResource#info");
 
     static final java.nio.file.Path SOURCE = java.nio.file.Path.of(
             "src/main/java/net/slavus/spaas/rbac/EndpointPolicies.java");

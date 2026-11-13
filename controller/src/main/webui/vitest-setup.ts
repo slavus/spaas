@@ -22,8 +22,18 @@ export const ADMIN_PERMS = [
 	'audit.view'
 ];
 
+// jsdom javlja en-US; testovi rade na hrvatskom kao zadanom jeziku, osim kad ga sami mijenjaju
+Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
+
 // dinamički uvoz: modul sesije (i api.ts) učitava se tek nakon vi.mock iz testne datoteke
 beforeEach(async () => {
+	const { locale } = await import('#lib/i18n/locale.svelte.ts');
+	locale.lang = 'hr';
+	try {
+		localStorage.removeItem('spaas-lang');
+	} catch {
+		// bez spremišta
+	}
 	const { session } = await import('#lib/session.svelte.ts');
 	session.me = {
 		username: 'admin',

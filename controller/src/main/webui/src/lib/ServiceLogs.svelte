@@ -273,7 +273,7 @@
 		{#if ended.resume && follow}<Btn onclick={() => epoch++}>{t('logovi.nastavi')}</Btn>{/if}
 	</div>
 {/if}
-<div class="logbox" data-testid="logbox" bind:this={boxEl} {onscroll} role="log" aria-live="off" tabindex="-1">
+<div class="logbox" dir="ltr" data-testid="logbox" bind:this={boxEl} {onscroll} role="log" aria-live="off" tabindex="-1">
 	{#each shown as l (l.id)}
 		{#if l.kind === 'gap'}
 			<div class="gap">{t('logovi.preskoceno', { n: l.dropped })}</div>
@@ -302,7 +302,7 @@
 	}
 
 	.fbar .q {
-		margin-left: auto;
+		margin-inline-start: auto;
 		min-width: 220px;
 		width: auto;
 	}
@@ -336,7 +336,7 @@
 		overflow: auto;
 		padding: 10px 14px;
 		direction: ltr;
-		text-align: left;
+		text-align: start;
 	}
 
 	.logbox div {

@@ -13,7 +13,8 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * Štiti sve /api/* osim koraka prijave ({@link #LOGIN_PATHS}, POST) i {@value #WEBHOOK_PATH} (POST); SPA, statika i
+ * Štiti sve /api/* osim koraka prijave ({@link #LOGIN_PATHS}, POST), {@value #PUBLIC_PATH} (GET) i
+ * {@value #WEBHOOK_PATH} (POST); SPA, statika i
  * /q/* prolaze bez sesije. Za valjanu sesiju postavlja {@link #USER_PROPERTY} i {@link Principal#PROPERTY}. Izmjene
  * s druge stranice (CSRF, {@link #crossSite}) odbija s 403 {@code CROSS_SITE}, osim webhooka.
  */
@@ -27,6 +28,8 @@ public class SessionFilter implements ContainerRequestFilter {
     public static final String WEBHOOK_PATH = "/api/webhook/git";
     /** Koraci prijave bez sesije: lozinka, TOTP kod i upis TOTP-a. */
     static final Set<String> LOGIN_PATHS = Set.of("/api/auth/login", "/api/auth/totp", "/api/auth/totp/enroll");
+    /** Podaci stranice prijave (zadani jezik), bez sesije i bez ičega osjetljivog ({@code PublicResource}). */
+    static final String PUBLIC_PATH = "/api/public";
     private static final Set<String> UNSAFE = Set.of("POST", "PUT", "DELETE", "PATCH");
 
     @Inject
@@ -64,6 +67,9 @@ public class SessionFilter implements ContainerRequestFilter {
             return;
         }
         if (LOGIN_PATHS.contains(path) && "POST".equals(ctx.getMethod())) {
+            return;
+        }
+        if (path.equals(PUBLIC_PATH) && "GET".equals(ctx.getMethod())) {
             return;
         }
         Cookie cookie = ctx.getCookies().get(COOKIE);

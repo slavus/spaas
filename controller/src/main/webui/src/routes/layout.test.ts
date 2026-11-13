@@ -163,7 +163,9 @@ describe('zaglavlje prema pravima', () => {
 		const avatar = screen.getByRole('button', { name: t('izbornik.otvori') });
 		await fireEvent.click(avatar);
 		const menu = screen.getByRole('menu');
-		const items = within(menu).getAllByRole('menuitem');
+		// stavke redom: jezici (menuitemradio) pa ostale
+		const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')];
+		expect(items.length).toBe(within(menu).getAllByRole('menuitem').length + 12);
 		await waitFor(() => expect(document.activeElement).toBe(items[0]));
 		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
 		expect(document.activeElement).toBe(items[1]);
@@ -186,7 +188,43 @@ describe('zaglavlje prema pravima', () => {
 		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
-	it('ownPasswordChange: lokalni račun mijenja lozinku iz izbornika; LDAP ne, „prikaži kao“ onemogućeno', async () => {
+	it('userMenuLanguage: izbor jezika mijenja <html lang dir> i sprema se uz korisnika, i u načinu „prikaži kao“', async () => {
+		const calls = stub();
+		session.me = me({ viewAs: 'ana' });
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		const radios = within(menu).getAllByRole('menuitemradio');
+		expect(radios.map((r) => r.querySelector('small')?.textContent?.slice(0, 2))).toEqual([
+			'hr', 'en', 'zh', 'hi', 'es', 'fr', 'ar', 'pt', 'ru', 'de', 'ja', 'it'
+		]);
+		expect(within(menu).getByRole('menuitemradio', { name: /Hrvatski/ })).toHaveAttribute('aria-checked', 'true');
+		// beta samo uz strojne prijevode
+		expect(within(menu).getByRole('menuitemradio', { name: /English/ })).not.toHaveTextContent(t('jezik.beta'));
+		expect(within(menu).getByRole('menuitemradio', { name: /العربية/ })).toHaveTextContent(t('jezik.beta'));
+
+		await fireEvent.click(within(menu).getByRole('menuitemradio', { name: /العربية/ }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/auth/lang')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/auth/lang')?.body).toEqual({ lang: 'ar' });
+		expect(document.documentElement.lang).toBe('ar');
+		expect(document.documentElement.dir).toBe('rtl');
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+		const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+		await setLang('hr');
+	});
+
+	it('bootUsesUserLanguage: jezik spremljen uz korisnika ima prednost pred preglednikom', async () => {
+		stub({ '/api/auth/me': me({ lang: 'de' }) });
+		session.me = null;
+		render(Layout, props);
+		await waitFor(() => expect(document.documentElement.lang).toBe('de'));
+		const { locale, setLang } = await import('#lib/i18n/locale.svelte.ts');
+		expect(locale.lang).toBe('de');
+		await setLang('hr');
+	});
+
+	it('ownPasswordChange:lokalni račun mijenja lozinku iz izbornika; LDAP ne, „prikaži kao“ onemogućeno', async () => {
 		const calls = stub();
 		session.me = me({ source: 'local' });
 		const first = render(Layout, props);

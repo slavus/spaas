@@ -406,7 +406,7 @@
 	}
 
 	.risks {
-		margin-left: 18px;
+		margin-inline-start: 18px;
 		font-size: 12.5px;
 		display: grid;
 		gap: 4px;

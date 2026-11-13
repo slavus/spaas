@@ -393,7 +393,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.link {

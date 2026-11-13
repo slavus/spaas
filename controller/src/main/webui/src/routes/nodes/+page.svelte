@@ -274,15 +274,16 @@
 	.fbar select,
 	.fbar input {
 		width: auto;
-		padding: 4px 28px 4px 9px;
+		padding-block: 4px;
+		padding-inline: 9px 28px;
 		font-size: 12.5px;
 		border-width: 1.5px;
 	}
 
 	.fbar input {
-		padding-right: 9px;
+		padding-inline-end: 9px;
 		min-width: 240px;
-		margin-left: auto;
+		margin-inline-start: auto;
 	}
 
 	.vwrap.virtual {
@@ -327,7 +328,7 @@
 
 	.mrow b {
 		font-weight: 500;
-		text-align: right;
+		text-align: end;
 		font-size: 12px;
 	}
 
@@ -351,7 +352,7 @@
 	}
 
 	.nm :global(.chip) {
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.ip {
@@ -391,7 +392,7 @@
 	}
 
 	td :global(.chip.drift) {
-		margin-left: 4px;
+		margin-inline-start: 4px;
 	}
 
 	.sr {

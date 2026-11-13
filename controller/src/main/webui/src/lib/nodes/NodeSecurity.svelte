@@ -213,7 +213,7 @@
 	}
 
 	.r {
-		text-align: right;
+		text-align: end;
 	}
 
 	.link {
@@ -226,7 +226,7 @@
 	}
 
 	h3 .link {
-		margin-left: auto;
+		margin-inline-start: auto;
 		font-weight: 400;
 		color: var(--mu);
 	}

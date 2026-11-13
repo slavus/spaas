@@ -25,8 +25,12 @@ import org.jboss.resteasy.reactive.server.SimpleResourceInfo;
  */
 public class AuthorizationFilter {
 
-    /** U načinu „prikaži kao“ dopuštene izmjene: izlaz iz tog načina i odjava. */
-    static final Set<String> VIEW_AS_WRITES = Set.of("DELETE /api/auth/view-as", "POST /api/auth/logout");
+    /**
+     * U načinu „prikaži kao“ dopuštene izmjene: izlaz iz tog načina, odjava i jezik sučelja (prijavljenog, ne
+     * gledanog korisnika).
+     */
+    static final Set<String> VIEW_AS_WRITES = Set.of("DELETE /api/auth/view-as", "POST /api/auth/logout",
+            "PUT /api/auth/lang");
     /**
      * Uz neispravan {@code rbac.yml} i dalje dostupno: tko sam (GUI prikazuje razlog), izlaz iz „prikaži kao“ i
      * odjava.

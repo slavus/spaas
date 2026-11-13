@@ -502,7 +502,7 @@
 	}
 
 	.link {
-		margin-left: auto;
+		margin-inline-start: auto;
 		background: none;
 		border: 0;
 		cursor: pointer;

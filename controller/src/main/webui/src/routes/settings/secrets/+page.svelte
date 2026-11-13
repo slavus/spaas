@@ -363,7 +363,7 @@
 	}
 
 	.enc :global(.chip) {
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	tr.drift td {
@@ -391,7 +391,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.note.ok {

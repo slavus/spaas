@@ -115,4 +115,38 @@ describe('prijava', () => {
 		render(Page);
 		expect(screen.getByText(/LDAP ne radi\?/)).toHaveTextContent('LDAP ne radi? Lokalni račun breakglass radi uvijek.');
 	});
+
+	it('loginLanguage: bez izbora i jezika preglednika zadani jezik klastera; izbor se pamti u pregledniku', async () => {
+		Object.defineProperty(navigator, 'languages', { value: ['sv-SE'], configurable: true });
+		try {
+			const calls = stub({ '/api/public': [json({ setupRequired: false, defaultLanguage: 'de' })] });
+			render(Page);
+			const select = screen.getByLabelText(t('jezik.oznaka')) as HTMLSelectElement;
+			await waitFor(() => expect(document.documentElement.lang).toBe('de'));
+			expect(select.value).toBe('de');
+			expect(calls.map((c) => c.url)).toEqual(['/api/public']);
+			// automatski izabran jezik se ne pamti kao izbor
+			expect(localStorage.getItem('spaas-lang')).toBeNull();
+
+			await fireEvent.change(select, { target: { value: 'ar' } });
+			await waitFor(() => expect(document.documentElement.dir).toBe('rtl'));
+			expect(localStorage.getItem('spaas-lang')).toBe('ar');
+		} finally {
+			Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
+			const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+			await setLang('hr');
+		}
+	});
+
+	it('loginLanguage: nedostupan /api/public daje hrvatski', async () => {
+		Object.defineProperty(navigator, 'languages', { value: ['sv-SE'], configurable: true });
+		try {
+			stub({});
+			render(Page);
+			await waitFor(() => expect(document.documentElement.lang).toBe('hr'));
+			expect((screen.getByLabelText(t('jezik.oznaka')) as HTMLSelectElement).value).toBe('hr');
+		} finally {
+			Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
+		}
+	});
 });

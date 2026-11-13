@@ -4,6 +4,7 @@
 	import { api, describe, type Issue, type NodeSummary, type ServiceSummary } from '../api';
 	import { session } from '../session.svelte.ts';
 	import { t } from '../i18n/t';
+	import { num } from '../format';
 	import Btn from '../ui/Btn.svelte';
 	import Chip from '../ui/Chip.svelte';
 	import Led from '../ui/Led.svelte';
@@ -87,7 +88,7 @@
 	const G = 1024 ** 3;
 	/** du radi svakih 30 min; starije od 2 h znači da mjerenje kasni (kao DiskTree) */
 	const DU_STALE_MIN = 120;
-	const gFmt = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 1 });
+	const num1 = (v: number) => num(v, 1);
 
 	const wg = $derived(issues.filter((i) => i.kind === 'wg-handshake'));
 	const other = $derived(issues.filter((i) => i.kind !== 'wg-handshake'));
@@ -174,9 +175,9 @@
 				{#if now.cpu != null}<Meter value={now.cpu} hot={th.cpu} large title={fmtPct(now.cpu)} />{/if}
 			</div>
 			<div class="rd" data-testid="rack-ram">
-				<small>{t('node.rackRam', { n: metrics?.memTotal ? gFmt.format(metrics.memTotal / G) : gb(total, 0) })}</small>
+				<small>{t('node.rackRam', { n: metrics?.memTotal ? num1(metrics.memTotal / G) : gb(total, 0) })}</small>
 				<span class="v"
-					>{now.mem != null && metrics?.memTotal ? gFmt.format((metrics.memTotal * now.mem) / 100 / G) : '–'}<em>G</em></span
+					>{now.mem != null && metrics?.memTotal ? num1((metrics.memTotal * now.mem) / 100 / G) : '–'}<em>G</em></span
 				>
 				<Sparkline values={lastHour(metrics?.series?.mem)} height={34} tone={hot(now.mem, th.mem) ? 'hot' : 'ink'} />
 				{#if now.mem != null}<Meter value={now.mem} hot={th.mem} large title={fmtPct(now.mem)} />{/if}
@@ -184,10 +185,10 @@
 			<div class="rd" data-testid="rack-disk">
 				<small
 					>{t('node.rackDisk', {
-						n: fullest ? gFmt.format(fsSize(fullest) / G) : (node.hw?.diskGb ?? '?')
+						n: fullest ? num1(fsSize(fullest) / G) : (node.hw?.diskGb ?? '?')
 					})}</small
 				>
-				<span class="v">{fullest ? gFmt.format(fullest.used / G) : '–'}<em>G</em></span>
+				<span class="v">{fullest ? num1(fullest.used / G) : '–'}<em>G</em></span>
 				<Sparkline values={lastHour(metrics?.series?.disk)} height={34} tone={hot(now.disk, th.disk) ? 'hot' : 'ink'} />
 				{#if now.disk != null}<Meter value={now.disk} hot={th.disk} large title={fmtPct(now.disk)} />{/if}
 				{#if fullest}<small class="sub">{fullest.mount}</small>{/if}
@@ -320,12 +321,12 @@
 		align-items: center;
 		padding: 10px 0;
 		background: #d3d8dd;
-		border-right: 1px solid var(--soft);
+		border-inline-end: 1px solid var(--soft);
 	}
 
 	.ear:last-child {
-		border-right: 0;
-		border-left: 1px solid var(--soft);
+		border-inline-end: 0;
+		border-inline-start: 1px solid var(--soft);
 	}
 
 	.ear::before,
@@ -340,7 +341,7 @@
 
 	.cid {
 		padding: 14px 16px;
-		border-right: 1px solid var(--soft);
+		border-inline-end: 1px solid var(--soft);
 	}
 
 	.cid b {
@@ -363,14 +364,14 @@
 
 	.rd {
 		padding: 12px 18px 14px;
-		border-right: 1px solid var(--soft);
+		border-inline-end: 1px solid var(--soft);
 		display: grid;
 		align-content: start;
 		gap: 6px;
 	}
 
 	.rd:nth-last-child(2) {
-		border-right: 0;
+		border-inline-end: 0;
 	}
 
 	.rd small {
@@ -390,7 +391,7 @@
 		font-style: normal;
 		font-size: 17px;
 		color: var(--mu);
-		margin-left: 4px;
+		margin-inline-start: 4px;
 	}
 
 	.dl2 {
@@ -421,6 +422,6 @@
 
 	.stale-mark {
 		font-weight: 700;
-		margin-left: 4px;
+		margin-inline-start: 4px;
 	}
 </style>

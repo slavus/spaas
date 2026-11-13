@@ -26,7 +26,7 @@
 
 	button {
 		border: 0;
-		border-right: 1px solid var(--soft);
+		border-inline-end: 1px solid var(--soft);
 		background: none;
 		padding: 4px 10px;
 		font-size: 12.5px;
@@ -34,7 +34,7 @@
 	}
 
 	button:last-child {
-		border-right: 0;
+		border-inline-end: 0;
 	}
 
 	button.on {

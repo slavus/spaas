@@ -1,9 +1,10 @@
 import type { Thresholds } from './api';
+import { bytes, num, pct } from './format';
 
 export type { Thresholds } from './api';
 
 /**
- * Tipovi API-ja metrika (`/api/metrics/*`, `/api/attention`) i formatiranje očitanja na hrvatskom. Bez podataka
+ * Tipovi API-ja metrika (`/api/metrics/*`, `/api/attention`) i formatiranje očitanja na jeziku sučelja. Bez podataka
  * vrijednosti su null (ne nula) i prikazuju se kao crtica.
  */
 
@@ -157,46 +158,30 @@ export interface AttentionItem {
 	since: string;
 }
 
-const LOCALE = 'hr-HR';
-
-const num = (digits: number) =>
-	new Intl.NumberFormat(LOCALE, { maximumFractionDigits: digits, minimumFractionDigits: 0 });
-const n0 = num(0);
-const n1 = num(1);
-
 const DASH = '–';
 
 /** Zahtjevi u sekundi: ispod 10 jedna decimala. */
 export function fmtRate(v: number | null | undefined): string {
 	if (v == null || !Number.isFinite(v)) return DASH;
-	return (Math.abs(v) < 10 ? n1 : n0).format(v);
+	return num(v, Math.abs(v) < 10 ? 1 : 0);
 }
-
-const UNITS = ['B', 'K', 'M', 'G', 'T'];
 
 /** Bajtovi u binarnim jedinicama (K, M, G, T = 1024): „512 M“, „1,5 G“. */
 export function fmtBytes(v: number | null | undefined): string {
 	if (v == null || !Number.isFinite(v)) return DASH;
-	let x = Math.abs(v);
-	let i = 0;
-	while (x >= 1024 && i < UNITS.length - 1) {
-		x /= 1024;
-		i++;
-	}
-	const s = (i > 0 && x < 10 ? n1 : n0).format(x);
-	return `${v < 0 ? '-' : ''}${s} ${UNITS[i]}`;
+	return bytes(v);
 }
 
 /** Milisekunde; od 1000 ms u sekundama. */
 export function fmtMs(v: number | null | undefined): string {
 	if (v == null || !Number.isFinite(v)) return DASH;
-	return v >= 1000 ? `${n1.format(v / 1000)} s` : `${n0.format(v)} ms`;
+	return v >= 1000 ? `${num(v / 1000, 1)} s` : `${num(v, 0)} ms`;
 }
 
-/** Postotak: ispod 10 jedna decimala („0,4 %“), inače cijeli („75 %“). */
+/** Postotak na jeziku sučelja: ispod 10 jedna decimala („0,4 %“), inače cijeli („75 %“). */
 export function fmtPct(v: number | null | undefined): string {
 	if (v == null || !Number.isFinite(v)) return DASH;
-	return `${(Math.abs(v) < 10 ? n1 : n0).format(v)} %`;
+	return pct(v);
 }
 
 /** Iznad praga (zadano 75 %): narančasti mjerač i LED. */

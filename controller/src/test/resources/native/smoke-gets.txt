@@ -29,6 +29,7 @@
 /api/monitoring/log
 /api/nodes
 /api/profiles
+/api/public
 /api/rbac
 /api/rbac/raw
 /api/registries
