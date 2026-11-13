@@ -1449,6 +1449,34 @@ class ConversionServiceTest {
         assertTrue(caddyfile.contains("reverse_proxy 10.10.0.2:18001"), caddyfile);
     }
 
+    /**
+     * Swarm: usklađeni servis na ne-edge nodeu ima izloženi kontejner na overlayu (uz objavu na wg IP-u), a dok traje
+     * usklađivanje ostaje u WireGuard obliku; node mora biti u swarmu.
+     */
+    @Test
+    void conversionOnRemoteNodeInSwarmAddsOverlay() throws Exception {
+        RecordingExecutor edgeEx = appOnN2();
+        String swarm = cluster(true) + "network: swarm\nswarm:\n  clusterId: clu1\n";
+        remoteCommit(Map.of("cluster.yml", bytes(swarm)));
+        store.fetchAndFastForward();
+        ConversionService s = service(edgeEx);
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> s.plan("app", "app.test.local", "web", 80));
+        assertEquals(List.of("NODE_NOT_IN_SWARM"), e.violations().stream()
+                .map(net.slavus.spaas.compose.Violation::code).toList());
+
+        remoteCommit(Map.of("cluster.yml", bytes(swarm + "  members: [n2]\n")));
+        store.fetchAndFastForward();
+        ConversionPlan p = s.plan("app", "app.test.local", "web", 80);
+
+        ComposeFile managed = ComposeFile.parse(p.newCompose());
+        assertEquals(List.of("internal", "spaas-overlay"), managed.networks("web"));
+        assertEquals(List.of("10.10.0.2:18001:80"), managed.ports("web"));
+        assertEquals(java.util.Map.of("external", true), managed.definitions("networks").get("spaas-overlay"));
+        assertEquals(List.of("internal"), managed.networks("db"));
+    }
+
     @Test
     void failedConversionOnNonEdgeRemovesRouteOnEdge() throws Exception {
         RecordingExecutor edgeEx = appOnN2();

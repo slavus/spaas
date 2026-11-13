@@ -187,6 +187,9 @@ class ProvisionServiceTest {
         seed(edgeInRepo, true);
     }
 
+    /** Dodatak cluster.yml pri {@link #seed} (npr. Swarm). */
+    String clusterExtra = "";
+
     void seed(boolean edgeInRepo, boolean edgeWg) throws Exception {
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -198,7 +201,7 @@ class ProvisionServiceTest {
                 acmeEmail: admin@test.local
                 tlsMode: internal
                 edgeNode: edge
-                """);
+                """ + clusterExtra);
         if (edgeInRepo) {
             write(dir, "nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n");
             if (edgeWg) write(dir, "wireguard/peers/edge.pub", EDGE_PUB + "\n");
@@ -459,6 +462,53 @@ class ProvisionServiceTest {
         assertTrue(log.contains("nodeovi: priprema n4"), log.toString());
         // edge ne dobiva mrežu edge (nije edge) ni restart WireGuarda
         assertTrue(nodes.get("n4").commands().stream().noneMatch(x -> x.contains("docker network")));
+    }
+
+    static final String SWARM_TOKEN = "SWMTKN-1-0abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmn-0123456789abcdefghij";
+
+    /** Swarm način: pridruživanje swarmu je zadnji korak pripreme; neuspjeh je neuspjela faza s nastavkom. */
+    @Test
+    void swarmClusterNodeJoinsAsLastStep() throws Exception {
+        clusterExtra = "network: swarm\nswarm:\n  clusterId: clu1\n";
+        seed(true);
+        FakeNode edgeNode = nodes.get("edge");
+        edgeNode.ex.when(c -> c.equals("docker info --format '{{json .Swarm}}'"), () -> ok("{\"NodeID\":\"e\","
+                + "\"LocalNodeState\":\"active\",\"ControlAvailable\":true,\"Cluster\":{\"ID\":\"clu1\"}}"));
+        edgeNode.ex.when(c -> c.equals("docker swarm join-token -q worker"), () -> ok(SWARM_TOKEN + "\n"));
+        FakeNode n4 = nodes.get("n4");
+        boolean[] joined = {false};
+        boolean[] joinFails = {true};
+        n4.ex.when(c -> c.equals("docker info --format '{{json .Swarm}}'"), () -> ok(joined[0]
+                ? "{\"NodeID\":\"w\",\"LocalNodeState\":\"active\",\"ControlAvailable\":false,\"Cluster\":null}"
+                : "{\"NodeID\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Cluster\":null}"));
+        n4.ex.when(c -> c.equals("docker info --format '{{json .Swarm.RemoteManagers}}'"),
+                () -> ok("[{\"NodeID\":\"e\",\"Addr\":\"10.10.0.1:2377\"}]"));
+        n4.ex.when(c -> c.startsWith("docker swarm join"), () -> {
+            if (joinFails[0]) return fail("Timeout was reached before node joined");
+            joined[0] = true;
+            return ok("This node joined a swarm as a worker.");
+        });
+
+        Job first = await(svc.start(request("n4", null, null), "admin"));
+
+        assertEquals(Job.FAILED, first.status());
+        assertEquals("Swarm (član overlaya)", steps(first).get(steps(first).size() - 1));
+        assertEquals("swarm", nodeYml("n4").provisioningStep());
+        assertFalse(repo("cluster.yml").contains("members"));
+
+        joinFails[0] = false;
+        Job resumed = await(svc.resume("n4", "admin"));
+
+        assertEquals(Job.OK, resumed.status(), resumed.snapshot().log());
+        List<String> st = steps(resumed);
+        assertEquals(List.of("Swarm (član overlaya)", "Commit: node pripremljen"), st.subList(st.size() - 2, st.size()));
+        var c = RepoYaml.read(store.read("cluster.yml").orElseThrow(), net.slavus.spaas.repo.ClusterConfig.class);
+        assertEquals(List.of("n4"), c.swarmSettings().members());
+        assertTrue(n4.commands().stream().anyMatch(x -> x.startsWith("docker swarm join")
+                && x.contains("--advertise-addr 10.10.0.2 --listen-addr 10.10.0.2:2377")), n4.commands().toString());
+        assertTrue(n4.commands().stream().noneMatch(x -> x.contains(SWARM_TOKEN)));
+        assertFalse(resumed.snapshot().log().contains(SWARM_TOKEN));
+        assertNull(nodeYml("n4").provisioning());
     }
 
     @Test

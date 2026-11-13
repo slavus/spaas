@@ -74,6 +74,7 @@ final class ProvisionSteps {
             case WIREGUARD -> wireguard(run);
             case EDGE_NETWORK -> edgeNetwork(run);
             case HANDSHAKE -> handshake(run);
+            case SWARM -> swarm(run);
             case FINISH -> finish(run);
             default -> {
                 if (p.script == null) throw new IllegalStateException("Faza bez izvršitelja: " + p);
@@ -304,6 +305,37 @@ final class ProvisionSteps {
      * Uspjeh: {@code provisioning} i {@code provisioningStep} se brišu, a verzija Dockera osvježava. Greška (npr. commit
      * ili audit) je greška faze FINISH, pa nastavak ponavlja samo ovaj zapis.
      */
+    /**
+     * Zadnji korak pripreme u Swarm načinu: ne-edge node se pridružuje spaasovom swarmu (join token s edgea, samo u
+     * memoriji) i upisuje u {@code swarm.members}; bez toga servis s domenom na njemu nije dostupan preko overlaya.
+     * Neuspjeh je neuspjela faza pripreme (nastavak je ponavlja). U WireGuard načinu i na edgeu ništa.
+     */
+    /** Faza {@link ProvisionService.Phase#SWARM} se izvodi: klaster je u Swarm načinu, a node nije edge. */
+    boolean joinsSwarm(ProvisionRun run) {
+        ClusterState s = RepoLock.run(() -> ClusterState.load(git));
+        return s.cluster().network() == net.slavus.spaas.repo.ClusterConfig.Network.SWARM
+                && !run.name.equals(s.cluster().edgeNode());
+    }
+
+    String swarm(ProvisionRun run) {
+        ClusterState s = RepoLock.run(() -> ClusterState.load(git));
+        if (s.cluster().swarmSettings().clusterId() == null) {
+            throw new IllegalStateException("Swarm klastera još nije stvoren (prebacivanje mreže nije došlo do edgea);"
+                    + " nastavi pripremu kad prebacivanje stvori swarm");
+        }
+        String what = net.slavus.spaas.net.SwarmMembership.join(executors, s, run.name);
+        RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+            net.slavus.spaas.net.SwarmMembership.set(root, run.name, true);
+            byte[] yml = RepoYaml.write(root);
+            if (java.util.Arrays.equals(yml, git.read(RepoPaths.clusterYml()).orElseThrow())) return null;
+            return CommitPush.run(git, git.head(), Map.of(RepoPaths.clusterYml(), yml), Set.of(),
+                    "nodeovi: " + run.name + " u swarmu", run.user);
+        });
+        return what;
+    }
+
     String finish(ProvisionRun run) {
         String docker = null;
         try (NodeExecutor ex = executors.forNode(run.name)) {

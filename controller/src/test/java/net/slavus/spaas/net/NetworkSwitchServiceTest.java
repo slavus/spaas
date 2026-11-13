@@ -71,6 +71,18 @@ class NetworkSwitchServiceTest {
     /** Redom: node koji je posao zauzeo i drži li tada RepoLock. */
     final List<String> claims = Collections.synchronizedList(new ArrayList<>());
     NetworkPreflight.Preflight preflightResult = new NetworkPreflight.Preflight(List.of(), List.of(), List.of());
+    /** Prava provjera prije prebacivanja (inače {@link #preflightResult}). */
+    boolean realPreflight;
+    /** Pokrenuti kontejneri spojeni na overlay ({@code <svc>-<kontejner>-1}); mijenja ih samo {@code up -d}. */
+    final java.util.Set<String> attached = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Nodeovi kojima sljedeći {@code up -d} ne uspije. */
+    final java.util.Set<String> upFailsOnce = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Nodeovi sa zaustavljenim servisom. */
+    final java.util.Set<String> stopped = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /** Nodeovi do kojih SSH ne prolazi. */
+    final java.util.Set<String> unreachable = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    volatile boolean reachFails;
+    volatile boolean overlayConnectFails;
 
     final NodeOps nodeOps = new NodeOps() {
         @Override
@@ -130,10 +142,16 @@ class NetworkSwitchServiceTest {
                     swarmOf.remove("edge");
                     return new ExecResult(0, "", "");
                 })
-                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, "200", ""));
+                .when(c -> c.startsWith("curl "), () -> new ExecResult(0, "200", ""))
+                .when(c -> c.contains("exec -T caddy nc -z"), () -> reachFails
+                        ? new ExecResult(1, "", "nc: bad address") : new ExecResult(0, "", ""))
+                .when(c -> c.contains("docker network connect"), () -> overlayConnectFails
+                        ? new ExecResult(1, "", "network spaas-overlay not found") : new ExecResult(0, "", ""));
         nodes.put("edge", edge);
         for (String n : List.of("n2", "n3")) {
             String svc = n.equals("n2") ? "app" : "blog";
+            RecordingExecutor[] self = {null};
+            String[] inspected = {null};
             RecordingExecutor ex = watched(new RecordingExecutor())
                     .seed("/services/" + svc + "/compose.yml",
                             generated(n.equals("n2") ? "10.10.0.2" : "10.10.0.3").getBytes(StandardCharsets.UTF_8))
@@ -152,7 +170,29 @@ class NetworkSwitchServiceTest {
                         swarmOf.remove(n);
                         return new ExecResult(0, "", "");
                     })
-                    .when("ps --format json", new ExecResult(0, PS, ""));
+                    .when(c -> {
+                        if (!c.startsWith("docker inspect -f")) return false;
+                        inspected[0] = c;
+                        return true;
+                    }, () -> {
+                        String container = inspected[0].replaceAll(".* ([a-z0-9-]+-1) 2>/dev/null$", "$1");
+                        return new ExecResult(0, attached.contains(container)
+                                ? "{\"" + svc + "_internal\":{},\"spaas-overlay\":{}}"
+                                : "{\"" + svc + "_internal\":{}}", "");
+                    })
+                    .when(c -> c.contains("up -d --remove-orphans"), () -> {
+                        if (upFailsOnce.remove(n)) return new ExecResult(1, "", "container web is unhealthy");
+                        ComposeFile f = ComposeFile.parse(self[0].read("/services/" + svc + "/compose.yml")
+                                .orElseThrow());
+                        for (String c : f.containers()) {
+                            if (f.networks(c).contains("spaas-overlay")) attached.add(svc + "-" + c + "-1");
+                            else attached.remove(svc + "-" + c + "-1");
+                        }
+                        return new ExecResult(0, "", "");
+                    })
+                    .when(c -> c.contains("ps --format json"), () -> new ExecResult(0,
+                            stopped.contains(n) ? "" : PS, ""));
+            self[0] = ex;
             nodes.put(n, ex);
         }
     }
@@ -173,15 +213,24 @@ class NetworkSwitchServiceTest {
                 + manager + ",\"Cluster\":" + (manager ? "{\"ID\":\"" + id + "\"}" : "null") + "}\n", "");
     }
 
+    private RecordingExecutor executor(String node) {
+        if (unreachable.contains(node)) throw new IllegalStateException("ssh: connect to host " + node + ": No route");
+        return nodes.get(node);
+    }
+
     private NetworkSwitchService service() {
-        NetworkPreflight pf = new NetworkPreflight(nodes::get, nodeOps, new net.slavus.spaas.change.ServiceBusy(),
+        return service(store);
+    }
+
+    private NetworkSwitchService service(net.slavus.spaas.repo.GitStore git) {
+        NetworkPreflight pf = new NetworkPreflight(this::executor, nodeOps, new net.slavus.spaas.change.ServiceBusy(),
                 List::of) {
             @Override
             public Preflight check(ClusterState state, Network to) {
-                return preflightResult;
+                return realPreflight ? super.check(state, to) : preflightResult;
             }
         };
-        NetworkSwitchService s = new NetworkSwitchService(store, nodes::get, nodeOps, jobs, new Audit() {
+        NetworkSwitchService s = new NetworkSwitchService(git, this::executor, nodeOps, jobs, new Audit() {
             @Override
             public void record(String user, String action, String object) {}
         }, applyState, pf, new ServiceDeployer(d -> {}, Duration.ofMillis(1), Duration.ofMillis(5)),
@@ -309,7 +358,7 @@ class NetworkSwitchServiceTest {
         switchToSwarm(s);
         n3JoinFails = false;
 
-        Job job = await(s.resume(store.head(), "ana"));
+        Job job = await(s.resume(store.head(), List.of(), "ana"));
 
         assertEquals(Job.OK, job.status(), job.snapshot().log());
         assertNull(cluster().networkMigration());
@@ -318,7 +367,7 @@ class NetworkSwitchServiceTest {
         assertEquals(1, edge.commands().stream().filter(c -> c.startsWith("docker swarm init")).count());
         assertTrue(s.attention().isEmpty());
         // nastavak bez prijelaza u tijeku
-        ValidationException v = assertThrows(ValidationException.class, () -> s.resume(store.head(), "ana"));
+        ValidationException v = assertThrows(ValidationException.class, () -> s.resume(store.head(), List.of(), "ana"));
         assertEquals(List.of("MIGRATION_NONE"), v.violations().stream().map(Violation::code).toList());
     }
 
@@ -366,7 +415,7 @@ class NetworkSwitchServiceTest {
         NetworkSwitchService s = service();
         Job failed = switchToSwarm(s);
         n3JoinFails = false;
-        Job ok = await(s.resume(store.head(), "ana"));
+        Job ok = await(s.resume(store.head(), List.of(), "ana"));
 
         for (Job j : List.of(failed, ok)) {
             Job.Snapshot snap = j.snapshot();
@@ -437,6 +486,13 @@ class NetworkSwitchServiceTest {
         assertTrue(caddy.contains("reverse_proxy blog-web-1:80\n"), caddy);
         assertFalse(caddy.contains("lb_policy"), caddy);
         assertEquals("mreža: prijelaz na Swarm dovršen", subject(commits().get(commits().size() - 1)));
+        assertEquals(List.of("n2", "n3"), c.swarmSettings().members());
+        // token koji je bio u argumentima procesa na nodeovima više ne vrijedi
+        assertTrue(edge.commands().get(edge.commands().size() - 1).contains("docker swarm join-token --rotate -q worker")
+                || edge.commands().stream().anyMatch(x -> x.contains("join-token --rotate")), edge.commands().toString());
+        // worker sluša samo na wg IP-u
+        assertTrue(nodes.get("n2").commands().stream().anyMatch(x -> x.startsWith("docker swarm join")
+                && x.contains("--listen-addr 10.10.0.2:2377")), nodes.get("n2").commands().toString());
         // zadnji primijenjeni Caddyfile na edgeu je onaj iz gita
         assertEquals(caddy, new String(edge.read("/services/caddy/conf/Caddyfile.new").orElseThrow(),
                 StandardCharsets.UTF_8));
@@ -455,6 +511,212 @@ class NetworkSwitchServiceTest {
         assertEquals(head, store.head(), "ništa nije commitano");
         Job job = await(s.start(Network.SWARM, store.head(), List.of("FIREWALL_DEFERRED"), "ana"));
         assertEquals(Job.OK, job.status(), job.snapshot().log());
+    }
+
+    // ---- nalazi reviewa: oporavak i rubni slučajevi ----
+
+    /** Nastavak nakon neuspjelog dosezanja preko overlaya ponovno provjerava node; node bez provjere nije {@code done}. */
+    @Test
+    void resumeAfterReachFailureReverifiesNode() {
+        reachFails = true;
+        NetworkSwitchService s = service();
+        Job first = switchToSwarm(s);
+        assertEquals(Job.FAILED, first.status());
+        assertEquals("n2", cluster().networkMigration().failedNode());
+        // compose s overlayem je na n2 i kontejner je pokrenut na overlayu, ali dosezanje ne radi
+        assertTrue(attached.contains("app-web-1"));
+
+        Job again = await(s.resume(store.head(), List.of(), "ana"));
+
+        assertEquals(Job.FAILED, again.status(), again.snapshot().log());
+        ClusterConfig.NetworkMigration m = cluster().networkMigration();
+        assertEquals(List.of(), m.done(), "node bez uspješne provjere nije prebačen");
+        assertEquals("n2", m.failedNode());
+        assertTrue(caddyfile().contains("reverse_proxy app-web-1:80 10.10.0.2:18000 {"), caddyfile());
+        long reaches = edge.commands().stream().filter(c -> c.contains("nc -z -w 5 app-web-1 80")).count();
+        assertEquals(2, reaches, "dosezanje provjereno i u nastavku");
+
+        reachFails = false;
+        assertEquals(Job.OK, await(s.resume(store.head(), List.of(), "ana")).status());
+        assertNull(cluster().networkMigration());
+    }
+
+    /** Compose s overlayem zapisan prije prekida, a kontejner nije na overlayu: nastavak ga ponovno pokreće. */
+    @Test
+    void composeWrittenButContainerNotAttachedIsRedeployed() {
+        n3JoinFails = true;
+        NetworkSwitchService s = service();
+        switchToSwarm(s);
+        // n2 je prebačen; simulacija prekida na n3 nakon zapisa composea, prije up
+        n3JoinFails = false;
+        swarmOf.put("n3", "clu1");
+        byte[] overlayCompose = NetworkRewrite.toSwarm(nodes.get("n3").read("/services/blog/compose.yml").orElseThrow(),
+                RepoYaml.read(store.read("services/blog/app.yml").orElseThrow(),
+                        net.slavus.spaas.repo.ServiceSpec.class), "spaas-overlay");
+        nodes.get("n3").write("/services/blog/compose.yml", overlayCompose, "0644");
+        nodes.get("n3").events().clear();
+        assertFalse(attached.contains("blog-web-1"));
+
+        Job job = await(s.resume(store.head(), List.of(), "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertTrue(nodes.get("n3").commands().stream().anyMatch(c -> c.contains("up -d --remove-orphans")),
+                nodes.get("n3").commands().toString());
+        assertTrue(attached.contains("blog-web-1"));
+    }
+
+    @Test
+    void preflightForRevertHasNoMigrationBlocker() {
+        n3JoinFails = true;
+        NetworkSwitchService s = service();
+        switchToSwarm(s);
+        realPreflight = true;
+
+        List<String> revert = s.preflight(Network.WIREGUARD).blockers().stream()
+                .map(NetworkPreflight.Problem::code).toList();
+        assertFalse(revert.contains("MIGRATION_ACTIVE"), revert.toString());
+        assertEquals(List.of(), revert);
+        List<String> again = s.preflight(Network.SWARM).blockers().stream()
+                .map(NetworkPreflight.Problem::code).toList();
+        assertTrue(again.contains("MIGRATION_ACTIVE"), again.toString());
+        // povratak se pokreće s pravom provjerom
+        assertEquals(Job.OK, await(s.start(Network.WIREGUARD, store.head(), List.of(), "ana")).status());
+    }
+
+    /** {@code swarm init} uspije, commit ID-a ne: swarm na edgeu se gasi dok posao još drži edge. */
+    @Test
+    void initThenCommitFailLeavesSwarm() {
+        net.slavus.spaas.repo.GitStore failing = (net.slavus.spaas.repo.GitStore) java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {net.slavus.spaas.repo.GitStore.class}, (proxy, m, args) -> {
+                    if (m.getName().equals("commit") && String.valueOf(args[2]).startsWith("mreža: swarm na")) {
+                        throw new IllegalStateException("remote nije dostupan");
+                    }
+                    try {
+                        return m.invoke(store, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        Job job = switchToSwarm(service(failing));
+
+        assertEquals(Job.FAILED, job.status());
+        List<String> e = edge.commands();
+        assertTrue(indexOf(e, "docker swarm init") < indexOf(e, "docker swarm leave --force"), e.toString());
+        assertNull(swarmOf.get("edge"), "edge nije ostao u swarmu bez zapisa");
+        assertNull(cluster().swarmSettings().clusterId());
+        assertEquals("edge", cluster().networkMigration().failedNode());
+        assertTrue(cluster().networkMigration().error().contains("swarm na edgeu je ugašen"),
+                cluster().networkMigration().error());
+        // leave dok posao drži edge (nitko drugi nije mogao ništa spojiti na novi swarm)
+        assertEquals(List.of("edge"), claims);
+        assertTrue(nodes.get("n2").commands().stream().noneMatch(c -> c.contains("swarm join")));
+    }
+
+    /** Neuspio up vraća prijašnji compose na nodeu i pokreće ga. */
+    @Test
+    void failedUpRestoresPreviousCompose() {
+        byte[] before = nodes.get("n2").read("/services/app/compose.yml").orElseThrow();
+        upFailsOnce.add("n2");
+
+        Job job = switchToSwarm(service());
+
+        assertEquals(Job.FAILED, job.status());
+        assertArrayEquals(before, nodes.get("n2").read("/services/app/compose.yml").orElseThrow());
+        assertEquals(2, nodes.get("n2").commands().stream().filter(c -> c.contains("up -d --remove-orphans")).count());
+        assertFalse(attached.contains("app-web-1"));
+        ClusterConfig.NetworkMigration m = cluster().networkMigration();
+        assertEquals("n2", m.failedNode());
+        assertTrue(m.error().contains("vraćen prijašnji compose i pokrenut"), m.error());
+        assertEquals(List.of(), m.done());
+    }
+
+    /**
+     * Na node ide samo promjena overlaya (izmjena „samo commitaj“ ostaje), a zaustavljen servis se ne pokreće (ni ne
+     * provjerava).
+     */
+    @Test
+    void stoppedServiceNotStartedAndNodeOnlyChangesKept() {
+        String old = new String(nodes.get("n2").read("/services/app/compose.yml").orElseThrow(), StandardCharsets.UTF_8)
+                .replace("image: nginx:1.27", "image: nginx:1.26");
+        nodes.get("n2").write("/services/app/compose.yml", old.getBytes(StandardCharsets.UTF_8), "0644");
+        stopped.add("n3");
+
+        Job job = switchToSwarm(service());
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        ComposeFile n2 = ComposeFile.parse(nodes.get("n2").read("/services/app/compose.yml").orElseThrow());
+        assertEquals("nginx:1.26", n2.image("web"), "izmjena koja nije primijenjena ostaje neprimijenjena");
+        assertEquals(List.of("internal", "spaas-overlay"), n2.networks("web"));
+        assertTrue(nodes.get("n3").commands().stream().noneMatch(c -> c.contains("up -d")),
+                nodes.get("n3").commands().toString());
+        assertTrue(new String(nodes.get("n3").read("/services/blog/compose.yml").orElseThrow(), StandardCharsets.UTF_8)
+                .contains("spaas-overlay"), "zaustavljen servis dobiva compose za iduće pokretanje");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("blog-web-1")));
+    }
+
+    /** Povratak na WireGuard stane na pola; „Vrati na Swarm“ iz tog stanja dovršava Swarm. */
+    @Test
+    void revertFromHalfDoneWireguardBackToSwarm() {
+        NetworkSwitchService s = service();
+        assertEquals(Job.OK, switchToSwarm(s).status());
+        upFailsOnce.add("n3");
+        Job back = await(s.start(Network.WIREGUARD, store.head(), List.of(), "ana"));
+        assertEquals(Job.FAILED, back.status());
+        ClusterConfig.NetworkMigration m = cluster().networkMigration();
+        assertEquals("wireguard", m.to());
+        assertEquals(List.of("n2"), m.done());
+        assertNull(swarmOf.get("n2"), "n2 je napustio swarm");
+        assertEquals("clu1", swarmOf.get("edge"), "edge je još manager");
+
+        Job forward = await(s.start(Network.SWARM, store.head(), List.of(), "ana"));
+
+        assertEquals(Job.OK, forward.status(), forward.snapshot().log());
+        assertEquals(Network.SWARM, cluster().network());
+        assertNull(cluster().networkMigration());
+        assertEquals("clu1", swarmOf.get("n2"), "n2 se ponovno pridružio");
+        assertTrue(attached.containsAll(List.of("app-web-1", "blog-web-1")));
+        assertEquals(1, edge.commands().stream().filter(c -> c.startsWith("docker swarm init")).count());
+    }
+
+    /** Caddy se ne može spojiti na overlay: posao staje na edgeu, nijedan node se ne dira. */
+    @Test
+    void edgeOverlayFailureStopsBeforeNodes() {
+        overlayConnectFails = true;
+        Job job = switchToSwarm(service());
+
+        assertEquals(Job.FAILED, job.status());
+        assertEquals("edge", cluster().networkMigration().failedNode());
+        assertTrue(nodes.get("n2").commands().isEmpty() && nodes.get("n3").commands().isEmpty());
+        // compose Caddyja je vraćen
+        assertFalse(new String(edge.read("/services/caddy/compose.yml").orElseThrow(), StandardCharsets.UTF_8)
+                .contains("spaas-overlay"));
+    }
+
+    /** Trajno nedostupan node: povratak na WireGuard samo uz izričito prihvaćen rizik, i taj se node preskače. */
+    @Test
+    void revertSkipsUnreachableNodeOnlyWithAcceptedRisk() {
+        n3JoinFails = true;
+        NetworkSwitchService s = service();
+        switchToSwarm(s);
+        realPreflight = true;
+        unreachable.add("n3");
+
+        ValidationException v = assertThrows(ValidationException.class,
+                () -> s.start(Network.WIREGUARD, store.head(), List.of(), "ana"));
+        assertEquals(List.of("RISK_NOT_ACCEPTED"), v.violations().stream().map(Violation::code).toList());
+        assertEquals("n3", v.violations().get(0).container());
+        // nastavak (prema Swarmu) s nedostupnim nodeom je blokada
+        ValidationException r = assertThrows(ValidationException.class,
+                () -> s.resume(store.head(), List.of("NODE_UNREACHABLE"), "ana"));
+        assertTrue(r.violations().stream().anyMatch(x -> x.code().equals("NODE_UNREACHABLE")));
+
+        Job job = await(s.start(Network.WIREGUARD, store.head(), List.of("NODE_UNREACHABLE"), "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertNull(cluster().networkMigration());
+        assertTrue(commits().stream().anyMatch(c -> subject(c).equals("mreža: n3 preskočen (nedostupan)")));
+        assertTrue(job.snapshot().steps().stream().anyMatch(x -> x.name().equals("Node n3")
+                && String.valueOf(x.detail()).contains("preskočen")));
     }
 
     private String remoteCommit(Map<String, String> files) throws Exception {

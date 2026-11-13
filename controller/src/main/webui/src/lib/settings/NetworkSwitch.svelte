@@ -28,6 +28,8 @@
 	let status = $state<NetworkStatus | null>(null);
 	let error = $state<string | null>(null);
 	let target = $state<string | null>(null);
+	/** dijalog pokreće novi prijelaz (ili povratak) ili nastavlja prijelaz u tijeku */
+	let mode = $state<'start' | 'resume'>('start');
 	let preflight = $state<NetworkPreflight | null>(null);
 	let checking = $state(false);
 	let accepted = $state<string[]>([]);
@@ -73,8 +75,9 @@
 		);
 	}
 
-	async function check(to: string) {
-		if (!status || to === status.network) return;
+	async function check(to: string, how: 'start' | 'resume' = 'start') {
+		if (!status || (how === 'start' && !status.migration && to === status.network)) return;
+		mode = how;
 		target = to;
 		preflight = null;
 		accepted = [];
@@ -115,12 +118,14 @@
 		}
 	}
 
-	async function resume() {
+	async function resume(risks: string[]) {
 		if (!status) return;
 		starting = true;
 		error = null;
 		try {
-			follow((await api.resumeNetworkSwitch(status.head)).jobId);
+			const r = await api.resumeNetworkSwitch(status.head, risks);
+			close();
+			follow(r.jobId);
 		} catch (e) {
 			error = describe(e);
 		} finally {
@@ -128,9 +133,19 @@
 		}
 	}
 
-	/** „Vrati“ ide kroz provjeru i potvrdu kao i svako prebacivanje. */
+	/** „Nastavi“ i „Vrati“ idu kroz provjeru i potvrdu kao i svako prebacivanje. */
+	function resumeDialog() {
+		if (migration) void check(migration.to, 'resume');
+	}
+
 	function revert() {
 		if (migration) void check(migration.from);
+	}
+
+	function confirm() {
+		if (!target) return;
+		if (mode === 'resume') void resume(accepted);
+		else void start(target, accepted);
 	}
 
 	function where(node: string | null): string {
@@ -181,7 +196,7 @@
 			<p>{t('klaster.mrezaStalo', { node: migration.failedNode, greska: migration.error ?? '' })}</p>
 		{/if}
 		<div class="btns">
-			<Btn variant="primary" disabled={readonly || starting} onclick={resume}>{t('klaster.mrezaNastavi')}</Btn>
+			<Btn variant="primary" disabled={readonly || starting} onclick={resumeDialog}>{t('klaster.mrezaNastavi')}</Btn>
 			<Btn disabled={readonly || starting} onclick={revert}
 				>{t('klaster.mrezaVrati', { mreza: t(`klaster.mreze.${migration.from}`) })}</Btn
 			>
@@ -260,7 +275,7 @@
 					</label>
 				{/if}
 				<div class="btns">
-					<Btn variant="danger" disabled={!ready || starting} onclick={() => target && start(target, accepted)}
+					<Btn variant="danger" disabled={!ready || starting} onclick={confirm}
 						>{t('klaster.mrezaPrebaci')}</Btn
 					>
 					<Btn disabled={starting} onclick={close}>{t('klaster.mrezaOdustani')}</Btn>

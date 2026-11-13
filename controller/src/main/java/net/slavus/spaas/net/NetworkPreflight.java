@@ -24,7 +24,8 @@ import net.slavus.spaas.repo.ServiceSpec;
 
 /**
  * Provjera prije prebacivanja mreže ({@code GET /api/cluster/network/preflight}): samo čita (SSH na svaki node), ništa
- * ne mijenja. Blokade sprečavaju prebacivanje, a upozorenja ({@code FIREWALL_DEFERRED}) admin mora izričito prihvatiti.
+ * ne mijenja. Blokade sprečavaju prebacivanje, a upozorenja ({@code FIREWALL_DEFERRED}, {@code FIREWALL_OPEN}; pri
+ * povratku na WireGuard i {@code NODE_UNREACHABLE}: node se preskače) admin mora izričito prihvatiti.
  * Prema Swarmu se provjeravaju svi nodeovi (i edge, gdje ide {@code swarm init}); prema WireGuardu samo dostupnost i
  * zauzetost (povratak mora raditi uvijek, i iz pola prijelaza).
  */
@@ -98,8 +99,13 @@ public class NetworkPreflight {
         ClusterConfig c = state.cluster();
         ClusterConfig.Swarm swarm = c.swarmSettings();
         boolean toSwarm = to == ClusterConfig.Network.SWARM;
+        // povratak na mrežu s koje je nedovršeni prijelaz krenuo: prijelaz u tijeku nije blokada
+        boolean revert = c.networkMigration() != null && to.yamlValue().equals(c.networkMigration().from());
+        // prijelaz na WireGuard (povratak ili nastavak) mora moći i bez trajno nedostupnog noda: nedostupnost je tada
+        // rizik koji admin izričito prihvaća, a node se preskače
+        List<Problem> unreachable = !toSwarm && c.networkMigration() != null ? warnings : blockers;
 
-        if (c.networkMigration() != null) {
+        if (c.networkMigration() != null && !revert) {
             blockers.add(new Problem("MIGRATION_ACTIVE", null, "Prebacivanje mreže (" + c.networkMigration().from()
                     + " → " + c.networkMigration().to() + ") nije dovršeno: nastavi ga ili ga vrati"));
         }
@@ -131,7 +137,7 @@ public class NetworkPreflight {
         for (String name : nodes) {
             NodeConfig node = state.nodes().get(name);
             if (node == null) {
-                blockers.add(new Problem("NODE_UNREACHABLE", name, "Edge node ne postoji u nodes/"));
+                blockers.add(new Problem("NODE_UNREACHABLE", name, "Node " + name + " ne postoji u nodes/"));
                 continue;
             }
             nodeOps.busy(name).ifPresent(what -> blockers.add(new Problem("SERVICE_BUSY", name, "Na nodeu " + name
@@ -140,23 +146,29 @@ public class NetworkPreflight {
                 blockers.add(new Problem("NO_WG_IP", name, "Node " + name + " nema WireGuard adresu; swarm ide samo"
                         + " preko wg0"));
             }
-            if (toSwarm && NodeConfig.FIREWALL_DEFERRED.equals(node.firewallPolicy())) {
+            String policy = node.effectiveFirewallPolicy();
+            if (toSwarm && NodeConfig.FIREWALL_DEFERRED.equals(policy)) {
                 warnings.add(new Problem("FIREWALL_DEFERRED", name, "Vatrozid noda " + name + " nije primijenjen"
-                        + " (odgođen): portovi swarma 7946/tcp+udp i 4789/udp mogli bi biti otvoreni prema internetu"));
+                        + " (odgođen): VXLAN 4789/udp swarma sluša na svim sučeljima i mogao bi biti otvoren prema"
+                        + " internetu"));
+            } else if (toSwarm && !NodeConfig.FIREWALL_DENY.equals(policy)) {
+                warnings.add(new Problem("FIREWALL_OPEN", name, "Vatrozid noda " + name + " ne odbija dolazni promet"
+                        + " (politika " + policy + "): VXLAN 4789/udp swarma sluša na svim sučeljima i mogao bi biti otvoren prema internetu"));
             }
-            checkNode(state, node, toSwarm, blockers);
+            checkNode(state, node, toSwarm, blockers, unreachable);
         }
         return new Preflight(List.copyOf(blockers), List.copyOf(warnings), plan(state, to));
     }
 
     /** SSH provjere jednog noda: dostupnost, verzija Dockera, swarm i (prema Swarmu) podmreže. */
-    private void checkNode(ClusterState state, NodeConfig node, boolean toSwarm, List<Problem> blockers) {
+    private void checkNode(ClusterState state, NodeConfig node, boolean toSwarm, List<Problem> blockers,
+            List<Problem> unreachable) {
         String name = node.name();
         ClusterConfig.Swarm swarm = state.cluster().swarmSettings();
         try (NodeExecutor ex = executors.forNode(name)) {
             ExecResult v = ex.exec("docker version --format '{{.Server.Version}}'", TIMEOUT);
             if (!v.ok()) {
-                blockers.add(new Problem("NODE_UNREACHABLE", name, "Docker na nodeu " + name + " ne odgovara: "
+                unreachable.add(new Problem("NODE_UNREACHABLE", name, "Docker na nodeu " + name + " ne odgovara: "
                         + SwarmOps.output(v)));
                 return;
             }
@@ -203,6 +215,8 @@ public class NetworkPreflight {
             if (routes.ok()) {
                 for (String line : routes.stdout().split("\n")) {
                     String[] t = line.strip().split("\\s+");
+                    // ruta prema jednom hostu nema prefiks (10.249.0.5 via …): /32
+                    if (t.length > 0 && t[0].matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) t[0] = t[0] + "/32";
                     // rute Dockerovih bridge mreža su već provjerene kao mreže
                     if (t.length == 0 || !CIDR.matcher(t[0]).matches() || dockerBridgeRoute(line)) continue;
                     for (String cidr : List.of(swarm.addrPool(), swarm.overlaySubnet())) {
@@ -214,9 +228,9 @@ public class NetworkPreflight {
                 }
             }
         } catch (SwarmOps.SwarmException e) {
-            blockers.add(new Problem("NODE_UNREACHABLE", name, e.getMessage()));
+            unreachable.add(new Problem("NODE_UNREACHABLE", name, e.getMessage()));
         } catch (RuntimeException e) {
-            blockers.add(new Problem("NODE_UNREACHABLE", name, "Node " + name + " nije dostupan: "
+            unreachable.add(new Problem("NODE_UNREACHABLE", name, "Node " + name + " nije dostupan: "
                     + SwarmOps.redact(String.valueOf(e.getMessage()))));
         }
     }

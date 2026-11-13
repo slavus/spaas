@@ -80,6 +80,7 @@ public class ProvisionService {
         EDGE_NETWORK("Mreža edge"),
         BACKUP("spaas-node i backup"),
         HANDSHAKE("WireGuard handshake s edgeom"),
+        SWARM("Swarm (član overlaya)"),
         FINISH("Commit: node pripremljen");
 
         final BootstrapStep script;
@@ -313,6 +314,7 @@ public class ProvisionService {
                 if (p == Phase.ACCESS) continue;
                 if (p == Phase.EDGE_NETWORK && !steps.isEdge(run)) continue;
                 if (p == Phase.HANDSHAKE && steps.isEdge(run)) continue;
+                if (p == Phase.SWARM && !steps.joinsSwarm(run)) continue;
                 if (p == Phase.BACKUP) {
                     run.current = p;
                     if (!backup.installNode(run.name, job.step(Phase.BACKUP.title()))) {

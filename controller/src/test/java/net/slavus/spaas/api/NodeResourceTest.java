@@ -298,6 +298,36 @@ class NodeResourceTest {
         api().delete("/api/nodes/w-del").then().statusCode(404);
     }
 
+    /** Swarm: uklonjeni node napušta swarm, manager ga briše, a {@code swarm.members} ga gubi u istom commitu. */
+    @Test
+    void removeNodeLeavesSwarm() {
+        byte[] cluster = git.read("cluster.yml").orElseThrow();
+        String swarmCluster = new String(cluster, StandardCharsets.UTF_8) + "network: swarm\nswarm:\n  clusterId: clu1\n"
+                + "  members: [w-sw]\n";
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "nodes/w-sw.yml", "name: w-sw\naddress: 10.0.0.7\nhostKey: SHA256:w\nwgIp: 10.10.0.7\n"
+                        .getBytes(StandardCharsets.UTF_8),
+                "cluster.yml", swarmCluster.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test", "test"));
+        RecordingExecutor worker = new RecordingExecutor().when("docker info --format '{{json .Swarm}}'",
+                new ExecResult(0, "{\"NodeID\":\"w\",\"LocalNodeState\":\"active\",\"ControlAvailable\":false,"
+                        + "\"Cluster\":{\"ID\":\"clu1\"}}", ""));
+        RecordingExecutor edge = new RecordingExecutor();
+        Mockito.when(executors.forNode("w-sw")).thenReturn(worker);
+        Mockito.when(executors.forNode("edge")).thenReturn(edge);
+        try {
+            api().delete("/api/nodes/w-sw").then().statusCode(200);
+
+            assertTrue(worker.commands().contains("docker swarm leave"), worker.commands().toString());
+            assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker node rm --force")
+                    && c.contains("10.10.0.7")), edge.commands().toString());
+            assertFalse(new String(git.read("cluster.yml").orElseThrow(), StandardCharsets.UTF_8).contains("w-sw"));
+            assertTrue(git.log(1, null).get(0).paths().contains("cluster.yml"));
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of("cluster.yml", cluster), java.util.Set.of(), "test: čišćenje", "test"));
+        }
+    }
+
     @Inject
     javax.sql.DataSource ds;
 

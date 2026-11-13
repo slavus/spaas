@@ -260,6 +260,7 @@ public class ChangeService {
         ServiceSpec spec = placed.spec();
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
+        ChangeChecks.requireSwarmMember(spec, state, node);
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null
@@ -472,7 +473,7 @@ public class ChangeService {
      * Compose u kojem je na overlayu točno {@code container} (null: nijedan), uz vanjsku definiciju mreže; compose
      * koji to već jest vraća se nepromijenjen (redoslijed mreža ostaje).
      */
-    static ComposeFile withOverlay(ComposeFile f, String overlay, String container) {
+    public static ComposeFile withOverlay(ComposeFile f, String overlay, String container) {
         boolean defined = f.definitions("networks").containsKey(overlay);
         boolean exact = f.containers().stream().allMatch(c -> f.networks(c).contains(overlay) == c.equals(container))
                 && (container == null ? !defined

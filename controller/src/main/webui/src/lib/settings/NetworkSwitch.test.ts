@@ -136,15 +136,61 @@ describe('NetworkSwitch', () => {
 		);
 		// radio je zaključan dok prijelaz nije dovršen
 		expect(screen.getByLabelText(t('klaster.mreze.wireguard'))).toBeDisabled();
-		// „Vrati“ ide kroz provjeru (i potvrdu) prema izvornoj mreži
+		// „Nastavi“ ide kroz ponovljenu provjeru i potvrdu, pa nastavak s prihvaćenim rizicima
+		await fireEvent.click(screen.getByRole('button', { name: t('klaster.mrezaNastavi') }));
+		await screen.findByTestId('net-plan');
+		expect(calls.some((c) => c.url === '/api/cluster/network/preflight?to=swarm')).toBe(true);
+		await typeName('test');
+		await fireEvent.click(confirmButton());
+		await waitFor(() => expect(calls.some((c) => c.url === '/api/cluster/network/resume')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/cluster/network/resume')?.body).toEqual({
+			expectedHead: 'abc1234',
+			acceptRisks: []
+		});
+	});
+
+	it('revertWithRealPreflightShape: povratak bez blokade prijelaza, nedostupan node kao rizik', async () => {
+		status = {
+			head: 'abc1234',
+			network: 'swarm',
+			migration: {
+				from: 'wireguard',
+				to: 'swarm',
+				pending: ['n3'],
+				done: ['n2'],
+				failedNode: 'n3',
+				error: 'join nije uspio',
+				startedBy: 'ana',
+				startedAt: '2026-11-16T10:00:00Z'
+			},
+			jobId: null
+		};
+		// oblik koji poslužitelj vraća za povratak: prijelaz u tijeku nije blokada, nedostupan node je rizik
+		preflight = {
+			blockers: [],
+			warnings: [{ code: 'NODE_UNREACHABLE', node: 'n3', message: 'Node n3 nije dostupan: ssh: no route' }],
+			plan: [
+				{ node: 'n2', services: ['app'] },
+				{ node: 'n3', services: ['blog'] }
+			]
+		};
+		render(NetworkSwitch, { props: { clusterName: 'test' } });
 		await fireEvent.click(
-			screen.getByRole('button', { name: t('klaster.mrezaVrati', { mreza: t('klaster.mreze.wireguard') }) })
+			await screen.findByRole('button', { name: t('klaster.mrezaVrati', { mreza: t('klaster.mreze.wireguard') }) })
 		);
 		await screen.findByTestId('net-plan');
 		expect(calls.some((c) => c.url === '/api/cluster/network/preflight?to=wireguard')).toBe(true);
-		await fireEvent.click(screen.getByRole('button', { name: t('klaster.mrezaOdustani') }));
-		await fireEvent.click(screen.getByRole('button', { name: t('klaster.mrezaNastavi') }));
-		await waitFor(() => expect(calls.some((c) => c.url === '/api/cluster/network/resume')).toBe(true));
-		expect(calls.find((c) => c.url === '/api/cluster/network/resume')?.body).toEqual({ expectedHead: 'abc1234' });
+		expect(screen.queryByTestId('net-blockers')).toBeNull();
+		await typeName('test');
+		expect(confirmButton()).toBeDisabled();
+		await fireEvent.click(screen.getByLabelText(t('klaster.mrezaPrihvacam', { rizik: 'NODE_UNREACHABLE' })));
+		expect(confirmButton()).not.toBeDisabled();
+		await fireEvent.click(confirmButton());
+		await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+		expect(calls.find((c) => c.method === 'POST')?.body).toEqual({
+			to: 'wireguard',
+			expectedHead: 'abc1234',
+			acceptRisks: ['NODE_UNREACHABLE']
+		});
 	});
 });

@@ -835,6 +835,9 @@ class ChangeServiceTest {
                 network: swarm
                 edgeNode: edge
                 allowServicesOnEdge: true
+                swarm:
+                  clusterId: clu1
+                  members: [n2]
                 """));
         store.fetchAndFastForward();
 
@@ -859,6 +862,32 @@ class ChangeServiceTest {
         serviceWithN2().save(new ChangeRequest("n8n", committed, onN2("n8n", "n8n.test.local", null, false).spec(),
                 null, "n8n: izmjena", false, store.head(), "ana"));
         assertArrayEquals(committed, remote().read("services/n8n/compose.yml").orElseThrow());
+    }
+
+    /** Swarm: servis s domenom na ne-edge nodeu koji još nije u swarmu se ne sprema (overlay tamo ne postoji). */
+    @Test
+    void nodeNotInSwarmRejected() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                network: swarm
+                edgeNode: edge
+                allowServicesOnEdge: true
+                swarm:
+                  clusterId: clu1
+                """));
+        store.fetchAndFastForward();
+        String head = store.head();
+
+        ValidationException e = assertThrows(ValidationException.class,
+                () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
+
+        assertEquals(List.of("NODE_NOT_IN_SWARM"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, store.head());
+        assertTrue(n2.commands().isEmpty());
     }
 
     @Test

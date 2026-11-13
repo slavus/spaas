@@ -2116,8 +2116,9 @@ export const api = {
 		request<NetworkPreflight>('GET', `/api/cluster/network/preflight?to=${encodeURIComponent(to)}`),
 	startNetworkSwitch: (body: { to: string; expectedHead: string; acceptRisks: string[] }) =>
 		request<{ jobId: string }>('POST', '/api/cluster/network', body),
-	resumeNetworkSwitch: (expectedHead: string) =>
-		request<{ jobId: string }>('POST', '/api/cluster/network/resume', { expectedHead }),
+	/** nastavak: provjera se ponavlja, a njezina upozorenja treba ponovno prihvatiti */
+	resumeNetworkSwitch: (expectedHead: string, acceptRisks: string[]) =>
+		request<{ jobId: string }>('POST', '/api/cluster/network/resume', { expectedHead, acceptRisks }),
 	/** null dok cilj nije postavljen (204) */
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */

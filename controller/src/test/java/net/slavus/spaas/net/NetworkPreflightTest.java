@@ -57,8 +57,10 @@ class NetworkPreflightTest {
         return ClusterState.load(new MemGit()
                 .put("cluster.yml", "name: test\nbaseDomain: test.local\nacmeEmail: a@test.local\nedgeNode: edge\n"
                         + "allowServicesOnEdge: true\n" + clusterExtra)
-                .put("nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n")
-                .put("nodes/n2.yml", "name: n2\naddress: 10.0.0.2\nhostKey: SHA256:y\nwgIp: 10.10.0.2\n" + n2Extra)
+                .put("nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n"
+                        + "firewallPolicy: deny\n")
+                .put("nodes/n2.yml", "name: n2\naddress: 10.0.0.2\nhostKey: SHA256:y\nwgIp: 10.10.0.2\n"
+                        + (n2Extra.contains("firewallPolicy") ? "" : "firewallPolicy: deny\n") + n2Extra)
                 .put("services/app/app.yml", "name: app\nnode: n2\ndomain: app.test.local\nexpose:\n"
                         + "  container: web\n  port: 80\nhostPort: 18000\n")
                 .put("services/app/compose.yml", NetworkRewriteTest.GENERATED));
@@ -152,5 +154,48 @@ class NetworkPreflightTest {
         assertEquals(List.of("DOCKER_TOO_OLD@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
         nodes.put("n2", new RecordingExecutor().when("docker version", new ExecResult(255, "", "ssh: no route")));
         assertEquals(List.of("NODE_UNREACHABLE@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
+    }
+    /** Swarm izlaže VXLAN na svim sučeljima: svaki vatrozid koji ne odbija dolazni promet je rizik za prihvatiti. */
+    @Test
+    void firewallNotDenyIsRisk() {
+        assertEquals(List.of("FIREWALL_OPEN@n2"),
+                codes(preflight.check(state("", "firewallPolicy: allow\n"), Network.SWARM).warnings()));
+        // preuzeti server bez zapisane politike: vatrozid je odgođen
+        assertEquals(List.of("FIREWALL_DEFERRED@n2"),
+                codes(preflight.check(state("", "firewallPolicy: deferred\n"), Network.SWARM).warnings()));
+        assertEquals(List.of(), preflight.check(state("", ""), Network.SWARM).warnings());
+        // prema WireGuardu vatrozid nije bitan
+        assertEquals(List.of(), preflight.check(state("network: swarm\n", "firewallPolicy: allow\n"),
+                Network.WIREGUARD).warnings());
+    }
+
+    static final String MIGRATION = "network: swarm\nnetworkMigration:\n  from: wireguard\n  to: swarm\n"
+            + "  pending: [n2]\n";
+
+    /** Povratak (prema {@code from}) nije blokiran prijelazom u tijeku; nastavak prema Swarmu jest. */
+    @Test
+    void revertIsNotBlockedByMigration() {
+        assertEquals(List.of(), codes(preflight.check(state(MIGRATION, ""), Network.WIREGUARD).blockers()));
+        assertTrue(codes(preflight.check(state(MIGRATION, ""), Network.SWARM).blockers()).contains("MIGRATION_ACTIVE"));
+    }
+
+    /** Nedostupan node je pri prijelazu na WireGuard rizik (preskakanje), inače blokada. */
+    @Test
+    void unreachableNodeIsRiskOnlyTowardsWireguard() {
+        nodes.put("n2", new RecordingExecutor().when("docker version", new ExecResult(255, "", "ssh: no route")));
+        NetworkPreflight.Preflight back = preflight.check(state(MIGRATION, ""), Network.WIREGUARD);
+        assertEquals(List.of(), back.blockers());
+        assertEquals(List.of("NODE_UNREACHABLE"), back.riskCodes());
+        assertEquals(List.of("NODE_UNREACHABLE@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
+        // bez prijelaza u tijeku nema što preskakati
+        assertEquals(List.of("NODE_UNREACHABLE@n2"),
+                codes(preflight.check(state("network: swarm\n", ""), Network.WIREGUARD).blockers()));
+    }
+
+    /** Ruta prema jednom hostu (bez prefiksa) u podmreži overlaya je sudar. */
+    @Test
+    void hostRouteWithoutPrefixIsChecked() {
+        nodes.put("n2", node(INACTIVE, NETS, ROUTES + "10.249.0.5 via 10.10.0.9 dev wg0\n"));
+        assertEquals(List.of("SUBNET_OVERLAP@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
     }
 }

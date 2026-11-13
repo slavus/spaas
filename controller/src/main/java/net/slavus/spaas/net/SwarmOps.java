@@ -13,11 +13,13 @@ import net.slavus.spaas.repo.ClusterConfig;
 
 /**
  * Naredbe Docker Swarma na nodeu (spec 8, plan 9: Swarm je samo mreža). Sve adrese su wg IP-ovi, pa promet swarma
- * (2377/tcp, 7946/tcp+udp, 4789/udp) ide kroz wg0. Join token se nikad ne piše u naredbu (ide kroz stdin), log, poruku
- * ni iznimku: sve greške prolaze {@link #redact}.
+ * (2377/tcp, 7946/tcp+udp, 4789/udp) ide kroz wg0; i worker sluša samo na wg IP-u ({@code --listen-addr}). Join
+ * token se ne piše u naredbu koju spaas zapisuje (ide kroz stdin), u log, poruku ni iznimku: sve greške prolaze
+ * {@link #redact}.
  *
- * <p>Odstupanje od plana: {@code docker swarm join --token "$(cat)" …} umjesto tokena u argumentu, jer bi token u
- * naredbi bio vidljiv u popisu procesa noda i u svakom zapisu naredbe.
+ * <p>Odstupanje od plana: {@code docker swarm join --token "$(cat)" …}. Ljuska na nodeu token ipak umetne u argumente
+ * procesa {@code docker} dok join traje (vidljiv u {@code /proc/<pid>/cmdline} korisnicima tog noda), ali ne ostaje u
+ * zapisu naredbe, logu kontrolera ni gitu. Nakon prijelaza na Swarm worker token se rotira ({@link #rotateJoinToken}).
  */
 public final class SwarmOps {
 
@@ -97,9 +99,16 @@ public final class SwarmOps {
         requireIp(managerWgIp);
         requireIp(wgIp);
         if (token == null || !TOKEN.matcher(token).matches()) throw new SwarmException("Neispravan join token");
-        ExecResult r = ex.exec("docker swarm join --token \"$(cat)\" --advertise-addr " + wgIp + " --data-path-addr "
-                + wgIp + " " + managerWgIp + ":2377", token.getBytes(StandardCharsets.UTF_8), TIMEOUT);
+        ExecResult r = ex.exec("docker swarm join --token \"$(cat)\" --advertise-addr " + wgIp + " --listen-addr " + wgIp
+                + ":2377 --data-path-addr " + wgIp + " " + managerWgIp + ":2377", token.getBytes(StandardCharsets.UTF_8),
+                TIMEOUT);
         if (!r.ok()) throw new SwarmException("docker swarm join: " + output(r));
+    }
+
+    /** Novi worker token (stari prestaje vrijediti); izlaz se ne čita. */
+    public static void rotateJoinToken(NodeExecutor manager) {
+        ExecResult r = manager.exec("docker swarm join-token --rotate -q worker >/dev/null", TIMEOUT);
+        if (!r.ok()) throw new SwarmException("docker swarm join-token --rotate: " + output(r));
     }
 
     public static void leave(NodeExecutor ex, boolean force) {
@@ -107,12 +116,23 @@ public final class SwarmOps {
         if (!r.ok()) throw new SwarmException("docker swarm leave: " + output(r));
     }
 
-    /** Attachable overlay {@code s.overlay()} s podmrežom i MTU-om iz {@code cluster.yml}, ako ga još nema. */
+    /**
+     * Attachable overlay {@code s.overlay()} s podmrežom i MTU-om iz {@code cluster.yml}, ako ga još nema. Postojeća
+     * mreža tog imena mora biti {@code overlay}, {@code swarm} i attachable (npr. lokalni bridge istog imena se odbija).
+     */
     public static void ensureOverlay(NodeExecutor edge, ClusterConfig.Swarm s) {
         String net = quote(s.overlay());
-        ExecResult r = edge.exec("docker network inspect " + net + " >/dev/null 2>&1 || docker network create -d overlay"
-                + " --attachable --subnet " + s.overlaySubnet() + " --opt com.docker.network.driver.mtu=" + s.mtu()
-                + " " + net, TIMEOUT);
+        ExecResult existing = edge.exec("docker network inspect --format '{{.Driver}} {{.Scope}} {{.Attachable}}' " + net
+                + " 2>/dev/null", TIMEOUT);
+        if (existing.ok() && !existing.stdout().isBlank()) {
+            if (!existing.stdout().strip().equals("overlay swarm true")) {
+                throw new SwarmException("Mreža " + s.overlay() + " već postoji, ali nije attachable overlay swarma ("
+                        + existing.stdout().strip() + ")");
+            }
+            return;
+        }
+        ExecResult r = edge.exec("docker network create -d overlay --attachable --subnet " + s.overlaySubnet()
+                + " --opt com.docker.network.driver.mtu=" + s.mtu() + " " + net, TIMEOUT);
         if (!r.ok()) throw new SwarmException("docker network create " + s.overlay() + ": " + output(r));
     }
 

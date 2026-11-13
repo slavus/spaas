@@ -288,6 +288,14 @@ public class ConversionService {
         ChangeChecks.preCheck(svc, managedSpec, state, services,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)));
         byte[] converting = withPorts(managed, exposedName, originalPorts);
+        if (ComposeValidator.isRemoteSwarm(c, node) && dom != null && exposedName != null) {
+            // Swarm: usklađeni servis je na overlayu (Caddy ide po imenu kontejnera); u usklađivanju ostaje wg objava
+            managed = net.slavus.spaas.change.ChangeService.withOverlay(net.slavus.spaas.compose.ComposeFile.parse(managed),
+                    c.swarmSettings().overlay(), exposedName).toYaml();
+            notes.add("Kontejner " + exposedName + " je na mreži " + c.swarmSettings().overlay() + " (Swarm); Caddy na"
+                    + " edgeu do njega dolazi preko overlaya, a objava na wg IP-u ostaje.");
+            ChangeChecks.requireSwarmMember(managedSpec, state, node);
+        }
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
         ChangeChecks.validateCompose(converting, convertingSpec, state, node);
         // usklađeni servis ne smije na dijeljenoj mreži zadržati hostname, aliase ni links (preuzimanje tuđeg imena)

@@ -61,7 +61,8 @@ public class NetworkResource {
     @POST
     @Path("/resume")
     public Started resume(ResumeRequest req, @Context ContainerRequestContext ctx) {
-        return new Started(network.resume(req == null ? null : req.expectedHead(), user(ctx)));
+        return new Started(network.resume(req == null ? null : req.expectedHead(),
+                req == null ? null : req.acceptRisks(), user(ctx)));
     }
 
     private static String user(ContainerRequestContext ctx) {

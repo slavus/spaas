@@ -78,7 +78,8 @@ public class NetworkSwitchService {
 
     public record SwitchRequest(String to, String expectedHead, List<String> acceptRisks) {}
 
-    public record ResumeRequest(String expectedHead) {}
+    /** {@code acceptRisks}: upozorenja provjere koja se pri nastavku ponovno prihvaćaju (kao pri pokretanju). */
+    public record ResumeRequest(String expectedHead, List<String> acceptRisks) {}
 
     public record Started(String jobId) {}
 
@@ -172,16 +173,7 @@ public class NetworkSwitchService {
         if (!revert && before.cluster().network() == to) {
             throw invalid("NETWORK_UNCHANGED", "Klaster već koristi mrežu " + to.yamlValue());
         }
-        NetworkPreflight.Preflight pf = preflight.check(before, to);
-        List<Violation> blockers = pf.blockers().stream()
-                .filter(p -> !(revert && "MIGRATION_ACTIVE".equals(p.code())))
-                .map(p -> new Violation(p.code(), p.node(), p.message())).toList();
-        if (!blockers.isEmpty()) throw new ValidationException(blockers);
-        List<String> accepted = acceptRisks == null ? List.of() : acceptRisks;
-        List<Violation> risks = pf.warnings().stream().filter(w -> !accepted.contains(w.code()))
-                .map(w -> new Violation("RISK_NOT_ACCEPTED", w.node(), w.message() + " (prihvati rizik "
-                        + w.code() + ")")).toList();
-        if (!risks.isEmpty()) throw new ValidationException(risks);
+        Set<String> skip = checked(preflight.check(before, to), acceptRisks);
 
         claimRun();
         boolean handedOver = false;
@@ -199,7 +191,7 @@ public class NetworkSwitchService {
                         + to.yamlValue(), user);
             });
             audit.record(user, AUDIT, "prijelaz na " + to.yamlValue() + " (" + commit + ")");
-            String id = startJob("Mreža: prijelaz na " + to.yamlValue(), user);
+            String id = startJob("Mreža: prijelaz na " + to.yamlValue(), user, skip);
             handedOver = true;
             return id;
         } finally {
@@ -207,20 +199,51 @@ public class NetworkSwitchService {
         }
     }
 
-    /** Nastavlja prijelaz iz {@code networkMigration} (nakon greške ili restarta kontrolera); vraća id posla. */
-    public String resume(String expectedHead, String user) {
+    /**
+     * Blokade provjere (bez {@code MIGRATION_ACTIVE}: prijelaz u tijeku je ono što se pokreće ili nastavlja) odbijaju s
+     * 422, a svako upozorenje mora biti u {@code acceptRisks} ({@code RISK_NOT_ACCEPTED}). Vraća nodeove koji se
+     * preskaču: nedostupni pri prijelazu na WireGuard, uz prihvaćen rizik {@code NODE_UNREACHABLE}.
+     */
+    private static Set<String> checked(NetworkPreflight.Preflight pf, List<String> acceptRisks) {
+        List<Violation> blockers = pf.blockers().stream().filter(p -> !"MIGRATION_ACTIVE".equals(p.code()))
+                .map(p -> new Violation(p.code(), p.node(), p.message())).toList();
+        if (!blockers.isEmpty()) throw new ValidationException(blockers);
+        List<String> accepted = acceptRisks == null ? List.of() : acceptRisks;
+        List<Violation> risks = pf.warnings().stream().filter(w -> !accepted.contains(w.code()))
+                .map(w -> new Violation("RISK_NOT_ACCEPTED", w.node(), w.message() + " (prihvati rizik "
+                        + w.code() + ")")).toList();
+        if (!risks.isEmpty()) throw new ValidationException(risks);
+        Set<String> skip = new java.util.TreeSet<>();
+        pf.warnings().stream().filter(w -> "NODE_UNREACHABLE".equals(w.code()) && w.node() != null)
+                .forEach(w -> skip.add(w.node()));
+        return skip;
+    }
+
+    /**
+     * Nastavlja prijelaz iz {@code networkMigration} (nakon greške ili restarta kontrolera); vraća id posla. Provjera
+     * prije prebacivanja se ponavlja (stanje nodeova se moglo promijeniti), a njezina upozorenja treba ponovno
+     * prihvatiti.
+     */
+    public String resume(String expectedHead, List<String> acceptRisks, String user) {
+        ClusterState before = RepoLock.run(() -> {
+            if (!Objects.equals(git.head(), expectedHead)) throw new ConflictException(git.head());
+            return ClusterState.load(git);
+        });
+        NetworkMigration cur = before.cluster().networkMigration();
+        if (cur == null) throw invalid("MIGRATION_NONE", "Nema prebacivanja mreže koje bi se nastavilo");
+        Set<String> skip = checked(preflight.check(before, parse(cur.to())), acceptRisks);
         claimRun();
         boolean handedOver = false;
         try {
             NetworkMigration m = RepoLock.run(() -> {
                 String head = edgeCaddy.sync(user);
                 if (!Objects.equals(head, expectedHead)) throw new ConflictException(head);
-                NetworkMigration cur = ClusterState.load(git).cluster().networkMigration();
-                if (cur == null) throw invalid("MIGRATION_NONE", "Nema prebacivanja mreže koje bi se nastavilo");
-                return cur;
+                NetworkMigration now = ClusterState.load(git).cluster().networkMigration();
+                if (!Objects.equals(now, cur)) throw new ConflictException(head);
+                return now;
             });
             audit.record(user, AUDIT, "nastavak prijelaza na " + m.to());
-            String id = startJob("Mreža: nastavak prijelaza na " + m.to(), user);
+            String id = startJob("Mreža: nastavak prijelaza na " + m.to(), user, skip);
             handedOver = true;
             return id;
         } finally {
@@ -301,10 +324,10 @@ public class NetworkSwitchService {
         if ("".equals(runningJob)) runningJob = id;
     }
 
-    private String startJob(String title, String user) {
+    private String startJob(String title, String user, Set<String> skip) {
         String id = jobs.start(title, user, job -> {
             try {
-                run(job, user);
+                run(job, user, skip);
             } finally {
                 clearRun();
             }
@@ -323,7 +346,7 @@ public class NetworkSwitchService {
         }
     }
 
-    private void run(Job job, String user) {
+    private void run(Job job, String user, Set<String> skip) {
         NetworkMigration m = RepoLock.run(() -> ClusterState.load(git).cluster().networkMigration());
         if (m == null) {
             job.step("Prebacivanje mreže").ok("nema prijelaza u tijeku");
@@ -334,7 +357,7 @@ public class NetworkSwitchService {
             if (m.toSwarm()) {
                 runSwarm(job, user, m);
             } else {
-                runWireguard(job, user, m);
+                runWireguard(job, user, m, skip);
             }
         } catch (StepFailed e) {
             recordFailure(e.node, e.getMessage(), user);
@@ -347,23 +370,34 @@ public class NetworkSwitchService {
         String edge = s.cluster().edgeNode();
         NodeConfig edgeNode = s.nodes().get(edge);
         ClusterConfig.Swarm swarm = s.cluster().swarmSettings();
-        String token;
         JobStep st = job.step("Swarm na edgeu " + edge);
         claim(edge);
         try (NodeExecutor ex = executors.forNode(edge)) {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
             String known = swarm.clusterId();
             if (info.inactive()) {
-                token = SwarmOps.init(ex, edgeNode.wgIp(), swarm.addrPool());
+                SwarmOps.init(ex, edgeNode.wgIp(), swarm.addrPool());
                 info = SwarmOps.info(ex);
                 String id = info.clusterId();
-                RepoLock.run(() -> commitCluster(root -> {
-                    ObjectNode sw = root.has("swarm") && root.get("swarm").isObject() ? (ObjectNode) root.get("swarm")
-                            : root.putObject("swarm");
-                    sw.put("clusterId", id);
-                }, "mreža: swarm na " + edge + " (" + id + ")", user));
+                try {
+                    RepoLock.run(() -> commitCluster(root -> {
+                        ObjectNode sw = root.get("swarm") instanceof ObjectNode o ? o : root.putObject("swarm");
+                        sw.put("clusterId", id);
+                    }, "mreža: swarm na " + edge + " (" + id + ")", user));
+                } catch (RuntimeException e) {
+                    // swarm je upravo stvoren i na njemu nema ničega: bez zapisa u gitu bio bi „tuđi“ zauvijek
+                    String left;
+                    try {
+                        SwarmOps.leave(ex, true);
+                        left = "swarm na edgeu je ugašen";
+                    } catch (RuntimeException le) {
+                        left = "ni swarm na edgeu nije ugašen (" + le.getMessage() + "): ručno docker swarm leave"
+                                + " --force na " + edge;
+                    }
+                    throw new StepFailed(edge, "ID swarma nije zapisan u git (" + e.getMessage() + "); " + left);
+                }
             } else if (known != null && known.equals(info.clusterId()) && info.manager()) {
-                token = SwarmOps.joinToken(ex);
+                // već postoji (nastavak): ništa
             } else {
                 throw new StepFailed(edge, "Edge je u drugom swarmu (" + info.clusterId() + "); spaas ga ne mijenja");
             }
@@ -383,18 +417,18 @@ public class NetworkSwitchService {
         }
         applyCaddy(job, edge);
         for (String node : m.pending()) {
-            applyNode(job, node, token, true, user);
+            applyNode(job, node, true, false, user);
         }
         finish(job, user, "Swarm");
     }
 
-    private void runWireguard(Job job, String user, NetworkMigration m) {
+    private void runWireguard(Job job, String user, NetworkMigration m, Set<String> skip) {
         ClusterState s = load();
         String edge = s.cluster().edgeNode();
         // wg upstreami rade odmah (objava na wg0 nikad ne nestaje): Caddy prvi, prije nego kontejneri napuste overlay
         applyCaddy(job, edge);
         for (String node : m.pending()) {
-            applyNode(job, node, null, false, user);
+            applyNode(job, node, false, skip.contains(node), user);
         }
         NodeConfig edgeNode = s.nodes().get(edge);
         ClusterConfig.Swarm swarm = s.cluster().swarmSettings();
@@ -424,12 +458,23 @@ public class NetworkSwitchService {
     }
 
     /**
-     * Jedan node pod NodeOps: swarm ({@code join} ili {@code leave}), {@code up -d} servisa čiji se compose promijenio,
-     * zdravlje, dosezanje preko overlaya (Swarm) i HTTPS proba kroz edge; zatim commit {@code done} i primjena
-     * Caddyfilea (node bez wg upstreama).
+     * Jedan node pod NodeOps: swarm ({@code join} ili {@code leave}), servisi kojima pokrenuti kontejneri nisu na mreži
+     * kakvu traži git ({@link #converge}), pa za <b>svaki</b> pokrenut servis s domenom na nodeu dosezanje preko overlaya
+     * (Swarm) i HTTPS proba kroz edge, bez obzira je li ovaj prolaz išta mijenjao (nastavak nakon greške ili restarta
+     * mora ponovno provjeriti). Tek zatim commit {@code done} (i {@code swarm.members}) i primjena Caddyfilea (node bez
+     * wg upstreama). Node u {@code skip} (nedostupan, prihvaćen rizik pri prijelazu na WireGuard) se ne dira: na njemu
+     * ostaju članstvo u swarmu (radnik bez managera nakon gašenja swarma na edgeu), compose s overlayem i kontejneri
+     * spojeni na nj, dok ga netko ručno ne očisti ({@code docker swarm leave --force}, ponovna primjena servisa).
      */
-    private void applyNode(Job job, String node, String token, boolean toSwarm, String user) {
+    private void applyNode(Job job, String node, boolean toSwarm, boolean skip, String user) {
         JobStep st = job.step("Node " + node);
+        if (skip) {
+            RepoLock.run(() -> commitDone(node, toSwarm, "mreža: " + node + " preskočen (nedostupan)", user));
+            st.ok("preskočen (nedostupan, prihvaćen rizik): na nodeu ostaju članstvo u swarmu, compose s overlayem i"
+                    + " kontejneri na njemu do ručnog čišćenja");
+            applyCaddy(job, node);
+            return;
+        }
         claim(node);
         try {
             ClusterState s = load();
@@ -438,27 +483,26 @@ public class NetworkSwitchService {
             NodeConfig edge = s.nodes().get(s.cluster().edgeNode());
             String overlay = s.cluster().swarmSettings().overlay();
             List<String> applied = new ArrayList<>();
+            List<ServiceSpec> verify = new ArrayList<>();
             try (NodeExecutor ex = executors.forNode(node)) {
                 SwarmOps.SwarmInfo info = SwarmOps.info(ex);
-                boolean ours = !info.inactive() && inOurSwarm(ex, info, s);
-                if (toSwarm) {
-                    if (info.inactive()) {
-                        SwarmOps.join(ex, token, edge.wgIp(), n.wgIp());
-                    } else if (!ours) {
-                        throw new StepFailed(node, "Node " + node + " je u drugom swarmu; spaas ga ne mijenja");
-                    }
+                boolean ours = SwarmMembership.inOurSwarm(ex, info, s);
+                if (toSwarm && !info.inactive() && !ours) {
+                    throw new StepFailed(node, "Node " + node + " je u drugom swarmu; spaas ga ne mijenja");
                 }
+                if (toSwarm && info.inactive()) SwarmMembership.join(executors, s, node);
                 for (ServiceSpec spec : s.services().values()) {
                     if (!node.equals(spec.node()) || !spec.isManaged() || s.compose(spec.name()) == null) continue;
-                    if (redeploy(ex, n, spec, s.compose(spec.name()), overlay)) applied.add(spec.name());
+                    Converged c = converge(ex, n, spec, overlay, toSwarm);
+                    if (c.redeployed()) applied.add(spec.name());
+                    if (c.running() && spec.domain() != null && spec.expose() != null) verify.add(spec);
                 }
                 if (!toSwarm && ours) {
                     SwarmOps.leave(ex, false);
                 }
             }
-            for (String svc : applied) {
-                ServiceSpec spec = s.services().get(svc);
-                if (spec.domain() == null || spec.expose() == null) continue;
+            for (ServiceSpec spec : verify) {
+                String svc = spec.name();
                 if (toSwarm) {
                     try (NodeExecutor ex = executors.forNode(edge.name())) {
                         String err = CaddyApplier.reach(ex, edge.basePath(), s.cluster().caddyDir(),
@@ -470,15 +514,10 @@ public class NetworkSwitchService {
                 HttpsProbe.Result r = HttpsProbe.check(executors, s, spec.domain(), probeAttempts, probeDelay);
                 if (!(r instanceof HttpsProbe.Ok)) throw new StepFailed(node, svc + ": " + r.message());
             }
-            RepoLock.run(() -> commitMigration(mm -> {
-                List<String> pending = new ArrayList<>(mm.pending());
-                pending.remove(node);
-                List<String> done = new ArrayList<>(mm.done());
-                if (!done.contains(node)) done.add(node);
-                return new NetworkMigration(mm.from(), mm.to(), pending, done, null, null, mm.startedBy(),
-                        mm.startedAt());
-            }, "mreža: " + node + " prebačen", user));
-            st.ok(applied.isEmpty() ? "bez servisa za ponovno pokretanje" : "servisi: " + String.join(", ", applied));
+            RepoLock.run(() -> commitDone(node, toSwarm, "mreža: " + node + " prebačen", user));
+            st.ok((applied.isEmpty() ? "bez ponovnog pokretanja" : "ponovno pokrenuti: " + String.join(", ", applied))
+                    + (verify.isEmpty() ? "" : "; provjereni: " + String.join(", ",
+                            verify.stream().map(ServiceSpec::name).toList())));
         } catch (StepFailed e) {
             st.fail(e.getMessage());
             throw e;
@@ -491,47 +530,69 @@ public class NetworkSwitchService {
         applyCaddy(job, node);
     }
 
+    /** Ishod {@link #converge}: je li servis ponovno pokrenut i radi li (zaustavljen se ne provjerava). */
+    private record Converged(boolean redeployed, boolean running) {}
+
     /**
-     * Compose servisa iz gita na node i {@code up -d}, kad se mreža overlaya u njemu razlikuje od onoga na nodeu
-     * (servis koji još nije na nodeu se preskače). Vraća je li servis ponovno pokrenut.
+     * Servis na nodeu na mrežu za {@code toSwarm}: compose koji je <b>na nodeu</b> dobiva (gubi) samo overlay
+     * ({@link NetworkRewrite}), pa ostale razlike prema gitu („samo commitaj“) ostaju kakve jesu. Odlučuje pokrenuti
+     * kontejner ({@code docker inspect}: je li na overlayu), ne usporedba datoteka: compose zapisan prije prekida ili
+     * neuspjelog {@code up} ne znači da kontejner radi na novoj mreži. Namjerno zaustavljen servis dobiva samo novi
+     * compose (pokreće se kad ga netko pokrene). Neuspio {@code up} ili zdravlje vraća prijašnji compose i
+     * {@code up -d}, pa greška.
      */
-    private boolean redeploy(NodeExecutor ex, NodeConfig n, ServiceSpec spec, byte[] compose, String overlay) {
+    private Converged converge(NodeExecutor ex, NodeConfig n, ServiceSpec spec, String overlay, boolean toSwarm) {
         String path = n.basePath() + "/" + spec.name() + "/compose.yml";
         Optional<byte[]> onNode = ex.read(path);
-        if (onNode.isEmpty() || Arrays.equals(onNode.get(), compose)
-                || overlayOf(onNode.get(), overlay).equals(overlayOf(compose, overlay))) {
-            return false;
-        }
-        ex.write(path, compose, "0644");
-        String cmd = ComposeCmd.of(n.basePath(), spec.name());
-        ExecResult up = ex.exec(cmd + " up -d --remove-orphans", Duration.ofMinutes(5));
-        if (!up.ok()) {
-            throw new StepFailed(n.name(), spec.name() + ": docker compose up nije uspio: " + SwarmOps.output(up));
-        }
-        DeployResult ready = deployer.waitReady(ex, cmd, ComposeFile.parse(compose).containers());
-        if (!ready.ok()) throw new StepFailed(n.name(), spec.name() + ": " + ready.error());
-        return true;
-    }
-
-    /** Kontejneri na overlayu; nečitljiv compose je prazan skup. */
-    private static List<String> overlayOf(byte[] compose, String overlay) {
+        if (onNode.isEmpty()) return new Converged(false, false); // servis još nije na nodeu
+        byte[] before = onNode.get();
+        byte[] wanted;
         try {
-            ComposeFile f = ComposeFile.parse(compose);
-            return f.containers().stream().filter(c -> f.networks(c).contains(overlay)).sorted().toList();
+            wanted = toSwarm ? NetworkRewrite.toSwarm(before, spec, overlay) : NetworkRewrite.toWireguard(before, overlay);
         } catch (RuntimeException e) {
-            return List.of();
+            throw new StepFailed(n.name(), spec.name() + ": compose na nodeu nije čitljiv: " + e.getMessage());
         }
+        String cmd = ComposeCmd.of(n.basePath(), spec.name());
+        ExecResult ps = ex.exec(cmd + " ps --format json", Duration.ofSeconds(60));
+        List<String> running = ps.ok() ? ServiceDeployer.running(ps.stdout()) : List.of();
+        boolean changed = !Arrays.equals(before, wanted);
+        if (running.isEmpty()) {
+            if (changed) ex.write(path, wanted, "0644");
+            return new Converged(false, false);
+        }
+        ComposeFile f = ComposeFile.parse(wanted);
+        boolean attachedRight = true;
+        for (String c : f.containers()) {
+            if (!running.contains(c)) continue;
+            boolean want = f.networks(c).contains(overlay);
+            if (attached(ex, spec.name() + "-" + c + "-1", overlay) != want) attachedRight = false;
+        }
+        if (!changed && attachedRight) return new Converged(false, true);
+        if (changed) ex.write(path, wanted, "0644");
+        ExecResult up = ex.exec(cmd + " up -d --remove-orphans", Duration.ofMinutes(5));
+        String error = up.ok() ? null : "docker compose up nije uspio: " + SwarmOps.output(up);
+        if (error == null) {
+            DeployResult ready = deployer.waitReady(ex, cmd, f.containers());
+            if (!ready.ok()) error = ready.error();
+        }
+        if (error != null) {
+            String back = "";
+            if (changed) {
+                ex.write(path, before, "0644");
+                ExecResult again = ex.exec(cmd + " up -d --remove-orphans", Duration.ofMinutes(5));
+                back = again.ok() ? "; vraćen prijašnji compose i pokrenut"
+                        : "; vraćen prijašnji compose, ali ni on se nije pokrenuo: " + SwarmOps.output(again);
+            }
+            throw new StepFailed(n.name(), spec.name() + ": " + error + back);
+        }
+        return new Converged(true, true);
     }
 
-    /** Node je u swarmu koji je stvorio spaas: isti ID (manager) ili, za workera, edge kao manager. */
-    private static boolean inOurSwarm(NodeExecutor ex, SwarmOps.SwarmInfo info, ClusterState s) {
-        String known = s.cluster().swarmSettings().clusterId();
-        if (known == null) return false;
-        if (info.clusterId() != null) return known.equals(info.clusterId());
-        NodeConfig edge = s.nodes().get(s.cluster().edgeNode());
-        if (edge == null || edge.wgIp() == null) return false;
-        ExecResult r = ex.exec("docker info --format '{{json .Swarm.RemoteManagers}}'", Duration.ofSeconds(30));
-        return r.ok() && r.stdout().contains("\"" + edge.wgIp() + ":2377\"");
+    /** Je li kontejner {@code container} spojen na mrežu {@code network} (nepostojeći kontejner nije). */
+    private static boolean attached(NodeExecutor ex, String container, String network) {
+        ExecResult r = ex.exec("docker inspect -f '{{json .NetworkSettings.Networks}}' " + ComposeCmd.quote(container)
+                + " 2>/dev/null", Duration.ofSeconds(30));
+        return r.ok() && r.stdout().contains("\"" + network + "\"");
     }
 
     /** Caddyfile iz HEAD-a na edge; neuspjeh zaustavlja posao (Caddy mora pratiti stanje prije idućeg noda). */
@@ -557,11 +618,17 @@ public class NetworkSwitchService {
         }
     }
 
-    /** Završni commit: bez {@code networkMigration} (prema WireGuardu i bez {@code swarm.clusterId}), Caddyfile. */
+    /**
+     * Završni commit: bez {@code networkMigration} (prema WireGuardu i bez {@code swarm.clusterId} i
+     * {@code swarm.members}), Caddyfile. Prema Swarmu se worker join token rotira (token koji je bio u argumentima
+     * procesa na nodeovima više ne vrijedi).
+     */
     private void finish(Job job, String user, String what) {
         JobStep st = job.step("Završetak");
         String edge;
+        boolean toSwarm;
         try {
+            toSwarm = RepoLock.run(() -> ClusterState.load(git).cluster().networkMigration().toSwarm());
             edge = RepoLock.run(() -> {
                 commitCluster(root -> {
                     boolean toWg = root.path("networkMigration").path("to").asText().equals(
@@ -569,12 +636,18 @@ public class NetworkSwitchService {
                     root.remove("networkMigration");
                     if (toWg && root.get("swarm") instanceof ObjectNode sw) {
                         sw.remove("clusterId");
+                        sw.remove("members");
                         if (sw.isEmpty()) root.remove("swarm");
                     }
                 }, "mreža: prijelaz na " + what + " dovršen", user);
                 return ClusterState.load(git).cluster().edgeNode();
             });
-            st.ok("");
+            if (toSwarm) {
+                try (NodeExecutor ex = executors.forNode(edge)) {
+                    SwarmOps.rotateJoinToken(ex);
+                }
+            }
+            st.ok(toSwarm ? "worker join token rotiran" : "");
         } catch (RuntimeException e) {
             st.fail(String.valueOf(e.getMessage()));
             throw new StepFailed(null, "Završni commit nije uspio: " + e.getMessage());
@@ -603,6 +676,20 @@ public class NetworkSwitchService {
         byte[] caddyfile = edgeCaddy.render(next, gitCaddyfile, new HashMap<>()).caddyfile();
         if (!Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
         return CommitPush.run(CommitSource.JOB, git, head, writes, Set.of(), message, user);
+    }
+
+    /** Node prebačen: iz {@code pending} u {@code done}, a u Swarmu i u {@code swarm.members} (prema WG izvan). */
+    private String commitDone(String node, boolean toSwarm, String message, String user) {
+        return commitCluster(root -> {
+            NetworkMigration mm = RepoYaml.read(RepoYaml.write(root.get("networkMigration")), NetworkMigration.class);
+            List<String> pending = new ArrayList<>(mm.pending());
+            pending.remove(node);
+            List<String> done = new ArrayList<>(mm.done());
+            if (!done.contains(node)) done.add(node);
+            root.set("networkMigration", RepoYaml.read(RepoYaml.write(new NetworkMigration(mm.from(), mm.to(), pending,
+                    done, null, null, mm.startedBy(), mm.startedAt())), ObjectNode.class));
+            SwarmMembership.set(root, node, toSwarm);
+        }, message, user);
     }
 
     private interface MigrationEdit {

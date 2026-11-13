@@ -294,7 +294,10 @@ public class ServiceSettings {
         return ok;
     }
 
-    /** Swarm, ne-edge node: na overlayu je samo izloženi kontejner servisa s domenom ({@code wanted}, null: nijedan). */
+    /**
+     * Swarm, ne-edge node: na overlayu je samo izloženi kontejner servisa s domenom ({@code wanted}, null: nijedan, pa
+     * ni definicije overlaya na vrhu).
+     */
     private static boolean moveOverlay(ComposeEdit edit, ComposeFile parsed, String overlay, String wanted) {
         boolean ok = true;
         for (String c : parsed.containers()) {
@@ -304,6 +307,10 @@ public class ServiceSettings {
             } else if (!on && c.equals(wanted)) {
                 ok &= edit.addNetwork(c, overlay) && edit.ensureExternalNetwork(overlay);
             }
+        }
+        // bez izloženog kontejnera nestaje i definicija na vrhu (kao ChangeService.withOverlay)
+        if (wanted == null && parsed.definitions("networks").containsKey(overlay)) {
+            ok &= edit.removeTopLevelNetwork(overlay);
         }
         return ok;
     }

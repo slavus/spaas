@@ -48,10 +48,13 @@ public record ClusterConfig(
      * {@code docker swarm init} ({@code --default-addr-pool}; zadani Dockerov {@code 10.0.0.0/8} preklapa wg
      * podmrežu), {@code overlaySubnet} i {@code mtu} (wg0 1420 − VXLAN 50) su postavke attachable overlaya
      * {@code overlay}. {@code clusterId} je ID swarma koji je spaas stvorio (nakon {@code swarm init}); node u swarmu s
-     * drugim ID-om je tuđi i spaas ga ne dira. Vrijednosti idu u naredbe na nodeu, pa se provjeravaju strogo.
+     * drugim ID-om je tuđi i spaas ga ne dira. {@code members} su ne-edge nodeovi koji su se pridružili (prijelaz mreže,
+     * priprema noda u Swarm načinu); samo na njih smije servis s domenom. Vrijednosti idu u naredbe na nodeu, pa se
+     * provjeravaju strogo.
      */
     public record Swarm(String addrPool, String overlaySubnet, Integer mtu, String overlay,
-            @JsonInclude(JsonInclude.Include.NON_NULL) String clusterId) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) String clusterId,
+            @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> members) {
 
         public static final String DEFAULT_ADDR_POOL = "10.248.0.0/16";
         public static final String DEFAULT_OVERLAY_SUBNET = "10.249.0.0/24";
@@ -81,17 +84,27 @@ public record ClusterConfig(
             if (clusterId != null && !ID.matcher(clusterId).matches()) {
                 throw new IllegalArgumentException("swarm.clusterId: neispravan ID: " + clusterId);
             }
+            members = members == null ? List.of() : List.copyOf(members);
         }
 
         public Swarm(String addrPool, String overlaySubnet, Integer mtu, String overlay) {
-            this(addrPool, overlaySubnet, mtu, overlay, null);
+            this(addrPool, overlaySubnet, mtu, overlay, null, null);
+        }
+
+        public Swarm(String addrPool, String overlaySubnet, Integer mtu, String overlay, String clusterId) {
+            this(addrPool, overlaySubnet, mtu, overlay, clusterId, null);
         }
 
         /** Zadane postavke (kad {@code swarm} u cluster.yml nema). */
-        public static final Swarm DEFAULTS = new Swarm(null, null, null, null, null);
+        public static final Swarm DEFAULTS = new Swarm(null, null, null, null, null, null);
 
         public Swarm withClusterId(String id) {
-            return new Swarm(addrPool, overlaySubnet, mtu, overlay, id);
+            return new Swarm(addrPool, overlaySubnet, mtu, overlay, id, members);
+        }
+
+        /** Je li ne-edge node član spaasovog swarma. */
+        public boolean isMember(String node) {
+            return members.contains(node);
         }
     }
 

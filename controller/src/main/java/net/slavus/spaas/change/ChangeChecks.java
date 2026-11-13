@@ -23,6 +23,24 @@ public final class ChangeChecks {
     private ChangeChecks() {}
 
     /** Pravila koja ComposeValidator ne pokriva jer ovise o repou; vraća node servisa. */
+    /**
+     * Swarm: upravljani servis s domenom na ne-edge nodeu samo na članu spaasovog swarma ({@code swarm.members}), jer
+     * mu je izloženi kontejner na overlayu. Zove se samo pri spremanju (ne pri iscrtavanju Caddyfilea, da servis na
+     * nodeu koji se tek prebacuje ne izgubi rutu).
+     *
+     * @throws ValidationException 422 {@code NODE_NOT_IN_SWARM}
+     */
+    public static void requireSwarmMember(ServiceSpec spec, ClusterState state, NodeConfig node) {
+        if (node == null || spec.domain() == null || !spec.isManaged()
+                || !ComposeValidator.isRemoteSwarm(state.cluster(), node)
+                || state.cluster().swarmSettings().isMember(node.name())) {
+            return;
+        }
+        throw new ValidationException(List.of(new Violation("NODE_NOT_IN_SWARM", null, "Node " + node.name()
+                + " još nije u swarmu klastera (prebacivanje mreže ili priprema noda nije došla do njega); servis s"
+                + " domenom na njemu ne bi bio dostupan preko overlaya. Dovrši prebacivanje mreže ili pripremu noda.")));
+    }
+
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state) {
         return preCheck(svc, spec, state, state.services(), new DomainOwnership(Map.of(), Set.of(svc)));
     }
