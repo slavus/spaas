@@ -902,6 +902,7 @@
 		"ponovi": "Try again",
 		"zauzet": "The service is busy; saving is not possible until the job finishes.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "The public address of the edge is not valid (IPv4 or host name, not localhost or host.docker.internal).",
 			"REPO_AUTH": "The repository rejects the controller's deploy key: add it as a deploy key with write access.",
 			"REPO_HAS_CLUSTER": "The repository already contains a cluster (cluster.yml); use an empty repository.",
 			"SETUP_FAILED": "Setting up the cluster failed.",
@@ -3033,6 +3034,8 @@
 		"lozinkeRazlicite": "The passwords differ.",
 		"putanja": "Services path",
 		"edge": "Edge address",
+		"javnaAdresa": "Public address of the edge",
+		"javnaAdresaPod": "IPv4 address or host name where other nodes reach this server (WireGuard). The default-route address is suggested; change it behind NAT.",
 		"pregledOpis": "The controller initializes the repository, starts Caddy if the installer prepared it, and restarts.",
 		"natrag": "Back",
 		"dalje": "Next",

@@ -901,6 +901,7 @@
 		"ponovi": "重试",
 		"zauzet": "服务繁忙；任务完成前无法保存。",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "边缘节点公网地址无效（应为 IPv4 或主机名，不能是 localhost 或 host.docker.internal）。",
 			"REPO_AUTH": "仓库拒绝了控制器的部署密钥：请将其添加为具有写权限的 deploy key。",
 			"REPO_HAS_CLUSTER": "仓库已包含集群（cluster.yml）；请使用空仓库。",
 			"SETUP_FAILED": "集群设置失败。",
@@ -3029,6 +3030,8 @@
 		"lozinkeRazlicite": "两次输入的密码不一致。",
 		"putanja": "服务路径",
 		"edge": "Edge 地址",
+		"javnaAdresa": "边缘节点公网地址",
+		"javnaAdresaPod": "其他节点访问此服务器所用的 IPv4 地址或主机名（WireGuard）。已建议默认路由的地址；在 NAT 后请修改。",
 		"pregledOpis": "控制器会初始化仓库，如果安装程序已准备好 Caddy 则启动它，然后重新启动。",
 		"natrag": "上一步",
 		"dalje": "下一步",

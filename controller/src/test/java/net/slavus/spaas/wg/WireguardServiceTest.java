@@ -284,6 +284,23 @@ class WireguardServiceTest {
         assertTrue(second.contains(SYNC), second.toString());
     }
 
+    /**
+     * Edge instaliran s install.sh: {@code address} je {@code host.docker.internal} (SSH iz kontrolera), a ostali nodeovi
+     * ga dosežu na {@code publicAddress} (E2E: endpoint host.docker.internal se na nodeu ne razrješava).
+     */
+    @Test
+    void nodeEndpointIsEdgePublicAddress() {
+        RepoLock.run(() -> CommitPush.run(store, store.head(), Map.of(RepoPaths.nodeYml("edge"),
+                "name: edge\naddress: host.docker.internal\npublicAddress: 198.51.100.7\nhostKey: SHA256:x\n"
+                        .getBytes(StandardCharsets.UTF_8)), Set.of(), "test", "test"));
+        wg.setupNode("edge", null, "admin");
+        wg.setupNode("n2", null, "admin");
+        String nodeConf = nodes.get("n2").conf();
+        assertTrue(nodeConf.contains("Endpoint = 198.51.100.7:51820"), nodeConf);
+        // polje ostaje u gitu i nakon commita wg IP-a edgea
+        assertTrue(repo(RepoPaths.nodeYml("edge")).contains("publicAddress: 198.51.100.7"));
+    }
+
     @Test
     void existingWgIpInGitIsReused() {
         wg.setupNode("edge", null, "admin");

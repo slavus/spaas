@@ -30,6 +30,8 @@ export interface SetupForm {
 	adminPassword: string;
 	adminPassword2: string;
 	language: string;
+	/** javna adresa edgea: WireGuard endpoint ostalih nodeova (install.sh je predlaže, `SetupInfo.publicAddress`) */
+	publicAddress: string;
 }
 
 /** Najkraća lozinka (`LoginService.MIN_PASSWORD`). */
@@ -47,8 +49,26 @@ export function gitReady(g: GitStep): boolean {
 	return p.reachable === true || p.fingerprint === null;
 }
 
+/**
+ * Javna adresa edgea: IPv4 ili ime hosta, ne adresa koju vidi samo ovaj host (kao `NodeConfig.isValidPublicAddress`).
+ */
+export function validPublicAddress(a: string): boolean {
+	const l = a.trim().toLowerCase();
+	if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(l) || l.includes('..')) return false;
+	if (['host.docker.internal', 'localhost', '0.0.0.0'].includes(l) || l.endsWith('.localhost')) return false;
+	if (/^[0-9.]+$/.test(l)) {
+		const parts = l.split('.');
+		return parts.length === 4 && parts.every((p) => Number(p) <= 255) && parts[0] !== '127';
+	}
+	return true;
+}
+
 export function domainStepReady(f: SetupForm): boolean {
-	return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(f.baseDomain.trim()) && /^\S+@\S+\.\S+$/.test(f.acmeEmail.trim());
+	return (
+		/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(f.baseDomain.trim()) &&
+		/^\S+@\S+\.\S+$/.test(f.acmeEmail.trim()) &&
+		validPublicAddress(f.publicAddress)
+	);
 }
 
 export function dnsStepReady(f: SetupForm): boolean {
@@ -78,7 +98,8 @@ export function setupRequest(f: SetupForm): SetupRequest {
 		repo: f.git.repo.trim(),
 		repoHostKey: f.git.probe?.hostKey ?? null,
 		adminPassword: f.adminPassword,
-		language: f.language
+		language: f.language,
+		publicAddress: f.publicAddress.trim()
 	};
 }
 

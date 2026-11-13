@@ -65,6 +65,7 @@ The agent port is published on all interfaces until spaas applies its firewall t
 | `--tls internal` | Certificates from Caddy's internal CA (testing without DNS); replaces `--dns-provider` |
 | `--repo <url>` | SSH URL of an empty git repository for the cluster (`git@host:path` or `ssh://…`) |
 | `--repo-host-key "<type> <base64>"` | The git server's SSH host key, confirmed by you (required with `--repo`) |
+| `--public-address <IPv4 or host>` | Address where other nodes reach this server (WireGuard endpoint, DNS records); written as `publicAddress` of the edge. Default: the source address of the default route (`ip route get`). Pass it behind NAT. Without a detectable address, `--yes` and the `init` flags refuse to install; the setup wizard asks for it |
 
 With `--base-domain … --repo …` the DNS credentials are read from the environment: `DNS_API_TOKEN` for `hetzner`
 and `cloudflare`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_REGION` for `route53`. They are written only
@@ -243,6 +244,7 @@ docker compose run --rm controller init \
 | `--repo-host-key "<type> <base64>"` | Confirmed git server key (SSH repositories) |
 | `--edge-host-keys "SHA256:…,SHA256:…"` | Fingerprints the edge's host key must match |
 | `--edge-address <host>` | Where the controller reaches the edge over SSH (default `host.docker.internal`, the container's host) |
+| `--public-address <host>` | Public address of the edge (`publicAddress` in `nodes/edge.yml`): the WireGuard endpoint of other nodes. Without it `--edge-address` is used, so pass it whenever the edge address is `host.docker.internal` |
 | `--edge-port <port>` | SSH port of the edge (default `22`) |
 | `--base-path <dir>` | Base path for services on the edge (default `/services`) |
 

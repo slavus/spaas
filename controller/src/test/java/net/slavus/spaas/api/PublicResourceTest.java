@@ -22,7 +22,8 @@ class PublicResourceTest {
 
     /** Kontroler s repoom (nije u načinu postavljanja). */
     static final net.slavus.spaas.setup.SetupState CONFIGURED = new net.slavus.spaas.setup.SetupState(
-            Optional.of("ssh://git@h/r.git"), "target/public-resource-test", Optional.empty(), "/services", 22, Optional.empty());
+            Optional.of("ssh://git@h/r.git"), "target/public-resource-test", Optional.empty(), "/services", 22, Optional.empty(),
+            Optional.empty());
 
     @Test
     void defaultLanguageWithoutAuth() {

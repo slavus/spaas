@@ -204,7 +204,8 @@ public final class ClusterState {
                 n.schedulable(),
                 n.scriptStale(),
                 n.l4Allow(),
-                n.driftAccepted());
+                n.driftAccepted(),
+                n.publicAddress());
     }
 
     /** Je li {@code cluster.yml} u formatu novijem od podržanog; nečitljiv format nije „noviji“ (stroga greška). */

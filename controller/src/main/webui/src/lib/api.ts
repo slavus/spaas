@@ -53,6 +53,8 @@ export interface SetupInfo {
 	basePath: string;
 	edgeAddress: string;
 	dnsProviders: { id: string; envKeys: string[] }[];
+	/** javna adresa edgea koju je install.sh prepoznao (null: nije) */
+	publicAddress: string | null;
 }
 
 /** `POST /api/setup/repo-probe`: host ključ i otisak; uz potvrđeni ključ i dostupnost deploy ključem. */
@@ -74,6 +76,7 @@ export interface SetupRequest {
 	repoHostKey: string | null;
 	adminPassword: string;
 	language: string;
+	publicAddress: string;
 }
 
 /** `caddy`: started, skipped (postojeći server) ili failed (`caddyError`). */

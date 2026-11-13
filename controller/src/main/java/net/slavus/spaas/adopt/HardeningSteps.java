@@ -603,7 +603,7 @@ final class HardeningSteps {
                 n.profiles(), n.mode(), n.basePath(), n.extraPackages(), n.hook(),
                 n.os() != null ? n.os() : discoveredOs, n.origin(), allow == null ? null : List.copyOf(allow), n.hw(),
                 n.dockerVersion(), n.provisioning(), n.provisioningStep(), policy, n.updates(), n.backupSshKey(),
-                n.schedulable(), n.scriptStale(), n.l4Allow(), n.driftAccepted());
+                n.schedulable(), n.scriptStale(), n.l4Allow(), n.driftAccepted(), n.publicAddress());
     }
 
     // ---- pomoćno ----

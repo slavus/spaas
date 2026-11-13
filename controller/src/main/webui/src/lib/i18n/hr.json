@@ -903,6 +903,7 @@
 		"ponovi": "Pokušaj ponovno",
 		"zauzet": "Servis je zauzet, spremanje nije moguće dok posao ne završi.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "Javna adresa edgea nije ispravna (IPv4 ili ime hosta, ne localhost ni host.docker.internal).",
 			"REPO_AUTH": "Repo odbija deploy ključ kontrolera: dodaj ga kao deploy key s pravom pisanja.",
 			"REPO_HAS_CLUSTER": "Repo već sadrži klaster (cluster.yml); koristi prazan repo.",
 			"SETUP_FAILED": "Postavljanje klastera nije uspjelo.",
@@ -3037,6 +3038,8 @@
 		"lozinkeRazlicite": "Lozinke se razlikuju.",
 		"putanja": "Putanja servisa",
 		"edge": "Adresa edgea",
+		"javnaAdresa": "Javna adresa edgea",
+		"javnaAdresaPod": "IPv4 adresa ili ime hosta na kojem ostali nodeovi dosežu ovaj server (WireGuard). Predložena je adresa zadane rute; promijeni je iza NAT-a.",
 		"pregledOpis": "Kontroler inicijalizira repo, pokreće Caddy ako ga je instalacija pripremila i ponovno se pokreće.",
 		"natrag": "Natrag",
 		"dalje": "Dalje",

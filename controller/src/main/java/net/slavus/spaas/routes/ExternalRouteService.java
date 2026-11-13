@@ -323,7 +323,8 @@ public class ExternalRouteService {
         ClusterConfig c = state.cluster();
         NodeConfig edge = state.nodes().get(c.edgeNode());
         String host = u.host();
-        if (edge != null && host.equalsIgnoreCase(String.valueOf(edge.address())) || knownEdgeAddresses.contains(host)) {
+        if (edge != null && (host.equalsIgnoreCase(String.valueOf(edge.address()))
+                || host.equalsIgnoreCase(String.valueOf(edge.publicAddress()))) || knownEdgeAddresses.contains(host)) {
             return "adresa edge noda (kontroler i Caddy)";
         }
         if (u.ipv4()) {
@@ -1140,7 +1141,7 @@ public class ExternalRouteService {
                         Map.of(RepoPaths.wgExternal(name), RepoYaml.write(peer)), Set.of(),
                         "wireguard: vanjski peer " + name + " " + ip, author);
                 audit.record(author, AUDIT_PEER, name + " " + ip);
-                return new Committed(peer, edgePub.get(), edge.address(), WgAddressing.edgeIp(wgSubnet), commit);
+                return new Committed(peer, edgePub.get(), edge.publicEndpoint(), WgAddressing.edgeIp(wgSubnet), commit);
             });
             String err = syncEdge();
             return new PeerSaved(c.peer(), c.edgePub(), c.edgeAddress(), c.edgeIp(), c.commit(), err);
@@ -1303,11 +1304,14 @@ public class ExternalRouteService {
                 List.copyOf(gateways), List.copyOf(resolvers));
         knownDockerNetworks = n.docker();
         List<String> edgeAddrs = new ArrayList<>(addresses);
-        String edgeAddress = RepoLock.run(() -> {
+        List<String> edgeAddresses = RepoLock.run(() -> {
             NodeConfig edge = ClusterState.load(git).nodes().get(edgeName);
-            return edge == null ? null : edge.address();
+            List<String> a = new ArrayList<>();
+            if (edge != null && edge.address() != null) a.add(edge.address());
+            if (edge != null && edge.publicAddress() != null) a.add(edge.publicAddress());
+            return a;
         });
-        if (edgeAddress != null) edgeAddrs.addAll(WireguardService.resolveIpv4(edgeAddress));
+        for (String a : edgeAddresses) edgeAddrs.addAll(WireguardService.resolveIpv4(a));
         knownEdgeAddresses = List.copyOf(edgeAddrs);
         WireguardService.rememberEdgeResolvers(n.resolvers());
         synchronized (edgeNetworks) {

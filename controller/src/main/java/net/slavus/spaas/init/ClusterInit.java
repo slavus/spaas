@@ -142,7 +142,8 @@ public final class ClusterInit {
                     null, EDGE, null, true, o.language(), null, 0)
                     .withFormatVersion(RepoFormat.CURRENT);
             NodeConfig edge = new NodeConfig(EDGE, o.edgeAddress(), o.edgePort(), "root", edgeHostKey, null, null,
-                    null, NodeConfig.Mode.SSH, o.basePath());
+                    null, NodeConfig.Mode.SSH, o.basePath(), null, null, null, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, o.publicAddress());
 
             byte[] caddyfile = CaddyfileRenderer.render(cluster, List.of(), Map.of(EDGE, edge), null);
             Map<String, byte[]> writes = new LinkedHashMap<>();

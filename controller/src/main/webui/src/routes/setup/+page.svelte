@@ -50,7 +50,8 @@
 		git: { repo: '', probe: null, confirmed: false },
 		adminPassword: '',
 		adminPassword2: '',
-		language: locale.lang
+		language: locale.lang,
+		publicAddress: ''
 	});
 
 	const provider = $derived(info?.dnsProviders.find((p) => p.id === form.dnsProvider) ?? null);
@@ -85,6 +86,7 @@
 		try {
 			info = await api.setupInfo(token);
 			if (!form.dnsProvider) chooseProvider(info.dnsProviders[0]?.id ?? '');
+			if (!form.publicAddress && info.publicAddress) form.publicAddress = info.publicAddress;
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) finished = true;
 			else loadError = describe(e);
@@ -190,6 +192,10 @@
 				<div class="field">
 					<label for="su-email">{t('klaster.acmeEmail')}<small>{t('klaster.acmeEmailPod')}</small></label>
 					<input id="su-email" type="email" spellcheck="false" bind:value={form.acmeEmail} />
+				</div>
+				<div class="field">
+					<label for="su-public">{t('postavljanje.javnaAdresa')}<small>{t('postavljanje.javnaAdresaPod')}</small></label>
+					<input id="su-public" type="text" spellcheck="false" bind:value={form.publicAddress} />
 				</div>
 				<div class="field">
 					<span class="flabel">{t('postavljanje.tls')}</span>
@@ -306,6 +312,8 @@
 					<dd><code>{info.basePath}</code></dd>
 					<dt>{t('postavljanje.edge')}</dt>
 					<dd><code>{info.edgeAddress}</code></dd>
+					<dt>{t('postavljanje.javnaAdresa')}</dt>
+					<dd><code>{form.publicAddress.trim()}</code></dd>
 				</dl>
 				<p class="mu small">{t('postavljanje.pregledOpis')}</p>
 			{/if}

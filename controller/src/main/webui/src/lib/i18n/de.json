@@ -902,6 +902,7 @@
 		"ponovi": "Erneut versuchen",
 		"zauzet": "Der Service ist beschäftigt; Speichern ist erst nach Ende des Jobs möglich.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "Die öffentliche Adresse des Edge ist ungültig (IPv4 oder Hostname, nicht localhost oder host.docker.internal).",
 			"REPO_AUTH": "Das Repository lehnt den Deploy-Schlüssel des Controllers ab: füge ihn als Deploy-Key mit Schreibrecht hinzu.",
 			"REPO_HAS_CLUSTER": "Das Repository enthält bereits einen Cluster (cluster.yml); verwende ein leeres Repository.",
 			"SETUP_FAILED": "Die Einrichtung des Clusters ist fehlgeschlagen.",
@@ -3033,6 +3034,8 @@
 		"lozinkeRazlicite": "Die Passwörter stimmen nicht überein.",
 		"putanja": "Pfad der Dienste",
 		"edge": "Edge-Adresse",
+		"javnaAdresa": "Öffentliche Adresse des Edge",
+		"javnaAdresaPod": "IPv4-Adresse oder Hostname, unter dem andere Nodes diesen Server erreichen (WireGuard). Vorgeschlagen ist die Adresse der Standardroute; hinter NAT ändern.",
 		"pregledOpis": "Der Controller initialisiert das Repository, startet Caddy, falls die Installation es vorbereitet hat, und startet neu.",
 		"natrag": "Zurück",
 		"dalje": "Weiter",

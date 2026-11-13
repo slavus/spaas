@@ -903,6 +903,7 @@
 		"ponovi": "Reintentar",
 		"zauzet": "El servicio está ocupado; no se puede guardar hasta que termine el trabajo.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "La dirección pública del edge no es válida (IPv4 o nombre de host, no localhost ni host.docker.internal).",
 			"REPO_AUTH": "El repositorio rechaza la clave de despliegue del controlador: añádela como deploy key con permiso de escritura.",
 			"REPO_HAS_CLUSTER": "El repositorio ya contiene un clúster (cluster.yml); usa un repositorio vacío.",
 			"SETUP_FAILED": "La configuración del clúster ha fallado.",
@@ -3037,6 +3038,8 @@
 		"lozinkeRazlicite": "Las contraseñas no coinciden.",
 		"putanja": "Ruta de servicios",
 		"edge": "Dirección del edge",
+		"javnaAdresa": "Dirección pública del edge",
+		"javnaAdresaPod": "Dirección IPv4 o nombre de host donde los demás nodos alcanzan este servidor (WireGuard). Se sugiere la dirección de la ruta predeterminada; cámbiala detrás de NAT.",
 		"pregledOpis": "El controlador inicializa el repositorio, inicia Caddy si la instalación lo preparó y se reinicia.",
 		"natrag": "Atrás",
 		"dalje": "Siguiente",

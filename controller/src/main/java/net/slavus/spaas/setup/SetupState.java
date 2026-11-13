@@ -37,6 +37,7 @@ public class SetupState {
     private final String basePath;
     private final int edgePort;
     private final List<String> edgeHostKeys;
+    private final String publicAddress;
     /** Postavljanje je uspjelo u ovom procesu (restart još nije gotov). */
     private volatile boolean done;
 
@@ -51,7 +52,10 @@ public class SetupState {
             @ConfigProperty(name = "spaas.setup.token") Optional<String> token,
             @ConfigProperty(name = "spaas.setup.base-path", defaultValue = DEFAULT_BASE_PATH) String basePath,
             @ConfigProperty(name = "spaas.setup.edge-port", defaultValue = "22") int edgePort,
-            @ConfigProperty(name = "spaas.setup.edge-hostkeys") Optional<String> edgeHostKeys) {
+            @ConfigProperty(name = "spaas.setup.edge-hostkeys") Optional<String> edgeHostKeys,
+            @ConfigProperty(name = "spaas.setup.public-address") Optional<String> publicAddress) {
+        this.publicAddress = publicAddress.map(String::strip).filter(net.slavus.spaas.repo.NodeConfig::isValidPublicAddress)
+                .orElse(null);
         this.edgeHostKeys = edgeHostKeys.map(s -> java.util.Arrays.stream(s.split(","))
                 .map(String::strip).filter(k -> k.startsWith("SHA256:")).toList()).orElse(List.of());
         this.repoUrl = repoUrl;
@@ -89,6 +93,14 @@ public class SetupState {
 
     public int edgePort() {
         return edgePort;
+    }
+
+    /**
+     * Javna adresa edgea koju je install.sh prepoznao ({@code SPAAS_SETUP_PUBLIC_ADDRESS}, izvor zadane rute ili
+     * {@code --public-address}); čarobnjak je nudi kao zadanu. Null: nije prepoznata (admin je upisuje).
+     */
+    public String publicAddress() {
+        return publicAddress;
     }
 
     /** Dopušteni otisci host ključa edgea (prazno: nepoznati, postavljanje se odbija). */

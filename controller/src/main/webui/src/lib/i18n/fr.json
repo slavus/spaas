@@ -903,6 +903,7 @@
 		"ponovi": "Réessayer",
 		"zauzet": "Le service est occupé ; l'enregistrement est impossible tant que la tâche n'est pas terminée.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "L'adresse publique de l'edge n'est pas valide (IPv4 ou nom d'hôte, ni localhost ni host.docker.internal).",
 			"REPO_AUTH": "Le dépôt refuse la clé de déploiement du contrôleur : ajoutez-la comme deploy key avec droit d'écriture.",
 			"REPO_HAS_CLUSTER": "Le dépôt contient déjà un cluster (cluster.yml) ; utilisez un dépôt vide.",
 			"SETUP_FAILED": "La configuration du cluster a échoué.",
@@ -3037,6 +3038,8 @@
 		"lozinkeRazlicite": "Les mots de passe diffèrent.",
 		"putanja": "Chemin des services",
 		"edge": "Adresse de l'edge",
+		"javnaAdresa": "Adresse publique de l'edge",
+		"javnaAdresaPod": "Adresse IPv4 ou nom d'hôte par lequel les autres nœuds joignent ce serveur (WireGuard). L'adresse de la route par défaut est proposée ; modifiez-la derrière un NAT.",
 		"pregledOpis": "Le contrôleur initialise le dépôt, démarre Caddy si l'installation l'a préparé, puis redémarre.",
 		"natrag": "Retour",
 		"dalje": "Suivant",

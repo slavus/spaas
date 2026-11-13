@@ -901,6 +901,7 @@
 		"ponovi": "再試行",
 		"zauzet": "サービスは処理中です。ジョブが完了するまで保存できません。",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "エッジの公開アドレスが無効です (IPv4 またはホスト名。localhost や host.docker.internal は不可)。",
 			"REPO_AUTH": "リポジトリがコントローラーのデプロイキーを拒否しました。書き込み権限付きの deploy key として追加してください。",
 			"REPO_HAS_CLUSTER": "リポジトリには既にクラスター（cluster.yml）があります。空のリポジトリを使ってください。",
 			"SETUP_FAILED": "クラスターのセットアップに失敗しました。",
@@ -3029,6 +3030,8 @@
 		"lozinkeRazlicite": "パスワードが一致しません。",
 		"putanja": "サービスのパス",
 		"edge": "Edge のアドレス",
+		"javnaAdresa": "エッジの公開アドレス",
+		"javnaAdresaPod": "他のノードがこのサーバーに到達する IPv4 アドレスまたはホスト名 (WireGuard)。デフォルトルートのアドレスを提案しています。NAT の背後では変更してください。",
 		"pregledOpis": "コントローラーはリポジトリを初期化し、インストーラーが準備していれば Caddy を起動してから再起動します。",
 		"natrag": "戻る",
 		"dalje": "次へ",

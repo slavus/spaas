@@ -321,6 +321,19 @@ class ClusterInitTest {
         assertEquals(0, run(InitOptions.parse(args("--edge-host-keys", "SHA256:drugi," + fp))).exit(), output());
     }
 
+    /** {@code --public-address}: javna adresa edgea u {@code nodes/edge.yml} (wg endpoint), uz SSH adresu. */
+    @Test
+    void publicAddressFlag() throws Exception {
+        assertEquals(0, run(InitOptions.parse(args("--public-address", "203.0.113.10"))).exit(), output());
+        String edge = remoteFile("nodes/edge.yml");
+        assertTrue(edge.contains("address: host.docker.internal"), edge);
+        assertTrue(edge.contains("publicAddress: 203.0.113.10"), edge);
+        for (String bad : List.of("host.docker.internal", "127.0.0.1", "a b", "edge:51820")) {
+            assertThrows(IllegalArgumentException.class, () -> InitOptions.parse(args("--public-address", bad)), bad);
+        }
+        assertEquals(null, InitOptions.parse(args()).publicAddress());
+    }
+
     @Test
     void repoHostKeyFlag() {
         String key = net.slavus.spaas.testsupport.TestKeys.PUBLIC + " komentar";

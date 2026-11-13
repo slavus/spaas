@@ -3,6 +3,7 @@ import { api, type SetupRepoProbe } from './api';
 import {
 	SETUP_HEADER,
 	canFinish,
+	domainStepReady,
 	gitReady,
 	setupRequest,
 	tokenFromFragment,
@@ -23,6 +24,7 @@ function form(over: Partial<SetupForm> = {}): SetupForm {
 		adminPassword: 'dugacka-lozinka-123',
 		adminPassword2: 'dugacka-lozinka-123',
 		language: 'en',
+		publicAddress: ' 203.0.113.10 ',
 		...over
 	};
 }
@@ -100,7 +102,8 @@ describe('setup', () => {
 			repo,
 			repoHostKey: 'ssh-ed25519 AAAAC3Nza',
 			adminPassword: 'dugacka-lozinka-123',
-			language: 'en'
+			language: 'en',
+			publicAddress: '203.0.113.10'
 		});
 		expect(canFinish({ ...f, adminPassword2: 'druga' })).toBe(false);
 		expect(canFinish({ ...f, dnsValues: { DNS_API_TOKEN: ' ' } })).toBe(false);
@@ -109,6 +112,11 @@ describe('setup', () => {
 		expect(internal.dnsProvider).toBeNull();
 		expect(internal.dnsValues).toEqual({});
 		expect(canFinish({ ...f, tls: 'internal', dnsValues: {} })).toBe(true);
+		// javna adresa edgea (WireGuard endpoint ostalih nodeova) je obavezna i ne smije biti adresa samo ovog hosta
+		for (const bad of ['', 'host.docker.internal', 'localhost', '127.0.0.1', 'edge:51820', 'a b']) {
+			expect(domainStepReady({ ...f, publicAddress: bad }), bad).toBe(false);
+		}
+		expect(domainStepReady({ ...f, publicAddress: 'edge.example.hr' })).toBe(true);
 	});
 
 	it('waitsForRestart', async () => {

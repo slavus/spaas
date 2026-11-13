@@ -112,6 +112,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 |---|---|
 | `name` | Node name (same as the file name) |
 | `address` | Address the controller uses for SSH |
+| `publicAddress` | Public IPv4 address or host name where other nodes reach the node. On the edge it is the WireGuard endpoint of all other nodes and the address DNS records should point to; an edge installed with `install.sh` has `address: host.docker.internal` (SSH from the controller container) and the detected public address here. Without the field `address` is used (clusters created before plan 9) |
 | `sshPort` | SSH port |
 | `sshUser` | SSH user (root) |
 | `hostKey` | Host key fingerprint (`SHA256:…`), checked on every connection |

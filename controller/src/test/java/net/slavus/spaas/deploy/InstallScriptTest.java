@@ -106,6 +106,9 @@ class InstallScriptTest {
         shim("id", "#!/usr/bin/env bash\necho \"${FAKE_UID:-0}\"\n");
         shim("hostname", "#!/usr/bin/env bash\necho '203.0.113.10 10.10.0.1'\n");
         shim("curl", LOGGER);
+        // izvor zadane rute (javna adresa edgea); ROUTE_SRC="" glumi server bez prepoznatljive adrese
+        shim("ip", "#!/usr/bin/env bash\nsrc=\"${ROUTE_SRC-203.0.113.10}\"; [ -n \"$src\" ] || exit 2\n"
+                + "echo \"1.1.1.1 via 203.0.113.1 dev eth0 src $src uid 0\"\n");
         // otisci host ključeva sshd-a (ssh-keygen -lf <datoteka>): idu u .env (bez TOFU-a za edge)
         shim("ssh-keygen", "#!/usr/bin/env bash\nf=\"${!#}\"; n=$(basename \"$f\" .pub)\n"
                 + "echo \"256 SHA256:otisak-$n root@host (ED25519)\"\n");
@@ -226,6 +229,8 @@ class InstallScriptTest {
         String env = read(spaas(".env"));
         assertTrue(env.contains("SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:0.9.0\n"), env);
         assertTrue(env.contains("SPAAS_SETUP_BASE_PATH=/services\n"), env);
+        // javna adresa edgea (izvor zadane rute): čarobnjak je nudi kao WireGuard endpoint
+        assertTrue(env.contains("SPAAS_SETUP_PUBLIC_ADDRESS=203.0.113.10\n"), env);
         assertFalse(env.contains("SPAAS_REPO_URL"), env);
         String token = token(r.out());
         assertEquals(43, token.length(), token);
@@ -681,6 +686,7 @@ class InstallScriptTest {
         assertTrue(r.log().contains("--edge-host-keys SHA256:otisak-ssh_host_ed25519_key,"
                 + "SHA256:otisak-ssh_host_rsa_key"), r.log());
         assertTrue(r.log().contains("--dns-provider hetzner"), r.log());
+        assertTrue(r.log().contains("--public-address 203.0.113.10"), r.log());
         String env = read(spaas(".env"));
         assertTrue(env.contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"), env);
         assertTrue(env.contains("SPAAS_ADMIN_PASSWORD="), env);
@@ -779,5 +785,34 @@ class InstallScriptTest {
         for (String name : written) {
             assertTrue(envNames.contains(name), name + " nije svojstvo SetupState (" + envNames + ")");
         }
+    }
+
+    /**
+     * Javna adresa edgea: {@code --public-address} ima prednost pred izvorom zadane rute; neispravna se odbija; bez
+     * prepoznatljive adrese i uz {@code --yes} (ili zastavice inita) instalacija ništa ne mijenja.
+     */
+    @Test
+    void publicAddressFlagDetectionAndRefusal() throws Exception {
+        Run r = install("--yes", "--public-address", "edge.example.hr");
+        assertEquals(0, r.code(), r.out());
+        assertTrue(read(spaas(".env")).contains("SPAAS_SETUP_PUBLIC_ADDRESS=edge.example.hr\n"));
+        assertTrue(r.out().contains("edge.example.hr"), r.out());
+
+        for (String bad : List.of("host.docker.internal", "127.0.0.1", "a;b")) {
+            Run b = install("--yes", "--public-address", bad);
+            assertEquals(2, b.code(), bad + ": " + b.out());
+        }
+
+        Files.delete(spaas("compose.yml"));
+        env.put("ROUTE_SRC", "");
+        Map<String, String> before = snapshot();
+        Run none = install("--yes");
+        assertEquals(2, none.code(), none.out());
+        assertTrue(none.out().contains("--public-address"), none.out());
+        assertEquals(before, snapshot());
+        List<String> flags = new ArrayList<>(FLAGS);
+        Run init = install(flags.toArray(String[]::new));
+        assertEquals(2, init.code(), init.out());
+        assertTrue(init.out().contains("--public-address"), init.out());
     }
 }

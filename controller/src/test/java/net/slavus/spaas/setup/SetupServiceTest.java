@@ -34,7 +34,7 @@ class SetupServiceTest {
         Files.createDirectories(tmp.resolve("keys"));
         Files.writeString(tmp.resolve("keys/id_ed25519"), TestKeys.PRIVATE);
         state = new SetupState(Optional.empty(), tmp.resolve("state").toString(), Optional.of("token-123456789"),
-                "/apps/", 2222, Optional.of("SHA256:a, SHA256:b,nije"));
+                "/apps/", 2222, Optional.of("SHA256:a, SHA256:b,nije"), Optional.of(" 203.0.113.10 "));
         service = new SetupService(state, n -> {
             throw new AssertionError("proba ne smije na node");
         }, null, null, tmp.resolve("keys").toString(), false);
@@ -74,7 +74,7 @@ class SetupServiceTest {
     void runAfterSetupDoneRefusedBeforeAnyChange() {
         state.markDone();
         SetupService.SetupRequest req = new SetupService.SetupRequest("apps.example.hr", "ops@example.hr", "internal",
-                null, null, "git@git.example.hr:x.git", TestKeys.PUBLIC, "dugacka-lozinka-123", "en");
+                null, null, "git@git.example.hr:x.git", TestKeys.PUBLIC, "dugacka-lozinka-123", "en", "203.0.113.10");
 
         assertThrows(SetupService.SetupNotRequiredException.class, () -> service.run(req));
         assertTrue(checkedKeys.isEmpty(), "ni git se ne smije provjeravati");
@@ -91,9 +91,14 @@ class SetupServiceTest {
         assertFalse(state.tokenMatches(""));
         assertFalse(state.tokenMatches(null));
         // bez tokena u .env nema postavljanja ni s praznim zaglavljem
-        SetupState none = new SetupState(Optional.empty(), tmp.toString(), Optional.of("  "), "../x", 0, Optional.empty());
+        SetupState none = new SetupState(Optional.empty(), tmp.toString(), Optional.of("  "), "../x", 0, Optional.empty(),
+                Optional.of("host.docker.internal"));
         assertFalse(none.tokenMatches(""));
         assertEquals("/services", none.basePath());
         assertEquals(22, none.edgePort());
+        // javna adresa iz install.sh se nudi u čarobnjaku; neispravna (npr. host.docker.internal) se ne nudi
+        assertEquals("203.0.113.10", state.publicAddress());
+        assertEquals("203.0.113.10", service.info().publicAddress());
+        assertEquals(null, none.publicAddress());
     }
 }

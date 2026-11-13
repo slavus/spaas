@@ -32,7 +32,8 @@ const INFO = {
 	sshPublicKey: 'ssh-ed25519 AAAAC3NzaKontroler',
 	basePath: '/services',
 	edgeAddress: 'host.docker.internal',
-	dnsProviders: [{ id: 'hetzner', envKeys: ['DNS_API_TOKEN'] }]
+	dnsProviders: [{ id: 'hetzner', envKeys: ['DNS_API_TOKEN'] }],
+	publicAddress: '203.0.113.10'
 };
 
 async function type(label: string, value: string) {
@@ -82,6 +83,12 @@ describe('postavljanje', () => {
 
 		await type(t('klaster.baznaDomena'), 'apps.example.hr');
 		await type(t('klaster.acmeEmail'), 'ops@example.hr');
+		// javnu adresu predlaže install.sh; admin je može promijeniti
+		const pub = screen.getByLabelText(t('postavljanje.javnaAdresa'), { exact: false }) as HTMLInputElement;
+		expect(pub.value).toBe('203.0.113.10');
+		await type(t('postavljanje.javnaAdresa'), 'host.docker.internal');
+		expect((screen.getByRole('button', { name: t('postavljanje.dalje') }) as HTMLButtonElement).disabled).toBe(true);
+		await type(t('postavljanje.javnaAdresa'), 'edge.example.hr');
 		await next();
 		await type('DNS_API_TOKEN', 'dns-tajna');
 		await next();
@@ -117,7 +124,8 @@ describe('postavljanje', () => {
 			dnsProvider: 'hetzner',
 			dnsValues: { DNS_API_TOKEN: 'dns-tajna' },
 			repoHostKey: 'ssh-ed25519 AAAAgit',
-			adminPassword: 'dugacka-lozinka-123'
+			adminPassword: 'dugacka-lozinka-123',
+			publicAddress: 'edge.example.hr'
 		});
 		expect(JSON.stringify(post.body)).not.toContain(TOKEN);
 	});

@@ -46,6 +46,7 @@ usage() {
 	cat <<'EOF'
 Usage: install.sh [--yes] [--base-path /services] [--controller-image <ref>]
                   [--images-archive <tar> [--images-archive-sha256 <hex>]] [--agent-port <port>] [--gui-port <port>]
+                  [--public-address <IPv4 or host name>]
                   [--base-domain <domain> --acme-email <e-mail> (--dns-provider <id> | --tls internal)
                    --repo <url> --repo-host-key "<type> <base64>"]
 
@@ -55,6 +56,9 @@ read from the environment (DNS_API_TOKEN, or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS
 the git server's SSH host key must be given with --repo-host-key (get it with `ssh-keyscan -t ed25519 <host>` and
 compare its fingerprint with the one your git server publishes).
 
+--public-address is the address other nodes use to reach this server (WireGuard endpoint, DNS records). By default
+it is the source address of the default route (ip route get); pass it when that is not the public address (NAT).
+
 For unattended installs (cloud-init, no terminal) pass --yes:  curl -fsSL …/install.sh | sh -s -- --yes
 An images archive must come with its checksum: --images-archive-sha256, or a SHA256SUMS file next to the archive.
 EOF
@@ -63,6 +67,21 @@ EOF
 # vrijednost bez razmaka, navodnika, obrnute kose crte i znakova ljuske (ide u .env i u argumente docker compose run)
 safe() {
 	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9@%+=:,./_~-]+$'
+}
+
+# javna adresa edgea: IPv4 ili ime hosta, ne adresa koju vidi samo ovaj host (isto kao NodeConfig.isValidPublicAddress)
+valid_public() {
+	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$' || return 1
+	case "$1" in *..*) return 1 ;; esac
+	l=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+	case "$l" in
+	host.docker.internal | localhost | *.localhost | 127.* | 0.0.0.0) return 1 ;;
+	esac
+	if printf '%s' "$l" | grep -Eq '^[0-9.]+$'; then
+		printf '%s' "$l" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || return 1
+		for o in $(printf '%s' "$l" | tr '.' ' '); do [ "$o" -le 255 ] || return 1; done
+	fi
+	return 0
 }
 
 valid_port() {
@@ -83,6 +102,7 @@ parse_args() {
 	REPO=""
 	REPO_HOST_KEY=""
 	TLS=""
+	PUBLIC_ADDRESS=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		-y | --yes)
@@ -94,7 +114,7 @@ parse_args() {
 			exit 0
 			;;
 		--base-path | --controller-image | --images-archive | --images-archive-sha256 | --agent-port | --gui-port | \
-			--base-domain | --acme-email | --dns-provider | --repo | --repo-host-key | --tls)
+			--base-domain | --acme-email | --dns-provider | --repo | --repo-host-key | --tls | --public-address)
 			[ $# -ge 2 ] || die 2 "$1 needs a value"
 			case "$1" in
 			--base-path) BASE_PATH=$2 ;;
@@ -109,6 +129,7 @@ parse_args() {
 			--repo) REPO=$2 ;;
 			--repo-host-key) REPO_HOST_KEY=$2 ;;
 			--tls) TLS=$2 ;;
+			--public-address) PUBLIC_ADDRESS=$2 ;;
 			esac
 			shift 2
 			;;
@@ -139,6 +160,10 @@ validate_args() {
 		valid_port "$GUI_PORT" || die 2 "--gui-port must be a number from 1 to 65535"
 	fi
 	GUI=${GUI_PORT:-8080}
+	if [ -n "$PUBLIC_ADDRESS" ] && ! valid_public "$PUBLIC_ADDRESS"; then
+		die 2 "--public-address must be an IPv4 address or host name that other nodes can reach (not localhost," \
+			"127.x or host.docker.internal)"
+	fi
 	if [ -n "$ARCHIVE" ]; then check_archive; fi
 	INIT=0
 	if [ -n "$BASE_DOMAIN$ACME_EMAIL$DNS_PROVIDER$REPO$TLS$REPO_HOST_KEY" ]; then
@@ -281,6 +306,20 @@ check_sshd() {
 		case "$fp" in SHA256:*) HOSTKEYS="${HOSTKEYS:+$HOSTKEYS,}$fp" ;; esac
 	done
 	[ -n "$HOSTKEYS" ] || die 4 "no SSH host keys found (/etc/ssh/ssh_host_*_key.pub, ssh-keygen); nothing was changed"
+}
+
+# javna adresa edgea (WireGuard endpoint ostalih nodeova): --public-address ili izvor zadane rute. Bez nje se uz --yes
+# ili zastavice inita ne instalira (čarobnjak je inače traži)
+check_public_address() {
+	PUBLIC=$PUBLIC_ADDRESS
+	if [ -z "$PUBLIC" ]; then
+		PUBLIC=$(ip -4 route get 1.1.1.1 2>/dev/null </dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1)
+		valid_public "${PUBLIC:-x}" || PUBLIC=""
+	fi
+	if [ -z "$PUBLIC" ] && { [ "$INIT" = 1 ] || [ "$YES" = 1 ]; }; then
+		die 2 "the public address of this server could not be detected (no default route): pass" \
+			"--public-address <IPv4 or host name> (other nodes reach this server there over WireGuard); nothing was changed."
+	fi
 }
 
 check_dns_env() {
@@ -502,7 +541,8 @@ write_env() {
 	if [ -n "$GUI_PORT" ]; then set_env "$ENV" SPAAS_GUI_PORT "$GUI_PORT"; fi
 	if [ "$INIT" = 1 ]; then
 		# ostaci prekinutog načina postavljanja
-		unset_env "$ENV" SPAAS_SETUP_TOKEN SPAAS_SETUP_BASE_PATH SPAAS_SETUP_EDGE_PORT SPAAS_SETUP_EDGE_HOSTKEYS
+		unset_env "$ENV" SPAAS_SETUP_TOKEN SPAAS_SETUP_BASE_PATH SPAAS_SETUP_EDGE_PORT SPAAS_SETUP_EDGE_HOSTKEYS \
+			SPAAS_SETUP_PUBLIC_ADDRESS
 		set_env "$ENV" SPAAS_REPO_URL "$REPO"
 		ADMIN_PASSWORD=$(get_env "$ENV" SPAAS_ADMIN_PASSWORD)
 		if [ -z "$ADMIN_PASSWORD" ]; then
@@ -519,6 +559,7 @@ write_env() {
 		fi
 		set_env "$ENV" SPAAS_SETUP_BASE_PATH "$BASE_PATH"
 		set_env "$ENV" SPAAS_SETUP_EDGE_HOSTKEYS "$HOSTKEYS"
+		if [ -n "$PUBLIC" ]; then set_env "$ENV" SPAAS_SETUP_PUBLIC_ADDRESS "$PUBLIC"; fi
 		if [ "$EDGE_PORT" != 22 ]; then set_env "$ENV" SPAAS_SETUP_EDGE_PORT "$EDGE_PORT"; fi
 	fi
 	chmod 600 "$ENV"
@@ -597,7 +638,8 @@ agent_port_note() {
 # init sa zastavicama; nakon uspješnog pusha compose kontrolera odmah ide na mjesto, a Caddy ne ruši instalaciju
 init_flags() {
 	set -- init --base-domain "$BASE_DOMAIN" --acme-email "$ACME_EMAIL" --repo "$REPO" --base-path "$BASE_PATH" \
-		--write-caddyfile /data/state/Caddyfile.init --repo-host-key "$REPO_HOST_KEY" --edge-host-keys "$HOSTKEYS"
+		--write-caddyfile /data/state/Caddyfile.init --repo-host-key "$REPO_HOST_KEY" --edge-host-keys "$HOSTKEYS" \
+		--public-address "$PUBLIC"
 	if [ -n "$TLS" ]; then set -- "$@" --tls internal; else set -- "$@" --dns-provider "$DNS_PROVIDER"; fi
 	if [ "$EDGE_PORT" != 22 ]; then set -- "$@" --edge-port "$EDGE_PORT"; fi
 	code=0
@@ -680,11 +722,13 @@ main() {
 	check_http_client
 	check_ports
 	check_sshd
+	check_public_address
 	check_dns_env
 
 	say "spaas will be installed on this server:"
 	say "  controller:  /opt/spaas ($IMAGE), web interface and setup on 127.0.0.1:$GUI, agent port $AP"
 	say "  services:    $BASE_PATH"
+	say "  public:      ${PUBLIC:-(set in the setup wizard)} (other nodes reach this server here over WireGuard)"
 	if [ "$CADDY" = 1 ]; then
 		say "  caddy:       $BASE_PATH/caddy (ports 80 and 443)"
 	else

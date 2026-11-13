@@ -71,17 +71,19 @@ class SetupResourceTest {
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
-            return Map.of(
-                    "spaas.repo-url", "",
-                    "spaas.admin-password", "",
-                    "spaas.state-dir", ROOT.resolve("state").toString(),
-                    "spaas.keys-dir", ROOT.resolve("keys").toString(),
-                    "quarkus.datasource.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("spaas.db"),
-                    "quarkus.datasource.metricsdb.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("metrics.db"),
-                    "spaas.setup.token", TOKEN,
-                    "spaas.setup.exit", "false",
+            return Map.ofEntries(
+                    Map.entry("spaas.repo-url", ""),
+                    Map.entry("spaas.admin-password", ""),
+                    Map.entry("spaas.state-dir", ROOT.resolve("state").toString()),
+                    Map.entry("spaas.keys-dir", ROOT.resolve("keys").toString()),
+                    Map.entry("quarkus.datasource.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("spaas.db")),
+                    Map.entry("quarkus.datasource.metricsdb.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("metrics.db")),
+                    Map.entry("spaas.setup.token", TOKEN),
+                    Map.entry("spaas.setup.exit", "false"),
                     // otisci host ključeva edgea koje je install.sh pročitao iz /etc/ssh (bez TOFU-a)
-                    "spaas.setup.edge-hostkeys", EDGE_FINGERPRINT + ",SHA256:drugi-kljuc-hosta");
+                    Map.entry("spaas.setup.edge-hostkeys", EDGE_FINGERPRINT + ",SHA256:drugi-kljuc-hosta"),
+                    // javna adresa edgea koju je install.sh prepoznao (izvor zadane rute); čarobnjak je nudi
+                    Map.entry("spaas.setup.public-address", "198.51.100.20"));
         }
     }
 
@@ -141,6 +143,7 @@ class SetupResourceTest {
         b.put("repoHostKey", null);
         b.put("adminPassword", ADMIN_PASSWORD);
         b.put("language", "en");
+        b.put("publicAddress", "203.0.113.10");
         return b;
     }
 
@@ -301,6 +304,9 @@ class SetupResourceTest {
             assertTrue(edgeYml.contains("basePath: /services"), edgeYml);
             // isti (provjereni) otisak kojim se čarobnjak spojio na edge
             assertTrue(edgeYml.contains("hostKey: " + EDGE_FINGERPRINT), edgeYml);
+            // SSH iz kontrolera ide na host kontejnera, a ostali nodeovi edge dosežu na javnoj adresi (wg endpoint)
+            assertTrue(edgeYml.contains("address: host.docker.internal"), edgeYml);
+            assertTrue(edgeYml.contains("publicAddress: 203.0.113.10"), edgeYml);
         }
 
         // edge: .env Caddyja (0600) s DNS varijablom, početni Caddyfile, pa compose up
@@ -377,6 +383,12 @@ class SetupResourceTest {
         b = request();
         b.put("dnsValues", Map.of());
         api().body(b).post("/api/setup").then().statusCode(422).body("violations[0].code", equalTo("DNS_VALUES_INVALID"));
+        for (String bad : java.util.Arrays.asList(null, "", "host.docker.internal", "127.0.0.1", "edge:51820")) {
+            b = request();
+            b.put("publicAddress", bad);
+            api().body(b).post("/api/setup").then().statusCode(422)
+                    .body("violations[0].code", equalTo("PUBLIC_ADDRESS_INVALID"));
+        }
         assertTrue(edge.events().isEmpty());
         try (Git g = Git.open(bare.toFile())) {
             assertTrue(g.getRepository().resolve("HEAD") == null, "repo mora ostati prazan");

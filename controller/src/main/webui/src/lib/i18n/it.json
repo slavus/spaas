@@ -903,6 +903,7 @@
 		"ponovi": "Riprova",
 		"zauzet": "Il servizio è occupato; non è possibile salvare finché il job non termina.",
 		"kod": {
+			"PUBLIC_ADDRESS_INVALID": "L'indirizzo pubblico dell'edge non è valido (IPv4 o nome host, non localhost né host.docker.internal).",
 			"REPO_AUTH": "Il repository rifiuta la chiave di deploy del controller: aggiungila come deploy key con permesso di scrittura.",
 			"REPO_HAS_CLUSTER": "Il repository contiene già un cluster (cluster.yml); usa un repository vuoto.",
 			"SETUP_FAILED": "La configurazione del cluster non è riuscita.",
@@ -3037,6 +3038,8 @@
 		"lozinkeRazlicite": "Le password non coincidono.",
 		"putanja": "Percorso dei servizi",
 		"edge": "Indirizzo edge",
+		"javnaAdresa": "Indirizzo pubblico dell'edge",
+		"javnaAdresaPod": "Indirizzo IPv4 o nome host con cui gli altri nodi raggiungono questo server (WireGuard). Viene proposto l'indirizzo della rotta predefinita; cambialo dietro NAT.",
 		"pregledOpis": "Il controller inizializza il repository, avvia Caddy se l'installazione lo ha preparato e si riavvia.",
 		"natrag": "Indietro",
 		"dalje": "Avanti",

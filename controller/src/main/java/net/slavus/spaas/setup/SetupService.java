@@ -89,7 +89,8 @@ public class SetupService {
     public record DnsProviderInfo(String id, List<String> envKeys) {}
 
     /** {@code GET /api/setup}: javni ključ kontrolera (deploy ključ i authorized_keys), bazna putanja, adresa edgea. */
-    public record SetupInfo(String sshPublicKey, String basePath, String edgeAddress, List<DnsProviderInfo> dnsProviders) {}
+    public record SetupInfo(String sshPublicKey, String basePath, String edgeAddress, List<DnsProviderInfo> dnsProviders,
+            String publicAddress) {}
 
     /** {@code hostKey}: kad je zadan (potvrđen otisak), provjerava se i pristup deploy ključem. */
     public record RepoProbeRequest(String repo, String hostKey) {}
@@ -97,9 +98,13 @@ public class SetupService {
     /** Host ključ i otisak SSH git poslužitelja; uz potvrđeni ključ i dostupnost ({@code reachable}, {@code authFailed}). */
     public record RepoProbe(String hostKey, String fingerprint, Boolean reachable, Boolean authFailed, String error) {}
 
-    /** {@code tls}: {@code dns} (zadano) ili {@code internal}; {@code dnsValues} samo za {@code dns}. */
+    /**
+     * {@code tls}: {@code dns} (zadano) ili {@code internal}; {@code dnsValues} samo za {@code dns}. {@code publicAddress}:
+     * javna adresa edgea (WireGuard endpoint ostalih nodeova, {@code publicAddress} u {@code nodes/edge.yml}).
+     */
     public record SetupRequest(String baseDomain, String acmeEmail, String tls, String dnsProvider,
-            Map<String, String> dnsValues, String repo, String repoHostKey, String adminPassword, String language) {}
+            Map<String, String> dnsValues, String repo, String repoHostKey, String adminPassword, String language,
+            String publicAddress) {}
 
     /** {@code caddy}: {@code started}, {@code skipped} (postojeći server) ili {@code failed} uz {@code caddyError}. */
     public record SetupDone(boolean restart, String caddy, String caddyError) {}
@@ -160,7 +165,7 @@ public class SetupService {
     public SetupInfo info() {
         List<DnsProviderInfo> dns = DnsProviders.SUPPORTED.stream()
                 .map(p -> new DnsProviderInfo(p.id(), p.envKeys())).toList();
-        return new SetupInfo(publicKey(), state.basePath(), state.edgeAddress(), dns);
+        return new SetupInfo(publicKey(), state.basePath(), state.edgeAddress(), dns, state.publicAddress());
     }
 
     /**
@@ -253,7 +258,7 @@ public class SetupService {
 
             InitOptions opts = new InitOptions(v.baseDomain(), v.acmeEmail(), v.dnsProvider(), v.repo(),
                     state.edgeAddress(), state.edgePort(), v.internal(), state.basePath(), v.language(),
-                    v.repoHostKey(), edgeKey.fingerprint(), state.edgeHostKeys(), null);
+                    v.repoHostKey(), edgeKey.fingerprint(), state.edgeHostKeys(), null, v.publicAddress());
             ByteArrayOutputStream text = new ByteArrayOutputStream();
             ClusterInit.Result init = ClusterInit.run(opts, keysDir, state.stateDir(), (h, p) -> {
                 throw new IllegalStateException("host ključ " + h + ":" + p + " je već provjeren");
@@ -292,7 +297,8 @@ public class SetupService {
     }
 
     private record Valid(String baseDomain, String acmeEmail, boolean internal, String dnsProvider,
-            Map<String, String> dnsValues, String repo, String repoHostKey, String adminPassword, String language) {}
+            Map<String, String> dnsValues, String repo, String repoHostKey, String adminPassword, String language,
+            String publicAddress) {}
 
     private Valid validate(SetupRequest req) {
         if (req == null) throw new IllegalArgumentException("Nedostaje zahtjev postavljanja");
@@ -354,8 +360,14 @@ public class SetupService {
             v.add(new Violation("LANG_UNKNOWN", null, "Nepoznat jezik (podržani: "
                     + String.join(", ", Languages.SUPPORTED) + ")"));
         }
+        String publicAddress = req.publicAddress() == null ? "" : req.publicAddress().strip();
+        if (!NodeConfig.isValidPublicAddress(publicAddress)) {
+            v.add(new Violation("PUBLIC_ADDRESS_INVALID", null, "Javna adresa edgea mora biti IPv4 adresa ili ime hosta"
+                    + " na kojem ga ostali nodeovi dosežu (ne host.docker.internal ni localhost)"));
+        }
         if (!v.isEmpty()) throw new ValidationException(v);
-        return new Valid(base, email, internal, provider, values, repo, hostKey, password, req.language());
+        return new Valid(base, email, internal, provider, values, repo, hostKey, password, req.language(),
+                publicAddress);
     }
 
     private URIish parseRepo(String url) {
