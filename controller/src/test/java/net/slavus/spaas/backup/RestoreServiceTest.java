@@ -280,7 +280,7 @@ class RestoreServiceTest {
         int verify = n2Index(c -> c.contains("jq -e"));
         assertTrue(mkdir >= 0 && mkdir < fetch && fetch < removed && removed < verify, n2.commands().toString());
         String f = n2.commands().get(fetch);
-        assertTrue(f.startsWith("docker run --rm --pull never --env-file " + TMP + "/env -v " + TMP + "/pass:/p:ro"
+        assertTrue(f.startsWith(BackupInstaller.nodeImageSelect() + "docker run --rm --pull never --env-file " + TMP + "/env -v " + TMP + "/pass:/p:ro"
                 + " -e RESTIC_PASSWORD_FILE=/p -v /backups:/backups " + BackupInstaller.nodeImageRef() + " bash -c "),
                 f);
         assertTrue(f.contains("restic -r s3:https://s3.example/bucket/spaas/alfa restore latest:/backups/alfa/" + TS

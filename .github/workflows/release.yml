@@ -24,7 +24,9 @@ permissions:
   contents: read
 
 concurrency:
-  # jedno izdanje u isto vrijeme: node/caddy tagovi su zajednički svim verzijama
+  # jedno izdanje u isto vrijeme: node/caddy tagovi su zajednički svim verzijama. GitHub u grupi drži jedan pokrenut i
+  # jedan čekajući run, a stariji čekajući otkazuje: tri v* taga gurnuta zajedno = srednje izdanje se tiho otkaže.
+  # Tagove izdanja gurati jedan po jedan (i pričekati kraj prethodnog), otkazani ponoviti ("Re-run all jobs").
   group: release
   cancel-in-progress: false
 
@@ -89,6 +91,20 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: SPAAS_FIRST_RELEASE samo za prvo izdanje
+        if: vars.SPAAS_FIRST_RELEASE == 'true'
+        shell: bash
+        env:
+          PREFIX: ${{ steps.meta.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          # kad spaas-controller već ima tag, paketi postoje: 401/403 više ne smije značiti "nema ga"
+          for t in latest "${{ steps.meta.outputs.version }}"; do
+            if docker buildx imagetools inspect "$PREFIX/spaas-controller:$t" >/dev/null 2>&1; then
+              echo "spaas-controller:$t već postoji: maknite repo varijablu SPAAS_FIRST_RELEASE" >&2
+              exit 1
+            fi
+          done
       - id: state
         name: Stanje tagova spaas-node / spaas-caddy (dev/image-state.sh)
         shell: bash
@@ -120,6 +136,8 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          cache: maven
+          cache-dependency-path: controller/pom.xml
       - name: Unit testovi kontrolera
         env:
           CI: "true"
@@ -281,7 +299,8 @@ jobs:
             if out="$(docker buildx imagetools inspect --format '{{json .Image}}' "$PREFIX/spaas-controller:latest" 2>&1)"; then
               current="$(printf '%s' "$out" | jq -r '(if has("config") then [.] else [to_entries[] | select(.key | startswith("unknown") | not) | .value] end)
                 | map(.config.Labels["org.opencontainers.image.version"] // "") | max')"
-            elif ! printf '%s' "$out" | grep -Eiq 'manifest unknown|name unknown|: not found|no such manifest'; then
+            elif ! { printf '%s' "$out" | grep -Fq "$PREFIX/spaas-controller:latest: not found" \
+                || printf '%s' "$out" | grep -Eiq 'manifest unknown|name unknown|no such manifest'; }; then
               [ -n "$FIRST" ] || { printf '%s\n' "$out" >&2; exit 1; }
             fi
             if [ -z "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then

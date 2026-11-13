@@ -169,6 +169,10 @@ class ImageEnsureTest {
 
             assertEquals(ImageEnsure.Outcome.BUILT, r.outcome(), label);
             assertTrue(r.detail().contains("sha konteksta"), r.detail());
+            // povučeni image ne ostaje pod tagom (neuspio build inače ostavlja PRESENT s tuđim kontekstom)
+            int rm = ex.commands().indexOf("docker image rm '" + IMAGE + "'");
+            int b = ex.commands().size() - 1;
+            assertTrue(rm >= 0 && rm < b, ex.commands().toString());
             String build = ex.commands().get(ex.commands().size() - 1);
             assertEquals("docker build --label 'net.slavus.spaas.context-sha256=" + SHA + "' -t '" + IMAGE + "' '"
                     + ImageEnsure.buildDir(IMAGE) + "'", build);

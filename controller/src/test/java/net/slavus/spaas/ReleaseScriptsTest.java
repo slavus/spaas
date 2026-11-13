@@ -68,12 +68,14 @@ class ReleaseScriptsTest {
 
     @Test
     void onlyClearNotFoundIsAbsent() throws Exception {
-        for (String msg : new String[] {"ERROR: ghcr.io/slavus/spaas-node:0.6.0: not found",
+        for (String msg : new String[] {"ERROR: x/spaas-node:1: not found",
                 "ERROR: MANIFEST_UNKNOWN: manifest unknown"}) {
             assertEquals(new Out(0, "absent", ""), run("echo '" + msg + "' >&2; exit 1\n", "x/spaas-node:1", SHA));
         }
+        // "not found" mora biti o tom imageu, ne npr. o samom dockeru
         for (String msg : new String[] {"ERROR: 503 Service Unavailable", "dial tcp: i/o timeout",
-                "ERROR: failed to authorize: 403 Forbidden"}) {
+                "ERROR: failed to authorize: 403 Forbidden", "sh: docker: not found",
+                "ERROR: x/other:1: not found"}) {
             Out o = run("echo '" + msg + "' >&2; exit 1\n", "x/spaas-node:1", SHA);
             assertEquals(1, o.code(), msg);
             assertEquals("", o.stdout(), msg);
@@ -82,6 +84,9 @@ class ReleaseScriptsTest {
         // prvo izdanje (paket još ne postoji, GHCR odgovara 403/denied): samo uz izričitu zastavicu
         assertEquals("absent", run("echo 'ERROR: failed to authorize: 403 Forbidden' >&2; exit 1\n",
                 "--first-release", "x/spaas-node:1", SHA).stdout());
+        // i tada samo prava greška ovlasti, ne bilo koji broj 403 u tekstu
+        assertEquals(1, run("echo 'ERROR: dial tcp 10.0.0.1:4030: i/o timeout' >&2; exit 1\n",
+                "--first-release", "x/spaas-node:1", SHA).code());
     }
 
     @Test

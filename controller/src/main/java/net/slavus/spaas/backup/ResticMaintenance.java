@@ -552,7 +552,8 @@ public class ResticMaintenance {
 
     /** {@code restic -r <repo> <args>} u jednokratnom kontejneru na nodeu, bez ijedne tajne u naredbi. */
     static String resticRun(String dir, Svc svc, List<String> args) {
-        StringBuilder sb = new StringBuilder("docker run --rm --pull never -v ").append(quote(dir + "/pass:/p:ro"))
+        StringBuilder sb = new StringBuilder(BackupInstaller.nodeImageSelect())
+                .append("docker run --rm --pull never -v ").append(quote(dir + "/pass:/p:ro"))
                 .append(" -e RESTIC_PASSWORD_FILE=/p").append(RestoreSteps.sshMount(svc.repo())).append(' ')
                 .append(BackupInstaller.nodeImageRef()).append(" restic").append(SftpTarget.resticOption(svc.repo()))
                 .append(" -r ").append(quote(svc.repo())).append(" --retry-lock ").append(RETRY_LOCK);

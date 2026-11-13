@@ -877,13 +877,28 @@ public class BackupInstaller {
     }
 
     /**
-     * Image za jednokratne kontejnere na nodeu (vraćanje, SFTP održavanje), kao izraz ljuske:
-     * {@link SpaasImages#node()} kad postoji, inače image kojim {@code spaas-node} trenutno radi (node koji još nije
-     * prešao na novi image, npr. {@code spaas/node:0.5.0}; restic i bash su u svim verzijama).
+     * Izbor imagea za jednokratne kontejnere na nodeu (vraćanje, SFTP održavanje), kao naredbe ljuske koje prethode
+     * {@code docker run … }{@link #nodeImageRef()}: {@link SpaasImages#node()} kad postoji, inače
+     * {@code SPAAS_NODE_IMAGE} iz {@value #NODE_DOTENV} (datoteka koju piše spaas) — samo ime spaas-node imagea koje na
+     * nodeu postoji (node koji još nije prešao na novi image, npr. {@code spaas/node:0.5.0}). Ti kontejneri dobivaju
+     * vjerodajnice backupa, pa image tuđeg kontejnera istog imena nikad ne dolazi u obzir. Bez imagea: jasna greška i
+     * izlaz 1 (docker run se ne izvodi).
      */
+    public static String nodeImageSelect() {
+        return nodeImageSelect(NODE_DOTENV);
+    }
+
+    static String nodeImageSelect(String dotenv) {
+        return "spaas_img=" + quote(SpaasImages.node()) + "; docker image inspect \"$spaas_img\" >/dev/null 2>&1"
+                + " || spaas_img=$(sed -n 's/^SPAAS_NODE_IMAGE=//p' " + quote(dotenv) + " 2>/dev/null"
+                + " | grep -Ex '([a-z0-9.:_-]+/)*spaas[/-]node:[A-Za-z0-9._-]+' | head -n 1); [ -n \"$spaas_img\" ]"
+                + " && docker image inspect \"$spaas_img\" >/dev/null 2>&1 || { echo 'spaas-node image nije na nodeu ("
+                + SpaasImages.node() + " ni SPAAS_NODE_IMAGE iz " + dotenv + ")' >&2; exit 1; }; ";
+    }
+
+    /** Image koji je odabrao {@link #nodeImageSelect()}. */
     public static String nodeImageRef() {
-        return "\"$(i=" + quote(SpaasImages.node()) + "; docker image inspect \"$i\" >/dev/null 2>&1"
-                + " || i=$(docker inspect -f '{{.Config.Image}}' " + NODE_PROJECT + " 2>/dev/null); echo \"$i\")\"";
+        return "\"$spaas_img\"";
     }
 
     /** Build kontekst {@code images/node} iz resursa kontrolera. */

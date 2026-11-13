@@ -121,7 +121,8 @@ public final class RestoreSteps {
     }
 
     private static String withTempCreds(String repository, String tmpDir, String script) {
-        return "docker run --rm --pull never --env-file " + quote(tmpDir + "/env") + " -v "
+        return BackupInstaller.nodeImageSelect() + "docker run --rm --pull never --env-file "
+                + quote(tmpDir + "/env") + " -v "
                 + quote(tmpDir + "/pass:/p:ro") + " -e RESTIC_PASSWORD_FILE=/p -v " + BackupInstaller.BACKUPS + ":"
                 + BackupInstaller.BACKUPS + sshMount(repository) + " " + BackupInstaller.nodeImageRef()
                 + " bash -c " + quote(script);

@@ -659,7 +659,7 @@ class ResticMaintenanceTest {
         assertEquals(2, edgeResticCommands().size(), edge.commands().toString());
         for (String svc : List.of("alfa", "beta")) {
             String c = edgeCommandFor(svc);
-            assertTrue(c.startsWith("docker run --rm --pull never "), c);
+            assertTrue(c.startsWith(BackupInstaller.nodeImageSelect() + "docker run --rm --pull never "), c);
             assertFalse(c.contains("--env-file"), c);
             assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
             assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);

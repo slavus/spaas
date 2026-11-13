@@ -537,31 +537,52 @@ class BackupInstallerTest {
     }
 
     /**
-     * Jednokratni kontejneri (vraćanje, SFTP održavanje) na nodeu koji još nije prešao na novi image koriste image
-     * kojim spaas-node trenutno radi, umjesto „No such image“.
+     * Jednokratni kontejneri (vraćanje, SFTP održavanje) dobivaju vjerodajnice backupa, pa image biraju samo iz onoga
+     * što je spaas sam zapisao: {@link net.slavus.spaas.SpaasImages#node()}, inače {@code SPAAS_NODE_IMAGE} iz
+     * {@code .env} spaas-nodea ako je ime spaas-node imagea i postoji na nodeu; inače jasna greška (izlaz 1).
      */
     @Test
-    void nodeImageRefFallsBackToRunningSpaasNode(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+    void nodeImageSelectUsesOnlySpaasWrittenImage(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
         Path docker = tmp.resolve("docker");
+        Path present = Files.createDirectories(tmp.resolve("present"));
+        // docker image inspect <ref>: postoji ako u present/ postoji datoteka s imenom ref (/ -> _)
         Files.writeString(docker, "#!/bin/sh\n"
-                + "if [ \"$1 $2\" = \"image inspect\" ]; then [ -f " + tmp.resolve("present") + " ]; exit $?; fi\n"
-                + "if [ \"$1\" = inspect ]; then echo spaas/node:0.5.0; exit 0; fi\nexit 9\n");
+                + "if [ \"$1 $2\" = \"image inspect\" ]; then f=$(printf '%s' \"$3\" | tr / _); [ -f " + present
+                + "/\"$f\" ]; exit $?; fi\n"
+                + "if [ \"$1\" = inspect ]; then echo evil/thing:1; exit 0; fi\nexit 9\n");
         docker.toFile().setExecutable(true);
-        java.util.function.Supplier<String> run = () -> {
+        Path env = tmp.resolve("node.env");
+        record R(int code, String out, String err) {}
+        java.util.function.Supplier<R> run = () -> {
             try {
-                ProcessBuilder pb = new ProcessBuilder("sh", "-c", "printf '%s' " + BackupInstaller.nodeImageRef());
+                ProcessBuilder pb = new ProcessBuilder("sh", "-c",
+                        BackupInstaller.nodeImageSelect(env.toString()) + "printf '%s' " + BackupInstaller.nodeImageRef());
                 pb.environment().put("PATH", tmp + ":" + System.getenv("PATH"));
                 Process pr = pb.start();
                 String out = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                pr.waitFor();
-                return out;
+                String err = new String(pr.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+                return new R(pr.waitFor(), out, err);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
         };
-        assertEquals("spaas/node:0.5.0", run.get());
-        Files.writeString(tmp.resolve("present"), "");
-        assertEquals(net.slavus.spaas.SpaasImages.node(), run.get());
+        String node = net.slavus.spaas.SpaasImages.node();
+        // ništa: jasna greška, docker run se ne izvodi
+        R none = run.get();
+        assertEquals(1, none.code());
+        assertTrue(none.err().contains("spaas-node image nije na nodeu"), none.err());
+        // tuđi image u .env (ili tuđi kontejner spaas-node): ne
+        Files.writeString(env, "SPAAS_BASE=/srv\nSPAAS_NODE_IMAGE=evil/thing:1\n");
+        Files.writeString(present.resolve("evil_thing:1"), "");
+        assertEquals(1, run.get().code());
+        // stari spaas-node iz .env, postoji na nodeu
+        Files.writeString(env, "SPAAS_BASE=/srv\nSPAAS_NODE_IMAGE=spaas/node:0.5.0\n");
+        assertEquals(1, run.get().code(), "iz .env, ali ga nema na nodeu");
+        Files.writeString(present.resolve("spaas_node:0.5.0"), "");
+        assertEquals(new R(0, "spaas/node:0.5.0", ""), run.get());
+        // trenutni image ima prednost
+        Files.writeString(present.resolve(node.replace('/', '_')), "");
+        assertEquals(new R(0, node, ""), run.get());
     }
 
     /** Korak posla kaže kako je image došao na node i zašto (npr. registry odbio pull). */

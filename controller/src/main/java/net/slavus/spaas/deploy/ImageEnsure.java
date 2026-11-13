@@ -82,6 +82,8 @@ public final class ImageEnsure {
                     log.accept("Image " + image + " povučen iz registryja");
                     return new Result(Outcome.PULLED, "povučen iz registryja");
                 }
+                // povučeni image ne smije ostati pod tagom: kad build ne uspije, sljedeći ensure bi ga vidio kao PRESENT
+                ex.exec("docker image rm " + q, TIMEOUT);
                 reason = "povučeni image ima drugi sha konteksta (" + (label == null || label.isEmpty() ? "bez labele"
                         : abbrev(label)) + ", ugrađeni " + abbrev(contextSha) + ")";
             } else {

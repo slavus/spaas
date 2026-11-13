@@ -4,8 +4,9 @@
 #   dev/image-state.sh [--first-release] <image:tag> <sha256 konteksta>
 #
 # Ispiše:
-#   absent     tag ne postoji (samo jasno "not found" / "manifest unknown"; uz --first-release i 401/403/denied, jer
-#              GHCR za paket koji još ne postoji odgovara kao za tuđi)
+#   absent     tag ne postoji (samo jasno "<ref>: not found" / "manifest unknown"; uz --first-release i 401/403/denied,
+#              jer GHCR za paket koji još ne postoji odgovara kao za tuđi; release.yml odbija --first-release čim
+#              spaas-controller već ima objavljen tag)
 #   same       tag postoji i svaka arhitektura ima labelu net.slavus.spaas.context-sha256 jednaku <sha>
 #   different  tag postoji, a labela (bilo koje arhitekture) nedostaje ili je drugačija: images/* se promijenio bez
 #              novog taga (SpaasImages.NODE_TAG / CADDY_TAG)
@@ -33,11 +34,13 @@ if out="$(docker buildx imagetools inspect --format '{{json .Image}}' "$ref" 2>&
     if [ "$labels" = "$sha" ]; then echo same; else echo different; fi
     exit 0
 fi
-if printf '%s' "$out" | grep -Eiq 'manifest unknown|name unknown|: not found|no such manifest'; then
+# "not found" samo za ovaj image (ne npr. "sh: docker: not found")
+if printf '%s' "$out" | grep -Fq "$ref: not found" \
+        || printf '%s' "$out" | grep -Eiq 'manifest unknown|name unknown|no such manifest'; then
     echo absent
     exit 0
 fi
-if [ "$first" = true ] && printf '%s' "$out" | grep -Eiq '401|403|denied|unauthorized|forbidden'; then
+if [ "$first" = true ] && printf '%s' "$out" | grep -Eiq '\b40[13]\b|denied|unauthorized|forbidden'; then
     echo absent
     exit 0
 fi
