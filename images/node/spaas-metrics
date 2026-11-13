@@ -465,10 +465,11 @@ cmd_events() {
 }
 
 EV_PID=""
+PUSH_PID=""
 
 cmd_run() {
   start
-  trap 'du_running && kill "$DU_PID" 2> /dev/null; [ -n "$EV_PID" ] && kill "$EV_PID" 2> /dev/null; rm -rf "$WORK"; exit 0' TERM INT
+  trap 'du_running && kill "$DU_PID" 2> /dev/null; [ -n "$EV_PID" ] && kill "$EV_PID" 2> /dev/null; [ -n "$PUSH_PID" ] && kill "$PUSH_PID" 2> /dev/null; rm -rf "$WORK"; exit 0' TERM INT
   local now next last_du
   if agent_on; then
     events_loop &
@@ -484,7 +485,12 @@ cmd_run() {
       DU_PID=$!
     fi
     write_sample "$now"
-    push_sample "$now"
+    # push u pozadini: edge koji ne odgovara (blackhole) ne smije razvući ritam uzorkovanja; dok prethodni push još
+    # traje, ovaj uzorak ostaje za SSH čitanje
+    if [ -z "$PUSH_PID" ] || ! kill -0 "$PUSH_PID" 2> /dev/null; then
+      push_sample "$now" &
+      PUSH_PID=$!
+    fi
     cleanup "$now"
     touch "$DIR/.heartbeat"
     now="$(date +%s)"
