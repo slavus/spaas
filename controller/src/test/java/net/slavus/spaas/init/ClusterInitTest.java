@@ -57,9 +57,96 @@ class ClusterInitTest {
                 "--base-domain", "apps.example.hr",
                 "--acme-email", "admin@example.hr",
                 "--dns-provider", "hetzner",
-                "--repo", bare.toUri().toString()));
+                "--repo", bare.toUri().toString(),
+                // bez TOFU-a: otisak ključa edgea je poznat unaprijed (install.sh ga čita iz /etc/ssh)
+                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey)));
         args.addAll(List.of(extra));
         return args;
+    }
+
+    /** Bez {@code --edge-host-keys}: otisak se ispiše, ništa se ne pusha (R-m2, bez TOFU-a). */
+    @Test
+    void edgeWithoutHostKeysRefused() throws Exception {
+        List<String> noEdgeKeys = new ArrayList<>(args());
+        noEdgeKeys.subList(noEdgeKeys.size() - 2, noEdgeKeys.size()).clear();
+
+        ClusterInit.Result r = run(InitOptions.parse(noEdgeKeys));
+
+        assertEquals(ClusterInit.EXIT_HOST_KEY_REQUIRED, r.exit(), output());
+        assertTrue(output().contains(SshNodeExecutor.fingerprint(edgeKey)), output());
+        assertTrue(output().contains("--edge-host-keys"), output());
+        assertTrue(output().contains("ssh-keygen -lf"), output());
+        try (Git g = Git.open(bare.toFile())) {
+            assertNull(g.getRepository().resolve("HEAD"), "ništa se ne smije pushati");
+        }
+        assertFalse(Files.exists(keys.resolve("age.key")));
+    }
+
+    /** SSH repo bez {@code --repo-host-key}: otisak i redak ključa se ispišu, ništa se ne pamti ni ne klonira. */
+    @Test
+    void sshRepoWithoutHostKeyRefused() throws Exception {
+        PublicKey gitKey = SshKeys.generateEd25519().getPublic();
+        InitCommand.HostKeyProbe gitProbe = (h, p) -> {
+            probed.add(h + ":" + p);
+            return gitKey;
+        };
+        InitOptions o = InitOptions.parse(List.of("--base-domain", "apps.example.hr", "--acme-email",
+                "admin@example.hr", "--tls", "internal", "--repo", "ssh://git@git.example.hr/infra/klaster.git",
+                "--edge-host-keys", SshNodeExecutor.fingerprint(edgeKey)));
+
+        ClusterInit.Result r = ClusterInit.run(o, keys, state, gitProbe, new PrintStream(out, true, StandardCharsets.UTF_8));
+
+        assertEquals(ClusterInit.EXIT_HOST_KEY_REQUIRED, r.exit(), output());
+        assertTrue(output().contains(SshNodeExecutor.fingerprint(gitKey)), output());
+        assertTrue(output().contains("--repo-host-key") && output().contains("ssh-keyscan"), output());
+        assertFalse(Files.exists(keys.resolve("known_hosts")), "ključ se ne smije zapamtiti bez potvrde");
+        assertEquals(List.of("git.example.hr:22"), probed);
+    }
+
+    /**
+     * Ponovno pokretanje nakon pusha (R-I1): repo s klasterom koji je pushao upravo ovaj kontroler (oznaka
+     * {@code <state>/init-pushed}, isti primatelj u repou) daje {@link ClusterInit#EXIT_OWN_CLUSTER}; tuđi klaster i dalje
+     * {@link ClusterInit#EXIT_HAS_CLUSTER}.
+     */
+    @Test
+    void ownPushRecognisedForeignClusterRefused() throws Exception {
+        assertEquals(0, runInit().exit(), output());
+        String marker = Files.readString(state.resolve(ClusterInit.PUSHED_MARKER));
+        assertTrue(marker.contains("repo=" + bare.toUri()), marker);
+        assertTrue(marker.contains("commit=" + headOfRemote()), marker);
+
+        out.reset();
+        assertEquals(ClusterInit.EXIT_OWN_CLUSTER, runInit().exit(), output());
+
+        // drugi repo s tuđim klasterom (isti kontroler, oznaka je za prvi repo)
+        Path foreign = tmp.resolve("tudji.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(foreign.toFile()).call().close();
+        Path seed = tmp.resolve("seed-tudji");
+        try (Git g = Git.cloneRepository().setURI(foreign.toUri().toString()).setDirectory(seed.toFile()).call()) {
+            Files.writeString(seed.resolve("cluster.yml"), "name: tudji\n");
+            Files.createDirectories(seed.resolve("cluster"));
+            Files.writeString(seed.resolve("cluster/recipients.txt"), "age1tudjiprimatelj\n");
+            g.add().addFilepattern(".").call();
+            PersonIdent who = new PersonIdent("r", "r@x");
+            g.commit().setMessage("tuđi klaster").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        List<String> other = new ArrayList<>(args());
+        other.set(other.indexOf("--repo") + 1, foreign.toUri().toString());
+        out.reset();
+        assertEquals(ClusterInit.EXIT_HAS_CLUSTER, run(InitOptions.parse(other)).exit(), output());
+
+        // isti repo, ali klaster u njemu je zamijenjen tuđim (primatelj više nije naš)
+        Path seed2 = tmp.resolve("seed-zamjena");
+        try (Git g = Git.cloneRepository().setURI(bare.toUri().toString()).setDirectory(seed2.toFile()).call()) {
+            Files.writeString(seed2.resolve("cluster/recipients.txt"), "age1tudjiprimatelj\n");
+            g.add().addFilepattern(".").call();
+            PersonIdent who = new PersonIdent("r", "r@x");
+            g.commit().setMessage("zamjena").setAuthor(who).setCommitter(who).call();
+            g.push().setRemote("origin").add("HEAD:refs/heads/main").call();
+        }
+        out.reset();
+        assertEquals(ClusterInit.EXIT_HAS_CLUSTER, runInit().exit(), output());
     }
 
     private InitCommand.HostKeyProbe probe() {
@@ -247,12 +334,12 @@ class ClusterInitTest {
                 InitOptions.parse(args("--edge-host-keys", "SHA256:a,SHA256:b")).edgeHostKeysAllowed());
     }
 
-    /** CLI: repo s klasterom ima vlastiti izlazni kod (install.sh tada nastavlja ako je to njegov klaster). */
+    /** CLI: vlastiti klaster (prekinuto pokretanje nakon pusha) ima svoj izlazni kod; install.sh nastavlja samo na njega. */
     @Test
-    void cliExitCodeForExistingCluster() throws Exception {
+    void cliExitCodeForOwnCluster() throws Exception {
         assertEquals(0, cli(args()), output());
         out.reset();
-        assertEquals(ClusterInit.EXIT_HAS_CLUSTER, cli(args()), output());
+        assertEquals(ClusterInit.EXIT_OWN_CLUSTER, cli(args()), output());
     }
 
     @Test

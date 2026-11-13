@@ -77,8 +77,9 @@ public class InitCommand implements QuarkusApplication {
 
     /**
      * Izvodi {@code init} ({@link ClusterInit}); vraća izlazni kod (0 uspjeh, 2 neispravni argumenti, 3 repo nije
-     * dostupan, 5 repo već ima klaster, 1 ostalo). {@code args[0]} je {@code "init"}. Uz
-     * {@code --write-caddyfile} početni Caddyfile ide i u tu datoteku (install.sh ga daje Caddyju).
+     * dostupan, 5 repo već ima tuđi klaster, 6 repo ima klaster koji je pushao ovaj kontroler, 7 host ključ git
+     * poslužitelja ili edgea nije zadan, 1 ostalo). {@code args[0]} je {@code "init"}. Uz {@code --write-caddyfile}
+     * početni Caddyfile ide i u tu datoteku (install.sh ga daje Caddyju).
      */
     public static int init(List<String> args, Path keysDir, Path stateDir, HostKeyProbe probe, PrintStream out) {
         InitOptions opts;
@@ -100,7 +101,7 @@ public class InitCommand implements QuarkusApplication {
                 return 1;
             }
         }
-        // repo s klasterom: vlastiti kod (5), install.sh nakon prekinutog pokretanja tada nastavlja
+        // 5 tuđi klaster, 6 klaster ovog kontrolera (install.sh nastavlja samo na 6), 7 host ključ nije zadan
         return r.exit();
     }
 

@@ -270,7 +270,8 @@ class NativeImageSmokeIT {
     @Test
     @Order(2)
     void initOverSshAndGit() throws Exception {
-        assertTrue(initFirst.contains("SHA256:"), "otisak host ključa gita:\n" + initFirst);
+        // potvrđeni ključ gita (--repo-host-key) ide u known_hosts bez probe; prvi init staje samo na deploy ključu
+        assertTrue(initFirst.contains("deploy key"), initFirst);
         assertEquals(0, initCode, initSecond);
         String log = onEdge("git --git-dir=/srv/spaas.git log --format=%s main");
         assertTrue(log.contains("spaas: init klastera"), log);
@@ -497,10 +498,15 @@ class NativeImageSmokeIT {
 
     /** {@code docker run <image> init …} s volumenima ključeva i stanja; vraća ispis (izlazni kod u {@link #initCode}). */
     private static String runInit() throws IOException, InterruptedException {
+        // bez TOFU-a: ključ git poslužitelja (sshd edgea) i otisci ključeva edgea iz testnog kontejnera
+        String repoHostKey = onEdge("awk '{print $1\" \"$2}' /etc/ssh/ssh_host_ed25519_key.pub").strip();
+        String edgeHostKeys = onEdge("for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$f\" | awk '{print $2}';"
+                + " done | paste -sd, -").strip();
         Out r = host(300, "docker", "run", "--rm", "--network", network.getId(),
                 "-v", keysVolume + ":/data/keys", "-v", stateVolume + ":/data/state", image,
                 "init", "--base-domain", "test.local", "--acme-email", "admin@test.local", "--repo", REPO,
-                "--tls", "internal", "--edge-address", EDGE_IP, "--edge-port", "22");
+                "--tls", "internal", "--edge-address", EDGE_IP, "--edge-port", "22",
+                "--repo-host-key", repoHostKey, "--edge-host-keys", edgeHostKeys);
         initCode = r.code();
         System.out.println("== init (izlaz " + initCode + ")\n" + r.out());
         return r.out();

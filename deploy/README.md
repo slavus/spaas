@@ -99,15 +99,30 @@ Cloud konzoli). Token se stvara u Cloud konzoli, u projektu koji drži DNS zonu.
 
 ## 3. Init klastera
 
-Git repo mora postojati i biti prazan. U `/opt/spaas`:
+Git repo mora postojati i biti prazan. Host ključevi se ne prihvaćaju na prvo viđenje (bez TOFU-a), pa ih init traži
+unaprijed:
+
+```sh
+# ključ git poslužitelja; otisak usporedi s onim koji objavljuje poslužitelj (npr. GitHub/Gitea dokumentacija)
+ssh-keyscan -t ed25519 git.example.hr | tee /tmp/git.key | ssh-keygen -lf -
+# otisci ključeva ovog (edge) hosta
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+U `/opt/spaas`:
 
 ```sh
 docker compose run --rm controller init \
   --base-domain apps.example.hr \
   --acme-email admin@example.hr \
   --dns-provider hetzner \
-  --repo git@git.example.hr:infra/klaster.git
+  --repo git@git.example.hr:infra/klaster.git \
+  --repo-host-key "$(awk '{print $2" "$3}' /tmp/git.key)" \
+  --edge-host-keys "$(for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f" | awk '{print $2}'; done | paste -sd,)"
 ```
+
+Bez `--repo-host-key` (za SSH repo) ili `--edge-host-keys` init ispiše ponuđeni otisak i redak ključa, ne mijenja ništa i
+završi s izlazom 7. Lokalni `file://` repo (razvoj, testovi) nema host ključa.
 
 Opcije:
 
@@ -123,13 +138,15 @@ Init radi ovo:
 
 1. U `_data/keys` stvara `id_ed25519` (SSH ključ kontrolera) i `age.key` (ključ za tajne), oba `0600`.
    Postojeći SSH ključ se ponovno koristi.
-2. Za SSH repo jednom dohvaća host ključ git poslužitelja, sprema ga u `_data/keys/known_hosts` i ispisuje
-   otisak. **Usporedi ga s otiskom koji objavljuje git poslužitelj.** Poslije toga se svaki drugi ključ odbija.
-3. Dohvaća host ključ edge noda i zapisuje u repo `cluster.yml`, `nodes/edge.yml`,
-   `cluster/recipients.txt` i početni `caddy/Caddyfile`, pa ih commita (`spaas: init klastera`) i pusha.
+2. Za SSH repo potvrđeni host ključ (`--repo-host-key`) sprema u `_data/keys/known_hosts`; poslije se svaki drugi
+   ključ odbija.
+3. Dohvaća host ključ edge noda (mora biti jedan od `--edge-host-keys`) i zapisuje u repo `cluster.yml`,
+   `nodes/edge.yml`, `cluster/recipients.txt` i početni `caddy/Caddyfile`, pa ih commita (`spaas: init klastera`) i
+   pusha.
 4. Ispisuje javni SSH ključ kontrolera.
 
-Ako repo već ima `cluster.yml`, init prekida i ništa ne mijenja.
+Ako repo već ima `cluster.yml`, init prekida i ništa ne mijenja (izlaz 5; izlaz 6 kad je to klaster koji je pushao
+upravo ovaj kontroler, npr. nakon prekinute instalacije).
 
 Javni ključ treba dodati:
 
@@ -181,7 +198,8 @@ preuzme iz GUI-ja.
    ```sh
    cd /opt/spaas && docker compose run --rm controller init \
      --base-domain apps.example.hr --acme-email admin@example.hr --dns-provider hetzner \
-     --repo git@git.example.hr:infra/klaster.git --base-path /apps
+     --repo git@git.example.hr:infra/klaster.git --base-path /apps \
+     --repo-host-key "ssh-ed25519 AAAA…" --edge-host-keys "SHA256:…,SHA256:…"
    ```
 
    Osnovna putanja noda može se poslije promijeniti (`PATCH /api/nodes/<node>` s `{"basePath": "/apps"}`) samo

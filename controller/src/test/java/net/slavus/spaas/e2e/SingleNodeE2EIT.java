@@ -126,7 +126,9 @@ class SingleNodeE2EIT {
                         "--repo", repo,
                         "--tls", "internal",
                         "--edge-address", node.getHost(),
-                        "--edge-port", String.valueOf(node.getMappedPort(22))),
+                        "--edge-port", String.valueOf(node.getMappedPort(22)),
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(node.getHost(), node.getMappedPort(22))),
                 keys, state, SshNodeExecutor::probeHostPublicKey, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals(0, code, out.toString(StandardCharsets.UTF_8));
 

@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 import net.slavus.spaas.caddy.CaddyfileRenderer;
@@ -52,6 +53,16 @@ public final class ClusterInit {
     public static final int EXIT_REPO = 3;
     /** Repo već ima {@code cluster.yml} (zasebna vrijednost, da čarobnjak zna razlog). */
     public static final int EXIT_HAS_CLUSTER = 5;
+    /**
+     * Repo već ima klaster koji je pushao upravo ovaj kontroler (prekinuto pokretanje nakon pusha): oznaka
+     * {@value #PUSHED_MARKER} je za isti repo, a age primatelj lokalnog {@code age.key} je u primateljima repoa. Samo
+     * na ovaj izlaz install.sh nastavlja; tuđi klaster je uvijek {@link #EXIT_HAS_CLUSTER}.
+     */
+    public static final int EXIT_OWN_CLUSTER = 6;
+    /** Host ključ SSH git poslužitelja ili edgea nije zadan (bez TOFU-a): otisak se ispiše, ništa se ne mijenja. */
+    public static final int EXIT_HOST_KEY_REQUIRED = 7;
+    /** Oznaka uspješnog pusha u {@code <state-dir>}: {@code repo=}, {@code commit=}, {@code recipient=}. */
+    public static final String PUSHED_MARKER = "init-pushed";
 
     /**
      * {@code exit} 0 uspjeh; {@code commit}: pushani init commit; {@code sshPublicKey}: javni ključ kontrolera
@@ -73,7 +84,8 @@ public final class ClusterInit {
             publicKey = ensureSshKey(sshKeyFile, out);
             String sshKey = publicKey;
             String repo = o.repo();
-            trustGitServer(repo, o.parsedRepoHostKey(), keysDir.resolve("known_hosts"), probe, out);
+            String refused = trustGitServer(repo, o.parsedRepoHostKey(), keysDir.resolve("known_hosts"), probe, out);
+            if (refused != null) return new Result(EXIT_HOST_KEY_REQUIRED, null, publicKey, refused, null);
 
             work = Files.createTempDirectory(stateDir, "init-");
             JGitStore git;
@@ -87,13 +99,31 @@ public final class ClusterInit {
                 return new Result(EXIT_REPO, null, publicKey, why, null);
             }
             if (git.read(RepoPaths.clusterYml()).isPresent()) {
+                Optional<String> own = ownPush(git, repo, keysDir.resolve("age.key"), stateDir);
+                if (own.isPresent()) {
+                    out.println("Repo " + repo + " već sadrži klaster koji je pushao ovaj kontroler (commit "
+                            + own.get() + "); ništa nije promijenjeno.");
+                    return new Result(EXIT_OWN_CLUSTER, own.get(), publicKey, null, null);
+                }
                 String why = "repo već sadrži " + RepoPaths.clusterYml() + "; klaster je već inicijaliziran";
                 out.println("Greška: " + why + ". Ništa nije promijenjeno.");
                 return new Result(EXIT_HAS_CLUSTER, null, publicKey, why, null);
             }
 
-            String edgeHostKey = o.edgeHostKey() != null ? o.edgeHostKey()
-                    : SshNodeExecutor.fingerprint(probe.probe(o.edgeAddress(), o.edgePort()));
+            String edgeHostKey = o.edgeHostKey();
+            if (edgeHostKey == null) {
+                edgeHostKey = SshNodeExecutor.fingerprint(probe.probe(o.edgeAddress(), o.edgePort()));
+                if (o.edgeHostKeysAllowed().isEmpty()) {
+                    // bez TOFU-a: otisak se ispiše, a prihvaća se tek kad ga operater potvrdi zastavicom
+                    String why = "host ključ edge noda " + o.edgeAddress() + ":" + o.edgePort() + " nije potvrđen";
+                    out.println("Greška: " + why + ". Edge je ponudio ključ s otiskom " + edgeHostKey + ".");
+                    out.println("Na edge nodeu usporedi ga s otiscima ključeva hosta:");
+                    out.println("  for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$f\"; done");
+                    out.println("i ponovi init s --edge-host-keys " + edgeHostKey + " (više otisaka odvoji zarezom)."
+                            + " Ništa nije promijenjeno.");
+                    return new Result(EXIT_HOST_KEY_REQUIRED, null, publicKey, why, null);
+                }
+            }
             if (!o.edgeHostKeysAllowed().isEmpty() && !o.edgeHostKeysAllowed().contains(edgeHostKey)) {
                 // bez TOFU-a: ključ koji je edge ponudio nije nijedan od ključeva iz /etc/ssh hosta
                 String why = "host ključ edge noda " + o.edgeAddress() + ":" + o.edgePort() + " (" + edgeHostKey
@@ -134,6 +164,7 @@ public final class ClusterInit {
                 return new Result(EXIT_ERROR, null, publicKey, why, null);
             }
 
+            writePushedMarker(stateDir, repo, commit, age.recipient());
             out.println("Klaster " + cluster.baseDomain() + " je inicijaliziran i pushan u " + repo + ".");
             printKeyInstructions(out, sshKey, o.edgeAddress());
             out.println("Otisak host ključa edge noda (" + o.edgeAddress() + ":" + o.edgePort() + "): " + edgeHostKey);
@@ -173,7 +204,9 @@ public final class ClusterInit {
             // ponovljeni pokušaj u istoj sekundi (čarobnjak) ne smije pasti na postojećoj kopiji
             String stamp = String.valueOf(Instant.now().getEpochSecond());
             Path backup = file.resolveSibling("age.key." + stamp + ".bak");
-            for (int i = 1; Files.exists(backup); i++) backup = file.resolveSibling("age.key." + stamp + "-" + i + ".bak");
+            for (int i = 1; Files.exists(backup); i++) {
+                backup = file.resolveSibling("age.key." + stamp + "-" + i + ".bak");
+            }
             Files.move(file, backup);
             out.println("Postojeći age ključ premješten u " + backup + ".");
         }
@@ -182,11 +215,52 @@ public final class ClusterInit {
         return age;
     }
 
+    /** Oznaka uspješnog pusha (0600): dokaz za ponovno pokretanje da je klaster u repou naš ({@link #ownPush}). */
+    private static void writePushedMarker(Path stateDir, String repo, String commit, String recipient)
+            throws IOException {
+        Path f = stateDir.resolve(PUSHED_MARKER);
+        Path tmp = Files.createTempFile(stateDir, PUSHED_MARKER, ".tmp",
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
+        Files.writeString(tmp, "repo=" + repo + "\ncommit=" + commit + "\nrecipient=" + recipient + "\n",
+                StandardCharsets.UTF_8);
+        Files.move(tmp, f, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+    }
+
     /**
-     * Host ključ SSH git poslužitelja u {@code known_hosts}: potvrđeni ključ (čarobnjak) zamjenjuje zapis bez probe;
-     * bez njega (CLI) TOFU: za host bez zapisa ključ se dohvati jednom i ispiše otisak za provjeru.
+     * Commit iz oznake {@value #PUSHED_MARKER} kad je klaster u repou naš: oznaka je za isti repo, lokalni
+     * {@code age.key} je onaj iz oznake, a njegov primatelj je među primateljima repoa (tuđi klaster ih nema).
      */
-    private static void trustGitServer(String repo, PublicKey confirmed, Path knownHosts,
+    static Optional<String> ownPush(JGitStore git, String repo, Path ageKey, Path stateDir) throws IOException {
+        Path f = stateDir.resolve(PUSHED_MARKER);
+        if (!Files.isRegularFile(f) || !Files.isRegularFile(ageKey)) return Optional.empty();
+        Map<String, String> m = new LinkedHashMap<>();
+        for (String line : Files.readAllLines(f, StandardCharsets.UTF_8)) {
+            int i = line.indexOf('=');
+            if (i > 0) m.put(line.substring(0, i), line.substring(i + 1).strip());
+        }
+        String recipient = m.get("recipient");
+        if (!repo.equals(m.get("repo")) || recipient == null || recipient.isEmpty()) return Optional.empty();
+        String local;
+        try {
+            local = net.slavus.spaas.secrets.AgeIdentity.recipientOf(AgeKeys.load(ageKey));
+        } catch (RuntimeException e) {
+            return Optional.empty();
+        }
+        if (!recipient.equals(local)) return Optional.empty();
+        boolean listed = git.read(Recipients.PATH)
+                .map(b -> new String(b, StandardCharsets.UTF_8).lines().map(String::strip).anyMatch(recipient::equals))
+                .orElse(false);
+        return listed ? Optional.ofNullable(m.get("commit")) : Optional.empty();
+    }
+
+    /**
+     * Host ključ SSH git poslužitelja u {@code known_hosts}: potvrđeni ključ zamjenjuje zapis bez probe; ranije
+     * potvrđen zapis ostaje. Bez njega se ništa ne pamti (bez TOFU-a): ključ se dohvati samo da se ispišu otisak i redak za
+     * {@code --repo-host-key}, a vraća se razlog odbijanja. {@code file://} (razvoj, testovi) nema host ključa.
+     */
+    private static String trustGitServer(String repo, PublicKey confirmed, Path knownHosts,
             InitCommand.HostKeyProbe probe, PrintStream out) {
         URIish uri;
         try {
@@ -197,18 +271,22 @@ public final class ClusterInit {
         String scheme = uri.getScheme();
         boolean ssh = scheme == null ? uri.getHost() != null
                 : List.of("ssh", "git+ssh", "ssh+git").contains(scheme);
-        if (!ssh) return;
+        if (!ssh) return null;
         int port = uri.getPort() > 0 ? uri.getPort() : InitOptions.SSH_PORT;
         if (confirmed != null) {
             KnownHosts.replace(knownHosts, uri.getHost(), port, confirmed);
-            return;
+            return null;
         }
-        if (KnownHosts.contains(knownHosts, uri.getHost(), port)) return;
+        if (KnownHosts.contains(knownHosts, uri.getHost(), port)) return null;
         PublicKey key = probe.probe(uri.getHost(), port);
-        KnownHosts.add(knownHosts, uri.getHost(), port, key);
-        out.println("Host ključ git poslužitelja " + uri.getHost() + ":" + port + " je "
-                + SshNodeExecutor.fingerprint(key) + " (spremljen u " + knownHosts + ").");
-        out.println("Usporedi otisak s onim koji objavljuje git poslužitelj; ubuduće se drugi ključ odbija.");
+        String why = "host ključ git poslužitelja " + uri.getHost() + ":" + port + " nije potvrđen";
+        out.println("Greška: " + why + ". Poslužitelj je ponudio ključ s otiskom " + SshNodeExecutor.fingerprint(key)
+                + ":");
+        out.println("  " + org.apache.sshd.common.config.keys.PublicKeyEntry.toString(key));
+        out.println("Usporedi otisak s onim koji objavljuje git poslužitelj (npr. ssh-keyscan -t ed25519 "
+                + uri.getHost() + " | ssh-keygen -lf -) i ponovi init s --repo-host-key \"<vrsta> <base64>\"."
+                + " Ništa nije promijenjeno.");
+        return why;
     }
 
     private static void printKeyInstructions(PrintStream out, String publicKey, String edgeAddress) {

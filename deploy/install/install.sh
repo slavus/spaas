@@ -269,9 +269,13 @@ check_sshd() {
 	fi
 	EDGE_PORT=$(printf '%s\n' "$cfg" | awk 'tolower($1)=="port"{print $2; exit}')
 	valid_port "${EDGE_PORT:-x}" || EDGE_PORT=22
-	# otisci host ključeva ovog hosta: kontroler prihvaća samo ove ključeve edgea (bez TOFU-a)
+	# otisci host ključeva ovog hosta: kontroler prihvaća samo ove ključeve edgea (bez TOFU-a). Putanje su iz
+	# `sshd -T` (HostKey, i nestandardne), a bez njih zadane /etc/ssh/ssh_host_*_key
+	paths=$(printf '%s\n' "$cfg" | awk 'tolower($1)=="hostkey"{print $2}')
+	[ -n "$paths" ] || paths=$(for f in "$R"/etc/ssh/ssh_host_*_key.pub; do printf '%s\n' "${f#"$R"}"; done | sed 's/\.pub$//')
 	HOSTKEYS=""
-	for f in "$R"/etc/ssh/ssh_host_*_key.pub; do
+	for p in $paths; do
+		f="$R$p.pub"
 		[ -f "$f" ] || continue
 		fp=$(ssh-keygen -lf "$f" 2>/dev/null </dev/null | awk '{print $2}')
 		case "$fp" in SHA256:*) HOSTKEYS="${HOSTKEYS:+$HOSTKEYS,}$fp" ;; esac
@@ -480,7 +484,6 @@ random_token() {
 
 write_env() {
 	ENV="$SPAAS_DIR/.env"
-	PREV_REPO=$(get_env "$ENV" SPAAS_REPO_URL)
 	set_env "$ENV" SPAAS_CONTROLLER_IMAGE "$PINNED"
 	set_env "$ENV" SPAAS_IMAGES_PREFIX "$PREFIX"
 	if [ -n "$AGENT_PORT" ]; then set_env "$ENV" SPAAS_AGENT_PORT "$AGENT_PORT"; fi
@@ -582,14 +585,20 @@ init_flags() {
 	code=0
 	compose_install run --rm --no-deps -T controller "$@" || code=$?
 	resumed=0
-	if [ "$code" = 5 ] && [ "$PREV_REPO" = "$REPO" ]; then
-		# prethodno pokretanje je pushalo klaster u ovaj repo pa je prekinuto: nastavlja se
+	if [ "$code" = 6 ]; then
+		# init je dokazao da je klaster u repou naš (oznaka pusha ovog kontrolera i njegov age primatelj u repou):
+		# prethodno pokretanje je pushalo pa je prekinuto
 		say "The repository already contains this cluster (an earlier run pushed it); continuing."
 		resumed=1
 	elif [ "$code" = 5 ]; then
 		say ""
-		say "The repository already contains a cluster (cluster.yml). Use an empty repository; nothing was installed."
+		say "The repository already contains a cluster (cluster.yml) that this installation did not create."
+		say "Use an empty repository; nothing was installed."
 		exit 5
+	elif [ "$code" = 7 ]; then
+		say ""
+		say "spaas init refused an unconfirmed SSH host key (see above); nothing was installed."
+		exit 7
 	elif [ "$code" != 0 ]; then
 		say ""
 		say "spaas init did not finish (exit $code). If the repository rejected the key, add this key to the git"

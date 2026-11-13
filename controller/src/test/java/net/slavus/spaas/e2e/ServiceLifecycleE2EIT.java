@@ -185,7 +185,9 @@ class ServiceLifecycleE2EIT {
                             "--repo", repo,
                             "--tls", "internal",
                             "--edge-address", ip(edge),
-                            "--edge-port", "22"),
+                            "--edge-port", "22",
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(ip(edge), 22)),
                     keys, state, SshNodeExecutor::probeHostPublicKey,
                     new PrintStream(out, true, StandardCharsets.UTF_8));
             if (code != 0) throw new IllegalStateException("init: " + out.toString(StandardCharsets.UTF_8));

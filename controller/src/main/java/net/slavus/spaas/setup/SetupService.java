@@ -262,7 +262,9 @@ public class SetupService {
             if (init.exit() != ClusterInit.EXIT_OK) {
                 String code = switch (init.exit()) {
                     case ClusterInit.EXIT_REPO -> REPO_AUTH;
-                    case ClusterInit.EXIT_HAS_CLUSTER -> REPO_HAS_CLUSTER;
+                    // i vlastiti klaster: postavljanje ne nastavlja na repou s klasterom (početni Caddyfile i ostalo
+                    // bi falili); oporavak je ručni, poruka kaže zašto
+                    case ClusterInit.EXIT_HAS_CLUSTER, ClusterInit.EXIT_OWN_CLUSTER -> REPO_HAS_CLUSTER;
                     default -> SETUP_FAILED;
                 };
                 throw violation(code, "Inicijalizacija klastera nije uspjela: " + init.error());

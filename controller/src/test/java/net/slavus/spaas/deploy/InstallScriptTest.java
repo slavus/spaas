@@ -69,6 +69,7 @@ class InstallScriptTest {
             #!/usr/bin/env bash
             echo "sshd $*" >> "$SHIM_LOG"
             printf 'port %s\\npermitrootlogin %s\\npubkeyauthentication yes\\n' "${SSHD_PORT:-22}" "${PERMIT:-without-password}"
+            for k in ${SSHD_HOSTKEYS:-}; do echo "hostkey $k"; done
             """;
 
     /** {@code ss -Hln<t|u> "sport = :<port>"}: zauzeti su portovi iz {@code $BUSY} (npr. {@code "t:443 u:443"}). */
@@ -367,21 +368,49 @@ class InstallScriptTest {
         assertTrue(r.log().contains(spaas("compose.yml") + " up -d"), r.log());
     }
 
-    /** Prekid nakon pusha: ponovno pokretanje s istim repoom nastavlja (repo već ima ovaj klaster). */
+    /**
+     * Prekid nakon pusha: init javlja vlastiti klaster (izlaz 6, dokaz je oznaka pusha i primatelj u repou), pa
+     * ponovno pokretanje nastavlja.
+     */
     @Test
     void rerunAfterPushContinues() throws Exception {
-        env.put("INIT_EXIT", "5");
+        env.put("INIT_EXIT", "6");
         Run r = install(FLAGS.toArray(String[]::new));
-        assertEquals(5, r.code(), r.out());
-        assertTrue(r.out().contains("already contains a cluster"), r.out());
-        assertFalse(Files.exists(spaas("compose.yml")));
-
-        // isti repo je već u .env (prethodno pokretanje je pushalo pa je prekinuto)
-        assertTrue(read(spaas(".env")).contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"));
-        r = install(FLAGS.toArray(String[]::new));
         assertEquals(0, r.code(), r.out());
         assertTrue(r.out().contains("continuing"), r.out());
         assertTrue(Files.exists(spaas("compose.yml")));
+    }
+
+    /**
+     * R-I1: prvo pokretanje stane na deploy ključu (izlaz 3, SPAAS_REPO_URL je već u .env), a u repou je zatim tuđi
+     * klaster (izlaz 5): instalacija se odbija, ne nastavlja na tuđem klasteru.
+     */
+    @Test
+    void foreignClusterAfterFailedRunRefused() throws Exception {
+        env.put("INIT_EXIT", "3");
+        assertEquals(3, install(FLAGS.toArray(String[]::new)).code());
+        assertTrue(read(spaas(".env")).contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"));
+
+        env.put("INIT_EXIT", "5");
+        Run r = install(FLAGS.toArray(String[]::new));
+
+        assertEquals(5, r.code(), r.out());
+        assertTrue(r.out().contains("already contains a cluster"), r.out());
+        assertFalse(r.out().contains("continuing"), r.out());
+        assertFalse(Files.exists(spaas("compose.yml")));
+        assertFalse(r.log().contains(spaas("compose.yml") + " up"), r.log());
+    }
+
+    /** R-m3: putanje host ključeva iz {@code sshd -T} ({@code hostkey}), ne samo zadani glob. */
+    @Test
+    void hostKeysFromSshdConfig() throws Exception {
+        Files.writeString(root.resolve("etc/ssh/vlastiti_rsa_key.pub"), "ssh-rsa AAAAvlastiti root@host\n");
+        env.put("SSHD_HOSTKEYS", "/etc/ssh/vlastiti_rsa_key /etc/ssh/ssh_host_ed25519_key");
+
+        assertEquals(0, install("--yes").code());
+
+        assertTrue(read(spaas(".env")).contains("SPAAS_SETUP_EDGE_HOSTKEYS=SHA256:otisak-vlastiti_rsa_key,"
+                + "SHA256:otisak-ssh_host_ed25519_key\n"), read(spaas(".env")));
     }
 
     /** Bez curla i wgeta čekanje spremnosti ne može raditi: odbija se odmah, prije izmjena. */
@@ -446,9 +475,11 @@ class InstallScriptTest {
         String compose = read(SCRIPT.getParent().getParent().resolve("edge/spaas/compose.yml"));
         List<String> published = compose.lines().map(String::strip).filter(l -> l.startsWith("- \"") && l.contains(":"))
                 .toList();
-        assertTrue(published.contains("- \"${SPAAS_GUI_BIND:-127.0.0.1}:${SPAAS_GUI_PORT:-8080}:8080\""), compose);
-        assertTrue(published.stream().filter(l -> l.contains("8080")).allMatch(l -> l.contains("${SPAAS_GUI_BIND:-127.0.0.1}")),
+        // R-m1: adresa je uvijek loopback (nema varijable kojom bi se GUI i čarobnjak objavili javno), port je promjenjiv
+        assertTrue(published.contains("- \"127.0.0.1:${SPAAS_GUI_PORT:-8080}:8080\""), compose);
+        assertTrue(published.stream().filter(l -> l.contains(":8080\"")).allMatch(l -> l.startsWith("- \"127.0.0.1:")),
                 compose);
+        assertFalse(compose.contains("SPAAS_GUI_BIND"), compose);
         assertFalse(compose.contains("2019:"), compose);
         assertTrue(compose.contains("Ovu datoteku održava spaas"), compose);
         assertTrue(compose.contains("env_file: .env"), compose);
