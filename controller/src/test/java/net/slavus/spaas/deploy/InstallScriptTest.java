@@ -614,6 +614,51 @@ class InstallScriptTest {
         assertTrue(read(spaas(".env")).contains("SPAAS_AGENT_PORT=7081\n"));
     }
 
+    /**
+     * Port agenta (objavljen na svim sučeljima) prima nove veze samo s wg0 (i lokalno, iz kontejnera) dok spaas ne
+     * primijeni vlastiti vatrozid: nft tablica u forward hooku (Dockerov DNAT zaobilazi ulazni lanac, pa ufw i
+     * firewalld ulazna pravila tu ne vrijede), trajna kroz systemd jedinicu.
+     */
+    @Test
+    void agentPortLimitedToWg0WithNft() throws Exception {
+        shim("nft", LOGGER);
+        Run r = install("--yes", "--agent-port", "7081");
+        assertEquals(0, r.code(), r.out() + "\n" + r.log());
+        Path rules = root.resolve("etc/spaas/agent-firewall.nft");
+        String nft = read(rules);
+        assertTrue(nft.contains("table inet spaas_agent"), nft);
+        assertTrue(nft.contains("ct original proto-dst 7081"), nft);
+        assertTrue(nft.contains("iifname \"wg0\" return"), nft);
+        assertTrue(nft.contains("drop"), nft);
+        assertTrue(r.log().contains("nft -f " + rules), r.log());
+        String unit = read(root.resolve("etc/systemd/system/spaas-agent-firewall.service"));
+        assertTrue(unit.contains("nft -f /etc/spaas/agent-firewall.nft"), unit);
+        assertTrue(r.log().contains("systemctl enable spaas-agent-firewall.service"), r.log());
+        // pravilo stoji prije pokretanja kontrolera (port nikad nije otvoren)
+        assertTrue(r.log().indexOf("nft -f") < r.log().indexOf(" up -d"), r.log());
+        assertTrue(r.out().contains("only from wg0"), r.out());
+        assertFalse(r.out().contains("published on all interfaces"), r.out());
+    }
+
+    @Test
+    void agentPortWithIptablesFallback() throws Exception {
+        shim("iptables", "#!/usr/bin/env bash\necho \"iptables $*\" >> \"$SHIM_LOG\"\n"
+                + "case \"$1\" in -C) exit 1 ;; esac\n");
+        Run r = install("--yes");
+        assertEquals(0, r.code(), r.out() + "\n" + r.log());
+        assertTrue(r.log().contains("iptables -I DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport 7080"
+                + " ! -i wg0 -j DROP"), r.log());
+        assertTrue(r.out().contains("only from wg0"), r.out());
+    }
+
+    @Test
+    void agentPortWithoutFirewallToolWarns() throws Exception {
+        Run r = install("--yes");
+        assertEquals(0, r.code(), r.out());
+        assertFalse(Files.exists(root.resolve("etc/spaas/agent-firewall.nft")));
+        assertTrue(r.out().contains("published on all interfaces"), r.out());
+    }
+
     @Test
     void authorizedKeyAddedOnce() throws Exception {
         Path ak = root.resolve("root/.ssh/authorized_keys");

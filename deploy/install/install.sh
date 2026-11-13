@@ -637,10 +637,92 @@ start_controller() {
 	wait_ready
 }
 
+# Port agenta je objavljen na svim sučeljima (Docker DNAT), a nodeovi u agent načinu šalju samo preko wg0: nove veze
+# na taj port primaju se samo s wg0 (te lokalno i iz kontejnera). Dockerov DNAT zaobilazi ulazni lanac, pa ufw i
+# firewalld ulazna pravila tu ne vrijede: pravilo ide u forward hook (zasebna nft tablica, uz ufw/firewalld/Docker),
+# a bez nft-a u Dockerov lanac DOCKER-USER. Bez ijednog alata ostaje upozorenje.
+AGENT_FW=""
+agent_firewall() {
+	if command -v nft >/dev/null 2>&1; then
+		mkdir -p "$R/etc/spaas"
+		rules="$R/etc/spaas/agent-firewall.nft"
+		cat >"$rules" <<EOF
+#!/usr/sbin/nft -f
+# spaas: port agenta ${AP}/tcp samo s wg0 dok spaas ne primijeni vatrozid edgea (install.sh; docs/guide/install.md)
+table inet spaas_agent
+delete table inet spaas_agent
+table inet spaas_agent {
+	chain forward {
+		type filter hook forward priority filter - 6; policy accept;
+		ct state new ct status dnat meta l4proto tcp ct original proto-dst ${AP} jump agent
+	}
+
+	chain agent {
+		iifname "wg0" return
+		iifname "lo" return
+		iifname "docker0" return
+		iifname "br-*" return
+		drop
+	}
+}
+EOF
+		chmod 644 "$rules"
+		if ! run nft -f "$rules"; then
+			say "Warning: the firewall rule for the agent port could not be loaded ($rules)."
+			return 0
+		fi
+		AGENT_FW=nft
+		if command -v systemctl >/dev/null 2>&1; then
+			mkdir -p "$R/etc/systemd/system"
+			cat >"$R/etc/systemd/system/spaas-agent-firewall.service" <<EOF
+[Unit]
+Description=spaas: agent port ${AP}/tcp only from wg0
+Before=docker.service
+Wants=network-pre.target
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$(command -v nft) -f /etc/spaas/agent-firewall.nft
+
+[Install]
+WantedBy=multi-user.target
+EOF
+			chmod 644 "$R/etc/systemd/system/spaas-agent-firewall.service"
+			run systemctl enable spaas-agent-firewall.service ||
+				say "Warning: spaas-agent-firewall.service is not enabled."
+		fi
+	elif command -v iptables >/dev/null 2>&1; then
+		# DOCKER-USER: Docker ga stvara i ne prazni; pravilo ne preživi restart hosta (upute u install.md)
+		iptables -N DOCKER-USER >/dev/null 2>&1 </dev/null || true
+		if ! iptables -C DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport "$AP" ! -i wg0 -j DROP \
+			>/dev/null 2>&1 </dev/null; then
+			if ! run iptables -I DOCKER-USER -p tcp -m conntrack --ctstate NEW --ctorigdstport "$AP" ! -i wg0 -j DROP; then
+				say "Warning: the iptables rule for the agent port could not be added."
+				return 0
+			fi
+		fi
+		AGENT_FW=iptables
+	fi
+}
+
 agent_port_note() {
 	say ""
-	say "Note: the agent port ${AP}/tcp is published on all interfaces until spaas applies its firewall to this node"
-	say "(Nodes → edge → firewall). Until then restrict it with your firewall or SPAAS_AGENT_BIND in /opt/spaas/.env."
+	case "$AGENT_FW" in
+	nft)
+		say "The agent port ${AP}/tcp accepts connections only from wg0 (nft table inet spaas_agent, loaded at boot by"
+		say "spaas-agent-firewall.service)."
+		;;
+	iptables)
+		say "The agent port ${AP}/tcp accepts connections only from wg0 (iptables chain DOCKER-USER; the rule does not"
+		say "survive a reboot, see docs/guide/install.md)."
+		;;
+	*)
+		say "Note: the agent port ${AP}/tcp is published on all interfaces until spaas applies its firewall to this node"
+		say "(Nodes → edge → firewall). Until then restrict it with your firewall or SPAAS_AGENT_BIND in /opt/spaas/.env."
+		;;
+	esac
 }
 
 # init sa zastavicama; nakon uspješnog pusha compose kontrolera odmah ide na mjesto, a Caddy ne ruši instalaciju
@@ -746,6 +828,7 @@ main() {
 
 	trap cleanup EXIT
 	install_docker
+	agent_firewall
 	images
 	deploy_files
 	write_env

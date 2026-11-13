@@ -44,9 +44,21 @@ The script prints a summary and asks for confirmation. Then it:
 Running the script again on an installed server (`/opt/spaas/compose.yml` exists) changes nothing. It only prints the
 state and, while setup is not finished, the tunnel command and the setup link again.
 
-The agent port is published on all interfaces until spaas applies its firewall to the edge (see
-[Network](network.md#firewall)). Until then, restrict it with your own firewall or set `SPAAS_AGENT_BIND` in
-`/opt/spaas/.env` (see [Agent mode](agent.md)).
+The agent port is published on all interfaces (Docker), but nodes in agent mode only send over WireGuard. The script
+therefore accepts new connections to that port only from `wg0` (and locally and from containers), before the controller
+starts:
+
+- with `nft`: the table `inet spaas_agent` in the forward hook (`/etc/spaas/agent-firewall.nft`), loaded at boot by
+  `spaas-agent-firewall.service`. It sits next to ufw, firewalld and Docker's own rules and changes nothing else.
+  ufw and firewalld input rules alone would not help: Docker's DNAT for published ports bypasses the input chain;
+- without `nft`, with `iptables`: one rule in Docker's `DOCKER-USER` chain. It does not survive a reboot; persist it
+  with your distribution's tool (`iptables-save`, `netfilter-persistent`);
+- with neither: the script prints a warning. Restrict the port with your own firewall or set `SPAAS_AGENT_BIND` in
+  `/opt/spaas/.env` (see [Agent mode](agent.md)).
+
+To remove the rule: `systemctl disable --now spaas-agent-firewall.service && nft delete table inet spaas_agent`. The rule
+stays when spaas later applies its own firewall to the edge (see [Network](network.md#firewall)); both allow the port
+from `wg0`.
 
 ### Options
 
