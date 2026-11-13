@@ -968,6 +968,42 @@ export interface ClusterSettingsView {
 	deployKey: string | null;
 }
 
+/** Prijelaz mreže u tijeku (`networkMigration` u cluster.yml) */
+export interface NetworkMigration {
+	from: string;
+	to: string;
+	pending: string[];
+	done: string[];
+	failedNode?: string | null;
+	error?: string | null;
+	startedBy: string;
+	startedAt: string;
+}
+
+/** Postavke → Klaster → Mreža (`GET /api/cluster/network`) */
+export interface NetworkStatus {
+	head: string;
+	network: string;
+	migration: NetworkMigration | null;
+	/** posao prebacivanja koji upravo radi */
+	jobId: string | null;
+}
+
+/** nalaz provjere prije prebacivanja; `node` null za nalaz klastera */
+export interface NetworkProblem {
+	code: string;
+	node: string | null;
+	message: string;
+}
+
+export interface NetworkPreflight {
+	blockers: NetworkProblem[];
+	/** rizici koje admin mora izričito prihvatiti (npr. FIREWALL_DEFERRED) */
+	warnings: NetworkProblem[];
+	/** servisi po nodeu kojima se compose prepisuje (kratki prekid izloženog kontejnera) */
+	plan: { node: string; services: string[] }[];
+}
+
 export interface ClusterSettingsRequest {
 	expectedHead: string;
 	baseDomain: string;
@@ -2073,6 +2109,15 @@ export const api = {
 	/** 202: kontroler se ponovno pokreće s novim remoteom */
 	changeGitRemote: (body: RemoteChangeRequest) =>
 		request<{ restart: boolean }>('POST', '/api/cluster/git-remote', body),
+	/** Postavke → Klaster → Mreža */
+	networkStatus: () => request<NetworkStatus>('GET', '/api/cluster/network'),
+	/** SSH provjera nodeova; ništa se ne mijenja */
+	networkPreflight: (to: string) =>
+		request<NetworkPreflight>('GET', `/api/cluster/network/preflight?to=${encodeURIComponent(to)}`),
+	startNetworkSwitch: (body: { to: string; expectedHead: string; acceptRisks: string[] }) =>
+		request<{ jobId: string }>('POST', '/api/cluster/network', body),
+	resumeNetworkSwitch: (expectedHead: string) =>
+		request<{ jobId: string }>('POST', '/api/cluster/network/resume', { expectedHead }),
 	/** null dok cilj nije postavljen (204) */
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */

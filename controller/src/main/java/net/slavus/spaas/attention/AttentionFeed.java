@@ -44,7 +44,8 @@ import org.jboss.logging.Logger;
  *       drift noda već postoji;</li>
  *   <li>{@code cluster}: breakglass, LDAP, ključevi korisnika i rotacija ključa klastera te {@code monitoring-invalid}
  *       i {@code metrics-cardinality} ({@link MetricsAttention}) te {@code notify-failed} (kanal obavijesti ne radi,
- *       {@link net.slavus.spaas.notify.NotifyState});</li>
+ *       {@link net.slavus.spaas.notify.NotifyState}) te {@code network-switch-failed} i
+ *       {@code network-switch-interrupted} (prebacivanje mreže stalo, {@link net.slavus.spaas.net.NetworkSwitchService});</li>
  *   <li>{@code upgrade}: jedna informativna stavka s brojem servisa s novijom verzijom.</li>
  * </ul>
  * {@link #all()} je sustavni pogled bez filtra, u predmemoriji {@code spaas.attention.cache-seconds}. Izvor koji
@@ -59,7 +60,8 @@ public class AttentionFeed {
             AttentionItem.SERVICE, AttentionItem.NODE, AttentionItem.CLUSTER, AttentionItem.UPGRADE);
     private static final List<String> SEVERITIES = List.of("error", "warn", "info");
     /** Pažnja klastera koja traži {@code cluster.settings} (postavke nadzora i obavijesti). */
-    static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid");
+    static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid", "network-switch-failed",
+            "network-switch-interrupted");
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
@@ -68,6 +70,9 @@ public class AttentionFeed {
 
     @Inject
     DriftService drift;
+
+    @Inject
+    net.slavus.spaas.net.NetworkSwitchService networkSwitch;
 
     @Inject
     ApplyStatus applyStatus;
@@ -378,6 +383,7 @@ public class AttentionFeed {
         List<Attention> all = new ArrayList<>(clusterAttention());
         all.addAll(metrics.clusterIssues());
         all.addAll(notifyState.attention());
+        if (networkSwitch != null) all.addAll(networkSwitch.attention());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
                 a.ref(), a.message())).toList();
     }

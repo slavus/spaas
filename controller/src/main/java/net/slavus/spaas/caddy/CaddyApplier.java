@@ -117,6 +117,82 @@ public final class CaddyApplier {
         return new DeployResult(d.ok(), redact(d.log(), env.secrets()), redact(d.error(), env.secrets()), d.applied());
     }
 
+    /**
+     * Swarm: Caddy na overlayu {@code overlay} ({@code on}) ili bez njega. Compose dobiva (gubi) mrežu
+     * ({@link CaddyCompose#withNetwork}), a kontejner koji radi se spaja ({@code docker network connect}) ili odspaja bez
+     * rekreacije, pa HTTP ne prekida. Pod bravom Caddyja (kao promjena L4 portova); neuspjelo spajanje vraća stari
+     * compose. Caddy koji nije spaas Caddy se ne dira.
+     */
+    public DeployResult setOverlay(NodeExecutor edge, String basePath, String dir, String overlay, boolean on) {
+        String root = basePath + "/" + dir;
+        String composeFile = root + "/compose.yml";
+        ReentrantLock lock = EdgeCaddyState.lock(root);
+        StringBuilder log = new StringBuilder();
+        try {
+            if (!lock.tryLock(LOCK_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                return new DeployResult(false, "", BUSY + ": u tijeku je druga primjena Caddyfilea ili nadogradnja");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new DeployResult(false, "", BUSY);
+        }
+        try {
+            byte[] before = edge.read(composeFile).orElse(null);
+            if (!isSpaasCaddy(before)) {
+                return new DeployResult(false, "", NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas/caddy");
+            }
+            String text = new String(before, StandardCharsets.UTF_8);
+            String next;
+            try {
+                next = CaddyCompose.withNetwork(text, overlay, on);
+            } catch (IllegalArgumentException e) {
+                return new DeployResult(false, "", e.getMessage());
+            }
+            if (!next.equals(text)) edge.write(composeFile, next.getBytes(StandardCharsets.UTF_8), "0644");
+            String net = quote(overlay);
+            String has = "docker inspect -f '{{json .NetworkSettings.Networks}}' \"$id\" | grep -q " + quote("\""
+                    + overlay + "\"");
+            ExecResult r = run(edge, "id=$(docker compose -f " + quote(composeFile) + " ps -q caddy) && [ -n \"$id\" ]"
+                    + " && { " + (on ? has + " || docker network connect " + net + " \"$id\"; }"
+                            : "! " + has + " || docker network disconnect " + net + " \"$id\"; }"), log);
+            if (!r.ok()) {
+                if (!next.equals(text)) edge.write(composeFile, before, "0644");
+                return new DeployResult(false, log.toString(), "Caddy " + (on ? "nije spojen na" : "nije odspojen s")
+                        + " mrež" + (on ? "u " : "e ") + overlay + ": " + output(r));
+            }
+            return new DeployResult(true, log.toString(), "");
+        } catch (RuntimeException e) {
+            return new DeployResult(false, log.toString(), e.getMessage());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Swarm: doseže li Caddy na edgeu {@code host:port} preko overlaya ({@code nc -z} u kontejneru Caddyja, busybox iz
+     * alpine baze), do {@code attempts} pokušaja. Null kad doseže, inače zadnja greška.
+     */
+    public static String reach(NodeExecutor edge, String basePath, String dir, String host, int port, int attempts,
+            Duration delay) {
+        String cmd = "docker compose -f " + quote(basePath + "/" + dir + "/compose.yml") + " exec -T caddy nc -z -w 5 "
+                + quote(host) + " " + port;
+        String last = null;
+        for (int i = 0; i < attempts; i++) {
+            ExecResult r = edge.exec(cmd, TIMEOUT);
+            if (r.ok()) return null;
+            last = output(r);
+            if (i + 1 < attempts && !delay.isZero()) {
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return "Caddy ne doseže " + host + ":" + port + " preko overlaya: " + last;
+    }
+
     /** Najkraća vrijednost koja se briše iz loga; kraće (npr. regija) nisu tajne, a brisale bi nevezan tekst. */
     public static final int REDACT_MIN_LENGTH = 4;
 

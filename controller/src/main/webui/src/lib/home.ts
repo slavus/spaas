@@ -51,6 +51,8 @@ export interface HomeAttention {
 /** Kartica Postavki na kojoj se rješava pažnja klastera. */
 function clusterHref(kind: string): string {
 	if (kind === 'notify-failed' || kind === 'monitoring-invalid') return '/settings/monitoring';
+	// prebacivanje mreže stalo ili prekinuto: Nastavi / Vrati u Postavke → Klaster → Mreža
+	if (kind.startsWith('network-switch-')) return '/settings/cluster';
 	// stanje nadzora (kardinalnost, disk baze metrika na kontroleru): popis nodeova
 	if (kind.startsWith('metrics-')) return '/nodes';
 	if (kind.startsWith('ldap') || kind.startsWith('user-keys')) return '/settings/ldap';

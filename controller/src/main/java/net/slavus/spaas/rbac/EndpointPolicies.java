@@ -182,6 +182,14 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.MonitoringResource#test(net.slavus.spaas.api.MonitoringResource$TestRequest,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.NetworkResource#preflight(java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.NetworkResource#resume(net.slavus.spaas.net.NetworkSwitchService$ResumeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.NetworkResource#start(net.slavus.spaas.net.NetworkSwitchService$SwitchRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.NetworkResource#status()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.NodeResource#add(net.slavus.spaas.api.dto.AddNodeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#discovery(java.lang.String)",

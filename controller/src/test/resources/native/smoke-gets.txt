@@ -16,6 +16,8 @@
 /api/backups/last24h
 /api/caddy/conf
 /api/caddy/manual
+/api/cluster/network
+/api/cluster/network/preflight
 /api/cluster/settings
 /api/cluster/ssh-keys
 /api/dns/check

@@ -331,6 +331,14 @@ public final class ClusterState {
                 adoptedFiles, caddyConf, profiles, routes, externalPeers);
     }
 
+    /** Ista snimka s novim composeovima servisa ({@code servis → compose}), za Caddyfile prije commita. */
+    public ClusterState withComposes(Map<String, byte[]> changed) {
+        Map<String, byte[]> c = new LinkedHashMap<>(composes);
+        c.putAll(changed);
+        return new ClusterState(cluster, new TreeMap<>(nodes), new TreeMap<>(services), c, appYmls, envs,
+                adoptedFiles, caddyConf, profiles, routes, externalPeers);
+    }
+
     /** Ista snimka s nodeom {@code node} (novi ili zamijenjen), za iscrtavanje skripte prije commita. */
     public ClusterState withNode(NodeConfig node) {
         Map<String, NodeConfig> n = new TreeMap<>(nodes);

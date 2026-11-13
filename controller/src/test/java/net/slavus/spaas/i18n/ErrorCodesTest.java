@@ -31,8 +31,10 @@ class ErrorCodesTest {
 
     /** Mjesta na kojima nastaje kod greške. */
     static final List<Pattern> PATTERNS = List.of(
-            // kršenja, upozorenja i iznimke s kodom: new Violation("X", …), invalid("X", …), new Warning("X", …)
-            Pattern.compile("\\b(?:[Vv]iolation|invalid|SubnetProblem|CatalogConflictException|Warning)\\(\\s*" + CODE),
+            // kršenja, upozorenja i iznimke s kodom: new Violation("X", …), invalid("X", …), new Warning("X", …),
+            // nalazi provjere prije prebacivanja mreže: new Problem("X", …)
+            Pattern.compile("\\b(?:[Vv]iolation|invalid|SubnetProblem|Problem|CatalogConflictException|Warning)\\(\\s*"
+                    + CODE),
             // pomoćne metode resursa: error(status, "X", poruka)
             Pattern.compile("\\berror\\([^;\"]*?,\\s*" + CODE),
             Pattern.compile("\\brequireName\\(\\w+,\\s*" + CODE),

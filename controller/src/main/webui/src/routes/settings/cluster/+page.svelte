@@ -20,6 +20,9 @@
 		type GeneralForm,
 		type GitChange
 	} from '#lib/settings/cluster.ts';
+	import { viewingAs } from '#lib/access.ts';
+	import NetworkSwitch from '#lib/settings/NetworkSwitch.svelte';
+	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
@@ -360,17 +363,7 @@
 			</Panel>
 
 			<Panel legend={t('klaster.mreza')} sub={t('klaster.mrezaPod')}>
-				<div class="field">
-					<span class="flabel">{t('klaster.mreza')}</span>
-					<div class="radio" role="radiogroup" aria-label={t('klaster.mreza')}>
-						{#each ['wireguard', 'swarm'] as n (n)}
-							<label class:dis={view.network !== n}
-								><input type="radio" name="cl-net" value={n} checked={view.network === n} disabled />{t(`klaster.mreze.${n}`)}</label
-							>
-						{/each}
-					</div>
-				</div>
-				<p class="small mu">{t('klaster.mrezaOpis')}</p>
+				<NetworkSwitch clusterName={view.name} readonly={viewingAs(session.me)} onchanged={load} />
 			</Panel>
 		</div>
 	</div>
