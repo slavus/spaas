@@ -325,6 +325,12 @@ public final class ClusterState {
         return externalPeers;
     }
 
+    /** Ista snimka s drugim {@code cluster.yml} (npr. nova bazna domena), za Caddyfile prije commita. */
+    public ClusterState withCluster(ClusterConfig cluster) {
+        return new ClusterState(cluster, new TreeMap<>(nodes), new TreeMap<>(services), composes, appYmls, envs,
+                adoptedFiles, caddyConf, profiles, routes, externalPeers);
+    }
+
     /** Ista snimka s nodeom {@code node} (novi ili zamijenjen), za iscrtavanje skripte prije commita. */
     public ClusterState withNode(NodeConfig node) {
         Map<String, NodeConfig> n = new TreeMap<>(nodes);

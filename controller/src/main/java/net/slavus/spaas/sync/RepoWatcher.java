@@ -65,6 +65,7 @@ public class RepoWatcher {
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
     private volatile String lastError;
+    private volatile java.time.Instant lastSyncAt;
     /** Null: bez WireGuarda (testovi koji ga ne trebaju). */
     private volatile WireguardService wireguard;
     /**
@@ -184,6 +185,14 @@ public class RepoWatcher {
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
     public String lastError() {
         return lastError;
+    }
+
+    /**
+     * Zadnji uspješni dohvat remotea u krugu watchera (fetch bez greške i bez razilaženja grana); prazno do prvog.
+     * Primjena servisa nakon dohvata na to ne utječe.
+     */
+    public Optional<java.time.Instant> lastSyncAt() {
+        return Optional.ofNullable(lastSyncAt);
     }
 
     /** Servisi čija primjena s remotea još nije uspjela (trajno u bazi, preživljava restart). */
@@ -429,6 +438,7 @@ public class RepoWatcher {
         if (r.diverged()) {
             return DIVERGED;
         }
+        lastSyncAt = java.time.Instant.now();
         // promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu;
         // nakon restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift
         Set<String> drained = new TreeSet<>();

@@ -938,6 +938,79 @@ export interface DeletedService {
 	purgeable: boolean;
 }
 
+/** DNS provider za wildcard certifikat; varijable (`envKeys`) idu samo u `.env` Caddyja na edgeu */
+export interface DnsProvider {
+	id: string;
+	caddyName: string;
+	envKeys: string[];
+	/** prvi tag spaas/caddy s pluginom; null: svaki */
+	since: string | null;
+}
+
+/** Postavke → Klaster (`GET /api/cluster/settings`); vrijednosti DNS providera nikad ne dolaze */
+export interface ClusterSettingsView {
+	head: string;
+	name: string;
+	baseDomain: string;
+	acmeEmail: string;
+	tlsMode: string;
+	dnsProvider: string | null;
+	/** sve varijable providera postoje u .env Caddyja; null: edge nije dostupan */
+	dnsTokenSet: boolean | null;
+	defaultLanguage: string;
+	network: string;
+	runtime: string;
+	nodes: { node: string; dockerVersion: string | null }[];
+	git: { url: string | null; head: string; syncedAt: string | null; error: string | null };
+	dnsProviders: DnsProvider[];
+	caddyImage: string | null;
+	/** javni ključ kontrolera: deploy key s pravom pisanja na novom remoteu */
+	deployKey: string | null;
+}
+
+export interface ClusterSettingsRequest {
+	expectedHead: string;
+	baseDomain: string;
+	acmeEmail: string;
+	defaultLanguage: string;
+}
+
+export interface ClusterSettingsWarning {
+	code: string;
+	message: string;
+	count: number | null;
+}
+
+export interface ClusterSettingsSaved {
+	commit: string;
+	warnings: ClusterSettingsWarning[];
+	/** Caddy nije primijenjen (watcher ponavlja) */
+	applyError: string | null;
+	notes: string[];
+}
+
+export interface DnsSettingsRequest {
+	expectedHead: string;
+	provider: string;
+	values: Record<string, string>;
+}
+
+/** host ključ i stanje novog git remotea; ništa se ne sprema */
+export interface RemoteProbe {
+	hostKey: string | null;
+	fingerprint: string | null;
+	reachable: boolean;
+	empty: boolean;
+	containsHead: boolean;
+	error: string | null;
+}
+
+export interface RemoteChangeRequest {
+	url: string;
+	hostKey: string | null;
+	expectedHead: string;
+}
+
 export interface BackupTarget {
 	type: string | null;
 	url: string;
@@ -1986,6 +2059,18 @@ export const api = {
 		request<ActionResult>('POST', `/api/services/${enc(service)}/actions/${action}`),
 	logs: (service: string, tail: number) =>
 		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`),
+	/** Postavke → Klaster */
+	clusterSettings: () => request<ClusterSettingsView>('GET', '/api/cluster/settings'),
+	/** jedan commit: cluster.yml i (kad se mijenja domena ili e-mail) Caddyfile */
+	putClusterSettings: (body: ClusterSettingsRequest) =>
+		request<ClusterSettingsSaved>('PUT', '/api/cluster/settings', body),
+	/** vrijednosti idu samo u .env Caddyja na edgeu; posao rekreira Caddy */
+	putClusterDns: (body: DnsSettingsRequest) =>
+		request<{ commit: string; jobId: string }>('PUT', '/api/cluster/settings/dns', body),
+	probeGitRemote: (url: string) => request<RemoteProbe>('POST', '/api/cluster/git-remote/probe', { url }),
+	/** 202: kontroler se ponovno pokreće s novim remoteom */
+	changeGitRemote: (body: RemoteChangeRequest) =>
+		request<{ restart: boolean }>('POST', '/api/cluster/git-remote', body),
 	/** null dok cilj nije postavljen (204) */
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */

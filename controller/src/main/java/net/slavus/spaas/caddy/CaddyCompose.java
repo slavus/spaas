@@ -198,13 +198,21 @@ public final class CaddyCompose {
      * (image prije plana 5), s digestom ili nepoznatim tagom: ne.
      */
     public static boolean imageHasL4(String image) {
+        return imageAtLeast(image, L4_SINCE);
+    }
+
+    /**
+     * Je li {@code image} {@link SpaasImages#CADDY} ili {@code spaas/caddy} s tagom {@code since} ({@code x.y.z}) ili
+     * novijim; bez taga, s digestom ili nepoznatim tagom: ne.
+     */
+    public static boolean imageAtLeast(String image, String sinceTag) {
         if (image == null) return false;
         if (image.equals(SpaasImages.CADDY) || image.endsWith("/" + SpaasImages.CADDY)) return true;
         Matcher m = TAG.matcher(image);
         if (!m.find()) return false;
         int[] v = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
                 m.group(3) == null ? 0 : Integer.parseInt(m.group(3))};
-        String[] since = L4_SINCE.split("\\.");
+        String[] since = sinceTag.split("\\.");
         for (int i = 0; i < 3; i++) {
             int s = Integer.parseInt(since[i]);
             if (v[i] != s) return v[i] > s;

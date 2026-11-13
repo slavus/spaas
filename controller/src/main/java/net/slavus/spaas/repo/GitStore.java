@@ -68,6 +68,11 @@ public interface GitStore {
         return null;
     }
 
+    /** Adresa remotea koju radna kopija prati ({@code remote.origin.url}); null kad je nema ili nije poznata. */
+    default String remoteUrl() {
+        return null;
+    }
+
     List<CommitInfo> log(int limit, String pathPrefix);
 
     /** Unified diff of the commit against its parent. */

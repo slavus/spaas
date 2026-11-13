@@ -106,6 +106,28 @@ class CaddyfileRendererTest {
         assertTrue(out.endsWith(MARKER + "\n"), out);
     }
 
+    /** {@code dns} blok wildcard stranice po provideru (sintaksa iz README-a pluginova, {@link DnsProviders}). */
+    @Test
+    void dnsBlockPerProvider() {
+        java.util.function.Function<String, String> render = p -> str(CaddyfileRenderer.render(new ClusterConfig(
+                "c1", "apps.example.hr", "ops@example.hr", p, TlsMode.DNS, Network.WIREGUARD, "n1", null, false,
+                null, null, 0), List.of(), nodes, null));
+        assertTrue(render.apply("hetzner").contains("*.apps.example.hr {\n\ttls {\n"
+                + "\t\tdns hetzner {env.DNS_API_TOKEN}\n\t}\n"), render.apply("hetzner"));
+        assertTrue(render.apply("cloudflare").contains("*.apps.example.hr {\n\ttls {\n"
+                + "\t\tdns cloudflare {env.DNS_API_TOKEN}\n\t}\n"), render.apply("cloudflare"));
+        String r53 = render.apply("route53");
+        assertTrue(r53.contains("*.apps.example.hr {\n\ttls {\n\t\tdns route53 {\n"
+                + "\t\t\taccess_key_id {env.AWS_ACCESS_KEY_ID}\n"
+                + "\t\t\tsecret_access_key {env.AWS_SECRET_ACCESS_KEY}\n"
+                + "\t\t\tregion {env.AWS_REGION}\n"
+                + "\t\t}\n\t}\n"), r53);
+        assertFalse(r53.contains("DNS_API_TOKEN"), r53);
+        // interni CA: nijedan provider
+        assertFalse(str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(), nodes,
+                null)).contains("dns "));
+    }
+
     /** Webhook kontrolera: tijelo najviše 1 MiB već na Caddyju (kao u kontroleru), zaglavlja u 10 s. */
     @Test
     void spaasHostLimitsWebhookBodyAndHeaderReadTime() {

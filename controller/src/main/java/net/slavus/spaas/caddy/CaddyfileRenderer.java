@@ -22,7 +22,7 @@ import net.slavus.spaas.routes.ExternalRoute;
  *
  * <p>Sintaksa provjerena prema Caddy dokumentaciji (globalne opcije, {@code metrics { per_host }}):
  * https://caddyserver.com/docs/caddyfile/options ; {@code tls { dns <provider> {env.X} }} prema
- * https://caddyserver.com/docs/caddyfile/directives/tls
+ * https://caddyserver.com/docs/caddyfile/directives/tls ; {@code dns} blok po provideru u {@link DnsProviders}
  */
 public final class CaddyfileRenderer {
 
@@ -69,7 +69,7 @@ public final class CaddyfileRenderer {
         if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
             sb.append("\ttls internal\n");
         } else {
-            sb.append("\ttls {\n\t\tdns ").append(c.dnsProvider()).append(" {env.DNS_API_TOKEN}\n\t}\n");
+            sb.append(DnsProviders.tlsBlock(c.dnsProvider(), "\t"));
         }
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
         // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)

@@ -380,6 +380,34 @@ class RepoWatcherTest {
         assertEquals("lokalna i udaljena grana su se razišle", w.lastError());
     }
 
+    /** Zadnji uspješni dohvat remotea: prazno prije prvog, ne mijenja se kad dohvat padne ili se grane razilaze. */
+    @Test
+    void lastSyncAtOnlyOnSuccess() throws Exception {
+        RepoWatcher w = watcher();
+        assertTrue(w.lastSyncAt().isEmpty());
+
+        java.time.Instant before = java.time.Instant.now();
+        w.sync();
+        java.time.Instant ok = w.lastSyncAt().orElseThrow();
+        assertFalse(ok.isBefore(before.minusSeconds(1)), ok + " < " + before);
+
+        // remote nedostupan: dohvat baca, vrijeme ostaje
+        Path bare = tmp.resolve("remote.git");
+        Path moved = tmp.resolve("remote-moved.git");
+        Files.move(bare, moved);
+        w.sync();
+        assertNotNull(w.lastError());
+        assertEquals(java.util.Optional.of(ok), w.lastSyncAt());
+        Files.move(moved, bare);
+
+        // razišle grane: nije uspješna sinkronizacija
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+        w.sync();
+        assertEquals("lokalna i udaljena grana su se razišle", w.lastError());
+        assertEquals(java.util.Optional.of(ok), w.lastSyncAt());
+    }
+
     @Test
     void applyErrorIsKeptNotThrown() throws Exception {
         edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));

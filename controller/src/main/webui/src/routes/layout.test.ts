@@ -86,7 +86,7 @@ describe('zaglavlje prema pravima', () => {
 		stub();
 		session.me = me({ cluster: ['cluster.settings'] });
 		const { unmount } = render(Layout, props);
-		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/backup');
+		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/cluster');
 		unmount();
 		// users.manage bez cluster.settings: Korisnici; samo audit.view: Audit log
 		session.me = me({ cluster: ['users.manage'] });

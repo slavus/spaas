@@ -12,7 +12,7 @@ Iz korijena repoa:
 ```sh
 dev/native-build.sh 0.9.0
 docker tag spaas/controller:0.9.0 spaas/controller
-docker build -t spaas/caddy:0.5.0 images/caddy
+docker build -t spaas/caddy:0.6.0 images/caddy
 ```
 
 `dev/native-build.sh <tag>` gradi native image kontrolera u Dockeru (višefazni
@@ -20,8 +20,8 @@ docker build -t spaas/caddy:0.5.0 images/caddy
 ni Java ni Node. Treba oko 7 GB slobodne memorije (`NATIVE_XMX`, zadano `5g`) i 15 GB mjesta za Docker; skripta to
 provjerava prije builda. Maven i npm cache ostaju u BuildKitu, a log je u `controller/target/native-build.log`.
 
-Tag Caddyja (`spaas/caddy:0.5.0`, `SpaasImages.CADDY`) je isti u `deploy/edge/caddy/compose.yml`. Image ima DNS plugin
-(Hetzner) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute). Edge s ranijim imageom (`spaas/caddy` bez taga)
+Tag Caddyja (`spaas/caddy:0.6.0`, `SpaasImages.CADDY`) je isti u `deploy/edge/caddy/compose.yml`. Image ima DNS pluginove
+(Hetzner, Cloudflare, Route 53) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute). Edge s ranijim imageom (`spaas/caddy` bez taga)
 nadograđuje se na stranici **Rute** („Nadogradi Caddy“): posao gradi image na edgeu ako ga nema, prebacuje compose na
 novi tag i rekreira Caddy (kratak prekid HTTP-a; ako Caddy ne postane zdrav, vraća se stari compose).
 
@@ -63,6 +63,9 @@ SPAAS_ADMIN_PASSWORD=<lozinka lokalnog admina>
 ```
 DNS_API_TOKEN=<Hetzner Cloud API token, Read & Write>
 ```
+
+Provider (Hetzner, Cloudflare ili Route 53) i njegove varijable mijenjaju se u **Postavke → Klaster → DNS**: kontroler
+ih upisuje u ovaj `.env` (0600) i rekreira Caddy. Vrijednosti nisu u gitu ni u odgovorima API-ja.
 
 Caddy koristi `github.com/caddy-dns/hetzner/v2`, koji ide preko Hetzner Cloud API-ja (DNS zone u Hetzner
 Cloud konzoli). Token se stvara u Cloud konzoli, u projektu koji drži DNS zonu.

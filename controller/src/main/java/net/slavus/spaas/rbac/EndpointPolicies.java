@@ -120,6 +120,16 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
         put("net.slavus.spaas.api.ClusterResource#put(java.lang.String,net.slavus.spaas.api.ClusterResource$KeyRequest,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ClusterSettingsResource#changeRemote(net.slavus.spaas.change.ClusterSettingsService$RemoteRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ClusterSettingsResource#get()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ClusterSettingsResource#probe(net.slavus.spaas.api.ClusterSettingsResource$ProbeRequest)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ClusterSettingsResource#put(net.slavus.spaas.change.ClusterSettingsService$SettingsRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.ClusterSettingsResource#putDns(net.slavus.spaas.change.ClusterSettingsService$DnsRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.DnsResource#check(java.lang.String)",
                 Policy.requires(Requires.Target.ANY_SERVICE, "name", Perm.SVC_CREATE, Perm.SVC_DEPLOY));
         put("net.slavus.spaas.api.DriftResource#accept(java.lang.String,boolean,jakarta.ws.rs.container.ContainerRequestContext)",

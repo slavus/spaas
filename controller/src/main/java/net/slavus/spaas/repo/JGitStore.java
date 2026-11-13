@@ -69,6 +69,12 @@ public class JGitStore implements GitStore {
             }
             repo = git.getRepository();
             StoredConfig cfg = repo.getConfig();
+            // nova adresa remotea (Postavke → Klaster → Git, nakon restarta): postojeća radna kopija je prati
+            if (remoteUrl != null && !remoteUrl.equals(cfg.getString(ConfigConstants.CONFIG_REMOTE_SECTION,
+                    Constants.DEFAULT_REMOTE_NAME, ConfigConstants.CONFIG_KEY_URL))) {
+                cfg.setString(ConfigConstants.CONFIG_REMOTE_SECTION, Constants.DEFAULT_REMOTE_NAME,
+                        ConfigConstants.CONFIG_KEY_URL, remoteUrl);
+            }
             cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_REMOTE,
                     Constants.DEFAULT_REMOTE_NAME);
             cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_MERGE, LOCAL_REF);
@@ -86,9 +92,13 @@ public class JGitStore implements GitStore {
      * {@code ~/.ssh} (ni ključevi ni {@code config}) i ne koristi se ssh-agent.
      */
     static SshdSessionFactory sshFactory(Path key) {
+        return sshFactory(key, key.toAbsolutePath().resolveSibling("known_hosts"));
+    }
+
+    /** Kao {@link #sshFactory(Path)}, s host ključevima iz {@code knownHosts} (npr. ključ remotea koji se tek provjerava). */
+    static SshdSessionFactory sshFactory(Path key, Path knownHosts) {
         Path abs = key.toAbsolutePath();
         java.io.File sshDir = abs.getParent().toFile();
-        Path knownHosts = abs.resolveSibling("known_hosts");
         return new SshdSessionFactoryBuilder()
                 .setPreferredAuthentications("publickey")
                 .setHomeDirectory(sshDir)
@@ -126,6 +136,12 @@ public class JGitStore implements GitStore {
             });
         }
         return cmd;
+    }
+
+    @Override
+    public synchronized String remoteUrl() {
+        return repo.getConfig().getString(ConfigConstants.CONFIG_REMOTE_SECTION, Constants.DEFAULT_REMOTE_NAME,
+                ConfigConstants.CONFIG_KEY_URL);
     }
 
     @Override

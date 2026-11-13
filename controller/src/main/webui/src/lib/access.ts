@@ -78,6 +78,7 @@ export interface SettingsTab {
 }
 
 export const SETTINGS_TABS: SettingsTab[] = [
+	{ href: '/settings/cluster', label: 'postavke.karticaKlaster', perm: 'cluster.settings' },
 	{ href: '/settings/backup', label: 'postavke.karticaBackup', perm: 'cluster.settings' },
 	{ href: '/settings/profiles', label: 'postavke.karticaProfili', perm: 'cluster.settings' },
 	{ href: '/settings/keys', label: 'postavke.karticaKljucevi', perm: 'cluster.settings' },

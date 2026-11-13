@@ -18,11 +18,11 @@ public final class SpaasImages {
      * prije plana 5, bez modula {@code layer4}; nadogradnja Caddyja ({@code caddy.CaddyImageUpgrade}) ga gradi na
      * edgeu i prebacuje compose na ovaj tag.
      */
-    public static final String CADDY = "spaas/caddy:0.5.0";
+    public static final String CADDY = "spaas/caddy:0.6.0";
 
     /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY} (provjerava ga SpaasImagesTest). */
     public static final String CADDY_CONTEXT_SHA256 =
-            "fda66255df57dbf19e041abad07a3d4f81f8173f0407ee0097d915c59a4a1904";
+            "0f3b58c99e5ee1cd43050bb3502b349a83ddfffd46db2773a28a8ae1fb470a55";
 
     private SpaasImages() {}
 }
