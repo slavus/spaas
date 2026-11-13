@@ -1,11 +1,15 @@
 ####
-# spaas kontroler u JVM načinu (za testove i razvoj; produkcija je native, Dockerfile.native).
+# spaas kontroler u JVM načinu (E2E testovi i razvoj; produkcija je native, Dockerfile.native). Raspored je isti kao u
+# native imageu: korisnik 1001, /work/deploy (compose datoteke koje install.sh i nadogradnja spaasa uzimaju iz imagea),
+# labele verzije i formata repoa, SPAAS_IMAGES_PREFIX, -Xmx256m.
 #
 #   controller/mvnw -f controller/pom.xml package -DskipTests
-#   docker build -f controller/src/main/docker/Dockerfile.jvm -t spaas/controller-jvm controller
+#   docker build -f controller/src/main/docker/Dockerfile.jvm --build-context deploy=deploy \
+#       --build-arg SPAAS_VERSION=<verzija> -t spaas/controller-jvm controller
 #
-# Kontekst je controller/ (controller/.dockerignore propušta samo target/quarkus-app). Image nema restic
-# (održavanje backupa, spaas.restic-binary); to ima samo native image.
+# Kontekst je controller/ (controller/.dockerignore propušta samo target/quarkus-app); deploy/ dolazi kao imenovani
+# kontekst (BuildKit, --build-context deploy=<repo>/deploy). Image nema restic (održavanje backupa,
+# spaas.restic-binary); to ima samo native image.
 ###
 # pinano digestom (multi-arch indeks, 2026-11-13); pri podizanju novi digest iz `docker buildx imagetools inspect`
 FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24@sha256:7f2eaba33484d04e5331135e8d3e621c5a4740b6b03bc99d25e4d4dc043f6b8c
@@ -13,20 +17,38 @@ FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24@sha256:7f2eaba33484
 ENV LANGUAGE='en_US:en'
 
 USER root
-RUN mkdir -p /data/state /data/keys \
-    && chown 185:root /data/state /data/keys \
+RUN mkdir -p /work /data/state /data/keys \
+    && chown 1001:root /work /data/state /data/keys \
+    && chmod g+rwX /work \
     && chmod 0700 /data/keys
 
-COPY --chown=185 target/quarkus-app/lib/ /deployments/lib/
-COPY --chown=185 target/quarkus-app/*.jar /deployments/
-COPY --chown=185 target/quarkus-app/app/ /deployments/app/
-COPY --chown=185 target/quarkus-app/quarkus/ /deployments/quarkus/
+COPY --chown=1001:root target/quarkus-app/lib/ /deployments/lib/
+COPY --chown=1001:root target/quarkus-app/*.jar /deployments/
+COPY --chown=1001:root target/quarkus-app/app/ /deployments/app/
+COPY --chown=1001:root target/quarkus-app/quarkus/ /deployments/quarkus/
+# compose datoteke i upute (deploy/edge/{spaas,caddy}, deploy/node), kao u native imageu
+COPY --from=deploy . /work/deploy/
 
 VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080
-USER 185
-# MINA SSHD bez BouncyCastle providera, kao u native imageu (InitCommand.main to postavlja i sam)
-ENV JAVA_OPTS_APPEND="-Dquarkus.http.host=0.0.0.0 -Djava.util.logging.manager=org.jboss.logmanager.LogManager -Dorg.apache.sshd.security.provider.BC.enabled=false"
-ENV JAVA_APP_JAR="/deployments/quarkus-run.jar"
+WORKDIR /work/
+USER 1001
 
-ENTRYPOINT [ "/opt/jboss/container/java/run/run-java.sh" ]
+# verzija, format repoa i registry na kraju: imageovi različitih verzija dijele sve slojeve iznad
+ARG SPAAS_VERSION=0.0.0-dev
+# format repoa koji ovaj kontroler podržava (RepoFormat.CURRENT, kao Dockerfile.native)
+ARG REPO_FORMAT=2
+ARG IMAGES_PREFIX=ghcr.io/slavus
+# SPAAS_VERSION nadjačava spaas.version (quarkus.application.version iz builda Mavenom), kao -Dquarkus.application.version
+# u native buildu
+ENV SPAAS_VERSION=${SPAAS_VERSION} SPAAS_IMAGES_PREFIX=${IMAGES_PREFIX}
+LABEL org.opencontainers.image.title="spaas-controller" \
+      org.opencontainers.image.version="${SPAAS_VERSION}" \
+      org.opencontainers.image.source="https://github.com/slavus/spaas" \
+      net.slavus.spaas.repo-format="${REPO_FORMAT}"
+
+# exec oblik kao u native imageu: argumenti (npr. init --repo-host-key "ssh-ed25519 AAAA…") ostaju cijeli; run-java.sh
+# bi ih razdvojio po razmacima. MINA SSHD bez BouncyCastle providera (kao InitCommand.main), heap kao u produkciji.
+ENTRYPOINT ["java", "-Xmx256m", "-Dquarkus.http.host=0.0.0.0", \
+    "-Djava.util.logging.manager=org.jboss.logmanager.LogManager", \
+    "-Dorg.apache.sshd.security.provider.BC.enabled=false", "-jar", "/deployments/quarkus-run.jar"]
