@@ -575,6 +575,12 @@ place_caddy() {
 	chmod 755 "$CADDY_DIR" "$CADDY_DIR/conf"
 	mv "$SPAAS_DIR/caddy-compose.yml.install" "$CADDY_DIR/compose.yml"
 	chmod 644 "$CADDY_DIR/compose.yml"
+	# env_file compose.yml Caddyja: bez nje `docker compose` ne radi (ni `ps`, kojim čarobnjak prepoznaje pripremljen
+	# Caddy); ${SPAAS_IMAGES_PREFIX:-…} u compose.yml: isti registry kao kontroler i node. DNS varijable dodaje init
+	# sa zastavicama, odnosno čarobnjak (koji je prepisuje).
+	: >"$CADDY_DIR/.env"
+	chmod 600 "$CADDY_DIR/.env"
+	printf 'SPAAS_IMAGES_PREFIX=%s\n' "$PREFIX" >>"$CADDY_DIR/.env"
 }
 
 start_controller() {
@@ -621,10 +627,6 @@ init_flags() {
 	place_controller
 	if [ "$CADDY" = 1 ]; then
 		place_caddy
-		: >"$CADDY_DIR/.env"
-		chmod 600 "$CADDY_DIR/.env"
-		# ${SPAAS_IMAGES_PREFIX:-…} u compose.yml Caddyja: isti registry kao kontroler i node
-		printf 'SPAAS_IMAGES_PREFIX=%s\n' "$PREFIX" >>"$CADDY_DIR/.env"
 		for k in ${DNS_KEYS:-}; do
 			eval "v=\${$k}"
 			printf "%s='%s'\n" "$k" "$v" >>"$CADDY_DIR/.env"

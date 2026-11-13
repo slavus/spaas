@@ -239,6 +239,12 @@ class InstallScriptTest {
         assertEquals("name: caddy\nservices:\n  caddy:\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:0.6.0\n",
                 read(root.resolve("services/caddy/compose.yml")));
         assertTrue(Files.isDirectory(root.resolve("services/caddy/conf")));
+        // compose Caddyja ima env_file .env: bez nje `docker compose ps` ne uspije, pa čarobnjak Caddy ne bi
+        // prepoznao kao pripremljen i preskočio bi ga (E2E)
+        Path caddyEnv = root.resolve("services/caddy/.env");
+        assertTrue(Files.isRegularFile(caddyEnv), "nema services/caddy/.env");
+        assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(caddyEnv)));
+        assertEquals("SPAAS_IMAGES_PREFIX=ghcr.io/slavus\n", read(caddyEnv));
         // Caddy podiže čarobnjak (s DNS tokenom); instalacija ga samo priprema
         assertFalse(r.log().contains("services/caddy/compose.yml up"), r.log());
         assertTrue(r.log().contains("docker rm cid123"), r.log());
