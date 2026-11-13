@@ -42,7 +42,8 @@ Nothing in the repository is a plain-text secret. DNS provider credentials are o
 
 ## `cluster.yml`
 
-Unknown keys are ignored when reading. Fields marked *spaas* are written by the controller; do not edit them by hand.
+Reading is strict: an unknown key is an error, so typos in hand-edited YAML do not pass silently (only a repository in
+a newer format than the controller supports is read leniently). Fields marked *spaas* are written by the controller; do not edit them by hand.
 
 | Field | Meaning |
 |---|---|

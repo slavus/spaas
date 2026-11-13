@@ -89,6 +89,13 @@ the repository stays in the newer format, the controller is read-only (`REPO_FOR
 says so. Then revert the migration by hand (`git revert` of the commit with trailer `Spaas-Repo-Format: N->M`,
 resolving conflicts yourself) or upgrade again.
 
+The check looks only at the files the migration commits touched. Commits the newer controller made to **other**
+files after the migration (for example a service it saved) stay as they are and are not reverted; review them with
+`git log <headBefore>..HEAD` (`headBefore` is in `self-upgrade.json`) if the newer version wrote something the old one should not keep.
+
+A revert that fails for another reason (push rejected, network) is retried at every start and every 10 minutes while
+the repository is in the newer format.
+
 ## Backups
 
 The last 3 directories `upgrade/<id>/` are kept (the current one is never deleted). Each holds:
@@ -163,11 +170,13 @@ When `cluster.yml` has a `formatVersion` higher than the controller supports (fo
 format revert was refused, or when a newer controller wrote to the same repository), the controller is fully
 read-only:
 
-- every non-GET request gets 409 `REPO_FORMAT_NEWER`, except login, TOTP, logout, own password, language, "view as",
-  the git webhook and starting a self-upgrade (the way out of this state);
-- the repository watcher fetches but applies nothing (services, Caddy, WireGuard, keys, firewall), and scheduled node
-  actions pause;
-- reads ignore unknown fields;
+- every non-GET request gets 409 `REPO_FORMAT_NEWER`, except login, TOTP (login and enrolment), logout, own
+  password, language, "view as" (start and end), the git webhook, and starting or refreshing a self-upgrade (the way
+  out of this state). Changing your own SSH key is refused too: it goes to git and to the nodes;
+- the repository watcher fetches but applies nothing (services, Caddy, WireGuard, keys, firewall);
+- scheduled actions on nodes pause: the `spaas-node` image rollout, OS update reboots planned for a window, and the
+  hourly redeploy of users' SSH keys;
+- the newer format is read leniently: unknown fields are skipped and unknown enum values fall back to defaults;
 - attention `repo-format-newer` points here.
 
 Fix it by upgrading spaas to a version that supports the format, or by reverting the migration in git as above.
