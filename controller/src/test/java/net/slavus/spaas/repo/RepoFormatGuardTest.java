@@ -243,6 +243,31 @@ class RepoFormatGuardTest {
         assertEquals(1, rbac[0]);
     }
 
+    /** Dok kontroler čeka restart, commitovi se zamrzavaju: migracija čeka (bez lažne greške migracije). */
+    @Test
+    void migratorSkipsWhileRestartPending() throws Exception {
+        RecordingExecutor edge = edge();
+        ApplyState applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
+        RepoWatcher w = watcher(edge, applyState);
+        RepoMigrator m = new RepoMigrator(git, List.of(new M1To2()), RepoFormat.CURRENT);
+        w.setMigrator(m);
+        net.slavus.spaas.change.ControllerRestart restart = new net.slavus.spaas.change.ControllerRestart();
+        w.setRestart(restart);
+        w.sync();
+        restart.pending("nadogradnja spaasa na 0.9.1", () -> true);
+        remote.push(Map.of("cluster.yml", utf8(CLUSTER),
+                "nodes/edge.yml", utf8("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\n")), "stari format");
+        String old = remote.head();
+
+        w.sync();
+
+        assertEquals(old, remote.head(), "ništa nije commitano dok restart čeka");
+        assertTrue(m.attention().isEmpty(), "nema pažnje neuspjele migracije: " + m.attention());
+        restart.clear();
+        w.sync();
+        assertEquals("1->2", git.trailers(git.head()).get(RepoMigrator.TRAILER));
+    }
+
     @Test
     void watcherMigratesOlderFormatAfterFetch() throws Exception {
         RecordingExecutor edge = edge();

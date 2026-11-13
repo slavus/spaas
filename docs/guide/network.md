@@ -66,6 +66,9 @@ The swarm's addresses are wg IPs, so wg0 must be up before Docker restores the s
   after the switch.
 - If that rotation fails, attention `network-switch-token` appears. It is kept only in memory and disappears when the
   controller restarts: rotate the token by hand on the edge with `docker swarm join-token --rotate worker`.
+  If the controller restarted after a switch to Swarm (upgrade, new git remote), the attention is gone even though
+  the token may still be unrotated: look for "worker join token nije rotiran" in the switch job, or simply run the
+  rotation once more. Rotating is harmless; joined workers keep working.
 - A node that is already in a foreign swarm is refused (`SWARM_FOREIGN`); spaas never leaves a swarm it did not create.
 
 ## Switching

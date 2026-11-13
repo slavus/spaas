@@ -759,6 +759,9 @@ public class ClusterSettingsService {
     public String pushToNewRemote() {
         PendingRestart p = pending.get();
         if (p == null) return null;
+        // Svjesna iznimka od pravila „mrežni pozivi izvan RepoLocka“: push i zamrzavanje commitova moraju biti
+        // atomarni, inače bi commit nastao između njih ostao samo lokalno. Push je ograničen JGit timeoutom
+        // (GitRemoteCheck.TIMEOUT_S po mrežnoj operaciji), pa brava ne visi na nedostupnom remoteu.
         return RepoLock.run(() -> {
             String error = null;
             String head = git.head();

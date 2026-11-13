@@ -511,7 +511,8 @@ public class RepoWatcher {
         }
         newerFormat = false;
         net.slavus.spaas.repo.RepoMigrator m = migrator;
-        if (f.isPresent() && f.getAsInt() < current && m != null) {
+        // dok kontroler čeka restart commitovi su zamrznuti (CommitPush.freeze): migracija čeka sljedeći proces
+        if (f.isPresent() && f.getAsInt() < current && m != null && restartReason() == null) {
             m.migrate();
         }
         return null;
