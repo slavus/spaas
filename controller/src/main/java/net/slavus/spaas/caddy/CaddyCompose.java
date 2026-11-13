@@ -21,8 +21,14 @@ public final class CaddyCompose {
     private static final Pattern ITEM = Pattern.compile("^(\\s*)-\\s*[\"']?([^\"'#\\s]+)[\"']?\\s*(#.*)?$");
     private static final Pattern DASH = Pattern.compile("^(\\s*)-(\\s+|$)(.*)$");
     private static final Pattern FIELD = Pattern.compile("^\\s*(?:-\\s+)?([a-z_]+):\\s*[\"']?([^\"'#\\s]*)[\"']?.*$");
+    /**
+     * Ime repozitorija spaas Caddyja: lokalno {@code spaas/caddy} (prije registryja) ili {@code spaas-caddy}
+     * ({@code <prefiks>/spaas-caddy}, {@link SpaasImages#caddy()}). Isti uzorak koriste {@code CaddyApplier} i kolektor
+     * ({@code images/node/spaas-metrics}).
+     */
+    public static final String NAME = "spaas[/-]caddy";
     private static final Pattern IMAGE = Pattern.compile(
-            "(?m)^(\\s*image:\\s*)[\"']?([^\\s\"'#]*/)?spaas/caddy([:@][^\\s\"'#]*)?[\"']?(\\s*(#.*)?)$");
+            "(?m)^(\\s*image:\\s*)[\"']?((?:[^\\s\"'#]*/)?" + NAME + "(?:[:@][^\\s\"'#]*)?)[\"']?(\\s*(#.*)?)$");
     private static final Pattern PUBLISH = Pattern.compile("^[0-9]{1,5}:[0-9]{1,5}/(tcp|udp)$");
 
     private CaddyCompose() {}
@@ -256,22 +262,25 @@ public final class CaddyCompose {
         return String.join("\n", lines);
     }
 
-    /** Image spaas Caddyja iz composea ({@code spaas/caddy:0.5.0}), ili null kad ga nema. */
+    /**
+     * Image spaas Caddyja iz composea ({@code ghcr.io/slavus/spaas-caddy:0.6.0}, starije {@code spaas/caddy:0.5.0}),
+     * ili null kad ga nema.
+     */
     public static String image(String compose) {
         Matcher m = IMAGE.matcher(compose);
-        if (!m.find()) return null;
-        return (m.group(2) == null ? "" : m.group(2)) + "spaas/caddy" + (m.group(3) == null ? "" : m.group(3));
+        return m.find() ? m.group(2) : null;
     }
 
-    /** Pokreće li compose trenutni image ({@link SpaasImages#CADDY}). */
+    /** Pokreće li compose trenutni image ({@link SpaasImages#caddy()}). */
     public static boolean currentImage(String compose) {
         String i = image(compose);
-        return i != null && i.equals(SpaasImages.CADDY);
+        return i != null && i.equals(SpaasImages.caddy());
     }
 
-    /** Prvi tag {@code spaas/caddy} s modulom {@code layer4} (plan 5). */
+    /** Prvi tag spaas Caddyja ({@link #NAME}) s modulom {@code layer4} (plan 5). */
     public static final String L4_SINCE = "0.5.0";
-    private static final Pattern TAG = Pattern.compile("spaas/caddy:v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?([-+][^\\s]*)?$");
+    private static final Pattern TAG = Pattern.compile(
+            "^(?:[^\\s/]+/)*" + NAME + ":v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?([-+][^\\s]*)?$");
 
     /** Ima li Caddy iz composea modul {@code layer4} ({@link #imageHasL4}). */
     public static boolean hasL4(String compose) {
@@ -279,7 +288,7 @@ public final class CaddyCompose {
     }
 
     /**
-     * Ima li image modul {@code layer4}: {@link SpaasImages#CADDY} ili {@code spaas/caddy} s tagom
+     * Ima li image modul {@code layer4}: {@link SpaasImages#caddy()} ili spaas Caddy ({@link #NAME}) s tagom
      * {@value #L4_SINCE} ili novijim (i nakon budućeg povećanja taga stariji image s L4 i dalje radi). Bez taga
      * (image prije plana 5), s digestom ili nepoznatim tagom: ne.
      */
@@ -288,14 +297,14 @@ public final class CaddyCompose {
     }
 
     /**
-     * Je li {@code image} {@link SpaasImages#CADDY} ili {@code spaas/caddy} s tagom {@code since} ({@code x.y.z}) ili
-     * novijim; bez taga, s digestom ili nepoznatim tagom: ne.
+     * Je li {@code image} {@link SpaasImages#caddy()} ili spaas Caddy ({@link #NAME}) s tagom {@code since}
+     * ({@code x.y.z}) ili novijim; bez taga, s digestom ili nepoznatim tagom: ne.
      */
     public static boolean imageAtLeast(String image, String sinceTag) {
         if (image == null) return false;
-        if (image.equals(SpaasImages.CADDY) || image.endsWith("/" + SpaasImages.CADDY)) return true;
+        if (image.equals(SpaasImages.caddy())) return true;
         Matcher m = TAG.matcher(image);
-        if (!m.find()) return false;
+        if (!m.matches()) return false;
         int[] v = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
                 m.group(3) == null ? 0 : Integer.parseInt(m.group(3))};
         String[] since = sinceTag.split("\\.");
@@ -306,10 +315,10 @@ public final class CaddyCompose {
         return true;
     }
 
-    /** Compose s imageom {@code image} umjesto dosadašnjeg {@code spaas/caddy[:tag]}. */
+    /** Compose s imageom {@code image} umjesto dosadašnjeg spaas Caddyja ({@link #NAME}). */
     public static String withImage(String compose, String image) {
         Matcher m = IMAGE.matcher(compose);
         if (!m.find()) throw new IllegalArgumentException("Compose ne pokreće spaas/caddy");
-        return compose.substring(0, m.start()) + m.group(1) + image + m.group(4) + compose.substring(m.end());
+        return compose.substring(0, m.start()) + m.group(1) + image + m.group(3) + compose.substring(m.end());
     }
 }

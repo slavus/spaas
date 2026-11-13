@@ -18,7 +18,7 @@ Prvo pokretanje radi ovo:
 
 1. stvara SSH ključ kontrolera
 2. podiže edge i restic
-3. ubacuje imageove `spaas/caddy` i `spaas/node` u edge
+3. ubacuje imageove `spaas-caddy` i `spaas-node` (registry imena, bez povlačenja) u edge
 4. radi init klastera (bazna domena `localhost`)
 5. pokreće Caddy
 6. pokreće kontroler

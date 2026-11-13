@@ -127,4 +127,55 @@ class CollectorRolloutTest {
         assertEquals("a", rollout.run());
         assertTrue(ops.busy("a").isEmpty());
     }
+    /**
+     * Node s kolektorom koji radi, ali sa starim imageom {@code spaas-node} (npr. {@code spaas/node:0.5.0} nakon
+     * nadogradnje kontrolera) prelazi na trenutni image istim uvođenjem: jedan po jedan, a provjera imagea (SSH) se za
+     * node s trenutnim imageom ne ponavlja.
+     */
+    @Test
+    void outdatedNodeImageReinstalledOneByOne() {
+        health.put("a", state("ok"));
+        health.put("b", state("ok"));
+        health.put("c", state("unreachable"));
+        List<String> checked = new ArrayList<>();
+        Map<String, Boolean> outdated = new HashMap<>(Map.of("a", true, "b", true, "c", true));
+        rollout.outdatedImage = node -> {
+            checked.add(node);
+            return outdated.get(node);
+        };
+
+        assertEquals("a", rollout.run());
+        assertEquals(List.of("a"), installed);
+        assertTrue(ops.busy("a").isEmpty());
+        outdated.put("a", false);
+
+        assertEquals("b", rollout.run());
+        assertEquals(List.of("a", "b"), installed);
+        outdated.put("b", false);
+
+        // a i b čekaju 30 min nakon uspjeha; nedostupan node se ne provjerava
+        assertNull(rollout.run());
+        assertEquals(List.of("a", "b"), checked);
+
+        now = NOW.plus(Duration.ofMinutes(31));
+        assertNull(rollout.run());
+        assertEquals(List.of("a", "b", "a", "b"), checked);
+        // trenutni image: bez nove provjere
+        now = NOW.plus(Duration.ofMinutes(62));
+        assertNull(rollout.run());
+        assertEquals(4, checked.size());
+        assertEquals(2, installed.size());
+    }
+
+    /** Provjera imagea koja ne uspije (SSH) nije neuspjeh uvođenja: node se samo preskače. */
+    @Test
+    void imageCheckErrorSkipsNode() {
+        health.put("a", state("ok"));
+        rollout.outdatedImage = node -> {
+            throw new IllegalStateException("veza prekinuta");
+        };
+        assertNull(rollout.run());
+        assertTrue(installed.isEmpty());
+        assertTrue(rollout.problems().isEmpty());
+    }
 }

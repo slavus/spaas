@@ -53,7 +53,6 @@ public class CaddyTakeover {
     static final String GLOBAL_COMMENT = "# iz starog globalnog bloka:";
     /** Direktorij spaas Caddyja kad je zadani {@code <base>/caddy} zauzet tuđim Caddyjem. */
     static final String FALLBACK_DIR = "spaas-caddy";
-    static final String SPAAS_IMAGE = "spaas/caddy";
     /** Opcije koje spaas sam generira u globalnom bloku; stare vrijednosti se ne prenose ni kao komentar. */
     private static final Set<String> GENERATED_OPTIONS = Set.of("admin", "metrics");
     private static final Set<String> SKIPPED_NETWORKS = Set.of("edge", "bridge", "host", "none");
@@ -214,8 +213,7 @@ public class CaddyTakeover {
         List<String> errors = new ArrayList<>();
         for (String dir : List.of(ClusterConfig.CaddyState.DEFAULT_DIR, FALLBACK_DIR)) {
             String compose = base + "/" + dir + "/compose.yml";
-            boolean spaas = ex.read(compose).map(b -> new String(b, StandardCharsets.UTF_8).contains(SPAAS_IMAGE))
-                    .orElse(false);
+            boolean spaas = net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(ex.read(compose).orElse(null));
             if (spaas) {
                 abortCmd(ex, job, "docker compose -f " + quote(compose) + " down", errors);
             }
@@ -537,9 +535,12 @@ public class CaddyTakeover {
             }
         }
 
-        /** {@code SpaasImages.CADDY} na edgeu; bez njega se gradi (minute), a neuspjeh prekida prije zaustavljanja. */
+        /**
+         * {@code SpaasImages.caddy()} na edgeu; bez njega se povlači iz registryja ili gradi (minute), a neuspjeh
+         * prekida prije zaustavljanja.
+         */
         private boolean ensureImage() {
-            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.CADDY + " na edgeu");
+            JobStep s = job.step("Image " + net.slavus.spaas.SpaasImages.caddy() + " na edgeu");
             try {
                 s.ok(net.slavus.spaas.caddy.CaddyImageUpgrade.ensureImage(ex, job::log));
                 return true;
@@ -913,7 +914,7 @@ public class CaddyTakeover {
         sb.append("# Caddy na edge nodeu. Caddyfile generira kontroler u ./conf/Caddyfile.\n");
         sb.append("# Admin API sluša samo na localhost:2019 unutar kontejnera; port 2019 se namjerno ne objavljuje.\n");
         sb.append("name: ").append(dir).append("\n\n");
-        sb.append("services:\n  caddy:\n    image: ").append(net.slavus.spaas.SpaasImages.CADDY)
+        sb.append("services:\n  caddy:\n    image: ").append(net.slavus.spaas.SpaasImages.caddy())
                 .append("\n    restart: unless-stopped\n");
         sb.append("    ports:\n      - \"80:80\"\n      - \"443:443\"\n      - \"443:443/udp\"\n");
         for (String p : extraPorts) {
@@ -977,10 +978,16 @@ public class CaddyTakeover {
         return norm;
     }
 
-    /** Spaas Caddy: image {@code spaas/caddy} ili compose projekt u već zapisanom direktoriju spaas Caddyja. */
+    /** Ime imagea spaas Caddyja bez taga: {@code [registry/...]spaas/caddy} ili {@code [registry/...]spaas-caddy}. */
+    private static final java.util.regex.Pattern SPAAS_IMAGE_NAME = java.util.regex.Pattern.compile(
+            "(?:[^\\s/]+/)*" + net.slavus.spaas.caddy.CaddyCompose.NAME);
+
+    /**
+     * Spaas Caddy: image {@code spaas/caddy} / {@code spaas-caddy} ili compose projekt u već zapisanom direktoriju
+     * spaas Caddyja.
+     */
     private static boolean isSpaasCaddy(ProxyInfo p, DiscoveryReport r, ClusterConfig c, String basePath) {
-        String n = imageName(p.image());
-        if (n.equals(SPAAS_IMAGE) || n.endsWith("/" + SPAAS_IMAGE)) return true;
+        if (SPAAS_IMAGE_NAME.matcher(imageName(p.image())).matches()) return true;
         if (c.caddy() == null || p.project() == null) return false;
         String spaasRoot = basePath + "/" + c.caddy().dir();
         return r.projects().stream().anyMatch(pr -> pr.name().equals(p.project()) && pr.workingDir() != null

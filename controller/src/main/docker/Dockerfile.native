@@ -3,13 +3,14 @@
 #
 #   dev/native-build.sh <tag>
 #   (ili: docker build -f controller/src/main/docker/Dockerfile.native --build-arg SPAAS_VERSION=<tag> \
-#             --build-arg NATIVE_XMX=5g -t spaas/controller:<tag> .)
+#             --build-arg NATIVE_XMX=5g -t ghcr.io/slavus/spaas-controller:<tag> .)
+#   Izdanje (amd64 + arm64, GHCR): .github/workflows/release.yml; lokalno isto: dev/release-images.sh <verzija>
 #
 # Faza build (Mandrel) prevodi GUI (Quinoa) i native binary; maven i npm cache su BuildKit cache mountovi, pa
 # ponovljeni build ne skida ovisnosti ponovno, a ništa od toga nije na hostu (Docker root, /var/lib/docker).
 #
-# Poslužitelj:  docker run --rm -p 8080:8080 -e SPAAS_ADMIN_PASSWORD=... -e SPAAS_REPO_URL=... spaas/controller:<tag>
-# Init klastera: docker run --rm -v ./_data/keys:/data/keys -v ./_data/state:/data/state spaas/controller:<tag> init ...
+# Poslužitelj:  docker run --rm -p 8080:8080 -e SPAAS_ADMIN_PASSWORD=... -e SPAAS_REPO_URL=... ghcr.io/slavus/spaas-controller:<tag>
+# Init klastera: docker run --rm -v ./_data/keys:/data/keys -v ./_data/state:/data/state ghcr.io/slavus/spaas-controller:<tag> init ...
 #
 # /data/state: SQLite, git radna kopija i restic cache; /data/keys: age ključ, SSH ključ, known_hosts (0600).
 ###
@@ -75,6 +76,10 @@ ARG SPAAS_VERSION=0.0.0-dev
 # format repoa koji ovaj kontroler podržava (RepoFormat.CURRENT, brani DockerfileLabelTest): nadogradnja spaasa po
 # labeli zna hoće li novi kontroler migrirati repo i smije li se natrag na stariji image
 ARG REPO_FORMAT=2
+# registry imageova spaas-node i spaas-caddy (SpaasImages, spaas.images.prefix); izdanje forka ga postavlja na svoj
+# ghcr.io/<vlasnik>, a SPAAS_IMAGES_PREFIX u /opt/spaas/.env ga i dalje može promijeniti
+ARG IMAGES_PREFIX=ghcr.io/slavus
+ENV SPAAS_IMAGES_PREFIX=${IMAGES_PREFIX}
 LABEL org.opencontainers.image.title="spaas-controller" \
       org.opencontainers.image.version="${SPAAS_VERSION}" \
       org.opencontainers.image.source="https://github.com/slavus/spaas" \
@@ -87,6 +92,9 @@ RUN mkdir -p /data/state /data/keys \
 COPY --from=restic --chmod=0755 /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=restic /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build --chown=1001:root --chmod=0755 /code/application /work/application
+# compose datoteke i upute (deploy/edge/{spaas,caddy}, deploy/node): instalacija i nadogradnja spaasa ih uzimaju iz
+# imagea koji instaliraju (docker cp / docker run --entrypoint cat), pa compose uvijek odgovara verziji kontrolera
+COPY deploy/ /work/deploy/
 
 VOLUME ["/data/state", "/data/keys"]
 EXPOSE 8080

@@ -7,23 +7,27 @@ je ispod bazne putanje upravlja spaas, a kontroler ne smije upravljati samim sob
 
 ## 1. Imageovi
 
-Iz korijena repoa:
+Izdanja su u registryju: `ghcr.io/slavus/spaas-controller:<verzija>`, `ghcr.io/slavus/spaas-node:<tag>` i
+`ghcr.io/slavus/spaas-caddy:<tag>` (amd64 i arm64; gradi ih `.github/workflows/release.yml` na tag `v*`). Nodeovi i
+edge povlače `spaas-node` i `spaas-caddy` sami (`docker pull`); kad povlačenje ne uspije, image se gradi na nodeu iz
+build konteksta ugrađenog u kontroler, kao ranije. Drugi registry (fork, vlastiti mirror): `spaas.images.prefix`
+(npr. `SPAAS_IMAGES_PREFIX=registry.local:5000/spaas` u `/opt/spaas/.env`).
+
+Lokalno, bez registryja, iz korijena repoa (samo trenutna arhitektura, ista imena kao izdanje):
 
 ```sh
-dev/native-build.sh 0.9.0
-docker tag spaas/controller:0.9.0 spaas/controller
-docker build -t spaas/caddy:0.6.0 images/caddy
+dev/release-images.sh 0.9.0
 ```
 
-`dev/native-build.sh <tag>` gradi native image kontrolera u Dockeru (višefazni
-`controller/src/main/docker/Dockerfile.native`: Mandrel builder, pa micro image s resticom), pa na hostu ne trebaju
-ni Java ni Node. Treba oko 7 GB slobodne memorije (`NATIVE_XMX`, zadano `5g`) i 15 GB mjesta za Docker; skripta to
-provjerava prije builda. Maven i npm cache ostaju u BuildKitu, a log je u `controller/target/native-build.log`.
+Skripta gradi native kontroler (`Dockerfile.native`; treba oko 7 GB slobodne memorije i 15 GB mjesta za Docker),
+`images/node` i `images/caddy` i tagira ih registry imenima; `--push` ih i objavljuje (treba `docker login ghcr.io`).
+Tagovi `spaas-node` i `spaas-caddy` su `SpaasImages.NODE_TAG` i `SpaasImages.CADDY_TAG`, isti kao u
+`deploy/node/compose.yml` i `deploy/edge/caddy/compose.yml`.
 
-Tag Caddyja (`spaas/caddy:0.6.0`, `SpaasImages.CADDY`) je isti u `deploy/edge/caddy/compose.yml`. Image ima DNS pluginove
-(Hetzner, Cloudflare, Route 53) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute). Edge s ranijim imageom (`spaas/caddy` bez taga)
-nadograđuje se na stranici **Rute** („Nadogradi Caddy“): posao gradi image na edgeu ako ga nema, prebacuje compose na
-novi tag i rekreira Caddy (kratak prekid HTTP-a; ako Caddy ne postane zdrav, vraća se stari compose).
+Caddy image ima DNS pluginove (Hetzner, Cloudflare, Route 53) i L4 modul (`github.com/mholt/caddy-l4`, TCP/UDP rute).
+Edge s ranijim imageom (`spaas/caddy[:tag]`) nadograđuje se na stranici **Rute** („Nadogradi Caddy“): posao povuče ili
+izgradi image na edgeu, prebacuje compose na novo ime i rekreira Caddy (kratak prekid HTTP-a; ako Caddy ne postane
+zdrav, vraća se stari compose).
 
 ### L4 rute (TCP/UDP)
 
@@ -54,6 +58,7 @@ chmod 700 /opt/spaas/_data/keys
 `/opt/spaas/.env` (prava `0600`):
 
 ```
+SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:0.9.0
 SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git
 SPAAS_ADMIN_PASSWORD=<lozinka lokalnog admina>
 ```

@@ -25,7 +25,7 @@ class NodeImageIT {
 
     @BeforeAll
     static void build() throws Exception {
-        Out o = docker(300, "build", "--network", "host", "-t", SpaasImages.NODE, CONTEXT.toString());
+        Out o = docker(300, "build", "--network", "host", "-t", SpaasImages.node(), CONTEXT.toString());
         assertEquals(0, o.code, o.text);
     }
 
@@ -42,13 +42,13 @@ class NodeImageIT {
     }
 
     private static Out run(String script) throws Exception {
-        return docker(60, "run", "--rm", "--entrypoint", "bash", SpaasImages.NODE, "-c", script);
+        return docker(60, "run", "--rm", "--entrypoint", "bash", SpaasImages.node(), "-c", script);
     }
 
     @Test
     void tagJeIsprAvan() throws Exception {
-        assertEquals("spaas/node:0.6.0", SpaasImages.NODE);
-        assertEquals(0, docker(30, "image", "inspect", SpaasImages.NODE).code);
+        assertEquals("ghcr.io/slavus/spaas-node:0.6.0", SpaasImages.node());
+        assertEquals(0, docker(30, "image", "inspect", SpaasImages.node()).code);
     }
 
     @Test
@@ -98,13 +98,13 @@ class NodeImageIT {
         String vol = "spaas-node-it-vol-" + System.nanoTime();
         try {
             assertEquals(0, docker(30, "volume", "create", vol).code);
-            Out c = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+            Out c = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.node(),
                     "sqlite3", "/d/x.db", "create table t(x); insert into t values (7);");
             assertEquals(0, c.code, c.text);
-            Out b = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+            Out b = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.node(),
                     "sqlite3", "/d/x.db", ".backup '/d/y.db'");
             assertEquals(0, b.code, b.text);
-            Out r = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.NODE,
+            Out r = docker(20, "run", "--rm", "--pull", "never", "-v", vol + ":/d", SpaasImages.node(),
                     "sqlite3", "/d/y.db", "select x from t");
             assertEquals("7", r.text.strip());
         } finally {
@@ -119,7 +119,7 @@ class NodeImageIT {
         String name = "spaas-node-it-" + System.nanoTime();
         try {
             Out s = docker(60, "run", "-d", "--name", name, "-v", crontab + ":/etc/spaas/backup/crontab:ro",
-                    SpaasImages.NODE);
+                    SpaasImages.node());
             assertEquals(0, s.code, s.text);
             Out last = null;
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(90);
@@ -143,7 +143,7 @@ class NodeImageIT {
         try {
             // bez montiranog crontaba entrypoint pravi prazan; kontejner mora ostati živ i postati healthy
             Out s = docker(60, "run", "-d", "--name", name, "--health-interval", "2s", "--health-start-period", "1s",
-                    SpaasImages.NODE);
+                    SpaasImages.node());
             assertEquals(0, s.code, s.text);
             String status = "";
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
@@ -164,7 +164,7 @@ class NodeImageIT {
     /** Awk u imageu je busybox; zbrajanje Caddy /metrics mora dati isto što i fixture (napravljen gawkom). */
     @Test
     void kolektorBusyboxAwkZbrajaCaddy() throws Exception {
-        Out o = docker(60, "run", "--rm", "-v", FIXTURES + ":/f:ro", "--entrypoint", "bash", SpaasImages.NODE, "-c",
+        Out o = docker(60, "run", "--rm", "-v", FIXTURES + ":/f:ro", "--entrypoint", "bash", SpaasImages.node(), "-c",
                 "readlink -f \"$(command -v awk)\"; printf 'shop.example.com\\nblog.example.com\\n' > /tmp/h; "
                         + "spaas-metrics caddy-agg /tmp/h < /f/caddy-2.11-raw.txt > /tmp/agg"
                         + " && cmp /tmp/agg /f/caddy-2.11-agg.txt && echo agg-ok");
@@ -225,7 +225,7 @@ class NodeImageIT {
                     "-e", "SPAAS_BASE=" + tmp.resolve("base"), "-e", "SPAAS_METRICS_INTERVAL=5",
                     "-e", "SPAAS_CADDY_COMPOSE=" + compose,
                     "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", "/:/host:ro,rslave",
-                    "-v", metrics + ":/var/lib/spaas/metrics", SpaasImages.NODE, "spaas-metrics", "run");
+                    "-v", metrics + ":/var/lib/spaas/metrics", SpaasImages.node(), "spaas-metrics", "run");
             assertEquals(0, s.code, s.text);
             String cid = s.text.strip().substring(0, 12);
 
@@ -321,12 +321,12 @@ class NodeImageIT {
                     "-e", "SPAAS_AGENT_URL=http://127.0.0.1:" + rx.getAddress().getPort(),
                     "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", "/:/host:ro,rslave",
                     "-v", agent + ":/etc/spaas/agent:ro",
-                    "-v", metrics + ":/var/lib/spaas/metrics", SpaasImages.NODE, "spaas-metrics", "run");
+                    "-v", metrics + ":/var/lib/spaas/metrics", SpaasImages.node(), "spaas-metrics", "run");
             assertEquals(0, s.code, s.text);
             Thread.sleep(2000);
             // kontejner s oznakom compose projekta: start i die
             Out p = docker(60, "run", "--name", probe, "--label", "com.docker.compose.project=agent-it",
-                    "--label", "com.docker.compose.service=probe", "--entrypoint", "true", SpaasImages.NODE);
+                    "--label", "com.docker.compose.service=probe", "--entrypoint", "true", SpaasImages.node());
             assertEquals(0, p.code, p.text);
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
             while (System.nanoTime() < end && (got.stream().filter(g -> g[0].endsWith("/samples")).count() < 2

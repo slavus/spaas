@@ -84,7 +84,8 @@ export function dnsNeedsCaddyUpgrade(v: ClusterSettingsView, id: string): boolea
 }
 
 function imageAtLeast(image: string | null, since: string): boolean {
-	const m = image?.match(/spaas\/caddy:v?(\d+)\.(\d+)(?:\.(\d+))?$/);
+	// spaas/caddy (lokalno ime) ili <registry>/spaas-caddy (CaddyCompose.NAME u kontroleru)
+	const m = image?.match(/^(?:[^\s/]+\/)*spaas[/-]caddy:v?(\d+)\.(\d+)(?:\.(\d+))?$/);
 	if (!m) return false;
 	const v = [Number(m[1]), Number(m[2]), Number(m[3] ?? 0)];
 	const s = since.split('.').map(Number);

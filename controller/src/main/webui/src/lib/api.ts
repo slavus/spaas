@@ -632,7 +632,7 @@ export interface CaddyImageStatus {
 	current: string | null;
 	wanted: string;
 	upToDate: boolean;
-	/** trenutni image ima L4 modul (spaas/caddy:0.5.0 ili noviji), pa L4 rute rade i bez nadogradnje */
+	/** trenutni image ima L4 modul (spaas Caddy 0.5.0 ili noviji: spaas/caddy ili <registry>/spaas-caddy), pa L4 rute rade i bez nadogradnje */
 	l4?: boolean;
 }
 
@@ -964,7 +964,7 @@ export interface DnsProvider {
 	id: string;
 	caddyName: string;
 	envKeys: string[];
-	/** prvi tag spaas/caddy s pluginom; null: svaki */
+	/** prvi tag spaas Caddyja s pluginom; null: svaki */
 	since: string | null;
 }
 

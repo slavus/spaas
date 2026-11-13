@@ -1,11 +1,12 @@
 #!/bin/sh
 # Native image kontrolera u Dockeru (višefazni controller/src/main/docker/Dockerfile.native), iz korijena repoa.
 #
-#   dev/native-build.sh <tag>       → spaas/controller:<tag>
+#   dev/native-build.sh <tag>       → spaas/controller:<tag> (ime imagea: IMAGE, npr. ghcr.io/slavus/spaas-controller)
 #
 # Sloj builda, maven i npm cache (BuildKit cache mountovi spaas-m2, spaas-npm) su u Docker rootu, ne na /home.
 # Prije builda provjerava mjesto i memoriju (izlaz 3 ako ih nema dovoljno). Log: controller/target/native-build.log.
-# Okolina: NATIVE_XMX (zadano 5g), MIN_VAR_GB (15), MIN_MEM_GB (7), MIN_HOME_GB (3).
+# Okolina: NATIVE_XMX (zadano 5g), MIN_VAR_GB (15), MIN_MEM_GB (7), MIN_HOME_GB (3), IMAGE (spaas/controller),
+# IMAGES_PREFIX (build argument, prefiks registryja spaas-node/spaas-caddy; zadano iz Dockerfilea).
 #
 # Čišćenje je namjerno usko: samo viseći imageovi ovog imagea (labela). Globalni `docker builder prune` ili
 # `docker image prune` bez filtra brišu build cache i imageove drugih projekata na istom stroju; ne dodavati ih.
@@ -20,6 +21,7 @@ fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 xmx="${NATIVE_XMX:-5g}"
+image="${IMAGE:-spaas/controller}"
 min_var="${MIN_VAR_GB:-15}"
 min_mem="${MIN_MEM_GB:-7}"
 min_home="${MIN_HOME_GB:-3}"
@@ -52,7 +54,7 @@ mkdir -p controller/target
 log=controller/target/native-build.log
 : > "$log"
 {
-    echo "== spaas/controller:$tag, NATIVE_XMX=$xmx, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "== $image:$tag, NATIVE_XMX=$xmx, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "== docker system df (prije)"
     docker system df || true
 } >> "$log" 2>&1
@@ -63,8 +65,9 @@ DOCKER_BUILDKIT=1 docker build \
     -f controller/src/main/docker/Dockerfile.native \
     --build-arg SPAAS_VERSION="$tag" \
     --build-arg NATIVE_XMX="$xmx" \
+    ${IMAGES_PREFIX:+--build-arg IMAGES_PREFIX="$IMAGES_PREFIX"} \
     --progress=plain \
-    -t "spaas/controller:$tag" \
+    -t "$image:$tag" \
     . >> "$log" 2>&1 || status=$?
 end=$(date +%s)
 
@@ -84,5 +87,5 @@ if [ "$status" -ne 0 ]; then
     echo "Native build nije uspio (izlaz $status), vidi $log" >&2
     exit "$status"
 fi
-echo "spaas/controller:$tag ($((end - start)) s), log: $log"
-docker image ls "spaas/controller:$tag"
+echo "$image:$tag ($((end - start)) s), log: $log"
+docker image ls "$image:$tag"

@@ -310,7 +310,7 @@ class NodeModeResourceTest {
                 .when("docker inspect --type container", new ExecResult(0, "true spaas-node\n", ""))
                 .when("docker exec spaas-metrics", new ExecResult(1, PROBE_401, ""))
                 .seed("/etc/spaas/node/compose.yml", compose)
-                .seed("/etc/spaas/node/.env", ("SPAAS_BASE=/apps\nSPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.NODE
+                .seed("/etc/spaas/node/.env", ("SPAAS_BASE=/apps\nSPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.node()
                         + "\nSPAAS_METRICS_INTERVAL=15\nSPAAS_METRICS_DU_INTERVAL=1800\n").getBytes(StandardCharsets.UTF_8));
         Mockito.when(executors.forNode("w1")).thenReturn(running);
         await(mode("w1", "agent").path("jobId"));

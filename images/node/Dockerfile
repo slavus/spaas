@@ -1,7 +1,8 @@
-# spaas/node: scheduler i skripte backupa na nodeu (tag mora odgovarati SpaasImages.NODE u kontroleru).
+# spaas-node (ghcr.io/slavus/spaas-node): scheduler i skripte backupa na nodeu (tag mora odgovarati
+# SpaasImages.NODE_TAG u kontroleru).
 #
-# SVAKA izmjena u images/node (i ovog filea) traži novi tag: kontroler gradi image na nodeu samo kad taga nema,
-# pa bi stari image ostao. Povećaj SpaasImages.NODE i tag u deploy/node/compose.yml te upiši novi
+# SVAKA izmjena u images/node (i ovog filea) traži novi tag: kontroler povlači ili gradi image na nodeu samo kad taga
+# nema, pa bi stari image ostao. Povećaj SpaasImages.NODE_TAG i tag u deploy/node/compose.yml te upiši novi
 # SpaasImages.NODE_CONTEXT_SHA256 (SpaasImagesTest pukne i ispiše ga).
 #
 # Pinano 2026-11-09:

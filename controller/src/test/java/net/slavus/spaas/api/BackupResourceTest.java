@@ -120,6 +120,43 @@ class BackupResourceTest {
      * offsitea, a lokalni backupi i dalje rade ({@code BackupScriptTest.modeOverrideAndNoTargetSkipsOffsite}).
      * Ponovljeno micanje bez cilja ne radi ništa (204, bez commita).
      */
+    /**
+     * PUT cilja odgovara odmah s {@code {commit, jobId}}: instalacija {@code spaas-node} na nodeovima (povlačenje ili
+     * build imagea, minute) je posao, ne dio HTTP zahtjeva.
+     */
+    @Test
+    void targetPutReturnsJob() throws Exception {
+        awaitJobs();
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var gate = new java.util.concurrent.CountDownLatch(1);
+        net.slavus.spaas.testsupport.RecordingExecutor node = new net.slavus.spaas.testsupport.RecordingExecutor()
+                .when(c -> c.startsWith("docker image inspect"), () -> new net.slavus.spaas.node.ExecResult(1, "",
+                        "No such image"))
+                .when(c -> c.contains("docker pull"), () -> new net.slavus.spaas.node.ExecResult(1, "", "denied"))
+                .when(c -> c.startsWith("docker build"), () -> {
+                    started.countDown();
+                    try {
+                        gate.await(30, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return new net.slavus.spaas.node.ExecResult(0, "", "");
+                });
+        org.mockito.Mockito.when(executors.forNode(org.mockito.Mockito.anyString())).thenReturn(node);
+        try {
+            var put = api().body(Map.of("url", "rest:https://job.example.hr:8000/")).put("/api/backup/target")
+                    .then().statusCode(200).body("commit", not(nullValue())).extract();
+            String jobId = put.path("jobId");
+            assertTrue(started.await(20, java.util.concurrent.TimeUnit.SECONDS), "build počinje u poslu");
+            assertEquals("running", jobs.get(jobId).orElseThrow().status());
+            gate.countDown();
+            assertTrue(jobs.get(jobId).orElseThrow().await(java.time.Duration.ofSeconds(60)));
+        } finally {
+            gate.countDown();
+            awaitJobs();
+        }
+    }
+
     @Test
     void targetOffKeepsLocalBackups() {
         api().body(Map.of("type", "s3", "url", S3)).put("/api/backup/target").then().statusCode(200);

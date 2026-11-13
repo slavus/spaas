@@ -20,7 +20,8 @@ STATE="$DATA/state"
 REMOTE="$DATA/remote.git"
 DOMAIN="${SPAAS_DEV_DOMAIN:-localhost}"
 SSH_PORT="${SPAAS_DEV_SSH_PORT:-2222}"
-NODE_IMAGE="$(sed -n 's/.*NODE = "\(.*\)";/\1/p' "$ROOT/controller/src/main/java/net/slavus/spaas/SpaasImages.java")"
+# registry ime kao SpaasImages.node() (zadani prefiks); edge ga ne povlači jer ga ovdje dobiva gotovog
+NODE_IMAGE="ghcr.io/slavus/spaas-node:$(sed -n 's/.*NODE_TAG = "\(.*\)";/\1/p' "$ROOT/controller/src/main/java/net/slavus/spaas/SpaasImages.java")"
 
 say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 
@@ -47,7 +48,7 @@ done
 
 edge() { docker compose -f "$HERE/compose.yml" exec -T edge "$@"; }
 
-say "Imageovi spaas/caddy i $NODE_IMAGE na edgeu"
+say "Imageovi spaas-caddy i $NODE_IMAGE na edgeu"
 load_image() {
   local img="$1" ctx="$2"
   if ! edge docker image inspect "$img" >/dev/null 2>&1; then
@@ -55,8 +56,8 @@ load_image() {
     docker save "$img" | edge docker load
   fi
 }
-# tag kao SpaasImages.CADDY i deploy/edge/caddy/compose.yml
-CADDY_IMAGE="$(sed -n 's/^ *image: \(spaas\/caddy:[^ ]*\)$/\1/p' "$ROOT/deploy/edge/caddy/compose.yml")"
+# ime i tag kao SpaasImages.caddy() i deploy/edge/caddy/compose.yml
+CADDY_IMAGE="$(sed -n 's/^ *image: \([^ ]*spaas-caddy:[^ ]*\)$/\1/p' "$ROOT/deploy/edge/caddy/compose.yml")"
 load_image "$CADDY_IMAGE" "$ROOT/images/caddy"
 load_image "$NODE_IMAGE" "$ROOT/images/node"
 

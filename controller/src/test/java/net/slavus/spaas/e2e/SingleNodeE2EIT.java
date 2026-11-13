@@ -209,16 +209,17 @@ class SingleNodeE2EIT {
     }
 
     /**
-     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas/caddy, koji CaddyApplier traži); za tls internal ne
-     * treba DNS plugin, pa je spaas/caddy ovdje samo tag za caddy:2.10.
+     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas-caddy, koji CaddyApplier traži); za tls internal ne
+     * treba DNS plugin, pa je spaas-caddy ovdje samo tag za caddy:2.10.
      */
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
-        assertTrue(compose.contains("image: spaas/caddy"), "deploy/edge/caddy/compose.yml više nema image: spaas/caddy");
+        assertTrue(compose.contains("image: " + net.slavus.spaas.SpaasImages.caddy()),
+                "deploy/edge/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
 
         String dir = BASE + "/caddy";
         try (NodeExecutor edge = executors.forNode("edge")) {
-            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
+            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");

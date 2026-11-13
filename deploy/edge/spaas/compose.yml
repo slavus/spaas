@@ -5,9 +5,10 @@ name: spaas
 
 services:
   controller:
-    image: spaas/controller
+    # image s tagom verzije (npr. ghcr.io/slavus/spaas-controller:0.9.0); upisuju ga instalacija i nadogradnja spaasa
+    image: ${SPAAS_CONTROLLER_IMAGE:?SPAAS_CONTROLLER_IMAGE nije postavljen u .env}
     restart: unless-stopped
-    env_file: .env # SPAAS_REPO_URL, SPAAS_ADMIN_PASSWORD
+    env_file: .env # SPAAS_CONTROLLER_IMAGE, SPAAS_REPO_URL, SPAAS_ADMIN_PASSWORD
     volumes:
       - ./_data/state:/data/state
       - ./_data/keys:/data/keys

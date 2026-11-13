@@ -136,6 +136,8 @@ class ProvisionServiceTest {
                 return ok("");
             });
             ex.when(c -> c.startsWith("docker image inspect"), () -> image ? ok("") : fail("No such image"));
+            // registry nedostupan (izdanje još nije objavljeno): image se gradi iz ugrađenog konteksta
+            ex.when(c -> c.contains("docker pull"), () -> fail("manifest unknown"));
             ex.when(c -> c.startsWith("ss -H -lntu"), () -> ok(listeners));
             ex.when(c -> c.contains("docker ps -q"), () -> ok(containers));
             ex.when(c -> c.startsWith("sshd -T") && c.contains("port"), () -> ok("22\n"));

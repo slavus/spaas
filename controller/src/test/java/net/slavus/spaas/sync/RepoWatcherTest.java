@@ -709,7 +709,7 @@ class RepoWatcherTest {
     private void l4Edge() throws Exception {
         net.slavus.spaas.caddy.EdgeCaddyState.reset();
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
                 .seed("/services/caddy/conf/Caddyfile", utf8("{\n}\n"));
         remoteCommit(Map.of("nodes/edge.yml", utf8("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\norigin: spaas\n"

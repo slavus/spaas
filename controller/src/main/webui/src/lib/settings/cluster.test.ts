@@ -77,6 +77,10 @@ describe('cluster', () => {
 		expect(dnsNeedsCaddyUpgrade(VIEW, 'cloudflare')).toBe(true);
 		expect(dnsNeedsCaddyUpgrade(VIEW, 'hetzner')).toBe(false);
 		expect(dnsNeedsCaddyUpgrade({ ...VIEW, caddyImage: 'spaas/caddy:0.6.0' }, 'route53')).toBe(false);
+		// registry ime (ghcr.io/<vlasnik>/spaas-caddy:<tag>) je isti spaas Caddy
+		expect(dnsNeedsCaddyUpgrade({ ...VIEW, caddyImage: 'ghcr.io/slavus/spaas-caddy:0.6.0' }, 'route53')).toBe(false);
+		expect(dnsNeedsCaddyUpgrade({ ...VIEW, caddyImage: 'ghcr.io/slavus/spaas-caddy:0.5.0' }, 'route53')).toBe(true);
+		expect(dnsNeedsCaddyUpgrade({ ...VIEW, caddyImage: 'ghcr.io/x/not-spaas-caddy:9.0.0' }, 'route53')).toBe(true);
 	});
 
 	it('runtimeOthersDisabled', () => {

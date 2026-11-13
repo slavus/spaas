@@ -334,7 +334,7 @@ class ServiceRemovalTest {
                 "bootstrap/edge.sh", "#!/usr/bin/env bash\n# stara skripta\n"));
         store.fetchAndFastForward();
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
                 .seed("/services/caddy/conf/Caddyfile", bytes("{\n}\n"));
         ServiceSpec spec = new ServiceSpec("n8n", "edge", null, "n8n.test.local", new ServiceSpec.Expose("n8n", 5678),
@@ -366,7 +366,7 @@ class ServiceRemovalTest {
     void deleteRefusedWhenOtherServicesL4TerminateNeedsItsDomain() {
         net.slavus.spaas.caddy.EdgeCaddyState.reset();
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
                 .seed("/services/caddy/conf/Caddyfile", bytes("{\n}\n"));
         // n8n ima vlastitu domenu (Caddy drži njezin certifikat), ldap terminira TLS s tim SNI-jem

@@ -1,28 +1,92 @@
 package net.slavus.spaas;
 
-/** Imageovi koje spaas sam gradi; tag je fiksan i dijele ga build imagea i generirane skripte. */
+import java.util.regex.Pattern;
+import org.eclipse.microprofile.config.Config;
+import org.eclipse.microprofile.config.ConfigProvider;
+
+/**
+ * Imageovi spaasa u registryju: {@code <prefiks>/spaas-node:<NODE_TAG>}, {@code <prefiks>/spaas-caddy:<CADDY_TAG>} i
+ * {@code <prefiks>/spaas-controller}. Prefiks je {@code spaas.images.prefix} (zadano {@value #DEFAULT_PREFIX}). Nodeovi
+ * i edge image najprije povlače iz registryja, a kad to ne uspije grade ga iz build konteksta ugrađenog u kontroler
+ * ({@code deploy.ImageEnsure}). Tagove čitaju i skripte izdanja ({@code dev/release-images.sh}, {@code release.yml})
+ * grepom, pa konstanta taga ostaje u jednom retku (ime, {@code =}, string) i nigdje drugdje se ne ponavlja u tom
+ * obliku.
+ */
 public final class SpaasImages {
 
-    /** Kontejner na nodeu (scheduler, skripte backupa, pomoćni sqlite3). */
-    public static final String NODE = "spaas/node:0.6.0";
+    /** Zadani prefiks registryja (GitHub Container Registry, repo github.com/slavus/spaas). */
+    public static final String DEFAULT_PREFIX = "ghcr.io/slavus";
+    public static final String NODE_REPO = "spaas-node";
+    public static final String CADDY_REPO = "spaas-caddy";
+    /** Repozitorij kontrolera ispod prefiksa (tag je verzija spaasa; nadogradnja spaasa čita popis tagova). */
+    public static final String CONTROLLER_REPO = "spaas-controller";
+
+    /** Tag imagea na nodeu (scheduler, skripte backupa, kolektor metrika, pomoćni sqlite3). */
+    public static final String NODE_TAG = "0.6.0";
 
     /**
-     * sha256 build konteksta {@code images/node} za koji vrijedi {@link #NODE} (provjerava ga SpaasImagesTest).
-     * Nodeovi grade image samo kad taga nema, pa svaka izmjena u {@code images/node} traži novi tag i novi hash.
+     * sha256 build konteksta {@code images/node} za koji vrijedi {@link #NODE_TAG} (provjerava ga SpaasImagesTest).
+     * Nodeovi povlače ili grade image samo kad taga nema, pa svaka izmjena u {@code images/node} traži novi tag i novi
+     * hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "ce03aeb2594e20b4537e34944245c49fe8014acc542e132bc438af9fa8e46b26";
+            "6dff4fe4d4efa135e21e238ee8dd69d79dba19d0a79838256c2b395bd8586c23";
 
     /**
-     * Caddy na edgeu s DNS pluginom i L4 modulom ({@code images/caddy}). Bez taga ({@code spaas/caddy}) je image
-     * prije plana 5, bez modula {@code layer4}; nadogradnja Caddyja ({@code caddy.CaddyImageUpgrade}) ga gradi na
-     * edgeu i prebacuje compose na ovaj tag.
+     * Tag Caddyja na edgeu s DNS pluginovima i L4 modulom ({@code images/caddy}). Stariji edge ima lokalno ime
+     * {@code spaas/caddy[:tag]}; nadogradnja Caddyja ({@code caddy.CaddyImageUpgrade}) ga prebacuje na {@link #caddy()}.
      */
-    public static final String CADDY = "spaas/caddy:0.6.0";
+    public static final String CADDY_TAG = "0.6.0";
 
-    /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY} (provjerava ga SpaasImagesTest). */
+    /** sha256 build konteksta {@code images/caddy} za koji vrijedi {@link #CADDY_TAG} (provjerava ga SpaasImagesTest). */
     public static final String CADDY_CONTEXT_SHA256 =
             "0f3b58c99e5ee1cd43050bb3502b349a83ddfffd46db2773a28a8ae1fb470a55";
 
+    static final String PREFIX_KEY = "spaas.images.prefix";
+    /** Registry (host[:port]) i putanja, mala slova; ide u shell naredbe i compose, pa ništa drugo. */
+    private static final Pattern PREFIX = Pattern.compile(
+            "[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*");
+
     private SpaasImages() {}
+
+    /** {@code <prefiks>/spaas-node:<NODE_TAG>}. */
+    public static String node() {
+        return prefix() + "/" + NODE_REPO + ":" + NODE_TAG;
+    }
+
+    /** {@code <prefiks>/spaas-caddy:<CADDY_TAG>}. */
+    public static String caddy() {
+        return prefix() + "/" + CADDY_REPO + ":" + CADDY_TAG;
+    }
+
+    /** {@code <prefiks>/spaas-controller} (bez taga). */
+    public static String controllerRepo() {
+        return prefix() + "/" + CONTROLLER_REPO;
+    }
+
+    /** Prefiks iz konfiguracije (čita se pri svakom pozivu, pa vrijedi i u native imageu tek u runtimeu). */
+    public static String prefix() {
+        Config config;
+        try {
+            config = ConfigProvider.getConfig();
+        } catch (RuntimeException e) {
+            return DEFAULT_PREFIX; // bez konfiguracije (alati izvan kontrolera)
+        }
+        return prefix(config);
+    }
+
+    /**
+     * Prefiks iz {@code config}: bez završne kose crte; prazan ili bez ključa daje {@value #DEFAULT_PREFIX}.
+     *
+     * @throws IllegalStateException neispravan prefiks (velika slova, razmaci, znakovi ljuske…)
+     */
+    static String prefix(Config config) {
+        String p = config.getOptionalValue(PREFIX_KEY, String.class).map(String::strip).orElse("");
+        while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        if (p.isEmpty()) return DEFAULT_PREFIX;
+        if (!PREFIX.matcher(p).matches()) {
+            throw new IllegalStateException(PREFIX_KEY + " nije ispravan prefiks registryja: " + p);
+        }
+        return p;
+    }
 }

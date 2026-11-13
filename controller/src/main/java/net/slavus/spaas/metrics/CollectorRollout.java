@@ -26,7 +26,10 @@ import org.jboss.logging.Logger;
  * dok na nodeu radi backup ili vraćanje (postojeća provjera u {@link BackupInstaller}: to je neuspjeh pokušaja).
  * Neuspjeh se ponavlja s odgodom (30 min, udvostručuje se do 24 h), a od trećeg zaredom node dobiva pažnju
  * {@code metrics-rollout-failed}. I uspjeh čeka 30 min do sljedeće provjere istog noda, pa se node ne instalira u
- * krug dok kolektor ne javi prvi uzorak.
+ * krug dok kolektor ne javi prvi uzorak. Istim putem (jedan node po krugu, ista odgoda) prelaze na
+ * {@link net.slavus.spaas.SpaasImages#node()} i nodeovi kojima kolektor radi, ali {@code spaas-node} radi sa starim
+ * imageom (npr. {@code spaas/node:0.5.0} nakon nadogradnje kontrolera): provjera je jedno SSH čitanje {@code .env} po
+ * nodeu dok se ne pokaže trenutni image. Stari image se na nodeu ne briše.
  */
 @ApplicationScoped
 public class CollectorRollout {
@@ -40,7 +43,8 @@ public class CollectorRollout {
             .withZone(ZoneId.systemDefault());
 
     /** Pokušaji po nodeu: uzastopni neuspjesi, sljedeći pokušaj (epoch s) i zadnja greška. */
-    record Attempt(int failures, long nextAt, String error) {}
+    /** {@code image}: pokušaj prelaska na trenutni image (kolektor radi), ne uvođenja kolektora. */
+    record Attempt(int failures, long nextAt, String error, boolean image) {}
 
     private final MetricsCollector collector;
     private final NodeOps ops;
@@ -48,6 +52,13 @@ public class CollectorRollout {
     Clock clock = Clock.systemUTC();
     /** Instalacija noda; vraća grešku (priprema noda ili kolektor) ili null. */
     Function<String, String> install;
+    /**
+     * Radi li {@code spaas-node} noda sa starim imageom (SSH čitanje {@code .env}); baca kad node nije dostupan. Node
+     * s trenutnim imageom ulazi u {@link #imageCurrent} i ne provjerava se ponovno (image se mijenja samo s novom
+     * verzijom kontrolera, dakle nakon restarta).
+     */
+    java.util.function.Predicate<String> outdatedImage = n -> false;
+    private final java.util.Set<String> imageCurrent = ConcurrentHashMap.newKeySet();
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
 
     @Inject
@@ -61,6 +72,7 @@ public class CollectorRollout {
             String nodeError = i.errors().get(BackupInstaller.NODE_ERROR_PREFIX + node);
             return nodeError != null ? nodeError : i.metricsError(node).orElse(null);
         });
+        this.outdatedImage = node -> installer.isResolvable() && installer.get().nodeImageOutdated(node);
     }
 
     CollectorRollout(MetricsCollector collector, NodeOps ops, boolean enabled, Function<String, String> install) {
@@ -80,7 +92,22 @@ public class CollectorRollout {
         }
     }
 
-    /** Jedan krug: instalira najviše jedan node kojemu kolektor ne radi; vraća taj node ili null. */
+    /** Provjera imagea; trenutni image se pamti. Greška (SSH) znači „ne sada“, ne neuspjeh uvođenja. */
+    private boolean imageOutdated(String node) {
+        try {
+            if (outdatedImage.test(node)) return true;
+            imageCurrent.add(node);
+            attempts.remove(node);
+        } catch (RuntimeException ex) {
+            LOG.debugf("Provjera imagea spaas-node na %s nije uspjela: %s", node, ex.getMessage());
+        }
+        return false;
+    }
+
+    /**
+     * Jedan krug: instalira najviše jedan node kojemu kolektor ne radi ili na kojem {@code spaas-node} radi sa starim
+     * imageom; vraća taj node ili null.
+     */
     String run() {
         long now = clock.instant().getEpochSecond();
         Map<String, MetricsCollector.NodeHealth> health = collector.health();
@@ -88,12 +115,25 @@ public class CollectorRollout {
         for (Map.Entry<String, MetricsCollector.NodeHealth> e : new TreeMap<>(health).entrySet()) {
             String node = e.getKey();
             String state = e.getValue().state();
-            if (!"no-collector".equals(state) && !"stale".equals(state)) {
-                attempts.remove(node);
-                continue;
-            }
             Attempt a = attempts.get(node);
-            if (a != null && a.nextAt() > now) continue;
+            boolean image = !"no-collector".equals(state) && !"stale".equals(state);
+            if (image) {
+                // kolektor radi (pokušaj uvođenja kolektora je gotov); node ipak prelazi na trenutni image spaas-node
+                // (stari tag ili ime prije registryja), samo kad je dostupan
+                if (a != null && !a.image()) {
+                    attempts.remove(node);
+                    a = null;
+                }
+                if (!"ok".equals(state) || imageCurrent.contains(node)) {
+                    attempts.remove(node);
+                    continue;
+                }
+                if (a != null && a.nextAt() > now) continue;
+                if (!imageOutdated(node)) continue;
+            } else {
+                if (a != null && a.image()) a = null; // kolektor je u međuvremenu prestao raditi: novi niz
+                if (a != null && a.nextAt() > now) continue;
+            }
             if (!ops.tryClaim(node, HOLDER)) continue;
             String error;
             try {
@@ -104,13 +144,17 @@ public class CollectorRollout {
                 ops.release(node);
             }
             if (error == null) {
-                attempts.put(node, new Attempt(0, now + RETRY.toSeconds(), null));
+                attempts.put(node, new Attempt(0, now + RETRY.toSeconds(), null, image));
                 collector.readSoon(node);
-                LOG.infof("Kolektor metrika uveden na node %s", node);
+                if (image) {
+                    LOG.infof("spaas-node na %s prebačen na %s", node, net.slavus.spaas.SpaasImages.node());
+                } else {
+                    LOG.infof("Kolektor metrika uveden na node %s", node);
+                }
             } else {
                 int failures = a == null ? 1 : a.failures() + 1;
                 long delay = Math.min(RETRY.toSeconds() << Math.min(10, failures - 1), MAX_RETRY.toSeconds());
-                attempts.put(node, new Attempt(failures, now + delay, error));
+                attempts.put(node, new Attempt(failures, now + delay, error, image));
                 LOG.warnf("Uvođenje kolektora metrika na node %s nije uspjelo (%d. put): %s", node, failures, error);
             }
             return node;
@@ -123,7 +167,8 @@ public class CollectorRollout {
         Map<String, String> out = new TreeMap<>();
         attempts.forEach((node, a) -> {
             if (a.failures() >= ATTENTION_AFTER) {
-                out.put(node, "kolektor metrika se ne može uvesti (" + a.failures() + " pokušaja zaredom): "
+                out.put(node, (a.image() ? "spaas-node se ne može prebaciti na " + net.slavus.spaas.SpaasImages.node()
+                        : "kolektor metrika se ne može uvesti") + " (" + a.failures() + " pokušaja zaredom): "
                         + a.error() + "; sljedeći pokušaj " + TIME.format(Instant.ofEpochSecond(a.nextAt())));
             }
         });

@@ -24,7 +24,7 @@ Treba Docker (privilegirani kontejner), `curl` i `jq`. Varijable: `BIN` (native 
 2. Native `init` bez ovlaštenog ključa: TOFU host ključa git poslužitelja, izlaz 3 i ispis javnog ključa.
    Ključ se dodaje u `authorized_keys` na nodeu.
 3. Native `init` ponovno: clone i push preko `ssh://`, otisak host ključa edge noda.
-4. Caddy na nodeu kao u `SingleNodeE2EIT` (`caddy:2.10` umjesto `spaas/caddy`).
+4. Caddy na nodeu kao u `SingleNodeE2EIT` (`caddy:2.10` umjesto `spaas-caddy`).
 5. Native poslužitelj sa `SPAAS_REPO_URL`, prijava, `PUT /api/services/whoami` s `apply=true`
    (`traefik/whoami`, domena `who.test.local`).
 6. Provjera: kontejner `whoami-whoami-1` radi na nodeu i odgovara kroz Caddy, commit je u repou.

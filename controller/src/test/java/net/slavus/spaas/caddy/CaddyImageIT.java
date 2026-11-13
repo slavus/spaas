@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Gradi {@code images/caddy} ({@link SpaasImages#CADDY}) i provjerava module (L4 i DNS plugin), da Caddy u imageu
+ * Gradi {@code images/caddy} ({@link SpaasImages#caddy()}) i provjerava module (L4 i DNS plugin), da Caddy u imageu
  * prihvaća Caddyfile s {@code layer4} blokom kakav generira {@link CaddyfileRenderer} i da healthcheck (na koji čeka
  * {@code up --wait} pri promjeni L4 portova) prijavi zdrav kontejner.
  */
@@ -33,7 +33,7 @@ class CaddyImageIT {
 
     @BeforeAll
     static void build() throws Exception {
-        Out o = docker(900, "build", "--network", "host", "-t", SpaasImages.CADDY, CONTEXT.toString());
+        Out o = docker(900, "build", "--network", "host", "-t", SpaasImages.caddy(), CONTEXT.toString());
         assertEquals(0, o.code, o.text);
     }
 
@@ -51,14 +51,14 @@ class CaddyImageIT {
 
     @Test
     void caddyImageHasLayer4Module() throws Exception {
-        Out o = docker(60, "run", "--rm", SpaasImages.CADDY, "caddy", "list-modules");
+        Out o = docker(60, "run", "--rm", SpaasImages.caddy(), "caddy", "list-modules");
         assertEquals(0, o.code, o.text);
         List<String> modules = o.text.lines().map(String::strip).toList();
         for (String m : List.of("layer4", "layer4.handlers.proxy", "layer4.handlers.tls", "layer4.matchers.tls",
                 "dns.providers.hetzner")) {
             assertTrue(modules.contains(m), m + " nije u imageu:\n" + o.text);
         }
-        Out v = docker(60, "run", "--rm", SpaasImages.CADDY, "caddy", "version");
+        Out v = docker(60, "run", "--rm", SpaasImages.caddy(), "caddy", "version");
         assertTrue(v.text.startsWith("v2.11.9"), v.text);
     }
 
@@ -98,7 +98,7 @@ class CaddyImageIT {
             Path dir = Files.createDirectories(tmp.resolve(mode.name()));
             Files.write(dir.resolve("Caddyfile"), caddyfile);
             Out v = docker(120, "run", "--rm", "-e", "DNS_API_TOKEN=dummy-token-for-validate", "-v",
-                    dir + ":/etc/caddy:ro", SpaasImages.CADDY, "caddy", "validate", "--config", "/etc/caddy/Caddyfile",
+                    dir + ":/etc/caddy:ro", SpaasImages.caddy(), "caddy", "validate", "--config", "/etc/caddy/Caddyfile",
                     "--adapter", "caddyfile");
             assertEquals(0, v.code, mode + ":\n" + text + "\n" + v.text);
             assertTrue(v.text.contains("Valid configuration"), v.text);
@@ -114,7 +114,7 @@ class CaddyImageIT {
                         null, false)), Map.of(), null));
         String name = "spaas-caddy-it-" + System.nanoTime();
         try {
-            Out s = docker(60, "run", "-d", "--name", name, "-v", tmp + ":/etc/caddy:ro", SpaasImages.CADDY);
+            Out s = docker(60, "run", "-d", "--name", name, "-v", tmp + ":/etc/caddy:ro", SpaasImages.caddy());
             assertEquals(0, s.code, s.text);
             String status = "";
             long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);

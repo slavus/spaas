@@ -267,7 +267,7 @@ class AdoptE2EIT {
         onNode("cd " + BASE + "/caddy && docker compose up -d --wait");
         onNode("docker run -d --name standalone --restart unless-stopped traefik/whoami");
         // spaas Caddy koristi image spaas/caddy; za tls internal je dovoljan obični caddy
-        onNode("docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
+        onNode("docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
         assertTrue(httpsOnNode("old.test.local", "/").contains("Name: " + TOKEN), "stari Caddy ne radi");
         assertTrue(httpsOnNode("shop.test.local", "/").contains("Name: shop"), "stari Caddy ne radi");
         assertEquals("200", httpOnNode(8080));

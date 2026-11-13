@@ -5,7 +5,7 @@ name: caddy
 
 services:
   caddy:
-    image: spaas/caddy:0.6.0
+    image: ghcr.io/slavus/spaas-caddy:0.6.0
     restart: unless-stopped
     ports:
       - "80:80"

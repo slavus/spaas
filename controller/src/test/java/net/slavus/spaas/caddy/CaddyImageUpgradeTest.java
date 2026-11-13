@@ -31,18 +31,37 @@ class CaddyImageUpgradeTest {
     @Test
     void buildsImageOnEdgeWhenMissingAndSwitchesComposeToTag() {
         var ex = new RecordingExecutor().seed(COMPOSE_PATH, OLD)
+                .when("docker image inspect", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(1, "", "manifest unknown"));
+        Job.Snapshot s = run(ex);
+
+        assertEquals(Job.OK, s.status(), s.log());
+        String dir = net.slavus.spaas.deploy.ImageEnsure.buildDir(SpaasImages.caddy());
+        assertTrue(ex.read(dir + "/Dockerfile").map(b -> new String(b, StandardCharsets.UTF_8))
+                .orElseThrow().contains("github.com/mholt/caddy-l4@v0.1.2"));
+        assertTrue(ex.commands().contains("docker build -t '" + SpaasImages.caddy() + "' '" + dir + "'"),
+                ex.commands().toString());
+        assertTrue(s.steps().stream().anyMatch(st -> "izgrađen na edgeu".equals(st.detail())), s.steps().toString());
+        String compose = new String(ex.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(compose.contains("    image: " + SpaasImages.caddy() + "\n"), compose);
+        assertTrue(ex.commands().contains("docker compose -f /services/caddy/compose.yml up -d --pull never --wait"
+                + " --wait-timeout 60 caddy"), ex.commands().toString());
+    }
+
+    /** Image iz registryja: bez builda i bez build konteksta na edgeu. */
+    @Test
+    void pullsImageFromRegistryWhenMissing() {
+        var ex = new RecordingExecutor().seed(COMPOSE_PATH, OLD)
                 .when("docker image inspect", new ExecResult(1, "", "No such image"));
         Job.Snapshot s = run(ex);
 
         assertEquals(Job.OK, s.status(), s.log());
-        assertTrue(ex.read(CaddyImageUpgrade.IMAGE_DIR + "/Dockerfile").map(b -> new String(b, StandardCharsets.UTF_8))
-                .orElseThrow().contains("github.com/mholt/caddy-l4@v0.1.2"));
-        assertTrue(ex.commands().contains("docker build -t " + SpaasImages.CADDY + " " + CaddyImageUpgrade.IMAGE_DIR),
+        assertTrue(ex.commands().contains("timeout 300 docker pull -q '" + SpaasImages.caddy() + "'"),
                 ex.commands().toString());
+        assertTrue(ex.commands().stream().noneMatch(c -> c.startsWith("docker build")), ex.commands().toString());
+        assertTrue(s.steps().stream().anyMatch(st -> "povučen iz registryja".equals(st.detail())), s.steps().toString());
         String compose = new String(ex.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8);
-        assertTrue(compose.contains("    image: " + SpaasImages.CADDY + "\n"), compose);
-        assertTrue(ex.commands().contains("docker compose -f /services/caddy/compose.yml up -d --pull never --wait"
-                + " --wait-timeout 60 caddy"), ex.commands().toString());
+        assertTrue(compose.contains("    image: " + SpaasImages.caddy() + "\n"), compose);
     }
 
     @Test
@@ -112,7 +131,7 @@ class CaddyImageUpgradeTest {
 
         assertEquals(Job.OK, job.snapshot().status(), job.snapshot().toString());
         String compose = new String(ex.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8);
-        assertTrue(compose.contains(SpaasImages.CADDY) && compose.contains("5433:5433/tcp"), compose + job.snapshot().steps());
+        assertTrue(compose.contains(SpaasImages.caddy()) && compose.contains("5433:5433/tcp"), compose + job.snapshot().steps());
         String caddyfile = new String(ex.read("/services/caddy/conf/Caddyfile.new").orElseThrow(),
                 StandardCharsets.UTF_8);
         assertTrue(caddyfile.contains("tcp/:5433"), caddyfile);

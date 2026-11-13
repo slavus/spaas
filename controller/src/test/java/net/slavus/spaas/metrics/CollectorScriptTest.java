@@ -522,6 +522,24 @@ class CollectorScriptTest {
         assertEquals(0, run(env, null, "health").code());
     }
 
+    /** Caddy iz registryja ({@code ghcr.io/slavus/spaas-caddy:<tag>}) je spaas Caddy kao i lokalni {@code spaas/caddy}. */
+    @Test
+    void registryCaddyImageIsSpaasCaddy() throws Exception {
+        Map<String, String> env = fakeNode("""
+                case "$1" in
+                  compose) echo 'caddy_http_request_duration_seconds_count{code="200",host="shop.example.com"} 4' ;;
+                  *) exit 0 ;;
+                esac
+                """);
+        Files.writeString(tmp.resolve("host/srv/caddy/compose.yml"),
+                "name: caddy\nservices:\n  caddy:\n    image: \"" + net.slavus.spaas.SpaasImages.caddy() + "\"\n");
+        env.put("SPAAS_CADDY_COMPOSE", "/srv/caddy/compose.yml");
+        assertEquals(0, run(env, null, "once").code());
+        Sample s = onlySample();
+        assertNotNull(s.caddy(), onlySampleText());
+        assertEquals(4.0, s.caddy().hosts().get("shop.example.com").total());
+    }
+
     /**
      * Greška jedne sekcije ne ruši uzorak: sekcija izostaje uz {@code @err}. Caddy greška nikad ne prenosi tekst
      * greške (compose može citirati redak iz .env s tajnom), pa ni nepotpun {@code @caddy}.

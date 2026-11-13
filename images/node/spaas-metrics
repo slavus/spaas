@@ -163,10 +163,10 @@ caddy_hosts() {
   find "$1" -maxdepth 4 -type f ! -name '*.new' -print0 | xargs -0 -r awk "$HOSTS_AWK" | sort -u
 }
 
-# Compose datoteka je spaas Caddy (image spaas/caddy, isti uzorak kao CaddyApplier.SPAAS_IMAGE); u tuđi Caddy se
-# nikad ne ulazi.
+# Compose datoteka je spaas Caddy (image spaas/caddy ili registry ime spaas-caddy, isti uzorak kao
+# CaddyApplier.SPAAS_IMAGE); u tuđi Caddy se nikad ne ulazi.
 spaas_caddy() {
-  grep -Eq "^[[:space:]]*image:[[:space:]]*[\"']?([^[:space:]\"'#]*/)?spaas/caddy([:@][^[:space:]\"'#]*)?[\"']?[[:space:]]*(#.*)?$" "$1"
+  grep -Eq "^[[:space:]]*image:[[:space:]]*[\"']?([^[:space:]\"'#]*/)?spaas[/-]caddy([:@][^[:space:]\"'#]*)?[\"']?[[:space:]]*(#.*)?$" "$1"
 }
 
 valid_name() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]; }

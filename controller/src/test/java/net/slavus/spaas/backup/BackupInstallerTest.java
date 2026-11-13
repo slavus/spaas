@@ -318,7 +318,7 @@ class BackupInstallerTest {
         int keygen = eventIndex(ev, e -> !e.isWrite() && e.command().contains("ssh-keygen"));
         assertTrue(up >= 0 && up < keygen, "spaas-node prije ključa: " + ev);
         assertTrue(lastWrite(BackupInstaller.NODE_DOTENV).map(w -> text(w.content()))
-                .orElseThrow().contains(net.slavus.spaas.SpaasImages.NODE));
+                .orElseThrow().contains(net.slavus.spaas.SpaasImages.node()));
     }
 
     /**
@@ -830,20 +830,25 @@ class BackupInstallerTest {
         assertTrue(crontab().lines().anyMatch(l -> l.equals(line(off + " */6 * * *", "alfa"))), crontab());
     }
 
+    static final String IMAGE_DIR = "/etc/spaas/image-build/spaas-node";
+
     @Test
     void buildsNodeImageWhenMissing() throws Exception {
         edge = new RecordingExecutor()
                 .when("docker image inspect", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(1, "", "manifest unknown"))
                 .when("docker inspect", new ExecResult(1, "", "No such object"));
 
         installer().installNode("edge");
 
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "Dockerfile")),
-                lastWrite("/etc/spaas/node/image/Dockerfile").orElseThrow().content());
+                lastWrite(IMAGE_DIR + "/Dockerfile").orElseThrow().content());
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "entrypoint.sh")),
-                lastWrite("/etc/spaas/node/image/entrypoint.sh").orElseThrow().content());
+                lastWrite(IMAGE_DIR + "/entrypoint.sh").orElseThrow().content());
         List<String> cmds = edge.commands();
-        int build = cmds.indexOf("docker build -t " + net.slavus.spaas.SpaasImages.NODE + " /etc/spaas/node/image");
+        int pull = cmds.indexOf("timeout 300 docker pull -q '" + net.slavus.spaas.SpaasImages.node() + "'");
+        int build = cmds.indexOf("docker build -t '" + net.slavus.spaas.SpaasImages.node() + "' '" + IMAGE_DIR + "'");
+        assertTrue(pull >= 0 && build > pull, cmds.toString());
         int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d node");
         assertTrue(build >= 0 && up > build, cmds.toString());
 
@@ -851,7 +856,8 @@ class BackupInstallerTest {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
         installer().installNode("edge");
         assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("docker build")), edge.commands().toString());
-        assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith("/etc/spaas/node/image/")));
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith(IMAGE_DIR)));
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("docker pull")), edge.commands().toString());
         assertTrue(edge.commands().stream().anyMatch(c -> c.contains("spaas-node up -d")));
     }
 
@@ -863,13 +869,40 @@ class BackupInstallerTest {
         return text(lastWrite(BackupInstaller.NODE_DOTENV).orElseThrow().content());
     }
 
+    /** Image iz registryja: bez build konteksta na nodeu. */
     @Test
-    void buildContextIncludesCollector() throws Exception {
+    void pullsNodeImageFromRegistry() {
         edge = new RecordingExecutor()
                 .when("docker image inspect", new ExecResult(1, "", "No such image"))
                 .when("docker inspect", new ExecResult(1, "", "No such object"));
         installer().installNode("edge");
-        RecordingExecutor.Event w = lastWrite("/etc/spaas/node/image/spaas-metrics").orElseThrow();
+        assertTrue(edge.commands().contains("timeout 300 docker pull -q '" + net.slavus.spaas.SpaasImages.node() + "'"),
+                edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("docker build")), edge.commands().toString());
+        assertTrue(edge.writes().stream().noneMatch(e -> e.path().startsWith(IMAGE_DIR)));
+        assertTrue(deployedEnv().contains("SPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.node() + "\n"));
+    }
+
+    /** {@code SPAAS_NODE_IMAGE} u {@code .env} noda različit od trenutnog (ili bez .env) je stari image. */
+    @Test
+    void nodeImageOutdatedFromEnv() {
+        edge = new RecordingExecutor();
+        assertTrue(installer().nodeImageOutdated("edge"), "bez .env");
+        edge.seed(BackupInstaller.NODE_DOTENV, utf8("SPAAS_BASE=/srv\nSPAAS_NODE_IMAGE=spaas/node:0.5.0\n"));
+        assertTrue(installer().nodeImageOutdated("edge"));
+        edge.seed(BackupInstaller.NODE_DOTENV, utf8("SPAAS_BASE=/srv\nSPAAS_NODE_IMAGE="
+                + net.slavus.spaas.SpaasImages.node() + "\nSPAAS_METRICS_INTERVAL=15\n"));
+        assertFalse(installer().nodeImageOutdated("edge"));
+    }
+
+    @Test
+    void buildContextIncludesCollector() throws Exception {
+        edge = new RecordingExecutor()
+                .when("docker image inspect", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(1, "", "manifest unknown"))
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
+        installer().installNode("edge");
+        RecordingExecutor.Event w = lastWrite(IMAGE_DIR + "/spaas-metrics").orElseThrow();
         assertArrayEquals(Files.readAllBytes(Path.of("..", "images", "node", "spaas-metrics")), w.content());
         assertEquals("755", w.mode());
     }
@@ -879,7 +912,7 @@ class BackupInstallerTest {
         edge = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such object"));
         installer().installNode("edge");
         List<String> env = deployedEnv().lines().toList();
-        assertTrue(env.contains("SPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.NODE), env.toString());
+        assertTrue(env.contains("SPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.node()), env.toString());
         assertTrue(env.contains("SPAAS_METRICS_INTERVAL=15"), env.toString());
         assertTrue(env.contains("SPAAS_METRICS_DU_INTERVAL=1800"), env.toString());
     }

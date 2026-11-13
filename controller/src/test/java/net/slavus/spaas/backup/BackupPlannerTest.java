@@ -308,9 +308,9 @@ class BackupPlannerTest {
                 """;
         BackupPlan p = BackupPlanner.plan(spec("online", List.of(), List.of()), compose(sq), CLUSTER,
                 node("/srv"), "abc123");
-        assertTrue(SpaasImages.NODE.matches("spaas/node:[0-9][0-9A-Za-z.-]*"), SpaasImages.NODE);
+        assertTrue(SpaasImages.node().matches("[a-z0-9./:-]+/spaas-node:[0-9][0-9A-Za-z.-]*"), SpaasImages.node());
         String dump = ofKind(p, "dump").getFirst().shell();
-        assertTrue(dump.contains("docker run --rm --pull never -v /srv/web/_data/kuma:/d " + SpaasImages.NODE
+        assertTrue(dump.contains("docker run --rm --pull never -v /srv/web/_data/kuma:/d " + SpaasImages.node()
                 + " sqlite3 /d/kuma.db \".backup '/d/.spaas-backup.sqlite3'\""), dump);
         assertTrue(dump.contains("mv /srv/web/_data/kuma/.spaas-backup.sqlite3 \"$SNAP\"/db/kuma.sqlite3"), dump);
         String copy = ofKind(p, "copy").getFirst().shell();

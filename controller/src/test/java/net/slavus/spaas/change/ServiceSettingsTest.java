@@ -445,7 +445,7 @@ class ServiceSettingsTest {
     /** Spaas Caddy na edgeu s L4 modulom. */
     private void currentCaddy() {
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8));
         edge.seed("/services/caddy/conf/Caddyfile", "{\n}\n".getBytes(StandardCharsets.UTF_8));
         net.slavus.spaas.caddy.EdgeCaddyState.reset();

@@ -281,7 +281,7 @@ class RestoreServiceTest {
         assertTrue(mkdir >= 0 && mkdir < fetch && fetch < removed && removed < verify, n2.commands().toString());
         String f = n2.commands().get(fetch);
         assertTrue(f.startsWith("docker run --rm --pull never --env-file " + TMP + "/env -v " + TMP + "/pass:/p:ro"
-                + " -e RESTIC_PASSWORD_FILE=/p -v /backups:/backups " + net.slavus.spaas.SpaasImages.NODE + " bash -c "),
+                + " -e RESTIC_PASSWORD_FILE=/p -v /backups:/backups " + net.slavus.spaas.SpaasImages.node() + " bash -c "),
                 f);
         assertTrue(f.contains("restic -r s3:https://s3.example/bucket/spaas/alfa restore latest:/backups/alfa/" + TS
                 + " --tag alfa --path /backups/alfa/" + TS + " --target " + N2_WORK + " --retry-lock 30m"), f);
@@ -514,7 +514,7 @@ class RestoreServiceTest {
         assertEquals(Job.OK, job.status(), job.log());
         String f = n2.commands().get(n2Index(c -> c.contains(" restore ")));
         assertTrue(f.contains(" -v /backups:/backups -v /etc/spaas/ssh:/etc/spaas/ssh:ro "
-                + net.slavus.spaas.SpaasImages.NODE + " bash -c "), f);
+                + net.slavus.spaas.SpaasImages.node() + " bash -c "), f);
         String repo = SFTP + "/spaas/alfa";
         // skripta je citirana za bash -c: navodnici opcije su u njoj escapani
         assertTrue(f.contains("restic -o '\\''sftp.command=" + SftpTarget.parse(repo).sshCommand() + "'\\'' -r "

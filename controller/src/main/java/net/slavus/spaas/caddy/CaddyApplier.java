@@ -46,9 +46,9 @@ public final class CaddyApplier {
     private static final Duration UP_TIMEOUT = Duration.ofSeconds(WAIT_SECONDS + 60);
     /** Čekanje na bravu Caddyja izvan RepoLocka (druga primjena traje sekunde, rekreacija do dvije minute). */
     private static final Duration LOCK_WAIT = Duration.ofMinutes(3);
-    /** {@code image: [registry/...]spaas/caddy[:tag]} u compose datoteci. */
+    /** {@code image: [registry/...]spaas/caddy[:tag]} ili {@code [registry/...]spaas-caddy[:tag]} u compose datoteci. */
     private static final Pattern SPAAS_IMAGE = Pattern.compile(
-            "(?m)^\\s*image:\\s*[\"']?([^\\s\"'#]*/)?spaas/caddy([:@][^\\s\"'#]*)?[\"']?\\s*(#.*)?$");
+            "(?m)^\\s*image:\\s*[\"']?([^\\s\"'#]*/)?" + CaddyCompose.NAME + "([:@][^\\s\"'#]*)?[\"']?\\s*(#.*)?$");
     /** Port iz Dockerove greške objave ({@code Bind for 0.0.0.0:636 failed}, {@code 0.0.0.0:636: address already…}). */
     private static final Pattern BIND_PORT = Pattern.compile("(?:[0-9.]+|\\[[0-9a-fA-F:]*\\]|::):([0-9]{1,5})");
 
@@ -297,7 +297,7 @@ public final class CaddyApplier {
     /** Prefiks conf datoteke u {@link DeployResult#applied()}: {@code conf/<rel>} ({@code caddy/conf/<rel>} u gitu). */
     public static final String CONF_PREFIX = "conf/";
 
-    /** Pokreće li compose datoteka image {@code spaas/caddy} (preuzet Caddy kojim spaas upravlja). */
+    /** Pokreće li compose datoteka spaas Caddy ({@link CaddyCompose#NAME}; preuzet Caddy kojim spaas upravlja). */
     public static boolean isSpaasCaddy(byte[] compose) {
         return compose != null && SPAAS_IMAGE.matcher(new String(compose, StandardCharsets.UTF_8)).find();
     }

@@ -27,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.deploy.ImageEnsure;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
@@ -91,7 +92,7 @@ public class BackupInstaller {
     /** Interval uzorkovanja kolektora u agent načinu (uzorak ide odmah na edge). */
     static final int AGENT_INTERVAL = 5;
     static final String NODE_PROJECT = "spaas-node";
-    /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#NODE}). */
+    /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#node()}). */
     public static final String METRICS_CONTAINER = "spaas-metrics";
     static final String BACKUPS = "/backups";
     static final String SCHEDULE_SMALL = "0 */6 * * *";
@@ -101,10 +102,8 @@ public class BackupInstaller {
     static final String NODE_COMPOSE_RESOURCE = "/deploy/node/compose.yml";
     /** Klasni resursi: build kontekst {@code images/node} (Dockerfile, entrypoint.sh). */
     static final String NODE_IMAGE_RESOURCE = "/images/node";
-    static final String NODE_IMAGE_DIR = ETC_NODE + "/image";
     public static final String NODE_ERROR_PREFIX = "node:";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
-    private static final Duration BUILD_TIMEOUT = Duration.ofMinutes(30);
     private static final Duration DU_TIMEOUT = Duration.ofMinutes(5);
     private static final Pattern CRON_LINE = Pattern.compile("^\\S.* " + Pattern.quote(ETC_BACKUP) + "/(\\S+)\\.sh .*$");
     private static final Logger LOG = Logger.getLogger(BackupInstaller.class);
@@ -719,7 +718,7 @@ public class BackupInstaller {
             String agentUrl) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
-                .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
+                .append("SPAAS_NODE_IMAGE=").append(SpaasImages.node()).append('\n')
                 .append("SPAAS_METRICS_INTERVAL=").append(agentUrl == null ? interval : AGENT_INTERVAL).append('\n')
                 .append("SPAAS_METRICS_DU_INTERVAL=").append(duInterval).append('\n');
         if (agentUrl != null) {
@@ -849,18 +848,38 @@ public class BackupInstaller {
     }
 
     /**
-     * Image {@link SpaasImages#NODE} mora postojati lokalno (skripte ga pokreću s {@code --pull never}); ako ga nema,
-     * build kontekst ({@code images/node}) šalje se na node i gradi tamo.
+     * Image {@link SpaasImages#node()} mora postojati lokalno (skripte ga pokreću s {@code --pull never}): povlači se iz
+     * registryja, a kad to ne uspije gradi se na nodeu iz ugrađenog build konteksta ({@code images/node}).
      */
     private static void ensureNodeImage(NodeExecutor ex) {
-        if (ex.exec("docker image inspect " + SpaasImages.NODE + " >/dev/null", TIMEOUT).ok()) {
-            return;
+        ImageEnsure.Outcome o = ImageEnsure.ensure(ex, SpaasImages.node(), BackupInstaller::nodeImageContext,
+                line -> LOG.debug(line));
+        if (o != ImageEnsure.Outcome.PRESENT) LOG.infof("Image %s na nodeu: %s", SpaasImages.node(), o);
+    }
+
+    /** Build kontekst {@code images/node} iz resursa kontrolera. */
+    static Map<String, byte[]> nodeImageContext() {
+        Map<String, byte[]> out = new java.util.LinkedHashMap<>();
+        for (String f : List.of("Dockerfile", "entrypoint.sh", "spaas-metrics")) {
+            out.put(f, resource(NODE_IMAGE_RESOURCE + "/" + f));
         }
-        must(ex, "mkdir -p " + NODE_IMAGE_DIR);
-        ex.write(NODE_IMAGE_DIR + "/Dockerfile", resource(NODE_IMAGE_RESOURCE + "/Dockerfile"), "644");
-        ex.write(NODE_IMAGE_DIR + "/entrypoint.sh", resource(NODE_IMAGE_RESOURCE + "/entrypoint.sh"), "755");
-        ex.write(NODE_IMAGE_DIR + "/spaas-metrics", resource(NODE_IMAGE_RESOURCE + "/spaas-metrics"), "755");
-        must(ex, "docker build -t " + SpaasImages.NODE + " " + NODE_IMAGE_DIR, BUILD_TIMEOUT);
+        return out;
+    }
+
+    /**
+     * Radi li {@code spaas-node} na nodeu s imageom različitim od {@link SpaasImages#node()} (npr.
+     * {@code spaas/node:0.5.0} nakon nadogradnje kontrolera): {@code SPAAS_NODE_IMAGE} iz {@value #NODE_DOTENV}.
+     * Bez te datoteke: true (spaas-node nije instaliran). Baca kad node nije dostupan.
+     */
+    public boolean nodeImageOutdated(String node) {
+        try (NodeExecutor ex = executors.forNode(node)) {
+            Optional<byte[]> env = ex.read(NODE_DOTENV);
+            if (env.isEmpty()) return true;
+            String image = new String(env.get(), StandardCharsets.UTF_8).lines()
+                    .filter(l -> l.startsWith("SPAAS_NODE_IMAGE=")).map(l -> l.substring("SPAAS_NODE_IMAGE=".length()))
+                    .map(String::strip).findFirst().orElse("");
+            return !image.equals(SpaasImages.node());
+        }
     }
 
     private void installOne(NodeExecutor ex, Inputs in, ServiceSpec spec, Map<String, String> lines) {

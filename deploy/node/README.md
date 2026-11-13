@@ -1,4 +1,4 @@
-# Kontejner `spaas/node` na nodeu
+# Kontejner `spaas-node` na nodeu
 
 Svaki node (osim `docker` i `sshd`) pokreće jedan kontejner `spaas-node`: u njemu radi supercronic nad
 `/etc/spaas/backup/crontab` i izvode se skripte backupa `/etc/spaas/backup/<servis>.sh` koje generira kontroler.
@@ -8,14 +8,15 @@ pri instalaciji backupa; privatni ključ ne napušta node).
 
 ## 1. Image
 
-Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
+Kontroler pri instalaciji povuče `ghcr.io/slavus/spaas-node:<SpaasImages.NODE_TAG>` (prefiks `spaas.images.prefix`);
+kad to ne uspije, build kontekst `images/node` šalje na node i gradi ga ondje s istim imenom. Ručno, iz korijena repoa:
 
 ```sh
-docker build -t spaas/node:0.6.0 images/node
+docker build -t ghcr.io/slavus/spaas-node:0.6.0 images/node
 ```
 
-Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag
-(`SpaasImages.NODE`, `deploy/node/compose.yml`) i novi `SpaasImages.NODE_CONTEXT_SHA256` (provjerava ga
+Image se povlači ili gradi samo kad taga na nodeu nema, pa svaka izmjena u `images/node` traži novi tag
+(`SpaasImages.NODE_TAG`, `deploy/node/compose.yml`) i novi `SpaasImages.NODE_CONTEXT_SHA256` (provjerava ga
 `SpaasImagesTest`).
 
 Verzije su pinane u `images/node/Dockerfile` (alpine po digestu, supercronic sa sha256 po arhitekturi,

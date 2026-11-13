@@ -10,7 +10,7 @@ class CaddyComposeTest {
 
     @Test
     void layer4CapableImagesByTagNotEquality() {
-        for (String yes : List.of(net.slavus.spaas.SpaasImages.CADDY, "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
+        for (String yes : List.of(net.slavus.spaas.SpaasImages.caddy(), "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
                 "spaas/caddy:0.6.0", "spaas/caddy:1.0", "ghcr.io/x/spaas/caddy:0.7.1", "spaas/caddy:v0.5.0")) {
             assertTrue(CaddyCompose.imageHasL4(yes), yes);
         }
@@ -21,6 +21,32 @@ class CaddyComposeTest {
         assertFalse(CaddyCompose.imageHasL4(null));
         assertTrue(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy:0.6.0 # novi\n"));
         assertFalse(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy\n"));
+    }
+
+    /** Registry ime ({@code <prefiks>/spaas-caddy:<tag>}) i lokalno {@code spaas/caddy} su isti spaas Caddy. */
+    @Test
+    void registryNameRecognised() {
+        String reg = net.slavus.spaas.SpaasImages.caddy();
+        assertEquals("ghcr.io/slavus/spaas-caddy:" + net.slavus.spaas.SpaasImages.CADDY_TAG, reg);
+        for (String yes : List.of(reg, "ghcr.io/slavus/spaas-caddy:0.5.0", "registry.local:5000/team/spaas-caddy:1.2")) {
+            assertTrue(CaddyCompose.imageHasL4(yes), yes);
+        }
+        for (String no : List.of("ghcr.io/slavus/spaas-caddy", "ghcr.io/slavus/spaas-caddy:0.4.0",
+                "ghcr.io/slavus/not-spaas-caddy:1.0", "spaas-caddyx:1.0")) {
+            assertFalse(CaddyCompose.imageHasL4(no), no);
+        }
+        String compose = "services:\n  caddy:\n    image: \"" + reg + "\" # iz registryja\n";
+        assertEquals(reg, CaddyCompose.image(compose));
+        assertTrue(CaddyCompose.currentImage(compose));
+        assertFalse(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:0.6.0\n"),
+                "lokalno ime prelazi na registry ime kroz nadogradnju Caddyja");
+        assertEquals("services:\n  caddy:\n    image: " + reg + "\n",
+                CaddyCompose.withImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n", reg));
+        assertEquals("services:\n  caddy:\n    image: x/spaas-caddy:9.9.9\n",
+                CaddyCompose.withImage("services:\n  caddy:\n    image: " + reg + "\n", "x/spaas-caddy:9.9.9"));
+        assertTrue(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(compose.getBytes(StandardCharsets.UTF_8)));
+        assertFalse(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(
+                "services:\n  caddy:\n    image: ghcr.io/x/not-spaas-caddy:1\n".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test

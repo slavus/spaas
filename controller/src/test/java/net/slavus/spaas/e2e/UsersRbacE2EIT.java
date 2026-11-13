@@ -252,9 +252,9 @@ class UsersRbacE2EIT {
 
         /** {@code spaas/node}, {@code spaas/caddy} i whoami na edge (docker save/load, bez registryja). */
         private static void loadImages(Path tmp, GenericContainer<?> edge) throws Exception {
-            for (String img : List.of(SpaasImages.NODE, SpaasImages.CADDY)) {
+            for (String img : List.of(SpaasImages.node(), SpaasImages.caddy())) {
                 if (host(60, "docker", "image", "inspect", img).code() != 0) {
-                    String ctx = img.equals(SpaasImages.NODE) ? "../images/node" : "../images/caddy";
+                    String ctx = img.equals(SpaasImages.node()) ? "../images/node" : "../images/caddy";
                     check(host(1200, "docker", "build", "--network", "host", "-t", img, ctx), "build " + img);
                 }
             }
@@ -262,7 +262,7 @@ class UsersRbacE2EIT {
                 check(host(600, "docker", "pull", "-q", WHOAMI), "pull " + WHOAMI);
             }
             Path tar = tmp.resolve("images.tar");
-            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.NODE, SpaasImages.CADDY, WHOAMI),
+            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.node(), SpaasImages.caddy(), WHOAMI),
                     "docker save");
             edge.copyFileToContainer(MountableFile.forHostPath(tar), "/root/images.tar");
             Files.delete(tar);

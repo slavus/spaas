@@ -1,5 +1,6 @@
-# spaas/node na svakom nodeu: scheduler backupa (supercronic) i skripte backupa iz /etc/spaas/backup (servis node)
-# te kolektor metrika spaas-metrics (servis metrics, isti image).
+# spaas-node na svakom nodeu: scheduler backupa (supercronic) i skripte backupa iz /etc/spaas/backup (servis node)
+# te kolektor metrika spaas-metrics (servis metrics, isti image). Image (SPAAS_NODE_IMAGE u .env) kontroler povuče iz
+# registryja (ghcr.io/slavus/spaas-node) ili, kad to ne uspije, izgradi na nodeu iz images/node.
 # Vlastiti compose spaasa (nije validirani compose servisa), pa je container_name dopušten.
 # SPAAS_BASE (npr. /apps) dolazi iz .env pored ovog filea; ista putanja unutra i vani, da putanje
 # u `docker compose` naredbama skripti vrijede i na hostu.
@@ -7,7 +8,7 @@ name: spaas-node
 
 services:
   node:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.6.0}
+    image: ${SPAAS_NODE_IMAGE:-ghcr.io/slavus/spaas-node:0.6.0}
     container_name: spaas-node
     restart: unless-stopped
     # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke
@@ -30,7 +31,7 @@ services:
   # Agent način (SPAAS_AGENT_URL i SPAAS_NODE u .env, ključ u /etc/spaas/agent/key): uzorak svakih 5 s i događaji
   # kontejnera odmah idu na edge (http://<wg IP edgea>:7080), potpisani ključem noda; bez njih kolektor ne šalje ništa.
   metrics:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.6.0}
+    image: ${SPAAS_NODE_IMAGE:-ghcr.io/slavus/spaas-node:0.6.0}
     container_name: spaas-metrics
     command: ["spaas-metrics", "run"]
     restart: unless-stopped

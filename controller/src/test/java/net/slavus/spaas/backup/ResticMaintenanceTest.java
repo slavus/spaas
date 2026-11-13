@@ -664,7 +664,7 @@ class ResticMaintenanceTest {
             assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
             assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);
             assertTrue(c.contains(" -v /etc/spaas/ssh:/etc/spaas/ssh:ro "), c);
-            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.NODE + " restic"
+            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.node() + " restic"
                     + SftpTarget.resticOption(SFTP + "/spaas/" + svc) + " -r " + SFTP + "/spaas/" + svc + " --retry-lock 30m "), c);
             assertTrue(c.endsWith(" check --read-data-subset=5%"), c);
         }
