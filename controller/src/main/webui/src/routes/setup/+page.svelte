@@ -37,7 +37,6 @@
 	let step = $state(0);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
-	let copied = $state(false);
 	let done = $state<SetupDone | null>(null);
 	let restartFailed = $state(false);
 
@@ -124,7 +123,7 @@
 	}
 
 	async function copyKey() {
-		if (info) copied = await copyText(info.sshPublicKey);
+		if (info) await copyText(info.sshPublicKey);
 	}
 
 	async function finish() {
@@ -239,7 +238,7 @@
 						<code class="key" data-testid="setup-deploy-key">{info.sshPublicKey}</code>
 						<p class="mu small">{t('postavljanje.deployKeyOpis')}</p>
 						<div>
-							<button type="button" class="link" onclick={copyKey}>{copied ? t('webhook.kopirano') : t('webhook.kopiraj')}</button>
+							<button type="button" class="link" onclick={copyKey}>{t('webhook.kopiraj')}</button>
 						</div>
 					</div>
 				</div>

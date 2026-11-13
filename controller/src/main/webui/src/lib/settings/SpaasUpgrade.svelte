@@ -48,10 +48,12 @@
 	let result = $state<{ kind: 'done' | 'timeout'; version: string } | null>(null);
 	let stopPoll: (() => void) | null = null;
 	let destroyed = false;
+	let reloadTimer: ReturnType<typeof setTimeout> | undefined;
 
 	onDestroy(() => {
 		destroyed = true;
 		stopPoll?.();
+		clearTimeout(reloadTimer);
 	});
 
 	$effect(() => {
@@ -74,7 +76,8 @@
 		error = null;
 		try {
 			await api.refreshSelfUpgrade();
-			setTimeout(() => void load(), 3000);
+			clearTimeout(reloadTimer);
+			reloadTimer = setTimeout(() => void load(), 3000);
 			if (view) view = { ...view, options: { ...view.options, refreshing: true } };
 		} catch (e) {
 			error = describe(e);

@@ -53,7 +53,10 @@
 	/** stanje sinkronizacije se osvježava samo (bez `head`, koji obrasci drže kao `expectedHead`) */
 	$effect(() => {
 		if (!me || !seesSync) return;
-		const timer = setInterval(() => void refreshSync(), SYNC_REFRESH_MS);
+		// skrivena kartica ne pita poslužitelj; prvi otkucaj nakon povratka na karticu ga osvježi
+		const timer = setInterval(() => {
+			if (!document.hidden) void refreshSync();
+		}, SYNC_REFRESH_MS);
 		return () => clearInterval(timer);
 	});
 	/** prečac palete prema platformi (⌘K na macOS-u) */

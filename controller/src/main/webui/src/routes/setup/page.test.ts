@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { goto } from '$app/navigation';
 import { t } from '#lib/i18n/t.ts';
+import { toasts, clearToasts } from '#lib/toast.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
@@ -128,6 +129,26 @@ describe('postavljanje', () => {
 			publicAddress: 'edge.example.hr'
 		});
 		expect(JSON.stringify(post.body)).not.toContain(TOKEN);
+	});
+
+	it('deployKeyCopyUsesToast', async () => {
+		const writeText = vi.fn(async () => {});
+		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+		stub({ '/api/setup': [json(INFO)], '/api/public': [json({ setupRequired: true, defaultLanguage: 'hr', bootId: 'b' })] });
+		history.replaceState(null, '', `/setup#${TOKEN}`);
+		render(Page);
+		await screen.findByText(t('postavljanje.k1'), { selector: 'li' });
+		await type(t('klaster.baznaDomena'), 'apps.example.hr');
+		await type(t('klaster.acmeEmail'), 'ops@example.hr');
+		await next();
+		await type('DNS_API_TOKEN', 'dns-tajna');
+		await next();
+		await fireEvent.click(screen.getByRole('button', { name: t('webhook.kopiraj') }));
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(t('toast.kopirano')));
+		expect(writeText).toHaveBeenCalledWith(INFO.sshPublicKey);
+		// bez zasebnog stanja „kopirano“ uz gumb: potvrda je toast, kao svugdje
+		expect(screen.getByRole('button', { name: t('webhook.kopiraj') })).toBeTruthy();
+		clearToasts();
 	});
 
 	it('finishedShowsLoginLink', async () => {

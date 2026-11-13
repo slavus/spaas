@@ -97,6 +97,22 @@ function confirmButton() {
 }
 
 describe('SpaasUpgrade', () => {
+	it('refreshTimerClearedOnDestroy: odgođeno ponovno učitavanje ne stiže nakon zatvaranja', async () => {
+		const { unmount } = render(SpaasUpgrade, { props: { waitDeps: fast } });
+		const btn = await screen.findByRole('button', { name: t('klaster.verzijaOsvjezi') });
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			await fireEvent.click(btn);
+			await waitFor(() => expect(calls.some((c) => c.method === 'POST')).toBe(true));
+			unmount();
+			const before = calls.length;
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(calls.length).toBe(before);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('planBlockersShown: blokade crveno, potvrda onemogućena, ništa se ne pokreće', async () => {
 		plan = {
 			...CLEAN_PLAN,

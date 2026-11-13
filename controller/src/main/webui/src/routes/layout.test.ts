@@ -431,6 +431,21 @@ describe('zaglavlje: git i sinkronizacija', () => {
 		expect(git).toHaveClass('bad');
 	});
 
+	it('syncRefreshSkippedInHiddenTab', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+		try {
+			const calls = stub();
+			session.me = me({ cluster: ['node.view'] });
+			session.status = status();
+			render(Layout, props);
+			await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS * 2);
+			expect(calls.some((c) => c.url === '/api/status')).toBe(false);
+		} finally {
+			hidden.mockRestore();
+		}
+	});
+
 	it('syncRefreshSkippedWithoutSyncRights', async () => {
 		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
 		const calls = stub();
