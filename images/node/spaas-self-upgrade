@@ -97,6 +97,11 @@ log() {
 # status (i razlog) u zapis; vlasnik i prava zapisa ostaju (kontroler radi kao 1001)
 mark() {
 	local status=$1 reason=${2:-} extra=${3:-.} tmp="$marker.tmp.$$"
+	# zapis druge nadogradnje (kontroler je sam označio done i pokrenuta je nova) se ne prepisuje
+	if [ "$(jq -r '.id // empty' "$marker" 2>/dev/null)" != "$id" ]; then
+		log "zapis više nije nadogradnja $id; status $status se ne upisuje"
+		return 0
+	fi
 	if jq --arg s "$status" --arg r "$reason" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		".status = \$s | .finishedAt = \$t | (if \$r != \"\" then .reason = \$r else . end) | $extra" \
 		"$marker" >"$tmp"; then

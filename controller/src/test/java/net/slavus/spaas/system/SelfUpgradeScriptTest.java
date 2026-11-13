@@ -475,4 +475,27 @@ class SelfUpgradeScriptTest {
         // GUI port 8081 iz .env drži kontroler; agent 7080 (zadani) drži netko drugi
         assertEquals("busy 7080\n", out);
     }
+
+    /**
+     * Zapis pripada drugoj nadogradnji dok ovaj pomoćni kontejner još čeka spremnost (kontroler je sam označio
+     * {@code done} i korisnik je odmah pokrenuo novu nadogradnju; E2E): pomoćni kontejner ne smije prepisati tuđi
+     * zapis.
+     */
+    @Test
+    void foreignMarkerNotOverwritten() throws Exception {
+        String other = """
+                {"id":"20261113-101600-ffffff","from":"0.9.1","to":"0.9.2","status":"failed","reason":"drugi"}
+                """;
+        Files.writeString(fake.resolve("other-marker"), other);
+        script("wget", """
+                #!/usr/bin/env bash
+                F=%s
+                cp "$F/other-marker" "%s"
+                echo '{"status": "UP", "checks": []}'
+                """.formatted(fake, state.resolve("self-upgrade.json")));
+        Out r = run(NEW);
+        assertEquals(0, r.code(), r.output() + log());
+        assertEquals(other, Files.readString(state.resolve("self-upgrade.json")));
+        assertTrue(log().contains("zapis više nije"), log());
+    }
 }
