@@ -770,7 +770,13 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
-        Render rr = render(state, edge, ownership);
+        Render rr;
+        try {
+            rr = render(state, edge, ownership);
+        } catch (IllegalArgumentException e) {
+            // neispravan cluster.yml (CaddyfileRenderer.clusterViolations): Caddy ostaje na zadnjem primijenjenom
+            return e.getMessage();
+        }
         record(rr);
         rr.excluded().forEach((svc, err) -> {
             if (!reported.contains(svc)) {

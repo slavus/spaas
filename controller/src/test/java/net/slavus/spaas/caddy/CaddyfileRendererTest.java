@@ -41,6 +41,27 @@ class CaddyfileRendererTest {
     private final Map<String, NodeConfig> nodes =
             Map.of("n1", node("n1", "10.10.0.1"), "n2", node("n2", "10.10.0.2"));
 
+    /**
+     * cluster.yml gurnut mimo kontrolera (ACME e-mail, bazna domena, DNS provider) ne smije ubaciti Caddy direktive:
+     * iscrtavanje odbija, umjesto da tiho napiše npr. drugi admin endpoint.
+     */
+    @Test
+    void injectedClusterValuesRefused() {
+        for (String[] bad : new String[][] {
+                {"apps.example.hr", "ops@example.hr\n\tadmin 0.0.0.0:2019", "cloudflare"},
+                {"apps.example.hr {\n}\nevil.hr", "ops@example.hr", "cloudflare"},
+                {"*.apps.example.hr", "ops@example.hr", "cloudflare"},
+                {"apps.example.hr", "ops@example.hr", "cloudflare {env.X}\n}\n"}}) {
+            ClusterConfig c = new ClusterConfig("c1", bad[0], bad[1], bad[2], TlsMode.DNS, Network.WIREGUARD, "n1",
+                    null, false, null, null, 0);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> CaddyfileRenderer.render(c, List.of(), nodes, null), String.join("|", bad));
+            assertTrue(e.getMessage().contains("cluster.yml"), e.getMessage());
+        }
+        // ispravne vrijednosti (i bez DNS providera) se iscrtavaju
+        assertFalse(CaddyfileRenderer.clusterViolations(cluster(TlsMode.DNS, Network.WIREGUARD)).iterator().hasNext());
+    }
+
     @Test
     void skipsUnmanagedServices() {
         var adopted = new ServiceSpec("stari", "n1", Map.of(), "stari.apps.example.hr",
