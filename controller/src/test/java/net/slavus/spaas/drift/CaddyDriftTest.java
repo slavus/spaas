@@ -549,7 +549,7 @@ class CaddyDriftTest {
         var spec = s.services().get("alfa");
         var moved = new net.slavus.spaas.repo.ServiceSpec(spec.name(), "n2", spec.labels(), spec.domain(),
                 spec.expose(), 18000, spec.backup(), spec.admins(), spec.adoption(), spec.l4());
-        String upstream = net.slavus.spaas.caddy.Upstreams.of(moved, s.cluster(), s.nodes().get("n2"));
+        String upstream = net.slavus.spaas.caddy.Upstreams.text(moved, s.cluster(), s.nodes().get("n2"));
         net.slavus.spaas.caddy.MovePins.pin(new net.slavus.spaas.caddy.MovePins.Pin("alfa", spec.domain(), moved,
                 upstream));
         try {

@@ -88,7 +88,9 @@ public final class ComposeValidator {
         }
         String exposed = spec.expose() == null ? null : spec.expose().container();
         boolean isEdge = node.name().equals(c.edgeNode());
-        boolean remoteWg = isRemoteWg(c, node);
+        boolean remote = isRemote(c, node);
+        boolean remoteSwarm = isRemoteSwarm(c, node);
+        String overlay = c.swarmSettings().overlay();
         java.util.Set<String> l4Containers = new java.util.HashSet<>();
         spec.l4Entries().forEach(l -> l4Containers.add(l.container()));
         out.addAll(l4Violations(f, spec, c, node));
@@ -123,7 +125,7 @@ public final class ComposeValidator {
 
             for (String p : f.ports(name)) {
                 if (!(isExposed && (isAllowedWgPort(p, spec, c, node, isEdge) || isOriginalPort(p, spec)))
-                        && !(remoteWg && l4Publishes(spec, node, name).contains(p))) {
+                        && !(remote && l4Publishes(spec, node, name).contains(p))) {
                     out.add(new Violation("PUBLIC_PORT", name, "Objavljeni port nije dopušten: " + p));
                 }
             }
@@ -132,14 +134,25 @@ public final class ComposeValidator {
             if (!nets.contains("internal")) {
                 out.add(new Violation("MISSING_INTERNAL_NETWORK", name, "Kontejner nije na mreži internal"));
             }
-            if (remoteWg) {
-                // spec 8: na ne-edge nodeu Caddy dolazi preko wg0, a mreža edge tamo ne postoji
+            boolean overlayWanted = remoteSwarm && isExposed && spec.domain() != null && !converting(spec);
+            if (nets.contains(overlay) && !overlayWanted) {
+                // overlay je zajednička mreža (Caddy po imenu kontejnera): samo izloženi kontejner ne-edge noda u Swarmu
+                out.add(new Violation("OVERLAY_NOT_ALLOWED", name, "Mreža " + overlay + " je samo za izloženi kontejner"
+                        + " servisa s domenom na ne-edge nodeu u Swarm načinu"));
+            }
+            if (remote) {
+                // spec 8: na ne-edge nodeu Caddy dolazi preko wg0 (WireGuard) ili overlaya (Swarm), a mreža edge
+                // tamo ne postoji
                 if (nets.contains("edge")) {
                     out.add(new Violation("EDGE_NETWORK_ON_REMOTE_NODE", name,
                             "Mreža edge postoji samo na edge nodeu (" + c.edgeNode() + "); na nodeu " + node.name()
                                     + " izloženi kontejner objavljuje port na wg IP-u"));
                 }
-                if (isExposed && spec.domain() != null) {
+                if (overlayWanted && !nets.contains(overlay)) {
+                    out.add(new Violation("EXPOSED_NOT_ON_OVERLAY", name, "Izloženi kontejner mora biti na mreži "
+                            + overlay + " da bi ga Caddy na edge nodeu dosegao u Swarm načinu"));
+                }
+                if (isExposed && spec.domain() != null && !overlayWanted) {
                     if (node.wgIp() == null || spec.hostPort() == null) {
                         out.add(new Violation("EXPOSED_NOT_PUBLISHED_ON_WG", name, "Servis s domenom na nodeu "
                                 + node.name() + " treba wg IP noda i hostPort u app.yml"));
@@ -222,6 +235,11 @@ public final class ComposeValidator {
     /** Mreže na kojima ime kontejnera određuje kamo ide Caddy: tu nitko ne smije preuzeti tuđe ime. */
     static final java.util.Set<String> SHARED_NETWORKS = java.util.Set.of("edge");
 
+    /** {@link #SHARED_NETWORKS} i overlay klastera ({@code swarm.overlay}): Caddy i na njemu ide po imenu kontejnera. */
+    static java.util.Set<String> sharedNetworks(ClusterConfig c) {
+        return java.util.Set.of("edge", c.swarmSettings().overlay());
+    }
+
     /**
      * Identitet na mreži {@code edge}: Docker DNS bi drugo ime usmjerio na kontejner koji ga preuzme ({@code aliases},
      * {@code hostname}, {@code links} ili ključ servisa oblika imena drugog kontejnera), pa bi Caddy (i kontroler, čiji
@@ -232,9 +250,10 @@ public final class ComposeValidator {
         for (String name : f.containers()) {
             Map<String, Object> svc = f.service(name);
             List<String> nets = f.networks(name);
-            boolean shared = nets.stream().anyMatch(SHARED_NETWORKS::contains);
+            java.util.Set<String> sharedNets = sharedNetworks(c);
+            boolean shared = nets.stream().anyMatch(sharedNets::contains);
             if (svc.get("networks") instanceof Map<?, ?> m) {
-                for (String net : SHARED_NETWORKS) {
+                for (String net : sharedNets) {
                     if (m.get(net) instanceof Map<?, ?> cfg && cfg.containsKey("aliases")) {
                         out.add(new Violation("NETWORK_ALIAS_FORBIDDEN", name, "aliases na mreži " + net
                                 + " nisu dopušteni: kontejner bi preuzeo ime drugog servisa"));
@@ -293,7 +312,7 @@ public final class ComposeValidator {
                 out.add(new Violation("L4_PORT_TAKEN", l.container(), "Port " + l.port() + "/" + l.protocol()
                         + " je u servisu naveden više puta"));
             }
-            if (isRemoteWg(c, node)) {
+            if (isRemote(c, node)) {
                 if (node.wgIp() == null || l.hostPort() == null) {
                     out.add(new Violation("L4_NOT_PUBLISHED_ON_WG", l.container(), "L4 ruta na nodeu " + node.name()
                             + " treba wg IP noda i hostPort u app.yml"));
@@ -341,10 +360,14 @@ public final class ComposeValidator {
                 && a.originalPorts().contains(entry);
     }
 
+    /**
+     * Objava {@code <wgIp>:<hostPort>:<port>} izloženog kontejnera na ne-edge nodeu: u WireGuard načinu obavezna, a u
+     * Swarm načinu dopuštena (ostaje zbog dvostrukog upstreama i povratka na WireGuard), uvijek s točno tim
+     * {@code hostPort}.
+     */
     private static boolean isAllowedWgPort(String entry, ServiceSpec spec, ClusterConfig c, NodeConfig node,
             boolean isEdge) {
-        return c.network() == ClusterConfig.Network.WIREGUARD
-                && !isEdge
+        return !isEdge
                 && node.wgIp() != null
                 && spec.hostPort() != null
                 && entry.equals(wgPublish(spec, node));
@@ -355,10 +378,28 @@ public final class ComposeValidator {
     }
 
     /**
-     * Ne-edge node u WireGuard načinu: izloženi kontejner nije na mreži {@code edge}, nego objavljuje
-     * {@code <wgIp>:<hostPort>:<port>} (spec 8). Na edge nodeu i u Swarm načinu vrijedi mreža {@code edge}.
+     * Ne-edge node (spec 8), u oba načina mreže: izloženi kontejner nije na mreži {@code edge} (ona postoji samo na
+     * edgeu), objavljuje {@code <wgIp>:<hostPort>:<port>} (u Swarm načinu uz overlay), a L4 objave su uvijek na wg IP-u.
      */
+    public static boolean isRemote(ClusterConfig c, NodeConfig node) {
+        return !node.name().equals(c.edgeNode());
+    }
+
+    /** Ne-edge node u WireGuard načinu: Caddy dolazi samo preko objave na wg IP-u. */
     public static boolean isRemoteWg(ClusterConfig c, NodeConfig node) {
-        return c.network() == ClusterConfig.Network.WIREGUARD && !node.name().equals(c.edgeNode());
+        return c.network() == ClusterConfig.Network.WIREGUARD && isRemote(c, node);
+    }
+
+    /**
+     * Ne-edge node u Swarm načinu: izloženi kontejner servisa s domenom je na overlayu ({@code swarm.overlay}), a
+     * objava na wg IP-u ostaje dopuštena.
+     */
+    public static boolean isRemoteSwarm(ClusterConfig c, NodeConfig node) {
+        return c.network() == ClusterConfig.Network.SWARM && isRemote(c, node);
+    }
+
+    /** Servis u usklađivanju zadržava oblik WireGuarda i u Swarm načinu (prepisivanje mreže ga ne dira). */
+    private static boolean converting(ServiceSpec spec) {
+        return spec.adoption() != null && spec.adoption().state() == ServiceSpec.Adoption.State.CONVERTING;
     }
 }

@@ -257,13 +257,13 @@ public class ConversionService {
             }
         }
         // ne-edge node (spec 8): bez mreže edge, izloženi kontejner objavljuje port na wg IP-u noda
-        boolean remoteWg = ComposeValidator.isRemoteWg(c, node);
+        boolean remote = ComposeValidator.isRemote(c, node);
         // izvorni portovi servisa ostaju objavljeni dok traje usklađivanje, pa ni oni nisu slobodni
         Set<Integer> ownPorts = new HashSet<>();
         n.ports().values().forEach(ports -> ports.forEach(entry -> ownPorts.addAll(HostPorts.hostPorts(entry))));
-        Integer hostPort = remoteWg && dom != null && expose != null && node.wgIp() != null
+        Integer hostPort = remote && dom != null && expose != null && node.wgIp() != null
                 ? Integer.valueOf(HostPorts.allocate(state, node.name(), ownPorts)) : null;
-        setNetworks(root, exposedName, !remoteWg);
+        setNetworks(root, exposedName, !remote);
         if (hostPort != null) {
             publishOnWg(root, exposedName, node.wgIp() + ":" + hostPort + ":" + expose.port());
             notes.add("Kontejner " + exposedName + " objavljuje " + node.wgIp() + ":" + hostPort + ":" + expose.port()

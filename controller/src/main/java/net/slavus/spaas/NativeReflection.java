@@ -35,6 +35,8 @@ import net.slavus.spaas.secrets.EnvEntry;
     ClusterConfig.TlsMode.class,
     ClusterConfig.Network.class,
     ClusterConfig.CaddyState.class,
+    ClusterConfig.Swarm.class,
+    ClusterConfig.NetworkMigration.class,
     NodeConfig.class,
     NodeConfig.Mode.class,
     ServiceSpec.class,

@@ -362,9 +362,20 @@ public final class CaddyfileRenderer {
         return out;
     }
 
-    /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */
+    /**
+     * Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). Više upstreama (prijelaz na Swarm: overlay
+     * pa wg) ide uz {@code lb_policy first}: prvi dostupan, a neuspio pokušaj se ponavlja na sljedećem do
+     * {@code lb_try_duration} i pamti {@code fail_duration} (pasivna provjera); sintaksa iz
+     * https://caddyserver.com/docs/caddyfile/directives/reverse_proxy (load balancing, passive health checks).
+     */
     private static String route(ServiceSpec s, ClusterConfig c, Map<String, NodeConfig> nodes, String indent) {
-        return indent + "reverse_proxy " + Upstreams.of(s, c, nodes.get(s.node())) + "\n";
+        List<String> upstreams = Upstreams.of(s, c, nodes.get(s.node()));
+        String line = indent + "reverse_proxy " + String.join(" ", upstreams);
+        if (upstreams.size() == 1) {
+            return line + "\n";
+        }
+        return line + " {\n" + indent + "\tlb_policy first\n" + indent + "\tlb_try_duration 5s\n" + indent
+                + "\tfail_duration 10s\n" + indent + "}\n";
     }
 
     private static boolean renderable(ServiceSpec s, Map<String, NodeConfig> nodes) {

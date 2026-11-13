@@ -325,6 +325,26 @@ public final class ComposeEdit {
     }
 
     /**
+     * Uklanja mrežu najviše razine (ključ s cijelim podblokom); mreže koje nema je u redu. Kad bi {@code networks}
+     * ostao prazan, ili zapis nije blok redak po redak, vraća false.
+     */
+    public boolean removeTopLevelNetwork(String network) {
+        if (!(model.get("networks") instanceof Map<?, ?> m) || !m.containsKey(network)) {
+            return true;
+        }
+        if (m.size() == 1) {
+            return false;
+        }
+        Block top = topLevel("networks");
+        Block k = top == null ? null : child(top, network);
+        if (k == null || !removeLines(k.line(), lastContent(k.line(), k.end()) + 1)) {
+            return false;
+        }
+        m.remove(network);
+        return true;
+    }
+
+    /**
      * Uklanja {@code ports} zapise kontejnera koji počinju s {@code prefix} (objava {@code <wgIp>:<hostPort>:}); bez
      * preostalih zapisa nestaje i {@code ports}. Kontejner bez {@code ports} ostaje kakav jest.
      */

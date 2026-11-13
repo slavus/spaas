@@ -29,7 +29,101 @@ public record ClusterConfig(
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CatalogSource> catalogs,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Registry> registries,
-        @JsonInclude(JsonInclude.Include.NON_NULL) GitSettings git) {
+        @JsonInclude(JsonInclude.Include.NON_NULL) GitSettings git,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Swarm swarm,
+        @JsonInclude(JsonInclude.Include.NON_NULL) NetworkMigration networkMigration,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer formatVersion) {
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup, List<String> adminIps,
+            List<CatalogSource> catalogs, List<Registry> registries, GitSettings git) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs, registries, git, null,
+                null, null);
+    }
+
+    /**
+     * Postavke Swarm overlaya ({@code swarm} u cluster.yml, plan 9): {@code addrPool} se zadaje samo pri
+     * {@code docker swarm init} ({@code --default-addr-pool}; zadani Dockerov {@code 10.0.0.0/8} preklapa wg
+     * podmrežu), {@code overlaySubnet} i {@code mtu} (wg0 1420 − VXLAN 50) su postavke attachable overlaya
+     * {@code overlay}. {@code clusterId} je ID swarma koji je spaas stvorio (nakon {@code swarm init}); node u swarmu s
+     * drugim ID-om je tuđi i spaas ga ne dira. Vrijednosti idu u naredbe na nodeu, pa se provjeravaju strogo.
+     */
+    public record Swarm(String addrPool, String overlaySubnet, Integer mtu, String overlay,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String clusterId) {
+
+        public static final String DEFAULT_ADDR_POOL = "10.248.0.0/16";
+        public static final String DEFAULT_OVERLAY_SUBNET = "10.249.0.0/24";
+        public static final int DEFAULT_MTU = 1370;
+        public static final String DEFAULT_OVERLAY = "spaas-overlay";
+        /** Ime Docker mreže: kao ime servisa (ide u compose i u naredbe {@code docker network}). */
+        private static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("^[a-z0-9][a-z0-9_.-]{0,62}$");
+        private static final java.util.regex.Pattern ID = java.util.regex.Pattern.compile("^[A-Za-z0-9]{1,64}$");
+
+        public Swarm {
+            if (addrPool == null || addrPool.isBlank()) addrPool = DEFAULT_ADDR_POOL;
+            if (overlaySubnet == null || overlaySubnet.isBlank()) overlaySubnet = DEFAULT_OVERLAY_SUBNET;
+            if (mtu == null) mtu = DEFAULT_MTU;
+            if (overlay == null || overlay.isBlank()) overlay = DEFAULT_OVERLAY;
+            if (!IpCidr.isValid(addrPool) || !addrPool.contains("/") || addrPool.contains(":")) {
+                throw new IllegalArgumentException("swarm.addrPool: neispravan IPv4 CIDR: " + addrPool);
+            }
+            if (!IpCidr.isValid(overlaySubnet) || !overlaySubnet.contains("/") || overlaySubnet.contains(":")) {
+                throw new IllegalArgumentException("swarm.overlaySubnet: neispravan IPv4 CIDR: " + overlaySubnet);
+            }
+            if (mtu < 576 || mtu > 9000) {
+                throw new IllegalArgumentException("swarm.mtu mora biti od 576 do 9000: " + mtu);
+            }
+            if (!NAME.matcher(overlay).matches() || overlay.equals("edge") || overlay.equals("internal")) {
+                throw new IllegalArgumentException("swarm.overlay: neispravno ime mreže: " + overlay);
+            }
+            if (clusterId != null && !ID.matcher(clusterId).matches()) {
+                throw new IllegalArgumentException("swarm.clusterId: neispravan ID: " + clusterId);
+            }
+        }
+
+        public Swarm(String addrPool, String overlaySubnet, Integer mtu, String overlay) {
+            this(addrPool, overlaySubnet, mtu, overlay, null);
+        }
+
+        /** Zadane postavke (kad {@code swarm} u cluster.yml nema). */
+        public static final Swarm DEFAULTS = new Swarm(null, null, null, null, null);
+
+        public Swarm withClusterId(String id) {
+            return new Swarm(addrPool, overlaySubnet, mtu, overlay, id);
+        }
+    }
+
+    /** {@code swarm} iz cluster.yml ili zadane postavke ({@link Swarm#DEFAULTS}). */
+    public Swarm swarmSettings() {
+        return swarm == null ? Swarm.DEFAULTS : swarm;
+    }
+
+    /**
+     * Prijelaz mreže u tijeku ({@code networkMigration} u cluster.yml): {@code from} i {@code to} su
+     * {@code wireguard}/{@code swarm}, {@code pending} nodeovi koji još nisu prebačeni (redom primjene), {@code done}
+     * prebačeni; {@code failedNode} i {@code error} opisuju gdje je primjena stala. Zapis nestaje u završnom commitu.
+     */
+    public record NetworkMigration(String from, String to, List<String> pending, List<String> done,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String failedNode,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String error, String startedBy, String startedAt) {
+
+        public NetworkMigration {
+            pending = pending == null ? List.of() : List.copyOf(pending);
+            done = done == null ? List.of() : List.copyOf(done);
+        }
+
+        /** Prijelaz ide prema Swarmu. */
+        public boolean toSwarm() {
+            return Network.SWARM.yamlValue().equals(to);
+        }
+
+        /** Node je već prebačen na ciljnu mrežu. */
+        public boolean isDone(String node) {
+            return done.contains(node);
+        }
+    }
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,

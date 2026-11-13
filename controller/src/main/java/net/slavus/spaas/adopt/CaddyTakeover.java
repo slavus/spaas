@@ -565,7 +565,14 @@ public class CaddyTakeover {
                     put(conf + "/" + e.getKey(), e.getValue(), "0644");
                 }
                 put(conf + "/Caddyfile", caddyfile, "0644");
-                put(composePath, caddyCompose(p.dir(), p.networks(), p.extraPorts(), p.extraMounts()), "0644");
+                byte[] compose = caddyCompose(p.dir(), p.networks(), p.extraPorts(), p.extraMounts());
+                if (net.slavus.spaas.caddy.CaddyCompose.onOverlay(state.cluster())) {
+                    // Swarm: upstreami ne-edge nodeova su na overlayu (kao dodatna mreža starog Caddyja)
+                    compose = net.slavus.spaas.caddy.CaddyCompose.withNetwork(
+                            new String(compose, StandardCharsets.UTF_8), state.cluster().swarmSettings().overlay(),
+                            true).getBytes(StandardCharsets.UTF_8);
+                }
+                put(composePath, compose, "0644");
                 s.ok(composePath + " (mreže: " + String.join(", ", networksOf(p)) + ")");
                 return true;
             } catch (StepFailed e) {

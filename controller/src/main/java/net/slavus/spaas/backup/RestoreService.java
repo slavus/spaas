@@ -241,7 +241,7 @@ public class RestoreService {
      * kao commit ({@link ChangeRequest#publishWithoutDomain}).
      */
     static boolean copyPublishesOnWg(ClusterState state, NodeConfig node) {
-        return node != null && node.wgIp() != null && ComposeValidator.isRemoteWg(state.cluster(), node);
+        return node != null && node.wgIp() != null && ComposeValidator.isRemote(state.cluster(), node);
     }
 
     private static ComposeFile parseOrNull(byte[] yaml) {

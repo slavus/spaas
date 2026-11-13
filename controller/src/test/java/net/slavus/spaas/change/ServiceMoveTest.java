@@ -697,6 +697,42 @@ class ServiceMoveTest {
         assertFalse(onAlfa.networks("web").contains("edge"));
     }
 
+    /**
+     * Swarm: compose za cilj nema overlay izvora (ni objavu na wg IP-u izvora); na edge cilju ide na mrežu edge, a
+     * na ne-edge cilju overlay i objavu dodaje ChangeService.
+     */
+    @Test
+    void movedComposeSwarm() {
+        String onBeta = COMPOSE.replace("networks: [internal]\n    ports:", "networks: [internal, spaas-overlay]\n"
+                + "    ports:") + "  spaas-overlay:\n    external: true\n";
+        ClusterState swarm = ClusterState.load(new net.slavus.spaas.testsupport.MemGit()
+                .put("cluster.yml", CLUSTER.replace("edgeNode: edge\n", "edgeNode: edge\nnetwork: swarm\n"))
+                .put("nodes/edge.yml", "name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\nwgIp: 10.10.0.9\n")
+                .put("nodes/alfa.yml", "name: alfa\naddress: 10.0.0.1\nhostKey: SHA256:a\nwgIp: 10.10.0.1\n")
+                .put("nodes/beta.yml", "name: beta\naddress: 10.0.0.2\nhostKey: SHA256:b\nwgIp: 10.10.0.2\n")
+                .put("services/app/app.yml", RepoYaml.write(spec()))
+                .put("services/app/compose.yml", onBeta));
+        assertTrue(ComposeFile.parse(bytes(onBeta)).networks("web").contains("spaas-overlay"));
+
+        ComposeFile onEdge = ComposeFile.parse(ServiceMove.movedCompose(swarm, spec(), bytes(onBeta),
+                swarm.nodes().get("edge")));
+        assertTrue(onEdge.ports("web").isEmpty(), onEdge.ports("web").toString());
+        assertEquals(List.of("internal", "edge"), onEdge.networks("web"));
+        assertFalse(onEdge.definitions("networks").containsKey("spaas-overlay"));
+
+        byte[] toAlfa = ServiceMove.movedCompose(swarm, spec(), bytes(onBeta), swarm.nodes().get("alfa"));
+        ComposeFile moved = ComposeFile.parse(toAlfa);
+        assertTrue(moved.ports("web").isEmpty());
+        assertEquals(List.of("internal"), moved.networks("web"));
+        ChangeService.Placed placed = ChangeService.placeOnNode(ServiceMove.movedSpec(spec(), "alfa"), toAlfa, spec(),
+                swarm, swarm.nodes().get("alfa"), false);
+        ComposeFile onAlfa = ComposeFile.parse(placed.compose());
+        assertEquals(List.of("internal", "spaas-overlay"), onAlfa.networks("web"));
+        assertEquals(List.of("10.10.0.1:" + placed.spec().hostPort() + ":80"), onAlfa.ports("web"));
+        assertNotNull(placed.spec().hostPort());
+        assertEquals(java.util.Map.of("external", true), onAlfa.definitions("networks").get("spaas-overlay"));
+    }
+
     // ---- pad kontrolera ----
 
     @Test

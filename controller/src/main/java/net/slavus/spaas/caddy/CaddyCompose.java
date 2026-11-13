@@ -170,6 +170,92 @@ public final class CaddyCompose {
         return b;
     }
 
+    /**
+     * Treba li Caddy biti na overlayu ({@code swarm.overlay}): u Swarm načinu i za vrijeme svakog prijelaza mreže (prema
+     * Swarmu ga trebaju upstreami prebačenih nodeova, a prema WireGuardu se overlay uklanja tek na kraju, kad na njemu
+     * više nema kontejnera).
+     */
+    public static boolean onOverlay(net.slavus.spaas.repo.ClusterConfig c) {
+        return c.network() == net.slavus.spaas.repo.ClusterConfig.Network.SWARM || c.networkMigration() != null;
+    }
+
+    /**
+     * Compose s vanjskom mrežom {@code network} na kontejneru {@code caddy} ({@code on}) ili bez nje. Dodaje se kao
+     * dodatne mreže preuzetog Caddyja ({@code - "<mreža>"} na kraju popisa {@code networks:} servisa i
+     * {@code "<mreža>": external: true} na kraju mreža na vrhu), a uklanjaju se točno ti retci, pa povratak daje iste
+     * bajtove; sve ostalo ostaje kakvo jest. Mreža koja je već tu (ili je nema) ne mijenja ništa.
+     *
+     * @throws IllegalArgumentException kad compose nema mreže kao popis redak po redak
+     */
+    public static String withNetwork(String compose, String network, boolean on) {
+        List<String> lines = new ArrayList<>(List.of(compose.split("\n", -1)));
+        int svcNets = -1;
+        int topNets = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (l.equals("networks:")) {
+                topNets = i;
+            } else if (svcNets < 0 && topNets < 0 && l.matches("^\\s+networks:\\s*(#.*)?$")) {
+                svcNets = i;
+            }
+        }
+        if (svcNets < 0 || topNets < 0) {
+            throw new IllegalArgumentException("Compose spaas Caddyja nema mreže redak po redak; mreža " + network
+                    + " se ne može upisati");
+        }
+        String item = "- \"" + network + "\"";
+        String def = "  \"" + network + "\":";
+        int svcIndent = lines.get(svcNets).length() - lines.get(svcNets).stripLeading().length();
+        int svcLast = svcNets;
+        int itemAt = -1;
+        String itemIndent = null;
+        for (int j = svcNets + 1; j < lines.size(); j++) {
+            String l = lines.get(j);
+            String t = l.strip();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int indent = l.length() - l.stripLeading().length();
+            if (indent < svcIndent || (indent == svcIndent && !t.startsWith("-"))) break;
+            if (!t.startsWith("-")) {
+                throw new IllegalArgumentException("Mreže spaas Caddyja nisu popis; mreža " + network
+                        + " se ne može upisati");
+            }
+            if (itemIndent == null) itemIndent = l.substring(0, indent);
+            if (t.equals(item) || t.equals("- " + network)) itemAt = j;
+            svcLast = j;
+        }
+        int defAt = -1;
+        int defEnd = -1;
+        for (int j = topNets + 1; j < lines.size(); j++) {
+            String l = lines.get(j);
+            if (!l.isEmpty() && !Character.isWhitespace(l.charAt(0)) && !l.startsWith("#")) break;
+            if (l.equals(def) || l.equals("  " + network + ":")) {
+                defAt = j;
+                defEnd = j + 1;
+                while (defEnd < lines.size() && lines.get(defEnd).startsWith("    ")) defEnd++;
+            }
+        }
+        if (on) {
+            if (defAt < 0) {
+                int last = topNets;
+                for (int j = topNets + 1; j < lines.size(); j++) {
+                    String l = lines.get(j);
+                    if (!l.isEmpty() && !Character.isWhitespace(l.charAt(0)) && !l.startsWith("#")) break;
+                    if (!l.isBlank() && !l.strip().startsWith("#")) last = j;
+                }
+                lines.add(last + 1, def);
+                lines.add(last + 2, "    external: true");
+            }
+            if (itemAt < 0) {
+                lines.add(svcLast + 1, (itemIndent == null ? " ".repeat(svcIndent + 2) : itemIndent) + item);
+            }
+        } else {
+            // od kraja prema početku, da indeksi ostanu točni
+            if (defAt >= 0) lines.subList(defAt, defEnd).clear();
+            if (itemAt >= 0) lines.remove(itemAt);
+        }
+        return String.join("\n", lines);
+    }
+
     /** Image spaas Caddyja iz composea ({@code spaas/caddy:0.5.0}), ili null kad ga nema. */
     public static String image(String compose) {
         Matcher m = IMAGE.matcher(compose);

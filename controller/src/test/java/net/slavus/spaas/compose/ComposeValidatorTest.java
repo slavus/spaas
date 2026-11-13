@@ -317,11 +317,52 @@ class ComposeValidatorTest {
         assertEquals(List.of(), check(REMOTE_VALID, s, REMOTE));
     }
 
+    static final ClusterConfig SWARM = new ClusterConfig("c", "example.com", "a@example.com", "cloudflare", null,
+            ClusterConfig.Network.SWARM, "edge1", null, false, null, null, 0);
+
+    static List<String> swarmCodes(String yaml, ServiceSpec spec, NodeConfig node) {
+        return ComposeValidator.validate(ComposeFile.parse(yaml.getBytes(StandardCharsets.UTF_8)), spec, SWARM, node)
+                .stream().map(Violation::code).toList();
+    }
+
+    /** Ne-edge node u Swarm načinu: izloženi kontejner na overlayu, kao i u WG načinu bez mreže edge. */
+    static final String SWARM_REMOTE = REMOTE_VALID
+            .replace("networks: [internal]\n    labels:\n      spaas.backup: files",
+                    "networks: [internal, spaas-overlay]\n    labels:\n      spaas.backup: files")
+            + "  spaas-overlay:\n    external: true\n";
+
     @Test
-    void swarmRemoteNodeKeepsEdgeNetwork() {
-        ClusterConfig swarm = new ClusterConfig("c", "example.com", "a@example.com", "cloudflare", null,
-                ClusterConfig.Network.SWARM, "edge1", null, false, null, null, 0);
-        assertEquals(List.of(), ComposeValidator.validate(ComposeFile.parse(VALID.getBytes(StandardCharsets.UTF_8)),
-                spec("n8n.example.com", null), swarm, REMOTE));
+    void swarmRemoteNeedsOverlay() {
+        ServiceSpec s = spec("n8n.example.com", 18001);
+        assertTrue(ComposeValidator.isRemoteSwarm(SWARM, REMOTE));
+        assertFalse(ComposeValidator.isRemoteSwarm(SWARM, EDGE));
+        assertFalse(ComposeValidator.isRemoteSwarm(CLUSTER, REMOTE));
+
+        assertEquals(List.of(), swarmCodes(SWARM_REMOTE, s, REMOTE));
+        assertEquals(List.of("EXPOSED_NOT_ON_OVERLAY"), swarmCodes(REMOTE_VALID, s, REMOTE));
+        // mreža edge ni u Swarm načinu ne postoji na ne-edge nodeu
+        assertEquals(List.of("EDGE_NETWORK_ON_REMOTE_NODE", "EXPOSED_NOT_ON_OVERLAY"), swarmCodes(VALID, s, REMOTE));
+        // servis bez domene ne treba overlay
+        assertEquals(List.of(), swarmCodes(REMOTE_VALID, spec(null, null), REMOTE));
+        // na edgeu vrijedi mreža edge, overlay nije potreban
+        assertEquals(List.of(), swarmCodes(VALID, s, EDGE));
+    }
+
+    @Test
+    void swarmAllowsOwnWgPublishOnly() {
+        ServiceSpec s = spec("n8n.example.com", 18001);
+        String own = SWARM_REMOTE.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        assertEquals(List.of(), swarmCodes(own, s, REMOTE));
+        assertEquals(List.of("PUBLIC_PORT"), swarmCodes(SWARM_REMOTE.replace("  app:\n",
+                "  app:\n    ports: [\"10.10.0.2:18002:5678\"]\n"), s, REMOTE));
+        assertEquals(List.of("PUBLIC_PORT"), swarmCodes(SWARM_REMOTE.replace("  app:\n",
+                "  app:\n    ports: [\"8080:5678\"]\n"), s, REMOTE));
+        // overlay samo na izloženom kontejneru ne-edge noda u Swarm načinu
+        assertEquals(List.of("OVERLAY_NOT_ALLOWED"), swarmCodes(SWARM_REMOTE.replace(
+                "networks: [internal]\n    labels:\n      spaas.backup: postgres",
+                "networks: [internal, spaas-overlay]\n    labels:\n      spaas.backup: postgres"), s, REMOTE));
+        String published = SWARM_REMOTE.replace("  app:\n", "  app:\n    ports: [\"10.10.0.2:18001:5678\"]\n");
+        assertEquals(List.of("OVERLAY_NOT_ALLOWED"), check(published, s, REMOTE).stream().map(Violation::code)
+                .toList());
     }
 }

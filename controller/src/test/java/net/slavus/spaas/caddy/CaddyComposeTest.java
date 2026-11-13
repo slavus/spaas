@@ -105,4 +105,28 @@ class CaddyComposeTest {
                 "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports:\n      - \"80:80\"\n",
                 List.of("636:636/tcp\n- 22:22")));
     }
+    /** Swarm: Caddy na edgeu je i na overlayu; uklanjanje vraća iste bajtove. */
+    @Test
+    void overlayNetworkAddedAndRemovedByteForByte() throws Exception {
+        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
+        String on = CaddyCompose.withNetwork(deploy, "spaas-overlay", true);
+        assertTrue(on.contains("    networks:\n      - edge\n      - \"spaas-overlay\"\n"), on);
+        assertTrue(on.endsWith("  edge:\n    external: true\n  \"spaas-overlay\":\n    external: true\n"), on);
+        assertEquals(on, CaddyCompose.withNetwork(on, "spaas-overlay", true));
+        assertEquals(deploy, CaddyCompose.withNetwork(on, "spaas-overlay", false));
+        assertEquals(deploy, CaddyCompose.withNetwork(deploy, "spaas-overlay", false));
+        // compose iz preuzimanja (dodatne mreže starog Caddyja ostaju)
+        String takeover = "name: caddy\n\nservices:\n  caddy:\n    image: spaas/caddy:0.6.0\n    ports:\n"
+                + "      - \"80:80\"\n    networks:\n      - edge\n      - \"web\"\n\nnetworks:\n  edge:\n"
+                + "    external: true\n  \"web\":\n    external: true\n";
+        String t = CaddyCompose.withNetwork(takeover, "spaas-overlay", true);
+        assertTrue(t.contains("      - edge\n      - \"web\"\n      - \"spaas-overlay\"\n"), t);
+        assertEquals(takeover, CaddyCompose.withNetwork(t, "spaas-overlay", false));
+
+        var c = new net.slavus.spaas.repo.ClusterConfig("c", "x.hr", "a@x.hr", null, null,
+                net.slavus.spaas.repo.ClusterConfig.Network.WIREGUARD, "edge", null, false, null, null, 0);
+        assertFalse(CaddyCompose.onOverlay(c));
+        assertTrue(CaddyCompose.onOverlay(new net.slavus.spaas.repo.ClusterConfig("c", "x.hr", "a@x.hr", null, null,
+                net.slavus.spaas.repo.ClusterConfig.Network.SWARM, "edge", null, false, null, null, 0)));
+    }
 }

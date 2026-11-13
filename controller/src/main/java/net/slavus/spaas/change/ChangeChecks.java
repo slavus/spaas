@@ -157,17 +157,12 @@ public final class ChangeChecks {
                     : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
                             + " pripremu prije smještaja servisa."));
         }
-        if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
+        if (node != null && spec.domain() != null && ComposeValidator.isRemote(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
                     + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
         }
-        if (node != null && spec.isManaged() && state.cluster().network() == ClusterConfig.Network.SWARM
-                && !node.name().equals(state.cluster().edgeNode())) {
-            v.add(new Violation("NODE_NOT_EDGE_SWARM", null, "U Swarm načinu upravljani servisi zasad rade samo na"
-                    + " edge nodeu (" + state.cluster().edgeNode() + ")."));
-        }
-        if (node != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
+        if (node != null && ComposeValidator.isRemote(state.cluster(), node)) {
             List<Integer> own = hostPortsOf(spec);
             java.util.Set<Integer> distinct = new java.util.HashSet<>();
             for (Integer p : own) {

@@ -411,4 +411,20 @@ class CaddyfileRendererTest {
                 + "c.example.org:9001 d.example.org:9002 {\n}\n").getBytes(StandardCharsets.UTF_8);
         assertEquals(java.util.Set.of(7000, 8443, 9001, 9002), CaddyfileRenderer.manualPorts(existing));
     }
+    /** Za vrijeme prijelaza na Swarm ruta nodea koji još nije prebačen ima overlay pa wg upstream. */
+    @Test
+    void lbFirstWithTwoUpstreams() {
+        var m = new ClusterConfig.NetworkMigration("wireguard", "swarm", List.of("n2"), List.of(), null, null, "ana",
+                "2026-11-16T10:00:00Z");
+        var c = new ClusterConfig("c1", "apps.example.hr", "ops@example.hr", "cloudflare", TlsMode.INTERNAL,
+                Network.SWARM, "n1", null, false, null, null, 0, null, null, null, null, null, null, null, m, null);
+        var out = str(CaddyfileRenderer.render(c, List.of(svc("gitea", "n2", "git.apps.example.hr", 18000),
+                svc("lokalni", "n1", "lok.apps.example.hr", null)), nodes, null));
+        assertTrue(out.contains("\t\treverse_proxy gitea-web-1:3000 10.10.0.2:18000 {\n"
+                + "\t\t\tlb_policy first\n"
+                + "\t\t\tlb_try_duration 5s\n"
+                + "\t\t\tfail_duration 10s\n"
+                + "\t\t}\n"), out);
+        assertTrue(out.contains("\t\treverse_proxy lokalni-web-1:3000\n"), out);
+    }
 }

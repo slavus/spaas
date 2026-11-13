@@ -221,7 +221,7 @@ public final class L4Ports {
         }
         NodeConfig node = nodes.get(s.node());
         if (node == null) return "node ne postoji: " + s.node();
-        if (ComposeValidator.isRemoteWg(c, node) && (node.wgIp() == null || e.hostPort() == null)) {
+        if (ComposeValidator.isRemote(c, node) && (node.wgIp() == null || e.hostPort() == null)) {
             return "L4 port " + e.port() + " servisa na nodeu " + node.name()
                     + " treba wg IP noda i hostPort u app.yml";
         }
@@ -239,7 +239,7 @@ public final class L4Ports {
 
     /** Upstream servisa kao za HTTP ({@link Upstreams}): kontejner preko mreže edge ili wg IP i host port. */
     private static String target(ServiceSpec s, ServiceSpec.L4 e, ClusterConfig c, NodeConfig node) {
-        if (!ComposeValidator.isRemoteWg(c, node)) {
+        if (!ComposeValidator.isRemote(c, node)) {
             return s.name() + "-" + e.container() + "-1:" + e.containerPort();
         }
         return node.wgIp() + ":" + e.hostPort();
