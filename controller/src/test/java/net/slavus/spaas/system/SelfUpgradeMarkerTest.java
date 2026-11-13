@@ -148,4 +148,53 @@ class SelfUpgradeMarkerTest {
         assertNull(m.readOrNull());
         assertFalse(audit.stream().anyMatch(a -> a.contains("završena")));
     }
+
+    /** I5: pending stariji od 15 min, a ova verzija nije {@code to}: pomoćni kontejner je prekinut. */
+    @Test
+    void stalePendingBecomesFailedWithAttention() throws Exception {
+        SelfUpgradeMarker m = marker("0.9.0");
+        m.write(pending("20261113-101500-aaaaaa"));
+        // 5 min nakon početka: još se ne dira
+        now.set(Instant.parse("2026-11-13T10:20:00Z"));
+        m.handleStart();
+        assertEquals(SelfUpgradeMarker.PENDING, m.read().orElseThrow().status());
+        now.set(Instant.parse("2026-11-13T10:31:00Z"));
+        m.handleStart();
+        SelfUpgradeMarker.Marker f = m.read().orElseThrow();
+        assertEquals(SelfUpgradeMarker.FAILED, f.status());
+        assertTrue(f.reason().contains("prekinut"), f.reason());
+        List<Attention> att = m.attention();
+        assertEquals(1, att.size());
+        assertEquals(SelfUpgradeMarker.KIND_FAILED, att.getFirst().kind());
+        assertEquals("error", att.getFirst().severity());
+        assertTrue(att.getFirst().message().contains("docs/guide/upgrade.md"), att.toString());
+        assertTrue(audit.stream().anyMatch(a -> a.contains("nadogradnja spaasa prekinuta")), audit.toString());
+        // nova verzija s istim zapisom: completeWhenReady ga dovršava, ne handleStart
+        SelfUpgradeMarker n = marker("0.9.1");
+        n.write(pending("20261113-101500-bbbbbb"));
+        n.handleStart();
+        assertEquals(SelfUpgradeMarker.PENDING, n.read().orElseThrow().status());
+    }
+
+    /** M1: polja koja pomoćni kontejner dopiše za vrijeme povratka formata (rollbackReady) se ne gube. */
+    @Test
+    void rolledBackKeepsHelperFields() throws Exception {
+        SelfUpgradeMarker m = marker("0.9.0");
+        SelfUpgradeMarker.Marker p = pending("20261113-101500-aaaaaa")
+                .withStatus(SelfUpgradeMarker.ROLLED_BACK, "x", "2026-11-13T10:21:00Z");
+        m.write(p);
+        SelfUpgradeMarker slow = new SelfUpgradeMarker(state, new SpaasVersion("0.9.0", (String) null),
+                (u, a, o) -> audit.add(a), head -> {
+                    // pomoćni kontejner u međuvremenu upiše rollbackReady
+                    m.write(new SelfUpgradeMarker.Marker(p.id(), p.from(), p.to(), p.fromImage(), p.toImage(),
+                            p.headBefore(), p.backupDir(), p.status(), p.startedAt(), p.user(), p.reason(),
+                            p.finishedAt(), true, null, null));
+                    return true;
+                }, () -> true, now::get);
+        slow.handleStart();
+        SelfUpgradeMarker.Marker after = m.read().orElseThrow();
+        assertEquals(Boolean.TRUE, after.rollbackReady());
+        assertEquals(Boolean.TRUE, after.formatReverted());
+        assertEquals(Boolean.TRUE, after.handled());
+    }
 }

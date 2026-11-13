@@ -12,7 +12,13 @@
 	import { codeText } from '#lib/errorInfo.ts';
 	import { ago } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { failedMarker, planReady, waitForUpgrade, type WaitDeps } from '#lib/settings/spaasUpgrade.ts';
+	import {
+		blockerDetail,
+		failedMarker,
+		planReady,
+		waitForUpgrade,
+		type WaitDeps
+	} from '#lib/settings/spaasUpgrade.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import JobSteps from '#lib/ui/JobSteps.svelte';
 	import { focusTrap } from '#lib/ui/focusTrap.ts';
@@ -141,6 +147,10 @@
 		await load();
 	}
 
+	function blockerText(b: { code: string; message: string }): string {
+		return blockerDetail(codeText(b.code), b.message);
+	}
+
 	function failureText(m: SelfUpgradeMarker): string {
 		const razlog = m.reason ?? t('klaster.verzijaRazlogNepoznat');
 		return m.status === 'failed'
@@ -250,7 +260,7 @@
 							<b>{t('klaster.verzijaBlokade')}</b>
 							<ul>
 								{#each plan.blockers as b, i (i)}
-									<li>{codeText(b.code) ?? b.message}</li>
+									<li>{blockerText(b)}</li>
 								{/each}
 							</ul>
 						</div>

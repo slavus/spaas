@@ -19,6 +19,11 @@ export function planReady(plan: SelfUpgradePlan | null): boolean {
 	return !!plan && plan.blockers.length === 0;
 }
 
+/** Tekst blokade: prijevod koda (kad ga ima) i poruka poslužitelja kao detalj (koji posao, koliko MB…). */
+export function blockerDetail(translated: string | null, message: string): string {
+	return translated ? `${translated} (${message})` : message;
+}
+
 /** Zapis koji treba prikazati kao banner povratka (nadogradnja vraćena ili pomoćni kontejner nije pokrenut). */
 export function failedMarker(marker: SelfUpgradeMarker | null | undefined): SelfUpgradeMarker | null {
 	return marker && (marker.status === 'rolled-back' || marker.status === 'failed') ? marker : null;

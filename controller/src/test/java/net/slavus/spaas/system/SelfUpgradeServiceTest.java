@@ -51,6 +51,7 @@ class SelfUpgradeServiceTest {
 
     static final String REPO = "ghcr.io/slavus/spaas-controller";
     static final String TO = REPO + ":0.9.1";
+    static final String TO_ID = "sha256:" + "b".repeat(64);
 
     @InjectMock
     NodeExecutors executors;
@@ -77,6 +78,8 @@ class SelfUpgradeServiceTest {
     /** Stanje u trenutku pokretanja pomoćnog kontejnera: postoji li backup baze, ključeva i zapis. */
     final List<String> atHelper = new ArrayList<>();
     String repoFormatLabel = "2";
+    /** Izlaz {@code docker run} pomoćnog kontejnera. */
+    int helperExit = 0;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -89,12 +92,17 @@ class SelfUpgradeServiceTest {
                 List.of("0.8.0", "0.9.0", "0.9.1", "0.9.2-rc1", "0.10.0", "latest", "nesto")), Instant.now());
         edge = new RecordingExecutor()
                 .when(c -> c.startsWith("docker image inspect --format"), () -> new ExecResult(0,
-                        repoFormatLabel + "\n", ""))
+                        TO_ID + " " + repoFormatLabel + "\n", ""))
+                .when(c -> c.startsWith("docker image inspect 'ghcr.io/slavus/spaas-node:"), () -> {
+                    atHelper.add("nodeImage backup=" + Files.exists(backupDir().resolve("spaas.db")));
+                    return new ExecResult(0, "", "");
+                })
                 .when(c -> c.startsWith("docker run -d --rm --name spaas-self-upgrade"), () -> {
                     atHelper.add("db=" + Files.exists(backupDir().resolve("spaas.db")));
                     atHelper.add("keys=" + Files.isDirectory(backupDir().resolve("keys")));
                     atHelper.add("marker=" + marker().map(SelfUpgradeMarker.Marker::status).orElse(null));
-                    return new ExecResult(0, "c0ffee\n", "");
+                    return helperExit == 0 ? new ExecResult(0, "c0ffee\n", "")
+                            : new ExecResult(helperExit, "", "Conflict. The container name is already in use");
                 });
         Mockito.when(executors.forNode("edge")).thenReturn(edge);
     }
@@ -204,7 +212,9 @@ class SelfUpgradeServiceTest {
         int helper = indexOf(c, "docker run -d --rm --name spaas-self-upgrade");
         assertTrue(pull >= 0 && pull < label && label < helper, c.toString());
         // u trenutku pokretanja pomoćnog kontejnera backup i zapis već postoje
-        assertEquals(List.of("db=true", "keys=true", "marker=pending"), atHelper);
+        // spaas-node image se osigurava prije backupa (može se graditi minutama), a pomoćni kontejner tek nakon njega
+        assertEquals(List.of("nodeImage backup=false", "db=true", "keys=true", "marker=pending"), atHelper,
+                edge.commands().toString());
         SelfUpgradeMarker.Marker m = marker().orElseThrow();
         assertEquals("0.9.0", m.from());
         assertEquals("0.9.1", m.to());
@@ -251,7 +261,8 @@ class SelfUpgradeServiceTest {
                 .findFirst().orElseThrow();
         assertEquals("docker run -d --rm --name spaas-self-upgrade --network edge"
                 + " -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas"
-                + " ghcr.io/slavus/spaas-node:0.6.0 spaas-self-upgrade /opt/spaas " + id + " " + TO, helper);
+                + " ghcr.io/slavus/spaas-node:0.6.0 spaas-self-upgrade /opt/spaas " + id + " " + TO + " " + TO_ID,
+                helper);
         assertTrue(edge.commands().stream().anyMatch(c -> c.equals("timeout 300 docker pull -q " + TO)),
                 edge.commands().toString());
     }
@@ -263,7 +274,7 @@ class SelfUpgradeServiceTest {
         assertEquals("failed", job.status());
         assertEquals("REPO_FORMAT_OLDER", job.code());
         assertTrue(marker().isEmpty());
-        assertFalse(Files.exists(STATE.resolve("upgrade")) && backupDir().toFile().exists(), "bez backupa");
+        assertFalse(Files.exists(STATE.resolve("upgrade")), "bez backupa");
         assertTrue(edge.commands().stream().noneMatch(c -> c.contains("spaas-self-upgrade")), edge.commands().toString());
     }
 
@@ -301,5 +312,67 @@ class SelfUpgradeServiceTest {
         }
         assertTrue(marker().isEmpty());
         assertTrue(edge.commands().isEmpty());
+    }
+
+    @Inject
+    net.slavus.spaas.node.NodeOps nodeOps;
+
+    /** I1: od ponovne provjere do restarta izmjene i novi poslovi dobivaju 409 RESTART_PENDING. */
+    @Test
+    void writesAndJobsRefusedUntilRestart() {
+        Job.Snapshot job = runUpgrade("0.9.1");
+        assertEquals("ok", job.status(), job.log());
+        write().statusCode(409).body("code", equalTo("RESTART_PENDING"));
+        org.junit.jupiter.api.Assertions.assertThrows(net.slavus.spaas.change.RestartPendingException.class,
+                () -> jobs.start("Novi posao", "admin", j -> {}));
+        // čitanja i dalje rade
+        api().get("/api/system/upgrade").then().statusCode(200);
+        // pomoćni kontejner je odustao prije ikakve izmjene (zapis failed): kontroler radi dalje i prima izmjene
+        SelfUpgradeMarker.Marker m = marker().orElseThrow();
+        writeMarker(m.withStatus(SelfUpgradeMarker.FAILED, "test", m.startedAt()));
+        write().statusCode(org.hamcrest.Matchers.not(409));
+    }
+
+    @Inject
+    SelfUpgradeMarker markers;
+
+    /** Izmjena koja ne ide na edge ni u registry (pažnja nepostojećeg servisa). */
+    io.restassured.response.ValidatableResponse write() {
+        return api().delete("/api/services/nema-servisa/upgrade/attention").then();
+    }
+
+    void writeMarker(SelfUpgradeMarker.Marker m) {
+        markers.write(m);
+    }
+
+    /** I1: pomoćni kontejner nije pokrenut → zapis failed i izmjene su odmah opet moguće. */
+    @Test
+    void helperStartFailureClearsRestartPending() {
+        helperExit = 125;
+        Job.Snapshot job = runUpgrade("0.9.1");
+        assertEquals("failed", job.status());
+        assertEquals(SelfUpgradeMarker.FAILED, marker().orElseThrow().status());
+        write().statusCode(org.hamcrest.Matchers.not(409));
+        String other = jobs.start("Novi posao", "admin", j -> {});
+        assertTrue(jobs.get(other).orElseThrow().await(Duration.ofSeconds(10)));
+    }
+
+    /** I1: operacija na nodeu pokrenuta za vrijeme pulla → JOBS_RUNNING prije backupa, bez zamrzavanja. */
+    @Test
+    void otherWorkBeforeBackupRefused() {
+        edge.when(c -> c.contains("ss -Hltn"), () -> {
+            nodeOps.claim("w9", "test operacija");
+            return new ExecResult(0, "", "");
+        });
+        try {
+            Job.Snapshot job = runUpgrade("0.9.1");
+            assertEquals("failed", job.status());
+            assertEquals("JOBS_RUNNING", job.code());
+            assertFalse(Files.exists(STATE.resolve("upgrade")), "bez backupa");
+            assertTrue(marker().isEmpty());
+        } finally {
+            nodeOps.release("w9");
+        }
+        write().statusCode(org.hamcrest.Matchers.not(409));
     }
 }

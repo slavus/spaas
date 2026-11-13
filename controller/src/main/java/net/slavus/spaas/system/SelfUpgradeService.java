@@ -106,6 +106,9 @@ public class SelfUpgradeService {
     static final Duration PENDING_ACTIVE = Duration.ofMinutes(15);
     private static final Pattern TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
     private static final Pattern DIR = Pattern.compile("/[A-Za-z0-9._/-]+");
+    private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
+    /** Male datoteke stanja koje se backupiraju i vraćaju uz bazu (pomoćni kontejner ih vraća iz {@code state/}). */
+    static final List<String> STATE_FILES = List.of("setup.done", "repo-url", "init-pushed", "remote-push-failed");
     private static final DateTimeFormatter ID_TIME = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")
             .withZone(ZoneOffset.UTC);
     private static final Logger LOG = Logger.getLogger(SelfUpgradeService.class);
@@ -137,6 +140,7 @@ public class SelfUpgradeService {
     private final SpaasVersion version;
     private final SelfUpgradeMarker markers;
     private final Audit audit;
+    private final net.slavus.spaas.change.ControllerRestart restart;
     private final Path stateDir;
     private final Path keysDir;
     private final String composeDir;
@@ -150,6 +154,7 @@ public class SelfUpgradeService {
     public SelfUpgradeService(GitStore git, NodeExecutors executors, JobService jobs, NodeOps nodeOps,
             ServiceBusy busy, TagCache cache, RegistryClient registry, RegistryCredentials credentials, DataSource ds,
             SpaasVersion version, SelfUpgradeMarker markers, Audit audit,
+            net.slavus.spaas.change.ControllerRestart restart,
             @ConfigProperty(name = "spaas.state-dir") String stateDir,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.self.compose-dir", defaultValue = "/opt/spaas") String composeDir) {
@@ -165,6 +170,7 @@ public class SelfUpgradeService {
         this.version = version;
         this.markers = markers;
         this.audit = audit;
+        this.restart = restart;
         this.stateDir = Path.of(stateDir);
         this.keysDir = Path.of(keysDir);
         if (!DIR.matcher(composeDir).matches() || composeDir.contains("..")) {
@@ -257,8 +263,14 @@ public class SelfUpgradeService {
     }
 
     private boolean pendingActive() {
+        return pendingActive(null);
+    }
+
+    /** Zapis {@code pending} (za {@code id}, ili bilo koji kad je null) mlađi od {@link #PENDING_ACTIVE}. */
+    private boolean pendingActive(String id) {
         SelfUpgradeMarker.Marker m = markers.readOrNull();
         if (m == null || !SelfUpgradeMarker.PENDING.equals(m.status())) return false;
+        if (id != null && !id.equals(m.id())) return false;
         try {
             return Instant.parse(m.startedAt()).plus(PENDING_ACTIVE).isAfter(Instant.now());
         } catch (RuntimeException e) {
@@ -351,16 +363,21 @@ public class SelfUpgradeService {
     private void run(Job job, Plan plan, String edge, String user) {
         String to = plan.toImage();
         try (NodeExecutor ex = executors.forNode(edge)) {
-            // 1. image i format repoa
+            // 1. image, njegov ID i format repoa
             JobStep pull = job.step("Image " + to + " na edgeu " + edge);
             ExecResult r = ex.exec("timeout 300 docker pull -q " + quote(to), PULL_TIMEOUT);
             if (!r.ok()) throw fail(job, pull, null, "docker pull nije uspio: " + output(r));
-            r = ex.exec("docker image inspect --format '{{index .Config.Labels \"" + FORMAT_LABEL + "\"}}' "
+            r = ex.exec("docker image inspect --format '{{.Id}} {{index .Config.Labels \"" + FORMAT_LABEL + "\"}}' "
                     + quote(to), SHORT);
-            String label = r.stdout().strip();
-            if (!r.ok() || !label.matches("\\d{1,4}")) {
+            String[] idLabel = r.stdout().strip().split(" ", 2);
+            String imageId = idLabel[0];
+            String label = idLabel.length > 1 ? idLabel[1].strip() : "";
+            if (!r.ok() || !IMAGE_ID.matcher(imageId).matches()) {
+                throw fail(job, pull, null, "ID imagea " + to + " nije pročitan: " + output(r));
+            }
+            if (!label.matches("\\d{1,4}")) {
                 throw fail(job, pull, null, "Image " + to + " nije kontroler spaasa (nema labele " + FORMAT_LABEL
-                        + ": " + (r.ok() ? label : output(r)) + ")");
+                        + ": " + label + ")");
             }
             int supported = Integer.parseInt(label);
             int repoFormat = Math.max(RepoFormat.CURRENT, RepoLock.run(() -> {
@@ -374,9 +391,19 @@ public class SelfUpgradeService {
                 throw fail(job, pull, REPO_FORMAT_OLDER, "Image " + to + " podržava format repoa " + supported
                         + ", a repo je u formatu " + repoFormat + "; nova verzija bi repo samo čitala");
             }
-            pull.ok("povučen; format repoa " + supported);
+            pull.ok("povučen (" + imageId.substring(0, 19) + "…); format repoa " + supported);
 
-            // 2. portovi
+            // 2. image pomoćnog kontejnera: pull ili build (minute) prije backupa i zamrzavanja
+            JobStep nodeImage = job.step("Image " + SpaasImages.node() + " na edgeu");
+            try {
+                ImageEnsure.Result ensured = ImageEnsure.ensure(ex, SpaasImages.node(), SpaasImages.NODE_CONTEXT_SHA256,
+                        BackupInstaller::nodeImageContext, LOG::debug);
+                nodeImage.ok(ensured.detail());
+            } catch (RuntimeException e) {
+                throw fail(job, nodeImage, null, "spaas-node image nije dostupan: " + e.getMessage());
+            }
+
+            // 3. portovi
             JobStep ports = job.step("Portovi GUI-ja i agenta na edgeu");
             r = ex.exec(portCheck(), SHORT);
             if (!r.ok() || r.stdout().contains("noss")) {
@@ -392,47 +419,63 @@ public class SelfUpgradeService {
             }
             ports.ok("slobodni ili ih već objavljuje kontroler");
 
-            // 3. backup
-            JobStep backup = job.step("Backup baze i ključeva");
+            // 4. zamrzavanje do restarta, ponovna provjera i backup
+            JobStep backup = job.step("Backup baze, ključeva i stanja");
+            String id = newId();
+            AtomicBoolean helperStarted = new AtomicBoolean();
+            restart.pending(WHAT + " na " + plan.to(), () -> !helperStarted.get() || pendingActive(id));
             String other = otherWork(job);
             if (other != null) {
+                restart.clear();
                 throw fail(job, backup, JOBS_RUNNING, "U međuvremenu je pokrenut " + other
                         + "; nadogradnja je prekinuta prije ikakve promjene");
             }
-            String id = newId();
             Path dir = stateDir.resolve(SelfUpgradeMarker.UPGRADE_DIR).resolve(id);
             try {
                 backup(dir);
             } catch (RuntimeException e) {
+                restart.clear();
                 throw fail(job, backup, null, "Backup nije uspio: " + e.getMessage());
             }
             backup.ok(SelfUpgradeMarker.UPGRADE_DIR + "/" + id);
 
-            // 4. zapis
+            // 5. zapis
             JobStep record = job.step("Zapis nadogradnje");
             SelfUpgradeMarker.Marker m = new SelfUpgradeMarker.Marker(id, plan.from(), plan.to(), plan.fromImage(),
                     to, plan.head(), SelfUpgradeMarker.UPGRADE_DIR + "/" + id, SelfUpgradeMarker.PENDING,
                     Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(), user, null, null, null, null, null);
-            markers.write(m);
-            audit.record(user, WHAT, plan.from() + " → " + plan.to(), "image " + to + ", backup " + m.backupDir(),
-                    null);
+            try {
+                markers.write(m);
+                audit.record(user, WHAT, plan.from() + " → " + plan.to(), "image " + to + " (" + imageId
+                        + "), backup " + m.backupDir(), null);
+            } catch (RuntimeException e) {
+                restart.clear();
+                throw fail(job, record, null, "Zapis nije uspio: " + e.getMessage());
+            }
             record.ok(SelfUpgradeMarker.FILE);
 
-            // 5. pomoćni kontejner
+            // 6. pomoćni kontejner, uz zadnju provjeru da ništa drugo ne radi
             JobStep helper = job.step("Pomoćni kontejner " + HELPER + " na edgeu");
-            try {
-                ImageEnsure.ensure(ex, SpaasImages.node(), SpaasImages.NODE_CONTEXT_SHA256,
-                        BackupInstaller::nodeImageContext, LOG::debug);
-                r = ex.exec(helperCommand(id, to), SHORT);
-            } catch (RuntimeException e) {
-                r = new ExecResult(1, "", e.getMessage());
+            String why = null;
+            other = otherWork(job);
+            if (other != null) {
+                job.code(JOBS_RUNNING);
+                why = "u međuvremenu je pokrenut " + other;
+            } else {
+                try {
+                    r = ex.exec(helperCommand(id, to, imageId), SHORT);
+                    if (!r.ok()) why = "pomoćni kontejner nije pokrenut: " + output(r);
+                } catch (RuntimeException e) {
+                    why = "pomoćni kontejner nije pokrenut: " + e.getMessage();
+                }
             }
-            if (!r.ok()) {
-                String why = "pomoćni kontejner nije pokrenut: " + output(r);
+            if (why != null) {
                 markers.write(m.withStatus(SelfUpgradeMarker.FAILED, why, Instant.now()
                         .truncatedTo(ChronoUnit.SECONDS).toString()));
+                restart.clear();
                 throw fail(job, helper, null, why);
             }
+            helperStarted.set(true);
             helper.ok(r.stdout().strip());
             job.step("Kontroler se ponovno pokreće").ok("GUI je nedostupan oko minutu; ako nova verzija ne postane "
                     + "spremna u 300 s, vraća se " + plan.from());
@@ -440,11 +483,12 @@ public class SelfUpgradeService {
     }
 
     /** {@code docker run} pomoćnog kontejnera (dira samo {@code controller} projekta {@code spaas}). */
-    String helperCommand(String id, String toImage) {
+    String helperCommand(String id, String toImage, String imageId) {
         String d = quote(composeDir);
         return "docker run -d --rm --name " + HELPER + " --network edge"
                 + " -v /var/run/docker.sock:/var/run/docker.sock -v " + d + ":" + d
-                + " " + quote(SpaasImages.node()) + " " + HELPER + " " + d + " " + quote(id) + " " + quote(toImage);
+                + " " + quote(SpaasImages.node()) + " " + HELPER + " " + d + " " + quote(id) + " " + quote(toImage)
+                + " " + quote(imageId);
     }
 
     /**
@@ -453,6 +497,10 @@ public class SelfUpgradeService {
      * samo ta dva ključa (u njemu su i tajne).
      */
     String portCheck() {
+        return portCheck(composeDir);
+    }
+
+    static String portCheck(String composeDir) {
         String env = quote(composeDir + "/.env");
         return "envget() { sed -n \"s/^$1=//p\" " + env + " 2>/dev/null | tail -n 1 | tr -d \"\\\"'\"; }; "
                 + "gp=$(envget SPAAS_GUI_PORT); gp=${gp:-8080}; ap=$(envget SPAAS_AGENT_PORT); ap=${ap:-7080}; "
@@ -473,6 +521,15 @@ public class SelfUpgradeService {
             try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement("VACUUM INTO ?")) {
                 ps.setString(1, dir.resolve("spaas.db").toAbsolutePath().toString());
                 ps.execute();
+            }
+            Path small = dir.resolve("state");
+            Files.createDirectory(small, PosixFilePermissions.asFileAttribute(
+                    PosixFilePermissions.fromString("rwx------")));
+            for (String f : STATE_FILES) {
+                Path src = stateDir.resolve(f);
+                if (Files.isRegularFile(src, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.copy(src, small.resolve(f), StandardCopyOption.COPY_ATTRIBUTES);
+                }
             }
             Path keys = dir.resolve("keys");
             Files.createDirectory(keys, PosixFilePermissions.asFileAttribute(

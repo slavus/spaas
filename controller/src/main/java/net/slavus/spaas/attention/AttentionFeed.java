@@ -65,7 +65,8 @@ public class AttentionFeed {
             "network-switch-interrupted", "network-switch-token", "git-remote-behind",
             net.slavus.spaas.repo.RepoMigrator.KIND_FAILED, net.slavus.spaas.repo.RepoMigrator.KIND_NEWER,
             net.slavus.spaas.system.SelfUpgradeMarker.KIND_ROLLED_BACK,
-            net.slavus.spaas.system.SelfUpgradeMarker.KIND_DONE);
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_DONE,
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_FAILED);
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 

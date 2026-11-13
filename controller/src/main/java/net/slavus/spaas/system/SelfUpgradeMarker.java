@@ -58,9 +58,13 @@ public class SelfUpgradeMarker {
     public static final String FAILED = "failed";
     public static final String KIND_DONE = "self-upgrade-done";
     public static final String KIND_ROLLED_BACK = "self-upgrade-rolled-back";
+    public static final String KIND_FAILED = "self-upgrade-failed";
     static final int KEEP = 3;
     static final Duration DONE_INFO = Duration.ofHours(24);
     static final Duration ROLLED_BACK_ATTENTION = Duration.ofDays(7);
+    /** Zapis {@value #PENDING} stariji od ovoga, a kontroler nije nova verzija: pomoćni kontejner je prekinut. */
+    static final Duration PENDING_STALE = Duration.ofMinutes(15);
+    static final String MANUAL = "ručni povratak: docs/guide/upgrade.md";
     /** Id nadogradnje: {@code yyyyMMdd-HHmmss-xxxxxx} (sortira se po vremenu, siguran za ljusku). */
     static final Pattern ID = Pattern.compile("\\d{8}-\\d{6}-[0-9a-f]{6}");
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -121,6 +125,7 @@ public class SelfUpgradeMarker {
         Thread.ofVirtual().name("spaas-self-upgrade-marker").start(() -> {
             handleStart();
             completeWhenReady(Duration.ofMinutes(10));
+            awaitStale();
         });
     }
 
@@ -131,6 +136,7 @@ public class SelfUpgradeMarker {
             if (m != null && ROLLED_BACK.equals(m.status()) && !Boolean.TRUE.equals(m.handled())) {
                 rolledBack(m);
             }
+            if (m != null && PENDING.equals(m.status())) expireStale(m);
             prune(m == null ? null : m.id());
         } catch (RuntimeException e) {
             LOG.warnf("Zapis nadogradnje spaasa nije obrađen: %s", e.getMessage());
@@ -163,6 +169,40 @@ public class SelfUpgradeMarker {
         }
     }
 
+    /** Zapis {@value #PENDING} koji ova (ne nova) verzija vidi i nakon {@link #PENDING_STALE}: failed + pažnja. */
+    private void expireStale(Marker m) {
+        if (version.current().equals(m.to())) return;
+        Instant started = instant(m.startedAt());
+        if (started == null || clock.get().isBefore(started.plus(PENDING_STALE))) return;
+        String why = "pomoćni kontejner je prekinut ili nije završio (zapis pending od " + m.startedAt()
+                + "); provjeri helper.log u " + m.backupDir() + ", " + MANUAL;
+        synchronized (lock) {
+            Marker now = readOrNull();
+            if (now == null || !now.id().equals(m.id()) || !PENDING.equals(now.status())) return;
+            write(now.withStatus(FAILED, why, stamp()));
+        }
+        audit.record(m.user(), "nadogradnja spaasa prekinuta", m.from() + " → " + m.to() + ": " + why);
+        LOG.warnf("Nadogradnja spaasa na %s: %s", m.to(), why);
+    }
+
+    /** Pozadinska nit nakon starta: kad zapis {@value #PENDING} ove verzije zastari, označi ga (jednom). */
+    private void awaitStale() {
+        try {
+            Marker m = readOrNull();
+            if (m == null || !PENDING.equals(m.status()) || version.current().equals(m.to())) return;
+            Instant started = instant(m.startedAt());
+            if (started == null) return;
+            Duration wait = Duration.between(clock.get(), started.plus(PENDING_STALE).plusSeconds(5));
+            if (wait.isNegative() || wait.compareTo(PENDING_STALE.plusMinutes(1)) > 0) return;
+            Thread.sleep(wait);
+            handleStart();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (RuntimeException e) {
+            LOG.warnf("Provjera zastarjelog zapisa nadogradnje nije uspjela: %s", e.getMessage());
+        }
+    }
+
     private void rolledBack(Marker m) {
         boolean reverted;
         try {
@@ -172,7 +212,9 @@ public class SelfUpgradeMarker {
             reverted = false;
         }
         synchronized (lock) {
-            write(m.handled(reverted));
+            // ponovno čitanje: pomoćni kontejner je za vrijeme povratka formata mogao dopisati rollbackReady
+            Marker now = readOrNull();
+            write((now != null && now.id().equals(m.id()) ? now : m).handled(reverted));
         }
         audit.record(m.user(), "nadogradnja spaasa vraćena", m.from() + " → " + m.to() + ": " + m.reason()
                 + (reverted ? "" : "; format repoa nije vraćen"));
@@ -187,6 +229,12 @@ public class SelfUpgradeMarker {
         Instant now = clock.get();
         if (DONE.equals(m.status()) && finished != null && now.isBefore(finished.plus(DONE_INFO))) {
             return List.of(new Attention(KIND_DONE, "info", "spaas je nadograđen s " + m.from() + " na " + m.to()));
+        }
+        if (FAILED.equals(m.status()) && (finished == null || now.isBefore(finished.plus(ROLLED_BACK_ATTENTION)))) {
+            String msg = "Nadogradnja spaasa na " + m.to() + " nije provedena: "
+                    + (m.reason() == null ? "razlog nije zapisan" : m.reason());
+            if (!msg.contains(MANUAL)) msg += "; ako kontroler ne radi ispravno, " + MANUAL;
+            return List.of(new Attention(KIND_FAILED, "error", msg));
         }
         if (ROLLED_BACK.equals(m.status()) && (finished == null || now.isBefore(finished.plus(ROLLED_BACK_ATTENTION)))) {
             String msg = "Nadogradnja spaasa na " + m.to() + " nije uspjela i vraćena je verzija " + m.from() + ": "

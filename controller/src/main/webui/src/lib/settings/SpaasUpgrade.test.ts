@@ -105,6 +105,10 @@ describe('SpaasUpgrade', () => {
 		await openDialog();
 		expect(screen.getByTestId('spaas-version')).toHaveTextContent('0.9.0');
 		expect(screen.getByTestId('upgrade-blockers')).toHaveTextContent('U tijeku je posao „Backup“');
+		// na drugom jeziku: prijevod koda i poruka poslužitelja kao detalj
+		const { blockerDetail } = await import('./spaasUpgrade.ts');
+		expect(blockerDetail('Prijevod', 'U tijeku je posao „Backup“')).toBe('Prijevod (U tijeku je posao „Backup“)');
+		expect(blockerDetail(null, 'poruka')).toBe('poruka');
 		expect(confirmButton()).toBeDisabled();
 		await fireEvent.click(confirmButton());
 		expect(calls.some((c) => c.method === 'POST' && c.url === '/api/system/upgrade')).toBe(false);
