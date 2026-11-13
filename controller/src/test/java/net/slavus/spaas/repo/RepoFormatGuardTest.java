@@ -205,6 +205,44 @@ class RepoFormatGuardTest {
                 edge.events().toString());
     }
 
+    /**
+     * Restart koji je watcher čekao stvarno dođe: nova radna kopija ({@link JGitStore}) i novi watcher na istom stanju
+     * primjenjuju ono što je stiglo za vrijeme čekanja, iako je HEAD već na remoteu.
+     */
+    @Test
+    void changesFetchedWhilePausedAppliedAfterRestart() throws Exception {
+        RecordingExecutor edge = edge();
+        javax.sql.DataSource ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
+        RepoWatcher w = watcher(edge, new ApplyState(ds));
+        net.slavus.spaas.change.ControllerRestart restart = new net.slavus.spaas.change.ControllerRestart();
+        w.setRestart(restart);
+        w.sync();
+        assertNull(w.lastError());
+
+        restart.pending("nadogradnja spaasa na 0.9.1", () -> true);
+        remote.push(Map.of("services/alfa/compose.yml", utf8(compose("nginx:2")),
+                "cluster/rbac.yml", utf8("assignments: []\n")), "izmjena za vrijeme nadogradnje");
+        w.sync();
+        assertNotNull(w.lastError());
+        assertEquals(remote.head(), git.head(), "dohvat je pomaknuo HEAD");
+
+        // restart: novi proces, nova radna kopija na istom direktoriju, isto stanje (baza)
+        RecordingExecutor edge2 = edge();
+        git = new JGitStore(tmp.resolve("work"), remote.url(), null);
+        RepoWatcher after = watcher(edge2, new ApplyState(ds));
+        int[] rbac = {0};
+        after.onRbacChanged(e -> rbac[0]++);
+        after.sync();
+
+        assertNull(after.lastError());
+        assertTrue(edge2.writes().stream().anyMatch(ev -> ev.path().equals("/services/alfa/compose.yml")),
+                edge2.events().toString());
+        assertEquals(1, rbac[0], "rbac.yml s remotea javlja se i nakon restarta");
+        // jednom: sljedeći krug ništa ne ponavlja
+        after.sync();
+        assertEquals(1, rbac[0]);
+    }
+
     @Test
     void watcherMigratesOlderFormatAfterFetch() throws Exception {
         RecordingExecutor edge = edge();
