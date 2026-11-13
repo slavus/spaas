@@ -85,6 +85,8 @@ class NetworkSwitchServiceTest {
     /** Nodeovi kojima {@code docker compose ps} ne uspije. */
     final java.util.Set<String> psFails = java.util.concurrent.ConcurrentHashMap.newKeySet();
     volatile boolean rotateFails;
+    /** Nodeovi kojima je izloženi kontejner (web) srušen, a baza radi. */
+    final java.util.Set<String> exposedExited = java.util.concurrent.ConcurrentHashMap.newKeySet();
     volatile boolean networkRmFails;
     volatile boolean overlayConnectFails;
 
@@ -208,6 +210,10 @@ class NetworkSwitchServiceTest {
                     })
                     .when(c -> c.contains(" ps ") && c.contains("--format json"), () -> {
                         if (psFails.contains(n)) return new ExecResult(1, "", "Cannot connect to the Docker daemon");
+                        if (exposedExited.contains(n)) {
+                            return new ExecResult(0, "{\"Service\":\"web\",\"State\":\"exited\",\"Health\":\"\"}\n"
+                                    + "{\"Service\":\"db\",\"State\":\"running\",\"Health\":\"\"}\n", "");
+                        }
                         return new ExecResult(0, stopped.contains(n)
                                 ? "{\"Service\":\"web\",\"State\":\"exited\",\"Health\":\"\"}\n" : PS, "");
                     });
@@ -815,6 +821,37 @@ class NetworkSwitchServiceTest {
         assertTrue(job.snapshot().steps().stream().anyMatch(x -> String.valueOf(x.detail())
                 .contains("worker join token nije rotiran")));
         assertEquals(List.of("network-switch-token"), s.attention().stream().map(Attention::kind).toList());
+
+        // upozorenje o tokenu ne skriva pažnju prijelaza koji je stao
+        upFailsOnce.add("n3");
+        assertEquals(Job.FAILED, await(s.start(Network.WIREGUARD, store.head(), List.of(), "ana")).status());
+        assertEquals(List.of("network-switch-token", "network-switch-failed"),
+                s.attention().stream().map(Attention::kind).toList());
+        // dovršen povratak na WireGuard: swarma nema, pa ni upozorenja o tokenu
+        assertEquals(Job.OK, await(s.resume(store.head(), List.of(), "ana")).status());
+        assertEquals(List.of(), s.attention());
+    }
+
+    /** Izloženi kontejner ne radi (ostali rade): greška kaže to, a ne da dosezanje preko overlaya ne uspijeva. */
+    @Test
+    void exposedContainerDownIsReportedAsSuch() {
+        n3JoinFails = true;
+        NetworkSwitchService s = service();
+        switchToSwarm(s);
+        n3JoinFails = false;
+        swarmOf.put("n3", "clu1");
+        byte[] wg = nodes.get("n3").read("/services/blog/compose.yml").orElseThrow();
+        nodes.get("n3").write("/services/blog/compose.yml", NetworkRewrite.toSwarm(wg, RepoYaml.read(
+                store.read("services/blog/app.yml").orElseThrow(), net.slavus.spaas.repo.ServiceSpec.class),
+                "spaas-overlay"), "0644");
+        exposedExited.add("n3");
+
+        Job job = await(s.resume(store.head(), List.of(), "ana"));
+
+        assertEquals(Job.FAILED, job.status());
+        String err = cluster().networkMigration().error();
+        assertTrue(err.contains("izloženi kontejner web ne radi"), err);
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("nc -z -w 5 blog-web-1")));
     }
 
     /** Worker iz starog (ugašenog) swarma s istim managerom nije „naš“: ne prebacuje se kao član. */
