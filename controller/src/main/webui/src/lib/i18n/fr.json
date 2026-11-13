@@ -108,6 +108,41 @@
 		"greskaRepoa": "La synchronisation avec le dépôt git distant ne fonctionne pas",
 		"greskaDrifta": "La détection de drift ne fonctionne pas"
 	},
+	"paleta": {
+		"otvori": "rechercher",
+		"otvoriOpis": "Palette de commandes (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "Palette de commandes",
+		"upit": "service, nœud, action…",
+		"nista": "Aucun résultat.",
+		"pomoc": "↑ ↓ choisir · Entrée ouvre · Échap ferme",
+		"backup": "sauvegarde {ime}",
+		"logovi": "logs {ime}",
+		"vrsta": {
+			"stranica": "page",
+			"postavke": "paramètres",
+			"akcija": "action",
+			"servis": "service",
+			"node": "nœud"
+		}
+	},
+	"toast": {
+		"obavijesti": "Notifications",
+		"zatvori": "Fermer la notification",
+		"kopirano": "Copié dans le presse-papiers",
+		"kopiranjeNije": "La copie a échoué",
+		"jezik": "Langue de l’interface : {jezik}",
+		"prikaziKaoKraj": "Retour à votre propre compte ({ime})",
+		"backupPokrenut": "Sauvegarde de {ime} lancée"
+	},
+	"zaglavlje": {
+		"sync": "sync {kada}",
+		"syncNikad": "la synchronisation n’a pas encore réussi"
+	},
+	"topologijaPodnozje": {
+		"tekst": "réseau {mreza}, runtime {runtime}, edge {edge}",
+		"uredi": "modifier le réseau"
+	},
 	"prijava": {
 		"legenda": "connexion",
 		"korisnik": "Utilisateur",

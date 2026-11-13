@@ -4,6 +4,7 @@
 	import { ago, short } from '#lib/format.ts';
 	import { LANGUAGES } from '#lib/i18n/languages.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { copyText } from '#lib/nodes/nodes.ts';
 	import {
 		RUNTIMES,
@@ -70,6 +71,15 @@
 		dnsValues = {};
 	}
 
+	// poveznica s odjeljkom (npr. „uredi mrežu“ u podnožju topologije, `#mreza`): odjeljak postoji tek nakon učitavanja
+	let anchored = false;
+	$effect(() => {
+		if (!view || anchored) return;
+		anchored = true;
+		const id = decodeURIComponent(location.hash.slice(1));
+		if (id) queueMicrotask(() => document.getElementById(id)?.scrollIntoView?.());
+	});
+
 	const dirty = $derived(view !== null && generalDirty(view, form));
 	const domainChange = $derived(view !== null && baseDomainChanged(view, form));
 	const fields = $derived(view ? dnsFields(view, provider, dnsValues) : []);
@@ -85,6 +95,7 @@
 			const r = await api.putClusterSettings(generalRequest(view, form));
 			adopt(await api.clusterSettings());
 			generalSaved = r;
+			toast(t('klaster.spremljeno', { commit: short(r.commit) }));
 		} catch (e) {
 			generalError = describe(e);
 		} finally {
@@ -99,6 +110,7 @@
 		dnsResult = null;
 		try {
 			dnsResult = await api.putClusterDns(dnsRequest(view, provider, dnsValues));
+			toast(t('klaster.spremljeno', { commit: short(dnsResult.commit) }));
 			adopt(await api.clusterSettings());
 		} catch (e) {
 			dnsError = describe(e);
@@ -363,7 +375,7 @@
 				</table>
 			</Panel>
 
-			<Panel legend={t('klaster.mreza')} sub={t('klaster.mrezaPod')}>
+			<Panel id="mreza" legend={t('klaster.mreza')} sub={t('klaster.mrezaPod')}>
 				<NetworkSwitch clusterName={view.name} readonly={viewingAs(session.me)} onchanged={load} />
 			</Panel>
 

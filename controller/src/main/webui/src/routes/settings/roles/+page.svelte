@@ -3,6 +3,7 @@
 	import { ConflictError, ForbiddenError, api, describe, type PermView, type RbacRaw, type RoleView } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { matrixDiff, roleIdFor, roleName } from '#lib/settings/rbac.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -114,6 +115,7 @@
 				head
 			);
 			message = t('uloge.spremljeno', { commit: short(r.commit) });
+			toast(message);
 			await load();
 			void refreshMe();
 		} catch (e) {
@@ -132,6 +134,7 @@
 		try {
 			const r = await api.saveRbacRaw(rawText, raw.head);
 			message = t('uloge.rawSpremljeno', { commit: short(r.commit) });
+			toast(message);
 			await load();
 			void refreshMe();
 		} catch (e) {

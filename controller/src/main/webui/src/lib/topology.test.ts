@@ -5,6 +5,8 @@ import type { AttentionItem, NodeLoad } from '#lib/metrics.ts';
 import { t } from '#lib/i18n/t.ts';
 import { layout, nodeAlert, role } from '#lib/topology.ts';
 import Topology from '#lib/Topology.svelte';
+import { session } from '#lib/session.svelte.ts';
+import type { Me } from '#lib/access.ts';
 
 const node = (name: string, edge = false): NodeSummary => ({
 	name,
@@ -162,5 +164,51 @@ describe('topologija: istekao certifikat', () => {
 		render(Topology, { nodes: [node('edge', true)], services: [], baseDomain: 'x.hr', certDays: { 'a.x.hr': -2 } });
 		expect(screen.getByTestId('tp-cert')).toHaveTextContent(t('topologija.certIstekao', { domena: '*.x.hr', n: 2 }));
 		expect(screen.getByTestId('tp-cert')).toHaveClass('expired');
+	});
+});
+
+describe('podnožje topologije', () => {
+	const who = (cluster: string[]): Me => ({
+		username: 'ana',
+		displayName: null,
+		source: 'local',
+		mfa: true,
+		viewAs: null,
+		cluster,
+		services: {},
+		anyService: [],
+		rbacInvalid: null
+	});
+
+	it('footerShowsNetworkRuntimeEdge', () => {
+		session.me = who(['node.view']);
+		render(Topology, {
+			nodes: [node('hel01'), node('fsn01', true)],
+			services: [],
+			baseDomain: 'x.hr',
+			mode: 'swarm',
+			runtime: 'docker'
+		});
+		const foot = screen.getByTestId('tp-foot');
+		expect(foot).toHaveTextContent(
+			t('topologijaPodnozje.tekst', { mreza: 'swarm', runtime: 'docker', edge: 'fsn01' })
+		);
+		// vrijednosti su istaknute
+		expect([...foot.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['swarm', 'docker', 'fsn01']);
+		session.me = null;
+	});
+
+	it('editLinkOnlyWithClusterSettings', () => {
+		session.me = who(['node.view']);
+		const first = render(Topology, { nodes: [node('fsn01', true)], services: [], baseDomain: 'x.hr', mode: 'wireguard' });
+		expect(screen.queryByRole('link', { name: t('topologijaPodnozje.uredi') })).toBeNull();
+		first.unmount();
+		session.me = who(['node.view', 'cluster.settings']);
+		render(Topology, { nodes: [node('fsn01', true)], services: [], baseDomain: 'x.hr', mode: 'wireguard' });
+		expect(screen.getByRole('link', { name: t('topologijaPodnozje.uredi') })).toHaveAttribute(
+			'href',
+			'/settings/cluster#mreza'
+		);
+		session.me = null;
 	});
 });

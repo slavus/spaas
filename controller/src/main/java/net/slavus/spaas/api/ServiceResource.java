@@ -177,6 +177,9 @@ public class ServiceResource {
     @Inject
     RbacState rbac;
 
+    @Inject
+    net.slavus.spaas.system.SpaasVersion version;
+
     @AnyUser
     @GET
     @jakarta.ws.rs.Path("/head")
@@ -193,9 +196,20 @@ public class ServiceResource {
         }
     }
 
+    /** Pravo na barem jednom servisu ili opsegu; neispravan rbac.yml znači bez prava. */
+    private boolean canAnyService(Perm p) {
+        try {
+            return access.grants().canAnyService(p);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     /**
      * Stanje za zaglavlje GUI-ja. Greške repoa i drifta te nodeovi samo uz {@code node.view} na klasteru, pažnja
-     * klastera samo uz {@code users.manage}; u načinu „prikaži kao“ po pravima gledanog korisnika.
+     * klastera samo uz {@code users.manage}, vrijeme zadnjeg uspješnog dohvata repoa ({@code syncedAt}) uz
+     * {@code node.view} ili {@code svc.view} na bilo čemu; mreža, runtime i verzija svima. U načinu „prikaži kao“
+     * po pravima gledanog korisnika.
      */
     @AnyUser
     @GET
@@ -208,6 +222,11 @@ public class ServiceResource {
         out.put("driftError", nodeView ? drift.lastError() : null);
         // pažnja klastera (početna lozinka, upotreba i napadi na breakglass, LDAP sinkronizacija): samo za one koji upravljaju korisnicima
         out.put("clusterAttention", canCluster(Perm.USERS_MANAGE) ? attentionFeed.clusterAttention() : List.of());
+        // „sync prije …“ u zaglavlju: uz node.view ili svc.view na bilo čemu
+        out.put("syncedAt", nodeView || canAnyService(Perm.SVC_VIEW)
+                ? watcher.lastSyncAt().map(Object::toString).orElse(null) : null);
+        out.put("runtime", "docker");
+        out.put("version", version.current());
         // za zaglavlje GUI-ja i čarobnjak novog servisa; nedostupan repo ne smije srušiti stanje
         try {
             ClusterState state = ClusterState.load(git);
@@ -217,12 +236,14 @@ public class ServiceResource {
             // smještaj novog servisa: edge se nudi samo uz allowServicesOnEdge
             out.put("edgeNode", nodeView ? state.cluster().edgeNode() : null);
             out.put("allowServicesOnEdge", state.cluster().allowServicesOnEdge());
+            out.put("network", state.cluster().network().yamlValue());
         } catch (RuntimeException e) {
             out.put("cluster", null);
             out.put("baseDomain", null);
             out.put("nodes", List.of());
             out.put("edgeNode", null);
             out.put("allowServicesOnEdge", false);
+            out.put("network", null);
         }
         return out;
     }

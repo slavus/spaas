@@ -26,6 +26,14 @@ export interface Status {
 	allowServicesOnEdge?: boolean;
 	/** pažnja klastera (breakglass, LDAP sinkronizacija); samo uz `users.manage` */
 	clusterAttention?: Issue[];
+	/** zadnji uspješan dohvat repoa (ISO); null kad ga još nije bilo ili bez `node.view` i `svc.view` */
+	syncedAt?: string | null;
+	/** način mreže klastera (`wireguard`, `swarm`); null kad repo nije čitljiv */
+	network?: string | null;
+	/** runtime kontejnera (zasad `docker`) */
+	runtime?: string;
+	/** verzija kontrolera */
+	version?: string;
 }
 
 /** `GET /api/public`: bez prijave, za stranicu prijave. `setupRequired` puni način postavljanja (Task 11). */

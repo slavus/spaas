@@ -14,6 +14,7 @@
 	} from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { targetField } from '#lib/monitoring.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -258,6 +259,7 @@
 				overrides: overrides(form)
 			});
 			message = t('nadzor.spremljeno', { commit: short(r.commit) });
+			toast(message);
 			delPassword = delUrl = delSecret = false;
 			await load();
 		} catch (e) {

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { NodeSummary, ServiceSummary } from '#lib/api.ts';
-	import { t } from '#lib/i18n/t.ts';
+	import { canCluster } from '#lib/access.ts';
+	import { t, tParts } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import {
 		baseCert,
 		DEFAULT_THRESHOLDS,
@@ -27,6 +29,10 @@
 		certDays?: Record<string, number>;
 		/** pragovi po nodeu (mini trake narančaste iznad praga) */
 		thresholds?: Record<string, Thresholds>;
+		/** način mreže klastera (`wireguard`, `swarm`) za podnožje; null dok nije poznat */
+		mode?: string | null;
+		/** runtime kontejnera (`docker`) za podnožje */
+		runtime?: string | null;
 	}
 
 	let {
@@ -38,7 +44,9 @@
 		attention = [],
 		rps = null,
 		certDays = {},
-		thresholds = {}
+		thresholds = {},
+		mode = null,
+		runtime = null
 	}: Props = $props();
 
 	const alerts = $derived(
@@ -183,6 +191,17 @@
 		<span><span class="tp-c app exp">x</span> {t('topologija.uloge.izlozen')}</span>
 		<span>{t('topologija.okviri')}</span>
 	</div>
+</div>
+
+<div class="tp-foot" data-testid="tp-foot">
+	<span
+		>{#each tParts('topologijaPodnozje.tekst', { mreza: mode ?? '?', runtime: runtime ?? '?', edge: edge?.name ?? '?' }) as p, i (i)}{#if p.param}<b
+					>{p.text}</b
+				>{:else}{p.text}{/if}{/each}</span
+	>
+	{#if canCluster(session.me, 'cluster.settings')}
+		<a class="u" href="/settings/cluster#mreza">{t('topologijaPodnozje.uredi')}</a>
+	{/if}
 </div>
 
 <style>
@@ -541,6 +560,25 @@
 		font-size: 11px;
 		margin-block: 14px 0;
 		margin-inline: 94px 0;
+	}
+	/* podnožje panela (mockup `.foot`): Topology je unutar Panela, pa se širi do njegovih rubova */
+	.tp-foot {
+		margin-block: 16px -18px;
+		margin-inline: -20px;
+		background: var(--panel2);
+		padding: 11px 20px;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 14px;
+		flex-wrap: wrap;
+		font-size: 12.5px;
+		color: var(--mu);
+		border-block-start: 1px solid var(--soft);
+	}
+	.tp-foot b {
+		color: var(--ink);
+		font-weight: 500;
 	}
 	@media (max-width: 1100px) {
 		.tp-row {

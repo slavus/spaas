@@ -2,6 +2,7 @@
 	import { api, describe, type ClusterKey, type KeyChange } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -35,6 +36,7 @@
 		result = null;
 		try {
 			result = await call();
+			toast(t('kljucevi.spremljeno', { commit: short(result.commit) }));
 			await load();
 		} catch (e) {
 			error = describe(e);

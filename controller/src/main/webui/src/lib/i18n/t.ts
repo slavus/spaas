@@ -38,6 +38,24 @@ export function t(key: string, params?: Record<string, string | number>): string
 	return key;
 }
 
+/**
+ * Prijevod razdijeljen na dijelove, da se vrijednosti mogu istaknuti (`<b>`) bez HTML-a u katalogu: `param` je
+ * true za vrijednost iz `params`. Redoslijed dijelova je onaj iz prijevoda.
+ */
+export function tParts(key: string, params: Record<string, string | number>): { text: string; param: boolean }[] {
+	const out: { text: string; param: boolean }[] = [];
+	t(key)
+		.split(/\{(\w+)\}/)
+		.forEach((piece, i) => {
+			if (i % 2 === 0) {
+				if (piece) out.push({ text: piece, param: false });
+			} else {
+				out.push(piece in params ? { text: String(params[piece]), param: true } : { text: `{${piece}}`, param: false });
+			}
+		});
+	return out;
+}
+
 const rules = new Map<Lang, Intl.PluralRules>();
 
 function plural(lang: Lang): Intl.PluralRules {

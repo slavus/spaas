@@ -19,8 +19,12 @@
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import PasswordDialog from '#lib/PasswordDialog.svelte';
+	import { ago } from '#lib/format.ts';
+	import { clearToasts, toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import CommandPalette from '#lib/ui/CommandPalette.svelte';
+	import Toasts from '#lib/ui/Toasts.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -31,6 +35,20 @@
 	const me = $derived(session.me);
 	const viewing = $derived(viewingAs(me));
 	const settingsHref = $derived(settingsTabs(me)[0]?.href ?? null);
+
+	// paleta naredbi (Ctrl+K i gumb u zaglavlju)
+	let paletteOpen = $state(false);
+
+	/** „sync prije …“: vrijeme sinkronizacije vidi tko vidi nodeove ili ijedan servis (kao `/api/status`) */
+	const seesSync = $derived(canCluster(me, 'node.view') || canAnyService(me, 'svc.view'));
+	/** trenutak za relativno vrijeme sinkronizacije; osvježava se svakih 5 s */
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!me) return;
+		now = Date.now();
+		const timer = setInterval(() => (now = Date.now()), 5000);
+		return () => clearInterval(timer);
+	});
 
 	/** Navigacija prema pravima (mockup `hdr`); skrivanje je samo za udobnost, kontroler provjerava svaki poziv. */
 	const nav = $derived(
@@ -130,6 +148,7 @@
 			session.status = null;
 			session.viewAsLabel = null;
 			storeLabel(null);
+			clearToasts();
 			await goto('/login');
 		}
 	}
@@ -163,6 +182,7 @@
 		try {
 			await api.setLang(lang);
 			closeMenu(true);
+			toast(t('toast.jezik', { jezik: language(lang).name }));
 		} catch (e) {
 			menuError = describe(e);
 		}
@@ -238,6 +258,7 @@
 		});
 		menuOpen = false;
 		storeLabel({ user: u.username, label });
+		toast(t('prikaziKao.gledasKao', { ime: u.username }), t('prikaziKao.samoCitanje'));
 		reloadSession(label);
 		await goto('/');
 	}
@@ -266,6 +287,7 @@
 			return;
 		}
 		storeLabel(null);
+		if (me) toast(t('toast.prikaziKaoKraj', { ime: me.username }));
 		reloadSession(null);
 	}
 
@@ -322,11 +344,27 @@
 				{/each}
 			</nav>
 			<span class="sp"></span>
-			<div class="gitst">
+			<button
+				type="button"
+				class="kbd"
+				aria-label={t('paleta.otvoriOpis')}
+				aria-haspopup="dialog"
+				onclick={() => (paletteOpen = true)}
+			>
+				<span>{t('paleta.otvori')}</span><b>{t('paleta.precac')}</b>
+			</button>
+			<div class="gitst" class:bad={!!session.status?.repoError} data-testid="gitst">
 				{#if session.status?.head}
 					<b>{t('git.stanje', { grana: 'main', commit: session.status.head.slice(0, 7) })}</b>
 				{:else}
 					<span>{t('git.nepoznato')}</span>
+				{/if}
+				{#if session.status && seesSync}
+					<br /><span
+						>{session.status.syncedAt
+							? t('zaglavlje.sync', { kada: ago(session.status.syncedAt, now) })
+							: t('zaglavlje.syncNikad')}</span
+					>
 				{/if}
 			</div>
 			{#if canAnyService(me, 'svc.create')}
@@ -451,6 +489,8 @@
 			onclose={() => (sshKeyOpen = false)}
 		/>
 	{/if}
+	<CommandPalette bind:open={paletteOpen} />
+	<Toasts />
 {/if}
 
 <style>
@@ -514,6 +554,39 @@
 	.gitst b {
 		color: var(--ink);
 		font-weight: 500;
+	}
+
+	.gitst.bad,
+	.gitst.bad b {
+		color: var(--err);
+	}
+
+	/* gumb palete naredbi (mockup `.kbd`) */
+	.kbd {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		border: 2px solid var(--ink);
+		background: var(--white);
+		color: var(--mu);
+		font: inherit;
+		font-size: 12px;
+		padding: 4px 6px;
+		padding-inline-start: 10px;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.kbd b {
+		border: 1px solid var(--soft);
+		color: var(--ink);
+		font-weight: 500;
+		padding: 1px 6px;
+	}
+
+	.kbd:hover,
+	.kbd:focus-visible {
+		color: var(--ink);
 	}
 
 	.user {

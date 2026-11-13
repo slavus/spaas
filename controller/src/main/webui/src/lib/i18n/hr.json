@@ -108,6 +108,41 @@
 		"greskaRepoa": "Sinkronizacija s git remoteom ne radi",
 		"greskaDrifta": "Provjera drifta ne radi"
 	},
+	"paleta": {
+		"otvori": "traži",
+		"otvoriOpis": "Paleta naredbi (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "Paleta naredbi",
+		"upit": "servis, node, akcija…",
+		"nista": "Ništa ne odgovara upitu.",
+		"pomoc": "↑ ↓ odabir · Enter otvara · Esc zatvara",
+		"backup": "backup {ime}",
+		"logovi": "logovi {ime}",
+		"vrsta": {
+			"stranica": "stranica",
+			"postavke": "postavke",
+			"akcija": "akcija",
+			"servis": "servis",
+			"node": "node"
+		}
+	},
+	"toast": {
+		"obavijesti": "Obavijesti",
+		"zatvori": "Zatvori obavijest",
+		"kopirano": "Kopirano u međuspremnik",
+		"kopiranjeNije": "Kopiranje nije uspjelo",
+		"jezik": "Jezik sučelja: {jezik}",
+		"prikaziKaoKraj": "Natrag na svoj račun ({ime})",
+		"backupPokrenut": "Backup servisa {ime} je pokrenut"
+	},
+	"zaglavlje": {
+		"sync": "sync {kada}",
+		"syncNikad": "sync još nije uspio"
+	},
+	"topologijaPodnozje": {
+		"tekst": "mreža {mreza}, runtime {runtime}, edge {edge}",
+		"uredi": "uredi mrežu"
+	},
 	"prijava": {
 		"legenda": "prijava",
 		"korisnik": "Korisnik",

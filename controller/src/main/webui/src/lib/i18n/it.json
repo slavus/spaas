@@ -108,6 +108,41 @@
 		"greskaRepoa": "La sincronizzazione con il remote git non funziona",
 		"greskaDrifta": "Il controllo del drift non funziona"
 	},
+	"paleta": {
+		"otvori": "cerca",
+		"otvoriOpis": "Palette dei comandi (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "Palette dei comandi",
+		"upit": "servizio, nodo, azione…",
+		"nista": "Nessun risultato.",
+		"pomoc": "↑ ↓ scegli · Invio apre · Esc chiude",
+		"backup": "backup {ime}",
+		"logovi": "log {ime}",
+		"vrsta": {
+			"stranica": "pagina",
+			"postavke": "impostazioni",
+			"akcija": "azione",
+			"servis": "servizio",
+			"node": "nodo"
+		}
+	},
+	"toast": {
+		"obavijesti": "Notifiche",
+		"zatvori": "Chiudi notifica",
+		"kopirano": "Copiato negli appunti",
+		"kopiranjeNije": "Copia non riuscita",
+		"jezik": "Lingua dell’interfaccia: {jezik}",
+		"prikaziKaoKraj": "Di nuovo con il tuo account ({ime})",
+		"backupPokrenut": "Backup di {ime} avviato"
+	},
+	"zaglavlje": {
+		"sync": "sync {kada}",
+		"syncNikad": "la sincronizzazione non è ancora riuscita"
+	},
+	"topologijaPodnozje": {
+		"tekst": "rete {mreza}, runtime {runtime}, edge {edge}",
+		"uredi": "modifica rete"
+	},
 	"prijava": {
 		"legenda": "accedi",
 		"korisnik": "Utente",

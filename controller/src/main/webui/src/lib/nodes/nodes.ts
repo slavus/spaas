@@ -1,6 +1,7 @@
 import type { FirewallPort, Issue, NodeMode, NodeProfilesRequest, NodeSummary } from '../api';
 import { t } from '../i18n/t';
 import { overThreshold, type NodeLoad, type Thresholds } from '../metrics';
+import { toast } from '../toast.svelte';
 
 /** Profili koje kontroler dodaje sam (base svakom nodeu, edge edge nodeu) i koji se ne šalju u PUT …/profiles. */
 export const AUTO_PROFILES = ['base', 'edge'];
@@ -154,15 +155,20 @@ export function sshCommand(n: NodeSummary): string {
 	return `ssh -p ${n.sshPort ?? 22} ${n.sshUser || 'root'}@${n.address}`;
 }
 
-/** Kopiranje u međuspremnik; false kad preglednik to ne dopušta (npr. HTTP bez localhosta). */
+/**
+ * Kopiranje u međuspremnik, uz kratku obavijest; false kad preglednik to ne dopušta (npr. HTTP bez localhosta).
+ */
 export async function copyText(text: string): Promise<boolean> {
+	let ok: boolean;
 	try {
-		if (!navigator.clipboard) return false;
-		await navigator.clipboard.writeText(text);
-		return true;
+		ok = !!navigator.clipboard;
+		if (ok) await navigator.clipboard.writeText(text);
 	} catch {
-		return false;
+		ok = false;
 	}
+	if (ok) toast(t('toast.kopirano'));
+	else toast(t('toast.kopiranjeNije'), undefined, 'warn');
+	return ok;
 }
 
 export function gb(mb: number | null | undefined, digits = 1): string {

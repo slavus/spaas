@@ -5,6 +5,7 @@
 	import CredentialsForm from '#lib/backup/CredentialsForm.svelte';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { copyText, sshFingerprint } from '#lib/nodes/nodes.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
@@ -157,6 +158,7 @@
 				sftpHostKey: hostKey
 			});
 			targetMsg = t('postavke.spremljeno', { commit: short(r.commit) });
+			toast(targetMsg);
 			targetJob = r.jobId;
 		} catch (e) {
 			targetError = describe(e);
@@ -194,6 +196,7 @@
 		try {
 			const r = await put({ ...saved, defaults: { ...keep } });
 			keepMsg = t('postavke.spremljeno', { commit: short(r.commit) });
+			toast(keepMsg);
 		} catch (e) {
 			keepError = describe(e);
 		} finally {

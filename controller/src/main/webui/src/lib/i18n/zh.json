@@ -108,6 +108,41 @@
 		"greskaRepoa": "与 git 远程仓库的同步出现故障",
 		"greskaDrifta": "漂移检查出现故障"
 	},
+	"paleta": {
+		"otvori": "搜索",
+		"otvoriOpis": "命令面板（Ctrl+K）",
+		"precac": "ctrl K",
+		"naslov": "命令面板",
+		"upit": "服务、节点、操作…",
+		"nista": "没有匹配项。",
+		"pomoc": "↑ ↓ 选择 · Enter 打开 · Esc 关闭",
+		"backup": "备份 {ime}",
+		"logovi": "日志 {ime}",
+		"vrsta": {
+			"stranica": "页面",
+			"postavke": "设置",
+			"akcija": "操作",
+			"servis": "服务",
+			"node": "节点"
+		}
+	},
+	"toast": {
+		"obavijesti": "通知",
+		"zatvori": "关闭通知",
+		"kopirano": "已复制到剪贴板",
+		"kopiranjeNije": "复制失败",
+		"jezik": "界面语言：{jezik}",
+		"prikaziKaoKraj": "已返回你自己的账户（{ime}）",
+		"backupPokrenut": "{ime} 的备份已开始"
+	},
+	"zaglavlje": {
+		"sync": "同步于 {kada}",
+		"syncNikad": "尚未成功同步"
+	},
+	"topologijaPodnozje": {
+		"tekst": "网络 {mreza}，runtime {runtime}，edge {edge}",
+		"uredi": "编辑网络"
+	},
 	"prijava": {
 		"legenda": "登录",
 		"korisnik": "用户",

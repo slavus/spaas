@@ -6,12 +6,14 @@
 		sub?: string;
 		foot?: Snippet;
 		children?: Snippet;
+		/** sidro za poveznicu (`#id`) */
+		id?: string;
 	}
 
-	let { legend, sub, foot, children }: Props = $props();
+	let { legend, sub, foot, children, id }: Props = $props();
 </script>
 
-<div class="sh">
+<div class="sh" {id}>
 	<fieldset class:with-foot={!!foot}>
 		<legend>{legend}{#if sub}<span>{sub}</span>{/if}</legend>
 		{@render children?.()}

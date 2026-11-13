@@ -108,6 +108,41 @@
 		"greskaRepoa": "المزامنة مع مستودع git البعيد لا تعمل",
 		"greskaDrifta": "فحص الانحراف (drift) لا يعمل"
 	},
+	"paleta": {
+		"otvori": "بحث",
+		"otvoriOpis": "لوحة الأوامر (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "لوحة الأوامر",
+		"upit": "خدمة، عقدة، إجراء…",
+		"nista": "لا توجد نتائج.",
+		"pomoc": "↑ ↓ اختيار · Enter يفتح · Esc يغلق",
+		"backup": "نسخ احتياطي {ime}",
+		"logovi": "سجلات {ime}",
+		"vrsta": {
+			"stranica": "صفحة",
+			"postavke": "إعدادات",
+			"akcija": "إجراء",
+			"servis": "خدمة",
+			"node": "عقدة"
+		}
+	},
+	"toast": {
+		"obavijesti": "الإشعارات",
+		"zatvori": "إغلاق الإشعار",
+		"kopirano": "تم النسخ إلى الحافظة",
+		"kopiranjeNije": "تعذّر النسخ",
+		"jezik": "لغة الواجهة: {jezik}",
+		"prikaziKaoKraj": "عدت إلى حسابك ({ime})",
+		"backupPokrenut": "بدأ النسخ الاحتياطي لـ {ime}"
+	},
+	"zaglavlje": {
+		"sync": "المزامنة {kada}",
+		"syncNikad": "لم تنجح المزامنة بعد"
+	},
+	"topologijaPodnozje": {
+		"tekst": "الشبكة {mreza}، runtime {runtime}، edge {edge}",
+		"uredi": "تعديل الشبكة"
+	},
 	"prijava": {
 		"legenda": "تسجيل الدخول",
 		"korisnik": "المستخدم",

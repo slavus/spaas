@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { Me } from '#lib/access.ts';
+import { ago } from '#lib/format.ts';
 import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
@@ -377,5 +378,55 @@ describe('zaglavlje prema pravima', () => {
 		await waitFor(() =>
 			expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/auth/breakglass-used')).toBe(true)
 		);
+	});
+});
+
+describe('zaglavlje: git i sinkronizacija', () => {
+	const status = (over: Record<string, unknown> = {}) => ({
+		head: 'abc1234def',
+		repoError: null,
+		driftError: null,
+		cluster: 'prod',
+		baseDomain: null,
+		nodes: [],
+		...over
+	});
+
+	afterEach(() => vi.useRealTimers());
+
+	it('syncAgoTicks', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		vi.setSystemTime(new Date('2026-11-16T10:00:40Z'));
+		stub();
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: '2026-11-16T10:00:00Z' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveTextContent(t('git.stanje', { grana: 'main', commit: 'abc1234' }));
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		const before = git.textContent;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		expect(git.textContent).not.toEqual(before);
+		expect(git).not.toHaveClass('bad');
+	});
+
+	it('repoErrorRed', () => {
+		stub();
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: null, repoError: 'remote nedostupan' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveClass('bad');
+		expect(git).toHaveTextContent(t('zaglavlje.syncNikad'));
+	});
+
+	it('gumb za paletu otvara paletu naredbi', async () => {
+		stub({ '/api/services': [] });
+		session.me = me();
+		session.status = status();
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('paleta.otvoriOpis') }));
+		expect(await screen.findByRole('dialog', { name: t('paleta.naslov') })).toBeInTheDocument();
 	});
 });

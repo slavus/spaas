@@ -2,6 +2,7 @@
 	import { api, describe, type WebhookStatus } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { copyText } from '#lib/nodes/nodes.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
@@ -44,6 +45,7 @@
 			const r = await api.rotateWebhookSecret();
 			secret = r.secret;
 			message = t('webhook.spremljeno', { commit: short(r.commit) });
+			toast(message);
 			await load();
 		} catch (e) {
 			error = describe(e);

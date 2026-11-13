@@ -108,6 +108,41 @@
 		"greskaRepoa": "git remote के साथ सिंक्रनाइज़ेशन काम नहीं कर रहा",
 		"greskaDrifta": "drift जाँच काम नहीं कर रही"
 	},
+	"paleta": {
+		"otvori": "खोजें",
+		"otvoriOpis": "कमांड पैलेट (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "कमांड पैलेट",
+		"upit": "सर्विस, नोड, कार्रवाई…",
+		"nista": "कोई मेल नहीं मिला।",
+		"pomoc": "↑ ↓ चुनें · Enter खोलता है · Esc बंद करता है",
+		"backup": "बैकअप {ime}",
+		"logovi": "लॉग {ime}",
+		"vrsta": {
+			"stranica": "पेज",
+			"postavke": "सेटिंग्स",
+			"akcija": "कार्रवाई",
+			"servis": "सर्विस",
+			"node": "नोड"
+		}
+	},
+	"toast": {
+		"obavijesti": "सूचनाएँ",
+		"zatvori": "सूचना बंद करें",
+		"kopirano": "क्लिपबोर्ड पर कॉपी किया गया",
+		"kopiranjeNije": "कॉपी नहीं हो सका",
+		"jezik": "इंटरफ़ेस की भाषा: {jezik}",
+		"prikaziKaoKraj": "अपने खाते पर वापस ({ime})",
+		"backupPokrenut": "{ime} का बैकअप शुरू हुआ"
+	},
+	"zaglavlje": {
+		"sync": "sync {kada}",
+		"syncNikad": "sync अभी तक सफल नहीं हुआ"
+	},
+	"topologijaPodnozje": {
+		"tekst": "नेटवर्क {mreza}, runtime {runtime}, edge {edge}",
+		"uredi": "नेटवर्क बदलें"
+	},
 	"prijava": {
 		"legenda": "लॉग इन",
 		"korisnik": "उपयोगकर्ता",

@@ -5,6 +5,7 @@
 	import { acceptedInfo, envMissingOnNode, secretKeys } from '#lib/history.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -69,6 +70,7 @@
 		error = null;
 		try {
 			message = await action();
+			toast(message, caddy ? undefined : service);
 			skipped = [];
 			await onresolved(message);
 		} catch (e) {

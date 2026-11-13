@@ -2,6 +2,7 @@
 	import { api, describe, type RegistryView } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -68,6 +69,7 @@
 				insecure ? { username: '', password: '', insecure } : { username: username.trim(), password, insecure }
 			);
 			message = t('registryji.spremljeno', { commit: short(r.commit) });
+			toast(message);
 			close();
 			await load();
 		} catch (e) {

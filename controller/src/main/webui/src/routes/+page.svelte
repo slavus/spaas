@@ -178,6 +178,8 @@
 				rps={overview?.rps ?? null}
 				certDays={overview?.certDays ?? {}}
 				thresholds={overview?.thresholds ?? {}}
+				mode={session.status?.network ?? null}
+				runtime={session.status?.runtime ?? null}
 			/>
 		</Panel>
 	</div>

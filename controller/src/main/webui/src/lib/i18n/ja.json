@@ -108,6 +108,41 @@
 		"greskaRepoa": "git リモートとの同期が機能していません",
 		"greskaDrifta": "ドリフト検査が機能していません"
 	},
+	"paleta": {
+		"otvori": "検索",
+		"otvoriOpis": "コマンドパレット（Ctrl+K）",
+		"precac": "ctrl K",
+		"naslov": "コマンドパレット",
+		"upit": "サービス、ノード、操作…",
+		"nista": "一致する項目はありません。",
+		"pomoc": "↑ ↓ 選択 · Enter で開く · Esc で閉じる",
+		"backup": "バックアップ {ime}",
+		"logovi": "ログ {ime}",
+		"vrsta": {
+			"stranica": "ページ",
+			"postavke": "設定",
+			"akcija": "操作",
+			"servis": "サービス",
+			"node": "ノード"
+		}
+	},
+	"toast": {
+		"obavijesti": "通知",
+		"zatvori": "通知を閉じる",
+		"kopirano": "クリップボードにコピーしました",
+		"kopiranjeNije": "コピーできませんでした",
+		"jezik": "表示言語: {jezik}",
+		"prikaziKaoKraj": "自分のアカウントに戻りました（{ime}）",
+		"backupPokrenut": "{ime} のバックアップを開始しました"
+	},
+	"zaglavlje": {
+		"sync": "同期 {kada}",
+		"syncNikad": "まだ同期に成功していません"
+	},
+	"topologijaPodnozje": {
+		"tekst": "ネットワーク {mreza}、runtime {runtime}、edge {edge}",
+		"uredi": "ネットワークを編集"
+	},
 	"prijava": {
 		"legenda": "ログイン",
 		"korisnik": "ユーザー",

@@ -108,6 +108,41 @@
 		"greskaRepoa": "Синхронизация с удалённым git-репозиторием не работает",
 		"greskaDrifta": "Проверка дрейфа не работает"
 	},
+	"paleta": {
+		"otvori": "поиск",
+		"otvoriOpis": "Палитра команд (Ctrl+K)",
+		"precac": "ctrl K",
+		"naslov": "Палитра команд",
+		"upit": "сервис, узел, действие…",
+		"nista": "Ничего не найдено.",
+		"pomoc": "↑ ↓ выбор · Enter открывает · Esc закрывает",
+		"backup": "бэкап {ime}",
+		"logovi": "логи {ime}",
+		"vrsta": {
+			"stranica": "страница",
+			"postavke": "настройки",
+			"akcija": "действие",
+			"servis": "сервис",
+			"node": "узел"
+		}
+	},
+	"toast": {
+		"obavijesti": "Уведомления",
+		"zatvori": "Закрыть уведомление",
+		"kopirano": "Скопировано в буфер обмена",
+		"kopiranjeNije": "Не удалось скопировать",
+		"jezik": "Язык интерфейса: {jezik}",
+		"prikaziKaoKraj": "Снова под своей учётной записью ({ime})",
+		"backupPokrenut": "Бэкап {ime} запущен"
+	},
+	"zaglavlje": {
+		"sync": "синхронизация {kada}",
+		"syncNikad": "синхронизация ещё не удалась"
+	},
+	"topologijaPodnozje": {
+		"tekst": "сеть {mreza}, runtime {runtime}, edge {edge}",
+		"uredi": "изменить сеть"
+	},
 	"prijava": {
 		"legenda": "вход",
 		"korisnik": "Пользователь",
