@@ -474,4 +474,14 @@ class CaddyApplierTest {
         assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, notTaken.kind());
         assertTrue(notTaken.message().startsWith(CaddyApplier.NOT_TAKEN_OVER), notTaken.message());
     }
+
+    /** Brišu se samo vrijednosti od barem 4 znaka (kraće, npr. regija, nisu tajne), dulje prve. */
+    @Test
+    void redactSkipsShortValues() {
+        String log = "token abcdef12 u eu regiji eu; ključ abcdef1234";
+        assertEquals("token *** u eu regiji eu; ključ ***",
+                CaddyApplier.redact(log, List.of("eu", "abcdef12", "abcdef1234", "")));
+        assertEquals("x", CaddyApplier.redact("x", List.of("x", "abc")));
+        assertNull(CaddyApplier.redact(null, List.of("abcd")));
+    }
 }

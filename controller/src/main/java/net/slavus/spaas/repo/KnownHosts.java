@@ -29,6 +29,15 @@ public final class KnownHosts {
 
     /** Dodaje redak {@code host key} (ili {@code [host]:port key} za port različit od 22). */
     public static void add(Path file, String host, int port, PublicKey key) {
+        synchronized (LOCK) {
+            append(file, host, port, key);
+        }
+    }
+
+    /** Svi pisci {@code known_hosts} u ovom procesu ({@link #add}, {@link #replace}). */
+    private static final Object LOCK = new Object();
+
+    private static void append(Path file, String host, int port, PublicKey key) {
         String line = KnownHostHashValue.createHostPattern(host, port) + " " + PublicKeyEntry.toString(key) + "\n";
         try {
             Path parent = file.toAbsolutePath().getParent();
@@ -44,27 +53,50 @@ public final class KnownHosts {
      * ne smije prolaziti). Ostali retci ostaju redom.
      */
     public static void replace(Path file, String host, int port, PublicKey key) {
-        try {
-            if (Files.exists(file)) {
-                StringBuilder kept = new StringBuilder();
-                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                    String l = line.strip();
-                    boolean drop = false;
-                    if (!l.isEmpty() && !l.startsWith("#")) {
-                        KnownHostEntry e = KnownHostEntry.parseKnownHostEntry(l);
-                        drop = e != null && e.getMarker() == null && e.isHostMatch(host, port);
+        synchronized (LOCK) {
+            try {
+                if (Files.exists(file)) {
+                    StringBuilder kept = new StringBuilder();
+                    for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                        String rewritten = withoutHost(line, host, port);
+                        if (rewritten != null) kept.append(rewritten).append('\n');
                     }
-                    if (!drop) kept.append(line).append('\n');
+                    Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+                    Files.writeString(tmp, kept, StandardCharsets.UTF_8);
+                    Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE);
                 }
-                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
-                Files.writeString(tmp, kept, StandardCharsets.UTF_8);
-                Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException e) {
+                throw new UncheckedIOException("Upis u " + file + " nije uspio", e);
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Upis u " + file + " nije uspio", e);
+            append(file, host, port, key);
         }
-        add(file, host, port, key);
+    }
+
+    /**
+     * Redak bez uzoraka hosta koji vrijede za host:port ({@code a,b ključ} → {@code b ključ}); null kad ne ostane
+     * nijedan uzorak. Komentari, prazni retci i retci s oznakom ({@code @revoked}…) ostaju kakvi jesu.
+     */
+    static String withoutHost(String line, String host, int port) {
+        String l = line.strip();
+        if (l.isEmpty() || l.startsWith("#") || l.startsWith("@")) return line;
+        int sp = indexOfWhitespace(l);
+        if (sp < 0) return line;
+        String rest = l.substring(sp);
+        List<String> keep = new ArrayList<>();
+        boolean changed = false;
+        for (String pattern : l.substring(0, sp).split(",")) {
+            KnownHostEntry e = KnownHostEntry.parseKnownHostEntry(pattern + rest);
+            if (e != null && e.isHostMatch(host, port)) changed = true;
+            else keep.add(pattern);
+        }
+        if (!changed) return line;
+        return keep.isEmpty() ? null : String.join(",", keep) + rest;
+    }
+
+    private static int indexOfWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) if (Character.isWhitespace(s.charAt(i))) return i;
+        return -1;
     }
 
     public static boolean contains(Path file, String host, int port) {

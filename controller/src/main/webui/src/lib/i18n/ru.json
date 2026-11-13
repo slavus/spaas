@@ -1092,6 +1092,7 @@
 			"REMOTE_UNREACHABLE": "Remote недоступен.",
 			"REMOTE_URL_INVALID": "Адрес remote недопустим.",
 			"REPLICAS_FORBIDDEN": "Реплики не разрешены.",
+			"RESTART_PENDING": "Контроллер перезапускается с новым git remote; изменения будут возможны после перезапуска.",
 			"RESTART_POLICY": "Политика перезапуска должна быть unless-stopped или always.",
 			"RESTORE_COPY_EXISTS": "Копия восстановления уже существует.",
 			"RESTORE_RUNNING": "Идёт восстановление.",

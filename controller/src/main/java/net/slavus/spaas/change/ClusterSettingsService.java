@@ -23,7 +23,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 import net.slavus.spaas.auth.Audit;
@@ -90,8 +89,6 @@ public class ClusterSettingsService {
     private static final Pattern ENV_VALUE = Pattern.compile("^[\\x21-\\x7e&&[^'\"\\\\]]{1,512}$");
     private static final Pattern HOST_KEY = Pattern.compile("^[a-z0-9@.\\-]+ [A-Za-z0-9+/]+={0,2}( [^\\n\\r]*)?$");
 
-    /** Zatražen je restart nakon promjene remotea (testovi: bez izlaza iz procesa). */
-    private static final AtomicBoolean RESTART_REQUESTED = new AtomicBoolean();
 
     // ---------------------------------------------------------------- DTO-i
 
@@ -447,7 +444,7 @@ public class ClusterSettingsService {
                 });
             } catch (RuntimeException err) {
                 // posao se nije ni pokrenuo: edge i git se vraćaju na prijašnji provider
-                String why = rollbackDns(rollback);
+                String why = rollbackDns(rollback).text();
                 throw new IllegalStateException("Posao rekreacije Caddyja nije pokrenut (" + err.getMessage() + "); "
                         + why, err);
             }
@@ -468,15 +465,22 @@ public class ClusterSettingsService {
      * uskladi. Odabrano umjesto pažnje: stari Caddy već radi sa starim Caddyfileom i starom okolinom (vraćanje u
      * {@link CaddyApplier#applyRecreating}), pa je povratni commit jedino što nedostaje. Vraća opis za posao.
      */
-    private String rollbackDns(DnsRollback r) {
+    private Rolled rollbackDns(DnsRollback r) {
         StringBuilder out = new StringBuilder();
+        String envError;
         try (NodeExecutor ex = executors.forNode(r.edge().name())) {
-            restoreEnv(ex, r.envFile(), r.envBefore());
-            out.append("prijašnji .env vraćen");
+            envError = restoreEnv(ex, r.envFile(), r.envBefore());
         } catch (RuntimeException err) {
-            out.append("prijašnji .env nije vraćen: ").append(err.getMessage());
+            envError = String.valueOf(err.getMessage());
         }
         applyState.setCaddyPending(true);
+        if (envError != null) {
+            // edge i dalje ima novu okolinu: git ostaje na novom provideru, da barem oni kažu isto
+            return new Rolled(false, "prijašnji .env nije vraćen (" + envError + "), pa ni provider u gitu; "
+                    + "na edgeu je nova okolina, a Caddy čeka primjenu: provjeri " + r.envFile());
+        }
+        out.append("prijašnji .env vraćen");
+        boolean ok = true;
         try {
             String commit = RepoLock.run(() -> {
                 edgeCaddy.sync(r.author());
@@ -501,9 +505,13 @@ public class ClusterSettingsService {
                     : "; provider u gitu vraćen (" + commit.substring(0, Math.min(10, commit.length())) + ")");
         } catch (RuntimeException err) {
             out.append("; provider u gitu nije vraćen: ").append(err.getMessage());
+            ok = false;
         }
-        return out.toString();
+        return new Rolled(ok, out.toString());
     }
+
+    /** Ishod vraćanja DNS promjene: {@code ok} kad su vraćeni i {@code .env} i provider u gitu. */
+    private record Rolled(boolean ok, String text) {}
 
     private String commitDns(DnsProviders.Provider p, String expectedHead, String author) {
         String oldHead = edgeCaddy.sync(author);
@@ -541,15 +549,18 @@ public class ClusterSettingsService {
         return sb.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static void restoreEnv(NodeExecutor ex, String envFile, Optional<byte[]> before) {
+    /** Vraća prijašnji {@code .env} (ili ga briše kad ga nije bilo); greška ili null kad je vraćen. */
+    private static String restoreEnv(NodeExecutor ex, String envFile, Optional<byte[]> before) {
         try {
             if (before.isPresent()) {
                 ex.write(envFile, before.get(), "0600");
-            } else {
-                ex.exec("rm -f " + net.slavus.spaas.deploy.ComposeCmd.quote(envFile), TIMEOUT);
+                return null;
             }
+            ExecResult r = ex.exec("rm -f " + net.slavus.spaas.deploy.ComposeCmd.quote(envFile), TIMEOUT);
+            return r.ok() ? null : "rm -f " + envFile + ": " + r.stderr().strip();
         } catch (RuntimeException err) {
             LOG.warnf("Vraćanje .env Caddyja nije uspjelo: %s", err.getMessage());
+            return String.valueOf(err.getMessage());
         }
     }
 
@@ -594,9 +605,9 @@ public class ClusterSettingsService {
         applyState.setCaddyPending(true);
         s.fail(error);
         JobStep back = job.step("Vraćanje prijašnjeg DNS providera");
-        String why = rollbackDns(rb);
-        if (why.contains("nije vraćen")) back.fail(why);
-        else back.ok(why);
+        Rolled why = rollbackDns(rb);
+        if (why.ok()) back.ok(why.text());
+        else back.fail(why.text());
     }
 
     // ---------------------------------------------------------------- git remote
@@ -675,6 +686,8 @@ public class ClusterSettingsService {
         if (r.empty() || r.behind()) GitRemoteCheck.pushHead(workDir(), url, connect, sshKey(), hostKey, head,
                 allowFileRemote);
         PublicKey pinnedKey = key;
+        String pinnedConnect = connect;
+        String pinnedHostKey = hostKey;
         RepoLock.run(() -> {
             String now = git.head();
             if (!Objects.equals(now, head)) throw new ConflictException(now);
@@ -682,6 +695,7 @@ public class ClusterSettingsService {
                 KnownHosts.replace(keysDir.resolve("known_hosts"), u.getHost(), GitRemoteCheck.port(u), pinnedKey);
             }
             writeStateUrl(url);
+            pending.set(new PendingRestart(url, pinnedConnect, pinnedHostKey));
             audit.record(author, AUDIT_REMOTE, url, r.empty() ? "prazan remote, gurnut main " + head
                     : r.behind() ? "remote je zaostajao, gurnut main " + head : "remote sadrži " + head, null);
             return null;
@@ -708,6 +722,47 @@ public class ClusterSettingsService {
         return null;
     }
 
+    /** Novi remote čeka restart: adresa, adresa spajanja i potvrđeni host ključ (null za {@code file://}). */
+    private record PendingRestart(String url, String connect, String hostKey) {}
+
+    private final java.util.concurrent.atomic.AtomicReference<PendingRestart> pending =
+            new java.util.concurrent.atomic.AtomicReference<>();
+
+    /**
+     * Novi remote je zapisan, a kontroler čeka restart: nove izmjene se odbijaju ({@code RESTART_PENDING}, filtar
+     * {@code RestartPendingFilter}), a commitovi poslova koji još rade idu na novi remote prije izlaza
+     * ({@link #pushToNewRemote()}).
+     */
+    public boolean restartPending() {
+        return pending.get() != null;
+    }
+
+    /** Samo za testove (proces ne izlazi): poništava čekanje restarta. */
+    public void clearPendingRestart() {
+        pending.set(null);
+    }
+
+    /**
+     * Neposredno prije izlaza, pod RepoLockom: HEAD (s commitovima poslova nastalima dok je restart čekao) ide
+     * fast-forwardom na novi remote, s potvrđenim host ključem (kao {@link GitRemoteCheck#pushHead}). Vraća grešku ili
+     * null; neuspjeh se samo bilježi (nakon restarta watcher javlja razilaženje).
+     */
+    public String pushToNewRemote() {
+        PendingRestart p = pending.get();
+        if (p == null) return null;
+        try {
+            RepoLock.run(() -> {
+                GitRemoteCheck.pushHead(workDir(), p.url(), p.connect(), sshKey(), p.hostKey(), git.head(),
+                        allowFileRemote);
+                return null;
+            });
+            return null;
+        } catch (RuntimeException e) {
+            LOG.warnf("Novi git remote: zadnji push prije restarta nije uspio: %s", e.getMessage());
+            return String.valueOf(e.getMessage());
+        }
+    }
+
     /** Najdulje čekanje da poslovi završe prije restarta nakon promjene remotea. */
     static final Duration RESTART_WAIT = Duration.ofMinutes(30);
 
@@ -717,7 +772,6 @@ public class ClusterSettingsService {
      * izlaz čeka da završe.
      */
     public void requestRestart() {
-        RESTART_REQUESTED.set(true);
         if (!exitOnRemoteChange) return;
         Thread.ofVirtual().name("spaas-remote-restart").start(() -> {
             long deadline = System.nanoTime() + RESTART_WAIT.toNanos();
@@ -731,14 +785,10 @@ public class ClusterSettingsService {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+            pushToNewRemote();
             LOG.info("Novi git remote: kontroler se zaustavlja radi ponovnog pokretanja");
             io.quarkus.runtime.Quarkus.asyncExit(0);
         });
-    }
-
-    /** Je li zatražen restart (za testove, koji ne izlaze iz procesa). */
-    public static boolean restartRequested() {
-        return RESTART_REQUESTED.get();
     }
 
     private void writeStateUrl(String url) {

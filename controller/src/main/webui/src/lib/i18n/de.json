@@ -1090,6 +1090,7 @@
 			"REMOTE_UNREACHABLE": "Das Remote ist nicht erreichbar.",
 			"REMOTE_URL_INVALID": "Die Remote-Adresse ist ungültig.",
 			"REPLICAS_FORBIDDEN": "Replicas sind nicht erlaubt.",
+			"RESTART_PENDING": "Der Controller startet mit dem neuen Git-Remote neu; Änderungen sind nach dem Neustart möglich.",
 			"RESTART_POLICY": "Die Restart-Policy muss unless-stopped oder always sein.",
 			"RESTORE_COPY_EXISTS": "Eine Wiederherstellungskopie existiert bereits.",
 			"RESTORE_RUNNING": "Eine Wiederherstellung läuft.",

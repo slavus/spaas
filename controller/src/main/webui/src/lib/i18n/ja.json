@@ -1089,6 +1089,7 @@
 			"REMOTE_UNREACHABLE": "リモートに到達できません。",
 			"REMOTE_URL_INVALID": "リモートのアドレスが無効です。",
 			"REPLICAS_FORBIDDEN": "レプリカは使用できません。",
+			"RESTART_PENDING": "コントローラーは新しい git リモートで再起動中です。変更は再起動後に行えます。",
 			"RESTART_POLICY": "再起動ポリシーは unless-stopped または always である必要があります。",
 			"RESTORE_COPY_EXISTS": "復元用コピーがすでに存在します。",
 			"RESTORE_RUNNING": "復元を実行中です。",

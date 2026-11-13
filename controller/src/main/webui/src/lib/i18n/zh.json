@@ -1089,6 +1089,7 @@
 			"REMOTE_UNREACHABLE": "远程仓库不可达。",
 			"REMOTE_URL_INVALID": "远程仓库地址无效。",
 			"REPLICAS_FORBIDDEN": "不允许使用副本。",
+			"RESTART_PENDING": "控制器正在使用新的 git 远程仓库重启；重启后才能进行更改。",
 			"RESTART_POLICY": "重启策略必须是 unless-stopped 或 always。",
 			"RESTORE_COPY_EXISTS": "恢复副本已存在。",
 			"RESTORE_RUNNING": "恢复正在进行中。",

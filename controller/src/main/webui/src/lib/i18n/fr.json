@@ -1091,6 +1091,7 @@
 			"REMOTE_UNREACHABLE": "Le remote est injoignable.",
 			"REMOTE_URL_INVALID": "L'adresse du remote est invalide.",
 			"REPLICAS_FORBIDDEN": "Les réplicas ne sont pas autorisés.",
+			"RESTART_PENDING": "Le contrôleur redémarre avec le nouveau remote git ; les modifications seront possibles après le redémarrage.",
 			"RESTART_POLICY": "La politique de redémarrage doit être unless-stopped ou always.",
 			"RESTORE_COPY_EXISTS": "Une copie de restauration existe déjà.",
 			"RESTORE_RUNNING": "Une restauration est en cours.",

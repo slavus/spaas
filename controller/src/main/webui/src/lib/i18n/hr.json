@@ -1091,6 +1091,7 @@
 			"REMOTE_UNREACHABLE": "Remote nije dostupan.",
 			"REMOTE_URL_INVALID": "Adresa remotea nije ispravna.",
 			"REPLICAS_FORBIDDEN": "Replike nisu dopuštene.",
+			"RESTART_PENDING": "Kontroler se ponovno pokreće s novim git remoteom; izmjene su moguće nakon restarta.",
 			"RESTART_POLICY": "Restart politika mora biti unless-stopped ili always.",
 			"RESTORE_COPY_EXISTS": "Kopija za vraćanje već postoji.",
 			"RESTORE_RUNNING": "Vraćanje je u tijeku.",

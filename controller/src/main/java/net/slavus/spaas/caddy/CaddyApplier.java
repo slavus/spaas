@@ -117,13 +117,16 @@ public final class CaddyApplier {
         return new DeployResult(d.ok(), redact(d.log(), env.secrets()), redact(d.error(), env.secrets()), d.applied());
     }
 
-    /** {@code text} bez ijedne od {@code secrets} (prazne se preskaču). */
+    /** Najkraća vrijednost koja se briše iz loga; kraće (npr. regija) nisu tajne, a brisale bi nevezan tekst. */
+    public static final int REDACT_MIN_LENGTH = 4;
+
+    /** {@code text} bez ijedne od {@code secrets} duljine barem {@value #REDACT_MIN_LENGTH} (dulje prve). */
     public static String redact(String text, java.util.Collection<String> secrets) {
         if (text == null || secrets == null) return text;
         String out = text;
-        for (String s : secrets) {
-            if (s != null && !s.isEmpty()) out = out.replace(s, REDACTED);
-        }
+        List<String> sorted = secrets.stream().filter(s -> s != null && s.length() >= REDACT_MIN_LENGTH)
+                .sorted(java.util.Comparator.comparingInt(String::length).reversed()).toList();
+        for (String s : sorted) out = out.replace(s, REDACTED);
         return out;
     }
 

@@ -58,6 +58,27 @@ class KnownHostsTest {
         assertEquals(3, Files.readAllLines(file).size());
     }
 
+    /** Redak s više hostova: uklanja se samo uzorak zamijenjenog hosta, ostali hostovi i dalje vjeruju starom ključu. */
+    @Test
+    void replaceKeepsOtherHostsOnSharedLine() throws Exception {
+        Path file = tmp.resolve("known_hosts");
+        PublicKey old = SshKeys.generateEd25519().getPublic();
+        PublicKey fresh = SshKeys.generateEd25519().getPublic();
+        Files.writeString(file, "# ručno\ngit.example.hr,drugi.example.hr,[treci.example.hr]:2222 "
+                + PublicKeyEntry.toString(old) + "\n");
+
+        KnownHosts.replace(file, "git.example.hr", 22, fresh);
+
+        var lines = Files.readAllLines(file);
+        assertEquals("# ručno", lines.get(0));
+        assertEquals("drugi.example.hr,[treci.example.hr]:2222 " + PublicKeyEntry.toString(old), lines.get(1));
+        assertTrue(KeyUtils.compareKeys(old, KnownHosts.lookup(file, "drugi.example.hr", 22).get(0)));
+        assertTrue(KeyUtils.compareKeys(old, KnownHosts.lookup(file, "treci.example.hr", 2222).get(0)));
+        var git = KnownHosts.lookup(file, "git.example.hr", 22);
+        assertEquals(1, git.size());
+        assertTrue(KeyUtils.compareKeys(fresh, git.get(0)));
+    }
+
     @Test
     void databaseAcceptsOnlyTheRecordedKey() throws Exception {
         Path file = tmp.resolve("known_hosts");

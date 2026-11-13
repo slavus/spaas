@@ -1090,6 +1090,7 @@
 			"REMOTE_UNREACHABLE": "Remote उपलब्ध नहीं है।",
 			"REMOTE_URL_INVALID": "Remote का पता अमान्य है।",
 			"REPLICAS_FORBIDDEN": "replicas की अनुमति नहीं है।",
+			"RESTART_PENDING": "कंट्रोलर नए git remote के साथ फिर से शुरू हो रहा है; बदलाव रीस्टार्ट के बाद संभव हैं।",
 			"RESTART_POLICY": "restart policy unless-stopped या always होनी चाहिए।",
 			"RESTORE_COPY_EXISTS": "एक restore प्रति पहले से मौजूद है।",
 			"RESTORE_RUNNING": "restore जारी है।",

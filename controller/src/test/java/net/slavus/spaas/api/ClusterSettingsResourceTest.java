@@ -66,6 +66,9 @@ class ClusterSettingsResourceTest {
     @Inject
     Audit audit;
 
+    @Inject
+    ClusterSettingsService settingsService;
+
     @ConfigProperty(name = "spaas.state-dir")
     String stateDir;
 
@@ -88,6 +91,7 @@ class ClusterSettingsResourceTest {
     /** cluster.yml se vraća na početni (ostali testovi očekuju test.local i interni CA). */
     @AfterEach
     void restore() throws Exception {
+        settingsService.clearPendingRestart();
         awaitJobs();
         String now = new String(git.read(RepoPaths.clusterYml()).orElseThrow(), StandardCharsets.UTF_8);
         if (!now.equals(originalCluster)) {
@@ -436,10 +440,60 @@ class ClusterSettingsResourceTest {
         try (Git g = Git.open(bare.toFile())) {
             assertEquals(head, g.getRepository().resolve("refs/heads/main").name());
         }
-        assertTrue(ClusterSettingsService.restartRequested(), "restart zatražen (u testu bez izlaza)");
+        assertTrue(settingsService.restartPending(), "restart zatražen (u testu bez izlaza)");
         String auditText = api().get("/api/audit?limit=20").then().statusCode(200).extract().asString();
         assertTrue(auditText.contains(url), auditText);
         // trenutni remote se ne mijenja do restarta
         assertNotEquals(url, api().get("/api/cluster/settings").then().statusCode(200).extract().path("git.url"));
+    }
+
+    /**
+     * Dok restart čeka: izmjene kroz API se odbijaju (409 RESTART_PENDING), a commit posla koji još radi ide na novi
+     * remote prije izlaza ({@code pushToNewRemote}).
+     */
+    @Test
+    void commitsDuringPendingRestartReachNewRemote() throws Exception {
+        Path bare = Files.createTempDirectory("spaas-pending-remote").resolve("r.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        String url = bare.toUri().toString();
+        api().body(Map.of("url", url, "expectedHead", git.head())).post("/api/cluster/git-remote")
+                .then().statusCode(202);
+
+        api().body(settings("drugi.local", "admin@test.local", "hr")).put("/api/cluster/settings")
+                .then().statusCode(409).body("code", equalTo("RESTART_PENDING"));
+        api().get("/api/cluster/settings").then().statusCode(200);
+
+        // posao koji je radio dok je restart čekao commita (na stari remote)
+        String jobCommit = net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git,
+                git.head(), Map.of("test/posao.txt", "x".getBytes(StandardCharsets.UTF_8)), java.util.Set.of(),
+                "test: posao za vrijeme čekanja restarta", "test"));
+        assertEquals(null, settingsService.pushToNewRemote());
+        try (Git g = Git.open(bare.toFile())) {
+            assertEquals(jobCommit, g.getRepository().resolve("refs/heads/main").name());
+        }
+        // vraćanje testnog commita (ostali testovi ne očekuju datoteku)
+        settingsService.clearPendingRestart();
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(),
+                java.util.Set.of("test/posao.txt"), "test: vraćeno", "test"));
+    }
+
+    /** Neuspjelo vraćanje .env: posao to kaže, a provider u gitu se ne vraća (git i edge i dalje kažu isto). */
+    @Test
+    void dnsRollbackReportsEnvRestoreFailure() {
+        // .env prije nije postojao: vraćanje je rm -f, koje ovdje ne uspije
+        edge.seed("/services/caddy/conf/Caddyfile", "# stari\n".getBytes(StandardCharsets.UTF_8));
+        edge.when(" run --rm ", new ExecResult(1, "", "Caddyfile nije valjan"));
+        edge.when(c -> c.startsWith("rm -f") && c.contains(".env"),
+                () -> new ExecResult(1, "", "Permission denied"));
+        String start = git.head();
+        String job = dnsJob();
+        assertTrue(job.contains("prijašnji .env nije vraćen"), job);
+        assertTrue(job.contains("\"name\":\"Vraćanje prijašnjeg DNS providera\",\"status\":\"failed\""), job);
+        assertEquals("hetzner", ClusterState.load(git).cluster().dnsProvider(), "provider u gitu ostaje novi");
+        // samo commitovi ovog testa (povijest dijele svi testovi)
+        for (var c : git.log(20, null)) {
+            if (c.id().equals(start)) break;
+            assertFalse(c.message().startsWith("klaster: DNS provider vraćen"), c.message());
+        }
     }
 }

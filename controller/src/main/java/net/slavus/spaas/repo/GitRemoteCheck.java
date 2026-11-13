@@ -42,6 +42,8 @@ public final class GitRemoteCheck {
     /** Ukupno trajanje dohvata za provjeru (ms) i najveća veličina privremenog repoa (bajtovi). */
     static final long FETCH_MAX_MS = 60_000;
     static final long FETCH_MAX_BYTES = 64L * 1024 * 1024;
+    /** {@link #FETCH_MAX_BYTES}; u testu manje. */
+    static long fetchMaxBytes = FETCH_MAX_BYTES;
 
     /**
      * {@code reachable}: dohvat je uspio; {@code empty}: remote nema nijednu granu; {@code containsHead}: grana
@@ -106,10 +108,17 @@ public final class GitRemoteCheck {
                     return new Result(true, false, false, false, false, null);
                 }
                 tmpRepo = Files.createTempDirectory("spaas-remote-check");
-                try (Git tmp = Git.init().setBare(true).setInitialBranch("main").setDirectory(tmpRepo.toFile()).call()) {
+                Git.init().setBare(true).setInitialBranch("main").setDirectory(tmpRepo.toFile()).call().close();
+                alternates(tmpRepo, workDir);
+                try (Git tmp = Git.open(tmpRepo.toFile())) {
                     transport(tmp.fetch().setRemote(target).setTimeout(TIMEOUT_S)
                             .setProgressMonitor(new Limit(tmpRepo, overLimit))
                             .setRefSpecs(new RefSpec("+" + MAIN + ":" + MAIN)), f).call();
+                    // i brz dohvat (bez provjere u tijeku) ne smije ostaviti više od ograničenja
+                    if (size(tmpRepo) > fetchMaxBytes) {
+                        overLimit.set(true);
+                        throw new IllegalStateException("prevelik dohvat");
+                    }
                     ObjectId remoteMain = tmp.getRepository().resolve(MAIN);
                     boolean contains = isAncestor(tmp.getRepository(), head, remoteMain);
                     boolean behind = false;
@@ -125,13 +134,25 @@ public final class GitRemoteCheck {
         } catch (GitAPIException | IOException | RuntimeException e) {
             if (overLimit.get()) {
                 return new Result(false, false, false, false, false, "Dohvat remotea za provjeru prelazi "
-                        + FETCH_MAX_MS / 1000 + " s ili " + FETCH_MAX_BYTES / (1024 * 1024) + " MiB");
+                        + FETCH_MAX_MS / 1000 + " s ili " + fetchMaxBytes / (1024 * 1024) + " MiB");
             }
             return failure(e);
         } finally {
             deleteQuietly(tmpHosts);
             deleteTree(tmpRepo);
         }
+    }
+
+    /**
+     * Objekti radne kopije kao alternates privremenog repoa (samo čitanje): dohvat šalje njezine commitove kao „have“,
+     * pa kopija trenutnog repoa ne prenosi povijest ponovno, a novi objekti idu samo u privremeni repo.
+     */
+    private static void alternates(Path tmpRepo, Path workDir) throws IOException {
+        Path objects = workDir.resolve(".git").resolve("objects").toAbsolutePath();
+        if (!Files.isDirectory(objects)) return;
+        Path info = tmpRepo.resolve("objects").resolve("info");
+        Files.createDirectories(info);
+        Files.writeString(info.resolve("alternates"), objects + "\n", StandardCharsets.UTF_8);
     }
 
     /** Je li commit {@code ancestor} (ime ili hash) u povijesti {@code tip} unutar {@code repo}; false kad ga nema. */
@@ -240,7 +261,7 @@ public final class GitRemoteCheck {
             if (now > deadline) over.set(true);
             if (!over.get() && now >= nextSizeCheck) {
                 nextSizeCheck = now + 500;
-                if (size(dir) > FETCH_MAX_BYTES) over.set(true);
+                if (size(dir) > fetchMaxBytes) over.set(true);
             }
             return over.get();
         }

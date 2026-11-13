@@ -1094,6 +1094,7 @@
 			"REMOTE_UNREACHABLE": "المستودع البعيد غير متاح.",
 			"REMOTE_URL_INVALID": "عنوان المستودع البعيد غير صالح.",
 			"REPLICAS_FORBIDDEN": "النسخ المتماثلة (replicas) غير مسموح بها.",
+			"RESTART_PENDING": "يعيد المتحكم التشغيل مع مستودع git البعيد الجديد؛ يمكن إجراء التغييرات بعد إعادة التشغيل.",
 			"RESTART_POLICY": "يجب أن تكون سياسة إعادة التشغيل unless-stopped أو always.",
 			"RESTORE_COPY_EXISTS": "نسخة استعادة موجودة بالفعل.",
 			"RESTORE_RUNNING": "استعادة قيد التنفيذ.",
