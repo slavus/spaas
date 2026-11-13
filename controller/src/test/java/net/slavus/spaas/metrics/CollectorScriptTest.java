@@ -775,6 +775,25 @@ class CollectorScriptTest {
         }
     }
 
+    /**
+     * Edge koji paket odbacuje (blackhole, npr. vatrozid DROP): push mora odustati prije sljedećeg uzorka (agent
+     * uzorkuje svakih 5 s). E2E: uz prijašnji rok od 10 s uzorci su za vrijeme prekida dolazili svakih 10 s.
+     */
+    @Test
+    void hangingPushKeepsFiveSecondRhythm() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum"), "sha256sum");
+        Map<String, String> env = agentEnv("exit 0\n", "http://127.0.0.1:9");
+        Path wget = tmp.resolve("bin/wget");
+        Files.writeString(wget, "#!/usr/bin/env bash\nexec sleep 30\n");
+        Files.setPosixFilePermissions(wget, PosixFilePermissions.fromString("rwxr-xr-x"));
+        long t0 = System.nanoTime();
+        Out o = run(env, null, "once");
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(0, o.code(), o.stderr());
+        assertEquals(1, smpCount(), "neuspio push: uzorak ostaje");
+        assertTrue(ms < 4500, "push je zadržao uzorkovanje " + ms + " ms");
+    }
+
     /** Ključ koji nije base64 od 16–64 znaka: slanje se preskače uz jedan redak na stderr (bez ključa). */
     @Test
     void badKeyExplainedOnStderr() throws Exception {

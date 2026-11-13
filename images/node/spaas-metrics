@@ -380,8 +380,9 @@ post() {
   { printf '%s.' "$ts"; cat -- "$2"; } > "$3/sig.in" || return 1
   sig="$(hmac_sha256 "$key" "$3/sig.in")" || return 1
   [[ "$sig" =~ ^[0-9a-f]{64}$ ]] || return 1
-  # kratak rok: nedostupan edge ne smije razvući ritam uzorkovanja od 5 s
-  nice -n 19 timeout 10 wget -q -T 3 -t 1 -O /dev/null \
+  # kratak rok: nedostupan edge (i blackhole, gdje veza visi) ne smije razvući ritam uzorkovanja od 5 s; uzorak
+  # koji ne stigne ostaje za SSH čitanje
+  nice -n 19 timeout 3 wget -q -T 3 -t 1 -O /dev/null \
     --header "X-Spaas-Node: $NODE_NAME" --header "X-Spaas-Timestamp: $ts" \
     --header "X-Spaas-Signature: v1=$sig" --post-file "$2" "$AGENT_URL$1" > /dev/null 2>&1
 }
