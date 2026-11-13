@@ -51,7 +51,7 @@ public class SetupState {
             @ConfigProperty(name = "spaas.setup.token") Optional<String> token,
             @ConfigProperty(name = "spaas.setup.base-path", defaultValue = DEFAULT_BASE_PATH) String basePath,
             @ConfigProperty(name = "spaas.setup.edge-port", defaultValue = "22") int edgePort,
-            @ConfigProperty(name = "spaas.setup.edge-host-keys") Optional<String> edgeHostKeys) {
+            @ConfigProperty(name = "spaas.setup.edge-hostkeys") Optional<String> edgeHostKeys) {
         this.edgeHostKeys = edgeHostKeys.map(s -> java.util.Arrays.stream(s.split(","))
                 .map(String::strip).filter(k -> k.startsWith("SHA256:")).toList()).orElse(List.of());
         this.repoUrl = repoUrl;

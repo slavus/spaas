@@ -750,4 +750,28 @@ class InstallScriptTest {
         assertTrue(out.contains("docker is still not available"), out);
         assertFalse(Files.exists(log) && read(log).contains("apt-get"), "dry-run ne izvodi apt-get");
     }
+
+    /**
+     * Svaka varijabla načina postavljanja koju install.sh piše u {@code .env} ({@code SPAAS_SETUP_*}) je ime iz okoline
+     * za neko {@code spaas.setup.*} svojstvo {@code SetupState} (MicroProfile Config: velika slova, ne-alfanumerički
+     * znakovi u {@code _}). Inače je kontroler ne vidi (E2E: {@code SPAAS_SETUP_EDGE_HOSTKEYS} uz svojstvo
+     * {@code spaas.setup.edge-host-keys} → čarobnjak odbija edge s {@code NODE_HOST_KEY_MISMATCH}).
+     */
+    @Test
+    void setupEnvNamesMatchControllerConfig() throws IOException {
+        java.util.Set<String> envNames = new java.util.TreeSet<>();
+        for (var ctor : net.slavus.spaas.setup.SetupState.class.getConstructors()) {
+            for (var param : ctor.getParameters()) {
+                var cp = param.getAnnotation(org.eclipse.microprofile.config.inject.ConfigProperty.class);
+                if (cp != null) envNames.add(cp.name().toUpperCase(java.util.Locale.ROOT).replaceAll("[^A-Z0-9]", "_"));
+            }
+        }
+        Matcher m = Pattern.compile("set_env \"\\$ENV\" (SPAAS_SETUP_[A-Z0-9_]+)").matcher(read(SCRIPT));
+        List<String> written = new ArrayList<>();
+        while (m.find()) written.add(m.group(1));
+        assertFalse(written.isEmpty(), "install.sh ne piše SPAAS_SETUP_* u .env?");
+        for (String name : written) {
+            assertTrue(envNames.contains(name), name + " nije svojstvo SetupState (" + envNames + ")");
+        }
+    }
 }

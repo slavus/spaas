@@ -81,7 +81,7 @@ class SetupResourceTest {
                     "spaas.setup.token", TOKEN,
                     "spaas.setup.exit", "false",
                     // otisci host ključeva edgea koje je install.sh pročitao iz /etc/ssh (bez TOFU-a)
-                    "spaas.setup.edge-host-keys", EDGE_FINGERPRINT + ",SHA256:drugi-kljuc-hosta");
+                    "spaas.setup.edge-hostkeys", EDGE_FINGERPRINT + ",SHA256:drugi-kljuc-hosta");
         }
     }
 
