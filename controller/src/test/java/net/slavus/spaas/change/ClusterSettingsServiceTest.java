@@ -203,4 +203,25 @@ class ClusterSettingsServiceTest {
             s.clearPendingRestart();
         }
     }
+
+    /**
+     * Restart nakon promjene remotea nikad ne prekida posao koji radi: ni nakon {@code RESTART_WAIT} ne izlazi, nego
+     * čeka dalje i povremeno javlja što čeka.
+     */
+    @Test
+    void restartKeepsWaitingPastCapWhileJobRuns() throws Exception {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong();
+        int[] polls = {0};
+        java.util.List<String> logs = new java.util.ArrayList<>();
+        long cap = ClusterSettingsService.RESTART_WAIT.toNanos();
+        // posao radi tri puta dulje od granice
+        java.util.function.Supplier<String> busy = () -> now.get() < 3 * cap ? "posao „Ažuriranje noda n1“" : null;
+        ClusterSettingsService.awaitIdle(busy, d -> {
+            polls[0]++;
+            now.addAndGet(d.toNanos());
+        }, now::get, logs::add);
+        assertTrue(now.get() >= 3 * cap, "izlaz tek kad posao završi");
+        assertTrue(logs.stream().anyMatch(l -> l.contains("Ažuriranje noda n1") && l.contains("dulje")), logs.toString());
+        assertTrue(logs.size() < polls[0] / 10, "log je povremen, ne na svaki pogled: " + logs.size());
+    }
 }

@@ -804,8 +804,47 @@ public class ClusterSettingsService {
         }
     }
 
-    /** Najdulje čekanje da poslovi završe prije restarta nakon promjene remotea. */
+    /**
+     * Restart nakon promjene remotea koji čeka dulje od ovoga upozorava u logu (i dalje svakih
+     * {@link #RESTART_LOG_EVERY}); posao koji radi se nikad ne prekida.
+     */
     static final Duration RESTART_WAIT = Duration.ofMinutes(30);
+    /** Koliko često čekanje restarta ponavlja u logu što čeka. */
+    static final Duration RESTART_LOG_EVERY = Duration.ofMinutes(5);
+    private static final Duration RESTART_POLL = Duration.ofSeconds(2);
+
+    /** Spavanje koje se u testu zamjenjuje (bez stvarnog čekanja). */
+    @FunctionalInterface
+    interface Sleeper {
+        void sleep(Duration d) throws InterruptedException;
+    }
+
+    /**
+     * Čeka dok {@code busy} ne vrati null. Nema gornje granice: prekinut posao (npr. ažuriranje noda usred
+     * {@code apt}) nema nastavak, pa restart radije čeka. Log javlja kad se promijeni što se čeka, zatim svakih
+     * {@link #RESTART_LOG_EVERY}, a nakon {@link #RESTART_WAIT} kao upozorenje.
+     */
+    static void awaitIdle(java.util.function.Supplier<String> busy, Sleeper sleeper,
+            java.util.function.LongSupplier nanoTime, java.util.function.Consumer<String> log)
+            throws InterruptedException {
+        long start = nanoTime.getAsLong();
+        long lastLog = Long.MIN_VALUE;
+        String last = null;
+        String what;
+        while ((what = busy.get()) != null) {
+            long now = nanoTime.getAsLong();
+            if (!what.equals(last) || now - lastLog >= RESTART_LOG_EVERY.toNanos()) {
+                long minutes = Duration.ofNanos(now - start).toMinutes();
+                log.accept(now - start >= RESTART_WAIT.toNanos()
+                        ? "Novi git remote: restart čeka dulje od " + minutes + " min da završi " + what
+                                + " (posao se ne prekida)"
+                        : "Novi git remote: restart čeka da završi " + what);
+                lastLog = now;
+                last = what;
+            }
+            sleeper.sleep(RESTART_POLL);
+        }
+    }
 
     /** Zadnji korak restarta (push na novi remote, izlaz); u testu zamjenjiv, jer proces ne smije izaći. */
     private volatile Runnable finalStep = () -> {
@@ -822,22 +861,19 @@ public class ClusterSettingsService {
     /**
      * Izlaz iz procesa nakon odgovora; Docker ({@code restart: unless-stopped}) kontroler pokreće s novim remoteom.
      * Neposredno prije izlaza provjerava se ponovno: dok radi posao ili operacija na nodeu (pokrenuti nakon odgovora),
-     * izlaz čeka da završe. Uz {@code spaas.exit-on-remote-change=false} nema izlaza ni čekanja restarta: adresa je
+     * izlaz čeka da završe, bez gornje granice ({@link #awaitIdle}). Uz {@code spaas.exit-on-remote-change=false} nema izlaza ni čekanja restarta: adresa je
      * zapisana i vrijedi nakon ručnog restarta, a izmjene se ne odbijaju.
      */
     public void requestRestart() {
         if (!exitOnRemoteChange) return;
         Thread.ofVirtual().name("spaas-remote-restart").start(() -> {
-            long deadline = System.nanoTime() + RESTART_WAIT.toNanos();
             try {
                 Thread.sleep(1000);
-                String busy;
-                while ((busy = busy()) != null && System.nanoTime() < deadline) {
-                    LOG.infof("Novi git remote: restart čeka da završi %s", busy);
-                    Thread.sleep(2000);
-                }
+                awaitIdle(this::busy, d -> Thread.sleep(d), System::nanoTime, LOG::warn);
             } catch (InterruptedException e) {
+                // proces se gasi: ne gura se ni ne izlazi usred posla; adresa je zapisana i vrijedi nakon restarta
                 Thread.currentThread().interrupt();
+                return;
             }
             finalStep.run();
         });
