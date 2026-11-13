@@ -17,21 +17,27 @@ import org.apache.sshd.common.config.keys.PublicKeyEntryResolver;
  * {@code repoHostKey}: potvrđeni host ključ SSH git poslužitelja ({@code <vrsta> <base64>}); kad je zadan, upisuje se u
  * {@code known_hosts} i ništa se ne proba (čarobnjak, bez TOFU-a). Bez njega CLI kao dosad jednom dohvati ključ i
  * ispiše otisak. {@code edgeHostKey}: već provjeren otisak host ključa edgea (čarobnjak se njime prije inita spojio na
- * edge); null = init ga dohvaća sam. {@code caddyfileOut}: putanja na koju {@code spaas init} zapisuje početni Caddyfile
- * (install.sh ga kopira Caddyju).
+ * edge); null = init ga dohvaća sam. {@code edgeHostKeysAllowed}: otisci koje dohvaćeni ključ edgea mora imati (install.sh
+ * ih čita iz {@code /etc/ssh}, {@code --edge-host-keys}); prazno = bez provjere (ručni CLI). {@code caddyfileOut}: putanja
+ * na koju {@code spaas init} zapisuje početni Caddyfile (install.sh ga kopira Caddyju).
  */
 public record InitOptions(String baseDomain, String acmeEmail, String dnsProvider, String repo, String edgeAddress,
         int edgePort, boolean tlsInternal, String basePath, String language, String repoHostKey, String edgeHostKey,
-        String caddyfileOut) {
+        List<String> edgeHostKeysAllowed, String caddyfileOut) {
 
     static final String DEFAULT_EDGE_ADDRESS = "host.docker.internal";
     static final int SSH_PORT = 22;
     private static final Set<String> FLAGS = Set.of(
             "--base-domain", "--acme-email", "--dns-provider", "--repo", "--edge-address", "--edge-port", "--tls",
-            "--base-path", "--write-caddyfile");
+            "--base-path", "--write-caddyfile", "--repo-host-key", "--edge-host-keys");
     static final String USAGE = "Upotreba: spaas init --base-domain <domena> --acme-email <e-mail>"
             + " --dns-provider <provider> --repo <url> [--edge-address <host>] [--edge-port <port>] [--tls internal]"
-            + " [--base-path <putanja servisa na edge nodeu, zadano /services>] [--write-caddyfile <datoteka>]";
+            + " [--base-path <putanja servisa na edge nodeu, zadano /services>] [--write-caddyfile <datoteka>]"
+            + " [--repo-host-key \"<vrsta> <base64>\"] [--edge-host-keys SHA256:…,SHA256:…]";
+
+    public InitOptions {
+        edgeHostKeysAllowed = edgeHostKeysAllowed == null ? List.of() : List.copyOf(edgeHostKeysAllowed);
+    }
 
     /** Zastavice {@code spaas init} (bez same riječi {@code init}). */
     public static InitOptions parse(List<String> args) {
@@ -62,20 +68,31 @@ public record InitOptions(String baseDomain, String acmeEmail, String dnsProvide
         if (tls == null && !opts.containsKey("--dns-provider")) {
             throw new IllegalArgumentException("nedostaje --dns-provider (ili --tls internal)");
         }
+        String repoHostKey = opts.get("--repo-host-key");
+        if (repoHostKey != null) parseHostKey(repoHostKey);
+        List<String> edgeKeys = List.of();
+        if (opts.containsKey("--edge-host-keys")) {
+            edgeKeys = java.util.Arrays.stream(opts.get("--edge-host-keys").split(",")).map(String::strip)
+                    .filter(k -> !k.isEmpty()).toList();
+            if (edgeKeys.isEmpty() || !edgeKeys.stream().allMatch(k -> k.startsWith("SHA256:"))) {
+                throw new IllegalArgumentException("--edge-host-keys traži otiske SHA256:… odvojene zarezom");
+            }
+        }
         return new InitOptions(opts.get("--base-domain"), opts.get("--acme-email"), opts.get("--dns-provider"),
                 opts.get("--repo"), opts.getOrDefault("--edge-address", DEFAULT_EDGE_ADDRESS),
                 edgePort == null ? SSH_PORT : Integer.parseInt(edgePort), tls != null,
-                basePath == null ? null : trimSlash(basePath), null, null, null, opts.get("--write-caddyfile"));
+                basePath == null ? null : trimSlash(basePath), null, repoHostKey, null, edgeKeys,
+                opts.get("--write-caddyfile"));
     }
 
     public InitOptions withLanguage(String lang) {
         return new InitOptions(baseDomain, acmeEmail, dnsProvider, repo, edgeAddress, edgePort, tlsInternal, basePath,
-                lang, repoHostKey, edgeHostKey, caddyfileOut);
+                lang, repoHostKey, edgeHostKey, edgeHostKeysAllowed, caddyfileOut);
     }
 
     public InitOptions withRepoHostKey(String hostKey) {
         return new InitOptions(baseDomain, acmeEmail, dnsProvider, repo, edgeAddress, edgePort, tlsInternal, basePath,
-                language, hostKey, edgeHostKey, caddyfileOut);
+                language, hostKey, edgeHostKey, edgeHostKeysAllowed, caddyfileOut);
     }
 
     /** Potvrđeni host ključ git poslužitelja ili null. */

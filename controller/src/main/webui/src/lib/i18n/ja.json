@@ -1050,6 +1050,7 @@
 			"NODE_CORDONED": "このノードは新しいサービスを受け付けません。",
 			"NODE_HAS_SERVICES": "このノードにはまだサービスがあります。",
 			"NODE_IS_EDGE": "エッジノードは削除できません。",
+			"NODE_HOST_KEY_MISMATCH": "ノードの SSH ホストキーが想定と異なるため、接続を拒否しました。",
 			"NODE_NOT_FOUND": "ノードが存在しません。",
 			"NODE_NOT_IN_SWARM": "ノードはまだクラスターの swarm に参加していません。ネットワーク切り替えまたはノードの準備を完了してください。",
 			"NODE_NO_WG": "このノードには WireGuard アドレスがありません。",

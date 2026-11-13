@@ -94,6 +94,13 @@ public final class ClusterInit {
 
             String edgeHostKey = o.edgeHostKey() != null ? o.edgeHostKey()
                     : SshNodeExecutor.fingerprint(probe.probe(o.edgeAddress(), o.edgePort()));
+            if (!o.edgeHostKeysAllowed().isEmpty() && !o.edgeHostKeysAllowed().contains(edgeHostKey)) {
+                // bez TOFU-a: ključ koji je edge ponudio nije nijedan od ključeva iz /etc/ssh hosta
+                String why = "host ključ edge noda " + o.edgeAddress() + ":" + o.edgePort() + " (" + edgeHostKey
+                        + ") nije među ključevima hosta (" + String.join(", ", o.edgeHostKeysAllowed()) + ")";
+                out.println("Greška: " + why + ". Ništa nije promijenjeno.");
+                return new Result(EXIT_ERROR, null, publicKey, why, null);
+            }
             AgeKeys.KeyPair age = createAgeKey(keysDir.resolve("age.key"), out);
 
             ClusterConfig cluster = new ClusterConfig(

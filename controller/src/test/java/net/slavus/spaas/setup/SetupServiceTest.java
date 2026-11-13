@@ -34,7 +34,7 @@ class SetupServiceTest {
         Files.createDirectories(tmp.resolve("keys"));
         Files.writeString(tmp.resolve("keys/id_ed25519"), TestKeys.PRIVATE);
         state = new SetupState(Optional.empty(), tmp.resolve("state").toString(), Optional.of("token-123456789"),
-                "/apps/", 2222);
+                "/apps/", 2222, Optional.of("SHA256:a, SHA256:b,nije"));
         service = new SetupService(state, n -> {
             throw new AssertionError("proba ne smije na node");
         }, null, null, tmp.resolve("keys").toString(), false);
@@ -69,17 +69,29 @@ class SetupServiceTest {
         assertTrue(checkedKeys.isEmpty());
     }
 
+    /** Zahtjev koji je prošao provjeru prije nego što je prvi završio ne smije ništa mijenjati (npr. lozinku admina). */
+    @Test
+    void runAfterSetupDoneRefusedBeforeAnyChange() {
+        state.markDone();
+        SetupService.SetupRequest req = new SetupService.SetupRequest("apps.example.hr", "ops@example.hr", "internal",
+                null, null, "git@git.example.hr:x.git", TestKeys.PUBLIC, "dugacka-lozinka-123", "en");
+
+        assertThrows(SetupService.SetupNotRequiredException.class, () -> service.run(req));
+        assertTrue(checkedKeys.isEmpty(), "ni git se ne smije provjeravati");
+    }
+
     @Test
     void stateDefaultsAndToken() {
         assertEquals("/apps", state.basePath());
         assertEquals(2222, state.edgePort());
+        assertEquals(List.of("SHA256:a", "SHA256:b"), state.edgeHostKeys());
         assertTrue(state.required());
         assertTrue(state.tokenMatches("token-123456789"));
         assertFalse(state.tokenMatches("token-12345678"));
         assertFalse(state.tokenMatches(""));
         assertFalse(state.tokenMatches(null));
         // bez tokena u .env nema postavljanja ni s praznim zaglavljem
-        SetupState none = new SetupState(Optional.empty(), tmp.toString(), Optional.of("  "), "../x", 0);
+        SetupState none = new SetupState(Optional.empty(), tmp.toString(), Optional.of("  "), "../x", 0, Optional.empty());
         assertFalse(none.tokenMatches(""));
         assertEquals("/services", none.basePath());
         assertEquals(22, none.edgePort());

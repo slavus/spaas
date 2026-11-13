@@ -83,10 +83,12 @@ export function setupRequest(f: SetupForm): SetupRequest {
 }
 
 /**
- * Nakon postavljanja kontroler izlazi i Docker ga ponovno pokreće: čeka se da `GET /api/public` kaže
- * `setupRequired: false` (greške za vrijeme restarta se preskaču). False kad se to ne dogodi u `timeoutMs`.
+ * Nakon postavljanja kontroler izlazi i Docker ga ponovno pokreće. Stari proces već odgovara `setupRequired: false`
+ * dok još nije izašao, pa se čeka **novi** proces (`bootId` različit od `oldBootId`) koji kaže `setupRequired: false`;
+ * greške za vrijeme restarta se preskaču. False kad se to ne dogodi u `timeoutMs`.
  */
 export async function waitForRestart(
+	oldBootId: string | null,
 	publicInfo: () => Promise<PublicInfo>,
 	sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
 	timeoutMs = 180_000,
@@ -97,7 +99,8 @@ export async function waitForRestart(
 	let waited = 0;
 	for (;;) {
 		try {
-			if (!(await publicInfo()).setupRequired) return true;
+			const p = await publicInfo();
+			if (!p.setupRequired && p.bootId !== oldBootId) return true;
 		} catch {
 			// kontroler se upravo ponovno pokreće
 		}

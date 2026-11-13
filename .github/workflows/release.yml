@@ -319,11 +319,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: install.sh i SHA256SUMS
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          PREFIX: ${{ needs.meta.outputs.prefix }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
           cp deploy/install/install.sh dist/install.sh
+          # install.sh izdanja instalira točno ovu verziju (ne promjenjivi :latest)
+          sed -i "s|^DEFAULT_IMAGE=.*|DEFAULT_IMAGE=\"$PREFIX/spaas-controller:$VERSION\"|" dist/install.sh
+          grep -qx "DEFAULT_IMAGE=\"$PREFIX/spaas-controller:$VERSION\"" dist/install.sh
           (cd dist && sha256sum install.sh > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: GitHub release

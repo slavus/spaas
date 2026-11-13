@@ -1050,6 +1050,7 @@
 			"NODE_CORDONED": "该节点不接收新服务。",
 			"NODE_HAS_SERVICES": "该节点上仍有服务。",
 			"NODE_IS_EDGE": "无法移除边缘节点。",
+			"NODE_HOST_KEY_MISMATCH": "节点的 SSH 主机密钥与预期不符；连接被拒绝。",
 			"NODE_NOT_FOUND": "节点不存在。",
 			"NODE_NOT_IN_SWARM": "节点尚未加入集群的 swarm；请完成网络切换或节点准备。",
 			"NODE_NO_WG": "该节点没有 WireGuard 地址。",

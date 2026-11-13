@@ -217,6 +217,44 @@ class ClusterInitTest {
         assertTrue(hosts.contains("[127.0.0.1]:1"), hosts);
     }
 
+    /** install.sh daje otiske ključeva iz /etc/ssh: edge s drugim ključem se odbija prije ikakvog zapisa (bez TOFU-a). */
+    @Test
+    void edgeHostKeyMustBeAllowed() throws Exception {
+        String fp = SshNodeExecutor.fingerprint(edgeKey);
+        ClusterInit.Result r = run(InitOptions.parse(args("--edge-host-keys", "SHA256:drugi," + "SHA256:treci")));
+
+        assertEquals(ClusterInit.EXIT_ERROR, r.exit(), output());
+        assertTrue(r.error().contains(fp), r.error());
+        try (Git g = Git.open(bare.toFile())) {
+            assertTrue(g.getRepository().resolve("HEAD") == null, "ništa se ne smije pushati");
+        }
+        assertFalse(Files.exists(keys.resolve("age.key")));
+
+        out.reset();
+        assertEquals(0, run(InitOptions.parse(args("--edge-host-keys", "SHA256:drugi," + fp))).exit(), output());
+    }
+
+    @Test
+    void repoHostKeyFlag() {
+        String key = net.slavus.spaas.testsupport.TestKeys.PUBLIC + " komentar";
+        InitOptions o = InitOptions.parse(args("--repo-host-key", key));
+        assertEquals(key, o.repoHostKey());
+        assertThrows(IllegalArgumentException.class,
+                () -> InitOptions.parse(args("--repo-host-key", "ssh-ed25519 nije-kljuc")));
+        assertThrows(IllegalArgumentException.class,
+                () -> InitOptions.parse(args("--edge-host-keys", "MD5:aa:bb")));
+        assertEquals(List.of("SHA256:a", "SHA256:b"),
+                InitOptions.parse(args("--edge-host-keys", "SHA256:a,SHA256:b")).edgeHostKeysAllowed());
+    }
+
+    /** CLI: repo s klasterom ima vlastiti izlazni kod (install.sh tada nastavlja ako je to njegov klaster). */
+    @Test
+    void cliExitCodeForExistingCluster() throws Exception {
+        assertEquals(0, cli(args()), output());
+        out.reset();
+        assertEquals(ClusterInit.EXIT_HAS_CLUSTER, cli(args()), output());
+    }
+
     @Test
     void invalidRepoHostKeyRefused() {
         InitOptions o = InitOptions.parse(args()).withRepoHostKey("ssh-ed25519 nije-kljuc");

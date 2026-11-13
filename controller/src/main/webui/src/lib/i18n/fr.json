@@ -1052,6 +1052,7 @@
 			"NODE_CORDONED": "Le nœud n'accepte pas de nouveaux services.",
 			"NODE_HAS_SERVICES": "Le nœud a encore des services.",
 			"NODE_IS_EDGE": "Le nœud edge ne peut pas être retiré.",
+			"NODE_HOST_KEY_MISMATCH": "La clé d'hôte SSH du nœud n'est pas celle attendue ; la connexion est refusée.",
 			"NODE_NOT_FOUND": "Le nœud n'existe pas.",
 			"NODE_NOT_IN_SWARM": "Le nœud n'est pas encore dans le swarm du cluster ; terminez le basculement réseau ou la préparation du nœud.",
 			"NODE_NO_WG": "Le nœud n'a pas d'adresse WireGuard.",

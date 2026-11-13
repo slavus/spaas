@@ -1052,6 +1052,7 @@
 			"NODE_CORDONED": "Node ne prima nove servise.",
 			"NODE_HAS_SERVICES": "Na nodeu još ima servisa.",
 			"NODE_IS_EDGE": "Edge node se ne može ukloniti.",
+			"NODE_HOST_KEY_MISMATCH": "SSH host ključ noda nije onaj koji je očekivan; veza se odbija.",
 			"NODE_NOT_FOUND": "Node ne postoji.",
 			"NODE_NOT_IN_SWARM": "Node još nije u swarmu klastera; dovrši prebacivanje mreže ili pripremu noda.",
 			"NODE_NO_WG": "Node nema WireGuard adresu.",

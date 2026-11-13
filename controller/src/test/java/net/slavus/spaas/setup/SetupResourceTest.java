@@ -79,7 +79,9 @@ class SetupResourceTest {
                     "quarkus.datasource.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("spaas.db"),
                     "quarkus.datasource.metricsdb.jdbc.url", "jdbc:sqlite:" + ROOT.resolve("metrics.db"),
                     "spaas.setup.token", TOKEN,
-                    "spaas.setup.exit", "false");
+                    "spaas.setup.exit", "false",
+                    // otisci host ključeva edgea koje je install.sh pročitao iz /etc/ssh (bez TOFU-a)
+                    "spaas.setup.edge-host-keys", EDGE_FINGERPRINT + ",SHA256:drugi-kljuc-hosta");
         }
     }
 
@@ -191,6 +193,62 @@ class SetupResourceTest {
     void viaProxyNotFound() {
         api().header("X-Forwarded-For", "203.0.113.9").get("/api/setup").then().statusCode(404);
         api().header("X-Spaas-Proxy", "x").get("/api/setup").then().statusCode(404);
+    }
+
+    /** Ograničenje broji samo pogrešne tokene: normalan rad čarobnjaka (ponovna učitavanja, probe) ne dobiva 429. */
+    @Test
+    void validRequestsNotRateLimited() {
+        for (int i = 0; i < SetupResource.MAX_PER_MINUTE + 3; i++) {
+            api().get("/api/setup").then().statusCode(200);
+        }
+    }
+
+    /** Edge s ključem kojeg nema među otiscima iz /etc/ssh: ništa se ne zapisuje (bez TOFU-a). */
+    @Test
+    void edgeHostKeyMismatch422() throws Exception {
+        service.hostKeys = (h, p) -> new SetupService.HostKey(TestKeys.PUBLIC, "SHA256:tudji-kljuc");
+
+        api().body(request()).post("/api/setup").then().statusCode(422)
+                .body("violations[0].code", equalTo("NODE_HOST_KEY_MISMATCH"));
+
+        assertTrue(edge.events().isEmpty(), String.valueOf(edge.events()));
+        assertFalse(Files.exists(ROOT.resolve("state/setup.done")));
+        try (Git g = Git.open(bare.toFile())) {
+            assertTrue(g.getRepository().resolve("HEAD") == null, "repo mora ostati prazan");
+        }
+    }
+
+    @Test
+    void secondSetupWhileRunning409() throws Exception {
+        java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        service.remoteCheck = (workDir, url, sshKey, hostKey, allowFile) -> {
+            entered.countDown();
+            try {
+                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new GitRemoteCheck.Result(false, false, false, false, true, "Auth fail");
+        };
+        var first = java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> api().body(request()).post("/api/setup").statusCode());
+        assertTrue(entered.await(30, java.util.concurrent.TimeUnit.SECONDS));
+        try {
+            api().body(request()).post("/api/setup").then().statusCode(409).body("code", equalTo("SETUP_RUNNING"));
+        } finally {
+            release.countDown();
+        }
+        assertEquals(422, first.get(30, java.util.concurrent.TimeUnit.SECONDS));
+    }
+
+    /** Svaki proces ima svoj bootId: GUI nakon postavljanja čeka novi proces, ne odgovor starog. */
+    @Test
+    void publicHasStableBootId() {
+        String a = given().get("/api/public").then().statusCode(200).extract().path("bootId");
+        String b = given().get("/api/public").then().statusCode(200).extract().path("bootId");
+        assertNotNull(a);
+        assertEquals(a, b);
     }
 
     @Test

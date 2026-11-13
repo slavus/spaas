@@ -112,14 +112,23 @@ describe('setup', () => {
 	});
 
 	it('waitsForRestart', async () => {
-		const answers: (boolean | Error)[] = [true, new Error('kontroler se ponovno pokreće'), new Error('i dalje'), false];
+		// stvarni slijed: stari proces već kaže setupRequired:false (postavljanje je gotovo, izlaz slijedi za ~1 s),
+		// zatim kontroler ne odgovara, zatim novi proces (drugi bootId)
+		const answers: ({ setupRequired: boolean; bootId: string } | Error)[] = [
+			{ setupRequired: false, bootId: 'stari' },
+			{ setupRequired: false, bootId: 'stari' },
+			new Error('kontroler se ponovno pokreće'),
+			new Error('i dalje'),
+			{ setupRequired: false, bootId: 'novi' }
+		];
 		let calls = 0;
 		const sleeps: number[] = [];
 		const ok = await waitForRestart(
+			'stari',
 			async () => {
 				const a = answers[Math.min(calls++, answers.length - 1)];
 				if (a instanceof Error) throw a;
-				return { setupRequired: a, defaultLanguage: 'hr' };
+				return { ...a, defaultLanguage: 'hr' };
 			},
 			async (ms) => {
 				sleeps.push(ms);
@@ -127,15 +136,14 @@ describe('setup', () => {
 			60_000
 		);
 		expect(ok).toBe(true);
-		expect(calls).toBe(4);
+		expect(calls).toBe(5);
 		expect(sleeps.every((s) => s > 0)).toBe(true);
 
-		// kontroler se ne vrati: nakon roka false (GUI kaže što provjeriti)
+		// stari proces nikad ne izađe: nakon roka false (GUI kaže što provjeriti)
 		let now = 0;
 		const never = await waitForRestart(
-			async () => {
-				throw new Error('dolje');
-			},
+			'stari',
+			async () => ({ setupRequired: false, bootId: 'stari', defaultLanguage: 'hr' }),
 			async (ms) => {
 				now += ms;
 			},

@@ -34,11 +34,17 @@ class InstallScriptTest {
     static final Path SCRIPT = Path.of("..", "deploy", "install", "install.sh").toAbsolutePath().normalize();
     static final String PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSpaasControllerKey0123456789abcdefgh";
 
-    /** Lažni docker: bilježi pozive; {@code cp} iz imagea piše compose datoteke; keygen ispisuje ključ. */
+    /**
+     * Lažni docker: bilježi pozive; {@code cp} iz imagea piše compose datoteke; keygen ispisuje ključ. {@code run} čita
+     * stdin kao pravi {@code docker compose run} (zadano {@code --interactive}): kod {@code curl … | sh} bi pojeo ostatak
+     * skripte.
+     */
     static final String DOCKER = """
             #!/usr/bin/env bash
             echo "docker $*" >> "$SHIM_LOG"
+            case "$*" in *" run "*) cat > /dev/null ;; esac
             case "$*" in
+              *"caddy/compose.yml up"*) [ -z "${CADDY_UP_FAIL:-}" ] || { echo "port 443 zauzet" >&2; exit 1; } ;;
               "compose version"*) echo "Docker Compose version v2.40.0" ;;
               "network inspect edge"*) [ -n "${NET_EXISTS:-}" ] || exit 1 ;;
               "image inspect"*"Config.Env"*) echo "PATH=/usr/bin"; [ -n "${IMAGE_PREFIX:-}" ] && echo "SPAAS_IMAGES_PREFIX=$IMAGE_PREFIX" ;;
@@ -99,6 +105,12 @@ class InstallScriptTest {
         shim("id", "#!/usr/bin/env bash\necho \"${FAKE_UID:-0}\"\n");
         shim("hostname", "#!/usr/bin/env bash\necho '203.0.113.10 10.10.0.1'\n");
         shim("curl", LOGGER);
+        // otisci host ključeva sshd-a (ssh-keygen -lf <datoteka>): idu u .env (bez TOFU-a za edge)
+        shim("ssh-keygen", "#!/usr/bin/env bash\nf=\"${!#}\"; n=$(basename \"$f\" .pub)\n"
+                + "echo \"256 SHA256:otisak-$n root@host (ED25519)\"\n");
+        Files.createDirectories(root.resolve("etc/ssh"));
+        Files.writeString(root.resolve("etc/ssh/ssh_host_ed25519_key.pub"), "ssh-ed25519 AAAAedge root@host\n");
+        Files.writeString(root.resolve("etc/ssh/ssh_host_rsa_key.pub"), "ssh-rsa AAAArsa root@host\n");
         for (String s : List.of("systemctl", "chown", "sleep", "apt-get", "dnf", "restorecon")) shim(s, LOGGER);
         env = new HashMap<>();
         env.put("FAKE_PUBKEY", PUBKEY);
@@ -132,12 +144,23 @@ class InstallScriptTest {
         pb.environment().put("SPAAS_ROOT", root.toString());
         pb.environment().put("SHIM_LOG", log.toString());
         pb.environment().putAll(env);
+        pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")));
         long before = Files.exists(log) ? Files.readAllLines(log).size() : 0;
-        Process p = pb.start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(p.waitFor(60, TimeUnit.SECONDS), "install.sh nije završio");
+        Map.Entry<Integer, String> res = runBounded(pb);
         List<String> lines = Files.exists(log) ? Files.readAllLines(log) : List.of();
-        return new Run(p.exitValue(), out, String.join("\n", lines.subList((int) before, lines.size())));
+        return new Run(res.getKey(), res.getValue(), String.join("\n", lines.subList((int) before, lines.size())));
+    }
+
+    /** Izlaz u datoteku i najviše 60 s: skripta koja visi (npr. naredba čeka stdin) ruši test umjesto da ga zaglavi. */
+    Map.Entry<Integer, String> runBounded(ProcessBuilder pb) throws Exception {
+        Path out = Files.createTempFile(tmp, "out", ".txt");
+        pb.redirectErrorStream(true).redirectOutput(out.toFile());
+        Process p = pb.start();
+        boolean done = p.waitFor(60, TimeUnit.SECONDS);
+        if (!done) p.destroyForcibly().waitFor();
+        String text = Files.readString(out);
+        assertTrue(done, "install.sh nije završio u 60 s:\n" + text);
+        return Map.entry(p.exitValue(), text);
     }
 
     Path spaas(String file) {
@@ -221,6 +244,179 @@ class InstallScriptTest {
 
         assertTrue(r.out().contains("ssh -L 8080:127.0.0.1:8080 root@203.0.113.10"), r.out());
         assertTrue(r.out().contains(PUBKEY), r.out());
+        // otisci host ključeva hosta (bez TOFU-a: čarobnjak odbija drugi ključ edgea)
+        assertTrue(env.contains("SPAAS_SETUP_EDGE_HOSTKEYS=SHA256:otisak-ssh_host_ed25519_key,"
+                + "SHA256:otisak-ssh_host_rsa_key\n"), env);
+        // port agenta je javan dok spaas ne primijeni vatrozid
+        assertTrue(r.out().contains("7080/tcp"), r.out());
+    }
+
+    static final List<String> FLAGS = List.of("--yes", "--base-domain", "apps.example.hr", "--acme-email",
+            "ops@example.hr", "--tls", "internal", "--repo", "git@git.example.hr:infra/klaster.git", "--repo-host-key",
+            "ssh-ed25519 AAAAC3NzaGitPosluzitelj");
+
+    /**
+     * {@code curl … | sh}: ljuska čita skriptu sa stdina, a {@code docker compose run} (zadano {@code -i}) bi pojeo
+     * ostatak skripte. bash čita bajt po bajt, dash u blokovima.
+     */
+    @Test
+    void pipedIntoShAndBash() throws Exception {
+        for (String sh : List.of(shell(), "bash")) {
+            Files.deleteIfExists(spaas("compose.yml"));
+            ProcessBuilder pb = new ProcessBuilder(sh, "-s", "--", "--yes").redirectInput(SCRIPT.toFile());
+            pb.environment().put("PATH", bin + ":/usr/bin:/bin");
+            pb.environment().put("SPAAS_ROOT", root.toString());
+            pb.environment().put("SHIM_LOG", log.toString());
+            pb.environment().putAll(env);
+            Map.Entry<Integer, String> res = runBounded(pb);
+            String out = res.getValue();
+            assertEquals(0, res.getKey(), sh + ": " + out);
+            assertTrue(Files.exists(spaas("compose.yml")), sh + ": instalacija nije dovršena:\n" + out);
+            assertTrue(out.contains("http://localhost:8080/setup#"), sh + ": " + out);
+            assertTrue(read(root.resolve("root/.ssh/authorized_keys")).contains(PUBKEY), sh);
+        }
+        // cijeli tok je u funkciji: prekinut download ne izvodi pola skripte
+        assertTrue(read(SCRIPT).strip().endsWith("main \"$@\""), "zadnji redak mora biti main \"$@\"");
+    }
+
+    @Test
+    void guiPortOption() throws Exception {
+        env.put("BUSY", "t:8080");
+
+        Run r = install("--yes", "--gui-port", "8081");
+
+        assertEquals(0, r.code(), r.out());
+        assertTrue(read(spaas(".env")).contains("SPAAS_GUI_PORT=8081\n"));
+        assertTrue(r.out().contains("ssh -L 8080:127.0.0.1:8081 root@"), r.out());
+        assertTrue(r.log().contains("curl -fsS -o /dev/null http://127.0.0.1:8081/q/health/ready"), r.log());
+
+        Files.delete(spaas("compose.yml"));
+        assertEquals(2, install("--yes", "--gui-port", "0").code());
+    }
+
+    @Test
+    void leftoverFlagsEnvRemovedInSetupMode() throws Exception {
+        Files.createDirectories(spaas(""));
+        Files.writeString(spaas(".env"), "SPAAS_REPO_URL=git@h:r.git\nSPAAS_ADMIN_PASSWORD=x\nMOJE=ostaje\n");
+
+        assertEquals(0, install("--yes").code());
+
+        String env = read(spaas(".env"));
+        assertFalse(env.contains("SPAAS_REPO_URL") || env.contains("SPAAS_ADMIN_PASSWORD"), env);
+        assertTrue(env.contains("MOJE=ostaje\n"), env);
+    }
+
+    @Test
+    void existingBasePathModeUnchanged() throws Exception {
+        Path base = root.resolve("services");
+        Files.createDirectories(base);
+        Files.setPosixFilePermissions(base, PosixFilePermissions.fromString("rwx--x---"));
+
+        assertEquals(0, install("--yes").code());
+
+        assertEquals("rwx--x---", PosixFilePermissions.toString(Files.getPosixFilePermissions(base)));
+        assertTrue(Files.exists(base.resolve("caddy/compose.yml")));
+    }
+
+    @Test
+    void imagesArchiveNeedsChecksum() throws Exception {
+        Path archive = tmp.resolve("spaas-images.tar");
+        Files.writeString(archive, "slike");
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest("slike".getBytes()));
+
+        Run r = install("--yes", "--images-archive", archive.toString());
+        assertEquals(2, r.code(), r.out());
+        assertTrue(r.out().contains("--images-archive-sha256"), r.out());
+
+        r = install("--yes", "--images-archive", archive.toString(), "--images-archive-sha256", "0".repeat(64));
+        assertEquals(2, r.code(), r.out());
+        assertTrue(r.out().contains("checksum"), r.out());
+        assertFalse(Files.exists(root.resolve("opt")));
+
+        // SHA256SUMS uz arhivu (kao u releaseu)
+        Files.writeString(tmp.resolve("SHA256SUMS"), sha + "  spaas-images.tar\n");
+        r = install("--yes", "--images-archive", archive.toString());
+        assertEquals(0, r.code(), r.out());
+        assertTrue(r.log().contains("docker load -i " + archive), r.log());
+    }
+
+    @Test
+    void flagsNeedRepoHostKey() throws Exception {
+        List<String> noKey = FLAGS.subList(0, FLAGS.size() - 2);
+        Run r = install(noKey.toArray(String[]::new));
+        assertEquals(2, r.code(), r.out());
+        assertTrue(r.out().contains("--repo-host-key") && r.out().contains("ssh-keyscan"), r.out());
+        assertFalse(Files.exists(root.resolve("opt")));
+
+        List<String> bad = new ArrayList<>(noKey);
+        bad.addAll(List.of("--repo-host-key", "nije kljuc"));
+        assertEquals(2, install(bad.toArray(String[]::new)).code());
+    }
+
+    /** Nakon pusha Caddy koji ne krene ne ruši instalaciju; compose kontrolera je već na mjestu. */
+    @Test
+    void caddyFailureAfterInitIsNotFatal() throws Exception {
+        env.put("CADDY_UP_FAIL", "1");
+
+        Run r = install(FLAGS.toArray(String[]::new));
+
+        assertEquals(0, r.code(), r.out());
+        assertTrue(Files.exists(spaas("compose.yml")));
+        assertTrue(r.out().contains("Caddy did not start"), r.out());
+        assertTrue(r.out().contains("cd /services/caddy && docker compose up -d"), r.out());
+        assertTrue(r.log().contains(spaas("compose.yml") + " up -d"), r.log());
+    }
+
+    /** Prekid nakon pusha: ponovno pokretanje s istim repoom nastavlja (repo već ima ovaj klaster). */
+    @Test
+    void rerunAfterPushContinues() throws Exception {
+        env.put("INIT_EXIT", "5");
+        Run r = install(FLAGS.toArray(String[]::new));
+        assertEquals(5, r.code(), r.out());
+        assertTrue(r.out().contains("already contains a cluster"), r.out());
+        assertFalse(Files.exists(spaas("compose.yml")));
+
+        // isti repo je već u .env (prethodno pokretanje je pushalo pa je prekinuto)
+        assertTrue(read(spaas(".env")).contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"));
+        r = install(FLAGS.toArray(String[]::new));
+        assertEquals(0, r.code(), r.out());
+        assertTrue(r.out().contains("continuing"), r.out());
+        assertTrue(Files.exists(spaas("compose.yml")));
+    }
+
+    /** Bez curla i wgeta čekanje spremnosti ne može raditi: odbija se odmah, prije izmjena. */
+    @Test
+    void noCurlNorWgetRefusedUpFront() throws Exception {
+        Files.delete(bin.resolve("curl"));
+        Path sysbin = tmp.resolve("sysbin-nocurl");
+        Files.createDirectories(sysbin);
+        for (String tool : List.of("awk", "grep", "sed", "tail", "head", "base64", "tr", "mkdir", "chmod", "mv", "rm",
+                "cat", "basename", "env", "bash", "od", "sha256sum", "dirname")) {
+            for (String dir : List.of("/usr/bin", "/bin")) {
+                Path t = Path.of(dir, tool);
+                if (Files.isExecutable(t) && !Files.exists(sysbin.resolve(tool))) Files.createSymbolicLink(sysbin.resolve(tool), t);
+            }
+        }
+        ProcessBuilder pb = new ProcessBuilder(shell(), SCRIPT.toString(), "--yes").redirectErrorStream(true);
+        pb.environment().put("PATH", bin + ":" + sysbin);
+        pb.environment().put("SPAAS_ROOT", root.toString());
+        pb.environment().put("SHIM_LOG", log.toString());
+        pb.environment().putAll(env);
+        pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")));
+        Map.Entry<Integer, String> res = runBounded(pb);
+        String out = res.getValue();
+        assertEquals(2, res.getKey(), out);
+        assertTrue(out.contains("curl or wget"), out);
+        assertFalse(Files.exists(root.resolve("opt")));
+    }
+
+    /** Verzija izdanja umjesto :latest: release.yml upisuje tag u install.sh. */
+    @Test
+    void releaseStampsVersion() throws Exception {
+        assertTrue(read(SCRIPT).contains("\nDEFAULT_IMAGE=\"ghcr.io/slavus/spaas-controller:latest\"\n"));
+        String release = read(SCRIPT.getParent().getParent().getParent().resolve(".github/workflows/release.yml"));
+        assertTrue(release.contains("s|^DEFAULT_IMAGE=.*|DEFAULT_IMAGE=\\\"$PREFIX/spaas-controller:$VERSION\\\"|"),
+                "release.yml mora upisati verziju u install.sh");
     }
 
     /** Fork ili mirror: prefiks iz imagea kontrolera vrijedi i za Caddy (i node, kroz SPAAS_IMAGES_PREFIX u .env). */
@@ -250,8 +446,9 @@ class InstallScriptTest {
         String compose = read(SCRIPT.getParent().getParent().resolve("edge/spaas/compose.yml"));
         List<String> published = compose.lines().map(String::strip).filter(l -> l.startsWith("- \"") && l.contains(":"))
                 .toList();
-        assertTrue(published.contains("- \"127.0.0.1:8080:8080\""), compose);
-        assertTrue(published.stream().filter(l -> l.contains("8080")).allMatch(l -> l.contains("127.0.0.1:8080")), compose);
+        assertTrue(published.contains("- \"${SPAAS_GUI_BIND:-127.0.0.1}:${SPAAS_GUI_PORT:-8080}:8080\""), compose);
+        assertTrue(published.stream().filter(l -> l.contains("8080")).allMatch(l -> l.contains("${SPAAS_GUI_BIND:-127.0.0.1}")),
+                compose);
         assertFalse(compose.contains("2019:"), compose);
         assertTrue(compose.contains("Ovu datoteku održava spaas"), compose);
         assertTrue(compose.contains("env_file: .env"), compose);
@@ -411,12 +608,18 @@ class InstallScriptTest {
         env.put("DNS_API_TOKEN", "tajni-dns-token-123");
 
         Run r = install("--yes", "--base-domain", "apps.example.hr", "--acme-email", "ops@example.hr",
-                "--dns-provider", "hetzner", "--repo", "git@git.example.hr:infra/klaster.git");
+                "--dns-provider", "hetzner", "--repo", "git@git.example.hr:infra/klaster.git",
+                "--repo-host-key", "ssh-ed25519 AAAAC3NzaGitPosluzitelj komentar");
 
         assertEquals(0, r.code(), r.out() + "\n" + r.log());
         assertTrue(r.log().contains("controller init --base-domain apps.example.hr --acme-email ops@example.hr"
                 + " --repo git@git.example.hr:infra/klaster.git --base-path /services"
-                + " --write-caddyfile /data/state/Caddyfile.init --dns-provider hetzner"), r.log());
+                + " --write-caddyfile /data/state/Caddyfile.init"), r.log());
+        // bez TOFU-a: potvrđeni ključ git poslužitelja i dopušteni otisci edgea
+        assertTrue(r.log().contains("--repo-host-key ssh-ed25519 AAAAC3NzaGitPosluzitelj"), r.log());
+        assertTrue(r.log().contains("--edge-host-keys SHA256:otisak-ssh_host_ed25519_key,"
+                + "SHA256:otisak-ssh_host_rsa_key"), r.log());
+        assertTrue(r.log().contains("--dns-provider hetzner"), r.log());
         String env = read(spaas(".env"));
         assertTrue(env.contains("SPAAS_REPO_URL=git@git.example.hr:infra/klaster.git\n"), env);
         assertTrue(env.contains("SPAAS_ADMIN_PASSWORD="), env);
@@ -434,8 +637,7 @@ class InstallScriptTest {
     @Test
     void initWithoutDeployKeyCanBeRerun() throws Exception {
         env.put("INIT_EXIT", "3");
-        Run r = install("--yes", "--base-domain", "apps.example.hr", "--acme-email", "ops@example.hr",
-                "--tls", "internal", "--repo", "git@git.example.hr:infra/klaster.git");
+        Run r = install(FLAGS.toArray(String[]::new));
 
         assertEquals(3, r.code(), r.out());
         assertTrue(r.out().contains("deploy key"), r.out());
@@ -444,8 +646,7 @@ class InstallScriptTest {
         assertFalse(Files.exists(root.resolve("services/caddy")));
 
         env.put("INIT_EXIT", "0");
-        r = install("--yes", "--base-domain", "apps.example.hr", "--acme-email", "ops@example.hr",
-                "--tls", "internal", "--repo", "git@git.example.hr:infra/klaster.git");
+        r = install(FLAGS.toArray(String[]::new));
         assertEquals(0, r.code(), r.out());
         assertTrue(Files.exists(spaas("compose.yml")));
         assertTrue(r.log().contains("--tls internal"), r.log());
@@ -454,7 +655,8 @@ class InstallScriptTest {
     @Test
     void dnsFlagsWithoutCredentialsRefused() throws Exception {
         Run r = install("--yes", "--base-domain", "apps.example.hr", "--acme-email", "ops@example.hr",
-                "--dns-provider", "route53", "--repo", "git@git.example.hr:infra/klaster.git");
+                "--dns-provider", "route53", "--repo", "git@git.example.hr:infra/klaster.git", "--repo-host-key",
+                "ssh-ed25519 AAAAC3NzaGitPosluzitelj");
         assertEquals(2, r.code(), r.out());
         assertTrue(r.out().contains("AWS_ACCESS_KEY_ID"), r.out());
         assertFalse(Files.exists(root.resolve("opt")));
@@ -482,9 +684,8 @@ class InstallScriptTest {
         pb.environment().put("SPAAS_ROOT", root.toString());
         pb.environment().put("SHIM_LOG", log.toString());
         pb.environment().putAll(env);
-        Process p = pb.start();
-        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        p.waitFor(60, TimeUnit.SECONDS);
+        pb.redirectInput(ProcessBuilder.Redirect.from(new java.io.File("/dev/null")));
+        String out = runBounded(pb).getValue();
 
         assertTrue(out.contains("[dry-run] curl -fsSL https://download.docker.com/linux/ubuntu/gpg"), out);
         assertTrue(out.contains("URIs: https://download.docker.com/linux/ubuntu"), out);

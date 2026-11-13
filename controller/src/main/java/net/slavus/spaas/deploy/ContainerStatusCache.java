@@ -109,8 +109,13 @@ public class ContainerStatusCache {
         this.clock = clock;
     }
 
+    /** Način postavljanja: bez repoa nema što osvježiti (null izvan CDI-ja). */
+    @Inject
+    net.slavus.spaas.setup.SetupState setup;
+
     @Scheduled(every = "60s", delayed = "20s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledRefresh() {
+        if (setup != null && setup.required()) return;
         try {
             refresh();
         } catch (RuntimeException e) {

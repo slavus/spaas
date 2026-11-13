@@ -1052,6 +1052,7 @@
 			"NODE_CORDONED": "Il nodo non accetta nuovi servizi.",
 			"NODE_HAS_SERVICES": "Il nodo ha ancora servizi.",
 			"NODE_IS_EDGE": "Il nodo edge non può essere rimosso.",
+			"NODE_HOST_KEY_MISMATCH": "La chiave host SSH del nodo non è quella attesa; la connessione viene rifiutata.",
 			"NODE_NOT_FOUND": "Il nodo non esiste.",
 			"NODE_NOT_IN_SWARM": "Il nodo non è ancora nello swarm del cluster; completa il passaggio di rete o la preparazione del nodo.",
 			"NODE_NO_WG": "Il nodo non ha un indirizzo WireGuard.",

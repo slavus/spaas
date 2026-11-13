@@ -22,7 +22,7 @@ class PublicResourceTest {
 
     /** Kontroler s repoom (nije u načinu postavljanja). */
     static final net.slavus.spaas.setup.SetupState CONFIGURED = new net.slavus.spaas.setup.SetupState(
-            Optional.of("ssh://git@h/r.git"), "target/public-resource-test", Optional.empty(), "/services", 22);
+            Optional.of("ssh://git@h/r.git"), "target/public-resource-test", Optional.empty(), "/services", 22, Optional.empty());
 
     @Test
     void defaultLanguageWithoutAuth() {
@@ -30,7 +30,7 @@ class PublicResourceTest {
         Map<String, Object> body = given().when().get("/api/public").then().statusCode(200)
                 .body("defaultLanguage", equalTo("hr")).body("setupRequired", equalTo(false))
                 .extract().jsonPath().getMap("");
-        assertEquals(Set.of("setupRequired", "defaultLanguage"), body.keySet());
+        assertEquals(Set.of("setupRequired", "defaultLanguage", "bootId"), body.keySet());
 
         GitStore git = Mockito.mock(GitStore.class);
         Mockito.when(git.read(RepoPaths.clusterYml())).thenReturn(Optional.of("""
@@ -40,22 +40,28 @@ class PublicResourceTest {
                 edgeNode: edge
                 defaultLanguage: de
                 """.getBytes(StandardCharsets.UTF_8)));
-        assertEquals(new PublicResource.PublicInfo(false, "de"), new PublicResource(git, CONFIGURED).info());
+        assertConfigured("de", new PublicResource(git, CONFIGURED).info());
     }
 
     @Test
     void brokenRepoGivesHr() {
         GitStore broken = Mockito.mock(GitStore.class);
         Mockito.when(broken.read(RepoPaths.clusterYml())).thenThrow(new IllegalStateException("repo ne radi"));
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(broken, CONFIGURED).info());
+        assertConfigured("hr", new PublicResource(broken, CONFIGURED).info());
 
         GitStore garbage = Mockito.mock(GitStore.class);
         Mockito.when(garbage.read(RepoPaths.clusterYml()))
                 .thenReturn(Optional.of("{{{ nije yaml".getBytes(StandardCharsets.UTF_8)));
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(garbage, CONFIGURED).info());
+        assertConfigured("hr", new PublicResource(garbage, CONFIGURED).info());
 
         GitStore empty = Mockito.mock(GitStore.class);
         Mockito.when(empty.read(RepoPaths.clusterYml())).thenReturn(Optional.empty());
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(empty, CONFIGURED).info());
+        assertConfigured("hr", new PublicResource(empty, CONFIGURED).info());
+    }
+
+    private static void assertConfigured(String lang, PublicResource.PublicInfo info) {
+        assertEquals(false, info.setupRequired());
+        assertEquals(lang, info.defaultLanguage());
+        assertEquals(36, info.bootId().length(), info.bootId());
     }
 }

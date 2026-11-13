@@ -130,13 +130,15 @@
 		busy = true;
 		error = null;
 		try {
+			// proces koji obavlja postavljanje; na prijavu tek kad odgovori novi (nakon restarta)
+			const before = (await api.publicInfo()).bootId;
 			done = await api.setup(token, setupRequest(form));
 			try {
 				sessionStorage.removeItem(TOKEN_KEY);
 			} catch {
 				// ništa
 			}
-			if (await waitForRestart(api.publicInfo)) await goto('/login');
+			if (await waitForRestart(before, api.publicInfo)) await goto('/login');
 			else restartFailed = true;
 		} catch (e) {
 			error = describe(e);

@@ -32,6 +32,8 @@ export interface Status {
 export interface PublicInfo {
 	setupRequired: boolean;
 	defaultLanguage: string;
+	/** nasumičan po procesu kontrolera: nakon postavljanja GUI čeka novi proces */
+	bootId: string;
 }
 
 /** Zaglavlje s tokenom postavljanja (`SetupResource.HEADER`). */

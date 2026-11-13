@@ -1,6 +1,5 @@
 package net.slavus.spaas.setup;
 
-import io.vertx.core.http.HttpServerRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
@@ -21,10 +20,10 @@ import net.slavus.spaas.rbac.Public;
 /**
  * Čarobnjak postavljanja, bez sesije ({@link Public}): svaki zahtjev traži zaglavlje {@value #HEADER} s tokenom iz
  * {@code /opt/spaas/.env}. Redom: kad postavljanje nije potrebno (ili zahtjev dolazi kroz proxy, npr. Caddy s
- * {@code X-Forwarded-For}) 404 kao da ruta ne postoji; najviše {@value #MAX_PER_MINUTE} zahtjeva u minuti za sve
- * klijente zajedno (429 {@code SETUP_RATE_LIMITED}, prije provjere tokena); pogrešan ili prazan token 401
- * {@code SETUP_TOKEN_INVALID}. Kontroler je u načinu postavljanja objavljen samo na {@code 127.0.0.1:8080} hosta (SSH
- * tunel); token sam ne otkriva ništa ni u jednom odgovoru.
+ * {@code X-Forwarded-For}) 404 kao da ruta ne postoji; nakon {@value #MAX_PER_MINUTE} pogrešnih tokena u minuti (za
+ * sve klijente zajedno; iza Dockerova NAT-a su ionako ista adresa) 429 {@code SETUP_RATE_LIMITED}; pogrešan ili prazan
+ * token 401 {@code SETUP_TOKEN_INVALID}. Ispravni zahtjevi (ponovno učitavanje, probe) se ne broje. Kontroler je
+ * objavljen samo na localhostu hosta (SSH tunel); token sam ne otkriva ništa ni u jednom odgovoru.
  */
 @Path("/api/setup")
 @Produces(MediaType.APPLICATION_JSON)
@@ -43,71 +42,75 @@ public class SetupResource {
     @Inject
     SetupService service;
 
-    /** Vremena zahtjeva u zadnjoj minuti (svi klijenti; iza Dockerovog NAT-a su ionako ista adresa). */
-    private final Deque<Long> recent = new ArrayDeque<>();
+    /** Vremena pogrešnih tokena u zadnjoj minuti. */
+    private final Deque<Long> failures = new ArrayDeque<>();
     LongSupplier clock = System::nanoTime;
 
     @Public
     @GET
-    public Response info(@Context HttpHeaders headers, @Context HttpServerRequest http) {
-        return guard(headers, http).orElseGet(() -> Response.ok(service.info()).build());
+    public Response info(@Context HttpHeaders headers) {
+        return guard(headers).orElseGet(() -> Response.ok(service.info()).build());
     }
 
     @Public
     @POST
     @Path("/repo-probe")
-    public Response probe(@Context HttpHeaders headers, @Context HttpServerRequest http,
-            SetupService.RepoProbeRequest req) {
-        return guard(headers, http).orElseGet(() -> Response.ok(service.probe(req)).build());
+    public Response probe(@Context HttpHeaders headers, SetupService.RepoProbeRequest req) {
+        return guard(headers).orElseGet(() -> Response.ok(service.probe(req)).build());
     }
 
     @Public
     @POST
-    public Response setup(@Context HttpHeaders headers, @Context HttpServerRequest http,
-            SetupService.SetupRequest req) {
-        return guard(headers, http).orElseGet(() -> {
+    public Response setup(@Context HttpHeaders headers, SetupService.SetupRequest req) {
+        return guard(headers).orElseGet(() -> {
             try {
                 return Response.accepted(service.run(req)).build();
             } catch (SetupService.SetupBusyException e) {
                 return json(Response.Status.CONFLICT, e.getMessage(), SetupService.CODE_RUNNING, null);
+            } catch (SetupService.SetupNotRequiredException e) {
+                return notFound();
             }
         });
     }
 
-    private Optional<Response> guard(HttpHeaders headers, HttpServerRequest http) {
+    private Optional<Response> guard(HttpHeaders headers) {
         boolean proxied = headers.getHeaderString("X-Forwarded-For") != null
                 || headers.getHeaderString(ProxySecret.SECRET_HEADER) != null
                 || headers.getHeaderString(ProxySecret.CLIENT_IP_HEADER) != null;
-        if (proxied || !state.required()) {
-            return Optional.of(Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON)
-                    .entity(Map.of("error", "Ne postoji")).build());
-        }
-        long wait = admit();
+        if (proxied || !state.required()) return Optional.of(notFound());
+        long wait = blockedFor();
         if (wait > 0) {
-            return Optional.of(json(Response.Status.TOO_MANY_REQUESTS, "Previše zahtjeva postavljanja; pokušaj za "
-                    + wait + " s", RATE_LIMITED, wait));
+            return Optional.of(json(Response.Status.TOO_MANY_REQUESTS, "Previše pogrešnih tokena postavljanja; pokušaj"
+                    + " za " + wait + " s", RATE_LIMITED, wait));
         }
         if (!state.tokenMatches(headers.getHeaderString(HEADER))) {
+            recordFailure();
             return Optional.of(json(Response.Status.UNAUTHORIZED, "Token postavljanja nije ispravan: otvori"
                     + " poveznicu koju je ispisao install.sh", TOKEN_INVALID, null));
         }
         return Optional.empty();
     }
 
-    /** 0 kad je zahtjev dopušten, inače sekunde do sljedećeg mjesta u prozoru. */
-    private synchronized long admit() {
+    /** 0 kad pogrešnih tokena u zadnjoj minuti ima manje od ograničenja, inače sekunde do prvog mjesta. */
+    private synchronized long blockedFor() {
         long now = clock.getAsLong();
-        while (!recent.isEmpty() && now - recent.peekFirst() >= WINDOW_NANOS) recent.pollFirst();
-        if (recent.size() >= MAX_PER_MINUTE) {
-            return Math.max(1, (WINDOW_NANOS - (now - recent.peekFirst()) + 999_999_999L) / 1_000_000_000L);
-        }
-        recent.addLast(now);
-        return 0;
+        while (!failures.isEmpty() && now - failures.peekFirst() >= WINDOW_NANOS) failures.pollFirst();
+        if (failures.size() < MAX_PER_MINUTE) return 0;
+        return Math.max(1, (WINDOW_NANOS - (now - failures.peekFirst()) + 999_999_999L) / 1_000_000_000L);
+    }
+
+    private synchronized void recordFailure() {
+        failures.addLast(clock.getAsLong());
     }
 
     /** Samo testovi. */
     synchronized void resetLimitForTests() {
-        recent.clear();
+        failures.clear();
+    }
+
+    private static Response notFound() {
+        return Response.status(Response.Status.NOT_FOUND).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of("error", "Ne postoji")).build();
     }
 
     private static Response json(Response.Status status, String message, String code, Long retryAfter) {

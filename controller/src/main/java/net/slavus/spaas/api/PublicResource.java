@@ -20,15 +20,22 @@ import org.jboss.logging.Logger;
  */
 @Path("/api/public")
 @Produces(MediaType.APPLICATION_JSON)
+@jakarta.inject.Singleton
 public class PublicResource {
 
     private static final Logger LOG = Logger.getLogger(PublicResource.class);
 
-    /** {@code setupRequired}: kontroler je u načinu postavljanja ({@link SetupState}); GUI tada vodi na {@code /setup}. */
-    public record PublicInfo(boolean setupRequired, String defaultLanguage) {}
+    /**
+     * {@code setupRequired}: kontroler je u načinu postavljanja ({@link SetupState}); GUI tada vodi na {@code /setup}.
+     * {@code bootId}: nasumičan po procesu; nakon postavljanja GUI čeka novi proces (drugi {@code bootId}), jer stari
+     * već javlja {@code setupRequired: false} dok još nije izašao. Ne otkriva ništa o klasteru.
+     */
+    public record PublicInfo(boolean setupRequired, String defaultLanguage, String bootId) {}
 
     private final GitStore git;
     private final SetupState setup;
+    /** Stvara se pri pokretanju procesa (ne u buildu native imagea). */
+    private final String bootId = java.util.UUID.randomUUID().toString();
 
     @Inject
     public PublicResource(GitStore git, SetupState setup) {
@@ -42,7 +49,7 @@ public class PublicResource {
     public PublicInfo info() {
         if (setup.required()) {
             // bez repoa: ne pokušava se ni klonirati
-            return new PublicInfo(true, Languages.DEFAULT);
+            return new PublicInfo(true, Languages.DEFAULT, bootId);
         }
         String lang = Languages.DEFAULT;
         try {
@@ -51,6 +58,6 @@ public class PublicResource {
         } catch (RuntimeException e) {
             LOG.debugf("javni podaci: cluster.yml nije čitljiv (%s), jezik %s", e.getMessage(), lang);
         }
-        return new PublicInfo(false, lang);
+        return new PublicInfo(false, lang, bootId);
     }
 }

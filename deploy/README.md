@@ -11,16 +11,21 @@ je ispod bazne putanje upravlja spaas, a kontroler ne smije upravljati samim sob
 curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
 ```
 
-`deploy/install/install.sh` (POSIX sh, prilog releasea) na Ubuntu 22.04/24.04, Debian 12 ili Rocky/Alma 9: provjeri
-root, OS, slobodne portove `127.0.0.1:8080` i 7080 (`--agent-port`), `sshd -T` (ključ za root), instalira Docker iz
+`deploy/install/install.sh` (POSIX sh, prilog releasea; izdanje u njega upisuje svoju verziju) na Ubuntu 22.04/24.04,
+Debian 12 ili Rocky/Alma 9: provjeri root, OS, curl ili wget, slobodne portove GUI-ja 8080 (`--gui-port`, samo
+`127.0.0.1`) i agenta 7080 (`--agent-port`), `sshd -T` (ključ za root) i otiske host ključeva iz `/etc/ssh` (kontroler
+prihvaća samo njih za edge, bez TOFU-a), instalira Docker iz
 Dockerova repoa samo ako ga nema, povuče imageove, stvori mrežu `edge`, `/opt/spaas` (compose iz imagea kontrolera,
 `.env` 0600 s tokenom postavljanja i `SPAAS_IMAGES_PREFIX`), ključ kontrolera doda u `/root/.ssh/authorized_keys` i
 podigne kontroler u načinu postavljanja. Čarobnjak je samo kroz SSH tunel (`ssh -L 8080:127.0.0.1:8080 root@<server>`,
 pa ispisana poveznica `http://localhost:8080/setup#<token>`). spaas Caddy se priprema samo kad `<bazna putanja>/caddy`
 ne postoji i portovi 80/443 su slobodni; inače postojeći web poslužitelj ostaje netaknut („Postojeći server“ dolje).
 Ponovno pokretanje na instaliranom serveru ništa ne mijenja. Sa zastavicama `--base-domain … --acme-email …
-(--dns-provider … | --tls internal) --repo …` init se izvodi odmah (DNS vrijednosti iz okoline, npr. `DNS_API_TOKEN`).
-Ručni postupak je ispod.
+(--dns-provider … | --tls internal) --repo … --repo-host-key "ssh-ed25519 AAAA…"` init se izvodi odmah (DNS vrijednosti
+iz okoline, npr. `DNS_API_TOKEN`; host ključ git poslužitelja iz `ssh-keyscan -t ed25519 <host>`, otisak usporediti s
+onim koji objavljuje poslužitelj). Bez terminala (cloud-init) treba `--yes` (`curl … | sh -s -- --yes`); arhiva
+imageova (`--images-archive`) traži `--images-archive-sha256` ili `SHA256SUMS` uz arhivu. Port agenta je javan dok spaas
+ne primijeni vatrozid na edge. Ručni postupak je ispod.
 
 ## 1. Imageovi
 

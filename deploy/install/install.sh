@@ -4,22 +4,28 @@
 #   curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
 #
 # Bez zastavica init-a kontroler se podiže u načinu postavljanja: čarobnjak je samo na 127.0.0.1:8080 (SSH tunel),
-# uz jednokratni token u fragmentu URL-a. Sa zastavicama (--base-domain … --repo …) se izvodi `spaas init` odmah.
+# uz jednokratni token u fragmentu URL-a. Sa zastavicama (--base-domain … --repo … --repo-host-key …) se izvodi
+# `spaas init` odmah.
 #
 # Pravila (plan 9, Task 11):
 #   - ponovno pokretanje na instaliranom serveru (postoji /opt/spaas/compose.yml) ništa ne mijenja, samo ispiše stanje
 #   - postojeći Docker se ne nadograđuje; postojeći Caddy, servisi i <bazna putanja>/* se ne diraju (put
 #     „Existing server“): spaas Caddy se priprema samo kad <bazna putanja>/caddy ne postoji i portovi 80/443 su slobodni
-#   - sve provjere (root, OS, portovi 8080 i agenta, sshd) idu prije bilo kakve izmjene
+#   - sve provjere (root, OS, portovi GUI-ja i agenta, sshd, curl/wget, arhiva) idu prije bilo kakve izmjene
+#   - bez TOFU-a: otisci host ključeva iz /etc/ssh idu kontroleru (edge), ključ git poslužitelja se zadaje
 #   - /opt/spaas/compose.yml održava spaas (instalacija i nadogradnja ga prepisuju); vlastite izmjene idu u
-#     compose.override.yml
+#     compose.override.yml, postavke u .env
 #   - tajne (token postavljanja, lozinka admina, DNS token) idu samo u datoteke 0600, nikad u argumente naredbi
+#   - cijeli tok je u main(), pozvan u zadnjem retku: kod `curl | sh` ljuska čita skriptu sa stdina, pa prekinut
+#     download ne izvodi pola skripte, a naredbe koje čitaju stdin (docker compose run je zadano interaktivan, apt-get,
+#     dnf) dobivaju </dev/null i ne „pojedu“ ostatak skripte
 #
 # Samo za testove: SPAAS_ROOT (prefiks svih putanja hosta), SPAAS_INSTALL_DRY_RUN=1 (instalacija paketa i systemctl se
 # samo ispisuju).
 set -eu
 umask 077
 
+# release.yml ovaj redak zamjenjuje verzijom izdanja (npr. ghcr.io/slavus/spaas-controller:0.9.0)
 DEFAULT_IMAGE="ghcr.io/slavus/spaas-controller:latest"
 DOCS_EXISTING="https://github.com/slavus/spaas/blob/main/docs/guide/install.md#existing-server"
 
@@ -38,69 +44,80 @@ die() {
 
 usage() {
 	cat <<'EOF'
-Usage: install.sh [--yes] [--base-path /services] [--controller-image <ref>] [--images-archive <tar>]
-                  [--agent-port <port>]
-                  [--base-domain <domain> --acme-email <e-mail> (--dns-provider <id> | --tls internal) --repo <url>]
+Usage: install.sh [--yes] [--base-path /services] [--controller-image <ref>]
+                  [--images-archive <tar> [--images-archive-sha256 <hex>]] [--agent-port <port>] [--gui-port <port>]
+                  [--base-domain <domain> --acme-email <e-mail> (--dns-provider <id> | --tls internal)
+                   --repo <url> --repo-host-key "<type> <base64>"]
 
 Without --base-domain/--repo the controller starts in setup mode: finish the setup in the browser through an SSH
 tunnel (the command is printed at the end). With them, `spaas init` runs right away; DNS provider credentials are
-read from the environment (DNS_API_TOKEN, or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_REGION for route53).
+read from the environment (DNS_API_TOKEN, or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY/AWS_REGION for route53), and
+the git server's SSH host key must be given with --repo-host-key (get it with `ssh-keyscan -t ed25519 <host>` and
+compare its fingerprint with the one your git server publishes).
+
+For unattended installs (cloud-init, no terminal) pass --yes:  curl -fsSL …/install.sh | sh -s -- --yes
+An images archive must come with its checksum: --images-archive-sha256, or a SHA256SUMS file next to the archive.
 EOF
 }
-
-# ------------------------------------------------------------------ argumenti
-
-YES=0
-BASE_PATH=/services
-IMAGE=""
-ARCHIVE=""
-AGENT_PORT=""
-BASE_DOMAIN=""
-ACME_EMAIL=""
-DNS_PROVIDER=""
-REPO=""
-TLS=""
-
-need_value() {
-	[ "$2" -ge 2 ] || die 2 "$1 needs a value"
-}
-
-while [ $# -gt 0 ]; do
-	case "$1" in
-	-y | --yes)
-		YES=1
-		shift
-		;;
-	-h | --help)
-		usage
-		exit 0
-		;;
-	--base-path | --controller-image | --images-archive | --agent-port | --base-domain | --acme-email | \
-		--dns-provider | --repo | --tls)
-		need_value "$1" $#
-		case "$1" in
-		--base-path) BASE_PATH=$2 ;;
-		--controller-image) IMAGE=$2 ;;
-		--images-archive) ARCHIVE=$2 ;;
-		--agent-port) AGENT_PORT=$2 ;;
-		--base-domain) BASE_DOMAIN=$2 ;;
-		--acme-email) ACME_EMAIL=$2 ;;
-		--dns-provider) DNS_PROVIDER=$2 ;;
-		--repo) REPO=$2 ;;
-		--tls) TLS=$2 ;;
-		esac
-		shift 2
-		;;
-	*)
-		usage >&2
-		die 2 "unknown argument: $1"
-		;;
-	esac
-done
 
 # vrijednost bez razmaka, navodnika, obrnute kose crte i znakova ljuske (ide u .env i u argumente docker compose run)
 safe() {
 	printf '%s' "$1" | grep -Eq '^[A-Za-z0-9@%+=:,./_~-]+$'
+}
+
+valid_port() {
+	printf '%s' "$1" | grep -Eq '^[0-9]{1,5}$' && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+parse_args() {
+	YES=0
+	BASE_PATH=/services
+	IMAGE=""
+	ARCHIVE=""
+	ARCHIVE_SHA=""
+	AGENT_PORT=""
+	GUI_PORT=""
+	BASE_DOMAIN=""
+	ACME_EMAIL=""
+	DNS_PROVIDER=""
+	REPO=""
+	REPO_HOST_KEY=""
+	TLS=""
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		-y | --yes)
+			YES=1
+			shift
+			;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		--base-path | --controller-image | --images-archive | --images-archive-sha256 | --agent-port | --gui-port | \
+			--base-domain | --acme-email | --dns-provider | --repo | --repo-host-key | --tls)
+			[ $# -ge 2 ] || die 2 "$1 needs a value"
+			case "$1" in
+			--base-path) BASE_PATH=$2 ;;
+			--controller-image) IMAGE=$2 ;;
+			--images-archive) ARCHIVE=$2 ;;
+			--images-archive-sha256) ARCHIVE_SHA=$2 ;;
+			--agent-port) AGENT_PORT=$2 ;;
+			--gui-port) GUI_PORT=$2 ;;
+			--base-domain) BASE_DOMAIN=$2 ;;
+			--acme-email) ACME_EMAIL=$2 ;;
+			--dns-provider) DNS_PROVIDER=$2 ;;
+			--repo) REPO=$2 ;;
+			--repo-host-key) REPO_HOST_KEY=$2 ;;
+			--tls) TLS=$2 ;;
+			esac
+			shift 2
+			;;
+		*)
+			usage >&2
+			die 2 "unknown argument: $1"
+			;;
+		esac
+	done
 }
 
 validate_args() {
@@ -115,12 +132,16 @@ validate_args() {
 	fi
 	[ -z "$IMAGE" ] && IMAGE=$DEFAULT_IMAGE
 	printf '%s' "$IMAGE" | grep -Eq '^[a-z0-9][a-z0-9._/:@-]*$' || die 2 "--controller-image is not a valid image reference"
-	if [ -n "$ARCHIVE" ] && [ ! -f "$ARCHIVE" ]; then die 2 "--images-archive: $ARCHIVE does not exist"; fi
 	if [ -n "$AGENT_PORT" ]; then
 		valid_port "$AGENT_PORT" || die 2 "--agent-port must be a number from 1 to 65535"
 	fi
+	if [ -n "$GUI_PORT" ]; then
+		valid_port "$GUI_PORT" || die 2 "--gui-port must be a number from 1 to 65535"
+	fi
+	GUI=${GUI_PORT:-8080}
+	if [ -n "$ARCHIVE" ]; then check_archive; fi
 	INIT=0
-	if [ -n "$BASE_DOMAIN$ACME_EMAIL$DNS_PROVIDER$REPO$TLS" ]; then
+	if [ -n "$BASE_DOMAIN$ACME_EMAIL$DNS_PROVIDER$REPO$TLS$REPO_HOST_KEY" ]; then
 		INIT=1
 		[ -n "$BASE_DOMAIN" ] || die 2 "missing --base-domain"
 		[ -n "$ACME_EMAIL" ] || die 2 "missing --acme-email"
@@ -128,6 +149,15 @@ validate_args() {
 		printf '%s' "$BASE_DOMAIN" | grep -Eq '^[A-Za-z0-9.-]+$' || die 2 "--base-domain is not a valid domain"
 		safe "$ACME_EMAIL" || die 2 "--acme-email is not valid"
 		safe "$REPO" || die 2 "--repo must be an SSH url without spaces (git@host:path or ssh://...)"
+		if [ -z "$REPO_HOST_KEY" ]; then
+			die 2 "--repo-host-key is required (no trust on first use): get the git server's key with" \
+				"'ssh-keyscan -t ed25519 <git host>', check its fingerprint ('ssh-keygen -lf -') against the one your" \
+				"git server publishes, and pass the line as --repo-host-key \"ssh-ed25519 AAAA…\"; nothing was changed."
+		fi
+		REPO_HOST_KEY=$(printf '%s' "$REPO_HOST_KEY" | awk '{print $1" "$2}')
+		printf '%s' "$REPO_HOST_KEY" |
+			grep -Eq '^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+=*$' ||
+			die 2 "--repo-host-key must be a public key line \"<type> <base64>\" (as printed by ssh-keyscan)"
 		if [ -n "$TLS" ] && [ "$TLS" != internal ]; then die 2 "--tls only supports the value internal"; fi
 		if [ -z "$TLS" ]; then
 			[ -n "$DNS_PROVIDER" ] || die 2 "missing --dns-provider (or --tls internal)"
@@ -140,8 +170,19 @@ validate_args() {
 	fi
 }
 
-valid_port() {
-	printf '%s' "$1" | grep -Eq '^[0-9]{1,5}$' && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+# arhiva imageova (server bez registryja) samo uz provjereni sažetak: zadan, ili iz SHA256SUMS uz arhivu
+check_archive() {
+	[ -f "$ARCHIVE" ] || die 2 "--images-archive: $ARCHIVE does not exist"
+	if [ -z "$ARCHIVE_SHA" ]; then
+		sums="$(dirname "$ARCHIVE")/SHA256SUMS"
+		[ -f "$sums" ] && ARCHIVE_SHA=$(awk -v f="$(basename "$ARCHIVE")" '$2 == f || $2 == "*" f {print $1; exit}' "$sums")
+	fi
+	[ -n "$ARCHIVE_SHA" ] || die 2 "--images-archive needs its checksum: pass --images-archive-sha256 <hex> or put the" \
+		"release SHA256SUMS next to the archive"
+	printf '%s' "$ARCHIVE_SHA" | grep -Eq '^[0-9a-fA-F]{64}$' || die 2 "--images-archive-sha256 must be 64 hex digits"
+	got=$(sha256sum "$ARCHIVE" | awk '{print $1}')
+	[ "$got" = "$(printf '%s' "$ARCHIVE_SHA" | tr 'A-F' 'a-f')" ] ||
+		die 2 "--images-archive: checksum does not match ($got); nothing was changed"
 }
 
 # ------------------------------------------------------------------ provjere (ništa se ne mijenja)
@@ -159,6 +200,25 @@ check_root_and_os() {
 	esac
 }
 
+# čekanje spremnosti kontrolera treba curl ili wget (provjera prije izmjena, ne nakon 3 minute čekanja)
+check_http_client() {
+	if command -v curl >/dev/null 2>&1; then
+		HTTP=curl
+	elif command -v wget >/dev/null 2>&1; then
+		HTTP=wget
+	else
+		die 2 "curl or wget is required; nothing was changed"
+	fi
+}
+
+http_ok() {
+	if [ "$HTTP" = curl ]; then
+		curl -fsS -o /dev/null "$1" 2>/dev/null
+	else
+		wget -q -O /dev/null "$1" 2>/dev/null
+	fi
+}
+
 port_busy() {
 	# $1 = t|u, $2 = port; ss je u iproute2 na svim podržanim distribucijama
 	[ -n "$(ss "-Hln$1" "sport = :$2" 2>/dev/null)" ]
@@ -166,13 +226,13 @@ port_busy() {
 
 check_ports() {
 	command -v ss >/dev/null 2>&1 || die 2 "ss (iproute2) is required"
-	if port_busy t 8080; then
-		die 5 "port 8080 is in use: the controller publishes 127.0.0.1:8080 (setup wizard and SSH tunnel). Free the" \
-			"port and run the installer again; nothing was changed."
+	if port_busy t "$GUI"; then
+		die 5 "port $GUI is in use: the controller publishes 127.0.0.1:$GUI (web interface and setup wizard, SSH" \
+			"tunnel only). Choose a free one with --gui-port <port>; nothing was changed."
 	fi
-	ap=${AGENT_PORT:-7080}
-	if port_busy t "$ap"; then
-		die 5 "port $ap is in use: nodes in agent mode send metrics to the edge on this port. Choose a free one" \
+	AP=${AGENT_PORT:-7080}
+	if port_busy t "$AP"; then
+		die 5 "port $AP is in use: nodes in agent mode send metrics to the edge on this port. Choose a free one" \
 			"with --agent-port <port>; nothing was changed."
 	fi
 	CADDY=1
@@ -209,6 +269,14 @@ check_sshd() {
 	fi
 	EDGE_PORT=$(printf '%s\n' "$cfg" | awk 'tolower($1)=="port"{print $2; exit}')
 	valid_port "${EDGE_PORT:-x}" || EDGE_PORT=22
+	# otisci host ključeva ovog hosta: kontroler prihvaća samo ove ključeve edgea (bez TOFU-a)
+	HOSTKEYS=""
+	for f in "$R"/etc/ssh/ssh_host_*_key.pub; do
+		[ -f "$f" ] || continue
+		fp=$(ssh-keygen -lf "$f" 2>/dev/null </dev/null | awk '{print $2}')
+		case "$fp" in SHA256:*) HOSTKEYS="${HOSTKEYS:+$HOSTKEYS,}$fp" ;; esac
+	done
+	[ -n "$HOSTKEYS" ] || die 4 "no SSH host keys found (/etc/ssh/ssh_host_*_key.pub, ssh-keygen); nothing was changed"
 }
 
 check_dns_env() {
@@ -219,6 +287,20 @@ check_dns_env() {
 			"(it is never passed on the command line); nothing was changed."
 		safe "$v" || die 2 "$k contains unsupported characters (spaces, quotes, backslashes or shell characters)"
 	done
+}
+
+# potvrda na terminalu; bez terminala (cloud-init, CI) traži se --yes
+confirm() {
+	[ "$YES" = 1 ] && return 0
+	[ -z "$R" ] || return 0
+	if ! (exec </dev/tty) 2>/dev/null; then
+		die 1 "no terminal to confirm the installation; for unattended installs pass --yes" \
+			"(curl -fsSL …/install.sh | sh -s -- --yes); nothing was changed"
+	fi
+	printf 'Continue? [y/N] '
+	answer=""
+	read -r answer </dev/tty || answer=""
+	case "$answer" in y | Y | yes | d | D | da) ;; *) die 1 "cancelled; nothing was changed" ;; esac
 }
 
 # ------------------------------------------------------------------ stanje (ponovno pokretanje)
@@ -236,14 +318,15 @@ server_ip() {
 print_tunnel() {
 	say ""
 	say "Finish the setup in your browser:"
-	say "  1. on your computer open an SSH tunnel:  ssh -L 8080:127.0.0.1:8080 root@$(server_ip)"
+	say "  1. on your computer open an SSH tunnel:  ssh -L 8080:127.0.0.1:$2 root@$(server_ip)"
 	say "  2. open  http://localhost:8080/setup#$1"
 	say "The wizard is reachable only through the tunnel; the token is valid until the setup is finished."
 }
 
 status() {
 	say "spaas is already installed in /opt/spaas; nothing was changed."
-	if docker compose -f "$SPAAS_DIR/compose.yml" ps --status running --services 2>/dev/null | grep -qx controller; then
+	if docker compose -f "$SPAAS_DIR/compose.yml" ps --status running --services 2>/dev/null </dev/null |
+		grep -qx controller; then
 		say "Controller: running ($(get_env "$SPAAS_DIR/.env" SPAAS_CONTROLLER_IMAGE))."
 	else
 		say "Controller: not running. Start it with: cd /opt/spaas && docker compose up -d"
@@ -251,7 +334,8 @@ status() {
 	fi
 	token=$(get_env "$SPAAS_DIR/.env" SPAAS_SETUP_TOKEN)
 	if [ -n "$token" ] && [ ! -f "$SPAAS_DIR/_data/state/setup.done" ]; then
-		print_tunnel "$token"
+		gp=$(get_env "$SPAAS_DIR/.env" SPAAS_GUI_PORT)
+		print_tunnel "$token" "${gp:-8080}"
 	fi
 	say "Upgrades: Settings → spaas in the web interface."
 }
@@ -262,13 +346,13 @@ run() {
 	if [ "$DRY_RUN" = 1 ]; then
 		say "[dry-run] $*"
 	else
-		"$@"
+		"$@" </dev/null
 	fi
 }
 
 install_docker() {
 	if command -v docker >/dev/null 2>&1; then
-		docker compose version >/dev/null 2>&1 ||
+		docker compose version >/dev/null 2>&1 </dev/null ||
 			die 2 "Docker is installed but the compose plugin is missing; install docker-compose-plugin (the existing" \
 				"Docker is not modified by this installer)."
 		return 0
@@ -307,24 +391,25 @@ Signed-By: /etc/apt/keyrings/docker.asc"
 images() {
 	if [ -n "$ARCHIVE" ]; then
 		say "Loading images from $ARCHIVE…"
-		docker load -i "$ARCHIVE" >/dev/null
+		docker load -i "$ARCHIVE" >/dev/null </dev/null
 	else
 		say "Pulling $IMAGE…"
-		docker pull -q "$IMAGE" >/dev/null
+		docker pull -q "$IMAGE" >/dev/null </dev/null
 	fi
 	PINNED=$IMAGE
 	case "$IMAGE" in
 	*:latest)
-		ver=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE" 2>/dev/null || true)
+		ver=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE" \
+			2>/dev/null </dev/null || true)
 		if printf '%s' "$ver" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$' && [ "$ver" != 0.0.0-dev ]; then
 			PINNED="${IMAGE%:latest}:$ver"
-			docker tag "$IMAGE" "$PINNED"
+			docker tag "$IMAGE" "$PINNED" </dev/null
 		fi
 		;;
 	esac
 	# prefiks registryja imageova spaas-node i spaas-caddy (spaas.images.prefix): onaj s kojim je kontroler izgrađen
 	# (ENV SPAAS_IMAGES_PREFIX u imageu, fork ga postavlja na svoj), inače iz imena imagea kontrolera
-	PREFIX=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PINNED" 2>/dev/null |
+	PREFIX=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PINNED" 2>/dev/null </dev/null |
 		sed -n 's/^SPAAS_IMAGES_PREFIX=//p' | tail -n 1 || true)
 	if [ -z "$PREFIX" ]; then
 		case "$IMAGE" in
@@ -337,30 +422,30 @@ images() {
 }
 
 cleanup() {
-	if [ -n "$CID" ]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
+	if [ -n "$CID" ]; then docker rm -f "$CID" >/dev/null 2>&1 </dev/null || true; fi
 	rm -f "$SPAAS_DIR/compose.yml.install" "$SPAAS_DIR/caddy-compose.yml.install" 2>/dev/null || true
 }
 
-# compose datoteke iz imagea kontrolera (uvijek odgovaraju njegovoj verziji); u mjesto idu tek na kraju
+# compose datoteke iz imagea kontrolera (uvijek odgovaraju njegovoj verziji); u mjesto idu tek nakon uspjeha
 deploy_files() {
-	docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
+	docker network inspect edge >/dev/null 2>&1 </dev/null || docker network create edge >/dev/null </dev/null
 	mkdir -p "$SPAAS_DIR/_data/state" "$SPAAS_DIR/_data/keys"
 	chmod 700 "$SPAAS_DIR" "$SPAAS_DIR/_data/keys"
 	# kontroler radi kao korisnik 1001; ključevi su samo njegovi
 	chown -R 1001 "$SPAAS_DIR/_data"
-	CID=$(docker create "$PINNED")
-	docker cp "$CID:/work/deploy/edge/spaas/compose.yml" "$SPAAS_DIR/compose.yml.install"
+	CID=$(docker create "$PINNED" </dev/null)
+	docker cp "$CID:/work/deploy/edge/spaas/compose.yml" "$SPAAS_DIR/compose.yml.install" </dev/null
 	if [ "$CADDY" = 1 ]; then
-		docker cp "$CID:/work/deploy/edge/caddy/compose.yml" "$SPAAS_DIR/caddy-compose.yml.install"
+		docker cp "$CID:/work/deploy/edge/caddy/compose.yml" "$SPAAS_DIR/caddy-compose.yml.install" </dev/null
 	fi
-	docker rm "$CID" >/dev/null
+	docker rm "$CID" >/dev/null </dev/null
 	CID=""
 	if [ "$CADDY" = 1 ] && [ -z "$ARCHIVE" ]; then
 		caddy_image=$(sed -n 's/^[[:space:]]*image:[[:space:]]*//p' "$SPAAS_DIR/caddy-compose.yml.install" | head -n 1 |
 			sed "s|\${SPAAS_IMAGES_PREFIX[^}]*}|$PREFIX|")
 		if [ -n "$caddy_image" ]; then
 			say "Pulling $caddy_image…"
-			docker pull -q "$caddy_image" >/dev/null
+			docker pull -q "$caddy_image" >/dev/null </dev/null
 		fi
 	fi
 }
@@ -377,16 +462,32 @@ set_env() {
 	mv "$tmp" "$f"
 }
 
+unset_env() {
+	f=$1
+	shift
+	[ -f "$f" ] || return 0
+	for k in "$@"; do
+		tmp="$f.tmp.$$"
+		{ grep -v "^$k=" "$f" || true; } >"$tmp"
+		chmod 600 "$tmp"
+		mv "$tmp" "$f"
+	done
+}
+
 random_token() {
 	head -c "$1" /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n'
 }
 
 write_env() {
 	ENV="$SPAAS_DIR/.env"
+	PREV_REPO=$(get_env "$ENV" SPAAS_REPO_URL)
 	set_env "$ENV" SPAAS_CONTROLLER_IMAGE "$PINNED"
 	set_env "$ENV" SPAAS_IMAGES_PREFIX "$PREFIX"
 	if [ -n "$AGENT_PORT" ]; then set_env "$ENV" SPAAS_AGENT_PORT "$AGENT_PORT"; fi
+	if [ -n "$GUI_PORT" ]; then set_env "$ENV" SPAAS_GUI_PORT "$GUI_PORT"; fi
 	if [ "$INIT" = 1 ]; then
+		# ostaci prekinutog načina postavljanja
+		unset_env "$ENV" SPAAS_SETUP_TOKEN SPAAS_SETUP_BASE_PATH SPAAS_SETUP_EDGE_PORT SPAAS_SETUP_EDGE_HOSTKEYS
 		set_env "$ENV" SPAAS_REPO_URL "$REPO"
 		ADMIN_PASSWORD=$(get_env "$ENV" SPAAS_ADMIN_PASSWORD)
 		if [ -z "$ADMIN_PASSWORD" ]; then
@@ -394,19 +495,22 @@ write_env() {
 			set_env "$ENV" SPAAS_ADMIN_PASSWORD "$ADMIN_PASSWORD"
 		fi
 	else
+		# ostaci prekinutog pokretanja sa zastavicama: s njima kontroler ne bi ušao u način postavljanja
+		unset_env "$ENV" SPAAS_REPO_URL SPAAS_ADMIN_PASSWORD
 		TOKEN=$(get_env "$ENV" SPAAS_SETUP_TOKEN)
 		if [ -z "$TOKEN" ]; then
 			TOKEN=$(random_token 32)
 			set_env "$ENV" SPAAS_SETUP_TOKEN "$TOKEN"
 		fi
 		set_env "$ENV" SPAAS_SETUP_BASE_PATH "$BASE_PATH"
+		set_env "$ENV" SPAAS_SETUP_EDGE_HOSTKEYS "$HOSTKEYS"
 		if [ "$EDGE_PORT" != 22 ]; then set_env "$ENV" SPAAS_SETUP_EDGE_PORT "$EDGE_PORT"; fi
 	fi
 	chmod 600 "$ENV"
 }
 
 compose_install() {
-	docker compose -f "$SPAAS_DIR/compose.yml.install" "$@"
+	docker compose -f "$SPAAS_DIR/compose.yml.install" "$@" </dev/null
 }
 
 keygen() {
@@ -428,79 +532,74 @@ authorize_key() {
 	fi
 	if [ -s "$ak" ] && [ -n "$(tail -c 1 "$ak")" ]; then printf '\n' >>"$ak"; fi
 	printf '%s spaas-controller\n' "$PUBKEY" >>"$ak"
-	if [ -z "$R" ] && command -v restorecon >/dev/null 2>&1; then restorecon -R "$sshdir" || true; fi
+	if [ -z "$R" ] && command -v restorecon >/dev/null 2>&1; then restorecon -R "$sshdir" </dev/null || true; fi
 }
 
 wait_ready() {
 	i=0
 	while [ "$i" -lt 90 ]; do
-		if curl -fsS -o /dev/null http://127.0.0.1:8080/q/health/ready 2>/dev/null; then return 0; fi
+		if http_ok "http://127.0.0.1:$GUI/q/health/ready"; then return 0; fi
 		i=$((i + 1))
 		sleep 2
 	done
 	die 1 "the controller did not become ready in 3 minutes; see: cd /opt/spaas && docker compose logs controller"
 }
 
+place_controller() {
+	mv "$SPAAS_DIR/compose.yml.install" "$SPAAS_DIR/compose.yml"
+	chmod 644 "$SPAAS_DIR/compose.yml"
+}
+
 place_caddy() {
 	[ "$CADDY" = 1 ] || return 0
+	base_created=0
+	[ -d "$R$BASE_PATH" ] || base_created=1
 	mkdir -p "$CADDY_DIR/conf"
-	chmod 755 "$R$BASE_PATH" "$CADDY_DIR" "$CADDY_DIR/conf" 2>/dev/null || true
+	# postojeća bazna putanja zadržava svoja prava; mijenja se samo ono što je instalacija stvorila
+	if [ "$base_created" = 1 ]; then chmod 755 "$R$BASE_PATH"; fi
+	chmod 755 "$CADDY_DIR" "$CADDY_DIR/conf"
 	mv "$SPAAS_DIR/caddy-compose.yml.install" "$CADDY_DIR/compose.yml"
 	chmod 644 "$CADDY_DIR/compose.yml"
 }
 
-# ------------------------------------------------------------------ tijek
+start_controller() {
+	docker compose -f "$SPAAS_DIR/compose.yml" up -d </dev/null
+	wait_ready
+}
 
-validate_args
-check_root_and_os
-if [ -f "$SPAAS_DIR/compose.yml" ]; then
-	status
-	exit 0
-fi
-check_ports
-check_sshd
-check_dns_env
+agent_port_note() {
+	say ""
+	say "Note: the agent port ${AP}/tcp is published on all interfaces until spaas applies its firewall to this node"
+	say "(Nodes → edge → firewall). Until then restrict it with your firewall or SPAAS_AGENT_BIND in /opt/spaas/.env."
+}
 
-say "spaas will be installed on this server:"
-say "  controller:  /opt/spaas ($IMAGE), GUI and setup on 127.0.0.1:8080, agent port ${AGENT_PORT:-7080}"
-say "  services:    $BASE_PATH"
-if [ "$CADDY" = 1 ]; then
-	say "  caddy:       $BASE_PATH/caddy (ports 80 and 443)"
-else
-	say "  caddy:       not set up ($CADDY_REASON); see \"Existing server\": $DOCS_EXISTING"
-fi
-if [ "$YES" != 1 ] && [ -r /dev/tty ] && [ -z "$R" ]; then
-	printf 'Continue? [y/N] '
-	read -r answer </dev/tty || answer=""
-	case "$answer" in y | Y | yes | d | D | da) ;; *) die 1 "cancelled; nothing was changed" ;; esac
-fi
-
-trap cleanup EXIT
-install_docker
-images
-deploy_files
-write_env
-keygen
-authorize_key
-
-if [ "$INIT" = 1 ]; then
+# init sa zastavicama; nakon uspješnog pusha compose kontrolera odmah ide na mjesto, a Caddy ne ruši instalaciju
+init_flags() {
 	set -- init --base-domain "$BASE_DOMAIN" --acme-email "$ACME_EMAIL" --repo "$REPO" --base-path "$BASE_PATH" \
-		--write-caddyfile /data/state/Caddyfile.init
+		--write-caddyfile /data/state/Caddyfile.init --repo-host-key "$REPO_HOST_KEY" --edge-host-keys "$HOSTKEYS"
 	if [ -n "$TLS" ]; then set -- "$@" --tls internal; else set -- "$@" --dns-provider "$DNS_PROVIDER"; fi
 	if [ "$EDGE_PORT" != 22 ]; then set -- "$@" --edge-port "$EDGE_PORT"; fi
 	code=0
 	compose_install run --rm --no-deps -T controller "$@" || code=$?
-	if [ "$code" != 0 ]; then
+	resumed=0
+	if [ "$code" = 5 ] && [ "$PREV_REPO" = "$REPO" ]; then
+		# prethodno pokretanje je pushalo klaster u ovaj repo pa je prekinuto: nastavlja se
+		say "The repository already contains this cluster (an earlier run pushed it); continuing."
+		resumed=1
+	elif [ "$code" = 5 ]; then
+		say ""
+		say "The repository already contains a cluster (cluster.yml). Use an empty repository; nothing was installed."
+		exit 5
+	elif [ "$code" != 0 ]; then
 		say ""
 		say "spaas init did not finish (exit $code). If the repository rejected the key, add this key to the git"
 		say "repository as a deploy key with write access and run the same install command again:"
 		say "  $PUBKEY"
 		exit "$code"
 	fi
+	place_controller
 	if [ "$CADDY" = 1 ]; then
 		place_caddy
-		mv "$SPAAS_DIR/_data/state/Caddyfile.init" "$CADDY_DIR/conf/Caddyfile"
-		chmod 644 "$CADDY_DIR/conf/Caddyfile"
 		: >"$CADDY_DIR/.env"
 		chmod 600 "$CADDY_DIR/.env"
 		# ${SPAAS_IMAGES_PREFIX:-…} u compose.yml Caddyja: isti registry kao kontroler i node
@@ -509,31 +608,83 @@ if [ "$INIT" = 1 ]; then
 			eval "v=\${$k}"
 			printf "%s='%s'\n" "$k" "$v" >>"$CADDY_DIR/.env"
 		done
-		docker compose -f "$CADDY_DIR/compose.yml" up -d
+		if [ "$resumed" = 1 ] || [ ! -f "$SPAAS_DIR/_data/state/Caddyfile.init" ]; then
+			CADDY_NOTE="Caddy was not started: copy caddy/Caddyfile from the repository to $BASE_PATH/caddy/conf/Caddyfile,
+then run: cd $BASE_PATH/caddy && docker compose up -d"
+		else
+			mv "$SPAAS_DIR/_data/state/Caddyfile.init" "$CADDY_DIR/conf/Caddyfile"
+			chmod 644 "$CADDY_DIR/conf/Caddyfile"
+			if ! docker compose -f "$CADDY_DIR/compose.yml" up -d </dev/null; then
+				CADDY_NOTE="Caddy did not start (see the error above). Fix it, then run: cd $BASE_PATH/caddy && docker compose up -d"
+			fi
+		fi
 	fi
 	rm -f "$SPAAS_DIR/_data/state/Caddyfile.init"
-	mv "$SPAAS_DIR/compose.yml.install" "$SPAAS_DIR/compose.yml"
-	chmod 644 "$SPAAS_DIR/compose.yml"
-	docker compose -f "$SPAAS_DIR/compose.yml" up -d
-	wait_ready
+	start_controller
 	say ""
 	say "spaas is installed. The web interface: https://spaas.$BASE_DOMAIN"
 	say "First login: admin / $ADMIN_PASSWORD"
 	say "Change the password after the first login and remove SPAAS_ADMIN_PASSWORD from /opt/spaas/.env."
-else
+	if [ -n "${CADDY_NOTE:-}" ]; then
+		say ""
+		say "$CADDY_NOTE"
+	fi
+}
+
+setup_mode() {
 	place_caddy
-	mv "$SPAAS_DIR/compose.yml.install" "$SPAAS_DIR/compose.yml"
-	chmod 644 "$SPAAS_DIR/compose.yml"
-	docker compose -f "$SPAAS_DIR/compose.yml" up -d
-	wait_ready
+	place_controller
+	start_controller
 	say ""
 	say "The spaas controller is running in setup mode."
-	print_tunnel "$TOKEN"
+	print_tunnel "$TOKEN" "$GUI"
 	if [ "$CADDY" != 1 ]; then
 		say "Caddy was not set up ($CADDY_REASON): the existing web server keeps running. See \"Existing server\":"
 		say "  $DOCS_EXISTING"
 	fi
-fi
-say ""
-say "Controller public key (git deploy key with write access; already added to /root/.ssh/authorized_keys):"
-say "  $PUBKEY"
+}
+
+# ------------------------------------------------------------------ tijek
+
+main() {
+	parse_args "$@"
+	validate_args
+	check_root_and_os
+	if [ -f "$SPAAS_DIR/compose.yml" ]; then
+		status
+		exit 0
+	fi
+	check_http_client
+	check_ports
+	check_sshd
+	check_dns_env
+
+	say "spaas will be installed on this server:"
+	say "  controller:  /opt/spaas ($IMAGE), web interface and setup on 127.0.0.1:$GUI, agent port $AP"
+	say "  services:    $BASE_PATH"
+	if [ "$CADDY" = 1 ]; then
+		say "  caddy:       $BASE_PATH/caddy (ports 80 and 443)"
+	else
+		say "  caddy:       not set up ($CADDY_REASON); see \"Existing server\": $DOCS_EXISTING"
+	fi
+	confirm
+
+	trap cleanup EXIT
+	install_docker
+	images
+	deploy_files
+	write_env
+	keygen
+	authorize_key
+	if [ "$INIT" = 1 ]; then
+		init_flags
+	else
+		setup_mode
+	fi
+	agent_port_note
+	say ""
+	say "Controller public key (git deploy key with write access; already added to /root/.ssh/authorized_keys):"
+	say "  $PUBKEY"
+}
+
+main "$@"

@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.Optional;
 import net.slavus.spaas.init.InitOptions;
 import net.slavus.spaas.repo.GitStoreProducer;
@@ -35,15 +36,24 @@ public class SetupState {
     private final Optional<String> token;
     private final String basePath;
     private final int edgePort;
+    private final List<String> edgeHostKeys;
     /** Postavljanje je uspjelo u ovom procesu (restart još nije gotov). */
     private volatile boolean done;
 
+    /**
+     * {@code edgeHostKeys}: {@code SPAAS_SETUP_EDGE_HOSTKEYS}, otisci ({@code SHA256:…}, zarezom odvojeni) ključeva
+     * {@code /etc/ssh/ssh_host_*_key.pub} koje je install.sh pročitao kao root na hostu; ključ edgea se prihvaća samo
+     * ako je među njima (bez TOFU-a).
+     */
     @Inject
     public SetupState(@ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
             @ConfigProperty(name = "spaas.state-dir") String stateDir,
             @ConfigProperty(name = "spaas.setup.token") Optional<String> token,
             @ConfigProperty(name = "spaas.setup.base-path", defaultValue = DEFAULT_BASE_PATH) String basePath,
-            @ConfigProperty(name = "spaas.setup.edge-port", defaultValue = "22") int edgePort) {
+            @ConfigProperty(name = "spaas.setup.edge-port", defaultValue = "22") int edgePort,
+            @ConfigProperty(name = "spaas.setup.edge-host-keys") Optional<String> edgeHostKeys) {
+        this.edgeHostKeys = edgeHostKeys.map(s -> java.util.Arrays.stream(s.split(","))
+                .map(String::strip).filter(k -> k.startsWith("SHA256:")).toList()).orElse(List.of());
         this.repoUrl = repoUrl;
         this.stateDir = Path.of(stateDir);
         this.token = token.map(String::strip).filter(t -> !t.isEmpty());
@@ -79,6 +89,11 @@ public class SetupState {
 
     public int edgePort() {
         return edgePort;
+    }
+
+    /** Dopušteni otisci host ključa edgea (prazno: nepoznati, postavljanje se odbija). */
+    public List<String> edgeHostKeys() {
+        return edgeHostKeys;
     }
 
     Path stateDir() {

@@ -64,7 +64,12 @@ describe('postavljanje', () => {
 				json({ hostKey: 'ssh-ed25519 AAAAgit', fingerprint: 'SHA256:gitotisak', reachable: null, authFailed: null, error: null }),
 				json({ hostKey: 'ssh-ed25519 AAAAgit', fingerprint: 'SHA256:gitotisak', reachable: true, authFailed: false, error: null })
 			],
-			'/api/public': [json({ setupRequired: false, defaultLanguage: 'en' })]
+			// proces koji postavlja (prije slanja), zatim isti proces nakon uspjeha (još nije izašao), pa novi proces
+			'/api/public': [
+				json({ setupRequired: true, defaultLanguage: 'hr', bootId: 'stari' }),
+				json({ setupRequired: false, defaultLanguage: 'en', bootId: 'stari' }),
+				json({ setupRequired: false, defaultLanguage: 'en', bootId: 'novi' })
+			]
 		});
 		history.replaceState(null, '', `/setup#${TOKEN}`);
 		render(Page);
@@ -101,7 +106,9 @@ describe('postavljanje', () => {
 		await next();
 		await fireEvent.click(screen.getByRole('button', { name: t('postavljanje.postavi') }));
 
-		await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'));
+		// ne odmah nakon odgovora starog procesa: tek kad odgovori novi (jedna pauza od 2 s)
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'), { timeout: 4000 });
+		expect(calls.filter((c) => c.url === '/api/public')).toHaveLength(3);
 		const post = calls.find((c) => c.method === 'POST' && c.url === '/api/setup')!;
 		expect(post.headers['X-Spaas-Setup-Token']).toBe(TOKEN);
 		expect(post.body).toMatchObject({

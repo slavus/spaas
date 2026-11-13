@@ -420,11 +420,11 @@ public final class EndpointPolicies {
                 Policy.open());
         put("net.slavus.spaas.auth.AuthResource#viewAs(net.slavus.spaas.auth.AuthResource$ViewAsRequest,java.lang.String,jakarta.ws.rs.container.ContainerRequestContext,io.vertx.core.http.HttpServerRequest)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.USERS_MANAGE));
-        put("net.slavus.spaas.setup.SetupResource#info(jakarta.ws.rs.core.HttpHeaders,io.vertx.core.http.HttpServerRequest)",
+        put("net.slavus.spaas.setup.SetupResource#info(jakarta.ws.rs.core.HttpHeaders)",
                 Policy.open());
-        put("net.slavus.spaas.setup.SetupResource#probe(jakarta.ws.rs.core.HttpHeaders,io.vertx.core.http.HttpServerRequest,net.slavus.spaas.setup.SetupService$RepoProbeRequest)",
+        put("net.slavus.spaas.setup.SetupResource#probe(jakarta.ws.rs.core.HttpHeaders,net.slavus.spaas.setup.SetupService$RepoProbeRequest)",
                 Policy.open());
-        put("net.slavus.spaas.setup.SetupResource#setup(jakarta.ws.rs.core.HttpHeaders,io.vertx.core.http.HttpServerRequest,net.slavus.spaas.setup.SetupService$SetupRequest)",
+        put("net.slavus.spaas.setup.SetupResource#setup(jakarta.ws.rs.core.HttpHeaders,net.slavus.spaas.setup.SetupService$SetupRequest)",
                 Policy.open());
         put("net.slavus.spaas.sync.WebhookResource#disable(jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));

@@ -22,8 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import net.slavus.spaas.SpaasImages;
 import java.util.regex.Pattern;
+import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.auth.Audit;
 import net.slavus.spaas.auth.LoginService;
 import net.slavus.spaas.auth.UserStore;
@@ -76,6 +76,7 @@ public class SetupService {
     static final String REPO_AUTH = "REPO_AUTH";
     static final String REPO_HAS_CLUSTER = "REPO_HAS_CLUSTER";
     static final String SETUP_FAILED = "SETUP_FAILED";
+    static final String HOST_KEY_MISMATCH = "NODE_HOST_KEY_MISMATCH";
     static final String ADMIN = "admin";
     /** {@code .env} kontrolera na hostu (install.sh); token se iz nje briše nakon postavljanja. */
     static final String INSTALL_ENV = "/opt/spaas/.env";
@@ -204,6 +205,8 @@ public class SetupService {
         Valid v = validate(req);
         if (!running.compareAndSet(false, true)) throw new SetupBusyException();
         try {
+            // zahtjev koji je prošao provjeru dok je prethodni završavao: ništa (ni lozinka admina) se ne mijenja
+            if (!state.required()) throw new SetupNotRequiredException();
             Path sshKey = ensureKey();
             GitRemoteCheck.Result r = remoteCheck.check(workDir(), v.repo(), sshKey, v.repoHostKey(), allowFileRemote);
             if (!r.reachable()) {
@@ -212,14 +215,22 @@ public class SetupService {
                                 + " pisanja" : " nije dostupan") + ": " + r.error());
             }
 
-            // edge je host ovog kontejnera (host.docker.internal): ključ se dohvaća preko Docker mosta i odmah koristi
-            // za strogu SSH vezu; isti otisak ide u nodes/edge.yml
+            // edge je host ovog kontejnera (host.docker.internal): ključ koji ponudi mora biti jedan od ključeva iz
+            // /etc/ssh hosta (install.sh, SPAAS_SETUP_EDGE_HOSTKEYS; bez TOFU-a); isti otisak ide u nodes/edge.yml
             HostKey edgeKey;
             try {
                 edgeKey = hostKeys.lookup(state.edgeAddress(), state.edgePort());
             } catch (RuntimeException e) {
                 throw violation("NODE_UNREACHABLE", "SSH na edge (" + state.edgeAddress() + ":" + state.edgePort()
                         + ") nije dostupan: provjeri da sshd prima veze s Docker mreže");
+            }
+            if (!state.edgeHostKeys().contains(edgeKey.fingerprint())) {
+                throw violation(HOST_KEY_MISMATCH, state.edgeHostKeys().isEmpty()
+                        ? "Otisci host ključeva edgea nisu poznati (SPAAS_SETUP_EDGE_HOSTKEYS u /opt/spaas/.env upisuje"
+                                + " install.sh): ključ " + edgeKey.fingerprint() + " se ne prihvaća bez provjere"
+                        : "Edge (" + state.edgeAddress() + ":" + state.edgePort() + ") je ponudio host ključ "
+                                + edgeKey.fingerprint() + " koji nije među ključevima hosta ("
+                                + String.join(", ", state.edgeHostKeys()) + ")");
             }
             NodeConfig edge = new NodeConfig("edge", state.edgeAddress(), state.edgePort(), "root",
                     edgeKey.fingerprint(), null, null, null, NodeConfig.Mode.SSH, state.basePath());
@@ -242,7 +253,7 @@ public class SetupService {
 
             InitOptions opts = new InitOptions(v.baseDomain(), v.acmeEmail(), v.dnsProvider(), v.repo(),
                     state.edgeAddress(), state.edgePort(), v.internal(), state.basePath(), v.language(),
-                    v.repoHostKey(), edgeKey.fingerprint(), null);
+                    v.repoHostKey(), edgeKey.fingerprint(), state.edgeHostKeys(), null);
             ByteArrayOutputStream text = new ByteArrayOutputStream();
             ClusterInit.Result init = ClusterInit.run(opts, keysDir, state.stateDir(), (h, p) -> {
                 throw new IllegalStateException("host ključ " + h + ":" + p + " je već provjeren");
@@ -376,7 +387,7 @@ public class SetupService {
     }
 
     /** {@code .env} (0600) s DNS varijablama, početni Caddyfile i {@code up -d}; vraća grešku ili null. */
-    private static String startCaddy(NodeConfig edge, NodeExecutor ex, String root, Valid v, String caddyfile) {
+    private static String startCaddy(NodeExecutor ex, String root, Valid v, String caddyfile) {
         // prefiks registryja za image Caddyja (${SPAAS_IMAGES_PREFIX:-…} u compose.yml), isti kao za kontroler i node
         StringBuilder env = new StringBuilder("SPAAS_IMAGES_PREFIX=" + SpaasImages.prefix() + "\n");
         for (Map.Entry<String, String> e : new java.util.TreeMap<>(v.dnsValues()).entrySet()) {
@@ -395,7 +406,7 @@ public class SetupService {
 
     private String startCaddy(NodeConfig edge, String root, Valid v, String caddyfile) {
         try (NodeExecutor ex = executors.forConfig(edge)) {
-            String err = startCaddy(edge, ex, root, v, caddyfile);
+            String err = startCaddy(ex, root, v, caddyfile);
             if (err != null) LOG.warnf("Postavljanje: Caddy na edgeu nije pokrenut: %s", err);
             return err;
         } catch (RuntimeException e) {
@@ -483,6 +494,13 @@ public class SetupService {
     public static final class SetupBusyException extends RuntimeException {
         public SetupBusyException() {
             super("Postavljanje je već u tijeku");
+        }
+    }
+
+    /** Postavljanje je u međuvremenu završilo (404, kao da ruta ne postoji). */
+    public static final class SetupNotRequiredException extends RuntimeException {
+        public SetupNotRequiredException() {
+            super("Postavljanje nije potrebno");
         }
     }
 }
