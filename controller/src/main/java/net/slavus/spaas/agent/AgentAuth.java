@@ -50,6 +50,8 @@ public class AgentAuth {
 
     private final Function<String, NodeInfo> nodes;
     private final Function<String, byte[]> keys;
+    /** Je li adresa wg IP nekog noda u agent načinu (prihvat veze); null: iz snimke repoa. */
+    private final java.util.function.Predicate<String> agentIps;
     /** Potpis → trenutak prijema (s), redom prijema. */
     private final LinkedHashMap<String, Long> seen = new LinkedHashMap<>();
 
@@ -58,9 +60,24 @@ public class AgentAuth {
         this(new RepoNodes(git), keys::key);
     }
 
+    /** Bez filtra adresa pri prihvatu veze (sve adrese prolaze do provjere zahtjeva). */
     public AgentAuth(Function<String, NodeInfo> nodes, Function<String, byte[]> keys) {
+        this(nodes, keys, nodes instanceof RepoNodes ? null : ip -> true);
+    }
+
+    public AgentAuth(Function<String, NodeInfo> nodes, Function<String, byte[]> keys,
+            java.util.function.Predicate<String> agentIps) {
         this.nodes = nodes;
         this.keys = keys;
+        this.agentIps = agentIps;
+    }
+
+    /** Je li adresa (normalizirana) wg IP nekog noda u agent načinu, po zadnjoj snimci (bez čitanja repoa). */
+    public boolean isAgentIp(String ip) {
+        String n = normalizeIp(ip);
+        if (n == null) return false;
+        if (agentIps != null) return agentIps.test(n);
+        return nodes instanceof RepoNodes r && r.agentIps().contains(n);
     }
 
     public Result verify(String node, String ts, String signature, byte[] body, String remoteIp, long now) {
@@ -172,6 +189,7 @@ public class AgentAuth {
         private final GitStore git;
         private volatile String head;
         private volatile Map<String, NodeInfo> byName = Map.of();
+        private volatile java.util.Set<String> agentIps = java.util.Set.of();
 
         RepoNodes(GitStore git) {
             this.git = git;
@@ -187,6 +205,11 @@ public class AgentAuth {
                         ClusterState.load(git).nodes().forEach((n, c) -> m.put(n,
                                 new NodeInfo(c.mode() == NodeConfig.Mode.AGENT, c.wgIp())));
                         byName = Map.copyOf(m);
+                        java.util.Set<String> ips = new java.util.HashSet<>();
+                        m.values().forEach(i -> {
+                            if (i.agent() && i.wgIp() != null) ips.add(i.wgIp());
+                        });
+                        agentIps = java.util.Set.copyOf(ips);
                         head = h;
                     }
                 }
@@ -196,6 +219,10 @@ public class AgentAuth {
 
         NodeInfo cached(String node) {
             return byName.get(node);
+        }
+
+        java.util.Set<String> agentIps() {
+            return agentIps;
         }
     }
 }

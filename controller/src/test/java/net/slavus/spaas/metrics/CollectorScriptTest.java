@@ -757,6 +757,21 @@ class CollectorScriptTest {
         }
     }
 
+    /** Ključ koji nije base64 od 16–64 znaka: slanje se preskače uz jedan redak na stderr (bez ključa). */
+    @Test
+    void badKeyExplainedOnStderr() throws Exception {
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            Files.writeString(tmp.resolve("agent/key"), "kratak!\n");
+            Out o = run(env, null, "once");
+            assertEquals(0, o.code(), o.stderr());
+            assertTrue(rx.reqs.isEmpty());
+            assertEquals(1, o.stderr().lines().filter(l -> l.contains("ključ agenta")).count(), o.stderr());
+            assertFalse(o.stderr().contains("kratak"), o.stderr());
+            assertEquals(1, smpCount());
+        }
+    }
+
     /** Potpis iz bash-a (HMAC-SHA256 kroz printf i sha256sum) prolazi provjeru kontrolera ({@code AgentAuth}). */
     @Test
     void signatureMatchesJava() throws Exception {
@@ -786,7 +801,10 @@ class CollectorScriptTest {
      */
     @Test
     void keyNeverInArgv() throws Exception {
-        Assumptions.assumeTrue(onPath("strace") && onPath("wget") && onPath("jq"), "strace, wget i jq");
+        boolean tools = onPath("strace") && onPath("wget") && onPath("jq");
+        // u CI-ju (i u workflowu releasea) alat mora postojati: test se ne smije tiho preskočiti
+        if ("true".equals(System.getenv("CI"))) assertTrue(tools, "CI: strace, wget i jq moraju biti instalirani");
+        Assumptions.assumeTrue(tools, "strace, wget i jq");
         String ev = "{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"" + "ab".repeat(32)
                 + "\",\"Attributes\":{\"name\":\"x-web-1\"}},\"time\":1}";
         try (Receiver rx = new Receiver()) {

@@ -76,10 +76,38 @@ class NodeModeResourceTest {
         Mockito.when(executors.forNode("w1")).thenReturn(w1);
         edgeBefore = git.read(EDGE_YML).orElseThrow();
         edge("deny");
+        startPushing();
+    }
+
+    @Inject
+    net.slavus.spaas.metrics.MetricsCollector collector;
+
+    /** Lažni agent noda w1: push uzorka svakih 100 ms (posao nakon provjere dosega čeka prvi push). */
+    volatile Thread pusher;
+
+    void startPushing() {
+        pusher = Thread.ofVirtual().start(() -> {
+            while (!Thread.currentThread().isInterrupted()) {
+                long ts = java.time.Instant.now().getEpochSecond();
+                collector.ingest("w1", new java.io.BufferedReader(new java.io.StringReader(
+                        "@sample " + ts + " 1\n@end\n")), net.slavus.spaas.metrics.MetricsCollector.SOURCE_AGENT);
+                try {
+                    Thread.sleep(100);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        });
+    }
+
+    void stopPushing() throws InterruptedException {
+        pusher.interrupt();
+        pusher.join(5000);
     }
 
     @AfterEach
-    void tearDown() {
+    void tearDown() throws InterruptedException {
+        stopPushing();
         RepoLock.run(() -> {
             git.fetchAndFastForward();
             Set<String> deletes = new java.util.TreeSet<>();
@@ -235,6 +263,37 @@ class NodeModeResourceTest {
         assertTrue(job.steps().stream().anyMatch(st -> st.status().equals("failed")
                 && st.detail().contains("Connection refused")), job.steps().toString());
         assertTrue(yml(W1).contains("mode: agent"));
+    }
+
+    /**
+     * Port odgovara (npr. drugi servis na tom portu), ali push agenta ne stiže u roku (krivi izvor nakon NAT-a,
+     * pomaknut sat): AGENT_UNREACHABLE s razlogom.
+     */
+    @Test
+    void noPushAfterProbeIsUnreachable() throws Exception {
+        stopPushing();
+        Thread.sleep(200);
+        var r = mode("w1", "agent");
+        await(r.path("jobId"));
+        var job = jobs.get(r.path("jobId")).orElseThrow().snapshot();
+        assertEquals("AGENT_UNREACHABLE", job.code(), job.log());
+        assertTrue(job.steps().stream().anyMatch(st -> st.status().equals("failed")
+                && st.detail().contains("push")), job.steps().toString());
+    }
+
+    /** wg IP edgea ide u naredbu provjere na nodeu: mora biti IPv4. */
+    @Test
+    void invalidEdgeWgIpRefused() {
+        Map<String, byte[]> writes = Map.of(EDGE_YML, ("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\n"
+                + "wgIp: \"10.10.0.1'; touch /tmp/x; '\"\nfirewallPolicy: deny\n").getBytes(StandardCharsets.UTF_8));
+        RepoLock.run(() -> {
+            git.fetchAndFastForward();
+            CommitPush.run(git, git.head(), writes, Set.of(), "test: loš wg IP edgea", "test");
+        });
+        String before = git.head();
+        api().body(Map.of("mode", "agent", "expectedHead", before)).put("/api/nodes/w1/mode")
+                .then().statusCode(422).body("violations[0].code", equalTo("NO_WG_IP"));
+        assertEquals(before, git.head());
     }
 
     /**

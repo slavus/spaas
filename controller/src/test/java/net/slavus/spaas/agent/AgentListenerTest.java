@@ -261,6 +261,82 @@ class AgentListenerTest {
         }
     }
 
+    /** Sirova veza: zaglavlja zahtjeva s {@code Content-Length} i prvih {@code sent} bajtova tijela. */
+    java.net.Socket slowRequest(String node, byte[] body, int sent) throws Exception {
+        long ts = millis.get() / 1000;
+        String head = "POST /agent/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spaas-Node: " + node
+                + "\r\nX-Spaas-Timestamp: " + ts + "\r\nX-Spaas-Signature: " + AgentAuth.sign(KEY, Long.toString(ts), body)
+                + "\r\nContent-Length: " + body.length + "\r\n\r\n";
+        java.net.Socket so = new java.net.Socket("127.0.0.1", port);
+        so.setSoTimeout(20_000);
+        so.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+        so.getOutputStream().write(body, 0, sent);
+        so.getOutputStream().flush();
+        return so;
+    }
+
+    void awaitInFlight(int n) throws Exception {
+        long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (listener.inFlight() != n && System.nanoTime() < end) Thread.sleep(20);
+        assertEquals(n, listener.inFlight());
+    }
+
+    /** Jedan node (lokalni korisnik na nodeu bez ključa) drži najviše 2 tijela; ostali nodeovi rade dalje. */
+    @Test
+    void perNodeInFlightCapped() throws Exception {
+        byte[] body = "{}\n".repeat(100).getBytes(StandardCharsets.UTF_8);
+        try (java.net.Socket a = slowRequest("n1", body, 10); java.net.Socket b = slowRequest("n1", body, 10)) {
+            awaitInFlight(AgentListener.MAX_IN_FLIGHT_PER_NODE);
+            int third = statusOrClosed(request("/agent/v1/events", "n1", "{}\n".getBytes(StandardCharsets.UTF_8),
+                    false));
+            assertTrue(third == 503 || third == -1, "treći od istog noda: " + third);
+            nodes.put("c9", new AgentAuth.NodeInfo(true, "127.0.0.1"));
+            assertEquals(204, statusOrClosed(request("/agent/v1/events", "c9", "{\"x\":1}\n"
+                    .getBytes(StandardCharsets.UTF_8), false)));
+        }
+    }
+
+    /** Zahtjev koji ne završi u roku (spori klijent) zatvara vezu i oslobađa mjesto. */
+    @Test
+    void slowRequestHitsDeadline() throws Exception {
+        listener.requestDeadlineMs = 500;
+        byte[] body = "{}\n".repeat(100).getBytes(StandardCharsets.UTF_8);
+        try (java.net.Socket so = slowRequest("n1", body, 10)) {
+            awaitInFlight(1);
+            awaitInFlight(0);
+            assertEquals(-1, so.getInputStream().read(), "veza zatvorena");
+        }
+    }
+
+    /**
+     * Veza s adrese koja nije wg IP nijednog noda u agent načinu zatvara se odmah pri prihvatu, pa spori klijenti
+     * (slowloris) ne drže utičnice; odbijeni zahtjevi poznatih adresa dobivaju {@code Connection: close}.
+     */
+    @Test
+    void foreignConnectionClosedAtAccept() throws Exception {
+        vertx.close().toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        vertx = Vertx.vertx();
+        AgentAuth onlyFar = new AgentAuth(nodes::get, n -> KEY, ip -> ip.equals("10.10.0.9"));
+        listener = new AgentListener(vertx, onlyFar, (n, b) -> samples.add(n), (n, b) -> events.add(n), millis::get);
+        port = listener.start("127.0.0.1", 0).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
+        try (java.net.Socket so = new java.net.Socket("127.0.0.1", port)) {
+            so.setSoTimeout(5_000);
+            so.getOutputStream().write("POST /agent/v1/events HTTP/1.1\r\nHost: x\r\n".getBytes(
+                    StandardCharsets.US_ASCII));
+            assertEquals(-1, so.getInputStream().read(), "veza zatvorena bez odgovora");
+        } catch (java.net.SocketException e) {
+            // reset je također zatvaranje
+        }
+        assertEquals(0, listener.bodyBytesRead());
+    }
+
+    @Test
+    void rejectClosesConnection() throws Exception {
+        HttpResponse<String> r = post("/agent/v1/samples", "far", NOW, "v1=00", gzip("x"));
+        assertEquals(401, r.statusCode());
+        assertEquals("close", r.headers().firstValue("connection").orElse(""));
+    }
+
     @Test
     void rateLimited429() throws Exception {
         List<Integer> codes = new ArrayList<>();

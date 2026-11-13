@@ -368,7 +368,14 @@ post() {
   local key ts sig
   [ -r "$KEY_FILE" ] || return 1
   key="$(tr -d '\r\n' < "$KEY_FILE")" || return 1
-  [ -n "$key" ] || return 1
+  if ! [[ "$key" =~ ^[A-Za-z0-9+/=]{16,64}$ ]]; then
+    # jednom po procesu, bez sadržaja ključa: docker logs spaas-metrics kaže zašto nema slanja
+    if [ -z "${KEY_WARNED:-}" ]; then
+      KEY_WARNED=1
+      echo "spaas-metrics: ključ agenta u $KEY_FILE nije ispravan (base64, 16-64 znaka); slanje se preskače" >&2
+    fi
+    return 1
+  fi
   ts="$(date +%s)"
   { printf '%s.' "$ts"; cat -- "$2"; } > "$3/sig.in" || return 1
   sig="$(hmac_sha256 "$key" "$3/sig.in")" || return 1

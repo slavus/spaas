@@ -61,6 +61,15 @@ public class NodeModeService {
     /** Kod posla: node u agent načinu ne doseže slušatelj agenata na edgeu (metrike i dalje idu SSH-om). */
     public static final String AGENT_UNREACHABLE = "AGENT_UNREACHABLE";
     private static final java.time.Duration PROBE_TIMEOUT = java.time.Duration.ofSeconds(20);
+    private static final java.util.regex.Pattern IPV4 = java.util.regex.Pattern.compile(
+            "^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$");
+    /** Pokušaji provjere dosega (snimka adresa na slušatelju osvježava se svake 2 s) i razmak. */
+    static final int PROBE_ATTEMPTS = 3;
+    static final java.time.Duration PROBE_GAP = java.time.Duration.ofSeconds(2);
+    /** Koliko se nakon provjere porta čeka prvi push agenta ({@code spaas.agent.push-wait}). */
+    volatile java.time.Duration pushWait = java.time.Duration.ZERO;
+    /** Zadnji push agenta noda (MetricsCollector.health) ili null. */
+    volatile java.util.function.Function<String, java.time.Instant> lastPush = n -> null;
 
     public record Warning(String code, String message) {}
 
@@ -81,7 +90,21 @@ public class NodeModeService {
     @Inject
     public NodeModeService(GitStore git, NodeOps ops, JobService jobs, BackupInstaller installer,
             NodeExecutors executors, Audit audit,
-            @ConfigProperty(name = "spaas.agent.public-port", defaultValue = "7080") int publicPort) {
+            @ConfigProperty(name = "spaas.agent.public-port", defaultValue = "7080") int publicPort,
+            @ConfigProperty(name = "spaas.agent.push-wait", defaultValue = "15s") java.time.Duration pushWait,
+            jakarta.enterprise.inject.Instance<net.slavus.spaas.metrics.MetricsCollector> collector) {
+        this(git, ops, jobs, installer, executors, audit, publicPort);
+        this.pushWait = pushWait;
+        this.lastPush = n -> {
+            if (!collector.isResolvable()) return null;
+            var h = collector.get().health().get(n);
+            return h == null ? null : h.agentLastPush();
+        };
+    }
+
+    /** Bez čekanja prvog pusha (testovi s vlastitim {@link #lastPush}). */
+    public NodeModeService(GitStore git, NodeOps ops, JobService jobs, BackupInstaller installer,
+            NodeExecutors executors, Audit audit, int publicPort) {
         this.git = git;
         this.ops = ops;
         this.jobs = jobs;
@@ -115,9 +138,10 @@ public class NodeModeService {
             job = jobs.start("Način rada noda " + name + ": " + target.yamlValue(), author, j -> {
                 try {
                     ops.asOwner(name, () -> {
+                        java.time.Instant started = java.time.Instant.now();
                         if (installer.installNode(name, j.step("spaas-node i backup na " + name))
-                                && p.probeUrl() != null) {
-                            probe(j, name, p.probeUrl());
+                                && p.probeUrl() != null && probe(j, name, p.probeUrl())) {
+                            awaitPush(j, name, started);
                         }
                     });
                 } finally {
@@ -144,7 +168,8 @@ public class NodeModeService {
         if (agent) {
             if (name.equals(edgeName)) throw agentNotOnEdge(name);
             NodeConfig edge = state.nodes().get(edgeName);
-            if (node.wgIp() == null || edge == null || edge.wgIp() == null) {
+            // wg IP edgea ide u naredbu provjere na nodeu (i u .env kolektora): samo IPv4
+            if (node.wgIp() == null || edge == null || edge.wgIp() == null || !IPV4.matcher(edge.wgIp()).matches()) {
                 String which = node.wgIp() == null ? "node " + name : "edge " + edgeName;
                 throw new ValidationException(List.of(new Violation("NO_WG_IP", null, which + " nema wg IP; agent "
                         + "šalje metrike preko wg0, pa najprije treba WireGuard")));
@@ -200,23 +225,61 @@ public class NodeModeService {
      * (npr. stara instalacija kontrolera bez objave porta, port zauzet ili blokiran): korak ne uspije, posao dobiva
      * kod {@value #AGENT_UNREACHABLE}, a node radi dalje uz SSH čitanje metrika.
      */
-    void probe(Job j, String name, String url) {
+    boolean probe(Job j, String name, String url) {
         JobStep step = j.step("Veza noda sa slušateljem agenata na edgeu (" + url + ")");
-        String reason;
-        try (NodeExecutor ex = executors.forNode(name)) {
-            ExecResult r = ex.exec(probeCommand(url), PROBE_TIMEOUT);
-            String out = (r.stdout() + "\n" + r.stderr()).strip();
-            if (r.ok() || out.matches("(?s).*\\b401\\b.*")) {
-                step.ok("slušatelj odgovara");
+        String reason = "nema odgovora";
+        for (int attempt = 1; attempt <= PROBE_ATTEMPTS; attempt++) {
+            try (NodeExecutor ex = executors.forNode(name)) {
+                ExecResult r = ex.exec(probeCommand(url), PROBE_TIMEOUT);
+                String out = (r.stdout() + "\n" + r.stderr()).strip();
+                if (r.ok() || out.matches("(?s).*\\b401\\b.*")) {
+                    step.ok("slušatelj odgovara");
+                    return true;
+                }
+                reason = out.isEmpty() ? "izlaz " + r.exitCode() : out.lines().reduce((a, b) -> b).orElse(out);
+            } catch (RuntimeException e) {
+                reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            }
+            if (attempt < PROBE_ATTEMPTS && !sleep(PROBE_GAP)) break;
+        }
+        unreachable(j, step, reason);
+        return false;
+    }
+
+    /**
+     * Port odgovara, ali to ne dokazuje cijeli put (drugi servis na portu, izvor nakon NAT-a nije wg IP noda, pomaknut
+     * sat): čeka se prvi push agenta nakon početka posla, najviše {@link #pushWait}.
+     */
+    void awaitPush(Job j, String name, java.time.Instant since) {
+        if (pushWait.isZero()) return;
+        JobStep step = j.step("Prvi push agenta");
+        long end = System.nanoTime() + pushWait.toNanos();
+        while (true) {
+            java.time.Instant last = lastPush.apply(name);
+            if (last != null && !last.isBefore(since)) {
+                step.ok("uzorak stigao " + last);
                 return;
             }
-            reason = out.isEmpty() ? "izlaz " + r.exitCode() : out.lines().reduce((a, b) -> b).orElse(out);
-        } catch (RuntimeException e) {
-            reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            if (System.nanoTime() >= end || !sleep(java.time.Duration.ofMillis(250))) break;
         }
+        unreachable(j, step, "nijedan push agenta u " + pushWait.toSeconds() + " s (izvor nakon NAT-a nije wg IP noda, "
+                + "sat noda pomaknut ili ključ ne odgovara)");
+    }
+
+    private static void unreachable(Job j, JobStep step, String reason) {
         j.code(AGENT_UNREACHABLE);
         step.fail(AGENT_UNREACHABLE + ": " + (reason.length() > 300 ? reason.substring(0, 300) : reason)
                 + "; metrike noda i dalje idu SSH-om");
+    }
+
+    private static boolean sleep(java.time.Duration d) {
+        try {
+            Thread.sleep(d.toMillis());
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     static String probeCommand(String url) {

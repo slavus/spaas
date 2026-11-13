@@ -43,7 +43,8 @@ import org.jboss.logging.Logger;
  * {@code X-Spaas-Timestamp} i {@code X-Spaas-Signature} zatim provjerava {@link AgentAuth}
  * (uz izvornu IP adresu veze; zaglavlja proxyja se ne čitaju). Odgovori: 204; 401 za svaki neuspjeh autentikacije, uvijek
  * isto tijelo {@code {"error":"unauthorized"}}; 409 ponovljen zahtjev; 413 preveliko tijelo; 429 više od 4 zahtjeva u
- * sekundi po nodeu; 503 više od 8 tijela odjednom; 400 neispravno tijelo. Tijelo odgovora nikad ne sadrži ništa iz zahtjeva.
+ * sekundi po nodeu; 503 više od 8 tijela odjednom (2 po nodeu); 400 neispravno tijelo. Veze s adresa koje nisu
+ * wg IP noda u agent načinu zatvaraju se pri prihvatu, a zahtjev ima rok od 15 s. Tijelo odgovora nikad ne sadrži ništa iz zahtjeva.
  */
 @Startup
 @ApplicationScoped
@@ -63,6 +64,12 @@ public class AgentListener {
     static final int RATE_PER_SECOND = 4;
     /** Najviše tijela koja se istodobno čitaju i obrađuju (heap kontrolera je 256 MiB). */
     static final int MAX_IN_FLIGHT = 8;
+    /** Najviše tijela jednog noda odjednom (lokalni korisnik na nodeu bez ključa ne zauzme sva mjesta). */
+    static final int MAX_IN_FLIGHT_PER_NODE = 2;
+    /** Rok cijelog zahtjeva (zaglavlja do odgovora); spori klijent se zatvara. */
+    volatile long requestDeadlineMs = 15_000;
+    /** Osvježavanje snimke nodeova (adrese za prihvat veza i provjera izvora). */
+    static final long REFRESH_MS = 2_000;
 
     static final String UNAUTHORIZED = "{\"error\":\"unauthorized\"}";
     private static final String NOT_FOUND = "{\"error\":\"not found\"}";
@@ -94,6 +101,8 @@ public class AgentListener {
     private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicLong bodyBytesRead = new java.util.concurrent.atomic.AtomicLong();
     private volatile HttpServer server;
+    private final Map<String, java.util.concurrent.atomic.AtomicInteger> perNode = new ConcurrentHashMap<>();
+    private volatile long refreshTimer = -1;
 
     private boolean enabled;
     private String host = "0.0.0.0";
@@ -129,15 +138,22 @@ public class AgentListener {
 
     @PreDestroy
     void stop() {
+        cancelRefresh();
         HttpServer s = server;
         if (s != null) s.close();
+    }
+
+    private void cancelRefresh() {
+        long t = refreshTimer;
+        if (t >= 0) vertx.cancelTimer(t);
+        refreshTimer = -1;
     }
 
     /** Pokreće poslužitelj; vraća stvarni port (za {@code 0} slučajni). */
     public Future<Integer> start(String host, int port) {
         HttpServerOptions o = new HttpServerOptions().setHost(host).setPort(port).setIdleTimeout(30)
                 .setMaxInitialLineLength(1024).setMaxHeaderSize(8192).setCompressionSupported(false)
-                .setDecompressionSupported(false);
+                .setDecompressionSupported(false).setHttp2ClearTextEnabled(false);
         // snimka nodeova za provjeru izvora prije tijela (event loop ne čita repo): odmah i svakih 10 s
         Runnable refresh = () -> vertx.executeBlocking(() -> {
             auth.refresh();
@@ -147,9 +163,15 @@ public class AgentListener {
             auth.refresh();
             return null;
         }, false).recover(e -> Future.succeededFuture()).compose(v -> vertx.createHttpServer(o)
+                .connectionHandler(c -> {
+                    // samo wg IP-ovi nodeova u agent načinu: ostali (javna adresa, mreža edge) se zatvaraju odmah,
+                    // pa ne drže utičnice ni međuspremnike zaglavlja (slowloris)
+                    if (c.remoteAddress() == null || !auth.isAgentIp(c.remoteAddress().hostAddress())) c.close();
+                })
                 .requestHandler(this::handle).listen()).map(s -> {
                     server = s;
-                    vertx.setPeriodic(10_000, id -> refresh.run());
+                    cancelRefresh();
+                    refreshTimer = vertx.setPeriodic(REFRESH_MS, id -> refresh.run());
                     return s.actualPort();
                 });
     }
@@ -157,10 +179,16 @@ public class AgentListener {
     /**
      * Sve provjere koje ne trebaju tijelo idu prije čitanja tijela: ruta (404), izvor mora biti wg IP noda u agent
      * načinu iz {@code X-Spaas-Node} (401 bez čitanja tijela), {@code Content-Length} preko granice (413), više od
-     * {@value #RATE_PER_SECOND} zahtjeva u sekundi po nodeu (429) i najviše {@value #MAX_IN_FLIGHT} tijela koja se čitaju
+     * {@value #RATE_PER_SECOND} zahtjeva u sekundi po nodeu (429) i najviše {@value #MAX_IN_FLIGHT} tijela (po nodeu
+     * {@value #MAX_IN_FLIGHT_PER_NODE}) koja se čitaju
      * istodobno (503). Tijelo bez {@code Content-Length} prestaje se čitati čim prijeđe granicu (413).
      */
     private void handle(HttpServerRequest req) {
+        long deadline = vertx.setTimer(requestDeadlineMs, id -> {
+            if (!req.response().ended()) req.connection().close();
+        });
+        req.response().endHandler(v -> vertx.cancelTimer(deadline));
+        req.response().closeHandler(v -> vertx.cancelTimer(deadline));
         boolean isSamples = SAMPLES.equals(req.path());
         boolean isEvents = EVENTS.equals(req.path());
         if (req.method() != HttpMethod.POST || !(isSamples || isEvents)) {
@@ -185,14 +213,20 @@ public class AgentListener {
             reject(req, 429, TOO_MANY);
             return;
         }
-        if (inFlight.incrementAndGet() > MAX_IN_FLIGHT) {
+        java.util.concurrent.atomic.AtomicInteger mine = perNode.computeIfAbsent(node,
+                k -> new java.util.concurrent.atomic.AtomicInteger());
+        if (inFlight.incrementAndGet() > MAX_IN_FLIGHT | mine.incrementAndGet() > MAX_IN_FLIGHT_PER_NODE) {
             inFlight.decrementAndGet();
+            mine.decrementAndGet();
             reject(req, 503, UNAVAILABLE);
             return;
         }
         java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean();
         Runnable release = () -> {
-            if (released.compareAndSet(false, true)) inFlight.decrementAndGet();
+            if (released.compareAndSet(false, true)) {
+                inFlight.decrementAndGet();
+                mine.decrementAndGet();
+            }
         };
         req.connection().closeHandler(v -> release.run());
         Buffer body = Buffer.buffer((int) Math.max(0, Math.min(length, limit)));
@@ -305,7 +339,8 @@ public class AgentListener {
             req.exceptionHandler(e -> req.connection().close());
             req.resume();
         }
-        req.response().setStatusCode(status).putHeader("Content-Type", "application/json").end(json);
+        req.response().setStatusCode(status).putHeader("Content-Type", "application/json")
+                .putHeader("Connection", "close").end(json);
     }
 
     /** Bajtovi tijela predani obradi (testovi: odbijeni zahtjevi se ne čitaju). */
