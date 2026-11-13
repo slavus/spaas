@@ -28,7 +28,32 @@ public record ClusterConfig(
         BackupTarget backup,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> adminIps,
         @JsonInclude(JsonInclude.Include.NON_EMPTY) List<CatalogSource> catalogs,
-        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Registry> registries) {
+        @JsonInclude(JsonInclude.Include.NON_EMPTY) List<Registry> registries,
+        @JsonInclude(JsonInclude.Include.NON_NULL) GitSettings git) {
+
+    public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
+            Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
+            String wgSubnet, int hostPortStart, CaddyState caddy, BackupTarget backup, List<String> adminIps,
+            List<CatalogSource> catalogs, List<Registry> registries) {
+        this(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath, allowServicesOnEdge,
+                defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs, registries, null);
+    }
+
+    /**
+     * Postavke gita klastera ({@code git} u cluster.yml). {@code probeAllow}: hostovi na koje proba novog remotea
+     * ({@code POST /api/cluster/git-remote/probe}) smije i kad nisu javni ili nisu na uobičajenom SSH portu (git
+     * poslužitelj u vlastitoj mreži); mijenja se samo u {@code cluster.yml}.
+     */
+    public record GitSettings(@JsonInclude(JsonInclude.Include.NON_EMPTY) List<String> probeAllow) {
+        public GitSettings {
+            probeAllow = probeAllow == null ? List.of() : List.copyOf(probeAllow);
+        }
+    }
+
+    /** {@code git.probeAllow} ili prazno. */
+    public List<String> gitProbeAllow() {
+        return git == null ? List.of() : git.probeAllow();
+    }
 
     public ClusterConfig(String name, String baseDomain, String acmeEmail, String dnsProvider, TlsMode tlsMode,
             Network network, String edgeNode, String basePath, boolean allowServicesOnEdge, String defaultLanguage,
@@ -73,8 +98,12 @@ public record ClusterConfig(
         if (defaultLanguage == null) defaultLanguage = Languages.DEFAULT;
         if (!Languages.isSupported(defaultLanguage)) {
             // ručno upisan cluster.yml: nepoznat jezik ne ruši učitavanje klastera
-            org.jboss.logging.Logger.getLogger(ClusterConfig.class).warnf(
-                    "cluster.yml: nepoznat defaultLanguage '%s', koristi se %s", defaultLanguage, Languages.DEFAULT);
+            // jednom po vrijednosti: ClusterState.load se zove stalno
+            if (UNKNOWN_LANGS_WARNED.add(String.valueOf(defaultLanguage))) {
+                org.jboss.logging.Logger.getLogger(ClusterConfig.class).warnf(
+                        "cluster.yml: nepoznat defaultLanguage '%s', koristi se %s", defaultLanguage,
+                        Languages.DEFAULT);
+            }
             defaultLanguage = Languages.DEFAULT;
         }
         if (wgSubnet == null) wgSubnet = "10.10.0.0/24";
@@ -92,6 +121,9 @@ public record ClusterConfig(
         registries = registries == null ? List.of()
                 : registries.stream().filter(r -> r != null && r.host() != null).toList();
     }
+
+    /** Nepoznati {@code defaultLanguage} za koje je upozorenje već zapisano. */
+    private static final java.util.Set<String> UNKNOWN_LANGS_WARNED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
      * Registry imageova s posebnim postavkama ({@code registries} u cluster.yml). Host bez zapisa je javni registry

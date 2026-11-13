@@ -115,7 +115,7 @@ export interface GitChange {
 export function gitChangeReady(c: GitChange): boolean {
 	const p = c.probe;
 	if (!p || p.url !== c.url.trim()) return false;
-	if (!p.reachable || !(p.empty || p.containsHead)) return false;
+	if (!p.reachable || !(p.empty || p.containsHead || p.behind)) return false;
 	return p.hostKey === null || c.confirmed;
 }
 

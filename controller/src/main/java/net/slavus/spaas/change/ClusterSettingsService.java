@@ -79,6 +79,8 @@ public class ClusterSettingsService {
     /** Novi remote nije dostupan (mreža, host ključ se ne slaže s potvrđenim). */
     static final String REMOTE_UNREACHABLE = "REMOTE_UNREACHABLE";
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
+    /** Najdulje čekanje edgea za prikaz postavki ({@code dnsTokenSet}, image Caddyja). */
+    static final Duration EDGE_TIMEOUT = Duration.ofSeconds(5);
     /** ACME e-mail ide doslovno u globalni blok Caddyfilea: bez razmaka, navodnika, vitičastih zagrada i komentara. */
     private static final Pattern EMAIL = Pattern.compile("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$");
     /**
@@ -120,8 +122,9 @@ public class ClusterSettingsService {
 
     public record DnsSaved(String commit, String jobId) {}
 
+    /** {@code behind}: {@code main} remotea je predak trenutnog commita (kontroler gura fast-forward). */
     public record RemoteProbe(String hostKey, String fingerprint, boolean reachable, boolean empty,
-            boolean containsHead, String error) {}
+            boolean containsHead, boolean behind, String error) {}
 
     public record RemoteRequest(String url, String hostKey, String expectedHead) {}
 
@@ -137,8 +140,34 @@ public class ClusterSettingsService {
     private final Path stateDir;
     private final Path keysDir;
     private final boolean exitOnRemoteChange;
+    /** {@code file://} remote: samo izvan produkcije (razvoj, testovi). */
+    private final boolean allowFileRemote;
     /** Dohvat host ključa bez prijave (adresa, port). */
     BiFunction<String, Integer, PublicKey> hostKeyProbe = SshNodeExecutor::probeHostPublicKey;
+    /** Adresa na koju proba smije (host, port, cluster.yml); u testu zamjenjivo. */
+    ProbeTarget probeGuard = (host, port, cluster, currentRemote) -> {
+        String currentHost = null;
+        int currentPort = -1;
+        try {
+            if (currentRemote != null) {
+                URIish cur = new URIish(currentRemote);
+                if (GitRemoteCheck.isSsh(cur)) {
+                    currentHost = cur.getHost();
+                    currentPort = GitRemoteCheck.port(cur);
+                }
+            }
+        } catch (java.net.URISyntaxException e) {
+            // trenutni remote bez SSH hosta
+        }
+        return net.slavus.spaas.backup.ProbeGuard.checkGit(host, port, currentHost, currentPort,
+                cluster.gitProbeAllow(), cluster.wgSubnet());
+    };
+
+    /** Odobrava odredište probe i vraća adresu spajanja ili baca {@code PROBE_NOT_ALLOWED}. */
+    @FunctionalInterface
+    interface ProbeTarget {
+        String check(String host, int port, ClusterConfig cluster, String currentRemote);
+    }
 
     @Inject
     public ClusterSettingsService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
@@ -146,6 +175,14 @@ public class ClusterSettingsService {
             @ConfigProperty(name = "spaas.state-dir") String stateDir,
             @ConfigProperty(name = "spaas.keys-dir") String keysDir,
             @ConfigProperty(name = "spaas.exit-on-remote-change", defaultValue = "true") boolean exitOnRemoteChange) {
+        this(git, executors, audit, applyState, nodeOps, jobs, watcher, stateDir, keysDir, exitOnRemoteChange,
+                io.quarkus.runtime.LaunchMode.current() != io.quarkus.runtime.LaunchMode.NORMAL);
+    }
+
+    ClusterSettingsService(GitStore git, NodeExecutors executors, Audit audit, ApplyState applyState,
+            NodeOps nodeOps, JobService jobs, RepoWatcher watcher, String stateDir, String keysDir,
+            boolean exitOnRemoteChange, boolean allowFileRemote) {
+        this.allowFileRemote = allowFileRemote;
         this.git = git;
         this.executors = executors;
         this.audit = audit;
@@ -180,18 +217,26 @@ public class ClusterSettingsService {
         Optional<DnsProviders.Provider> provider = DnsProviders.find(c.dnsProvider());
         if (edge != null) {
             String root = edge.basePath() + "/" + c.caddyDir();
-            try (NodeExecutor ex = executors.forNode(edge.name())) {
-                image = ex.read(root + "/compose.yml").map(b -> CaddyCompose.image(new String(b,
-                        StandardCharsets.UTF_8))).orElse(null);
-                if (provider.isPresent()) {
-                    tokenSet = keysSet(ex, root + "/.env", provider.get().envKeys())
-                            .containsAll(provider.get().envKeys());
-                } else {
-                    tokenSet = false;
+            record EdgeFacts(String image, Boolean tokenSet) {}
+            // spor edge ne smije držati stranicu: nakon EDGE_TIMEOUT stanje je „nepoznato“ (veza završava sama)
+            var facts = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                try (NodeExecutor ex = executors.forNode(edge.name())) {
+                    String img = ex.read(root + "/compose.yml").map(b -> CaddyCompose.image(new String(b,
+                            StandardCharsets.UTF_8))).orElse(null);
+                    Boolean set = provider.isPresent()
+                            ? keysSet(ex, root + "/.env", provider.get().envKeys()).containsAll(provider.get().envKeys())
+                            : Boolean.FALSE;
+                    return new EdgeFacts(img, set);
                 }
-            } catch (RuntimeException e) {
+            }, r -> Thread.ofVirtual().name("spaas-cluster-settings-edge").start(r));
+            try {
+                EdgeFacts f = facts.get(EDGE_TIMEOUT.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+                image = f.image();
+                tokenSet = f.tokenSet();
+            } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
                 LOG.debugf("Edge nije dostupan za postavke klastera: %s", e.getMessage());
-                tokenSet = null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
         String deployKey;
@@ -215,7 +260,7 @@ public class ClusterSettingsService {
         StringBuilder cmd = new StringBuilder("f=").append(net.slavus.spaas.deploy.ComposeCmd.quote(envFile)).append("; for k in");
         for (String k : keys) cmd.append(' ').append(k);
         cmd.append("; do grep -Eq \"^$k='?[^'[:space:]]\" \"$f\" 2>/dev/null && echo \"$k\"; done; true");
-        ExecResult r = ex.exec(cmd.toString(), TIMEOUT);
+        ExecResult r = ex.exec(cmd.toString(), EDGE_TIMEOUT);
         if (!r.ok()) throw new IllegalStateException("Provjera .env Caddyja nije uspjela: " + r.stderr().strip());
         Set<String> out = new TreeSet<>();
         for (String line : r.stdout().split("\n")) {
@@ -347,18 +392,25 @@ public class ClusterSettingsService {
                         + "navodnike ili obrnutu kosu crtu");
             }
         }
-        Edge e = RepoLock.run(() -> {
+        record Start(Edge edge, String previousProvider) {}
+        Start st = RepoLock.run(() -> {
             String head = git.head();
             if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
             ClusterState s = ClusterState.load(git);
             NodeConfig n = s.nodes().get(s.cluster().edgeNode());
             if (n == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + s.cluster().edgeNode());
-            return new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir());
+            // sirova vrijednost iz cluster.yml (bez zadanih), za vraćanje kad rekreacija ne uspije
+            ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+            String prev = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asText() : null;
+            return new Start(new Edge(n.name(), n.basePath() + "/" + s.cluster().caddyDir()), prev);
         });
+        Edge e = st.edge();
         nodeOps.claim(e.name(), "DNS provider " + p.id());
         boolean handedOver = false;
         try {
             String commit;
+            String envFile = e.root() + "/.env";
+            Optional<byte[]> before;
             try (NodeExecutor ex = executors.forNode(e.name())) {
                 byte[] compose = ex.read(e.root() + "/compose.yml").orElse(null);
                 if (!CaddyApplier.isSpaasCaddy(compose)) {
@@ -371,8 +423,7 @@ public class ClusterSettingsService {
                             + ": treba spaas/caddy:" + p.since() + " ili noviji; pokreni nadogradnju Caddyja na "
                             + "stranici Rute");
                 }
-                String envFile = e.root() + "/.env";
-                Optional<byte[]> before = ex.read(envFile);
+                before = ex.read(envFile);
                 ex.write(envFile, mergedEnv(before.orElse(null), p, values), "0600");
                 try {
                     commit = RepoLock.run(() -> commitDns(p, req.expectedHead(), author));
@@ -382,18 +433,76 @@ public class ClusterSettingsService {
                 }
             }
             audit.record(author, AUDIT_DNS, p.id());
-            String jobId = jobs.start("DNS provider " + p.id() + " na " + e.name(), author, job -> {
-                try {
-                    recreateCaddy(job, e);
-                } finally {
-                    nodeOps.release(e.name());
-                }
-            });
+            // vrijednosti samo u memoriji posla: brišu se iz loga i grešaka (caddy-dns/cloudflare ispisuje token)
+            List<String> secrets = List.copyOf(values.values());
+            DnsRollback rollback = new DnsRollback(e, envFile, before, p.id(), st.previousProvider(), author);
+            String jobId;
+            try {
+                jobId = jobs.start("DNS provider " + p.id() + " na " + e.name(), author, job -> {
+                    try {
+                        recreateCaddy(job, rollback, secrets);
+                    } finally {
+                        nodeOps.release(e.name());
+                    }
+                });
+            } catch (RuntimeException err) {
+                // posao se nije ni pokrenuo: edge i git se vraćaju na prijašnji provider
+                String why = rollbackDns(rollback);
+                throw new IllegalStateException("Posao rekreacije Caddyja nije pokrenut (" + err.getMessage() + "); "
+                        + why, err);
+            }
             handedOver = true;
             return new DnsSaved(commit, jobId);
         } finally {
             if (!handedOver) nodeOps.release(e.name());
         }
+    }
+
+    /** Što treba za vraćanje DNS promjene kad Caddy s novom okolinom ne proradi. */
+    private record DnsRollback(Edge edge, String envFile, Optional<byte[]> envBefore, String provider,
+            String previousProvider, String author) {}
+
+    /**
+     * Vraća DNS promjenu: prijašnji {@code .env} na edgeu i commit koji {@code dnsProvider} vraća na prijašnju
+     * vrijednost (uz ponovno iscrtan Caddyfile), da git i edge opet kažu isto; Caddy ostaje na čekanju pa ga watcher
+     * uskladi. Odabrano umjesto pažnje: stari Caddy već radi sa starim Caddyfileom i starom okolinom (vraćanje u
+     * {@link CaddyApplier#applyRecreating}), pa je povratni commit jedino što nedostaje. Vraća opis za posao.
+     */
+    private String rollbackDns(DnsRollback r) {
+        StringBuilder out = new StringBuilder();
+        try (NodeExecutor ex = executors.forNode(r.edge().name())) {
+            restoreEnv(ex, r.envFile(), r.envBefore());
+            out.append("prijašnji .env vraćen");
+        } catch (RuntimeException err) {
+            out.append("prijašnji .env nije vraćen: ").append(err.getMessage());
+        }
+        applyState.setCaddyPending(true);
+        try {
+            String commit = RepoLock.run(() -> {
+                edgeCaddy.sync(r.author());
+                ObjectNode root = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+                String now = root.hasNonNull("dnsProvider") ? root.get("dnsProvider").asText() : null;
+                // netko je u međuvremenu promijenio provider: njegova izmjena ostaje
+                if (!Objects.equals(now, r.provider()) || Objects.equals(now, r.previousProvider())) return null;
+                if (r.previousProvider() == null) root.remove("dnsProvider");
+                else root.put("dnsProvider", r.previousProvider());
+                byte[] clusterYml = RepoYaml.write(root);
+                ClusterState next = ClusterState.load(git).withCluster(RepoYaml.read(clusterYml, ClusterConfig.class));
+                Map<String, byte[]> writes = new LinkedHashMap<>();
+                writes.put(RepoPaths.clusterYml(), clusterYml);
+                byte[] gitCaddyfile = git.read(RepoPaths.caddyfile()).orElse(null);
+                byte[] caddyfile = edgeCaddy.render(next, gitCaddyfile, new HashMap<>()).caddyfile();
+                if (!java.util.Arrays.equals(gitCaddyfile, caddyfile)) writes.put(RepoPaths.caddyfile(), caddyfile);
+                return CommitPush.run(CommitSource.JOB, git, git.head(), writes, Set.of(), "klaster: DNS provider "
+                        + "vraćen na " + (r.previousProvider() == null ? "(bez providera)" : r.previousProvider())
+                        + " (Caddy s " + r.provider() + " nije proradio)", r.author());
+            });
+            out.append(commit == null ? "; provider u gitu se u međuvremenu promijenio, ne vraća se"
+                    : "; provider u gitu vraćen (" + commit.substring(0, Math.min(10, commit.length())) + ")");
+        } catch (RuntimeException err) {
+            out.append("; provider u gitu nije vraćen: ").append(err.getMessage());
+        }
+        return out.toString();
     }
 
     private String commitDns(DnsProviders.Provider p, String expectedHead, String author) {
@@ -444,9 +553,15 @@ public class ClusterSettingsService {
         }
     }
 
-    /** Caddyfile iz gita s rekreacijom Caddyja (nova okolina); neuspjeh ostavlja Caddy na čekanju. */
-    private void recreateCaddy(net.slavus.spaas.jobs.Job job, Edge e) {
+    /**
+     * Caddyfile iz gita s rekreacijom Caddyja (nova okolina). Neuspjeh: stari Caddy se vraća sa starim {@code .env}
+     * (prije ponovnog pokretanja), a DNS promjena se vraća ({@link #rollbackDns}). Log i poruke posla su bez
+     * {@code secrets}.
+     */
+    private void recreateCaddy(net.slavus.spaas.jobs.Job job, DnsRollback rb, List<String> secrets) {
+        Edge e = rb.edge();
         JobStep s = job.step("Caddy s novom okolinom (rekreacija, kratak prekid HTTP-a)");
+        String error;
         try {
             record Snap(ClusterState state, EdgeCaddyChange.Rendered rendered) {}
             Snap snap = RepoLock.run(() -> {
@@ -458,105 +573,161 @@ public class ClusterSettingsService {
             if (edge == null) throw new IllegalStateException("Edge node ne postoji u nodes/: " + e.name());
             DeployResult d;
             try (NodeExecutor ex = executors.forNode(e.name())) {
+                CaddyApplier.EnvChange env = new CaddyApplier.EnvChange(
+                        () -> restoreEnv(ex, rb.envFile(), rb.envBefore()), secrets);
                 d = nodeOps.asOwner(e.name(), () -> caddy.applyRecreating(ex, edge.name(), edge.basePath(),
-                        snap.state().cluster().caddyDir(), snap.rendered().caddyfile(), snap.state().caddyConfFiles()));
+                        snap.state().cluster().caddyDir(), snap.rendered().caddyfile(), snap.state().caddyConfFiles(),
+                        env));
             }
             job.log(d.log());
-            if (!d.ok()) {
-                applyState.setCaddyPending(true);
-                s.fail(d.error());
+            if (d.ok()) {
+                applyState.setCaddyPending(false);
+                applyState.setCaddyAppliedSha(d.applied());
+                applyState.caddyApplied(ChangeChecks.routeOwners(snap.rendered().routable(), snap.rendered().routes()));
+                s.ok("Caddy rekreiran s novim DNS providerom i zdrav je");
                 return;
             }
-            applyState.setCaddyPending(false);
-            applyState.setCaddyAppliedSha(d.applied());
-            applyState.caddyApplied(ChangeChecks.routeOwners(snap.rendered().routable(), snap.rendered().routes()));
-            s.ok("Caddy rekreiran s novim DNS providerom i zdrav je");
+            error = d.error();
         } catch (RuntimeException err) {
-            applyState.setCaddyPending(true);
-            s.fail(err.getMessage());
+            error = CaddyApplier.redact(String.valueOf(err.getMessage()), secrets);
         }
+        applyState.setCaddyPending(true);
+        s.fail(error);
+        JobStep back = job.step("Vraćanje prijašnjeg DNS providera");
+        String why = rollbackDns(rb);
+        if (why.contains("nije vraćen")) back.fail(why);
+        else back.ok(why);
     }
 
     // ---------------------------------------------------------------- git remote
 
     /**
      * Host ključ novog remotea (bez spremanja) i stanje remotea s tim ključem i deploy ključem kontrolera. Ključ
-     * vrijedi samo za ovu provjeru; prihvaća se tek uz {@link #changeRemote} s istim ključem.
+     * vrijedi samo za ovu provjeru; prihvaća se tek uz {@link #changeRemote} s istim ključem. Odredište ograničava
+     * {@code ProbeGuard} (trenutni remote, {@code git.probeAllow}, inače javni host na SSH portu); mreža ide izvan
+     * RepoLocka, a dohvat u privremeni repo.
      */
     public RemoteProbe probeRemote(String url) {
         URIish u = parseUrl(url);
         String hostKey = null;
         String fingerprint = null;
+        String connect = null;
         if (GitRemoteCheck.isSsh(u)) {
+            ClusterConfig cluster = RepoLock.run(() -> ClusterState.load(git).cluster());
+            connect = probeGuard.check(u.getHost(), GitRemoteCheck.port(u), cluster, git.remoteUrl());
             PublicKey key;
             try {
-                key = hostKeyProbe.apply(u.getHost(), GitRemoteCheck.port(u));
+                key = hostKeyProbe.apply(connect, GitRemoteCheck.port(u));
             } catch (RuntimeException e) {
-                return new RemoteProbe(null, null, false, false, false, e.getMessage());
+                // bez teksta iznimke utičnice (otvoren / zatvoren / filtriran port)
+                return new RemoteProbe(null, null, false, false, false, false, "Host ključ nije dohvaćen");
             }
             hostKey = PublicKeyEntry.toString(key);
             fingerprint = SshNodeExecutor.fingerprint(key);
         }
-        String key = hostKey;
-        GitRemoteCheck.Result r = RepoLock.run(() -> GitRemoteCheck.inspect(workDir(), url.strip(), sshKey(), key,
-                git.head()));
-        return new RemoteProbe(hostKey, fingerprint, r.reachable(), r.empty(), r.containsHead(), r.error());
+        String head = RepoLock.run(git::head);
+        GitRemoteCheck.Result r = GitRemoteCheck.inspect(workDir(), url.strip(), connect, sshKey(), hostKey, head,
+                allowFileRemote);
+        return new RemoteProbe(hostKey, fingerprint, r.reachable(), r.empty(), r.containsHead(), r.behind(),
+                r.error());
     }
 
     /**
-     * Novi remote: potvrđeni host ključ ide u {@code known_hosts}, prazan remote dobiva {@code main} (trenutni HEAD),
-     * a remote s poviješću mora sadržavati trenutni HEAD. Adresa se zapisuje u {@code <state-dir>/repo-url} (0600);
-     * pozivatelj nakon odgovora traži restart ({@link #requestRestart()}), a radna kopija tada prati novi remote.
+     * Novi remote: potvrđeni host ključ ide u {@code known_hosts} (zamjenjuje stari ključ istog hosta), prazan remote
+     * ili remote koji zaostaje dobiva {@code main} (trenutni HEAD), a remote s drugom poviješću se odbija. HEAD se čita
+     * pod RepoLockom, mreža ide izvan njega, a prije zapisa se HEAD provjerava ponovno (409 kad se pomaknuo). Adresa
+     * ide u {@code <state-dir>/repo-url} (0600); pozivatelj nakon odgovora traži restart ({@link #requestRestart()}).
      *
+     * @throws JobsRunningException dok radi posao ili operacija na nodeu (restart bi ih prekinuo)
      * @throws ValidationException {@code REMOTE_URL_INVALID}, {@code REMOTE_HOST_KEY_INVALID}, {@code REMOTE_AUTH},
-     *     {@code REMOTE_UNREACHABLE}, {@code REMOTE_DIVERGED}
+     *     {@code REMOTE_UNREACHABLE}, {@code REMOTE_DIVERGED}, {@code PROBE_NOT_ALLOWED}
      */
     public void changeRemote(RemoteRequest req, String author) {
         if (req == null) throw new IllegalArgumentException("Nedostaje remote");
         URIish u = parseUrl(req.url());
         String url = req.url().strip();
+        requireIdle();
         PublicKey key = null;
         String hostKey = null;
+        String connect = null;
         if (GitRemoteCheck.isSsh(u)) {
             key = parseHostKey(req.hostKey());
             hostKey = PublicKeyEntry.toString(key);
+            ClusterConfig cluster = RepoLock.run(() -> ClusterState.load(git).cluster());
+            connect = probeGuard.check(u.getHost(), GitRemoteCheck.port(u), cluster, git.remoteUrl());
         }
         if (url.equals(git.remoteUrl())) throw violation("REMOTE_URL_INVALID", "To je već trenutni remote");
-        String pinned = hostKey;
+        String head = RepoLock.run(() -> {
+            String h = git.head();
+            if (!Objects.equals(h, req.expectedHead())) throw new ConflictException(h);
+            return h;
+        });
+        GitRemoteCheck.Result r = GitRemoteCheck.inspect(workDir(), url, connect, sshKey(), hostKey, head,
+                allowFileRemote);
+        if (!r.reachable()) {
+            throw violation(r.authFailed() ? REMOTE_AUTH : REMOTE_UNREACHABLE, "Remote " + url
+                    + (r.authFailed() ? " odbija deploy ključ kontrolera" : " nije dostupan") + ": " + r.error());
+        }
+        if (!r.empty() && !r.containsHead() && !r.behind()) {
+            throw violation("REMOTE_DIVERGED", "Remote " + url + " ima povijest koja ne sadrži trenutni commit "
+                    + head + ": koristi prazan repo ili kopiju trenutnog");
+        }
+        if (r.empty() || r.behind()) GitRemoteCheck.pushHead(workDir(), url, connect, sshKey(), hostKey, head,
+                allowFileRemote);
         PublicKey pinnedKey = key;
         RepoLock.run(() -> {
-            String head = git.head();
-            if (!Objects.equals(head, req.expectedHead())) throw new ConflictException(head);
-            GitRemoteCheck.Result r = GitRemoteCheck.inspect(workDir(), url, sshKey(), pinned, head);
-            if (!r.reachable()) {
-                throw violation(r.authFailed() ? REMOTE_AUTH : REMOTE_UNREACHABLE, "Remote " + url
-                        + (r.authFailed() ? " odbija deploy ključ kontrolera" : " nije dostupan") + ": " + r.error());
-            }
-            if (!r.empty() && !r.containsHead()) {
-                throw violation("REMOTE_DIVERGED", "Remote " + url + " ima povijest koja ne sadrži trenutni commit "
-                        + head + ": koristi prazan repo ili kopiju trenutnog");
-            }
-            if (r.empty()) GitRemoteCheck.pushHead(workDir(), url, sshKey(), pinned, head);
+            String now = git.head();
+            if (!Objects.equals(now, head)) throw new ConflictException(now);
             if (pinnedKey != null) {
-                Path kh = keysDir.resolve("known_hosts");
-                boolean known = KnownHosts.lookup(kh, u.getHost(), GitRemoteCheck.port(u)).stream()
-                        .anyMatch(k -> org.apache.sshd.common.config.keys.KeyUtils.compareKeys(k, pinnedKey));
-                if (!known) KnownHosts.add(kh, u.getHost(), GitRemoteCheck.port(u), pinnedKey);
+                KnownHosts.replace(keysDir.resolve("known_hosts"), u.getHost(), GitRemoteCheck.port(u), pinnedKey);
             }
             writeStateUrl(url);
             audit.record(author, AUDIT_REMOTE, url, r.empty() ? "prazan remote, gurnut main " + head
-                    : "remote sadrži " + head, null);
+                    : r.behind() ? "remote je zaostajao, gurnut main " + head : "remote sadrži " + head, null);
             return null;
         });
     }
 
-    /** Izlaz iz procesa nakon odgovora; Docker ({@code restart: unless-stopped}) kontroler pokreće s novim remoteom. */
+    /** 409 {@code JOBS_RUNNING} dok radi posao ili operacija na nodeu. */
+    private void requireIdle() {
+        String busy = busy();
+        if (busy != null) throw new JobsRunningException(busy);
+    }
+
+    /** Opis posla ili operacije koja radi, ili null. */
+    private String busy() {
+        if (jobs != null) {
+            var running = jobs.running();
+            if (!running.isEmpty()) return "posao „" + running.getFirst().title() + "“";
+        }
+        var ops = nodeOps.all();
+        if (!ops.isEmpty()) {
+            var first = ops.entrySet().iterator().next();
+            return "operacija na nodeu " + first.getKey() + " (" + first.getValue() + ")";
+        }
+        return null;
+    }
+
+    /** Najdulje čekanje da poslovi završe prije restarta nakon promjene remotea. */
+    static final Duration RESTART_WAIT = Duration.ofMinutes(30);
+
+    /**
+     * Izlaz iz procesa nakon odgovora; Docker ({@code restart: unless-stopped}) kontroler pokreće s novim remoteom.
+     * Neposredno prije izlaza provjerava se ponovno: dok radi posao ili operacija na nodeu (pokrenuti nakon odgovora),
+     * izlaz čeka da završe.
+     */
     public void requestRestart() {
         RESTART_REQUESTED.set(true);
         if (!exitOnRemoteChange) return;
         Thread.ofVirtual().name("spaas-remote-restart").start(() -> {
+            long deadline = System.nanoTime() + RESTART_WAIT.toNanos();
             try {
                 Thread.sleep(1000);
+                String busy;
+                while ((busy = busy()) != null && System.nanoTime() < deadline) {
+                    LOG.infof("Novi git remote: restart čeka da završi %s", busy);
+                    Thread.sleep(2000);
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -591,9 +762,9 @@ public class ClusterSettingsService {
         return keysDir.resolve("id_ed25519");
     }
 
-    private static URIish parseUrl(String url) {
+    private URIish parseUrl(String url) {
         try {
-            return GitRemoteCheck.parse(url);
+            return GitRemoteCheck.parse(url, allowFileRemote);
         } catch (IllegalArgumentException e) {
             throw violation("REMOTE_URL_INVALID", e.getMessage());
         }

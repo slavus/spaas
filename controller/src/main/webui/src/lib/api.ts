@@ -1002,6 +1002,8 @@ export interface RemoteProbe {
 	reachable: boolean;
 	empty: boolean;
 	containsHead: boolean;
+	/** main remotea je predak trenutnog commita: kontroler gura fast-forward */
+	behind: boolean;
 	error: string | null;
 }
 

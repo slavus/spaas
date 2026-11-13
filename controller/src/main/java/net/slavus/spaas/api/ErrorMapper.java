@@ -39,6 +39,13 @@ public class ErrorMapper {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "SERVICE_BUSY", "error", e.getMessage()));
     }
 
+    /** Restart kontrolera bi prekinuo posao ili operaciju na nodeu: 409 {@code {code: JOBS_RUNNING, error}}. */
+    @ServerExceptionMapper
+    public Response jobsRunning(net.slavus.spaas.change.JobsRunningException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.change.JobsRunningException.CODE, "error", e.getMessage()));
+    }
+
     /** Na nodeu radi druga operacija: 409 {@code {code: NODE_BUSY, error, node, holder}}. */
     @ServerExceptionMapper
     public Response nodeBusy(NodeBusyException e) {

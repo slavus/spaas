@@ -39,6 +39,34 @@ public final class KnownHosts {
         }
     }
 
+    /**
+     * Kao {@link #add}, ali prije toga briše retke koji vrijede za taj host:port (stari ključ istog poslužitelja više
+     * ne smije prolaziti). Ostali retci ostaju redom.
+     */
+    public static void replace(Path file, String host, int port, PublicKey key) {
+        try {
+            if (Files.exists(file)) {
+                StringBuilder kept = new StringBuilder();
+                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                    String l = line.strip();
+                    boolean drop = false;
+                    if (!l.isEmpty() && !l.startsWith("#")) {
+                        KnownHostEntry e = KnownHostEntry.parseKnownHostEntry(l);
+                        drop = e != null && e.getMarker() == null && e.isHostMatch(host, port);
+                    }
+                    if (!drop) kept.append(line).append('\n');
+                }
+                Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
+                Files.writeString(tmp, kept, StandardCharsets.UTF_8);
+                Files.move(tmp, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Upis u " + file + " nije uspio", e);
+        }
+        add(file, host, port, key);
+    }
+
     public static boolean contains(Path file, String host, int port) {
         return !lookup(file, host, port).isEmpty();
     }

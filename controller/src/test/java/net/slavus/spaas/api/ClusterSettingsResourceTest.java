@@ -242,6 +242,115 @@ class ClusterSettingsResourceTest {
         assertFalse(view.contains(SECRET), view);
     }
 
+    private String dnsJob() {
+        var r = api().body(Map.of("expectedHead", git.head(), "provider", "hetzner",
+                "values", Map.of("DNS_API_TOKEN", SECRET))).put("/api/cluster/settings/dns")
+                .then().statusCode(200).extract();
+        String jobId = r.path("jobId");
+        assertTrue(jobs.get(jobId).orElseThrow().await(Duration.ofSeconds(60)));
+        return api().get("/api/jobs/" + jobId).then().statusCode(200).extract().asString();
+    }
+
+    /** caddy-dns/cloudflare ispisuje neispravan token u grešci provjere: ni log ni poruka posla ga ne smiju sadržati. */
+    @Test
+    void dnsTokenRedactedFromJobLog() {
+        edge.seed(CADDY_ENV, "DNS_API_TOKEN=stari\n".getBytes(StandardCharsets.UTF_8));
+        edge.seed("/services/caddy/conf/Caddyfile", "# stari\n".getBytes(StandardCharsets.UTF_8));
+        edge.when(" run --rm ", new ExecResult(1, "API token '" + SECRET + "' appears invalid",
+                "Error: provision dns.providers.cloudflare: API token '" + SECRET + "' appears invalid"));
+        String before = ClusterState.load(git).cluster().dnsProvider();
+
+        String job = dnsJob();
+        assertFalse(job.contains(SECRET), job);
+        assertTrue(job.contains("***"), job);
+        assertTrue(job.contains("\"status\":\"failed\""), job);
+        String auditText = api().get("/api/audit?limit=50").then().statusCode(200).extract().asString();
+        assertFalse(auditText.contains(SECRET), auditText);
+        // promjena vraćena: stari .env, provider u gitu kao prije
+        var env = edge.writes().stream().filter(w -> w.path().equals(CADDY_ENV)).toList();
+        assertEquals("DNS_API_TOKEN=stari\n", new String(env.getLast().content(), StandardCharsets.UTF_8));
+        assertEquals(before, ClusterState.load(git).cluster().dnsProvider());
+    }
+
+    /** Neuspjela rekreacija: stari .env se vraća prije ponovnog pokretanja starog Caddyja, a provider u gitu se vraća. */
+    @Test
+    void dnsRecreateFailureRestoresEnvBeforeRollback() {
+        edge.seed(CADDY_ENV, "DNS_API_TOKEN=stari\n".getBytes(StandardCharsets.UTF_8));
+        edge.seed("/services/caddy/conf/Caddyfile", "# stari\n".getBytes(StandardCharsets.UTF_8));
+        java.util.concurrent.atomic.AtomicInteger ups = new java.util.concurrent.atomic.AtomicInteger();
+        edge.when(c -> c.contains(" up -d --force-recreate "),
+                () -> ups.getAndIncrement() == 0 ? new ExecResult(1, "", "container caddy is unhealthy")
+                        : new ExecResult(0, "", ""));
+        String before = ClusterState.load(git).cluster().dnsProvider();
+
+        String job = dnsJob();
+        assertTrue(job.contains("\"status\":\"failed\""), job);
+        assertTrue(job.contains("Caddy s novom okolinom (.env) nije postao zdrav"), job);
+        assertFalse(job.contains("L4 portovima"), job);
+
+        // redoslijed na edgeu: novi .env, neuspio up, stari .env, up starog Caddyja
+        var events = edge.events();
+        int newEnv = -1, failedUp = -1, oldEnv = -1, secondUp = -1;
+        for (int i = 0; i < events.size(); i++) {
+            var ev = events.get(i);
+            if (ev.isWrite() && ev.path().equals(CADDY_ENV)) {
+                String text = new String(ev.content(), StandardCharsets.UTF_8);
+                if (text.contains(SECRET) && newEnv < 0) newEnv = i;
+                else if (text.equals("DNS_API_TOKEN=stari\n") && failedUp >= 0 && oldEnv < 0) oldEnv = i;
+            } else if (!ev.isWrite() && ev.command().contains(" up -d --force-recreate ")) {
+                if (failedUp < 0) failedUp = i;
+                else if (secondUp < 0) secondUp = i;
+            }
+        }
+        assertTrue(newEnv >= 0 && newEnv < failedUp, "novi .env prije rekreacije: " + edge.commands());
+        assertTrue(oldEnv > failedUp, "stari .env nakon neuspjeha");
+        assertTrue(secondUp > oldEnv, "stari Caddy kreće tek sa starim .env");
+        assertEquals(before, ClusterState.load(git).cluster().dnsProvider(), "provider u gitu vraćen");
+        assertTrue(git.log(5, null).stream().anyMatch(c -> c.message().startsWith("klaster: DNS provider vraćen")));
+    }
+
+    /** Spor edge: postavke se prikazuju bez stanja tokena (null), ne čeka se do isteka SSH-a. */
+    @Test
+    void settingsGetDoesNotWaitForSlowEdge() {
+        // provider postavljen, pa GET provjerava .env na edgeu
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                Map.of(RepoPaths.clusterYml(), (originalCluster + "dnsProvider: hetzner\n")
+                        .getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test: provider", "test"));
+        edge.when(c -> c.contains("grep -Eq"), () -> {
+            try {
+                Thread.sleep(15_000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return new ExecResult(0, "DNS_API_TOKEN\n", "");
+        });
+        long t0 = System.nanoTime();
+        api().get("/api/cluster/settings").then().statusCode(200).body("dnsTokenSet", org.hamcrest.Matchers.nullValue());
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 10, "GET je čekao spori edge");
+    }
+
+    /** Promjena remotea ponovno pokreće kontroler: ne dok radi posao. */
+    @Test
+    void gitRemoteRefusedWhileJobsRun() throws Exception {
+        Path bare = Files.createTempDirectory("spaas-busy-remote").resolve("r.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
+        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        jobs.start("test: dugi posao", "test", j -> {
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        try {
+            api().body(Map.of("url", bare.toUri().toString(), "expectedHead", git.head()))
+                    .post("/api/cluster/git-remote").then().statusCode(409).body("code", equalTo("JOBS_RUNNING"));
+            assertFalse(Files.exists(Path.of(stateDir, GitStoreProducer.REPO_URL_FILE)));
+        } finally {
+            release.countDown();
+        }
+    }
+
     @Test
     void dnsUnsupportedProvider422() {
         String head = git.head();

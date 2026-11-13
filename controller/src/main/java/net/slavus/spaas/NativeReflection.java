@@ -112,6 +112,7 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.change.ClusterSettingsService.RemoteRequest.class,
     net.slavus.spaas.api.ClusterSettingsResource.ProbeRequest.class,
     net.slavus.spaas.caddy.DnsProviders.Provider.class,
+    ClusterConfig.GitSettings.class,
     // L4 rute (Task 11b): app.yml l4, stanje imagea Caddyja i L4 slušatelji u pregledu ruta
     ServiceSpec.L4.class,
     net.slavus.spaas.caddy.CaddyImageUpgrade.Status.class,

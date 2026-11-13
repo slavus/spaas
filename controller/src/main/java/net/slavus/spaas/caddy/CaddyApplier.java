@@ -89,23 +89,46 @@ public final class CaddyApplier {
      */
     public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated) {
-        return apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, userInitiated, false);
+        return apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, userInitiated, null);
     }
+
+    /**
+     * Promjena okoline za {@link #applyRecreating}: {@code restoreEnv} vraća prijašnji {@code .env} (zove se prije
+     * ponovnog pokretanja starog Caddyja), a {@code secrets} su upravo zapisane vrijednosti, koje se brišu iz loga i
+     * greške rezultata (npr. caddy-dns/cloudflare ispisuje neispravan token u grešci provjere).
+     */
+    public record EnvChange(Runnable restoreEnv, java.util.Collection<String> secrets) {}
+
+    /** Zamjena za tajnu u logu i greški. */
+    public static final String REDACTED = "***";
 
     /**
      * Promjena okoline Caddyja ({@code <basePath>/<dir>/.env}, npr. DNS provider; pozivatelj ju je već zapisao):
      * kao {@link #apply(NodeExecutor, String, String, String, byte[], Map, boolean)} od korisnika, ali se Caddyfile
      * provjerava u novom kontejneru s novom okolinom ({@code docker compose run --rm --no-deps}, bez objave portova),
      * a Caddy se uvijek rekreira ({@code up -d --force-recreate --wait}; reload ne čita novu okolinu). Neuspjeh vraća
-     * prethodni compose, Caddyfile i conf datoteke kao promjena L4 portova; {@code .env} vraća pozivatelj.
+     * prethodni compose, Caddyfile i conf datoteke, a {@code env.restoreEnv} prijašnji {@code .env} prije ponovnog
+     * pokretanja starog Caddyja. Log i greška rezultata su bez {@code env.secrets}.
      */
     public DeployResult applyRecreating(NodeExecutor edge, String edgeNode, String basePath, String dir,
-            byte[] caddyfile, Map<String, byte[]> confFiles) {
-        return apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, true, true);
+            byte[] caddyfile, Map<String, byte[]> confFiles, EnvChange env) {
+        DeployResult d = apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, true,
+                java.util.Objects.requireNonNull(env));
+        return new DeployResult(d.ok(), redact(d.log(), env.secrets()), redact(d.error(), env.secrets()), d.applied());
+    }
+
+    /** {@code text} bez ijedne od {@code secrets} (prazne se preskaču). */
+    public static String redact(String text, java.util.Collection<String> secrets) {
+        if (text == null || secrets == null) return text;
+        String out = text;
+        for (String s : secrets) {
+            if (s != null && !s.isEmpty()) out = out.replace(s, REDACTED);
+        }
+        return out;
     }
 
     private DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
-            Map<String, byte[]> confFiles, boolean userInitiated, boolean recreate) {
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env) {
         // premještanje s nepoznatim stanjem commita: ruta servisa ostaje na izvoru, za svakog pisca Caddyfilea
         String pinned = MovePins.check(caddyfile);
         if (pinned != null) {
@@ -126,14 +149,14 @@ public final class CaddyApplier {
                     + "Caddyja; primjena čeka (watcher je ponavlja)");
         }
         try {
-            return applyLocked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, recreate);
+            return applyLocked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, env);
         } finally {
             lock.unlock();
         }
     }
 
     private DeployResult applyLocked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,
-            Map<String, byte[]> confFiles, boolean userInitiated, boolean recreate) {
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env) {
         String conf = root + "/conf";
         String next = conf + "/Caddyfile.new";
         String current = conf + "/Caddyfile";
@@ -174,7 +197,7 @@ public final class CaddyApplier {
         } else if (CaddyCompose.hasL4(composeText) || wantedPorts.isEmpty()) {
             EdgeCaddyState.clearNoL4(root);
         }
-        DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, recreate, log,
+        DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, env, log,
                 conf, next, current, composeFile, compose, composeBytes, composeText, wantedPorts, publishedPorts);
         EdgeCaddyState.applied(root, result.ok() ? sha : null);
         if (!result.ok()) return result;
@@ -201,7 +224,7 @@ public final class CaddyApplier {
     }
 
     private DeployResult applyChecked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,
-            Map<String, byte[]> confFiles, boolean userInitiated, boolean recreate, StringBuilder log, String conf,
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env, StringBuilder log, String conf,
             String next, String current, String composeFile, String compose, byte[] composeBytes, String composeText,
             List<String> wantedPorts, List<String> publishedPorts) {
 
@@ -222,6 +245,7 @@ public final class CaddyApplier {
         }
 
         // nova okolina (recreate) ide istim putem kao promjena portova: rekreacija s vraćanjem
+        boolean recreate = env != null;
         boolean portChange = recreate
                 || !new java.util.HashSet<>(wantedPorts).equals(new java.util.HashSet<>(publishedPorts));
         String attempt = portChange ? sha256(caddyfile) : null;
@@ -259,7 +283,7 @@ public final class CaddyApplier {
         }
         try {
             return write(edge, root, conf, next, current, composeFile, compose, composeBytes, newCompose, attempt,
-                    wantedPorts, publishedPorts, caddyfile, confFiles, recreate, log);
+                    wantedPorts, publishedPorts, caddyfile, confFiles, env, log);
         } finally {
             if (claimed) ops.release(edgeNode);
         }
@@ -268,7 +292,7 @@ public final class CaddyApplier {
     private DeployResult write(NodeExecutor edge, String root, String conf, String next, String current,
             String composeFile, String compose, byte[] composeBytes, String newCompose, String attempt,
             List<String> wantedPorts, List<String> publishedPorts, byte[] caddyfile, Map<String, byte[]> confFiles,
-            boolean recreate, StringBuilder log) {
+            EnvChange env, StringBuilder log) {
         boolean portChange = newCompose != null;
         // prijašnji sadržaj conf datoteka (prazno: nije postojala), da neispravna konfiguracija ne ostane na nodeu
         Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
@@ -278,8 +302,9 @@ public final class CaddyApplier {
                 // vraćanje rekreacije treba stari Caddyfile; bez njega se rekreacija ne pokušava
                 oldCaddyfile = edge.read(current).orElse(null);
                 if (oldCaddyfile == null) {
-                    return new DeployResult(false, log.toString(), "Na edgeu nema " + current + ", pa se promjena L4 "
-                            + "portova (rekreacija Caddyja) ne bi mogla vratiti; ništa nije promijenjeno");
+                    return new DeployResult(false, log.toString(), "Na edgeu nema " + current + ", pa se rekreacija "
+                            + "Caddyja (" + (env != null ? "nova okolina" : "promjena L4 portova")
+                            + ") ne bi mogla vratiti; ništa nije promijenjeno");
                 }
             }
             Set<String> dirs = new LinkedHashSet<>();
@@ -327,7 +352,7 @@ public final class CaddyApplier {
         }
 
         // nova okolina: provjera u jednokratnom kontejneru, koji je čita (exec bi vidio staru okolinu)
-        String validate = (recreate ? "docker compose -f " + quote(composeFile) + " run --rm --no-deps -T caddy caddy "
+        String validate = (env != null ? "docker compose -f " + quote(composeFile) + " run --rm --no-deps -T caddy caddy "
                 : compose) + "validate --config /etc/caddy/Caddyfile.new --adapter caddyfile";
         ExecResult v = run(edge, validate, log);
         if (!v.ok()) {
@@ -342,7 +367,7 @@ public final class CaddyApplier {
                 if (!publishedPorts.contains(p)) added.add(p.substring(p.indexOf(':') + 1));
             }
             return recreate(edge, root, composeFile, composeBytes, newCompose, next, current, oldCaddyfile, previous,
-                    attempt, added, recreate, log);
+                    attempt, added, env, log);
         }
         ExecResult mv = run(edge, "mv " + quote(next) + " " + quote(current), log);
         if (!mv.ok()) {
@@ -522,10 +547,11 @@ public final class CaddyApplier {
      */
     private DeployResult recreate(NodeExecutor edge, String root, String composeFile, byte[] oldCompose,
             String newCompose, String next, String current, byte[] oldCaddyfile,
-            Map<String, Optional<byte[]>> previous, String attempt, Set<String> added, boolean force,
+            Map<String, Optional<byte[]>> previous, String attempt, Set<String> added, EnvChange env,
             StringBuilder log) {
         // nova okolina: compose se ne mijenja, pa up bez --force-recreate ne bi nužno rekreirao kontejner
-        String up = force ? up(composeFile).replace(" up -d ", " up -d --force-recreate ") : up(composeFile);
+        String up = env != null ? up(composeFile).replace(" up -d ", " up -d --force-recreate ") : up(composeFile);
+        String what = env != null ? "Caddy s novom okolinom (.env)" : "Caddy s novim L4 portovima";
         String error;
         try {
             ExecResult mv = run(edge, "mv " + quote(next) + " " + quote(current), log);
@@ -549,10 +575,14 @@ public final class CaddyApplier {
             edge.write(composeFile, oldCompose, "0644");
             edge.write(current, oldCaddyfile, "0644");
             restore(edge, previous, log);
+            // stara okolina prije pokretanja starog Caddyja (inače stari Caddyfile dobiva varijable novog providera)
+            if (env != null) env.restoreEnv().run();
             ExecResult u = run(edge, up, log, UP_TIMEOUT);
             running = u.ok();
-            rollback = running ? "vraćen prethodni compose, Caddyfile i conf datoteke, stari Caddy radi"
-                    : "vraćen prethodni compose i Caddyfile, ali stari Caddy se nije pokrenuo: " + output(u)
+            String restored = env != null ? "vraćen prethodni compose, Caddyfile, conf datoteke i .env"
+                    : "vraćen prethodni compose, Caddyfile i conf datoteke";
+            rollback = running ? restored + ", stari Caddy radi"
+                    : restored + ", ali stari Caddy se nije pokrenuo: " + output(u)
                             + " (HTTP ne radi; kontroler ga ponovno pokreće; provjeri na edgeu: docker compose -f "
                             + composeFile + " ps)";
         } catch (RuntimeException e) {
@@ -565,7 +595,7 @@ public final class CaddyApplier {
         } else {
             EdgeCaddyState.markDown(root, rollback);
         }
-        return new DeployResult(false, log.toString(), "Caddy s novim L4 portovima nije postao zdrav u "
+        return new DeployResult(false, log.toString(), what + " nije postao zdrav u "
                 + WAIT_SECONDS + " s: " + error + "; " + rollback);
     }
 

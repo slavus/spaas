@@ -316,6 +316,8 @@
 								<div class="note info" role="status">{t('klaster.gitPrazan')}</div>
 							{:else if git.probe.containsHead}
 								<div class="note info" role="status">{t('klaster.gitSadrzi')}</div>
+							{:else if git.probe.behind}
+								<div class="note info" role="status">{t('klaster.gitZaostaje')}</div>
 							{:else}
 								<div class="note bad" role="alert">{t('klaster.gitRazisao')}</div>
 							{/if}

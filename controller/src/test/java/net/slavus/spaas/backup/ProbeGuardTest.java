@@ -95,4 +95,21 @@ class ProbeGuardTest {
                 }, (h, p) -> ProbeGuard.check(h, p, null, List.of(), WG, FAKE)));
         assertEquals(List.of(), asked);
     }
+
+    /** Proba git remotea: trenutni remote, git.probeAllow, inače javni host na 22/443/2222 (razriješena adresa). */
+    @Test
+    void gitProbeGuard() {
+        java.util.function.BiFunction<String, Integer, String> git = (h, p) -> ProbeGuard.checkGit(h, p,
+                "git.lan", 2200, List.of("gitea.lan"), WG, FAKE);
+        assertEquals("git.lan", git.apply("git.lan", 2200));
+        assertEquals("gitea.lan", git.apply("gitea.lan", 3022));
+        assertEquals("93.184.216.34", git.apply("example.org", 443));
+        assertEquals("93.184.216.34", git.apply("example.org", 2222));
+        for (var bad : List.of(Map.entry("example.org", 8080), Map.entry("10.0.0.5", 22), Map.entry("127.0.0.1", 22),
+                Map.entry("rebind.example", 22), Map.entry("git.lan", 22))) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> git.apply(bad.getKey(), bad.getValue()), bad.toString());
+            assertEquals(ProbeGuard.CODE, e.violations().getFirst().code());
+        }
+    }
 }

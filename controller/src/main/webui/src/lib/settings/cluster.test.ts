@@ -93,6 +93,7 @@ describe('cluster', () => {
 			reachable: true,
 			empty: true,
 			containsHead: false,
+			behind: false,
 			error: null
 		};
 		const c: GitChange = { url, probe, confirmed: false };
@@ -100,6 +101,8 @@ describe('cluster', () => {
 		expect(gitChangeReady({ ...c, confirmed: true })).toBe(true);
 		// druga adresa nakon provjere: treba ponovna provjera
 		expect(gitChangeReady({ ...c, url: url + 'x', confirmed: true })).toBe(false);
+		// remote koji zaostaje: kontroler gura fast-forward
+		expect(gitChangeReady({ ...c, confirmed: true, probe: { ...probe, empty: false, behind: true } })).toBe(true);
 		// remote s tuđom poviješću
 		expect(
 			gitChangeReady({

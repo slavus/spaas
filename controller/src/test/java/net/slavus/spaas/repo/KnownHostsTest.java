@@ -37,6 +37,27 @@ class KnownHostsTest {
         assertTrue(KeyUtils.compareKeys(a, KnownHosts.lookup(file, "git.example.hr", 22).get(0)));
     }
 
+    /** Novi potvrđeni ključ istog poslužitelja zamjenjuje stari (stari više ne prolazi); drugi retci ostaju. */
+    @Test
+    void replaceDropsOldKeyForSameHost() throws Exception {
+        Path file = tmp.resolve("known_hosts");
+        PublicKey old = SshKeys.generateEd25519().getPublic();
+        PublicKey other = SshKeys.generateEd25519().getPublic();
+        PublicKey fresh = SshKeys.generateEd25519().getPublic();
+        KnownHosts.add(file, "git.example.hr", 22, old);
+        KnownHosts.add(file, "drugi.example.hr", 22, other);
+        KnownHosts.add(file, "git.example.hr", 2222, other);
+
+        KnownHosts.replace(file, "git.example.hr", 22, fresh);
+
+        var keys = KnownHosts.lookup(file, "git.example.hr", 22);
+        assertEquals(1, keys.size());
+        assertTrue(KeyUtils.compareKeys(fresh, keys.get(0)));
+        assertTrue(KnownHosts.contains(file, "drugi.example.hr", 22));
+        assertTrue(KnownHosts.contains(file, "git.example.hr", 2222));
+        assertEquals(3, Files.readAllLines(file).size());
+    }
+
     @Test
     void databaseAcceptsOnlyTheRecordedKey() throws Exception {
         Path file = tmp.resolve("known_hosts");

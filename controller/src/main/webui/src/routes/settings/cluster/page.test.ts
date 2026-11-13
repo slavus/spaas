@@ -44,6 +44,7 @@ beforeEach(() => {
 						reachable: true,
 						empty: true,
 						containsHead: false,
+						behind: false,
 						error: null
 					}),
 					{ status: 200 }
