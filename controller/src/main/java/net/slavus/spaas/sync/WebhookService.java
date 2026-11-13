@@ -168,6 +168,19 @@ public class WebhookService {
         return new Status(true, error, lastAccepted, lastRejected);
     }
 
+    /**
+     * Prije čitanja tijela (jeftino, bez tajne): {@code DISABLED} ili {@code UNAVAILABLE} kad poziv ionako ne može
+     * proći, inače null. {@link #handle} iste uvjete provjerava ponovno.
+     */
+    public Outcome precheck() {
+        if (!remote) return Outcome.DISABLED;
+        Snapshot s = snapshot;
+        if (s == null) return Outcome.UNAVAILABLE;
+        if (s.cipherHash() == null) return Outcome.DISABLED;
+        if (s.secret() == null) return Outcome.UNAVAILABLE;
+        return null;
+    }
+
     /** Provjerava poziv i, ako je ispravan, pokreće sinkronizaciju bez čekanja na nju. Ne čita git. */
     public Outcome handle(byte[] body, String hubSignature256, String giteaSignature, String gitlabToken) {
         if (!remote) {
