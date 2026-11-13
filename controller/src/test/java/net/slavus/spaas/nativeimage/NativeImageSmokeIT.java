@@ -88,7 +88,7 @@ class NativeImageSmokeIT {
      * GET putanje dodane nakon izgradnje imagea koji se testira (smoke-gets.txt prati izvor): na starijem imageu daju
      * 404. Nakon sljedećeg native builda (kraj plana 9) popis se prazni.
      */
-    static final java.util.Set<String> ADDED_AFTER_IMAGE = java.util.Set.of("/api/public");
+    static final java.util.Set<String> ADDED_AFTER_IMAGE = java.util.Set.of("/api/public", "/api/setup");
     /**
      * 500 koji dolazi od testnog noda, ne od native imagea: putanja → tekst koji greška mora sadržavati. Testni dind
      * node nema fail2ban, a {@code GET /api/nodes/{n}/fail2ban} grešku naredbe na nodeu javlja kao 500 s JSON-om.

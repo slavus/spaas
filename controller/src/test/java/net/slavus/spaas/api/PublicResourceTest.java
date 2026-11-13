@@ -20,6 +20,10 @@ import org.mockito.Mockito;
 @WithTestResource(ApiTestResource.class)
 class PublicResourceTest {
 
+    /** Kontroler s repoom (nije u načinu postavljanja). */
+    static final net.slavus.spaas.setup.SetupState CONFIGURED = new net.slavus.spaas.setup.SetupState(
+            Optional.of("ssh://git@h/r.git"), "target/public-resource-test", Optional.empty(), "/services", 22);
+
     @Test
     void defaultLanguageWithoutAuth() {
         // testni repo nema defaultLanguage: zadani hr; samo ta dva polja, ništa o klasteru
@@ -36,22 +40,22 @@ class PublicResourceTest {
                 edgeNode: edge
                 defaultLanguage: de
                 """.getBytes(StandardCharsets.UTF_8)));
-        assertEquals(new PublicResource.PublicInfo(false, "de"), new PublicResource(git).info());
+        assertEquals(new PublicResource.PublicInfo(false, "de"), new PublicResource(git, CONFIGURED).info());
     }
 
     @Test
     void brokenRepoGivesHr() {
         GitStore broken = Mockito.mock(GitStore.class);
         Mockito.when(broken.read(RepoPaths.clusterYml())).thenThrow(new IllegalStateException("repo ne radi"));
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(broken).info());
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(broken, CONFIGURED).info());
 
         GitStore garbage = Mockito.mock(GitStore.class);
         Mockito.when(garbage.read(RepoPaths.clusterYml()))
                 .thenReturn(Optional.of("{{{ nije yaml".getBytes(StandardCharsets.UTF_8)));
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(garbage).info());
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(garbage, CONFIGURED).info());
 
         GitStore empty = Mockito.mock(GitStore.class);
         Mockito.when(empty.read(RepoPaths.clusterYml())).thenReturn(Optional.empty());
-        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(empty).info());
+        assertEquals(new PublicResource.PublicInfo(false, "hr"), new PublicResource(empty, CONFIGURED).info());
     }
 }

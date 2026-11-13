@@ -99,10 +99,11 @@ public class DriftService {
             NodeOps nodeOps, BackupInstaller backupInstaller,
             ManualCaddyService manualCaddy, ProfileDriftService profileDrift, JobService jobs,
             AgeIdentity identity,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, audit, ds, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current,
                 new ServiceDeployer(), busy, nodeOps, new CaddyApplier(nodeOps), backupInstaller,
-                repoUrl.filter(u -> !u.isBlank()).isPresent());
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
         useCaddyDrift(new CaddyDrift(git, executors, audit, applyState, nodeOps, caddy, manualCaddy));
         useNodeDrift(new NodeDrift(git, executors, audit, nodeOps, jobs, profileDrift, backupInstaller, applyState,
                 busy));

@@ -33,6 +33,20 @@ public class GitStoreProducer {
                 Path.of(keysDir, "id_ed25519"));
     }
 
+    /**
+     * Ima li kontroler remote: neprazan {@code spaas.repo-url} ili neprazan {@value #REPO_URL_FILE} u {@code stateDir}
+     * (nakon čarobnjaka postavljanja adresa je samo tamo). Bez njega nema usklađivanja, webhooka, drifta ni migracije.
+     */
+    public static boolean remoteConfigured(Optional<String> configured, String stateDir) {
+        if (configured.filter(u -> !u.isBlank()).isPresent()) return true;
+        Path f = Path.of(stateDir).resolve(REPO_URL_FILE);
+        try {
+            return Files.isRegularFile(f) && !Files.readString(f, StandardCharsets.UTF_8).isBlank();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Čitanje " + f + " nije uspjelo", e);
+        }
+    }
+
     /** Adresa remotea: neprazan {@value #REPO_URL_FILE} u {@code stateDir}, inače {@code spaas.repo-url}. */
     public static String repoUrl(Optional<String> configured, Path stateDir) {
         Path f = stateDir.resolve(REPO_URL_FILE);

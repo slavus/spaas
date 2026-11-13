@@ -187,7 +187,8 @@ public class NodeUpdateJob {
     public NodeUpdateJob(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
             NodeOps ops, OsUpdateStatusService status, BackupStatusService backupStatus, WireguardService wireguard,
             net.slavus.spaas.upgrade.KeptDirs keptDirs,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, jobs, audit, ds, ops, status, backupStatus::run, new Handshakes() {
             @Override
             public Optional<Duration> age(String node) {
@@ -199,7 +200,7 @@ public class NodeUpdateJob {
                 return wireguard.handshakeAges();
             }
         }, new ServiceDeployer(NodeUpdateJob::realSleep, Duration.ofSeconds(5), Duration.ofMinutes(5)), Instant::now,
-                NodeUpdateJob::realSleep, repoUrl.filter(u -> !u.isBlank()).isPresent());
+                NodeUpdateJob::realSleep, net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
         this.guardedServices = keptDirs::guardedServices;
     }
 

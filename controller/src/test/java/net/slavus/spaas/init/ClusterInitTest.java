@@ -3,6 +3,9 @@ package net.slavus.spaas.init;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -19,6 +22,7 @@ import net.slavus.spaas.caddy.CaddyfileRenderer;
 import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.node.SshNodeExecutor;
 import net.slavus.spaas.provision.ProfileStore;
+import org.apache.sshd.common.config.keys.PublicKeyEntry;
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.PersonIdent;
@@ -26,7 +30,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-class InitCommandTest {
+/** {@link ClusterInit} (logika {@code spaas init}, i za čarobnjak postavljanja) i {@link InitOptions}. */
+class ClusterInitTest {
 
     @TempDir Path tmp;
     Path bare;
@@ -47,18 +52,36 @@ class InitCommandTest {
         out = new ByteArrayOutputStream();
     }
 
-    private int runInit(String... extra) {
-        List<String> args = new ArrayList<>(List.of("init",
+    private List<String> args(String... extra) {
+        List<String> args = new ArrayList<>(List.of(
                 "--base-domain", "apps.example.hr",
                 "--acme-email", "admin@example.hr",
                 "--dns-provider", "hetzner",
                 "--repo", bare.toUri().toString()));
         args.addAll(List.of(extra));
-        InitCommand.HostKeyProbe probe = (host, port) -> {
+        return args;
+    }
+
+    private InitCommand.HostKeyProbe probe() {
+        return (host, port) -> {
             probed.add(host + ":" + port);
             return edgeKey;
         };
-        return InitCommand.init(args, keys, state, probe, new PrintStream(out, true, StandardCharsets.UTF_8));
+    }
+
+    private ClusterInit.Result run(InitOptions o) {
+        return ClusterInit.run(o, keys, state, probe(), new PrintStream(out, true, StandardCharsets.UTF_8));
+    }
+
+    private ClusterInit.Result runInit(String... extra) {
+        return run(InitOptions.parse(args(extra)));
+    }
+
+    /** CLI omotač ({@code spaas init ...}): izlazni kod. */
+    private int cli(List<String> flags) {
+        List<String> all = new ArrayList<>(List.of("init"));
+        all.addAll(flags);
+        return InitCommand.init(all, keys, state, probe(), new PrintStream(out, true, StandardCharsets.UTF_8));
     }
 
     private String output() {
@@ -74,9 +97,9 @@ class InitCommandTest {
 
     @Test
     void initWritesClusterAndKeys() throws Exception {
-        int code = runInit();
+        ClusterInit.Result r = runInit();
 
-        assertEquals(0, code, output());
+        assertEquals(0, r.exit(), output());
         Path age = keys.resolve("age.key");
         Path ssh = keys.resolve("id_ed25519");
         assertTrue(Files.exists(age));
@@ -116,10 +139,19 @@ class InitCommandTest {
     }
 
     @Test
-    void initWritesBuiltinProfilesInInitCommit() throws Exception {
-        int code = runInit();
+    void resultCarriesCommitKeyAndCaddyfile() throws Exception {
+        ClusterInit.Result r = runInit();
 
-        assertEquals(0, code, output());
+        assertEquals(0, r.exit(), output());
+        assertNull(r.error());
+        assertEquals(headOfRemote(), r.commit());
+        assertEquals(SshKeys.publicOpenSsh(SshKeys.load(keys.resolve("id_ed25519"))), r.sshPublicKey());
+        assertEquals(remoteFile("caddy/Caddyfile"), r.caddyfile());
+    }
+
+    @Test
+    void initWritesBuiltinProfilesInInitCommit() throws Exception {
+        assertEquals(0, runInit().exit(), output());
         for (String name : List.of("base", "tools", "edge", "db", "small")) {
             assertEquals(new String(ProfileStore.builtinYaml(name), StandardCharsets.UTF_8),
                     remoteFile("profiles/" + name + ".yml"), name);
@@ -131,9 +163,7 @@ class InitCommandTest {
 
     @Test
     void initUsesGivenEdgeAddressAndInternalTls() throws Exception {
-        int code = runInit("--edge-address", "10.0.0.5", "--tls", "internal");
-
-        assertEquals(0, code, output());
+        assertEquals(0, runInit("--edge-address", "10.0.0.5", "--tls", "internal").exit(), output());
         assertEquals(List.of("10.0.0.5:22"), probed);
         assertTrue(remoteFile("nodes/edge.yml").contains("address: 10.0.0.5"));
         assertTrue(remoteFile("cluster.yml").contains("tlsMode: internal"));
@@ -142,9 +172,7 @@ class InitCommandTest {
 
     @Test
     void initUsesGivenEdgePort() throws Exception {
-        int code = runInit("--edge-address", "10.0.0.5", "--edge-port", "2222");
-
-        assertEquals(0, code, output());
+        assertEquals(0, runInit("--edge-address", "10.0.0.5", "--edge-port", "2222").exit(), output());
         assertEquals(List.of("10.0.0.5:2222"), probed);
         assertTrue(remoteFile("nodes/edge.yml").contains("sshPort: 2222"), remoteFile("nodes/edge.yml"));
         assertTrue(output().contains("10.0.0.5:2222"), output());
@@ -152,20 +180,54 @@ class InitCommandTest {
 
     @Test
     void initSetsEdgeBasePath() throws Exception {
-        int code = runInit("--base-path", "/apps/");
-
-        assertEquals(0, code, output());
+        assertEquals(0, runInit("--base-path", "/apps/").exit(), output());
         String edge = remoteFile("nodes/edge.yml");
         assertTrue(edge.contains("basePath: /apps\n"), edge);
+    }
+
+    @Test
+    void languageGoesToClusterYml() throws Exception {
+        InitOptions o = InitOptions.parse(args()).withLanguage("en");
+
+        assertEquals(0, run(o).exit(), output());
+        assertTrue(remoteFile("cluster.yml").contains("defaultLanguage: en"), remoteFile("cluster.yml"));
+    }
+
+    @Test
+    void cliHasNoLanguageAndKeepsDefault() throws Exception {
+        assertEquals(0, runInit().exit(), output());
+        assertTrue(remoteFile("cluster.yml").contains("defaultLanguage: hr"), remoteFile("cluster.yml"));
+    }
+
+    @Test
+    void confirmedRepoHostKeyIsPinnedWithoutProbe() throws Exception {
+        PublicKey gitKey = SshKeys.generateEd25519().getPublic();
+        // port 1: nitko ne sluša, kloniranje ne uspije; host ključ git poslužitelja se ipak ne dohvaća (bez TOFU-a)
+        InitOptions o = InitOptions.parse(List.of("--base-domain", "apps.example.hr", "--acme-email",
+                "admin@example.hr", "--tls", "internal", "--repo", "ssh://git@127.0.0.1:1/infra/klaster.git"))
+                .withRepoHostKey(PublicKeyEntry.toString(gitKey));
+
+        ClusterInit.Result r = run(o);
+
+        assertEquals(3, r.exit(), output());
+        assertNotNull(r.error());
+        assertTrue(probed.isEmpty(), "ni git poslužitelj ni edge se ne smiju probati: " + probed);
+        String hosts = Files.readString(keys.resolve("known_hosts"));
+        assertTrue(hosts.contains(PublicKeyEntry.toString(gitKey).split(" ")[1]), hosts);
+        assertTrue(hosts.contains("[127.0.0.1]:1"), hosts);
+    }
+
+    @Test
+    void invalidRepoHostKeyRefused() {
+        InitOptions o = InitOptions.parse(args()).withRepoHostKey("ssh-ed25519 nije-kljuc");
+        assertThrows(IllegalArgumentException.class, () -> o.parsedRepoHostKey());
     }
 
     @Test
     void initRejectsInvalidBasePath() {
         for (String path : List.of("apps", "/apps/../etc", "/")) {
             out.reset();
-            int code = runInit("--base-path", path);
-
-            assertEquals(2, code, output());
+            assertEquals(2, cli(args("--base-path", path)), output());
             assertTrue(output().contains("--base-path"), output());
         }
         assertTrue(probed.isEmpty());
@@ -175,9 +237,7 @@ class InitCommandTest {
     void initRejectsInvalidEdgePort() {
         for (String port : List.of("0", "65536", "ssh")) {
             out.reset();
-            int code = runInit("--edge-port", port);
-
-            assertEquals(2, code, output());
+            assertEquals(2, cli(args("--edge-port", port)), output());
             assertTrue(output().contains("--edge-port"), output());
         }
         assertTrue(probed.isEmpty());
@@ -195,9 +255,10 @@ class InitCommandTest {
         }
         String before = headOfRemote();
 
-        int code = runInit();
+        ClusterInit.Result r = runInit();
 
-        assertNotEquals(0, code);
+        assertNotEquals(0, r.exit());
+        assertEquals(ClusterInit.EXIT_HAS_CLUSTER, r.exit());
         assertEquals(before, headOfRemote());
         assertTrue(output().contains("cluster.yml"), output());
         assertFalse(Files.exists(keys.resolve("age.key")), "age ključ ne smije nastati za postojeći klaster");
@@ -207,13 +268,26 @@ class InitCommandTest {
 
     @Test
     void initRejectsMissingRequiredFlag() {
-        InitCommand.HostKeyProbe probe = (h, p) -> edgeKey;
-        int code = InitCommand.init(List.of("init", "--base-domain", "apps.example.hr"), keys, state, probe,
-                new PrintStream(out, true, StandardCharsets.UTF_8));
+        int code = cli(List.of("--base-domain", "apps.example.hr"));
 
         assertNotEquals(0, code);
         assertTrue(output().contains("--acme-email"), output());
         assertFalse(Files.exists(keys.resolve("id_ed25519")));
+    }
+
+    @Test
+    void keygenCreatesOnceAndPrintsPublicKey() throws Exception {
+        assertEquals(0, InitCommand.keygen(keys, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        String first = output().strip();
+        assertTrue(first.startsWith("ssh-ed25519 "), first);
+        assertEquals("rw-------", PosixFilePermissions.toString(
+                Files.getPosixFilePermissions(keys.resolve("id_ed25519"))));
+
+        out.reset();
+        assertEquals(0, InitCommand.keygen(keys, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        // samo ključ, jedan redak (install.sh ga čita), i isti ključ pri ponovnom pokretanju
+        assertEquals(first, output().strip());
+        assertEquals(1, output().strip().lines().count());
     }
 
     private String headOfRemote() throws Exception {

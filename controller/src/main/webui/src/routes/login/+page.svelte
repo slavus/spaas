@@ -25,8 +25,11 @@
 	const qr = $derived(step?.step === 'enroll' ? qrPath(step.uri) : null);
 
 	// prije prijave: zadnji izbor u pregledniku, jezik preglednika ili zadani jezik klastera (GET /api/public)
+	// kontroler u načinu postavljanja (nema repoa ni korisnika): čarobnjak umjesto prijave
 	onMount(() => {
-		void initLang(null, async () => (await api.publicInfo()).defaultLanguage).catch(() => {});
+		const info = api.publicInfo();
+		void info.then((p) => (p.setupRequired ? goto('/setup') : undefined)).catch(() => {});
+		void initLang(null, async () => (await info).defaultLanguage).catch(() => {});
 	});
 
 	/** Izbor na prijavi vrijedi u ovom pregledniku; nakon prijave prednost ima jezik spremljen uz korisnika. */

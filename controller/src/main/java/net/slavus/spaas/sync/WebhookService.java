@@ -96,9 +96,10 @@ public class WebhookService {
     @Inject
     public WebhookService(GitStore git, Audit audit, RepoWatcher watcher, WebhookClock clock,
             AgeIdentity identity,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, audit, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, watcher,
-                clock::nanoTime, repoUrl.filter(u -> !u.isBlank()).isPresent());
+                clock::nanoTime, net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     WebhookService(GitStore git, Audit audit, AgeCrypto crypto, Supplier<String> identity, RepoWatcher watcher,

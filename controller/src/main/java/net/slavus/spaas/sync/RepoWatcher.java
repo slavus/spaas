@@ -96,10 +96,11 @@ public class RepoWatcher {
     public RepoWatcher(GitStore git, NodeExecutors executors,
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             AgeIdentity identity, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, applyState, backupInstaller, busy, nodeOps,
-                repoUrl.filter(u -> !u.isBlank()).isPresent());
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }

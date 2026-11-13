@@ -25,7 +25,8 @@
 
 	let { children }: LayoutProps = $props();
 
-	const bare = $derived(page.url.pathname.startsWith('/login'));
+	// prijava i čarobnjak postavljanja: bez zaglavlja aplikacije i bez učitavanja sesije
+	const bare = $derived(page.url.pathname.startsWith('/login') || page.url.pathname.startsWith('/setup'));
 
 	const me = $derived(session.me);
 	const viewing = $derived(viewingAs(me));

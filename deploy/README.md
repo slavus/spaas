@@ -5,6 +5,23 @@ Kontroler je namjerno **izvan bazne putanje servisa** (`/services`, na postojeć
 je ispod bazne putanje upravlja spaas, a kontroler ne smije upravljati samim sobom. Na hostu trebaju samo Docker
 (s compose pluginom) i sshd.
 
+## Instalacija jednom naredbom
+
+```sh
+curl -fsSL https://github.com/slavus/spaas/releases/latest/download/install.sh | sh
+```
+
+`deploy/install/install.sh` (POSIX sh, prilog releasea) na Ubuntu 22.04/24.04, Debian 12 ili Rocky/Alma 9: provjeri
+root, OS, slobodne portove `127.0.0.1:8080` i 7080 (`--agent-port`), `sshd -T` (ključ za root), instalira Docker iz
+Dockerova repoa samo ako ga nema, povuče imageove, stvori mrežu `edge`, `/opt/spaas` (compose iz imagea kontrolera,
+`.env` 0600 s tokenom postavljanja i `SPAAS_IMAGES_PREFIX`), ključ kontrolera doda u `/root/.ssh/authorized_keys` i
+podigne kontroler u načinu postavljanja. Čarobnjak je samo kroz SSH tunel (`ssh -L 8080:127.0.0.1:8080 root@<server>`,
+pa ispisana poveznica `http://localhost:8080/setup#<token>`). spaas Caddy se priprema samo kad `<bazna putanja>/caddy`
+ne postoji i portovi 80/443 su slobodni; inače postojeći web poslužitelj ostaje netaknut („Postojeći server“ dolje).
+Ponovno pokretanje na instaliranom serveru ništa ne mijenja. Sa zastavicama `--base-domain … --acme-email …
+(--dns-provider … | --tls internal) --repo …` init se izvodi odmah (DNS vrijednosti iz okoline, npr. `DNS_API_TOKEN`).
+Ručni postupak je ispod.
+
 ## 1. Imageovi
 
 Izdanja su u registryju: `ghcr.io/slavus/spaas-controller:<verzija>`, `ghcr.io/slavus/spaas-node:<tag>` i
@@ -165,13 +182,9 @@ preuzme iz GUI-ja.
    Osnovna putanja noda može se poslije promijeniti (`PATCH /api/nodes/<node>` s `{"basePath": "/apps"}`) samo
    dok na nodeu nema upravljanih servisa ni servisa u usklađivanju i dok Caddy nije preuzet.
 4. `cd /opt/spaas && docker compose up -d`.
-5. Privremeni pristup GUI-ju: stari Caddy ne zna za `spaas.<bazna domena>`, a kontroler je samo na mreži `edge`.
-   - SSH tunel do kontejnera:
-     `docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' spaas-controller-1` daje
-     njegovu adresu; s vlastitog računala `ssh -L 8080:<adresa kontejnera>:8080 root@<server>`, pa
-     `http://localhost:8080`.
-   - ili u `/opt/spaas/compose.yml` otkomentiraj `ports: ["127.0.0.1:8080:8080"]`, ponovi
-     `docker compose up -d` i otvori tunel `ssh -L 8080:127.0.0.1:8080 root@<server>`.
+5. Privremeni pristup GUI-ju: stari Caddy ne zna za `spaas.<bazna domena>`. Kontroler je uvijek objavljen na
+   `127.0.0.1:8080` hosta (samo localhost), pa s vlastitog računala otvori tunel
+   `ssh -L 8080:127.0.0.1:8080 root@<server>` i `http://localhost:8080`.
 6. U GUI-ju: Nodeovi → edge → otkrivanje → **Preuzmi Caddy**. Stari Caddyfile postaje ručni dio spaas
    Caddyfilea; spaas Caddy ide u `/apps/spaas-caddy` (jer `/apps/caddy` drži postojeći), dobiva sve objavljene
    portove i ostale mountove starog Caddyja, a varijable `{env.X}` iz starog Caddyfilea kopiraju se iz okoline

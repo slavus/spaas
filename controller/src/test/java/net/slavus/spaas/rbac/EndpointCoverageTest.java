@@ -41,7 +41,11 @@ public class EndpointCoverageTest {
             "net.slavus.spaas.auth.AuthResource#enroll",
             "net.slavus.spaas.sync.WebhookResource#receive",
             // stranica prijave: zadani jezik klastera (i od Taska 11 način postavljanja), ništa osjetljivo
-            "net.slavus.spaas.api.PublicResource#info");
+            "net.slavus.spaas.api.PublicResource#info",
+            // čarobnjak postavljanja (Task 11): vlastiti jednokratni token, 404 kad postavljanje nije potrebno
+            "net.slavus.spaas.setup.SetupResource#info",
+            "net.slavus.spaas.setup.SetupResource#probe",
+            "net.slavus.spaas.setup.SetupResource#setup");
 
     static final java.nio.file.Path SOURCE = java.nio.file.Path.of(
             "src/main/java/net/slavus/spaas/rbac/EndpointPolicies.java");

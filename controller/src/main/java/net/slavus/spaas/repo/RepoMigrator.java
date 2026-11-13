@@ -65,8 +65,9 @@ public class RepoMigrator {
     private volatile String failure;
 
     @Inject
-    public RepoMigrator(GitStore git, @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, List.of(new M1To2()), RepoFormat.CURRENT, repoUrl.filter(u -> !u.isBlank()).isPresent());
+    public RepoMigrator(GitStore git, @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
+        this(git, List.of(new M1To2()), RepoFormat.CURRENT, GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     /** Migracije {@code migrations} do formata {@code target} (testovi: sintetski lanci). */

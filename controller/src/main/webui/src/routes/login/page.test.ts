@@ -16,6 +16,10 @@ function stub(responses: Record<string, Response[]>) {
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit) => {
+			// GET /api/public (jezik, način postavljanja) pri svakom otvaranju stranice, ne bilježi se
+			if (url === '/api/public' && !responses[url]?.length) {
+				return new Response(JSON.stringify({ setupRequired: false, defaultLanguage: 'hr' }), { status: 200 });
+			}
 			calls.push({ method: init?.method ?? 'GET', url, body: init?.body ? JSON.parse(String(init.body)) : null });
 			const next = responses[url]?.shift();
 			return next ?? new Response(JSON.stringify({ error: 'neočekivan poziv' }), { status: 500 });
@@ -40,6 +44,12 @@ afterEach(() => {
 });
 
 describe('prijava', () => {
+	it('setupRequiredGoesToSetup', async () => {
+		stub({ '/api/public': [json({ setupRequired: true, defaultLanguage: 'hr' })] });
+		render(Page);
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/setup'));
+	});
+
 	it('loginTotpFlow', async () => {
 		const calls = stub({
 			'/api/auth/login': [json({ step: 'totp', ticket: 'k1' })],

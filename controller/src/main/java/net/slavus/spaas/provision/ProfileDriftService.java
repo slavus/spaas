@@ -235,10 +235,11 @@ public class ProfileDriftService implements NodeRemoved {
     @Inject
     public ProfileDriftService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
             NodeOps ops, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, jobs, audit, ds, ops,
                 () -> SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " " + ClusterKeys.CONTROL,
-                repoUrl.filter(u -> !u.isBlank()).isPresent());
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     public ProfileDriftService(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,

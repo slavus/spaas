@@ -39,6 +39,7 @@
 /api/routes
 /api/secrets
 /api/services
+/api/setup
 /api/status
 /api/templates
 /api/templates/catalogs

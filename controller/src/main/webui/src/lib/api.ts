@@ -34,6 +34,45 @@ export interface PublicInfo {
 	defaultLanguage: string;
 }
 
+/** Zaglavlje s tokenom postavljanja (`SetupResource.HEADER`). */
+export const SETUP_HEADER = 'X-Spaas-Setup-Token';
+
+/** `GET /api/setup`: javni ključ kontrolera (deploy ključ), bazna putanja, adresa edgea i DNS provideri. */
+export interface SetupInfo {
+	sshPublicKey: string;
+	basePath: string;
+	edgeAddress: string;
+	dnsProviders: { id: string; envKeys: string[] }[];
+}
+
+/** `POST /api/setup/repo-probe`: host ključ i otisak; uz potvrđeni ključ i dostupnost deploy ključem. */
+export interface SetupRepoProbe {
+	hostKey: string | null;
+	fingerprint: string | null;
+	reachable: boolean | null;
+	authFailed: boolean | null;
+	error: string | null;
+}
+
+export interface SetupRequest {
+	baseDomain: string;
+	acmeEmail: string;
+	tls: 'dns' | 'internal';
+	dnsProvider: string | null;
+	dnsValues: Record<string, string>;
+	repo: string;
+	repoHostKey: string | null;
+	adminPassword: string;
+	language: string;
+}
+
+/** `caddy`: started, skipped (postojeći server) ili failed (`caddyError`). */
+export interface SetupDone {
+	restart: boolean;
+	caddy: 'started' | 'skipped' | 'failed';
+	caddyError: string | null;
+}
+
 /**
  * Sljedeći korak prijave (200 na `/api/auth/login`): `totp` traži kod iz aplikacije, `enroll` prvi upis TOTP-a
  * (QR iz `uri`, tajna kao tekst i prvi kod). 204 (`null`) znači da je prijava gotova.
@@ -1766,11 +1805,14 @@ interface Options {
 	contentType?: string;
 	/** odgovor je tekst (npr. YAML), ne JSON */
 	text?: boolean;
+	/** dodatna zaglavlja (npr. token postavljanja) */
+	headers?: Record<string, string>;
 }
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
 	const headers: Record<string, string> = {
-		Accept: opts.text ? 'application/yaml, text/plain' : 'application/json'
+		Accept: opts.text ? 'application/yaml, text/plain' : 'application/json',
+		...opts.headers
 	};
 	if (body !== undefined) headers['Content-Type'] = opts.contentType ?? 'application/json';
 	const res = await fetch(path, {
@@ -1807,7 +1849,7 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 		if (opts.redirectOn401 !== false && !location.pathname.startsWith('/login')) {
 			await goto('/login');
 		}
-		throw new UnauthorizedError(401, message);
+		throw new UnauthorizedError(401, message, null, err.code ?? null);
 	}
 	if (res.status === 403) {
 		throw new ForbiddenError(message, err.code ?? null, err.perm ?? null);
@@ -1846,6 +1888,18 @@ export const api = {
 	setLang: (lang: string) => request<void>('PUT', '/api/auth/lang', { lang }),
 	/** bez prijave: zadani jezik klastera za stranicu prijave (ništa osjetljivo) */
 	publicInfo: () => request<PublicInfo>('GET', '/api/public', undefined, { redirectOn401: false }),
+	/** čarobnjak postavljanja: token samo u zaglavlju (nikad u URL-u ni tijelu), 401 ne vodi na prijavu */
+	setupInfo: (token: string) =>
+		request<SetupInfo>('GET', '/api/setup', undefined, { redirectOn401: false, headers: { [SETUP_HEADER]: token } }),
+	setupProbe: (token: string, repo: string, hostKey: string | null) =>
+		request<SetupRepoProbe>(
+			'POST',
+			'/api/setup/repo-probe',
+			{ repo, hostKey },
+			{ redirectOn401: false, headers: { [SETUP_HEADER]: token } }
+		),
+	setup: (token: string, body: SetupRequest) =>
+		request<SetupDone>('POST', '/api/setup', body, { redirectOn401: false, headers: { [SETUP_HEADER]: token } }),
 	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
 	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),
 	/** kraj načina „prikaži kao“ */
