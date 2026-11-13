@@ -186,8 +186,14 @@ for root (`PermitRootLogin prohibit-password`) from the Docker network.
 
 ### 1. Images
 
-Pull `ghcr.io/slavus/spaas-controller:<version>`, `ghcr.io/slavus/spaas-node:0.6.0` and
-`ghcr.io/slavus/spaas-caddy:0.6.0`, or build them yourself (see [Images and releases](release.md)).
+Pull `ghcr.io/slavus/spaas-controller:<version>`, `ghcr.io/slavus/spaas-node:<NODE_TAG>` and
+`ghcr.io/slavus/spaas-caddy:<CADDY_TAG>`, or build them yourself (see [Images and releases](release.md)). The node and
+Caddy tags belong to the controller version; read them from the compose files inside the controller image:
+
+```sh
+docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work/deploy/node/compose.yml | grep -m1 image:
+docker run --rm --entrypoint cat ghcr.io/slavus/spaas-controller:<version> /work/deploy/edge/caddy/compose.yml | grep -m1 image:
+```
 
 ### 2. Directories and network
 

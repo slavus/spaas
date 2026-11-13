@@ -36,8 +36,11 @@ The job then runs on the edge:
    ```sh
    docker run -d --rm --name spaas-self-upgrade --network edge \
      -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas \
-     <prefix>/spaas-node:0.6.0 spaas-self-upgrade /opt/spaas <id> <new image> <image id>
+     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /opt/spaas <id> <new image> <image id>
    ```
+
+   `<prefix>/spaas-node:<NODE_TAG>` is the node image of the running controller (`SpaasImages.node()`); the job step
+   "Image … na edgeu" names it.
 
 Nothing changes before step 6; a failure before the helper starts lifts the freeze.
 
@@ -129,12 +132,13 @@ false. On the edge as root:
    `/opt/spaas/_data/state/upgrade/<id>/helper.log`.
 2. Simplest: start the helper again with the same arguments. It continues from `up -d` when `.env` already points to
    the new image and `env.old` has `fromImage`; otherwise it refuses without changing anything. The record must be
-   `pending` (set it with `jq '.status="pending"'` if the controller marked it `failed`):
+   `pending` (set it with `jq '.status="pending"'` if the controller marked it `failed`). Use the node image the
+   upgrade job used (step "Image … na edgeu"); `docker image ls '*/spaas-node'` on the edge lists it:
 
    ```sh
    docker run -d --rm --name spaas-self-upgrade --network edge \
      -v /var/run/docker.sock:/var/run/docker.sock -v /opt/spaas:/opt/spaas \
-     <prefix>/spaas-node:0.6.0 spaas-self-upgrade /opt/spaas <id> <toImage> \
+     <prefix>/spaas-node:<NODE_TAG> spaas-self-upgrade /opt/spaas <id> <toImage> \
      "$(docker image inspect --format '{{.Id}}' <toImage>)"
    ```
 

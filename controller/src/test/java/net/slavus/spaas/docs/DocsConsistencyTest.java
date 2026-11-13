@@ -192,6 +192,35 @@ class DocsConsistencyTest {
         return out;
     }
 
+    private static final Pattern IMAGE_TAG = Pattern.compile("spaas-(node|caddy):([^\\s`\"'|)]+)");
+
+    /**
+     * Naredbe koje operater kopira ne smiju zastarjeti s idućim tagom: tag {@code spaas-node}/{@code spaas-caddy} u
+     * dokumentaciji je placeholder ({@code <NODE_TAG>}, {@code <CADDY_TAG>}) ili jednak {@link
+     * net.slavus.spaas.SpaasImages}.
+     */
+    @Test
+    void imageTagsInDocsMatchSpaasImages() throws IOException {
+        List<Path> docs = new ArrayList<>();
+        docs.add(ROOT.resolve("README.md"));
+        docs.add(ROOT.resolve("deploy/README.md"));
+        try (Stream<Path> s = Files.list(GUIDE)) {
+            s.filter(f -> f.toString().endsWith(".md")).forEach(docs::add);
+        }
+        Map<String, Set<String>> allowed = Map.of(
+                "node", Set.of("<NODE_TAG>", net.slavus.spaas.SpaasImages.NODE_TAG),
+                "caddy", Set.of("<CADDY_TAG>", net.slavus.spaas.SpaasImages.CADDY_TAG));
+        List<String> bad = new ArrayList<>();
+        for (Path d : docs) {
+            if (!Files.exists(d)) continue;
+            Matcher m = IMAGE_TAG.matcher(read(d));
+            while (m.find()) {
+                if (!allowed.get(m.group(1)).contains(m.group(2))) bad.add(ROOT.relativize(d) + ": " + m.group());
+            }
+        }
+        assertTrue(bad.isEmpty(), "tagovi imageova u dokumentaciji (placeholder ili SpaasImages): " + bad);
+    }
+
     private static String read(Path f) throws IOException {
         return Files.readString(f, StandardCharsets.UTF_8);
     }
