@@ -125,7 +125,9 @@ http://localhost:8080/setup#<token>
 
 With `--gui-port 9090` the tunnel is `ssh -L 8080:127.0.0.1:9090 root@<server>`. The token is in the URL fragment,
 so it never reaches a proxy or a server log. It stays valid until the setup is finished. Requests that arrive through
-a proxy get 404, and five wrong tokens per minute block further attempts for a while.
+a proxy, or from an address other than localhost or the container's Docker gateway (that is, not through the port
+published on `127.0.0.1`), get 404. Five wrong tokens per minute from one address block further attempts from it for a
+while.
 
 The wizard asks for:
 
