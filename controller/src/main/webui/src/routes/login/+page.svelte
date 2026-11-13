@@ -3,11 +3,12 @@
 	import { goto } from '$app/navigation';
 	import { api, ApiError, ThrottledError, type LoginStep } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { isLang, LANGUAGES } from '#lib/i18n/languages.ts';
+	import { isLang, language, LANGUAGES, TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
 	import { qrPath } from '#lib/qr.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
+	import Chip from '#lib/ui/Chip.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
 
 	/**
@@ -95,6 +96,12 @@
 						<option value={l.code} lang={l.code}>{l.name}{l.beta ? ` (${t('jezik.beta')})` : ''}</option>
 					{/each}
 				</select>
+				{#if language(locale.lang).beta}
+					<small class="beta"
+						><span title={t('jezik.betaOpis')}><Chip variant="ghost">{t('jezik.beta')}</Chip></span>
+						<a href={TRANSLATIONS_GUIDE} target="_blank" rel="noopener noreferrer">{t('jezik.strojni')}</a></small
+					>
+				{/if}
 			</div>
 			{#if !step}
 				<div class="field">
@@ -177,6 +184,14 @@
 </div>
 
 <style>
+	.beta {
+		display: flex;
+		gap: 6px;
+		align-items: center;
+		margin-block-start: 4px;
+		font-size: 11px;
+	}
+
 	.login {
 		max-width: 440px;
 		margin: 9vh auto 0;

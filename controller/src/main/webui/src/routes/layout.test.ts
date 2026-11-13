@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { Me } from '#lib/access.ts';
+import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 
@@ -212,6 +213,35 @@ describe('zaglavlje prema pravima', () => {
 
 		const { setLang } = await import('#lib/i18n/locale.svelte.ts');
 		await setLang('hr');
+	});
+
+	it('betaChipOnMachineLanguages: strojni prijevodi nose oznaku beta, a aktivni beta jezik i napomenu s poveznicom', async () => {
+		stub();
+		session.me = me();
+		const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+		await setLang('de');
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		for (const name of [/中文/, /Deutsch/, /العربية/, /日本語/]) {
+			const chip = within(menu).getByRole('menuitemradio', { name }).querySelector('.chip');
+			expect(chip?.textContent).toBe(t('jezik.beta'));
+		}
+		const note = within(menu).getByText(t('jezik.strojni'));
+		expect(note.closest('a')).toHaveAttribute('href', TRANSLATIONS_GUIDE);
+		await setLang('hr');
+	});
+
+	it('noBetaOnHrEn: hrvatski i engleski nisu beta, a bez beta jezika nema napomene', async () => {
+		stub();
+		session.me = me();
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		for (const name of [/Hrvatski/, /English/]) {
+			expect(within(menu).getByRole('menuitemradio', { name }).querySelector('.chip')).toBeNull();
+		}
+		expect(within(menu).queryByText(t('jezik.strojni'))).toBeNull();
 	});
 
 	it('bootUsesUserLanguage: jezik spremljen uz korisnika ima prednost pred preglednikom', async () => {

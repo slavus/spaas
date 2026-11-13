@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import type { Me } from './access';
+import { apiMessage } from './errorInfo';
 import { t } from './i18n/t';
 import type {
 	AttentionItem,
@@ -1549,7 +1550,9 @@ export class ApiError extends Error {
 		readonly status: number,
 		message: string,
 		/** oznaka greške u logu kontrolera (500) */
-		readonly errorId: string | null = null
+		readonly errorId: string | null = null,
+		/** strojni kod greške (`code` u tijelu odgovora); GUI ga prevodi (`greska.kod.<CODE>`) */
+		readonly code: string | null = null
 	) {
 		super(message);
 	}
@@ -1565,10 +1568,10 @@ export class UnauthorizedError extends ApiError {}
 export class ForbiddenError extends ApiError {
 	constructor(
 		message: string,
-		readonly code: string | null,
+		code: string | null,
 		readonly perm: string | null
 	) {
-		super(403, message);
+		super(403, message, null, code);
 	}
 }
 
@@ -1576,9 +1579,10 @@ export class ForbiddenError extends ApiError {
 export class ThrottledError extends ApiError {
 	constructor(
 		message: string,
-		readonly retryAfter: number | null
+		readonly retryAfter: number | null,
+		code: string | null = null
 	) {
-		super(429, message);
+		super(429, message, null, code);
 	}
 }
 
@@ -1590,9 +1594,9 @@ export class ConflictError extends ApiError {
 	constructor(
 		message: string,
 		readonly currentHead: string | null,
-		readonly code: string | null = null
+		code: string | null = null
 	) {
-		super(409, message);
+		super(409, message, null, code);
 	}
 
 	get busy(): boolean {
@@ -1604,19 +1608,21 @@ export class ConflictError extends ApiError {
 export class ValidationError extends ApiError {
 	constructor(
 		message: string,
-		readonly violations: Violation[]
+		readonly violations: Violation[],
+		code: string | null = null
 	) {
-		super(422, message);
+		super(422, message, null, code);
 	}
 }
 
-/** Hrvatska poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. */
+/**
+ * Poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. Poznati kod greške prevodi se na
+ * jezik sučelja, a hrvatska poruka poslužitelja ide uz njega u zagradi (`apiMessage`).
+ */
 export function describe(e: unknown): string {
-	if (e instanceof ValidationError && e.violations.length > 0) {
-		return t('greska.opcenito', { poruka: e.violations.map((v) => v.message).join('; ') });
-	}
 	if (e instanceof ApiError) {
-		return t('greska.opcenito', { poruka: e.message });
+		const m = apiMessage(e);
+		return t('greska.opcenito', { poruka: m.detail ? `${m.text} (${m.detail})` : m.text });
 	}
 	return t('greska.mreza');
 }
@@ -1676,15 +1682,15 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 	}
 	if (res.status === 429) {
 		const after = Number(res.headers.get('Retry-After'));
-		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null);
+		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null, err.code ?? null);
 	}
 	if (res.status === 409) {
 		throw new ConflictError(message, err.currentHead ?? null, err.code ?? null);
 	}
 	if (res.status === 422) {
-		throw new ValidationError(message, err.violations ?? []);
+		throw new ValidationError(message, err.violations ?? [], err.code ?? null);
 	}
-	throw new ApiError(res.status, message, err.errorId ?? null);
+	throw new ApiError(res.status, message, err.errorId ?? null, err.code ?? null);
 }
 
 const enc = encodeURIComponent;

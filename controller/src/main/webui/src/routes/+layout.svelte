@@ -13,13 +13,14 @@
 	} from '#lib/access.ts';
 	import { api, describe, UnauthorizedError, type UserView } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { LANGUAGES, type Lang } from '#lib/i18n/languages.ts';
+	import { language, LANGUAGES, TRANSLATIONS_GUIDE, type Lang } from '#lib/i18n/languages.ts';
 	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
 	import '#lib/styles/fonts.css';
 	import { refreshStatus, session } from '#lib/session.svelte.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import PasswordDialog from '#lib/PasswordDialog.svelte';
 	import Btn from '#lib/ui/Btn.svelte';
+	import Chip from '#lib/ui/Chip.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -372,11 +373,16 @@
 									aria-checked={l.code === locale.lang}
 									onclick={() => chooseLang(l.code)}
 									><span lang={l.code} dir={l.dir}>{l.name}</span><small
-										>{l.code}{#if l.beta}<abbr title={t('jezik.betaOpis')}> · {t('jezik.beta')}</abbr>{/if}</small
+										>{l.code}{#if l.beta}<span class="beta" title={t('jezik.betaOpis')}><Chip variant="ghost">{t('jezik.beta')}</Chip></span>{/if}</small
 									></button
 								>
 							{/each}
 						</div>
+						{#if language(locale.lang).beta}
+							<a class="it" role="menuitem" href={TRANSLATIONS_GUIDE} target="_blank" rel="noopener noreferrer"
+								><small class="mu">{t('jezik.strojni')}</small></a
+							>
+						{/if}
 						{#if menuError && !canViewAs}
 							<p class="note bad small" role="alert">{menuError}</p>
 						{/if}
@@ -590,8 +596,17 @@
 		font-weight: 700;
 	}
 
-	.it abbr {
+	.it .beta {
+		margin-inline-start: 6px;
+		font-size: 10px;
+	}
+
+	a.it {
 		text-decoration: none;
+	}
+
+	a.it small {
+		text-decoration: underline;
 	}
 
 	.small {

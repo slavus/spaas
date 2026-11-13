@@ -12,7 +12,8 @@
 		"preview": "vite preview",
 		"prepare": "svelte-kit sync || echo ''",
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-		"test": "vitest --run"
+		"test": "vitest --run",
+		"i18n:missing": "node scripts/i18n-missing.mjs"
 	},
 	"devDependencies": {
 		"@sveltejs/adapter-static": "4.0.1",

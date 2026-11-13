@@ -84,7 +84,7 @@
 
 <div class="tp" data-testid="topology">
 	<div class="tp-top">
-		<div class="tp-box"><b>internet</b><small>:443</small></div>
+		<div class="tp-box"><b>{t('topologija.internet')}</b><small>:443</small></div>
 		<div class="tp-wire-wrap">
 			{#if rps != null}<span class="tp-rps" data-testid="tp-wire-rps">{t('topologija.rps', { v: fmtRate(rps) })}</span>{/if}
 			<div class="tp-wire"></div>

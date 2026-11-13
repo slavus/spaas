@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { goto } from '$app/navigation';
+import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -125,6 +126,8 @@ describe('prijava', () => {
 			await waitFor(() => expect(document.documentElement.lang).toBe('de'));
 			expect(select.value).toBe('de');
 			expect(calls.map((c) => c.url)).toEqual(['/api/public']);
+			// strojni prijevod: oznaka beta i poveznica na upute za ispravke
+			expect(screen.getByText(t('jezik.strojni')).closest('a')).toHaveAttribute('href', TRANSLATIONS_GUIDE);
 			// automatski izabran jezik se ne pamti kao izbor
 			expect(localStorage.getItem('spaas-lang')).toBeNull();
 
@@ -145,6 +148,7 @@ describe('prijava', () => {
 			render(Page);
 			await waitFor(() => expect(document.documentElement.lang).toBe('hr'));
 			expect((screen.getByLabelText(t('jezik.oznaka')) as HTMLSelectElement).value).toBe('hr');
+			expect(screen.queryByText(t('jezik.strojni'))).toBeNull();
 		} finally {
 			Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
 		}

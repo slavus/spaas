@@ -27,6 +27,9 @@ export const LANGUAGES: readonly Language[] = [
 	{ code: 'it', name: 'Italiano', locale: 'it-IT', dir: 'ltr', beta: true }
 ];
 
+/** Upute za ispravke strojnih prijevoda (dokumentacija, Task 14). */
+export const TRANSLATIONS_GUIDE = 'https://github.com/slavus/spaas/blob/main/docs/guide/translations.md';
+
 const BY_CODE = new Map<string, Language>(LANGUAGES.map((l) => [l.code, l]));
 
 export function isLang(v: unknown): v is Lang {

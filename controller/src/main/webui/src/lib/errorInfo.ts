@@ -1,13 +1,42 @@
-import { ApiError } from '#lib/api.ts';
+import { ApiError, ValidationError } from '#lib/api.ts';
+import { locale } from '#lib/i18n/locale.svelte.ts';
+import { t } from '#lib/i18n/t.ts';
 
 /** Polja za App.Error bez statusa (status postavlja SvelteKit). */
 export type ErrorInfo = Omit<App.Error, 'status'>;
+
+/**
+ * Prijevod koda greške poslužitelja (`greska.kod.<CODE>`) na jezik sučelja; null na hrvatskom (poruka poslužitelja je
+ * već hrvatska i preciznija) i za kod bez prijevoda.
+ */
+export function codeText(code: string | null | undefined): string | null {
+	if (!code || locale.lang === 'hr') return null;
+	const key = `greska.kod.${code}`;
+	const text = t(key);
+	return text === key ? null : text;
+}
+
+/**
+ * Tekst greške poslužitelja za korisnika. Poruke poslužitelja su hrvatske: kad jezik sučelja nije hrvatski i kod ima
+ * prijevod, `text` je prijevod, a `detail` izvorna poruka; inače je `text` poruka poslužitelja, a `detail` null.
+ * Kršenja (422) prevode se svako za sebe.
+ */
+export function apiMessage(e: ApiError): { text: string; detail: string | null } {
+	if (e instanceof ValidationError && e.violations.length > 0) {
+		const texts = e.violations.map((v) => codeText(v.code) ?? v.message);
+		const original = e.violations.map((v) => v.message).join('; ');
+		const translated = e.violations.some((v) => codeText(v.code) !== null);
+		return { text: texts.join('; '), detail: translated ? original : null };
+	}
+	const text = codeText(e.code);
+	return text ? { text, detail: e.message || null } : { text: e.message, detail: null };
+}
 
 /** Iz bilo koje bačene vrijednosti izvlači ono što stranica greške treba za objašnjenje uzroka. */
 export function errorInfo(error: unknown, fallback: string): ErrorInfo {
 	if (error instanceof ApiError) {
 		return {
-			message: error.message || fallback,
+			message: apiMessage(error).text || fallback,
 			kind: 'api',
 			apiStatus: error.status,
 			detail: error.message,

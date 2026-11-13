@@ -172,7 +172,7 @@
 			</Panel>
 			<Panel legend={t('otkrivanje.sustav')}>
 				<dl class="dl2">
-					<dt>OS</dt>
+					<dt>{t('otkrivanje.os')}</dt>
 					<dd>{report.os || t('otkrivanje.nepoznato')}</dd>
 					<dt>docker</dt>
 					<dd>{report.dockerVersion || t('otkrivanje.nepoznato')}</dd>
