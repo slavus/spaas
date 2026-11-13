@@ -3,7 +3,9 @@ package net.slavus.spaas.nativeimage;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.restassured.http.ContentType;
@@ -73,6 +75,23 @@ class NativeImageSmokeIT {
     static final String MAILPIT_IP = "10.213.97.201";
     static final String ECHO_IP = "10.213.97.202";
     static final String MAILPIT_TLS_IP = "10.213.97.203";
+    static final String REGISTRY_IP = "10.213.97.204";
+    static final String REST_IP = "10.213.97.205";
+    static final String MAILPIT_CA_IP = "10.213.97.206";
+    static final String SETUP_CONTROLLER_IP = "10.213.97.6";
+    static final String REGISTRY = "registry:2.8.3";
+    static final String REST_SERVER = "restic/rest-server:0.13.0";
+    /** Prefiks imageova spaasa u testnom registryju (nadogradnja spaasa čita tagove kontrolera odavde). */
+    static final String PREFIX = REGISTRY_IP + ":5000/spaas";
+    /** Tag novije verzije kontrolera u testnom registryju. */
+    static final String NEWER_TAG = "0.9.1";
+    /** Verzija kojom kontroler radi ({@code SPAAS_VERSION}). */
+    static final String RELEASE = "0.9.0";
+    static final String TRUSTSTORE = "/work/it-truststore.p12";
+    static final String TRUSTSTORE_PASSWORD = "native-it-trust";
+    static final String LDAP_USER = "lana";
+    static final String LDAP_USER_PASSWORD = "Lana-ldap-lozinka-2026";
+    static final String SETUP_TOKEN = "native-setup-token-5f3c9a1e";
     static final String BASE_DN = "dc=spaas,dc=test";
     static final String LDAP_ADMIN_DN = "uid=admin," + BASE_DN;
     static final String LDAP_ADMIN_PASSWORD = "ldap-admin-tajna-native-31c9";
@@ -88,7 +107,7 @@ class NativeImageSmokeIT {
      * GET putanje dodane nakon izgradnje imagea koji se testira (smoke-gets.txt prati izvor): na starijem imageu daju
      * 404. Nakon sljedećeg native builda (kraj plana 9) popis se prazni.
      */
-    static final java.util.Set<String> ADDED_AFTER_IMAGE = java.util.Set.of("/api/public", "/api/setup");
+    static final java.util.Set<String> ADDED_AFTER_IMAGE = java.util.Set.of();
     /**
      * 500 koji dolazi od testnog noda, ne od native imagea: putanja → tekst koji greška mora sadržavati. Testni dind
      * node nema fail2ban, a {@code GET /api/nodes/{n}/fail2ban} grešku naredbe na nodeu javlja kao 500 s JSON-om.
@@ -106,6 +125,7 @@ class NativeImageSmokeIT {
     static GenericContainer<?> echo;
     static GenericContainer<?> mailpit;
     static GenericContainer<?> controller;
+    static GenericContainer<?> registry;
     static String image;
     static String keysVolume;
     static String stateVolume;
@@ -115,6 +135,7 @@ class NativeImageSmokeIT {
     static long readyMillis;
     static String serviceJobId;
     static String caPem;
+    static GenericContainer<?> mailpitCaContainer;
     static final Map<String, String> sessions = new LinkedHashMap<>();
 
     @BeforeAll
@@ -175,14 +196,38 @@ class NativeImageSmokeIT {
                 .withEnv("MP_SMTP_TLS_KEY", "/tls/smtp.key")
                 .withEnv("MP_SMTP_REQUIRE_STARTTLS", "true")
                 .waitingFor(Wait.forLogMessage(".*accessible via.*", 1).withStartupTimeout(Duration.ofMinutes(1)));
+        // STARTTLS obavezan, certifikat potpisuje testni CA koji je u trust storeu kontrolera
+        GenericContainer<?> mailpitCa = new GenericContainer<>(MAILPIT)
+                .withNetwork(network)
+                .withCreateContainerCmdModifier(c -> c.withIpv4Address(MAILPIT_CA_IP))
+                .withCopyToContainer(MountableFile.forHostPath(tls.resolve("smtpca.crt"), 0644), "/tls/smtp.crt")
+                .withCopyToContainer(MountableFile.forHostPath(tls.resolve("smtpca.key"), 0644), "/tls/smtp.key")
+                .withEnv("MP_SMTP_TLS_CERT", "/tls/smtp.crt")
+                .withEnv("MP_SMTP_TLS_KEY", "/tls/smtp.key")
+                .withEnv("MP_SMTP_REQUIRE_STARTTLS", "true")
+                .withExposedPorts(8025)
+                .waitingFor(Wait.forLogMessage(".*accessible via.*", 1).withStartupTimeout(Duration.ofMinutes(1)));
+        registry = new GenericContainer<>(REGISTRY)
+                .withNetwork(network)
+                .withCreateContainerCmdModifier(c -> c.withIpv4Address(REGISTRY_IP))
+                .withExposedPorts(5000)
+                .waitingFor(Wait.forHttp("/v2/").forPort(5000).withStartupTimeout(Duration.ofMinutes(1)));
+        GenericContainer<?> rest = new GenericContainer<>(REST_SERVER)
+                .withNetwork(network)
+                .withCreateContainerCmdModifier(c -> c.withIpv4Address(REST_IP))
+                .withEnv("DISABLE_AUTHENTICATION", "1")
+                .withExposedPorts(8000)
+                .waitingFor(Wait.forListeningPort().withStartupTimeout(Duration.ofMinutes(1)));
         echo = new GenericContainer<>(ECHO)
                 .withNetwork(network)
                 .withCreateContainerCmdModifier(c -> c.withIpv4Address(ECHO_IP))
                 .withEnv("LOG_WITHOUT_NEWLINE", "true")
                 .waitingFor(Wait.forLogMessage(".*Listening on ports.*", 1).withStartupTimeout(Duration.ofMinutes(1)));
-        containers.addAll(List.of(edge, ldap, mailpit, mailpitTls, echo));
-        Startables.deepStart(edge, ldap, mailpit, mailpitTls, echo).join();
+        containers.addAll(List.of(edge, ldap, mailpit, mailpitTls, mailpitCa, registry, rest, echo));
+        Startables.deepStart(edge, ldap, mailpit, mailpitTls, mailpitCa, registry, rest, echo).join();
+        mailpitCaContainer = mailpitCa;
         loadImages();
+        pushNewerController();
         onEdge("git init -q --bare -b main /srv/spaas.git");
 
         String id = UUID.randomUUID().toString().substring(0, 8);
@@ -211,6 +256,15 @@ class NativeImageSmokeIT {
                 .withEnv("SPAAS_REPO_URL", REPO)
                 .withEnv("SPAAS_ADMIN_PASSWORD", ADMIN_PASSWORD)
                 .withEnv("SPAAS_BREAKGLASS_PASSWORD", BREAKGLASS_PASSWORD)
+                .withEnv("SPAAS_IMAGES_PREFIX", PREFIX)
+                // verzija izdanja (tag imagea 0.9.0-nativeN ima sufiks, pa izdanje 0.9.1 ne bi bilo ista obitelj tagova)
+                .withEnv("SPAAS_VERSION", RELEASE)
+                .withEnv("SPAAS_CONTROLLER_IMAGE", PREFIX + "/spaas-controller:" + RELEASE)
+                // testni CA u trust storeu (SMTP STARTTLS prema poslužitelju s certifikatom koji CA potpisuje)
+                .withCopyToContainer(MountableFile.forHostPath(tls.resolve("trust.p12"), 0644), TRUSTSTORE)
+                .withCommand("-Djavax.net.ssl.trustStore=" + TRUSTSTORE,
+                        "-Djavax.net.ssl.trustStorePassword=" + TRUSTSTORE_PASSWORD,
+                        "-Djavax.net.ssl.trustStoreType=PKCS12")
                 .withExposedPorts(8080)
                 .waitingFor(Wait.forHttp("/q/health/ready").forStatusCode(200)
                         .withStartupTimeout(Duration.ofMinutes(2)));
@@ -261,6 +315,15 @@ class NativeImageSmokeIT {
         System.out.println("== memorija nakon 60 s mirovanja: " + usage);
         long bytes = parseSize(usage.split("/")[0].strip());
         assertTrue(bytes <= 200 * MIB, "memorija " + usage);
+        String log = controller.getLogs();
+        // datasource metricsdb i Qute bez predložaka (Task 1, fix round 1): bez upozorenja u native imageu
+        assertFalse(log.contains("Unrecognized configuration key"), log);
+        assertFalse(log.contains("Unable to detect the content type"), log);
+        assertTrue(log.contains("Slušatelj agenata na 0.0.0.0:7080"), log);
+        JsonPath pub = JsonPath.from(api().get("/api/public").asString());
+        assertFalse(pub.getBoolean("setupRequired"), pub.prettify());
+        assertFalse(String.valueOf(pub.getString("bootId")).isBlank(), pub.prettify());
+        assertEquals("hr", pub.getString("defaultLanguage"), pub.prettify());
     }
 
     /**
@@ -331,7 +394,7 @@ class NativeImageSmokeIT {
      * tijelom, nikad 5xx (refleksija koja nedostaje). Tok logova (SSE) ima vlastiti test.
      */
     @Test
-    @Order(9)
+    @Order(10)
     void allGetsReturnJson() throws Exception {
         List<String> plain = NativeSmokeGetsTest.listed();
         assertTrue(plain.size() >= 30, String.valueOf(plain));
@@ -449,7 +512,7 @@ class NativeImageSmokeIT {
 
     /** Tok logova servisa na edgeu ({@code text/event-stream}, {@code Multi}) daje bar jedan događaj u 20 s. */
     @Test
-    @Order(8)
+    @Order(9)
     void sseLogs() throws Exception {
         JsonPath created = ok(as("admin").body(service()).post("/api/services"));
         assertTrue(created.getBoolean("applied"), created.prettify());
@@ -487,11 +550,302 @@ class NativeImageSmokeIT {
 
     /** restic iz imagea ({@code Dockerfile.native}, faza restic). */
     @Test
-    @Order(10)
+    @Order(11)
     void resticInImage() throws Exception {
         var r = controller.execInContainer("/usr/local/bin/restic", "version");
         assertEquals(0, r.getExitCode(), r.getStderr());
         assertTrue(r.getStdout().contains("0.18.1"), r.getStdout());
+    }
+
+    /**
+     * LDAP preko LDAPS-a s CA-om: korisnik i grupa u openldapu, spremanje postavki (lozinka bind-a šifrirana age-om u
+     * gitu), pretraga korisnika, sinkronizacija kao posao i prijava LDAP korisnika (uloga iz grupe).
+     */
+    @Test
+    @Order(5)
+    void ldapLoginAndSync() throws Exception {
+        String ldif = """
+                dn: ou=people,%1$s
+                objectClass: organizationalUnit
+                ou: people
+
+                dn: ou=groups,%1$s
+                objectClass: organizationalUnit
+                ou: groups
+
+                dn: uid=%2$s,ou=people,%1$s
+                objectClass: inetOrgPerson
+                uid: %2$s
+                cn: Lana Ldap
+                sn: Ldap
+                displayName: Lana Ldap
+                mail: lana@test.local
+                userPassword: %3$s
+
+                dn: cn=ops,ou=groups,%1$s
+                objectClass: groupOfNames
+                cn: ops
+                member: uid=%2$s,ou=people,%1$s
+                """.formatted(BASE_DN, LDAP_USER, LDAP_USER_PASSWORD);
+        ldap.copyFileToContainer(org.testcontainers.images.builder.Transferable.of(ldif), "/tmp/it.ldif");
+        var add = ldap.execInContainer("sh", "-c", "printf %s \"$LDAP_INIT_ROOT_USER_PW\" | LDAPTLS_REQCERT=never"
+                + " ldapadd -c -x -H ldaps://127.0.0.1:636 -D \"$LDAP_INIT_ROOT_USER_DN\" -y /dev/stdin -f /tmp/it.ldif");
+        // -c: zapis koji image već ima (68, Already exists) se preskače
+        assertTrue(add.getExitCode() == 0 || add.getExitCode() == 68, add.getStdout() + add.getStderr());
+        var lana = ldap.execInContainer("sh", "-c", "printf %s \"$LDAP_INIT_ROOT_USER_PW\" | LDAPTLS_REQCERT=never"
+                + " ldapsearch -x -H ldaps://127.0.0.1:636 -D \"$LDAP_INIT_ROOT_USER_DN\" -y /dev/stdin -b " + BASE_DN
+                + " '(|(uid=" + LDAP_USER + ")(cn=ops))' dn");
+        System.out.println("== LDAP zapisi: " + lana.getStdout());
+        assertTrue(lana.getStdout().contains("uid=" + LDAP_USER) && lana.getStdout().contains("cn=ops"),
+                lana.getStdout() + lana.getStderr());
+
+        String head = ok(as("admin").get("/api/ldap")).getString("head");
+        Map<String, Object> settings = new LinkedHashMap<>();
+        settings.put("enabled", true);
+        settings.put("url", "ldaps://" + LDAP_IP + ":636");
+        settings.put("startTls", false);
+        settings.put("bindDn", LDAP_ADMIN_DN);
+        settings.put("userBase", "ou=people," + BASE_DN);
+        settings.put("groupBase", "ou=groups," + BASE_DN);
+        settings.put("memberAttr", "member");
+        settings.put("syncMinutes", 15);
+        settings.put("caCertPem", caPem);
+        settings.put("groups", List.of(Map.of("group", "cn=ops,ou=groups," + BASE_DN, "role", "viewer", "scope",
+                "cluster")));
+        Map<String, Object> save = new LinkedHashMap<>();
+        save.put("settings", settings);
+        save.put("bindPassword", LDAP_ADMIN_PASSWORD);
+        save.put("expectedHead", head);
+        Response saved = as("admin").body(save).put("/api/ldap");
+        assertEquals(200, saved.statusCode(), saved.asString());
+
+        Response found = as("admin").body(Map.of("username", LDAP_USER)).post("/api/ldap/test-user");
+        assertEquals(200, found.statusCode(), found.asString());
+        System.out.println("== LDAP test-user: " + found.asString());
+        assertTrue(found.asString().contains("cn=ops"), found.asString());
+
+        Response sync = as("admin").body(Map.of()).post("/api/ldap/sync");
+        assertEquals(202, sync.statusCode(), sync.asString());
+        awaitJob(sync.jsonPath().getString("jobId"));
+
+        login(LDAP_USER, LDAP_USER_PASSWORD);
+        assertEquals(LDAP_USER, ok(as(LDAP_USER).get("/api/auth/me")).getString("username"));
+        ok(as(LDAP_USER).get("/api/services"));
+        JsonPath ldapView = ok(as("admin").get("/api/ldap"));
+        System.out.println("== LDAP: " + ldapView.prettify());
+        assertTrue(ldapView.getBoolean("hasPassword"), ldapView.prettify());
+        JsonPath users = ok(as("admin").get("/api/users"));
+        assertTrue(users.getList("username").contains(LDAP_USER), users.prettify());
+    }
+
+    /**
+     * SMTP sa STARTTLS-om prema poslužitelju čiji certifikat potpisuje CA iz trust storea kontrolera
+     * ({@code -Djavax.net.ssl.trustStore} u native imageu): poruka stiže.
+     */
+    @Test
+    @Order(8)
+    void smtpStartTlsTrustedCa() throws Exception {
+        Thread.sleep(11_000); // probna poruka najviše jednom u 10 s po kanalu (smtpAndWebhook)
+        String head = ok(as("admin").get("/api/monitoring")).getString("head");
+        ok(as("admin").body(monitoring(MAILPIT_CA_IP, 1025, "starttls", null, null, head)).put("/api/monitoring"));
+        JsonPath r = ok(as("admin").body(Map.of("channel", "email")).post("/api/monitoring/test"));
+        System.out.println("== STARTTLS s pouzdanim CA-om: " + r.prettify());
+        assertTrue(r.getBoolean("ok"), r.prettify());
+        String messages = given().baseUri("http://" + mailpitCaContainer.getHost() + ":"
+                + mailpitCaContainer.getMappedPort(8025)).get("/api/v1/messages").asString();
+        assertTrue(JsonPath.from(messages).getInt("total") >= 1, messages);
+    }
+
+    /** restic iz imagea prema pravom cilju (rest-server), kroz {@code /bin/sh} kao {@code ResticProcess}. */
+    @Test
+    @Order(12)
+    void resticAgainstRestServer() throws Exception {
+        String id = controller.getContainerId();
+        String repo = "rest:http://" + REST_IP + ":8000/native-it";
+        String sh = "echo 1000 > /proc/self/oom_score_adj 2>/dev/null; exec \"$0\" \"$@\"";
+        for (String[] args : List.of(new String[] {"init"}, new String[] {"backup", "/etc/ssl/certs"},
+                new String[] {"check"})) {
+            List<String> cmd = new ArrayList<>(List.of("docker", "exec", "-e", "RESTIC_PASSWORD=native-it-restic",
+                    "-e", "RESTIC_REPOSITORY=" + repo, "-e", "HOME=/tmp", "-e", "RESTIC_CACHE_DIR=/tmp/restic-cache",
+                    id, "/bin/sh", "-c", sh, "/usr/local/bin/restic"));
+            cmd.addAll(List.of(args));
+            Out r = host(300, cmd.toArray(String[]::new));
+            System.out.println("== restic " + String.join(" ", args) + " (izlaz " + r.code() + ")\n" + r.out());
+            assertEquals(0, r.code(), r.out());
+        }
+        Out snaps = check(host(120, "docker", "exec", "-e", "RESTIC_PASSWORD=native-it-restic", "-e",
+                "RESTIC_REPOSITORY=" + repo, "-e", "HOME=/tmp", "-e", "RESTIC_CACHE_DIR=/tmp/restic-cache", id,
+                "/usr/local/bin/restic", "snapshots", "--json"), "restic snapshots");
+        assertTrue(snaps.out().contains("/etc/ssl/certs"), snaps.out());
+    }
+
+    /** Kolektor metrika na edgeu ({@code spaas-metrics}) i uzorci kroz SSH čitanje u {@code metrics.db}. */
+    @Test
+    @Order(13)
+    void collectorOnEdge() throws Exception {
+        String ps = onEdge("docker ps --format '{{.Names}}'");
+        assertTrue(ps.contains("spaas-metrics"), ps);
+        // kolektor se uvodi u pozadini (CollectorRollout), a prvi uzorak čita SSH čitanje
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
+        JsonPath m = null;
+        while (System.nanoTime() < deadline) {
+            m = ok(as("admin").get("/api/metrics/nodes/edge"));
+            if (m.get("now.cpu") != null) break;
+            Thread.sleep(5000);
+        }
+        System.out.println("== metrike edgea: " + abbreviate(m.prettify()));
+        assertNotNull(m.get("now.cpu"), m.prettify());
+        assertNotEquals("no-collector", m.getString("now.state"), m.prettify());
+    }
+
+    /** Provjera prije prebacivanja na Swarm (SSH na edge, ništa se ne mijenja) i stanje mreže. */
+    @Test
+    @Order(14)
+    void networkSwitchPreflight() {
+        JsonPath status = ok(as("admin").get("/api/cluster/network"));
+        System.out.println("== mreža: " + status.prettify());
+        JsonPath pre = ok(as("admin").get("/api/cluster/network/preflight?to=swarm"));
+        System.out.println("== preflight swarm: " + pre.prettify());
+        assertNotNull(pre.getList("blockers"), pre.prettify());
+        assertNotNull(pre.getList("plan"), pre.prettify());
+        Response bad = as("admin").body(Map.of("to", "swarm", "expectedHead", "0000000")).post("/api/cluster/network");
+        assertTrue(bad.statusCode() == 409 || bad.statusCode() == 422, bad.asString());
+        JsonPath.from(bad.asString()).get();
+    }
+
+    /**
+     * Nadogradnja spaasa: tagovi kontrolera iz testnog registryja (HTTP, {@code insecure} u {@code cluster.yml}),
+     * plan bez blokada {@code NOT_NEWER} i {@code SELF_IMAGE_UNKNOWN}. Sama nadogradnja traži instalaciju u
+     * {@code /opt/spaas} na edgeu, pa se ne pokreće.
+     */
+    @Test
+    @Order(15)
+    void selfUpgradeFromRegistry() throws Exception {
+        String head = commitOnEdge("printf 'registries:\\n  - host: \"" + REGISTRY_IP + ":5000\"\\n    insecure: true\\n'"
+                + " >> cluster.yml", "test: insecure registry");
+        awaitHead(head);
+        Response refresh = as("admin").post("/api/system/upgrade/refresh");
+        assertEquals(202, refresh.statusCode(), refresh.asString());
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(2);
+        JsonPath o;
+        do {
+            Thread.sleep(1000);
+            o = ok(as("admin").get("/api/system/upgrade"));
+        } while ((o.get("options.checkedAt") == null || o.getBoolean("options.refreshing"))
+                && System.nanoTime() < deadline);
+        System.out.println("== nadogradnja spaasa: " + o.prettify());
+        assertNull(o.get("options.error"), o.prettify());
+        assertEquals(PREFIX + "/spaas-controller:" + RELEASE, o.getString("options.image"), o.prettify());
+        assertEquals(List.of(NEWER_TAG), o.getList("options.tags"), o.prettify());
+        JsonPath plan = ok(as("admin").get("/api/system/upgrade/plan?tag=" + NEWER_TAG));
+        System.out.println("== plan nadogradnje: " + plan.prettify());
+        List<String> codes = plan.getList("blockers.code");
+        assertFalse(codes.contains("NOT_NEWER") || codes.contains("SELF_IMAGE_UNKNOWN"), plan.prettify());
+        assertEquals(PREFIX + "/spaas-controller:" + NEWER_TAG, plan.getString("toImage"), plan.prettify());
+    }
+
+    /**
+     * Slušatelj agenata na 7080: veza s adrese koja nije wg IP noda u agent načinu se zatvara; nakon što je edge (samo
+     * u testu, izravnim commitom) node u agent načinu s ključem u {@code secrets/agent/edge.age}, potpisan paket
+     * događaja daje 204, ponovljeni 409, krivi potpis 401.
+     */
+    @Test
+    @Order(16)
+    void agentListenerHmac() throws Exception {
+        String url = "http://" + CONTROLLER_IP + ":7080" + "/agent/v1/events";
+        String closed = edge.execInContainer("sh", "-c", "curl -s -o /dev/null -w '%{http_code}' -X POST " + url
+                + " -d x; echo \" $?\"").getStdout().strip();
+        System.out.println("== 7080 prije agent načina: " + closed);
+        assertTrue(closed.startsWith("000"), closed);
+
+        String key = java.util.Base64.getEncoder().encodeToString(UUID.randomUUID().toString().getBytes());
+        List<String> recipients = onEdge("git --git-dir=/srv/spaas.git show main:cluster/recipients.txt").lines()
+                .map(String::strip).filter(l -> l.startsWith("age1")).toList();
+        byte[] cipher = new net.slavus.spaas.secrets.JaggedAgeCrypto().encrypt(key.getBytes(StandardCharsets.UTF_8),
+                recipients);
+        Path f = tmp.resolve("edge.age");
+        Files.write(f, cipher);
+        edge.copyFileToContainer(MountableFile.forHostPath(f), "/root/edge.age");
+        String head = commitOnEdge("mkdir -p secrets/agent && cp /root/edge.age secrets/agent/edge.age"
+                + " && (grep -q '^mode:' nodes/edge.yml && sed -i 's/^mode:.*/mode: agent/' nodes/edge.yml"
+                + " || echo 'mode: agent' >> nodes/edge.yml)"
+                + " && (grep -q '^wgIp:' nodes/edge.yml && sed -i 's/^wgIp:.*/wgIp: \"" + EDGE_IP + "\"/' nodes/edge.yml"
+                + " || echo 'wgIp: \"" + EDGE_IP + "\"' >> nodes/edge.yml)", "test: edge u agent načinu");
+        awaitHead(head);
+        Thread.sleep(5000); // snimka nodeova slušatelja (svake 2 s)
+
+        String body = "{\"Type\":\"container\",\"Action\":\"start\",\"Actor\":{\"ID\":\"abc\",\"Attributes\":"
+                + "{\"name\":\"web-app-1\",\"com.docker.compose.project\":\"web\"}},\"time\":"
+                + Instant.now().getEpochSecond() + ",\"timeNano\":" + System.currentTimeMillis() * 1_000_000 + "}\n";
+        edge.copyFileToContainer(org.testcontainers.images.builder.Transferable.of(body), "/root/events.json");
+        String ts = String.valueOf(Instant.now().getEpochSecond());
+        String sig = net.slavus.spaas.agent.AgentAuth.sign(key.getBytes(StandardCharsets.UTF_8), ts,
+                body.getBytes(StandardCharsets.UTF_8));
+        String curl = "curl -s -o /dev/null -w '%{http_code}' -X POST " + url
+                + " -H 'X-Spaas-Node: edge' -H 'X-Spaas-Timestamp: " + ts + "' -H 'Content-Type: application/json'"
+                + " --data-binary @/root/events.json -H 'X-Spaas-Signature: ";
+        assertEquals("204", onEdge(curl + sig + "'").strip(), "potpisan zahtjev");
+        assertEquals("409", onEdge(curl + sig + "'").strip(), "ponovljen zahtjev");
+        String bad = sig.substring(0, sig.length() - 1) + (sig.endsWith("0") ? "1" : "0");
+        assertEquals("401", onEdge(curl + bad + "'").strip(), "krivi potpis");
+        System.out.println("== 7080: 204, 409, 401");
+    }
+
+    /**
+     * Način postavljanja (drugi kontroler bez repoa, s tokenom): {@code /api/public} traži postavljanje, {@code
+     * /api/setup} bez tokena 401, s tokenom podaci, a proba repoa preko SSH-a (MINA) vraća ključ git poslužitelja.
+     */
+    @Test
+    @Order(17)
+    void setupMode() throws Exception {
+        try (GenericContainer<?> setup = new GenericContainer<>(DockerImageName.parse(image))
+                .withNetwork(network)
+                .withCreateContainerCmdModifier(c -> {
+                    c.withIpv4Address(SETUP_CONTROLLER_IP);
+                    c.getHostConfig().withMemory(1024 * MIB).withMemorySwap(1024 * MIB);
+                })
+                .withEnv("SPAAS_SETUP_TOKEN", SETUP_TOKEN)
+                .withExposedPorts(8080)
+                .waitingFor(Wait.forHttp("/q/health/ready").forStatusCode(200)
+                        .withStartupTimeout(Duration.ofMinutes(2)))) {
+            setup.start();
+            String base = "http://" + setup.getHost() + ":" + setup.getMappedPort(8080);
+            JsonPath pub = JsonPath.from(given().baseUri(base).get("/api/public").asString());
+            assertTrue(pub.getBoolean("setupRequired"), pub.prettify());
+            assertFalse(String.valueOf(pub.getString("bootId")).isBlank(), pub.prettify());
+            Response noToken = given().baseUri(base).get("/api/setup");
+            assertEquals(401, noToken.statusCode(), noToken.asString());
+            assertEquals("SETUP_TOKEN_INVALID", noToken.jsonPath().getString("code"), noToken.asString());
+            Response info = given().baseUri(base).header("X-Spaas-Setup-Token", SETUP_TOKEN).get("/api/setup");
+            assertEquals(200, info.statusCode(), info.asString());
+            System.out.println("== setup: " + info.asString());
+            JsonPath.from(info.asString()).get();
+            Response probe = given().baseUri(base).header("X-Spaas-Setup-Token", SETUP_TOKEN)
+                    .contentType(ContentType.JSON).body(Map.of("repo", REPO)).post("/api/setup/repo-probe");
+            System.out.println("== setup repo-probe: " + probe.asString());
+            assertEquals(200, probe.statusCode(), probe.asString());
+            assertTrue(probe.jsonPath().getString("fingerprint").startsWith("SHA256:"), probe.asString());
+            System.out.println("== log kontrolera postavljanja\n" + setup.getLogs());
+        }
+    }
+
+    /**
+     * Repo u formatu novijem od kontrolera ({@code formatVersion} veći, izravnim commitom): izmjene kroz API 409
+     * {@code REPO_FORMAT_NEWER}, čitanja prolaze. Zadnji test (kontroler ostaje samo za čitanje).
+     */
+    @Test
+    @Order(18)
+    void repoFormatNewerReadOnly() throws Exception {
+        String head = commitOnEdge("(grep -q '^formatVersion:' cluster.yml && sed -i 's/^formatVersion:.*/formatVersion: 99/'"
+                + " cluster.yml || echo 'formatVersion: 99' >> cluster.yml)", "test: noviji format repoa");
+        awaitHead(head);
+        Response denied = as("admin").body(Map.of("username", "novi", "displayName", "Novi", "password",
+                VIEWER_PASSWORD)).post("/api/users");
+        System.out.println("== noviji format: " + denied.asString());
+        assertEquals(409, denied.statusCode(), denied.asString());
+        assertEquals("REPO_FORMAT_NEWER", denied.jsonPath().getString("code"), denied.asString());
+        ok(as("admin").get("/api/status"));
+        ok(as("admin").get("/api/users"));
     }
 
     // ---------------------------------------------------------------- okruženje
@@ -502,7 +856,7 @@ class NativeImageSmokeIT {
         String repoHostKey = onEdge("awk '{print $1\" \"$2}' /etc/ssh/ssh_host_ed25519_key.pub").strip();
         String edgeHostKeys = onEdge("for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf \"$f\" | awk '{print $2}';"
                 + " done | paste -sd, -").strip();
-        Out r = host(300, "docker", "run", "--rm", "--network", network.getId(),
+        Out r = host(300, "docker", "run", "--rm", "--network", network.getId(), "-e", "SPAAS_IMAGES_PREFIX=" + PREFIX,
                 "-v", keysVolume + ":/data/keys", "-v", stateVolume + ":/data/state", image,
                 "init", "--base-domain", "test.local", "--acme-email", "admin@test.local", "--repo", REPO,
                 "--tls", "internal", "--edge-address", EDGE_IP, "--edge-port", "22",
@@ -529,6 +883,41 @@ class NativeImageSmokeIT {
         edge.copyFileToContainer(MountableFile.forHostPath(tar), "/root/images.tar");
         Files.delete(tar);
         onEdge("docker load -q -i /root/images.tar && rm -f /root/images.tar");
+        // isti imageovi i pod prefiksom testnog registryja (postoje lokalno, pa ih edge ne povlači)
+        for (String img : List.of(SpaasImages.node(), SpaasImages.caddy())) {
+            onEdge("docker tag " + img + " " + img.replace(SpaasImages.DEFAULT_PREFIX, PREFIX));
+        }
+    }
+
+    /** Image koji se testira u testni registry kao {@value #NEWER_TAG} (lokalni tag se odmah briše, samo taj). */
+    private static void pushNewerController() throws Exception {
+        String local = "localhost:" + registry.getMappedPort(5000) + "/spaas/spaas-controller:" + NEWER_TAG;
+        check(host(60, "docker", "tag", image, local), "docker tag");
+        try {
+            check(host(600, "docker", "push", "-q", local), "docker push");
+        } finally {
+            host(60, "docker", "image", "rm", local);
+        }
+    }
+
+    /** Commit u bare repo izvana (klon na edgeu): {@code script} se izvodi u radnom stablu; vraća novi HEAD. */
+    static String commitOnEdge(String script, String message) throws Exception {
+        onEdge("rm -rf /tmp/it-work && git clone -q /srv/spaas.git /tmp/it-work && cd /tmp/it-work && " + script
+                + " && git add -A && git -c user.name=native-it -c user.email=it@test.local commit -qm '" + message
+                + "' && git push -q origin main");
+        return onEdge("git --git-dir=/srv/spaas.git rev-parse main").strip();
+    }
+
+    /** Čeka da kontroler preuzme {@code head} ({@code /api/head}). */
+    static void awaitHead(String head) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3);
+        String seen = null;
+        while (System.nanoTime() < deadline) {
+            seen = ok(as("admin").get("/api/head")).getString("head");
+            if (head.equals(seen)) return;
+            Thread.sleep(1000);
+        }
+        throw new AssertionError("kontroler nije preuzeo " + head + " (ima " + seen + ")");
     }
 
     /** Caddy na edgeu iz {@code deploy/edge/caddy} s početnim Caddyfileom koji je init commitao. */
@@ -539,7 +928,7 @@ class NativeImageSmokeIT {
         edge.copyFileToContainer(MountableFile.forHostPath(Path.of("../deploy/edge/caddy/compose.yml")),
                 dir + "/compose.yml");
         onEdge("git --git-dir=/srv/spaas.git show main:caddy/Caddyfile > " + dir + "/conf/Caddyfile");
-        onEdge("docker network create edge && docker compose -f " + dir + "/compose.yml up -d --pull never --wait");
+        onEdge("docker network create edge && SPAAS_IMAGES_PREFIX=" + PREFIX + " docker compose -f " + dir + "/compose.yml up -d --pull never --wait");
     }
 
     /**
@@ -563,6 +952,29 @@ class NativeImageSmokeIT {
         check(host(60, "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
                 "-keyout", d + "/smtp.key", "-out", d + "/smtp.crt", "-days", "2", "-subj", "/CN=" + MAILPIT_TLS_IP,
                 "-addext", "subjectAltName=IP:" + MAILPIT_TLS_IP), "certifikat SMTP-a");
+        Files.writeString(dir.resolve("smtpca.ext"), "basicConstraints=critical,CA:FALSE\n"
+                + "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:"
+                + MAILPIT_CA_IP + "\n");
+        check(host(60, "openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-keyout", d + "/smtpca.key", "-out", d + "/smtpca.csr", "-subj", "/CN=" + MAILPIT_CA_IP),
+                "CSR SMTP-a");
+        // zaseban CA (samo u trust storeu kontrolera), da LDAP bez PEM-a CA-a i dalje ne vjeruje svom CA-u
+        check(host(60, "openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-keyout", d + "/smtp-ca.key", "-out", d + "/smtp-ca.crt", "-days", "2", "-subj",
+                "/CN=spaas native test SMTP CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext",
+                "keyUsage=critical,keyCertSign,cRLSign"), "CA SMTP-a");
+        check(host(60, "openssl", "x509", "-req", "-in", d + "/smtpca.csr", "-CA", d + "/smtp-ca.crt", "-CAkey",
+                d + "/smtp-ca.key", "-CAcreateserial", "-out", d + "/smtpca.crt", "-days", "2", "-extfile",
+                d + "/smtpca.ext"), "certifikat SMTP-a (CA)");
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        ks.load(null, null);
+        try (InputStream in = Files.newInputStream(dir.resolve("smtp-ca.crt"))) {
+            ks.setCertificateEntry("spaas-native-it-ca",
+                    java.security.cert.CertificateFactory.getInstance("X.509").generateCertificate(in));
+        }
+        try (var out = Files.newOutputStream(dir.resolve("trust.p12"))) {
+            ks.store(out, TRUSTSTORE_PASSWORD.toCharArray());
+        }
     }
 
     // ---------------------------------------------------------------- pomoćno: API
@@ -650,7 +1062,7 @@ class NativeImageSmokeIT {
         notify.put("resolved", true);
         notify.put("email", email);
         notify.put("webhook", Map.of("format", "generic"));
-        notify.put("allowHosts", List.of(ECHO_IP, MAILPIT_IP, MAILPIT_TLS_IP));
+        notify.put("allowHosts", List.of(ECHO_IP, MAILPIT_IP, MAILPIT_TLS_IP, MAILPIT_CA_IP));
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("thresholds", Map.of("cpu", 75, "mem", 75, "disk", 99, "diskCritical", 99, "cpuWindowMinutes", 5));
         config.put("nodes", Map.of());
