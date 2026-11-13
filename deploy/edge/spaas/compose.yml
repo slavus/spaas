@@ -19,8 +19,9 @@ services:
     # API: samo POST /agent/v1/{samples,events}, HMAC ključem noda i provjera izvorne wg adrese. Na edgeu koji je
     # pripremio spaas vatrozid (tablica inet spaas) nove veze na objavljene portove pušta samo s wg0; na preuzetom
     # serveru (vatrozid deferred) port je dostupan i izvana, pa SPAAS_AGENT_BIND može suziti objavu na wg IP edgea
-    # (tada wg0 mora postojati prije Dockera, inače se kontroler ne pokrene).
-    ports: ["${SPAAS_AGENT_BIND:-0.0.0.0}:7080:7080"]
+    # (tada wg0 mora postojati prije Dockera, inače se kontroler ne pokrene). SPAAS_AGENT_PORT u .env mijenja port na hostu
+    # kad je 7080 zauzet (kontroler ga čita iz istog .env za adresu koju nodeovi zovu).
+    ports: ["${SPAAS_AGENT_BIND:-0.0.0.0}:${SPAAS_AGENT_PORT:-7080}:7080"]
     networks:
       - edge
     # Veličina: kontroler (native, heap ograničen s -Xmx256m u Dockerfile.native) ~320M; restic check i forget --prune

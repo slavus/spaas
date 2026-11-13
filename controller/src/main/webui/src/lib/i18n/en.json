@@ -866,6 +866,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "You may not change the service's admins.",
 			"AGENT_NOT_ON_EDGE": "The edge node cannot run in agent mode: the controller runs on it.",
 			"AGENT_PORT_PUBLIC": "The edge firewall does not block new connections, so agent port 7080 is reachable from outside too; requests are still protected by the node key and the wg address check.",
+			"AGENT_UNREACHABLE": "The node cannot reach the agent listener on the edge (agent port); metrics still go over SSH.",
 			"APP_YML_INVALID": "app.yml is not valid.",
 			"ASSIGNMENT_NOT_FOUND": "The assignment does not exist.",
 			"BACKUP_CREDENTIALS_INVALID": "The backup credentials are not valid.",

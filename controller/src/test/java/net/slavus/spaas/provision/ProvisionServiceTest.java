@@ -536,6 +536,11 @@ class ProvisionServiceTest {
                 null, "SHA256:n5", null, null, AddNodeRequest.MODE_PROVISION, null, null, null, null, "nesto"),
                 "admin"));
 
+        // edge bez potvrđenog vatrozida (preuzeti server, deferred): čarobnjak upozorava kao i PUT načina
+        assertEquals(List.of("AGENT_PORT_PUBLIC"), svc.warnings(agentRequest("n4")).stream()
+                .map(net.slavus.spaas.adopt.NodeModeService.Warning::code).toList());
+        assertEquals(List.of(), svc.warnings(request("n4", null, null)));
+
         Job job = await(svc.start(agentRequest("n4"), "admin"));
 
         assertEquals(Job.OK, job.status(), job.snapshot().log());

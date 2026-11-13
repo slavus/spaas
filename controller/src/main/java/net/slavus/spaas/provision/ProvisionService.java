@@ -185,6 +185,12 @@ public class ProvisionService {
         }
     }
 
+    /** Upozorenja čarobnjaka prije pokretanja (agent način: {@code AGENT_PORT_PUBLIC}); prazno za SSH način. */
+    public List<NodeModeService.Warning> warnings(AddNodeRequest r) {
+        if (r == null || !r.agentMode()) return List.of();
+        return NodeModeService.portWarnings(RepoLock.run(() -> ClusterState.load(git)));
+    }
+
     /** Nastavak neuspjele pripreme ({@code POST /api/nodes/<n>/provision}) od zapisane faze. */
     public String resume(String name, String user) {
         ServiceName.validate(name);

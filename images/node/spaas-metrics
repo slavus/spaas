@@ -33,9 +33,11 @@
 # base64(gzip(uzorak)) (kao izlaz read; busybox wget --post-file nije siguran za binarno tijelo) na
 # POST <url>/agent/v1/samples i briše se tek nakon 2xx (inače ostaje za SSH čitanje kontrolera), a `run` u pozadini
 # prosljeđuje docker events na POST <url>/agent/v1/events. Zahtjev nosi X-Spaas-Node, X-Spaas-Timestamp (sat noda) i
-# X-Spaas-Signature: v1=<hex HMAC-SHA256(ključ, ts + "." + tijelo)> (openssl), kao agent.AgentAuth u kontroleru. Ključ
-# je u argumentu openssl-a samo unutar kontejnera (vidi ga i root hosta, koji ionako čita datoteku ključa). Skripta
-# i dalje ne sluša na mreži; šalje samo na adresu iz SPAAS_AGENT_URL (IPv4 i port).
+# X-Spaas-Signature: v1=<hex HMAC-SHA256(ključ, ts + "." + tijelo)>, kao agent.AgentAuth u kontroleru. HMAC se računa
+# ugrađenim printf-om (ipad/opad) i sha256sum-om sa stdina, pa ključ nikad nije u argumentima procesa (/proc/<pid>/
+# cmdline vide svi korisnici hosta). Paket događaja počinje retkom {"batch":"<oznaka>"}, pa dva jednaka paketa u
+# istoj sekundi nisu ponavljanje. Skripta i dalje ne sluša na mreži; šalje samo na adresu iz SPAAS_AGENT_URL (IPv4 i
+# port).
 #
 # Zadržavanje na nodeu: uzorci stariji od 6 h, oni više od 5 min u budućnosti (sat vraćen unatrag) i najstariji iznad
 # 64 MB ukupno se brišu u svakom krugu, pa direktorij nikad ne raste preko toga (zadnji uzorak + 64 MB) ni kad
@@ -342,6 +344,25 @@ agent_on() {
   [[ "$AGENT_URL" =~ ^http://[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] && valid_name "$NODE_NAME"
 }
 
+# hmac_sha256 <ključ> <datoteka>: hex HMAC-SHA256 (RFC 2104, blok 64 B). Ključ (base64, najviše 64 znaka) ide samo
+# kroz ugrađeni printf i stdin sha256sum-a, nikad u argumente procesa.
+hmac_sha256() {
+  local key="$1" i c ipad="" opad="" inner ib=""
+  [[ "$key" =~ ^[A-Za-z0-9+/=]{16,64}$ ]] || return 1
+  for (( i = 0; i < 64; i++ )); do
+    c=0
+    if (( i < ${#key} )); then printf -v c '%d' "'${key:i:1}"; fi
+    printf -v ipad '%s\\x%02x' "$ipad" $(( c ^ 0x36 ))
+    printf -v opad '%s\\x%02x' "$opad" $(( c ^ 0x5c ))
+  done
+  inner="$({ printf "$ipad"; cat -- "$2"; } | sha256sum)" || return 1
+  inner="${inner%% *}"
+  [[ "$inner" =~ ^[0-9a-f]{64}$ ]] || return 1
+  for (( i = 0; i < 64; i += 2 )); do ib+="\\x${inner:i:2}"; done
+  inner="$({ printf "$opad"; printf "$ib"; } | sha256sum)" || return 1
+  printf '%s' "${inner%% *}"
+}
+
 # post <putanja> <tijelo> <radni dir>: potpisan POST na edge; uspjeh samo uz 2xx (busybox wget vraća 0).
 post() {
   local key ts sig
@@ -350,10 +371,10 @@ post() {
   [ -n "$key" ] || return 1
   ts="$(date +%s)"
   { printf '%s.' "$ts"; cat -- "$2"; } > "$3/sig.in" || return 1
-  sig="$(openssl dgst -sha256 -hmac "$key" -r < "$3/sig.in" 2> /dev/null)" || return 1
-  sig="${sig%% *}"
+  sig="$(hmac_sha256 "$key" "$3/sig.in")" || return 1
   [[ "$sig" =~ ^[0-9a-f]{64}$ ]] || return 1
-  nice -n 19 timeout 15 wget -q -T 5 -t 1 -O /dev/null \
+  # kratak rok: nedostupan edge ne smije razvući ritam uzorkovanja od 5 s
+  nice -n 19 timeout 10 wget -q -T 3 -t 1 -O /dev/null \
     --header "X-Spaas-Node: $NODE_NAME" --header "X-Spaas-Timestamp: $ts" \
     --header "X-Spaas-Signature: v1=$sig" --post-file "$2" "$AGENT_URL$1" > /dev/null 2>&1
 }
@@ -374,8 +395,13 @@ now_ms() {
   NOW_MS=$((10#$t / 1000))
 }
 
+EV_SEQ=0
+# Paket ide s oznakom (vrijeme pokretanja i redni broj), pa jednak sadržaj u istoj sekundi nije ponavljanje (409).
+# Neuspio paket se ne ponavlja: stanje kontejnera ionako stiže sa sljedećim uzorkom.
 send_events() {
-  post /agent/v1/events "$1/batch" "$1" || true
+  EV_SEQ=$((EV_SEQ + 1))
+  { printf '{"batch":"%s-%s"}\n' "${EPOCHREALTIME/[.,]/}" "$EV_SEQ"; cat -- "$1/batch"; } > "$1/body" \
+    && post /agent/v1/events "$1/body" "$1" || true
   : > "$1/batch"
 }
 

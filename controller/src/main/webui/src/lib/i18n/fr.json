@@ -867,6 +867,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "Vous n'avez pas le droit de modifier les administrateurs du service.",
 			"AGENT_NOT_ON_EDGE": "Le nœud edge ne peut pas fonctionner en mode agent : le contrôleur s'y exécute.",
 			"AGENT_PORT_PUBLIC": "Le pare-feu du nœud edge ne bloque pas les nouvelles connexions : le port agent 7080 est donc aussi accessible depuis l'extérieur ; les requêtes restent protégées par la clé du nœud et la vérification de l'adresse wg.",
+			"AGENT_UNREACHABLE": "Le nœud n'atteint pas l'écouteur d'agents sur le nœud edge (port agent) ; les métriques passent toujours par SSH.",
 			"APP_YML_INVALID": "app.yml n'est pas valide.",
 			"ASSIGNMENT_NOT_FOUND": "L'attribution n'existe pas.",
 			"BACKUP_CREDENTIALS_INVALID": "Les identifiants de sauvegarde ne sont pas valides.",

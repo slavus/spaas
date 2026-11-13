@@ -80,8 +80,14 @@ public class BackupInstaller {
     /** Ključ agenta na nodeu (kolektor ga čita kroz mount {@code /etc/spaas/agent:ro}). */
     static final String ETC_AGENT = "/etc/spaas/agent";
     public static final String AGENT_KEY = ETC_AGENT + "/key";
-    /** Port slušatelja agenata na edgeu (preko wg0). */
-    static final int AGENT_PORT = 7080;
+    /** Port slušatelja agenata na edgeu (preko wg0): {@code spaas.agent.public-port}, objava u compose kontrolera. */
+    private volatile int agentPort = 7080;
+
+    @Inject
+    void agentPort(@org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.agent.public-port",
+            defaultValue = "7080") int port) {
+        this.agentPort = port;
+    }
     /** Interval uzorkovanja kolektora u agent načinu (uzorak ide odmah na edge). */
     static final int AGENT_INTERVAL = 5;
     static final String NODE_PROJECT = "spaas-node";
@@ -368,7 +374,7 @@ public class BackupInstaller {
                     + "secrets/agent/%s.age): kolektor radi bez slanja", node.name(), node.name());
             return null;
         }
-        return new Agent("http://" + edge.wgIp() + ":" + AGENT_PORT, key);
+        return new Agent("http://" + edge.wgIp() + ":" + agentPort, key);
     }
 
     private Inputs inputs(ClusterState state, String nodeName, Set<String> only) {

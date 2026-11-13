@@ -59,6 +59,8 @@ class NodeModeResourceTest {
     @Inject
     UserStore users;
 
+    static final String PROBE_401 = "wget: server returned error: HTTP/1.1 401 Unauthorized\n";
+
     String token;
     byte[] edgeBefore;
     RecordingExecutor w1;
@@ -69,7 +71,8 @@ class NodeModeResourceTest {
                 .body("{\"username\":\"admin\",\"password\":\"test-lozinka-123\"}")
                 .post("/api/auth/login").then().statusCode(204)
                 .extract().cookie("spaas_session");
-        w1 = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such container"));
+        w1 = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such container"))
+                .when("docker exec spaas-metrics", new ExecResult(1, PROBE_401, ""));
         Mockito.when(executors.forNode("w1")).thenReturn(w1);
         edgeBefore = git.read(EDGE_YML).orElseThrow();
         edge("deny");
@@ -147,6 +150,11 @@ class NodeModeResourceTest {
         assertTrue(key.matches("[A-Za-z0-9+/]{43}="), "32 nasumična bajta, base64");
 
         await(r.path("jobId"));
+        var job = jobs.get(r.path("jobId")).orElseThrow().snapshot();
+        assertEquals("ok", job.status(), job.log());
+        // zadnji korak: node doseže slušatelj edgea (401 bez potpisa znači da port radi)
+        assertTrue(w1.commands().stream().anyMatch(c -> c.startsWith("docker exec spaas-metrics")
+                && c.contains("http://10.10.0.1:7080/agent/v1/events")), w1.commands().toString());
         RecordingExecutor.Event keyWrite = w1.writes().stream()
                 .filter(e -> "/etc/spaas/agent/key".equals(e.path())).findFirst().orElseThrow();
         assertEquals("600", keyWrite.mode());
@@ -210,6 +218,47 @@ class NodeModeResourceTest {
         assertTrue(git.changedPaths(commit).contains(W1_KEY), git.changedPaths(commit).toString());
         assertFalse(git.read(W1_KEY).isPresent());
         assertFalse(git.read(W1).isPresent());
+    }
+
+    /** Node ne doseže port agenta na edgeu: posao javlja AGENT_UNREACHABLE s razlogom, node ostaje na SSH čitanju. */
+    @Test
+    void agentUnreachableWarned() {
+        // pravila RecordingExecutora: prvo pobjeđuje, pa novi izvršitelj
+        w1 = new RecordingExecutor().when("docker inspect", new ExecResult(1, "", "No such container"))
+                .when("docker exec spaas-metrics", new ExecResult(1,
+                        "wget: can't connect to remote host (10.10.0.1): Connection refused\n", ""));
+        Mockito.when(executors.forNode("w1")).thenReturn(w1);
+        var r = mode("w1", "agent");
+        await(r.path("jobId"));
+        var job = jobs.get(r.path("jobId")).orElseThrow().snapshot();
+        assertEquals("AGENT_UNREACHABLE", job.code());
+        assertTrue(job.steps().stream().anyMatch(st -> st.status().equals("failed")
+                && st.detail().contains("Connection refused")), job.steps().toString());
+        assertTrue(yml(W1).contains("mode: agent"));
+    }
+
+    /**
+     * Agent mijenja samo kontejner spaas-metrics: spaas-node koji radi s istim composeom (i varijablama noda) ostaje,
+     * pokreće se samo {@code up -d metrics}.
+     */
+    @Test
+    void runningSpaasNodeLeftAlone() throws Exception {
+        byte[] compose;
+        try (var in = net.slavus.spaas.backup.BackupInstaller.class.getResourceAsStream("/deploy/node/compose.yml")) {
+            compose = in.readAllBytes();
+        }
+        RecordingExecutor running = new RecordingExecutor()
+                .when("docker inspect --type container", new ExecResult(0, "true spaas-node\n", ""))
+                .when("docker exec spaas-metrics", new ExecResult(1, PROBE_401, ""))
+                .seed("/etc/spaas/node/compose.yml", compose)
+                .seed("/etc/spaas/node/.env", ("SPAAS_BASE=/apps\nSPAAS_NODE_IMAGE=" + net.slavus.spaas.SpaasImages.NODE
+                        + "\nSPAAS_METRICS_INTERVAL=15\nSPAAS_METRICS_DU_INTERVAL=1800\n").getBytes(StandardCharsets.UTF_8));
+        Mockito.when(executors.forNode("w1")).thenReturn(running);
+        await(mode("w1", "agent").path("jobId"));
+        List<String> c = running.commands();
+        assertTrue(c.stream().anyMatch(x -> x.endsWith(" up -d metrics")), c.toString());
+        assertFalse(c.stream().anyMatch(x -> x.contains(" up -d node") || x.contains("docker build")
+                || x.contains(" rm -fs node") || x.contains("docker stop")), c.toString());
     }
 
     @Test

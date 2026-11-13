@@ -27,6 +27,12 @@ import net.slavus.spaas.repo.ServiceName;
  * noda ({@code IP_MISMATCH}), timestamp je unutar ±300 s ({@code STALE}), potpis odgovara ({@code BAD_SIGNATURE},
  * usporedba bajtova u konstantnom vremenu) i potpis nije već viđen ({@code REPLAY}). Tek ispravan potpis ulazi u
  * predmemoriju ponavljanja (zadnjih 10 min, najviše 10 000 zapisa), pa je krivotvoreni zahtjevi ne mogu napuniti.
+ *
+ * <p>Predmemorija je samo u memoriji: nakon restarta kontrolera snimljen zahtjev može se ponoviti unutar ±300 s, a
+ * preko ~16 zahtjeva u sekundi (cijeli klaster) najstariji potpisi ispadaju prije isteka. Za uzorke je to bezopasno
+ * (upis je idempotentan); ponovljen paket događaja može najviše do sljedećeg uzorka (≤ 5 s) promijeniti stanje
+ * kontejnera. Ponoviti ga može samo netko tko je uhvatio promet na wg0 i šalje s wg IP-a tog noda. Trajni zadnji
+ * timestamp po nodeu (uz kursor) bi to zatvorio; zasad nije (zapisano za završni review).
  */
 @ApplicationScoped
 public class AgentAuth {
@@ -83,6 +89,20 @@ public class AgentAuth {
             }
         }
         return Result.OK;
+    }
+
+    /**
+     * Node iz zadnje snimke repoa, bez čitanja repoa (provjera izvora na event loopu, prije tijela); null: nepoznat
+     * ili neispravno ime.
+     */
+    public NodeInfo cached(String node) {
+        if (node == null || !ServiceName.isValid(node)) return null;
+        return nodes instanceof RepoNodes r ? r.cached(node) : nodes.apply(node);
+    }
+
+    /** Osvježava snimku nodeova kad se HEAD promijenio (čita repo; ne na event loopu). */
+    public void refresh() {
+        if (nodes instanceof RepoNodes r) r.apply("");
     }
 
     /** Broj potpisa u predmemoriji ponavljanja (testovi). */
@@ -171,6 +191,10 @@ public class AgentAuth {
                     }
                 }
             }
+            return byName.get(node);
+        }
+
+        NodeInfo cached(String node) {
             return byName.get(node);
         }
     }

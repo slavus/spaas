@@ -282,13 +282,13 @@ class NodeImageIT {
     }
 
     /**
-     * Agent način (plan 9, Task 7): {@code openssl} postoji, a kolektor s ključem noda šalje uzorke (svakih 5 s) i
+     * Agent način (plan 9, Task 7): HMAC bez ključa u argumentima (printf + sha256sum), kolektor s ključem noda šalje uzorke (svakih 5 s) i
      * događaje kontejnera lažnom primatelju na hostu; potpis prolazi {@code AgentAuth}, poslani uzorci se brišu.
      * Ograničenja kontejnera su ista kao u {@code deploy/node/compose.yml}.
      */
     @Test
     void kolektorUAgentNacinuSaljePrimatelju(@TempDir Path tmp) throws Exception {
-        assertEquals(0, run("openssl version").code);
+        assertEquals(0, run("printf x | sha256sum >/dev/null && ! command -v openssl").code, "openssl više nije u imageu");
         String key = "dGVzdC1rbGp1Yy1hZ2VudGEtMzItYmFqdGEtbmFzdW1pY25v";
         Path agent = Files.createDirectories(tmp.resolve("agent"));
         Files.writeString(agent.resolve("key"), key + "\n");
@@ -298,6 +298,7 @@ class NodeImageIT {
         Files.setPosixFilePermissions(metrics, java.nio.file.attribute.PosixFilePermissions.fromString("rwxrwxrwx"));
         List<String[]> got = new java.util.concurrent.CopyOnWriteArrayList<>();
         List<byte[]> bodies = new java.util.concurrent.CopyOnWriteArrayList<>();
+        int[] status = {204};
         com.sun.net.httpserver.HttpServer rx = com.sun.net.httpserver.HttpServer.create(
                 new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
         rx.createContext("/", x -> {
@@ -305,7 +306,7 @@ class NodeImageIT {
                     x.getRequestHeaders().getFirst("X-Spaas-Timestamp"),
                     x.getRequestHeaders().getFirst("X-Spaas-Signature")});
             bodies.add(x.getRequestBody().readAllBytes());
-            x.sendResponseHeaders(204, -1);
+            x.sendResponseHeaders(status[0], -1);
             x.close();
         });
         rx.start();
@@ -360,6 +361,14 @@ class NodeImageIT {
                     events.toString());
             // poslani uzorci se brišu (ostaje najviše onaj koji se upravo šalje)
             assertTrue(files(metrics).size() <= 1, files(metrics).toString());
+            // provjera dosega iz posla promjene načina (NodeModeService.probeCommand): busybox wget ispisuje 401
+            status[0] = 401;
+            Out reach = docker(30, "exec", name, "timeout", "8", "wget", "-T", "5", "-O", "/dev/null", "--post-data=",
+                    "http://127.0.0.1:" + rx.getAddress().getPort() + "/agent/v1/events");
+            assertTrue(reach.code != 0 && reach.text.matches("(?s).*\\b401\\b.*"), reach.text);
+            Out refused = docker(30, "exec", name, "timeout", "8", "wget", "-T", "5", "-O", "/dev/null",
+                    "--post-data=", "http://127.0.0.1:9/agent/v1/events");
+            assertTrue(refused.code != 0 && !refused.text.matches("(?s).*\\b401\\b.*"), refused.text);
             long t0 = System.nanoTime();
             assertEquals(0, docker(30, "stop", name).code);
             assertTrue(System.nanoTime() - t0 < TimeUnit.SECONDS.toNanos(8), "kolektor ne reagira na SIGTERM");

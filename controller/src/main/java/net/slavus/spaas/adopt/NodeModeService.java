@@ -13,7 +13,15 @@ import java.util.Set;
 import java.util.TreeSet;
 import net.slavus.spaas.agent.AgentKeys;
 import net.slavus.spaas.auth.Audit;
-import net.slavus.spaas.backup.BackupInstallJobs;
+import net.slavus.spaas.agent.AgentListener;
+import net.slavus.spaas.backup.BackupInstaller;
+import net.slavus.spaas.change.NodeExecutors;
+import net.slavus.spaas.jobs.Job;
+import net.slavus.spaas.jobs.JobService;
+import net.slavus.spaas.jobs.JobStep;
+import net.slavus.spaas.node.ExecResult;
+import net.slavus.spaas.node.NodeExecutor;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
 import net.slavus.spaas.change.ConflictException;
@@ -35,13 +43,14 @@ import net.slavus.spaas.repo.ServiceName;
  *
  * <p>Redoslijed brava je NodeOps pa RepoLock: node se zauzme, pa jedan commit pod RepoLockom mijenja
  * {@code nodes/<n>.yml} ({@code mode}) i {@code secrets/agent/<n>.age} (novi ključ za agent, brisanje za ssh), a
- * posao (koji drži node do kraja) instalira {@code spaas-node}: ključ ide na node kroz stdin u
+ * posao (koji drži node do kraja) instalira {@code spaas-node} i na kraju provjerava da node doseže slušatelj
+ * ({@link #probe}): ključ ide na node kroz stdin u
  * {@code /etc/spaas/agent/key} (0600) ili se briše, novi {@code .env} i {@code docker compose up -d metrics}. Mijenja se
  * samo kontejner {@code spaas-metrics} (osim kad je image {@code spaas/node} star, kao kod svake instalacije).
  *
  * <p>Edge ne može u agent način ({@code AGENT_NOT_ON_EDGE}: na njemu je kontroler); node i edge moraju imati wg IP
  * ({@code NO_WG_IP}). Upozorenje {@code AGENT_PORT_PUBLIC}: vatrozid edgea ne odbija nove veze ({@code deferred} ili
- * {@code allow}), pa je port 7080 dostupan i izvana (zahtjeve i dalje štite potpis i provjera izvorne adrese).
+ * {@code allow}), pa je port agenta dostupan i izvana (zahtjeve i dalje štite potpis i provjera izvorne adrese).
  */
 @ApplicationScoped
 public class NodeModeService {
@@ -49,26 +58,37 @@ public class NodeModeService {
     static final String HOLDER = "promjena načina rada noda";
     static final String AUDIT_AGENT = "node u agent način";
     static final String AUDIT_SSH = "node u SSH način";
-    static final int AGENT_PORT = 7080;
+    /** Kod posla: node u agent načinu ne doseže slušatelj agenata na edgeu (metrike i dalje idu SSH-om). */
+    public static final String AGENT_UNREACHABLE = "AGENT_UNREACHABLE";
+    private static final java.time.Duration PROBE_TIMEOUT = java.time.Duration.ofSeconds(20);
 
     public record Warning(String code, String message) {}
 
     /** {@code commit}: novi commit ili HEAD kad se ništa nije promijenilo; {@code jobId}: posao na nodeu. */
     public record Result(String commit, String jobId, List<Warning> warnings) {}
 
-    private record Planned(String commit, boolean agent, List<Warning> warnings) {}
+    /** {@code probeUrl}: adresa slušatelja na edgeu za provjeru s noda (samo agent), inače null. */
+    private record Planned(String commit, boolean agent, List<Warning> warnings, String probeUrl) {}
 
     private final GitStore git;
     private final NodeOps ops;
-    private final BackupInstallJobs jobs;
+    private final JobService jobs;
+    private final BackupInstaller installer;
+    private final NodeExecutors executors;
     private final Audit audit;
+    private final int publicPort;
 
     @Inject
-    public NodeModeService(GitStore git, NodeOps ops, BackupInstallJobs jobs, Audit audit) {
+    public NodeModeService(GitStore git, NodeOps ops, JobService jobs, BackupInstaller installer,
+            NodeExecutors executors, Audit audit,
+            @ConfigProperty(name = "spaas.agent.public-port", defaultValue = "7080") int publicPort) {
         this.git = git;
         this.ops = ops;
         this.jobs = jobs;
+        this.installer = installer;
+        this.executors = executors;
         this.audit = audit;
+        this.publicPort = publicPort;
     }
 
     /**
@@ -92,7 +112,18 @@ public class NodeModeService {
         }
         String job;
         try {
-            job = jobs.node(name, author, ops, () -> ops.release(name));
+            job = jobs.start("Način rada noda " + name + ": " + target.yamlValue(), author, j -> {
+                try {
+                    ops.asOwner(name, () -> {
+                        if (installer.installNode(name, j.step("spaas-node i backup na " + name))
+                                && p.probeUrl() != null) {
+                            probe(j, name, p.probeUrl());
+                        }
+                    });
+                } finally {
+                    ops.release(name);
+                }
+            });
         } catch (RuntimeException e) {
             ops.release(name);
             throw e;
@@ -118,11 +149,7 @@ public class NodeModeService {
                 throw new ValidationException(List.of(new Violation("NO_WG_IP", null, which + " nema wg IP; agent "
                         + "šalje metrike preko wg0, pa najprije treba WireGuard")));
             }
-            if (!NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) {
-                warnings.add(new Warning("AGENT_PORT_PUBLIC", "Vatrozid edgea " + edgeName + " ne odbija nove veze ("
-                        + edge.effectiveFirewallPolicy() + "), pa je port " + AGENT_PORT + " dostupan i izvana; "
-                        + "zahtjeve agenta i dalje štite ključ noda i provjera wg adrese"));
-            }
+            warnings.addAll(portWarnings(state));
         }
         Map<String, byte[]> writes = new LinkedHashMap<>();
         Set<String> deletes = new TreeSet<>();
@@ -143,13 +170,58 @@ public class NodeModeService {
             }
             if (hasKey) deletes.add(keyPath);
         }
+        String probeUrl = agent ? "http://" + state.nodes().get(edgeName).wgIp() + ":" + publicPort
+                + AgentListener.EVENTS : null;
         if (writes.isEmpty() && deletes.isEmpty()) {
-            return new Planned(head, agent, warnings);
+            return new Planned(head, agent, warnings, probeUrl);
         }
         String commit = CommitPush.run(git, head, writes, deletes,
                 "nodeovi: " + name + (agent ? " u agent načinu" : " u SSH načinu"), author);
         audit.record(author, agent ? AUDIT_AGENT : AUDIT_SSH, name);
-        return new Planned(commit, agent, warnings);
+        return new Planned(commit, agent, warnings, probeUrl);
+    }
+
+    /**
+     * {@code AGENT_PORT_PUBLIC} kad vatrozid edgea ne odbija nove veze ({@code deferred} ili {@code allow}): port
+     * agenta je tada dostupan i izvana (štite ga provjera izvora, ključ noda i granice). Za PUT načina i čarobnjak.
+     */
+    public static List<Warning> portWarnings(ClusterState state) {
+        String edgeName = state.cluster().edgeNode();
+        NodeConfig edge = edgeName == null ? null : state.nodes().get(edgeName);
+        if (edge == null || NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) return List.of();
+        return List.of(new Warning("AGENT_PORT_PUBLIC", "Vatrozid edgea " + edgeName + " ne odbija nove veze ("
+                + edge.effectiveFirewallPolicy() + "), pa je port agenta dostupan i izvana; zahtjeve agenta i dalje "
+                + "štite provjera wg adrese i ključ noda"));
+    }
+
+    /**
+     * Zadnji korak posla: kolektor na nodeu (busybox wget u {@code spaas-metrics}, mreža hosta) šalje prazan POST na
+     * slušatelj edgea. Odgovor 401 (bez potpisa) znači da port radi; odbijena veza ili istek znači da push ne prolazi
+     * (npr. stara instalacija kontrolera bez objave porta, port zauzet ili blokiran): korak ne uspije, posao dobiva
+     * kod {@value #AGENT_UNREACHABLE}, a node radi dalje uz SSH čitanje metrika.
+     */
+    void probe(Job j, String name, String url) {
+        JobStep step = j.step("Veza noda sa slušateljem agenata na edgeu (" + url + ")");
+        String reason;
+        try (NodeExecutor ex = executors.forNode(name)) {
+            ExecResult r = ex.exec(probeCommand(url), PROBE_TIMEOUT);
+            String out = (r.stdout() + "\n" + r.stderr()).strip();
+            if (r.ok() || out.matches("(?s).*\\b401\\b.*")) {
+                step.ok("slušatelj odgovara");
+                return;
+            }
+            reason = out.isEmpty() ? "izlaz " + r.exitCode() : out.lines().reduce((a, b) -> b).orElse(out);
+        } catch (RuntimeException e) {
+            reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+        }
+        j.code(AGENT_UNREACHABLE);
+        step.fail(AGENT_UNREACHABLE + ": " + (reason.length() > 300 ? reason.substring(0, 300) : reason)
+                + "; metrike noda i dalje idu SSH-om");
+    }
+
+    static String probeCommand(String url) {
+        return "docker exec " + BackupInstaller.METRICS_CONTAINER + " timeout 8 wget -T 5 -O /dev/null --post-data= '"
+                + url + "' 2>&1";
     }
 
     static NodeConfig.Mode parse(String mode) {

@@ -865,6 +865,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "你无权更改服务的管理员。",
 			"AGENT_NOT_ON_EDGE": "edge 节点不能以 agent 模式运行：控制器运行在该节点上。",
 			"AGENT_PORT_PUBLIC": "edge 节点的防火墙不拦截新连接，因此 agent 端口 7080 也可从外部访问；请求仍受节点密钥和 wg 地址校验保护。",
+			"AGENT_UNREACHABLE": "节点无法连接 edge 上的 agent 接收端（agent 端口）；指标仍通过 SSH 获取。",
 			"APP_YML_INVALID": "app.yml 无效。",
 			"ASSIGNMENT_NOT_FOUND": "该分配不存在。",
 			"BACKUP_CREDENTIALS_INVALID": "备份凭据无效。",

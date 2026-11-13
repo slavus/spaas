@@ -708,7 +708,7 @@ class CollectorScriptTest {
 
     @Test
     void pushesAndDeletesOnSuccess() throws Exception {
-        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
         try (Receiver rx = new Receiver()) {
             Map<String, String> env = agentEnv("case \"$1\" in ps) printf 'a1\\tx-web-1\\trunning\\tx\\tweb\\n' ;; "
                     + "esac\n", rx.url());
@@ -731,7 +731,7 @@ class CollectorScriptTest {
 
     @Test
     void keepsSampleOnFailure() throws Exception {
-        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
         try (Receiver rx = new Receiver()) {
             rx.status = 401;
             Map<String, String> env = agentEnv("exit 0\n", rx.url());
@@ -757,10 +757,10 @@ class CollectorScriptTest {
         }
     }
 
-    /** Potpis iz bash-a ({@code openssl dgst -sha256 -hmac}) prolazi provjeru kontrolera ({@code AgentAuth}). */
+    /** Potpis iz bash-a (HMAC-SHA256 kroz printf i sha256sum) prolazi provjeru kontrolera ({@code AgentAuth}). */
     @Test
     void signatureMatchesJava() throws Exception {
-        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
         try (Receiver rx = new Receiver()) {
             Map<String, String> env = agentEnv("exit 0\n", rx.url());
             assertEquals(0, run(env, null, "once").code());
@@ -781,12 +781,53 @@ class CollectorScriptTest {
     }
 
     /**
+     * Ključ noda nikad nije u argumentima nijednog pokrenutog procesa (vidljivi su svim korisnicima hosta kroz
+     * /proc): HMAC se računa ugrađenim {@code printf} i {@code sha256sum} sa stdina. Bilježe se svi execve (strace).
+     */
+    @Test
+    void keyNeverInArgv() throws Exception {
+        Assumptions.assumeTrue(onPath("strace") && onPath("wget") && onPath("jq"), "strace, wget i jq");
+        String ev = "{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"" + "ab".repeat(32)
+                + "\",\"Attributes\":{\"name\":\"x-web-1\"}},\"time\":1}";
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("case \"$1\" in events) echo '" + ev + "' ;; esac\n", rx.url());
+            Path trace = tmp.resolve("exec.log");
+            for (String cmd : List.of("once", "events")) {
+                ProcessBuilder pb = new ProcessBuilder("strace", "-f", "-qq", "-e", "trace=execve", "-s", "4096",
+                        "-o", trace + "." + cmd, "bash", SCRIPT.toString(), cmd).redirectErrorStream(true);
+                pb.environment().keySet().removeIf(k -> k.startsWith("SPAAS_"));
+                pb.environment().put("SPAAS_METRICS_DIR", tmp.resolve("metrics").toString());
+                pb.environment().putAll(env);
+                Process p = pb.start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(p.waitFor(60, TimeUnit.SECONDS), cmd);
+                assertEquals(0, p.exitValue(), out);
+            }
+            String execs = Files.readString(Path.of(trace + ".once")) + Files.readString(Path.of(trace + ".events"));
+            assertTrue(execs.contains("sha256sum"), "HMAC ide kroz sha256sum");
+            assertTrue(execs.contains("wget"), execs);
+            assertFalse(execs.contains(AGENT_KEY), "ključ u argumentima procesa");
+            assertFalse(execs.contains("openssl"), "openssl više ne treba");
+            assertEquals(2, rx.reqs.size(), rx.reqs.toString());
+            long now = java.time.Instant.now().getEpochSecond();
+            net.slavus.spaas.agent.AgentAuth auth = new net.slavus.spaas.agent.AgentAuth(
+                    n -> new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1"),
+                    n -> AGENT_KEY.getBytes(StandardCharsets.UTF_8));
+            for (Req r : rx.reqs) {
+                assertEquals(net.slavus.spaas.agent.AgentAuth.Result.OK, auth.verify("n1",
+                        r.headers().get("x-spaas-timestamp"), r.headers().get("x-spaas-signature"), r.body(),
+                        "127.0.0.1", now), r.path());
+            }
+        }
+    }
+
+    /**
      * {@code spaas-metrics events}: {@code docker events} (samo kontejneri: start, die, oom, health_status) se skuplja
      * 1 s pa šalje u jednom zahtjevu, sužen na polja koja kontroler čita (bez ostalih oznaka kontejnera).
      */
     @Test
     void eventsBatchedPerSecond() throws Exception {
-        Assumptions.assumeTrue(onPath("openssl") && onPath("wget") && onPath("jq"), "openssl, wget i jq");
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget") && onPath("jq"), "sha256sum, wget i jq");
         String ev = "{\"status\":\"%s\",\"id\":\"%s\",\"Type\":\"container\",\"Action\":\"%s\",\"Actor\":{\"ID\":"
                 + "\"%s\",\"Attributes\":{\"name\":\"shop-web-1\",\"com.docker.compose.project\":\"shop\","
                 + "\"com.docker.compose.service\":\"web\",\"tajna.oznaka\":\"x\"}},\"scope\":\"local\",\"time\":%d,"
@@ -813,6 +854,8 @@ class CollectorScriptTest {
                 assertEquals("/agent/v1/events", r.path());
                 String body = new String(r.body(), StandardCharsets.UTF_8);
                 assertFalse(body.contains("tajna.oznaka"), body);
+                // oznaka slanja: dva jednaka paketa u istoj sekundi imaju različit potpis (nisu ponavljanje)
+                assertTrue(body.startsWith("{\"batch\":\""), body);
                 batches.add(net.slavus.spaas.agent.AgentEvents.parse(r.body()));
             }
             assertEquals(List.of("die", "start", "health_status"),

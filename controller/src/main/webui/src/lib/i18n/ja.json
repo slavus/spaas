@@ -865,6 +865,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "サービスの管理者を変更する権限がありません。",
 			"AGENT_NOT_ON_EDGE": "edge ノードはエージェントモードで動作できません。コントローラーがこのノード上で動作しています。",
 			"AGENT_PORT_PUBLIC": "edge ノードのファイアウォールは新しい接続をブロックしないため、エージェントポート 7080 は外部からも到達可能です。リクエストは引き続きノード鍵と wg アドレスの検証で保護されます。",
+			"AGENT_UNREACHABLE": "ノードが edge 上のエージェント受信側 (エージェントポート) に到達できません。メトリクスは引き続き SSH 経由です。",
 			"APP_YML_INVALID": "app.yml が無効です。",
 			"ASSIGNMENT_NOT_FOUND": "割り当てが存在しません。",
 			"BACKUP_CREDENTIALS_INVALID": "バックアップの認証情報が無効です。",

@@ -870,6 +870,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "لا يُسمح لك بتغيير مسؤولي الخدمة.",
 			"AGENT_NOT_ON_EDGE": "لا يمكن لعقدة edge العمل في وضع agent: وحدة التحكم تعمل عليها.",
 			"AGENT_PORT_PUBLIC": "جدار الحماية في عقدة edge لا يحظر الاتصالات الجديدة، لذا فإن منفذ agent ‏7080 متاح من الخارج أيضًا؛ وتبقى الطلبات محمية بمفتاح العقدة وبالتحقق من عنوان wg.",
+			"AGENT_UNREACHABLE": "لا تصل العقدة إلى مستقبِل agent على عقدة edge (منفذ agent)؛ وتبقى المقاييس عبر SSH.",
 			"APP_YML_INVALID": "app.yml غير صالح.",
 			"ASSIGNMENT_NOT_FOUND": "التعيين غير موجود.",
 			"BACKUP_CREDENTIALS_INVALID": "بيانات اعتماد النسخ الاحتياطي غير صالحة.",

@@ -36,13 +36,18 @@ class AgentListenerTest {
     AgentListener listener;
     int port;
     final AtomicLong millis = new AtomicLong(NOW * 1000);
-    final Map<String, AgentAuth.NodeInfo> nodes = new HashMap<>(Map.of(
+    final Map<String, AgentAuth.NodeInfo> nodes = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
             "n1", new AgentAuth.NodeInfo(true, "127.0.0.1"),
             "n2", new AgentAuth.NodeInfo(false, "127.0.0.1"),
             "far", new AgentAuth.NodeInfo(true, "10.10.0.9")));
     final List<String> samples = new CopyOnWriteArrayList<>();
     final List<String> events = new CopyOnWriteArrayList<>();
-    final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    /**
+     * Nova veza po zahtjevu: odbijeni zahtjevi zatvaraju vezu, pa bi klijent s bazenom veza ponekad poslao sljedeći
+     * zahtjev na vezu koju poslužitelj upravo zatvara (EOF). Agent (busybox wget) ionako otvara vezu po zahtjevu.
+     */
+    final java.util.function.Supplier<HttpClient> clients =
+            () -> HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     @BeforeEach
     void start() throws Exception {
@@ -76,7 +81,7 @@ class AgentListenerTest {
         if (node != null) b.header("X-Spaas-Node", node);
         b.header("X-Spaas-Timestamp", Long.toString(ts));
         if (sig != null) b.header("X-Spaas-Signature", sig);
-        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+        return clients.get().send(b.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     HttpResponse<String> signed(String path, String node, byte[] body) throws Exception {
@@ -148,24 +153,112 @@ class AgentListenerTest {
         assertEquals(1, samples.size());
     }
 
+    /** Status odgovora, ili -1 kad poslužitelj zatvori vezu prije nego što klijent pročita odgovor. */
+    int statusOrClosed(HttpRequest r) throws InterruptedException {
+        try {
+            return clients.get().send(r, HttpResponse.BodyHandlers.ofString()).statusCode();
+        } catch (java.io.IOException e) {
+            return -1;
+        }
+    }
+
+    HttpRequest request(String path, String node, byte[] body, boolean chunked) {
+        long ts = millis.get() / 1000;
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .timeout(Duration.ofSeconds(20)).header("X-Spaas-Timestamp", Long.toString(ts))
+                .header("X-Spaas-Signature", AgentAuth.sign(KEY, Long.toString(ts), body));
+        if (node != null) b.header("X-Spaas-Node", node);
+        return b.POST(chunked ? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(body))
+                : HttpRequest.BodyPublishers.ofByteArray(body)).build();
+    }
+
     @Test
     void oversized413() throws Exception {
+        // Content-Length preko granice: 413 odmah, tijelo se ne čita (klijent može vidjeti i zatvorenu vezu)
         byte[] big = new byte[AgentListener.MAX_SAMPLES + 1];
-        assertEquals(413, signed("/agent/v1/samples", "n1", big).statusCode());
+        assertTrue(List.of(413, -1).contains(statusOrClosed(request("/agent/v1/samples", "n1", big, false))));
         byte[] bigEvents = new byte[AgentListener.MAX_EVENTS + 1];
-        assertEquals(413, signed("/agent/v1/events", "n1", bigEvents).statusCode());
-        // bez Content-Length (chunked): granica se provjerava i dok tijelo stiže
-        HttpRequest chunked = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/agent/v1/events"))
-                .header("X-Spaas-Node", "n1").header("X-Spaas-Timestamp", Long.toString(NOW))
-                .header("X-Spaas-Signature", "v1=00")
-                .POST(HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bigEvents))).build();
-        assertEquals(413, http.send(chunked, HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(List.of(413, -1).contains(statusOrClosed(request("/agent/v1/events", "n1", bigEvents, false))));
+        assertEquals(0, listener.bodyBytesRead(), "tijelo uz preveliki Content-Length se ne čita");
+        // bez Content-Length (chunked): čitanje staje čim tijelo prijeđe granicu
+        byte[] hugeChunked = new byte[AgentListener.MAX_EVENTS * 8];
+        assertTrue(List.of(413, -1).contains(statusOrClosed(request("/agent/v1/events", "n1", hugeChunked, true))));
+        assertTrue(listener.bodyBytesRead() <= AgentListener.MAX_EVENTS + 65536, "pročitano "
+                + listener.bodyBytesRead());
+        assertEquals(0, listener.inFlight());
         // gzip bomba: raspakirano veće od granice je 413
         byte[] bomb = gzip("@".repeat(AgentListener.MAX_SAMPLES_INFLATED + 1));
         assertTrue(bomb.length < AgentListener.MAX_SAMPLES);
         assertEquals(413, signed("/agent/v1/samples", "n1", bomb).statusCode());
         assertTrue(samples.isEmpty());
         assertTrue(events.isEmpty());
+    }
+
+    /**
+     * Izvor koji nije wg IP noda u agent načinu (ili zahtjev bez imena noda) se odbija prije čitanja tijela: 401 i
+     * zatvaranje veze, bez ijednog pročitanog bajta tijela.
+     */
+    @Test
+    void foreignSourceRejectedBeforeBody() throws Exception {
+        byte[] big = new byte[AgentListener.MAX_SAMPLES];
+        for (String node : new String[] {"far", "n2", "nema", null}) {
+            int code = statusOrClosed(request("/agent/v1/samples", node, big, false));
+            assertTrue(code == 401 || code == -1, node + ": " + code);
+            code = statusOrClosed(request("/agent/v1/events", node, big, true));
+            assertTrue(code == 401 || code == -1, node + ": " + code);
+        }
+        assertEquals(0, listener.bodyBytesRead());
+        assertEquals(0, listener.inFlight());
+        assertTrue(samples.isEmpty() && events.isEmpty());
+    }
+
+    /** Najviše {@code MAX_IN_FLIGHT} tijela se čita istodobno; ostali dobivaju 503 bez čitanja tijela. */
+    @Test
+    void concurrentBodiesCapped() throws Exception {
+        List<java.net.Socket> slow = new ArrayList<>();
+        List<byte[]> rest = new ArrayList<>();
+        try {
+            for (int i = 0; i < AgentListener.MAX_IN_FLIGHT; i++) {
+                String node = "c" + i;
+                nodes.put(node, new AgentAuth.NodeInfo(true, "127.0.0.1"));
+                byte[] body = ("{\"i\":" + i + "}\n" + " ".repeat(1000) + "\n").getBytes(StandardCharsets.UTF_8);
+                long ts = millis.get() / 1000;
+                String head = "POST /agent/v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Spaas-Node: " + node
+                        + "\r\nX-Spaas-Timestamp: " + ts + "\r\nX-Spaas-Signature: "
+                        + AgentAuth.sign(KEY, Long.toString(ts), body) + "\r\nContent-Length: " + body.length
+                        + "\r\n\r\n";
+                java.net.Socket so = new java.net.Socket("127.0.0.1", port);
+                so.setSoTimeout(20_000);
+                // zaglavlja i pola tijela: zahtjev drži mjesto dok tijelo ne stigne do kraja
+                so.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+                so.getOutputStream().write(body, 0, 10);
+                so.getOutputStream().flush();
+                slow.add(so);
+                rest.add(java.util.Arrays.copyOfRange(body, 10, body.length));
+            }
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (listener.inFlight() < AgentListener.MAX_IN_FLIGHT && System.nanoTime() < end) Thread.sleep(20);
+            assertEquals(AgentListener.MAX_IN_FLIGHT, listener.inFlight());
+            long before = listener.bodyBytesRead();
+            nodes.put("extra", new AgentAuth.NodeInfo(true, "127.0.0.1"));
+            int code = statusOrClosed(request("/agent/v1/events", "extra", "{}\n".getBytes(StandardCharsets.UTF_8),
+                    false));
+            assertTrue(code == 503 || code == -1, "dodatni zahtjev: " + code);
+            assertEquals(before, listener.bodyBytesRead());
+            for (int i = 0; i < slow.size(); i++) {
+                slow.get(i).getOutputStream().write(rest.get(i));
+                slow.get(i).getOutputStream().flush();
+                String status = new java.io.BufferedReader(new java.io.InputStreamReader(
+                        slow.get(i).getInputStream(), StandardCharsets.US_ASCII)).readLine();
+                assertTrue(status.startsWith("HTTP/1.1 204"), status);
+            }
+            assertEquals(AgentListener.MAX_IN_FLIGHT, events.size());
+            end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (listener.inFlight() > 0 && System.nanoTime() < end) Thread.sleep(20);
+            assertEquals(0, listener.inFlight());
+        } finally {
+            for (java.net.Socket so : slow) so.close();
+        }
     }
 
     @Test
@@ -188,7 +281,7 @@ class AgentListenerTest {
         for (String path : List.of("/", "/api/nodes", "/agent/v1/other", "/agent/v1/samples/", "/q/health")) {
             assertEquals(404, signed(path, "n1", gzip("x")).statusCode(), path);
         }
-        HttpResponse<String> get = http.send(HttpRequest.newBuilder(
+        HttpResponse<String> get = clients.get().send(HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + port + "/agent/v1/samples")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertEquals(404, get.statusCode());

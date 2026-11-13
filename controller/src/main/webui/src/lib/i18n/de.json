@@ -866,6 +866,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "Sie dürfen die Admins des Service nicht ändern.",
 			"AGENT_NOT_ON_EDGE": "Der Edge-Node kann nicht im Agent-Modus laufen: Auf ihm läuft der Controller.",
 			"AGENT_PORT_PUBLIC": "Die Firewall des Edge-Nodes blockiert keine neuen Verbindungen, daher ist der Agent-Port 7080 auch von außen erreichbar; Anfragen bleiben durch den Node-Schlüssel und die Prüfung der wg-Adresse geschützt.",
+			"AGENT_UNREACHABLE": "Der Node erreicht den Agent-Listener auf dem Edge-Node nicht (Agent-Port); Metriken laufen weiter über SSH.",
 			"APP_YML_INVALID": "app.yml ist ungültig.",
 			"ASSIGNMENT_NOT_FOUND": "Die Zuweisung existiert nicht.",
 			"BACKUP_CREDENTIALS_INVALID": "Die Backup-Zugangsdaten sind ungültig.",

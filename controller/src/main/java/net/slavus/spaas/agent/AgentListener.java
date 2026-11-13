@@ -33,14 +33,17 @@ import org.jboss.logging.Logger;
  * JAX-RS-a, samo dvije rute, a sve ostalo je 404.
  * <ul>
  *   <li>{@code POST /agent/v1/samples}: base64(gzip(uzorci)) kolektora (format iz plana 8, isto kao izlaz
- *       {@code spaas-metrics read}; busybox wget ne šalje binarno tijelo), najviše 2 MiB (raspakirano 16 MiB), u
+ *       {@code spaas-metrics read}; busybox wget ne šalje binarno tijelo), najviše 2 MiB (raspakirano 4 MiB), u
  *       {@link MetricsCollector#ingest};</li>
  *   <li>{@code POST /agent/v1/events}: JSON redovi {@code docker events}, najviše 256 KiB, u {@link AgentEvents}.</li>
  * </ul>
- * Zaglavlja {@code X-Spaas-Node}, {@code X-Spaas-Timestamp} i {@code X-Spaas-Signature} provjerava {@link AgentAuth}
+ * Prije čitanja tijela izvor veze mora biti wg IP noda u agent načinu imenovanog u {@code X-Spaas-Node} (inače 401
+ * bez spremanja tijela; veći ostatak zatvara vezu), pa neprijavljeni klijent (javna adresa na edgeu s vatrozidom
+ * {@code deferred}, kontejner na mreži {@code edge}) ne može slati tijela ni trošiti memoriju. Zaglavlja {@code X-Spaas-Node},
+ * {@code X-Spaas-Timestamp} i {@code X-Spaas-Signature} zatim provjerava {@link AgentAuth}
  * (uz izvornu IP adresu veze; zaglavlja proxyja se ne čitaju). Odgovori: 204; 401 za svaki neuspjeh autentikacije, uvijek
  * isto tijelo {@code {"error":"unauthorized"}}; 409 ponovljen zahtjev; 413 preveliko tijelo; 429 više od 4 zahtjeva u
- * sekundi po nodeu (i adresi); 400 neispravno tijelo. Tijelo odgovora nikad ne sadrži ništa iz zahtjeva.
+ * sekundi po nodeu; 503 više od 8 tijela odjednom; 400 neispravno tijelo. Tijelo odgovora nikad ne sadrži ništa iz zahtjeva.
  */
 @Startup
 @ApplicationScoped
@@ -51,12 +54,15 @@ public class AgentListener {
     public static final String SAMPLES = "/agent/v1/samples";
     public static final String EVENTS = "/agent/v1/events";
     static final int MAX_SAMPLES = 2 * 1024 * 1024;
-    static final int MAX_SAMPLES_INFLATED = 16 * 1024 * 1024;
+    /**
+     * Raspakirani uzorci jednog zahtjeva (u memoriji prije upisa); uzorak je 10–50 KiB, a push nosi jedan uzorak, pa je
+     * ovo zaostatak od stotinjak uzoraka.
+     */
+    public static final int MAX_SAMPLES_INFLATED = 4 * 1024 * 1024;
     static final int MAX_EVENTS = 256 * 1024;
-    /** Preko ovoliko puta granice tijelo se više ni ne čita: veza se zatvara bez odgovora. */
-    static final int DRAIN_FACTOR = 4;
     static final int RATE_PER_SECOND = 4;
-    private static final int RATE_KEYS_MAX = 10_000;
+    /** Najviše tijela koja se istodobno čitaju i obrađuju (heap kontrolera je 256 MiB). */
+    static final int MAX_IN_FLIGHT = 8;
 
     static final String UNAUTHORIZED = "{\"error\":\"unauthorized\"}";
     private static final String NOT_FOUND = "{\"error\":\"not found\"}";
@@ -85,6 +91,8 @@ public class AgentListener {
     private final Handler events;
     private final LongSupplier millis;
     private final Map<String, long[]> rate = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicLong bodyBytesRead = new java.util.concurrent.atomic.AtomicLong();
     private volatile HttpServer server;
 
     private boolean enabled;
@@ -96,7 +104,7 @@ public class AgentListener {
             @ConfigProperty(name = "spaas.agent.enabled", defaultValue = "true") boolean enabled,
             @ConfigProperty(name = "spaas.agent.host", defaultValue = "0.0.0.0") String host,
             @ConfigProperty(name = "spaas.agent.port", defaultValue = "7080") int port) {
-        this(vertx, auth, (node, body) -> ingest(collector, node, body),
+        this(vertx, auth, samplesHandler(collector),
                 (node, body) -> agentEvents.accept(node, AgentEvents.parse(body)), System::currentTimeMillis);
         this.enabled = enabled;
         this.host = host;
@@ -130,51 +138,103 @@ public class AgentListener {
         HttpServerOptions o = new HttpServerOptions().setHost(host).setPort(port).setIdleTimeout(30)
                 .setMaxInitialLineLength(1024).setMaxHeaderSize(8192).setCompressionSupported(false)
                 .setDecompressionSupported(false);
-        return vertx.createHttpServer(o).requestHandler(this::handle).listen().map(s -> {
-            server = s;
-            return s.actualPort();
-        });
+        // snimka nodeova za provjeru izvora prije tijela (event loop ne čita repo): odmah i svakih 10 s
+        Runnable refresh = () -> vertx.executeBlocking(() -> {
+            auth.refresh();
+            return null;
+        }, false).onFailure(e -> LOG.debugf("Snimka nodeova za agente nije osvježena: %s", e.getMessage()));
+        return vertx.executeBlocking(() -> {
+            auth.refresh();
+            return null;
+        }, false).recover(e -> Future.succeededFuture()).compose(v -> vertx.createHttpServer(o)
+                .requestHandler(this::handle).listen()).map(s -> {
+                    server = s;
+                    vertx.setPeriodic(10_000, id -> refresh.run());
+                    return s.actualPort();
+                });
     }
 
+    /**
+     * Sve provjere koje ne trebaju tijelo idu prije čitanja tijela: ruta (404), izvor mora biti wg IP noda u agent
+     * načinu iz {@code X-Spaas-Node} (401 bez čitanja tijela), {@code Content-Length} preko granice (413), više od
+     * {@value #RATE_PER_SECOND} zahtjeva u sekundi po nodeu (429) i najviše {@value #MAX_IN_FLIGHT} tijela koja se čitaju
+     * istodobno (503). Tijelo bez {@code Content-Length} prestaje se čitati čim prijeđe granicu (413).
+     */
     private void handle(HttpServerRequest req) {
         boolean isSamples = SAMPLES.equals(req.path());
         boolean isEvents = EVENTS.equals(req.path());
         if (req.method() != HttpMethod.POST || !(isSamples || isEvents)) {
-            respond(req, 404, NOT_FOUND);
+            reject(req, 404, NOT_FOUND);
+            return;
+        }
+        String node = req.getHeader("X-Spaas-Node");
+        String ip = req.remoteAddress() == null ? null : AgentAuth.normalizeIp(req.remoteAddress().hostAddress());
+        AgentAuth.NodeInfo info = node == null ? null : auth.cached(node);
+        if (info == null || !info.agent() || info.wgIp() == null || !info.wgIp().equals(ip)) {
+            LOG.debugf("Zahtjev agenta s %s odbijen prije tijela", ip);
+            reject(req, 401, UNAUTHORIZED);
             return;
         }
         int limit = isSamples ? MAX_SAMPLES : MAX_EVENTS;
-        Buffer body = Buffer.buffer();
-        long[] seen = {0};
+        long length = contentLength(req);
+        if (length > limit) {
+            reject(req, 413, TOO_LARGE);
+            return;
+        }
+        if (!allow(node)) {
+            reject(req, 429, TOO_MANY);
+            return;
+        }
+        if (inFlight.incrementAndGet() > MAX_IN_FLIGHT) {
+            inFlight.decrementAndGet();
+            reject(req, 503, UNAVAILABLE);
+            return;
+        }
+        java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable release = () -> {
+            if (released.compareAndSet(false, true)) inFlight.decrementAndGet();
+        };
+        req.connection().closeHandler(v -> release.run());
+        Buffer body = Buffer.buffer((int) Math.max(0, Math.min(length, limit)));
+        boolean[] over = {false};
         req.handler(chunk -> {
-            seen[0] += chunk.length();
-            if (seen[0] > (long) limit * DRAIN_FACTOR) {
-                req.connection().close();
-            } else if (seen[0] <= limit) {
+            if (over[0]) return;
+            bodyBytesRead.addAndGet(chunk.length());
+            if (body.length() + chunk.length() > limit) {
+                over[0] = true;
+                release.run();
+                reject(req, 413, TOO_LARGE);
+            } else {
                 body.appendBuffer(chunk);
             }
         });
-        req.exceptionHandler(e -> LOG.debugf("Zahtjev agenta prekinut: %s", e.getMessage()));
+        req.exceptionHandler(e -> {
+            release.run();
+            LOG.debugf("Zahtjev agenta prekinut: %s", e.getMessage());
+        });
         req.endHandler(v -> {
-            if (seen[0] > limit) {
-                respond(req, 413, TOO_LARGE);
-            } else {
-                process(req, isSamples ? samples : events, body.getBytes());
-            }
+            if (over[0]) return;
+            process(req, node, ip, isSamples ? samples : events, body.getBytes(), release);
         });
     }
 
-    private void process(HttpServerRequest req, Handler handler, byte[] body) {
-        String node = req.getHeader("X-Spaas-Node");
+    private static long contentLength(HttpServerRequest req) {
+        String cl = req.getHeader("Content-Length");
+        if (cl == null) return -1;
+        try {
+            return Long.parseLong(cl.strip());
+        } catch (NumberFormatException e) {
+            return Long.MAX_VALUE;
+        }
+    }
+
+    private void process(HttpServerRequest req, String node, String ip, Handler handler, byte[] body,
+            Runnable release) {
         String ts = req.getHeader("X-Spaas-Timestamp");
         String sig = req.getHeader("X-Spaas-Signature");
-        String ip = req.remoteAddress() == null ? null : req.remoteAddress().hostAddress();
-        if (node == null || ts == null || sig == null || ip == null) {
+        if (ts == null || sig == null) {
+            release.run();
             respond(req, 401, UNAUTHORIZED);
-            return;
-        }
-        if (!allow(node + "@" + ip)) {
-            respond(req, 429, TOO_MANY);
             return;
         }
         long now = millis.getAsLong() / 1000;
@@ -195,6 +255,7 @@ public class AgentListener {
                 return 400;
             }
         }, false).onComplete(ar -> {
+            release.run();
             if (ar.failed()) {
                 LOG.warnf("Zahtjev agenta nije obrađen: %s", ar.cause().toString());
                 respond(req, 503, UNAVAILABLE);
@@ -211,16 +272,50 @@ public class AgentListener {
         });
     }
 
-    /** Najviše {@value #RATE_PER_SECOND} zahtjeva u sekundi po ključu (node i adresa). */
-    boolean allow(String key) {
+    /**
+     * Najviše {@value #RATE_PER_SECOND} zahtjeva u sekundi po nodeu. Ključevi su samo nodeovi koji su prošli provjeru
+     * izvora (nodeovi u agent načinu), pa je tablica ograničena brojem nodeova.
+     */
+    boolean allow(String node) {
         long now = millis.getAsLong();
-        if (rate.size() > RATE_KEYS_MAX) rate.clear();
-        long[] w = rate.compute(key, (k, v) -> {
+        long[] w = rate.compute(node, (k, v) -> {
             if (v == null || now - v[0] >= 1000 || now < v[0]) return new long[] {now, 1};
             v[1]++;
             return v;
         });
         return w[1] <= RATE_PER_SECOND;
+    }
+
+    /** Najviše toliko bajtova odbijenog zahtjeva se odbaci prije zatvaranja (inače se veza zatvara odmah). */
+    static final int REJECT_DISCARD = 64 * 1024;
+
+    /**
+     * Odgovor bez spremanja i obrade tijela. Mali ostatak tijela (do {@value #REJECT_DISCARD} B) se samo odbaci i veza
+     * ostaje (zatvaranje s nepročitanim podacima šalje RST, pa bi klijent izgubio odgovor); veći ostatak zatvara vezu
+     * odmah. Neaktivna veza se zatvara nakon 30 s (idle timeout).
+     */
+    private void reject(HttpServerRequest req, int status, String json) {
+        if (req.response().ended() || req.response().closed()) return;
+        if (!req.isEnded()) {
+            long[] discarded = {0};
+            req.handler(chunk -> {
+                discarded[0] += chunk.length();
+                if (discarded[0] > REJECT_DISCARD) req.connection().close();
+            });
+            req.exceptionHandler(e -> req.connection().close());
+            req.resume();
+        }
+        req.response().setStatusCode(status).putHeader("Content-Type", "application/json").end(json);
+    }
+
+    /** Bajtovi tijela predani obradi (testovi: odbijeni zahtjevi se ne čitaju). */
+    long bodyBytesRead() {
+        return bodyBytesRead.get();
+    }
+
+    /** Tijela koja se upravo čitaju ili obrađuju. */
+    int inFlight() {
+        return inFlight.get();
     }
 
     private static void respond(HttpServerRequest req, int status, String json) {
@@ -236,16 +331,21 @@ public class AgentListener {
     // ---------------------------------------------------------------- uzorci
 
     /**
-     * base64(gzip(uzorci)) u {@link MetricsCollector#ingest}; raspakirano tijelo veće od granice je {@link TooLarge}.
+     * Obrada uzoraka u produkciji: base64(gzip) se najprije cijelo raspakira u ograničen međuspremnik
+     * ({@value #MAX_SAMPLES_INFLATED} B; više je {@link TooLarge}, neispravno je {@link IOException}), pa se tek onda
+     * upisuje. Neispravan push tako ne upiše ništa i ne broji se kao greška upisa (pažnja „metrike nedostupne“);
+     * greška samog upisa (baza) je 503.
      */
-    static void ingest(MetricsCollector collector, String node, byte[] body) throws IOException {
-        Limited in = new Limited(new GZIPInputStream(base64(body)), MAX_SAMPLES_INFLATED);
-        MetricsCollector.ReadResult r;
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-            r = collector.ingest(node, reader, MetricsCollector.SOURCE_AGENT);
-        }
-        if (in.over) throw new TooLarge();
-        if (r.error() != null) throw new IOException(r.error());
+    public static Handler samplesHandler(MetricsCollector collector) {
+        return (node, body) -> {
+            byte[] text = samples(body, MAX_SAMPLES_INFLATED);
+            MetricsCollector.ReadResult r;
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(text),
+                    StandardCharsets.UTF_8))) {
+                r = collector.ingest(node, reader, MetricsCollector.SOURCE_AGENT);
+            }
+            if (r.error() != null) throw new IllegalStateException(r.error());
+        };
     }
 
     /** Raspakirani uzorci iz base64(gzip), najviše {@code limit} bajtova (testovi i provjere). */

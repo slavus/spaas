@@ -867,6 +867,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "No puedes cambiar los admins del servicio.",
 			"AGENT_NOT_ON_EDGE": "El nodo edge no puede funcionar en modo agente: en él se ejecuta el controlador.",
 			"AGENT_PORT_PUBLIC": "El cortafuegos del nodo edge no bloquea conexiones nuevas, por lo que el puerto del agente 7080 también es accesible desde fuera; las solicitudes siguen protegidas por la clave del nodo y la comprobación de la dirección wg.",
+			"AGENT_UNREACHABLE": "El nodo no alcanza el receptor de agentes en el nodo edge (puerto del agente); las métricas siguen yendo por SSH.",
 			"APP_YML_INVALID": "app.yml no es válido.",
 			"ASSIGNMENT_NOT_FOUND": "La asignación no existe.",
 			"BACKUP_CREDENTIALS_INVALID": "Las credenciales de backup no son válidas.",

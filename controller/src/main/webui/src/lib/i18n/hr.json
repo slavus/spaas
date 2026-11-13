@@ -867,6 +867,7 @@
 			"ADMINS_CHANGE_FORBIDDEN": "Nemaš pravo mijenjati administratore servisa.",
 			"AGENT_NOT_ON_EDGE": "Edge ne može raditi u agent načinu: na njemu je kontroler.",
 			"AGENT_PORT_PUBLIC": "Vatrozid edgea ne odbija nove veze, pa je port agenta 7080 dostupan i izvana; zahtjeve i dalje štite ključ noda i provjera wg adrese.",
+			"AGENT_UNREACHABLE": "Node ne doseže slušatelj agenata na edgeu (port agenta); metrike i dalje idu SSH-om.",
 			"APP_YML_INVALID": "app.yml nije ispravan.",
 			"ASSIGNMENT_NOT_FOUND": "Dodjela ne postoji.",
 			"BACKUP_CREDENTIALS_INVALID": "Vjerodajnice backupa nisu ispravne.",

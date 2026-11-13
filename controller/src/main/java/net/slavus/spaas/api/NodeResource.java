@@ -174,7 +174,10 @@ public class NodeResource {
     public Response add(AddNodeRequest req, @Context ContainerRequestContext ctx) {
         String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
         if (req != null && req.provision()) {
-            return Response.ok(Map.of("jobId", provision.start(req, author))).build();
+            var warnings = provision.warnings(req);
+            String job = provision.start(req, author);
+            return Response.ok(warnings.isEmpty() ? Map.of("jobId", job) : Map.of("jobId", job, "warnings", warnings))
+                    .build();
         }
         if (req != null) req.clearPassword(); // postojeći node: lozinka se ne koristi
         if (req != null && req.agentMode()) {
