@@ -188,6 +188,7 @@ class InstallUpgradeE2EIT {
         assertEquals("600", on(server, "stat -c %a " + DIR + "/.env").strip());
         assertEquals(controller(PREFIX, V_A), env("SPAAS_CONTROLLER_IMAGE"));
         assertEquals(PREFIX, env("SPAAS_IMAGES_PREFIX"));
+        assertEquals(SERVER_IP, env("SPAAS_SETUP_PUBLIC_ADDRESS"));
         // otisci host ključeva servera iz /etc/ssh (bez TOFU-a)
         assertTrue(env("SPAAS_SETUP_EDGE_HOSTKEYS").contains(edgeEd25519()), env("SPAAS_SETUP_EDGE_HOSTKEYS"));
         String ports = on(server, "docker port spaas-controller-1 8080").strip();
@@ -237,6 +238,9 @@ class InstallUpgradeE2EIT {
         req.put("repoHostKey", hostKey);
         req.put("adminPassword", ADMIN_PASSWORD);
         req.put("language", "hr");
+        // javna adresa servera koju je install.sh prepoznao (izvor zadane rute) i koju čarobnjak nudi
+        assertEquals(SERVER_IP, info.getString("publicAddress"), info.prettify());
+        req.put("publicAddress", info.getString("publicAddress"));
         Resp done = api.call("POST", "/api/setup", req, h);
         assertEquals(202, done.status(), done.body());
         assertEquals("started", done.json().getString("caddy"), done.body());
@@ -255,6 +259,8 @@ class InstallUpgradeE2EIT {
                 .substring("hostKey: ".length()).strip();
         String hostKeys = on(server, "for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf $f; done");
         assertTrue(hostKeys.lines().anyMatch(l -> l.split(" ")[1].equals(accepted)), accepted + " / " + hostKeys);
+        assertTrue(edgeYml.contains("address: host.docker.internal"), edgeYml);
+        assertTrue(edgeYml.contains("publicAddress: " + SERVER_IP), edgeYml);
         assertTrue(on(repo, "git --git-dir=/srv/spaas.git log --format=%s main").contains("init klastera"));
 
         String gui = await("GUI kroz Caddy", Duration.ofMinutes(2), () -> run(server, "curl -sk --max-time 10 "
@@ -328,6 +334,14 @@ class InstallUpgradeE2EIT {
         awaitUpgradeJob(jobId);
 
         JsonPath overview = awaitMarker(Duration.ofMinutes(6), "done");
+        // kontroler označi done prije nego pomoćni kontejner izađe (3 × UP): nova nadogradnja tada čeka (409)
+        if (!run(server, "docker ps -aq --filter name=^spaas-self-upgrade$").out().isBlank()) {
+            Resp early = api.post("/api/system/upgrade", Map.of("tag", V_BAD, "expectedHead", api.head()));
+            assertEquals(409, early.status(), early.body());
+            assertEquals("SELF_UPGRADE_RUNNING", early.code(), early.body());
+        } else {
+            System.out.println("== pomoćni kontejner je izašao prije provjere 409 (SELF_UPGRADE_RUNNING nije viđen)");
+        }
         assertEquals(V_B, overview.getString("current"), overview.prettify());
         assertEquals(controller(PREFIX, V_B), env("SPAAS_CONTROLLER_IMAGE"));
         String id = overview.getString("marker.id");

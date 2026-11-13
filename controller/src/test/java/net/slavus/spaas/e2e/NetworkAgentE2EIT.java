@@ -37,12 +37,15 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import net.slavus.spaas.auth.Audit;
+import net.slavus.spaas.change.ClusterState;
+import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.SshNodeExecutors;
+import net.slavus.spaas.node.NodeExecutor;
+import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.e2e.ControllerContainerSupport.Api;
 import net.slavus.spaas.e2e.ControllerContainerSupport.Out;
 import net.slavus.spaas.e2e.ControllerContainerSupport.Resp;
@@ -73,9 +76,8 @@ import org.testcontainers.utility.MountableFile;
  * {@code n2}. API ide kroz {@code curl} na {@code 127.0.0.1:8080} edgea.
  *
  * <p>WireGuard nodeova (postojeći nodeovi; priprema noda u dindu nije moguća) postavlja {@link WireguardService} u ovom
- * JVM-u nad istim repoom, kao u {@link MultiNodeE2EIT}. Prije toga test u repou mijenja adresu edgea s
- * {@code host.docker.internal} (zadano za install.sh) na IP edgea: ta adresa je i WireGuard endpoint ostalih nodeova
- * (nalaz E2E-a, vidi izvješće Taska 15).
+ * JVM-u nad istim repoom, kao u {@link MultiNodeE2EIT}. Endpoint edgea u {@code wg0.conf} nodeova je javna adresa koju
+ * je install.sh prepoznao ({@code publicAddress}), a ne {@code host.docker.internal} (adresa edgea za SSH iz kontrolera).
  */
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class NetworkAgentE2EIT {
@@ -168,12 +170,27 @@ class NetworkAgentE2EIT {
         Files.writeString(keys.resolve("known_hosts"), EDGE_IP + " " + hostKey + "\n");
         git = new JGitStore(tmp.resolve("repo"), REPO, keys.resolve("id_ed25519"));
         git.fetchAndFastForward();
+        // edge: SSH iz kontrolera na host kontejnera, a ostali nodeovi ga dosežu na javnoj adresi koju je install.sh
+        // prepoznao (izvor zadane rute u testnoj mreži)
         String edgeYml = new String(git.read(RepoPaths.nodeYml("edge")).orElseThrow(), StandardCharsets.UTF_8);
-        assertTrue(edgeYml.contains("host.docker.internal"), edgeYml);
-        git.commit(Map.of(RepoPaths.nodeYml("edge"), edgeYml.replace("host.docker.internal", EDGE_IP)
-                .getBytes(StandardCharsets.UTF_8)), Set.of(), "nodeovi: adresa edgea " + EDGE_IP, "e2e");
-        git.push();
-        var executors = new SshNodeExecutors(git, keys.toString());
+        assertTrue(edgeYml.contains("address: host.docker.internal"), edgeYml);
+        assertTrue(edgeYml.contains("publicAddress: " + EDGE_IP), edgeYml);
+        // test (izvan kontrolera) do edgea ide preko njegove IP adrese u testnoj mreži, uz isti host ključ iz gita
+        var ssh = new SshNodeExecutors(git, keys.toString());
+        NodeExecutors executors = new NodeExecutors() {
+            @Override
+            public NodeExecutor forNode(String name) {
+                if (!"edge".equals(name)) return ssh.forNode(name);
+                NodeConfig e = ClusterState.load(git).nodes().get("edge");
+                return ssh.forConfig(new NodeConfig("edge", EDGE_IP, e.sshPort(), e.sshUser(), e.hostKey(), e.wgIp(),
+                        null, null, e.mode(), e.basePath()));
+            }
+
+            @Override
+            public NodeExecutor forConfig(NodeConfig c) {
+                return ssh.forConfig(c);
+            }
+        };
         wg = new WireguardService(git, executors, new Audit() {
             @Override
             public void record(String user, String action, String object) {}
@@ -446,9 +463,9 @@ class NetworkAgentE2EIT {
     }
 
     /**
-     * Povratak na WireGuard s ugašenim workerom iz pola prijelaza: prebacivanje na Swarm, n2 se pauzira dok posao radi
-     * (posao stane na n2, {@code networkMigration} ostaje), pa povratak uz prihvaćeni rizik {@code NODE_UNREACHABLE}
-     * (n2 se preskače); na edgeu nema overlaya ni swarma, a Caddy radi s wg upstreamima (s1 na n1 dostupan).
+     * Povratak na WireGuard s ugašenim workerom, iz pola prijelaza i iz dovršenog Swarma: n2 je pauziran, povratak uz
+     * prihvaćeni rizik {@code NODE_UNREACHABLE} (n2 se preskače); na edgeu nema overlaya ni swarma, a Caddy radi s wg
+     * upstreamima (s1 na n1 dostupan).
      */
     @Test
     @Order(6)
@@ -475,6 +492,27 @@ class NetworkAgentE2EIT {
         assertEquals("wireguard", status.getString("network"));
         assertNull(status.get("migration"));
         await("s1 kroz Caddy nakon povratka", Duration.ofMinutes(1), () -> code(D1), "200"::equals);
+
+        // i iz dovršenog Swarma: preskočeni n2 se ručno čisti (docs/guide/network.md), prijelaz na Swarm do kraja,
+        // n2 se pauzira, povratak uz isti prihvaćeni rizik
+        run(n2, "docker swarm leave --force"); // ako se n2 stigao pridružiti
+        assertEquals("ok", switchNetwork("swarm").getString("status"));
+        assertNull(api.get("/api/cluster/network").ok().get("migration"));
+        ControllerContainerSupport.check(ControllerContainerSupport.host(60, "docker", "pause", n2.getContainerId()),
+                "docker pause n2");
+        try {
+            JsonPath pre = api.get("/api/cluster/network/preflight?to=wireguard").ok();
+            assertEquals(List.of(), pre.getList("blockers"), pre.prettify());
+            assertTrue(pre.getList("warnings.code").contains("NODE_UNREACHABLE"), pre.prettify());
+            JsonPath job = switchNetwork("wireguard");
+            assertEquals("ok", job.getString("status"), job.prettify());
+        } finally {
+            ControllerContainerSupport.host(60, "docker", "unpause", n2.getContainerId());
+        }
+        assertEquals("inactive", on(edge, "docker info -f '{{.Swarm.LocalNodeState}}'").strip());
+        assertEquals("", run(edge, "docker network ls -q --filter name=^spaas-overlay$").out().strip());
+        assertEquals("wireguard", api.get("/api/cluster/network").ok().getString("network"));
+        await("s1 kroz Caddy nakon drugog povratka", Duration.ofMinutes(1), () -> code(D1), "200"::equals);
     }
 
     // ---------------------------------------------------------------- pomoćno
