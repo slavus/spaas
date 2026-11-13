@@ -7,7 +7,8 @@
 # Kontekst je controller/ (controller/.dockerignore propušta samo target/quarkus-app). Image nema restic
 # (održavanje backupa, spaas.restic-binary); to ima samo native image.
 ###
-FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24
+# pinano digestom (multi-arch indeks, 2026-11-13); pri podizanju novi digest iz `docker buildx imagetools inspect`
+FROM registry.access.redhat.com/ubi9/openjdk-25-runtime:1.24@sha256:7f2eaba33484d04e5331135e8d3e621c5a4740b6b03bc99d25e4d4dc043f6b8c
 
 ENV LANGUAGE='en_US:en'
 

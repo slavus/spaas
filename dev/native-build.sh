@@ -6,6 +6,9 @@
 # Sloj builda, maven i npm cache (BuildKit cache mountovi spaas-m2, spaas-npm) su u Docker rootu, ne na /home.
 # Prije builda provjerava mjesto i memoriju (izlaz 3 ako ih nema dovoljno). Log: controller/target/native-build.log.
 # Okolina: NATIVE_XMX (zadano 5g), MIN_VAR_GB (15), MIN_MEM_GB (7), MIN_HOME_GB (3).
+#
+# Čišćenje je namjerno usko: samo viseći imageovi ovog imagea (labela). Globalni `docker builder prune` ili
+# `docker image prune` bez filtra brišu build cache i imageove drugih projekata na istom stroju; ne dodavati ih.
 set -eu
 
 tag="${1:-}"
@@ -51,7 +54,7 @@ log=controller/target/native-build.log
 {
     echo "== spaas/controller:$tag, NATIVE_XMX=$xmx, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "== docker system df (prije)"
-    docker system df
+    docker system df || true
 } >> "$log" 2>&1
 
 start=$(date +%s)
@@ -69,10 +72,13 @@ end=$(date +%s)
     echo "== izlaz $status, trajanje $((end - start)) s"
     # samo viseći imageovi ovog imagea (labela); build cache i tuđi imageovi se NE diraju
     # (globalni `docker builder prune` bi obrisao cache drugih projekata na istom stroju)
-    docker image prune -f --filter label=org.opencontainers.image.title=spaas-controller
+    docker image prune -f --filter label=org.opencontainers.image.title=spaas-controller || true
     echo "== docker system df (poslije)"
-    docker system df
+    docker system df || true
 } >> "$log" 2>&1
+docker system df 2>/dev/null | grep -i 'build cache' || true
+echo "Build cache se ne briše automatski (dijeli se s drugim projektima). Ručno i ciljano, ako treba mjesta:" \
+    "'docker buildx du --verbose', pa 'docker builder prune --filter id=<id>' za zapise ovog builda."
 
 if [ "$status" -ne 0 ]; then
     echo "Native build nije uspio (izlaz $status), vidi $log" >&2

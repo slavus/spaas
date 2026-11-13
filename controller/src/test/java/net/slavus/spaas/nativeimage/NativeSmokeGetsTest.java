@@ -34,12 +34,16 @@ class NativeSmokeGetsTest {
     }
 
     static List<String> fromResources() throws Exception {
+        return allGets().stream().filter(p -> !p.contains("{")).toList();
+    }
+
+    /** Sve GET putanje resursa, i s parametrima putanje ({@code /api/services/{name}}), sortirane. */
+    static List<String> allGets() throws Exception {
         TreeSet<String> out = new TreeSet<>();
         for (Endpoint e : EndpointCoverageTest.endpoints()) {
             Method m = e.method();
             if (!"GET".equals(EndpointCoverageTest.httpMethod(e.type(), m))) continue;
-            String path = join(e.type().getAnnotation(Path.class), EndpointCoverageTest.find(e.type(), m, Path.class));
-            if (!path.contains("{")) out.add(path);
+            out.add(join(e.type().getAnnotation(Path.class), EndpointCoverageTest.find(e.type(), m, Path.class)));
         }
         return List.copyOf(out);
     }

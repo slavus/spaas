@@ -68,6 +68,8 @@ class NativeReflectionCoverageTest {
             assertTrue(names.contains(expected), "skeniranje nije našlo " + expected);
         }
         assertEquals(List.of(), missing(reach.found, direct));
+        // nezapečaćeno sučelje ili apstraktna klasa u JSON-u: Jackson piše podtip koji ovaj test ne vidi
+        assertEquals(Map.of(), reach.opaque);
     }
 
     /**
@@ -96,6 +98,7 @@ class NativeReflectionCoverageTest {
             assertTrue(names.contains(expected), "skeniranje nije našlo " + expected);
         }
         assertEquals(List.of(), missing(reach.found, Set.of()));
+        assertEquals(Map.of(), reach.opaque);
     }
 
     /** Recordi, enumi i konkretne klase koje nisu registrirane, s putom do njih. */

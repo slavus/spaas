@@ -65,6 +65,8 @@ public class EndpointCoverageTest {
         } catch (java.net.URISyntaxException e) {
             throw new IllegalStateException(e);
         }
+        // failsafe (IT) stavlja na classpath jar projekta, a ne target/classes
+        if (Files.isRegularFile(root)) root = java.nio.file.FileSystems.newFileSystem(root).getPath("/");
         List<Class<?>> out = new ArrayList<>();
         try (Stream<java.nio.file.Path> files = Files.walk(root.resolve("net/slavus/spaas"))) {
             for (java.nio.file.Path f : files.filter(p -> p.toString().endsWith(".class")).sorted().toList()) {

@@ -182,7 +182,7 @@ Prvi native build projekta. Gradi se jednom: najviše tri pokušaja ukupno (prvi
     - prije builda: `df` na `/var` mora imati ≥ 15 GB, `MemAvailable` ≥ 7 GB, `/home` ≥ 3 GB; inače izlazi s kodom 3 i porukom
     - `docker build -f controller/src/main/docker/Dockerfile.native --build-arg SPAAS_VERSION=<tag> --build-arg NATIVE_XMX=5g -t spaas/controller:<tag> .` iz korijena repoa
     - maven repo kao BuildKit cache mount (`--mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2`), pa ponovljeni build ne skida ovisnosti ponovno
-    - bilježi `docker system df` prije i poslije, a na kraju radi `docker builder prune -f` (bez `-a`) i `docker image prune -f`
+    - bilježi `docker system df` prije i poslije, a na kraju radi samo `docker image prune -f --filter label=org.opencontainers.image.title=spaas-controller`. **Nikad globalni `docker builder prune` ni `docker image prune` bez filtra** (Task 1, fix round 1): stroj je dijeljen, a prvi build je tako obrisao tuđi build cache i viseće imageove. Build cache se čisti ručno i ciljano (`docker buildx du --verbose`, `docker builder prune --filter id=…`)
     - log ide u `controller/target/native-build.log`
   - `NativeImageSmokeIT` se preskače (`Assumptions`) bez `-Dspaas.it.controller-image=<image>`
 - **Što smoke test pokreće:** Testcontainers mrežu s kontrolerom iz imagea (`-Xmx256m`, limit 1 GB), dind edge nodeom (sshd, docker i bare repo `/srv/spaas.git` preko `ssh://`), `vegardit/openldap:2.6.10` s LDAPS-om i vlastitim CA, `axllent/mailpit:v1.33.1` (plain i STARTTLS sa samopotpisanim certifikatom) i `mendhak/http-https-echo:43`. Inicijalizacija klastera ide naredbom `init` u istom imageu (`docker run … init --repo ssh://… --tls internal`).
@@ -659,7 +659,7 @@ Prvi native build projekta. Gradi se jednom: najviše tri pokušaja ukupno (prvi
   - `NodeResourceTest.addNodeDoesNotBuildInRequest`, `BackupResourceTest.targetPutReturnsJob`
   - `NodeImageIT` s novim imenom
 - [ ] **Step 2–4:** RED, implementacija, GREEN.
-- [ ] **Step 5:** `dev/release-images.sh 0.9.0` bez pusha prolazi lokalno; zatim `docker image prune -f`. `release.yml` se ne može pokrenuti lokalno; to se zapisuje u ostatke za prvi pravi release.
+- [ ] **Step 5:** `dev/release-images.sh 0.9.0` bez pusha prolazi lokalno; zatim se brišu samo imageovi koje je taj build stvorio (po tagu ili labeli; nikad globalni `docker image prune`/`docker builder prune`, vidi Task 1). `release.yml` se ne može pokrenuti lokalno; to se zapisuje u ostatke za prvi pravi release.
 - [ ] **Step 6: Commit:** `feat(dist): imageovi iz registryja, instalacija noda u poslu, release workflow`.
 
 ### Task 11: Instalacija jednom naredbom i način postavljanja (rizično)

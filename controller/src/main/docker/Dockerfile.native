@@ -13,7 +13,11 @@
 #
 # /data/state: SQLite, git radna kopija i restic cache; /data/keys: age ključ, SSH ključ, known_hosts (0600).
 ###
-FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25 AS build
+# Bazni imageovi su pinani digestom (multi-arch indeks) koji je prošao NativeImageSmokeIT (0.9.0-native3, 2026-11-12).
+# Pri podizanju: novi digest (docker buildx imagetools inspect <image>:<tag>), isti u quarkus.native.builder-image
+# (application.properties), pa native build i NativeImageSmokeIT; najmanje jednom u tromjesečju zbog sigurnosnih
+# zakrpa UBI-ja i Mandrela.
+FROM quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25@sha256:51015eb067f6dd03090473eab26cac1750cbae6dcc813e37179ad03eb7218e36 AS build
 ARG SPAAS_VERSION=0.0.0-dev
 # heap native-image procesa (Quarkus: quarkus.native.native-image-xmx); stroj s malo memorije treba gornju granicu
 ARG NATIVE_XMX=5g
@@ -25,6 +29,7 @@ COPY --chown=quarkus:quarkus controller/.mvn controller/.mvn
 COPY --chown=quarkus:quarkus deploy/node deploy/node
 COPY --chown=quarkus:quarkus images images
 COPY --chown=quarkus:quarkus controller/src/main controller/src/main
+# target, node_modules i build GUI-ja se brišu u istom RUN-u: sloj faze build ostaje mali (samo binary)
 RUN --mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2,uid=1001,gid=1001 \
     --mount=type=cache,id=spaas-npm,target=/home/quarkus/.npm,uid=1001,gid=1001 \
     cd controller \
@@ -32,7 +37,8 @@ RUN --mount=type=cache,id=spaas-m2,target=/home/quarkus/.m2,uid=1001,gid=1001 \
         -Dquarkus.native.container-build=false \
         -Dquarkus.native.native-image-xmx="${NATIVE_XMX}" \
         -Dquarkus.application.version="${SPAAS_VERSION}" \
-    && cp target/*-runner /code/application
+    && cp target/*-runner /code/application \
+    && rm -rf target src/main/webui/node_modules src/main/webui/node src/main/webui/build
 
 # restic: održavanje S3/rest repozitorija (check, forget --prune) ide u procesu kontrolera, da administratorske
 # vjerodajnice backupa nikad ne dođu na node (backup/ResticProcess, spaas.restic-binary). Statički Go binary iz
@@ -64,7 +70,7 @@ RUN set -eu; \
 
 # UBI9 varijanta micro imagea: Mandrel builder (UBI9) linka protiv glibc 2.34, a quarkus-micro-image:2.0 je UBI8
 # (glibc 2.28) i binarni ne krene ("GLIBC_2.34 not found").
-FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0
+FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0@sha256:4acf041cabe380e84ec4eb28c89751a1c92edc8975cb7dbae977dc4554a3954e
 ARG SPAAS_VERSION=0.0.0-dev
 LABEL org.opencontainers.image.title="spaas-controller" \
       org.opencontainers.image.version="${SPAAS_VERSION}" \

@@ -86,6 +86,7 @@ class NativeStaticInitTest {
             return null;
         }
         String bad = runtimeType(v.getClass(), runtime);
+        if (bad == null && FORBIDDEN.stream().anyMatch(t -> t.isInstance(v))) bad = v.getClass().getName();
         if (bad != null) return bad;
         if (v instanceof java.util.Map<?, ?> m) {
             for (var en : m.entrySet()) {

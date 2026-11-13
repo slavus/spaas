@@ -44,6 +44,17 @@ import org.objectweb.asm.tree.analysis.SourceValue;
 /**
  * Statička slika tipova koje Jackson u native imageu čita ili piše refleksijom: dohvatljivost kroz komponente recorda,
  * polja i generike, i (ASM) vrijednosti koje kod stavlja u {@code Map}/{@code Response} ili predaje Jacksonu.
+ *
+ * <p>Slijepe točke (to pokriva tek {@code NativeImageSmokeIT} na pravom imageu):
+ * <ul>
+ *   <li>vrijednost koja u mapu stigne kroz parametar metode, polje instance, lambdu ili stream
+ *       ({@code list.stream().map(...).toList()}) se ne prati; prate se lokalne varijable, cast i {@code java.util}
+ *       tvornice;</li>
+ *   <li>tip deklariran kao {@code Object}, nezapečaćeno sučelje ili apstraktna klasa: stvarni podtip se ne zna
+ *       ({@link Reach#opaque} ih skuplja, a test traži da ih nema);</li>
+ *   <li>Jackson čitanje kroz omotač čije ime nije u {@link #READ_NAMES};</li>
+ *   <li>getteri bez polja i {@code @JsonValue}/{@code @JsonCreator} metode koje vraćaju druge tipove.</li>
+ * </ul>
  */
 final class JsonTypeScan {
 
@@ -55,6 +66,8 @@ final class JsonTypeScan {
     /** Svi tipovi iz {@code net.slavus.spaas} dohvatljivi iz korijena, s putom do prvog nalaska. */
     static final class Reach {
         final Map<Class<?>, String> found = new LinkedHashMap<>();
+        /** Nezapečaćena sučelja i apstraktne klase iz spaasa: podtip koji Jackson zapravo piše ostaje nepoznat. */
+        final Map<Class<?>, String> opaque = new LinkedHashMap<>();
 
         void root(Type t, String path) {
             walk(t, path, 0);
@@ -71,7 +84,9 @@ final class JsonTypeScan {
                         for (RecordComponent rc : c.getRecordComponents()) {
                             walk(rc.getGenericType(), path + "." + rc.getName(), depth + 1);
                         }
-                    } else if (c.isInterface()) {
+                    } else if (c.isInterface() || (java.lang.reflect.Modifier.isAbstract(c.getModifiers())
+                            && !c.isEnum())) {
+                        if (!c.isSealed()) opaque.put(c, path);
                         if (c.isSealed()) {
                             for (Class<?> sub : c.getPermittedSubclasses()) {
                                 walk(sub, path + " ⊃ " + sub.getSimpleName(), depth + 1);
@@ -114,9 +129,13 @@ final class JsonTypeScan {
 
     private static Path classesRoot() {
         try {
-            return Path.of(NativeReflection.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Path root = Path.of(NativeReflection.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+            // failsafe (IT) stavlja na classpath jar projekta, a ne target/classes
+            return Files.isRegularFile(root) ? java.nio.file.FileSystems.newFileSystem(root).getPath("/") : root;
         } catch (java.net.URISyntaxException e) {
             throw new IllegalStateException(e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
