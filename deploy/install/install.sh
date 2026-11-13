@@ -327,9 +327,21 @@ print_tunnel() {
 	say "The wizard is reachable only through the tunnel; the token is valid until the setup is finished."
 }
 
+# docker compose kontrolera s istim skupom datoteka kao nadogradnja spaasa (spaas-self-upgrade, bez -f u /opt/spaas):
+# $1 (compose.yml ili compose.yml.install) i compose.override.yml kad postoji
+spaas_compose() {
+	compose_main=$1
+	shift
+	if [ -f "$SPAAS_DIR/compose.override.yml" ]; then
+		docker compose -f "$compose_main" -f "$SPAAS_DIR/compose.override.yml" "$@" </dev/null
+	else
+		docker compose -f "$compose_main" "$@" </dev/null
+	fi
+}
+
 status() {
 	say "spaas is already installed in /opt/spaas; nothing was changed."
-	if docker compose -f "$SPAAS_DIR/compose.yml" ps --status running --services 2>/dev/null </dev/null |
+	if spaas_compose "$SPAAS_DIR/compose.yml" ps --status running --services 2>/dev/null |
 		grep -qx controller; then
 		say "Controller: running ($(get_env "$SPAAS_DIR/.env" SPAAS_CONTROLLER_IMAGE))."
 	else
@@ -513,7 +525,7 @@ write_env() {
 }
 
 compose_install() {
-	docker compose -f "$SPAAS_DIR/compose.yml.install" "$@" </dev/null
+	spaas_compose "$SPAAS_DIR/compose.yml.install" "$@"
 }
 
 keygen() {
@@ -566,7 +578,7 @@ place_caddy() {
 }
 
 start_controller() {
-	docker compose -f "$SPAAS_DIR/compose.yml" up -d </dev/null
+	spaas_compose "$SPAAS_DIR/compose.yml" up -d
 	wait_ready
 }
 

@@ -512,6 +512,30 @@ class InstallScriptTest {
         }
     }
 
+    /**
+     * M5 (Task 12): instalacija koristi isti skup compose datoteka kao nadogradnja spaasa ({@code spaas-self-upgrade}):
+     * {@code compose.yml} i {@code compose.override.yml} kad postoji, u svakom pozivu {@code docker compose} kontrolera.
+     */
+    @Test
+    void composeOverrideUsedLikeSelfUpgrade() throws Exception {
+        Files.createDirectories(spaas("."));
+        Files.writeString(spaas("compose.override.yml"), "services:\n  controller:\n    environment: {X: 1}\n");
+        Run r = install("--yes");
+        assertEquals(0, r.code(), r.out() + "\n" + r.log());
+        String override = " -f " + spaas("compose.override.yml");
+        List<String> compose = r.log().lines().filter(l -> l.startsWith("docker compose -f " + root.resolve("opt/spaas")))
+                .toList();
+        assertTrue(compose.stream().anyMatch(l -> l.contains("keygen")), r.log());
+        assertTrue(compose.stream().anyMatch(l -> l.endsWith(" up -d")), r.log());
+        for (String l : compose) assertTrue(l.contains(override), "bez compose.override.yml: " + l);
+
+        env.put("RUNNING", "1");
+        Run again = install("--yes");
+        assertEquals(0, again.code(), again.out());
+        assertTrue(again.log().lines().filter(l -> l.contains(" ps ")).allMatch(l -> l.contains(override)),
+                again.log());
+    }
+
     @Test
     void existingCaddyNotTouched() throws Exception {
         Path caddy = root.resolve("services/caddy");
