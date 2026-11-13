@@ -15,6 +15,12 @@ services:
       - "host.docker.internal:host-gateway" # edge node = host ovog kontejnera
     # Postojeći server, prije preuzimanja Caddyja: GUI samo na localhostu hosta (SSH tunel), vidi deploy/README.md
     # ports: ["127.0.0.1:8080:8080"]
+    # Slušatelj agenata (nodeovi u agent načinu šalju metrike i događaje preko wg0 na <wg IP edgea>:7080). Nije GUI ni
+    # API: samo POST /agent/v1/{samples,events}, HMAC ključem noda i provjera izvorne wg adrese. Na edgeu koji je
+    # pripremio spaas vatrozid (tablica inet spaas) nove veze na objavljene portove pušta samo s wg0; na preuzetom
+    # serveru (vatrozid deferred) port je dostupan i izvana, pa SPAAS_AGENT_BIND može suziti objavu na wg IP edgea
+    # (tada wg0 mora postojati prije Dockera, inače se kontroler ne pokrene).
+    ports: ["${SPAAS_AGENT_BIND:-0.0.0.0}:7080:7080"]
     networks:
       - edge
     # Veličina: kontroler (native, heap ograničen s -Xmx256m u Dockerfile.native) ~320M; restic check i forget --prune

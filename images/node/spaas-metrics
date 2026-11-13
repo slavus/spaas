@@ -7,6 +7,8 @@
 #   spaas-metrics read <after>    briše potvrđene uzorke (ts <= after), ispisuje "spaas-metrics 1 <preostalo>" i
 #                                 jedan redak base64(gzip(najviše 40 uzoraka s ts > after, uzlazno)); kontroler ga
 #                                 zove kao `docker exec spaas-metrics spaas-metrics read <after>`
+#   spaas-metrics events          (agent način) prosljeđuje docker events kontejnera (start, die, oom,
+#                                 health_status) na edge, skupljene po 1 s, dok docker events radi
 #   spaas-metrics health          healthcheck: zadnji krug nije stariji od tri intervala (+60 s)
 #   spaas-metrics caddy-agg [hosts]   stdin: Caddy /metrics; stdout: zbrojevi _count po (host, code) i _bucket po
 #                                 (host, le) uz caddy_reverse_proxy_upstreams_healthy, sortirano (LC_ALL=C)
@@ -25,6 +27,15 @@
 # ili wildcard *.x za točno jednu oznaku, kao Caddy) zbrajaju pod _other, a više od 2000 domena u jednom zbroju daje
 # @err caddy (uzorak bez prometa). Poplava Host zaglavlja ipak povećava sam /metrics Caddyja; kad ga wget i awk ne
 # stignu obraditi u 10 s, uzorak ima @err caddy (trajni @err caddy je za pažnju u kontroleru).
+#
+# Agent način (plan 9): uz SPAAS_AGENT_URL (http://<wg IP edgea>:7080), SPAAS_NODE i ključ noda u
+# SPAAS_AGENT_KEY_FILE (zadano /etc/spaas/agent/key, 0600, mount :ro) svaki novi uzorak odmah ide kao
+# base64(gzip(uzorak)) (kao izlaz read; busybox wget --post-file nije siguran za binarno tijelo) na
+# POST <url>/agent/v1/samples i briše se tek nakon 2xx (inače ostaje za SSH čitanje kontrolera), a `run` u pozadini
+# prosljeđuje docker events na POST <url>/agent/v1/events. Zahtjev nosi X-Spaas-Node, X-Spaas-Timestamp (sat noda) i
+# X-Spaas-Signature: v1=<hex HMAC-SHA256(ključ, ts + "." + tijelo)> (openssl), kao agent.AgentAuth u kontroleru. Ključ
+# je u argumentu openssl-a samo unutar kontejnera (vidi ga i root hosta, koji ionako čita datoteku ključa). Skripta
+# i dalje ne sluša na mreži; šalje samo na adresu iz SPAAS_AGENT_URL (IPv4 i port).
 #
 # Zadržavanje na nodeu: uzorci stariji od 6 h, oni više od 5 min u budućnosti (sat vraćen unatrag) i najstariji iznad
 # 64 MB ukupno se brišu u svakom krugu, pa direktorij nikad ne raste preko toga (zadnji uzorak + 64 MB) ni kad
@@ -46,6 +57,19 @@ READ_MAX=40
 MAX_HOSTS=2000
 # Uzorak s ts više od 5 min u budućnosti (sat vraćen unatrag) se briše.
 FUTURE_SECONDS=300
+# Agent način: adresa slušatelja na edgeu, ime noda i ključ (vidi zaglavlje).
+AGENT_URL="${SPAAS_AGENT_URL:-}"
+NODE_NAME="${SPAAS_NODE:-}"
+KEY_FILE="${SPAAS_AGENT_KEY_FILE:-/etc/spaas/agent/key}"
+# Najviše događaja u jednom slanju (~300 B po događaju, kontroler prima do 256 KiB).
+EVENT_BATCH_MAX=500
+# Samo kontejneri i samo promjene stanja koje kontroler prati (agent.AgentEvents).
+EVENT_FILTERS=(--filter type=container --filter event=start --filter event=die --filter event=oom
+  --filter event=health_status)
+# Polja događaja koja kontroler čita; ostale oznake kontejnera ne napuštaju node.
+EVENT_JQ='{time, Action, Actor: {ID: .Actor.ID, Attributes: {name: .Actor.Attributes.name,
+  "com.docker.compose.project": .Actor.Attributes["com.docker.compose.project"],
+  "com.docker.compose.service": .Actor.Attributes["com.docker.compose.service"]}}}'
 
 num() { # num <vrijednost> <zadano> <najmanje>
   local v="$1"
@@ -312,10 +336,110 @@ start() {
 DU_PID=""
 du_running() { [ -n "$DU_PID" ] && kill -0 "$DU_PID" 2> /dev/null; }
 
+# ---- agent način ----
+
+agent_on() {
+  [[ "$AGENT_URL" =~ ^http://[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] && valid_name "$NODE_NAME"
+}
+
+# post <putanja> <tijelo> <radni dir>: potpisan POST na edge; uspjeh samo uz 2xx (busybox wget vraća 0).
+post() {
+  local key ts sig
+  [ -r "$KEY_FILE" ] || return 1
+  key="$(tr -d '\r\n' < "$KEY_FILE")" || return 1
+  [ -n "$key" ] || return 1
+  ts="$(date +%s)"
+  { printf '%s.' "$ts"; cat -- "$2"; } > "$3/sig.in" || return 1
+  sig="$(openssl dgst -sha256 -hmac "$key" -r < "$3/sig.in" 2> /dev/null)" || return 1
+  sig="${sig%% *}"
+  [[ "$sig" =~ ^[0-9a-f]{64}$ ]] || return 1
+  nice -n 19 timeout 15 wget -q -T 5 -t 1 -O /dev/null \
+    --header "X-Spaas-Node: $NODE_NAME" --header "X-Spaas-Timestamp: $ts" \
+    --header "X-Spaas-Signature: v1=$sig" --post-file "$2" "$AGENT_URL$1" > /dev/null 2>&1
+}
+
+# Uzorak <ts> odmah na edge; nakon 2xx se briše, inače ostaje za SSH čitanje kontrolera.
+push_sample() {
+  local f="$DIR/$1.smp" w="$WORK/push"
+  agent_on || return 0
+  [ -f "$f" ] || return 0
+  mkdir -p "$w" && gzip -c < "$f" 2> /dev/null | base64 -w0 > "$w/body" || return 0
+  if post /agent/v1/samples "$w/body" "$w"; then
+    rm -f -- "$f"
+  fi
+}
+
+now_ms() {
+  local t="${EPOCHREALTIME/[.,]/}"
+  NOW_MS=$((10#$t / 1000))
+}
+
+send_events() {
+  post /agent/v1/events "$1/batch" "$1" || true
+  : > "$1/batch"
+}
+
+# docker events → edge, skupljeno 1 s (ili EVENT_BATCH_MAX događaja); vraća se kad docker events završi.
+forward_events() {
+  local ev="$WORK/ev" line n=0 first=0 rc
+  mkdir -p "$ev" && : > "$ev/batch" || return 1
+  while :; do
+    if IFS= read -r -t 1 line; then
+      if [ -n "$line" ]; then
+        printf '%s\n' "$line" >> "$ev/batch"
+        n=$((n + 1))
+        if (( first == 0 )); then now_ms; first=$NOW_MS; fi
+      fi
+    else
+      rc=$?
+      if (( rc <= 128 )); then
+        # kraj toka (docker events je završio); nepotpun zadnji redak se ne šalje
+        (( n > 0 )) && send_events "$ev"
+        return 0
+      fi
+    fi
+    if (( n > 0 )); then
+      now_ms
+      if (( n >= EVENT_BATCH_MAX || NOW_MS - first >= 1000 )); then
+        send_events "$ev"
+        n=0
+        first=0
+      fi
+    fi
+  done < <(docker events --format '{{json .}}' "${EVENT_FILTERS[@]}" 2> /dev/null \
+    | jq -c --unbuffered "$EVENT_JQ" 2> /dev/null)
+}
+
+# U pozadini `run`: forward_events, a kad docker events padne (npr. restart Dockera), ponovno nakon 5 s.
+events_loop() {
+  trap 'exit 0' TERM INT
+  while :; do
+    forward_events
+    sleep 5 &
+    wait $!
+  done
+}
+
+cmd_events() {
+  if ! agent_on; then
+    echo "spaas-metrics events: agent nije postavljen (SPAAS_AGENT_URL, SPAAS_NODE)" >&2
+    exit 2
+  fi
+  WORK="$(mktemp -d)" || exit 1
+  forward_events
+  rm -rf "$WORK"
+}
+
+EV_PID=""
+
 cmd_run() {
   start
-  trap 'du_running && kill "$DU_PID" 2> /dev/null; rm -rf "$WORK"; exit 0' TERM INT
+  trap 'du_running && kill "$DU_PID" 2> /dev/null; [ -n "$EV_PID" ] && kill "$EV_PID" 2> /dev/null; rm -rf "$WORK"; exit 0' TERM INT
   local now next last_du
+  if agent_on; then
+    events_loop &
+    EV_PID=$!
+  fi
   last_du="$(stat -c %Y "$DIR/.du-at" 2> /dev/null)" || last_du=0
   while :; do
     now="$(date +%s)"
@@ -326,6 +450,7 @@ cmd_run() {
       DU_PID=$!
     fi
     write_sample "$now"
+    push_sample "$now"
     cleanup "$now"
     touch "$DIR/.heartbeat"
     now="$(date +%s)"
@@ -341,6 +466,7 @@ cmd_once() {
   local now
   now="$(date +%s)"
   write_sample "$now"
+  push_sample "$now"
   cleanup "$now"
   touch "$DIR/.heartbeat"
   rm -rf "$WORK"
@@ -388,10 +514,11 @@ case "${1:-}" in
   once) cmd_once ;;
   read) shift; cmd_read "$@" ;;
   health) cmd_health ;;
+  events) cmd_events ;;
   caddy-agg) shift; caddy_agg "${1:-}" ;;
   caddy-hosts) shift; caddy_hosts "${1:?Caddyfile}" ;;
   *)
-    echo "upotreba: spaas-metrics run|once|read <after>|health|caddy-agg [hosts]|caddy-hosts <Caddyfile>" >&2
+    echo "upotreba: spaas-metrics run|once|read <after>|events|health|caddy-agg [hosts]|caddy-hosts <Caddyfile>" >&2
     exit 2
     ;;
 esac

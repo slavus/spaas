@@ -868,6 +868,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "بريد ACME ليس عنوانًا صالحًا.",
 			"ADMINS_CHANGE_FORBIDDEN": "لا يُسمح لك بتغيير مسؤولي الخدمة.",
+			"AGENT_NOT_ON_EDGE": "لا يمكن لعقدة edge العمل في وضع agent: وحدة التحكم تعمل عليها.",
+			"AGENT_PORT_PUBLIC": "جدار الحماية في عقدة edge لا يحظر الاتصالات الجديدة، لذا فإن منفذ agent ‏7080 متاح من الخارج أيضًا؛ وتبقى الطلبات محمية بمفتاح العقدة وبالتحقق من عنوان wg.",
 			"APP_YML_INVALID": "app.yml غير صالح.",
 			"ASSIGNMENT_NOT_FOUND": "التعيين غير موجود.",
 			"BACKUP_CREDENTIALS_INVALID": "بيانات اعتماد النسخ الاحتياطي غير صالحة.",
@@ -2646,6 +2648,7 @@
 			"registry": "بيانات اعتماد الـ registry",
 			"webhook": "سر الـ webhook",
 			"notify": "أسرار الإشعارات (كلمة مرور SMTP، URL الـ webhook وسره)",
+			"agent": "مفتاح agent للعقدة",
 			"other": "أخرى"
 		},
 		"koristi": {
@@ -2655,6 +2658,7 @@
 			"target-node-copy": "مؤقتًا على العقدة الهدف أثناء النسخ",
 			"controller": "وحدة التحكم فقط",
 			"controller-and-node-pull": "وحدة التحكم والعقدة عند pull",
+			"controller-and-own-node": "وحدة التحكم وتلك العقدة",
 			"unknown": "غير معروف"
 		},
 		"rotacijaVrsta": {
@@ -2668,6 +2672,7 @@
 			"registry": "الإعدادات ← السجلات (Registries)",
 			"webhook": "سر webhook جديد",
 			"notify": "الإعدادات ← المراقبة",
+			"agent": "وضع العقدة: SSH ثم agent مجددًا (مفتاح جديد)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

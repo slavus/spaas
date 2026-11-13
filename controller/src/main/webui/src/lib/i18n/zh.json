@@ -863,6 +863,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "ACME 邮箱不是有效地址。",
 			"ADMINS_CHANGE_FORBIDDEN": "你无权更改服务的管理员。",
+			"AGENT_NOT_ON_EDGE": "edge 节点不能以 agent 模式运行：控制器运行在该节点上。",
+			"AGENT_PORT_PUBLIC": "edge 节点的防火墙不拦截新连接，因此 agent 端口 7080 也可从外部访问；请求仍受节点密钥和 wg 地址校验保护。",
 			"APP_YML_INVALID": "app.yml 无效。",
 			"ASSIGNMENT_NOT_FOUND": "该分配不存在。",
 			"BACKUP_CREDENTIALS_INVALID": "备份凭据无效。",
@@ -2641,6 +2643,7 @@
 			"registry": "镜像仓库凭据",
 			"webhook": "webhook 密钥",
 			"notify": "通知机密（SMTP 密码、webhook URL 和密钥）",
+			"agent": "节点 agent 密钥",
 			"other": "其他"
 		},
 		"koristi": {
@@ -2650,6 +2653,7 @@
 			"target-node-copy": "复制期间临时位于目标节点",
 			"controller": "仅控制器",
 			"controller-and-node-pull": "控制器以及节点在 pull 时",
+			"controller-and-own-node": "控制器以及该节点",
 			"unknown": "未知"
 		},
 		"rotacijaVrsta": {
@@ -2663,6 +2667,7 @@
 			"registry": "设置 → 镜像仓库",
 			"webhook": "新的 webhook 密钥",
 			"notify": "设置 → 监控",
+			"agent": "节点模式：先切到 SSH，再切回 agent（新密钥）",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

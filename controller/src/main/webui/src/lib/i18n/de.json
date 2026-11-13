@@ -864,6 +864,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "Die ACME-E-Mail ist keine gültige Adresse.",
 			"ADMINS_CHANGE_FORBIDDEN": "Sie dürfen die Admins des Service nicht ändern.",
+			"AGENT_NOT_ON_EDGE": "Der Edge-Node kann nicht im Agent-Modus laufen: Auf ihm läuft der Controller.",
+			"AGENT_PORT_PUBLIC": "Die Firewall des Edge-Nodes blockiert keine neuen Verbindungen, daher ist der Agent-Port 7080 auch von außen erreichbar; Anfragen bleiben durch den Node-Schlüssel und die Prüfung der wg-Adresse geschützt.",
 			"APP_YML_INVALID": "app.yml ist ungültig.",
 			"ASSIGNMENT_NOT_FOUND": "Die Zuweisung existiert nicht.",
 			"BACKUP_CREDENTIALS_INVALID": "Die Backup-Zugangsdaten sind ungültig.",
@@ -2642,6 +2644,7 @@
 			"registry": "Registry-Zugangsdaten",
 			"webhook": "Webhook-Secret",
 			"notify": "Benachrichtigungs-Secrets (SMTP-Passwort, Webhook-URL und -Secret)",
+			"agent": "Agent-Schlüssel des Nodes",
 			"other": "Sonstiges"
 		},
 		"koristi": {
@@ -2651,6 +2654,7 @@
 			"target-node-copy": "vorübergehend auf dem Ziel-Node während einer Kopie",
 			"controller": "nur Controller",
 			"controller-and-node-pull": "Controller und Node bei pull",
+			"controller-and-own-node": "Controller und dieser Node",
 			"unknown": "unbekannt"
 		},
 		"rotacijaVrsta": {
@@ -2664,6 +2668,7 @@
 			"registry": "Einstellungen → Registries",
 			"webhook": "neues Webhook-Secret",
 			"notify": "Einstellungen → Monitoring",
+			"agent": "Betriebsart des Nodes: SSH, dann wieder Agent (neuer Schlüssel)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

@@ -10,7 +10,8 @@
 #   sha256 izračunatim nad preuzetim binarkama)
 # Alati koje trebaju skripte iz backup/BackupScript: bash, flock (util-linux), jq, rsync, restic, zstd,
 # GNU coreutils/findutils (sha256sum -z, du, date), docker compose, sqlite3 (i kao pomoćni image), ssh (restic
-# sftp.command za SFTP cilj; ključ noda i known_hosts su na hostu u /etc/spaas/ssh).
+# sftp.command za SFTP cilj; ključ noda i known_hosts su na hostu u /etc/spaas/ssh). Agent način kolektora
+# (0.6.0): openssl (HMAC-SHA256 zahtjeva) i busybox wget (POST na edge preko wg0).
 FROM alpine:3.20.10@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 
 ARG TARGETARCH
@@ -19,7 +20,7 @@ ARG SUPERCRONIC_SHA256_AMD64=cc232108374e8e2b537045f2d5eaa1229f619db314c3ba6a14d
 ARG SUPERCRONIC_SHA256_ARM64=4ae22576a78223d8ccdf5f3b3660a5cbb5288416bf0ca96afc4a36d195932b94
 
 RUN apk add --no-cache docker-cli docker-cli-compose restic rsync sqlite zstd jq bash \
-        coreutils findutils util-linux openssh-client tzdata ca-certificates curl
+        coreutils findutils util-linux openssh-client openssl tzdata ca-certificates curl
 
 RUN set -eu; \
     case "${TARGETARCH:-$(uname -m)}" in \
@@ -35,12 +36,13 @@ RUN set -eu; \
 
 # Razriješene verzije paketa (alpine repo je pinan samo na granu 3.20), za reproducibilnost i dijagnostiku.
 RUN { apk list -I docker-cli docker-cli-compose restic rsync sqlite zstd jq bash coreutils findutils util-linux \
-          openssh-client \
+          openssh-client openssl \
           | cut -d' ' -f1; \
       echo "supercronic-${SUPERCRONIC_VERSION}"; } | sort > /etc/spaas-node-versions
 
 # spaas-metrics: kolektor metrika (servis metrics u deploy/node/compose.yml); treba bash, GNU coreutils/findutils
-# (df -B1, du -sb, find -printf, base64 -w0), gzip, awk (busybox) i docker compose, sve već gore.
+# (df -B1, du -sb, find -printf, base64 -w0), gzip, awk (busybox) i docker compose, a u agent načinu još openssl,
+# jq i wget (busybox), sve već gore.
 COPY entrypoint.sh spaas-metrics /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/spaas-metrics
 

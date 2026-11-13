@@ -865,6 +865,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "O e-mail ACME não é um endereço válido.",
 			"ADMINS_CHANGE_FORBIDDEN": "Você não pode alterar os admins do serviço.",
+			"AGENT_NOT_ON_EDGE": "O nó edge não pode funcionar em modo agente: o controller roda nele.",
+			"AGENT_PORT_PUBLIC": "O firewall do nó edge não bloqueia novas conexões, então a porta do agente 7080 também fica acessível de fora; as requisições continuam protegidas pela chave do nó e pela verificação do endereço wg.",
 			"APP_YML_INVALID": "O app.yml não é válido.",
 			"ASSIGNMENT_NOT_FOUND": "A atribuição não existe.",
 			"BACKUP_CREDENTIALS_INVALID": "As credenciais de backup não são válidas.",
@@ -2643,6 +2645,7 @@
 			"registry": "credenciais do registry",
 			"webhook": "segredo do webhook",
 			"notify": "segredos de notificação (senha SMTP, URL e segredo do webhook)",
+			"agent": "chave do agente do nó",
 			"other": "outro"
 		},
 		"koristi": {
@@ -2652,6 +2655,7 @@
 			"target-node-copy": "temporariamente no node de destino durante uma cópia",
 			"controller": "apenas o controller",
 			"controller-and-node-pull": "controller e node no pull",
+			"controller-and-own-node": "controller e esse nó",
 			"unknown": "desconhecido"
 		},
 		"rotacijaVrsta": {
@@ -2665,6 +2669,7 @@
 			"registry": "Configurações → Registries",
 			"webhook": "novo segredo do webhook",
 			"notify": "Configurações → Monitoramento",
+			"agent": "modo do nó: SSH e depois agente de novo (nova chave)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

@@ -187,6 +187,10 @@ final class ProvisionSteps {
                 yml.remove(StaleScript.FIELD); // skripta se ovdje iscrtava iznova
                 writes.put(RepoPaths.nodeYml(run.name), RepoYaml.write(yml));
             }
+            // agent način: ključ noda u istom commitu (na node ide u koraku spaas-node, nakon WireGuarda)
+            if (node.mode() == NodeConfig.Mode.AGENT && git.read(RepoPaths.agentKey(run.name)).isEmpty()) {
+                writes.put(RepoPaths.agentKey(run.name), net.slavus.spaas.agent.AgentKeys.newEncrypted(git));
+            }
             byte[] script = BootstrapRenderer.forNode(state, node, ClusterKeys.authorizedKeys(git, controlKey.get()))
                     .getBytes(StandardCharsets.UTF_8);
             if (!git.read(RepoPaths.bootstrapScript(run.name)).map(b -> Arrays.equals(b, script)).orElse(false)) {

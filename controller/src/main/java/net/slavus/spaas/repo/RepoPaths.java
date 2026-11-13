@@ -122,6 +122,12 @@ public final class RepoPaths {
         return "secrets/restic/" + svc + ".age";
     }
 
+    /** Šifrirani ključ noda u agent načinu (HMAC zahtjeva agenta; na nodeu {@code /etc/spaas/agent/key}). */
+    public static String agentKey(String node) {
+        ServiceName.validate(node);
+        return "secrets/agent/" + node + ".age";
+    }
+
     /** Šifrirane vjerodajnice backup cilja koje se šalju na node. */
     public static String nodeBackupCreds(String node) {
         ServiceName.validate(node);

@@ -865,6 +865,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "ACME e-mail nije ispravna adresa.",
 			"ADMINS_CHANGE_FORBIDDEN": "Nemaš pravo mijenjati administratore servisa.",
+			"AGENT_NOT_ON_EDGE": "Edge ne može raditi u agent načinu: na njemu je kontroler.",
+			"AGENT_PORT_PUBLIC": "Vatrozid edgea ne odbija nove veze, pa je port agenta 7080 dostupan i izvana; zahtjeve i dalje štite ključ noda i provjera wg adrese.",
 			"APP_YML_INVALID": "app.yml nije ispravan.",
 			"ASSIGNMENT_NOT_FOUND": "Dodjela ne postoji.",
 			"BACKUP_CREDENTIALS_INVALID": "Vjerodajnice backupa nisu ispravne.",
@@ -2643,6 +2645,7 @@
 			"registry": "vjerodajnice registryja",
 			"webhook": "tajna webhooka",
 			"notify": "tajne obavijesti (SMTP lozinka, URL i tajna webhooka)",
+			"agent": "ključ agenta noda",
 			"other": "ostalo"
 		},
 		"koristi": {
@@ -2652,6 +2655,7 @@
 			"target-node-copy": "privremeno na ciljnom nodeu pri kopiji",
 			"controller": "samo kontroler",
 			"controller-and-node-pull": "kontroler i node pri pullu",
+			"controller-and-own-node": "kontroler i taj node",
 			"unknown": "nepoznato"
 		},
 		"rotacijaVrsta": {
@@ -2665,6 +2669,7 @@
 			"registry": "Postavke → Registryji",
 			"webhook": "nova tajna webhooka",
 			"notify": "Postavke → Nadzor",
+			"agent": "način rada noda: SSH, pa opet agent (novi ključ)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

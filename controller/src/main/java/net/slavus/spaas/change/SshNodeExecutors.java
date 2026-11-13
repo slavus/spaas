@@ -10,7 +10,10 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
-/** Produkcijski {@link NodeExecutors}: nova SSH veza po pozivu, iz {@code nodes/<n>.yml} i ključa kontrolera. */
+/**
+ * Produkcijski {@link NodeExecutors}: nova SSH veza po pozivu, iz {@code nodes/<n>.yml} i ključa kontrolera. Vrijedi
+ * za oba načina rada noda ({@code ssh} i {@code agent}).
+ */
 @ApplicationScoped
 public class SshNodeExecutors implements NodeExecutors {
 
@@ -29,9 +32,7 @@ public class SshNodeExecutors implements NodeExecutors {
         if (node == null) {
             throw new IllegalArgumentException("Node ne postoji u nodes/: " + name);
         }
-        if (node.mode() != NodeConfig.Mode.SSH) {
-            throw new IllegalStateException("Način rada " + node.mode().yamlValue() + " nije podržan (node " + name + ")");
-        }
+        // agent način (plan 9) mijenja samo put metrika i događaja; naredbe u oba načina idu SSH-om
         return forConfig(node);
     }
 

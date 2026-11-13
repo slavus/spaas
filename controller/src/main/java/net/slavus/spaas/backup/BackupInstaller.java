@@ -55,7 +55,8 @@ import org.jboss.logging.Logger;
  * <p>Na node idu samo: {@code /etc/spaas/backup/<svc>.sh} (0700), {@code /etc/spaas/backup/<svc>/env.age},
  * {@code /etc/spaas/restic/<svc>.pass} (0600), {@code /etc/spaas/restic/node.env} (0600, iz
  * {@code secrets/backup/<node>.age}; prazno ako ga nema), {@code /etc/spaas/backup/crontab} i
- * {@code /etc/spaas/node/{compose.yml,.env}}. Administratorske vjerodajnice ({@code secrets/backup-admin.age})
+ * {@code /etc/spaas/node/{compose.yml,.env}} te, za node u agent načinu, {@code /etc/spaas/agent/key} (0600, iz
+ * {@code secrets/agent/<node>.age}; u SSH načinu se briše). Administratorske vjerodajnice ({@code secrets/backup-admin.age})
  * nikad se ne čitaju ovdje.
  *
  * <p>Instalacija nikad ne ruši operaciju koja ju je pokrenula: greške se bilježe u {@link #errors()} i logiraju.
@@ -76,6 +77,13 @@ public class BackupInstaller {
     static final String NODE_ENV = ETC_RESTIC + "/node.env";
     static final String NODE_COMPOSE = ETC_NODE + "/compose.yml";
     static final String NODE_DOTENV = ETC_NODE + "/.env";
+    /** Ključ agenta na nodeu (kolektor ga čita kroz mount {@code /etc/spaas/agent:ro}). */
+    static final String ETC_AGENT = "/etc/spaas/agent";
+    public static final String AGENT_KEY = ETC_AGENT + "/key";
+    /** Port slušatelja agenata na edgeu (preko wg0). */
+    static final int AGENT_PORT = 7080;
+    /** Interval uzorkovanja kolektora u agent načinu (uzorak ide odmah na edge). */
+    static final int AGENT_INTERVAL = 5;
     static final String NODE_PROJECT = "spaas-node";
     /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#NODE}). */
     public static final String METRICS_CONTAINER = "spaas-metrics";
@@ -338,7 +346,30 @@ public class BackupInstaller {
     /** Sve što instalacija treba iz gita; {@code only == null}: svi servisi noda. */
     private record Inputs(ClusterConfig cluster, NodeConfig node, String commit, List<ServiceSpec> services,
             Set<String> only, Map<String, byte[]> composes, Map<String, byte[]> envAges,
-            Map<String, byte[]> passwords, Map<String, String> passwordErrors, byte[] nodeCreds) {}
+            Map<String, byte[]> passwords, Map<String, String> passwordErrors, byte[] nodeCreds, Agent agent) {}
+
+    private static final Pattern IPV4 = Pattern.compile("^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]"
+            + "|1?[0-9]?[0-9])){3}$");
+
+    /** Agent način noda: adresa slušatelja na edgeu (preko wg0) i šifrirani ključ noda; null: SSH način. */
+    private record Agent(String url, byte[] key) {}
+
+    /**
+     * Agent način samo kad je sve na mjestu: {@code mode: agent}, node nije edge, node i edge imaju wg IP i ključ je u
+     * repou. Inače node radi kao SSH node (kolektor bez slanja, kontroler čita SSH-om), uz upozorenje u logu.
+     */
+    private Agent agent(ClusterState state, NodeConfig node) {
+        if (node.mode() != NodeConfig.Mode.AGENT) return null;
+        NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+        byte[] key = git.read(RepoPaths.agentKey(node.name())).orElse(null);
+        if (node.name().equals(state.cluster().edgeNode()) || node.wgIp() == null || edge == null
+                || edge.wgIp() == null || !IPV4.matcher(edge.wgIp()).matches() || key == null) {
+            LOG.warnf("Node %s je u agent načinu, ali agent se ne može postaviti (edge, wg IP ili ključ "
+                    + "secrets/agent/%s.age): kolektor radi bez slanja", node.name(), node.name());
+            return null;
+        }
+        return new Agent("http://" + edge.wgIp() + ":" + AGENT_PORT, key);
+    }
 
     private Inputs inputs(ClusterState state, String nodeName, Set<String> only) {
         NodeConfig node = state.nodes().get(nodeName);
@@ -367,7 +398,7 @@ public class BackupInstaller {
         }
         byte[] creds = git.read(RepoPaths.nodeBackupCreds(nodeName)).orElse(null);
         return new Inputs(state.cluster(), node, git.head(), onNode, only, composes, envAges, passwords,
-                passwordErrors, creds);
+                passwordErrors, creds, agent(state, node));
     }
 
     // ---- na nodeu ----
@@ -479,12 +510,18 @@ public class BackupInstaller {
 
     /** @return javni ključ backupa noda ili null kad nije dostupan (bez SFTP cilja to nije greška) */
     private String prepareNode(NodeExecutor ex, Inputs in) {
-        must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " && chmod 700 "
-                + ETC_RESTIC);
+        // ključ agenta prije kolektora (čita ga pri svakom slanju); u SSH načinu ga nema
+        must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " " + ETC_AGENT
+                + " && chmod 700 " + ETC_RESTIC + " " + ETC_AGENT + (in.agent() == null ? " && rm -f " + AGENT_KEY : ""));
         byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
         ex.write(NODE_ENV, creds, "600");
+        if (in.agent() != null) {
+            byte[] key = crypto.decrypt(in.agent().key(), identity.get());
+            ex.write(AGENT_KEY, new String(key, StandardCharsets.UTF_8).strip().getBytes(StandardCharsets.UTF_8),
+                    "600");
+        }
         // spaas-node (novi image) prije SFTP koraka: neuspjeh ključa ili host ključa ne smije ostaviti stari kontejner
-        ensureSpaasNode(ex, in.node(), in.cluster());
+        ensureSpaasNode(ex, in.node(), in.cluster(), in.agent() == null ? null : in.agent().url());
         ClusterConfig.BackupTarget target = in.cluster().backup();
         boolean sftp = target != null && SftpTarget.isSftp(target.url());
         String pub;
@@ -560,11 +597,11 @@ public class BackupInstaller {
      * Kontejner se smatra našim samo kad radi i ima oznaku compose projekta {@code spaas-node} (tuđi kontejner istog
      * imena se ne dira; {@code up} tada ne uspije zbog imena).
      */
-    private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster) {
+    private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster, String agentUrl) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         boolean spaasCaddy = node.name().equals(cluster.edgeNode())
                 && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
-        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval);
+        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval, agentUrl);
         byte[] env = envText.getBytes(StandardCharsets.UTF_8);
         Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
         Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
@@ -665,11 +702,24 @@ public class BackupInstaller {
      * sekundama.
      */
     static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval, int duInterval) {
+        return nodeEnv(node, cluster, spaasCaddy, interval, duInterval, null);
+    }
+
+    /**
+     * Kao {@link #nodeEnv(NodeConfig, ClusterConfig, boolean, int, int)}; uz {@code agentUrl} (agent način) i
+     * {@code SPAAS_NODE}, {@code SPAAS_AGENT_URL} te interval uzorkovanja {@value #AGENT_INTERVAL} s.
+     */
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval, int duInterval,
+            String agentUrl) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
                 .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
-                .append("SPAAS_METRICS_INTERVAL=").append(interval).append('\n')
+                .append("SPAAS_METRICS_INTERVAL=").append(agentUrl == null ? interval : AGENT_INTERVAL).append('\n')
                 .append("SPAAS_METRICS_DU_INTERVAL=").append(duInterval).append('\n');
+        if (agentUrl != null) {
+            sb.append("SPAAS_NODE=").append(node.name()).append('\n')
+                    .append("SPAAS_AGENT_URL=").append(agentUrl).append('\n');
+        }
         if (spaasCaddy && node.name().equals(cluster.edgeNode())) {
             sb.append("SPAAS_CADDY_COMPOSE=").append(caddyCompose(node, cluster)).append('\n');
         }

@@ -864,6 +864,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "The ACME email is not a valid address.",
 			"ADMINS_CHANGE_FORBIDDEN": "You may not change the service's admins.",
+			"AGENT_NOT_ON_EDGE": "The edge node cannot run in agent mode: the controller runs on it.",
+			"AGENT_PORT_PUBLIC": "The edge firewall does not block new connections, so agent port 7080 is reachable from outside too; requests are still protected by the node key and the wg address check.",
 			"APP_YML_INVALID": "app.yml is not valid.",
 			"ASSIGNMENT_NOT_FOUND": "The assignment does not exist.",
 			"BACKUP_CREDENTIALS_INVALID": "The backup credentials are not valid.",
@@ -2642,6 +2644,7 @@
 			"registry": "registry credentials",
 			"webhook": "webhook secret",
 			"notify": "notification secrets (SMTP password, webhook URL and secret)",
+			"agent": "node agent key",
 			"other": "other"
 		},
 		"koristi": {
@@ -2651,6 +2654,7 @@
 			"target-node-copy": "temporarily on the target node during a copy",
 			"controller": "controller only",
 			"controller-and-node-pull": "controller and node on pull",
+			"controller-and-own-node": "controller and that node",
 			"unknown": "unknown"
 		},
 		"rotacijaVrsta": {
@@ -2664,6 +2668,7 @@
 			"registry": "Settings → Registries",
 			"webhook": "new webhook secret",
 			"notify": "Settings → Monitoring",
+			"agent": "node mode: SSH, then agent again (new key)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

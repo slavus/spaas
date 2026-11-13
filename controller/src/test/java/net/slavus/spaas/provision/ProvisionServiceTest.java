@@ -189,6 +189,11 @@ class ProvisionServiceTest {
 
     /** Dodatak cluster.yml pri {@link #seed} (npr. Swarm). */
     String clusterExtra = "";
+    /** Dodatne datoteke repoa pri {@link #seed} (npr. primatelji tajni). */
+    final Map<String, String> extraFiles = new java.util.LinkedHashMap<>();
+    /** age za tajne (ključ agenta); null: instalacija backupa bez dešifriranja. */
+    net.slavus.spaas.secrets.AgeCrypto crypto;
+    java.util.function.Supplier<String> ageIdentity = () -> "";
 
     void seed(boolean edgeInRepo, boolean edgeWg) throws Exception {
         Path bare = tmp.resolve("remote.git");
@@ -202,6 +207,7 @@ class ProvisionServiceTest {
                 tlsMode: internal
                 edgeNode: edge
                 """ + clusterExtra);
+        for (var e : extraFiles.entrySet()) write(dir, e.getKey(), e.getValue());
         if (edgeInRepo) {
             write(dir, "nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n");
             if (edgeWg) write(dir, "wireguard/peers/edge.pub", EDGE_PUB + "\n");
@@ -236,7 +242,7 @@ class ProvisionServiceTest {
             }
         };
         wg = new WireguardService(store, executors, audit);
-        BackupInstaller backup = new BackupInstaller(store, executors, null, () -> "", new BackupInstallErrors(ds));
+        BackupInstaller backup = new BackupInstaller(store, executors, crypto, ageIdentity, new BackupInstallErrors(ds));
         PasswordBootstrap passwords = new PasswordBootstrap((cfg, pw) -> {
             passwordLogins.add(cfg.sshUser() + ":" + new String(pw));
             return nodes.get(cfg.name()).ex;
@@ -509,6 +515,53 @@ class ProvisionServiceTest {
         assertTrue(n4.commands().stream().noneMatch(x -> x.contains(SWARM_TOKEN)));
         assertFalse(resumed.snapshot().log().contains(SWARM_TOKEN));
         assertNull(nodeYml("n4").provisioning());
+    }
+
+    /**
+     * Čarobnjak u agent načinu: {@code nodes/<n>.yml mode: agent} i šifrirani ključ noda u istom commitu pripreme, a
+     * korak spaas-node (nakon WireGuarda) stavlja ključ na node (0600) i {@code .env} s adresom edgea na wg0.
+     */
+    @Test
+    void wizardAgentModeInstallsKey() throws Exception {
+        var age = net.slavus.spaas.secrets.AgeKeys.generate();
+        extraFiles.put("cluster/recipients.txt", "# cluster\n" + age.recipient() + "\n");
+        crypto = new net.slavus.spaas.secrets.JaggedAgeCrypto();
+        ageIdentity = age::identity;
+        seed(true);
+        // edge ne može u agent način (na njemu je kontroler)
+        var refused = assertThrows(net.slavus.spaas.change.ValidationException.class,
+                () -> svc.start(agentRequest("edge"), "admin"));
+        assertEquals("AGENT_NOT_ON_EDGE", refused.violations().get(0).code());
+        assertThrows(IllegalArgumentException.class, () -> svc.start(new AddNodeRequest("n5", "203.0.113.5", 22,
+                null, "SHA256:n5", null, null, AddNodeRequest.MODE_PROVISION, null, null, null, null, "nesto"),
+                "admin"));
+
+        Job job = await(svc.start(agentRequest("n4"), "admin"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertEquals(NodeConfig.Mode.AGENT, nodeYml("n4").mode());
+        var prep = store.log(10, null).stream().filter(c -> c.message().equals("nodeovi: priprema n4")).findFirst()
+                .orElseThrow();
+        assertTrue(prep.paths().contains("secrets/agent/n4.age"),
+                prep.paths().toString());
+        String key = new String(crypto.decrypt(store.read("secrets/agent/n4.age").orElseThrow(), age.identity()),
+                StandardCharsets.UTF_8);
+        var keyWrite = nodes.get("n4").ex.writes().stream().filter(w -> w.path().equals("/etc/spaas/agent/key"))
+                .toList();
+        assertEquals(1, keyWrite.size());
+        assertEquals("600", keyWrite.get(0).mode());
+        assertEquals(key, new String(keyWrite.get(0).content(), StandardCharsets.UTF_8));
+        String env = nodes.get("n4").ex.writes().stream().filter(w -> w.path().equals("/etc/spaas/node/.env"))
+                .map(w -> new String(w.content(), StandardCharsets.UTF_8)).reduce((a, b) -> b).orElseThrow();
+        assertTrue(env.contains("SPAAS_AGENT_URL=http://10.10.0.1:7080\n"), env);
+        assertTrue(env.contains("SPAAS_NODE=n4\n"), env);
+        assertFalse(job.snapshot().log().contains(key));
+        assertFalse(dumpDb().contains(key));
+    }
+
+    static AddNodeRequest agentRequest(String name) {
+        return new AddNodeRequest(name, "203.0.113.4", 22, null, "SHA256:" + name, "/srv/apps/", null,
+                AddNodeRequest.MODE_PROVISION, null, null, null, null, "agent");
     }
 
     @Test

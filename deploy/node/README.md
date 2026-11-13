@@ -11,7 +11,7 @@ pri instalaciji backupa; privatni ključ ne napušta node).
 Iz korijena repoa (tag mora biti jednak `SpaasImages.NODE` u kontroleru):
 
 ```sh
-docker build -t spaas/node:0.5.0 images/node
+docker build -t spaas/node:0.6.0 images/node
 ```
 
 Kontroler gradi image na nodeu samo kad taga ondje nema, pa svaka izmjena u `images/node` traži novi tag

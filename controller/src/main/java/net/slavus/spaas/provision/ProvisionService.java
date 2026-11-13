@@ -27,6 +27,7 @@ import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.adopt.NodeModeService;
 import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -268,15 +269,19 @@ public class ProvisionService {
                 if (p == null || !ServiceName.isValid(p)) throw new IllegalArgumentException("Neispravno ime profila");
             }
         }
+        NodeConfig.Mode mode = r.agentMode() ? NodeConfig.Mode.AGENT : NodeConfig.Mode.SSH;
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
+            if (mode == NodeConfig.Mode.AGENT && r.name().equals(state.cluster().edgeNode())) {
+                throw NodeModeService.agentNotOnEdge(r.name());
+            }
             if (state.nodes().containsKey(r.name())) {
                 throw new IllegalArgumentException("Node već postoji: " + r.name());
             }
             NodeConfig node = new NodeConfig(r.name(), r.address().strip(), port(r.port()), "root", r.hostKey().strip(),
                     null, r.labels() == null || r.labels().isEmpty() ? null : r.labels(), nullIfEmpty(r.profiles()),
-                    NodeConfig.Mode.SSH, basePath(r.basePath(), state), nullIfEmpty(r.extraPackages()),
+                    mode, basePath(r.basePath(), state), nullIfEmpty(r.extraPackages()),
                     blank(r.hook()), null, NodeConfig.ORIGIN_SPAAS, null);
             try {
                 ProfileStore.forNode(state, node); // profili, paketi i hook prije posla

@@ -224,6 +224,11 @@ import net.slavus.spaas.secrets.EnvEntry;
     net.slavus.spaas.metrics.Sample.Fs.class,
     net.slavus.spaas.metrics.MetricsCollector.NodeHealth.class,
     net.slavus.spaas.metrics.MetricsCollector.ReadResult.class,
+    // agent način (Task 7, plan 9): odgovor PUT /api/nodes/{n}/mode i događaji docker events (Jackson JsonNode)
+    net.slavus.spaas.adopt.NodeModeService.Result.class,
+    net.slavus.spaas.adopt.NodeModeService.Warning.class,
+    net.slavus.spaas.api.NodeResource.ModeRequest.class,
+    net.slavus.spaas.agent.DockerEvent.class,
     net.slavus.spaas.metrics.LatestMetrics.NodeNow.class,
     net.slavus.spaas.metrics.LatestMetrics.CtrNow.class,
     net.slavus.spaas.metrics.LatestMetrics.HostNow.class,

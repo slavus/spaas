@@ -79,8 +79,24 @@ public class NodeResource {
     @GET
     public List<NodeSummary> list() {
         Map<String, String> busy = nodeOps.all();
+        Map<String, net.slavus.spaas.metrics.MetricsCollector.NodeHealth> health = metricsHealth();
         return nodes.list().stream().map(n -> n.withStatus(profileState(n.name()), updates(n.name()),
-                busy.get(n.name()))).toList();
+                busy.get(n.name())).withAgentLastPush(agentLastPush(health.get(n.name())))).toList();
+    }
+
+    @Inject
+    jakarta.enterprise.inject.Instance<net.slavus.spaas.metrics.MetricsCollector> collector;
+
+    private Map<String, net.slavus.spaas.metrics.MetricsCollector.NodeHealth> metricsHealth() {
+        try {
+            return collector.isResolvable() ? collector.get().health() : Map.of();
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
+    }
+
+    private static String agentLastPush(net.slavus.spaas.metrics.MetricsCollector.NodeHealth h) {
+        return h == null || h.agentLastPush() == null ? null : h.agentLastPush().toString();
     }
 
     /** Neispravan zapis u bazi ne ruši popis: stanje je tada nepoznato. */
@@ -161,6 +177,11 @@ public class NodeResource {
             return Response.ok(Map.of("jobId", provision.start(req, author))).build();
         }
         if (req != null) req.clearPassword(); // postojeći node: lozinka se ne koristi
+        if (req != null && req.agentMode()) {
+            // postojeći node još nema wg IP: agent način se uključuje naknadno (PUT /api/nodes/<n>/mode)
+            throw new net.slavus.spaas.change.ValidationException(List.of(new net.slavus.spaas.compose.Violation(
+                    "NO_WG_IP", null, "Postojeći node dobiva agent način nakon WireGuarda (Način rada na nodeu)")));
+        }
         String commit = nodes.add(req, author);
         return Response.ok(Map.of("commit", commit, "jobId", installJobs.node(req.name(), author))).build();
     }
@@ -282,6 +303,27 @@ public class NodeResource {
             throw new IllegalArgumentException("Nedostaje vrijednost (true ili false)");
         }
         return Map.of("commit", nodes.setSchedulable(name, req.value(), user(ctx)));
+    }
+
+    public record ModeRequest(String mode, String expectedHead) {}
+
+    @Inject
+    net.slavus.spaas.adopt.NodeModeService modes;
+
+    /**
+     * Način rada noda ({@code ssh|agent}): jedan commit ({@code nodes/<n>.yml} i ključ agenta) i posao koji ga
+     * primijeni na nodeu: {@code {commit, jobId, warnings}}. 409 kad se HEAD pomaknuo ili je node zauzet; 422
+     * {@code AGENT_NOT_ON_EDGE}, {@code NO_WG_IP}; upozorenje {@code AGENT_PORT_PUBLIC}.
+     */
+    @Requires(value = Perm.NODE_MANAGE, scope = Requires.Target.CLUSTER)
+    @PUT
+    @Path("/{name}/mode")
+    public net.slavus.spaas.adopt.NodeModeService.Result setMode(@PathParam("name") String name, ModeRequest req,
+            @Context ContainerRequestContext ctx) {
+        if (req == null || req.mode() == null) {
+            throw new IllegalArgumentException("Nedostaje način rada (ssh ili agent)");
+        }
+        return modes.setMode(name, req.mode(), req.expectedHead(), user(ctx));
     }
 
     public record BasePathRequest(String basePath) {}

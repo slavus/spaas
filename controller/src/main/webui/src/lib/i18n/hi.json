@@ -864,6 +864,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "ACME ईमेल मान्य पता नहीं है।",
 			"ADMINS_CHANGE_FORBIDDEN": "आप सर्विस के एडमिन नहीं बदल सकते।",
+			"AGENT_NOT_ON_EDGE": "edge नोड एजेंट मोड में नहीं चल सकता: उस पर कंट्रोलर चलता है।",
+			"AGENT_PORT_PUBLIC": "edge नोड का फ़ायरवॉल नए कनेक्शन नहीं रोकता, इसलिए एजेंट पोर्ट 7080 बाहर से भी पहुँच योग्य है; अनुरोध अब भी नोड कुंजी और wg पते की जाँच से सुरक्षित हैं।",
 			"APP_YML_INVALID": "app.yml मान्य नहीं है।",
 			"ASSIGNMENT_NOT_FOUND": "असाइनमेंट मौजूद नहीं है।",
 			"BACKUP_CREDENTIALS_INVALID": "बैकअप क्रेडेंशियल मान्य नहीं हैं।",
@@ -2642,6 +2644,7 @@
 			"registry": "registry क्रेडेंशियल",
 			"webhook": "webhook secret",
 			"notify": "सूचना secret (SMTP पासवर्ड, webhook URL और secret)",
+			"agent": "नोड की एजेंट कुंजी",
 			"other": "अन्य"
 		},
 		"koristi": {
@@ -2651,6 +2654,7 @@
 			"target-node-copy": "प्रति के दौरान अस्थायी रूप से लक्ष्य नोड पर",
 			"controller": "केवल कंट्रोलर",
 			"controller-and-node-pull": "कंट्रोलर और pull पर नोड",
+			"controller-and-own-node": "कंट्रोलर और वही नोड",
 			"unknown": "अज्ञात"
 		},
 		"rotacijaVrsta": {
@@ -2664,6 +2668,7 @@
 			"registry": "सेटिंग्स → Registries",
 			"webhook": "नया webhook secret",
 			"notify": "सेटिंग्स → निगरानी",
+			"agent": "नोड मोड: SSH, फिर दोबारा एजेंट (नई कुंजी)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

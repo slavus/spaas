@@ -7,7 +7,7 @@ name: spaas-node
 
 services:
   node:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.5.0}
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.6.0}
     container_name: spaas-node
     restart: unless-stopped
     # restic backup (paketi od 16 MiB, više uploada odjednom) sa 128m pada (OOM) već na ~100 MB snimke
@@ -24,10 +24,13 @@ services:
 
   # Kolektor metrika (images/node/spaas-metrics): svakih 15 s uzorak u /var/lib/spaas/metrics, kontroler ga čita s
   # `docker exec spaas-metrics spaas-metrics read`. Samo čita: / hosta je montiran read-only, docker.sock služi za
-  # docker ps/stats i compose exec u Caddy edgea (admin 2019 ostaje na localhostu kontejnera caddy). Nema portova ni
-  # slušatelja; host mreža samo zato da /proc/net/dev pokazuje sučelja hosta. Ne dira nijedan drugi kontejner.
+  # docker ps/stats/events i compose exec u Caddy edgea (admin 2019 ostaje na localhostu kontejnera caddy). Nema
+  # portova ni slušatelja; host mreža samo zato da /proc/net/dev pokazuje sučelja hosta (i da agent dođe do wg0).
+  # Ne dira nijedan drugi kontejner.
+  # Agent način (SPAAS_AGENT_URL i SPAAS_NODE u .env, ključ u /etc/spaas/agent/key): uzorak svakih 5 s i događaji
+  # kontejnera odmah idu na edge (http://<wg IP edgea>:7080), potpisani ključem noda; bez njih kolektor ne šalje ništa.
   metrics:
-    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.5.0}
+    image: ${SPAAS_NODE_IMAGE:-spaas/node:0.6.0}
     container_name: spaas-metrics
     command: ["spaas-metrics", "run"]
     restart: unless-stopped
@@ -49,6 +52,8 @@ services:
       SPAAS_METRICS_INTERVAL: ${SPAAS_METRICS_INTERVAL:-15}
       SPAAS_METRICS_DU_INTERVAL: ${SPAAS_METRICS_DU_INTERVAL:-1800}
       SPAAS_CADDY_COMPOSE: ${SPAAS_CADDY_COMPOSE:-}
+      SPAAS_AGENT_URL: ${SPAAS_AGENT_URL:-}
+      SPAAS_NODE: ${SPAAS_NODE:-}
       # docker CLI i compose su Go: bez ovoga po jedna nit po jezgri hosta (pids_limit 64)
       GOMAXPROCS: "2"
     healthcheck:
@@ -65,3 +70,4 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /:/host:ro,rslave
       - /var/lib/spaas/metrics:/var/lib/spaas/metrics
+      - /etc/spaas/agent:/etc/spaas/agent:ro

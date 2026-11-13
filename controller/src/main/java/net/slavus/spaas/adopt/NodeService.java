@@ -474,7 +474,8 @@ public class NodeService {
             }
             Set<String> deletes = new LinkedHashSet<>();
             deletes.add(RepoPaths.nodeYml(name));
-            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name))) {
+            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name),
+                    RepoPaths.agentKey(name))) {
                 if (git.read(path).isPresent()) deletes.add(path);
             }
             Map<String, byte[]> writes = new java.util.LinkedHashMap<>();

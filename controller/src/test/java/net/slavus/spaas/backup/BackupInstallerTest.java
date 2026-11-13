@@ -961,15 +961,16 @@ class BackupInstallerTest {
         assertTrue(m.path("read_only").asBoolean(), m.toString());
         List<String> volumes = new java.util.ArrayList<>();
         m.path("volumes").forEach(v -> volumes.add(v.asText()));
+        // ključ agenta (agent način) samo za čitanje
         assertEquals(List.of("/var/run/docker.sock:/var/run/docker.sock", "/:/host:ro,rslave",
-                "/var/lib/spaas/metrics:/var/lib/spaas/metrics"), volumes);
+                "/var/lib/spaas/metrics:/var/lib/spaas/metrics", "/etc/spaas/agent:/etc/spaas/agent:ro"), volumes);
         for (String v : volumes) {
             if (v.startsWith("/var/run/docker.sock:") || v.startsWith("/var/lib/spaas/metrics:")) continue;
             assertTrue(v.split(":")[2].startsWith("ro"), v);
         }
         var env = m.path("environment");
         for (String k : List.of("SPAAS_BASE", "SPAAS_METRICS_INTERVAL", "SPAAS_METRICS_DU_INTERVAL",
-                "SPAAS_CADDY_COMPOSE")) {
+                "SPAAS_CADDY_COMPOSE", "SPAAS_AGENT_URL", "SPAAS_NODE")) {
             assertTrue(env.has(k), k);
         }
         assertEquals("2", env.path("GOMAXPROCS").asText(), "Go niti docker CLI-ja unutar pids_limit");

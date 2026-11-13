@@ -866,6 +866,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "E-mail для ACME — недопустимый адрес.",
 			"ADMINS_CHANGE_FORBIDDEN": "Вам нельзя менять администраторов сервиса.",
+			"AGENT_NOT_ON_EDGE": "Узел edge не может работать в режиме агента: на нём работает контроллер.",
+			"AGENT_PORT_PUBLIC": "Файрвол узла edge не блокирует новые соединения, поэтому порт агента 7080 доступен и извне; запросы по-прежнему защищены ключом узла и проверкой адреса wg.",
 			"APP_YML_INVALID": "app.yml некорректен.",
 			"ASSIGNMENT_NOT_FOUND": "Назначение не существует.",
 			"BACKUP_CREDENTIALS_INVALID": "Учётные данные бэкапа некорректны.",
@@ -2644,6 +2646,7 @@
 			"registry": "учётные данные registry",
 			"webhook": "секрет webhook",
 			"notify": "секреты уведомлений (пароль SMTP, URL и секрет webhook)",
+			"agent": "ключ агента узла",
 			"other": "другое"
 		},
 		"koristi": {
@@ -2653,6 +2656,7 @@
 			"target-node-copy": "временно на целевом узле во время копирования",
 			"controller": "только контроллер",
 			"controller-and-node-pull": "контроллер и узел при pull",
+			"controller-and-own-node": "контроллер и этот узел",
 			"unknown": "неизвестно"
 		},
 		"rotacijaVrsta": {
@@ -2666,6 +2670,7 @@
 			"registry": "Настройки → Registry",
 			"webhook": "новый секрет webhook",
 			"notify": "Настройки → Мониторинг",
+			"agent": "режим узла: SSH, затем снова агент (новый ключ)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

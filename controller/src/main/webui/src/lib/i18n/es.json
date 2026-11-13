@@ -865,6 +865,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "El correo ACME no es una dirección válida.",
 			"ADMINS_CHANGE_FORBIDDEN": "No puedes cambiar los admins del servicio.",
+			"AGENT_NOT_ON_EDGE": "El nodo edge no puede funcionar en modo agente: en él se ejecuta el controlador.",
+			"AGENT_PORT_PUBLIC": "El cortafuegos del nodo edge no bloquea conexiones nuevas, por lo que el puerto del agente 7080 también es accesible desde fuera; las solicitudes siguen protegidas por la clave del nodo y la comprobación de la dirección wg.",
 			"APP_YML_INVALID": "app.yml no es válido.",
 			"ASSIGNMENT_NOT_FOUND": "La asignación no existe.",
 			"BACKUP_CREDENTIALS_INVALID": "Las credenciales de backup no son válidas.",
@@ -2643,6 +2645,7 @@
 			"registry": "credenciales del registry",
 			"webhook": "secreto del webhook",
 			"notify": "secretos de notificación (contraseña SMTP, URL y secreto del webhook)",
+			"agent": "clave de agente del nodo",
 			"other": "otro"
 		},
 		"koristi": {
@@ -2652,6 +2655,7 @@
 			"target-node-copy": "temporalmente en el nodo de destino durante una copia",
 			"controller": "solo el controlador",
 			"controller-and-node-pull": "controlador y nodo al hacer pull",
+			"controller-and-own-node": "controlador y ese nodo",
 			"unknown": "desconocido"
 		},
 		"rotacijaVrsta": {
@@ -2665,6 +2669,7 @@
 			"registry": "Ajustes → Registries",
 			"webhook": "nuevo secreto del webhook",
 			"notify": "Ajustes → Monitorización",
+			"agent": "modo del nodo: SSH y luego agente de nuevo (clave nueva)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

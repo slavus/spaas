@@ -863,6 +863,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "ACME メールが有効なアドレスではありません。",
 			"ADMINS_CHANGE_FORBIDDEN": "サービスの管理者を変更する権限がありません。",
+			"AGENT_NOT_ON_EDGE": "edge ノードはエージェントモードで動作できません。コントローラーがこのノード上で動作しています。",
+			"AGENT_PORT_PUBLIC": "edge ノードのファイアウォールは新しい接続をブロックしないため、エージェントポート 7080 は外部からも到達可能です。リクエストは引き続きノード鍵と wg アドレスの検証で保護されます。",
 			"APP_YML_INVALID": "app.yml が無効です。",
 			"ASSIGNMENT_NOT_FOUND": "割り当てが存在しません。",
 			"BACKUP_CREDENTIALS_INVALID": "バックアップの認証情報が無効です。",
@@ -2641,6 +2643,7 @@
 			"registry": "レジストリの認証情報",
 			"webhook": "webhook のシークレット",
 			"notify": "通知用シークレット（SMTP パスワード、webhook URL とシークレット）",
+			"agent": "ノードのエージェント鍵",
 			"other": "その他"
 		},
 		"koristi": {
@@ -2650,6 +2653,7 @@
 			"target-node-copy": "コピー中に一時的に移動先ノード上",
 			"controller": "コントローラーのみ",
 			"controller-and-node-pull": "コントローラー、および pull 時のノード",
+			"controller-and-own-node": "コントローラーとそのノード",
 			"unknown": "不明"
 		},
 		"rotacijaVrsta": {
@@ -2663,6 +2667,7 @@
 			"registry": "設定 → レジストリ",
 			"webhook": "新しい webhook シークレット",
 			"notify": "設定 → 監視",
+			"agent": "ノードのモード: SSH にしてから再びエージェントに (新しい鍵)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {

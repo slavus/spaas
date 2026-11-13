@@ -4,14 +4,14 @@ package net.slavus.spaas;
 public final class SpaasImages {
 
     /** Kontejner na nodeu (scheduler, skripte backupa, pomoćni sqlite3). */
-    public static final String NODE = "spaas/node:0.5.0";
+    public static final String NODE = "spaas/node:0.6.0";
 
     /**
      * sha256 build konteksta {@code images/node} za koji vrijedi {@link #NODE} (provjerava ga SpaasImagesTest).
      * Nodeovi grade image samo kad taga nema, pa svaka izmjena u {@code images/node} traži novi tag i novi hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "85aac676978231ecfad8d9d7bdf43f73f4021faf1ca1d22ed0bf8c3193b9c0e0";
+            "45e93371432458e29b810c65d1101f61ca9cdef5d1dabafdd6015e967359cdc5";
 
     /**
      * Caddy na edgeu s DNS pluginom i L4 modulom ({@code images/caddy}). Bez taga ({@code spaas/caddy}) je image

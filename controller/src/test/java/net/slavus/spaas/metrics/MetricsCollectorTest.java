@@ -1172,4 +1172,105 @@ class MetricsCollectorTest {
         assertTrue(latest.containers("web").isEmpty());
         assertTrue(net.slavus.spaas.metrics.LatestMetrics.CTR_STALE.toSeconds() < 2985);
     }
+
+    // ---------------------------------------------------------------- agent (push preko wg0)
+
+    private void agentNode(String name) {
+        files.put("nodes/" + name + ".yml", utf8("name: " + name + "\naddress: 10.0.0.9\nhostKey: SHA256:x\n"
+                + "wgIp: 10.10.0.2\nmode: agent\n"));
+    }
+
+    private static java.io.BufferedReader reader(String text) {
+        return new java.io.BufferedReader(new java.io.StringReader(text));
+    }
+
+    /**
+     * Agent šalje uzorke odmah; SSH rezerva kasnije čita ono što je ostalo na nodeu (neuspio push) i preklapa se s
+     * već poslanim: upis je idempotentan, kursor SSH-a push ne pomiče (inače bi SSH obrisao neposlane uzorke).
+     */
+    @Test
+    void pushThenSshFallbackNoDuplicates() throws Exception {
+        agentNode("n1");
+        MetricsCollector.ReadResult pushed = collector.ingest("n1", reader(sample(NOW - 30) + sample(NOW - 15)),
+                MetricsCollector.SOURCE_AGENT);
+        assertEquals(new MetricsCollector.ReadResult(2, 0, null), pushed);
+        assertTrue(store.cursor("n1").isEmpty(), "push ne pomiče kursor SSH čitanja");
+        assertEquals(NOW - 15, latest.node("n1").orElseThrow().ts());
+
+        // SSH rezerva: NOW-45 (push nije uspio), NOW-15 (već poslan) i NOW
+        out("n1", readOutput(NOW, 0, 0, sample(NOW - 45) + sample(NOW - 15) + sample(NOW)));
+        MetricsCollector.ReadResult ssh = collector.readNode("n1");
+        assertEquals(3, ssh.samples());
+        assertEquals(NOW, store.cursor("n1").getAsLong());
+        // točke noda: NOW-15 i NOW (prvi uzorak je osnova, stariji uzorak ne kvari niz), bez duplikata
+        assertEquals(2, count("SELECT count(*) FROM node_raw"));
+        assertEquals(2, nonNull(store.node("n1", Range.H1, NOW).get("cpu")));
+        assertEquals(25.0, latest.node("n1").orElseThrow().cpu(), 1e-9);
+        assertEquals(NOW, latest.node("n1").orElseThrow().ts());
+
+        // ponovljeni push istih uzoraka ništa ne dodaje
+        collector.ingest("n1", reader(sample(NOW - 15) + sample(NOW)), MetricsCollector.SOURCE_AGENT);
+        assertEquals(2, count("SELECT count(*) FROM node_raw"));
+        // tijelo koje se ne može pročitati (npr. oštećen gzip): greška u rezultatu
+        java.io.Reader broken = new java.io.Reader() {
+            @Override
+            public int read(char[] c, int off, int len) throws IOException {
+                throw new IOException("Not in GZIP format");
+            }
+
+            @Override
+            public void close() {}
+        };
+        MetricsCollector.ReadResult bad = collector.ingest("n1", new java.io.BufferedReader(broken),
+                MetricsCollector.SOURCE_AGENT);
+        assertNotNull(bad.error());
+        assertEquals(2, count("SELECT count(*) FROM node_raw"));
+    }
+
+    @Test
+    void agentLastPushInHealth() {
+        agentNode("n1");
+        out("edge", readOutput(NOW, 0, 0, sample(NOW - 15)));
+        collector.readNode("edge");
+        collector.ingest("n1", reader(sample(NOW - 5)), MetricsCollector.SOURCE_AGENT);
+
+        MetricsCollector.NodeHealth n1 = collector.health().get("n1");
+        assertEquals("agent", n1.mode());
+        assertEquals(Instant.ofEpochSecond(NOW), n1.agentLastPush());
+        assertEquals("ok", n1.state());
+        assertNull(n1.lastOk(), "push nije SSH");
+        MetricsCollector.NodeHealth edge = collector.health().get("edge");
+        assertEquals("ssh", edge.mode());
+        assertNull(edge.agentLastPush());
+
+        // push dulje od 5 min: stale, kao i bez uzoraka preko SSH-a
+        clock.plus(Duration.ofMinutes(6));
+        assertEquals("stale", collector.health().get("n1").state());
+    }
+
+    @Test
+    void sshFallbackIntervalInAgentMode() {
+        agentNode("n1");
+        out("n1", readOutput(NOW, 0, 0, ""));
+        out("edge", readOutput(NOW, 0, 0, ""));
+        // bez pusha agent node se čita kao SSH node (svakih 60 s)
+        collector.readNode("n1");
+        clock.plus(Duration.ofSeconds(60));
+        assertTrue(collector.tick().contains("n1"));
+        // svjež push: SSH rezerva tek nakon 10 min od zadnjeg SSH čitanja
+        collector.ingest("n1", reader(sample(NOW + 55)), MetricsCollector.SOURCE_AGENT);
+        for (int s = 65; s < 660; s += 5) {
+            clock.now = Instant.ofEpochSecond(NOW + s);
+            if (s % 60 == 0) collector.ingest("n1", reader(sample(NOW + s - 1)), MetricsCollector.SOURCE_AGENT);
+            assertFalse(collector.tick().contains("n1"), "s=" + s);
+        }
+        clock.now = Instant.ofEpochSecond(NOW + 660);
+        collector.ingest("n1", reader(sample(NOW + 659)), MetricsCollector.SOURCE_AGENT);
+        assertTrue(collector.tick().contains("n1"));
+        // push prestane: nakon 2 min bez pusha opet svakih 60 s
+        clock.now = Instant.ofEpochSecond(NOW + 720);
+        assertFalse(collector.tick().contains("n1"));
+        clock.now = Instant.ofEpochSecond(NOW + 785);
+        assertTrue(collector.tick().contains("n1"));
+    }
 }

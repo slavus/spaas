@@ -232,6 +232,8 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#security(java.lang.String)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_VIEW));
+        put("net.slavus.spaas.api.NodeResource#setMode(java.lang.String,net.slavus.spaas.api.NodeResource$ModeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.NODE_MANAGE));
         put("net.slavus.spaas.api.NodeResource#setProfiles(java.lang.String,net.slavus.spaas.provision.ProfileService$NodeProfiles,jakarta.ws.rs.container.ContainerRequestContext)",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.NodeResource#setSchedulable(java.lang.String,net.slavus.spaas.api.NodeResource$SchedulableRequest,jakarta.ws.rs.container.ContainerRequestContext)",

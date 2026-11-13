@@ -117,7 +117,7 @@ class CollectorScriptTest {
             while (m.find()) {
                 String sub = (m.group(1) == null ? "" : "compose ") + m.group(2);
                 used.add(sub);
-                assertTrue(List.of("ps", "stats", "compose exec").contains(sub), "zabranjena naredba: " + line);
+                assertTrue(List.of("ps", "stats", "events", "compose exec").contains(sub), "zabranjena naredba: " + line);
             }
             assertFalse(code.matches(".*\\bdocker\\b.*\\b(stop|restart|rm|kill|up|down|start|create|run|pause"
                     + "|unpause|update|rename|prune)\\b.*"), "naredba mijenja kontejnere: " + line);
@@ -125,7 +125,7 @@ class CollectorScriptTest {
                 assertTrue(code.contains("exec -T caddy wget -qO- http://127.0.0.1:2019/metrics"), line);
             }
         }
-        assertTrue(used.containsAll(List.of("ps", "stats", "compose exec")), used.toString());
+        assertTrue(used.containsAll(List.of("ps", "stats", "events", "compose exec")), used.toString());
         String text = Files.readString(SCRIPT);
         assertFalse(text.contains("2019:2019") || text.contains("-p 2019"), "port 2019 se nikad ne objavljuje");
     }
@@ -643,5 +643,189 @@ class CollectorScriptTest {
     void healthFailsWithoutHeartbeat() throws Exception {
         assertNotEquals(0, run(Map.of(), null, "health").code());
         assertNotEquals(0, run(Map.of(), null, "nepoznato").code());
+    }
+
+    // ---- agent način (push preko wg0) ----
+
+    static final String AGENT_KEY = "c2FtbyB6YSB0ZXN0IC0gMzIgYmFqdGEgbmFzdW1pY25vISE=";
+
+    record Req(String path, Map<String, String> headers, byte[] body) {}
+
+    /** Lažni primatelj na portu 7080 edgea: bilježi zahtjeve i vraća {@link #status}. */
+    static final class Receiver implements AutoCloseable {
+        final com.sun.net.httpserver.HttpServer server;
+        final List<Req> reqs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        volatile int status = 204;
+
+        Receiver() throws Exception {
+            server = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+            server.createContext("/", x -> {
+                Map<String, String> h = new HashMap<>();
+                x.getRequestHeaders().forEach((k, v) -> h.put(k.toLowerCase(java.util.Locale.ROOT), v.get(0)));
+                reqs.add(new Req(x.getRequestURI().getPath(), h, x.getRequestBody().readAllBytes()));
+                x.sendResponseHeaders(status, -1);
+                x.close();
+            });
+            server.start();
+        }
+
+        String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private Map<String, String> agentEnv(String dockerScript, String url) throws Exception {
+        Map<String, String> env = fakeNode(dockerScript);
+        Path key = tmp.resolve("agent/key");
+        Files.createDirectories(key.getParent());
+        Files.writeString(key, AGENT_KEY + "\n");
+        env.put("SPAAS_AGENT_URL", url);
+        env.put("SPAAS_NODE", "n1");
+        env.put("SPAAS_AGENT_KEY_FILE", key.toString());
+        return env;
+    }
+
+    private long smpCount() throws Exception {
+        try (var s = Files.list(tmp.resolve("metrics"))) {
+            return s.filter(p -> p.getFileName().toString().endsWith(".smp")).count();
+        }
+    }
+
+    /** Tijelo uzoraka agenta: base64(gzip), kao izlaz read (busybox wget ne šalje binarno tijelo). */
+    static String gunzip(byte[] b) throws Exception {
+        String text = new String(b, StandardCharsets.US_ASCII);
+        assertTrue(text.matches("[A-Za-z0-9+/=]+"), "base64 bez novog retka");
+        try (var in = new GZIPInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(text)))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void pushesAndDeletesOnSuccess() throws Exception {
+        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("case \"$1\" in ps) printf 'a1\\tx-web-1\\trunning\\tx\\tweb\\n' ;; "
+                    + "esac\n", rx.url());
+            Out o = run(env, null, "once");
+            assertEquals(0, o.code(), o.stderr());
+            assertEquals(1, rx.reqs.size());
+            Req r = rx.reqs.get(0);
+            assertEquals("/agent/v1/samples", r.path());
+            assertEquals("n1", r.headers().get("x-spaas-node"));
+            assertTrue(r.headers().get("x-spaas-signature").matches("v1=[0-9a-f]{64}"), r.headers().toString());
+            String text = gunzip(r.body());
+            assertTrue(text.startsWith("@sample "), text);
+            assertTrue(text.contains("x-web-1"), text);
+            assertTrue(text.endsWith("@end\n"), text);
+            assertEquals(0, smpCount(), "poslan uzorak se briše");
+            // ključ nikad u zaglavljima ni tijelu
+            assertFalse(r.headers().toString().contains(AGENT_KEY));
+        }
+    }
+
+    @Test
+    void keepsSampleOnFailure() throws Exception {
+        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        try (Receiver rx = new Receiver()) {
+            rx.status = 401;
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(1, rx.reqs.size());
+            assertEquals(1, smpCount(), "neuspio push: uzorak ostaje za SSH rezervu");
+            // primatelj ne radi
+            rx.close();
+            Thread.sleep(1100); // novi ts uzorka
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(2, smpCount());
+            // bez ključa nema slanja
+            Files.delete(tmp.resolve("agent/key"));
+            rx.reqs.clear();
+            Thread.sleep(1100);
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(3, smpCount());
+            assertTrue(rx.reqs.isEmpty());
+            // SSH čitanje i dalje vraća sve neposlane uzorke
+            Out read = run(Map.of(), null, "read", "0");
+            assertTrue(read.stdout().startsWith("spaas-metrics 1 0\n"), read.stdout());
+            assertEquals(3, decode(read.stdout().lines().toList().get(1)).size());
+        }
+    }
+
+    /** Potpis iz bash-a ({@code openssl dgst -sha256 -hmac}) prolazi provjeru kontrolera ({@code AgentAuth}). */
+    @Test
+    void signatureMatchesJava() throws Exception {
+        Assumptions.assumeTrue(onPath("openssl") && onPath("wget"), "openssl i wget");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            assertEquals(0, run(env, null, "once").code());
+            Req r = rx.reqs.get(0);
+            String ts = r.headers().get("x-spaas-timestamp");
+            long now = java.time.Instant.now().getEpochSecond();
+            assertTrue(Math.abs(Long.parseLong(ts) - now) < 60, ts);
+            net.slavus.spaas.agent.AgentAuth auth = new net.slavus.spaas.agent.AgentAuth(
+                    n -> n.equals("n1") ? new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1") : null,
+                    n -> AGENT_KEY.getBytes(StandardCharsets.UTF_8));
+            assertEquals(net.slavus.spaas.agent.AgentAuth.Result.OK, auth.verify("n1", ts,
+                    r.headers().get("x-spaas-signature"), r.body(), "127.0.0.1", now));
+            assertEquals(net.slavus.spaas.agent.AgentAuth.Result.BAD_SIGNATURE, new net.slavus.spaas.agent.AgentAuth(
+                    n -> new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1"),
+                    n -> "drugi".getBytes(StandardCharsets.UTF_8)).verify("n1", ts,
+                    r.headers().get("x-spaas-signature"), r.body(), "127.0.0.1", now));
+        }
+    }
+
+    /**
+     * {@code spaas-metrics events}: {@code docker events} (samo kontejneri: start, die, oom, health_status) se skuplja
+     * 1 s pa šalje u jednom zahtjevu, sužen na polja koja kontroler čita (bez ostalih oznaka kontejnera).
+     */
+    @Test
+    void eventsBatchedPerSecond() throws Exception {
+        Assumptions.assumeTrue(onPath("openssl") && onPath("wget") && onPath("jq"), "openssl, wget i jq");
+        String ev = "{\"status\":\"%s\",\"id\":\"%s\",\"Type\":\"container\",\"Action\":\"%s\",\"Actor\":{\"ID\":"
+                + "\"%s\",\"Attributes\":{\"name\":\"shop-web-1\",\"com.docker.compose.project\":\"shop\","
+                + "\"com.docker.compose.service\":\"web\",\"tajna.oznaka\":\"x\"}},\"scope\":\"local\",\"time\":%d,"
+                + "\"timeNano\":1}";
+        String id = "a1b2c3d4e5f6" + "0".repeat(52);
+        StringBuilder docker = new StringBuilder("case \"$1\" in\n  events)\n")
+                .append("    for f in 'type=container' 'event=start' 'event=die' 'event=oom' 'event=health_status'; do\n")
+                .append("      [[ \"$*\" == *\"--filter $f\"* ]] || { echo \"filter $f\" >&2; exit 7; }\n    done\n");
+        for (String a : List.of("die", "start", "health_status: unhealthy")) {
+            docker.append("    echo '").append(String.format(ev, a, id, a, id, 1_800_000_000L)).append("'\n");
+        }
+        docker.append("    sleep 1.6\n");
+        for (String a : List.of("oom", "die")) {
+            docker.append("    echo '").append(String.format(ev, a, id, a, id, 1_800_000_002L)).append("'\n");
+        }
+        docker.append("    ;;\n  *) exit 0 ;;\nesac\n");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv(docker.toString(), rx.url());
+            Out o = run(env, null, "events");
+            assertEquals(0, o.code(), o.stderr());
+            assertEquals(2, rx.reqs.size(), rx.reqs.toString());
+            List<List<net.slavus.spaas.agent.DockerEvent>> batches = new ArrayList<>();
+            for (Req r : rx.reqs) {
+                assertEquals("/agent/v1/events", r.path());
+                String body = new String(r.body(), StandardCharsets.UTF_8);
+                assertFalse(body.contains("tajna.oznaka"), body);
+                batches.add(net.slavus.spaas.agent.AgentEvents.parse(r.body()));
+            }
+            assertEquals(List.of("die", "start", "health_status"),
+                    batches.get(0).stream().map(net.slavus.spaas.agent.DockerEvent::action).toList());
+            assertEquals("unhealthy", batches.get(0).get(2).health());
+            assertEquals(List.of("oom", "die"),
+                    batches.get(1).stream().map(net.slavus.spaas.agent.DockerEvent::action).toList());
+            net.slavus.spaas.agent.DockerEvent e = batches.get(1).get(0);
+            assertEquals(1_800_000_002L, e.ts());
+            assertEquals("shop", e.project());
+            assertEquals("web", e.service());
+            assertEquals("shop-web-1", e.name());
+            assertEquals(id, e.containerId());
+        }
     }
 }

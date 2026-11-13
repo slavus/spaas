@@ -67,6 +67,13 @@ import org.jboss.logging.Logger;
  * oba. Kad je kursor ispred sata noda više od 60 s (sat vraćen unatrag, npr. NTP), skripta čita od
  * {@code sat noda − 15 min} (ponovno čitanje je idempotentno), pa uzorci nakon vraćanja sata nisu izgubljeni.
  *
+ * <p>Agent način (plan 9): kolektor noda sam šalje svaki uzorak na {@code POST /agent/v1/samples}
+ * ({@code agent.AgentListener}), a to ide u {@link #ingest(String, BufferedReader, String)}, isti upis kao za SSH.
+ * Push ne pomiče kursor SSH čitanja: uzorci koje agent nije uspio poslati ostaju na nodeu i čita ih SSH rezerva, koja
+ * se dok push stiže (zadnji unutar 2 min) pokreće tek svakih {@code spaas.agent.ssh-fallback} (zadano 10 min), a bez
+ * pusha kao za SSH node. Preklapanje pusha i SSH-a je bezopasno (upis je idempotentan); upis jednog noda je
+ * serijaliziran.
+ *
  * <p>U heapu je samo prethodni uzorak po nodeu (za brzine; uzorak bez {@code @caddy} prekida niz domena), zadnje
  * očitanje ({@link LatestMetrics}) i stanje noda. Izlaz SSH-a dekodira se u toku (base64 → gzip → parser redak po
  * redak), a točke se upisuju u dijelovima.
@@ -86,7 +93,20 @@ public class MetricsCollector implements NodeRemoved {
      * odbacuju kao uzorci iz budućnosti). {@code caddy}: edge dulje od 10 min ne daje promet Caddyja (razlog), inače
      * null.
      */
-    public record NodeHealth(Instant lastOk, int failures, String state, Long skewSeconds, String caddy) {}
+    public record NodeHealth(Instant lastOk, int failures, String state, Long skewSeconds, String caddy, String mode,
+            Instant agentLastPush) {
+
+        /** Bez načina rada (SSH node). */
+        public NodeHealth(Instant lastOk, int failures, String state, Long skewSeconds, String caddy) {
+            this(lastOk, failures, state, skewSeconds, caddy, null, null);
+        }
+    }
+
+    /** Izvor uzoraka za {@link #ingest(String, BufferedReader, String)}. */
+    public static final String SOURCE_SSH = "ssh";
+    public static final String SOURCE_AGENT = "agent";
+    /** Push agenta mlađi od ovoga: SSH rezerva samo svakih {@link #agentFallback} s. */
+    static final Duration AGENT_FRESH = Duration.ofMinutes(2);
 
     static final int FORMAT = 1;
     static final int UNREACHABLE_AFTER = 3;
@@ -135,11 +155,16 @@ public class MetricsCollector implements NodeRemoved {
         volatile int insertFailures;
         /** SSH greška dok je node bio zauzet (NodeOps): po završetku operacije čita se odmah. */
         volatile boolean busySeen;
+        /** Zadnji primljeni push agenta (sat kontrolera), null: nikad. */
+        volatile Instant agentLastPush;
+        /** Zadnji pokušaj SSH čitanja (epoch s) i broj uzoraka koji su tada ostali na nodeu. */
+        volatile long lastSshRead;
+        volatile int lastRest;
     }
 
     /** Snimka repoa za čitanja: edge, upravlja li spaas Caddyjem i compose projekt → servis po nodeu. */
     record Topology(long at, String head, Set<String> nodes, String edge, boolean caddyManaged,
-            Map<String, Map<String, String>> services) {}
+            Map<String, Map<String, String>> services, Set<String> agents) {}
 
     private final MetricsStore store;
     private final LatestMetrics latest;
@@ -157,6 +182,13 @@ public class MetricsCollector implements NodeRemoved {
     Consumer<String> reinstall = n -> {};
     /** {@code BackupInstaller.refreshCollectorTarget} (i bez remotea). */
     Runnable refreshTarget = () -> {};
+    /** SSH rezerva agent noda dok push stiže, u sekundama ({@code spaas.agent.ssh-fallback}). */
+    volatile long agentFallback = Duration.ofMinutes(10).toSeconds();
+
+    @Inject
+    void agentFallback(@ConfigProperty(name = "spaas.agent.ssh-fallback", defaultValue = "10m") Duration fallback) {
+        this.agentFallback = Math.max(TICK.toSeconds(), fallback.toSeconds());
+    }
 
     private final Map<String, NodeState> nodes = new ConcurrentHashMap<>();
     private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
@@ -284,6 +316,7 @@ public class MetricsCollector implements NodeRemoved {
         List<String> candidates = t.nodes().stream()
                 .filter(n -> !inFlight.contains(n))
                 .filter(n -> state(n, now).nextDue <= now)
+                .filter(n -> !pushCovers(t, n, state(n, now), now))
                 .sorted(Comparator.comparingLong((String n) -> state(n, now).nextDue).thenComparing(n -> n))
                 .toList();
         List<String> due = new ArrayList<>();
@@ -324,6 +357,16 @@ public class MetricsCollector implements NodeRemoved {
         return due;
     }
 
+    /**
+     * Agent node čiji push stiže (zadnji unutar {@link #AGENT_FRESH}) i na kojem nije ostao zaostatak čita se SSH-om tek
+     * {@link #agentFallback} s nakon zadnjeg SSH čitanja.
+     */
+    private boolean pushCovers(Topology t, String node, NodeState st, long now) {
+        Instant push = st.agentLastPush;
+        return t.agents().contains(node) && push != null && now - push.getEpochSecond() < AGENT_FRESH.toSeconds()
+                && st.lastRest == 0 && now - st.lastSshRead < agentFallback;
+    }
+
     private NodeState state(String node, long now) {
         return nodes.computeIfAbsent(node, n -> {
             NodeState s = new NodeState();
@@ -355,7 +398,7 @@ public class MetricsCollector implements NodeRemoved {
                     lastTopologyWarn = now;
                     LOG.warnf("Metrike: repo se ne može pročitati (%s); ostaje zadnja poznata snimka", message(e));
                 }
-                t = new Topology(now, t.head(), t.nodes(), t.edge(), t.caddyManaged(), t.services());
+                t = new Topology(now, t.head(), t.nodes(), t.edge(), t.caddyManaged(), t.services(), t.agents());
             }
             topology = t;
             return t;
@@ -376,8 +419,12 @@ public class MetricsCollector implements NodeRemoved {
             services.computeIfAbsent(s.node(), k -> new HashMap<>()).put(project, s.name());
         }
         ClusterConfig c = state.cluster();
+        Set<String> agents = new java.util.HashSet<>();
+        state.nodes().forEach((n, cfg) -> {
+            if (cfg.mode() == net.slavus.spaas.repo.NodeConfig.Mode.AGENT) agents.add(n);
+        });
         t = new Topology(now, head, Set.copyOf(state.nodes().keySet()), c.edgeNode(),
-                c.caddy() == null || c.caddy().takenOver(), services);
+                c.caddy() == null || c.caddy().takenOver(), services, Set.copyOf(agents));
         return t;
     }
 
@@ -413,6 +460,8 @@ public class MetricsCollector implements NodeRemoved {
         long now = started.getEpochSecond();
         NodeState st = state(node, now);
         st.nextDue = now + interval;
+        st.lastSshRead = now;
+        st.lastRest = 0;
         long cursor = store.cursor(node).orElse(0);
         ExecResult r;
         try (NodeExecutor ex = executors.forNode(node)) {
@@ -472,20 +521,49 @@ public class MetricsCollector implements NodeRemoved {
         }
         st.collectorError = null;
         int rest = (int) Math.min(Integer.MAX_VALUE, Math.max(0, remaining));
+        st.lastRest = rest;
         if (rest > 0) st.nextDue = now;
+        BufferedReader in = nl2 < 0 ? null : base64Gzip(out, nl2 + 1);
+        synchronized (st) {
+            return ingest(node, st, started, now, in, after, cursor, rest, SOURCE_SSH);
+        }
+    }
 
+    /**
+     * Uzorci koje je agent noda poslao ({@code POST /agent/v1/samples}): isti upis kao SSH čitanje, ali bez pomaka
+     * kursora (uzorci koje agent nije poslao ostaju na nodeu za SSH rezervu). Ne baca zbog sadržaja; greška je u
+     * rezultatu.
+     */
+    public ReadResult ingest(String node, BufferedReader samples, String source) {
+        Instant started = clock.instant();
+        long now = started.getEpochSecond();
+        NodeState st = state(node, now);
+        synchronized (st) {
+            ReadResult r = ingest(node, st, started, now, samples, null, 0, 0, source);
+            if (r.error() == null && SOURCE_AGENT.equals(source)) {
+                st.agentLastPush = started;
+                st.collectorError = null;
+            }
+            return r;
+        }
+    }
+
+    /**
+     * Upis paketa uzoraka noda ({@code in} null: prazan paket). Samo SSH ({@code after} nije null) pomiče kursor, i to
+     * tek nakon uspješnog upisa svih točaka. Zovi s bravom {@code st}.
+     */
+    private ReadResult ingest(String node, NodeState st, Instant started, long now, BufferedReader in, Long after,
+            long cursor, int rest, String source) {
         Batch b = new Batch(node, now);
         // pomaknut sat noda: točke idu na sat kontrolera (inače bi bile u budućnosti ili prošlosti i vukle rollup
         // unatrag); odstupanje ostaje pažnja clock-skew
-        b.shift = st.skew == null ? 0 : -skew;
+        b.shift = st.skew == null ? 0 : -st.skew;
         b.edge = node.equals(topology().edge());
         b.lowDisk = lowDisk();
         Sample before = st.prev;
-        // sat vraćen unatrag (after < kursor): novi kursor smije biti manji od starog
-        long newCursor;
         try {
-            if (nl2 >= 0) {
-                read(out, nl2 + 1, st, b);
+            if (in != null) {
+                parse(in, st, b);
             }
             b.flush();
             if (b.du != null && !b.lowDisk) {
@@ -493,21 +571,24 @@ public class MetricsCollector implements NodeRemoved {
                 store.putDu(node, "data", keepMissing(node, "data", b.du.data(), onNode), b.du.ts());
                 store.putDu(node, "backups", keepMissing(node, "backups", b.du.backups(), onNode), b.du.ts());
             }
-            newCursor = after < cursor ? Math.max(after, b.maxTs) : Math.max(cursor, b.maxTs);
-            if (newCursor != cursor) {
-                store.setCursor(node, newCursor);
+            if (after != null) {
+                // sat vraćen unatrag (after < kursor): novi kursor smije biti manji od starog
+                long newCursor = after < cursor ? Math.max(after, b.maxTs) : Math.max(cursor, b.maxTs);
+                if (newCursor != cursor) {
+                    store.setCursor(node, newCursor);
+                }
             }
         } catch (IOException | RuntimeException e) {
             // kursor ostaje: isti paket se čita ponovno (upis je idempotentan); niz brzina kreće od istog uzorka
             st.prev = before;
-            st.nextDue = now + interval;
+            if (SOURCE_SSH.equals(source)) st.nextDue = now + interval;
             st.insertFailures++;
             String msg = "upis uzoraka: " + message(e);
             if (st.insertFailures >= INSERT_FAILURES_ATTENTION) {
                 // isti paket ne prolazi više puta zaredom (npr. oštećen uzorak ili baza): pažnja metrics-unavailable
                 st.collectorError = msg + " (" + st.insertFailures + " puta zaredom)";
             }
-            LOG.warnf("Metrike noda %s: %s", node, msg);
+            LOG.warnf("Metrike noda %s (%s): %s", node, source, msg);
             return new ReadResult(0, rest, msg);
         }
         st.insertFailures = 0;
@@ -605,20 +686,59 @@ public class MetricsCollector implements NodeRemoved {
                 s.stats(), null, s.du(), s.errors());
     }
 
-    /** base64(gzip(uzorci)) od {@code start} do kraja izlaza, u toku. */
-    private void read(String out, int start, NodeState st, Batch b) throws IOException {
+    /**
+     * base64(gzip(uzorci)) od {@code start} do kraja izlaza, dekodira se u toku (tek pri čitanju); null kad nema
+     * ničega.
+     */
+    private static BufferedReader base64Gzip(String out, int start) {
         int end = out.length();
         while (end > start && Character.isWhitespace(out.charAt(end - 1))) end--;
-        if (end <= start) return;
+        if (end <= start) return null;
+        InputStream chars = new CharsInputStream(out, start, end);
+        return new BufferedReader(new InputStreamReader(new LazyGzip(Base64.getDecoder().wrap(chars)),
+                StandardCharsets.UTF_8));
+    }
+
+    /** Uzorci iz {@code in} u paket {@code b}. */
+    private void parse(BufferedReader in, NodeState st, Batch b) throws IOException {
         Set<String> known = domains.get();
         SampleParser parser = SampleParser.keyed(h -> ConfiguredHosts.key(known, h));
         Function<Sample.Ps, String> serviceOf = serviceOf(b.node);
-        InputStream chars = new CharsInputStream(out, start, end);
-        try (BufferedReader in = new BufferedReader(new InputStreamReader(
-                new GZIPInputStream(Base64.getDecoder().wrap(chars)), StandardCharsets.UTF_8))) {
+        try (in) {
             parser.parse(in, s -> sample(s, st, b, serviceOf));
         }
         b.maxTs = Math.max(b.maxTs, parser.maxTs());
+    }
+
+    /** {@link GZIPInputStream} koji zaglavlje čita tek pri prvom čitanju (greška ide u upis, ne u stvaranje). */
+    private static final class LazyGzip extends InputStream {
+        private final InputStream raw;
+        private InputStream gz;
+
+        LazyGzip(InputStream raw) {
+            this.raw = raw;
+        }
+
+        private InputStream gz() throws IOException {
+            if (gz == null) gz = new GZIPInputStream(raw);
+            return gz;
+        }
+
+        @Override
+        public int read() throws IOException {
+            return gz().read();
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            return gz().read(b, off, len);
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (gz != null) gz.close();
+            else raw.close();
+        }
     }
 
     private void sample(Sample s, NodeState st, Batch b, Function<Sample.Ps, String> serviceOf) {
@@ -714,15 +834,17 @@ public class MetricsCollector implements NodeRemoved {
     public Map<String, NodeHealth> health() {
         Instant now = clock.instant();
         Map<String, NodeHealth> out = new TreeMap<>();
+        Topology t = topology;
         nodes.forEach((n, st) -> {
-            if (st.firstOk == null && st.failures < UNREACHABLE_AFTER) return;
+            if (st.firstOk == null && st.failures < UNREACHABLE_AFTER && st.agentLastPush == null) return;
             String state;
             if (st.failures >= UNREACHABLE_AFTER) {
                 state = "unreachable";
             } else if (st.collectorError != null) {
                 state = "no-collector";
             } else {
-                Instant since = st.lastSample != null ? st.lastSample : st.firstOk;
+                Instant since = st.lastSample != null ? st.lastSample
+                        : st.firstOk != null ? st.firstOk : st.agentLastPush;
                 state = Duration.between(since, now).compareTo(STALE_AFTER) > 0 ? "stale" : "ok";
             }
             String caddy = null;
@@ -731,7 +853,8 @@ public class MetricsCollector implements NodeRemoved {
                 caddy = st.caddyError != null ? "Caddy: " + st.caddyError
                         : "kolektor nema putanju spaas Caddyja (SPAAS_CADDY_COMPOSE)";
             }
-            out.put(n, new NodeHealth(st.lastOk, st.failures, state, st.skew, caddy));
+            String mode = t == null ? null : t.agents().contains(n) ? "agent" : "ssh";
+            out.put(n, new NodeHealth(st.lastOk, st.failures, state, st.skew, caddy, mode, st.agentLastPush));
         });
         return out;
     }

@@ -865,6 +865,8 @@
 		"kod": {
 			"ACME_EMAIL_INVALID": "L'e-mail ACME n'est pas une adresse valide.",
 			"ADMINS_CHANGE_FORBIDDEN": "Vous n'avez pas le droit de modifier les administrateurs du service.",
+			"AGENT_NOT_ON_EDGE": "Le nœud edge ne peut pas fonctionner en mode agent : le contrôleur s'y exécute.",
+			"AGENT_PORT_PUBLIC": "Le pare-feu du nœud edge ne bloque pas les nouvelles connexions : le port agent 7080 est donc aussi accessible depuis l'extérieur ; les requêtes restent protégées par la clé du nœud et la vérification de l'adresse wg.",
 			"APP_YML_INVALID": "app.yml n'est pas valide.",
 			"ASSIGNMENT_NOT_FOUND": "L'attribution n'existe pas.",
 			"BACKUP_CREDENTIALS_INVALID": "Les identifiants de sauvegarde ne sont pas valides.",
@@ -2643,6 +2645,7 @@
 			"registry": "identifiants du registry",
 			"webhook": "secret du webhook",
 			"notify": "secrets de notification (mot de passe SMTP, URL et secret du webhook)",
+			"agent": "clé d'agent du nœud",
 			"other": "autre"
 		},
 		"koristi": {
@@ -2652,6 +2655,7 @@
 			"target-node-copy": "temporairement sur le nœud cible pendant une copie",
 			"controller": "contrôleur uniquement",
 			"controller-and-node-pull": "contrôleur et nœud lors du pull",
+			"controller-and-own-node": "contrôleur et ce nœud",
 			"unknown": "inconnu"
 		},
 		"rotacijaVrsta": {
@@ -2665,6 +2669,7 @@
 			"registry": "Paramètres → Registries",
 			"webhook": "nouveau secret de webhook",
 			"notify": "Paramètres → Supervision",
+			"agent": "mode du nœud : SSH, puis de nouveau agent (nouvelle clé)",
 			"other": "-"
 		},
 		"stanjePrimatelja": {
