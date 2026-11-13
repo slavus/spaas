@@ -108,6 +108,13 @@ public record ClusterConfig(
         }
     }
 
+    /** Isti klaster s {@code formatVersion} (novi repo dobiva {@link RepoFormat#CURRENT}). */
+    public ClusterConfig withFormatVersion(int version) {
+        return new ClusterConfig(name, baseDomain, acmeEmail, dnsProvider, tlsMode, network, edgeNode, basePath,
+                allowServicesOnEdge, defaultLanguage, wgSubnet, hostPortStart, caddy, backup, adminIps, catalogs,
+                registries, git, swarm, networkMigration, version);
+    }
+
     /** {@code swarm} iz cluster.yml ili zadane postavke ({@link Swarm#DEFAULTS}). */
     public Swarm swarmSettings() {
         return swarm == null ? Swarm.DEFAULTS : swarm;

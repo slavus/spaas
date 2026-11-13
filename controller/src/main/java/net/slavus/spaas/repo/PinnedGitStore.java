@@ -95,6 +95,11 @@ public final class PinnedGitStore implements GitStore {
         return git.changedPaths(c);
     }
 
+    @Override
+    public Map<String, String> trailers(String c) {
+        return git.trailers(c);
+    }
+
     private static UnsupportedOperationException readOnly() {
         return new UnsupportedOperationException("pogled na commit je samo za čitanje");
     }

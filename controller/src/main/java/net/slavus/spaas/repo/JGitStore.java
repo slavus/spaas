@@ -419,6 +419,19 @@ public class JGitStore implements GitStore {
     }
 
     @Override
+    public synchronized Map<String, String> trailers(String commit) {
+        try (RevWalk rw = new RevWalk(repo)) {
+            ObjectId id = repo.resolve(commit);
+            if (id == null) {
+                throw new IllegalArgumentException("Commit ne postoji: " + commit);
+            }
+            return CommitTrailers.parse(rw.parseCommit(id).getFullMessage());
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
     public synchronized List<String> changedPaths(String commit) {
         try (RevWalk rw = new RevWalk(repo)) {
             ObjectId id = repo.resolve(commit);

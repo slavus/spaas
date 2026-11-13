@@ -1107,6 +1107,7 @@
 			"REMOTE_UNREACHABLE": "Il remote non è raggiungibile.",
 			"REMOTE_URL_INVALID": "L'indirizzo del remote non è valido.",
 			"REPLICAS_FORBIDDEN": "Le repliche non sono consentite.",
+			"REPO_FORMAT_NEWER": "Il repository usa un formato più recente di quello supportato da questo controller: il controller è in sola lettura. Aggiorna spaas.",
 			"RESTART_PENDING": "Il controller si sta riavviando con il nuovo remote git; le modifiche saranno possibili dopo il riavvio.",
 			"RESTART_POLICY": "La restart policy deve essere unless-stopped o always.",
 			"RESTORE_COPY_EXISTS": "Esiste già una copia di ripristino.",

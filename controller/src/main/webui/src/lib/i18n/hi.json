@@ -1106,6 +1106,7 @@
 			"REMOTE_UNREACHABLE": "Remote उपलब्ध नहीं है।",
 			"REMOTE_URL_INVALID": "Remote का पता अमान्य है।",
 			"REPLICAS_FORBIDDEN": "replicas की अनुमति नहीं है।",
+			"REPO_FORMAT_NEWER": "रिपॉज़िटरी इस कंट्रोलर द्वारा समर्थित फ़ॉर्मैट से नए फ़ॉर्मैट में है: कंट्रोलर केवल पढ़ने के लिए है। spaas को अपग्रेड करें।",
 			"RESTART_PENDING": "कंट्रोलर नए git remote के साथ फिर से शुरू हो रहा है; बदलाव रीस्टार्ट के बाद संभव हैं।",
 			"RESTART_POLICY": "restart policy unless-stopped या always होनी चाहिए।",
 			"RESTORE_COPY_EXISTS": "एक restore प्रति पहले से मौजूद है।",

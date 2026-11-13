@@ -71,11 +71,13 @@ public class ApiTestResource implements QuarkusTestResourceLifecycleManager {
                     tlsMode: internal
                     edgeNode: edge
                     allowServicesOnEdge: true
+                    formatVersion: 2
                     """);
             write(dir, "nodes/edge.yml", """
                     name: edge
                     address: 127.0.0.1
                     hostKey: SHA256:x
+                    mode: ssh
                     """);
             write(dir, "cluster/recipients.txt", "# primatelji\n\n" + recipient + "\n");
             g.add().addFilepattern(".").call();

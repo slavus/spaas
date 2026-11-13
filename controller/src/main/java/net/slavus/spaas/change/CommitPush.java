@@ -5,6 +5,7 @@ import java.util.Set;
 import net.slavus.spaas.repo.CommitSource;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.PushRejectedException;
+import net.slavus.spaas.repo.RepoFormatGuard;
 
 /** Commit i push uz poništavanje lokalnog commita ako push ne uspije. Zovi unutar {@link RepoLock}. */
 public final class CommitPush {
@@ -49,6 +50,23 @@ public final class CommitPush {
      */
     public static String run(CommitSource source, GitStore git, String oldHead, Map<String, byte[]> writes,
             Set<String> deletes, String message, String author, Map<String, String> trailers) {
+        // kontroler stariji od repoa radi samo za čitanje (RepoFormatNewerException, 409 REPO_FORMAT_NEWER)
+        RepoFormatGuard.checkWritable(git);
+        return commitAndPush(source, git, oldHead, writes, deletes, message, author, trailers);
+    }
+
+    /**
+     * Samo za {@code repo.RepoMigrator}: commit koji mijenja sam format repoa (povratak migracije nakon neuspjele
+     * nadogradnje spaasa), pa smije i kad je repo u novijem formatu od podržanog. Zamrznut repo ga i dalje odbija.
+     */
+    public static String runFormatChange(GitStore git, String oldHead, Map<String, byte[]> writes,
+            Set<String> deletes, String message, String author, Map<String, String> trailers) {
+        return commitAndPush(CommitSource.JOB, git, oldHead, writes, deletes, message, author, trailers);
+    }
+
+    private static String commitAndPush(CommitSource source, GitStore git, String oldHead,
+            Map<String, byte[]> writes, Set<String> deletes, String message, String author,
+            Map<String, String> trailers) {
         String reason = frozen;
         if (reason != null) throw new RestartPendingException(reason);
         String tagged = source.tag(message, trailers);

@@ -72,9 +72,13 @@ RUN set -eu; \
 # (glibc 2.28) i binarni ne krene ("GLIBC_2.34 not found").
 FROM quay.io/quarkus/ubi9-quarkus-micro-image:2.0@sha256:4acf041cabe380e84ec4eb28c89751a1c92edc8975cb7dbae977dc4554a3954e
 ARG SPAAS_VERSION=0.0.0-dev
+# format repoa koji ovaj kontroler podržava (RepoFormat.CURRENT, brani DockerfileLabelTest): nadogradnja spaasa po
+# labeli zna hoće li novi kontroler migrirati repo i smije li se natrag na stariji image
+ARG REPO_FORMAT=2
 LABEL org.opencontainers.image.title="spaas-controller" \
       org.opencontainers.image.version="${SPAAS_VERSION}" \
-      org.opencontainers.image.source="https://github.com/slavus/spaas"
+      org.opencontainers.image.source="https://github.com/slavus/spaas" \
+      net.slavus.spaas.repo-format="${REPO_FORMAT}"
 WORKDIR /work/
 RUN mkdir -p /data/state /data/keys \
     && chown 1001:root /work /data/state /data/keys \

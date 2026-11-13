@@ -1106,6 +1106,7 @@
 			"REMOTE_UNREACHABLE": "The remote is unreachable.",
 			"REMOTE_URL_INVALID": "The remote address is invalid.",
 			"REPLICAS_FORBIDDEN": "Replicas are not allowed.",
+			"REPO_FORMAT_NEWER": "The repository uses a newer format than this controller supports: the controller is read-only. Upgrade spaas.",
 			"RESTART_PENDING": "The controller is restarting with the new git remote; changes are possible after the restart.",
 			"RESTART_POLICY": "The restart policy must be unless-stopped or always.",
 			"RESTORE_COPY_EXISTS": "A restore copy already exists.",

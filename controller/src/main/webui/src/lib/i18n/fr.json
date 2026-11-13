@@ -1107,6 +1107,7 @@
 			"REMOTE_UNREACHABLE": "Le remote est injoignable.",
 			"REMOTE_URL_INVALID": "L'adresse du remote est invalide.",
 			"REPLICAS_FORBIDDEN": "Les réplicas ne sont pas autorisés.",
+			"REPO_FORMAT_NEWER": "Le dépôt utilise un format plus récent que celui pris en charge par ce contrôleur : le contrôleur est en lecture seule. Mettez à jour spaas.",
 			"RESTART_PENDING": "Le contrôleur redémarre avec le nouveau remote git ; les modifications seront possibles après le redémarrage.",
 			"RESTART_POLICY": "La politique de redémarrage doit être unless-stopped ou always.",
 			"RESTORE_COPY_EXISTS": "Une copie de restauration existe déjà.",

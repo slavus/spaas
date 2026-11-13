@@ -152,6 +152,20 @@ public class RepoWatcher {
         this.enabled = enabled;
     }
 
+    /** Null: bez migracija formata repoa (testovi koji ih ne trebaju). */
+    private volatile net.slavus.spaas.repo.RepoMigrator migrator;
+    /**
+     * Repo je nakon zadnjeg dohvata u novijem formatu od podržanog: kontroler samo čita, ništa se ne primjenjuje (ni
+     * WireGuard, rbac, ključevi, vatrozid), a promjene s remotea čekaju u radnoj kopiji.
+     */
+    private volatile boolean newerFormat;
+
+    /** Repo starijeg formata migrira se nakon svakog uspješnog dohvata ({@link net.slavus.spaas.repo.RepoMigrator}). */
+    @Inject
+    public void setMigrator(net.slavus.spaas.repo.RepoMigrator migrator) {
+        this.migrator = migrator;
+    }
+
     /** Vanjski WireGuard peerovi gurnuti u git stižu na edge kroz {@link WireguardService#syncEdge}. */
     @Inject
     public void setWireguard(WireguardService wireguard) {
@@ -375,6 +389,9 @@ public class RepoWatcher {
                 LOG.warn(lastError, e);
             }
         });
+        if (newerFormat) {
+            return; // noviji format repoa: servisi koji rade se ne diraju (RepoFormatGuard)
+        }
         WireguardService wg = wireguard;
         if (wg != null && wgDirty.getAndSet(false)) {
             // izvan RepoLocka (redoslijed brava edgeLock pa RepoLock); greška ide u lastError i pažnju edgea
@@ -432,6 +449,34 @@ public class RepoWatcher {
         }
     }
 
+    /**
+     * Format repoa nakon dohvata (pod RepoLockom): noviji od podržanog daje grešku kruga (ništa se ne primjenjuje, a
+     * promjene s remotea ostaju neprimijenjene u radnoj kopiji); stariji se migrira (greška migracije ima vlastitu
+     * pažnju, a repo starijeg formata se i dalje primjenjuje). Pokvaren {@code formatVersion} prepušta grešku
+     * učitavanju klastera.
+     */
+    private String checkFormat() {
+        java.util.OptionalInt f;
+        try {
+            f = net.slavus.spaas.repo.RepoFormat.at(git);
+        } catch (IllegalArgumentException e) {
+            newerFormat = false;
+            return null;
+        }
+        int current = net.slavus.spaas.repo.RepoFormat.CURRENT;
+        if (f.isPresent() && f.getAsInt() > current) {
+            newerFormat = true;
+            return "Repo je u formatu " + f.getAsInt() + ", a ovaj kontroler podržava najviše format " + current
+                    + ": promjene s remotea se ne primjenjuju dok se spaas ne nadogradi";
+        }
+        newerFormat = false;
+        net.slavus.spaas.repo.RepoMigrator m = migrator;
+        if (f.isPresent() && f.getAsInt() < current && m != null) {
+            m.migrate();
+        }
+        return null;
+    }
+
     /** {@code applied} dobiva uspješno primijenjene servise. */
     private String doSync(List<String> applied) {
         SyncResult r = git.fetchAndFastForward();
@@ -439,6 +484,10 @@ public class RepoWatcher {
             return DIVERGED;
         }
         lastSyncAt = java.time.Instant.now();
+        String format = checkFormat();
+        if (format != null) {
+            return format;
+        }
         // promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu;
         // nakon restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift
         Set<String> drained = new TreeSet<>();

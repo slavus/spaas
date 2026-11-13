@@ -27,11 +27,11 @@ public enum CommitSource {
         return tag(message, java.util.Map.of());
     }
 
-    private static final java.util.regex.Pattern EXTRA_KEY = java.util.regex.Pattern.compile("^Spaas-[A-Z][A-Za-z]*$");
+    private static final java.util.regex.Pattern EXTRA_KEY = java.util.regex.Pattern.compile("^Spaas-[A-Z][A-Za-z]*(?:-[A-Z][A-Za-z]*)*$");
 
     /**
      * Poruka s dodatnim trailerima ({@code Spaas-Backup}, {@code Spaas-Upgrade}...) prije {@value #TRAILER}, redom iz
-     * mape. Ključ mora biti {@code Spaas-<Riječ>} (ne {@value #TRAILER}), a vrijednost jedan redak.
+     * mape. Ključ mora biti {@code Spaas-<Riječ>[-<Riječ>…]} (npr. {@code Spaas-Repo-Format}; ne {@value #TRAILER}), a vrijednost jedan redak.
      */
     public String tag(String message, java.util.Map<String, String> extra) {
         StringBuilder sb = new StringBuilder(message.strip()).append("\n\n");

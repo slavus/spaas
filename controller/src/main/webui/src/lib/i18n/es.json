@@ -1107,6 +1107,7 @@
 			"REMOTE_UNREACHABLE": "El remoto no está accesible.",
 			"REMOTE_URL_INVALID": "La dirección del remoto no es válida.",
 			"REPLICAS_FORBIDDEN": "No se permiten réplicas.",
+			"REPO_FORMAT_NEWER": "El repositorio usa un formato más reciente del que admite este controlador: el controlador es de solo lectura. Actualiza spaas.",
 			"RESTART_PENDING": "El controlador se está reiniciando con el nuevo remoto git; los cambios serán posibles tras el reinicio.",
 			"RESTART_POLICY": "La política de reinicio debe ser unless-stopped o always.",
 			"RESTORE_COPY_EXISTS": "Ya existe una copia de restauración.",

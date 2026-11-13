@@ -90,6 +90,8 @@ class InitCommandTest {
         assertTrue(cluster.contains("edgeNode: edge"), cluster);
         assertTrue(cluster.contains("baseDomain: apps.example.hr"), cluster);
         assertTrue(cluster.contains("dnsProvider: hetzner"), cluster);
+        // novi repo je odmah u trenutnom formatu: bez migracije pri prvom pokretanju kontrolera
+        assertTrue(cluster.contains("formatVersion: " + net.slavus.spaas.repo.RepoFormat.CURRENT), cluster);
 
         String edge = remoteFile("nodes/edge.yml");
         assertTrue(edge.contains("address: host.docker.internal"), edge);

@@ -145,7 +145,8 @@ public class InitCommand implements QuarkusApplication {
                     opts.get("--acme-email"),
                     opts.get("--dns-provider"),
                     "internal".equals(opts.get("--tls")) ? ClusterConfig.TlsMode.INTERNAL : ClusterConfig.TlsMode.DNS,
-                    null, EDGE, null, true, null, null, 0);
+                    null, EDGE, null, true, null, null, 0)
+                    .withFormatVersion(net.slavus.spaas.repo.RepoFormat.CURRENT);
             NodeConfig edge = new NodeConfig(EDGE, edgeAddress, edgePort, "root", edgeHostKey, null, null, null,
                     NodeConfig.Mode.SSH, opts.containsKey("--base-path") ? trimSlash(opts.get("--base-path")) : null);
 

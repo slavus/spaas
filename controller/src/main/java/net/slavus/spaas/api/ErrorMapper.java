@@ -53,6 +53,17 @@ public class ErrorMapper {
                 Map.of("code", net.slavus.spaas.change.RestartPendingException.CODE, "error", e.getMessage()));
     }
 
+    /**
+     * Repo je u novijem formatu (kontroler je stariji od repoa i radi samo za čitanje): 409
+     * {@code {code: REPO_FORMAT_NEWER, error, repoFormat, supported}}.
+     */
+    @ServerExceptionMapper
+    public Response repoFormatNewer(net.slavus.spaas.repo.RepoFormatNewerException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code",
+                net.slavus.spaas.repo.RepoFormatNewerException.CODE, "error", e.getMessage(), "repoFormat",
+                e.repoFormat(), "supported", e.supported()));
+    }
+
     /** Na nodeu radi druga operacija: 409 {@code {code: NODE_BUSY, error, node, holder}}. */
     @ServerExceptionMapper
     public Response nodeBusy(NodeBusyException e) {
