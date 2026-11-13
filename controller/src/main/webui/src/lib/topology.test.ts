@@ -191,10 +191,33 @@ describe('podnožje topologije', () => {
 		});
 		const foot = screen.getByTestId('tp-foot');
 		expect(foot).toHaveTextContent(
-			t('topologijaPodnozje.tekst', { mreza: 'swarm', runtime: 'docker', edge: 'fsn01' })
+			[
+				t('topologijaPodnozje.mreza', { v: 'swarm' }),
+				t('topologijaPodnozje.runtime', { v: 'docker' }),
+				t('topologijaPodnozje.edge', { v: 'fsn01' })
+			].join(t('topologijaPodnozje.razdjelnik'))
 		);
 		// vrijednosti su istaknute
 		expect([...foot.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['swarm', 'docker', 'fsn01']);
+		session.me = null;
+	});
+
+	it('footerOmitsUnknownPartsAndIsolatesValues', () => {
+		// bez node.view nema edge noda, a mreža se još učitava: nepoznati dijelovi se izostavljaju (ne „edge ?“)
+		session.me = who([]);
+		const partial = render(Topology, { nodes: [], services: [], baseDomain: 'x.hr', mode: null, runtime: 'docker' });
+		const foot = screen.getByTestId('tp-foot');
+		expect(foot).toHaveTextContent(t('topologijaPodnozje.runtime', { v: 'docker' }));
+		expect(foot.textContent).not.toContain('?');
+		expect(foot).not.toHaveTextContent(t('topologijaPodnozje.edge', { v: '' }).trim());
+		expect([...foot.querySelectorAll('b')].map((b) => b.textContent)).toEqual(['docker']);
+		partial.unmount();
+
+		// vrijednosti su izolirane za dvosmjerni tekst (arapski)
+		session.me = who(['node.view']);
+		render(Topology, { nodes: [node('fsn01', true)], services: [], baseDomain: 'x.hr', mode: 'swarm', runtime: 'docker' });
+		const full = screen.getByTestId('tp-foot');
+		expect([...full.querySelectorAll('b > bdi')].map((b) => b.textContent)).toEqual(['swarm', 'docker', 'fsn01']);
 		session.me = null;
 	});
 

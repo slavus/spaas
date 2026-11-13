@@ -116,6 +116,43 @@ class SelfUpgradeMarkerTest {
         assertTrue(msg.contains("samo za čitanje") && msg.contains("docs/guide/upgrade.md"), msg);
     }
 
+    /**
+     * Povratak formata koji nije uspio (odbijen push, mreža) se ponavlja na sljedećim pokretanjima i u pozadini, ali
+     * samo dok je repo u novijem formatu; uspjeh se zapisuje i ne ponavlja.
+     */
+    @Test
+    void failedFormatRevertRetriedWhileFormatNewer() throws Exception {
+        SelfUpgradeMarker m = marker("0.9.0");
+        boolean[] newer = {true};
+        m.formatNewer = () -> newer[0];
+        revertResult = false;
+        m.write(pending("20261113-101500-aaaaaa").withStatus(SelfUpgradeMarker.ROLLED_BACK, "x",
+                "2026-11-13T10:21:00Z"));
+        m.handleStart();
+        assertEquals(1, reverted.size(), "jednom pri obradi zapisa");
+        assertEquals(Boolean.FALSE, m.read().orElseThrow().formatReverted());
+
+        // pozadinski pokušaj, i dalje ne uspijeva
+        m.retryFormatRevert();
+        assertEquals(2, reverted.size());
+        // repo više nije noviji (netko ga je ručno vratio): nema pokušaja
+        newer[0] = false;
+        m.retryFormatRevert();
+        m.handleStart();
+        assertEquals(2, reverted.size());
+
+        // sljedeće pokretanje, format i dalje noviji: pokušaj uspijeva i zapisuje se
+        newer[0] = true;
+        revertResult = true;
+        m.handleStart();
+        assertEquals(3, reverted.size());
+        assertEquals(Boolean.TRUE, m.read().orElseThrow().formatReverted());
+        assertTrue(audit.stream().anyMatch(a -> a.startsWith("admin|format repoa vraćen nakon povratka spaasa")),
+                audit.toString());
+        m.retryFormatRevert();
+        assertEquals(3, reverted.size());
+    }
+
     @Test
     void keepsLastThreeBackups() throws Exception {
         List<String> ids = List.of("20261101-100000-aaaaaa", "20261102-100000-bbbbbb", "20261103-100000-cccccc",

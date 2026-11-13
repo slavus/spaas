@@ -14,6 +14,25 @@ export type PaletteItem = {
 export const MAX_ITEMS = 12;
 
 /**
+ * Ključevi kataloga za prečac palete: na macOS-u (i iPadu) ⌘K, inače Ctrl+K. Prima `navigator` (ili ništa, npr.
+ * na poslužitelju).
+ */
+export function shortcutKeys(nav: { platform?: string } | undefined): { label: string; hint: string } {
+	return /mac|iphone|ipad/i.test(nav?.platform ?? '')
+		? { label: 'paleta.precacMac', hint: 'paleta.otvoriOpisMac' }
+		: { label: 'paleta.precac', hint: 'paleta.otvoriOpis' };
+}
+
+/**
+ * Prečac palete se ne preuzima kad je otvoren drugi modalni dijalog (dvije zamke fokusa) ni u uređivaču koda
+ * (`textarea.ed`: compose, .env, profil, Caddyfile), gdje pripada uređivaču.
+ */
+export function paletteShortcutBlocked(target: EventTarget | null, doc: Document): boolean {
+	if (doc.querySelector('[aria-modal="true"]')) return true;
+	return target instanceof Element && !!target.closest('textarea.ed');
+}
+
+/**
  * Stavke palete (mockup `openPalette`), samo ono što korisnik smije otvoriti: stranice prema navigaciji, kartice
  * Postavki prema pravima, „Novi servis“ uz `svc.create` (ne u načinu „prikaži kao“, koji je samo za čitanje), po
  * vidljivom servisu servis, backup (upravljani servis) i logovi (`svc.logs`), te nodeovi uz `node.view`. Kontroler

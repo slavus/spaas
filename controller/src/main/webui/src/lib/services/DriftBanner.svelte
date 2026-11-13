@@ -70,7 +70,8 @@
 		error = null;
 		try {
 			message = await action();
-			toast(message, caddy ? undefined : service);
+			// jedna povratna informacija: servis toast, Caddy poruka stranice (onresolved)
+			if (!caddy) toast(message, service);
 			skipped = [];
 			await onresolved(message);
 		} catch (e) {
@@ -160,7 +161,6 @@
 			<Btn variant="danger" disabled={busy || readOnly} onclick={() => (confirm = true)}>{t('driftBanner.pregazi')}</Btn>
 		</div>
 	{/if}
-	{#if message}<p class="ok">{message}</p>{/if}
 	{#if error}<p class="err" role="alert">{error}</p>{/if}
 </div>
 

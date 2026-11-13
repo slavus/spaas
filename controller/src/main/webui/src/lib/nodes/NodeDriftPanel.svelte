@@ -71,8 +71,7 @@
 		error = null;
 		try {
 			const r = await api.acceptDrift('node', node, { files: chosen });
-			message = t('driftNoda.prihvaceno', { commit: short(r.commit) });
-			toast(message, node);
+			toast(t('driftNoda.prihvaceno', { commit: short(r.commit) }), node);
 			await load(node);
 			await onchanged?.();
 		} catch (e) {

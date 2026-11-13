@@ -16,7 +16,8 @@
 	import { language, LANGUAGES, TRANSLATIONS_GUIDE, type Lang } from '#lib/i18n/languages.ts';
 	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
 	import '#lib/styles/fonts.css';
-	import { refreshStatus, session } from '#lib/session.svelte.ts';
+	import { refreshStatus, refreshSync, session, SYNC_REFRESH_MS } from '#lib/session.svelte.ts';
+	import { shortcutKeys } from '#lib/palette.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import PasswordDialog from '#lib/PasswordDialog.svelte';
 	import { ago } from '#lib/format.ts';
@@ -49,6 +50,14 @@
 		const timer = setInterval(() => (now = Date.now()), 5000);
 		return () => clearInterval(timer);
 	});
+	/** stanje sinkronizacije se osvježava samo (bez `head`, koji obrasci drže kao `expectedHead`) */
+	$effect(() => {
+		if (!me || !seesSync) return;
+		const timer = setInterval(() => void refreshSync(), SYNC_REFRESH_MS);
+		return () => clearInterval(timer);
+	});
+	/** prečac palete prema platformi (⌘K na macOS-u) */
+	const paletteKeys = shortcutKeys(typeof navigator === 'undefined' ? undefined : navigator);
 
 	/** Navigacija prema pravima (mockup `hdr`); skrivanje je samo za udobnost, kontroler provjerava svaki poziv. */
 	const nav = $derived(
@@ -347,11 +356,11 @@
 			<button
 				type="button"
 				class="kbd"
-				aria-label={t('paleta.otvoriOpis')}
+				aria-label={t(paletteKeys.hint)}
 				aria-haspopup="dialog"
 				onclick={() => (paletteOpen = true)}
 			>
-				<span>{t('paleta.otvori')}</span><b>{t('paleta.precac')}</b>
+				<span>{t('paleta.otvori')}</span><b>{t(paletteKeys.label)}</b>
 			</button>
 			<div class="gitst" class:bad={!!session.status?.repoError} data-testid="gitst">
 				{#if session.status?.head}

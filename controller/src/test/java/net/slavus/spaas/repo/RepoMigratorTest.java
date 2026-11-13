@@ -208,6 +208,59 @@ class RepoMigratorTest {
         assertEquals(List.of(), ok.attention());
     }
 
+    /**
+     * Neuspjela migracija se ne ponavlja svaki krug watchera (svaki pokušaj je lokalni commit, push i reset): ponovno
+     * tek kad se HEAD promijeni ili nakon odgode koja raste.
+     */
+    @Test
+    void failedMigrationRetriedOnlyOnNewHeadOrAfterBackoff() throws Exception {
+        int[] calls = {0};
+        RepoMigration broken = new RepoMigration() {
+            @Override
+            public int from() {
+                return 1;
+            }
+
+            @Override
+            public String title() {
+                return "pokvarena";
+            }
+
+            @Override
+            public void apply(MigrationContext ctx) {
+                calls[0]++;
+                throw new IllegalStateException("namjerna greška");
+            }
+        };
+        RepoMigrator m = new RepoMigrator(git, List.of(broken), 2);
+        java.util.concurrent.atomic.AtomicReference<java.time.Instant> now =
+                new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.parse("2026-11-13T10:00:00Z"));
+        m.clock = now::get;
+
+        assertTrue(m.migrate().failed());
+        assertEquals(1, calls[0]);
+        // isti HEAD, odmah: ne ponavlja se, ali i dalje javlja grešku (pažnja ostaje)
+        RepoMigrator.MigrationResult again = m.migrate();
+        assertTrue(again.failed());
+        assertTrue(again.error().contains("namjerna greška"), again.error());
+        assertEquals(1, calls[0]);
+        assertEquals(1, m.attention().size());
+
+        // nakon odgode: ponovni pokušaj; sljedeća odgoda je dulja
+        now.set(now.get().plus(RepoMigrator.RETRY_MIN));
+        assertTrue(m.migrate().failed());
+        assertEquals(2, calls[0]);
+        now.set(now.get().plus(RepoMigrator.RETRY_MIN));
+        m.migrate();
+        assertEquals(2, calls[0], "druga odgoda je dvostruka");
+
+        // novi HEAD: odmah ponovni pokušaj
+        remote.push(Map.of("a.txt", utf8("a")), "netko je gurnuo");
+        git.fetchAndFastForward();
+        m.migrate();
+        assertEquals(3, calls[0]);
+    }
+
     @Test
     void rejectedPushLeavesRepoUntouched() throws Exception {
         RepoMigrator m = production();
@@ -252,6 +305,23 @@ class RepoMigratorTest {
         // povratak bez migracijskih commitova nema što vratiti
         assertTrue(old.revertAfterRollback(git.head()));
         assertEquals(4, git.log(10, null).size(), "seed, migracija, compose, povratak");
+    }
+
+    /** Povratak prvo dohvaća remote: tuđi kasniji commit na remoteu ne smije dati odbijen push i trajno „samo čita“. */
+    @Test
+    void revertFetchesRemoteFirst() throws Exception {
+        String headBefore = git.head();
+        RepoMigrator newer = new RepoMigrator(git, List.of(new M1To2(), new Step(2)), 3);
+        assertTrue(newer.migrate().migrated());
+        // netko je u međuvremenu gurnuo na remote (lokalna kopija ga još nema)
+        String foreign = remote.push(Map.of("services/alfa/compose.yml", utf8("services: {}\n")), "alfa: compose");
+
+        assertTrue(production().revertAfterRollback(headBefore));
+
+        assertEquals(git.head(), remote.head());
+        assertEquals(foreign, git.log(2, null).get(1).id());
+        assertEquals(1, RepoFormat.read(git.read("cluster.yml").orElseThrow()));
+        assertEquals("services: {}\n", text("services/alfa/compose.yml"));
     }
 
     @Test

@@ -3,7 +3,7 @@
 	import { canAnyService } from '../access';
 	import { api, type ServiceSummary } from '../api';
 	import { t } from '../i18n/t';
-	import { buildItems, filterItems, type PaletteItem } from '../palette';
+	import { buildItems, filterItems, paletteShortcutBlocked, type PaletteItem } from '../palette';
 	import { session } from '../session.svelte';
 	import { focusTrap } from './focusTrap';
 	import { portal } from './portal';
@@ -55,7 +55,15 @@
 	}
 
 	function onwindowkey(e: KeyboardEvent) {
-		if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && session.me) {
+		if (
+			(e.ctrlKey || e.metaKey) &&
+			!e.altKey &&
+			!e.shiftKey &&
+			e.key.toLowerCase() === 'k' &&
+			session.me &&
+			// otvorena paleta je i sama aria-modal: prečac u njoj ostaje njen
+			(open || !paletteShortcutBlocked(e.target, document))
+		) {
 			e.preventDefault();
 			open = true;
 		}

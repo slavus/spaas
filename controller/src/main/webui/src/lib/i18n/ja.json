@@ -112,6 +112,8 @@
 		"otvori": "検索",
 		"otvoriOpis": "コマンドパレット（Ctrl+K）",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "コマンドパレット（⌘K）",
+		"precacMac": "⌘ K",
 		"naslov": "コマンドパレット",
 		"upit": "サービス、ノード、操作…",
 		"nista": "一致する項目はありません。",
@@ -140,7 +142,10 @@
 		"syncNikad": "まだ同期に成功していません"
 	},
 	"topologijaPodnozje": {
-		"tekst": "ネットワーク {mreza}、runtime {runtime}、edge {edge}",
+		"mreza": "ネットワーク {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": "、",
 		"uredi": "ネットワークを編集"
 	},
 	"prijava": {

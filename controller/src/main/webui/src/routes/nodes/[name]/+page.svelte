@@ -118,7 +118,8 @@
 	async function copySsh() {
 		if (!node) return;
 		const cmd = sshCommand(node);
-		copied = (await copyText(cmd)) ? t('node.kopirano', { cmd }) : t('node.kopirajRucno', { cmd });
+		// uspjeh javlja toast; ručno kopiranje traži naredbu na zaslonu
+		copied = (await copyText(cmd)) ? null : t('node.kopirajRucno', { cmd });
 	}
 </script>
 
@@ -165,7 +166,7 @@
 		{#key node.name}
 			<!-- kartice same nude akcije prema pravima (node.manage, cluster.settings) i „prikaži kao“ -->
 			{#if tab === 'system'}
-				<NodeSystem {node} {nodes} />
+				<NodeSystem {node} {nodes} onchanged={() => load(name, true)} />
 			{:else if tab === 'security'}
 				<NodeSecurity {node} />
 			{:else if tab === 'profile'}

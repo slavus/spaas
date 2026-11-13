@@ -22,9 +22,11 @@
 		node: NodeSummary;
 		/** svi nodeovi (modal ažuriranja prikazuje redoslijed) */
 		nodes: NodeSummary[];
+		/** ponovno učitavanje noda (nakon prebacivanja načina koje ostaje na zaslonu zbog upozorenja) */
+		onchanged?: () => void | Promise<void>;
 	}
 
-	let { node, nodes }: Props = $props();
+	let { node, nodes, onchanged }: Props = $props();
 
 	const SHOWN = 40;
 
@@ -83,8 +85,11 @@
 		try {
 			if (!session.status) await refreshStatus();
 			const r = await api.setNodeMode(node.name, to, session.status?.head ?? null);
-			if (r.warnings?.length) modeResult = { jobId: r.jobId, warnings: r.warnings };
-			else await goto(`/jobs/${r.jobId}`);
+			if (r.warnings?.length) {
+				modeResult = { jobId: r.jobId, warnings: r.warnings };
+				// korisnik ostaje ovdje: čip i gumb moraju pokazati novi način
+				await onchanged?.();
+			} else await goto(`/jobs/${r.jobId}`);
 		} catch (e) {
 			modeError = describe(e);
 		} finally {

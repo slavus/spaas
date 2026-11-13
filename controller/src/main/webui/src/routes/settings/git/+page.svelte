@@ -19,7 +19,6 @@
 	/** tekst nove tajne; samo do napuštanja stranice, nikad se ponovno ne dohvaća */
 	let secret = $state<string | null>(null);
 	let busy = $state(false);
-	let copied = $state<string | null>(null);
 	let confirmRotate = $state(false);
 	let confirmDisable = $state(false);
 
@@ -44,8 +43,7 @@
 		try {
 			const r = await api.rotateWebhookSecret();
 			secret = r.secret;
-			message = t('webhook.spremljeno', { commit: short(r.commit) });
-			toast(message);
+			toast(t('webhook.spremljeno', { commit: short(r.commit) }));
 			await load();
 		} catch (e) {
 			error = describe(e);
@@ -71,8 +69,9 @@
 		}
 	}
 
+	/** ishod kopiranja javlja toast (`copyText`) */
 	async function copy(text: string) {
-		copied = (await copyText(text)) ? t('webhook.kopirano') : t('webhook.kopiranjeNeRadi');
+		await copyText(text);
 	}
 </script>
 
@@ -140,7 +139,6 @@
 		</div>
 	{/if}
 
-	{#if copied}<div class="mu msg" role="status">{copied}</div>{/if}
 	{#if message}<div class="note info msg" role="status">{message}</div>{/if}
 	{#if error}<div class="note bad msg" role="alert">{error}</div>{/if}
 </div>

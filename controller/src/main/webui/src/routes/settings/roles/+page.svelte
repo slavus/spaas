@@ -114,8 +114,7 @@
 				draft.filter((x) => !x.locked).map((x) => ({ id: x.id, name: x.name, perms: x.perms })),
 				head
 			);
-			message = t('uloge.spremljeno', { commit: short(r.commit) });
-			toast(message);
+			toast(t('uloge.spremljeno', { commit: short(r.commit) }));
 			await load();
 			void refreshMe();
 		} catch (e) {
@@ -133,8 +132,7 @@
 		message = null;
 		try {
 			const r = await api.saveRbacRaw(rawText, raw.head);
-			message = t('uloge.rawSpremljeno', { commit: short(r.commit) });
-			toast(message);
+			toast(t('uloge.rawSpremljeno', { commit: short(r.commit) }));
 			await load();
 			void refreshMe();
 		} catch (e) {

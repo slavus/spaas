@@ -481,7 +481,9 @@ export interface NodeSummary {
 	agentLastPush?: string | null;
 }
 
-export type NodeMode = 'ssh' | 'agent';
+/** Načini rada noda (`NodeConfig.Mode`); oznake su u katalogu pod `nacinRada.<način>`. */
+export const NODE_MODES = ['ssh', 'agent'] as const;
+export type NodeMode = (typeof NODE_MODES)[number];
 
 /** Upozorenje promjene načina rada (npr. `AGENT_PORT_PUBLIC`); poruka poslužitelja je hrvatska. */
 export interface CodedWarning {

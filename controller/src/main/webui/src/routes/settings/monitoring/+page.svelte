@@ -258,8 +258,7 @@
 				expectedHead: view.head,
 				overrides: overrides(form)
 			});
-			message = t('nadzor.spremljeno', { commit: short(r.commit) });
-			toast(message);
+			toast(t('nadzor.spremljeno', { commit: short(r.commit) }));
 			delPassword = delUrl = delSecret = false;
 			await load();
 		} catch (e) {

@@ -185,6 +185,22 @@ class NodeUpdateJobTest {
         assertNull(tickAndAwait(), "gotov plan se ne ponavlja");
     }
 
+    /** Repo u novijem formatu (kontroler samo čita): restart u prozoru čeka, ne dira node. */
+    @Test
+    void windowRebootSkippedWhileRepoFormatNewer() {
+        f.node("n3").rebootRequiredAfterUpgrade = true;
+        f.await(svc.startUpdate("n3", new UpdateRequest(false, "window", null), "admin"));
+        String cluster = new String(f.store.read("cluster.yml").orElseThrow(),
+                java.nio.charset.StandardCharsets.UTF_8) + "formatVersion: 3\n";
+        net.slavus.spaas.change.CommitPush.runFormatChange(f.store, f.store.head(),
+                Map.of("cluster.yml", cluster.getBytes(java.nio.charset.StandardCharsets.UTF_8)), java.util.Set.of(),
+                "noviji kontroler", "test", Map.of());
+        f.now.set(Instant.parse("2026-11-08T03:00:30Z"));
+        assertNull(tickAndAwait(), "noviji format: ništa se ne pokreće");
+        assertFalse(f.node("n3").commands().contains(NodeUpdateJob.REBOOT));
+        assertEquals("pending", status.status("n3").plannedReboot().state());
+    }
+
     @Test
     void windowExpiredSkipsAndReports() {
         f.node("n3").rebootRequiredAfterUpgrade = true;

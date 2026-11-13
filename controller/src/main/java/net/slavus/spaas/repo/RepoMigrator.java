@@ -63,6 +63,15 @@ public class RepoMigrator {
     private final int target;
     private final boolean enabled;
     private volatile String failure;
+    /** Prva odgoda ponovnog pokušaja neuspjele migracije na istom HEAD-u; svaka sljedeća je dvostruka. */
+    static final java.time.Duration RETRY_MIN = java.time.Duration.ofMinutes(5);
+    /** Najdulja odgoda ponovnog pokušaja na istom HEAD-u. */
+    static final java.time.Duration RETRY_MAX = java.time.Duration.ofHours(6);
+    java.util.function.Supplier<java.time.Instant> clock = java.time.Instant::now;
+    /** HEAD zadnjeg pada migracije, uzastopni padovi na njemu i kad smije ponovno (pod RepoLockom). */
+    private String failedHead;
+    private int failedCount;
+    private java.time.Instant retryAt;
 
     @Inject
     public RepoMigrator(GitStore git, @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
@@ -127,7 +136,13 @@ public class RepoMigrator {
         }
         if (from >= target) {
             failure = null;
+            failedHead = null;
             return new MigrationResult(from, from, null, null);
+        }
+        // isti HEAD na kojem je pala: ponovni pokušaj tek nakon odgode (svaki je commit, push i reset)
+        String lastFailure = failure;
+        if (lastFailure != null && head.equals(failedHead) && clock.get().isBefore(retryAt)) {
+            return new MigrationResult(from, from, null, lastFailure);
         }
         Overlay ctx = new Overlay(git);
         try {
@@ -146,9 +161,16 @@ public class RepoMigrator {
             String commit = CommitPush.run(CommitSource.JOB, git, head, ctx.writes(), ctx.deletes(),
                     "spaas: format repoa " + from + " → " + target, AUTHOR, Map.of(TRAILER, from + "->" + target));
             failure = null;
+            failedHead = null;
             LOG.infof("Repo je migriran s formata %d na %d (commit %s)", from, target, commit);
             return new MigrationResult(from, target, commit, null);
         } catch (RuntimeException e) {
+            // odbijen push dohvaća remote, pa je HEAD nov i sljedeći krug pokušava odmah
+            String failedAt = git.head();
+            failedCount = failedAt != null && failedAt.equals(failedHead) ? failedCount + 1 : 1;
+            failedHead = failedAt;
+            java.time.Duration wait = RETRY_MIN.multipliedBy(1L << Math.min(failedCount - 1, 16));
+            retryAt = clock.get().plus(wait.compareTo(RETRY_MAX) > 0 ? RETRY_MAX : wait);
             return failed(from, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
         }
     }
@@ -178,8 +200,13 @@ public class RepoMigrator {
     }
 
     private boolean revertLocked(String headBefore) {
+        if (headBefore == null || git.head() == null) return false;
+        // na vrh remotea: inače bi tuđi kasniji commit dao odbijen push (a radna kopija je možda zaostala)
+        if (git.fetchAndFastForward().diverged()) {
+            LOG.warn("Povratak formata repoa: lokalna kopija se razišla s remoteom");
+            return false;
+        }
         String head = git.head();
-        if (head == null || headBefore == null) return false;
         List<CommitInfo> log = git.log(REVERT_SEARCH, null);
         int idx = -1;
         for (int i = 0; i < log.size(); i++) {
@@ -223,6 +250,11 @@ public class RepoMigrator {
         String commit = CommitPush.runFormatChange(git, head, writes, deletes, REVERT_MESSAGE, AUTHOR, Map.of());
         LOG.infof("Migracije formata repoa nakon %s su vraćene (commit %s)", headBefore, commit);
         return true;
+    }
+
+    /** Je li repo (s remoteom) u formatu novijem od podržanog; bez repoa ne. */
+    public boolean newerFormat() {
+        return enabled && RepoFormatGuard.newer(git);
     }
 
     /**

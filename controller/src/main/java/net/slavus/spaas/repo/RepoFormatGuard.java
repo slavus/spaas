@@ -22,10 +22,23 @@ public final class RepoFormatGuard {
     }
 
     /**
+     * Je li repo na HEAD-u u formatu novijem od {@link RepoFormat#CURRENT} (kontroler tada radi samo za čitanje: API
+     * odbija izmjene, zakazani poslovi ne diraju nodeove). Greška čitanja repoa nije „noviji“.
+     */
+    public static boolean newer(GitStore git) {
+        try {
+            OptionalInt f = formatOrEmpty(git);
+            return f.isPresent() && f.getAsInt() > RepoFormat.CURRENT;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /**
      * Format repoa na HEAD-u; prazno kad nema {@code cluster.yml} ili se format ne može pročitati (pokvaren
      * {@code cluster.yml} ruši učitavanje klastera i bez ove provjere, a ispravak se mora moći commitati).
      */
-    static OptionalInt formatOrEmpty(GitStore git) {
+    public static OptionalInt formatOrEmpty(GitStore git) {
         try {
             return RepoFormat.at(git);
         } catch (IllegalArgumentException e) {

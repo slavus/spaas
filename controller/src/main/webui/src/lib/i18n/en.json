@@ -112,6 +112,8 @@
 		"otvori": "search",
 		"otvoriOpis": "Command palette (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "Command palette (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "Command palette",
 		"upit": "service, node, action…",
 		"nista": "Nothing matches.",
@@ -140,7 +142,10 @@
 		"syncNikad": "sync has not succeeded yet"
 	},
 	"topologijaPodnozje": {
-		"tekst": "network {mreza}, runtime {runtime}, edge {edge}",
+		"mreza": "network {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "edit network"
 	},
 	"prijava": {

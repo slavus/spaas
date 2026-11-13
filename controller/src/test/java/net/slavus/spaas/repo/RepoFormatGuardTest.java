@@ -227,4 +227,30 @@ class RepoFormatGuardTest {
         assertTrue(m.done());
         assertNull(w.lastError());
     }
+
+    /**
+     * Noviji format smije dodati polja i vrijednosti enuma: ovaj kontroler ga i dalje čita (samo čita). Podržani
+     * format ostaje strog, da tipfeler u ručno gurnutom YAML-u ne prođe tiho.
+     */
+    @Test
+    void newerFormatWithUnknownFieldsStillReadable() throws Exception {
+        remote.push(Map.of(
+                "cluster.yml", utf8(CLUSTER + "formatVersion: 3\nnovoPolje: {a: 1}\nnetwork: mesh\n"),
+                "nodes/edge.yml", utf8("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\nmode: quantum\n"
+                        + "novoPoljeNoda: [1, 2]\n")), "noviji kontroler");
+        git.fetchAndFastForward();
+        net.slavus.spaas.change.ClusterState s = net.slavus.spaas.change.ClusterState.load(git);
+        assertEquals("test.local", s.cluster().baseDomain());
+        assertEquals(3, RepoFormat.of(s.cluster()));
+        assertEquals(ClusterConfig.Network.WIREGUARD, s.cluster().network(), "nepoznata mreža: zadana");
+        assertEquals(NodeConfig.Mode.SSH, s.nodes().get("edge").mode(), "nepoznat način: zadani ssh");
+        assertTrue(s.services().containsKey("alfa"));
+        assertTrue(RepoFormatGuard.newer(git));
+
+        // isto nepoznato polje u podržanom formatu je greška
+        remote.push(Map.of("cluster.yml", utf8(CLUSTER + "formatVersion: 2\nnovoPolje: x\n")), "tipfeler");
+        git.fetchAndFastForward();
+        assertThrows(IllegalStateException.class, () -> net.slavus.spaas.change.ClusterState.load(git));
+        assertFalse(RepoFormatGuard.newer(git));
+    }
 }

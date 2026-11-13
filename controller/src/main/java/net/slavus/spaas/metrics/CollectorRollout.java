@@ -15,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import net.slavus.spaas.backup.BackupInstaller;
 import net.slavus.spaas.node.NodeOps;
+import net.slavus.spaas.repo.GitStore;
+import net.slavus.spaas.repo.RepoFormatGuard;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
@@ -58,16 +60,26 @@ public class CollectorRollout {
      * verzijom kontrolera, dakle nakon restarta).
      */
     java.util.function.Predicate<String> outdatedImage = n -> false;
+    /** Je li repo u novijem formatu (kontroler samo čita, pa ne dira nodeove); vidi {@link RepoFormatGuard#newer}. */
+    java.util.function.BooleanSupplier repoFormatNewer = () -> false;
     private final java.util.Set<String> imageCurrent = ConcurrentHashMap.newKeySet();
     private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
 
     @Inject
     public CollectorRollout(MetricsCollector collector, NodeOps ops, Instance<BackupInstaller> installer,
+            Instance<GitStore> git,
             @ConfigProperty(name = "spaas.metrics.enabled", defaultValue = "true") boolean enabled) {
         this(collector, ops, enabled, node -> {
             if (!installer.isResolvable()) return "instalacija nije dostupna";
             return installer.get().installNodeChecked(node);
         });
+        this.repoFormatNewer = () -> {
+            try {
+                return git.isResolvable() && RepoFormatGuard.newer(git.get());
+            } catch (RuntimeException e) {
+                return false; // bez repoa (npr. remote nije postavljen) nema ni formata
+            }
+        };
         this.outdatedImage = node -> installer.isResolvable() && installer.get().nodeImageOutdated(node);
     }
 
@@ -105,6 +117,7 @@ public class CollectorRollout {
      * imageom; vraća taj node ili null.
      */
     String run() {
+        if (repoFormatNewer.getAsBoolean()) return null;
         long now = clock.instant().getEpochSecond();
         Map<String, MetricsCollector.NodeHealth> health = collector.health();
         attempts.keySet().retainAll(health.keySet());

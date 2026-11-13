@@ -50,7 +50,6 @@
 	let keepMsg = $state<string | null>(null);
 	let keepError = $state<string | null>(null);
 	let jobError = $state<string | null>(null);
-	let copied = $state<string | null>(null);
 	/** SHA256 otisak potvrđenog host ključa (računa se u pregledniku, kao ssh-keygen -lf) */
 	let hostKeyFp = $state<string | null>(null);
 	/** prune briše snimke izvan retencije: traži se potvrda u stranici */
@@ -214,8 +213,9 @@
 		}
 	}
 
+	/** ishod kopiranja javlja toast (`copyText`) */
 	async function copyKey(n: NodeSummary) {
-		if (n.backupSshKey && (await copyText(n.backupSshKey))) copied = n.name;
+		if (n.backupSshKey) await copyText(n.backupSshKey);
 	}
 
 	const retention: { key: keyof Keep; label: string }[] = [
@@ -356,7 +356,7 @@
 								{n.name} <span class="mu">{n.address}</span>
 								{#if n.backupSshKey}
 									<button type="button" class="link" onclick={() => copyKey(n)}
-										>{copied === n.name ? t('postavke.kopirano') : t('postavke.kopiraj')}</button
+										>{t('postavke.kopiraj')}</button
 									>
 								{/if}
 							</h4>

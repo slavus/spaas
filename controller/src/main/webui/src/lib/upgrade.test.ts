@@ -58,7 +58,12 @@ describe('Nadogradnje', () => {
 		expect(put.url).toBe('/api/registries/ghcr.io');
 		expect(JSON.parse(put.body!)).toEqual({ username: 'ana', password: 'Tajna-Token-55', insecure: false });
 
-		await screen.findByText(t('registryji.spremljeno', { commit: 'abcdef1' }));
+		// jedna povratna informacija: toast, bez iste poruke na stranici
+		const saved = t('registryji.spremljeno', { commit: 'abcdef1' });
+		const { toasts, clearToasts } = await import('./toast.svelte');
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(saved));
+		expect(screen.queryByText(saved)).toBeNull();
+		clearToasts();
 		expect(document.body.innerHTML).not.toContain('Tajna-Token-55');
 	});
 

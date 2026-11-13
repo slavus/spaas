@@ -112,6 +112,8 @@
 		"otvori": "rechercher",
 		"otvoriOpis": "Palette de commandes (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "Palette de commandes (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "Palette de commandes",
 		"upit": "service, nœud, action…",
 		"nista": "Aucun résultat.",
@@ -140,7 +142,10 @@
 		"syncNikad": "la synchronisation n’a pas encore réussi"
 	},
 	"topologijaPodnozje": {
-		"tekst": "réseau {mreza}, runtime {runtime}, edge {edge}",
+		"mreza": "réseau {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "modifier le réseau"
 	},
 	"prijava": {

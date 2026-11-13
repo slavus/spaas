@@ -68,8 +68,7 @@
 				target,
 				insecure ? { username: '', password: '', insecure } : { username: username.trim(), password, insecure }
 			);
-			message = t('registryji.spremljeno', { commit: short(r.commit) });
-			toast(message);
+			toast(t('registryji.spremljeno', { commit: short(r.commit) }));
 			close();
 			await load();
 		} catch (e) {

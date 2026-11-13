@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import type { Me } from '#lib/access.ts';
 import type { ServiceSummary, Status } from '#lib/api.ts';
 import { t } from '#lib/i18n/t.ts';
-import { buildItems, filterItems, type PaletteItem } from '#lib/palette.ts';
+import { buildItems, filterItems, shortcutKeys, type PaletteItem } from '#lib/palette.ts';
 import { session } from '#lib/session.svelte.ts';
 
 const goto = vi.fn();
@@ -162,6 +162,48 @@ describe('paleta naredbi', () => {
 		// Cmd+K (macOS) također otvara
 		await fireEvent.keyDown(window, { key: 'K', metaKey: true });
 		expect(await screen.findByRole('dialog')).toBeInTheDocument();
+	});
+
+	it('ctrlKIgnoredOverModalAndInCodeEditor', async () => {
+		setup();
+		// otvoren drugi modalni dijalog (Confirm, lozinka): paleta ne otvara drugu zamku fokusa
+		const modal = document.createElement('div');
+		modal.setAttribute('role', 'dialog');
+		modal.setAttribute('aria-modal', 'true');
+		document.body.append(modal);
+		try {
+			await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+			expect(screen.queryByRole('dialog', { name: t('paleta.naslov') })).toBeNull();
+		} finally {
+			modal.remove();
+		}
+
+		// uređivač koda (compose, .env, profil): prečac ostaje uređivaču
+		const ed = document.createElement('textarea');
+		ed.className = 'ed';
+		document.body.append(ed);
+		try {
+			const ev = new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true });
+			ed.dispatchEvent(ev);
+			await tick();
+			expect(ev.defaultPrevented).toBe(false);
+			expect(screen.queryByRole('dialog', { name: t('paleta.naslov') })).toBeNull();
+		} finally {
+			ed.remove();
+		}
+
+		// obično polje: prečac radi
+		await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+		expect(await screen.findByRole('dialog', { name: t('paleta.naslov') })).toBeInTheDocument();
+	});
+
+	it('shortcutLabelPerPlatform: ⌘K na macOS-u, inače Ctrl+K', () => {
+		expect(shortcutKeys({ platform: 'MacIntel' })).toEqual({ label: 'paleta.precacMac', hint: 'paleta.otvoriOpisMac' });
+		expect(shortcutKeys({ platform: 'iPad' })).toEqual({ label: 'paleta.precacMac', hint: 'paleta.otvoriOpisMac' });
+		expect(shortcutKeys({ platform: 'Linux x86_64' })).toEqual({ label: 'paleta.precac', hint: 'paleta.otvoriOpis' });
+		expect(shortcutKeys(undefined)).toEqual({ label: 'paleta.precac', hint: 'paleta.otvoriOpis' });
+		expect(t('paleta.precacMac')).toContain('⌘');
+		expect(t('paleta.otvoriOpisMac')).toContain('⌘');
 	});
 
 	it('arrowsAndEnterNavigate', async () => {

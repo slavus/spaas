@@ -102,8 +102,10 @@
 		message = null;
 		try {
 			const r = await api.saveLdap(settings(), password === '' ? null : password, view.head);
-			message = [t('ldapPostavke.spremljeno', { commit: short(r.commit) }), ...(r.warnings ?? [])].join(' ');
-			toast(t('ldapPostavke.spremljeno', { commit: short(r.commit) }), undefined, r.warnings?.length ? 'warn' : 'ok');
+			// uspjeh javlja toast; upozorenja ostaju na zaslonu (uz spremljeno, bez toasta)
+			const saved = t('ldapPostavke.spremljeno', { commit: short(r.commit) });
+			if (r.warnings?.length) message = [saved, ...r.warnings].join(' ');
+			else toast(saved);
 			await load();
 			void refreshMe();
 		} catch (e) {

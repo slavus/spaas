@@ -112,6 +112,8 @@
 		"otvori": "खोजें",
 		"otvoriOpis": "कमांड पैलेट (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "कमांड पैलेट (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "कमांड पैलेट",
 		"upit": "सर्विस, नोड, कार्रवाई…",
 		"nista": "कोई मेल नहीं मिला।",
@@ -140,7 +142,10 @@
 		"syncNikad": "sync अभी तक सफल नहीं हुआ"
 	},
 	"topologijaPodnozje": {
-		"tekst": "नेटवर्क {mreza}, runtime {runtime}, edge {edge}",
+		"mreza": "नेटवर्क {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "नेटवर्क बदलें"
 	},
 	"prijava": {

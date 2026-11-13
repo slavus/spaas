@@ -519,7 +519,12 @@ describe('drift noda', () => {
 		await fireEvent.click(screen.getByRole('button', { name: t('driftNoda.prihvati') }));
 		await waitFor(() => expect(calls.some((c) => c.url === '/api/drift/node/n1/accept')).toBe(true));
 		expect(calls.find((c) => c.url === '/api/drift/node/n1/accept')!.body).toMatchObject({ files: ['packages/htop'] });
-		expect(await screen.findByText(t('driftNoda.prihvaceno', { commit: 'abc1234' }))).toBeInTheDocument();
+		// jedna povratna informacija: toast (bez iste poruke u panelu)
+		const { toasts, clearToasts } = await import('#lib/toast.svelte.ts');
+		const done = t('driftNoda.prihvaceno', { commit: 'abc1234' });
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(done));
+		expect(screen.queryByText(done)).toBeNull();
+		clearToasts();
 	});
 
 	it('nodeDriftOverwriteConfirmsAndOpensJob', async () => {

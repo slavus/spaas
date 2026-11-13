@@ -41,7 +41,8 @@ import org.jboss.logging.Logger;
  *   <li>{@value #PENDING} i ova verzija je {@code to}: nakon spremnosti ({@link StartupReadiness}) status
  *       {@value #DONE} i audit;</li>
  *   <li>{@value #ROLLED_BACK} (jednom, {@code handled}): audit i {@link RepoMigrator#revertAfterRollback} od
- *       {@code headBefore}; pažnja {@value #KIND_ROLLED_BACK} 7 dana;</li>
+ *       {@code headBefore}; pažnja {@value #KIND_ROLLED_BACK} 7 dana. Neuspio povratak formata se ponavlja
+ *       ({@link #retryFormatRevert}) dok je repo u novijem formatu;</li>
  *   <li>{@value #DONE}: pažnja {@value #KIND_DONE} (info) 24 h;</li>
  *   <li>čuvaju se zadnja {@value #KEEP} direktorija {@code <state>/upgrade/<id>} (backup baze i ključeva, logovi).</li>
  * </ul>
@@ -101,6 +102,8 @@ public class SelfUpgradeMarker {
     private final BooleanSupplier ready;
     private final Supplier<Instant> clock;
     private final Object lock = new Object();
+    /** Je li repo u formatu novijem od podržanog (dok jest, neuspio povratak formata se ponavlja). */
+    BooleanSupplier formatNewer = () -> true;
 
     @Inject
     public SelfUpgradeMarker(@ConfigProperty(name = "spaas.state-dir") String stateDir, SpaasVersion version,
@@ -108,6 +111,7 @@ public class SelfUpgradeMarker {
             @org.eclipse.microprofile.health.Readiness StartupReadiness readiness) {
         this(Path.of(stateDir), version, audit::record, migrator::revertAfterRollback, readiness::isReady,
                 Instant::now);
+        this.formatNewer = migrator::newerFormat;
     }
 
     public SelfUpgradeMarker(Path stateDir, SpaasVersion version, Recorder audit,
@@ -135,6 +139,8 @@ public class SelfUpgradeMarker {
             Marker m = readOrNull();
             if (m != null && ROLLED_BACK.equals(m.status()) && !Boolean.TRUE.equals(m.handled())) {
                 rolledBack(m);
+            } else {
+                retryFormatRevert();
             }
             if (m != null && PENDING.equals(m.status())) expireStale(m);
             prune(m == null ? null : m.id());
@@ -219,6 +225,37 @@ public class SelfUpgradeMarker {
         audit.record(m.user(), "nadogradnja spaasa vraćena", m.from() + " → " + m.to() + ": " + m.reason()
                 + (reverted ? "" : "; format repoa nije vraćen"));
         LOG.warnf("Nadogradnja spaasa na %s je vraćena: %s", m.to(), m.reason());
+    }
+
+    /** Svakih 10 min: neuspio povratak formata repoa (vidi {@link #retryFormatRevert}). */
+    @io.quarkus.scheduler.Scheduled(every = "10m", delayed = "10m",
+            concurrentExecution = io.quarkus.scheduler.Scheduled.ConcurrentExecution.SKIP)
+    void scheduledRetry() {
+        retryFormatRevert();
+    }
+
+    /**
+     * Povratak formata koji nakon povratka spaasa nije uspio (odbijen push, mreža) ponavlja se na sljedećim
+     * pokretanjima i u pozadini, dok je repo u novijem formatu; inače bi kontroler trajno ostao samo za čitanje.
+     * Uspjeh se zapisuje ({@code formatReverted}) i ide u audit. Nikad ne baca.
+     */
+    public void retryFormatRevert() {
+        try {
+            Marker m = readOrNull();
+            if (m == null || !ROLLED_BACK.equals(m.status()) || !Boolean.TRUE.equals(m.handled())
+                    || !Boolean.FALSE.equals(m.formatReverted()) || !formatNewer.getAsBoolean()) {
+                return;
+            }
+            if (!Boolean.TRUE.equals(revertFormat.apply(m.headBefore()))) return;
+            synchronized (lock) {
+                Marker now = readOrNull();
+                if (now == null || !now.id().equals(m.id())) return;
+                write(now.handled(true));
+            }
+            audit.record(m.user(), "format repoa vraćen nakon povratka spaasa", m.from() + " → " + m.to());
+        } catch (RuntimeException e) {
+            LOG.warnf("Ponovni povratak formata repoa nije uspio: %s", e.getMessage());
+        }
     }
 
     /** Pažnja klastera ({@code cluster.settings}). */

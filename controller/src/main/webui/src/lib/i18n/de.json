@@ -112,6 +112,8 @@
 		"otvori": "suchen",
 		"otvoriOpis": "Befehlspalette (Strg+K)",
 		"precac": "Strg K",
+		"otvoriOpisMac": "Befehlspalette (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "Befehlspalette",
 		"upit": "Service, Node, Aktion…",
 		"nista": "Keine Treffer.",
@@ -140,7 +142,10 @@
 		"syncNikad": "Sync noch nicht erfolgreich"
 	},
 	"topologijaPodnozje": {
-		"tekst": "Netzwerk {mreza}, Runtime {runtime}, Edge {edge}",
+		"mreza": "Netzwerk {v}",
+		"runtime": "Runtime {v}",
+		"edge": "Edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "Netzwerk bearbeiten"
 	},
 	"prijava": {

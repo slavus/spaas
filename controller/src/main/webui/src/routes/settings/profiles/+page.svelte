@@ -95,8 +95,7 @@
 		try {
 			const r = await api.putProfile(current, yaml);
 			original = yaml;
-			msg = t('profili.spremljeno', { commit: short(r.commit) });
-			toast(msg);
+			toast(t('profili.spremljeno', { commit: short(r.commit) }));
 			await loadList();
 		} catch (e) {
 			if (e instanceof ValidationError) {
@@ -115,8 +114,7 @@
 		error = null;
 		try {
 			const r = await api.deleteProfile(current);
-			msg = t('profili.spremljeno', { commit: short(r.commit) });
-			toast(msg);
+			toast(t('profili.spremljeno', { commit: short(r.commit) }));
 			await loadList();
 			await loadYaml(current);
 		} catch (e) {

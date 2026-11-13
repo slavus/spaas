@@ -49,7 +49,6 @@
 	let gitBusy = $state(false);
 	let gitError = $state<string | null>(null);
 	let restarting = $state(false);
-	let copied = $state(false);
 
 	$effect(() => {
 		load();
@@ -154,8 +153,9 @@
 		}
 	}
 
+	/** ishod kopiranja javlja toast (`copyText`) */
 	async function copyKey() {
-		if (view?.deployKey) copied = await copyText(view.deployKey);
+		if (view?.deployKey) await copyText(view.deployKey);
 	}
 
 	function warningText(w: { code: string; message: string; count: number | null }): string {
@@ -308,7 +308,7 @@
 									<code class="val key">{view.deployKey}</code>
 									<p class="small mu">{t('klaster.gitDeployKeyOpis')}</p>
 									<div>
-										<button type="button" class="link" onclick={copyKey}>{copied ? t('webhook.kopirano') : t('webhook.kopiraj')}</button>
+										<button type="button" class="link" onclick={copyKey}>{t('webhook.kopiraj')}</button>
 									</div>
 								</div>
 							</div>

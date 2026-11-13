@@ -60,6 +60,14 @@
 
 	const view = $derived(layout(nodes, services, filter, alerted));
 	const edge = $derived(nodes.find((n) => n.edge));
+	/** podnožje: samo poznati dijelovi (bez `node.view` nema edgea, mreža se možda još učitava) */
+	const footParts = $derived(
+		[
+			{ key: 'topologijaPodnozje.mreza', v: mode },
+			{ key: 'topologijaPodnozje.runtime', v: runtime },
+			{ key: 'topologijaPodnozje.edge', v: edge?.name }
+		].filter((p): p is { key: string; v: string } => !!p.v)
+	);
 	const routes = $derived(services.filter((s) => s.domain).length);
 	const rows = $derived.by(() => {
 		const out: (typeof view.used)[] = [];
@@ -195,9 +203,9 @@
 
 <div class="tp-foot" data-testid="tp-foot">
 	<span
-		>{#each tParts('topologijaPodnozje.tekst', { mreza: mode ?? '?', runtime: runtime ?? '?', edge: edge?.name ?? '?' }) as p, i (i)}{#if p.param}<b
-					>{p.text}</b
-				>{:else}{p.text}{/if}{/each}</span
+		>{#each footParts as part, j (part.key)}{#if j > 0}{t('topologijaPodnozje.razdjelnik')}{/if}{#each tParts(part.key, { v: part.v }) as p, i (i)}{#if p.param}<b
+						><bdi>{p.text}</bdi></b
+					>{:else}{p.text}{/if}{/each}{/each}</span
 	>
 	{#if canCluster(session.me, 'cluster.settings')}
 		<a class="u" href="/settings/cluster#mreza">{t('topologijaPodnozje.uredi')}</a>

@@ -5,7 +5,7 @@ import type { Me } from '#lib/access.ts';
 import { ago } from '#lib/format.ts';
 import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
-import { session } from '#lib/session.svelte.ts';
+import { session, SYNC_REFRESH_MS } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/') } }));
@@ -409,6 +409,36 @@ describe('zaglavlje: git i sinkronizacija', () => {
 		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
 		expect(git.textContent).not.toEqual(before);
 		expect(git).not.toHaveClass('bad');
+	});
+
+	it('syncAgoRefetchesSyncedAtWithoutTouchingHead', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		vi.setSystemTime(new Date('2026-11-16T10:05:00Z'));
+		const calls = stub({
+			'/api/status': status({ head: 'fff9999aaa', syncedAt: '2026-11-16T10:05:30Z', repoError: 'remote nedostupan' })
+		});
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: '2026-11-16T10:00:00Z' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS + 100);
+		await waitFor(() => expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:05:30Z') })));
+		expect(calls.some((c) => c.url === '/api/status')).toBe(true);
+		// HEAD ostaje (expectedHead obrasca ne smije skočiti), a greška repoa stiže
+		expect(session.status?.head).toBe('abc1234def');
+		expect(git).toHaveTextContent(t('git.stanje', { grana: 'main', commit: 'abc1234' }));
+		expect(git).toHaveClass('bad');
+	});
+
+	it('syncRefreshSkippedWithoutSyncRights', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		const calls = stub();
+		session.me = me({ cluster: [] });
+		session.status = status();
+		render(Layout, props);
+		await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS * 2);
+		expect(calls.some((c) => c.url === '/api/status')).toBe(false);
 	});
 
 	it('repoErrorRed', () => {

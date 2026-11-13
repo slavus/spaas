@@ -112,6 +112,8 @@
 		"otvori": "搜索",
 		"otvoriOpis": "命令面板（Ctrl+K）",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "命令面板（⌘K）",
+		"precacMac": "⌘ K",
 		"naslov": "命令面板",
 		"upit": "服务、节点、操作…",
 		"nista": "没有匹配项。",
@@ -140,7 +142,10 @@
 		"syncNikad": "尚未成功同步"
 	},
 	"topologijaPodnozje": {
-		"tekst": "网络 {mreza}，runtime {runtime}，edge {edge}",
+		"mreza": "网络 {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": "，",
 		"uredi": "编辑网络"
 	},
 	"prijava": {

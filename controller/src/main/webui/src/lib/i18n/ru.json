@@ -112,6 +112,8 @@
 		"otvori": "поиск",
 		"otvoriOpis": "Палитра команд (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "Палитра команд (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "Палитра команд",
 		"upit": "сервис, узел, действие…",
 		"nista": "Ничего не найдено.",
@@ -140,7 +142,10 @@
 		"syncNikad": "синхронизация ещё не удалась"
 	},
 	"topologijaPodnozje": {
-		"tekst": "сеть {mreza}, runtime {runtime}, edge {edge}",
+		"mreza": "сеть {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "изменить сеть"
 	},
 	"prijava": {

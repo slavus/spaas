@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { canCluster, viewingAs } from '#lib/access.ts';
-	import { api, describe, type Handshakes, type Issue, type NodeMode, type NodeSummary } from '#lib/api.ts';
+	import { api, describe, NODE_MODES, type Handshakes, type Issue, type NodeMode, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
 	import { DEFAULT_THRESHOLDS, fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
@@ -41,7 +41,7 @@
 	let q = $state('');
 	let label = $state('');
 	let mode = $state<NodeMode | ''>('');
-	/** trenutak učitavanja popisa (ms): LED načina rada prema zadnjem pushu u tom trenutku */
+	/** trenutak zadnjeg učitavanja popisa (ms, i u osvježavanju svakih 15 s): LED načina prema zadnjem pushu tada */
 	let loadedAt = $state(0);
 	let sort = $state<SortKey>('load');
 	/** opterećenje iz metrika (popis ne čeka na njih); osvježava se svakih 15 s */
@@ -76,10 +76,13 @@
 
 	$effect(() =>
 		poll(async () => {
-			try {
-				metrics = await api.metricsNodes();
-			} catch {
-				// bez metrika popis ostaje kakav je (stupci pokazuju crticu)
+			// popis (način rada i zadnji push agenta) i metrike; LED načina se računa prema trenutku osvježavanja
+			const [m, ns] = await Promise.all([api.metricsNodes().catch(() => null), api.nodes().catch(() => null)]);
+			// bez metrika popis ostaje kakav je (stupci pokazuju crticu)
+			if (m) metrics = m;
+			if (ns) {
+				nodes = ns;
+				loadedAt = Date.now();
 			}
 		}, 15_000)
 	);
@@ -172,7 +175,7 @@
 			</select>
 			<select aria-label={t('nacinRada.filter')} bind:value={mode}>
 				<option value="">{t('nacinRada.sviNacini')}</option>
-				{#each ['ssh', 'agent'] as m (m)}<option value={m}>{t(`nacinRada.${m}`)}</option>{/each}
+				{#each NODE_MODES as m (m)}<option value={m}>{t(`nacinRada.${m}`)}</option>{/each}
 			</select>
 			<select aria-label={t('nodeovi.sortiraj')} bind:value={sort}>
 				{#each ['load', 'name', 'free', 'attention', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}

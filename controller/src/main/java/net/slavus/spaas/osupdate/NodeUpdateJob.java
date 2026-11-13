@@ -825,6 +825,8 @@ public class NodeUpdateJob {
      * kojem je prozor istekao prije početka postaje {@code expired}; plan čiji je node zauzet čeka sljedeći krug.
      */
     void tick() {
+        // repo u novijem formatu: kontroler samo čita i ne dira nodeove; planovi čekaju povratak formata
+        if (net.slavus.spaas.repo.RepoFormatGuard.newer(git)) return;
         Instant now = clock.get();
         for (RebootPlans.Plan p : plans.open()) {
             if (activePlans.contains(p.id()) || now.isBefore(p.windowStart())) continue;

@@ -9,6 +9,7 @@ import java.util.TreeMap;
 import net.slavus.spaas.repo.ClusterConfig;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
+import net.slavus.spaas.repo.RepoFormat;
 import net.slavus.spaas.repo.RepoPaths;
 import net.slavus.spaas.repo.RepoYaml;
 import net.slavus.spaas.repo.ServiceName;
@@ -68,7 +69,9 @@ public final class ClusterState {
         String clusterPath = RepoPaths.clusterYml();
         byte[] clusterBytes = git.read(clusterPath)
                 .orElseThrow(() -> new IllegalStateException("U repou nedostaje " + clusterPath));
-        ClusterConfig cluster = parse(clusterBytes, ClusterConfig.class, clusterPath);
+        // noviji format repoa (kontroler samo čita) smije imati polja i vrijednosti koje ovaj kod ne zna
+        boolean lenient = newerFormat(clusterBytes);
+        ClusterConfig cluster = parse(clusterBytes, ClusterConfig.class, clusterPath, lenient);
 
         Map<String, NodeConfig> nodes = new TreeMap<>();
         for (String file : git.list(NODES_DIR)) {
@@ -80,7 +83,7 @@ public final class ClusterState {
             } catch (IllegalArgumentException e) {
                 throw new IllegalStateException("Neispravno ime noda u repou: " + path, e);
             }
-            NodeConfig n = parse(git.read(path).orElseThrow(), NodeConfig.class, path);
+            NodeConfig n = parse(git.read(path).orElseThrow(), NodeConfig.class, path, lenient);
             nodes.put(name, withDefaults(n, name, cluster));
         }
 
@@ -97,7 +100,7 @@ public final class ClusterState {
             }
             String appPath = RepoPaths.appYml(svc);
             git.read(appPath).ifPresent(b -> {
-                ServiceSpec spec = parse(b, ServiceSpec.class, appPath);
+                ServiceSpec spec = parse(b, ServiceSpec.class, appPath, lenient);
                 if (!svc.equals(spec.name())) {
                     // ime određuje putanju i compose projekt na nodeu: mora biti ime direktorija
                     throw new IllegalStateException("Ime u " + appPath + " (" + spec.name()
@@ -128,9 +131,9 @@ public final class ClusterState {
         Map<String, byte[]> profiles = new TreeMap<>();
         collect(git, RepoPaths.profilesDir(), "", profiles);
         Map<String, ExternalRoute> routes = named(git, RepoPaths.routesDir(), ExternalRoute.class,
-                ExternalRoute::name);
+                ExternalRoute::name, lenient);
         Map<String, ExternalPeer> peers = named(git, RepoPaths.wgExternalDir(), ExternalPeer.class,
-                ExternalPeer::name);
+                ExternalPeer::name, lenient);
         return new ClusterState(cluster, nodes, services, composes, appYmls, envs, adoptedFiles, caddyConf, profiles,
                 routes, peers);
     }
@@ -140,7 +143,7 @@ public final class ClusterState {
      * preskače uz upozorenje u logu: vanjska ruta ili peer gurnut mimo kontrolera ne smije srušiti cijeli klaster.
      */
     private static <T> Map<String, T> named(GitStore git, String dir, Class<T> type,
-            java.util.function.Function<T, String> name) {
+            java.util.function.Function<T, String> name, boolean lenient) {
         Map<String, T> out = new TreeMap<>();
         for (String file : git.list(dir)) {
             if (!file.endsWith(YML)) continue;
@@ -148,7 +151,8 @@ public final class ClusterState {
             String path = dir + "/" + file;
             try {
                 ServiceName.validate(n);
-                T value = RepoYaml.read(git.read(path).orElseThrow(), type);
+                byte[] raw = git.read(path).orElseThrow();
+                T value = lenient ? RepoYaml.readLenient(raw, type) : RepoYaml.read(raw, type);
                 if (!n.equals(name.apply(value))) {
                     throw new IllegalArgumentException("ime u datoteci ne odgovara imenu datoteke");
                 }
@@ -203,9 +207,18 @@ public final class ClusterState {
                 n.driftAccepted());
     }
 
-    private static <T> T parse(byte[] yaml, Class<T> type, String path) {
+    /** Je li {@code cluster.yml} u formatu novijem od podržanog; nečitljiv format nije „noviji“ (stroga greška). */
+    private static boolean newerFormat(byte[] clusterYml) {
         try {
-            return RepoYaml.read(yaml, type);
+            return RepoFormat.read(clusterYml) > RepoFormat.CURRENT;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static <T> T parse(byte[] yaml, Class<T> type, String path, boolean lenient) {
+        try {
+            return lenient ? RepoYaml.readLenient(yaml, type) : RepoYaml.read(yaml, type);
         } catch (RuntimeException e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             throw new IllegalStateException("Neispravan YAML u " + path + ": " + cause.getMessage(), e);

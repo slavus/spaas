@@ -82,6 +82,17 @@ class CollectorRolloutTest {
         assertEquals(List.of("a", "b"), installed);
     }
 
+    /** Repo u novijem formatu: kontroler samo čita, pa ni uvođenje kolektora ne dira nodeove. */
+    @Test
+    void skipsWhileRepoFormatNewer() {
+        health.put("a", state("no-collector"));
+        rollout.repoFormatNewer = () -> true;
+        assertNull(rollout.run());
+        assertEquals(List.of(), installed);
+        rollout.repoFormatNewer = () -> false;
+        assertEquals("a", rollout.run());
+    }
+
     @Test
     void busyNodeIsSkipped() {
         health.put("a", state("no-collector"));

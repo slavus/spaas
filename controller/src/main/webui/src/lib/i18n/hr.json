@@ -112,6 +112,8 @@
 		"otvori": "traži",
 		"otvoriOpis": "Paleta naredbi (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "Paleta naredbi (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "Paleta naredbi",
 		"upit": "servis, node, akcija…",
 		"nista": "Ništa ne odgovara upitu.",
@@ -140,7 +142,10 @@
 		"syncNikad": "sync još nije uspio"
 	},
 	"topologijaPodnozje": {
-		"tekst": "mreža {mreza}, runtime {runtime}, edge {edge}",
+		"mreza": "mreža {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": ", ",
 		"uredi": "uredi mrežu"
 	},
 	"prijava": {

@@ -99,6 +99,27 @@ describe('webhook', () => {
 		expect(screen.getByRole('button', { name: t('webhook.iskljuci') })).toBeTruthy();
 	});
 
+	it('oneFeedbackPerSite: spremanje i kopiranje javlja samo toast, bez poruke na stranici', async () => {
+		const { toasts, clearToasts } = await import('./toast.svelte');
+		clearToasts();
+		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText: vi.fn(async () => {}) } });
+		stub((m, u) => {
+			if (m === 'GET' && u === '/api/webhook') return json(off);
+			if (m === 'POST' && u === '/api/webhook/secret')
+				return json({ secret: 'Abc123Abc123Abc123Abc123Abc123Ab', commit: 'deadbeefcafe' });
+			return undefined;
+		});
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('webhook.generiraj') }));
+		const saved = t('webhook.spremljeno', { commit: 'deadbee' });
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(saved));
+		expect(screen.queryByText(saved)).toBeNull();
+		await fireEvent.click(screen.getAllByRole('button', { name: t('webhook.kopiraj') })[0]);
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(t('toast.kopirano')));
+		expect(screen.queryByText(t('webhook.kopirano'))).toBeNull();
+		clearToasts();
+	});
+
 	it('tajna koja se ne može dešifrirati: greška, a zamjena i isključivanje ostaju', async () => {
 		stub((m, u) =>
 			m === 'GET' && u === '/api/webhook'

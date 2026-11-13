@@ -63,10 +63,7 @@
 		message = null;
 		try {
 			await call();
-			if (done) {
-				message = done;
-				toast(done);
-			}
+			if (done) toast(done);
 			await load();
 		} catch (e) {
 			if (!isAbort(e)) error = describe(e);

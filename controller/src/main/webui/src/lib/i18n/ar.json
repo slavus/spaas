@@ -112,6 +112,8 @@
 		"otvori": "بحث",
 		"otvoriOpis": "لوحة الأوامر (Ctrl+K)",
 		"precac": "ctrl K",
+		"otvoriOpisMac": "لوحة الأوامر (⌘K)",
+		"precacMac": "⌘ K",
 		"naslov": "لوحة الأوامر",
 		"upit": "خدمة، عقدة، إجراء…",
 		"nista": "لا توجد نتائج.",
@@ -140,7 +142,10 @@
 		"syncNikad": "لم تنجح المزامنة بعد"
 	},
 	"topologijaPodnozje": {
-		"tekst": "الشبكة {mreza}، runtime {runtime}، edge {edge}",
+		"mreza": "الشبكة {v}",
+		"runtime": "runtime {v}",
+		"edge": "edge {v}",
+		"razdjelnik": "، ",
 		"uredi": "تعديل الشبكة"
 	},
 	"prijava": {
