@@ -1686,6 +1686,35 @@
 		"h": "{n} 小时",
 		"d": "{n} 天"
 	},
+	"nacinRada": {
+		"naslov": "运行模式",
+		"ssh": "仅 SSH",
+		"agent": "agent",
+		"opisSsh": "控制器每分钟通过 SSH 读取节点指标。",
+		"opisAgent": "采集器每 5 秒发送一次指标，容器事件立即发送，经 wg0 发往 edge 节点。命令仍通过 SSH 执行。",
+		"opisCarobnjak": "agent 每 5 秒经 wg0 发送指标；命令始终通过 SSH 执行。",
+		"postojeci": "现有服务器在添加后，可在节点页面（运行模式）切换到 agent 模式。",
+		"pregledAgent": "spaas agent：节点密钥 + agent 模式的采集器",
+		"edge": "edge 节点只能通过 SSH 运行：控制器运行在该节点上。",
+		"bezWg": "agent 模式需要 WireGuard：节点和 edge 节点都必须有 wg IP。",
+		"ukljuci": "切换到 agent 模式",
+		"iskljuci": "恢复为仅 SSH",
+		"potvrdaAgent": "将 {node} 切换到 agent 模式？加密的节点密钥将写入 git，节点上只会重启 spaas-metrics 采集器，其他容器不受影响。",
+		"potvrdaSsh": "将 {node} 恢复为仅 SSH？agent 密钥将从 git 和节点上删除，节点上只会重启 spaas-metrics 采集器。",
+		"potvrdi": "切换",
+		"upozorenja": "运行模式已更改，但有警告：",
+		"upozorenjaPriprema": "准备已开始，但有警告：",
+		"zadnjiPush": "最近推送：{kada}",
+		"bezPusha": "agent 尚未发送任何数据",
+		"stupac": "模式",
+		"filter": "按运行模式筛选",
+		"sviNacini": "所有模式",
+		"led": {
+			"off": "运行模式：仅 SSH",
+			"ok": "运行模式：agent，推送正常",
+			"warn": "运行模式：agent，未收到推送（指标通过 SSH 获取）"
+		}
+	},
 	"node": {
 		"mrvice": "节点 / {ime}",
 		"kernel": "内核 {v}",

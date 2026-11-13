@@ -10,7 +10,7 @@
 	import Led from '../ui/Led.svelte';
 	import Meter from '../ui/Meter.svelte';
 	import Panel from '../ui/Panel.svelte';
-	import { gb, labelChips } from './nodes';
+	import { gb, labelChips, modeLed, nodeMode } from './nodes';
 	import NodeMetrics from './NodeMetrics.svelte';
 	import Sparkline from '../charts/Sparkline.svelte';
 	import UsageMeter from '../services/UsageMeter.svelte';
@@ -27,7 +27,8 @@
 
 	/**
 	 * Pregled noda: upozorenja (WG handshake s uputom), kućište s mjeračima CPU-a, RAM-a i diska (sparkline 60 min),
-	 * grafovi 24 h i servisi na nodeu sa stanjem, potrošnjom i veličinom na disku. Metrike se osvježavaju svakih 15 s.
+	 * grafovi 24 h i servisi na nodeu sa stanjem, potrošnjom i veličinom na disku. Metrike se osvježavaju svakih 15 s, a
+	 * za node u agent načinu i zadnji push agenta (LED načina rada na kućištu).
 	 */
 	interface Props {
 		node: NodeSummary;
@@ -42,9 +43,12 @@
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 	let metrics = $state<NodeMetricsView | null>(null);
+	/** zadnji push agenta iz osvježenog popisa nodeova i trenutak očitanja (ms) */
+	let livePush = $state<{ name: string; at: string | null; checked: number } | null>(null);
 
 	$effect(() => {
 		const n = node.name;
+		const agent = nodeMode(node) === 'agent';
 		return poll(async () => {
 			try {
 				const v = await api.metricsNode(n, '24h');
@@ -52,8 +56,20 @@
 			} catch {
 				// bez metrika pregled ostaje kakav je bio (podaci iz popisa nodeova)
 			}
+			if (!agent) return;
+			try {
+				const me = (await api.nodes()).find((x) => x.name === n);
+				if (me && n === node.name) livePush = { name: n, at: me.agentLastPush ?? null, checked: Date.now() };
+			} catch {
+				// LED ostaje prema zadnjem očitanju
+			}
 		}, 15_000);
 	});
+
+	const push = $derived(
+		livePush?.name === node.name ? livePush : { name: node.name, at: node.agentLastPush ?? null, checked: Date.now() }
+	);
+	const modeState = $derived(modeLed(nodeMode(node), push.at, push.checked));
 
 	const now = $derived(metrics?.now ?? null);
 	const th = $derived(metrics?.thresholds ?? DEFAULT_THRESHOLDS);
@@ -165,6 +181,7 @@
 					title={t('nodeovi.stupac.profil')}
 				/>
 				<Led state={(node.updates?.security ?? 0) > 0 || node.updates?.rebootRequired ? 'warn' : node.updates ? 'ok' : 'off'} title={t('nodeovi.stupac.azuriranja')} />
+				<Led state={modeState} title={t(`nacinRada.led.${modeState}`)} testid="mode-led" />
 			</div>
 		</div>
 		{#if now && (now.cpu != null || now.mem != null || now.disk != null)}

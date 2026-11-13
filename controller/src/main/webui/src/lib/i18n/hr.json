@@ -1688,6 +1688,35 @@
 		"h": "{n} h",
 		"d": "{n} d"
 	},
+	"nacinRada": {
+		"naslov": "Način rada",
+		"ssh": "samo SSH",
+		"agent": "agent",
+		"opisSsh": "Kontroler čita metrike noda SSH-om svake minute.",
+		"opisAgent": "Kolektor šalje metrike svakih 5 s i događaje kontejnera odmah, preko wg0 na edge. Naredbe i dalje idu SSH-om.",
+		"opisCarobnjak": "Agent šalje metrike svakih 5 s preko wg0; naredbe uvijek idu SSH-om.",
+		"postojeci": "Postojeći server dobiva agent način nakon dodavanja, na stranici noda (Način rada).",
+		"pregledAgent": "spaas agent: ključ noda + kolektor u načinu agenta",
+		"edge": "Edge radi samo preko SSH-a: na njemu je kontroler.",
+		"bezWg": "Agent način traži WireGuard: node i edge moraju imati wg IP.",
+		"ukljuci": "Prebaci u agent način",
+		"iskljuci": "Vrati na samo SSH",
+		"potvrdaAgent": "Prebaciti {node} u agent način? Šifrirani ključ noda ide u git, a na nodeu se ponovno pokreće samo kolektor spaas-metrics. Ostali kontejneri se ne diraju.",
+		"potvrdaSsh": "Vratiti {node} na samo SSH? Ključ agenta briše se iz gita i s noda, a na nodeu se ponovno pokreće samo kolektor spaas-metrics.",
+		"potvrdi": "Prebaci",
+		"upozorenja": "Način rada je promijenjen, uz upozorenja:",
+		"upozorenjaPriprema": "Priprema je pokrenuta, uz upozorenja:",
+		"zadnjiPush": "zadnji push: {kada}",
+		"bezPusha": "agent još nije ništa poslao",
+		"stupac": "Način",
+		"filter": "Filtriraj po načinu rada",
+		"sviNacini": "Svi načini",
+		"led": {
+			"off": "Način rada: samo SSH",
+			"ok": "Način rada: agent, push stiže",
+			"warn": "Način rada: agent, push ne stiže (metrike idu SSH-om)"
+		}
+	},
 	"node": {
 		"mrvice": "nodeovi / {ime}",
 		"kernel": "kernel {v}",

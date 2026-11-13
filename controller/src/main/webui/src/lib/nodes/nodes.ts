@@ -1,4 +1,4 @@
-import type { FirewallPort, Issue, NodeProfilesRequest, NodeSummary } from '../api';
+import type { FirewallPort, Issue, NodeMode, NodeProfilesRequest, NodeSummary } from '../api';
 import { t } from '../i18n/t';
 import { overThreshold, type NodeLoad, type Thresholds } from '../metrics';
 
@@ -33,6 +33,13 @@ export interface ListFilter {
 	q: string;
 	/** čip oznake (`zone=fsn`) ili prazno */
 	label: string;
+	/** način rada (`ssh`, `agent`) ili prazno */
+	mode?: NodeMode | '';
+}
+
+/** Način rada noda; node bez polja (stariji kontroler) radi preko SSH-a. */
+export function nodeMode(n: NodeSummary): NodeMode {
+	return n.mode === 'agent' ? 'agent' : 'ssh';
 }
 
 export function filterNodes(nodes: NodeSummary[], f: ListFilter): NodeSummary[] {
@@ -40,6 +47,7 @@ export function filterNodes(nodes: NodeSummary[], f: ListFilter): NodeSummary[] 
 	return nodes.filter(
 		(n) =>
 			(!f.label || labelChips(n.labels).includes(f.label)) &&
+			(!f.mode || nodeMode(n) === f.mode) &&
 			(!q || [n.name, n.address, n.wgIp ?? ''].some((s) => s.toLowerCase().includes(q)))
 	);
 }
@@ -92,6 +100,23 @@ export function nodeLed(
 	// bilo što iznad praga noda (monitoring.yml): narančasto, i prije nego pažnja potvrdi prag
 	if (overThreshold(load, th)) return 'warn';
 	return 'ok';
+}
+
+/**
+ * Bez pusha agenta dulje od ovoga LED upozorava. Push unutar 30 s je zelen, a između 30 i 60 s ostaje prethodno stanje
+ * (zeleno): agent šalje svakih 5 s, pa jedan ili dva izgubljena pusha nisu kvar.
+ */
+const PUSH_STALE_MS = 60_000;
+
+/**
+ * LED načina rada: SSH ugašen; agent zelen dok push stiže, narančast kad pusha nema dulje od 60 s ili ga nikad nije
+ * bilo. `now` je vrijeme očitanja `lastPush` (ms), da LED ne zastari između dva osvježavanja popisa.
+ */
+export function modeLed(mode: NodeMode, lastPush: string | null | undefined, now: number): 'ok' | 'warn' | 'off' {
+	if (mode !== 'agent') return 'off';
+	const at = lastPush ? Date.parse(lastPush) : NaN;
+	if (Number.isNaN(at)) return 'warn';
+	return now - at <= PUSH_STALE_MS ? 'ok' : 'warn';
 }
 
 /** Retci virtualiziranog popisa koje treba nacrtati (uz `overscan` redaka iznad i ispod vidljivih). */

@@ -1688,6 +1688,35 @@
 		"h": "{n} h",
 		"d": "{n} d"
 	},
+	"nacinRada": {
+		"naslov": "Modo de operação",
+		"ssh": "só SSH",
+		"agent": "agente",
+		"opisSsh": "O controller lê as métricas do nó por SSH a cada minuto.",
+		"opisAgent": "O coletor envia métricas a cada 5 s e eventos de contêineres na hora, via wg0 para o nó edge. Os comandos continuam indo por SSH.",
+		"opisCarobnjak": "O agente envia métricas a cada 5 s via wg0; os comandos sempre vão por SSH.",
+		"postojeci": "Um servidor existente recebe o modo agente depois de adicionado, na página do nó (Modo de operação).",
+		"pregledAgent": "agente spaas: chave do nó + coletor em modo agente",
+		"edge": "O nó edge funciona só por SSH: o controller roda nele.",
+		"bezWg": "O modo agente exige WireGuard: o nó e o nó edge precisam ter um IP wg.",
+		"ukljuci": "Mudar para modo agente",
+		"iskljuci": "Voltar para só SSH",
+		"potvrdaAgent": "Mudar {node} para modo agente? Uma chave criptografada do nó vai para o git e no nó só o coletor spaas-metrics é reiniciado. Os outros contêineres não são tocados.",
+		"potvrdaSsh": "Voltar {node} para só SSH? A chave do agente é removida do git e do nó, e no nó só o coletor spaas-metrics é reiniciado.",
+		"potvrdi": "Mudar",
+		"upozorenja": "O modo de operação foi alterado, com avisos:",
+		"upozorenjaPriprema": "A preparação foi iniciada, com avisos:",
+		"zadnjiPush": "último envio: {kada}",
+		"bezPusha": "o agente ainda não enviou nada",
+		"stupac": "Modo",
+		"filter": "Filtrar por modo de operação",
+		"sviNacini": "Todos os modos",
+		"led": {
+			"off": "Modo de operação: só SSH",
+			"ok": "Modo de operação: agente, envios chegando",
+			"warn": "Modo de operação: agente, sem envios (métricas por SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "nodes / {ime}",
 		"kernel": "kernel {v}",

@@ -426,6 +426,25 @@ export interface NodeSummary {
 	schedulable?: boolean;
 	/** operacija koja trenutno drži node (npr. "restart noda"); null kad je slobodan */
 	busy?: string | null;
+	/** način rada: ssh (kontroler čita metrike SSH-om) ili agent (kolektor šalje preko wg0); bez polja ssh */
+	mode?: NodeMode;
+	/** zadnji push agenta (ISO-8601, od pokretanja kontrolera); null bez njega */
+	agentLastPush?: string | null;
+}
+
+export type NodeMode = 'ssh' | 'agent';
+
+/** Upozorenje promjene načina rada (npr. `AGENT_PORT_PUBLIC`); poruka poslužitelja je hrvatska. */
+export interface CodedWarning {
+	code: string;
+	message: string;
+}
+
+/** `PUT /api/nodes/{n}/mode`: commit (HEAD kad se ništa nije promijenilo) i posao koji način primijeni na nodeu. */
+export interface NodeModeResult {
+	commit: string;
+	jobId: string;
+	warnings: CodedWarning[];
 }
 
 export interface AddNodeRequest {
@@ -443,6 +462,8 @@ export interface AddNodeRequest {
 	profiles?: string[];
 	extraPackages?: string[];
 	hook?: string | null;
+	/** način rada novog noda (samo `provision`); zadano ssh */
+	nodeMode?: NodeMode;
 }
 
 /** Probe noda; uz potvrđeni otisak i pristup, distribucija i hardver. */
@@ -1998,7 +2019,8 @@ export const api = {
 	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
 		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),
 	/** existing: {commit, jobId} (instalacija spaas-node); provision: {jobId} posla pripreme */
-	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
+	addNode: (req: AddNodeRequest) =>
+		request<{ commit?: string; jobId: string; warnings?: CodedWarning[] }>('POST', '/api/nodes', req),
 	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
 	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
 	/** ponovna instalacija spaas-node (kolektor metrika, backup) kao posao; 409 NODE_BUSY dok node radi drugo */
@@ -2008,6 +2030,9 @@ export const api = {
 	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
 	setSchedulable: (node: string, value: boolean) =>
 		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),
+	/** način rada noda; 409 kad se repo pomaknuo ili je node zauzet, 422 AGENT_NOT_ON_EDGE / NO_WG_IP */
+	setNodeMode: (node: string, mode: NodeMode, expectedHead: string | null) =>
+		request<NodeModeResult>('PUT', `/api/nodes/${enc(node)}/mode`, { mode, expectedHead }),
 	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
 	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
 	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),

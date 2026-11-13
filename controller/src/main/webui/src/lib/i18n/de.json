@@ -1687,6 +1687,35 @@
 		"h": "{n} h",
 		"d": "{n} T."
 	},
+	"nacinRada": {
+		"naslov": "Betriebsmodus",
+		"ssh": "nur SSH",
+		"agent": "Agent",
+		"opisSsh": "Der Controller liest die Metriken des Nodes jede Minute per SSH.",
+		"opisAgent": "Der Collector sendet Metriken alle 5 s und Container-Ereignisse sofort, über wg0 an den Edge-Node. Befehle laufen weiterhin über SSH.",
+		"opisCarobnjak": "Der Agent sendet Metriken alle 5 s über wg0; Befehle laufen immer über SSH.",
+		"postojeci": "Ein bestehender Server erhält den Agent-Modus nach dem Hinzufügen, auf der Seite des Nodes (Betriebsmodus).",
+		"pregledAgent": "spaas-Agent: Node-Schlüssel + Collector im Agent-Modus",
+		"edge": "Der Edge-Node läuft nur über SSH: Auf ihm läuft der Controller.",
+		"bezWg": "Der Agent-Modus erfordert WireGuard: Node und Edge-Node brauchen eine wg-IP.",
+		"ukljuci": "In den Agent-Modus wechseln",
+		"iskljuci": "Zurück zu nur SSH",
+		"potvrdaAgent": "{node} in den Agent-Modus schalten? Ein verschlüsselter Node-Schlüssel kommt ins Git, und auf dem Node wird nur der Collector spaas-metrics neu gestartet. Andere Container bleiben unberührt.",
+		"potvrdaSsh": "{node} zurück auf nur SSH schalten? Der Agent-Schlüssel wird aus dem Git und vom Node entfernt, und auf dem Node wird nur der Collector spaas-metrics neu gestartet.",
+		"potvrdi": "Umschalten",
+		"upozorenja": "Der Betriebsmodus wurde geändert, mit Warnungen:",
+		"upozorenjaPriprema": "Die Einrichtung wurde gestartet, mit Warnungen:",
+		"zadnjiPush": "letzter Push: {kada}",
+		"bezPusha": "der Agent hat noch nichts gesendet",
+		"stupac": "Modus",
+		"filter": "Nach Betriebsmodus filtern",
+		"sviNacini": "Alle Modi",
+		"led": {
+			"off": "Betriebsmodus: nur SSH",
+			"ok": "Betriebsmodus: Agent, Pushes kommen an",
+			"warn": "Betriebsmodus: Agent, keine Pushes (Metriken über SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "Nodes / {ime}",
 		"kernel": "Kernel {v}",

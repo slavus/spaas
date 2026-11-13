@@ -1687,6 +1687,35 @@
 		"h": "{n} h",
 		"d": "{n} d"
 	},
+	"nacinRada": {
+		"naslov": "Operating mode",
+		"ssh": "SSH only",
+		"agent": "agent",
+		"opisSsh": "The controller reads the node's metrics over SSH every minute.",
+		"opisAgent": "The collector sends metrics every 5 s and container events immediately, over wg0 to the edge. Commands still go over SSH.",
+		"opisCarobnjak": "The agent sends metrics every 5 s over wg0; commands always go over SSH.",
+		"postojeci": "An existing server gets agent mode after it is added, on the node page (Operating mode).",
+		"pregledAgent": "spaas agent: node key + collector in agent mode",
+		"edge": "The edge runs over SSH only: the controller runs on it.",
+		"bezWg": "Agent mode needs WireGuard: the node and the edge must have a wg IP.",
+		"ukljuci": "Switch to agent mode",
+		"iskljuci": "Back to SSH only",
+		"potvrdaAgent": "Switch {node} to agent mode? An encrypted node key goes into git, and only the spaas-metrics collector is restarted on the node. Other containers are not touched.",
+		"potvrdaSsh": "Switch {node} back to SSH only? The agent key is removed from git and from the node, and only the spaas-metrics collector is restarted on the node.",
+		"potvrdi": "Switch",
+		"upozorenja": "The operating mode was changed, with warnings:",
+		"upozorenjaPriprema": "Provisioning has started, with warnings:",
+		"zadnjiPush": "last push: {kada}",
+		"bezPusha": "the agent has not sent anything yet",
+		"stupac": "Mode",
+		"filter": "Filter by operating mode",
+		"sviNacini": "All modes",
+		"led": {
+			"off": "Operating mode: SSH only",
+			"ok": "Operating mode: agent, pushes arriving",
+			"warn": "Operating mode: agent, no pushes (metrics go over SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "nodes / {ime}",
 		"kernel": "kernel {v}",

@@ -1688,6 +1688,35 @@
 		"h": "{n} h",
 		"d": "{n} d"
 	},
+	"nacinRada": {
+		"naslov": "Modo de funcionamiento",
+		"ssh": "solo SSH",
+		"agent": "agente",
+		"opisSsh": "El controlador lee las métricas del nodo por SSH cada minuto.",
+		"opisAgent": "El recolector envía métricas cada 5 s y los eventos de contenedores al instante, por wg0 al nodo edge. Los comandos siguen yendo por SSH.",
+		"opisCarobnjak": "El agente envía métricas cada 5 s por wg0; los comandos siempre van por SSH.",
+		"postojeci": "Un servidor existente obtiene el modo agente después de añadirlo, en la página del nodo (Modo de funcionamiento).",
+		"pregledAgent": "agente spaas: clave del nodo + recolector en modo agente",
+		"edge": "El nodo edge funciona solo por SSH: en él se ejecuta el controlador.",
+		"bezWg": "El modo agente requiere WireGuard: el nodo y el nodo edge deben tener una IP wg.",
+		"ukljuci": "Cambiar a modo agente",
+		"iskljuci": "Volver a solo SSH",
+		"potvrdaAgent": "¿Cambiar {node} a modo agente? Una clave cifrada del nodo se guarda en git y en el nodo solo se reinicia el recolector spaas-metrics. Los demás contenedores no se tocan.",
+		"potvrdaSsh": "¿Volver {node} a solo SSH? La clave del agente se elimina de git y del nodo, y en el nodo solo se reinicia el recolector spaas-metrics.",
+		"potvrdi": "Cambiar",
+		"upozorenja": "Se cambió el modo de funcionamiento, con advertencias:",
+		"upozorenjaPriprema": "Se inició la preparación, con advertencias:",
+		"zadnjiPush": "último envío: {kada}",
+		"bezPusha": "el agente aún no ha enviado nada",
+		"stupac": "Modo",
+		"filter": "Filtrar por modo de funcionamiento",
+		"sviNacini": "Todos los modos",
+		"led": {
+			"off": "Modo de funcionamiento: solo SSH",
+			"ok": "Modo de funcionamiento: agente, los envíos llegan",
+			"warn": "Modo de funcionamiento: agente, no llegan envíos (métricas por SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "nodos / {ime}",
 		"kernel": "kernel {v}",

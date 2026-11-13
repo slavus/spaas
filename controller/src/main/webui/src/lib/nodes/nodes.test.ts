@@ -18,6 +18,7 @@ const {
 	sortNodes,
 	nodeLed,
 	loadLevel,
+	modeLed,
 	stableOrder,
 	sshCommand,
 	sshFingerprint,
@@ -192,9 +193,10 @@ describe('naredbe i smještaj', () => {
 	});
 });
 
-/** Čarobnjak do koraka 3 (novi server, lozinka). */
-async function walkWizard(password: string, check: string[] = []) {
+/** Čarobnjak do koraka 3 (novi server, lozinka); `agent`: način rada agent umjesto zadanog SSH-a. */
+async function walkWizard(password: string, check: string[] = [], agent = false) {
 	render(NodeWizard);
+	if (agent) await fireEvent.click(screen.getByRole('radio', { name: t('nacinRada.agent') }));
 	await fireEvent.input(screen.getByLabelText(new RegExp(t('noviNode.ime'))), { target: { value: 'fsn25' } });
 	await fireEvent.input(screen.getByLabelText(t('noviNode.adresa')), { target: { value: '203.0.113.25' } });
 	await fireEvent.input(screen.getByLabelText(t('noviNode.oznake'), { exact: false }), {
@@ -217,25 +219,27 @@ async function walkWizard(password: string, check: string[] = []) {
 	await screen.findByRole('button', { name: t('noviNode.pripremi') });
 }
 
+const WIZARD_ROUTES: Record<string, (body: unknown) => Response> = {
+	'GET /api/profiles': () => json(PROFILES),
+	'GET /api/cluster/ssh-keys/spaas-control': () =>
+		json({ name: 'spaas-control', key: 'ssh-ed25519 AAAAC3Nz spaas-control', type: 'ssh-ed25519', bits: null, control: true }),
+	'POST /api/nodes/probe': () => json({ fingerprint: 'SHA256:Rk4abc9Qp' }),
+	'POST /api/nodes/preview': () => json({ script: '#!/usr/bin/env bash\n# spaas bootstrap\n' }),
+	'POST /api/nodes': () => json({ jobId: 'j9' }),
+	'GET /api/jobs/j9': () =>
+		json({
+			id: 'j9',
+			title: 'Priprema noda fsn25',
+			status: 'running',
+			steps: [{ name: 'Spajanje', status: 'running', detail: null }],
+			log: '',
+			startedAt: '2026-11-09T10:00:00Z',
+			finishedAt: null
+		})
+};
+
 function wizardRoutes() {
-	return stub({
-		'GET /api/profiles': () => json(PROFILES),
-		'GET /api/cluster/ssh-keys/spaas-control': () =>
-			json({ name: 'spaas-control', key: 'ssh-ed25519 AAAAC3Nz spaas-control', type: 'ssh-ed25519', bits: null, control: true }),
-		'POST /api/nodes/probe': () => json({ fingerprint: 'SHA256:Rk4abc9Qp' }),
-		'POST /api/nodes/preview': () => json({ script: '#!/usr/bin/env bash\n# spaas bootstrap\n' }),
-		'POST /api/nodes': () => json({ jobId: 'j9' }),
-		'GET /api/jobs/j9': () =>
-			json({
-				id: 'j9',
-				title: 'Priprema noda fsn25',
-				status: 'running',
-				steps: [{ name: 'Spajanje', status: 'running', detail: null }],
-				log: '',
-				startedAt: '2026-11-09T10:00:00Z',
-				finishedAt: null
-			})
-	});
+	return stub(WIZARD_ROUTES);
 }
 
 describe('čarobnjak za node', () => {
@@ -267,7 +271,7 @@ describe('čarobnjak za node', () => {
 		await waitFor(() => expect(calls.some((c) => c.method === 'POST' && c.url === '/api/nodes')).toBe(true));
 		const post = calls.find((c) => c.method === 'POST' && c.url === '/api/nodes')!;
 		// redoslijed odabira (tools pa db): kasniji nadjačava
-		expect(post.body).toMatchObject({ profiles: ['tools', 'db'], labels: { zone: 'fsn', general: '' } });
+		expect(post.body).toMatchObject({ profiles: ['tools', 'db'], labels: { zone: 'fsn', general: '' }, nodeMode: 'ssh' });
 		const preview = calls.filter((c) => c.url === '/api/nodes/preview').at(-1)!;
 		expect(preview.body).toMatchObject({ name: 'fsn25', profiles: ['tools', 'db'] });
 	});
@@ -355,6 +359,34 @@ describe('čarobnjak za node', () => {
 		const post = calls.find((c) => c.method === 'POST' && c.url === '/api/nodes')!;
 		expect(post.body).not.toHaveProperty('mode');
 		expect(post.body).not.toHaveProperty('password');
+		// postojeći server dobiva agent način tek na nodeu (nakon WireGuarda)
+		expect(post.body).not.toHaveProperty('nodeMode');
+	});
+
+	it('wizardSendsNodeMode: zadano samo SSH; agent u pregledu i u zahtjevu, upozorenja uz posao', async () => {
+		const warned = stub({
+			...WIZARD_ROUTES,
+			'POST /api/nodes': () =>
+				json({ jobId: 'j9', warnings: [{ code: 'AGENT_PORT_PUBLIC', message: 'port agenta 7080 je dostupan izvana' }] })
+		});
+		const first = render(NodeWizard);
+		const ssh = screen.getByRole('radio', { name: t('nacinRada.ssh') }) as HTMLInputElement;
+		expect(ssh.checked).toBe(true);
+		// postojeći server: izbor načina nije ponuđen, nego uputa
+		await fireEvent.click(screen.getByRole('radio', { name: t('noviNode.nacinPostojeci') }));
+		expect(screen.queryByRole('radio', { name: t('nacinRada.agent') })).toBeNull();
+		expect(screen.getByText(t('nacinRada.postojeci'))).toBeInTheDocument();
+		first.unmount();
+
+		await walkWizard('x', [], true);
+		expect(screen.getByText(t('nacinRada.pregledAgent'))).toBeInTheDocument();
+		await fireEvent.click(screen.getByRole('button', { name: t('noviNode.pripremi') }));
+		await waitFor(() => expect(warned.some((c) => c.method === 'POST' && c.url === '/api/nodes')).toBe(true));
+		expect(warned.find((c) => c.method === 'POST' && c.url === '/api/nodes')!.body).toMatchObject({
+			mode: 'provision',
+			nodeMode: 'agent'
+		});
+		expect(await screen.findByText('port agenta 7080 je dostupan izvana', { exact: false })).toBeInTheDocument();
 	});
 
 	it('base je u koraku profila zaključan i označen', async () => {
@@ -799,6 +831,34 @@ describe('opterećenje nodeova (metrike)', () => {
 		expect(nodeLed(node('a'), [], load('a', 10, 20, 86), th)).toBe('warn');
 		// bez metrika kao prije: samo pažnja
 		expect(nodeLed(node('a'), [{ kind: 'k', severity: 'error', message: 'm' }])).toBe('err');
+	});
+});
+
+describe('način rada noda', () => {
+	it('modeLedStates: SSH ugašen, agent zelen do 60 s od pusha, zatim (ili bez pusha) narančast', () => {
+		const now = Date.parse('2026-11-16T10:00:00Z');
+		const ago = (s: number) => new Date(now - s * 1000).toISOString();
+		expect(modeLed('ssh', null, now)).toBe('off');
+		expect(modeLed('ssh', ago(2), now)).toBe('off');
+		expect(modeLed('agent', ago(5), now)).toBe('ok');
+		expect(modeLed('agent', ago(30), now)).toBe('ok');
+		// između 30 i 60 s ostaje prethodno stanje (zeleno): jedan izgubljen push ne pali upozorenje
+		expect(modeLed('agent', ago(45), now)).toBe('ok');
+		expect(modeLed('agent', ago(60), now)).toBe('ok');
+		expect(modeLed('agent', ago(61), now)).toBe('warn');
+		expect(modeLed('agent', null, now)).toBe('warn');
+		expect(modeLed('agent', 'nije-datum', now)).toBe('warn');
+		// sat preglednika malo iza poslužitelja: push „iz budućnosti“ je svjež
+		expect(modeLed('agent', ago(-20), now)).toBe('ok');
+	});
+
+	it('nodesFilterByMode: filter po načinu uz oznaku i pretragu', () => {
+		const ns = [node('a1', { mode: 'agent' }), node('s1', { mode: 'ssh' }), node('old')];
+		expect(filterNodes(ns, { q: '', label: '', mode: 'agent' }).map((n) => n.name)).toEqual(['a1']);
+		// node bez polja (stariji kontroler) je SSH
+		expect(filterNodes(ns, { q: '', label: '', mode: 'ssh' }).map((n) => n.name)).toEqual(['s1', 'old']);
+		expect(filterNodes(ns, { q: '', label: '', mode: '' })).toHaveLength(3);
+		expect(filterNodes(ns, { q: 'a', label: '' })).toHaveLength(1);
 	});
 });
 

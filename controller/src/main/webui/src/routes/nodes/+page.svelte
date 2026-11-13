@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { canCluster, viewingAs } from '#lib/access.ts';
-	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
+	import { api, describe, type Handshakes, type Issue, type NodeMode, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
 	import { DEFAULT_THRESHOLDS, fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
@@ -12,7 +12,9 @@
 		handshakeStale,
 		labelChips,
 		labelOptions,
+		modeLed,
 		nodeLed,
+		nodeMode,
 		osLabel,
 		sortNodes,
 		stableOrder,
@@ -38,6 +40,9 @@
 	let error = $state<string | null>(null);
 	let q = $state('');
 	let label = $state('');
+	let mode = $state<NodeMode | ''>('');
+	/** trenutak učitavanja popisa (ms): LED načina rada prema zadnjem pushu u tom trenutku */
+	let loadedAt = $state(0);
 	let sort = $state<SortKey>('load');
 	/** opterećenje iz metrika (popis ne čeka na njih); osvježava se svakih 15 s */
 	let metrics = $state<NodeMetricsAll | null>(null);
@@ -53,8 +58,8 @@
 	let order: string[] = [];
 	let orderKey = '';
 	const shown = $derived.by(() => {
-		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads);
-		const key = `${sort}|${q}|${label}`;
+		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label, mode }), sort, issues, loads);
+		const key = `${sort}|${q}|${label}|${mode}`;
 		const out = stableOrder(order, sorted, hovering && key === orderKey);
 		order = out.map((n) => n.name);
 		orderKey = key;
@@ -89,6 +94,7 @@
 				api.handshakes().catch(() => null)
 			]);
 			nodes = ns;
+			loadedAt = Date.now();
 			issues = att;
 			handshakes = hs;
 		} catch (e) {
@@ -164,6 +170,10 @@
 				<option value="">{t('nodeovi.sveOznake')}</option>
 				{#each labels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
+			<select aria-label={t('nacinRada.filter')} bind:value={mode}>
+				<option value="">{t('nacinRada.sviNacini')}</option>
+				{#each ['ssh', 'agent'] as m (m)}<option value={m}>{t(`nacinRada.${m}`)}</option>{/each}
+			</select>
 			<select aria-label={t('nodeovi.sortiraj')} bind:value={sort}>
 				{#each ['load', 'name', 'free', 'attention', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}
 			</select>
@@ -190,6 +200,7 @@
 							<th>{t('nodeovi.stupac.node')}</th>
 							<th>{t('nodeovi.stupac.oznake')}</th>
 							<th>{t('nodeovi.stupac.wg')}</th>
+							<th>{t('nacinRada.stupac')}</th>
 							<th class="c-m">{t('nodeovi.stupac.cpu')}</th>
 							<th class="c-m">{t('nodeovi.stupac.ramPct')}</th>
 							<th class="c-m">{t('nodeovi.stupac.disk')}</th>
@@ -201,9 +212,10 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="12"></td></tr>{/if}
+						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="13"></td></tr>{/if}
 						{#each shown.slice(range.start, range.end) as n (n.name)}
 							{@const h = hs(n)}
+							{@const m = modeLed(nodeMode(n), n.agentLastPush, loadedAt)}
 							{@const th = ths[n.name] ?? DEFAULT_THRESHOLDS}
 							{@const used = n.memTotalMb != null && n.memAvailableMb != null ? n.memTotalMb - n.memAvailableMb : null}
 							<tr class="click" onclick={() => goto(`/nodes/${n.name}`)}>
@@ -220,6 +232,10 @@
 								</td>
 								<td><span class="lbl">{#each labelChips(n.labels) as l (l)}<i>{l}</i>{/each}</span></td>
 								<td class="mu mono">{n.wgIp ?? '—'}</td>
+								<td class="small mode">
+									<Led state={m} title={t(`nacinRada.led.${m}`)} testid="mode-led" />
+									{t(`nacinRada.${nodeMode(n)}`)}
+								</td>
 								{#each [[loads[n.name]?.cpu, th.cpu], [loads[n.name]?.mem, th.mem], [loads[n.name]?.disk, th.disk]] as [v, lim], k (k)}
 									<td data-testid="load-{k}">
 										{#if v == null}<span class="mu">–</span>{:else}
@@ -248,7 +264,7 @@
 								<td class="small" class:bad-t={h?.bad} class:mu={!h?.bad}>{h?.text ?? '—'}</td>
 							</tr>
 						{/each}
-						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="12"></td></tr>{/if}
+						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="13"></td></tr>{/if}
 					</tbody>
 				</table>
 			</div>
@@ -381,6 +397,10 @@
 
 	.mono {
 		font-size: 12px;
+	}
+
+	.mode :global(.led) {
+		margin-inline-end: 6px;
 	}
 
 	.small {

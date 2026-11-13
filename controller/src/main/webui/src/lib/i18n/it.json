@@ -1688,6 +1688,35 @@
 		"h": "{n} h",
 		"d": "{n} g"
 	},
+	"nacinRada": {
+		"naslov": "Modalità di funzionamento",
+		"ssh": "solo SSH",
+		"agent": "agente",
+		"opisSsh": "Il controller legge le metriche del nodo via SSH ogni minuto.",
+		"opisAgent": "Il collector invia le metriche ogni 5 s e gli eventi dei container subito, via wg0 al nodo edge. I comandi passano ancora via SSH.",
+		"opisCarobnjak": "L'agente invia le metriche ogni 5 s via wg0; i comandi passano sempre via SSH.",
+		"postojeci": "Un server esistente passa in modalità agente dopo l'aggiunta, nella pagina del nodo (Modalità di funzionamento).",
+		"pregledAgent": "agente spaas: chiave del nodo + collector in modalità agente",
+		"edge": "Il nodo edge funziona solo via SSH: vi è in esecuzione il controller.",
+		"bezWg": "La modalità agente richiede WireGuard: il nodo e il nodo edge devono avere un IP wg.",
+		"ukljuci": "Passa alla modalità agente",
+		"iskljuci": "Torna a solo SSH",
+		"potvrdaAgent": "Passare {node} alla modalità agente? Una chiave cifrata del nodo va in git e sul nodo viene riavviato solo il collector spaas-metrics. Gli altri container non vengono toccati.",
+		"potvrdaSsh": "Riportare {node} a solo SSH? La chiave dell'agente viene rimossa da git e dal nodo, e sul nodo viene riavviato solo il collector spaas-metrics.",
+		"potvrdi": "Cambia",
+		"upozorenja": "La modalità di funzionamento è stata cambiata, con avvisi:",
+		"upozorenjaPriprema": "La preparazione è stata avviata, con avvisi:",
+		"zadnjiPush": "ultimo invio: {kada}",
+		"bezPusha": "l'agente non ha ancora inviato nulla",
+		"stupac": "Modalità",
+		"filter": "Filtra per modalità di funzionamento",
+		"sviNacini": "Tutte le modalità",
+		"led": {
+			"off": "Modalità di funzionamento: solo SSH",
+			"ok": "Modalità di funzionamento: agente, gli invii arrivano",
+			"warn": "Modalità di funzionamento: agente, nessun invio (metriche via SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "nodi / {ime}",
 		"kernel": "kernel {v}",

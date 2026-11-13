@@ -1688,6 +1688,35 @@
 		"h": "{n} h",
 		"d": "{n} j"
 	},
+	"nacinRada": {
+		"naslov": "Mode de fonctionnement",
+		"ssh": "SSH uniquement",
+		"agent": "agent",
+		"opisSsh": "Le contrôleur lit les métriques du nœud par SSH chaque minute.",
+		"opisAgent": "Le collecteur envoie les métriques toutes les 5 s et les événements des conteneurs immédiatement, via wg0 vers le nœud edge. Les commandes passent toujours par SSH.",
+		"opisCarobnjak": "L'agent envoie les métriques toutes les 5 s via wg0 ; les commandes passent toujours par SSH.",
+		"postojeci": "Un serveur existant passe en mode agent après son ajout, sur la page du nœud (Mode de fonctionnement).",
+		"pregledAgent": "agent spaas : clé du nœud + collecteur en mode agent",
+		"edge": "Le nœud edge fonctionne uniquement par SSH : le contrôleur s'y exécute.",
+		"bezWg": "Le mode agent nécessite WireGuard : le nœud et le nœud edge doivent avoir une IP wg.",
+		"ukljuci": "Passer en mode agent",
+		"iskljuci": "Revenir à SSH uniquement",
+		"potvrdaAgent": "Passer {node} en mode agent ? Une clé chiffrée du nœud est ajoutée à git, et seul le collecteur spaas-metrics est redémarré sur le nœud. Les autres conteneurs ne sont pas touchés.",
+		"potvrdaSsh": "Repasser {node} en SSH uniquement ? La clé de l'agent est supprimée de git et du nœud, et seul le collecteur spaas-metrics est redémarré sur le nœud.",
+		"potvrdi": "Basculer",
+		"upozorenja": "Le mode de fonctionnement a été modifié, avec des avertissements :",
+		"upozorenjaPriprema": "La préparation a démarré, avec des avertissements :",
+		"zadnjiPush": "dernier envoi : {kada}",
+		"bezPusha": "l'agent n'a encore rien envoyé",
+		"stupac": "Mode",
+		"filter": "Filtrer par mode de fonctionnement",
+		"sviNacini": "Tous les modes",
+		"led": {
+			"off": "Mode de fonctionnement : SSH uniquement",
+			"ok": "Mode de fonctionnement : agent, envois reçus",
+			"warn": "Mode de fonctionnement : agent, aucun envoi (métriques par SSH)"
+		}
+	},
 	"node": {
 		"mrvice": "nœuds / {ime}",
 		"kernel": "noyau {v}",

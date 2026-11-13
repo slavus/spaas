@@ -3,11 +3,14 @@
 	import {
 		api,
 		type AddNodeRequest,
+		type CodedWarning,
 		type JobSnapshot,
+		type NodeMode,
 		type NodeProbe,
 		type ProfileInfo
 	} from '../api';
 	import { pollJob } from '../adopt';
+	import { codeText } from '../errorInfo';
 	import { t } from '../i18n/t';
 	import SaveFeedback from '../SaveFeedback.svelte';
 	import { refreshStatus } from '../session.svelte';
@@ -36,6 +39,9 @@
 	let labels = $state('');
 	let basePath = $state('/services');
 	let password = $state('');
+	/** način rada novog noda; postojeći server ga dobiva naknadno na nodeu (treba mu wg IP) */
+	let nodeMode = $state<NodeMode>('ssh');
+	let warnings = $state<CodedWarning[]>([]);
 
 	let fingerprint = $state('');
 	let confirmed = $state(false);
@@ -204,6 +210,7 @@
 			req.profiles = body.profiles;
 			req.extraPackages = body.extraPackages;
 			req.hook = body.hook;
+			req.nodeMode = nodeMode;
 		}
 		return req;
 	}
@@ -222,6 +229,7 @@
 		req.password = null;
 		try {
 			const r = await pending;
+			warnings = r.warnings ?? [];
 			jobId = r.jobId;
 			stop = pollJob(r.jobId, api.job, (j) => (job = j));
 			// zaglavlje (popis nodeova); neuspjelo osvježavanje ne smije sakriti posao
@@ -303,6 +311,17 @@
 								<code class="ro key">{controlKey || '…'}</code>
 							</div>
 						{/if}
+					{/if}
+					{#if mode === 'provision'}
+						<div class="field">
+							<span class="flabel">{t('nacinRada.naslov')}<small>{t('nacinRada.opisCarobnjak')}</small></span>
+							<div class="radio" role="radiogroup" aria-label={t('nacinRada.naslov')}>
+								<label><input type="radio" name="nw-node-mode" value="ssh" bind:group={nodeMode} />{t('nacinRada.ssh')}</label>
+								<label><input type="radio" name="nw-node-mode" value="agent" bind:group={nodeMode} />{t('nacinRada.agent')}</label>
+							</div>
+						</div>
+					{:else}
+						<p class="mu small">{t('nacinRada.postojeci')}</p>
 					{/if}
 					<div class="field">
 						<label for="nw-labels">{t('noviNode.oznake')}<small>{t('noviNode.oznakeOpis')}</small></label>
@@ -441,6 +460,11 @@
 								{/if}
 								<dt>{t('noviNode.pristup')}</dt>
 								<dd>{access === 'password' ? t('noviNode.pristupLozinka') : t('noviNode.pristupKljuc')}</dd>
+								<dt>{t('nacinRada.naslov')}</dt>
+								<dd>
+									{t(`nacinRada.${nodeMode}`)}
+									{#if nodeMode === 'agent'}<div class="mu small">{t('nacinRada.pregledAgent')}</div>{/if}
+								</dd>
 							{/if}
 						</dl>
 						<SaveFeedback result={null} {error} />
@@ -455,6 +479,12 @@
 							{job?.title ?? t('posao.pokrenut', { id: jobId })}
 							{#if job}<span class="mu">· {t(`posao.stanje.${job.status}`)}</span>{/if}
 						</h3>
+						{#if warnings.length}
+							<div class="note gap-b" role="status">
+								{t('nacinRada.upozorenjaPriprema')}
+								<ul>{#each warnings as w, i (i)}<li>{codeText(w.code) ?? w.message}</li>{/each}</ul>
+							</div>
+						{/if}
 						{#if job}<JobSteps steps={job.steps} />{/if}
 						{#if passwordSent}<p class="mu small pwgone">{t('noviNode.lozinkaObrisana')}</p>{/if}
 						<SaveFeedback result={null} {error} />
@@ -686,5 +716,14 @@
 
 	.pwgone {
 		margin-top: 10px;
+	}
+
+	.gap-b {
+		margin-bottom: 14px;
+	}
+
+	.gap-b ul {
+		margin-block: 6px 0;
+		padding-inline-start: 18px;
 	}
 </style>
