@@ -136,16 +136,28 @@ describe('NetworkSwitch', () => {
 		);
 		// radio je zaključan dok prijelaz nije dovršen
 		expect(screen.getByLabelText(t('klaster.mreze.wireguard'))).toBeDisabled();
-		// „Nastavi“ ide kroz ponovljenu provjeru i potvrdu, pa nastavak s prihvaćenim rizicima
+		// „Nastavi“ ide kroz ponovljenu provjeru i potvrdu, pa nastavak s prihvaćenim rizicima; oblik provjere je onaj
+		// koji poslužitelj vraća za nastavak (prijelaz u tijeku nije blokada, vatrozid je rizik)
+		preflight = {
+			blockers: [],
+			warnings: [{ code: 'FIREWALL_DEFERRED', node: 'n3', message: 'Vatrozid noda n3 nije primijenjen' }],
+			plan: [
+				{ node: 'n2', services: ['app'] },
+				{ node: 'n3', services: ['blog'] }
+			]
+		};
 		await fireEvent.click(screen.getByRole('button', { name: t('klaster.mrezaNastavi') }));
 		await screen.findByTestId('net-plan');
 		expect(calls.some((c) => c.url === '/api/cluster/network/preflight?to=swarm')).toBe(true);
+		expect(screen.queryByTestId('net-blockers')).toBeNull();
 		await typeName('test');
+		expect(confirmButton()).toBeDisabled();
+		await fireEvent.click(screen.getByLabelText(t('klaster.mrezaPrihvacam', { rizik: 'FIREWALL_DEFERRED' })));
 		await fireEvent.click(confirmButton());
 		await waitFor(() => expect(calls.some((c) => c.url === '/api/cluster/network/resume')).toBe(true));
 		expect(calls.find((c) => c.url === '/api/cluster/network/resume')?.body).toEqual({
 			expectedHead: 'abc1234',
-			acceptRisks: []
+			acceptRisks: ['FIREWALL_DEFERRED']
 		});
 	});
 

@@ -44,15 +44,23 @@ public final class SwarmMembership {
         if (sw.isEmpty()) root.remove("swarm");
     }
 
-    /** Node je u swarmu koji je stvorio spaas: isti ID (manager) ili, za workera, edge kao manager. */
-    public static boolean inOurSwarm(NodeExecutor ex, SwarmOps.SwarmInfo info, ClusterState s) {
+    /**
+     * Node je u swarmu koji je stvorio spaas: isti ID (manager) ili, za workera (koji ID swarma ne vidi), njegov
+     * {@code NodeID} je na popisu nodeova managera na edgeu ({@code docker node ls}). Adresa managera nije dovoljna:
+     * node preskočen pri povratku na WireGuard i dalje pamti stari (ugašeni) swarm s istim managerom.
+     */
+    public static boolean inOurSwarm(NodeExecutors executors, SwarmOps.SwarmInfo info, ClusterState s) {
         String known = s.cluster().swarmSettings().clusterId();
         if (known == null || info.inactive()) return false;
         if (info.clusterId() != null) return known.equals(info.clusterId());
-        NodeConfig edge = s.nodes().get(s.cluster().edgeNode());
-        if (edge == null || edge.wgIp() == null) return false;
-        ExecResult r = ex.exec("docker info --format '{{json .Swarm.RemoteManagers}}'", TIMEOUT);
-        return r.ok() && r.stdout().contains("\"" + edge.wgIp() + ":2377\"");
+        if (info.nodeId() == null || s.cluster().edgeNode() == null) return false;
+        try (NodeExecutor edge = executors.forNode(s.cluster().edgeNode())) {
+            SwarmOps.SwarmInfo m = SwarmOps.info(edge);
+            if (!m.manager() || !known.equals(m.clusterId())) return false;
+            ExecResult r = edge.exec("docker node ls -q", TIMEOUT);
+            return r.ok() && r.stdout().lines().map(String::strip).anyMatch(id -> !id.isEmpty()
+                    && info.nodeId().startsWith(id));
+        }
     }
 
     /**
@@ -69,7 +77,7 @@ public final class SwarmMembership {
         try (NodeExecutor ex = executors.forNode(node)) {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
             if (!info.inactive()) {
-                if (inOurSwarm(ex, info, s)) return "već član swarma";
+                if (inOurSwarm(executors, info, s)) return "već član swarma";
                 throw new SwarmOps.SwarmException("Node " + node + " je u drugom swarmu; spaas ga ne mijenja");
             }
             String token;
@@ -95,21 +103,27 @@ public final class SwarmMembership {
         List<String> problems = new ArrayList<>();
         try (NodeExecutor ex = executors.forNode(n.name())) {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
-            if (inOurSwarm(ex, info, s)) SwarmOps.leave(ex, false);
+            if (inOurSwarm(executors, info, s)) SwarmOps.leave(ex, false);
         } catch (RuntimeException e) {
             problems.add("swarm leave na " + n.name() + ": " + SwarmOps.redact(String.valueOf(e.getMessage())));
         }
         NodeConfig edge = s.nodes().get(s.cluster().edgeNode());
         if (edge != null && n.wgIp() != null) {
             try (NodeExecutor ex = executors.forNode(edge.name())) {
-                ExecResult r = ex.exec("for id in $(docker node ls -q); do [ \"$(docker node inspect --format "
-                        + "'{{.Status.Addr}}' \"$id\")\" = " + quote(n.wgIp()) + " ] && docker node rm --force \"$id\";"
-                        + " done; true", TIMEOUT);
-                if (!r.ok()) problems.add("docker node rm na " + edge.name() + ": " + SwarmOps.output(r));
+                String err = removeFromManager(ex, n.wgIp());
+                if (err != null) problems.add(err);
             } catch (RuntimeException e) {
                 problems.add("docker node rm na " + edge.name() + ": " + SwarmOps.redact(String.valueOf(e.getMessage())));
             }
         }
         return problems.isEmpty() ? null : String.join("; ", problems);
+    }
+
+    /** {@code docker node rm --force} na manageru za svaki node swarma s adresom {@code wgIp}; greška ili null. */
+    public static String removeFromManager(NodeExecutor manager, String wgIp) {
+        ExecResult r = manager.exec("for id in $(docker node ls -q); do [ \"$(docker node inspect --format "
+                + "'{{.Status.Addr}}' \"$id\")\" = " + quote(wgIp) + " ] && docker node rm --force \"$id\"; done; true",
+                TIMEOUT);
+        return r.ok() ? null : "docker node rm (" + wgIp + "): " + SwarmOps.output(r);
     }
 }

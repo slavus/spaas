@@ -460,6 +460,11 @@ public class NodeService {
                 throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
                         "Edge node " + name + " se ne može ukloniti")));
             }
+            if (state.cluster().networkMigration() != null) {
+                // node je u planu prijelaza (pending/done): uklanjanje usred prijelaza bi zaustavilo i nastavak i povratak
+                throw new net.slavus.spaas.node.NodeBusyException(name, "prebacivanje mreže na "
+                        + state.cluster().networkMigration().to() + " (dovrši ga ili vrati prije uklanjanja noda)");
+            }
             List<String> services = state.services().values().stream()
                     .filter(s -> name.equals(s.node())).map(ServiceSpec::name).sorted().toList();
             if (!services.isEmpty()) {

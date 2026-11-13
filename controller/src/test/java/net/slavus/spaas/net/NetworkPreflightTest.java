@@ -39,7 +39,8 @@ class NetworkPreflightTest {
 
     /** Edge sa spaas Caddyjem. */
     static RecordingExecutor edge(String swarmInfo, String networks) {
-        return node(swarmInfo, networks, ROUTES).spaasCaddy("/services/caddy");
+        return node(swarmInfo, networks, ROUTES).spaasCaddy("/services/caddy")
+                .when(c -> c.equals("docker node ls -q"), () -> new ExecResult(0, "e\nw\n", ""));
     }
 
     static final String NETS = "bridge local 172.17.0.0/16 \nhost local \nnone local \nedge local 172.18.0.0/16 \n";
@@ -141,8 +142,7 @@ class NetworkPreflightTest {
         nodeOps.claim("n2", "ažuriranje OS-a");
         ClusterState s = state("networkMigration:\n  from: wireguard\n  to: swarm\n  pending: [n2]\n", "");
         List<String> c = codes(preflight.check(s, Network.SWARM).blockers());
-        assertTrue(c.containsAll(List.of("MIGRATION_ACTIVE", "SERVICE_BUSY", "MOVE_IN_PROGRESS", "SERVICE_BUSY@n2")),
-                c.toString());
+        assertTrue(c.containsAll(List.of("SERVICE_BUSY", "MOVE_IN_PROGRESS", "SERVICE_BUSY@n2")), c.toString());
         // stari Docker i node bez wg IP-a
         busy.release("app");
         moves.clear();
@@ -172,11 +172,25 @@ class NetworkPreflightTest {
     static final String MIGRATION = "network: swarm\nnetworkMigration:\n  from: wireguard\n  to: swarm\n"
             + "  pending: [n2]\n";
 
-    /** Povratak (prema {@code from}) nije blokiran prijelazom u tijeku; nastavak prema Swarmu jest. */
+    /**
+     * Ni povratak (prema {@code from}) ni nastavak (prema {@code to}) nisu blokirani prijelazom u tijeku: oba se
+     * potvrđuju kroz ovu provjeru (start i resume sami odbijaju krivi slučaj).
+     */
     @Test
-    void revertIsNotBlockedByMigration() {
+    void migrationIsNotABlockerForRevertOrResume() {
         assertEquals(List.of(), codes(preflight.check(state(MIGRATION, ""), Network.WIREGUARD).blockers()));
-        assertTrue(codes(preflight.check(state(MIGRATION, ""), Network.SWARM).blockers()).contains("MIGRATION_ACTIVE"));
+        assertEquals(List.of(), codes(preflight.check(state(MIGRATION, ""), Network.SWARM).blockers()));
+    }
+
+    /** Worker čiji NodeID manager ne zna (stari swarm s istim managerom) je tuđi. */
+    @Test
+    void staleWorkerIsForeign() {
+        nodes.put("edge", edge("{\"NodeID\":\"e\",\"LocalNodeState\":\"active\",\"ControlAvailable\":true,"
+                + "\"Cluster\":{\"ID\":\"nas\"}}", NETS));
+        nodes.put("n2", node("{\"NodeID\":\"stari\",\"LocalNodeState\":\"active\",\"ControlAvailable\":false,"
+                + "\"Cluster\":null}", NETS, ROUTES));
+        assertEquals(List.of("SWARM_FOREIGN@n2"),
+                codes(preflight.check(state("swarm:\n  clusterId: nas\n", ""), Network.SWARM).blockers()));
     }
 
     /** Nedostupan node je pri prijelazu na WireGuard rizik (preskakanje), inače blokada. */

@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -99,13 +98,15 @@ public class NetworkPreflight {
         ClusterConfig c = state.cluster();
         ClusterConfig.Swarm swarm = c.swarmSettings();
         boolean toSwarm = to == ClusterConfig.Network.SWARM;
-        // povratak na mrežu s koje je nedovršeni prijelaz krenuo: prijelaz u tijeku nije blokada
-        boolean revert = c.networkMigration() != null && to.yamlValue().equals(c.networkMigration().from());
+        // povratak (prema from) i nastavak (prema to) prijelaza u tijeku: sam prijelaz nije blokada (start i resume ga
+        // obrađuju sami)
+        boolean ofMigration = c.networkMigration() != null && (to.yamlValue().equals(c.networkMigration().from())
+                || to.yamlValue().equals(c.networkMigration().to()));
         // prijelaz na WireGuard (povratak ili nastavak) mora moći i bez trajno nedostupnog noda: nedostupnost je tada
         // rizik koji admin izričito prihvaća, a node se preskače
         List<Problem> unreachable = !toSwarm && c.networkMigration() != null ? warnings : blockers;
 
-        if (c.networkMigration() != null && !revert) {
+        if (c.networkMigration() != null && !ofMigration) {
             blockers.add(new Problem("MIGRATION_ACTIVE", null, "Prebacivanje mreže (" + c.networkMigration().from()
                     + " → " + c.networkMigration().to() + ") nije dovršeno: nastavi ga ili ga vrati"));
         }
@@ -189,10 +190,8 @@ public class NetworkPreflight {
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
             boolean ours = false;
             if (!info.inactive()) {
-                String known = swarm.clusterId();
-                // worker ne vidi ID swarma: pripadnost se onda prepoznaje po adresi managera (edge wg IP)
-                ours = known != null && (Objects.equals(known, info.clusterId())
-                        || (info.clusterId() == null && managerIsEdge(ex, state)));
+                // worker ne vidi ID swarma: pripada li, kaže popis nodeova managera (SwarmMembership)
+                ours = SwarmMembership.inOurSwarm(executors, info, state);
                 if (!ours) {
                     blockers.add(new Problem("SWARM_FOREIGN", name, "Node " + name + " je već u drugom swarmu ("
                             + (info.clusterId() == null ? info.state() : info.clusterId()) + "); spaas ga ne"
@@ -238,14 +237,6 @@ public class NetworkPreflight {
     /** Ruta Dockerove bridge mreže je već provjerena kao mreža ({@link #networks}); ne broji se dvaput. */
     private static boolean dockerBridgeRoute(String line) {
         return line.contains(" dev br-") || line.contains(" dev docker0") || line.contains(" dev docker_gwbridge");
-    }
-
-    /** Worker u swarmu čiji je manager edge ({@code RemoteManagers} sadrži wg IP edgea). */
-    private static boolean managerIsEdge(NodeExecutor ex, ClusterState state) {
-        NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
-        if (edge == null || edge.wgIp() == null) return false;
-        ExecResult r = ex.exec("docker info --format '{{json .Swarm.RemoteManagers}}'", TIMEOUT);
-        return r.ok() && r.stdout().contains("\"" + edge.wgIp() + ":2377\"");
     }
 
     /** Dockerove mreže noda: {@code [ime, scope, podmreže…]}. */

@@ -328,6 +328,24 @@ class NodeResourceTest {
         }
     }
 
+    /** Usred prebacivanja mreže node se ne uklanja (zaustavio bi i nastavak i povratak): 409 NODE_BUSY. */
+    @Test
+    void removeNodeRefusedDuringNetworkMigration() {
+        byte[] cluster = git.read("cluster.yml").orElseThrow();
+        String migrating = new String(cluster, StandardCharsets.UTF_8) + "network: swarm\nnetworkMigration:\n"
+                + "  from: wireguard\n  to: swarm\n  pending: [w-mig]\n  startedBy: ana\n  startedAt: x\n";
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "nodes/w-mig.yml", "name: w-mig\naddress: 10.0.0.8\nhostKey: SHA256:m\n".getBytes(StandardCharsets.UTF_8),
+                "cluster.yml", migrating.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test", "test"));
+        try {
+            api().delete("/api/nodes/w-mig").then().statusCode(409).body("code", equalTo("NODE_BUSY"));
+            assertTrue(git.read("nodes/w-mig.yml").isPresent());
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of("cluster.yml", cluster), java.util.Set.of("nodes/w-mig.yml"), "test: čišćenje", "test"));
+        }
+    }
+
     @Inject
     javax.sql.DataSource ds;
 

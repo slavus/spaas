@@ -73,6 +73,7 @@ public class NetworkSwitchService {
     static final String AUDIT = "mreža klastera";
     static final String KIND_FAILED = "network-switch-failed";
     static final String KIND_INTERRUPTED = "network-switch-interrupted";
+    static final String KIND_TOKEN = "network-switch-token";
     /** Koliko posao čeka node koji drži druga operacija. */
     private static final Duration NODE_WAIT = Duration.ofMinutes(10);
 
@@ -100,6 +101,9 @@ public class NetworkSwitchService {
     /** HTTPS proba i dosezanje preko overlaya: pokušaji i razmak (testovi ih skraćuju). */
     int probeAttempts = 5;
     Duration probeDelay = Duration.ofSeconds(3);
+
+    /** Neuspjela rotacija join tokena nakon prijelaza (pažnja dok se ne uspije), ili null. */
+    private volatile String tokenWarning;
 
     /** Posao prebacivanja koji upravo radi (najviše jedan). */
     private volatile String runningJob;
@@ -258,6 +262,11 @@ public class NetworkSwitchService {
      */
     public List<Attention> attention() {
         if (runningJob != null) return List.of();
+        String token = tokenWarning;
+        if (token != null) {
+            return List.of(new Attention(KIND_TOKEN, "warn", "Prebacivanje na Swarm je dovršeno, ali worker join token"
+                    + " nije rotiran (" + token + "); na edgeu pokreni docker swarm join-token --rotate worker."));
+        }
         NetworkMigration m = RepoLock.run(() -> ClusterState.load(git).cluster().networkMigration());
         if (m == null) return List.of();
         if (m.failedNode() != null) {
@@ -439,9 +448,22 @@ public class NetworkSwitchService {
             if (!d.ok() && !d.error().startsWith(CaddyApplier.NOT_TAKEN_OVER)) throw new StepFailed(edge, d.error());
             SwarmOps.SwarmInfo info = SwarmOps.info(ex);
             if (!info.inactive() && swarm.clusterId() != null && swarm.clusterId().equals(info.clusterId())) {
-                SwarmOps.removeOverlay(ex, swarm.overlay());
+                List<String> notes = new ArrayList<>();
+                // preskočeni (nedostupni) nodeovi drže zadatke na overlayu: manager ih prvo briše s popisa
+                for (String n : skip) {
+                    NodeConfig nc = s.nodes().get(n);
+                    if (nc == null || nc.wgIp() == null) continue;
+                    String err = SwarmMembership.removeFromManager(ex, nc.wgIp());
+                    if (err != null) notes.add(err);
+                }
+                try {
+                    SwarmOps.removeOverlay(ex, swarm.overlay());
+                } catch (SwarmOps.SwarmException e) {
+                    // leave --force jedinog managera ionako briše swarm i njegove mreže
+                    notes.add("overlay nije obrisan prije gašenja swarma (" + e.getMessage() + ")");
+                }
                 SwarmOps.leave(ex, true);
-                st.ok("overlay obrisan, edge napustio swarm");
+                st.ok("edge napustio swarm" + (notes.isEmpty() ? ", overlay obrisan" : "; " + String.join("; ", notes)));
             } else {
                 st.ok(info.inactive() ? "edge nije u swarmu" : "edge je u swarmu koji nije spaasov; ne dira se");
             }
@@ -486,7 +508,7 @@ public class NetworkSwitchService {
             List<ServiceSpec> verify = new ArrayList<>();
             try (NodeExecutor ex = executors.forNode(node)) {
                 SwarmOps.SwarmInfo info = SwarmOps.info(ex);
-                boolean ours = SwarmMembership.inOurSwarm(ex, info, s);
+                boolean ours = SwarmMembership.inOurSwarm(executors, info, s);
                 if (toSwarm && !info.inactive() && !ours) {
                     throw new StepFailed(node, "Node " + node + " je u drugom swarmu; spaas ga ne mijenja");
                 }
@@ -553,10 +575,14 @@ public class NetworkSwitchService {
             throw new StepFailed(n.name(), spec.name() + ": compose na nodeu nije čitljiv: " + e.getMessage());
         }
         String cmd = ComposeCmd.of(n.basePath(), spec.name());
-        ExecResult ps = ex.exec(cmd + " ps --format json", Duration.ofSeconds(60));
-        List<String> running = ps.ok() ? ServiceDeployer.running(ps.stdout()) : List.of();
+        ExecResult ps = ex.exec(cmd + " ps -a --format json", Duration.ofSeconds(60));
+        if (!ps.ok()) {
+            // nepoznato stanje nije „zaustavljen“: bez provjere node se ne smije označiti prebačenim
+            throw new StepFailed(n.name(), spec.name() + ": docker compose ps nije uspio: " + SwarmOps.output(ps));
+        }
+        List<String> running = ServiceDeployer.running(ps.stdout());
         boolean changed = !Arrays.equals(before, wanted);
-        if (running.isEmpty()) {
+        if (running.isEmpty() && !restarting(ps.stdout())) {
             if (changed) ex.write(path, wanted, "0644");
             return new Converged(false, false);
         }
@@ -576,9 +602,12 @@ public class NetworkSwitchService {
             if (!ready.ok()) error = ready.error();
         }
         if (error != null) {
+            // natrag na mrežu na kojoj je kontejner radio: prijašnji compose, a kad je compose već bio u novom obliku
+            // (prekid između zapisa i up), njegov oblik za drugu mrežu
+            byte[] restore = changed ? before : otherForm(before, spec, overlay, toSwarm);
             String back = "";
-            if (changed) {
-                ex.write(path, before, "0644");
+            if (!Arrays.equals(restore, wanted)) {
+                ex.write(path, restore, "0644");
                 ExecResult again = ex.exec(cmd + " up -d --remove-orphans", Duration.ofMinutes(5));
                 back = again.ok() ? "; vraćen prijašnji compose i pokrenut"
                         : "; vraćen prijašnji compose, ali ni on se nije pokrenuo: " + SwarmOps.output(again);
@@ -586,6 +615,20 @@ public class NetworkSwitchService {
             throw new StepFailed(n.name(), spec.name() + ": " + error + back);
         }
         return new Converged(true, true);
+    }
+
+    /** Compose u obliku za mrežu s koje se prelazi (WireGuard pri prijelazu na Swarm i obratno). */
+    private static byte[] otherForm(byte[] compose, ServiceSpec spec, String overlay, boolean toSwarm) {
+        try {
+            return toSwarm ? NetworkRewrite.toWireguard(compose, overlay) : NetworkRewrite.toSwarm(compose, spec, overlay);
+        } catch (RuntimeException e) {
+            return compose;
+        }
+    }
+
+    /** Ima li u {@code ps -a} kontejnera koji se ponovno pokreću (nije zaustavljen servis). */
+    private static boolean restarting(String psStdout) {
+        return psStdout.lines().anyMatch(l -> l.replace(" ", "").contains("\"State\":\"restarting\""));
     }
 
     /** Je li kontejner {@code container} spojen na mrežu {@code network} (nepostojeći kontejner nije). */
@@ -642,12 +685,19 @@ public class NetworkSwitchService {
                 }, "mreža: prijelaz na " + what + " dovršen", user);
                 return ClusterState.load(git).cluster().edgeNode();
             });
+            String rotated = "";
             if (toSwarm) {
                 try (NodeExecutor ex = executors.forNode(edge)) {
                     SwarmOps.rotateJoinToken(ex);
+                    rotated = "worker join token rotiran";
+                    tokenWarning = null;
+                } catch (RuntimeException e) {
+                    // prijelaz je dovršen; stari token vrijedi dok se ne rotira (pažnja)
+                    tokenWarning = SwarmOps.redact(String.valueOf(e.getMessage()));
+                    rotated = "worker join token nije rotiran: " + tokenWarning;
                 }
             }
-            st.ok(toSwarm ? "worker join token rotiran" : "");
+            st.ok(rotated);
         } catch (RuntimeException e) {
             st.fail(String.valueOf(e.getMessage()));
             throw new StepFailed(null, "Završni commit nije uspio: " + e.getMessage());
