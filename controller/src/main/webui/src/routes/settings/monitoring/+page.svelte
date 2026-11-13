@@ -14,6 +14,7 @@
 	} from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { targetField } from '#lib/monitoring.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
@@ -257,7 +258,7 @@
 				expectedHead: view.head,
 				overrides: overrides(form)
 			});
-			message = t('nadzor.spremljeno', { commit: short(r.commit) });
+			toast(t('nadzor.spremljeno', { commit: short(r.commit) }));
 			delPassword = delUrl = delSecret = false;
 			await load();
 		} catch (e) {
@@ -743,7 +744,7 @@
 
 	.check.small {
 		font-size: 12px;
-		margin-left: 10px;
+		margin-inline-start: 10px;
 	}
 
 	.check.top {

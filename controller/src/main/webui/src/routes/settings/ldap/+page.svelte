@@ -3,6 +3,7 @@
 	import { ConflictError, api, describe, type LdapGroupMapping, type LdapSettings, type LdapView, type RoleView } from '#lib/api.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { CLUSTER_ONLY_ROLES, grantText, loadServiceFacts, roleName, scopeOptions, scopeText, teamsFrom, type ServiceFacts } from '#lib/settings/rbac.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -101,7 +102,10 @@
 		message = null;
 		try {
 			const r = await api.saveLdap(settings(), password === '' ? null : password, view.head);
-			message = [t('ldapPostavke.spremljeno', { commit: short(r.commit) }), ...(r.warnings ?? [])].join(' ');
+			// uspjeh javlja toast; upozorenja ostaju na zaslonu (uz spremljeno, bez toasta)
+			const saved = t('ldapPostavke.spremljeno', { commit: short(r.commit) });
+			if (r.warnings?.length) message = [saved, ...r.warnings].join(' ');
+			else toast(saved);
 			await load();
 			void refreshMe();
 		} catch (e) {
@@ -393,7 +397,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.link {

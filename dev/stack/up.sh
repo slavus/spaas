@@ -20,7 +20,12 @@ STATE="$DATA/state"
 REMOTE="$DATA/remote.git"
 DOMAIN="${SPAAS_DEV_DOMAIN:-localhost}"
 SSH_PORT="${SPAAS_DEV_SSH_PORT:-2222}"
-NODE_IMAGE="$(sed -n 's/.*NODE = "\(.*\)";/\1/p' "$ROOT/controller/src/main/java/net/slavus/spaas/SpaasImages.java")"
+# registry imena kao SpaasImages.node()/caddy() (prefiks SPAAS_IMAGES_PREFIX); edge ih ne povlači jer ih ovdje dobiva
+# gotove
+IMAGES_PREFIX="${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}"
+IMAGES_SRC="$ROOT/controller/src/main/java/net/slavus/spaas/SpaasImages.java"
+NODE_IMAGE="$IMAGES_PREFIX/spaas-node:$(sed -n 's/.*NODE_TAG = "\(.*\)";/\1/p' "$IMAGES_SRC")"
+CADDY_IMAGE="$IMAGES_PREFIX/spaas-caddy:$(sed -n 's/.*CADDY_TAG = "\(.*\)";/\1/p' "$IMAGES_SRC")"
 
 say() { printf '\n\033[1;33m== %s\033[0m\n' "$*"; }
 
@@ -47,7 +52,7 @@ done
 
 edge() { docker compose -f "$HERE/compose.yml" exec -T edge "$@"; }
 
-say "Imageovi spaas/caddy i $NODE_IMAGE na edgeu"
+say "Imageovi spaas-caddy i $NODE_IMAGE na edgeu"
 load_image() {
   local img="$1" ctx="$2"
   if ! edge docker image inspect "$img" >/dev/null 2>&1; then
@@ -55,8 +60,6 @@ load_image() {
     docker save "$img" | edge docker load
   fi
 }
-# tag kao SpaasImages.CADDY i deploy/edge/caddy/compose.yml
-CADDY_IMAGE="$(sed -n 's/^ *image: \(spaas\/caddy:[^ ]*\)$/\1/p' "$ROOT/deploy/edge/caddy/compose.yml")"
 load_image "$CADDY_IMAGE" "$ROOT/images/caddy"
 load_image "$NODE_IMAGE" "$ROOT/images/node"
 
@@ -81,7 +84,8 @@ say "Caddy na edgeu"
 edge sh -c 'docker network inspect edge >/dev/null 2>&1 || docker network create edge'
 if ! edge test -f /services/caddy/compose.yml; then
   edge mkdir -p /services/caddy/conf
-  edge sh -c 'cat > /services/caddy/compose.yml' < "$ROOT/deploy/edge/caddy/compose.yml"
+  sed "s|\${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}|$IMAGES_PREFIX|" "$ROOT/deploy/edge/caddy/compose.yml" \
+    | edge sh -c 'cat > /services/caddy/compose.yml'
   edge sh -c ': > /services/caddy/.env && chmod 600 /services/caddy/.env'
   git --git-dir="$REMOTE" show main:caddy/Caddyfile | edge sh -c 'cat > /services/caddy/conf/Caddyfile'
 fi

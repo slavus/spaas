@@ -1,0 +1,122 @@
+# Service templates
+
+The New service wizard offers templates. Sources, in increasing priority:
+
+1. **built-in**: only `garage` (S3 storage for internal use);
+2. **catalogues**: external git repositories listed in `cluster.yml` (`catalogs`); a template is vendored into the
+   cluster repository before use;
+3. **own templates** in the cluster repository, `templates/<id>/`. A template in the repository overrides a built-in
+   one with the same id. A broken template in the repository is shown with its error and never silently replaced by
+   the built-in one.
+
+A template is a directory `<id>/` (the id is the directory name, a valid service name) with two files:
+`template.yml` and `compose.yml`.
+
+## `compose.yml`
+
+The compose file must follow the rules every spaas service follows (checked when the template is read and again when
+the service is saved):
+
+- every volume is a bind mount under `./_data/<dir>`;
+- no published ports (spaas adds the wg publish itself on non-edge nodes);
+- every container is on the network `internal`; only the exposed container is also on `edge` (`external: true`);
+- `env_file: .env` and `restart: unless-stopped` on every container;
+- `deploy.resources.limits` (cpus, memory) on every container;
+- the label `spaas.backup` on every container: `postgres`, `mariadb`, `redis`, `sqlite`, `files` or `none`; for
+  `sqlite` also `spaas.backup.sqlite: <path>`;
+- no `container_name`, `extends`, `include` or YAML merge keys.
+
+`${name}` (service name) and `${domain}` (service domain) are replaced when the service is created. Secrets are never
+in `compose.yml`: it goes to git in plain text.
+
+## `template.yml`
+
+Unknown keys and duplicate keys are errors.
+
+```yaml
+name: Garage                          # shown in the wizard
+description: S3 for internal use, small footprint
+expose: {container: garage, port: 3900}   # optional; without it the service has no domain
+backup:
+  mode: app-stop                      # online | app-stop | full-stop
+  pre: []                             # backup hooks (see below)
+  post: []
+secrets: [GARAGE_RPC_SECRET:hex, GARAGE_ADMIN_TOKEN]
+env:                                  # goes to the service's .env (encrypted in git)
+  GARAGE_RPC_SECRET: ${secret:GARAGE_RPC_SECRET}
+  GARAGE_ADMIN_TOKEN: ${secret:GARAGE_ADMIN_TOKEN}
+credentials: [GARAGE_ADMIN_TOKEN]     # shown once in the wizard
+minMemoryMb: 256
+firstRunWarning: false
+notes: text shown after creation
+postInstall:                          # commands run once the service is healthy
+  - {container: app, user: www-data, command: [php, occ, maintenance:repair]}
+```
+
+| Key | Meaning |
+|---|---|
+| `secrets` | Secrets generated when the service is created: `KEY` gives 32 characters `[A-Za-z0-9]`, `KEY:hex` gives 64 hex characters. Names are `[A-Z][A-Z0-9_]*`. Every declared secret must be used, and every used one declared |
+| `env` | Environment of the service. A secret appears only as `${secret:KEY}`; a literal secret is refused. `${name}` and `${domain}` are allowed |
+| `credentials` | Env keys whose generated value the wizard shows once (e.g. an admin password); other secrets are never shown |
+| `postInstall` | `docker compose exec [-u user] <container> <argv…>` after the service is healthy. `command` is an argv list, never shell text, and its first element must not be a shell. `${secret:KEY}`, `${domain}` and `${name}` are replaced |
+| `minMemoryMb` | Minimum RAM shown in the wizard ("at least N MB of RAM") |
+| `firstRunWarning` | The application's web installer is public until finished: the wizard tells the user to open the domain right away |
+| `expose` | Exposed container and port; a template that uses `${domain}` requires a domain |
+
+A secret in a `postInstall` argument is visible in the node's process list while the command runs; catalogue templates
+that do this stay `draft`.
+
+## Backup hooks
+
+`backup.pre` and `backup.post` are shell commands run **as root on the node** in the service directory before and
+after a backup (for example a maintenance mode). They end up in `app.yml` of the new service.
+
+For templates from a **catalogue** (not written by you) spaas only accepts hooks of exactly this form, words separated
+by single spaces and without any shell character (quotes, `; | & $ \` > < ( ) * ? ~ #` …):
+
+```
+docker compose exec -T [-u <user>] <container of the template> <command…>
+```
+
+Catalogue templates also must not get host access: no `privileged`, `cap_add`, `devices`, `security_opt` other than
+`no-new-privileges`, `network_mode`/`pid`/`ipc`/`uts`/`userns_mode: host` or `volumes_from`. Built-in templates and
+your own templates in the repository are not restricted this way.
+
+## Catalogues
+
+Add a catalogue in Settings → Catalogue. In `cluster.yml`:
+
+```yaml
+catalogs:
+  - name: spaas-catalog
+    url: https://github.com/<owner>/<catalog>.git   # public HTTPS, no credentials
+    ref: v1.0.0                                     # tag or full commit, never a branch
+```
+
+For a tag, the first fetch records `commit`; if the tag later moves, the catalogue shows an error until an admin
+accepts the new commit.
+
+The catalogue repository has an `index.yml`:
+
+```yaml
+name: spaas-catalog
+version: 1                 # index format; the controller supports 1 (CatalogIndex.FORMAT_VERSION)
+entries:
+  - id: nextcloud
+    version: 35.0.2        # version of the template
+    status: draft          # stable (tested on a real node) | draft
+    path: templates/nextcloud
+    sha256:
+      template.yml: <hex>
+      compose.yml: <hex>
+```
+
+An error in the index as a whole (unknown key, other format version, too many entries) rejects the catalogue; an error
+in one entry is shown next to that entry. The controller refuses an entry whose files do not match `sha256`
+(`sha256sum templates/<id>/*.yml` after editing).
+
+Using a catalogue template vendors `template.yml` and `compose.yml` into `templates/<id>/` of the cluster repository
+together with `.source.yml` (catalogue, URL, ref, commit, version, status and checksums), so a local edit is visible.
+
+The directory `catalog/` of this repository is the start of the public catalogue (nextcloud, gitea, opencloud, all
+`draft`); those templates are not built into the controller.

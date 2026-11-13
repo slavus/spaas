@@ -4,6 +4,7 @@
 	import { api, ApiError, describe, ValidationError, type ProfileInfo } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -94,7 +95,7 @@
 		try {
 			const r = await api.putProfile(current, yaml);
 			original = yaml;
-			msg = t('profili.spremljeno', { commit: short(r.commit) });
+			toast(t('profili.spremljeno', { commit: short(r.commit) }));
 			await loadList();
 		} catch (e) {
 			if (e instanceof ValidationError) {
@@ -113,7 +114,7 @@
 		error = null;
 		try {
 			const r = await api.deleteProfile(current);
-			msg = t('profili.spremljeno', { commit: short(r.commit) });
+			toast(t('profili.spremljeno', { commit: short(r.commit) }));
 			await loadList();
 			await loadYaml(current);
 		} catch (e) {
@@ -239,7 +240,7 @@
 		grid-template-columns: 16px 1fr auto;
 		gap: 6px;
 		align-items: start;
-		text-align: left;
+		text-align: start;
 		background: none;
 		border: 0;
 		border-bottom: 1px dashed var(--soft);
@@ -284,7 +285,7 @@
 
 	.go {
 		border: 2px solid var(--ink);
-		border-left: 0;
+		border-inline-start: 0;
 		background: var(--ink);
 		color: #fff;
 		padding: 0 12px;
@@ -343,7 +344,7 @@
 	}
 
 	.right {
-		text-align: right;
+		text-align: end;
 		margin-top: 6px;
 	}
 </style>

@@ -8,7 +8,9 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.deploy.ImageEnsure;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
@@ -22,19 +24,16 @@ import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 
 /**
- * Nadogradnja spaas Caddyja na edgeu na {@link SpaasImages#CADDY} (L4 modul), kao posao: image se gradi na edgeu
- * iz build konteksta {@code images/caddy} kad ga nema (kao {@code spaas/node}; može trajati minutama), compose se
- * prebacuje na novi tag, a {@code up -d --pull never --wait} rekreira Caddy (kratak prekid HTTP-a). Ako Caddy ne
- * postane zdrav, vraća se stari compose i stari Caddy se ponovno pokreće. Drži {@link NodeOps} edgea.
+ * Nadogradnja spaas Caddyja na edgeu na {@link SpaasImages#caddy()} (L4 modul), kao posao: kad imagea nema, povlači
+ * se iz registryja ili gradi na edgeu iz build konteksta {@code images/caddy} (kao {@code spaas-node}; build traje
+ * minutama), compose se prebacuje na novo ime i tag, a {@code up -d --pull never --wait} rekreira Caddy (kratak
+ * prekid HTTP-a). Ako Caddy ne postane zdrav, vraća se stari compose i stari Caddy se ponovno pokreće. Drži {@link NodeOps} edgea.
  */
 @ApplicationScoped
 public class CaddyImageUpgrade {
 
     /** Klasni resurs: build kontekst {@code images/caddy}. */
     static final String RESOURCE = "/images/caddy/Dockerfile";
-    /** Gdje se na edgeu gradi image. */
-    static final String IMAGE_DIR = "/etc/spaas/caddy-image";
-    static final Duration BUILD_TIMEOUT = Duration.ofMinutes(20);
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Duration UP_TIMEOUT = Duration.ofSeconds(CaddyApplier.WAIT_SECONDS + 60);
     private static final Duration STATUS_TTL = Duration.ofSeconds(60);
@@ -90,7 +89,7 @@ public class CaddyImageUpgrade {
         } catch (RuntimeException e) {
             current = null;
         }
-        s = new Status(current, SpaasImages.CADDY, SpaasImages.CADDY.equals(current),
+        s = new Status(current, SpaasImages.caddy(), CaddyCompose.isCurrent(current),
                 CaddyCompose.imageHasL4(current));
         cached = s;
         cachedAt = Instant.now();
@@ -104,7 +103,7 @@ public class CaddyImageUpgrade {
         Edge e = edge();
         ops.claim(e.name(), "nadogradnja Caddyja");
         try {
-            return jobs.start("Nadogradnja Caddyja na " + e.name() + " (" + SpaasImages.CADDY + ")", user, job -> {
+            return jobs.start("Nadogradnja Caddyja na " + e.name() + " (" + SpaasImages.caddy() + ")", user, job -> {
                 try {
                     run(job, e);
                 } finally {
@@ -177,17 +176,12 @@ public class CaddyImageUpgrade {
     }
 
     /**
-     * Image {@link SpaasImages#CADDY} na edgeu: ako ga nema, build kontekst ({@code images/caddy}) ide u
-     * {@value #IMAGE_DIR} i gradi se tamo (minute). Vraća opis za korak posla; baca kad build ne uspije.
+     * Image {@link SpaasImages#caddy()} na edgeu: povlači se iz registryja, a kad to ne uspije gradi se na edgeu iz
+     * build konteksta {@code images/caddy} (minute). Vraća opis za korak posla; baca kad ni build ne uspije.
      */
     public static String ensureImage(NodeExecutor ex, java.util.function.Consumer<String> log) {
-        if (ex.exec("docker image inspect " + SpaasImages.CADDY + " >/dev/null", TIMEOUT).ok()) return "već postoji";
-        must(ex, "mkdir -p " + IMAGE_DIR, TIMEOUT);
-        ex.write(IMAGE_DIR + "/Dockerfile", resource(), "644");
-        ExecResult b = ex.exec("docker build -t " + SpaasImages.CADDY + " " + IMAGE_DIR, BUILD_TIMEOUT);
-        log.accept(tail(b.stdout() + b.stderr()));
-        if (!b.ok()) throw new IllegalStateException("docker build nije uspio (izlaz " + b.exitCode() + ")");
-        return "izgrađen na edgeu";
+        return ImageEnsure.ensure(ex, SpaasImages.caddy(), SpaasImages.CADDY_CONTEXT_SHA256,
+                () -> Map.of("Dockerfile", resource()), log).detail();
     }
 
     /** Koraci posla na edgeu; vidljivo za testove. True kad Caddy radi s novim imageom. */
@@ -199,14 +193,14 @@ public class CaddyImageUpgrade {
             old = ex.read(composeFile).orElseThrow(() -> new IllegalStateException(composeFile + " ne postoji"));
             text = new String(old, StandardCharsets.UTF_8);
             if (CaddyCompose.image(text) == null) {
-                throw new IllegalStateException(composeFile + " ne pokreće spaas/caddy (Caddy nije preuzet)");
+                throw new IllegalStateException(composeFile + " ne pokreće spaas Caddy (Caddy nije preuzet)");
             }
             read.ok("image " + CaddyCompose.image(text));
         } catch (RuntimeException err) {
             read.fail(err.getMessage());
             return false;
         }
-        JobStep build = job.step("Image " + SpaasImages.CADDY + " na edgeu");
+        JobStep build = job.step("Image " + SpaasImages.caddy() + " na edgeu");
         try {
             build.ok(ensureImage(ex, job::log));
         } catch (RuntimeException err) {
@@ -216,7 +210,7 @@ public class CaddyImageUpgrade {
         JobStep up = job.step("Caddy s novim imageom (rekreacija, kratak prekid HTTP-a)");
         String root = root(composeFile);
         if (CaddyCompose.currentImage(text)) {
-            up.ok("compose već koristi " + SpaasImages.CADDY);
+            up.ok("compose već koristi " + SpaasImages.caddy());
             EdgeCaddyState.clearNoL4(root);
             return true;
         }
@@ -231,11 +225,11 @@ public class CaddyImageUpgrade {
             String cmd = CaddyApplier.up(composeFile);
             String error;
             try {
-                ex.write(composeFile, CaddyCompose.withImage(text, SpaasImages.CADDY).getBytes(StandardCharsets.UTF_8),
+                ex.write(composeFile, CaddyCompose.withImage(text, SpaasImages.caddy()).getBytes(StandardCharsets.UTF_8),
                         "0644");
                 ExecResult r = ex.exec(cmd, UP_TIMEOUT);
                 if (r.ok()) {
-                    up.ok("Caddy radi s " + SpaasImages.CADDY + " i zdrav je");
+                    up.ok("Caddy radi s " + SpaasImages.caddy() + " i zdrav je");
                     EdgeCaddyState.markUp(root);
                     EdgeCaddyState.clearNoL4(root);
                     return true;
@@ -270,11 +264,6 @@ public class CaddyImageUpgrade {
         return (r.stderr().strip().isEmpty() ? r.stdout() : r.stderr()).strip();
     }
 
-    private static void must(NodeExecutor ex, String cmd, Duration timeout) {
-        ExecResult r = ex.exec(cmd, timeout);
-        if (!r.ok()) throw new IllegalStateException(cmd + ": " + r.stderr().strip());
-    }
-
     private static byte[] resource() {
         try (InputStream in = CaddyImageUpgrade.class.getResourceAsStream(RESOURCE)) {
             if (in == null) throw new IllegalStateException("Nedostaje resurs " + RESOURCE);
@@ -282,10 +271,5 @@ public class CaddyImageUpgrade {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-    }
-
-    private static String tail(String s) {
-        String t = s.strip();
-        return t.length() <= 2000 ? t : "…" + t.substring(t.length() - 2000);
     }
 }

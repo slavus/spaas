@@ -44,7 +44,9 @@ import org.jboss.logging.Logger;
  *       drift noda već postoji;</li>
  *   <li>{@code cluster}: breakglass, LDAP, ključevi korisnika i rotacija ključa klastera te {@code monitoring-invalid}
  *       i {@code metrics-cardinality} ({@link MetricsAttention}) te {@code notify-failed} (kanal obavijesti ne radi,
- *       {@link net.slavus.spaas.notify.NotifyState});</li>
+ *       {@link net.slavus.spaas.notify.NotifyState}) te {@code network-switch-failed} i
+ *       {@code network-switch-interrupted} (prebacivanje mreže stalo, {@link net.slavus.spaas.net.NetworkSwitchService})
+ *       te {@code repo-format-migration-failed} i {@code repo-format-newer} ({@link net.slavus.spaas.repo.RepoMigrator});</li>
  *   <li>{@code upgrade}: jedna informativna stavka s brojem servisa s novijom verzijom.</li>
  * </ul>
  * {@link #all()} je sustavni pogled bez filtra, u predmemoriji {@code spaas.attention.cache-seconds}. Izvor koji
@@ -59,7 +61,12 @@ public class AttentionFeed {
             AttentionItem.SERVICE, AttentionItem.NODE, AttentionItem.CLUSTER, AttentionItem.UPGRADE);
     private static final List<String> SEVERITIES = List.of("error", "warn", "info");
     /** Pažnja klastera koja traži {@code cluster.settings} (postavke nadzora i obavijesti). */
-    static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid");
+    static final Set<String> SETTINGS_KINDS = Set.of("notify-failed", "monitoring-invalid", "network-switch-failed",
+            "network-switch-interrupted", "network-switch-token", "git-remote-behind",
+            net.slavus.spaas.repo.RepoMigrator.KIND_FAILED, net.slavus.spaas.repo.RepoMigrator.KIND_NEWER,
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_ROLLED_BACK,
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_DONE,
+            net.slavus.spaas.system.SelfUpgradeMarker.KIND_FAILED);
     /** Pažnja klastera koju vidi {@code node.view} (stanje nadzora, ne korisnika). */
     static final Set<String> NODE_VIEW_KINDS = Set.of("metrics-cardinality", "metrics-disk-low");
 
@@ -68,6 +75,9 @@ public class AttentionFeed {
 
     @Inject
     DriftService drift;
+
+    @Inject
+    net.slavus.spaas.net.NetworkSwitchService networkSwitch;
 
     @Inject
     ApplyStatus applyStatus;
@@ -104,6 +114,15 @@ public class AttentionFeed {
 
     @Inject
     net.slavus.spaas.notify.NotifyState notifyState;
+
+    @Inject
+    net.slavus.spaas.change.ClusterSettingsService clusterSettings;
+
+    @Inject
+    net.slavus.spaas.repo.RepoMigrator repoFormat;
+
+    @Inject
+    net.slavus.spaas.system.SelfUpgradeMarker selfUpgrade;
 
     @ConfigProperty(name = "spaas.attention.cache-seconds", defaultValue = "15")
     long cacheSeconds;
@@ -378,6 +397,10 @@ public class AttentionFeed {
         List<Attention> all = new ArrayList<>(clusterAttention());
         all.addAll(metrics.clusterIssues());
         all.addAll(notifyState.attention());
+        if (networkSwitch != null) all.addAll(networkSwitch.attention());
+        if (clusterSettings != null) all.addAll(clusterSettings.attention());
+        if (repoFormat != null) all.addAll(repoFormat.attention());
+        if (selfUpgrade != null) all.addAll(selfUpgrade.attention());
         return all.stream().map(a -> item(AttentionItem.CLUSTER, a.kind(), severity(a.severity()), null, null, null,
                 a.ref(), a.message())).toList();
     }

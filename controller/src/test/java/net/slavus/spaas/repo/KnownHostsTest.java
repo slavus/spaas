@@ -37,6 +37,48 @@ class KnownHostsTest {
         assertTrue(KeyUtils.compareKeys(a, KnownHosts.lookup(file, "git.example.hr", 22).get(0)));
     }
 
+    /** Novi potvrđeni ključ istog poslužitelja zamjenjuje stari (stari više ne prolazi); drugi retci ostaju. */
+    @Test
+    void replaceDropsOldKeyForSameHost() throws Exception {
+        Path file = tmp.resolve("known_hosts");
+        PublicKey old = SshKeys.generateEd25519().getPublic();
+        PublicKey other = SshKeys.generateEd25519().getPublic();
+        PublicKey fresh = SshKeys.generateEd25519().getPublic();
+        KnownHosts.add(file, "git.example.hr", 22, old);
+        KnownHosts.add(file, "drugi.example.hr", 22, other);
+        KnownHosts.add(file, "git.example.hr", 2222, other);
+
+        KnownHosts.replace(file, "git.example.hr", 22, fresh);
+
+        var keys = KnownHosts.lookup(file, "git.example.hr", 22);
+        assertEquals(1, keys.size());
+        assertTrue(KeyUtils.compareKeys(fresh, keys.get(0)));
+        assertTrue(KnownHosts.contains(file, "drugi.example.hr", 22));
+        assertTrue(KnownHosts.contains(file, "git.example.hr", 2222));
+        assertEquals(3, Files.readAllLines(file).size());
+    }
+
+    /** Redak s više hostova: uklanja se samo uzorak zamijenjenog hosta, ostali hostovi i dalje vjeruju starom ključu. */
+    @Test
+    void replaceKeepsOtherHostsOnSharedLine() throws Exception {
+        Path file = tmp.resolve("known_hosts");
+        PublicKey old = SshKeys.generateEd25519().getPublic();
+        PublicKey fresh = SshKeys.generateEd25519().getPublic();
+        Files.writeString(file, "# ručno\ngit.example.hr,drugi.example.hr,[treci.example.hr]:2222 "
+                + PublicKeyEntry.toString(old) + "\n");
+
+        KnownHosts.replace(file, "git.example.hr", 22, fresh);
+
+        var lines = Files.readAllLines(file);
+        assertEquals("# ručno", lines.get(0));
+        assertEquals("drugi.example.hr,[treci.example.hr]:2222 " + PublicKeyEntry.toString(old), lines.get(1));
+        assertTrue(KeyUtils.compareKeys(old, KnownHosts.lookup(file, "drugi.example.hr", 22).get(0)));
+        assertTrue(KeyUtils.compareKeys(old, KnownHosts.lookup(file, "treci.example.hr", 2222).get(0)));
+        var git = KnownHosts.lookup(file, "git.example.hr", 22);
+        assertEquals(1, git.size());
+        assertTrue(KeyUtils.compareKeys(fresh, git.get(0)));
+    }
+
     @Test
     void databaseAcceptsOnlyTheRecordedKey() throws Exception {
         Path file = tmp.resolve("known_hosts");

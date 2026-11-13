@@ -74,6 +74,18 @@ public final class ComposeFile {
         return c;
     }
 
+    /** Kopija bez mreže {@code network} (na kontejnerima i na vrhu); ostalo je nepromijenjeno. */
+    public ComposeFile withoutNetwork(String network) {
+        ComposeFile c = parse(toYaml());
+        for (String name : c.containers()) {
+            c.removeNetwork(c.service(name), network);
+        }
+        if (c.root.get("networks") instanceof Map<?, ?> top) {
+            top.remove(network);
+        }
+        return c;
+    }
+
     /**
      * Kopija za ne-edge node u WireGuard načinu (spec 8): izloženi kontejner nije na mreži {@code edge} i ima točno
      * jedan {@code ports} unos {@code "<wgIp>:<hostPort>:<port>"}. Mreža {@code edge} na vrhu nestaje kad je više
@@ -162,11 +174,15 @@ public final class ComposeFile {
     }
 
     private void removeEdge(Map<String, Object> s) {
+        removeNetwork(s, EDGE);
+    }
+
+    private void removeNetwork(Map<String, Object> s, String network) {
         Object nets = s.get("networks");
         if (nets instanceof Map<?, ?> m) {
-            m.remove(EDGE);
+            m.remove(network);
         } else if (nets instanceof List<?> l) {
-            s.put("networks", new ArrayList<>(l.stream().filter(n -> !EDGE.equals(String.valueOf(n))).toList()));
+            s.put("networks", new ArrayList<>(l.stream().filter(n -> !network.equals(String.valueOf(n))).toList()));
         }
     }
 

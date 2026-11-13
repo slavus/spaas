@@ -27,6 +27,7 @@ import net.slavus.spaas.node.SshKeys;
 import net.slavus.spaas.repo.GitStore;
 import net.slavus.spaas.repo.NodeConfig;
 import net.slavus.spaas.repo.ServiceName;
+import net.slavus.spaas.adopt.NodeModeService;
 import net.slavus.spaas.wg.WireguardService;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -80,6 +81,7 @@ public class ProvisionService {
         EDGE_NETWORK("Mreža edge"),
         BACKUP("spaas-node i backup"),
         HANDSHAKE("WireGuard handshake s edgeom"),
+        SWARM("Swarm (član overlaya)"),
         FINISH("Commit: node pripremljen");
 
         final BootstrapStep script;
@@ -183,6 +185,12 @@ public class ProvisionService {
         }
     }
 
+    /** Upozorenja čarobnjaka prije pokretanja (agent način: {@code AGENT_PORT_PUBLIC}); prazno za SSH način. */
+    public List<NodeModeService.Warning> warnings(AddNodeRequest r) {
+        if (r == null || !r.agentMode()) return List.of();
+        return NodeModeService.portWarnings(RepoLock.run(() -> ClusterState.load(git)));
+    }
+
     /** Nastavak neuspjele pripreme ({@code POST /api/nodes/<n>/provision}) od zapisane faze. */
     public String resume(String name, String user) {
         ServiceName.validate(name);
@@ -267,15 +275,19 @@ public class ProvisionService {
                 if (p == null || !ServiceName.isValid(p)) throw new IllegalArgumentException("Neispravno ime profila");
             }
         }
+        NodeConfig.Mode mode = r.agentMode() ? NodeConfig.Mode.AGENT : NodeConfig.Mode.SSH;
         return RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
+            if (mode == NodeConfig.Mode.AGENT && r.name().equals(state.cluster().edgeNode())) {
+                throw NodeModeService.agentNotOnEdge(r.name());
+            }
             if (state.nodes().containsKey(r.name())) {
                 throw new IllegalArgumentException("Node već postoji: " + r.name());
             }
             NodeConfig node = new NodeConfig(r.name(), r.address().strip(), port(r.port()), "root", r.hostKey().strip(),
                     null, r.labels() == null || r.labels().isEmpty() ? null : r.labels(), nullIfEmpty(r.profiles()),
-                    NodeConfig.Mode.SSH, basePath(r.basePath(), state), nullIfEmpty(r.extraPackages()),
+                    mode, basePath(r.basePath(), state), nullIfEmpty(r.extraPackages()),
                     blank(r.hook()), null, NodeConfig.ORIGIN_SPAAS, null);
             try {
                 ProfileStore.forNode(state, node); // profili, paketi i hook prije posla
@@ -313,6 +325,7 @@ public class ProvisionService {
                 if (p == Phase.ACCESS) continue;
                 if (p == Phase.EDGE_NETWORK && !steps.isEdge(run)) continue;
                 if (p == Phase.HANDSHAKE && steps.isEdge(run)) continue;
+                if (p == Phase.SWARM && !steps.joinsSwarm(run)) continue;
                 if (p == Phase.BACKUP) {
                     run.current = p;
                     if (!backup.installNode(run.name, job.step(Phase.BACKUP.title()))) {

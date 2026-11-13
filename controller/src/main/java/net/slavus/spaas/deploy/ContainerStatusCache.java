@@ -11,6 +11,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import net.slavus.spaas.agent.DockerEvent;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.node.ExecResult;
@@ -30,13 +31,22 @@ import org.jboss.logging.Logger;
  * vrijednosti (nepoznato, ne zastarjelo), a ostali nodeovi se osvježavaju.
  *
  * <p>Dok stižu uzorci kolektora metrika ({@link #feed}, svaku minutu iz {@code metrics.MetricsCollector}), stanje
- * noda je iz njih i zaseban {@code docker ps} otpada; bez svježeg uzorka 3 min opet radi {@code docker ps}.
+ * noda je iz njih i zaseban {@code docker ps} otpada; bez svježeg uzorka 3 min opet radi {@code docker ps}. U agent
+ * načinu događaji kontejnera ({@link #apply(String, DockerEvent)}) mijenjaju to stanje odmah, između uzoraka.
  */
 @ApplicationScoped
 public class ContainerStatusCache {
 
-    /** Broj kontejnera koji rade i svih kontejnera (i zaustavljenih) servisa. */
-    public record Running(int up, int total) {}
+    /**
+     * Broj kontejnera koji rade i svih kontejnera (i zaustavljenih) servisa te kontejnera koji rade, a healthcheck
+     * ih javlja kao {@code unhealthy} (samo iz događaja agenta, {@link #apply(String, DockerEvent)}; inače 0).
+     */
+    public record Running(int up, int total, int unhealthy) {
+
+        public Running(int up, int total) {
+            this(up, total, 0);
+        }
+    }
 
     private static final Logger LOG = Logger.getLogger(ContainerStatusCache.class);
     private static final Duration PS_TIMEOUT = Duration.ofSeconds(30);
@@ -52,8 +62,32 @@ public class ContainerStatusCache {
     /** Uzorak metrika zamjenjuje {@code docker ps} dok je mlađi od ovoga. */
     static final Duration FEED_FRESH = Duration.ofMinutes(3);
 
-    /** Projekti noda iz zadnjeg uzorka metrika (ts uzorka). */
-    private record Fed(long ts, Map<String, int[]> projects) {}
+    /** Kontejner iz uzorka ili događaja: projekt, radi li i zadnje zdravlje iz događaja (null: nepoznato). */
+    private record Ctr(String project, boolean running, String health) {}
+
+    /** Kontejneri noda (ključ: kratki ID) iz zadnjeg uzorka metrika i događaja nakon njega; ts je prijem uzorka. */
+    private record Fed(long ts, Map<String, Ctr> containers) {
+
+        /** projekt → {radi, ukupno, unhealthy} */
+        Map<String, int[]> projects() {
+            Map<String, int[]> out = new HashMap<>();
+            for (Ctr c : containers.values()) {
+                if (c.project() == null) continue;
+                int[] n = out.computeIfAbsent(c.project(), k -> new int[3]);
+                n[1]++;
+                if (c.running()) {
+                    n[0]++;
+                    if ("unhealthy".equals(c.health())) n[2]++;
+                }
+            }
+            return out;
+        }
+    }
+
+    /** Kratki ID kontejnera ({@code docker ps}); događaji nose puni. */
+    private static String shortId(String id) {
+        return id == null ? null : id.length() > 12 ? id.substring(0, 12) : id;
+    }
 
     private final Map<String, Fed> fed = new ConcurrentHashMap<>();
     /** Servisi po nodeu iz zadnjeg {@link #refresh} (za {@link #feed} bez čitanja repoa). */
@@ -75,8 +109,13 @@ public class ContainerStatusCache {
         this.clock = clock;
     }
 
+    /** Način postavljanja: bez repoa nema što osvježiti (null izvan CDI-ja). */
+    @Inject
+    net.slavus.spaas.setup.SetupState setup;
+
     @Scheduled(every = "60s", delayed = "20s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledRefresh() {
+        if (setup != null && setup.required()) return;
         try {
             refresh();
         } catch (RuntimeException e) {
@@ -97,18 +136,54 @@ public class ContainerStatusCache {
      * pri tom osvježavanju (inače, npr. nakon premještanja servisa, čeka se sljedeći {@link #refresh}).
      */
     public void feed(String node, List<net.slavus.spaas.metrics.Sample.Ps> ps, long ts) {
-        Map<String, int[]> projects = new HashMap<>();
-        for (net.slavus.spaas.metrics.Sample.Ps p : ps) {
-            if (p.project() == null) continue;
-            int[] c = projects.computeIfAbsent(p.project(), k -> new int[2]);
-            c[1]++;
-            if ("running".equals(p.state())) c[0]++;
-        }
-        Fed before = fed.get(node);
-        if (before != null && before.ts() > ts) return;
-        fed.put(node, new Fed(ts, projects));
+        Fed now = fed.compute(node, (k, before) -> {
+            if (before != null && before.ts() > ts) return before;
+            Map<String, Ctr> containers = new HashMap<>();
+            for (net.slavus.spaas.metrics.Sample.Ps p : ps) {
+                if (p.project() == null) continue;
+                String id = shortId(p.id());
+                boolean running = "running".equals(p.state());
+                // docker ps ne daje zdravlje: ostaje ono iz zadnjeg događaja istog kontejnera koji još radi
+                Ctr old = before == null ? null : before.containers().get(id);
+                containers.put(id, new Ctr(p.project(), running, running && old != null ? old.health() : null));
+            }
+            return new Fed(ts, containers);
+        });
+        if (now.ts() != ts) return;
+        applyFed(node, now);
+    }
+
+    /**
+     * Događaj kontejnera iz agenta ({@code start}, {@code die}, {@code oom}, {@code health_status}) mijenja stanje
+     * noda iz zadnjeg uzorka, odmah. Bez uzorka noda (npr. odmah nakon pokretanja kontrolera) se zanemaruje: stanje
+     * daje sljedeći uzorak ili {@code docker ps}. Svježinu uzorka događaj ne mijenja. Pozivatelj ne šalje događaje
+     * zauzetog noda.
+     */
+    public void apply(String node, DockerEvent e) {
+        String id = shortId(e.containerId());
+        if (id == null) return;
+        Fed now = fed.computeIfPresent(node, (k, before) -> {
+            Map<String, Ctr> containers = new HashMap<>(before.containers());
+            Ctr old = containers.get(id);
+            String project = old != null ? old.project() : e.project();
+            if (project == null) return before;
+            Ctr updated = switch (e.action()) {
+                case "start" -> new Ctr(project, true, null);
+                case "die", "oom" -> new Ctr(project, false, null);
+                case "health_status" -> old == null ? null : new Ctr(project, old.running(), e.health());
+                default -> old;
+            };
+            if (updated == null || updated.equals(old)) return before;
+            containers.put(id, updated);
+            return new Fed(before.ts(), containers);
+        });
+        if (now != null) applyFed(node, now);
+    }
+
+    /** Servisi noda iz zadnjeg osvježavanja dobivaju stanje iz {@code f}, ali samo dok je HEAD isti. */
+    private void applyFed(String node, Fed f) {
         List<ServiceSpec> specs = specsByNode.get(node);
-        if (specs != null && java.util.Objects.equals(git.head(), specsHead)) apply(specs, projects);
+        if (specs != null && java.util.Objects.equals(git.head(), specsHead)) apply(specs, f.projects());
     }
 
     /** Je li zadnji uzorak noda dovoljno svjež da zamijeni {@code docker ps}. */
@@ -119,8 +194,8 @@ public class ContainerStatusCache {
 
     private void apply(List<ServiceSpec> specs, Map<String, int[]> projects) {
         for (ServiceSpec s : specs) {
-            int[] c = projects.getOrDefault(project(s), new int[2]);
-            byService.put(s.name(), new Running(c[0], c[1]));
+            int[] c = projects.getOrDefault(project(s), new int[3]);
+            byService.put(s.name(), new Running(c[0], c[1], c.length > 2 ? c[2] : 0));
         }
     }
 

@@ -31,6 +31,10 @@ public class WebhookResource {
     /** Najveće tijelo poziva (GitHub šalje do 25 MB, ali push događaji su mali; ionako se ništa ne čita iz njih). */
     static final int MAX_BODY = 1024 * 1024;
 
+    /** Najviše tijela koja se istovremeno čitaju (svako do {@link #MAX_BODY}), prije provjere potpisa. */
+    static final int MAX_READERS = 4;
+    private static final java.util.concurrent.Semaphore READERS = new java.util.concurrent.Semaphore(MAX_READERS);
+
     private static final Map<String, String> UNAUTHORIZED = Map.of("error", "Poziv webhooka nije potpisan ispravno");
 
     @Inject
@@ -45,15 +49,28 @@ public class WebhookResource {
             @HeaderParam("X-Hub-Signature-256") String hubSignature256,
             @HeaderParam("X-Gitea-Signature") String giteaSignature,
             @HeaderParam("X-Gitlab-Token") String gitlabToken) throws IOException {
+        // javni poziv: isključen webhook ne čita tijelo, a istovremeno se čita najviše MAX_READERS tijela; ograničenje
+        // učestalosti (WebhookService) dolazi tek nakon potpisa, da nepotpisani pozivi ne troše mjesto ispravnima
+        WebhookService.Outcome early = webhook.precheck();
+        if (early != null) return outcome(early);
         if (tooLarge(contentLength)) {
             return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
         }
-        // sirovi bajtovi, prije ikakvog parsiranja: potpis je nad točno ovim tijelom
-        byte[] body = in == null ? new byte[0] : in.readNBytes(MAX_BODY + 1);
-        if (body.length > MAX_BODY) {
-            return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
+        if (!READERS.tryAcquire()) return outcome(WebhookService.Outcome.RATE_LIMITED);
+        try {
+            // sirovi bajtovi, prije ikakvog parsiranja: potpis je nad točno ovim tijelom
+            byte[] body = in == null ? new byte[0] : in.readNBytes(MAX_BODY + 1);
+            if (body.length > MAX_BODY) {
+                return error(Response.Status.REQUEST_ENTITY_TOO_LARGE, "Tijelo poziva je preveliko");
+            }
+            return outcome(webhook.handle(body, hubSignature256, giteaSignature, gitlabToken));
+        } finally {
+            READERS.release();
         }
-        return switch (webhook.handle(body, hubSignature256, giteaSignature, gitlabToken)) {
+    }
+
+    private static Response outcome(WebhookService.Outcome o) {
+        return switch (o) {
             case DISABLED -> error(Response.Status.NOT_FOUND, "Webhook nije uključen");
             // detalji (errorId) su samo u logu kontrolera
             case UNAVAILABLE -> error(Response.Status.SERVICE_UNAVAILABLE, "Webhook trenutno nije dostupan");

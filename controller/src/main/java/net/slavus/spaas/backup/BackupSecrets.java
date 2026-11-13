@@ -27,7 +27,6 @@ public final class BackupSecrets {
     static final String PASSWORD_COMMIT = ": restic lozinka";
     static final String SYSTEM_AUTHOR = "spaas";
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Z_][A-Z0-9_]*$");
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     private final GitStore git;
     private final AgeCrypto crypto;
@@ -66,7 +65,8 @@ public final class BackupSecrets {
     /** 32 nasumična bajta, base64url bez dopune. */
     static String newPassword() {
         byte[] b = new byte[32];
-        RANDOM.nextBytes(b);
+        // bez statičkog SecureRandom: native image inicijalizira klasu pri buildu (zapečeno sjeme)
+        new SecureRandom().nextBytes(b);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(b);
     }
 

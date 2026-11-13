@@ -260,6 +260,7 @@ public class ChangeService {
         ServiceSpec spec = placed.spec();
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
+        ChangeChecks.requireSwarmMember(spec, state, node);
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null
@@ -396,15 +397,17 @@ public class ChangeService {
     record Placed(ServiceSpec spec, byte[] compose) {}
 
     /**
-     * Ne-edge node u WireGuard načinu (spec 8): servis s domenom dobiva {@code hostPort} (pri kreiranju iz
-     * {@link HostPorts}, poslije zadržava onaj iz {@code app.yml}), a izloženi kontejner objavljuje
-     * {@code <wgIp>:<hostPort>:<port>} umjesto mreže {@code edge}, koje na tom nodeu nema. Servis bez domene samo gubi
-     * mrežu {@code edge}. Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu (i u Swarm načinu) compose
-     * se ne mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
+     * Ne-edge node (spec 8): servis s domenom dobiva {@code hostPort} (pri kreiranju iz {@link HostPorts}, poslije
+     * zadržava onaj iz {@code app.yml}), a izloženi kontejner objavljuje {@code <wgIp>:<hostPort>:<port>} umjesto
+     * mreže {@code edge}, koje na tom nodeu nema. U Swarm načinu je izloženi kontejner uz to na overlayu
+     * ({@code swarm.overlay}), a objava i {@code hostPort} ostaju (dvostruki upstream za vrijeme prijelaza, povratak na
+     * WireGuard bez gubitka); servis u usklađivanju ostaje u obliku WireGuarda. Servis bez domene samo gubi mrežu
+     * {@code edge} (i overlay). Compose koji već odgovara ostaje bajt po bajt isti. Na edge nodeu compose se ne
+     * mijenja, a {@code hostPort} se briše (Caddy ide preko mreže edge).
      */
     static Placed placeOnNode(ServiceSpec spec, byte[] compose, ServiceSpec existing, ClusterState state,
             NodeConfig node, boolean publishWithoutDomain) {
-        if (!ComposeValidator.isRemoteWg(state.cluster(), node)) {
+        if (!ComposeValidator.isRemote(state.cluster(), node)) {
             // L4 na edgeu: Caddy dolazi do kontejnera preko mreže edge, bez host porta
             ServiceSpec onEdge = withHostPort(spec, null).withL4(spec.l4Entries().stream()
                     .map(l -> l.withHostPort(null)).toList());
@@ -450,11 +453,34 @@ public class ChangeService {
                 }
                 normalized = normalized.withL4Publishes(node.wgIp(), owned, wanted);
             }
+            String exposed = spec.expose() == null ? null : spec.expose().container();
+            boolean overlayWanted = ComposeValidator.isRemoteSwarm(state.cluster(), node) && spec.domain() != null
+                    && exposed != null && parsed.containers().contains(exposed) && !converting(spec);
+            normalized = withOverlay(normalized, state.cluster().swarmSettings().overlay(),
+                    overlayWanted ? exposed : null);
         } catch (RuntimeException e) {
             return new Placed(placed, compose); // neispravan compose prijavljuje validateCompose
         }
         byte[] out = normalized.toYaml();
         return new Placed(placed, java.util.Arrays.equals(out, parsed.toYaml()) ? compose : out);
+    }
+
+    private static boolean converting(ServiceSpec spec) {
+        return spec.adoption() != null && spec.adoption().state() == ServiceSpec.Adoption.State.CONVERTING;
+    }
+
+    /**
+     * Compose u kojem je na overlayu točno {@code container} (null: nijedan), uz vanjsku definiciju mreže; compose
+     * koji to već jest vraća se nepromijenjen (redoslijed mreža ostaje).
+     */
+    public static ComposeFile withOverlay(ComposeFile f, String overlay, String container) {
+        boolean defined = f.definitions("networks").containsKey(overlay);
+        boolean exact = f.containers().stream().allMatch(c -> f.networks(c).contains(overlay) == c.equals(container))
+                && (container == null ? !defined
+                        : defined && Boolean.TRUE.equals(f.definitions("networks").get(overlay).get("external")));
+        if (exact) return f;
+        ComposeFile out = f.withoutNetwork(overlay);
+        return container == null ? out : out.withExternalNetwork(overlay, List.of(container));
     }
 
     /**

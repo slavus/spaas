@@ -5,6 +5,7 @@
 	import { api, describe, type Drift } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Code from '#lib/ui/Code.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -70,7 +71,7 @@
 		error = null;
 		try {
 			const r = await api.acceptDrift('node', node, { files: chosen });
-			message = t('driftNoda.prihvaceno', { commit: short(r.commit) });
+			toast(t('driftNoda.prihvaceno', { commit: short(r.commit) }), node);
 			await load(node);
 			await onchanged?.();
 		} catch (e) {

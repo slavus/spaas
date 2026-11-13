@@ -101,7 +101,7 @@
 	.msg {
 		margin-top: 8px;
 		padding: 8px 10px;
-		border-left: 3px solid var(--err);
+		border-inline-start: 3px solid var(--err);
 		background: var(--panel2);
 		word-break: break-word;
 	}

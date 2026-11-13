@@ -23,6 +23,24 @@ public final class ChangeChecks {
     private ChangeChecks() {}
 
     /** Pravila koja ComposeValidator ne pokriva jer ovise o repou; vraća node servisa. */
+    /**
+     * Swarm: upravljani servis s domenom na ne-edge nodeu samo na članu spaasovog swarma ({@code swarm.members}), jer
+     * mu je izloženi kontejner na overlayu. Zove se samo pri spremanju (ne pri iscrtavanju Caddyfilea, da servis na
+     * nodeu koji se tek prebacuje ne izgubi rutu).
+     *
+     * @throws ValidationException 422 {@code NODE_NOT_IN_SWARM}
+     */
+    public static void requireSwarmMember(ServiceSpec spec, ClusterState state, NodeConfig node) {
+        if (node == null || spec.domain() == null || !spec.isManaged()
+                || !ComposeValidator.isRemoteSwarm(state.cluster(), node)
+                || state.cluster().swarmSettings().isMember(node.name())) {
+            return;
+        }
+        throw new ValidationException(List.of(new Violation("NODE_NOT_IN_SWARM", null, "Node " + node.name()
+                + " još nije u swarmu klastera (prebacivanje mreže ili priprema noda nije došla do njega); servis s"
+                + " domenom na njemu ne bi bio dostupan preko overlaya. Dovrši prebacivanje mreže ili pripremu noda.")));
+    }
+
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state) {
         return preCheck(svc, spec, state, state.services(), new DomainOwnership(Map.of(), Set.of(svc)));
     }
@@ -157,17 +175,12 @@ public final class ChangeChecks {
                     : "Priprema noda " + node.name() + " nije uspjela (korak " + node.provisioningStep() + "); nastavi"
                             + " pripremu prije smještaja servisa."));
         }
-        if (node != null && spec.domain() != null && ComposeValidator.isRemoteWg(state.cluster(), node)
+        if (node != null && spec.domain() != null && ComposeValidator.isRemote(state.cluster(), node)
                 && (node.wgIp() == null || node.wgIp().isBlank())) {
             v.add(new Violation("NODE_NO_WG", null, "Node " + node.name() + " nema WireGuard adresu (wgIp), pa Caddy"
                     + " na edge nodeu ne može doći do servisa. Najprije pripremi WireGuard na nodeu."));
         }
-        if (node != null && spec.isManaged() && state.cluster().network() == ClusterConfig.Network.SWARM
-                && !node.name().equals(state.cluster().edgeNode())) {
-            v.add(new Violation("NODE_NOT_EDGE_SWARM", null, "U Swarm načinu upravljani servisi zasad rade samo na"
-                    + " edge nodeu (" + state.cluster().edgeNode() + ")."));
-        }
-        if (node != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
+        if (node != null && ComposeValidator.isRemote(state.cluster(), node)) {
             List<Integer> own = hostPortsOf(spec);
             java.util.Set<Integer> distinct = new java.util.HashSet<>();
             for (Integer p : own) {

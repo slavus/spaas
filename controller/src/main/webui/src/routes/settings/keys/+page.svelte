@@ -34,6 +34,7 @@
 		error = null;
 		result = null;
 		try {
+			// jedna povratna informacija: poruka na zaslonu nosi i poveznicu na posao i upozorenja
 			result = await call();
 			await load();
 		} catch (e) {
@@ -157,11 +158,11 @@
 	}
 
 	td :global(.chip) {
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.r {
-		text-align: right;
+		text-align: end;
 	}
 
 	.link {
@@ -178,12 +179,12 @@
 	}
 
 	.msg a {
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.add {
-		border-left: 1px dashed var(--soft);
-		padding-left: 24px;
+		border-inline-start: 1px dashed var(--soft);
+		padding-inline-start: 24px;
 	}
 
 	h3.s {

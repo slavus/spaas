@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { goto } from '$app/navigation';
+import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
@@ -15,6 +16,10 @@ function stub(responses: Record<string, Response[]>) {
 	vi.stubGlobal(
 		'fetch',
 		vi.fn(async (url: string, init: RequestInit) => {
+			// GET /api/public (jezik, način postavljanja) pri svakom otvaranju stranice, ne bilježi se
+			if (url === '/api/public' && !responses[url]?.length) {
+				return new Response(JSON.stringify({ setupRequired: false, defaultLanguage: 'hr' }), { status: 200 });
+			}
 			calls.push({ method: init?.method ?? 'GET', url, body: init?.body ? JSON.parse(String(init.body)) : null });
 			const next = responses[url]?.shift();
 			return next ?? new Response(JSON.stringify({ error: 'neočekivan poziv' }), { status: 500 });
@@ -39,6 +44,12 @@ afterEach(() => {
 });
 
 describe('prijava', () => {
+	it('setupRequiredGoesToSetup', async () => {
+		stub({ '/api/public': [json({ setupRequired: true, defaultLanguage: 'hr' })] });
+		render(Page);
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/setup'));
+	});
+
 	it('loginTotpFlow', async () => {
 		const calls = stub({
 			'/api/auth/login': [json({ step: 'totp', ticket: 'k1' })],
@@ -114,5 +125,42 @@ describe('prijava', () => {
 		stub({});
 		render(Page);
 		expect(screen.getByText(/LDAP ne radi\?/)).toHaveTextContent('LDAP ne radi? Lokalni račun breakglass radi uvijek.');
+	});
+
+	it('loginLanguage: bez izbora i jezika preglednika zadani jezik klastera; izbor se pamti u pregledniku', async () => {
+		Object.defineProperty(navigator, 'languages', { value: ['sv-SE'], configurable: true });
+		try {
+			const calls = stub({ '/api/public': [json({ setupRequired: false, defaultLanguage: 'de' })] });
+			render(Page);
+			const select = screen.getByLabelText(t('jezik.oznaka')) as HTMLSelectElement;
+			await waitFor(() => expect(document.documentElement.lang).toBe('de'));
+			expect(select.value).toBe('de');
+			expect(calls.map((c) => c.url)).toEqual(['/api/public']);
+			// strojni prijevod: oznaka beta i poveznica na upute za ispravke
+			expect(screen.getByText(t('jezik.strojni')).closest('a')).toHaveAttribute('href', TRANSLATIONS_GUIDE);
+			// automatski izabran jezik se ne pamti kao izbor
+			expect(localStorage.getItem('spaas-lang')).toBeNull();
+
+			await fireEvent.change(select, { target: { value: 'ar' } });
+			await waitFor(() => expect(document.documentElement.dir).toBe('rtl'));
+			expect(localStorage.getItem('spaas-lang')).toBe('ar');
+		} finally {
+			Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
+			const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+			await setLang('hr');
+		}
+	});
+
+	it('loginLanguage: nedostupan /api/public daje hrvatski', async () => {
+		Object.defineProperty(navigator, 'languages', { value: ['sv-SE'], configurable: true });
+		try {
+			stub({});
+			render(Page);
+			await waitFor(() => expect(document.documentElement.lang).toBe('hr'));
+			expect((screen.getByLabelText(t('jezik.oznaka')) as HTMLSelectElement).value).toBe('hr');
+			expect(screen.queryByText(t('jezik.strojni'))).toBeNull();
+		} finally {
+			Object.defineProperty(navigator, 'languages', { value: ['hr-HR'], configurable: true });
+		}
 	});
 });

@@ -572,7 +572,7 @@
 		width: 14px;
 		height: 14px;
 		vertical-align: 6px;
-		margin-right: 6px;
+		margin-inline-end: 6px;
 	}
 
 	.dl2 {
@@ -591,7 +591,7 @@
 	h1 :global(.chip) {
 		font: 500 12px var(--mono);
 		vertical-align: 8px;
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.abort {

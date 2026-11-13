@@ -183,7 +183,8 @@ public class WireguardService {
                     throw new IllegalStateException("wgIp " + n.wgIp() + " noda " + node + " ima i drugi node");
                 }
                 ip = n.wgIp() != null ? n.wgIp() : WgAddressing.allocate(subnet, used);
-                config = WgConfig.node(ip, subnet, edgePub, state.nodes().get(edgeName).address());
+                // endpoint je javna adresa edgea (address je adresa za SSH iz kontrolera, npr. host.docker.internal)
+                config = WgConfig.node(ip, subnet, edgePub, state.nodes().get(edgeName).publicEndpoint());
             }
             Map<String, byte[]> writes = new LinkedHashMap<>();
             if (!ip.equals(n.wgIp())) {
@@ -308,6 +309,7 @@ public class WireguardService {
         if (state.externalPeers().isEmpty()) return new Infra(addresses, Map.of()); // bez DNS upita
         for (NodeConfig n : state.nodes().values()) {
             if (n.address() != null) addresses.put("adresu noda " + n.name(), lookup(n.address()));
+            if (n.publicAddress() != null) addresses.put("javnu adresu noda " + n.name(), lookup(n.publicAddress()));
         }
         if (!knownEdgeResolvers.isEmpty()) addresses.put("DNS resolver edgea", knownEdgeResolvers);
         Map<String, List<String>> endpoints = new LinkedHashMap<>();

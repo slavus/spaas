@@ -48,6 +48,23 @@ class JGitStoreTest {
         }
     }
 
+    /** Nova adresa remotea (repo-url iz Postavki, nakon restarta): postojeća radna kopija gura i dohvaća s nje. */
+    @Test
+    void reopenFollowsNewRemoteUrl() throws Exception {
+        Path other = tmp.resolve("novi.git");
+        Git.init().setBare(true).setInitialBranch("main").setDirectory(other.toFile()).call().close();
+        try (Git g = Git.open(tmp.resolve("work").toFile())) {
+            g.push().setRemote(other.toUri().toString()).add("HEAD:refs/heads/main").call();
+        }
+        JGitStore reopened = new JGitStore(tmp.resolve("work"), other.toUri().toString(), null);
+        assertEquals(other.toUri().toString(), reopened.remoteUrl());
+        String id = reopened.commit(Map.of("n.txt", "n".getBytes(StandardCharsets.UTF_8)), Set.of(), "novi", "ana");
+        reopened.push();
+        try (Git g = Git.open(other.toFile())) {
+            assertEquals(id, g.getRepository().resolve("refs/heads/main").name());
+        }
+    }
+
     @Test
     void commitWritesFilesAndAuthor() {
         byte[] bytes = "x".getBytes(StandardCharsets.UTF_8);

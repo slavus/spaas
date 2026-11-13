@@ -99,7 +99,7 @@ public final class RestoreSteps {
 
     /**
      * Snimka servisa {@code svc} iz njegova restic repozitorija na drugom nodeu (kopija na drugi node), na hostu tog
-     * noda u jednokratnom kontejneru {@link net.slavus.spaas.SpaasImages#NODE}: vjerodajnice za čitanje iz
+     * noda u jednokratnom kontejneru ({@link BackupInstaller#nodeImageRef()}): vjerodajnice za čitanje iz
      * {@code <tmpDir>/env} ({@code --env-file}; za SFTP prazno, vrijedi ključ ciljnog noda montiran samo za čitanje)
      * i lozinka repozitorija iz {@code <tmpDir>/pass}. Ništa tajno nije u naredbi.
      */
@@ -121,9 +121,10 @@ public final class RestoreSteps {
     }
 
     private static String withTempCreds(String repository, String tmpDir, String script) {
-        return "docker run --rm --pull never --env-file " + quote(tmpDir + "/env") + " -v "
+        return BackupInstaller.nodeImageSelect() + "docker run --rm --pull never --env-file "
+                + quote(tmpDir + "/env") + " -v "
                 + quote(tmpDir + "/pass:/p:ro") + " -e RESTIC_PASSWORD_FILE=/p -v " + BackupInstaller.BACKUPS + ":"
-                + BackupInstaller.BACKUPS + sshMount(repository) + " " + net.slavus.spaas.SpaasImages.NODE
+                + BackupInstaller.BACKUPS + sshMount(repository) + " " + BackupInstaller.nodeImageRef()
                 + " bash -c " + quote(script);
     }
 

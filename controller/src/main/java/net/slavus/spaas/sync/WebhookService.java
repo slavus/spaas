@@ -96,9 +96,10 @@ public class WebhookService {
     @Inject
     public WebhookService(GitStore git, Audit audit, RepoWatcher watcher, WebhookClock clock,
             AgeIdentity identity,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, audit, new net.slavus.spaas.secrets.KeyringAgeCrypto(identity), identity::current, watcher,
-                clock::nanoTime, repoUrl.filter(u -> !u.isBlank()).isPresent());
+                clock::nanoTime, net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     WebhookService(GitStore git, Audit audit, AgeCrypto crypto, Supplier<String> identity, RepoWatcher watcher,
@@ -165,6 +166,19 @@ public class WebhookService {
         }
         String error = s == null ? NOT_LOADED : s.error();
         return new Status(true, error, lastAccepted, lastRejected);
+    }
+
+    /**
+     * Prije čitanja tijela (jeftino, bez tajne): {@code DISABLED} ili {@code UNAVAILABLE} kad poziv ionako ne može
+     * proći, inače null. {@link #handle} iste uvjete provjerava ponovno.
+     */
+    public Outcome precheck() {
+        if (!remote) return Outcome.DISABLED;
+        Snapshot s = snapshot;
+        if (s == null) return Outcome.UNAVAILABLE;
+        if (s.cipherHash() == null) return Outcome.DISABLED;
+        if (s.secret() == null) return Outcome.UNAVAILABLE;
+        return null;
     }
 
     /** Provjerava poziv i, ako je ispravan, pokreće sinkronizaciju bez čekanja na nju. Ne čita git. */

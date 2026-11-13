@@ -151,7 +151,7 @@
 
 <style>
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.scrim {

@@ -25,6 +25,7 @@ import net.slavus.spaas.auth.LoginResult.Ok;
 import net.slavus.spaas.auth.LoginResult.Refused;
 import net.slavus.spaas.auth.LoginResult.Throttled;
 import net.slavus.spaas.auth.LoginResult.Unavailable;
+import net.slavus.spaas.i18n.Languages;
 import net.slavus.spaas.provision.UserSshKeys;
 import net.slavus.spaas.rbac.Access;
 import net.slavus.spaas.rbac.AnyUser;
@@ -81,6 +82,9 @@ public class AuthResource {
 
     @Inject
     UserSshKeys sshKeys;
+
+    @Inject
+    UserPrefs prefs;
 
     @Public
     @POST
@@ -149,7 +153,7 @@ public class AuthResource {
     }
 
     /**
-     * Tko sam i što smijem: {@code {username, displayName, source, mfa, viewAs, cluster: [perm], services: {ime:
+     * Tko sam i što smijem: {@code {username, displayName, source, mfa, viewAs, lang, cluster: [perm], services: {ime:
      * [perm]}, anyService: [perm], createTeams: [tim], rbacInvalid}}. U načinu „prikaži kao“ prava su prava gledanog korisnika
      * ({@code viewAs}), a ostalo je prijavljenog. Uz neispravan {@code rbac.yml} prava su prazna (osim breakglassa), a
      * {@code rbacInvalid} nosi razlog. Prava su redom kataloga, servisi samo oni sa {@code svc.view}.
@@ -171,6 +175,8 @@ public class AuthResource {
         out.put("source", p.source());
         out.put("mfa", local != null && local.totpEnabled());
         out.put("viewAs", p.viewAs());
+        // jezik prijavljenog korisnika (i u načinu „prikaži kao“); null dok ga nije birao
+        out.put("lang", prefs.lang(p.username()).orElse(null));
         List<String> cluster = List.of();
         Map<String, List<String>> services = new LinkedHashMap<>();
         List<String> anyService = List.of();
@@ -203,6 +209,27 @@ public class AuthResource {
 
     private static List<String> ids(java.util.Set<Perm> perms) {
         return java.util.Arrays.stream(Perm.values()).filter(perms::contains).map(Perm::id).toList();
+    }
+
+    /** Kod jezika iz {@link Languages#SUPPORTED}. */
+    public record LangRequest(String lang) {}
+
+    /**
+     * Jezik sučelja prijavljenog korisnika (lokalnog ili LDAP). Dopušten i u načinu „prikaži kao“
+     * ({@code AuthorizationFilter.VIEW_AS_WRITES}): mijenja jezik prijavljenog, ne gledanog korisnika. 204; 422
+     * {@code LANG_UNKNOWN}.
+     */
+    @AnyUser
+    @PUT
+    @Path("/lang")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response setLang(LangRequest req, @Context ContainerRequestContext ctx) {
+        String lang = req == null ? null : req.lang();
+        if (!Languages.isSupported(lang)) {
+            return error(UNPROCESSABLE, "LANG_UNKNOWN", "Nepoznat jezik; podržani su " + Languages.SUPPORTED);
+        }
+        prefs.setLang(principal(ctx).username(), lang);
+        return Response.noContent().build();
     }
 
     public record ViewAsRequest(String username) {}

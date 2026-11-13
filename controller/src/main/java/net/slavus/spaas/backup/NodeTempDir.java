@@ -24,7 +24,6 @@ public final class NodeTempDir {
     /** Mogući roditelji privremenog direktorija, redom (RAM pa disk). */
     static final List<String> PARENTS = List.of("/dev/shm", "/tmp");
     private static final Pattern NAME = Pattern.compile("^spaas-[a-z]+\\.[a-z0-9]+$");
-    private static final SecureRandom RANDOM = new SecureRandom();
     private static final Logger LOG = Logger.getLogger(NodeTempDir.class);
 
     private NodeTempDir() {}
@@ -32,7 +31,8 @@ public final class NodeTempDir {
     /** {@code spaas-<kind>.<32 hex>}. */
     public static String randomName(String kind) {
         byte[] b = new byte[16];
-        RANDOM.nextBytes(b);
+        // bez statičkog SecureRandom: native image inicijalizira klasu pri buildu (zapečeno sjeme)
+        new SecureRandom().nextBytes(b);
         return "spaas-" + kind + "." + HexFormat.of().formatHex(b);
     }
 

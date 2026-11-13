@@ -282,7 +282,7 @@ public final class BackupPlanner {
         SqliteFile f = x.sqlite(k);
         String tmp = f.hostDir + "/" + SQLITE_TMP;
         String shell = "rm -f " + quote(tmp) + "\n"
-                + "docker run --rm --pull never -v " + quote(f.hostDir + ":/d") + " " + SpaasImages.NODE + " sqlite3 "
+                + "docker run --rm --pull never -v " + quote(f.hostDir + ":/d") + " " + SpaasImages.node() + " sqlite3 "
                 + quote("/d/" + f.fileName) + " \".backup '/d/" + SQLITE_TMP + "'\"\n"
                 + "mv " + quote(tmp) + " \"$SNAP\"/db/" + quote(k + ".sqlite3");
         return new BackupStep("dump", "sqlite .backup baze " + f.containerPath + " iz kontejnera " + k, shell);

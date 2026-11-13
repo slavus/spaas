@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { NODE_MODES } from '#lib/api.ts';
 import { t } from '#lib/i18n/t.ts';
 import { session } from '#lib/session.svelte.ts';
 
@@ -270,5 +271,185 @@ describe('pregled noda s metrikama', () => {
 		const row = (await screen.findByText('wiki')).closest('tr') as HTMLElement;
 		await waitFor(() => expect(row.querySelector('[data-testid="svc-data"]')).toHaveClass('du-stale'));
 		expect(row.querySelector('[data-testid="svc-data"]')).toHaveAttribute('title', t('node.duKasni', { n: 3 }));
+	});
+});
+
+describe('način rada noda', () => {
+	const EDGE = { name: 'e1', address: '203.0.113.1', origin: 'spaas', mode: 'ssh', labels: [], edge: true, services: [], wgIp: '10.10.0.1' };
+	const N1 = { ...NODE, wgIp: '10.10.0.5' };
+
+	/** GET po URL-u, PUT načina zapisuje tijelo i vraća `mode` odgovor. */
+	function stubMode(
+		nodes: Record<string, unknown>[] | (() => Record<string, unknown>[]),
+		mode: Record<string, unknown> = { commit: 'c2', jobId: 'job-m', warnings: [] },
+		onPut?: () => void
+	) {
+		const puts: { url: string; body: unknown }[] = [];
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async (url: string, init?: RequestInit) => {
+				if (init?.method === 'PUT') {
+					puts.push({ url, body: JSON.parse(String(init.body)) });
+					onPut?.();
+					return new Response(JSON.stringify(mode), { status: 200 });
+				}
+				let body: unknown = {};
+				if (url === '/api/nodes') body = typeof nodes === 'function' ? nodes() : nodes;
+				else if (url === '/api/status') body = { head: 'h1', nodes: [] };
+				else if (url === '/api/attention/nodes') body = {};
+				else if (url === '/api/attention/handshakes') body = { ages: {} };
+				else if (url === '/api/services' || url.startsWith('/api/attention')) body = [];
+				else if (url === '/api/nodes/n1/os-updates' || url === '/api/nodes/e1/os-updates') body = { status: null };
+				return new Response(JSON.stringify(body), { status: 200 });
+			})
+		);
+		return puts;
+	}
+
+	it('modeSwitchConfirmShowsWarnings: potvrda objašnjava promjenu, PUT s HEAD-om, upozorenja uz poveznicu na posao', async () => {
+		state.tab = 'system';
+		as(['node.view', 'node.manage']);
+		session.status = null;
+		const puts = stubMode([N1, EDGE], {
+			commit: 'c2',
+			jobId: 'job-m',
+			warnings: [{ code: 'AGENT_PORT_PUBLIC', message: 'port agenta 7080 je dostupan izvana' }]
+		});
+		render(Page);
+		expect(await screen.findByText(t('nacinRada.opisSsh'))).toBeInTheDocument();
+		await fireEvent.click(await screen.findByRole('button', { name: t('nacinRada.ukljuci') }));
+		const dialog = screen.getByRole('alertdialog');
+		expect(dialog).toHaveTextContent(t('nacinRada.potvrdaAgent', { node: 'n1' }));
+		expect(puts).toHaveLength(0);
+		await fireEvent.click(screen.getByRole('button', { name: t('nacinRada.potvrdi') }));
+		await waitFor(() => expect(puts).toEqual([{ url: '/api/nodes/n1/mode', body: { mode: 'agent', expectedHead: 'h1' } }]));
+		expect(await screen.findByText('port agenta 7080 je dostupan izvana', { exact: false })).toBeInTheDocument();
+		expect(screen.getByRole('link', { name: t('posao.otvori') })).toHaveAttribute('href', '/jobs/job-m');
+		const { goto } = await import('$app/navigation');
+		expect(goto).not.toHaveBeenCalledWith('/jobs/job-m');
+	});
+
+	it('modeSwitchWithWarningsReloadsNode: nakon upozorenja čip i gumb pokazuju novi način', async () => {
+		state.tab = 'system';
+		as(['node.view', 'node.manage']);
+		session.status = null;
+		let current = 'ssh';
+		stubMode(
+			() => [{ ...N1, mode: current }, EDGE],
+			{ commit: 'c2', jobId: 'job-m', warnings: [{ code: 'AGENT_PORT_PUBLIC', message: 'port agenta' }] },
+			() => (current = 'agent')
+		);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('nacinRada.ukljuci') }));
+		await fireEvent.click(screen.getByRole('button', { name: t('nacinRada.potvrdi') }));
+		expect(await screen.findByText('port agenta', { exact: false })).toBeInTheDocument();
+		expect(await screen.findByRole('button', { name: t('nacinRada.iskljuci') })).toBeInTheDocument();
+		expect(screen.getByText(t('nacinRada.opisAgent'))).toBeInTheDocument();
+		// upozorenja ostaju nakon ponovnog učitavanja
+		expect(screen.getByText('port agenta', { exact: false })).toBeInTheDocument();
+	});
+
+	it('povratak na SSH bez upozorenja vodi ravno na posao', async () => {
+		state.tab = 'system';
+		as(['node.view', 'node.manage']);
+		const puts = stubMode([{ ...N1, mode: 'agent' }, EDGE]);
+		render(Page);
+		await fireEvent.click(await screen.findByRole('button', { name: t('nacinRada.iskljuci') }));
+		expect(screen.getByRole('alertdialog')).toHaveTextContent(t('nacinRada.potvrdaSsh', { node: 'n1' }));
+		await fireEvent.click(screen.getByRole('button', { name: t('nacinRada.potvrdi') }));
+		await waitFor(() => expect(puts.map((p) => p.body)).toEqual([{ mode: 'ssh', expectedHead: 'h1' }]));
+		const { goto } = await import('$app/navigation');
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/jobs/job-m'));
+	});
+
+	it('edgeHasNoAgentSwitch: edge ostaje na SSH-u bez prekidača; node bez wg IP-a ima onemogućen prekidač', async () => {
+		state.tab = 'system';
+		as(['node.view', 'node.manage']);
+		stubMode([N1, EDGE]);
+		(await import('$app/state')).page.params.name = 'e1';
+		try {
+			const edge = render(Page);
+			expect(await screen.findByText(t('nacinRada.edge'))).toBeInTheDocument();
+			expect(button('nacinRada.ukljuci')).toBeNull();
+			edge.unmount();
+		} finally {
+			(await import('$app/state')).page.params.name = 'n1';
+		}
+		stubMode([NODE, EDGE]);
+		render(Page);
+		expect(await screen.findByRole('button', { name: t('nacinRada.ukljuci') })).toBeDisabled();
+		expect(screen.getByText(t('nacinRada.bezWg'))).toBeInTheDocument();
+	});
+
+	it('viewAsDisablesSwitch: čitač bez prekidača, „prikaži kao“ s onemogućenim', async () => {
+		state.tab = 'system';
+		as(['node.view']);
+		stubMode([N1, EDGE]);
+		const viewer = render(Page);
+		expect(await screen.findByText(t('nacinRada.opisSsh'))).toBeInTheDocument();
+		expect(button('nacinRada.ukljuci')).toBeNull();
+		viewer.unmount();
+		as(['node.view', 'node.manage'], 'ana');
+		render(Page);
+		expect(await screen.findByRole('button', { name: t('nacinRada.ukljuci') })).toBeDisabled();
+	});
+
+	it('nodesFilterByMode: stupac i filter načina u popisu nodeova', async () => {
+		as(['node.view']);
+		stubMode([{ ...N1, mode: 'agent', agentLastPush: new Date().toISOString() }, EDGE]);
+		render(ListPage);
+		await screen.findByText('e1');
+		expect(screen.getByRole('columnheader', { name: t('nacinRada.stupac') })).toBeInTheDocument();
+		await fireEvent.change(screen.getByRole('combobox', { name: t('nacinRada.filter') }), { target: { value: 'agent' } });
+		await waitFor(() => expect(screen.queryByText('e1')).toBeNull());
+		expect(screen.getByText('n1')).toBeInTheDocument();
+		const row = screen.getByText('n1').closest('tr') as HTMLElement;
+		expect(row.querySelector('[data-testid="mode-led"]')).toHaveClass('ok');
+	});
+
+	it('nodesModeFilterOptionsFromNodeModes: opcije filtra su svi načini rada', async () => {
+		as(['node.view']);
+		stubMode([N1, EDGE]);
+		render(ListPage);
+		await screen.findByText('e1');
+		const select = screen.getByRole('combobox', { name: t('nacinRada.filter') }) as HTMLSelectElement;
+		expect([...select.options].map((o) => o.value)).toEqual(['', ...NODE_MODES]);
+		expect([...select.options].slice(1).map((o) => o.textContent)).toEqual(NODE_MODES.map((m) => t(`nacinRada.${m}`)));
+	});
+
+	it('listModeLedRefreshesInPoll: LED načina u popisu prati zadnji push agenta u osvježavanju', async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			as(['node.view']);
+			let push: string | null = new Date().toISOString();
+			stubMode(() => [{ ...N1, mode: 'agent', agentLastPush: push }, EDGE]);
+			render(ListPage);
+			const led = () => (screen.getByText('n1').closest('tr') as HTMLElement).querySelector('[data-testid="mode-led"]');
+			await screen.findByText('n1');
+			await waitFor(() => expect(led()).toHaveClass('ok'));
+			// agent je prestao slati: sljedeće osvježavanje popisa (15 s) to pokazuje
+			push = new Date(Date.now() - 10 * 60_000).toISOString();
+			await vi.advanceTimersByTimeAsync(15_100);
+			await waitFor(() => expect(led()).toHaveClass('warn'));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('chassisModeLed: LED načina na kućištu prema zadnjem pushu agenta', async () => {
+		state.tab = '';
+		as(['node.view']);
+		stubMode([{ ...N1, mode: 'agent', agentLastPush: new Date(Date.now() - 5000).toISOString() }, EDGE]);
+		const fresh = render(Page);
+		const rack = await screen.findByTestId('rack');
+		await waitFor(() => expect(rack.querySelector('[data-testid="mode-led"]')).toHaveClass('ok'));
+		fresh.unmount();
+		stubMode([{ ...N1, mode: 'agent', agentLastPush: null }, EDGE]);
+		const never = render(Page);
+		await waitFor(() => expect(screen.getByTestId('rack').querySelector('[data-testid="mode-led"]')).toHaveClass('warn'));
+		never.unmount();
+		stubMode([N1, EDGE]);
+		render(Page);
+		await waitFor(() => expect(screen.getByTestId('rack').querySelector('[data-testid="mode-led"]')).toHaveClass('off'));
 	});
 });

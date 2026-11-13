@@ -178,6 +178,8 @@
 				rps={overview?.rps ?? null}
 				certDays={overview?.certDays ?? {}}
 				thresholds={overview?.thresholds ?? {}}
+				mode={session.status?.network ?? null}
+				runtime={session.status?.runtime ?? null}
 			/>
 		</Panel>
 	</div>
@@ -325,7 +327,7 @@
 	}
 	.mrow b {
 		font-weight: 500;
-		text-align: right;
+		text-align: end;
 		font-size: 12.5px;
 		white-space: nowrap;
 	}

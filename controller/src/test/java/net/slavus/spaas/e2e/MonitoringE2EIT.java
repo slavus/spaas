@@ -202,7 +202,9 @@ class MonitoringE2EIT {
                             "--repo", repo,
                             "--tls", "internal",
                             "--edge-address", ip(edge),
-                            "--edge-port", "22"),
+                            "--edge-port", "22",
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(ip(edge), 22)),
                     keys, state, SshNodeExecutor::probeHostPublicKey,
                     new PrintStream(out, true, StandardCharsets.UTF_8));
             if (code != 0) throw new IllegalStateException("init: " + out.toString(StandardCharsets.UTF_8));
@@ -215,7 +217,7 @@ class MonitoringE2EIT {
             cfg.put("spaas.keys-dir", keys.toString());
             cfg.put("quarkus.datasource.jdbc.url", "jdbc:sqlite:" + state.resolve("spaas.db"));
             // vlastita baza metrika (zadana testna je zajednička s unit testovima)
-            cfg.put("quarkus.datasource.metrics.jdbc.url", "jdbc:sqlite:" + state.resolve("metrics.db"));
+            cfg.put("quarkus.datasource.metricsdb.jdbc.url", "jdbc:sqlite:" + state.resolve("metrics.db"));
             cfg.put("e2e.tmp", tmp.toString());
             cfg.put("e2e.remote", bare.toString());
             cfg.put("e2e.edge", edge.getContainerId());
@@ -237,9 +239,9 @@ class MonitoringE2EIT {
 
         /** {@code spaas/node}, {@code spaas/caddy} i whoami na oba noda (docker save/load, bez registryja). */
         private static void loadImages(Path tmp, GenericContainer<?> edge, GenericContainer<?> n1) throws Exception {
-            for (String img : List.of(SpaasImages.NODE, SpaasImages.CADDY)) {
+            for (String img : List.of(SpaasImages.node(), SpaasImages.caddy())) {
                 if (host(60, "docker", "image", "inspect", img).code() != 0) {
-                    String ctx = img.equals(SpaasImages.NODE) ? "../images/node" : "../images/caddy";
+                    String ctx = img.equals(SpaasImages.node()) ? "../images/node" : "../images/caddy";
                     check(host(1200, "docker", "build", "--network", "host", "-t", img, ctx), "build " + img);
                 }
             }
@@ -247,7 +249,7 @@ class MonitoringE2EIT {
                 check(host(600, "docker", "pull", "-q", WHOAMI), "pull " + WHOAMI);
             }
             Path tar = tmp.resolve("images.tar");
-            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.NODE, SpaasImages.CADDY, WHOAMI),
+            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.node(), SpaasImages.caddy(), WHOAMI),
                     "docker save");
             for (GenericContainer<?> c : List.of(edge, n1)) {
                 c.copyFileToContainer(MountableFile.forHostPath(tar), "/root/images.tar");

@@ -68,6 +68,11 @@ public interface GitStore {
         return null;
     }
 
+    /** Adresa remotea koju radna kopija prati ({@code remote.origin.url}); null kad je nema ili nije poznata. */
+    default String remoteUrl() {
+        return null;
+    }
+
     List<CommitInfo> log(int limit, String pathPrefix);
 
     /** Unified diff of the commit against its parent. */
@@ -75,4 +80,9 @@ public interface GitStore {
 
     /** Putanje koje commit mijenja prema prvom roditelju (kao {@link CommitInfo#paths()}). */
     List<String> changedPaths(String commit);
+
+    /** Traileri poruke commita ({@link CommitTrailers#parse}); prazno kad ih nema. */
+    default Map<String, String> trailers(String commit) {
+        throw new UnsupportedOperationException("trailers " + commit);
+    }
 }

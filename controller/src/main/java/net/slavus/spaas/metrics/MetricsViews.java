@@ -335,7 +335,7 @@ public class MetricsViews {
             String upstream = null;
             if (spec.expose() != null) {
                 try {
-                    upstream = Upstreams.of(spec, state.cluster(), state.nodes().get(spec.node()));
+                    upstream = Upstreams.text(spec, state.cluster(), state.nodes().get(spec.node()));
                 } catch (RuntimeException e) {
                     // node nije u repou: bez upstreama
                 }

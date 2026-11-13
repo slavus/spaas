@@ -27,7 +27,6 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import javax.sql.DataSource;
-import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.NodeExecutors;
 import net.slavus.spaas.change.RepoLock;
@@ -60,7 +59,7 @@ import org.jboss.logging.Logger;
  * klasteru preko wg rute hosta); kad cilj nije dostupan, poruka to kaže, bez povratka na izvođenje na nodeu.
  *
  * <p>SFTP cilj nema razdvojena prava admina i noda: održavanje ostaje na edge nodeu ({@code cluster.yml: edgeNode}) u
- * jednokratnom kontejneru {@link SpaasImages#NODE} sa SSH ključem backupa edge noda ({@link SftpTarget}), bez
+ * jednokratnom kontejneru ({@link BackupInstaller#nodeImageRef()}) sa SSH ključem backupa edge noda ({@link SftpTarget}), bez
  * administratorskih vjerodajnica. Lozinka repozitorija tamo ide samo u privremenu datoteku (0600) u privatnom
  * direktoriju ({@link NodeTempDir}) koji se briše u {@code finally}. SFTP zato ne štiti od ransomwarea (provaljeni
  * node može brisati); za to treba rest-server {@code --append-only} ili S3 s object lockom (upozorenje u GUI-ju).
@@ -553,9 +552,10 @@ public class ResticMaintenance {
 
     /** {@code restic -r <repo> <args>} u jednokratnom kontejneru na nodeu, bez ijedne tajne u naredbi. */
     static String resticRun(String dir, Svc svc, List<String> args) {
-        StringBuilder sb = new StringBuilder("docker run --rm --pull never -v ").append(quote(dir + "/pass:/p:ro"))
+        StringBuilder sb = new StringBuilder(BackupInstaller.nodeImageSelect())
+                .append("docker run --rm --pull never -v ").append(quote(dir + "/pass:/p:ro"))
                 .append(" -e RESTIC_PASSWORD_FILE=/p").append(RestoreSteps.sshMount(svc.repo())).append(' ')
-                .append(SpaasImages.NODE).append(" restic").append(SftpTarget.resticOption(svc.repo()))
+                .append(BackupInstaller.nodeImageRef()).append(" restic").append(SftpTarget.resticOption(svc.repo()))
                 .append(" -r ").append(quote(svc.repo())).append(" --retry-lock ").append(RETRY_LOCK);
         for (String a : args) {
             sb.append(' ').append(quote(a));

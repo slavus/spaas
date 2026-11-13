@@ -4,6 +4,7 @@
 
 <script lang="ts">
 	import { t } from '../i18n/t';
+	import { num } from '../format';
 	import type { Points, Range } from '../metrics';
 	import { niceMax, pointTime, segments, timeLabels } from './scale';
 
@@ -41,8 +42,7 @@
 	const PH = $derived(height - T - B);
 	const id = `lc${++seq}`;
 
-	const axisNum = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 1 });
-	const show = (v: number) => (fmt ? fmt(v) : `${axisNum.format(v)}${unit ? ` ${unit}` : ''}`);
+	const show = (v: number) => (fmt ? fmt(v) : `${num(v, 1)}${unit ? ` ${unit}` : ''}`);
 
 	const values = $derived(points.values);
 	const known = $derived(values.filter((v): v is number => v != null && Number.isFinite(v)));
@@ -109,7 +109,7 @@
 	}
 </script>
 
-<div class="lc" class:err={tone === 'err'}>
+<div class="lc" dir="ltr" class:err={tone === 'err'}>
 	<div class="readout" aria-hidden="true">{readout?.text ?? ''}</div>
 	<!-- sažetak je zaseban element (img), a klizač za kursor ga samo navodi (aria-describedby) -->
 	<span class="sr" role="img" id="{id}-sum" aria-label={summary}></span>
@@ -194,7 +194,7 @@
 
 	.readout {
 		position: absolute;
-		right: 6px;
+		inset-inline-end: 6px;
 		top: -2px;
 		font-size: 11.5px;
 		background: var(--white);

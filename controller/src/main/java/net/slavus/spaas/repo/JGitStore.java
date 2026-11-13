@@ -69,6 +69,12 @@ public class JGitStore implements GitStore {
             }
             repo = git.getRepository();
             StoredConfig cfg = repo.getConfig();
+            // nova adresa remotea (Postavke → Klaster → Git, nakon restarta): postojeća radna kopija je prati
+            if (remoteUrl != null && !remoteUrl.equals(cfg.getString(ConfigConstants.CONFIG_REMOTE_SECTION,
+                    Constants.DEFAULT_REMOTE_NAME, ConfigConstants.CONFIG_KEY_URL))) {
+                cfg.setString(ConfigConstants.CONFIG_REMOTE_SECTION, Constants.DEFAULT_REMOTE_NAME,
+                        ConfigConstants.CONFIG_KEY_URL, remoteUrl);
+            }
             cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_REMOTE,
                     Constants.DEFAULT_REMOTE_NAME);
             cfg.setString(ConfigConstants.CONFIG_BRANCH_SECTION, BRANCH, ConfigConstants.CONFIG_KEY_MERGE, LOCAL_REF);
@@ -86,14 +92,18 @@ public class JGitStore implements GitStore {
      * {@code ~/.ssh} (ni ključevi ni {@code config}) i ne koristi se ssh-agent.
      */
     static SshdSessionFactory sshFactory(Path key) {
+        return sshFactory(key, key.toAbsolutePath().resolveSibling("known_hosts"));
+    }
+
+    /** Kao {@link #sshFactory(Path)}, s host ključevima iz {@code knownHosts} (npr. ključ remotea koji se tek provjerava). */
+    static SshdSessionFactory sshFactory(Path key, Path knownHosts) {
         Path abs = key.toAbsolutePath();
         java.io.File sshDir = abs.getParent().toFile();
-        Path knownHosts = abs.resolveSibling("known_hosts");
         return new SshdSessionFactoryBuilder()
                 .setPreferredAuthentications("publickey")
                 .setHomeDirectory(sshDir)
                 .setSshDirectory(sshDir)
-                .setConfigStoreFactory((home, configFile, localUser) -> EmptySshConfig.INSTANCE)
+                .setConfigStoreFactory((home, configFile, localUser) -> new EmptySshConfig())
                 .setDefaultIdentities(dir -> List.of(abs))
                 .setDefaultKnownHostsFiles(dir -> List.of(knownHosts))
                 .setServerKeyDatabase((home, dir) -> KnownHosts.database(knownHosts))
@@ -101,10 +111,11 @@ public class JGitStore implements GitStore {
                 .build(null);
     }
 
-    /** Prazna SSH konfiguracija: ništa iz {@code ssh_config} ne može dodati identitet, agenta ili proxy. */
-    private enum EmptySshConfig implements SshConfigStore {
-        INSTANCE;
-
+    /**
+     * Prazna SSH konfiguracija: ništa iz {@code ssh_config} ne može dodati identitet, agenta ili proxy. Klasa, ne enum:
+     * JGit se u native imageu inicijalizira u runtimeu, pa konstanta s njegovim sučeljem ne smije u heap imagea.
+     */
+    private static final class EmptySshConfig implements SshConfigStore {
         @Override
         public HostConfig lookup(String hostName, int port, String userName) {
             return SshConfigStore.EMPTY_CONFIG;
@@ -125,6 +136,12 @@ public class JGitStore implements GitStore {
             });
         }
         return cmd;
+    }
+
+    @Override
+    public synchronized String remoteUrl() {
+        return repo.getConfig().getString(ConfigConstants.CONFIG_REMOTE_SECTION, Constants.DEFAULT_REMOTE_NAME,
+                ConfigConstants.CONFIG_KEY_URL);
     }
 
     @Override
@@ -396,6 +413,19 @@ public class JGitStore implements GitStore {
             return out;
         } catch (GitAPIException e) {
             throw new IllegalStateException("Čitanje povijesti nije uspjelo: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized Map<String, String> trailers(String commit) {
+        try (RevWalk rw = new RevWalk(repo)) {
+            ObjectId id = repo.resolve(commit);
+            if (id == null) {
+                throw new IllegalArgumentException("Commit ne postoji: " + commit);
+            }
+            return CommitTrailers.parse(rw.parseCommit(id).getFullMessage());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

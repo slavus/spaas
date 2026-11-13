@@ -46,9 +46,9 @@ public final class CaddyApplier {
     private static final Duration UP_TIMEOUT = Duration.ofSeconds(WAIT_SECONDS + 60);
     /** Čekanje na bravu Caddyja izvan RepoLocka (druga primjena traje sekunde, rekreacija do dvije minute). */
     private static final Duration LOCK_WAIT = Duration.ofMinutes(3);
-    /** {@code image: [registry/...]spaas/caddy[:tag]} u compose datoteci. */
+    /** {@code image: [registry/...]spaas/caddy[:tag]} ili {@code [registry/...]spaas-caddy[:tag]} u compose datoteci. */
     private static final Pattern SPAAS_IMAGE = Pattern.compile(
-            "(?m)^\\s*image:\\s*[\"']?([^\\s\"'#]*/)?spaas/caddy([:@][^\\s\"'#]*)?[\"']?\\s*(#.*)?$");
+            "(?m)^\\s*image:\\s*[\"']?([^\\s\"'#]*/)?" + CaddyCompose.NAME + "([:@][^\\s\"'#]*)?[\"']?\\s*(#.*)?$");
     /** Port iz Dockerove greške objave ({@code Bind for 0.0.0.0:636 failed}, {@code 0.0.0.0:636: address already…}). */
     private static final Pattern BIND_PORT = Pattern.compile("(?:[0-9.]+|\\[[0-9a-fA-F:]*\\]|::):([0-9]{1,5})");
 
@@ -89,6 +89,125 @@ public final class CaddyApplier {
      */
     public DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
             Map<String, byte[]> confFiles, boolean userInitiated) {
+        return apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, userInitiated, null);
+    }
+
+    /**
+     * Promjena okoline za {@link #applyRecreating}: {@code restoreEnv} vraća prijašnji {@code .env} (zove se prije
+     * ponovnog pokretanja starog Caddyja), a {@code secrets} su upravo zapisane vrijednosti, koje se brišu iz loga i
+     * greške rezultata (npr. caddy-dns/cloudflare ispisuje neispravan token u grešci provjere).
+     */
+    public record EnvChange(Runnable restoreEnv, java.util.Collection<String> secrets) {}
+
+    /** Zamjena za tajnu u logu i greški. */
+    public static final String REDACTED = "***";
+
+    /**
+     * Promjena okoline Caddyja ({@code <basePath>/<dir>/.env}, npr. DNS provider; pozivatelj ju je već zapisao):
+     * kao {@link #apply(NodeExecutor, String, String, String, byte[], Map, boolean)} od korisnika, ali se Caddyfile
+     * provjerava u novom kontejneru s novom okolinom ({@code docker compose run --rm --no-deps}, bez objave portova),
+     * a Caddy se uvijek rekreira ({@code up -d --force-recreate --wait}; reload ne čita novu okolinu). Neuspjeh vraća
+     * prethodni compose, Caddyfile i conf datoteke, a {@code env.restoreEnv} prijašnji {@code .env} prije ponovnog
+     * pokretanja starog Caddyja. Log i greška rezultata su bez {@code env.secrets}.
+     */
+    public DeployResult applyRecreating(NodeExecutor edge, String edgeNode, String basePath, String dir,
+            byte[] caddyfile, Map<String, byte[]> confFiles, EnvChange env) {
+        DeployResult d = apply(edge, edgeNode, basePath, dir, caddyfile, confFiles, true,
+                java.util.Objects.requireNonNull(env));
+        return new DeployResult(d.ok(), redact(d.log(), env.secrets()), redact(d.error(), env.secrets()), d.applied());
+    }
+
+    /**
+     * Swarm: Caddy na overlayu {@code overlay} ({@code on}) ili bez njega. Compose dobiva (gubi) mrežu
+     * ({@link CaddyCompose#withNetwork}), a kontejner koji radi se spaja ({@code docker network connect}) ili odspaja bez
+     * rekreacije, pa HTTP ne prekida. Pod bravom Caddyja (kao promjena L4 portova); neuspjelo spajanje vraća stari
+     * compose. Caddy koji nije spaas Caddy se ne dira.
+     */
+    public DeployResult setOverlay(NodeExecutor edge, String basePath, String dir, String overlay, boolean on) {
+        String root = basePath + "/" + dir;
+        String composeFile = root + "/compose.yml";
+        ReentrantLock lock = EdgeCaddyState.lock(root);
+        StringBuilder log = new StringBuilder();
+        try {
+            if (!lock.tryLock(LOCK_WAIT.toMillis(), TimeUnit.MILLISECONDS)) {
+                return new DeployResult(false, "", BUSY + ": u tijeku je druga primjena Caddyfilea ili nadogradnja");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new DeployResult(false, "", BUSY);
+        }
+        try {
+            byte[] before = edge.read(composeFile).orElse(null);
+            if (!isSpaasCaddy(before)) {
+                return new DeployResult(false, "", NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas Caddy");
+            }
+            String text = new String(before, StandardCharsets.UTF_8);
+            String next;
+            try {
+                next = CaddyCompose.withNetwork(text, overlay, on);
+            } catch (IllegalArgumentException e) {
+                return new DeployResult(false, "", e.getMessage());
+            }
+            if (!next.equals(text)) edge.write(composeFile, next.getBytes(StandardCharsets.UTF_8), "0644");
+            String net = quote(overlay);
+            String has = "docker inspect -f '{{json .NetworkSettings.Networks}}' \"$id\" | grep -q " + quote("\""
+                    + overlay + "\"");
+            ExecResult r = run(edge, "id=$(docker compose -f " + quote(composeFile) + " ps -q caddy) && [ -n \"$id\" ]"
+                    + " && { " + (on ? has + " || docker network connect " + net + " \"$id\"; }"
+                            : "! " + has + " || docker network disconnect " + net + " \"$id\"; }"), log);
+            if (!r.ok()) {
+                if (!next.equals(text)) edge.write(composeFile, before, "0644");
+                return new DeployResult(false, log.toString(), "Caddy " + (on ? "nije spojen na" : "nije odspojen s")
+                        + " mrež" + (on ? "u " : "e ") + overlay + ": " + output(r));
+            }
+            return new DeployResult(true, log.toString(), "");
+        } catch (RuntimeException e) {
+            return new DeployResult(false, log.toString(), e.getMessage());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Swarm: doseže li Caddy na edgeu {@code host:port} preko overlaya ({@code nc -z} u kontejneru Caddyja, busybox iz
+     * alpine baze), do {@code attempts} pokušaja. Null kad doseže, inače zadnja greška.
+     */
+    public static String reach(NodeExecutor edge, String basePath, String dir, String host, int port, int attempts,
+            Duration delay) {
+        String cmd = "docker compose -f " + quote(basePath + "/" + dir + "/compose.yml") + " exec -T caddy nc -z -w 5 "
+                + quote(host) + " " + port;
+        String last = null;
+        for (int i = 0; i < attempts; i++) {
+            ExecResult r = edge.exec(cmd, TIMEOUT);
+            if (r.ok()) return null;
+            last = output(r);
+            if (i + 1 < attempts && !delay.isZero()) {
+                try {
+                    Thread.sleep(delay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        return "Caddy ne doseže " + host + ":" + port + " preko overlaya: " + last;
+    }
+
+    /** Najkraća vrijednost koja se briše iz loga; kraće (npr. regija) nisu tajne, a brisale bi nevezan tekst. */
+    public static final int REDACT_MIN_LENGTH = 4;
+
+    /** {@code text} bez ijedne od {@code secrets} duljine barem {@value #REDACT_MIN_LENGTH} (dulje prve). */
+    public static String redact(String text, java.util.Collection<String> secrets) {
+        if (text == null || secrets == null) return text;
+        String out = text;
+        List<String> sorted = secrets.stream().filter(s -> s != null && s.length() >= REDACT_MIN_LENGTH)
+                .sorted(java.util.Comparator.comparingInt(String::length).reversed()).toList();
+        for (String s : sorted) out = out.replace(s, REDACTED);
+        return out;
+    }
+
+    private DeployResult apply(NodeExecutor edge, String edgeNode, String basePath, String dir, byte[] caddyfile,
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env) {
         // premještanje s nepoznatim stanjem commita: ruta servisa ostaje na izvoru, za svakog pisca Caddyfilea
         String pinned = MovePins.check(caddyfile);
         if (pinned != null) {
@@ -109,14 +228,14 @@ public final class CaddyApplier {
                     + "Caddyja; primjena čeka (watcher je ponavlja)");
         }
         try {
-            return applyLocked(edge, edgeNode, root, caddyfile, confFiles, userInitiated);
+            return applyLocked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, env);
         } finally {
             lock.unlock();
         }
     }
 
     private DeployResult applyLocked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,
-            Map<String, byte[]> confFiles, boolean userInitiated) {
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env) {
         String conf = root + "/conf";
         String next = conf + "/Caddyfile.new";
         String current = conf + "/Caddyfile";
@@ -130,7 +249,7 @@ public final class CaddyApplier {
             composeBytes = edge.read(composeFile).orElse(null);
             if (!isSpaasCaddy(composeBytes)) {
                 return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile
-                        + " ne pokreće spaas/caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
+                        + " ne pokreće spaas Caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
             }
         } catch (RuntimeException e) {
             return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: "
@@ -149,7 +268,7 @@ public final class CaddyApplier {
             Set<String> keys = new LinkedHashSet<>();
             wantedPorts.forEach(p -> keys.add(p.substring(p.indexOf(':') + 1)));
             EdgeCaddyState.markNoL4(root, image, keys);
-            notice = IMAGE_OUTDATED + " (" + image + ", treba spaas/caddy:" + CaddyCompose.L4_SINCE + " ili noviji): L4 "
+            notice = IMAGE_OUTDATED + " (" + image + ", treba spaas Caddy " + CaddyCompose.L4_SINCE + " ili noviji): L4 "
                     + "slušatelji " + String.join(", ", keys) + " nisu primijenjeni, HTTP rute jesu; pokreni nadogradnju "
                     + "Caddyja na stranici Rute, pa se L4 rute primjenjuju";
             caddyfile = CaddyfileRenderer.withoutLayer4(caddyfile);
@@ -157,8 +276,8 @@ public final class CaddyApplier {
         } else if (CaddyCompose.hasL4(composeText) || wantedPorts.isEmpty()) {
             EdgeCaddyState.clearNoL4(root);
         }
-        DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, log, conf, next,
-                current, composeFile, compose, composeBytes, composeText, wantedPorts, publishedPorts);
+        DeployResult result = applyChecked(edge, edgeNode, root, caddyfile, confFiles, userInitiated, env, log,
+                conf, next, current, composeFile, compose, composeBytes, composeText, wantedPorts, publishedPorts);
         EdgeCaddyState.applied(root, result.ok() ? sha : null);
         if (!result.ok()) return result;
         // sažetak bajtova koji su stvarno na edgeu (bez layer4 kad ga image nema): osnovica drifta Caddyja
@@ -178,14 +297,14 @@ public final class CaddyApplier {
     /** Prefiks conf datoteke u {@link DeployResult#applied()}: {@code conf/<rel>} ({@code caddy/conf/<rel>} u gitu). */
     public static final String CONF_PREFIX = "conf/";
 
-    /** Pokreće li compose datoteka image {@code spaas/caddy} (preuzet Caddy kojim spaas upravlja). */
+    /** Pokreće li compose datoteka spaas Caddy ({@link CaddyCompose#NAME}; preuzet Caddy kojim spaas upravlja). */
     public static boolean isSpaasCaddy(byte[] compose) {
         return compose != null && SPAAS_IMAGE.matcher(new String(compose, StandardCharsets.UTF_8)).find();
     }
 
     private DeployResult applyChecked(NodeExecutor edge, String edgeNode, String root, byte[] caddyfile,
-            Map<String, byte[]> confFiles, boolean userInitiated, StringBuilder log, String conf, String next,
-            String current, String composeFile, String compose, byte[] composeBytes, String composeText,
+            Map<String, byte[]> confFiles, boolean userInitiated, EnvChange env, StringBuilder log, String conf,
+            String next, String current, String composeFile, String compose, byte[] composeBytes, String composeText,
             List<String> wantedPorts, List<String> publishedPorts) {
 
         // Caddy koji ne radi (ni vraćanje nije uspjelo): najprije trenutni compose, automatski uz odgodu
@@ -204,7 +323,10 @@ public final class CaddyApplier {
             EdgeCaddyState.markUp(root);
         }
 
-        boolean portChange = !new java.util.HashSet<>(wantedPorts).equals(new java.util.HashSet<>(publishedPorts));
+        // nova okolina (recreate) ide istim putem kao promjena portova: rekreacija s vraćanjem
+        boolean recreate = env != null;
+        boolean portChange = recreate
+                || !new java.util.HashSet<>(wantedPorts).equals(new java.util.HashSet<>(publishedPorts));
         String attempt = portChange ? sha256(caddyfile) : null;
         if (portChange && !userInitiated && EdgeCaddyState.failedBefore(root, attempt)) {
             return new DeployResult(false, log.toString(), "Promjena L4 portova Caddyja (" + String.join(", ",
@@ -212,7 +334,9 @@ public final class CaddyApplier {
                     + "rekreira Caddy); oslobodi port pa spremi rutu ponovno");
         }
         String newCompose = null;
-        if (portChange) {
+        if (recreate && new java.util.HashSet<>(wantedPorts).equals(new java.util.HashSet<>(publishedPorts))) {
+            newCompose = composeText; // samo nova okolina: compose ostaje
+        } else if (portChange) {
             try {
                 newCompose = CaddyCompose.withL4Ports(composeText, wantedPorts);
             } catch (IllegalArgumentException e) {
@@ -238,7 +362,7 @@ public final class CaddyApplier {
         }
         try {
             return write(edge, root, conf, next, current, composeFile, compose, composeBytes, newCompose, attempt,
-                    wantedPorts, publishedPorts, caddyfile, confFiles, log);
+                    wantedPorts, publishedPorts, caddyfile, confFiles, env, log);
         } finally {
             if (claimed) ops.release(edgeNode);
         }
@@ -247,7 +371,7 @@ public final class CaddyApplier {
     private DeployResult write(NodeExecutor edge, String root, String conf, String next, String current,
             String composeFile, String compose, byte[] composeBytes, String newCompose, String attempt,
             List<String> wantedPorts, List<String> publishedPorts, byte[] caddyfile, Map<String, byte[]> confFiles,
-            StringBuilder log) {
+            EnvChange env, StringBuilder log) {
         boolean portChange = newCompose != null;
         // prijašnji sadržaj conf datoteka (prazno: nije postojala), da neispravna konfiguracija ne ostane na nodeu
         Map<String, Optional<byte[]>> previous = new LinkedHashMap<>();
@@ -257,8 +381,9 @@ public final class CaddyApplier {
                 // vraćanje rekreacije treba stari Caddyfile; bez njega se rekreacija ne pokušava
                 oldCaddyfile = edge.read(current).orElse(null);
                 if (oldCaddyfile == null) {
-                    return new DeployResult(false, log.toString(), "Na edgeu nema " + current + ", pa se promjena L4 "
-                            + "portova (rekreacija Caddyja) ne bi mogla vratiti; ništa nije promijenjeno");
+                    return new DeployResult(false, log.toString(), "Na edgeu nema " + current + ", pa se rekreacija "
+                            + "Caddyja (" + (env != null ? "nova okolina" : "promjena L4 portova")
+                            + ") ne bi mogla vratiti; ništa nije promijenjeno");
                 }
             }
             Set<String> dirs = new LinkedHashSet<>();
@@ -305,7 +430,9 @@ public final class CaddyApplier {
             return new DeployResult(false, log.toString(), e.getMessage());
         }
 
-        String validate = compose + "validate --config /etc/caddy/Caddyfile.new --adapter caddyfile";
+        // nova okolina: provjera u jednokratnom kontejneru, koji je čita (exec bi vidio staru okolinu)
+        String validate = (env != null ? "docker compose -f " + quote(composeFile) + " run --rm --no-deps -T caddy caddy "
+                : compose) + "validate --config /etc/caddy/Caddyfile.new --adapter caddyfile";
         ExecResult v = run(edge, validate, log);
         if (!v.ok()) {
             run(edge, "rm -f " + quote(next), log);
@@ -319,7 +446,7 @@ public final class CaddyApplier {
                 if (!publishedPorts.contains(p)) added.add(p.substring(p.indexOf(':') + 1));
             }
             return recreate(edge, root, composeFile, composeBytes, newCompose, next, current, oldCaddyfile, previous,
-                    attempt, added, log);
+                    attempt, added, env, log);
         }
         ExecResult mv = run(edge, "mv " + quote(next) + " " + quote(current), log);
         if (!mv.ok()) {
@@ -404,7 +531,7 @@ public final class CaddyApplier {
             if (composeBytes == null
                     || !SPAAS_IMAGE.matcher(new String(composeBytes, StandardCharsets.UTF_8)).find()) {
                 return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile
-                        + " ne pokreće spaas/caddy, pa se Caddyfile ne može provjeriti");
+                        + " ne pokreće spaas Caddy, pa se Caddyfile ne može provjeriti");
             }
         } catch (RuntimeException e) {
             return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: " + e.getMessage());
@@ -499,8 +626,11 @@ public final class CaddyApplier {
      */
     private DeployResult recreate(NodeExecutor edge, String root, String composeFile, byte[] oldCompose,
             String newCompose, String next, String current, byte[] oldCaddyfile,
-            Map<String, Optional<byte[]>> previous, String attempt, Set<String> added, StringBuilder log) {
-        String up = up(composeFile);
+            Map<String, Optional<byte[]>> previous, String attempt, Set<String> added, EnvChange env,
+            StringBuilder log) {
+        // nova okolina: compose se ne mijenja, pa up bez --force-recreate ne bi nužno rekreirao kontejner
+        String up = env != null ? up(composeFile).replace(" up -d ", " up -d --force-recreate ") : up(composeFile);
+        String what = env != null ? "Caddy s novom okolinom (.env)" : "Caddy s novim L4 portovima";
         String error;
         try {
             ExecResult mv = run(edge, "mv " + quote(next) + " " + quote(current), log);
@@ -524,10 +654,14 @@ public final class CaddyApplier {
             edge.write(composeFile, oldCompose, "0644");
             edge.write(current, oldCaddyfile, "0644");
             restore(edge, previous, log);
+            // stara okolina prije pokretanja starog Caddyja (inače stari Caddyfile dobiva varijable novog providera)
+            if (env != null) env.restoreEnv().run();
             ExecResult u = run(edge, up, log, UP_TIMEOUT);
             running = u.ok();
-            rollback = running ? "vraćen prethodni compose, Caddyfile i conf datoteke, stari Caddy radi"
-                    : "vraćen prethodni compose i Caddyfile, ali stari Caddy se nije pokrenuo: " + output(u)
+            String restored = env != null ? "vraćen prethodni compose, Caddyfile, conf datoteke i .env"
+                    : "vraćen prethodni compose, Caddyfile i conf datoteke";
+            rollback = running ? restored + ", stari Caddy radi"
+                    : restored + ", ali stari Caddy se nije pokrenuo: " + output(u)
                             + " (HTTP ne radi; kontroler ga ponovno pokreće; provjeri na edgeu: docker compose -f "
                             + composeFile + " ps)";
         } catch (RuntimeException e) {
@@ -540,7 +674,7 @@ public final class CaddyApplier {
         } else {
             EdgeCaddyState.markDown(root, rollback);
         }
-        return new DeployResult(false, log.toString(), "Caddy s novim L4 portovima nije postao zdrav u "
+        return new DeployResult(false, log.toString(), what + " nije postao zdrav u "
                 + WAIT_SECONDS + " s: " + error + "; " + rollback);
     }
 

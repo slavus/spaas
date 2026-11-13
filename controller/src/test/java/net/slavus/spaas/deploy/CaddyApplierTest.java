@@ -133,7 +133,7 @@ class CaddyApplierTest {
 
     @Test
     void l4PortChangeRecreatesCaddyAndWaitsHealthy() {
-        var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY))
+        var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.caddy()))
                 .seed(ROOT + "/conf/Caddyfile", OLD_CADDYFILE);
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636", "udp/:53"),
                 Map.of());
@@ -156,7 +156,7 @@ class CaddyApplierTest {
     @Test
     void samePortSetOnlyReloads() {
         var ex = new RecordingExecutor()
-                .seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY, "636:636/tcp"));
+                .seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.caddy(), "636:636/tcp"));
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of());
 
         assertTrue(r.ok(), r.error());
@@ -167,7 +167,7 @@ class CaddyApplierTest {
 
     @Test
     void failedRecreateRollsBackComposeAndCaddyfile() {
-        byte[] oldCompose = compose(net.slavus.spaas.SpaasImages.CADDY);
+        byte[] oldCompose = compose(net.slavus.spaas.SpaasImages.caddy());
         int[] ups = {0};
         var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", oldCompose)
                 .seed(ROOT + "/conf/Caddyfile", OLD_CADDYFILE)
@@ -214,7 +214,7 @@ class CaddyApplierTest {
         assertTrue(net.slavus.spaas.caddy.EdgeCaddyState.attention().get("caddy-no-l4").contains("636/tcp"));
 
         // isti Caddyfile na imageu s L4 modulom: L4 se primjenjuje, napomena nestaje
-        ex.seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY)).seed(ROOT + "/conf/Caddyfile",
+        ex.seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.caddy())).seed(ROOT + "/conf/Caddyfile",
                 OLD_CADDYFILE);
         DeployResult upgraded = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", caddyfile, Map.of());
         assertTrue(upgraded.ok(), upgraded.error());
@@ -244,7 +244,7 @@ class CaddyApplierTest {
     }
 
     private RecordingExecutor l4Edge() {
-        return new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY))
+        return new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.caddy()))
                 .seed(ROOT + "/conf/Caddyfile", OLD_CADDYFILE);
     }
 
@@ -270,7 +270,7 @@ class CaddyApplierTest {
         // bez promjene portova edge brava nije potrebna (reload)
         assertTrue(inOtherThread(() -> ops.tryClaim("edge", "drugo")));
         var same = new RecordingExecutor().seed(ROOT + "/compose.yml",
-                compose(net.slavus.spaas.SpaasImages.CADDY, "636:636/tcp"));
+                compose(net.slavus.spaas.SpaasImages.caddy(), "636:636/tcp"));
         assertTrue(net.slavus.spaas.change.RepoLock.run(() -> new CaddyApplier(ops).apply(same, "edge", "/srv/spaas",
                 "caddy", l4Caddyfile("tcp/:636"), Map.of(), true)).ok());
         ops.release("edge");
@@ -376,7 +376,7 @@ class CaddyApplierTest {
 
     @Test
     void portChangeWithoutCurrentCaddyfileIsRefused() {
-        var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.CADDY));
+        var ex = new RecordingExecutor().seed(ROOT + "/compose.yml", compose(net.slavus.spaas.SpaasImages.caddy()));
         DeployResult r = new CaddyApplier().apply(ex, "/srv/spaas", "caddy", l4Caddyfile("tcp/:636"), Map.of());
         assertFalse(r.ok());
         assertTrue(ex.commands().stream().noneMatch(c -> c.contains(" up -d") || c.startsWith("mv ")),
@@ -473,5 +473,15 @@ class CaddyApplierTest {
                 "caddy", CADDYFILE, Map.of());
         assertEquals(CaddyApplier.ValidationKind.UNAVAILABLE, notTaken.kind());
         assertTrue(notTaken.message().startsWith(CaddyApplier.NOT_TAKEN_OVER), notTaken.message());
+    }
+
+    /** Brišu se samo vrijednosti od barem 4 znaka (kraće, npr. regija, nisu tajne), dulje prve. */
+    @Test
+    void redactSkipsShortValues() {
+        String log = "token abcdef12 u eu regiji eu; ključ abcdef1234";
+        assertEquals("token *** u eu regiji eu; ključ ***",
+                CaddyApplier.redact(log, List.of("eu", "abcdef12", "abcdef1234", "")));
+        assertEquals("x", CaddyApplier.redact("x", List.of("x", "abc")));
+        assertNull(CaddyApplier.redact(null, List.of("abcd")));
     }
 }

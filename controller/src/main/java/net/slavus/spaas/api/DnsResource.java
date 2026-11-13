@@ -35,6 +35,6 @@ public class DnsResource {
         }
         ClusterState state = ClusterState.load(git);
         NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
-        return dns.check(d, edge == null ? null : edge.address());
+        return dns.check(d, edge == null ? null : edge.publicEndpoint());
     }
 }

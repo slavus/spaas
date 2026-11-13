@@ -79,7 +79,11 @@ describe('Postavke → Nadzor', () => {
 		expect(put.webhookSecret).toBeNull();
 		expect(put.expectedHead).toBe('abc123');
 		expect((put.config as { notifications: unknown }).notifications).toBeTruthy();
-		expect(await screen.findByText(t('nadzor.spremljeno', { commit: 'def4567' }))).toBeInTheDocument();
+		const { toasts, clearToasts } = await import('#lib/toast.svelte.ts');
+		const saved = t('nadzor.spremljeno', { commit: 'def4567' });
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(saved));
+		expect(screen.queryByText(saved)).toBeNull();
+		clearToasts();
 	});
 
 	it('webhookShowsHostOnly: URL webhooka se ne prikazuje, samo host', async () => {

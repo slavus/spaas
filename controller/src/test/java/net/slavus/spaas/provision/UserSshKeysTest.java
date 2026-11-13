@@ -427,6 +427,22 @@ class UserSshKeysTest {
         assertEquals(block(k + " spaas-user:op"), keysOn("n1"));
     }
 
+    /** Repo u novijem formatu (kontroler samo čita): satni upis ključeva ne dira nodeove. */
+    @Test
+    void hourlySkippedWhileRepoFormatNewer() throws Exception {
+        String k = deployOp();
+        seed("n1", block());
+        String cluster = new String(f.store.read("cluster.yml").orElseThrow(), StandardCharsets.UTF_8)
+                .replaceAll("(?m)^formatVersion:.*\\n", "") + "formatVersion: 3\n";
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.runFormatChange(f.store,
+                f.store.head(),
+                Map.of("cluster.yml", cluster.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "noviji", "test",
+                Map.of()));
+        keys.hourly();
+        assertEquals(block(), keysOn("n1"));
+        assertFalse(keysOn("n1").contains(blob(k)));
+    }
+
     // ---- fix round 1 ----
 
     @Test

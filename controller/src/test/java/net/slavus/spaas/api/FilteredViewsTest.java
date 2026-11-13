@@ -66,6 +66,9 @@ class FilteredViewsTest {
     @Inject
     DataSource ds;
 
+    @Inject
+    net.slavus.spaas.sync.RepoWatcher watcher;
+
     @BeforeEach
     void setUp() {
         Mockito.when(executors.forNode(Mockito.anyString()))
@@ -278,6 +281,16 @@ class FilteredViewsTest {
         // operater vidi nodeove, ali nema users.manage (pažnja breakglassa)
         as(login("operator")).get("/api/status").then().statusCode(200).body("nodes", hasItem("edge"))
                 .body("clusterAttention", equalTo(List.of()));
+    }
+
+    /** Vrijeme sinkronizacije repoa samo uz {@code node.view} ili {@code svc.view} na bilo čemu. */
+    @Test
+    void statusSyncedAtOnlyWithSomeView() {
+        watcher.sync();
+        as(login("viewer")).get("/api/status").then().statusCode(200).body("syncedAt", not(nullValue()));
+        // kreator na servisu koji još ne postoji ne vidi nijedan servis ni nodeove
+        as(login("namecreator")).get("/api/status").then().statusCode(200).body("syncedAt", nullValue())
+                .body("runtime", equalTo("docker"));
     }
 
     @Test

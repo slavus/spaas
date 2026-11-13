@@ -104,14 +104,19 @@ class NodeResourceTest {
     @Inject
     net.slavus.spaas.jobs.JobService jobService;
 
+    /**
+     * Dodavanje postojećeg noda vraća {@code {commit, jobId}} odmah: image {@code spaas-node} (povlačenje iz registryja,
+     * a kad ne uspije build iz ugrađenog konteksta, minute) dolazi u poslu, ne u HTTP zahtjevu.
+     */
     @Test
-    void addExistingNodeReturnsBeforeImageBuild() throws Exception {
+    void addNodeDoesNotBuildInRequest() throws Exception {
         RecordingExecutor check = new RecordingExecutor().when("docker version", new ExecResult(0, "27.0.1\n", ""));
         Mockito.when(executors.forConfig(Mockito.any())).thenReturn(check);
         var started = new java.util.concurrent.CountDownLatch(1);
         var gate = new java.util.concurrent.CountDownLatch(1);
         RecordingExecutor node = new RecordingExecutor()
                 .when(c -> c.startsWith("docker image inspect"), () -> new ExecResult(1, "", "No such image"))
+                .when(c -> c.contains("docker pull"), () -> new ExecResult(1, "", "manifest unknown"))
                 .when(c -> c.startsWith("docker build"), () -> {
                     started.countDown();
                     try {
@@ -131,6 +136,10 @@ class NodeResourceTest {
             gate.countDown();
             assertTrue(jobService.get(jobId).orElseThrow().await(java.time.Duration.ofSeconds(30)));
             api().get("/api/jobs/" + jobId).then().statusCode(200).body("status", equalTo("ok"));
+            List<String> cmds = node.commands();
+            int pull = indexOf(cmds, "docker pull -q '" + net.slavus.spaas.SpaasImages.node() + "'");
+            int build = indexOf(cmds, "-t '" + net.slavus.spaas.SpaasImages.node() + "'");
+            assertTrue(pull >= 0 && build > pull, "najprije registry, pa build: " + cmds);
             // node je postojeći (preuzeti) server: bez origin i bez pripreme
             String yml = new String(git.read("nodes/w-img.yml").orElseThrow(), StandardCharsets.UTF_8);
             assertFalse(yml.contains("origin"), yml);
@@ -140,6 +149,13 @@ class NodeResourceTest {
             net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
                     Map.of(), java.util.Set.of("nodes/w-img.yml"), "test: čišćenje", "test"));
         }
+    }
+
+    private static int indexOf(List<String> cmds, String part) {
+        for (int i = 0; i < cmds.size(); i++) {
+            if (cmds.get(i).contains(part)) return i;
+        }
+        return -1;
     }
 
     @Test
@@ -296,6 +312,54 @@ class NodeResourceTest {
         assertEquals("nodeovi: uklonjen w-del", log.get(0).message());
         assertEquals(before, log.get(1).id());
         api().delete("/api/nodes/w-del").then().statusCode(404);
+    }
+
+    /** Swarm: uklonjeni node napušta swarm, manager ga briše, a {@code swarm.members} ga gubi u istom commitu. */
+    @Test
+    void removeNodeLeavesSwarm() {
+        byte[] cluster = git.read("cluster.yml").orElseThrow();
+        String swarmCluster = new String(cluster, StandardCharsets.UTF_8) + "network: swarm\nswarm:\n  clusterId: clu1\n"
+                + "  members: [w-sw]\n";
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "nodes/w-sw.yml", "name: w-sw\naddress: 10.0.0.7\nhostKey: SHA256:w\nwgIp: 10.10.0.7\n"
+                        .getBytes(StandardCharsets.UTF_8),
+                "cluster.yml", swarmCluster.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test", "test"));
+        RecordingExecutor worker = new RecordingExecutor().when("docker info --format '{{json .Swarm}}'",
+                new ExecResult(0, "{\"NodeID\":\"w\",\"LocalNodeState\":\"active\",\"ControlAvailable\":false,"
+                        + "\"Cluster\":{\"ID\":\"clu1\"}}", ""));
+        RecordingExecutor edge = new RecordingExecutor();
+        Mockito.when(executors.forNode("w-sw")).thenReturn(worker);
+        Mockito.when(executors.forNode("edge")).thenReturn(edge);
+        try {
+            api().delete("/api/nodes/w-sw").then().statusCode(200);
+
+            assertTrue(worker.commands().contains("docker swarm leave"), worker.commands().toString());
+            assertTrue(edge.commands().stream().anyMatch(c -> c.contains("docker node rm --force")
+                    && c.contains("10.10.0.7")), edge.commands().toString());
+            assertFalse(new String(git.read("cluster.yml").orElseThrow(), StandardCharsets.UTF_8).contains("w-sw"));
+            assertTrue(git.log(1, null).get(0).paths().contains("cluster.yml"));
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of("cluster.yml", cluster), java.util.Set.of(), "test: čišćenje", "test"));
+        }
+    }
+
+    /** Usred prebacivanja mreže node se ne uklanja (zaustavio bi i nastavak i povratak): 409 NODE_BUSY. */
+    @Test
+    void removeNodeRefusedDuringNetworkMigration() {
+        byte[] cluster = git.read("cluster.yml").orElseThrow();
+        String migrating = new String(cluster, StandardCharsets.UTF_8) + "network: swarm\nnetworkMigration:\n"
+                + "  from: wireguard\n  to: swarm\n  pending: [w-mig]\n  startedBy: ana\n  startedAt: x\n";
+        net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(), Map.of(
+                "nodes/w-mig.yml", "name: w-mig\naddress: 10.0.0.8\nhostKey: SHA256:m\n".getBytes(StandardCharsets.UTF_8),
+                "cluster.yml", migrating.getBytes(StandardCharsets.UTF_8)), java.util.Set.of(), "test", "test"));
+        try {
+            api().delete("/api/nodes/w-mig").then().statusCode(409).body("code", equalTo("NODE_BUSY"));
+            assertTrue(git.read("nodes/w-mig.yml").isPresent());
+        } finally {
+            net.slavus.spaas.change.RepoLock.run(() -> net.slavus.spaas.change.CommitPush.run(git, git.head(),
+                    Map.of("cluster.yml", cluster), java.util.Set.of("nodes/w-mig.yml"), "test: čišćenje", "test"));
+        }
     }
 
     @Inject

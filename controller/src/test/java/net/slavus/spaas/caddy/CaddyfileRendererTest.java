@@ -41,6 +41,27 @@ class CaddyfileRendererTest {
     private final Map<String, NodeConfig> nodes =
             Map.of("n1", node("n1", "10.10.0.1"), "n2", node("n2", "10.10.0.2"));
 
+    /**
+     * cluster.yml gurnut mimo kontrolera (ACME e-mail, bazna domena, DNS provider) ne smije ubaciti Caddy direktive:
+     * iscrtavanje odbija, umjesto da tiho napiše npr. drugi admin endpoint.
+     */
+    @Test
+    void injectedClusterValuesRefused() {
+        for (String[] bad : new String[][] {
+                {"apps.example.hr", "ops@example.hr\n\tadmin 0.0.0.0:2019", "cloudflare"},
+                {"apps.example.hr {\n}\nevil.hr", "ops@example.hr", "cloudflare"},
+                {"*.apps.example.hr", "ops@example.hr", "cloudflare"},
+                {"apps.example.hr", "ops@example.hr", "cloudflare {env.X}\n}\n"}}) {
+            ClusterConfig c = new ClusterConfig("c1", bad[0], bad[1], bad[2], TlsMode.DNS, Network.WIREGUARD, "n1",
+                    null, false, null, null, 0);
+            IllegalArgumentException e = assertThrows(IllegalArgumentException.class,
+                    () -> CaddyfileRenderer.render(c, List.of(), nodes, null), String.join("|", bad));
+            assertTrue(e.getMessage().contains("cluster.yml"), e.getMessage());
+        }
+        // ispravne vrijednosti (i bez DNS providera) se iscrtavaju
+        assertFalse(CaddyfileRenderer.clusterViolations(cluster(TlsMode.DNS, Network.WIREGUARD)).iterator().hasNext());
+    }
+
     @Test
     void skipsUnmanagedServices() {
         var adopted = new ServiceSpec("stari", "n1", Map.of(), "stari.apps.example.hr",
@@ -104,6 +125,28 @@ class CaddyfileRendererTest {
         assertTrue(out.contains("email ops@example.hr"), out);
         assertTrue(out.contains("dns cloudflare {env.DNS_API_TOKEN}"), out);
         assertTrue(out.endsWith(MARKER + "\n"), out);
+    }
+
+    /** {@code dns} blok wildcard stranice po provideru (sintaksa iz README-a pluginova, {@link DnsProviders}). */
+    @Test
+    void dnsBlockPerProvider() {
+        java.util.function.Function<String, String> render = p -> str(CaddyfileRenderer.render(new ClusterConfig(
+                "c1", "apps.example.hr", "ops@example.hr", p, TlsMode.DNS, Network.WIREGUARD, "n1", null, false,
+                null, null, 0), List.of(), nodes, null));
+        assertTrue(render.apply("hetzner").contains("*.apps.example.hr {\n\ttls {\n"
+                + "\t\tdns hetzner {env.DNS_API_TOKEN}\n\t}\n"), render.apply("hetzner"));
+        assertTrue(render.apply("cloudflare").contains("*.apps.example.hr {\n\ttls {\n"
+                + "\t\tdns cloudflare {env.DNS_API_TOKEN}\n\t}\n"), render.apply("cloudflare"));
+        String r53 = render.apply("route53");
+        assertTrue(r53.contains("*.apps.example.hr {\n\ttls {\n\t\tdns route53 {\n"
+                + "\t\t\taccess_key_id {env.AWS_ACCESS_KEY_ID}\n"
+                + "\t\t\tsecret_access_key {env.AWS_SECRET_ACCESS_KEY}\n"
+                + "\t\t\tregion {env.AWS_REGION}\n"
+                + "\t\t}\n\t}\n"), r53);
+        assertFalse(r53.contains("DNS_API_TOKEN"), r53);
+        // interni CA: nijedan provider
+        assertFalse(str(CaddyfileRenderer.render(cluster(TlsMode.INTERNAL, Network.WIREGUARD), List.of(), nodes,
+                null)).contains("dns "));
     }
 
     /** Webhook kontrolera: tijelo najviše 1 MiB već na Caddyju (kao u kontroleru), zaglavlja u 10 s. */
@@ -388,5 +431,21 @@ class CaddyfileRendererTest {
         byte[] existing = (MARKER + "\na.example.org:8443,\n\t:7000 {\n\trespond ok\n}\n"
                 + "c.example.org:9001 d.example.org:9002 {\n}\n").getBytes(StandardCharsets.UTF_8);
         assertEquals(java.util.Set.of(7000, 8443, 9001, 9002), CaddyfileRenderer.manualPorts(existing));
+    }
+    /** Za vrijeme prijelaza na Swarm ruta nodea koji još nije prebačen ima overlay pa wg upstream. */
+    @Test
+    void lbFirstWithTwoUpstreams() {
+        var m = new ClusterConfig.NetworkMigration("wireguard", "swarm", List.of("n2"), List.of(), null, null, "ana",
+                "2026-11-16T10:00:00Z");
+        var c = new ClusterConfig("c1", "apps.example.hr", "ops@example.hr", "cloudflare", TlsMode.INTERNAL,
+                Network.SWARM, "n1", null, false, null, null, 0, null, null, null, null, null, null, null, m, null);
+        var out = str(CaddyfileRenderer.render(c, List.of(svc("gitea", "n2", "git.apps.example.hr", 18000),
+                svc("lokalni", "n1", "lok.apps.example.hr", null)), nodes, null));
+        assertTrue(out.contains("\t\treverse_proxy gitea-web-1:3000 10.10.0.2:18000 {\n"
+                + "\t\t\tlb_policy first\n"
+                + "\t\t\tlb_try_duration 5s\n"
+                + "\t\t\tfail_duration 10s\n"
+                + "\t\t}\n"), out);
+        assertTrue(out.contains("\t\treverse_proxy lokalni-web-1:3000\n"), out);
     }
 }

@@ -257,13 +257,13 @@ public class ConversionService {
             }
         }
         // ne-edge node (spec 8): bez mreže edge, izloženi kontejner objavljuje port na wg IP-u noda
-        boolean remoteWg = ComposeValidator.isRemoteWg(c, node);
+        boolean remote = ComposeValidator.isRemote(c, node);
         // izvorni portovi servisa ostaju objavljeni dok traje usklađivanje, pa ni oni nisu slobodni
         Set<Integer> ownPorts = new HashSet<>();
         n.ports().values().forEach(ports -> ports.forEach(entry -> ownPorts.addAll(HostPorts.hostPorts(entry))));
-        Integer hostPort = remoteWg && dom != null && expose != null && node.wgIp() != null
+        Integer hostPort = remote && dom != null && expose != null && node.wgIp() != null
                 ? Integer.valueOf(HostPorts.allocate(state, node.name(), ownPorts)) : null;
-        setNetworks(root, exposedName, !remoteWg);
+        setNetworks(root, exposedName, !remote);
         if (hostPort != null) {
             publishOnWg(root, exposedName, node.wgIp() + ":" + hostPort + ":" + expose.port());
             notes.add("Kontejner " + exposedName + " objavljuje " + node.wgIp() + ":" + hostPort + ":" + expose.port()
@@ -288,6 +288,14 @@ public class ConversionService {
         ChangeChecks.preCheck(svc, managedSpec, state, services,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)));
         byte[] converting = withPorts(managed, exposedName, originalPorts);
+        if (ComposeValidator.isRemoteSwarm(c, node) && dom != null && exposedName != null) {
+            // Swarm: usklađeni servis je na overlayu (Caddy ide po imenu kontejnera); u usklađivanju ostaje wg objava
+            managed = net.slavus.spaas.change.ChangeService.withOverlay(net.slavus.spaas.compose.ComposeFile.parse(managed),
+                    c.swarmSettings().overlay(), exposedName).toYaml();
+            notes.add("Kontejner " + exposedName + " je na mreži " + c.swarmSettings().overlay() + " (Swarm); Caddy na"
+                    + " edgeu do njega dolazi preko overlaya, a objava na wg IP-u ostaje.");
+            ChangeChecks.requireSwarmMember(managedSpec, state, node);
+        }
         ChangeChecks.validateCompose(managed, managedSpec, state, node);
         ChangeChecks.validateCompose(converting, convertingSpec, state, node);
         // usklađeni servis ne smije na dijeljenoj mreži zadržati hostname, aliase ni links (preuzimanje tuđeg imena)

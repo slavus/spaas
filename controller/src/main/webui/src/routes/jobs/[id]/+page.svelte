@@ -98,11 +98,11 @@
 		width: 14px;
 		height: 14px;
 		vertical-align: 6px;
-		margin-right: 6px;
+		margin-inline-end: 6px;
 	}
 
 	.meta :global(.chip) {
-		margin-right: 8px;
+		margin-inline-end: 8px;
 	}
 
 	.note {

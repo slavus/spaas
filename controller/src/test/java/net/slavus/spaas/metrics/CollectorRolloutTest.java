@@ -82,6 +82,17 @@ class CollectorRolloutTest {
         assertEquals(List.of("a", "b"), installed);
     }
 
+    /** Repo u novijem formatu: kontroler samo čita, pa ni uvođenje kolektora ne dira nodeove. */
+    @Test
+    void skipsWhileRepoFormatNewer() {
+        health.put("a", state("no-collector"));
+        rollout.repoFormatNewer = () -> true;
+        assertNull(rollout.run());
+        assertEquals(List.of(), installed);
+        rollout.repoFormatNewer = () -> false;
+        assertEquals("a", rollout.run());
+    }
+
     @Test
     void busyNodeIsSkipped() {
         health.put("a", state("no-collector"));
@@ -126,5 +137,86 @@ class CollectorRolloutTest {
         });
         assertEquals("a", rollout.run());
         assertTrue(ops.busy("a").isEmpty());
+    }
+    /**
+     * Node s kolektorom koji radi, ali sa starim imageom {@code spaas-node} (npr. {@code spaas/node:0.5.0} nakon
+     * nadogradnje kontrolera) prelazi na trenutni image istim uvođenjem: jedan po jedan, a provjera imagea (SSH) se za
+     * node s trenutnim imageom ne ponavlja.
+     */
+    @Test
+    void outdatedNodeImageReinstalledOneByOne() {
+        health.put("a", state("ok"));
+        health.put("b", state("ok"));
+        health.put("c", state("unreachable"));
+        List<String> checked = new ArrayList<>();
+        Map<String, Boolean> outdated = new HashMap<>(Map.of("a", true, "b", true, "c", true));
+        rollout.outdatedImage = node -> {
+            checked.add(node);
+            return outdated.get(node);
+        };
+
+        assertEquals("a", rollout.run());
+        assertEquals(List.of("a"), installed);
+        assertTrue(ops.busy("a").isEmpty());
+        outdated.put("a", false);
+
+        assertEquals("b", rollout.run());
+        assertEquals(List.of("a", "b"), installed);
+        outdated.put("b", false);
+
+        // a i b čekaju 30 min nakon uspjeha; nedostupan node se ne provjerava
+        assertNull(rollout.run());
+        assertEquals(List.of("a", "b"), checked);
+
+        now = NOW.plus(Duration.ofMinutes(31));
+        assertNull(rollout.run());
+        assertEquals(List.of("a", "b", "a", "b"), checked);
+        // trenutni image: bez nove provjere
+        now = NOW.plus(Duration.ofMinutes(62));
+        assertNull(rollout.run());
+        assertEquals(4, checked.size());
+        assertEquals(2, installed.size());
+    }
+
+    /** Provjera imagea koja ne uspije (SSH) nije neuspjeh uvođenja: node se samo preskače. */
+    @Test
+    void imageCheckErrorSkipsNode() {
+        health.put("a", state("ok"));
+        rollout.outdatedImage = node -> {
+            throw new IllegalStateException("veza prekinuta");
+        };
+        assertNull(rollout.run());
+        assertTrue(installed.isEmpty());
+        assertTrue(rollout.problems().isEmpty());
+    }
+
+    /** Neuspjeli prelazak na novi image: odgoda kao kod kolektora, pa pažnja s tekstom o imageu. */
+    @Test
+    void imageMigrationFailureBacksOffAndBecomesAttention() {
+        health.put("a", state("ok"));
+        rollout.outdatedImage = node -> true;
+        result.put("a", "spaas-node se ne obnavlja dok radi backup ili vraćanje servisa: shop");
+
+        assertEquals("a", rollout.run());
+        now = NOW.plus(Duration.ofMinutes(29));
+        assertNull(rollout.run());
+        now = NOW.plus(Duration.ofMinutes(31));
+        assertEquals("a", rollout.run());
+        now = now.plus(Duration.ofMinutes(61));
+        assertEquals("a", rollout.run());
+        assertEquals(3, installed.size());
+        String p = rollout.problems().get("a");
+        assertTrue(p != null && p.contains("ne može prebaciti") && p.contains("3 pokušaja"), rollout.problems().toString());
+
+        // node privremeno nedostupan: odgoda i pažnja ostaju (ne kreće ispočetka)
+        health.put("a", state("unreachable"));
+        assertNull(rollout.run());
+        assertTrue(rollout.problems().containsKey("a"), rollout.problems().toString());
+
+        // kolektor prestane raditi usred niza prelaska: novi niz (uvođenje kolektora), odmah
+        health.put("a", state("stale"));
+        assertEquals("a", rollout.run());
+        assertEquals(4, installed.size());
+        assertTrue(rollout.problems().isEmpty(), "prvi neuspjeh novog niza: " + rollout.problems());
     }
 }

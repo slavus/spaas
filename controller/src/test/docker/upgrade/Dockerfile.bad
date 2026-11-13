@@ -1,0 +1,8 @@
+# Neispravna nova verzija kontrolera za InstallUpgradeE2EIT (povratak nadogradnje spaasa): image testnog kontrolera
+# (BASE) s novom oznakom verzije koji se odmah ugasi, pa nikad ne postane spreman.
+ARG BASE
+FROM ${BASE}
+ARG SPAAS_VERSION
+ENV SPAAS_VERSION=${SPAAS_VERSION}
+LABEL org.opencontainers.image.version="${SPAAS_VERSION}"
+ENTRYPOINT ["false"]

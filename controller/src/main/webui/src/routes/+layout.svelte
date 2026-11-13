@@ -13,19 +13,54 @@
 	} from '#lib/access.ts';
 	import { api, describe, UnauthorizedError, type UserView } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
-	import { refreshStatus, session } from '#lib/session.svelte.ts';
+	import { language, LANGUAGES, TRANSLATIONS_GUIDE, type Lang } from '#lib/i18n/languages.ts';
+	import { initLang, locale, setLang } from '#lib/i18n/locale.svelte.ts';
+	import '#lib/styles/fonts.css';
+	import { refreshStatus, refreshSync, session, SYNC_REFRESH_MS } from '#lib/session.svelte.ts';
+	import { shortcutKeys } from '#lib/palette.ts';
 	import SshKeyDialog from '#lib/settings/SshKeyDialog.svelte';
 	import PasswordDialog from '#lib/PasswordDialog.svelte';
+	import { ago } from '#lib/format.ts';
+	import { clearToasts, toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
+	import Chip from '#lib/ui/Chip.svelte';
+	import CommandPalette from '#lib/ui/CommandPalette.svelte';
+	import Toasts from '#lib/ui/Toasts.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
-	const bare = $derived(page.url.pathname.startsWith('/login'));
+	// prijava i čarobnjak postavljanja: bez zaglavlja aplikacije i bez učitavanja sesije
+	const bare = $derived(page.url.pathname.startsWith('/login') || page.url.pathname.startsWith('/setup'));
 
 	const me = $derived(session.me);
 	const viewing = $derived(viewingAs(me));
 	const settingsHref = $derived(settingsTabs(me)[0]?.href ?? null);
+
+	// paleta naredbi (Ctrl+K i gumb u zaglavlju)
+	let paletteOpen = $state(false);
+
+	/** „sync prije …“: vrijeme sinkronizacije vidi tko vidi nodeove ili ijedan servis (kao `/api/status`) */
+	const seesSync = $derived(canCluster(me, 'node.view') || canAnyService(me, 'svc.view'));
+	/** trenutak za relativno vrijeme sinkronizacije; osvježava se svakih 5 s */
+	let now = $state(Date.now());
+	$effect(() => {
+		if (!me) return;
+		now = Date.now();
+		const timer = setInterval(() => (now = Date.now()), 5000);
+		return () => clearInterval(timer);
+	});
+	/** stanje sinkronizacije se osvježava samo (bez `head`, koji obrasci drže kao `expectedHead`) */
+	$effect(() => {
+		if (!me || !seesSync) return;
+		// skrivena kartica ne pita poslužitelj; prvi otkucaj nakon povratka na karticu ga osvježi
+		const timer = setInterval(() => {
+			if (!document.hidden) void refreshSync();
+		}, SYNC_REFRESH_MS);
+		return () => clearInterval(timer);
+	});
+	/** prečac palete prema platformi (⌘K na macOS-u) */
+	const paletteKeys = shortcutKeys(typeof navigator === 'undefined' ? undefined : navigator);
 
 	/** Navigacija prema pravima (mockup `hdr`); skrivanje je samo za udobnost, kontroler provjerava svaki poziv. */
 	const nav = $derived(
@@ -85,6 +120,8 @@
 		bootError = null;
 		try {
 			const m = await api.me();
+			// jezik se bira usporedno s učitavanjem stanja; greška pri tome ne smeta sučelju (ostaje dosadašnji)
+			void initLang(m.lang, async () => (await api.publicInfo()).defaultLanguage).catch(() => {});
 			session.me = m;
 			session.viewAsLabel = m.viewAs ? (session.viewAsLabel ?? storedLabel(m.viewAs)) : null;
 			await refreshStatus();
@@ -123,6 +160,7 @@
 			session.status = null;
 			session.viewAsLabel = null;
 			storeLabel(null);
+			clearToasts();
 			await goto('/login');
 		}
 	}
@@ -142,7 +180,25 @@
 	let userEl = $state<HTMLElement | null>(null);
 
 	const menuItems = (): HTMLElement[] =>
-		menuEl ? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])')] : [];
+		menuEl
+			? [...menuEl.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), [role="menuitemradio"]')]
+			: [];
+
+	/**
+	 * Jezik sučelja prijavljenog korisnika: odmah u ovom pregledniku, zatim na poslužitelju (i u načinu „prikaži
+	 * kao“, jer je to jezik prijavljenog, ne gledanog korisnika).
+	 */
+	async function chooseLang(lang: Lang) {
+		menuError = null;
+		await setLang(lang);
+		try {
+			await api.setLang(lang);
+			closeMenu(true);
+			toast(t('toast.jezik', { jezik: language(lang).name }));
+		} catch (e) {
+			menuError = describe(e);
+		}
+	}
 
 	/** Otvoren izbornik: fokus na prvu stavku (i kad se popis „prikaži kao“ učita kasnije, ako fokus još nije u izborniku). */
 	function focusFirst() {
@@ -214,6 +270,7 @@
 		});
 		menuOpen = false;
 		storeLabel({ user: u.username, label });
+		toast(t('prikaziKao.gledasKao', { ime: u.username }), t('prikaziKao.samoCitanje'));
 		reloadSession(label);
 		await goto('/');
 	}
@@ -242,6 +299,7 @@
 			return;
 		}
 		storeLabel(null);
+		if (me) toast(t('toast.prikaziKaoKraj', { ime: me.username }));
 		reloadSession(null);
 	}
 
@@ -298,11 +356,27 @@
 				{/each}
 			</nav>
 			<span class="sp"></span>
-			<div class="gitst">
+			<button
+				type="button"
+				class="kbd"
+				aria-label={t(paletteKeys.hint)}
+				aria-haspopup="dialog"
+				onclick={() => (paletteOpen = true)}
+			>
+				<span>{t('paleta.otvori')}</span><b>{t(paletteKeys.label)}</b>
+			</button>
+			<div class="gitst" class:bad={!!session.status?.repoError} data-testid="gitst">
 				{#if session.status?.head}
 					<b>{t('git.stanje', { grana: 'main', commit: session.status.head.slice(0, 7) })}</b>
 				{:else}
 					<span>{t('git.nepoznato')}</span>
+				{/if}
+				{#if session.status && seesSync}
+					<br /><span
+						>{session.status.syncedAt
+							? t('zaglavlje.sync', { kada: ago(session.status.syncedAt, now) })
+							: t('zaglavlje.syncNikad')}</span
+					>
 				{/if}
 			</div>
 			{#if canAnyService(me, 'svc.create')}
@@ -338,6 +412,30 @@
 									<small>{grantsText(u.grants, roleNames, 'zarez') || t('prikaziKao.bezUloga')}</small>
 								</button>
 							{/each}
+						{/if}
+						<h4 id="menu-lang">{t('izbornik.jezik')}</h4>
+						<div class="langs" role="group" aria-labelledby="menu-lang">
+							{#each LANGUAGES as l (l.code)}
+								<button
+									type="button"
+									class="it"
+									class:on={l.code === locale.lang}
+									role="menuitemradio"
+									aria-checked={l.code === locale.lang}
+									onclick={() => chooseLang(l.code)}
+									><span lang={l.code} dir={l.dir}>{l.name}</span><small
+										>{l.code}{#if l.beta}<span class="beta" title={t('jezik.betaOpis')}><Chip variant="ghost">{t('jezik.beta')}</Chip></span>{/if}</small
+									></button
+								>
+							{/each}
+						</div>
+						{#if language(locale.lang).beta}
+							<a class="it" role="menuitem" href={TRANSLATIONS_GUIDE} target="_blank" rel="noopener noreferrer"
+								><small class="mu">{t('jezik.strojni')}</small></a
+							>
+						{/if}
+						{#if menuError && !canViewAs}
+							<p class="note bad small" role="alert">{menuError}</p>
 						{/if}
 						{#if !isBreakglass(me.username)}
 							<button type="button" class="it" role="menuitem" onclick={openSshKey}
@@ -403,6 +501,8 @@
 			onclose={() => (sshKeyOpen = false)}
 		/>
 	{/if}
+	<CommandPalette bind:open={paletteOpen} />
+	<Toasts />
 {/if}
 
 <style>
@@ -459,13 +559,46 @@
 		white-space: nowrap;
 		font-size: 12px;
 		color: var(--mu);
-		text-align: right;
+		text-align: end;
 		line-height: 1.35;
 	}
 
 	.gitst b {
 		color: var(--ink);
 		font-weight: 500;
+	}
+
+	.gitst.bad,
+	.gitst.bad b {
+		color: var(--err);
+	}
+
+	/* gumb palete naredbi (mockup `.kbd`) */
+	.kbd {
+		display: inline-flex;
+		align-items: center;
+		gap: 10px;
+		border: 2px solid var(--ink);
+		background: var(--white);
+		color: var(--mu);
+		font: inherit;
+		font-size: 12px;
+		padding: 4px 6px;
+		padding-inline-start: 10px;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.kbd b {
+		border: 1px solid var(--soft);
+		color: var(--ink);
+		font-weight: 500;
+		padding: 1px 6px;
+	}
+
+	.kbd:hover,
+	.kbd:focus-visible {
+		color: var(--ink);
 	}
 
 	.user {
@@ -496,7 +629,7 @@
 
 	.menu {
 		position: absolute;
-		right: 0;
+		inset-inline-end: 0;
 		top: calc(100% + 8px);
 		z-index: 20;
 		width: 320px;
@@ -521,7 +654,7 @@
 	.it {
 		display: grid;
 		gap: 2px;
-		text-align: left;
+		text-align: start;
 		background: none;
 		border: 0;
 		padding: 6px 14px;
@@ -538,6 +671,28 @@
 	.it small {
 		font-size: 11px;
 		color: var(--mu);
+	}
+
+	.langs {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+	}
+
+	.it.on {
+		font-weight: 700;
+	}
+
+	.it .beta {
+		margin-inline-start: 6px;
+		font-size: 10px;
+	}
+
+	a.it {
+		text-decoration: none;
+	}
+
+	a.it small {
+		text-decoration: underline;
 	}
 
 	.small {

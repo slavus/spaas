@@ -825,7 +825,7 @@ class ChangeServiceTest {
     }
 
     @Test
-    void swarmServiceOffEdgeIsRejectedUntilPlan8() throws Exception {
+    void newRemoteServiceInSwarmGetsOverlayAndHostPort() throws Exception {
         addN2("10.10.0.2");
         remoteCommit(Map.of("cluster.yml", """
                 name: test
@@ -835,13 +835,59 @@ class ChangeServiceTest {
                 network: swarm
                 edgeNode: edge
                 allowServicesOnEdge: true
+                swarm:
+                  clusterId: clu1
+                  members: [n2]
                 """));
         store.fetchAndFastForward();
+
+        ChangeResult r = serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true));
+
+        assertTrue(r.applied(), r.applyError());
+        JGitStore remote = remote();
+        ServiceSpec saved = RepoYaml.read(remote.read("services/n8n/app.yml").orElseThrow(), ServiceSpec.class);
+        // hostPort ostaje i u Swarm načinu (povratak na WireGuard bez gubitka)
+        assertEquals(18000, saved.hostPort());
+        var compose = net.slavus.spaas.compose.ComposeFile.parse(remote.read("services/n8n/compose.yml").orElseThrow());
+        assertEquals(List.of("internal", "spaas-overlay"), compose.networks("n8n"));
+        assertEquals(List.of("10.10.0.2:18000:5678"), compose.ports("n8n"));
+        assertEquals(List.of("internal"), compose.networks("db"));
+        assertFalse(compose.definitions("networks").containsKey("edge"));
+        assertEquals(Map.of("external", true), compose.definitions("networks").get("spaas-overlay"));
+        String caddy = new String(remote.read("caddy/Caddyfile").orElseThrow(), StandardCharsets.UTF_8);
+        assertTrue(caddy.contains("reverse_proxy n8n-n8n-1:5678\n"), caddy);
+
+        // kasnije spremanje ne mijenja compose
+        byte[] committed = remote.read("services/n8n/compose.yml").orElseThrow();
+        serviceWithN2().save(new ChangeRequest("n8n", committed, onN2("n8n", "n8n.test.local", null, false).spec(),
+                null, "n8n: izmjena", false, store.head(), "ana"));
+        assertArrayEquals(committed, remote().read("services/n8n/compose.yml").orElseThrow());
+    }
+
+    /** Swarm: servis s domenom na ne-edge nodeu koji još nije u swarmu se ne sprema (overlay tamo ne postoji). */
+    @Test
+    void nodeNotInSwarmRejected() throws Exception {
+        addN2("10.10.0.2");
+        remoteCommit(Map.of("cluster.yml", """
+                name: test
+                baseDomain: test.local
+                acmeEmail: admin@test.local
+                tlsMode: internal
+                network: swarm
+                edgeNode: edge
+                allowServicesOnEdge: true
+                swarm:
+                  clusterId: clu1
+                """));
+        store.fetchAndFastForward();
+        String head = store.head();
 
         ValidationException e = assertThrows(ValidationException.class,
                 () -> serviceWithN2().save(onN2("n8n", "n8n.test.local", null, true)));
 
-        assertEquals(List.of("NODE_NOT_EDGE_SWARM"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(List.of("NODE_NOT_IN_SWARM"), e.violations().stream().map(Violation::code).toList());
+        assertEquals(head, store.head());
+        assertTrue(n2.commands().isEmpty());
     }
 
     @Test

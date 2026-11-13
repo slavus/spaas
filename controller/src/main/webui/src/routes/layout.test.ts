@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createRawSnippet } from 'svelte';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import type { Me } from '#lib/access.ts';
+import { ago } from '#lib/format.ts';
+import { TRANSLATIONS_GUIDE } from '#lib/i18n/languages.ts';
 import { t } from '#lib/i18n/t.ts';
-import { session } from '#lib/session.svelte.ts';
+import { session, SYNC_REFRESH_MS } from '#lib/session.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/') } }));
@@ -85,7 +87,7 @@ describe('zaglavlje prema pravima', () => {
 		stub();
 		session.me = me({ cluster: ['cluster.settings'] });
 		const { unmount } = render(Layout, props);
-		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/backup');
+		expect(screen.getByRole('link', { name: t('nav.postavke') })).toHaveAttribute('href', '/settings/cluster');
 		unmount();
 		// users.manage bez cluster.settings: Korisnici; samo audit.view: Audit log
 		session.me = me({ cluster: ['users.manage'] });
@@ -163,7 +165,9 @@ describe('zaglavlje prema pravima', () => {
 		const avatar = screen.getByRole('button', { name: t('izbornik.otvori') });
 		await fireEvent.click(avatar);
 		const menu = screen.getByRole('menu');
-		const items = within(menu).getAllByRole('menuitem');
+		// stavke redom: jezici (menuitemradio) pa ostale
+		const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')];
+		expect(items.length).toBe(within(menu).getAllByRole('menuitem').length + 12);
 		await waitFor(() => expect(document.activeElement).toBe(items[0]));
 		await fireEvent.keyDown(menu, { key: 'ArrowDown' });
 		expect(document.activeElement).toBe(items[1]);
@@ -186,7 +190,72 @@ describe('zaglavlje prema pravima', () => {
 		expect(screen.queryByRole('menu')).toBeNull();
 	});
 
-	it('ownPasswordChange: lokalni račun mijenja lozinku iz izbornika; LDAP ne, „prikaži kao“ onemogućeno', async () => {
+	it('userMenuLanguage: izbor jezika mijenja <html lang dir> i sprema se uz korisnika, i u načinu „prikaži kao“', async () => {
+		const calls = stub();
+		session.me = me({ viewAs: 'ana' });
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		const radios = within(menu).getAllByRole('menuitemradio');
+		expect(radios.map((r) => r.querySelector('small')?.textContent?.slice(0, 2))).toEqual([
+			'hr', 'en', 'zh', 'hi', 'es', 'fr', 'ar', 'pt', 'ru', 'de', 'ja', 'it'
+		]);
+		expect(within(menu).getByRole('menuitemradio', { name: /Hrvatski/ })).toHaveAttribute('aria-checked', 'true');
+		// beta samo uz strojne prijevode
+		expect(within(menu).getByRole('menuitemradio', { name: /English/ })).not.toHaveTextContent(t('jezik.beta'));
+		expect(within(menu).getByRole('menuitemradio', { name: /العربية/ })).toHaveTextContent(t('jezik.beta'));
+
+		await fireEvent.click(within(menu).getByRole('menuitemradio', { name: /العربية/ }));
+		await waitFor(() => expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/auth/lang')).toBe(true));
+		expect(calls.find((c) => c.url === '/api/auth/lang')?.body).toEqual({ lang: 'ar' });
+		expect(document.documentElement.lang).toBe('ar');
+		expect(document.documentElement.dir).toBe('rtl');
+		await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+		const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+		await setLang('hr');
+	});
+
+	it('betaChipOnMachineLanguages: strojni prijevodi nose oznaku beta, a aktivni beta jezik i napomenu s poveznicom', async () => {
+		stub();
+		session.me = me();
+		const { setLang } = await import('#lib/i18n/locale.svelte.ts');
+		await setLang('de');
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		for (const name of [/中文/, /Deutsch/, /العربية/, /日本語/]) {
+			const chip = within(menu).getByRole('menuitemradio', { name }).querySelector('.chip');
+			expect(chip?.textContent).toBe(t('jezik.beta'));
+		}
+		const note = within(menu).getByText(t('jezik.strojni'));
+		expect(note.closest('a')).toHaveAttribute('href', TRANSLATIONS_GUIDE);
+		await setLang('hr');
+	});
+
+	it('noBetaOnHrEn: hrvatski i engleski nisu beta, a bez beta jezika nema napomene', async () => {
+		stub();
+		session.me = me();
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('izbornik.otvori') }));
+		const menu = screen.getByRole('menu');
+		for (const name of [/Hrvatski/, /English/]) {
+			expect(within(menu).getByRole('menuitemradio', { name }).querySelector('.chip')).toBeNull();
+		}
+		expect(within(menu).queryByText(t('jezik.strojni'))).toBeNull();
+	});
+
+	it('bootUsesUserLanguage: jezik spremljen uz korisnika ima prednost pred preglednikom', async () => {
+		stub({ '/api/auth/me': me({ lang: 'de' }) });
+		session.me = null;
+		render(Layout, props);
+		await waitFor(() => expect(document.documentElement.lang).toBe('de'));
+		const { locale, setLang } = await import('#lib/i18n/locale.svelte.ts');
+		expect(locale.lang).toBe('de');
+		await setLang('hr');
+	});
+
+	it('ownPasswordChange:lokalni račun mijenja lozinku iz izbornika; LDAP ne, „prikaži kao“ onemogućeno', async () => {
 		const calls = stub();
 		session.me = me({ source: 'local' });
 		const first = render(Layout, props);
@@ -309,5 +378,100 @@ describe('zaglavlje prema pravima', () => {
 		await waitFor(() =>
 			expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/auth/breakglass-used')).toBe(true)
 		);
+	});
+});
+
+describe('zaglavlje: git i sinkronizacija', () => {
+	const status = (over: Record<string, unknown> = {}) => ({
+		head: 'abc1234def',
+		repoError: null,
+		driftError: null,
+		cluster: 'prod',
+		baseDomain: null,
+		nodes: [],
+		...over
+	});
+
+	afterEach(() => vi.useRealTimers());
+
+	it('syncAgoTicks', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		vi.setSystemTime(new Date('2026-11-16T10:00:40Z'));
+		stub();
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: '2026-11-16T10:00:00Z' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveTextContent(t('git.stanje', { grana: 'main', commit: 'abc1234' }));
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		const before = git.textContent;
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		expect(git.textContent).not.toEqual(before);
+		expect(git).not.toHaveClass('bad');
+	});
+
+	it('syncAgoRefetchesSyncedAtWithoutTouchingHead', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		vi.setSystemTime(new Date('2026-11-16T10:05:00Z'));
+		const calls = stub({
+			'/api/status': status({ head: 'fff9999aaa', syncedAt: '2026-11-16T10:05:30Z', repoError: 'remote nedostupan' })
+		});
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: '2026-11-16T10:00:00Z' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:00:00Z') }));
+		await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS + 100);
+		await waitFor(() => expect(git).toHaveTextContent(t('zaglavlje.sync', { kada: ago('2026-11-16T10:05:30Z') })));
+		expect(calls.some((c) => c.url === '/api/status')).toBe(true);
+		// HEAD ostaje (expectedHead obrasca ne smije skočiti), a greška repoa stiže
+		expect(session.status?.head).toBe('abc1234def');
+		expect(git).toHaveTextContent(t('git.stanje', { grana: 'main', commit: 'abc1234' }));
+		expect(git).toHaveClass('bad');
+	});
+
+	it('syncRefreshSkippedInHiddenTab', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+		try {
+			const calls = stub();
+			session.me = me({ cluster: ['node.view'] });
+			session.status = status();
+			render(Layout, props);
+			await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS * 2);
+			expect(calls.some((c) => c.url === '/api/status')).toBe(false);
+		} finally {
+			hidden.mockRestore();
+		}
+	});
+
+	it('syncRefreshSkippedWithoutSyncRights', async () => {
+		vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+		const calls = stub();
+		session.me = me({ cluster: [] });
+		session.status = status();
+		render(Layout, props);
+		await vi.advanceTimersByTimeAsync(SYNC_REFRESH_MS * 2);
+		expect(calls.some((c) => c.url === '/api/status')).toBe(false);
+	});
+
+	it('repoErrorRed', () => {
+		stub();
+		session.me = me({ cluster: ['node.view'] });
+		session.status = status({ syncedAt: null, repoError: 'remote nedostupan' });
+		render(Layout, props);
+		const git = screen.getByTestId('gitst');
+		expect(git).toHaveClass('bad');
+		expect(git).toHaveTextContent(t('zaglavlje.syncNikad'));
+	});
+
+	it('gumb za paletu otvara paletu naredbi', async () => {
+		stub({ '/api/services': [] });
+		session.me = me();
+		session.status = status();
+		render(Layout, props);
+		await fireEvent.click(screen.getByRole('button', { name: t('paleta.otvoriOpis') }));
+		expect(await screen.findByRole('dialog', { name: t('paleta.naslov') })).toBeInTheDocument();
 	});
 });

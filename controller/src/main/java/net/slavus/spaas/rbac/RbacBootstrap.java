@@ -83,7 +83,15 @@ public class RbacBootstrap {
         }
     }
 
+    /** Način postavljanja: repoa još nema, pokušaji šute (null izvan CDI-ja). */
+    @Inject
+    net.slavus.spaas.setup.SetupState setup;
+
     private void attempt() {
+        if (setup != null && setup.required()) {
+            LOG.debug("Način postavljanja: početni cluster/rbac.yml čeka repo");
+            return;
+        }
         try {
             Outcome o = bootstrap();
             done.set(true);

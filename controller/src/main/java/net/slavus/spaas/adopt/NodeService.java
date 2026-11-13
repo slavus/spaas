@@ -449,6 +449,7 @@ public class NodeService {
     }
 
     private RemoveResult removeHeld(String name, String author) {
+        ClusterState[] before = {null};
         String removed = RepoLock.run(() -> {
             git.fetchAndFastForward();
             ClusterState state = ClusterState.load(git);
@@ -459,6 +460,11 @@ public class NodeService {
                 throw new ValidationException(List.of(new Violation("NODE_IS_EDGE", null,
                         "Edge node " + name + " se ne može ukloniti")));
             }
+            if (state.cluster().networkMigration() != null) {
+                // node je u planu prijelaza (pending/done): uklanjanje usred prijelaza bi zaustavilo i nastavak i povratak
+                throw new net.slavus.spaas.node.NodeBusyException(name, "prebacivanje mreže na "
+                        + state.cluster().networkMigration().to() + " (dovrši ga ili vrati prije uklanjanja noda)");
+            }
             List<String> services = state.services().values().stream()
                     .filter(s -> name.equals(s.node())).map(ServiceSpec::name).sorted().toList();
             if (!services.isEmpty()) {
@@ -468,10 +474,18 @@ public class NodeService {
             }
             Set<String> deletes = new LinkedHashSet<>();
             deletes.add(RepoPaths.nodeYml(name));
-            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name))) {
+            for (String path : List.of(RepoPaths.wgPeer(name), RepoPaths.nodeBackupCreds(name),
+                    RepoPaths.agentKey(name))) {
                 if (git.read(path).isPresent()) deletes.add(path);
             }
-            String commit = CommitPush.run(git, git.head(), Map.of(), deletes, "nodeovi: uklonjen " + name, author);
+            Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
+            if (state.cluster().swarmSettings().isMember(name)) {
+                ObjectNode cluster = RepoYaml.read(git.read(RepoPaths.clusterYml()).orElseThrow(), ObjectNode.class);
+                net.slavus.spaas.net.SwarmMembership.set(cluster, name, false);
+                writes.put(RepoPaths.clusterYml(), RepoYaml.write(cluster));
+            }
+            before[0] = state;
+            String commit = CommitPush.run(git, git.head(), writes, deletes, "nodeovi: uklonjen " + name, author);
             audit.record(author, AUDIT_REMOVE, name);
             return commit;
         });
@@ -483,9 +497,18 @@ public class NodeService {
             }
         }
         if (memory != null) memory.forget(name);
+        // Swarm: node napušta swarm, a manager ga briše s popisa (nedostupan node: samo s managera)
+        String swarmWarning = null;
+        ClusterState s = before[0];
+        if (s != null && s.cluster().swarmSettings().clusterId() != null && s.nodes().get(name) != null
+                && !name.equals(s.cluster().edgeNode())) {
+            swarmWarning = net.slavus.spaas.net.SwarmMembership.remove(executors, s, s.nodes().get(name));
+            if (swarmWarning != null) LOG.warnf("Uklanjanje noda %s iz swarma: %s", name, swarmWarning);
+        }
         try {
             wireguard.removeNode(name);
-            return new RemoveResult(removed, null);
+            return new RemoveResult(removed, swarmWarning == null ? null
+                    : "Node je uklonjen, ali swarm nije očišćen: " + swarmWarning);
         } catch (RuntimeException e) {
             LOG.warnf(e, "Uklanjanje peera %s s edgea nije uspjelo", name);
             String warning = "Node je uklonjen, ali peer nije maknut s edgea: " + e.getMessage();

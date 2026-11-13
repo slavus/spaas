@@ -41,7 +41,7 @@
 
 <div class="gm">
 	<Code title="services/{service}/compose.yml" meta={dirty ? t('servis.izmijenjeno') : t('servis.bezIzmjena')}>
-		<textarea class="ed" spellcheck="false" aria-label="compose.yml" readonly={locked} bind:value={compose}></textarea>
+		<textarea class="ed" dir="ltr" spellcheck="false" aria-label="compose.yml" readonly={locked} bind:value={compose}></textarea>
 	</Code>
 	<div class="side">
 		<div class="note info">{t('servis.composeOpis')}</div>
@@ -66,7 +66,7 @@
 			<div>
 				<p class="mu desc">{t('servis.appYmlOpis')}</p>
 				<Code title="services/{service}/app.yml" meta={t('preuzet.samoCitanje')}>
-					<textarea class="ed ro" spellcheck="false" readonly aria-label="app.yml" value={appYml}></textarea>
+					<textarea class="ed ro" dir="ltr" spellcheck="false" readonly aria-label="app.yml" value={appYml}></textarea>
 				</Code>
 			</div>
 		{/if}

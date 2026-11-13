@@ -289,7 +289,7 @@
 	.tags em {
 		font-style: normal;
 		color: var(--mu);
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.num {
@@ -302,7 +302,7 @@
 	}
 
 	.end {
-		text-align: right;
+		text-align: end;
 	}
 
 	.linkbtn {

@@ -126,7 +126,9 @@ class SingleNodeE2EIT {
                         "--repo", repo,
                         "--tls", "internal",
                         "--edge-address", node.getHost(),
-                        "--edge-port", String.valueOf(node.getMappedPort(22))),
+                        "--edge-port", String.valueOf(node.getMappedPort(22)),
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(node.getHost(), node.getMappedPort(22))),
                 keys, state, SshNodeExecutor::probeHostPublicKey, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals(0, code, out.toString(StandardCharsets.UTF_8));
 
@@ -209,16 +211,17 @@ class SingleNodeE2EIT {
     }
 
     /**
-     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas/caddy, koji CaddyApplier traži); za tls internal ne
-     * treba DNS plugin, pa je spaas/caddy ovdje samo tag za caddy:2.10.
+     * 2. Caddy na edge nodeu iz deploy/edge/caddy (image spaas-caddy, koji CaddyApplier traži); za tls internal ne
+     * treba DNS plugin, pa je spaas-caddy ovdje samo tag za caddy:2.10.
      */
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
-        assertTrue(compose.contains("image: spaas/caddy"), "deploy/edge/caddy/compose.yml više nema image: spaas/caddy");
+        assertTrue(net.slavus.spaas.SpaasImages.caddy().equals(net.slavus.spaas.caddy.CaddyCompose.image(compose)),
+                "deploy/edge/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
 
         String dir = BASE + "/caddy";
         try (NodeExecutor edge = executors.forNode("edge")) {
-            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
+            exec(edge, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(edge, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             edge.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             edge.write(dir + "/.env", new byte[0], "0600");

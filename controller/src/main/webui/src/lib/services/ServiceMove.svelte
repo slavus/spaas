@@ -277,7 +277,7 @@
 		font-weight: 700;
 		font-size: 15px;
 		padding: 0 10px;
-		margin-left: -4px;
+		margin-inline-start: -4px;
 		background: var(--white);
 	}
 
@@ -331,7 +331,8 @@
 
 	.steps {
 		font-size: 12.5px;
-		margin: 0 0 12px 18px;
+		margin-block: 0 12px;
+		margin-inline: 18px 0;
 	}
 
 	.confirm {
@@ -352,7 +353,8 @@
 	}
 
 	.req {
-		margin: 4px 0 0 18px;
+		margin-block: 4px 0;
+		margin-inline: 18px 0;
 	}
 
 	.btns {

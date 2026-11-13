@@ -117,7 +117,7 @@ class CollectorScriptTest {
             while (m.find()) {
                 String sub = (m.group(1) == null ? "" : "compose ") + m.group(2);
                 used.add(sub);
-                assertTrue(List.of("ps", "stats", "compose exec").contains(sub), "zabranjena naredba: " + line);
+                assertTrue(List.of("ps", "stats", "events", "compose exec").contains(sub), "zabranjena naredba: " + line);
             }
             assertFalse(code.matches(".*\\bdocker\\b.*\\b(stop|restart|rm|kill|up|down|start|create|run|pause"
                     + "|unpause|update|rename|prune)\\b.*"), "naredba mijenja kontejnere: " + line);
@@ -125,7 +125,7 @@ class CollectorScriptTest {
                 assertTrue(code.contains("exec -T caddy wget -qO- http://127.0.0.1:2019/metrics"), line);
             }
         }
-        assertTrue(used.containsAll(List.of("ps", "stats", "compose exec")), used.toString());
+        assertTrue(used.containsAll(List.of("ps", "stats", "events", "compose exec")), used.toString());
         String text = Files.readString(SCRIPT);
         assertFalse(text.contains("2019:2019") || text.contains("-p 2019"), "port 2019 se nikad ne objavljuje");
     }
@@ -522,6 +522,24 @@ class CollectorScriptTest {
         assertEquals(0, run(env, null, "health").code());
     }
 
+    /** Caddy iz registryja ({@code ghcr.io/slavus/spaas-caddy:<tag>}) je spaas Caddy kao i lokalni {@code spaas/caddy}. */
+    @Test
+    void registryCaddyImageIsSpaasCaddy() throws Exception {
+        Map<String, String> env = fakeNode("""
+                case "$1" in
+                  compose) echo 'caddy_http_request_duration_seconds_count{code="200",host="shop.example.com"} 4' ;;
+                  *) exit 0 ;;
+                esac
+                """);
+        Files.writeString(tmp.resolve("host/srv/caddy/compose.yml"),
+                "name: caddy\nservices:\n  caddy:\n    image: \"" + net.slavus.spaas.SpaasImages.caddy() + "\"\n");
+        env.put("SPAAS_CADDY_COMPOSE", "/srv/caddy/compose.yml");
+        assertEquals(0, run(env, null, "once").code());
+        Sample s = onlySample();
+        assertNotNull(s.caddy(), onlySampleText());
+        assertEquals(4.0, s.caddy().hosts().get("shop.example.com").total());
+    }
+
     /**
      * Greška jedne sekcije ne ruši uzorak: sekcija izostaje uz {@code @err}. Caddy greška nikad ne prenosi tekst
      * greške (compose može citirati redak iz .env s tajnom), pa ni nepotpun {@code @caddy}.
@@ -643,5 +661,282 @@ class CollectorScriptTest {
     void healthFailsWithoutHeartbeat() throws Exception {
         assertNotEquals(0, run(Map.of(), null, "health").code());
         assertNotEquals(0, run(Map.of(), null, "nepoznato").code());
+    }
+
+    // ---- agent način (push preko wg0) ----
+
+    static final String AGENT_KEY = "c2FtbyB6YSB0ZXN0IC0gMzIgYmFqdGEgbmFzdW1pY25vISE=";
+
+    record Req(String path, Map<String, String> headers, byte[] body) {}
+
+    /** Lažni primatelj na portu 7080 edgea: bilježi zahtjeve i vraća {@link #status}. */
+    static final class Receiver implements AutoCloseable {
+        final com.sun.net.httpserver.HttpServer server;
+        final List<Req> reqs = new java.util.concurrent.CopyOnWriteArrayList<>();
+        volatile int status = 204;
+
+        Receiver() throws Exception {
+            server = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+            server.createContext("/", x -> {
+                Map<String, String> h = new HashMap<>();
+                x.getRequestHeaders().forEach((k, v) -> h.put(k.toLowerCase(java.util.Locale.ROOT), v.get(0)));
+                reqs.add(new Req(x.getRequestURI().getPath(), h, x.getRequestBody().readAllBytes()));
+                x.sendResponseHeaders(status, -1);
+                x.close();
+            });
+            server.start();
+        }
+
+        String url() {
+            return "http://127.0.0.1:" + server.getAddress().getPort();
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
+        }
+    }
+
+    private Map<String, String> agentEnv(String dockerScript, String url) throws Exception {
+        Map<String, String> env = fakeNode(dockerScript);
+        Path key = tmp.resolve("agent/key");
+        Files.createDirectories(key.getParent());
+        Files.writeString(key, AGENT_KEY + "\n");
+        env.put("SPAAS_AGENT_URL", url);
+        env.put("SPAAS_NODE", "n1");
+        env.put("SPAAS_AGENT_KEY_FILE", key.toString());
+        return env;
+    }
+
+    private long smpCount() throws Exception {
+        try (var s = Files.list(tmp.resolve("metrics"))) {
+            return s.filter(p -> p.getFileName().toString().endsWith(".smp")).count();
+        }
+    }
+
+    /** Tijelo uzoraka agenta: base64(gzip), kao izlaz read (busybox wget ne šalje binarno tijelo). */
+    static String gunzip(byte[] b) throws Exception {
+        String text = new String(b, StandardCharsets.US_ASCII);
+        assertTrue(text.matches("[A-Za-z0-9+/=]+"), "base64 bez novog retka");
+        try (var in = new GZIPInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(text)))) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    @Test
+    void pushesAndDeletesOnSuccess() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("case \"$1\" in ps) printf 'a1\\tx-web-1\\trunning\\tx\\tweb\\n' ;; "
+                    + "esac\n", rx.url());
+            Out o = run(env, null, "once");
+            assertEquals(0, o.code(), o.stderr());
+            assertEquals(1, rx.reqs.size());
+            Req r = rx.reqs.get(0);
+            assertEquals("/agent/v1/samples", r.path());
+            assertEquals("n1", r.headers().get("x-spaas-node"));
+            assertTrue(r.headers().get("x-spaas-signature").matches("v1=[0-9a-f]{64}"), r.headers().toString());
+            String text = gunzip(r.body());
+            assertTrue(text.startsWith("@sample "), text);
+            assertTrue(text.contains("x-web-1"), text);
+            assertTrue(text.endsWith("@end\n"), text);
+            assertEquals(0, smpCount(), "poslan uzorak se briše");
+            // ključ nikad u zaglavljima ni tijelu
+            assertFalse(r.headers().toString().contains(AGENT_KEY));
+        }
+    }
+
+    @Test
+    void keepsSampleOnFailure() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
+        try (Receiver rx = new Receiver()) {
+            rx.status = 401;
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(1, rx.reqs.size());
+            assertEquals(1, smpCount(), "neuspio push: uzorak ostaje za SSH rezervu");
+            // primatelj ne radi
+            rx.close();
+            Thread.sleep(1100); // novi ts uzorka
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(2, smpCount());
+            // bez ključa nema slanja
+            Files.delete(tmp.resolve("agent/key"));
+            rx.reqs.clear();
+            Thread.sleep(1100);
+            assertEquals(0, run(env, null, "once").code());
+            assertEquals(3, smpCount());
+            assertTrue(rx.reqs.isEmpty());
+            // SSH čitanje i dalje vraća sve neposlane uzorke
+            Out read = run(Map.of(), null, "read", "0");
+            assertTrue(read.stdout().startsWith("spaas-metrics 1 0\n"), read.stdout());
+            assertEquals(3, decode(read.stdout().lines().toList().get(1)).size());
+        }
+    }
+
+    /**
+     * Edge koji paket odbacuje (blackhole, npr. vatrozid DROP): push ne smije razvući ritam uzorkovanja od 5 s ni kad
+     * uzorak traje (ovdje {@code docker stats} 2,5 s). E2E: uzorci su za vrijeme prekida dolazili svakih 10 s.
+     */
+    @Test
+    void hangingPushKeepsFiveSecondRhythm() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum"), "sha256sum");
+        Map<String, String> env = agentEnv("case \"$1\" in stats) sleep 2.5 ;; esac\nexit 0\n",
+                "http://127.0.0.1:9");
+        env.put("SPAAS_METRICS_INTERVAL", "5");
+        env.put("SPAAS_METRICS_DU_INTERVAL", "3600");
+        Path wget = tmp.resolve("bin/wget");
+        Files.writeString(wget, "#!/usr/bin/env bash\nexec sleep 30\n");
+        Files.setPosixFilePermissions(wget, PosixFilePermissions.fromString("rwxr-xr-x"));
+        List<String> cmd = List.of("bash", SCRIPT.toString(), "run");
+        ProcessBuilder pb = new ProcessBuilder(cmd).redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        pb.environment().keySet().removeIf(k -> k.startsWith("SPAAS_"));
+        pb.environment().put("SPAAS_METRICS_DIR", tmp.resolve("metrics").toString());
+        pb.environment().putAll(env);
+        Process p = pb.start();
+        try {
+            Thread.sleep(21_000);
+        } finally {
+            p.destroy();
+            p.waitFor(10, TimeUnit.SECONDS);
+            p.destroyForcibly();
+        }
+        // 21 s uz ritam od 5 s: najmanje 4 uzorka (uz 10 s samo 2–3)
+        assertTrue(smpCount() >= 4, "uzoraka " + smpCount());
+    }
+
+    /** Ključ koji nije base64 od 16–64 znaka: slanje se preskače uz jedan redak na stderr (bez ključa). */
+    @Test
+    void badKeyExplainedOnStderr() throws Exception {
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            Files.writeString(tmp.resolve("agent/key"), "kratak!\n");
+            Out o = run(env, null, "once");
+            assertEquals(0, o.code(), o.stderr());
+            assertTrue(rx.reqs.isEmpty());
+            assertEquals(1, o.stderr().lines().filter(l -> l.contains("ključ agenta")).count(), o.stderr());
+            assertFalse(o.stderr().contains("kratak"), o.stderr());
+            assertEquals(1, smpCount());
+        }
+    }
+
+    /** Potpis iz bash-a (HMAC-SHA256 kroz printf i sha256sum) prolazi provjeru kontrolera ({@code AgentAuth}). */
+    @Test
+    void signatureMatchesJava() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget"), "sha256sum i wget");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("exit 0\n", rx.url());
+            assertEquals(0, run(env, null, "once").code());
+            Req r = rx.reqs.get(0);
+            String ts = r.headers().get("x-spaas-timestamp");
+            long now = java.time.Instant.now().getEpochSecond();
+            assertTrue(Math.abs(Long.parseLong(ts) - now) < 60, ts);
+            net.slavus.spaas.agent.AgentAuth auth = new net.slavus.spaas.agent.AgentAuth(
+                    n -> n.equals("n1") ? new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1") : null,
+                    n -> AGENT_KEY.getBytes(StandardCharsets.UTF_8));
+            assertEquals(net.slavus.spaas.agent.AgentAuth.Result.OK, auth.verify("n1", ts,
+                    r.headers().get("x-spaas-signature"), r.body(), "127.0.0.1", now));
+            assertEquals(net.slavus.spaas.agent.AgentAuth.Result.BAD_SIGNATURE, new net.slavus.spaas.agent.AgentAuth(
+                    n -> new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1"),
+                    n -> "drugi".getBytes(StandardCharsets.UTF_8)).verify("n1", ts,
+                    r.headers().get("x-spaas-signature"), r.body(), "127.0.0.1", now));
+        }
+    }
+
+    /**
+     * Ključ noda nikad nije u argumentima nijednog pokrenutog procesa (vidljivi su svim korisnicima hosta kroz
+     * /proc): HMAC se računa ugrađenim {@code printf} i {@code sha256sum} sa stdina. Bilježe se svi execve (strace).
+     */
+    @Test
+    void keyNeverInArgv() throws Exception {
+        boolean tools = onPath("strace") && onPath("wget") && onPath("jq");
+        // u CI-ju (i u workflowu releasea) alat mora postojati: test se ne smije tiho preskočiti
+        if ("true".equals(System.getenv("CI"))) assertTrue(tools, "CI: strace, wget i jq moraju biti instalirani");
+        Assumptions.assumeTrue(tools, "strace, wget i jq");
+        String ev = "{\"Type\":\"container\",\"Action\":\"die\",\"Actor\":{\"ID\":\"" + "ab".repeat(32)
+                + "\",\"Attributes\":{\"name\":\"x-web-1\"}},\"time\":1}";
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv("case \"$1\" in events) echo '" + ev + "' ;; esac\n", rx.url());
+            Path trace = tmp.resolve("exec.log");
+            for (String cmd : List.of("once", "events")) {
+                ProcessBuilder pb = new ProcessBuilder("strace", "-f", "-qq", "-e", "trace=execve", "-s", "4096",
+                        "-o", trace + "." + cmd, "bash", SCRIPT.toString(), cmd).redirectErrorStream(true);
+                pb.environment().keySet().removeIf(k -> k.startsWith("SPAAS_"));
+                pb.environment().put("SPAAS_METRICS_DIR", tmp.resolve("metrics").toString());
+                pb.environment().putAll(env);
+                Process p = pb.start();
+                String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(p.waitFor(60, TimeUnit.SECONDS), cmd);
+                assertEquals(0, p.exitValue(), out);
+            }
+            String execs = Files.readString(Path.of(trace + ".once")) + Files.readString(Path.of(trace + ".events"));
+            assertTrue(execs.contains("sha256sum"), "HMAC ide kroz sha256sum");
+            assertTrue(execs.contains("wget"), execs);
+            assertFalse(execs.contains(AGENT_KEY), "ključ u argumentima procesa");
+            assertFalse(execs.contains("openssl"), "openssl više ne treba");
+            assertEquals(2, rx.reqs.size(), rx.reqs.toString());
+            long now = java.time.Instant.now().getEpochSecond();
+            net.slavus.spaas.agent.AgentAuth auth = new net.slavus.spaas.agent.AgentAuth(
+                    n -> new net.slavus.spaas.agent.AgentAuth.NodeInfo(true, "127.0.0.1"),
+                    n -> AGENT_KEY.getBytes(StandardCharsets.UTF_8));
+            for (Req r : rx.reqs) {
+                assertEquals(net.slavus.spaas.agent.AgentAuth.Result.OK, auth.verify("n1",
+                        r.headers().get("x-spaas-timestamp"), r.headers().get("x-spaas-signature"), r.body(),
+                        "127.0.0.1", now), r.path());
+            }
+        }
+    }
+
+    /**
+     * {@code spaas-metrics events}: {@code docker events} (samo kontejneri: start, die, oom, health_status) se skuplja
+     * 1 s pa šalje u jednom zahtjevu, sužen na polja koja kontroler čita (bez ostalih oznaka kontejnera).
+     */
+    @Test
+    void eventsBatchedPerSecond() throws Exception {
+        Assumptions.assumeTrue(onPath("sha256sum") && onPath("wget") && onPath("jq"), "sha256sum, wget i jq");
+        String ev = "{\"status\":\"%s\",\"id\":\"%s\",\"Type\":\"container\",\"Action\":\"%s\",\"Actor\":{\"ID\":"
+                + "\"%s\",\"Attributes\":{\"name\":\"shop-web-1\",\"com.docker.compose.project\":\"shop\","
+                + "\"com.docker.compose.service\":\"web\",\"tajna.oznaka\":\"x\"}},\"scope\":\"local\",\"time\":%d,"
+                + "\"timeNano\":1}";
+        String id = "a1b2c3d4e5f6" + "0".repeat(52);
+        StringBuilder docker = new StringBuilder("case \"$1\" in\n  events)\n")
+                .append("    for f in 'type=container' 'event=start' 'event=die' 'event=oom' 'event=health_status'; do\n")
+                .append("      [[ \"$*\" == *\"--filter $f\"* ]] || { echo \"filter $f\" >&2; exit 7; }\n    done\n");
+        for (String a : List.of("die", "start", "health_status: unhealthy")) {
+            docker.append("    echo '").append(String.format(ev, a, id, a, id, 1_800_000_000L)).append("'\n");
+        }
+        docker.append("    sleep 1.6\n");
+        for (String a : List.of("oom", "die")) {
+            docker.append("    echo '").append(String.format(ev, a, id, a, id, 1_800_000_002L)).append("'\n");
+        }
+        docker.append("    ;;\n  *) exit 0 ;;\nesac\n");
+        try (Receiver rx = new Receiver()) {
+            Map<String, String> env = agentEnv(docker.toString(), rx.url());
+            Out o = run(env, null, "events");
+            assertEquals(0, o.code(), o.stderr());
+            assertEquals(2, rx.reqs.size(), rx.reqs.toString());
+            List<List<net.slavus.spaas.agent.DockerEvent>> batches = new ArrayList<>();
+            for (Req r : rx.reqs) {
+                assertEquals("/agent/v1/events", r.path());
+                String body = new String(r.body(), StandardCharsets.UTF_8);
+                assertFalse(body.contains("tajna.oznaka"), body);
+                // oznaka slanja: dva jednaka paketa u istoj sekundi imaju različit potpis (nisu ponavljanje)
+                assertTrue(body.startsWith("{\"batch\":\""), body);
+                batches.add(net.slavus.spaas.agent.AgentEvents.parse(r.body()));
+            }
+            assertEquals(List.of("die", "start", "health_status"),
+                    batches.get(0).stream().map(net.slavus.spaas.agent.DockerEvent::action).toList());
+            assertEquals("unhealthy", batches.get(0).get(2).health());
+            assertEquals(List.of("oom", "die"),
+                    batches.get(1).stream().map(net.slavus.spaas.agent.DockerEvent::action).toList());
+            net.slavus.spaas.agent.DockerEvent e = batches.get(1).get(0);
+            assertEquals(1_800_000_002L, e.ts());
+            assertEquals("shop", e.project());
+            assertEquals("web", e.service());
+            assertEquals("shop-web-1", e.name());
+            assertEquals(id, e.containerId());
+        }
     }
 }

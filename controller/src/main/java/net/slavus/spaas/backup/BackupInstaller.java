@@ -27,6 +27,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import net.slavus.spaas.SpaasImages;
+import net.slavus.spaas.deploy.ImageEnsure;
 import net.slavus.spaas.caddy.CaddyApplier;
 import net.slavus.spaas.change.ClusterState;
 import net.slavus.spaas.change.CommitPush;
@@ -55,7 +56,8 @@ import org.jboss.logging.Logger;
  * <p>Na node idu samo: {@code /etc/spaas/backup/<svc>.sh} (0700), {@code /etc/spaas/backup/<svc>/env.age},
  * {@code /etc/spaas/restic/<svc>.pass} (0600), {@code /etc/spaas/restic/node.env} (0600, iz
  * {@code secrets/backup/<node>.age}; prazno ako ga nema), {@code /etc/spaas/backup/crontab} i
- * {@code /etc/spaas/node/{compose.yml,.env}}. Administratorske vjerodajnice ({@code secrets/backup-admin.age})
+ * {@code /etc/spaas/node/{compose.yml,.env}} te, za node u agent načinu, {@code /etc/spaas/agent/key} (0600, iz
+ * {@code secrets/agent/<node>.age}; u SSH načinu se briše). Administratorske vjerodajnice ({@code secrets/backup-admin.age})
  * nikad se ne čitaju ovdje.
  *
  * <p>Instalacija nikad ne ruši operaciju koja ju je pokrenula: greške se bilježe u {@link #errors()} i logiraju.
@@ -76,8 +78,21 @@ public class BackupInstaller {
     static final String NODE_ENV = ETC_RESTIC + "/node.env";
     static final String NODE_COMPOSE = ETC_NODE + "/compose.yml";
     static final String NODE_DOTENV = ETC_NODE + "/.env";
+    /** Ključ agenta na nodeu (kolektor ga čita kroz mount {@code /etc/spaas/agent:ro}). */
+    static final String ETC_AGENT = "/etc/spaas/agent";
+    public static final String AGENT_KEY = ETC_AGENT + "/key";
+    /** Port slušatelja agenata na edgeu (preko wg0): {@code spaas.agent.public-port}, objava u compose kontrolera. */
+    private volatile int agentPort = 7080;
+
+    @Inject
+    void agentPort(@org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.agent.public-port",
+            defaultValue = "7080") int port) {
+        this.agentPort = port;
+    }
+    /** Interval uzorkovanja kolektora u agent načinu (uzorak ide odmah na edge). */
+    static final int AGENT_INTERVAL = 5;
     static final String NODE_PROJECT = "spaas-node";
-    /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#NODE}). */
+    /** Kontejner kolektora metrika (servis {@code metrics} u {@code deploy/node/compose.yml}, image {@link SpaasImages#node()}). */
     public static final String METRICS_CONTAINER = "spaas-metrics";
     static final String BACKUPS = "/backups";
     static final String SCHEDULE_SMALL = "0 */6 * * *";
@@ -87,10 +102,8 @@ public class BackupInstaller {
     static final String NODE_COMPOSE_RESOURCE = "/deploy/node/compose.yml";
     /** Klasni resursi: build kontekst {@code images/node} (Dockerfile, entrypoint.sh). */
     static final String NODE_IMAGE_RESOURCE = "/images/node";
-    static final String NODE_IMAGE_DIR = ETC_NODE + "/image";
     public static final String NODE_ERROR_PREFIX = "node:";
     private static final Duration TIMEOUT = Duration.ofSeconds(60);
-    private static final Duration BUILD_TIMEOUT = Duration.ofMinutes(30);
     private static final Duration DU_TIMEOUT = Duration.ofMinutes(5);
     private static final Pattern CRON_LINE = Pattern.compile("^\\S.* " + Pattern.quote(ETC_BACKUP) + "/(\\S+)\\.sh .*$");
     private static final Logger LOG = Logger.getLogger(BackupInstaller.class);
@@ -270,16 +283,32 @@ public class BackupInstaller {
     public boolean installNode(String node, JobStep step, Set<String> skip) {
         // izričita instalacija ponovno pokušava i kolektor koji se s istim composeom i .env već nije pokrenuo
         metricsFailures.remove(node);
+        imageNotes.remove(node);
         String error = installNodeResult(node, skip == null ? Set.of() : skip);
+        String image = imageNotes.remove(node);
+        String note = image == null ? "" : "; image " + SpaasImages.node() + ": " + image;
         if (error == null) {
             String metrics = metricsError(node).orElse(null);
-            step.ok(metrics == null ? "spaas-node radi"
-                    : "spaas-node radi, ali kolektor metrika nije pokrenut: " + metrics);
+            step.ok((metrics == null ? "spaas-node radi"
+                    : "spaas-node radi, ali kolektor metrika nije pokrenut: " + metrics) + note);
             return true;
         }
-        step.fail(error);
+        step.fail(error + note);
         return false;
     }
+
+    /**
+     * Instalacija noda za uvođenje ({@code CollectorRollout}): greška ove instalacije (priprema noda ili kolektor),
+     * null kad je uspjela. Ne čita zajedničku tablicu grešaka (istodobna instalacija bi je mogla obrisati).
+     */
+    public String installNodeChecked(String node) {
+        metricsFailures.remove(node);
+        String error = installNodeResult(node);
+        return error != null ? error : metricsError(node).orElse(null);
+    }
+
+    /** Ishod imagea zadnje instalacije po nodeu (samo kad image nije već bio na nodeu), za detalj koraka posla. */
+    private final Map<String, String> imageNotes = new ConcurrentHashMap<>();
 
     /** Nakon promjene cilja backupa: svi nodeovi. Nikad ne baca. */
     public void installAll() {
@@ -338,7 +367,30 @@ public class BackupInstaller {
     /** Sve što instalacija treba iz gita; {@code only == null}: svi servisi noda. */
     private record Inputs(ClusterConfig cluster, NodeConfig node, String commit, List<ServiceSpec> services,
             Set<String> only, Map<String, byte[]> composes, Map<String, byte[]> envAges,
-            Map<String, byte[]> passwords, Map<String, String> passwordErrors, byte[] nodeCreds) {}
+            Map<String, byte[]> passwords, Map<String, String> passwordErrors, byte[] nodeCreds, Agent agent) {}
+
+    private static final Pattern IPV4 = Pattern.compile("^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]"
+            + "|1?[0-9]?[0-9])){3}$");
+
+    /** Agent način noda: adresa slušatelja na edgeu (preko wg0) i šifrirani ključ noda; null: SSH način. */
+    private record Agent(String url, byte[] key) {}
+
+    /**
+     * Agent način samo kad je sve na mjestu: {@code mode: agent}, node nije edge, node i edge imaju wg IP i ključ je u
+     * repou. Inače node radi kao SSH node (kolektor bez slanja, kontroler čita SSH-om), uz upozorenje u logu.
+     */
+    private Agent agent(ClusterState state, NodeConfig node) {
+        if (node.mode() != NodeConfig.Mode.AGENT) return null;
+        NodeConfig edge = state.nodes().get(state.cluster().edgeNode());
+        byte[] key = git.read(RepoPaths.agentKey(node.name())).orElse(null);
+        if (node.name().equals(state.cluster().edgeNode()) || node.wgIp() == null || edge == null
+                || edge.wgIp() == null || !IPV4.matcher(edge.wgIp()).matches() || key == null) {
+            LOG.warnf("Node %s je u agent načinu, ali agent se ne može postaviti (edge, wg IP ili ključ "
+                    + "secrets/agent/%s.age): kolektor radi bez slanja", node.name(), node.name());
+            return null;
+        }
+        return new Agent("http://" + edge.wgIp() + ":" + agentPort, key);
+    }
 
     private Inputs inputs(ClusterState state, String nodeName, Set<String> only) {
         NodeConfig node = state.nodes().get(nodeName);
@@ -367,7 +419,7 @@ public class BackupInstaller {
         }
         byte[] creds = git.read(RepoPaths.nodeBackupCreds(nodeName)).orElse(null);
         return new Inputs(state.cluster(), node, git.head(), onNode, only, composes, envAges, passwords,
-                passwordErrors, creds);
+                passwordErrors, creds, agent(state, node));
     }
 
     // ---- na nodeu ----
@@ -479,12 +531,18 @@ public class BackupInstaller {
 
     /** @return javni ključ backupa noda ili null kad nije dostupan (bez SFTP cilja to nije greška) */
     private String prepareNode(NodeExecutor ex, Inputs in) {
-        must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " && chmod 700 "
-                + ETC_RESTIC);
+        // ključ agenta prije kolektora (čita ga pri svakom slanju); u SSH načinu ga nema
+        must(ex, "mkdir -p " + ETC_BACKUP + " " + ETC_RESTIC + " " + ETC_NODE + " " + BACKUPS + " " + ETC_AGENT
+                + " && chmod 700 " + ETC_RESTIC + " " + ETC_AGENT + (in.agent() == null ? " && rm -f " + AGENT_KEY : ""));
         byte[] creds = in.nodeCreds() == null ? new byte[0] : crypto.decrypt(in.nodeCreds(), identity.get());
         ex.write(NODE_ENV, creds, "600");
+        if (in.agent() != null) {
+            byte[] key = crypto.decrypt(in.agent().key(), identity.get());
+            ex.write(AGENT_KEY, new String(key, StandardCharsets.UTF_8).strip().getBytes(StandardCharsets.UTF_8),
+                    "600");
+        }
         // spaas-node (novi image) prije SFTP koraka: neuspjeh ključa ili host ključa ne smije ostaviti stari kontejner
-        ensureSpaasNode(ex, in.node(), in.cluster());
+        ensureSpaasNode(ex, in.node(), in.cluster(), in.agent() == null ? null : in.agent().url());
         ClusterConfig.BackupTarget target = in.cluster().backup();
         boolean sftp = target != null && SftpTarget.isSftp(target.url());
         String pub;
@@ -560,11 +618,11 @@ public class BackupInstaller {
      * Kontejner se smatra našim samo kad radi i ima oznaku compose projekta {@code spaas-node} (tuđi kontejner istog
      * imena se ne dira; {@code up} tada ne uspije zbog imena).
      */
-    private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster) {
+    private void ensureSpaasNode(NodeExecutor ex, NodeConfig node, ClusterConfig cluster, String agentUrl) {
         byte[] compose = resource(NODE_COMPOSE_RESOURCE);
         boolean spaasCaddy = node.name().equals(cluster.edgeNode())
                 && CaddyApplier.isSpaasCaddy(ex.read(caddyCompose(node, cluster)).orElse(null));
-        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval);
+        String envText = nodeEnv(node, cluster, spaasCaddy, metricsInterval, metricsDuInterval, agentUrl);
         byte[] env = envText.getBytes(StandardCharsets.UTF_8);
         Optional<byte[]> oldCompose = ex.read(NODE_COMPOSE);
         Optional<byte[]> oldEnv = ex.read(NODE_DOTENV);
@@ -586,7 +644,7 @@ public class BackupInstaller {
         if (isRunning) {
             requireNoBackupRunning(ex);
         }
-        ensureNodeImage(ex);
+        ensureNodeImage(ex, node.name());
         ex.write(NODE_COMPOSE, compose, "644");
         ex.write(NODE_DOTENV, env, "644");
         ExecResult up = ex.exec(COMPOSE_UP + "node", TIMEOUT);
@@ -665,11 +723,24 @@ public class BackupInstaller {
      * sekundama.
      */
     static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval, int duInterval) {
+        return nodeEnv(node, cluster, spaasCaddy, interval, duInterval, null);
+    }
+
+    /**
+     * Kao {@link #nodeEnv(NodeConfig, ClusterConfig, boolean, int, int)}; uz {@code agentUrl} (agent način) i
+     * {@code SPAAS_NODE}, {@code SPAAS_AGENT_URL} te interval uzorkovanja {@value #AGENT_INTERVAL} s.
+     */
+    static String nodeEnv(NodeConfig node, ClusterConfig cluster, boolean spaasCaddy, int interval, int duInterval,
+            String agentUrl) {
         StringBuilder sb = new StringBuilder()
                 .append("SPAAS_BASE=").append(node.basePath()).append('\n')
-                .append("SPAAS_NODE_IMAGE=").append(SpaasImages.NODE).append('\n')
-                .append("SPAAS_METRICS_INTERVAL=").append(interval).append('\n')
+                .append("SPAAS_NODE_IMAGE=").append(SpaasImages.node()).append('\n')
+                .append("SPAAS_METRICS_INTERVAL=").append(agentUrl == null ? interval : AGENT_INTERVAL).append('\n')
                 .append("SPAAS_METRICS_DU_INTERVAL=").append(duInterval).append('\n');
+        if (agentUrl != null) {
+            sb.append("SPAAS_NODE=").append(node.name()).append('\n')
+                    .append("SPAAS_AGENT_URL=").append(agentUrl).append('\n');
+        }
         if (spaasCaddy && node.name().equals(cluster.edgeNode())) {
             sb.append("SPAAS_CADDY_COMPOSE=").append(caddyCompose(node, cluster)).append('\n');
         }
@@ -793,18 +864,66 @@ public class BackupInstaller {
     }
 
     /**
-     * Image {@link SpaasImages#NODE} mora postojati lokalno (skripte ga pokreću s {@code --pull never}); ako ga nema,
-     * build kontekst ({@code images/node}) šalje se na node i gradi tamo.
+     * Image {@link SpaasImages#node()} mora postojati lokalno (skripte ga pokreću s {@code --pull never}): povlači se iz
+     * registryja, a kad to ne uspije gradi se na nodeu iz ugrađenog build konteksta ({@code images/node}).
      */
-    private static void ensureNodeImage(NodeExecutor ex) {
-        if (ex.exec("docker image inspect " + SpaasImages.NODE + " >/dev/null", TIMEOUT).ok()) {
-            return;
+    private void ensureNodeImage(NodeExecutor ex, String node) {
+        ImageEnsure.Result r = ImageEnsure.ensure(ex, SpaasImages.node(), SpaasImages.NODE_CONTEXT_SHA256,
+                BackupInstaller::nodeImageContext, line -> LOG.debug(line));
+        if (r.outcome() != ImageEnsure.Outcome.PRESENT) {
+            imageNotes.put(node, r.detail());
+            LOG.infof("Image %s na %s: %s", SpaasImages.node(), node, r.detail());
         }
-        must(ex, "mkdir -p " + NODE_IMAGE_DIR);
-        ex.write(NODE_IMAGE_DIR + "/Dockerfile", resource(NODE_IMAGE_RESOURCE + "/Dockerfile"), "644");
-        ex.write(NODE_IMAGE_DIR + "/entrypoint.sh", resource(NODE_IMAGE_RESOURCE + "/entrypoint.sh"), "755");
-        ex.write(NODE_IMAGE_DIR + "/spaas-metrics", resource(NODE_IMAGE_RESOURCE + "/spaas-metrics"), "755");
-        must(ex, "docker build -t " + SpaasImages.NODE + " " + NODE_IMAGE_DIR, BUILD_TIMEOUT);
+    }
+
+    /**
+     * Izbor imagea za jednokratne kontejnere na nodeu (vraćanje, SFTP održavanje), kao naredbe ljuske koje prethode
+     * {@code docker run … }{@link #nodeImageRef()}: {@link SpaasImages#node()} kad postoji, inače
+     * {@code SPAAS_NODE_IMAGE} iz {@value #NODE_DOTENV} (datoteka koju piše spaas) — samo ime spaas-node imagea koje na
+     * nodeu postoji (node koji još nije prešao na novi image, npr. {@code spaas/node:0.5.0}). Ti kontejneri dobivaju
+     * vjerodajnice backupa, pa image tuđeg kontejnera istog imena nikad ne dolazi u obzir. Bez imagea: jasna greška i
+     * izlaz 1 (docker run se ne izvodi).
+     */
+    public static String nodeImageSelect() {
+        return nodeImageSelect(NODE_DOTENV);
+    }
+
+    static String nodeImageSelect(String dotenv) {
+        return "spaas_img=" + quote(SpaasImages.node()) + "; docker image inspect \"$spaas_img\" >/dev/null 2>&1"
+                + " || spaas_img=$(sed -n 's/^SPAAS_NODE_IMAGE=//p' " + quote(dotenv) + " 2>/dev/null"
+                + " | grep -Ex '([a-z0-9.:_-]+/)*spaas[/-]node:[A-Za-z0-9._-]+' | head -n 1); [ -n \"$spaas_img\" ]"
+                + " && docker image inspect \"$spaas_img\" >/dev/null 2>&1 || { echo 'spaas-node image nije na nodeu ("
+                + SpaasImages.node() + " ni SPAAS_NODE_IMAGE iz " + dotenv + ")' >&2; exit 1; }; ";
+    }
+
+    /** Image koji je odabrao {@link #nodeImageSelect()}. */
+    public static String nodeImageRef() {
+        return "\"$spaas_img\"";
+    }
+
+    /** Build kontekst {@code images/node} iz resursa kontrolera. */
+    public static Map<String, byte[]> nodeImageContext() {
+        Map<String, byte[]> out = new java.util.LinkedHashMap<>();
+        for (String f : List.of("Dockerfile", "entrypoint.sh", "spaas-metrics", "spaas-self-upgrade")) {
+            out.put(f, resource(NODE_IMAGE_RESOURCE + "/" + f));
+        }
+        return out;
+    }
+
+    /**
+     * Radi li {@code spaas-node} na nodeu s imageom različitim od {@link SpaasImages#node()} (npr.
+     * {@code spaas/node:0.5.0} nakon nadogradnje kontrolera): {@code SPAAS_NODE_IMAGE} iz {@value #NODE_DOTENV}.
+     * Bez te datoteke: true (spaas-node nije instaliran). Baca kad node nije dostupan.
+     */
+    public boolean nodeImageOutdated(String node) {
+        try (NodeExecutor ex = executors.forNode(node)) {
+            Optional<byte[]> env = ex.read(NODE_DOTENV);
+            if (env.isEmpty()) return true;
+            String image = new String(env.get(), StandardCharsets.UTF_8).lines()
+                    .filter(l -> l.startsWith("SPAAS_NODE_IMAGE=")).map(l -> l.substring("SPAAS_NODE_IMAGE=".length()))
+                    .map(String::strip).findFirst().orElse("");
+            return !image.equals(SpaasImages.node());
+        }
     }
 
     private void installOne(NodeExecutor ex, Inputs in, ServiceSpec spec, Map<String, String> lines) {

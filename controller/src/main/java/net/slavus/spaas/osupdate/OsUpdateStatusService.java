@@ -97,8 +97,10 @@ public class OsUpdateStatusService implements OsUpdateHints, NodeRemoved {
 
     @Inject
     public OsUpdateStatusService(GitStore git, NodeExecutors executors, JobService jobs, DataSource ds, NodeOps ops,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
-        this(git, executors, jobs, ds, ops, Instant::now, repoUrl.filter(u -> !u.isBlank()).isPresent());
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
+        this(git, executors, jobs, ds, ops, Instant::now,
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     public OsUpdateStatusService(GitStore git, NodeExecutors executors, JobService jobs, DataSource ds, NodeOps ops,

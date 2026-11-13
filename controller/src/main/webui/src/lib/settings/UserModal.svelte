@@ -431,7 +431,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.link {
@@ -446,7 +446,7 @@
 
 	.inh {
 		font-size: 12.5px;
-		padding-left: 18px;
+		padding-inline-start: 18px;
 	}
 
 	.note-ldap {

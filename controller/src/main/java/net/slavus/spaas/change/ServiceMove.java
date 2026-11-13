@@ -514,9 +514,9 @@ public class ServiceMove {
 
     /**
      * Compose za cilj prije {@link ChangeService#placeOnNode}: bez objava na wg IP-u izvora (HTTP i L4 host portovi
-     * servisa); na ne-edge cilju (WireGuard) bez mreže {@code edge} (i za L4 kontejnere: ondje ih objavljuje host port
-     * na wg IP-u), a na edge cilju izloženi kontejner servisa s domenom na mreži {@code edge}. Bez promjene isti
-     * bajtovi.
+     * servisa) i bez overlaya izvora (Swarm); na ne-edge cilju bez mreže {@code edge} (i za L4 kontejnere: ondje ih
+     * objavljuje host port na wg IP-u; overlay u Swarm načinu dodaje placeOnNode), a na edge cilju izloženi kontejner
+     * servisa s domenom na mreži {@code edge}. Bez promjene isti bajtovi.
      */
     static byte[] movedCompose(ClusterState state, ServiceSpec spec, byte[] compose, NodeConfig target) {
         NodeConfig src = state.nodes().get(spec.node());
@@ -531,8 +531,9 @@ public class ServiceMove {
             if (src != null && src.wgIp() != null && !owned.isEmpty()) {
                 out = out.withL4Publishes(src.wgIp(), owned, Map.of());
             }
-            boolean remoteWg = target != null && ComposeValidator.isRemoteWg(state.cluster(), target);
-            if (remoteWg) {
+            out = out.withoutNetwork(state.cluster().swarmSettings().overlay());
+            boolean remote = target != null && ComposeValidator.isRemote(state.cluster(), target);
+            if (remote) {
                 out = out.withoutEdgeNetwork();
             } else if (target != null && spec.domain() != null && spec.expose() != null
                     && out.containers().contains(spec.expose().container())) {

@@ -15,9 +15,9 @@ public class StateDirConfigInterceptor implements ConfigSourceInterceptor {
 
     /** Glavna baza i baza metrika ({@code metrics.db}). */
     private static final java.util.Set<String> URL_PROPERTIES =
-            java.util.Set.of("quarkus.datasource.jdbc.url", "quarkus.datasource.metrics.jdbc.url");
+            java.util.Set.of("quarkus.datasource.jdbc.url", "quarkus.datasource.metricsdb.jdbc.url");
     private static final String PREFIX = "jdbc:sqlite:";
-    private static final String METRICS_URL = "quarkus.datasource.metrics.jdbc.url";
+    private static final String METRICS_URL = "quarkus.datasource.metricsdb.jdbc.url";
     /** Baze metrika već provjerene u ovom procesu ({@code MetricsDb.quarantineIfCorrupt}). */
     private static final java.util.Set<String> CHECKED = java.util.concurrent.ConcurrentHashMap.newKeySet();
 

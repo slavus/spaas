@@ -21,8 +21,14 @@ public final class CaddyCompose {
     private static final Pattern ITEM = Pattern.compile("^(\\s*)-\\s*[\"']?([^\"'#\\s]+)[\"']?\\s*(#.*)?$");
     private static final Pattern DASH = Pattern.compile("^(\\s*)-(\\s+|$)(.*)$");
     private static final Pattern FIELD = Pattern.compile("^\\s*(?:-\\s+)?([a-z_]+):\\s*[\"']?([^\"'#\\s]*)[\"']?.*$");
+    /**
+     * Ime repozitorija spaas Caddyja: lokalno {@code spaas/caddy} (prije registryja) ili {@code spaas-caddy}
+     * ({@code <prefiks>/spaas-caddy}, {@link SpaasImages#caddy()}). Isti uzorak koriste {@code CaddyApplier} i kolektor
+     * ({@code images/node/spaas-metrics}).
+     */
+    public static final String NAME = "spaas[/-]caddy";
     private static final Pattern IMAGE = Pattern.compile(
-            "(?m)^(\\s*image:\\s*)[\"']?([^\\s\"'#]*/)?spaas/caddy([:@][^\\s\"'#]*)?[\"']?(\\s*(#.*)?)$");
+            "(?m)^(\\s*image:\\s*)[\"']?((?:[^\\s\"'#]*/)?" + NAME + "(?:[:@][^\\s\"'#]*)?)[\"']?(\\s*(#.*)?)$");
     private static final Pattern PUBLISH = Pattern.compile("^[0-9]{1,5}:[0-9]{1,5}/(tcp|udp)$");
 
     private CaddyCompose() {}
@@ -170,22 +176,126 @@ public final class CaddyCompose {
         return b;
     }
 
-    /** Image spaas Caddyja iz composea ({@code spaas/caddy:0.5.0}), ili null kad ga nema. */
+    /**
+     * Treba li Caddy biti na overlayu ({@code swarm.overlay}): u Swarm načinu i za vrijeme svakog prijelaza mreže (prema
+     * Swarmu ga trebaju upstreami prebačenih nodeova, a prema WireGuardu se overlay uklanja tek na kraju, kad na njemu
+     * više nema kontejnera).
+     */
+    public static boolean onOverlay(net.slavus.spaas.repo.ClusterConfig c) {
+        return c.network() == net.slavus.spaas.repo.ClusterConfig.Network.SWARM || c.networkMigration() != null;
+    }
+
+    /**
+     * Compose s vanjskom mrežom {@code network} na kontejneru {@code caddy} ({@code on}) ili bez nje. Dodaje se kao
+     * dodatne mreže preuzetog Caddyja ({@code - "<mreža>"} na kraju popisa {@code networks:} servisa i
+     * {@code "<mreža>": external: true} na kraju mreža na vrhu), a uklanjaju se točno ti retci, pa povratak daje iste
+     * bajtove; sve ostalo ostaje kakvo jest. Mreža koja je već tu (ili je nema) ne mijenja ništa.
+     *
+     * @throws IllegalArgumentException kad compose nema mreže kao popis redak po redak
+     */
+    public static String withNetwork(String compose, String network, boolean on) {
+        List<String> lines = new ArrayList<>(List.of(compose.split("\n", -1)));
+        int svcNets = -1;
+        int topNets = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i);
+            if (l.equals("networks:")) {
+                topNets = i;
+            } else if (svcNets < 0 && topNets < 0 && l.matches("^\\s+networks:\\s*(#.*)?$")) {
+                svcNets = i;
+            }
+        }
+        if (svcNets < 0 || topNets < 0) {
+            throw new IllegalArgumentException("Compose spaas Caddyja nema mreže redak po redak; mreža " + network
+                    + " se ne može upisati");
+        }
+        String item = "- \"" + network + "\"";
+        String def = "  \"" + network + "\":";
+        int svcIndent = lines.get(svcNets).length() - lines.get(svcNets).stripLeading().length();
+        int svcLast = svcNets;
+        int itemAt = -1;
+        String itemIndent = null;
+        for (int j = svcNets + 1; j < lines.size(); j++) {
+            String l = lines.get(j);
+            String t = l.strip();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int indent = l.length() - l.stripLeading().length();
+            if (indent < svcIndent || (indent == svcIndent && !t.startsWith("-"))) break;
+            if (!t.startsWith("-")) {
+                throw new IllegalArgumentException("Mreže spaas Caddyja nisu popis; mreža " + network
+                        + " se ne može upisati");
+            }
+            if (itemIndent == null) itemIndent = l.substring(0, indent);
+            if (t.equals(item) || t.equals("- " + network)) itemAt = j;
+            svcLast = j;
+        }
+        int defAt = -1;
+        int defEnd = -1;
+        for (int j = topNets + 1; j < lines.size(); j++) {
+            String l = lines.get(j);
+            if (!l.isEmpty() && !Character.isWhitespace(l.charAt(0)) && !l.startsWith("#")) break;
+            if (l.equals(def) || l.equals("  " + network + ":")) {
+                defAt = j;
+                defEnd = j + 1;
+                while (defEnd < lines.size() && lines.get(defEnd).startsWith("    ")) defEnd++;
+            }
+        }
+        if (on) {
+            if (defAt < 0) {
+                int last = topNets;
+                for (int j = topNets + 1; j < lines.size(); j++) {
+                    String l = lines.get(j);
+                    if (!l.isEmpty() && !Character.isWhitespace(l.charAt(0)) && !l.startsWith("#")) break;
+                    if (!l.isBlank() && !l.strip().startsWith("#")) last = j;
+                }
+                lines.add(last + 1, def);
+                lines.add(last + 2, "    external: true");
+            }
+            if (itemAt < 0) {
+                lines.add(svcLast + 1, (itemIndent == null ? " ".repeat(svcIndent + 2) : itemIndent) + item);
+            }
+        } else {
+            // od kraja prema početku, da indeksi ostanu točni
+            if (defAt >= 0) lines.subList(defAt, defEnd).clear();
+            if (itemAt >= 0) lines.remove(itemAt);
+        }
+        return String.join("\n", lines);
+    }
+
+    /**
+     * Image spaas Caddyja iz composea ({@code ghcr.io/slavus/spaas-caddy:0.6.0}, starije {@code spaas/caddy:0.5.0}),
+     * ili null kad ga nema.
+     */
     public static String image(String compose) {
         Matcher m = IMAGE.matcher(compose);
-        if (!m.find()) return null;
-        return (m.group(2) == null ? "" : m.group(2)) + "spaas/caddy" + (m.group(3) == null ? "" : m.group(3));
+        return m.find() ? DEFAULT_VAR.matcher(m.group(2)).replaceAll("$1") : null;
     }
 
-    /** Pokreće li compose trenutni image ({@link SpaasImages#CADDY}). */
+    /**
+     * {@code ${VAR:-zadano}} u imenu imagea (predložak {@code deploy/edge/caddy/compose.yml}:
+     * {@code ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:<tag>}): zadana vrijednost, kao docker compose kad
+     * varijabla nije postavljena.
+     */
+    private static final Pattern DEFAULT_VAR = Pattern.compile("\\$\\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)}");
+
+    /**
+     * Pokreće li compose trenutni image: {@link SpaasImages#caddy()} ili isti tag pod lokalnim imenom
+     * {@code spaas/caddy:<CADDY_TAG>} (samo preimenovanje, isti build kontekst; nadogradnja nije potrebna).
+     */
     public static boolean currentImage(String compose) {
-        String i = image(compose);
-        return i != null && i.equals(SpaasImages.CADDY);
+        return isCurrent(image(compose));
     }
 
-    /** Prvi tag {@code spaas/caddy} s modulom {@code layer4} (plan 5). */
+    /** {@link #currentImage(String)} za ime imagea. */
+    public static boolean isCurrent(String image) {
+        return image != null && (image.equals(SpaasImages.caddy())
+                || image.equals("spaas/caddy:" + SpaasImages.CADDY_TAG));
+    }
+
+    /** Prvi tag spaas Caddyja ({@link #NAME}) s modulom {@code layer4} (plan 5). */
     public static final String L4_SINCE = "0.5.0";
-    private static final Pattern TAG = Pattern.compile("spaas/caddy:v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?([-+][^\\s]*)?$");
+    private static final Pattern TAG = Pattern.compile(
+            "^(?:[^\\s/]+/)*" + NAME + ":v?([0-9]+)\\.([0-9]+)(?:\\.([0-9]+))?([-+][^\\s]*)?$");
 
     /** Ima li Caddy iz composea modul {@code layer4} ({@link #imageHasL4}). */
     public static boolean hasL4(String compose) {
@@ -193,18 +303,26 @@ public final class CaddyCompose {
     }
 
     /**
-     * Ima li image modul {@code layer4}: {@link SpaasImages#CADDY} ili {@code spaas/caddy} s tagom
+     * Ima li image modul {@code layer4}: {@link SpaasImages#caddy()} ili spaas Caddy ({@link #NAME}) s tagom
      * {@value #L4_SINCE} ili novijim (i nakon budućeg povećanja taga stariji image s L4 i dalje radi). Bez taga
      * (image prije plana 5), s digestom ili nepoznatim tagom: ne.
      */
     public static boolean imageHasL4(String image) {
+        return imageAtLeast(image, L4_SINCE);
+    }
+
+    /**
+     * Je li {@code image} {@link SpaasImages#caddy()} ili spaas Caddy ({@link #NAME}) s tagom {@code since}
+     * ({@code x.y.z}) ili novijim; bez taga, s digestom ili nepoznatim tagom: ne.
+     */
+    public static boolean imageAtLeast(String image, String sinceTag) {
         if (image == null) return false;
-        if (image.equals(SpaasImages.CADDY) || image.endsWith("/" + SpaasImages.CADDY)) return true;
+        if (image.equals(SpaasImages.caddy())) return true;
         Matcher m = TAG.matcher(image);
-        if (!m.find()) return false;
+        if (!m.matches()) return false;
         int[] v = {Integer.parseInt(m.group(1)), Integer.parseInt(m.group(2)),
                 m.group(3) == null ? 0 : Integer.parseInt(m.group(3))};
-        String[] since = L4_SINCE.split("\\.");
+        String[] since = sinceTag.split("\\.");
         for (int i = 0; i < 3; i++) {
             int s = Integer.parseInt(since[i]);
             if (v[i] != s) return v[i] > s;
@@ -212,10 +330,10 @@ public final class CaddyCompose {
         return true;
     }
 
-    /** Compose s imageom {@code image} umjesto dosadašnjeg {@code spaas/caddy[:tag]}. */
+    /** Compose s imageom {@code image} umjesto dosadašnjeg spaas Caddyja ({@link #NAME}). */
     public static String withImage(String compose, String image) {
         Matcher m = IMAGE.matcher(compose);
         if (!m.find()) throw new IllegalArgumentException("Compose ne pokreće spaas/caddy");
-        return compose.substring(0, m.start()) + m.group(1) + image + m.group(4) + compose.substring(m.end());
+        return compose.substring(0, m.start()) + m.group(1) + image + m.group(3) + compose.substring(m.end());
     }
 }

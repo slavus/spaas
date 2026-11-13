@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { t } from '../i18n/t';
+	import { num } from '../format';
 	import { fmtBytes, fmtPct } from '../metrics';
 	import Meter from '../ui/Meter.svelte';
 
@@ -15,7 +16,6 @@
 
 	let { value, limit, kind }: Props = $props();
 
-	const cores = new Intl.NumberFormat('hr-HR', { maximumFractionDigits: 2 });
 	const pct = $derived(
 		value == null || limit == null || limit <= 0 ? null : kind === 'cpu' ? value / limit : (value / limit) * 100
 	);
@@ -25,7 +25,7 @@
 			: kind === 'cpu'
 				? limit == null
 					? fmtPct(value)
-					: t('servisMetrike.odLimita', { v: fmtPct(value), limit: cores.format(limit) })
+					: t('servisMetrike.odLimita', { v: fmtPct(value), limit: num(limit, 2) })
 				: limit == null
 					? fmtBytes(value)
 					: `${fmtBytes(value)} / ${fmtBytes(limit)}`

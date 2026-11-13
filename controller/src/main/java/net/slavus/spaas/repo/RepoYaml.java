@@ -26,6 +26,22 @@ public final class RepoYaml {
     }
 
     /**
+     * Popustljivo čitanje repoa u formatu novijem od {@link RepoFormat#CURRENT}: nepoznata polja se preskaču, a
+     * nepoznata vrijednost enuma postaje null (pa vrijedi zadana). Za podržane formate ostaje stroga {@link #read}, da
+     * tipfeleri u ručno gurnutom YAML-u ne prođu tiho; pisanje noviji format ionako blokira {@link RepoFormatGuard}.
+     */
+    public static <T> T readLenient(byte[] yaml, Class<T> type) {
+        try {
+            return MAPPER.readerFor(type)
+                    .without(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                    .with(com.fasterxml.jackson.databind.DeserializationFeature.READ_UNKNOWN_ENUM_VALUES_AS_NULL)
+                    .readValue(yaml);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
      * Kao {@link #read}, ali dvostruki ključ u istom objektu je greška (inače bi pobijedio zadnji, npr. drugi
      * {@code assignments:} koji tiho briše prvi).
      */

@@ -3,6 +3,7 @@
 	import { ConflictError, ForbiddenError, api, describe, type PermView, type RbacRaw, type RoleView } from '#lib/api.ts';
 	import { short } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import { matrixDiff, roleIdFor, roleName } from '#lib/settings/rbac.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
@@ -113,7 +114,7 @@
 				draft.filter((x) => !x.locked).map((x) => ({ id: x.id, name: x.name, perms: x.perms })),
 				head
 			);
-			message = t('uloge.spremljeno', { commit: short(r.commit) });
+			toast(t('uloge.spremljeno', { commit: short(r.commit) }));
 			await load();
 			void refreshMe();
 		} catch (e) {
@@ -131,7 +132,7 @@
 		message = null;
 		try {
 			const r = await api.saveRbacRaw(rawText, raw.head);
-			message = t('uloge.rawSpremljeno', { commit: short(r.commit) });
+			toast(t('uloge.rawSpremljeno', { commit: short(r.commit) }));
 			await load();
 			void refreshMe();
 		} catch (e) {
@@ -256,7 +257,7 @@
 
 	.matrix td:first-child,
 	.matrix th:first-child {
-		text-align: left;
+		text-align: start;
 	}
 
 	.matrix input {
@@ -268,7 +269,7 @@
 	.matrix tr.grp td {
 		font-weight: 700;
 		background: #eef0f3;
-		text-align: left;
+		text-align: start;
 	}
 
 	.lock {
@@ -350,6 +351,7 @@
 
 	.box ul {
 		font-size: 13px;
-		margin: 0 0 18px 18px;
+		margin-block: 0 18px;
+		margin-inline: 18px 0;
 	}
 </style>

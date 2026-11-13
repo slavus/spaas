@@ -141,7 +141,9 @@ class ProvisionE2EIT {
                         "--repo", repo,
                         "--tls", "internal",
                         "--edge-address", ip(edge),
-                        "--edge-port", "22"),
+                        "--edge-port", "22",
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(ip(edge), 22)),
                 keys, state, SshNodeExecutor::probeHostPublicKey, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals(0, code, out.toString(StandardCharsets.UTF_8));
 
@@ -181,12 +183,12 @@ class ProvisionE2EIT {
         try {
             GenericContainer<?> c = NODES.get(node);
             if (nodeImageTar == null) {
-                if (host(60, "docker", "image", "inspect", SpaasImages.NODE) != 0) {
-                    assertEquals(0, host(600, "docker", "build", "--network", "host", "-t", SpaasImages.NODE,
-                            Path.of("../images/node").toString()), "build " + SpaasImages.NODE);
+                if (host(60, "docker", "image", "inspect", SpaasImages.node()) != 0) {
+                    assertEquals(0, host(600, "docker", "build", "--network", "host", "-t", SpaasImages.node(),
+                            Path.of("../images/node").toString()), "build " + SpaasImages.node());
                 }
                 nodeImageTar = tmp.resolve("spaas-node.tar");
-                assertEquals(0, host(300, "docker", "save", "-o", nodeImageTar.toString(), SpaasImages.NODE));
+                assertEquals(0, host(300, "docker", "save", "-o", nodeImageTar.toString(), SpaasImages.node()));
             }
             c.copyFileToContainer(MountableFile.forHostPath(nodeImageTar), "/root/spaas-node.tar");
             on(c, "docker load -q -i /root/spaas-node.tar && rm -f /root/spaas-node.tar");
@@ -285,7 +287,7 @@ class ProvisionE2EIT {
                     "\"live-restore\": true", "\"userland-proxy\": false")) {
                 assertTrue(daemon.contains(k), k + " u " + daemon);
             }
-            assertTrue(on(node, "docker ps --format '{{.Names}} {{.Image}}'").contains(SpaasImages.NODE),
+            assertTrue(on(node, "docker ps --format '{{.Names}} {{.Image}}'").contains(SpaasImages.node()),
                     on(node, "docker ps -a"));
             on(node, "python3 -c 'import systemd.journal'");
             assertTrue(on(node, "fail2ban-client status").contains("sshd"));

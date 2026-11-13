@@ -46,7 +46,7 @@
 		padding: 8px 15px;
 		background: #d3d8de;
 		font-weight: 500;
-		margin-right: -2px;
+		margin-inline-end: -2px;
 		color: var(--mu);
 		display: inline-flex;
 		align-items: center;

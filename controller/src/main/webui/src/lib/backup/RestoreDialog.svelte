@@ -302,7 +302,7 @@
 
 	.lead code {
 		font-size: 11.5px;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.field {
@@ -324,7 +324,8 @@
 	}
 
 	.note.warn ul {
-		margin: 0 0 0 18px;
+		margin-block: 0;
+		margin-inline: 18px 0;
 	}
 
 	.confirm {
@@ -339,7 +340,8 @@
 	}
 
 	.later ul {
-		margin: 4px 0 0 18px;
+		margin-block: 4px 0;
+		margin-inline: 18px 0;
 	}
 
 	.err-box {

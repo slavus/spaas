@@ -320,4 +320,17 @@ class AttentionFeedTest {
         List<String> nodeView = keys(feed.visible(access(Set.of(), Set.of(Perm.NODE_VIEW))));
         assertTrue(nodeView.contains("cluster:metrics-cardinality:"), nodeView.toString());
     }
+
+    @Test
+    void repoFormatAttentionNeedsClusterSettings() {
+        feed.repoFormat = mock(net.slavus.spaas.repo.RepoMigrator.class);
+        when(feed.repoFormat.attention()).thenReturn(List.of(new Attention(
+                net.slavus.spaas.repo.RepoMigrator.KIND_NEWER, "error", "repo je u formatu 3")));
+        AttentionItem newer = feed.all().stream().filter(i -> i.kind().equals("repo-format-newer")).findFirst()
+                .orElseThrow();
+        assertEquals("cluster", newer.source());
+        assertEquals("error", newer.severity());
+        assertTrue(keys(feed.visible(access(Set.of(), Set.of(Perm.CLUSTER_SETTINGS)))).contains(newer.key()));
+        assertFalse(keys(feed.visible(access(Set.of(), Set.of(Perm.USERS_MANAGE)))).contains(newer.key()));
+    }
 }

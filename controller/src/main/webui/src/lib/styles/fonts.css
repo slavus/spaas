@@ -1,0 +1,14 @@
+/*
+ * Lokalni fontovi umjesto Google Fontsa (GUI radi i bez interneta, bez zahtjeva prema trećoj strani).
+ * Paketi @fontsource/jetbrains-mono i @fontsource/barlow-condensed 5.3.0, licenca SIL Open Font License 1.1
+ * (tekst licence uz GUI: /licenses/fonts-OFL.txt). Samo korištene težine; svaka je podijeljena na podskupove
+ * znakova (unicode-range), pa preglednik preuzima samo podskupove koje stranica treba (latinica: ~20 KB po težini).
+ * CJK, arapski i devanagari dolaze iz sistemskih fontova (stack u tokens.css), jer bi njihovi fontovi bili
+ * višestruko veći od cijelog GUI-ja.
+ */
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@fontsource/jetbrains-mono/700.css';
+@import '@fontsource/barlow-condensed/500.css';
+@import '@fontsource/barlow-condensed/600.css';
+@import '@fontsource/barlow-condensed/700.css';

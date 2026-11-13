@@ -407,7 +407,12 @@ describe('Postavke → LDAP', () => {
 		// samo vanjski LDAP: nema izbora servisa u klasteru ni polja service
 		expect(document.getElementById('ldap-svc')).toBeNull();
 		expect(Object.keys((first as unknown as { settings: object }).settings)).not.toContain('service');
-		expect(await screen.findByText(t('ldapPostavke.spremljeno', { commit: 'abc' }))).toBeInTheDocument();
+		// bez upozorenja: samo toast
+		const { toasts, clearToasts } = await import('#lib/toast.svelte.ts');
+		const saved = t('ldapPostavke.spremljeno', { commit: 'abc' });
+		await waitFor(() => expect(toasts.list.map((x) => x.title)).toContain(saved));
+		expect(screen.queryByText(saved)).toBeNull();
+		clearToasts();
 		await waitFor(() => expect(screen.getByRole('button', { name: t('ldapPostavke.spremi') })).toBeEnabled());
 
 		// upisana lozinka ide jednom i polje se prazni

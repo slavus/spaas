@@ -742,7 +742,7 @@ class ExternalRouteServiceTest {
     /** Compose spaas Caddyja s imageom koji ima L4 modul (prazan L4 blok). */
     private void currentCaddy() {
         edge.seed(CADDY_ROOT + "/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n      - \"443:443\"\n    networks:\n      - edge\n",
                 List.of()).getBytes(StandardCharsets.UTF_8));
         // Caddy radi s prethodnim Caddyfileom (rekreacija ga treba za vraćanje)

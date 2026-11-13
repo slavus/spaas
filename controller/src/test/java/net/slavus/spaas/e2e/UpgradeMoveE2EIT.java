@@ -178,7 +178,9 @@ class UpgradeMoveE2EIT {
                             "--repo", repo,
                             "--tls", "internal",
                             "--edge-address", ip(edge),
-                            "--edge-port", "22"),
+                            "--edge-port", "22",
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(ip(edge), 22)),
                     keys, state, SshNodeExecutor::probeHostPublicKey,
                     new PrintStream(out, true, StandardCharsets.UTF_8));
             if (code != 0) throw new IllegalStateException("init: " + out.toString(StandardCharsets.UTF_8));
@@ -252,14 +254,14 @@ class UpgradeMoveE2EIT {
 
         /** {@code spaas/node} na oba noda, {@code spaas/caddy} na edge (docker save/load, bez registryja). */
         private static void loadImages(Path tmp, GenericContainer<?> edge, GenericContainer<?> n2) throws Exception {
-            for (String img : List.of(SpaasImages.NODE, SpaasImages.CADDY)) {
+            for (String img : List.of(SpaasImages.node(), SpaasImages.caddy())) {
                 if (host(60, "docker", "image", "inspect", img).code() != 0) {
-                    String ctx = img.equals(SpaasImages.NODE) ? "../images/node" : "../images/caddy";
+                    String ctx = img.equals(SpaasImages.node()) ? "../images/node" : "../images/caddy";
                     check(host(1200, "docker", "build", "--network", "host", "-t", img, ctx), "build " + img);
                 }
             }
             Path tar = tmp.resolve("images.tar");
-            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.NODE, SpaasImages.CADDY),
+            check(host(600, "docker", "save", "-o", tar.toString(), SpaasImages.node(), SpaasImages.caddy()),
                     "docker save");
             for (GenericContainer<?> c : List.of(edge, n2)) {
                 c.copyFileToContainer(MountableFile.forHostPath(tar), "/root/images.tar");

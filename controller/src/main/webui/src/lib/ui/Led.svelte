@@ -3,12 +3,14 @@
 		/** skip: radnja namjerno preskočena (npr. backup dok je vraćanje u tijeku), nije isto što i off */
 		state?: 'ok' | 'drift' | 'err' | 'warn' | 'off' | 'skip';
 		title?: string;
+		/** oznaka za testove i E2E (npr. LED načina rada na kućištu) */
+		testid?: string;
 	}
 
-	let { state = 'off', title }: Props = $props();
+	let { state = 'off', title, testid }: Props = $props();
 </script>
 
-<span class="led {state}" {title} role="img" aria-label={title}></span>
+<span class="led {state}" {title} role="img" aria-label={title} data-testid={testid}></span>
 
 <style>
 	.led {

@@ -1,5 +1,5 @@
 # Početak vanjskog kataloga predložaka spaas (poslije se objavljuje kao samostalan git repo).
-# Predlošci u ovom direktoriju NISU ugrađeni u kontroler; ugrađeni su samo garage i openldap.
+# Predlošci u ovom direktoriju NISU ugrađeni u kontroler; ugrađen je samo garage (TemplateStore.BUILTIN).
 # version: verzija formata indexa (kontroler podržava 1).
 # status: stable (provjeren na pravom nodeu) ili draft (najbolji pokušaj, treba ga isprobati).
 #   Predložak koji tajnu predaje kao argument naredbe (postInstall, npr. gitea --password) ostaje draft:

@@ -85,7 +85,7 @@ class BuiltinTemplatesIT {
     private Path up(String id, String domain) throws Exception {
         assumeTrue(docker(30, "info").code == 0, "docker nije dostupan");
         assumeTrue(composeAtLeast(2, 23), "docker compose >= 2.23 nije dostupan");
-        assumeTrue(docker(30, "image", "inspect", SpaasImages.NODE).code == 0, SpaasImages.NODE + " nije izgrađen");
+        assumeTrue(docker(30, "image", "inspect", SpaasImages.node()).code == 0, SpaasImages.node() + " nije izgrađen");
 
         String project = "spaas-it-" + id + "-" + HexFormat.of().toHexDigits(ThreadLocalRandom.current().nextInt());
         // openldap više nije ugrađen (LDAP je vanjski); ostaje kao predložak za razvoj i testove
@@ -102,7 +102,7 @@ class BuiltinTemplatesIT {
         ServiceSpec spec = new ServiceSpec(project, "it", null, null, null, null, null, null);
         for (String step : ServiceDeployer.installSteps(BASE, spec, compose)) {
             if (step.startsWith("mkdir -p")) {
-                Out o = docker(60, "run", "--rm", "-v", tmp + ":" + BASE, "--entrypoint", "sh", SpaasImages.NODE,
+                Out o = docker(60, "run", "--rm", "-v", tmp + ":" + BASE, "--entrypoint", "sh", SpaasImages.node(),
                         "-c", step);
                 assertEquals(0, o.code, step + ": " + o.text);
             }
@@ -119,7 +119,7 @@ class BuiltinTemplatesIT {
     /** {@code down -v} i brisanje {@code _data} (datoteke kontejnera nisu korisnikove, pa kroz docker). */
     private void down(Path dir) throws Exception {
         compose(dir, 120, "down", "-v", "--remove-orphans");
-        docker(60, "run", "--rm", "-v", tmp + ":" + BASE, "--entrypoint", "sh", SpaasImages.NODE, "-c",
+        docker(60, "run", "--rm", "-v", tmp + ":" + BASE, "--entrypoint", "sh", SpaasImages.node(), "-c",
                 "rm -rf " + BASE + "/" + dir.getFileName() + "/_data");
     }
 

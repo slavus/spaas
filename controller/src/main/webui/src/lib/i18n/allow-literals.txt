@@ -1,0 +1,27 @@
+# Riječi koje smiju stajati doslovno u predlošku .svelte (noHardcodedText.test.ts); jedna po retku.
+# Samo nazivi i znakovi koji se ni u jednom jeziku ne prevode.
+# naziv proizvoda i grana
+spaas
+main
+# uloge noda i profila te uloge kontejnera u topologiji (identifikatori iz cluster.yml i app.yml)
+edge
+base
+app
+db
+cache
+worker
+x
+# programi, protokoli i jedinice
+caddy
+Caddyfile
+docker
+sshd
+CPU
+RAM
+G
+UTC
+TCP
+UDP
+TLS
+STARTTLS
+https

@@ -172,7 +172,7 @@
 			</Panel>
 			<Panel legend={t('otkrivanje.sustav')}>
 				<dl class="dl2">
-					<dt>OS</dt>
+					<dt>{t('otkrivanje.os')}</dt>
 					<dd>{report.os || t('otkrivanje.nepoznato')}</dd>
 					<dt>docker</dt>
 					<dd>{report.dockerVersion || t('otkrivanje.nepoznato')}</dd>
@@ -439,7 +439,7 @@
 
 	.kv {
 		display: inline-block;
-		margin-right: 12px;
+		margin-inline-end: 12px;
 		white-space: nowrap;
 	}
 
@@ -460,7 +460,7 @@
 	}
 
 	.r {
-		text-align: right;
+		text-align: end;
 	}
 
 	td {

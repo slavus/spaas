@@ -134,7 +134,7 @@
 		font-weight: 700;
 		font-size: 15px;
 		padding: 0 10px;
-		margin-left: -4px;
+		margin-inline-start: -4px;
 		background: var(--white);
 	}
 
@@ -178,7 +178,8 @@
 
 	.steps {
 		font-size: 12.5px;
-		margin: 0 0 14px 18px;
+		margin-block: 0 14px;
+		margin-inline: 18px 0;
 	}
 
 	.local {

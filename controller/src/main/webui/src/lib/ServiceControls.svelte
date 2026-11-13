@@ -4,6 +4,7 @@
 	import { api, describe, type ActionResult, type ContainerState } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Confirm from '#lib/ui/Confirm.svelte';
 
@@ -59,6 +60,8 @@
 		error = null;
 		try {
 			result = { label, r: await api.action(service, action) };
+			// uspjeh je kratka obavijest; neuspjeh ostaje ispod gumba s ispisom naredbe
+			if (result.r.ok) toast(t('akcije.gotovo', { akcija: label }), service);
 		} catch (e) {
 			error = describe(e);
 		} finally {
@@ -90,9 +93,7 @@
 	<p class="mu msg" role="status">{t('akcije.radim', { akcija: busy })}</p>
 {:else if error}
 	<div class="note bad msg" role="alert">{error}</div>
-{:else if result?.r.ok}
-	<div class="note info msg" role="status">{t('akcije.gotovo', { akcija: result.label })}</div>
-{:else if result}
+{:else if result && !result.r.ok}
 	<div class="note bad msg" role="alert">
 		<b>{t('akcije.palo', { akcija: result.label })}</b>
 		<pre>{result.r.output}</pre>
@@ -132,7 +133,7 @@
 		align-items: center;
 		gap: 6px;
 		font-size: 12.5px;
-		margin-right: 6px;
+		margin-inline-end: 6px;
 	}
 	.st i {
 		width: 9px;

@@ -1,6 +1,8 @@
 <script lang="ts">
 	import type { NodeSummary, ServiceSummary } from '#lib/api.ts';
-	import { t } from '#lib/i18n/t.ts';
+	import { canCluster } from '#lib/access.ts';
+	import { t, tParts } from '#lib/i18n/t.ts';
+	import { session } from '#lib/session.svelte.ts';
 	import {
 		baseCert,
 		DEFAULT_THRESHOLDS,
@@ -27,6 +29,10 @@
 		certDays?: Record<string, number>;
 		/** pragovi po nodeu (mini trake narančaste iznad praga) */
 		thresholds?: Record<string, Thresholds>;
+		/** način mreže klastera (`wireguard`, `swarm`) za podnožje; null dok nije poznat */
+		mode?: string | null;
+		/** runtime kontejnera (`docker`) za podnožje */
+		runtime?: string | null;
 	}
 
 	let {
@@ -38,7 +44,9 @@
 		attention = [],
 		rps = null,
 		certDays = {},
-		thresholds = {}
+		thresholds = {},
+		mode = null,
+		runtime = null
 	}: Props = $props();
 
 	const alerts = $derived(
@@ -52,6 +60,14 @@
 
 	const view = $derived(layout(nodes, services, filter, alerted));
 	const edge = $derived(nodes.find((n) => n.edge));
+	/** podnožje: samo poznati dijelovi (bez `node.view` nema edgea, mreža se možda još učitava) */
+	const footParts = $derived(
+		[
+			{ key: 'topologijaPodnozje.mreza', v: mode },
+			{ key: 'topologijaPodnozje.runtime', v: runtime },
+			{ key: 'topologijaPodnozje.edge', v: edge?.name }
+		].filter((p): p is { key: string; v: string } => !!p.v)
+	);
 	const routes = $derived(services.filter((s) => s.domain).length);
 	const rows = $derived.by(() => {
 		const out: (typeof view.used)[] = [];
@@ -84,7 +100,7 @@
 
 <div class="tp" data-testid="topology">
 	<div class="tp-top">
-		<div class="tp-box"><b>internet</b><small>:443</small></div>
+		<div class="tp-box"><b>{t('topologija.internet')}</b><small>:443</small></div>
 		<div class="tp-wire-wrap">
 			{#if rps != null}<span class="tp-rps" data-testid="tp-wire-rps">{t('topologija.rps', { v: fmtRate(rps) })}</span>{/if}
 			<div class="tp-wire"></div>
@@ -185,6 +201,17 @@
 	</div>
 </div>
 
+<div class="tp-foot" data-testid="tp-foot">
+	<span
+		>{#each footParts as part, j (part.key)}{#if j > 0}{t('topologijaPodnozje.razdjelnik')}{/if}{#each tParts(part.key, { v: part.v }) as p, i (i)}{#if p.param}<b
+						><bdi>{p.text}</bdi></b
+					>{:else}{p.text}{/if}{/each}{/each}</span
+	>
+	{#if canCluster(session.me, 'cluster.settings')}
+		<a class="u" href="/settings/cluster#mreza">{t('topologijaPodnozje.uredi')}</a>
+	{/if}
+</div>
+
 <style>
 	.tp-ctl {
 		display: flex;
@@ -273,8 +300,8 @@
 	}
 	.tp-rps {
 		position: absolute;
-		left: 0;
-		right: 0;
+		inset-inline-start: 0;
+		inset-inline-end: 0;
 		bottom: 6px;
 		text-align: center;
 		font-size: 10.5px;
@@ -302,7 +329,8 @@
 	}
 	.mbar i {
 		position: absolute;
-		inset: 0 auto 0 0;
+		inset-block: 0;
+		inset-inline-start: 0;
 		background: #7fb4ff;
 	}
 	.mbar.hot i {
@@ -328,17 +356,17 @@
 	.tp-lbl {
 		color: var(--scrmu);
 		font-size: 11px;
-		margin-left: 10px;
+		margin-inline-start: 10px;
 	}
 	.tp-rows {
 		position: relative;
-		margin-left: 72px;
-		padding-left: 22px;
+		margin-inline-start: 72px;
+		padding-inline-start: 22px;
 	}
 	.tp-rows::before {
 		content: '';
 		position: absolute;
-		left: 0;
+		inset-inline-start: 0;
 		top: 0;
 		bottom: 30px;
 		width: 2px;
@@ -357,8 +385,8 @@
 	.tp-row::before {
 		content: '';
 		position: absolute;
-		left: -22px;
-		right: 0;
+		inset-inline-start: -22px;
+		inset-inline-end: 0;
 		top: 12px;
 		height: 2px;
 		background: repeating-linear-gradient(90deg, #4fc1a6 0 5px, transparent 5px 10px);
@@ -381,7 +409,7 @@
 	.tp-node::before {
 		content: '';
 		position: absolute;
-		left: 18px;
+		inset-inline-start: 18px;
 		top: -14px;
 		height: 13px;
 		width: 2px;
@@ -448,7 +476,7 @@
 	}
 	.tp-sh small {
 		color: #4fc1a6;
-		margin-left: auto;
+		margin-inline-start: auto;
 		font-size: 10.5px;
 		white-space: nowrap;
 		overflow: hidden;
@@ -516,7 +544,7 @@
 	}
 	.tp-empty {
 		margin-top: 18px;
-		margin-left: 94px;
+		margin-inline-start: 94px;
 		display: flex;
 		flex-wrap: wrap;
 		gap: 6px;
@@ -538,7 +566,27 @@
 		flex-wrap: wrap;
 		color: var(--scrmu);
 		font-size: 11px;
-		margin: 14px 0 0 94px;
+		margin-block: 14px 0;
+		margin-inline: 94px 0;
+	}
+	/* podnožje panela (mockup `.foot`): Topology je unutar Panela, pa se širi do njegovih rubova */
+	.tp-foot {
+		margin-block: 16px -18px;
+		margin-inline: -20px;
+		background: var(--panel2);
+		padding: 11px 20px;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 14px;
+		flex-wrap: wrap;
+		font-size: 12.5px;
+		color: var(--mu);
+		border-block-start: 1px solid var(--soft);
+	}
+	.tp-foot b {
+		color: var(--ink);
+		font-weight: 500;
 	}
 	@media (max-width: 1100px) {
 		.tp-row {
@@ -547,14 +595,14 @@
 	}
 	@media (max-width: 640px) {
 		.tp-rows {
-			margin-left: 12px;
+			margin-inline-start: 12px;
 		}
 		.tp-row {
 			grid-template-columns: 1fr;
 		}
 		.tp-empty,
 		.tp-leg {
-			margin-left: 0;
+			margin-inline-start: 0;
 		}
 	}
 </style>

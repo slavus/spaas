@@ -557,10 +557,12 @@ public class ManualCaddyService {
     private static String expectedUpstream(ServiceSpec s, ClusterState state) {
         NodeConfig node = s.node() == null ? null : state.nodes().get(s.node());
         if (s.expose() == null || node == null) return null;
-        boolean local = node.name().equals(state.cluster().edgeNode())
-                || state.cluster().network() == ClusterConfig.Network.SWARM;
-        if (!local && (s.hostPort() == null || node.wgIp() == null)) return null;
-        return Upstreams.of(s, state.cluster(), node);
+        List<String> upstreams = Upstreams.of(s, state.cluster(), node);
+        // wg upstream bez host porta ili wg IP-a nije adresa
+        if ((s.hostPort() == null || node.wgIp() == null) && upstreams.contains(node.wgIp() + ":" + s.hostPort())) {
+            return null;
+        }
+        return String.join(" ", upstreams);
     }
 
     // ---------------------------------------------------------------- pomoćno

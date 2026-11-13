@@ -58,7 +58,50 @@ public record NodeConfig(
         Boolean schedulable,
         String scriptStale,
         List<String> l4Allow,
-        List<AcceptedItem> driftAccepted) {
+        List<AcceptedItem> driftAccepted,
+        String publicAddress) {
+
+    /**
+     * Javna adresa noda (IPv4 ili ime hosta) na kojoj ga drugi nodeovi dosežu. Za edge je to WireGuard endpoint ostalih
+     * nodeova i adresa na koju trebaju pokazivati DNS zapisi; {@code address} je adresa za SSH iz kontrolera (na edgeu
+     * instaliranom s install.sh {@code host.docker.internal}). Bez polja (klasteri prije plana 9) vrijedi
+     * {@code address}.
+     */
+    public String publicEndpoint() {
+        return publicAddress != null && !publicAddress.isBlank() ? publicAddress : address;
+    }
+
+    private static final java.util.regex.Pattern PUBLIC_ADDRESS = java.util.regex.Pattern.compile(
+            "^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$");
+
+    /**
+     * Ispravna javna adresa: IPv4 ili ime hosta (bez porta i razmaka), ne {@code host.docker.internal}, {@code localhost}
+     * ni {@code 127.x} (te vide samo kontroler ili sam node).
+     */
+    public static boolean isValidPublicAddress(String a) {
+        if (a == null || !PUBLIC_ADDRESS.matcher(a).matches() || a.contains("..")) return false;
+        String l = a.toLowerCase(java.util.Locale.ROOT);
+        if (l.equals("host.docker.internal") || l.equals("localhost") || l.endsWith(".localhost")) return false;
+        if (l.matches("\\d{1,3}(\\.\\d{1,3}){3}")) {
+            for (String part : l.split("\\.")) {
+                if (Integer.parseInt(part) > 255) return false;
+            }
+            return !l.startsWith("127.") && !l.equals("0.0.0.0");
+        }
+        return !l.matches("[0-9.]+");
+    }
+
+    /** Bez {@code publicAddress}. */
+    public NodeConfig(String name, String address, int sshPort, String sshUser, String hostKey, String wgIp,
+            Map<String, String> labels, List<String> profiles, Mode mode, String basePath,
+            List<String> extraPackages, String hook, Os os, String origin, List<String> firewallAllow, Hw hw,
+            String dockerVersion, String provisioning, String provisioningStep, String firewallPolicy,
+            Updates updates, String backupSshKey, Boolean schedulable, String scriptStale, List<String> l4Allow,
+            List<AcceptedItem> driftAccepted) {
+        this(name, address, sshPort, sshUser, hostKey, wgIp, labels, profiles, mode, basePath, extraPackages, hook,
+                os, origin, firewallAllow, hw, dockerVersion, provisioning, provisioningStep, firewallPolicy, updates,
+                backupSshKey, schedulable, scriptStale, l4Allow, driftAccepted, null);
+    }
 
     /**
      * Prihvaćeno odstupanje noda od profila (drift noda, {@code driftAccepted} u {@code nodes/<n>.yml}): stavka
@@ -114,6 +157,9 @@ public record NodeConfig(
         if (firewallPolicy != null && !firewallPolicy.equals(FIREWALL_DENY) && !firewallPolicy.equals(FIREWALL_ALLOW)
                 && !firewallPolicy.equals(FIREWALL_DEFERRED)) {
             throw new IllegalArgumentException("firewallPolicy mora biti deny, allow ili deferred: " + firewallPolicy);
+        }
+        if (publicAddress != null && !isValidPublicAddress(publicAddress)) {
+            throw new IllegalArgumentException("publicAddress mora biti IPv4 ili ime hosta: " + publicAddress);
         }
     }
 

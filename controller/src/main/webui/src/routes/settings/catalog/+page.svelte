@@ -4,6 +4,7 @@
 	import { entryState, isAbort, sourceProblem, vendorBlocked, waitForJob } from '#lib/catalog.ts';
 	import { short, when } from '#lib/format.ts';
 	import { t } from '#lib/i18n/t.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
 	import Code from '#lib/ui/Code.svelte';
@@ -62,7 +63,7 @@
 		message = null;
 		try {
 			await call();
-			if (done) message = done;
+			if (done) toast(done);
 			await load();
 		} catch (e) {
 			if (!isAbort(e)) error = describe(e);
@@ -376,7 +377,7 @@
 	}
 
 	td :global(.chip) {
-		margin-left: 8px;
+		margin-inline-start: 8px;
 	}
 
 	.desc {
@@ -389,7 +390,7 @@
 	}
 
 	.act {
-		text-align: right;
+		text-align: end;
 	}
 
 	.add {

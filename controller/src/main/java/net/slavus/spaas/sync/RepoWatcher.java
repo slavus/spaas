@@ -65,6 +65,7 @@ public class RepoWatcher {
     private final ServiceBusy busy;
     private final NodeOps nodeOps;
     private volatile String lastError;
+    private volatile java.time.Instant lastSyncAt;
     /** Null: bez WireGuarda (testovi koji ga ne trebaju). */
     private volatile WireguardService wireguard;
     /**
@@ -95,10 +96,11 @@ public class RepoWatcher {
     public RepoWatcher(GitStore git, NodeExecutors executors,
             ApplyState applyState, BackupInstaller backupInstaller, ServiceBusy busy, NodeOps nodeOps,
             AgeIdentity identity, @ConfigProperty(name = "spaas.keys-dir") String keysDir,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, new ServiceDeployer(), new CaddyApplier(nodeOps), new net.slavus.spaas.secrets.KeyringAgeCrypto(identity),
                 identity::current, applyState, backupInstaller, busy, nodeOps,
-                repoUrl.filter(u -> !u.isBlank()).isPresent());
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
         this.controlKey = () -> net.slavus.spaas.node.SshKeys.publicOpenSsh(Path.of(keysDir, "id_ed25519")) + " "
                 + net.slavus.spaas.provision.ClusterKeys.CONTROL;
     }
@@ -151,6 +153,59 @@ public class RepoWatcher {
         this.enabled = enabled;
     }
 
+    /** Null: bez migracija formata repoa (testovi koji ih ne trebaju). */
+    private volatile net.slavus.spaas.repo.RepoMigrator migrator;
+    /**
+     * Repo je nakon zadnjeg dohvata u novijem formatu od podržanog: kontroler samo čita, ništa se ne primjenjuje (ni
+     * WireGuard, rbac, ključevi, vatrozid), a promjene s remotea se trajno bilježe u {@link ApplyState} i primjenjuju
+     * kad ih kontroler smije primijeniti (i nakon nadogradnje, s novom radnom kopijom).
+     */
+    private volatile boolean newerFormat;
+
+    private volatile net.slavus.spaas.change.ControllerRestart restart;
+    private volatile jakarta.enterprise.inject.Instance<net.slavus.spaas.change.ClusterSettingsService> settings;
+    /** Zadnji krug nije primjenjivao jer kontroler čeka restart (promjene ostaju u radnoj kopiji). */
+    private volatile boolean restartPaused;
+
+    /**
+     * Dok kontroler čeka restart (nadogradnja spaasa, {@link net.slavus.spaas.change.ControllerRestart}; novi git remote,
+     * {@code ClusterSettingsService.restartPending()}), krug dohvaća, ali ništa ne primjenjuje: restart bi primjenu
+     * prekinuo usred SSH-a. Dohvat ipak pomiče HEAD, pa se promijenjene putanje odmah trajno bilježe u {@link ApplyState}
+     * (servisi, Caddy, rbac, ključevi korisnika, vanjski WireGuard) i primjenjuju se nakon restarta ili kad čekanje
+     * prestane.
+     */
+    @Inject
+    public void setRestart(net.slavus.spaas.change.ControllerRestart restart) {
+        this.restart = restart;
+    }
+
+    @Inject
+    void setSettings(jakarta.enterprise.inject.Instance<net.slavus.spaas.change.ClusterSettingsService> settings) {
+        this.settings = settings;
+    }
+
+    /** Razlog čekanja restarta ili null. */
+    private String restartReason() {
+        net.slavus.spaas.change.ControllerRestart r = restart;
+        if (r != null) {
+            var reason = r.reason();
+            if (reason.isPresent()) return reason.get();
+        }
+        var s = settings;
+        try {
+            if (s != null && s.isResolvable() && s.get().restartPending()) return "novi git remote";
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return null;
+    }
+
+    /** Repo starijeg formata migrira se nakon svakog uspješnog dohvata ({@link net.slavus.spaas.repo.RepoMigrator}). */
+    @Inject
+    public void setMigrator(net.slavus.spaas.repo.RepoMigrator migrator) {
+        this.migrator = migrator;
+    }
+
     /** Vanjski WireGuard peerovi gurnuti u git stižu na edge kroz {@link WireguardService#syncEdge}. */
     @Inject
     public void setWireguard(WireguardService wireguard) {
@@ -184,6 +239,14 @@ public class RepoWatcher {
     /** Zadnja greška (hrvatski tekst) ili null kad je zadnje usklađivanje prošlo bez greške. */
     public String lastError() {
         return lastError;
+    }
+
+    /**
+     * Zadnji uspješni dohvat remotea u krugu watchera (fetch bez greške i bez razilaženja grana); prazno do prvog.
+     * Primjena servisa nakon dohvata na to ne utječe.
+     */
+    public Optional<java.time.Instant> lastSyncAt() {
+        return Optional.ofNullable(lastSyncAt);
     }
 
     /** Servisi čija primjena s remotea još nije uspjela (trajno u bazi, preživljava restart). */
@@ -366,6 +429,9 @@ public class RepoWatcher {
                 LOG.warn(lastError, e);
             }
         });
+        if (newerFormat || restartPaused) {
+            return; // noviji format repoa (RepoFormatGuard) ili restart na čekanju: servisi koji rade se ne diraju
+        }
         WireguardService wg = wireguard;
         if (wg != null && wgDirty.getAndSet(false)) {
             // izvan RepoLocka (redoslijed brava edgeLock pa RepoLock); greška ide u lastError i pažnju edgea
@@ -423,45 +489,63 @@ public class RepoWatcher {
         }
     }
 
+    /**
+     * Format repoa nakon dohvata (pod RepoLockom): noviji od podržanog daje grešku kruga (ništa se ne primjenjuje, a
+     * promjene s remotea ostaju neprimijenjene u radnoj kopiji); stariji se migrira (greška migracije ima vlastitu
+     * pažnju, a repo starijeg formata se i dalje primjenjuje). Pokvaren {@code formatVersion} prepušta grešku
+     * učitavanju klastera.
+     */
+    private String checkFormat() {
+        java.util.OptionalInt f;
+        try {
+            f = net.slavus.spaas.repo.RepoFormat.at(git);
+        } catch (IllegalArgumentException e) {
+            newerFormat = false;
+            return null;
+        }
+        int current = net.slavus.spaas.repo.RepoFormat.CURRENT;
+        if (f.isPresent() && f.getAsInt() > current) {
+            newerFormat = true;
+            return "Repo je u formatu " + f.getAsInt() + ", a ovaj kontroler podržava najviše format " + current
+                    + ": promjene s remotea se ne primjenjuju dok se spaas ne nadogradi";
+        }
+        newerFormat = false;
+        net.slavus.spaas.repo.RepoMigrator m = migrator;
+        // dok kontroler čeka restart commitovi su zamrznuti (CommitPush.freeze): migracija čeka sljedeći proces
+        if (f.isPresent() && f.getAsInt() < current && m != null && restartReason() == null) {
+            m.migrate();
+        }
+        return null;
+    }
+
     /** {@code applied} dobiva uspješno primijenjene servise. */
     private String doSync(List<String> applied) {
+        restartPaused = false;
         SyncResult r = git.fetchAndFastForward();
         if (r.diverged()) {
             return DIVERGED;
         }
-        // promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu;
-        // nakon restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift
-        Set<String> drained = new TreeSet<>();
-        Set<String> appYmlChanged = new TreeSet<>();
-        boolean caddyFile = false;
-        for (var change : git.drainRemoteChangesWithBase().entrySet()) {
-            String p = change.getKey();
-            if (envUnchanged(p, change.getValue())) {
-                // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti .env; servis se ne primjenjuje
-                continue;
-            }
-            if (p.equals(RepoPaths.rbacYml())) {
-                rbacDirty.set(true);
-            } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {
-                userKeysDirty.set(true);
-            } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
-                wgDirty.set(true);
-            } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
-                    || p.startsWith(RepoPaths.routesDir() + "/")) {
-                caddyFile = true;
-            } else if (p.startsWith(SERVICES)) {
-                String rest = p.substring(SERVICES.length());
-                int slash = rest.indexOf('/');
-                if (slash > 0) {
-                    drained.add(rest.substring(0, slash));
-                    if (rest.substring(slash + 1).equals("app.yml")) {
-                        appYmlChanged.add(rest.substring(0, slash));
-                        caddyFile = true;
-                    }
-                }
+        lastSyncAt = java.time.Instant.now();
+        String format = checkFormat();
+        if (format != null) {
+            drainRemoteChanges(true);
+            return format;
+        }
+        String pending = restartReason();
+        restartPaused = pending != null;
+        if (pending != null) {
+            drainRemoteChanges(true);
+            return "Kontroler se ponovno pokreće (" + pending + "): promjene s remotea se primjenjuju nakon restarta";
+        }
+        // promjene koje nisu servisi, a stigle su dok se nije smjelo primjenjivati (i prije restarta)
+        for (ApplyState.Deferred d : applyState.takeDeferred()) {
+            switch (d) {
+                case RBAC -> rbacDirty.set(true);
+                case USER_KEYS -> userKeysDirty.set(true);
+                case WG_EXTERNAL -> wgDirty.set(true);
             }
         }
-        applyState.addPending(drained, caddyFile);
+        Set<String> appYmlChanged = drainRemoteChanges(false);
 
         Set<String> toApply = new TreeSet<>(applyState.pendingServices());
         boolean caddyChanged = applyState.caddyPending();
@@ -523,6 +607,56 @@ public class RepoWatcher {
         String joined = String.join("; ", errors);
         LOG.warn("Primjena promjena s remotea: " + joined);
         return joined;
+    }
+
+    /**
+     * Promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu; nakon
+     * restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift. {@code paused}: krug ne smije
+     * primjenjivati, pa i promjene koje nisu servisi idu u {@link ApplyState} (preživljavaju restart).
+     *
+     * @return servisi s promijenjenim {@code app.yml}
+     */
+    private Set<String> drainRemoteChanges(boolean paused) {
+        Set<String> drained = new TreeSet<>();
+        Set<String> appYmlChanged = new TreeSet<>();
+        boolean caddyFile = false;
+        for (var change : git.drainRemoteChangesWithBase().entrySet()) {
+            String p = change.getKey();
+            if (envUnchanged(p, change.getValue())) {
+                // ponovno šifriranje (recovery ključ, rotacija): drugi šifrat, isti .env; servis se ne primjenjuje
+                continue;
+            }
+            if (p.equals(RepoPaths.rbacYml())) {
+                deferOrMark(paused, ApplyState.Deferred.RBAC, rbacDirty);
+            } else if (p.startsWith(net.slavus.spaas.provision.UserSshKeys.DIR + "/")) {
+                deferOrMark(paused, ApplyState.Deferred.USER_KEYS, userKeysDirty);
+            } else if (p.startsWith(RepoPaths.wgExternalDir() + "/")) {
+                deferOrMark(paused, ApplyState.Deferred.WG_EXTERNAL, wgDirty);
+            } else if (p.equals(RepoPaths.caddyfile()) || p.startsWith(RepoPaths.caddyConfDir() + "/")
+                    || p.startsWith(RepoPaths.routesDir() + "/")) {
+                caddyFile = true;
+            } else if (p.startsWith(SERVICES)) {
+                String rest = p.substring(SERVICES.length());
+                int slash = rest.indexOf('/');
+                if (slash > 0) {
+                    drained.add(rest.substring(0, slash));
+                    if (rest.substring(slash + 1).equals("app.yml")) {
+                        appYmlChanged.add(rest.substring(0, slash));
+                        caddyFile = true;
+                    }
+                }
+            }
+        }
+        applyState.addPending(drained, caddyFile);
+        return appYmlChanged;
+    }
+
+    private void deferOrMark(boolean paused, ApplyState.Deferred kind, AtomicBoolean dirty) {
+        if (paused) {
+            applyState.addDeferred(kind);
+        } else {
+            dirty.set(true);
+        }
     }
 
     private String applyService(ClusterState state, String svc, ServiceSpec spec, byte[] compose) {
@@ -636,7 +770,13 @@ public class RepoWatcher {
         if (edge == null) {
             return "edge node ne postoji u nodes/: " + edgeName;
         }
-        Render rr = render(state, edge, ownership);
+        Render rr;
+        try {
+            rr = render(state, edge, ownership);
+        } catch (IllegalArgumentException e) {
+            // neispravan cluster.yml (CaddyfileRenderer.clusterViolations): Caddy ostaje na zadnjem primijenjenom
+            return e.getMessage();
+        }
         record(rr);
         rr.excluded().forEach((svc, err) -> {
             if (!reported.contains(svc)) {

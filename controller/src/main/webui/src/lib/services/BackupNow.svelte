@@ -4,6 +4,7 @@
 	import { api, describe } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { session } from '#lib/session.svelte.ts';
+	import { toast } from '#lib/toast.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 
 	/**
@@ -24,6 +25,7 @@
 		error = null;
 		try {
 			const r = await api.runBackup(service);
+			toast(t('toast.backupPokrenut', { ime: service }));
 			await goto(`/jobs/${r.jobId}`);
 		} catch (e) {
 			error = describe(e);
@@ -40,7 +42,7 @@
 
 <style>
 	.err {
-		margin-left: 10px;
+		margin-inline-start: 10px;
 		display: inline-block;
 	}
 </style>

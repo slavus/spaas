@@ -136,6 +136,8 @@ class ProvisionServiceTest {
                 return ok("");
             });
             ex.when(c -> c.startsWith("docker image inspect"), () -> image ? ok("") : fail("No such image"));
+            // registry nedostupan (izdanje još nije objavljeno): image se gradi iz ugrađenog konteksta
+            ex.when(c -> c.contains("docker pull"), () -> fail("manifest unknown"));
             ex.when(c -> c.startsWith("ss -H -lntu"), () -> ok(listeners));
             ex.when(c -> c.contains("docker ps -q"), () -> ok(containers));
             ex.when(c -> c.startsWith("sshd -T") && c.contains("port"), () -> ok("22\n"));
@@ -187,6 +189,14 @@ class ProvisionServiceTest {
         seed(edgeInRepo, true);
     }
 
+    /** Dodatak cluster.yml pri {@link #seed} (npr. Swarm). */
+    String clusterExtra = "";
+    /** Dodatne datoteke repoa pri {@link #seed} (npr. primatelji tajni). */
+    final Map<String, String> extraFiles = new java.util.LinkedHashMap<>();
+    /** age za tajne (ključ agenta); null: instalacija backupa bez dešifriranja. */
+    net.slavus.spaas.secrets.AgeCrypto crypto;
+    java.util.function.Supplier<String> ageIdentity = () -> "";
+
     void seed(boolean edgeInRepo, boolean edgeWg) throws Exception {
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
@@ -198,7 +208,8 @@ class ProvisionServiceTest {
                 acmeEmail: admin@test.local
                 tlsMode: internal
                 edgeNode: edge
-                """);
+                """ + clusterExtra);
+        for (var e : extraFiles.entrySet()) write(dir, e.getKey(), e.getValue());
         if (edgeInRepo) {
             write(dir, "nodes/edge.yml", "name: edge\naddress: 203.0.113.1\nhostKey: SHA256:x\nwgIp: 10.10.0.1\n");
             if (edgeWg) write(dir, "wireguard/peers/edge.pub", EDGE_PUB + "\n");
@@ -233,7 +244,7 @@ class ProvisionServiceTest {
             }
         };
         wg = new WireguardService(store, executors, audit);
-        BackupInstaller backup = new BackupInstaller(store, executors, null, () -> "", new BackupInstallErrors(ds));
+        BackupInstaller backup = new BackupInstaller(store, executors, crypto, ageIdentity, new BackupInstallErrors(ds));
         PasswordBootstrap passwords = new PasswordBootstrap((cfg, pw) -> {
             passwordLogins.add(cfg.sshUser() + ":" + new String(pw));
             return nodes.get(cfg.name()).ex;
@@ -459,6 +470,105 @@ class ProvisionServiceTest {
         assertTrue(log.contains("nodeovi: priprema n4"), log.toString());
         // edge ne dobiva mrežu edge (nije edge) ni restart WireGuarda
         assertTrue(nodes.get("n4").commands().stream().noneMatch(x -> x.contains("docker network")));
+    }
+
+    static final String SWARM_TOKEN = "SWMTKN-1-0abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmn-0123456789abcdefghij";
+
+    /** Swarm način: pridruživanje swarmu je zadnji korak pripreme; neuspjeh je neuspjela faza s nastavkom. */
+    @Test
+    void swarmClusterNodeJoinsAsLastStep() throws Exception {
+        clusterExtra = "network: swarm\nswarm:\n  clusterId: clu1\n";
+        seed(true);
+        FakeNode edgeNode = nodes.get("edge");
+        edgeNode.ex.when(c -> c.equals("docker info --format '{{json .Swarm}}'"), () -> ok("{\"NodeID\":\"e\","
+                + "\"LocalNodeState\":\"active\",\"ControlAvailable\":true,\"Cluster\":{\"ID\":\"clu1\"}}"));
+        edgeNode.ex.when(c -> c.equals("docker swarm join-token -q worker"), () -> ok(SWARM_TOKEN + "\n"));
+        FakeNode n4 = nodes.get("n4");
+        boolean[] joined = {false};
+        boolean[] joinFails = {true};
+        n4.ex.when(c -> c.equals("docker info --format '{{json .Swarm}}'"), () -> ok(joined[0]
+                ? "{\"NodeID\":\"w\",\"LocalNodeState\":\"active\",\"ControlAvailable\":false,\"Cluster\":null}"
+                : "{\"NodeID\":\"\",\"LocalNodeState\":\"inactive\",\"ControlAvailable\":false,\"Cluster\":null}"));
+        n4.ex.when(c -> c.equals("docker info --format '{{json .Swarm.RemoteManagers}}'"),
+                () -> ok("[{\"NodeID\":\"e\",\"Addr\":\"10.10.0.1:2377\"}]"));
+        n4.ex.when(c -> c.startsWith("docker swarm join"), () -> {
+            if (joinFails[0]) return fail("Timeout was reached before node joined");
+            joined[0] = true;
+            return ok("This node joined a swarm as a worker.");
+        });
+
+        Job first = await(svc.start(request("n4", null, null), "admin"));
+
+        assertEquals(Job.FAILED, first.status());
+        assertEquals("Swarm (član overlaya)", steps(first).get(steps(first).size() - 1));
+        assertEquals("swarm", nodeYml("n4").provisioningStep());
+        assertFalse(repo("cluster.yml").contains("members"));
+
+        joinFails[0] = false;
+        Job resumed = await(svc.resume("n4", "admin"));
+
+        assertEquals(Job.OK, resumed.status(), resumed.snapshot().log());
+        List<String> st = steps(resumed);
+        assertEquals(List.of("Swarm (član overlaya)", "Commit: node pripremljen"), st.subList(st.size() - 2, st.size()));
+        var c = RepoYaml.read(store.read("cluster.yml").orElseThrow(), net.slavus.spaas.repo.ClusterConfig.class);
+        assertEquals(List.of("n4"), c.swarmSettings().members());
+        assertTrue(n4.commands().stream().anyMatch(x -> x.startsWith("docker swarm join")
+                && x.contains("--advertise-addr 10.10.0.2 --listen-addr 10.10.0.2:2377")), n4.commands().toString());
+        assertTrue(n4.commands().stream().noneMatch(x -> x.contains(SWARM_TOKEN)));
+        assertFalse(resumed.snapshot().log().contains(SWARM_TOKEN));
+        assertNull(nodeYml("n4").provisioning());
+    }
+
+    /**
+     * Čarobnjak u agent načinu: {@code nodes/<n>.yml mode: agent} i šifrirani ključ noda u istom commitu pripreme, a
+     * korak spaas-node (nakon WireGuarda) stavlja ključ na node (0600) i {@code .env} s adresom edgea na wg0.
+     */
+    @Test
+    void wizardAgentModeInstallsKey() throws Exception {
+        var age = net.slavus.spaas.secrets.AgeKeys.generate();
+        extraFiles.put("cluster/recipients.txt", "# cluster\n" + age.recipient() + "\n");
+        crypto = new net.slavus.spaas.secrets.JaggedAgeCrypto();
+        ageIdentity = age::identity;
+        seed(true);
+        // edge ne može u agent način (na njemu je kontroler)
+        var refused = assertThrows(net.slavus.spaas.change.ValidationException.class,
+                () -> svc.start(agentRequest("edge"), "admin"));
+        assertEquals("AGENT_NOT_ON_EDGE", refused.violations().get(0).code());
+        assertThrows(IllegalArgumentException.class, () -> svc.start(new AddNodeRequest("n5", "203.0.113.5", 22,
+                null, "SHA256:n5", null, null, AddNodeRequest.MODE_PROVISION, null, null, null, null, "nesto"),
+                "admin"));
+
+        // edge bez potvrđenog vatrozida (preuzeti server, deferred): čarobnjak upozorava kao i PUT načina
+        assertEquals(List.of("AGENT_PORT_PUBLIC"), svc.warnings(agentRequest("n4")).stream()
+                .map(net.slavus.spaas.adopt.NodeModeService.Warning::code).toList());
+        assertEquals(List.of(), svc.warnings(request("n4", null, null)));
+
+        Job job = await(svc.start(agentRequest("n4"), "admin"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertEquals(NodeConfig.Mode.AGENT, nodeYml("n4").mode());
+        var prep = store.log(10, null).stream().filter(c -> c.message().equals("nodeovi: priprema n4")).findFirst()
+                .orElseThrow();
+        assertTrue(prep.paths().contains("secrets/agent/n4.age"),
+                prep.paths().toString());
+        String key = new String(crypto.decrypt(store.read("secrets/agent/n4.age").orElseThrow(), age.identity()),
+                StandardCharsets.UTF_8);
+        var keyWrite = nodes.get("n4").ex.writes().stream().filter(w -> w.path().equals("/etc/spaas/agent/key"))
+                .toList();
+        assertEquals(1, keyWrite.size());
+        assertEquals("600", keyWrite.get(0).mode());
+        assertEquals(key, new String(keyWrite.get(0).content(), StandardCharsets.UTF_8));
+        String env = nodes.get("n4").ex.writes().stream().filter(w -> w.path().equals("/etc/spaas/node/.env"))
+                .map(w -> new String(w.content(), StandardCharsets.UTF_8)).reduce((a, b) -> b).orElseThrow();
+        assertTrue(env.contains("SPAAS_AGENT_URL=http://10.10.0.1:7080\n"), env);
+        assertTrue(env.contains("SPAAS_NODE=n4\n"), env);
+        assertFalse(job.snapshot().log().contains(key));
+        assertFalse(dumpDb().contains(key));
+    }
+
+    static AddNodeRequest agentRequest(String name) {
+        return new AddNodeRequest(name, "203.0.113.4", 22, null, "SHA256:" + name, "/srv/apps/", null,
+                AddNodeRequest.MODE_PROVISION, null, null, null, null, "agent");
     }
 
     @Test

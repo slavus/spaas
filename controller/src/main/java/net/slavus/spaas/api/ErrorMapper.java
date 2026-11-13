@@ -39,6 +39,37 @@ public class ErrorMapper {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "SERVICE_BUSY", "error", e.getMessage()));
     }
 
+    /** Blokada nadogradnje samog spaasa: 409 ili 422 {@code {code, error}} (vidi {@code SelfUpgradeBlockedException}). */
+    @ServerExceptionMapper
+    public Response selfUpgradeBlocked(net.slavus.spaas.system.SelfUpgradeBlockedException e) {
+        return json(e.status(), Map.of("code", e.code(), "error", e.getMessage()));
+    }
+
+    /** Restart kontrolera bi prekinuo posao ili operaciju na nodeu: 409 {@code {code: JOBS_RUNNING, error}}. */
+    @ServerExceptionMapper
+    public Response jobsRunning(net.slavus.spaas.change.JobsRunningException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.change.JobsRunningException.CODE, "error", e.getMessage()));
+    }
+
+    /** Commit nakon zadnjeg pusha prije restarta (novi git remote): 409 {@code {code: RESTART_PENDING, error}}. */
+    @ServerExceptionMapper
+    public Response restartPending(net.slavus.spaas.change.RestartPendingException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(),
+                Map.of("code", net.slavus.spaas.change.RestartPendingException.CODE, "error", e.getMessage()));
+    }
+
+    /**
+     * Repo je u novijem formatu (kontroler je stariji od repoa i radi samo za čitanje): 409
+     * {@code {code: REPO_FORMAT_NEWER, error, repoFormat, supported}}.
+     */
+    @ServerExceptionMapper
+    public Response repoFormatNewer(net.slavus.spaas.repo.RepoFormatNewerException e) {
+        return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code",
+                net.slavus.spaas.repo.RepoFormatNewerException.CODE, "error", e.getMessage(), "repoFormat",
+                e.repoFormat(), "supported", e.supported()));
+    }
+
     /** Na nodeu radi druga operacija: 409 {@code {code: NODE_BUSY, error, node, holder}}. */
     @ServerExceptionMapper
     public Response nodeBusy(NodeBusyException e) {

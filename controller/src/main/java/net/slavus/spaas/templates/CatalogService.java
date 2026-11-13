@@ -159,8 +159,11 @@ public class CatalogService {
         }
     }
 
-    /** Nikad ne daje vjerodajnice (ni zadane JGit-ove): katalog je javan. */
-    private static final CredentialsProvider NO_CREDENTIALS = new CredentialsProvider() {
+    /**
+     * Nikad ne daje vjerodajnice (ni zadane JGit-ove): katalog je javan. Instanca po dohvatu, ne statička: JGit se u
+     * native imageu inicijalizira u runtimeu, pa njegov podtip ne smije biti u heapu imagea (NativeStaticInitTest).
+     */
+    private static final class NoCredentials extends CredentialsProvider {
         @Override
         public boolean isInteractive() {
             return false;
@@ -175,7 +178,7 @@ public class CatalogService {
         public boolean get(URIish uri, CredentialItem... items) {
             return false;
         }
-    };
+    }
 
     /**
      * Prekida prijenos (JGit pita {@link #isCancelled} tijekom primanja paketa) kad prođe ukupni rok ili kad
@@ -703,14 +706,14 @@ public class CatalogService {
      * adrese, ne samo prema provjeri u {@link CatalogSource}).
      */
     private <C extends TransportCommand<C, ?>> C transport(C cmd) {
-        return cmd.setCredentialsProvider(NO_CREDENTIALS).setTimeout(TIMEOUT_SECONDS).setTransportConfigCallback(t -> {
+        return cmd.setCredentialsProvider(new NoCredentials()).setTimeout(TIMEOUT_SECONDS).setTransportConfigCallback(t -> {
             if (!allowFileUrlsForTests && !(t instanceof TransportHttp
                     && "https".equalsIgnoreCase(t.getURI().getScheme()))) {
                 throw new IllegalArgumentException("Katalog se dohvaća samo preko https: " + t.getURI());
             }
             // bez setObjectChecker: s njim JGit uključuje i provjeru povezanosti, koja odbija svaki plitki dohvat
             // ("peer did not supply a complete object graph"); datoteke se čitaju uz provjeru vrste, veličine i sha256
-            t.setCredentialsProvider(NO_CREDENTIALS);
+            t.setCredentialsProvider(new NoCredentials());
         });
     }
 

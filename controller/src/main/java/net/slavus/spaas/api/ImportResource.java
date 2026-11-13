@@ -61,7 +61,7 @@ public class ImportResource {
                 throw new IllegalArgumentException("Node ne postoji: " + req.node());
             }
         }
-        boolean remote = node != null && ComposeValidator.isRemoteWg(s.cluster(), node);
+        boolean remote = node != null && ComposeValidator.isRemote(s.cluster(), node);
         boolean domain = req.domain() != null && !req.domain().isBlank();
         ComposeImporter.WgPublish wg = remote && domain && node.wgIp() != null
                 ? new ComposeImporter.WgPublish(node.wgIp(), HostPorts.allocate(s, node.name())) : null;

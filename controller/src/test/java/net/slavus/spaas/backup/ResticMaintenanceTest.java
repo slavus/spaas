@@ -659,12 +659,12 @@ class ResticMaintenanceTest {
         assertEquals(2, edgeResticCommands().size(), edge.commands().toString());
         for (String svc : List.of("alfa", "beta")) {
             String c = edgeCommandFor(svc);
-            assertTrue(c.startsWith("docker run --rm --pull never "), c);
+            assertTrue(c.startsWith(BackupInstaller.nodeImageSelect() + "docker run --rm --pull never "), c);
             assertFalse(c.contains("--env-file"), c);
             assertTrue(c.contains("-v " + TMP + "/pass:/p:ro "), c);
             assertTrue(c.contains("-e RESTIC_PASSWORD_FILE=/p "), c);
             assertTrue(c.contains(" -v /etc/spaas/ssh:/etc/spaas/ssh:ro "), c);
-            assertTrue(c.contains(" " + net.slavus.spaas.SpaasImages.NODE + " restic"
+            assertTrue(c.contains(" " + BackupInstaller.nodeImageRef() + " restic"
                     + SftpTarget.resticOption(SFTP + "/spaas/" + svc) + " -r " + SFTP + "/spaas/" + svc + " --retry-lock 30m "), c);
             assertTrue(c.endsWith(" check --read-data-subset=5%"), c);
         }

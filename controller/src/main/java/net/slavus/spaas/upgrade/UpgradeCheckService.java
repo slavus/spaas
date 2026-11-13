@@ -87,10 +87,11 @@ public class UpgradeCheckService {
 
     @Inject
     public UpgradeCheckService(GitStore git, RegistryClient client, RegistryCredentials credentials, TagCache cache,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, client, credentials, cache, Instant::now, UpgradeCheckService::sleep,
                 Executors.newSingleThreadExecutor(Thread.ofVirtual().name("registry-refresh").factory()),
-                repoUrl.filter(u -> !u.isBlank()).isPresent());
+                net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
     }
 
     public UpgradeCheckService(GitStore git, RegistryClient client, RegistryCredentials credentials, TagCache cache,

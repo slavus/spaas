@@ -414,6 +414,8 @@ public class UserSshKeys implements ClusterKeys.UserKeys, NodeRemoved {
     /** Svaki sat: upis i kad je stanje isto (ručno pokrenuta skripta noda uklanja ključeve korisnika). */
     @Scheduled(every = "1h", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void hourly() {
+        // repo u novijem formatu: kontroler samo čita i ne dira nodeove
+        if (net.slavus.spaas.repo.RepoFormatGuard.newer(git)) return;
         try {
             ClusterKeys.Eligible e = eligible();
             if (e.granted().isEmpty() && e.unknown().isEmpty() && !anythingDeployed()) return;

@@ -522,7 +522,7 @@
 	h3.s .sub {
 		font-weight: 400;
 		font-size: 12.5px;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.left > .opts,
@@ -531,7 +531,7 @@
 	}
 
 	.opt :global(.chip) {
-		margin-left: 6px;
+		margin-inline-start: 6px;
 		vertical-align: 1px;
 	}
 
@@ -646,8 +646,9 @@
 		color: var(--scrmu);
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-		border-left: 2px solid var(--scr2);
-		padding: 2px 0 6px 10px;
+		border-inline-start: 2px solid var(--scr2);
+		padding-block: 2px 6px;
+		padding-inline: 10px 0;
 		margin: 2px 0 6px;
 	}
 
@@ -676,6 +677,6 @@
 	}
 
 	.end {
-		text-align: right;
+		text-align: end;
 	}
 </style>

@@ -200,7 +200,9 @@ class MultiNodeE2EIT {
                         "--repo", repo,
                         "--tls", "internal",
                         "--edge-address", ip(edge),
-                        "--edge-port", "22"),
+                        "--edge-port", "22",
+                        // bez TOFU-a: otisak testnog noda (kontejner ovog testa)
+                        "--edge-host-keys", SshNodeExecutor.probeHostKey(ip(edge), 22)),
                 keys, state, SshNodeExecutor::probeHostPublicKey, new PrintStream(out, true, StandardCharsets.UTF_8));
         assertEquals(0, code, out.toString(StandardCharsets.UTF_8));
 
@@ -394,12 +396,12 @@ class MultiNodeE2EIT {
 
     /** {@code spaas/node} u svaki dind node kroz docker save/load (kao {@link BackupE2EIT}). */
     private static void loadNodeImage() throws Exception {
-        if (host(60, "docker", "image", "inspect", SpaasImages.NODE) != 0) {
-            assertEquals(0, host(600, "docker", "build", "--network", "host", "-t", SpaasImages.NODE,
-                    Path.of("../images/node").toString()), "build " + SpaasImages.NODE);
+        if (host(60, "docker", "image", "inspect", SpaasImages.node()) != 0) {
+            assertEquals(0, host(600, "docker", "build", "--network", "host", "-t", SpaasImages.node(),
+                    Path.of("../images/node").toString()), "build " + SpaasImages.node());
         }
         Path tar = tmp.resolve("spaas-node.tar");
-        assertEquals(0, host(300, "docker", "save", "-o", tar.toString(), SpaasImages.NODE));
+        assertEquals(0, host(300, "docker", "save", "-o", tar.toString(), SpaasImages.node()));
         for (GenericContainer<?> c : List.of(edge, n2, n3)) {
             c.copyFileToContainer(MountableFile.forHostPath(tar), "/root/spaas-node.tar");
             on(c, "docker load -q -i /root/spaas-node.tar && rm -f /root/spaas-node.tar");
@@ -422,7 +424,7 @@ class MultiNodeE2EIT {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
         String dir = BASE + "/caddy";
         try (NodeExecutor ex = executors.forNode("edge")) {
-            exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.CADDY);
+            exec(ex, "docker pull -q caddy:2.10 && docker tag caddy:2.10 " + net.slavus.spaas.SpaasImages.caddy());
             exec(ex, "mkdir -p " + dir + "/conf " + dir + "/_data/data " + dir + "/_data/config");
             ex.write(dir + "/compose.yml", compose.getBytes(StandardCharsets.UTF_8), "0644");
             ex.write(dir + "/.env", new byte[0], "0600");

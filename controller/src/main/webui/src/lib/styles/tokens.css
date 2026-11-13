@@ -15,7 +15,9 @@
 	--scrtx: #d5dee7;
 	--scrmu: #7d8fa3;
 	--panel2: #e8ebee;
-	--mono: 'JetBrains Mono', ui-monospace, monospace;
+	/* CJK, arapski i devanagari iz sistemskih fontova (ne pakiraju se, prevelike su) */
+	--mono: 'JetBrains Mono', ui-monospace, 'Noto Sans Mono CJK SC', 'Noto Sans Arabic', 'Noto Sans Devanagari',
+		monospace;
 	--cond: 'Barlow Condensed', 'Arial Narrow', sans-serif;
 }
 
@@ -44,6 +46,20 @@ a {
 button {
 	font: inherit;
 	color: inherit;
+}
+
+/*
+ * Kod, logovi, editori (compose, .env, YAML), diffovi i grafovi ostaju slijeva nadesno i u arapskom: to su
+ * tehnički zapisi (IP adrese, putanje, ključevi), a ne tekst sučelja. Komponente uz to stavljaju dir="ltr".
+ */
+code,
+pre,
+kbd,
+samp,
+textarea,
+svg {
+	direction: ltr;
+	unicode-bidi: isolate;
 }
 
 code {
@@ -191,7 +207,7 @@ table {
 }
 
 th {
-	text-align: left;
+	text-align: start;
 	padding: 10px 12px;
 	border-bottom: 2px solid var(--ink);
 	font-weight: 700;
@@ -220,12 +236,12 @@ tr.click:hover td {
 
 .tight th:first-child,
 .tight td:first-child {
-	padding-left: 0;
+	padding-inline-start: 0;
 }
 
 .tight th:last-child,
 .tight td:last-child {
-	padding-right: 0;
+	padding-inline-end: 0;
 }
 
 /* polja forme */
@@ -279,7 +295,18 @@ select {
 	background: #fff
 		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6' fill='%231b232d'/%3E%3C/svg%3E")
 		no-repeat right 10px center;
-	padding-right: 28px;
+	padding-inline-end: 28px;
+}
+
+/* strelica izbora na kraju retka i u RTL-u (background-position nema logičku inačicu) */
+select:dir(rtl) {
+	background-position: left 10px center;
+}
+
+/* znak spaas/ je ime, ne tekst: kosa crta ostaje iza imena i u RTL-u */
+.logo {
+	direction: ltr;
+	unicode-bidi: isolate;
 }
 
 /* segmentirani izbor (radio kao spojeni gumbi); input ostaje dostupan čitačima zaslona */
@@ -291,7 +318,7 @@ select {
 .radio label {
 	position: relative;
 	border: 2px solid var(--ink);
-	margin-right: -2px;
+	margin-inline-end: -2px;
 	padding: 6px 14px;
 	cursor: pointer;
 	background: #fff;
@@ -381,7 +408,7 @@ select {
 
 .inl span {
 	border: 2px solid var(--ink);
-	border-left: 0;
+	border-inline-start: 0;
 	padding: 7px 10px;
 	background: var(--panel2);
 	color: var(--mu);
@@ -424,7 +451,8 @@ textarea.ed {
 }
 
 .note ul {
-	margin: 4px 0 0 18px;
+	margin-block: 4px 0;
+	margin-inline: 18px 0;
 }
 
 .note pre {
@@ -469,13 +497,13 @@ textarea.ed {
 .wz div {
 	flex: 1;
 	padding: 10px 14px;
-	border-right: 2px solid var(--ink);
+	border-inline-end: 2px solid var(--ink);
 	color: var(--mu);
 	font-size: 13px;
 }
 
 .wz div:last-child {
-	border-right: 0;
+	border-inline-end: 0;
 }
 
 .wz div.on {
@@ -501,7 +529,7 @@ textarea.ed {
 	padding: 4px 0 14px;
 	cursor: pointer;
 	width: 100%;
-	text-align: left;
+	text-align: start;
 	background: none;
 	border: 0;
 	/* posao u tijeku je poveznica na stranicu posla */
@@ -512,7 +540,7 @@ textarea.ed {
 .cmt::before {
 	content: '';
 	position: absolute;
-	left: 10px;
+	inset-inline-start: 10px;
 	top: 18px;
 	bottom: 0;
 	width: 2px;
@@ -528,7 +556,8 @@ textarea.ed {
 	height: 12px;
 	border: 2px solid var(--ok);
 	background: var(--white);
-	margin: 4px 0 0 5px;
+	margin-block: 4px 0;
+	margin-inline: 5px 0;
 	z-index: 1;
 }
 

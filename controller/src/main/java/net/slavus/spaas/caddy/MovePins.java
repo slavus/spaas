@@ -75,7 +75,7 @@ public final class MovePins {
         net.slavus.spaas.repo.NodeConfig node = nodes.get(original.node());
         if (original.expose() != null && node != null) {
             try {
-                upstream = Upstreams.of(original, c, node);
+                upstream = Upstreams.text(original, c, node);
             } catch (RuntimeException e) {
                 upstream = null;
             }
@@ -172,6 +172,8 @@ public final class MovePins {
         int close = text.indexOf("}", at);
         if (rp < 0 || (close >= 0 && rp > close)) return null;
         int end = text.indexOf('\n', rp);
-        return text.substring(rp + "reverse_proxy ".length(), end < 0 ? text.length() : end).strip();
+        String args = text.substring(rp + "reverse_proxy ".length(), end < 0 ? text.length() : end).strip();
+        // više upstreama: "a b {" (lb_policy u podbloku)
+        return args.endsWith("{") ? args.substring(0, args.length() - 1).strip() : args;
     }
 }

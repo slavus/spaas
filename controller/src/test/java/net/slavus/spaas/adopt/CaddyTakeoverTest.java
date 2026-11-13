@@ -242,7 +242,9 @@ class CaddyTakeoverTest {
 
     @Test
     void missingCaddyImageIsBuiltBeforeOldCaddyStops() {
-        node.when("docker image inspect " + net.slavus.spaas.SpaasImages.CADDY, new ExecResult(1, "", "No such image"));
+        node.when("docker image inspect '" + net.slavus.spaas.SpaasImages.caddy() + "'",
+                new ExecResult(1, "", "No such image"));
+        node.when("docker pull", new ExecResult(1, "", "manifest unknown"));
         node.when("--resolve b.example.com", new ExecResult(0, "308", ""));
         node.when("curl ", new ExecResult(0, "200", ""));
         CaddyTakeover t = takeover();
@@ -251,14 +253,16 @@ class CaddyTakeoverTest {
 
         assertEquals("ok", s.status(), s.log());
         List<String> cmds = node.commands();
-        int build = indexOf(cmds, "docker build -t " + net.slavus.spaas.SpaasImages.CADDY);
+        int build = indexOf(cmds, "-t '" + net.slavus.spaas.SpaasImages.caddy() + "'");
         int stop = indexOf(cmds, "docker compose -p old stop proxy");
         assertTrue(build >= 0 && stop > build, cmds.toString());
     }
 
     @Test
     void failedImageBuildNeverStopsProductionCaddy() {
-        node.when("docker image inspect " + net.slavus.spaas.SpaasImages.CADDY, new ExecResult(1, "", "No such image"));
+        node.when("docker image inspect '" + net.slavus.spaas.SpaasImages.caddy() + "'",
+                new ExecResult(1, "", "No such image"));
+        node.when("docker pull", new ExecResult(1, "", "network unreachable"));
         node.when("docker build", new ExecResult(1, "", "network unreachable"));
         CaddyTakeover t = takeover();
         String before = store.head();
@@ -631,11 +635,14 @@ class CaddyTakeoverTest {
     @Test
     void composeHasSameLayoutAsEdgeCompose() throws Exception {
         ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
-        JsonNode expected = yaml.readTree(Files.readAllBytes(Path.of("../deploy/edge/caddy/compose.yml")));
+        // predložak ima prefiks iz varijable (instalacija upisuje stvarni); preuzimanje piše stvarni prefiks
+        JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/edge/caddy/compose.yml"))
+                .replace("${SPAAS_IMAGES_PREFIX:-" + net.slavus.spaas.SpaasImages.DEFAULT_PREFIX + "}",
+                        net.slavus.spaas.SpaasImages.prefix()));
         assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", List.of())));
         // L4 portove kontroler upisuje u označeni blok (CaddyApplier), uz isti image kao deploy compose
         String text = str(CaddyTakeover.caddyCompose("caddy", List.of(), List.of("8080:8080"), List.of()));
-        assertTrue(text.contains("image: " + net.slavus.spaas.SpaasImages.CADDY + "\n"), text);
+        assertTrue(text.contains("image: " + net.slavus.spaas.SpaasImages.caddy() + "\n"), text);
         assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(text));
         assertEquals(List.of("636:636/tcp"), net.slavus.spaas.caddy.CaddyCompose.l4Ports(
                 net.slavus.spaas.caddy.CaddyCompose.withL4Ports(text, List.of("636:636/tcp"))));

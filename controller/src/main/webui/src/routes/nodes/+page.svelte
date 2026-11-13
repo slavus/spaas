@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { canCluster, viewingAs } from '#lib/access.ts';
-	import { api, describe, type Handshakes, type Issue, type NodeSummary } from '#lib/api.ts';
+	import { api, describe, NODE_MODES, type Handshakes, type Issue, type NodeMode, type NodeSummary } from '#lib/api.ts';
 	import { t } from '#lib/i18n/t.ts';
 	import { poll } from '#lib/live.svelte.ts';
 	import { DEFAULT_THRESHOLDS, fmtPct, type NodeMetricsAll } from '#lib/metrics.ts';
@@ -12,7 +12,9 @@
 		handshakeStale,
 		labelChips,
 		labelOptions,
+		modeLed,
 		nodeLed,
+		nodeMode,
 		osLabel,
 		sortNodes,
 		stableOrder,
@@ -38,6 +40,9 @@
 	let error = $state<string | null>(null);
 	let q = $state('');
 	let label = $state('');
+	let mode = $state<NodeMode | ''>('');
+	/** trenutak zadnjeg učitavanja popisa (ms, i u osvježavanju svakih 15 s): LED načina prema zadnjem pushu tada */
+	let loadedAt = $state(0);
 	let sort = $state<SortKey>('load');
 	/** opterećenje iz metrika (popis ne čeka na njih); osvježava se svakih 15 s */
 	let metrics = $state<NodeMetricsAll | null>(null);
@@ -53,8 +58,8 @@
 	let order: string[] = [];
 	let orderKey = '';
 	const shown = $derived.by(() => {
-		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label }), sort, issues, loads);
-		const key = `${sort}|${q}|${label}`;
+		const sorted = sortNodes(filterNodes(nodes ?? [], { q, label, mode }), sort, issues, loads);
+		const key = `${sort}|${q}|${label}|${mode}`;
 		const out = stableOrder(order, sorted, hovering && key === orderKey);
 		order = out.map((n) => n.name);
 		orderKey = key;
@@ -71,10 +76,13 @@
 
 	$effect(() =>
 		poll(async () => {
-			try {
-				metrics = await api.metricsNodes();
-			} catch {
-				// bez metrika popis ostaje kakav je (stupci pokazuju crticu)
+			// popis (način rada i zadnji push agenta) i metrike; LED načina se računa prema trenutku osvježavanja
+			const [m, ns] = await Promise.all([api.metricsNodes().catch(() => null), api.nodes().catch(() => null)]);
+			// bez metrika popis ostaje kakav je (stupci pokazuju crticu)
+			if (m) metrics = m;
+			if (ns) {
+				nodes = ns;
+				loadedAt = Date.now();
 			}
 		}, 15_000)
 	);
@@ -89,6 +97,7 @@
 				api.handshakes().catch(() => null)
 			]);
 			nodes = ns;
+			loadedAt = Date.now();
 			issues = att;
 			handshakes = hs;
 		} catch (e) {
@@ -164,6 +173,10 @@
 				<option value="">{t('nodeovi.sveOznake')}</option>
 				{#each labels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
+			<select aria-label={t('nacinRada.filter')} bind:value={mode}>
+				<option value="">{t('nacinRada.sviNacini')}</option>
+				{#each NODE_MODES as m (m)}<option value={m}>{t(`nacinRada.${m}`)}</option>{/each}
+			</select>
 			<select aria-label={t('nodeovi.sortiraj')} bind:value={sort}>
 				{#each ['load', 'name', 'free', 'attention', 'updates'] as k (k)}<option value={k}>{t(`nodeovi.sort.${k}`)}</option>{/each}
 			</select>
@@ -190,6 +203,7 @@
 							<th>{t('nodeovi.stupac.node')}</th>
 							<th>{t('nodeovi.stupac.oznake')}</th>
 							<th>{t('nodeovi.stupac.wg')}</th>
+							<th>{t('nacinRada.stupac')}</th>
 							<th class="c-m">{t('nodeovi.stupac.cpu')}</th>
 							<th class="c-m">{t('nodeovi.stupac.ramPct')}</th>
 							<th class="c-m">{t('nodeovi.stupac.disk')}</th>
@@ -201,9 +215,10 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="12"></td></tr>{/if}
+						{#if range.start > 0}<tr class="spacer" style:height="{range.start * ROW}px"><td colspan="13"></td></tr>{/if}
 						{#each shown.slice(range.start, range.end) as n (n.name)}
 							{@const h = hs(n)}
+							{@const m = modeLed(nodeMode(n), n.agentLastPush, loadedAt)}
 							{@const th = ths[n.name] ?? DEFAULT_THRESHOLDS}
 							{@const used = n.memTotalMb != null && n.memAvailableMb != null ? n.memTotalMb - n.memAvailableMb : null}
 							<tr class="click" onclick={() => goto(`/nodes/${n.name}`)}>
@@ -220,6 +235,10 @@
 								</td>
 								<td><span class="lbl">{#each labelChips(n.labels) as l (l)}<i>{l}</i>{/each}</span></td>
 								<td class="mu mono">{n.wgIp ?? '—'}</td>
+								<td class="small mode">
+									<Led state={m} title={t(`nacinRada.led.${m}`)} testid="mode-led" />
+									{t(`nacinRada.${nodeMode(n)}`)}
+								</td>
 								{#each [[loads[n.name]?.cpu, th.cpu], [loads[n.name]?.mem, th.mem], [loads[n.name]?.disk, th.disk]] as [v, lim], k (k)}
 									<td data-testid="load-{k}">
 										{#if v == null}<span class="mu">–</span>{:else}
@@ -248,7 +267,7 @@
 								<td class="small" class:bad-t={h?.bad} class:mu={!h?.bad}>{h?.text ?? '—'}</td>
 							</tr>
 						{/each}
-						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="12"></td></tr>{/if}
+						{#if range.end < shown.length}<tr class="spacer" style:height="{(shown.length - range.end) * ROW}px"><td colspan="13"></td></tr>{/if}
 					</tbody>
 				</table>
 			</div>
@@ -274,15 +293,16 @@
 	.fbar select,
 	.fbar input {
 		width: auto;
-		padding: 4px 28px 4px 9px;
+		padding-block: 4px;
+		padding-inline: 9px 28px;
 		font-size: 12.5px;
 		border-width: 1.5px;
 	}
 
 	.fbar input {
-		padding-right: 9px;
+		padding-inline-end: 9px;
 		min-width: 240px;
-		margin-left: auto;
+		margin-inline-start: auto;
 	}
 
 	.vwrap.virtual {
@@ -327,7 +347,7 @@
 
 	.mrow b {
 		font-weight: 500;
-		text-align: right;
+		text-align: end;
 		font-size: 12px;
 	}
 
@@ -351,7 +371,7 @@
 	}
 
 	.nm :global(.chip) {
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.ip {
@@ -382,6 +402,10 @@
 		font-size: 12px;
 	}
 
+	.mode :global(.led) {
+		margin-inline-end: 6px;
+	}
+
 	.small {
 		font-size: 12.5px;
 	}
@@ -391,7 +415,7 @@
 	}
 
 	td :global(.chip.drift) {
-		margin-left: 4px;
+		margin-inline-start: 4px;
 	}
 
 	.sr {

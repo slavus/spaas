@@ -43,19 +43,49 @@ public final class ProbeGuard {
 
     static String check(String host, int port, BackupTarget current, List<String> allow, String wgSubnet,
             Resolver resolver) {
+        if (host != null && !host.isBlank() && isCurrent(normalize(host), port, current)) {
+            return host;
+        }
+        return check(host, port, allow, "backup.probeAllow", "trenutni cilj", PUBLIC_PORTS, wgSubnet, resolver);
+    }
+
+    /** Uobičajeni portovi SSH git poslužitelja za probu javnog hosta (22, 443 kao ssh.github.com, 2222). */
+    public static final List<Integer> GIT_PUBLIC_PORTS = List.of(22, 443, 2222);
+
+    /**
+     * Proba novog git remotea: trenutni remote ({@code currentHost}/{@code currentPort}), host iz {@code git.probeAllow}
+     * u {@code cluster.yml}, inače samo {@link #GIT_PUBLIC_PORTS} na javnom hostu (spaja se na razriješenu adresu).
+     *
+     * @return adresa na koju se proba spaja
+     * @throws ValidationException 422 {@value #CODE}
+     */
+    public static String checkGit(String host, int port, String currentHost, int currentPort, List<String> allow,
+            String wgSubnet) {
+        return checkGit(host, port, currentHost, currentPort, allow, wgSubnet, InetAddress::getAllByName);
+    }
+
+    static String checkGit(String host, int port, String currentHost, int currentPort, List<String> allow,
+            String wgSubnet, Resolver resolver) {
+        if (host != null && currentHost != null && normalize(host).equals(normalize(currentHost))
+                && port == currentPort) {
+            return host;
+        }
+        return check(host, port, allow, "git.probeAllow", "trenutni remote", GIT_PUBLIC_PORTS, wgSubnet, resolver);
+    }
+
+    private static String check(String host, int port, List<String> allow, String allowKey, String currentName,
+            List<Integer> publicPorts, String wgSubnet, Resolver resolver) {
         if (host == null || host.isBlank()) {
             throw refused("Proba nema host");
         }
         String h = normalize(host);
-        if (isCurrent(h, port, current)) {
-            return host;
-        }
         if (allow != null && allow.stream().filter(a -> a != null).map(ProbeGuard::normalize).anyMatch(h::equals)) {
             return host;
         }
-        if (!PUBLIC_PORTS.contains(port)) {
-            throw refused("Proba je dopuštena samo na port 22 ili 23, osim za trenutni cilj ili host iz"
-                    + " backup.probeAllow u cluster.yml");
+        if (!publicPorts.contains(port)) {
+            throw refused("Proba je dopuštena samo na port " + String.join(" ili ",
+                    publicPorts.stream().map(String::valueOf).toList()) + ", osim za " + currentName + " ili host iz "
+                    + allowKey + " u cluster.yml");
         }
         if (h.equals("host.docker.internal") || h.equals("localhost") || h.endsWith(".localhost")) {
             throw refused("Proba unutarnjih adresa nije dopuštena: " + host);
@@ -72,7 +102,7 @@ public final class ProbeGuard {
         for (InetAddress a : all) {
             if (!PublicAddress.isPublic(a, wgSubnet)) {
                 throw refused("Proba unutarnjih adresa nije dopuštena: " + host + " (" + a.getHostAddress() + ");"
-                        + " za cilj u vlastitoj mreži dodaj host u backup.probeAllow u cluster.yml");
+                        + " za host u vlastitoj mreži dodaj ga u " + allowKey + " u cluster.yml");
             }
         }
         return all[0].getHostAddress();

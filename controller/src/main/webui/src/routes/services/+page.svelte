@@ -91,15 +91,16 @@
 	.fbar select,
 	.fbar input {
 		width: auto;
-		padding: 4px 28px 4px 9px;
+		padding-block: 4px;
+		padding-inline: 9px 28px;
 		font-size: 12.5px;
 		border-width: 1.5px;
 	}
 
 	.fbar input {
-		padding-right: 9px;
+		padding-inline-end: 9px;
 		min-width: 240px;
-		margin-left: auto;
+		margin-inline-start: auto;
 	}
 
 	.clear {

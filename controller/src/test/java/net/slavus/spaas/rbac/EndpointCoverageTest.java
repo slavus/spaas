@@ -29,24 +29,30 @@ import org.junit.jupiter.api.Test;
 /**
  * Svaka metoda resursa (klasa s {@code @Path} u {@code net.slavus.spaas}, i naslijeđene metode) ima točno jednu od
  * {@link Requires}, {@link AnyUser} ili {@link Public}; novi endpoint bez zadanih prava ruši ovaj test. {@link Public}
- * je dopušten samo za korake prijave i webhook gita. {@link EndpointPolicies} (što filtar stvarno koristi, bez
+ * je dopušten samo za korake prijave, webhook gita i javne podatke stranice prijave. {@link EndpointPolicies} (što filtar stvarno koristi, bez
  * refleksije) mora biti točno ono što kažu anotacije.
  */
-class EndpointCoverageTest {
+public class EndpointCoverageTest {
 
     /** Klasa#metoda koje smiju biti bez sesije (i koje {@code SessionFilter} propušta). */
     static final Set<String> PUBLIC_ALLOWED = Set.of(
             "net.slavus.spaas.auth.AuthResource#login",
             "net.slavus.spaas.auth.AuthResource#totp",
             "net.slavus.spaas.auth.AuthResource#enroll",
-            "net.slavus.spaas.sync.WebhookResource#receive");
+            "net.slavus.spaas.sync.WebhookResource#receive",
+            // stranica prijave: zadani jezik klastera (i od Taska 11 način postavljanja), ništa osjetljivo
+            "net.slavus.spaas.api.PublicResource#info",
+            // čarobnjak postavljanja (Task 11): vlastiti jednokratni token, 404 kad postavljanje nije potrebno
+            "net.slavus.spaas.setup.SetupResource#info",
+            "net.slavus.spaas.setup.SetupResource#probe",
+            "net.slavus.spaas.setup.SetupResource#setup");
 
     static final java.nio.file.Path SOURCE = java.nio.file.Path.of(
             "src/main/java/net/slavus/spaas/rbac/EndpointPolicies.java");
     static final java.nio.file.Path GENERATED = java.nio.file.Path.of("target/EndpointPolicies.java");
 
     /** Metoda resursa: {@code type} je klasa s {@code @Path} (i kad je metoda naslijeđena). */
-    record Endpoint(Class<?> type, Method method) {
+    public record Endpoint(Class<?> type, Method method) {
         String id() {
             return type.getName() + "#" + method.getName();
         }
@@ -56,13 +62,15 @@ class EndpointCoverageTest {
         }
     }
 
-    static List<Class<?>> resourceClasses() throws IOException, ClassNotFoundException {
+    public static List<Class<?>> resourceClasses() throws IOException, ClassNotFoundException {
         java.nio.file.Path root;
         try {
             root = java.nio.file.Path.of(Requires.class.getProtectionDomain().getCodeSource().getLocation().toURI());
         } catch (java.net.URISyntaxException e) {
             throw new IllegalStateException(e);
         }
+        // failsafe (IT) stavlja na classpath jar projekta, a ne target/classes
+        if (Files.isRegularFile(root)) root = java.nio.file.FileSystems.newFileSystem(root).getPath("/");
         List<Class<?>> out = new ArrayList<>();
         try (Stream<java.nio.file.Path> files = Files.walk(root.resolve("net/slavus/spaas"))) {
             for (java.nio.file.Path f : files.filter(p -> p.toString().endsWith(".class")).sorted().toList()) {
@@ -78,7 +86,7 @@ class EndpointCoverageTest {
     }
 
     /** Deklarirane i naslijeđene (nadklase, sučelja) metode; JAX-RS anotacije se nasljeđuju s nadmetode. */
-    static List<Endpoint> endpoints() throws Exception {
+    public static List<Endpoint> endpoints() throws Exception {
         List<Endpoint> out = new ArrayList<>();
         for (Class<?> c : resourceClasses()) {
             Map<String, Method> bySignature = new LinkedHashMap<>();
@@ -108,7 +116,7 @@ class EndpointCoverageTest {
     }
 
     /** Anotacija s metode ili iste metode u nadklasi ili sučelju. */
-    static <A extends Annotation> A find(Class<?> type, Method m, Class<A> a) {
+    public static <A extends Annotation> A find(Class<?> type, Method m, Class<A> a) {
         for (Method candidate : hierarchy(type, m)) {
             A found = candidate.getAnnotation(a);
             if (found != null) {
@@ -136,7 +144,7 @@ class EndpointCoverageTest {
         return out;
     }
 
-    static String httpMethod(Class<?> type, Method m) {
+    public static String httpMethod(Class<?> type, Method m) {
         for (Method candidate : hierarchy(type, m)) {
             for (Annotation a : candidate.getAnnotations()) {
                 HttpMethod h = a.annotationType().getAnnotation(HttpMethod.class);

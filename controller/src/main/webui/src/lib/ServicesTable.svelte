@@ -97,17 +97,17 @@
 
 <style>
 	.ctrs :global(.chip) {
-		margin-right: 4px;
+		margin-inline-end: 4px;
 	}
 
 	.run {
 		font-size: 11.5px;
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 
 	.team {
 		font: 500 11px var(--mono);
 		color: var(--mu);
-		margin-left: 6px;
+		margin-inline-start: 6px;
 	}
 </style>

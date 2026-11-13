@@ -271,7 +271,7 @@
 			{#if mode === 'text'}
 				<p class="mu desc">{hiddenMark ? t('servis.envTekstOpisBezCitanja') : t('servis.envTekstOpis')}</p>
 				<Code title="services/{service}/.env">
-					<textarea class="ed" spellcheck="false" aria-label=".env" value={text}
+					<textarea class="ed" dir="ltr" spellcheck="false" aria-label=".env" value={text}
 						oninput={(e) => {
 							text = e.currentTarget.value;
 							applyText();
@@ -582,12 +582,12 @@ services/{service}/.env.age
 
 	.acts {
 		width: 130px;
-		text-align: right;
+		text-align: end;
 		white-space: nowrap;
 	}
 
 	.acts .act + .act {
-		margin-left: 10px;
+		margin-inline-start: 10px;
 	}
 
 	.reveal-list {
@@ -640,7 +640,8 @@ services/{service}/.env.age
 	}
 
 	.preview ul {
-		margin: 4px 0 0 18px;
+		margin-block: 4px 0;
+		margin-inline: 18px 0;
 	}
 
 	.side pre .c {

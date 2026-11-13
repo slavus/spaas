@@ -1,5 +1,6 @@
 import { goto } from '$app/navigation';
 import type { Me } from './access';
+import { apiMessage } from './errorInfo';
 import { t } from './i18n/t';
 import type {
 	AttentionItem,
@@ -25,6 +26,64 @@ export interface Status {
 	allowServicesOnEdge?: boolean;
 	/** pažnja klastera (breakglass, LDAP sinkronizacija); samo uz `users.manage` */
 	clusterAttention?: Issue[];
+	/** zadnji uspješan dohvat repoa (ISO); null kad ga još nije bilo ili bez `node.view` i `svc.view` */
+	syncedAt?: string | null;
+	/** način mreže klastera (`wireguard`, `swarm`); null kad repo nije čitljiv */
+	network?: string | null;
+	/** runtime kontejnera (zasad `docker`) */
+	runtime?: string;
+	/** verzija kontrolera */
+	version?: string;
+}
+
+/** `GET /api/public`: bez prijave, za stranicu prijave. `setupRequired` puni način postavljanja (Task 11). */
+export interface PublicInfo {
+	setupRequired: boolean;
+	defaultLanguage: string;
+	/** nasumičan po procesu kontrolera: nakon postavljanja GUI čeka novi proces */
+	bootId: string;
+}
+
+/** Zaglavlje s tokenom postavljanja (`SetupResource.HEADER`). */
+export const SETUP_HEADER = 'X-Spaas-Setup-Token';
+
+/** `GET /api/setup`: javni ključ kontrolera (deploy ključ), bazna putanja, adresa edgea i DNS provideri. */
+export interface SetupInfo {
+	sshPublicKey: string;
+	basePath: string;
+	edgeAddress: string;
+	dnsProviders: { id: string; envKeys: string[] }[];
+	/** javna adresa edgea koju je install.sh prepoznao (null: nije) */
+	publicAddress: string | null;
+}
+
+/** `POST /api/setup/repo-probe`: host ključ i otisak; uz potvrđeni ključ i dostupnost deploy ključem. */
+export interface SetupRepoProbe {
+	hostKey: string | null;
+	fingerprint: string | null;
+	reachable: boolean | null;
+	authFailed: boolean | null;
+	error: string | null;
+}
+
+export interface SetupRequest {
+	baseDomain: string;
+	acmeEmail: string;
+	tls: 'dns' | 'internal';
+	dnsProvider: string | null;
+	dnsValues: Record<string, string>;
+	repo: string;
+	repoHostKey: string | null;
+	adminPassword: string;
+	language: string;
+	publicAddress: string;
+}
+
+/** `caddy`: started, skipped (postojeći server) ili failed (`caddyError`). */
+export interface SetupDone {
+	restart: boolean;
+	caddy: 'started' | 'skipped' | 'failed';
+	caddyError: string | null;
 }
 
 /**
@@ -419,6 +478,27 @@ export interface NodeSummary {
 	schedulable?: boolean;
 	/** operacija koja trenutno drži node (npr. "restart noda"); null kad je slobodan */
 	busy?: string | null;
+	/** način rada: ssh (kontroler čita metrike SSH-om) ili agent (kolektor šalje preko wg0); bez polja ssh */
+	mode?: NodeMode;
+	/** zadnji push agenta (ISO-8601, od pokretanja kontrolera); null bez njega */
+	agentLastPush?: string | null;
+}
+
+/** Načini rada noda (`NodeConfig.Mode`); oznake su u katalogu pod `nacinRada.<način>`. */
+export const NODE_MODES = ['ssh', 'agent'] as const;
+export type NodeMode = (typeof NODE_MODES)[number];
+
+/** Upozorenje promjene načina rada (npr. `AGENT_PORT_PUBLIC`); poruka poslužitelja je hrvatska. */
+export interface CodedWarning {
+	code: string;
+	message: string;
+}
+
+/** `PUT /api/nodes/{n}/mode`: commit (HEAD kad se ništa nije promijenilo) i posao koji način primijeni na nodeu. */
+export interface NodeModeResult {
+	commit: string;
+	jobId: string;
+	warnings: CodedWarning[];
 }
 
 export interface AddNodeRequest {
@@ -436,6 +516,8 @@ export interface AddNodeRequest {
 	profiles?: string[];
 	extraPackages?: string[];
 	hook?: string | null;
+	/** način rada novog noda (samo `provision`); zadano ssh */
+	nodeMode?: NodeMode;
 }
 
 /** Probe noda; uz potvrđeni otisak i pristup, distribucija i hardver. */
@@ -604,7 +686,7 @@ export interface CaddyImageStatus {
 	current: string | null;
 	wanted: string;
 	upToDate: boolean;
-	/** trenutni image ima L4 modul (spaas/caddy:0.5.0 ili noviji), pa L4 rute rade i bez nadogradnje */
+	/** trenutni image ima L4 modul (spaas Caddy 0.5.0 ili noviji: spaas/caddy ili <registry>/spaas-caddy), pa L4 rute rade i bez nadogradnje */
 	l4?: boolean;
 }
 
@@ -929,6 +1011,161 @@ export interface DeletedService {
 	finalTs: string;
 	keepUntil: string;
 	purgeable: boolean;
+}
+
+/** DNS provider za wildcard certifikat; varijable (`envKeys`) idu samo u `.env` Caddyja na edgeu */
+export interface DnsProvider {
+	id: string;
+	caddyName: string;
+	envKeys: string[];
+	/** prvi tag spaas Caddyja s pluginom; null: svaki */
+	since: string | null;
+}
+
+/** Postavke → Klaster (`GET /api/cluster/settings`); vrijednosti DNS providera nikad ne dolaze */
+export interface ClusterSettingsView {
+	head: string;
+	name: string;
+	baseDomain: string;
+	acmeEmail: string;
+	tlsMode: string;
+	dnsProvider: string | null;
+	/** sve varijable providera postoje u .env Caddyja; null: edge nije dostupan */
+	dnsTokenSet: boolean | null;
+	defaultLanguage: string;
+	network: string;
+	runtime: string;
+	nodes: { node: string; dockerVersion: string | null }[];
+	git: { url: string | null; head: string; syncedAt: string | null; error: string | null };
+	dnsProviders: DnsProvider[];
+	caddyImage: string | null;
+	/** javni ključ kontrolera: deploy key s pravom pisanja na novom remoteu */
+	deployKey: string | null;
+}
+
+/** Prijelaz mreže u tijeku (`networkMigration` u cluster.yml) */
+export interface NetworkMigration {
+	from: string;
+	to: string;
+	pending: string[];
+	done: string[];
+	failedNode?: string | null;
+	error?: string | null;
+	startedBy: string;
+	startedAt: string;
+}
+
+/** Postavke → Klaster → Mreža (`GET /api/cluster/network`) */
+/** Postavke → Klaster → Verzija spaasa: noviji tagovi izdanja, samo iz predmemorije */
+export interface SelfUpgradeOptions {
+	current: string;
+	/** SPAAS_CONTROLLER_IMAGE; null kad kontroler nije instaliran kroz install.sh */
+	image: string | null;
+	tags: string[];
+	checkedAt: string | null;
+	error: string | null;
+	refreshing: boolean;
+}
+
+/** zapis zadnje nadogradnje spaasa (self-upgrade.json) */
+export interface SelfUpgradeMarker {
+	id: string;
+	from: string;
+	to: string;
+	fromImage?: string;
+	toImage?: string;
+	status: 'pending' | 'done' | 'rolled-back' | 'failed';
+	startedAt?: string;
+	finishedAt?: string;
+	reason?: string;
+	backupDir?: string;
+	formatReverted?: boolean;
+	rollbackReady?: boolean;
+}
+
+export interface SelfUpgradeOverview {
+	current: string;
+	options: SelfUpgradeOptions;
+	marker: SelfUpgradeMarker | null;
+	head: string;
+}
+
+export interface SelfUpgradePlan {
+	from: string;
+	to: string;
+	fromImage: string | null;
+	toImage: string | null;
+	head: string;
+	steps: string[];
+	blockers: { code: string; message: string }[];
+}
+
+export interface NetworkStatus {
+	head: string;
+	network: string;
+	migration: NetworkMigration | null;
+	/** posao prebacivanja koji upravo radi */
+	jobId: string | null;
+}
+
+/** nalaz provjere prije prebacivanja; `node` null za nalaz klastera */
+export interface NetworkProblem {
+	code: string;
+	node: string | null;
+	message: string;
+}
+
+export interface NetworkPreflight {
+	blockers: NetworkProblem[];
+	/** rizici koje admin mora izričito prihvatiti (npr. FIREWALL_DEFERRED) */
+	warnings: NetworkProblem[];
+	/** servisi po nodeu kojima se compose prepisuje (kratki prekid izloženog kontejnera) */
+	plan: { node: string; services: string[] }[];
+}
+
+export interface ClusterSettingsRequest {
+	expectedHead: string;
+	baseDomain: string;
+	acmeEmail: string;
+	defaultLanguage: string;
+}
+
+export interface ClusterSettingsWarning {
+	code: string;
+	message: string;
+	count: number | null;
+}
+
+export interface ClusterSettingsSaved {
+	commit: string;
+	warnings: ClusterSettingsWarning[];
+	/** Caddy nije primijenjen (watcher ponavlja) */
+	applyError: string | null;
+	notes: string[];
+}
+
+export interface DnsSettingsRequest {
+	expectedHead: string;
+	provider: string;
+	values: Record<string, string>;
+}
+
+/** host ključ i stanje novog git remotea; ništa se ne sprema */
+export interface RemoteProbe {
+	hostKey: string | null;
+	fingerprint: string | null;
+	reachable: boolean;
+	empty: boolean;
+	containsHead: boolean;
+	/** main remotea je predak trenutnog commita: kontroler gura fast-forward */
+	behind: boolean;
+	error: string | null;
+}
+
+export interface RemoteChangeRequest {
+	url: string;
+	hostKey: string | null;
+	expectedHead: string;
 }
 
 export interface BackupTarget {
@@ -1543,7 +1780,9 @@ export class ApiError extends Error {
 		readonly status: number,
 		message: string,
 		/** oznaka greške u logu kontrolera (500) */
-		readonly errorId: string | null = null
+		readonly errorId: string | null = null,
+		/** strojni kod greške (`code` u tijelu odgovora); GUI ga prevodi (`greska.kod.<CODE>`) */
+		readonly code: string | null = null
 	) {
 		super(message);
 	}
@@ -1559,10 +1798,10 @@ export class UnauthorizedError extends ApiError {}
 export class ForbiddenError extends ApiError {
 	constructor(
 		message: string,
-		readonly code: string | null,
+		code: string | null,
 		readonly perm: string | null
 	) {
-		super(403, message);
+		super(403, message, null, code);
 	}
 }
 
@@ -1570,9 +1809,10 @@ export class ForbiddenError extends ApiError {
 export class ThrottledError extends ApiError {
 	constructor(
 		message: string,
-		readonly retryAfter: number | null
+		readonly retryAfter: number | null,
+		code: string | null = null
 	) {
-		super(429, message);
+		super(429, message, null, code);
 	}
 }
 
@@ -1584,9 +1824,9 @@ export class ConflictError extends ApiError {
 	constructor(
 		message: string,
 		readonly currentHead: string | null,
-		readonly code: string | null = null
+		code: string | null = null
 	) {
-		super(409, message);
+		super(409, message, null, code);
 	}
 
 	get busy(): boolean {
@@ -1598,19 +1838,21 @@ export class ConflictError extends ApiError {
 export class ValidationError extends ApiError {
 	constructor(
 		message: string,
-		readonly violations: Violation[]
+		readonly violations: Violation[],
+		code: string | null = null
 	) {
-		super(422, message);
+		super(422, message, null, code);
 	}
 }
 
-/** Hrvatska poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. */
+/**
+ * Poruka za grešku poziva: nedostupan kontroler (fetch baca) ili odgovor s greškom. Poznati kod greške prevodi se na
+ * jezik sučelja, a hrvatska poruka poslužitelja ide uz njega u zagradi (`apiMessage`).
+ */
 export function describe(e: unknown): string {
-	if (e instanceof ValidationError && e.violations.length > 0) {
-		return t('greska.opcenito', { poruka: e.violations.map((v) => v.message).join('; ') });
-	}
 	if (e instanceof ApiError) {
-		return t('greska.opcenito', { poruka: e.message });
+		const m = apiMessage(e);
+		return t('greska.opcenito', { poruka: m.detail ? `${m.text} (${m.detail})` : m.text });
 	}
 	return t('greska.mreza');
 }
@@ -1622,11 +1864,14 @@ interface Options {
 	contentType?: string;
 	/** odgovor je tekst (npr. YAML), ne JSON */
 	text?: boolean;
+	/** dodatna zaglavlja (npr. token postavljanja) */
+	headers?: Record<string, string>;
 }
 
 async function request<T>(method: string, path: string, body?: unknown, opts: Options = {}): Promise<T> {
 	const headers: Record<string, string> = {
-		Accept: opts.text ? 'application/yaml, text/plain' : 'application/json'
+		Accept: opts.text ? 'application/yaml, text/plain' : 'application/json',
+		...opts.headers
 	};
 	if (body !== undefined) headers['Content-Type'] = opts.contentType ?? 'application/json';
 	const res = await fetch(path, {
@@ -1663,22 +1908,22 @@ async function request<T>(method: string, path: string, body?: unknown, opts: Op
 		if (opts.redirectOn401 !== false && !location.pathname.startsWith('/login')) {
 			await goto('/login');
 		}
-		throw new UnauthorizedError(401, message);
+		throw new UnauthorizedError(401, message, null, err.code ?? null);
 	}
 	if (res.status === 403) {
 		throw new ForbiddenError(message, err.code ?? null, err.perm ?? null);
 	}
 	if (res.status === 429) {
 		const after = Number(res.headers.get('Retry-After'));
-		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null);
+		throw new ThrottledError(message, Number.isFinite(after) && after > 0 ? after : null, err.code ?? null);
 	}
 	if (res.status === 409) {
 		throw new ConflictError(message, err.currentHead ?? null, err.code ?? null);
 	}
 	if (res.status === 422) {
-		throw new ValidationError(message, err.violations ?? []);
+		throw new ValidationError(message, err.violations ?? [], err.code ?? null);
 	}
-	throw new ApiError(res.status, message, err.errorId ?? null);
+	throw new ApiError(res.status, message, err.errorId ?? null, err.code ?? null);
 }
 
 const enc = encodeURIComponent;
@@ -1698,6 +1943,22 @@ export const api = {
 	changePassword: (old: string, password: string) =>
 		request<void>('POST', '/api/auth/password', { old, new: password }),
 	me: () => request<Me>('GET', '/api/auth/me'),
+	/** jezik sučelja prijavljenog korisnika; dopušten i u načinu „prikaži kao“; 422 `LANG_UNKNOWN` */
+	setLang: (lang: string) => request<void>('PUT', '/api/auth/lang', { lang }),
+	/** bez prijave: zadani jezik klastera za stranicu prijave (ništa osjetljivo) */
+	publicInfo: () => request<PublicInfo>('GET', '/api/public', undefined, { redirectOn401: false }),
+	/** čarobnjak postavljanja: token samo u zaglavlju (nikad u URL-u ni tijelu), 401 ne vodi na prijavu */
+	setupInfo: (token: string) =>
+		request<SetupInfo>('GET', '/api/setup', undefined, { redirectOn401: false, headers: { [SETUP_HEADER]: token } }),
+	setupProbe: (token: string, repo: string, hostKey: string | null) =>
+		request<SetupRepoProbe>(
+			'POST',
+			'/api/setup/repo-probe',
+			{ repo, hostKey },
+			{ redirectOn401: false, headers: { [SETUP_HEADER]: token } }
+		),
+	setup: (token: string, body: SetupRequest) =>
+		request<SetupDone>('POST', '/api/setup', body, { redirectOn401: false, headers: { [SETUP_HEADER]: token } }),
 	/** „prikaži kao“ (provjera prava): sesija dobiva prava drugog korisnika, samo za čitanje; traži `users.manage` */
 	viewAs: (username: string) => request<void>('POST', '/api/auth/view-as', { username }),
 	/** kraj načina „prikaži kao“ */
@@ -1871,7 +2132,8 @@ export const api = {
 	probeNode: (address: string, port: number, hostKey?: string, basePath?: string) =>
 		request<NodeProbe>('POST', '/api/nodes/probe', hostKey ? { address, port, hostKey, basePath } : { address, port }),
 	/** existing: {commit, jobId} (instalacija spaas-node); provision: {jobId} posla pripreme */
-	addNode: (req: AddNodeRequest) => request<{ commit?: string; jobId: string }>('POST', '/api/nodes', req),
+	addNode: (req: AddNodeRequest) =>
+		request<{ commit?: string; jobId: string; warnings?: CodedWarning[] }>('POST', '/api/nodes', req),
 	previewScript: (req: PreviewRequest) => request<{ script: string }>('POST', '/api/nodes/preview', req),
 	resumeProvision: (node: string) => request<JobRef>('POST', `/api/nodes/${enc(node)}/provision`),
 	/** ponovna instalacija spaas-node (kolektor metrika, backup) kao posao; 409 NODE_BUSY dok node radi drugo */
@@ -1881,6 +2143,9 @@ export const api = {
 	/** cordon: false isključuje node iz preporuke smještaja novih servisa */
 	setSchedulable: (node: string, value: boolean) =>
 		request<{ commit: string }>('PUT', `/api/nodes/${enc(node)}/schedulable`, { value }),
+	/** način rada noda; 409 kad se repo pomaknuo ili je node zauzet, 422 AGENT_NOT_ON_EDGE / NO_WG_IP */
+	setNodeMode: (node: string, mode: NodeMode, expectedHead: string | null) =>
+		request<NodeModeResult>('PUT', `/api/nodes/${enc(node)}/mode`, { mode, expectedHead }),
 	attention: () => request<Record<string, Issue[]>>('GET', '/api/attention/nodes'),
 	nodeAttention: (node: string) => request<Issue[]>('GET', `/api/attention/nodes/${enc(node)}`),
 	handshakes: () => request<Handshakes>('GET', '/api/attention/handshakes'),
@@ -1970,6 +2235,36 @@ export const api = {
 		request<ActionResult>('POST', `/api/services/${enc(service)}/actions/${action}`),
 	logs: (service: string, tail: number) =>
 		request<{ text: string }>('GET', `/api/services/${enc(service)}/logs?tail=${tail}`),
+	/** Postavke → Klaster */
+	clusterSettings: () => request<ClusterSettingsView>('GET', '/api/cluster/settings'),
+	/** jedan commit: cluster.yml i (kad se mijenja domena ili e-mail) Caddyfile */
+	putClusterSettings: (body: ClusterSettingsRequest) =>
+		request<ClusterSettingsSaved>('PUT', '/api/cluster/settings', body),
+	/** vrijednosti idu samo u .env Caddyja na edgeu; posao rekreira Caddy */
+	putClusterDns: (body: DnsSettingsRequest) =>
+		request<{ commit: string; jobId: string }>('PUT', '/api/cluster/settings/dns', body),
+	probeGitRemote: (url: string) => request<RemoteProbe>('POST', '/api/cluster/git-remote/probe', { url }),
+	/** 202: kontroler se ponovno pokreće s novim remoteom */
+	changeGitRemote: (body: RemoteChangeRequest) =>
+		request<{ restart: boolean }>('POST', '/api/cluster/git-remote', body),
+	/** Postavke → Klaster → Verzija spaasa */
+	selfUpgrade: () => request<SelfUpgradeOverview>('GET', '/api/system/upgrade'),
+	selfUpgradePlan: (tag: string) =>
+		request<SelfUpgradePlan>('GET', `/api/system/upgrade/plan?tag=${encodeURIComponent(tag)}`),
+	startSelfUpgrade: (body: { tag: string; expectedHead: string }) =>
+		request<{ jobId: string }>('POST', '/api/system/upgrade', body),
+	/** 202: tagovi se dohvaćaju u pozadini; prečesto 429 */
+	refreshSelfUpgrade: () => request<{ refreshing: boolean }>('POST', '/api/system/upgrade/refresh'),
+	/** Postavke → Klaster → Mreža */
+	networkStatus: () => request<NetworkStatus>('GET', '/api/cluster/network'),
+	/** SSH provjera nodeova; ništa se ne mijenja */
+	networkPreflight: (to: string) =>
+		request<NetworkPreflight>('GET', `/api/cluster/network/preflight?to=${encodeURIComponent(to)}`),
+	startNetworkSwitch: (body: { to: string; expectedHead: string; acceptRisks: string[] }) =>
+		request<{ jobId: string }>('POST', '/api/cluster/network', body),
+	/** nastavak: provjera se ponavlja, a njezina upozorenja treba ponovno prihvatiti */
+	resumeNetworkSwitch: (expectedHead: string, acceptRisks: string[]) =>
+		request<{ jobId: string }>('POST', '/api/cluster/network/resume', { expectedHead, acceptRisks }),
 	/** null dok cilj nije postavljen (204) */
 	backupTarget: () => request<BackupTarget | null>('GET', '/api/backup/target'),
 	/** commit i posao ponovne instalacije skripti svih servisa */

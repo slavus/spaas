@@ -187,7 +187,8 @@ public class NodeUpdateJob {
     public NodeUpdateJob(GitStore git, NodeExecutors executors, JobService jobs, Audit audit, DataSource ds,
             NodeOps ops, OsUpdateStatusService status, BackupStatusService backupStatus, WireguardService wireguard,
             net.slavus.spaas.upgrade.KeptDirs keptDirs,
-            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl) {
+            @ConfigProperty(name = "spaas.repo-url") Optional<String> repoUrl,
+            @ConfigProperty(name = "spaas.state-dir") String stateDir) {
         this(git, executors, jobs, audit, ds, ops, status, backupStatus::run, new Handshakes() {
             @Override
             public Optional<Duration> age(String node) {
@@ -199,7 +200,7 @@ public class NodeUpdateJob {
                 return wireguard.handshakeAges();
             }
         }, new ServiceDeployer(NodeUpdateJob::realSleep, Duration.ofSeconds(5), Duration.ofMinutes(5)), Instant::now,
-                NodeUpdateJob::realSleep, repoUrl.filter(u -> !u.isBlank()).isPresent());
+                NodeUpdateJob::realSleep, net.slavus.spaas.repo.GitStoreProducer.remoteConfigured(repoUrl, stateDir));
         this.guardedServices = keptDirs::guardedServices;
     }
 
@@ -824,6 +825,8 @@ public class NodeUpdateJob {
      * kojem je prozor istekao prije početka postaje {@code expired}; plan čiji je node zauzet čeka sljedeći krug.
      */
     void tick() {
+        // repo u novijem formatu: kontroler samo čita i ne dira nodeove; planovi čekaju povratak formata
+        if (net.slavus.spaas.repo.RepoFormatGuard.newer(git)) return;
         Instant now = clock.get();
         for (RebootPlans.Plan p : plans.open()) {
             if (activePlans.contains(p.id()) || now.isBefore(p.windowStart())) continue;

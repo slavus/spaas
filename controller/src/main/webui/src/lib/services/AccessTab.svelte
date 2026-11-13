@@ -199,7 +199,7 @@
 
 <style>
 	.act {
-		text-align: right;
+		text-align: end;
 		white-space: nowrap;
 	}
 

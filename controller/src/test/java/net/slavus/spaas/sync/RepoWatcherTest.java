@@ -380,6 +380,34 @@ class RepoWatcherTest {
         assertEquals("lokalna i udaljena grana su se razišle", w.lastError());
     }
 
+    /** Zadnji uspješni dohvat remotea: prazno prije prvog, ne mijenja se kad dohvat padne ili se grane razilaze. */
+    @Test
+    void lastSyncAtOnlyOnSuccess() throws Exception {
+        RepoWatcher w = watcher();
+        assertTrue(w.lastSyncAt().isEmpty());
+
+        java.time.Instant before = java.time.Instant.now();
+        w.sync();
+        java.time.Instant ok = w.lastSyncAt().orElseThrow();
+        assertFalse(ok.isBefore(before.minusSeconds(1)), ok + " < " + before);
+
+        // remote nedostupan: dohvat baca, vrijeme ostaje
+        Path bare = tmp.resolve("remote.git");
+        Path moved = tmp.resolve("remote-moved.git");
+        Files.move(bare, moved);
+        w.sync();
+        assertNotNull(w.lastError());
+        assertEquals(java.util.Optional.of(ok), w.lastSyncAt());
+        Files.move(moved, bare);
+
+        // razišle grane: nije uspješna sinkronizacija
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        remoteCommit(Map.of("services/alfa/compose.yml", utf8(compose("alfa").replace("nginx:1", "nginx:2"))));
+        w.sync();
+        assertEquals("lokalna i udaljena grana su se razišle", w.lastError());
+        assertEquals(java.util.Optional.of(ok), w.lastSyncAt());
+    }
+
     @Test
     void applyErrorIsKeptNotThrown() throws Exception {
         edge = new RecordingExecutor().spaasCaddy("/services/caddy").when(" pull", new ExecResult(1, "", "manifest unknown"));
@@ -681,7 +709,7 @@ class RepoWatcherTest {
     private void l4Edge() throws Exception {
         net.slavus.spaas.caddy.EdgeCaddyState.reset();
         edge.seed("/services/caddy/compose.yml", net.slavus.spaas.caddy.CaddyCompose.withL4Ports(
-                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.CADDY
+                "name: caddy\nservices:\n  caddy:\n    image: " + net.slavus.spaas.SpaasImages.caddy()
                         + "\n    ports:\n      - \"80:80\"\n", List.of()).getBytes(StandardCharsets.UTF_8))
                 .seed("/services/caddy/conf/Caddyfile", utf8("{\n}\n"));
         remoteCommit(Map.of("nodes/edge.yml", utf8("name: edge\naddress: 127.0.0.1\nhostKey: SHA256:x\norigin: spaas\n"

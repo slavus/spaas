@@ -181,8 +181,13 @@ public class BackupStatusService {
         this.now = now;
     }
 
+    /** Način postavljanja: bez repoa nema što sinkronizirati (null izvan CDI-ja). */
+    @Inject
+    net.slavus.spaas.setup.SetupState setup;
+
     @Scheduled(every = "5m", delayed = "1m", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void scheduledSync() {
+        if (setup != null && setup.required()) return;
         try {
             sync();
         } catch (RuntimeException e) {

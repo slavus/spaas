@@ -84,7 +84,7 @@
 	}
 
 	.st {
-		margin-left: auto;
+		margin-inline-start: auto;
 		font-size: 12px;
 		color: var(--mu);
 	}

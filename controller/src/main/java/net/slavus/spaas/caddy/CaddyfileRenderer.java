@@ -22,7 +22,7 @@ import net.slavus.spaas.routes.ExternalRoute;
  *
  * <p>Sintaksa provjerena prema Caddy dokumentaciji (globalne opcije, {@code metrics { per_host }}):
  * https://caddyserver.com/docs/caddyfile/options ; {@code tls { dns <provider> {env.X} }} prema
- * https://caddyserver.com/docs/caddyfile/directives/tls
+ * https://caddyserver.com/docs/caddyfile/directives/tls ; {@code dns} blok po provideru u {@link DnsProviders}
  */
 public final class CaddyfileRenderer {
 
@@ -52,6 +52,12 @@ public final class CaddyfileRenderer {
             List<ExternalRoute> routes,
             Map<String, NodeConfig> nodes,
             byte[] existing) {
+        List<String> bad = clusterViolations(c);
+        if (!bad.isEmpty()) {
+            // cluster.yml gurnut mimo kontrolera: radije bez primjene nego s ubačenim direktivama
+            throw new IllegalArgumentException("cluster.yml: " + String.join("; ", bad)
+                    + "; Caddyfile se ne iscrtava dok se ne ispravi");
+        }
         // servis s nepoznatim stanjem commita premještanja iscrtava se sa smještajem prije premještanja
         services = MovePins.apply(services);
         StringBuilder sb = new StringBuilder();
@@ -69,7 +75,7 @@ public final class CaddyfileRenderer {
         if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
             sb.append("\ttls internal\n");
         } else {
-            sb.append("\ttls {\n\t\tdns ").append(c.dnsProvider()).append(" {env.DNS_API_TOKEN}\n\t}\n");
+            sb.append(DnsProviders.tlsBlock(c.dnsProvider(), "\t"));
         }
         sb.append("\t@spaas host spaas.").append(c.baseDomain()).append("\n");
         // webhook bez sesije: tijelo ograničeno već na Caddyju, kao u kontroleru (WebhookResource.MAX_BODY)
@@ -362,9 +368,43 @@ public final class CaddyfileRenderer {
         return out;
     }
 
-    /** Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). */
+    /**
+     * Direktive rute servisa (iste u wildcard bloku i u vlastitom bloku). Više upstreama (prijelaz na Swarm: overlay
+     * pa wg) ide uz {@code lb_policy first}: prvi dostupan, a neuspio pokušaj se ponavlja na sljedećem do
+     * {@code lb_try_duration} i pamti {@code fail_duration} (pasivna provjera); sintaksa iz
+     * https://caddyserver.com/docs/caddyfile/directives/reverse_proxy (load balancing, passive health checks).
+     */
     private static String route(ServiceSpec s, ClusterConfig c, Map<String, NodeConfig> nodes, String indent) {
-        return indent + "reverse_proxy " + Upstreams.of(s, c, nodes.get(s.node())) + "\n";
+        List<String> upstreams = Upstreams.of(s, c, nodes.get(s.node()));
+        String line = indent + "reverse_proxy " + String.join(" ", upstreams);
+        if (upstreams.size() == 1) {
+            return line + "\n";
+        }
+        return line + " {\n" + indent + "\tlb_policy first\n" + indent + "\tlb_try_duration 5s\n" + indent
+                + "\tfail_duration 10s\n" + indent + "}\n";
+    }
+
+    private static final java.util.regex.Pattern ACME_EMAIL =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9._%+\\-]+@[A-Za-z0-9.\\-]+\\.[A-Za-z]{2,}$");
+    private static final java.util.regex.Pattern PROVIDER_ID = java.util.regex.Pattern.compile("^[a-z0-9_-]{1,32}$");
+
+    /**
+     * Vrijednosti iz {@code cluster.yml} koje idu doslovno u Caddyfile, provjerene i pri iscrtavanju (API ih provjerava
+     * pri spremanju, ali git push ide mimo njega): ACME e-mail, bazna domena i id DNS providera.
+     */
+    public static List<String> clusterViolations(ClusterConfig c) {
+        List<String> out = new java.util.ArrayList<>();
+        if (c.acmeEmail() == null || !ACME_EMAIL.matcher(c.acmeEmail()).matches()) {
+            out.add("acmeEmail nije ispravna e-mail adresa");
+        }
+        if (c.baseDomain() == null || c.baseDomain().startsWith("*.")
+                || !ComposeValidator.isValidDomain(c.baseDomain())) {
+            out.add("baseDomain nije ispravno ime hosta");
+        }
+        if (c.dnsProvider() != null && !PROVIDER_ID.matcher(c.dnsProvider()).matches()) {
+            out.add("dnsProvider nije ispravan id providera");
+        }
+        return out;
     }
 
     private static boolean renderable(ServiceSpec s, Map<String, NodeConfig> nodes) {

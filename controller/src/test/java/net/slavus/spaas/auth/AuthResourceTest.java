@@ -31,6 +31,9 @@ class AuthResourceTest {
     @Inject
     ProxySecret proxy;
 
+    @Inject
+    UserPrefs prefs;
+
     /** Adresa klijenta po testu (kao iza Caddyja: X-Spaas-Client-IP uz tajnu proxyja). */
     private static String nextIp() {
         int n = IP.incrementAndGet();
@@ -204,5 +207,77 @@ class AuthResourceTest {
     void healthAndNonApiPathsArePublic() {
         given().when().get("/q/health").then().statusCode(200);
         given().when().get("/nesto-spa").then().statusCode(404);
+    }
+
+    /** Novi lokalni korisnik s ulogom viewer (bez nje se ne može prijaviti); vraća token sesije. */
+    private String viewerSession(String user) {
+        users.create(user, "pocetna-lozinka-1".toCharArray());
+        given().cookie(SessionFilter.COOKIE, token(login(LOGIN, nextIp()))).contentType(ContentType.JSON)
+                .body("[{\"role\":\"viewer\",\"scope\":\"cluster\"}]")
+                .put("/api/users/" + user + "/assignments").then().statusCode(200);
+        return token(login("{\"username\":\"" + user + "\",\"password\":\"pocetna-lozinka-1\"}", nextIp()));
+    }
+
+    private static io.restassured.specification.RequestSpecification as(String token) {
+        return given().cookie(SessionFilter.COOKIE, token).contentType(ContentType.JSON);
+    }
+
+    @Test
+    void langRoundTrip() {
+        String user = "jezik-" + System.nanoTime();
+        String s = viewerSession(user);
+        as(s).get("/api/auth/me").then().statusCode(200).body("lang", equalTo(null));
+        as(s).body("{\"lang\":\"de\"}").put("/api/auth/lang").then().statusCode(204);
+        as(s).get("/api/auth/me").then().statusCode(200).body("lang", equalTo("de"));
+        as(s).body("{\"lang\":\"ar\"}").put("/api/auth/lang").then().statusCode(204);
+        as(s).get("/api/auth/me").then().statusCode(200).body("lang", equalTo("ar"));
+        assertEquals(java.util.Optional.of("ar"), prefs.lang(user));
+    }
+
+    @Test
+    void unknownLang422() {
+        String s = viewerSession("jezik-x-" + System.nanoTime());
+        for (String body : new String[] {"{\"lang\":\"xx\"}", "{\"lang\":\"EN\"}", "{\"lang\":null}", "{}"}) {
+            as(s).body(body).put("/api/auth/lang").then().statusCode(422).body("code", equalTo("LANG_UNKNOWN"));
+        }
+        as(s).get("/api/auth/me").then().statusCode(200).body("lang", equalTo(null));
+        // bez sesije
+        given().contentType(ContentType.JSON).body("{\"lang\":\"en\"}").put("/api/auth/lang").then()
+                .statusCode(401);
+    }
+
+    @Test
+    void langAllowedDuringViewAs() {
+        String admin = token(login(LOGIN, nextIp()));
+        String target = "jezik-gledani-" + System.nanoTime();
+        users.create(target, "pocetna-lozinka-1".toCharArray());
+        prefs.setLang(target, "ru");
+        as(admin).body("{\"username\":\"" + target + "\"}").post("/api/auth/view-as").then().statusCode(204);
+        try {
+            as(admin).body("{\"lang\":\"fr\"}").put("/api/auth/lang").then().statusCode(204);
+            assertEquals(java.util.Optional.of("fr"), prefs.lang("admin"));
+            assertEquals(java.util.Optional.of("ru"), prefs.lang(target), "jezik gledanog korisnika se ne mijenja");
+            // ostale izmjene i dalje odbija
+            as(admin).body("{\"old\":\"a\",\"new\":\"b\"}").post("/api/auth/password").then().statusCode(403)
+                    .body("code", equalTo("VIEW_AS_READ_ONLY"));
+        } finally {
+            as(admin).delete("/api/auth/view-as").then().statusCode(204);
+        }
+    }
+
+    @Test
+    void meLangIsLoggedInUsers() {
+        String admin = token(login(LOGIN, nextIp()));
+        as(admin).body("{\"lang\":\"it\"}").put("/api/auth/lang").then().statusCode(204);
+        String target = "jezik-me-" + System.nanoTime();
+        users.create(target, "pocetna-lozinka-1".toCharArray());
+        prefs.setLang(target, "ja");
+        as(admin).body("{\"username\":\"" + target + "\"}").post("/api/auth/view-as").then().statusCode(204);
+        try {
+            as(admin).get("/api/auth/me").then().statusCode(200).body("viewAs", equalTo(target))
+                    .body("lang", equalTo("it"));
+        } finally {
+            as(admin).delete("/api/auth/view-as").then().statusCode(204);
+        }
     }
 }

@@ -23,9 +23,10 @@ public class SecretsInventory {
      *
      * @param kind vrsta tajne (kod): {@code env}, {@code adopted}, {@code restic}, {@code backup-node},
      *     {@code backup-reader}, {@code backup-admin}, {@code ldap}, {@code registry}, {@code webhook}, {@code notify},
-     *     {@code other}
+     *     {@code agent}, {@code other}
      * @param usedWhere gdje se koristi (kod): {@code service-node}, {@code adopted-service}, {@code node-own-prefixes},
-     *     {@code target-node-copy}, {@code controller}, {@code controller-and-node-pull}, {@code unknown}
+     *     {@code target-node-copy}, {@code controller}, {@code controller-and-node-pull},
+     *     {@code controller-and-own-node}, {@code unknown}
      * @param stanzas broj X25519 stanza u zaglavlju
      * @param expected broj primatelja u {@code cluster/recipients.txt}; razlika znači da datoteku treba ponovno
      *     šifrirati
@@ -64,7 +65,8 @@ public class SecretsInventory {
             rule("secrets/ldap\\.age", "ldap", "controller"),
             rule("secrets/registry/" + SEG + "\\.age", "registry", "controller-and-node-pull"),
             rule("secrets/webhook\\.age", "webhook", "controller"),
-            rule("secrets/notify\\.age", "notify", "controller"));
+            rule("secrets/notify\\.age", "notify", "controller"),
+            rule("secrets/agent/" + SEG + "\\.age", "agent", "controller-and-own-node"));
 
     private static Rule rule(String regex, String kind, String usedWhere) {
         return new Rule(Pattern.compile(regex), kind, usedWhere);

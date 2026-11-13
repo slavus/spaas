@@ -11,7 +11,10 @@ import java.util.function.Consumer;
 import net.slavus.spaas.auth.Audit;
 import org.jboss.logging.Logger;
 
-/** Pokreće poslove u virtualnim nitima i čuva zadnjih {@value #KEEP} u memoriji; početak i kraj idu u audit. */
+/**
+ * Pokreće poslove u virtualnim nitima i čuva zadnjih {@value #KEEP} u memoriji; početak i kraj idu u audit. Dok
+ * kontroler čeka restart ({@link net.slavus.spaas.change.ControllerRestart}) novi posao se ne pokreće (409).
+ */
 @ApplicationScoped
 public class JobService {
 
@@ -21,9 +24,16 @@ public class JobService {
     private final Audit audit;
     private final Map<String, Job> jobs = new LinkedHashMap<>();
 
-    @Inject
+    private final net.slavus.spaas.change.ControllerRestart restart;
+
     public JobService(Audit audit) {
+        this(audit, null);
+    }
+
+    @Inject
+    public JobService(Audit audit, net.slavus.spaas.change.ControllerRestart restart) {
         this.audit = audit;
+        this.restart = restart;
     }
 
     /** Posao klastera ili noda (bez servisa); vraća id posla odmah, {@code work} se izvodi u novoj virtualnoj niti. */
@@ -36,6 +46,13 @@ public class JobService {
      * novoj virtualnoj niti.
      */
     public String start(String title, String user, String service, Consumer<Job> work) {
+        if (restart != null) {
+            var r = restart.reason();
+            if (r.isPresent()) {
+                throw new net.slavus.spaas.change.RestartPendingException("Kontroler se ponovno pokreće (" + r.get()
+                        + "), posao „" + title + "“ nije pokrenut");
+            }
+        }
         Job job = new Job(UUID.randomUUID().toString(), title, user, service);
         // audit prije upisa u popis: ako ne uspije, ne ostaje posao „running“ bez niti
         audit.record(user, "posao pokrenut", job.id() + " " + title);

@@ -82,6 +82,12 @@ class ServiceResourceTest {
     @ConfigProperty(name = "spaas.keys-dir")
     String keysDir;
 
+    @Inject
+    net.slavus.spaas.sync.RepoWatcher watcher;
+
+    @Inject
+    net.slavus.spaas.system.SpaasVersion version;
+
     String token;
 
     @BeforeEach
@@ -700,6 +706,20 @@ class ServiceResourceTest {
                 .body("cluster", equalTo("test"))
                 .body("baseDomain", equalTo("test.local"))
                 .body("nodes", hasItem("edge"));
+    }
+
+    /** Zaglavlje („sync prije …“) i podnožje topologije (mreža, runtime) te verzija kontrolera. */
+    @Test
+    void statusHasSyncedAtNetworkRuntimeVersion() {
+        watcher.sync();
+        String syncedAt = api().get("/api/status").then().statusCode(200)
+                .body("network", equalTo("wireguard"))
+                .body("runtime", equalTo("docker"))
+                .body("version", equalTo(version.current()))
+                .extract().path("syncedAt");
+        assertTrue(syncedAt != null, "nakon uspješnog dohvata vrijeme sinkronizacije je poznato");
+        java.time.Instant at = java.time.Instant.parse(syncedAt);
+        assertFalse(at.isAfter(java.time.Instant.now()), syncedAt);
     }
 
     @Test

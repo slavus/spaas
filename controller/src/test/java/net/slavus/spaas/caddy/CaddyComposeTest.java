@@ -10,7 +10,7 @@ class CaddyComposeTest {
 
     @Test
     void layer4CapableImagesByTagNotEquality() {
-        for (String yes : List.of(net.slavus.spaas.SpaasImages.CADDY, "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
+        for (String yes : List.of(net.slavus.spaas.SpaasImages.caddy(), "spaas/caddy:0.5.0", "spaas/caddy:0.5.3",
                 "spaas/caddy:0.6.0", "spaas/caddy:1.0", "ghcr.io/x/spaas/caddy:0.7.1", "spaas/caddy:v0.5.0")) {
             assertTrue(CaddyCompose.imageHasL4(yes), yes);
         }
@@ -21,6 +21,40 @@ class CaddyComposeTest {
         assertFalse(CaddyCompose.imageHasL4(null));
         assertTrue(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy:0.6.0 # novi\n"));
         assertFalse(CaddyCompose.hasL4("services:\n  caddy:\n    image: spaas/caddy\n"));
+    }
+
+    /** Registry ime ({@code <prefiks>/spaas-caddy:<tag>}) i lokalno {@code spaas/caddy} su isti spaas Caddy. */
+    @Test
+    void registryNameRecognised() {
+        String reg = net.slavus.spaas.SpaasImages.caddy();
+        assertEquals("ghcr.io/slavus/spaas-caddy:" + net.slavus.spaas.SpaasImages.CADDY_TAG, reg);
+        for (String yes : List.of(reg, "ghcr.io/slavus/spaas-caddy:0.5.0", "registry.local:5000/team/spaas-caddy:1.2")) {
+            assertTrue(CaddyCompose.imageHasL4(yes), yes);
+        }
+        for (String no : List.of("ghcr.io/slavus/spaas-caddy", "ghcr.io/slavus/spaas-caddy:0.4.0",
+                "ghcr.io/slavus/not-spaas-caddy:1.0", "spaas-caddyx:1.0")) {
+            assertFalse(CaddyCompose.imageHasL4(no), no);
+        }
+        String compose = "services:\n  caddy:\n    image: \"" + reg + "\" # iz registryja\n";
+        assertEquals(reg, CaddyCompose.image(compose));
+        assertTrue(CaddyCompose.currentImage(compose));
+        // isti tag pod lokalnim imenom je samo preimenovanje (isti sha konteksta): nije potrebna nadogradnja
+        assertTrue(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:"
+                + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n"));
+        assertFalse(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n"));
+        // predložak deploy/edge/caddy: prefiks iz varijable, bez nje zadani (kao docker compose)
+        String tpl = "services:\n  caddy:\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:"
+                + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n";
+        assertEquals(reg, CaddyCompose.image(tpl));
+        assertTrue(CaddyCompose.currentImage(tpl));
+        assertTrue(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(tpl.getBytes(StandardCharsets.UTF_8)));
+        assertEquals("services:\n  caddy:\n    image: " + reg + "\n",
+                CaddyCompose.withImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n", reg));
+        assertEquals("services:\n  caddy:\n    image: x/spaas-caddy:9.9.9\n",
+                CaddyCompose.withImage("services:\n  caddy:\n    image: " + reg + "\n", "x/spaas-caddy:9.9.9"));
+        assertTrue(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(compose.getBytes(StandardCharsets.UTF_8)));
+        assertFalse(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(
+                "services:\n  caddy:\n    image: ghcr.io/x/not-spaas-caddy:1\n".getBytes(StandardCharsets.UTF_8)));
     }
 
     @Test
@@ -104,5 +138,29 @@ class CaddyComposeTest {
         assertThrows(IllegalArgumentException.class, () -> CaddyCompose.withL4Ports(
                 "services:\n  caddy:\n    image: spaas/caddy:0.5.0\n    ports:\n      - \"80:80\"\n",
                 List.of("636:636/tcp\n- 22:22")));
+    }
+    /** Swarm: Caddy na edgeu je i na overlayu; uklanjanje vraća iste bajtove. */
+    @Test
+    void overlayNetworkAddedAndRemovedByteForByte() throws Exception {
+        String deploy = java.nio.file.Files.readString(java.nio.file.Path.of("../deploy/edge/caddy/compose.yml"));
+        String on = CaddyCompose.withNetwork(deploy, "spaas-overlay", true);
+        assertTrue(on.contains("    networks:\n      - edge\n      - \"spaas-overlay\"\n"), on);
+        assertTrue(on.endsWith("  edge:\n    external: true\n  \"spaas-overlay\":\n    external: true\n"), on);
+        assertEquals(on, CaddyCompose.withNetwork(on, "spaas-overlay", true));
+        assertEquals(deploy, CaddyCompose.withNetwork(on, "spaas-overlay", false));
+        assertEquals(deploy, CaddyCompose.withNetwork(deploy, "spaas-overlay", false));
+        // compose iz preuzimanja (dodatne mreže starog Caddyja ostaju)
+        String takeover = "name: caddy\n\nservices:\n  caddy:\n    image: spaas/caddy:0.6.0\n    ports:\n"
+                + "      - \"80:80\"\n    networks:\n      - edge\n      - \"web\"\n\nnetworks:\n  edge:\n"
+                + "    external: true\n  \"web\":\n    external: true\n";
+        String t = CaddyCompose.withNetwork(takeover, "spaas-overlay", true);
+        assertTrue(t.contains("      - edge\n      - \"web\"\n      - \"spaas-overlay\"\n"), t);
+        assertEquals(takeover, CaddyCompose.withNetwork(t, "spaas-overlay", false));
+
+        var c = new net.slavus.spaas.repo.ClusterConfig("c", "x.hr", "a@x.hr", null, null,
+                net.slavus.spaas.repo.ClusterConfig.Network.WIREGUARD, "edge", null, false, null, null, 0);
+        assertFalse(CaddyCompose.onOverlay(c));
+        assertTrue(CaddyCompose.onOverlay(new net.slavus.spaas.repo.ClusterConfig("c", "x.hr", "a@x.hr", null, null,
+                net.slavus.spaas.repo.ClusterConfig.Network.SWARM, "edge", null, false, null, null, 0)));
     }
 }

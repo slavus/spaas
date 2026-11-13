@@ -167,11 +167,17 @@ public class ServiceSettings {
         String exposed = expose == null ? null : expose.container();
         java.util.Set<String> l4Containers = new java.util.HashSet<>();
         l4.forEach(l -> l4Containers.add(l.container()));
-        if (node != null && ComposeValidator.isRemoteWg(state.cluster(), node)) {
+        if (node != null && ComposeValidator.isRemote(state.cluster(), node)) {
             if (l4.isEmpty() && existing.l4Entries().isEmpty()) {
                 editable &= moveWgPublish(edit, parsed, state, node, existing, exposed, expose, domain != null);
             }
             // s L4 objavama compose normalizira ChangeService (HTTP i L4 objave na wg IP-u, model, bez komentara)
+            if (ComposeValidator.isRemoteSwarm(state.cluster(), node)) {
+                boolean converting = existing.adoption() != null
+                        && existing.adoption().state() == ServiceSpec.Adoption.State.CONVERTING;
+                editable &= moveOverlay(edit, parsed, state.cluster().swarmSettings().overlay(),
+                        domain != null && !converting ? exposed : null);
+            }
         } else if (node != null) {
             editable &= moveEdgeNetwork(edit, parsed, exposed, domain != null, l4Containers);
         }
@@ -284,6 +290,27 @@ public class ServiceSettings {
             } else if (!on && wanted) {
                 ok &= edit.addNetwork(c, EDGE) && edit.ensureExternalNetwork(EDGE);
             }
+        }
+        return ok;
+    }
+
+    /**
+     * Swarm, ne-edge node: na overlayu je samo izloženi kontejner servisa s domenom ({@code wanted}, null: nijedan, pa
+     * ni definicije overlaya na vrhu).
+     */
+    private static boolean moveOverlay(ComposeEdit edit, ComposeFile parsed, String overlay, String wanted) {
+        boolean ok = true;
+        for (String c : parsed.containers()) {
+            boolean on = parsed.networks(c).contains(overlay);
+            if (on && !c.equals(wanted)) {
+                ok &= edit.removeNetwork(c, overlay);
+            } else if (!on && c.equals(wanted)) {
+                ok &= edit.addNetwork(c, overlay) && edit.ensureExternalNetwork(overlay);
+            }
+        }
+        // bez izloženog kontejnera nestaje i definicija na vrhu (kao ChangeService.withOverlay)
+        if (wanted == null && parsed.definitions("networks").containsKey(overlay)) {
+            ok &= edit.removeTopLevelNetwork(overlay);
         }
         return ok;
     }

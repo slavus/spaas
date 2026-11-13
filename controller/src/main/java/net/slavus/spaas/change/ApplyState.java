@@ -42,6 +42,35 @@ public class ApplyState {
         out.remove(CADDY);
         out.remove(EDGE_FIREWALL);
         out.remove(EDGE_FIREWALL_WAIT);
+        out.removeIf(r -> r.startsWith(DEFERRED));
+        return out;
+    }
+
+    /** Prefiks redaka za promjene s remotea koje nisu servisi (rbac, ključevi korisnika, vanjski WireGuard). */
+    static final String DEFERRED = "__deferred_";
+
+    /** Vrste odgođenih promjena s remotea koje nisu servisi ({@link #addDeferred}). */
+    public enum Deferred { RBAC, USER_KEYS, WG_EXTERNAL }
+
+    /**
+     * Promjena s remotea koja nije servis stigla je dok watcher nije smio primjenjivati (restart na čekanju, noviji
+     * format repoa); preživljava restart kontrolera.
+     */
+    public void addDeferred(Deferred kind) {
+        insertPending(DEFERRED + kind.name());
+    }
+
+    /** Odgođene promjene koje nisu servisi; vraća ih i briše (primjenjuje ih prvi krug koji smije primjenjivati). */
+    public Set<Deferred> takeDeferred() {
+        Set<Deferred> out = java.util.EnumSet.noneOf(Deferred.class);
+        for (Deferred d : Deferred.values()) {
+            boolean[] found = {false};
+            query("SELECT 1 FROM pending_apply WHERE service = ?", rs -> found[0] = true, DEFERRED + d.name());
+            if (found[0]) {
+                out.add(d);
+                removePending(DEFERRED + d.name());
+            }
+        }
         return out;
     }
 
