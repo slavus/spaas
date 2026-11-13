@@ -67,6 +67,27 @@ class AgentAuthTest {
                 .toUpperCase(java.util.Locale.ROOT), BODY, "10.10.0.2", NOW));
     }
 
+    /**
+     * Zadnji prihvaćeni timestamp po nodeu preživljava restart: snimljen zahtjev ne prolazi u novom procesu ni unutar
+     * ±300 s (u istom procesu ga hvata predmemorija potpisa, pa više zahtjeva u istoj sekundi i dalje prolazi).
+     */
+    @Test
+    void replayAfterRestartRefused(@org.junit.jupiter.api.io.TempDir java.nio.file.Path state) {
+        AgentAuth before = new AgentAuth(nodes::get, keys::get, ip -> true, state);
+        byte[] other = "drugo".getBytes(StandardCharsets.UTF_8);
+        String s = sig(NOW, BODY);
+        assertEquals(AgentAuth.Result.OK, before.verify("n1", Long.toString(NOW), s, BODY, "10.10.0.2", NOW));
+        assertEquals(AgentAuth.Result.OK, before.verify("n1", Long.toString(NOW), sig(NOW, other), other,
+                "10.10.0.2", NOW));
+
+        AgentAuth after = new AgentAuth(nodes::get, keys::get, ip -> true, state);
+        assertEquals(AgentAuth.Result.REPLAY, after.verify("n1", Long.toString(NOW), s, BODY, "10.10.0.2", NOW + 5));
+        assertEquals(AgentAuth.Result.REPLAY, after.verify("n1", Long.toString(NOW - 1), sig(NOW - 1, BODY), BODY,
+                "10.10.0.2", NOW + 5));
+        assertEquals(AgentAuth.Result.OK, after.verify("n1", Long.toString(NOW + 1), sig(NOW + 1, BODY), BODY,
+                "10.10.0.2", NOW + 5));
+    }
+
     @Test
     void replayDetected() {
         String s = sig(NOW, BODY);

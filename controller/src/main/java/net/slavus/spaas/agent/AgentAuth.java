@@ -28,11 +28,11 @@ import net.slavus.spaas.repo.ServiceName;
  * usporedba bajtova u konstantnom vremenu) i potpis nije već viđen ({@code REPLAY}). Tek ispravan potpis ulazi u
  * predmemoriju ponavljanja (zadnjih 10 min, najviše 10 000 zapisa), pa je krivotvoreni zahtjevi ne mogu napuniti.
  *
- * <p>Predmemorija je samo u memoriji: nakon restarta kontrolera snimljen zahtjev može se ponoviti unutar ±300 s, a
- * preko ~16 zahtjeva u sekundi (cijeli klaster) najstariji potpisi ispadaju prije isteka. Za uzorke je to bezopasno
- * (upis je idempotentan); ponovljen paket događaja može najviše do sljedećeg uzorka (≤ 5 s) promijeniti stanje
- * kontejnera. Ponoviti ga može samo netko tko je uhvatio promet na wg0 i šalje s wg IP-a tog noda. Trajni zadnji
- * timestamp po nodeu (uz kursor) bi to zatvorio; zasad nije (zapisano za završni review).
+ * <p>Predmemorija potpisa je u memoriji (više zahtjeva istog noda u istoj sekundi su različiti potpisi i prolaze). Uz
+ * nju se zadnji prihvaćeni timestamp po nodeu trajno zapisuje u {@value #LAST_TS_FILE} (stanje kontrolera): nakon
+ * restarta zahtjev s timestampom koji nije noviji od zapisanog je {@code REPLAY}, pa snimljen zahtjev ne prolazi ni
+ * unutar ±300 s. Preko ~16 zahtjeva u sekundi (cijeli klaster) najstariji potpisi ispadaju iz predmemorije prije
+ * isteka; za uzorke je to bezopasno (upis je idempotentan).
  */
 @ApplicationScoped
 public class AgentAuth {
@@ -54,10 +54,19 @@ public class AgentAuth {
     private final java.util.function.Predicate<String> agentIps;
     /** Potpis → trenutak prijema (s), redom prijema. */
     private final LinkedHashMap<String, Long> seen = new LinkedHashMap<>();
+    /** Datoteka zadnjih prihvaćenih timestampova ({@code <node> <ts>} po retku) u direktoriju stanja. */
+    static final String LAST_TS_FILE = "agent-last-ts";
+    /** Null: bez trajnog zapisa (testovi). */
+    private final java.nio.file.Path lastTsFile;
+    /** Zadnji timestamp po nodeu iz prethodnog procesa: zahtjev koji nije noviji je ponovljen. */
+    private final Map<String, Long> floor;
+    /** Najveći prihvaćeni timestamp po nodeu (zapisuje se kad naraste). */
+    private final Map<String, Long> accepted;
 
     @Inject
-    public AgentAuth(GitStore git, AgentKeys keys) {
-        this(new RepoNodes(git), keys::key);
+    public AgentAuth(GitStore git, AgentKeys keys,
+            @org.eclipse.microprofile.config.inject.ConfigProperty(name = "spaas.state-dir") String stateDir) {
+        this(new RepoNodes(git), keys::key, null, java.nio.file.Path.of(stateDir));
     }
 
     /** Bez filtra adresa pri prihvatu veze (sve adrese prolaze do provjere zahtjeva). */
@@ -67,9 +76,18 @@ public class AgentAuth {
 
     public AgentAuth(Function<String, NodeInfo> nodes, Function<String, byte[]> keys,
             java.util.function.Predicate<String> agentIps) {
+        this(nodes, keys, agentIps, null);
+    }
+
+    /** {@code stateDir}: trajni zadnji timestamp po nodeu ({@value #LAST_TS_FILE}); null bez njega. */
+    public AgentAuth(Function<String, NodeInfo> nodes, Function<String, byte[]> keys,
+            java.util.function.Predicate<String> agentIps, java.nio.file.Path stateDir) {
         this.nodes = nodes;
         this.keys = keys;
         this.agentIps = agentIps;
+        this.lastTsFile = stateDir == null ? null : stateDir.resolve(LAST_TS_FILE);
+        this.floor = Map.copyOf(readLastTs(lastTsFile));
+        this.accepted = new java.util.HashMap<>(floor);
     }
 
     /** Je li adresa (normalizirana) wg IP nekog noda u agent načinu, po zadnjoj snimci (bez čitanja repoa). */
@@ -98,7 +116,14 @@ public class AgentAuth {
         String id = HexFormat.of().formatHex(given);
         synchronized (seen) {
             if (seen.containsKey(id)) return Result.REPLAY;
+            Long last = floor.get(node);
+            if (last != null && t <= last) return Result.REPLAY; // iz prethodnog procesa (restart)
             seen.put(id, now);
+            Long max = accepted.get(node);
+            if (max == null || t > max) {
+                accepted.put(node, t);
+                writeLastTs();
+            }
             while (seen.size() > REPLAY_MAX) {
                 Iterator<String> it = seen.keySet().iterator();
                 it.next();
@@ -137,6 +162,38 @@ public class AgentAuth {
             } else {
                 break;
             }
+        }
+    }
+
+    private static Map<String, Long> readLastTs(java.nio.file.Path f) {
+        Map<String, Long> out = new java.util.HashMap<>();
+        if (f == null || !java.nio.file.Files.isRegularFile(f)) return out;
+        try {
+            for (String line : java.nio.file.Files.readAllLines(f, StandardCharsets.UTF_8)) {
+                String[] p = line.strip().split(" ");
+                Long ts = p.length == 2 && ServiceName.isValid(p[0]) ? parseTs(p[1]) : null;
+                if (ts != null) out.put(p[0], ts);
+            }
+        } catch (java.io.IOException e) {
+            org.jboss.logging.Logger.getLogger(AgentAuth.class).warnf("%s nije pročitan: %s", f, e.getMessage());
+        }
+        return out;
+    }
+
+    /** Pod bravom {@code seen}; greška zapisa samo se bilježi (zahtjev je ispravan). */
+    private void writeLastTs() {
+        if (lastTsFile == null) return;
+        StringBuilder b = new StringBuilder();
+        new java.util.TreeMap<>(accepted).forEach((n, t) -> b.append(n).append(' ').append(t).append('\n'));
+        try {
+            java.nio.file.Files.createDirectories(lastTsFile.getParent());
+            java.nio.file.Path tmp = lastTsFile.resolveSibling(LAST_TS_FILE + ".tmp");
+            java.nio.file.Files.writeString(tmp, b, StandardCharsets.UTF_8);
+            java.nio.file.Files.move(tmp, lastTsFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                    java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        } catch (java.io.IOException e) {
+            org.jboss.logging.Logger.getLogger(AgentAuth.class).warnf("%s nije zapisan: %s", lastTsFile,
+                    e.getMessage());
         }
     }
 

@@ -68,8 +68,9 @@ body when possible:
 | 429 | More than 4 requests per second from one node |
 | 503 | Too many bodies at once (8 in total, 2 per node) |
 
-Connections from addresses that are not wg IPs of agent nodes are closed at once. The replay cache lives in memory;
-after a controller restart a replayed request has no effect beyond a duplicate event.
+Connections from addresses that are not wg IPs of agent nodes are closed at once. The replay cache lives in memory,
+and the last accepted timestamp of each node is kept in `_data/state/agent-last-ts`: after a controller restart a
+request whose timestamp is not newer than that is refused with 409, so a captured request cannot be replayed.
 
 The key is never in a process argument on the node: the collector computes the HMAC in the shell.
 
