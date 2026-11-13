@@ -215,9 +215,12 @@ On an [existing server](#existing-server) skip everything about `/services/caddy
 
 ```
 SPAAS_CONTROLLER_IMAGE=ghcr.io/slavus/spaas-controller:<version>
+SPAAS_IMAGES_PREFIX=ghcr.io/slavus
 SPAAS_REPO_URL=git@git.example.com:infra/cluster.git
 SPAAS_ADMIN_PASSWORD=<password of the local admin>
 ```
+
+`SPAAS_IMAGES_PREFIX` is the registry of `spaas-node` and `spaas-caddy`; a fork sets its own `ghcr.io/<owner>`.
 
 `/services/caddy/.env` (mode 0600), for example for Hetzner DNS:
 

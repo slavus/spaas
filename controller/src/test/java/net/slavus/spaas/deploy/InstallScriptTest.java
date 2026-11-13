@@ -1,6 +1,7 @@
 package net.slavus.spaas.deploy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -45,6 +46,7 @@ class InstallScriptTest {
             case "$*" in *" run "*) cat > /dev/null ;; esac
             case "$*" in
               *"caddy/compose.yml up"*) [ -z "${CADDY_UP_FAIL:-}" ] || { echo "port 443 zauzet" >&2; exit 1; } ;;
+              "pull -q "*"spaas-controller"*) [ -z "${PULL_FAIL:-}" ] || { echo "manifest unknown" >&2; exit 1; } ;;
               "compose version"*) echo "Docker Compose version v2.40.0" ;;
               "network inspect edge"*) [ -n "${NET_EXISTS:-}" ] || exit 1 ;;
               "image inspect"*"Config.Env"*) echo "PATH=/usr/bin"; [ -n "${IMAGE_PREFIX:-}" ] && echo "SPAAS_IMAGES_PREFIX=$IMAGE_PREFIX" ;;
@@ -205,6 +207,17 @@ class InstallScriptTest {
         for (String bashism : List.of("[[ ", "local ", "function ", " $'", "<<<", "pipefail", "${!")) {
             assertFalse(text.contains(bashism), "bashizam: " + bashism);
         }
+    }
+
+    /** Neobjavljena skripta s main grane (:latest) bez objavljenog imagea: jasan savjet umjesto gole greške pulla. */
+    @Test
+    void latestPullFailureExplains() throws Exception {
+        env.put("PULL_FAIL", "1");
+        Run r = install("--yes");
+        assertNotEquals(0, r.code(), r.out());
+        assertTrue(r.out().contains("--controller-image"), r.out());
+        assertTrue(r.out().contains("releases"), r.out());
+        assertFalse(Files.exists(spaas(".env")), "ništa nije zapisano");
     }
 
     @Test

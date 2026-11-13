@@ -69,7 +69,8 @@ If the new version does not become ready, the helper:
    `rolled-back` with `rollbackReady: false` and a reason: follow [Manual recovery](#manual-recovery);
 2. copies the last 50 log lines of the new controller to `upgrade/<id>/failed.log`;
 3. restores `spaas.db` from the backup (removing `-wal` and `-shm`) and the backed-up state files;
-4. restores `.env` (with `SPAAS_CONTROLLER_IMAGE=<fromImage>`) and `compose.yml`;
+4. restores `.env` (with `SPAAS_CONTROLLER_IMAGE=<fromImage>`) and `compose.yml`. The whole file `env.old` is put back,
+   so any edit to `.env` made after the backup (by hand or by the new controller) is lost; repeat it after the rollback;
 5. writes status `rolled-back` with the reason, starts the old controller and waits for it (`rollbackReady`).
 
 What a rollback does **not** restore:
@@ -190,4 +191,5 @@ Fix it by upgrading spaas to a version that supports the format, or by reverting
 
 The new `compose.yml` comes from the new controller image (`/work/deploy/edge/spaas/compose.yml`) and has the same
 trust as the image itself. Keep your own changes in `compose.override.yml`: a `compose.override.yml` that pins
-`image:` makes the new image never run, and the upgrade rolls back.
+`image:` makes the new image never run, and the upgrade rolls back. `container_name:` is fine: the helper finds the controller by
+the compose labels (project `spaas`, service `controller`) and checks readiness at that container's name.

@@ -66,7 +66,9 @@ TIMEOUT=${SPAAS_UPGRADE_TIMEOUT:-300}
 # koliko se nakon stop/kill čeka da kontroler stane
 STOP_WAIT=${SPAAS_UPGRADE_STOP_WAIT:-10}
 INTERVAL=${SPAAS_UPGRADE_INTERVAL:-2}
-URL=${SPAAS_UPGRADE_HEALTH_URL:-http://spaas-controller-1:8080/q/health/ready}
+# prazno: http://<ime kontejnera kontrolera>:8080/q/health/ready, kontejner se traži po oznakama compose projekta
+# (container_name u compose.override.yml mijenja ime)
+URL=${SPAAS_UPGRADE_HEALTH_URL:-}
 # male datoteke stanja (isto kao SelfUpgradeService.STATE_FILES)
 STATE_FILES="setup.done repo-url init-pushed remote-push-failed"
 LABELS=(--filter label=com.docker.compose.project=spaas --filter label=com.docker.compose.service=controller)
@@ -162,11 +164,25 @@ wait_stopped() {
 	printf '%s' "$cid"
 }
 
+# adresa provjere zdravlja: SPAAS_UPGRADE_HEALTH_URL ili ime kontejnera koji radi (na mreži edge)
+health_url() {
+	local cid name
+	if [ -n "$URL" ]; then
+		printf '%s' "$URL"
+		return
+	fi
+	cid=$(controller_cid running)
+	name=""
+	if [ -n "$cid" ]; then name=$(docker inspect --format '{{.Name}}' "$cid" 2>/dev/null | tail -n 1); fi
+	name=${name#/}
+	printf 'http://%s:8080/q/health/ready' "${name:-spaas-controller-1}"
+}
+
 # 3 uzastopna UP (status cijele provjere, ne pojedine) unutar TIMEOUT sekundi
 wait_ready() {
 	local ok=0 start=$SECONDS body
 	while [ $((SECONDS - start)) -lt "$TIMEOUT" ]; do
-		if body=$(wget -q -T 5 -O - "$URL" 2>/dev/null) && printf '%s' "$body" | jq -e '.status == "UP"' >/dev/null 2>&1; then
+		if body=$(wget -q -T 5 -O - "$(health_url)" 2>/dev/null) && printf '%s' "$body" | jq -e '.status == "UP"' >/dev/null 2>&1; then
 			ok=$((ok + 1))
 			if [ "$ok" -ge 3 ]; then return 0; fi
 		else

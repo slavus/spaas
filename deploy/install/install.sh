@@ -449,7 +449,15 @@ images() {
 		docker load -i "$ARCHIVE" >/dev/null </dev/null
 	else
 		say "Pulling $IMAGE…"
-		docker pull -q "$IMAGE" >/dev/null </dev/null
+		if ! docker pull -q "$IMAGE" >/dev/null </dev/null; then
+			case "$IMAGE" in
+			*:latest)
+				# skripta s main grane (bez releasea) ima :latest; release.yml ga zamjenjuje verzijom
+				die 1 "pulling $IMAGE failed. This install.sh is not from a release (it uses :latest); download" \
+					"install.sh from https://github.com/slavus/spaas/releases or pass --controller-image <image:version>." ;;
+			*) die 1 "pulling $IMAGE failed (check the image name and access to the registry)" ;;
+			esac
+		fi
 	fi
 	PINNED=$IMAGE
 	case "$IMAGE" in

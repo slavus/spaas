@@ -30,7 +30,7 @@ public final class SpaasImages {
      * hash.
      */
     public static final String NODE_CONTEXT_SHA256 =
-            "aa689495148cdcf82e750f551ee1ddc3b05bd64ad8ef55caff854c72afbcb65a";
+            "e8dbbae31c0efe326e7add801e6786d6a1b81a84743ad97ea9c0d93aa1a9b179";
 
     /**
      * Tag Caddyja na edgeu s DNS pluginovima i L4 modulom ({@code images/caddy}). Stariji edge ima lokalno ime

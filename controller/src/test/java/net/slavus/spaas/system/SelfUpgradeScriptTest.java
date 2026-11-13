@@ -109,6 +109,7 @@ class SelfUpgradeScriptTest {
                     case "$3" in
                       '{{.Config.Image}}') cat "$F/image" ;;
                       '{{.Image}}') id_of "$(cat "$F/image")" ;;
+                      '{{.Name}}') if [ -f "$F/name" ]; then cat "$F/name"; else echo /spaas-controller-1; fi ;;
                     esac ;;
                   compose)
                     case " $* " in
@@ -219,6 +220,19 @@ class SelfUpgradeScriptTest {
         assertTrue(calls().stream().filter(c -> c.startsWith("wget ")).count() >= 3, calls().toString());
         assertTrue(calls().stream().anyMatch(c -> c.contains("http://spaas-controller-1:8080/q/health/ready")));
         assertEquals(NEW, running());
+    }
+
+    /**
+     * {@code container_name:} u compose.override.yml mijenja ime kontejnera: provjera zdravlja traži kontejner po
+     * oznakama compose projekta, ne po zadanom imenu {@code spaas-controller-1}.
+     */
+    @Test
+    void healthUrlFollowsContainerName() throws Exception {
+        Files.writeString(fake.resolve("name"), "/moj-kontroler\n");
+        Out r = run(NEW);
+        assertEquals(0, r.code(), r.output() + log());
+        assertTrue(calls().stream().anyMatch(c -> c.startsWith("wget ")
+                && c.contains("http://moj-kontroler:8080/q/health/ready")), calls().toString());
     }
 
     @Test
@@ -432,7 +446,7 @@ class SelfUpgradeScriptTest {
                         + "|rm cid-1234"
                         + "|image inspect --format \\{\\{\\.Id\\}\\} " + Pattern.quote(NEW)
                         + "|ps -a?q " + labels + "( --filter status=running)?"
-                        + "|inspect --format \\{\\{\\.(Config\\.Image|Image)\\}\\} ctl-1"
+                        + "|inspect --format \\{\\{\\.(Config\\.Image|Image|Name)\\}\\} ctl-1"
                         + "|kill ctl-1"
                         + "|compose -p spaas (up -d|stop|logs --no-color --tail 50) controller");
         for (String c : docker) {
