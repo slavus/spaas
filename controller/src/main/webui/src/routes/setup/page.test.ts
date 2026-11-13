@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { goto } from '$app/navigation';
 import { t } from '#lib/i18n/t.ts';
-import { toasts, clearToasts } from '#lib/toast.svelte';
+import { toasts, clearToasts } from '#lib/toast.svelte.ts';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
