@@ -751,6 +751,26 @@ class NetworkSwitchServiceTest {
                 && String.valueOf(x.detail()).contains("preskočen")));
     }
 
+    /** Povratak iz dovršenog Swarma s ugašenim workerom: isti prihvaćeni rizik i preskakanje kao iz pola prijelaza. */
+    @Test
+    void revertFromFinishedSwarmSkipsUnreachableWorker() {
+        NetworkSwitchService s = service();
+        assertEquals(Job.OK, switchToSwarm(s).status());
+        assertNull(cluster().networkMigration());
+        realPreflight = true;
+        unreachable.add("n3");
+
+        Job job = await(s.start(Network.WIREGUARD, store.head(), List.of("NODE_UNREACHABLE"), "ana"));
+
+        assertEquals(Job.OK, job.status(), job.snapshot().log());
+        assertNull(cluster().networkMigration());
+        assertTrue(commits().stream().anyMatch(c -> subject(c).equals("mreža: n3 preskočen (nedostupan)")));
+        List<String> e = edge.commands();
+        int rm = indexOf(e, "docker node rm --force");
+        assertTrue(rm >= 0 && e.get(rm).contains("10.10.0.3"), e.toString());
+        assertTrue(indexOf(e, "docker network rm spaas-overlay") < indexOf(e, "docker swarm leave --force"));
+    }
+
     // ---- nalazi re-reviewa ----
 
     /** Nastavak nakon greške ide kroz pravu provjeru: prijelaz u tijeku nije blokada, pa se može potvrditi. */

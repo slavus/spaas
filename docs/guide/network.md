@@ -84,7 +84,7 @@ Risks that you must accept one by one:
 |---|---|
 | `FIREWALL_DEFERRED` | The node's firewall is not applied yet (adopted server); 4789/udp may be open to the internet |
 | `FIREWALL_OPEN` | The node's firewall policy is not `deny`; same risk |
-| `NODE_UNREACHABLE` | Towards WireGuard only: the unreachable node is skipped |
+| `NODE_UNREACHABLE` | Towards WireGuard only (revert from a half-done switch, or back from a finished Swarm switch): the unreachable node is skipped |
 
 You confirm by typing the cluster name. Then:
 
@@ -104,7 +104,8 @@ banner offers **Resume** and **Revert to …**. Both go through the same preflig
 from any intermediate state, because the wg publish never disappears. A switch never continues by itself after a
 controller restart: attention `network-switch-interrupted` asks you to resume or revert.
 
-A node skipped as unreachable during a revert keeps its swarm membership, the overlay compose and its containers.
+Going back to WireGuard works at any time, also after a finished switch to Swarm while a worker is down. A node
+skipped as unreachable during a revert keeps its swarm membership, the overlay compose and its containers.
 Clean it up by hand when it is back: `docker swarm leave --force` on the node, then apply its services again.
 
 ## L4 routes (TCP/UDP)

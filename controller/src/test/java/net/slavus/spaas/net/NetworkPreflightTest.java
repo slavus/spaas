@@ -193,7 +193,7 @@ class NetworkPreflightTest {
                 codes(preflight.check(state("swarm:\n  clusterId: nas\n", ""), Network.SWARM).blockers()));
     }
 
-    /** Nedostupan node je pri prijelazu na WireGuard rizik (preskakanje), inače blokada. */
+    /** Nedostupan node je pri prijelazu na WireGuard rizik (preskakanje), i iz dovršenog Swarma; prema Swarmu blokada. */
     @Test
     void unreachableNodeIsRiskOnlyTowardsWireguard() {
         nodes.put("n2", new RecordingExecutor().when("docker version", new ExecResult(255, "", "ssh: no route")));
@@ -201,9 +201,10 @@ class NetworkPreflightTest {
         assertEquals(List.of(), back.blockers());
         assertEquals(List.of("NODE_UNREACHABLE"), back.riskCodes());
         assertEquals(List.of("NODE_UNREACHABLE@n2"), codes(preflight.check(state("", ""), Network.SWARM).blockers()));
-        // bez prijelaza u tijeku nema što preskakati
-        assertEquals(List.of("NODE_UNREACHABLE@n2"),
-                codes(preflight.check(state("network: swarm\n", ""), Network.WIREGUARD).blockers()));
+        // i nakon dovršenog prijelaza na Swarm: povratak na WireGuard radi u svakom trenutku (node se preskače)
+        NetworkPreflight.Preflight done = preflight.check(state("network: swarm\n", ""), Network.WIREGUARD);
+        assertEquals(List.of(), done.blockers());
+        assertEquals(List.of("NODE_UNREACHABLE"), done.riskCodes());
     }
 
     /** Ruta prema jednom hostu (bez prefiksa) u podmreži overlaya je sudar. */

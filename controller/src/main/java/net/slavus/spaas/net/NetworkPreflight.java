@@ -24,7 +24,8 @@ import net.slavus.spaas.repo.ServiceSpec;
 /**
  * Provjera prije prebacivanja mreže ({@code GET /api/cluster/network/preflight}): samo čita (SSH na svaki node), ništa
  * ne mijenja. Blokade sprečavaju prebacivanje, a upozorenja ({@code FIREWALL_DEFERRED}, {@code FIREWALL_OPEN}; pri
- * povratku na WireGuard i {@code NODE_UNREACHABLE}: node se preskače) admin mora izričito prihvatiti.
+ * prijelazu na WireGuard, iz pola prijelaza ili iz dovršenog Swarma, i {@code NODE_UNREACHABLE}: node se preskače)
+ * admin mora izričito prihvatiti.
  * Prema Swarmu se provjeravaju svi nodeovi (i edge, gdje ide {@code swarm init}); prema WireGuardu samo dostupnost i
  * zauzetost (povratak mora raditi uvijek, i iz pola prijelaza).
  */
@@ -102,9 +103,9 @@ public class NetworkPreflight {
         // obrađuju sami)
         boolean ofMigration = c.networkMigration() != null && (to.yamlValue().equals(c.networkMigration().from())
                 || to.yamlValue().equals(c.networkMigration().to()));
-        // prijelaz na WireGuard (povratak ili nastavak) mora moći i bez trajno nedostupnog noda: nedostupnost je tada
-        // rizik koji admin izričito prihvaća, a node se preskače
-        List<Problem> unreachable = !toSwarm && c.networkMigration() != null ? warnings : blockers;
+        // prijelaz na WireGuard (povratak iz pola prijelaza, nastavak ili povratak iz dovršenog Swarma) mora moći i bez
+        // trajno nedostupnog noda: nedostupnost je tada rizik koji admin izričito prihvaća, a node se preskače
+        List<Problem> unreachable = !toSwarm ? warnings : blockers;
 
         if (c.networkMigration() != null && !ofMigration) {
             blockers.add(new Problem("MIGRATION_ACTIVE", null, "Prebacivanje mreže (" + c.networkMigration().from()
