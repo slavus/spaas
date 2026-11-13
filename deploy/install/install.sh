@@ -353,7 +353,7 @@ status() {
 		gp=$(get_env "$SPAAS_DIR/.env" SPAAS_GUI_PORT)
 		print_tunnel "$token" "${gp:-8080}"
 	fi
-	say "Upgrades: Settings → spaas in the web interface."
+	say "Upgrades: Settings → Cluster → spaas version in the web interface."
 }
 
 # ------------------------------------------------------------------ izmjene

@@ -27,14 +27,16 @@ Verzije su pinane u `images/node/Dockerfile` (alpine po digestu, supercronic sa 
 
 ```sh
 BASE=/services   # bazna putanja servisa na nodeu (npr. /apps na postojećem serveru)
-mkdir -p "$BASE/spaas-node" /backups /etc/spaas/backup
-cp deploy/node/compose.yml "$BASE/spaas-node/"
-echo "SPAAS_BASE=$BASE" > "$BASE/spaas-node/.env"
-cd "$BASE/spaas-node" && docker compose up -d
+mkdir -p /etc/spaas/node /etc/spaas/backup /etc/spaas/restic /etc/spaas/agent /backups
+cp deploy/node/compose.yml /etc/spaas/node/
+printf 'SPAAS_BASE=%s\nSPAAS_NODE_IMAGE=ghcr.io/slavus/spaas-node:0.6.0\n' "$BASE" > /etc/spaas/node/.env
+docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d
 ```
 
-Kontroler ga inače sam postavlja u `<bazna putanja>/spaas-node` pri dodavanju noda; ovaj postupak je za ručnu
-instalaciju. (Kontroler spaas nije u baznoj putanji nego u `/opt/spaas`, vidi `deploy/README.md`.)
+Kontroler ga inače sam postavlja pri dodavanju noda (i pri instalaciji backupa) u `/etc/spaas/node/compose.yml` i
+`/etc/spaas/node/.env` (`SPAAS_BASE`, `SPAAS_NODE_IMAGE`, intervali kolektora, u agent načinu `SPAAS_NODE` i
+`SPAAS_AGENT_URL`, na edgeu `SPAAS_CADDY_COMPOSE`), projekt `spaas-node` (`BackupInstaller`); ovaj postupak je za
+ručnu instalaciju. (Kontroler spaas nije na nodeu nego u `/opt/spaas` na edgeu, vidi `docs/guide/install.md`.)
 
 `SPAAS_BASE` je bazna putanja servisa na nodeu i montira se na istu putanju unutra i vani, pa putanje u
 `docker compose` naredbama skripti (`--project-directory`, relativni bind mountovi) vrijede i na hostu.
