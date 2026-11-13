@@ -13,7 +13,8 @@ Service upgrades (Services → upgrade) are a different flow and are not describ
 
 - another job or node operation runs (`JOBS_RUNNING`), a service is busy (`SERVICE_BUSY`), or a network switch is in
   progress (`NETWORK_MIGRATION_ACTIVE`);
-- another self-upgrade runs (`SELF_UPGRADE_RUNNING`);
+- another self-upgrade runs, or the helper container of the previous one has not exited yet (`SELF_UPGRADE_RUNNING`;
+  try again a minute later);
 - the disk of the state directory has less than twice the size of `spaas.db` plus 200 MB free (`DISK_LOW`);
 - the tag is not newer (`NOT_NEWER`) or the controller image is unknown (`SELF_IMAGE_UNKNOWN`).
 

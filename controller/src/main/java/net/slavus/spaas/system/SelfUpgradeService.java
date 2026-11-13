@@ -323,10 +323,16 @@ public class SelfUpgradeService {
             Blocker b = plan.blockers().getFirst();
             throw new SelfUpgradeBlockedException(b.code(), b.message());
         }
+        String edge = repo.edge();
+        // kontroler sam označi done čim je spreman, a pomoćni kontejner prethodne nadogradnje još čeka 3 × UP (ili
+        // vraća): dok postoji, nova nadogradnja čeka (SSH izvan RepoLocka)
+        if (helperExists(edge)) {
+            throw new SelfUpgradeBlockedException(SELF_UPGRADE_RUNNING, "Pomoćni kontejner " + HELPER + " prethodne "
+                    + "nadogradnje još radi na edgeu; pokušaj ponovno za minutu");
+        }
         if (!active.compareAndSet(false, true)) {
             throw new SelfUpgradeBlockedException(SELF_UPGRADE_RUNNING, "Nadogradnja spaasa je već u tijeku");
         }
-        String edge = repo.edge();
         try {
             nodeOps.claimWaiting(edge, WHAT);
         } catch (RuntimeException e) {
@@ -346,6 +352,20 @@ public class SelfUpgradeService {
             nodeOps.release(edge);
             active.set(false);
             throw e;
+        }
+    }
+
+    /**
+     * Postoji li na edgeu kontejner {@value #HELPER} (radi ili čeka brisanje, {@code --rm}). Greška SSH-a nije blokada:
+     * {@code docker run} istog imena bi ionako pao (ime je zauzeto), a posao to javlja.
+     */
+    private boolean helperExists(String edge) {
+        try (NodeExecutor ex = executors.forNode(edge)) {
+            ExecResult r = ex.exec("docker ps -aq --filter name=^" + HELPER + "$", SHORT);
+            return r.ok() && !r.stdout().isBlank();
+        } catch (RuntimeException e) {
+            LOG.debugf("provjera pomoćnog kontejnera nije uspjela: %s", e.getMessage());
+            return false;
         }
     }
 

@@ -294,7 +294,22 @@ class SelfUpgradeServiceTest {
         assertEquals("REPO_FORMAT_OLDER", job.code());
         assertTrue(marker().isEmpty());
         assertFalse(Files.exists(STATE.resolve("upgrade")), "bez backupa");
-        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("spaas-self-upgrade")), edge.commands().toString());
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("spaas-self-upgrade") && !c.startsWith("docker ps -aq")), edge.commands().toString());
+    }
+
+    /**
+     * Kontroler sam označi {@code done} prije nego pomoćni kontejner prethodne nadogradnje završi (3 × UP); nova
+     * nadogradnja dok on postoji se odbija s 409 {@code SELF_UPGRADE_RUNNING}, prije posla i backupa (E2E nalaz).
+     */
+    @Test
+    void refusedWhilePreviousHelperExists() {
+        edge.when(c -> c.startsWith("docker ps -aq --filter name=^spaas-self-upgrade$"),
+                () -> new ExecResult(0, "4f2df540b907\n", ""));
+        api().body(Map.of("tag", "0.9.1", "expectedHead", git.head())).post("/api/system/upgrade")
+                .then().statusCode(409).body("code", equalTo("SELF_UPGRADE_RUNNING"));
+        assertTrue(marker().isEmpty());
+        assertFalse(Files.exists(STATE.resolve("upgrade")), "bez backupa");
+        assertTrue(edge.commands().stream().noneMatch(c -> c.startsWith("docker run")), edge.commands().toString());
     }
 
     @Test
@@ -310,7 +325,7 @@ class SelfUpgradeServiceTest {
         for (String key : List.of("SPAAS_GUI_PORT", "SPAAS_AGENT_PORT", "/opt/spaas/.env")) {
             assertTrue(check.contains(key), check);
         }
-        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("spaas-self-upgrade")));
+        assertTrue(edge.commands().stream().noneMatch(c -> c.contains("spaas-self-upgrade") && !c.startsWith("docker ps -aq")));
     }
 
     @Test
