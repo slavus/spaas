@@ -89,7 +89,7 @@ public class CaddyImageUpgrade {
         } catch (RuntimeException e) {
             current = null;
         }
-        s = new Status(current, SpaasImages.caddy(), SpaasImages.caddy().equals(current),
+        s = new Status(current, SpaasImages.caddy(), CaddyCompose.isCurrent(current),
                 CaddyCompose.imageHasL4(current));
         cached = s;
         cachedAt = Instant.now();
@@ -180,11 +180,8 @@ public class CaddyImageUpgrade {
      * build konteksta {@code images/caddy} (minute). Vraća opis za korak posla; baca kad ni build ne uspije.
      */
     public static String ensureImage(NodeExecutor ex, java.util.function.Consumer<String> log) {
-        return switch (ImageEnsure.ensure(ex, SpaasImages.caddy(), () -> Map.of("Dockerfile", resource()), log)) {
-            case PRESENT -> "već postoji";
-            case PULLED -> "povučen iz registryja";
-            case BUILT -> "izgrađen na edgeu";
-        };
+        return ImageEnsure.ensure(ex, SpaasImages.caddy(), SpaasImages.CADDY_CONTEXT_SHA256,
+                () -> Map.of("Dockerfile", resource()), log).detail();
     }
 
     /** Koraci posla na edgeu; vidljivo za testove. True kad Caddy radi s novim imageom. */
@@ -196,7 +193,7 @@ public class CaddyImageUpgrade {
             old = ex.read(composeFile).orElseThrow(() -> new IllegalStateException(composeFile + " ne postoji"));
             text = new String(old, StandardCharsets.UTF_8);
             if (CaddyCompose.image(text) == null) {
-                throw new IllegalStateException(composeFile + " ne pokreće spaas/caddy (Caddy nije preuzet)");
+                throw new IllegalStateException(composeFile + " ne pokreće spaas Caddy (Caddy nije preuzet)");
             }
             read.ok("image " + CaddyCompose.image(text));
         } catch (RuntimeException err) {

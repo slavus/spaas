@@ -39,9 +39,10 @@ class CaddyImageUpgradeTest {
         String dir = net.slavus.spaas.deploy.ImageEnsure.buildDir(SpaasImages.caddy());
         assertTrue(ex.read(dir + "/Dockerfile").map(b -> new String(b, StandardCharsets.UTF_8))
                 .orElseThrow().contains("github.com/mholt/caddy-l4@v0.1.2"));
-        assertTrue(ex.commands().contains("docker build -t '" + SpaasImages.caddy() + "' '" + dir + "'"),
+        assertTrue(ex.commands().contains("docker build --label 'net.slavus.spaas.context-sha256="
+                + SpaasImages.CADDY_CONTEXT_SHA256 + "' -t '" + SpaasImages.caddy() + "' '" + dir + "'"),
                 ex.commands().toString());
-        assertTrue(s.steps().stream().anyMatch(st -> "izgrađen na edgeu".equals(st.detail())), s.steps().toString());
+        assertTrue(s.steps().stream().anyMatch(st -> st.detail() != null && st.detail().startsWith("izgrađen iz ugrađenog konteksta")), s.steps().toString());
         String compose = new String(ex.read(COMPOSE_PATH).orElseThrow(), StandardCharsets.UTF_8);
         assertTrue(compose.contains("    image: " + SpaasImages.caddy() + "\n"), compose);
         assertTrue(ex.commands().contains("docker compose -f /services/caddy/compose.yml up -d --pull never --wait"
@@ -52,6 +53,7 @@ class CaddyImageUpgradeTest {
     @Test
     void pullsImageFromRegistryWhenMissing() {
         var ex = new RecordingExecutor().seed(COMPOSE_PATH, OLD)
+                .when("docker image inspect -f", new ExecResult(0, SpaasImages.CADDY_CONTEXT_SHA256 + "\n", ""))
                 .when("docker image inspect", new ExecResult(1, "", "No such image"));
         Job.Snapshot s = run(ex);
 

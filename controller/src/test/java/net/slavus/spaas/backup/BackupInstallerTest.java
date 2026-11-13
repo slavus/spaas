@@ -516,6 +516,76 @@ class BackupInstallerTest {
     }
 
     /**
+     * Node sa starim imageom (npr. spaas/node:0.5.0) i kolektorom koji radi: dok backup drži flock, uvođenje (rollout)
+     * ga ne prebacuje — nema pulla, builda ni {@code up}, a greška dolazi iz same instalacije.
+     */
+    @Test
+    void oldImageNodeNotSwitchedWhileBackupRuns() throws Exception {
+        edge = new RecordingExecutor()
+                .when("docker inspect", new ExecResult(0, "true spaas-node\n", ""))
+                .when(c -> c.contains("flock -n"), () -> new ExecResult(3, "web\n", ""));
+        edge.seed(BackupInstaller.NODE_DOTENV, utf8("SPAAS_BASE=/srv\nSPAAS_NODE_IMAGE=spaas/node:0.5.0\n"));
+        BackupInstaller installer = installer();
+
+        String error = installer.installNodeChecked("edge");
+
+        assertTrue(error != null && error.contains("web"), String.valueOf(error));
+        List<String> cmds = edge.commands();
+        assertTrue(cmds.stream().noneMatch(c -> c.contains("docker pull") || c.startsWith("docker build")
+                || c.contains("spaas-node up -d")), cmds.toString());
+        assertTrue(installer.nodeImageOutdated("edge"));
+    }
+
+    /**
+     * Jednokratni kontejneri (vraćanje, SFTP održavanje) na nodeu koji još nije prešao na novi image koriste image
+     * kojim spaas-node trenutno radi, umjesto „No such image“.
+     */
+    @Test
+    void nodeImageRefFallsBackToRunningSpaasNode(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
+        Path docker = tmp.resolve("docker");
+        Files.writeString(docker, "#!/bin/sh\n"
+                + "if [ \"$1 $2\" = \"image inspect\" ]; then [ -f " + tmp.resolve("present") + " ]; exit $?; fi\n"
+                + "if [ \"$1\" = inspect ]; then echo spaas/node:0.5.0; exit 0; fi\nexit 9\n");
+        docker.toFile().setExecutable(true);
+        java.util.function.Supplier<String> run = () -> {
+            try {
+                ProcessBuilder pb = new ProcessBuilder("sh", "-c", "printf '%s' " + BackupInstaller.nodeImageRef());
+                pb.environment().put("PATH", tmp + ":" + System.getenv("PATH"));
+                Process pr = pb.start();
+                String out = new String(pr.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                pr.waitFor();
+                return out;
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        assertEquals("spaas/node:0.5.0", run.get());
+        Files.writeString(tmp.resolve("present"), "");
+        assertEquals(net.slavus.spaas.SpaasImages.node(), run.get());
+    }
+
+    /** Korak posla kaže kako je image došao na node i zašto (npr. registry odbio pull). */
+    @Test
+    void installStepShowsImageOutcome() {
+        edge = new RecordingExecutor()
+                .when("docker image inspect '", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(1, "", "denied: permission_denied"))
+                .when("docker inspect", new ExecResult(1, "", "No such object"));
+        net.slavus.spaas.jobs.JobService jobs = new net.slavus.spaas.jobs.JobService(
+                new net.slavus.spaas.auth.Audit() {
+                    @Override
+                    public void record(String user, String action, String object) {}
+                });
+        BackupInstaller installer = installer();
+        String id = jobs.start("instalacija", "ana", job -> installer.installNode("edge", job.step("spaas-node")));
+        net.slavus.spaas.jobs.Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(java.time.Duration.ofSeconds(20)));
+        String detail = job.snapshot().steps().get(0).detail();
+        assertTrue(detail.contains(net.slavus.spaas.SpaasImages.node()) && detail.contains("izgrađen")
+                && detail.contains("permission_denied"), detail);
+    }
+
+    /**
      * Provjera prije obnove spaas-node s pravim bashom i flockom: zauzet lock (backup radi) i svježa oznaka vraćanja
      * (vraćanje ili provjera vraćanja u tijeku) blokiraju obnovu; zastarjela oznaka i slobodan lock ne.
      */
@@ -847,7 +917,9 @@ class BackupInstallerTest {
                 lastWrite(IMAGE_DIR + "/entrypoint.sh").orElseThrow().content());
         List<String> cmds = edge.commands();
         int pull = cmds.indexOf("timeout 300 docker pull -q '" + net.slavus.spaas.SpaasImages.node() + "'");
-        int build = cmds.indexOf("docker build -t '" + net.slavus.spaas.SpaasImages.node() + "' '" + IMAGE_DIR + "'");
+        int build = cmds.indexOf("docker build --label 'net.slavus.spaas.context-sha256="
+                + net.slavus.spaas.SpaasImages.NODE_CONTEXT_SHA256 + "' -t '" + net.slavus.spaas.SpaasImages.node() + "' '"
+                + IMAGE_DIR + "'");
         assertTrue(pull >= 0 && build > pull, cmds.toString());
         int up = cmds.indexOf("docker compose -f /etc/spaas/node/compose.yml --project-name spaas-node up -d node");
         assertTrue(build >= 0 && up > build, cmds.toString());
@@ -873,6 +945,7 @@ class BackupInstallerTest {
     @Test
     void pullsNodeImageFromRegistry() {
         edge = new RecordingExecutor()
+                .when("docker image inspect -f", new ExecResult(0, net.slavus.spaas.SpaasImages.NODE_CONTEXT_SHA256, ""))
                 .when("docker image inspect", new ExecResult(1, "", "No such image"))
                 .when("docker inspect", new ExecResult(1, "", "No such object"));
         installer().installNode("edge");

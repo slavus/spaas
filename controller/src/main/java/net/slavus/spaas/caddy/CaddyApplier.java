@@ -139,7 +139,7 @@ public final class CaddyApplier {
         try {
             byte[] before = edge.read(composeFile).orElse(null);
             if (!isSpaasCaddy(before)) {
-                return new DeployResult(false, "", NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas/caddy");
+                return new DeployResult(false, "", NOT_TAKEN_OVER + ": " + composeFile + " ne pokreće spaas Caddy");
             }
             String text = new String(before, StandardCharsets.UTF_8);
             String next;
@@ -249,7 +249,7 @@ public final class CaddyApplier {
             composeBytes = edge.read(composeFile).orElse(null);
             if (!isSpaasCaddy(composeBytes)) {
                 return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile
-                        + " ne pokreće spaas/caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
+                        + " ne pokreće spaas Caddy; Caddyfile se primjenjuje nakon preuzimanja postojećeg Caddyja");
             }
         } catch (RuntimeException e) {
             return new DeployResult(false, log.toString(), NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: "
@@ -268,7 +268,7 @@ public final class CaddyApplier {
             Set<String> keys = new LinkedHashSet<>();
             wantedPorts.forEach(p -> keys.add(p.substring(p.indexOf(':') + 1)));
             EdgeCaddyState.markNoL4(root, image, keys);
-            notice = IMAGE_OUTDATED + " (" + image + ", treba spaas/caddy:" + CaddyCompose.L4_SINCE + " ili noviji): L4 "
+            notice = IMAGE_OUTDATED + " (" + image + ", treba spaas Caddy " + CaddyCompose.L4_SINCE + " ili noviji): L4 "
                     + "slušatelji " + String.join(", ", keys) + " nisu primijenjeni, HTTP rute jesu; pokreni nadogradnju "
                     + "Caddyja na stranici Rute, pa se L4 rute primjenjuju";
             caddyfile = CaddyfileRenderer.withoutLayer4(caddyfile);
@@ -531,7 +531,7 @@ public final class CaddyApplier {
             if (composeBytes == null
                     || !SPAAS_IMAGE.matcher(new String(composeBytes, StandardCharsets.UTF_8)).find()) {
                 return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile
-                        + " ne pokreće spaas/caddy, pa se Caddyfile ne može provjeriti");
+                        + " ne pokreće spaas Caddy, pa se Caddyfile ne može provjeriti");
             }
         } catch (RuntimeException e) {
             return Validation.unavailable(NOT_TAKEN_OVER + ": " + composeFile + " nije čitljiv: " + e.getMessage());

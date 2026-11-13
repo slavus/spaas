@@ -1,15 +1,19 @@
 # Izdanje spaasa na tag v* (npr. v0.9.0): testovi, imageovi za amd64 i arm64 na GHCR i GitHub release s install.sh.
 #
-#   ghcr.io/<vlasnik>/spaas-controller:<verzija> (i :latest, osim za predizdanja s '-', npr. 0.9.0-rc.1)
+#   ghcr.io/<vlasnik>/spaas-controller:<verzija> (i :latest samo kad je verzija najviša objavljena i nije predizdanje)
 #   ghcr.io/<vlasnik>/spaas-node:<SpaasImages.NODE_TAG>
 #   ghcr.io/<vlasnik>/spaas-caddy:<SpaasImages.CADDY_TAG>
 #
-# Tagovi spaas-node i spaas-caddy su nepromjenjivi: kontroler ih na nodeu povlači (ili gradi) samo kad ih nema, a
-# SpaasImagesTest veže tag uz sha build konteksta. Već objavljen tag se zato ne gradi ni ne prepisuje ponovno; nova
-# izmjena u images/node ili images/caddy dolazi s novim tagom.
-# Svaka arhitektura se gradi na svom runneru (native image se ne može prevesti preko QEMU-a u razumnom vremenu), push
-# ide po digestu, a posao merge spaja digeste u multi-arch manifest pod konačnim tagovima.
-# Lokalno isto (samo trenutna arhitektura, bez manifesta): dev/release-images.sh <verzija> [--push].
+# Tagovi spaas-node i spaas-caddy su nepromjenjivi i vezani uz sha build konteksta (labela
+# net.slavus.spaas.context-sha256 = SpaasImages.*_CONTEXT_SHA256; kontroler je provjerava nakon pulla). Stanje taga
+# daje dev/image-state.sh: absent (gradi i objavi), same (već objavljen, preskače se), different (images/* promijenjen
+# bez novog taga: izdanje pada), svaka druga greška registryja: izdanje pada (fail closed). Provjerava se u meta i
+# ponovno odmah prije imagetools create. Prvo izdanje (paketi još ne postoje, GHCR odgovara 403): repo varijabla
+# SPAAS_FIRST_RELEASE=true, pa je maknuti.
+# Svaka arhitektura se gradi na svom runneru (native image se ne prevodi preko QEMU-a u razumnom vremenu), push ide
+# po digestu, a merge spaja digeste u multi-arch indeks pod konačnim tagovima.
+# Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
+# Lokalno isto (samo trenutna arhitektura, bez indeksa): dev/release-images.sh <verzija> [--push].
 name: release
 
 on:
@@ -20,8 +24,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  # jedno izdanje u isto vrijeme: node/caddy tagovi su zajednički svim verzijama
+  group: release
   cancel-in-progress: false
+
+env:
+  SOURCE: https://github.com/${{ github.repository }}
+  DESCRIPTION_CONTROLLER: "spaas kontroler (native)"
+  DESCRIPTION_NODE: "spaas-node: backup scheduler, skripte i kolektor metrika na nodeu"
+  DESCRIPTION_CADDY: "spaas-caddy: Caddy s DNS pluginovima i L4 modulom"
 
 jobs:
   meta:
@@ -34,65 +45,86 @@ jobs:
       prefix: ${{ steps.meta.outputs.prefix }}
       node_tag: ${{ steps.meta.outputs.node_tag }}
       caddy_tag: ${{ steps.meta.outputs.caddy_tag }}
+      node_sha: ${{ steps.meta.outputs.node_sha }}
+      caddy_sha: ${{ steps.meta.outputs.caddy_sha }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
-      node_exists: ${{ steps.exists.outputs.node }}
-      caddy_exists: ${{ steps.exists.outputs.caddy }}
+      node_state: ${{ steps.state.outputs.node }}
+      caddy_state: ${{ steps.state.outputs.caddy }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: meta
-        name: Verzija i tagovi (iz SpaasImages.java, kao dev/release-images.sh)
+        name: Verzija, tagovi i sha konteksta (iz SpaasImages.java, kao dev/release-images.sh)
         shell: bash
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Neispravan tag: $GITHUB_REF_NAME" >&2; exit 1; }
           src=controller/src/main/java/net/slavus/spaas/SpaasImages.java
-          node_tag="$(sed -n 's/.*NODE_TAG = "\(.*\)";/\1/p' "$src")"
-          caddy_tag="$(sed -n 's/.*CADDY_TAG = "\(.*\)";/\1/p' "$src")"
-          [ -n "$node_tag" ] && [ -n "$caddy_tag" ] || { echo "Tagovi nisu pronađeni u $src" >&2; exit 1; }
-          prefix="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          const() { sed -n "s/.*$1 = \"\(.*\)\";/\1/p" "$src"; }
+          node_tag="$(const NODE_TAG)"; caddy_tag="$(const CADDY_TAG)"
+          node_sha="$(sed -n '/NODE_CONTEXT_SHA256 =/{n;s/.*"\([0-9a-f]*\)".*/\1/p}' "$src")"
+          caddy_sha="$(sed -n '/CADDY_CONTEXT_SHA256 =/{n;s/.*"\([0-9a-f]*\)".*/\1/p}' "$src")"
+          for t in "$node_tag" "$caddy_tag"; do
+            [[ "$t" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "Neispravan tag u $src: '$t'" >&2; exit 1; }
+          done
+          for s in "$node_sha" "$caddy_sha"; do
+            [[ "$s" =~ ^[0-9a-f]{64}$ ]] || { echo "Neispravan sha konteksta u $src: '$s'" >&2; exit 1; }
+          done
+          # install.sh mora postojati prije ijednog pusha (posao release ga prilaže)
+          test -f deploy/install/install.sh || { echo "Nedostaje deploy/install/install.sh" >&2; exit 1; }
           prerelease=false
           case "$version" in *-*) prerelease=true ;; esac
           {
             echo "version=$version"
-            echo "prefix=$prefix"
+            echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
             echo "node_tag=$node_tag"
             echo "caddy_tag=$caddy_tag"
+            echo "node_sha=$node_sha"
+            echo "caddy_sha=$caddy_sha"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/setup-buildx-action@v3
-      - id: exists
-        name: Je li tag spaas-node / spaas-caddy već objavljen
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: state
+        name: Stanje tagova spaas-node / spaas-caddy (dev/image-state.sh)
         shell: bash
+        env:
+          PREFIX: ${{ steps.meta.outputs.prefix }}
+          FIRST: ${{ vars.SPAAS_FIRST_RELEASE == 'true' && '--first-release' || '' }}
         run: |
           set -euo pipefail
-          check() { docker buildx imagetools inspect "$1" >/dev/null 2>&1 && echo true || echo false; }
-          echo "node=$(check '${{ steps.meta.outputs.prefix }}/spaas-node:${{ steps.meta.outputs.node_tag }}')" >> "$GITHUB_OUTPUT"
-          echo "caddy=$(check '${{ steps.meta.outputs.prefix }}/spaas-caddy:${{ steps.meta.outputs.caddy_tag }}')" >> "$GITHUB_OUTPUT"
+          for img in node caddy; do
+            tag="${{ steps.meta.outputs.node_tag }}"; sha="${{ steps.meta.outputs.node_sha }}"
+            if [ "$img" = caddy ]; then tag="${{ steps.meta.outputs.caddy_tag }}"; sha="${{ steps.meta.outputs.caddy_sha }}"; fi
+            state="$(sh dev/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            if [ "$state" = different ]; then
+              echo "spaas-$img:$tag je objavljen iz drugog konteksta: images/$img promijenjen, povećaj ${img^^}_TAG" >&2
+              exit 1
+            fi
+            echo "spaas-$img:$tag: $state"
+            echo "$img=$state" >> "$GITHUB_OUTPUT"
+          done
 
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # strace: CollectorScriptTest.keyNeverInArgv (uz CI=true se ne preskače); wget i jq: skripta kolektora
       - name: Alati testova
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends strace jq wget
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
         with:
           distribution: temurin
           java-version: "25"
-          cache: maven
-          cache-dependency-path: controller/pom.xml
       - name: Unit testovi kontrolera
         env:
           CI: "true"
         run: controller/mvnw -B -ntp -f controller/pom.xml test -Dquarkus.http.test-port=0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24.22.1"
           cache: npm
@@ -120,18 +152,17 @@ jobs:
       packages: write
     env:
       PREFIX: ${{ needs.meta.outputs.prefix }}
-      SOURCE: https://github.com/${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - id: controller
         name: spaas-controller (native)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: controller/src/main/docker/Dockerfile.native
@@ -143,8 +174,8 @@ jobs:
           outputs: type=image,name=${{ env.PREFIX }}/spaas-controller,push-by-digest=true,name-canonical=true,push=true
       - id: node
         name: spaas-node
-        if: needs.meta.outputs.node_exists != 'true'
-        uses: docker/build-push-action@v6
+        if: needs.meta.outputs.node_state == 'absent'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/node
           platforms: linux/${{ matrix.arch }}
@@ -152,11 +183,12 @@ jobs:
             org.opencontainers.image.title=spaas-node
             org.opencontainers.image.version=${{ needs.meta.outputs.node_tag }}
             org.opencontainers.image.source=${{ env.SOURCE }}
+            net.slavus.spaas.context-sha256=${{ needs.meta.outputs.node_sha }}
           outputs: type=image,name=${{ env.PREFIX }}/spaas-node,push-by-digest=true,name-canonical=true,push=true
       - id: caddy
         name: spaas-caddy
-        if: needs.meta.outputs.caddy_exists != 'true'
-        uses: docker/build-push-action@v6
+        if: needs.meta.outputs.caddy_state == 'absent'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: images/caddy
           platforms: linux/${{ matrix.arch }}
@@ -164,16 +196,21 @@ jobs:
             org.opencontainers.image.title=spaas-caddy
             org.opencontainers.image.version=${{ needs.meta.outputs.caddy_tag }}
             org.opencontainers.image.source=${{ env.SOURCE }}
+            net.slavus.spaas.context-sha256=${{ needs.meta.outputs.caddy_sha }}
           outputs: type=image,name=${{ env.PREFIX }}/spaas-caddy,push-by-digest=true,name-canonical=true,push=true
       - name: Digesti
         shell: bash
+        env:
+          CONTROLLER: ${{ steps.controller.outputs.digest }}
+          NODE: ${{ steps.node.outputs.digest }}
+          CADDY: ${{ steps.caddy.outputs.digest }}
         run: |
           set -euo pipefail
           mkdir -p digests
-          echo "${{ steps.controller.outputs.digest }}" > digests/controller
-          [ -z "${{ steps.node.outputs.digest }}" ] || echo "${{ steps.node.outputs.digest }}" > digests/node
-          [ -z "${{ steps.caddy.outputs.digest }}" ] || echo "${{ steps.caddy.outputs.digest }}" > digests/caddy
-      - uses: actions/upload-artifact@v4
+          echo "$CONTROLLER" > digests/controller
+          [ -z "$NODE" ] || echo "$NODE" > digests/node
+          [ -z "$CADDY" ] || echo "$CADDY" > digests/caddy
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digests-${{ matrix.arch }}
           path: digests/
@@ -187,24 +224,28 @@ jobs:
       packages: write
     env:
       PREFIX: ${{ needs.meta.outputs.prefix }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+      FIRST: ${{ vars.SPAAS_FIRST_RELEASE == 'true' && '--first-release' || '' }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digests-*
           path: digests
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Multi-arch manifesti
+      - name: Multi-arch indeksi
         shell: bash
         run: |
           set -euo pipefail
-          # manifest <ime> <datoteka digesta> <tag>...: digesti obje arhitekture pod zadanim tagovima
-          manifest() {
-            local name="$1" file="$2"; shift 2
+          # index <ime> <datoteka digesta> <opis> <tag>...: digesti obje arhitekture pod zadanim tagovima
+          index() {
+            local name="$1" file="$2" desc="$3"; shift 3
             local refs=() tags=()
             for arch in amd64 arm64; do
               local f="digests/digests-$arch/$file"
@@ -212,22 +253,44 @@ jobs:
               refs+=("$PREFIX/$name@$(cat "$f")")
             done
             for t in "$@"; do tags+=(-t "$PREFIX/$name:$t"); done
-            docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+            docker buildx imagetools create "${tags[@]}" \
+              --annotation "index:org.opencontainers.image.source=$SOURCE" \
+              --annotation "index:org.opencontainers.image.description=$desc" \
+              --annotation "index:org.opencontainers.image.title=$name" \
+              "${refs[@]}"
             docker buildx imagetools inspect "$PREFIX/$name:$1"
           }
-          controller_tags=("${{ needs.meta.outputs.version }}")
-          [ "${{ needs.meta.outputs.prerelease }}" = true ] || controller_tags+=(latest)
-          manifest spaas-controller controller "${controller_tags[@]}"
-          if [ "${{ needs.meta.outputs.node_exists }}" != true ]; then
-            manifest spaas-node node "${{ needs.meta.outputs.node_tag }}"
-          else
-            echo "spaas-node:${{ needs.meta.outputs.node_tag }} je već objavljen, ostaje kakav jest"
+          # node/caddy: ponovna provjera odmah prije objave (drugo izdanje je moglo objaviti tag u međuvremenu)
+          fixed() {
+            local img="$1" tag="$2" sha="$3" desc="$4" state
+            [ -f "digests/digests-amd64/$img" ] || { echo "spaas-$img:$tag je već bio objavljen, ostaje kakav jest"; return; }
+            state="$(sh dev/image-state.sh $FIRST "$PREFIX/spaas-$img:$tag" "$sha")"
+            case "$state" in
+              absent) index "spaas-$img" "$img" "$desc" "$tag" ;;
+              same) echo "spaas-$img:$tag je u međuvremenu objavljen iz istog konteksta, ostaje kakav jest" ;;
+              *) echo "spaas-$img:$tag je u međuvremenu objavljen iz drugog konteksta" >&2; exit 1 ;;
+            esac
+          }
+          fixed node "${{ needs.meta.outputs.node_tag }}" "${{ needs.meta.outputs.node_sha }}" "$DESCRIPTION_NODE"
+          fixed caddy "${{ needs.meta.outputs.caddy_tag }}" "${{ needs.meta.outputs.caddy_sha }}" "$DESCRIPTION_CADDY"
+
+          # latest samo naprijed: verzija mora biti najviša među objavljenima (zakrpa starije linije ga ne vraća)
+          tags=("$VERSION")
+          if [ "$PRERELEASE" != true ]; then
+            current=""
+            if out="$(docker buildx imagetools inspect --format '{{json .Image}}' "$PREFIX/spaas-controller:latest" 2>&1)"; then
+              current="$(printf '%s' "$out" | jq -r '(if has("config") then [.] else [to_entries[] | select(.key | startswith("unknown") | not) | .value] end)
+                | map(.config.Labels["org.opencontainers.image.version"] // "") | max')"
+            elif ! printf '%s' "$out" | grep -Eiq 'manifest unknown|name unknown|: not found|no such manifest'; then
+              [ -n "$FIRST" ] || { printf '%s\n' "$out" >&2; exit 1; }
+            fi
+            if [ -z "$current" ] || [ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -1)" = "$VERSION" ]; then
+              tags+=(latest)
+            else
+              echo "latest ostaje na $current (ova verzija $VERSION je niža)"
+            fi
           fi
-          if [ "${{ needs.meta.outputs.caddy_exists }}" != true ]; then
-            manifest spaas-caddy caddy "${{ needs.meta.outputs.caddy_tag }}"
-          else
-            echo "spaas-caddy:${{ needs.meta.outputs.caddy_tag }} je već objavljen, ostaje kakav jest"
-          fi
+          index spaas-controller controller "$DESCRIPTION_CONTROLLER" "${tags[@]}"
 
   release:
     needs: [meta, merge]
@@ -235,12 +298,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: install.sh i SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
-          test -f deploy/install/install.sh || { echo "Nedostaje deploy/install/install.sh" >&2; exit 1; }
           mkdir -p dist
           cp deploy/install/install.sh dist/install.sh
           (cd dist && sha256sum install.sh > SHA256SUMS)
@@ -248,9 +310,11 @@ jobs:
       - name: GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
         shell: bash
         run: |
           set -euo pipefail
-          flags=(--verify-tag --generate-notes --title "spaas ${{ needs.meta.outputs.version }}")
-          [ "${{ needs.meta.outputs.prerelease }}" = true ] && flags+=(--prerelease)
+          flags=(--verify-tag --generate-notes --title "spaas $VERSION")
+          [ "$PRERELEASE" = true ] && flags+=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/install.sh dist/SHA256SUMS "${flags[@]}"

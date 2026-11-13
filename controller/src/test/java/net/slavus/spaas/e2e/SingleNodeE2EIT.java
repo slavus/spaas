@@ -214,7 +214,7 @@ class SingleNodeE2EIT {
      */
     private static void startCaddy() throws Exception {
         String compose = Files.readString(Path.of("../deploy/edge/caddy/compose.yml"));
-        assertTrue(compose.contains("image: " + net.slavus.spaas.SpaasImages.caddy()),
+        assertTrue(net.slavus.spaas.SpaasImages.caddy().equals(net.slavus.spaas.caddy.CaddyCompose.image(compose)),
                 "deploy/edge/caddy/compose.yml više nema image: " + net.slavus.spaas.SpaasImages.caddy());
 
         String dir = BASE + "/caddy";

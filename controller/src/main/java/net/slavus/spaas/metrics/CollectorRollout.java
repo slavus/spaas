@@ -66,11 +66,7 @@ public class CollectorRollout {
             @ConfigProperty(name = "spaas.metrics.enabled", defaultValue = "true") boolean enabled) {
         this(collector, ops, enabled, node -> {
             if (!installer.isResolvable()) return "instalacija nije dostupna";
-            BackupInstaller i = installer.get();
-            i.retryCollector(node);
-            i.installNode(node);
-            String nodeError = i.errors().get(BackupInstaller.NODE_ERROR_PREFIX + node);
-            return nodeError != null ? nodeError : i.metricsError(node).orElse(null);
+            return installer.get().installNodeChecked(node);
         });
         this.outdatedImage = node -> installer.isResolvable() && installer.get().nodeImageOutdated(node);
     }
@@ -124,10 +120,12 @@ public class CollectorRollout {
                     attempts.remove(node);
                     a = null;
                 }
-                if (!"ok".equals(state) || imageCurrent.contains(node)) {
+                if (imageCurrent.contains(node)) {
                     attempts.remove(node);
                     continue;
                 }
+                // nedostupan node zadržava odgodu i pažnju prelaska (ne kreće ispočetka kad se vrati)
+                if (!"ok".equals(state)) continue;
                 if (a != null && a.nextAt() > now) continue;
                 if (!imageOutdated(node)) continue;
             } else {

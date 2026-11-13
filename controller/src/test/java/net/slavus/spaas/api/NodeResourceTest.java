@@ -138,7 +138,7 @@ class NodeResourceTest {
             api().get("/api/jobs/" + jobId).then().statusCode(200).body("status", equalTo("ok"));
             List<String> cmds = node.commands();
             int pull = indexOf(cmds, "docker pull -q '" + net.slavus.spaas.SpaasImages.node() + "'");
-            int build = indexOf(cmds, "docker build -t '" + net.slavus.spaas.SpaasImages.node() + "'");
+            int build = indexOf(cmds, "-t '" + net.slavus.spaas.SpaasImages.node() + "'");
             assertTrue(pull >= 0 && build > pull, "najprije registry, pa build: " + cmds);
             // node je postojeći (preuzeti) server: bez origin i bez pripreme
             String yml = new String(git.read("nodes/w-img.yml").orElseThrow(), StandardCharsets.UTF_8);

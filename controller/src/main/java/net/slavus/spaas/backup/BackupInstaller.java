@@ -283,16 +283,32 @@ public class BackupInstaller {
     public boolean installNode(String node, JobStep step, Set<String> skip) {
         // izričita instalacija ponovno pokušava i kolektor koji se s istim composeom i .env već nije pokrenuo
         metricsFailures.remove(node);
+        imageNotes.remove(node);
         String error = installNodeResult(node, skip == null ? Set.of() : skip);
+        String image = imageNotes.remove(node);
+        String note = image == null ? "" : "; image " + SpaasImages.node() + ": " + image;
         if (error == null) {
             String metrics = metricsError(node).orElse(null);
-            step.ok(metrics == null ? "spaas-node radi"
-                    : "spaas-node radi, ali kolektor metrika nije pokrenut: " + metrics);
+            step.ok((metrics == null ? "spaas-node radi"
+                    : "spaas-node radi, ali kolektor metrika nije pokrenut: " + metrics) + note);
             return true;
         }
-        step.fail(error);
+        step.fail(error + note);
         return false;
     }
+
+    /**
+     * Instalacija noda za uvođenje ({@code CollectorRollout}): greška ove instalacije (priprema noda ili kolektor),
+     * null kad je uspjela. Ne čita zajedničku tablicu grešaka (istodobna instalacija bi je mogla obrisati).
+     */
+    public String installNodeChecked(String node) {
+        metricsFailures.remove(node);
+        String error = installNodeResult(node);
+        return error != null ? error : metricsError(node).orElse(null);
+    }
+
+    /** Ishod imagea zadnje instalacije po nodeu (samo kad image nije već bio na nodeu), za detalj koraka posla. */
+    private final Map<String, String> imageNotes = new ConcurrentHashMap<>();
 
     /** Nakon promjene cilja backupa: svi nodeovi. Nikad ne baca. */
     public void installAll() {
@@ -628,7 +644,7 @@ public class BackupInstaller {
         if (isRunning) {
             requireNoBackupRunning(ex);
         }
-        ensureNodeImage(ex);
+        ensureNodeImage(ex, node.name());
         ex.write(NODE_COMPOSE, compose, "644");
         ex.write(NODE_DOTENV, env, "644");
         ExecResult up = ex.exec(COMPOSE_UP + "node", TIMEOUT);
@@ -851,10 +867,23 @@ public class BackupInstaller {
      * Image {@link SpaasImages#node()} mora postojati lokalno (skripte ga pokreću s {@code --pull never}): povlači se iz
      * registryja, a kad to ne uspije gradi se na nodeu iz ugrađenog build konteksta ({@code images/node}).
      */
-    private static void ensureNodeImage(NodeExecutor ex) {
-        ImageEnsure.Outcome o = ImageEnsure.ensure(ex, SpaasImages.node(), BackupInstaller::nodeImageContext,
-                line -> LOG.debug(line));
-        if (o != ImageEnsure.Outcome.PRESENT) LOG.infof("Image %s na nodeu: %s", SpaasImages.node(), o);
+    private void ensureNodeImage(NodeExecutor ex, String node) {
+        ImageEnsure.Result r = ImageEnsure.ensure(ex, SpaasImages.node(), SpaasImages.NODE_CONTEXT_SHA256,
+                BackupInstaller::nodeImageContext, line -> LOG.debug(line));
+        if (r.outcome() != ImageEnsure.Outcome.PRESENT) {
+            imageNotes.put(node, r.detail());
+            LOG.infof("Image %s na %s: %s", SpaasImages.node(), node, r.detail());
+        }
+    }
+
+    /**
+     * Image za jednokratne kontejnere na nodeu (vraćanje, SFTP održavanje), kao izraz ljuske:
+     * {@link SpaasImages#node()} kad postoji, inače image kojim {@code spaas-node} trenutno radi (node koji još nije
+     * prešao na novi image, npr. {@code spaas/node:0.5.0}; restic i bash su u svim verzijama).
+     */
+    public static String nodeImageRef() {
+        return "\"$(i=" + quote(SpaasImages.node()) + "; docker image inspect \"$i\" >/dev/null 2>&1"
+                + " || i=$(docker inspect -f '{{.Config.Image}}' " + NODE_PROJECT + " 2>/dev/null); echo \"$i\")\"";
     }
 
     /** Build kontekst {@code images/node} iz resursa kontrolera. */

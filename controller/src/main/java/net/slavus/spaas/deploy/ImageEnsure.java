@@ -8,6 +8,8 @@ import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
+import org.jboss.logging.Logger;
+import net.slavus.spaas.SpaasImages;
 import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 
@@ -32,41 +34,66 @@ public final class ImageEnsure {
     /** {@code [registry[:port]/]putanja:tag}, mala slova (ide u shell naredbu, pa se svejedno navodi). */
     private static final Pattern IMAGE = Pattern.compile(
             "[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
+    private static final Pattern SHA = Pattern.compile("[0-9a-f]{64}");
+    private static final Logger LOG = Logger.getLogger(ImageEnsure.class);
     private static final Pattern CONTEXT_FILE = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
     private ImageEnsure() {}
 
-    /**
-     * Image {@code image} na nodeu: {@link Outcome#PRESENT}, {@link Outcome#PULLED} ili {@link Outcome#BUILT}.
-     * {@code context} (datoteke build konteksta, ključ je ime datoteke) se čita samo kad build treba.
-     *
-     * @throws IllegalStateException ni pull ni build nisu uspjeli; poruka nosi greške svih koraka redom
-     * @throws IllegalArgumentException neispravno ime imagea
-     */
+    /** Ishod i razlog (za detalj koraka posla): npr. „izgrađen iz ugrađenog konteksta (docker pull: denied)“. */
+    public record Result(Outcome outcome, String detail) {}
+
+    /** Kao {@link #ensure(NodeExecutor, String, String, Supplier, Consumer)} bez provjere sha konteksta. */
     public static Outcome ensure(NodeExecutor ex, String image, Supplier<Map<String, byte[]>> context,
             Consumer<String> log) {
+        return ensure(ex, image, null, context, log).outcome();
+    }
+
+    /**
+     * Image {@code image} na nodeu: {@link Outcome#PRESENT}, {@link Outcome#PULLED} ili {@link Outcome#BUILT}.
+     * {@code context} (datoteke build konteksta, ključ je ime datoteke) se čita samo kad build treba. Uz
+     * {@code contextSha} povučeni image mora imati labelu {@value SpaasImages#CONTEXT_LABEL} s tom vrijednošću (tag u
+     * registryju izgrađen iz istog konteksta kao ugrađeni); inače se ne koristi, nego se gradi iz ugrađenog konteksta,
+     * a build dobiva istu labelu. Neuspjeli pull i drugačija labela idu u WARN log.
+     *
+     * @throws IllegalStateException ni pull ni build nisu uspjeli; poruka nosi greške svih koraka redom
+     * @throws IllegalArgumentException neispravno ime imagea ili sha
+     */
+    public static Result ensure(NodeExecutor ex, String image, String contextSha,
+            Supplier<Map<String, byte[]>> context, Consumer<String> log) {
         if (image == null || !IMAGE.matcher(image).matches()) {
             throw new IllegalArgumentException("Neispravno ime imagea: " + image);
+        }
+        if (contextSha != null && !SHA.matcher(contextSha).matches()) {
+            throw new IllegalArgumentException("Neispravan sha konteksta: " + contextSha);
         }
         String q = quote(image);
         List<String> errors = new ArrayList<>();
         ExecResult inspect = ex.exec("docker image inspect " + q + " >/dev/null", TIMEOUT);
-        if (inspect.ok()) return Outcome.PRESENT;
+        if (inspect.ok()) return new Result(Outcome.PRESENT, "već postoji");
         errors.add("nema ga lokalno (" + output(inspect) + ")");
 
+        String reason;
         try {
             ExecResult pull = ex.exec("timeout " + PULL_SECONDS + " docker pull -q " + q, PULL_TIMEOUT);
             if (pull.ok()) {
-                log.accept("Image " + image + " povučen iz registryja");
-                return Outcome.PULLED;
+                String label = contextSha == null ? null : contextLabel(ex, q);
+                if (contextSha == null || contextSha.equals(label)) {
+                    log.accept("Image " + image + " povučen iz registryja");
+                    return new Result(Outcome.PULLED, "povučen iz registryja");
+                }
+                reason = "povučeni image ima drugi sha konteksta (" + (label == null || label.isEmpty() ? "bez labele"
+                        : abbrev(label)) + ", ugrađeni " + abbrev(contextSha) + ")";
+            } else {
+                reason = "docker pull: " + (pull.exitCode() == 124 ? "nije završio u " + PULL_SECONDS / 60 + " min"
+                        : output(pull));
             }
-            errors.add("docker pull: " + (pull.exitCode() == 124 ? "nije završio u " + PULL_SECONDS / 60 + " min"
-                    : output(pull)));
         } catch (RuntimeException e) {
-            errors.add("docker pull: " + message(e));
+            reason = "docker pull: " + message(e);
         }
-        log.accept("Image " + image + " nije povučen (" + errors.get(errors.size() - 1)
-                + "); gradi se iz konteksta ugrađenog u kontroler");
+        errors.add(reason);
+        LOG.warnf("Image %s nije iz registryja (%s); gradi se iz konteksta ugrađenog u kontroler", image, reason);
+        log.accept("Image " + image + " nije iz registryja (" + reason + "); gradi se iz konteksta ugrađenog u kontroler");
 
         String dir = buildDir(image);
         try {
@@ -78,14 +105,27 @@ public final class ImageEnsure {
                 }
                 ex.write(dir + "/" + f.getKey(), f.getValue(), f.getKey().equals("Dockerfile") ? "644" : "755");
             }
-            ExecResult build = ex.exec("docker build -t " + q + " " + quote(dir), BUILD_TIMEOUT);
+            String label = contextSha == null ? "" : "--label " + quote(SpaasImages.CONTEXT_LABEL + "=" + contextSha) + " ";
+            ExecResult build = ex.exec("docker build " + label + "-t " + q + " " + quote(dir), BUILD_TIMEOUT);
             log.accept(tail(build.stdout() + build.stderr()));
-            if (build.ok()) return Outcome.BUILT;
+            if (build.ok()) return new Result(Outcome.BUILT, "izgrađen iz ugrađenog konteksta (" + reason + ")");
             errors.add("docker build (izlaz " + build.exitCode() + "): " + tail(output(build)));
         } catch (RuntimeException e) {
             errors.add("docker build: " + message(e));
         }
         throw new IllegalStateException("Image " + image + " nije na nodeu: " + String.join("; ", errors));
+    }
+
+    /** Labela sha konteksta lokalnog imagea ({@code <no value>} ili greška: prazno). */
+    private static String contextLabel(NodeExecutor ex, String quotedImage) {
+        ExecResult r = ex.exec("docker image inspect -f '{{index .Config.Labels \"" + SpaasImages.CONTEXT_LABEL
+                + "\"}}' " + quotedImage, TIMEOUT);
+        String v = r.ok() ? r.stdout().strip() : "";
+        return v.equals("<no value>") ? "" : v;
+    }
+
+    private static String abbrev(String sha) {
+        return sha.length() > 12 ? sha.substring(0, 12) : sha;
     }
 
     /** {@value #BUILD_ROOT}{@code /<repozitorij>} (npr. {@code spaas-node}). */

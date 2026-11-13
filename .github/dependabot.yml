@@ -1,0 +1,10 @@
+# Akcije u .github/workflows su pinane commitom (s verzijom u komentaru); Dependabot predlaže nove verzije kao PR.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

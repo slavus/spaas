@@ -5,7 +5,8 @@ name: caddy
 
 services:
   caddy:
-    image: ghcr.io/slavus/spaas-caddy:0.6.0
+    # prefiks registryja (SpaasImages, spaas.images.prefix): instalacija upisuje stvarni; bez njega zadani
+    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:0.6.0
     restart: unless-stopped
     ports:
       - "80:80"

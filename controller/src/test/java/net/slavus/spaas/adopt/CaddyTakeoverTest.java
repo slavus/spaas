@@ -253,7 +253,7 @@ class CaddyTakeoverTest {
 
         assertEquals("ok", s.status(), s.log());
         List<String> cmds = node.commands();
-        int build = indexOf(cmds, "docker build -t '" + net.slavus.spaas.SpaasImages.caddy() + "'");
+        int build = indexOf(cmds, "-t '" + net.slavus.spaas.SpaasImages.caddy() + "'");
         int stop = indexOf(cmds, "docker compose -p old stop proxy");
         assertTrue(build >= 0 && stop > build, cmds.toString());
     }
@@ -635,7 +635,10 @@ class CaddyTakeoverTest {
     @Test
     void composeHasSameLayoutAsEdgeCompose() throws Exception {
         ObjectMapper yaml = new ObjectMapper(new YAMLFactory());
-        JsonNode expected = yaml.readTree(Files.readAllBytes(Path.of("../deploy/edge/caddy/compose.yml")));
+        // predložak ima prefiks iz varijable (instalacija upisuje stvarni); preuzimanje piše stvarni prefiks
+        JsonNode expected = yaml.readTree(Files.readString(Path.of("../deploy/edge/caddy/compose.yml"))
+                .replace("${SPAAS_IMAGES_PREFIX:-" + net.slavus.spaas.SpaasImages.DEFAULT_PREFIX + "}",
+                        net.slavus.spaas.SpaasImages.prefix()));
         assertEquals(expected, yaml.readTree(CaddyTakeover.caddyCompose("caddy", List.of())));
         // L4 portove kontroler upisuje u označeni blok (CaddyApplier), uz isti image kao deploy compose
         String text = str(CaddyTakeover.caddyCompose("caddy", List.of(), List.of("8080:8080"), List.of()));

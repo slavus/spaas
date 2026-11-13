@@ -116,11 +116,6 @@ class BackupResourceTest {
     }
 
     /**
-     * Cilj „isključeno“ miče {@code backup} iz {@code cluster.yml} (ostalo ostaje); skripte se ponovno instaliraju bez
-     * offsitea, a lokalni backupi i dalje rade ({@code BackupScriptTest.modeOverrideAndNoTargetSkipsOffsite}).
-     * Ponovljeno micanje bez cilja ne radi ništa (204, bez commita).
-     */
-    /**
      * PUT cilja odgovara odmah s {@code {commit, jobId}}: instalacija {@code spaas-node} na nodeovima (povlačenje ili
      * build imagea, minute) je posao, ne dio HTTP zahtjeva.
      */
@@ -157,6 +152,11 @@ class BackupResourceTest {
         }
     }
 
+    /**
+     * Cilj „isključeno“ miče {@code backup} iz {@code cluster.yml} (ostalo ostaje); skripte se ponovno instaliraju bez
+     * offsitea, a lokalni backupi i dalje rade ({@code BackupScriptTest.modeOverrideAndNoTargetSkipsOffsite}).
+     * Ponovljeno micanje bez cilja ne radi ništa (204, bez commita).
+     */
     @Test
     void targetOffKeepsLocalBackups() {
         api().body(Map.of("type", "s3", "url", S3)).put("/api/backup/target").then().statusCode(200);

@@ -49,6 +49,14 @@ class SpaasImagesTest {
         }
     }
 
+    /** Neispravan prefiks ruši start kontrolera (ne tek prvu instalaciju na nodeu). */
+    @Test
+    void invalidPrefixFailsAtStartup() {
+        assertThrows(IllegalStateException.class, () -> SpaasImages.validateAtStartup(
+                config(Map.of("spaas.images.prefix", "Bad Prefix"))));
+        assertEquals("ghcr.io/slavus", SpaasImages.validateAtStartup(config(Map.of())));
+    }
+
     private static org.eclipse.microprofile.config.Config config(Map<String, String> values) {
         return new io.smallrye.config.SmallRyeConfigBuilder()
                 .withSources(new io.smallrye.config.PropertiesConfigSource(values, "test", 500)).build();
@@ -96,7 +104,9 @@ class SpaasImagesTest {
     @Test
     void edgeCaddyComposeUsesCurrentTag() throws IOException {
         String compose = Files.readString(Path.of("..", "deploy", "edge", "caddy", "compose.yml"));
-        assertEquals(true, compose.contains("image: " + SpaasImages.caddy() + "\n"), compose);
+        assertEquals(true, compose.contains("image: ${SPAAS_IMAGES_PREFIX:-" + SpaasImages.DEFAULT_PREFIX + "}/"
+                + SpaasImages.CADDY_REPO + ":" + SpaasImages.CADDY_TAG + "\n"), compose);
+        assertEquals(SpaasImages.caddy(), net.slavus.spaas.caddy.CaddyCompose.image(compose));
         assertEquals(List.of(), net.slavus.spaas.caddy.CaddyCompose.l4Ports(compose), "prazan blok L4 portova");
         assertEquals(true, compose.contains(net.slavus.spaas.caddy.CaddyCompose.BEGIN), compose);
     }

@@ -132,4 +132,61 @@ class ImageEnsureTest {
                 () -> ImageEnsure.ensure(ex, "spaas/node:0.6.0; rm -rf /", () -> CONTEXT, s -> {}));
         assertEquals(List.of(), ex.commands());
     }
+
+    static final String SHA = "a".repeat(64);
+    static final String LABEL_CMD = "docker image inspect -f '{{index .Config.Labels \"net.slavus.spaas.context-sha256\"}}'";
+
+    /** Povučeni image s labelom sha konteksta jednakom ugrađenom se koristi; ishod i razlog idu u detalj koraka. */
+    @Test
+    void pulledImageWithMatchingContextLabelUsed() {
+        RecordingExecutor ex = new RecordingExecutor().strict()
+                .when("docker image inspect '", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(0, "", ""))
+                .when(LABEL_CMD, new ExecResult(0, SHA + "\n", ""));
+
+        ImageEnsure.Result r = ImageEnsure.ensure(ex, IMAGE, SHA, () -> CONTEXT, s -> {});
+
+        assertEquals(ImageEnsure.Outcome.PULLED, r.outcome());
+        assertEquals("povučen iz registryja", r.detail());
+        assertTrue(ex.commands().stream().noneMatch(c -> c.startsWith("docker build")), ex.commands().toString());
+        assertEquals(List.of(), ex.unknown());
+    }
+
+    /**
+     * Tag u registryju s drugim sha konteksta (izmjena images/node bez novog taga): povučeni image se ne koristi, nego
+     * se gradi iz ugrađenog konteksta, s labelom ugrađenog sha.
+     */
+    @Test
+    void pulledImageWithOtherContextLabelRebuilt() {
+        for (String label : List.of("b".repeat(64), "<no value>", "")) {
+            RecordingExecutor ex = new RecordingExecutor()
+                    .when("docker image inspect '", new ExecResult(1, "", "No such image"))
+                    .when("docker pull", new ExecResult(0, "", ""))
+                    .when(LABEL_CMD, new ExecResult(0, label + "\n", ""));
+            List<String> log = new ArrayList<>();
+
+            ImageEnsure.Result r = ImageEnsure.ensure(ex, IMAGE, SHA, () -> CONTEXT, log::add);
+
+            assertEquals(ImageEnsure.Outcome.BUILT, r.outcome(), label);
+            assertTrue(r.detail().contains("sha konteksta"), r.detail());
+            String build = ex.commands().get(ex.commands().size() - 1);
+            assertEquals("docker build --label 'net.slavus.spaas.context-sha256=" + SHA + "' -t '" + IMAGE + "' '"
+                    + ImageEnsure.buildDir(IMAGE) + "'", build);
+        }
+    }
+
+    /** Neuspjeli pull: razlog je u detalju koraka (ne samo u DEBUG logu). */
+    @Test
+    void pullFailureReasonInDetail() {
+        RecordingExecutor ex = new RecordingExecutor()
+                .when("docker image inspect '", new ExecResult(1, "", "No such image"))
+                .when("docker pull", new ExecResult(1, "", "unauthorized: authentication required"));
+        ImageEnsure.Result r = ImageEnsure.ensure(ex, IMAGE, SHA, () -> CONTEXT, s -> {});
+        assertEquals(ImageEnsure.Outcome.BUILT, r.outcome());
+        assertTrue(r.detail().startsWith("izgrađen iz ugrađenog konteksta"), r.detail());
+        assertTrue(r.detail().contains("unauthorized"), r.detail());
+
+        RecordingExecutor present = new RecordingExecutor().when("docker image inspect '", new ExecResult(0, "", ""));
+        assertEquals("već postoji", ImageEnsure.ensure(present, IMAGE, SHA, () -> CONTEXT, s -> {}).detail());
+    }
 }

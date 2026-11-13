@@ -43,10 +43,20 @@ cd "$root"
 src=controller/src/main/java/net/slavus/spaas/SpaasImages.java
 node_tag="$(sed -n 's/.*NODE_TAG = "\(.*\)";/\1/p' "$src")"
 caddy_tag="$(sed -n 's/.*CADDY_TAG = "\(.*\)";/\1/p' "$src")"
-if [ -z "$node_tag" ] || [ -z "$caddy_tag" ]; then
-    echo "NODE_TAG i CADDY_TAG nisu pronađeni u $src" >&2
-    exit 1
-fi
+node_sha="$(sed -n '/NODE_CONTEXT_SHA256 =/{n;s/.*"\([0-9a-f]*\)".*/\1/p}' "$src")"
+caddy_sha="$(sed -n '/CADDY_CONTEXT_SHA256 =/{n;s/.*"\([0-9a-f]*\)".*/\1/p}' "$src")"
+for t in "$node_tag" "$caddy_tag"; do
+    if ! printf '%s\n' "$t" | grep -Eq '^[0-9A-Za-z._-]+$'; then
+        echo "NODE_TAG / CADDY_TAG u $src nisu ispravni: '$t'" >&2
+        exit 1
+    fi
+done
+for s in "$node_sha" "$caddy_sha"; do
+    if ! printf '%s\n' "$s" | grep -Eq '^[0-9a-f]{64}$'; then
+        echo "*_CONTEXT_SHA256 u $src nije ispravan: '$s'" >&2
+        exit 1
+    fi
+done
 prefix="${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}"
 prefix="${prefix%/}"
 source_url="https://github.com/slavus/spaas"
@@ -82,26 +92,31 @@ if [ "$controller" = true ]; then
     done
 fi
 
+# labela sha konteksta: kontroler nakon pulla provjerava da je image iz istog konteksta kao ugrađeni (ImageEnsure)
 build_plain() {
-    img="$1" ctx="$2" title="$3" tag="$4"
+    img="$1" ctx="$2" title="$3" tag="$4" sha="$5"
     note_new "$img"
     echo "== $img ($ctx)"
     DOCKER_BUILDKIT=1 docker build \
         --label org.opencontainers.image.title="$title" \
         --label org.opencontainers.image.version="$tag" \
         --label org.opencontainers.image.source="$source_url" \
+        --label net.slavus.spaas.context-sha256="$sha" \
         -t "$img" "$ctx"
 }
-build_plain "$node_img" images/node spaas-node "$node_tag"
-build_plain "$caddy_img" images/caddy spaas-caddy "$caddy_tag"
+build_plain "$node_img" images/node spaas-node "$node_tag" "$node_sha"
+build_plain "$caddy_img" images/caddy spaas-caddy "$caddy_tag" "$caddy_sha"
 
 if [ "$push" = true ]; then
-    for img in "$node_img" "$caddy_img"; do
-        if docker buildx imagetools inspect "$img" >/dev/null 2>&1; then
-            echo "$img je već objavljen: ne prepisuje se (novi sadržaj traži novi tag)"
-        else
-            docker push "$img"
-        fi
+    # kao release.yml: samo jasno "nema ga" se objavljuje; drugi kontekst ili greška registryja: prekid (fail closed)
+    for pair in "$node_img $node_sha" "$caddy_img $caddy_sha"; do
+        img="${pair% *}" sha="${pair#* }"
+        state="$(sh dev/image-state.sh "$img" "$sha")" || { echo "Stanje $img nije poznato, ništa se ne objavljuje" >&2; exit 1; }
+        case "$state" in
+            absent) docker push "$img" ;;
+            same) echo "$img je već objavljen iz istog konteksta: ne prepisuje se" ;;
+            *) echo "$img je objavljen iz drugog konteksta: povećaj tag u SpaasImages" >&2; exit 1 ;;
+        esac
     done
     if [ "$controller" = true ]; then
         for t in $controller_tags; do docker push "$controller_img:$t"; done

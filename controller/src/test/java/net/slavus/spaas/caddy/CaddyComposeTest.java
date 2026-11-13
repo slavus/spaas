@@ -38,8 +38,16 @@ class CaddyComposeTest {
         String compose = "services:\n  caddy:\n    image: \"" + reg + "\" # iz registryja\n";
         assertEquals(reg, CaddyCompose.image(compose));
         assertTrue(CaddyCompose.currentImage(compose));
-        assertFalse(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:0.6.0\n"),
-                "lokalno ime prelazi na registry ime kroz nadogradnju Caddyja");
+        // isti tag pod lokalnim imenom je samo preimenovanje (isti sha konteksta): nije potrebna nadogradnja
+        assertTrue(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:"
+                + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n"));
+        assertFalse(CaddyCompose.currentImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n"));
+        // predložak deploy/edge/caddy: prefiks iz varijable, bez nje zadani (kao docker compose)
+        String tpl = "services:\n  caddy:\n    image: ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:"
+                + net.slavus.spaas.SpaasImages.CADDY_TAG + "\n";
+        assertEquals(reg, CaddyCompose.image(tpl));
+        assertTrue(CaddyCompose.currentImage(tpl));
+        assertTrue(net.slavus.spaas.caddy.CaddyApplier.isSpaasCaddy(tpl.getBytes(StandardCharsets.UTF_8)));
         assertEquals("services:\n  caddy:\n    image: " + reg + "\n",
                 CaddyCompose.withImage("services:\n  caddy:\n    image: spaas/caddy:0.5.0\n", reg));
         assertEquals("services:\n  caddy:\n    image: x/spaas-caddy:9.9.9\n",

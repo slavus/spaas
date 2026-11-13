@@ -411,13 +411,13 @@ public class ClusterSettingsService {
             try (NodeExecutor ex = executors.forNode(e.name())) {
                 byte[] compose = ex.read(e.root() + "/compose.yml").orElse(null);
                 if (!CaddyApplier.isSpaasCaddy(compose)) {
-                    throw violation("CADDY_NOT_TAKEN_OVER", e.root() + "/compose.yml ne pokreće spaas/caddy: DNS "
+                    throw violation("CADDY_NOT_TAKEN_OVER", e.root() + "/compose.yml ne pokreće spaas Caddy: DNS "
                             + "provider se postavlja nakon preuzimanja postojećeg Caddyja");
                 }
                 String image = CaddyCompose.image(new String(compose, StandardCharsets.UTF_8));
                 if (!p.supportedBy(image)) {
                     throw violation("CADDY_IMAGE_OUTDATED", "Caddy na edgeu (" + image + ") nema plugin " + p.id()
-                            + ": treba spaas/caddy:" + p.since() + " ili noviji; pokreni nadogradnju Caddyja na "
+                            + ": treba spaas Caddy " + p.since() + " ili noviji; pokreni nadogradnju Caddyja na "
                             + "stranici Rute");
                 }
                 before = ex.read(envFile);

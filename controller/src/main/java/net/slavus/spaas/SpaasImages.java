@@ -42,12 +42,23 @@ public final class SpaasImages {
     public static final String CADDY_CONTEXT_SHA256 =
             "0f3b58c99e5ee1cd43050bb3502b349a83ddfffd46db2773a28a8ae1fb470a55";
 
+    /** Labela imagea spaas-node / spaas-caddy: sha build konteksta ({@code *_CONTEXT_SHA256}) iz kojeg je izgrađen. */
+    public static final String CONTEXT_LABEL = "net.slavus.spaas.context-sha256";
+
     static final String PREFIX_KEY = "spaas.images.prefix";
     /** Registry (host[:port]) i putanja, mala slova; ide u shell naredbe i compose, pa ništa drugo. */
     private static final Pattern PREFIX = Pattern.compile(
             "[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*");
 
     private SpaasImages() {}
+
+    /**
+     * Provjera pri startu kontrolera ({@code ImagePrefixCheck}): neispravan {@code spaas.images.prefix} ruši start, a
+     * ne tek prvu instalaciju na nodeu.
+     */
+    static String validateAtStartup(Config config) {
+        return prefix(config);
+    }
 
     /** {@code <prefiks>/spaas-node:<NODE_TAG>}. */
     public static String node() {

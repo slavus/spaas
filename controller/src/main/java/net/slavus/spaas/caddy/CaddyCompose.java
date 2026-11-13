@@ -268,13 +268,28 @@ public final class CaddyCompose {
      */
     public static String image(String compose) {
         Matcher m = IMAGE.matcher(compose);
-        return m.find() ? m.group(2) : null;
+        return m.find() ? DEFAULT_VAR.matcher(m.group(2)).replaceAll("$1") : null;
     }
 
-    /** Pokreće li compose trenutni image ({@link SpaasImages#caddy()}). */
+    /**
+     * {@code ${VAR:-zadano}} u imenu imagea (predložak {@code deploy/edge/caddy/compose.yml}:
+     * {@code ${SPAAS_IMAGES_PREFIX:-ghcr.io/slavus}/spaas-caddy:<tag>}): zadana vrijednost, kao docker compose kad
+     * varijabla nije postavljena.
+     */
+    private static final Pattern DEFAULT_VAR = Pattern.compile("\\$\\{[A-Za-z_][A-Za-z0-9_]*:-([^}]*)}");
+
+    /**
+     * Pokreće li compose trenutni image: {@link SpaasImages#caddy()} ili isti tag pod lokalnim imenom
+     * {@code spaas/caddy:<CADDY_TAG>} (samo preimenovanje, isti build kontekst; nadogradnja nije potrebna).
+     */
     public static boolean currentImage(String compose) {
-        String i = image(compose);
-        return i != null && i.equals(SpaasImages.caddy());
+        return isCurrent(image(compose));
+    }
+
+    /** {@link #currentImage(String)} za ime imagea. */
+    public static boolean isCurrent(String image) {
+        return image != null && (image.equals(SpaasImages.caddy())
+                || image.equals("spaas/caddy:" + SpaasImages.CADDY_TAG));
     }
 
     /** Prvi tag spaas Caddyja ({@link #NAME}) s modulom {@code layer4} (plan 5). */

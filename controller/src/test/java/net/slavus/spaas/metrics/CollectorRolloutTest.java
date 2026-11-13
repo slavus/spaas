@@ -178,4 +178,34 @@ class CollectorRolloutTest {
         assertTrue(installed.isEmpty());
         assertTrue(rollout.problems().isEmpty());
     }
+
+    /** Neuspjeli prelazak na novi image: odgoda kao kod kolektora, pa pažnja s tekstom o imageu. */
+    @Test
+    void imageMigrationFailureBacksOffAndBecomesAttention() {
+        health.put("a", state("ok"));
+        rollout.outdatedImage = node -> true;
+        result.put("a", "spaas-node se ne obnavlja dok radi backup ili vraćanje servisa: shop");
+
+        assertEquals("a", rollout.run());
+        now = NOW.plus(Duration.ofMinutes(29));
+        assertNull(rollout.run());
+        now = NOW.plus(Duration.ofMinutes(31));
+        assertEquals("a", rollout.run());
+        now = now.plus(Duration.ofMinutes(61));
+        assertEquals("a", rollout.run());
+        assertEquals(3, installed.size());
+        String p = rollout.problems().get("a");
+        assertTrue(p != null && p.contains("ne može prebaciti") && p.contains("3 pokušaja"), rollout.problems().toString());
+
+        // node privremeno nedostupan: odgoda i pažnja ostaju (ne kreće ispočetka)
+        health.put("a", state("unreachable"));
+        assertNull(rollout.run());
+        assertTrue(rollout.problems().containsKey("a"), rollout.problems().toString());
+
+        // kolektor prestane raditi usred niza prelaska: novi niz (uvođenje kolektora), odmah
+        health.put("a", state("stale"));
+        assertEquals("a", rollout.run());
+        assertEquals(4, installed.size());
+        assertTrue(rollout.problems().isEmpty(), "prvi neuspjeh novog niza: " + rollout.problems());
+    }
 }
