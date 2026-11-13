@@ -41,6 +41,8 @@
 /api/services
 /api/setup
 /api/status
+/api/system/upgrade
+/api/system/upgrade/plan
 /api/templates
 /api/templates/catalogs
 /api/users

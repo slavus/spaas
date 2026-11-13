@@ -39,6 +39,12 @@ public class ErrorMapper {
         return json(Response.Status.CONFLICT.getStatusCode(), Map.of("code", "SERVICE_BUSY", "error", e.getMessage()));
     }
 
+    /** Blokada nadogradnje samog spaasa: 409 ili 422 {@code {code, error}} (vidi {@code SelfUpgradeBlockedException}). */
+    @ServerExceptionMapper
+    public Response selfUpgradeBlocked(net.slavus.spaas.system.SelfUpgradeBlockedException e) {
+        return json(e.status(), Map.of("code", e.code(), "error", e.getMessage()));
+    }
+
     /** Restart kontrolera bi prekinuo posao ili operaciju na nodeu: 409 {@code {code: JOBS_RUNNING, error}}. */
     @ServerExceptionMapper
     public Response jobsRunning(net.slavus.spaas.change.JobsRunningException e) {

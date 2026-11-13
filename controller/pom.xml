@@ -173,6 +173,7 @@
                     <include>Dockerfile</include>
                     <include>entrypoint.sh</include>
                     <include>spaas-metrics</include>
+                    <include>spaas-self-upgrade</include>
                 </includes>
             </resource>
             <!-- build kontekst spaas/caddy (L4 modul): gradi se na edgeu pri nadogradnji Caddyja (CaddyImageUpgrade) -->

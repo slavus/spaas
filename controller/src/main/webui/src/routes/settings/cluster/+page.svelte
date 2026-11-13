@@ -22,6 +22,7 @@
 	} from '#lib/settings/cluster.ts';
 	import { viewingAs } from '#lib/access.ts';
 	import NetworkSwitch from '#lib/settings/NetworkSwitch.svelte';
+	import SpaasUpgrade from '#lib/settings/SpaasUpgrade.svelte';
 	import { session } from '#lib/session.svelte.ts';
 	import Btn from '#lib/ui/Btn.svelte';
 	import Panel from '#lib/ui/Panel.svelte';
@@ -364,6 +365,10 @@
 
 			<Panel legend={t('klaster.mreza')} sub={t('klaster.mrezaPod')}>
 				<NetworkSwitch clusterName={view.name} readonly={viewingAs(session.me)} onchanged={load} />
+			</Panel>
+
+			<Panel legend={t('klaster.verzija')} sub={t('klaster.verzijaPod')}>
+				<SpaasUpgrade readonly={viewingAs(session.me)} />
 			</Panel>
 		</div>
 	</div>

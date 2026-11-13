@@ -334,6 +334,14 @@ public final class EndpointPolicies {
                 Policy.requires(Requires.Target.SERVICE, "name", Perm.SVC_DEPLOY));
         put("net.slavus.spaas.api.ServiceResource#status()",
                 Policy.anyUser());
+        put("net.slavus.spaas.api.SystemResource#overview()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SystemResource#plan(java.lang.String)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SystemResource#refresh()",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
+        put("net.slavus.spaas.api.SystemResource#start(net.slavus.spaas.api.SystemResource$SelfUpgradeRequest,jakarta.ws.rs.container.ContainerRequestContext)",
+                Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.TemplateResource#catalogs()",
                 Policy.requires(Requires.Target.CLUSTER, "name", Perm.CLUSTER_SETTINGS));
         put("net.slavus.spaas.api.TemplateResource#diff(java.lang.String,java.lang.String)",

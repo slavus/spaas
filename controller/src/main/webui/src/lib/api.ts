@@ -1043,6 +1043,50 @@ export interface NetworkMigration {
 }
 
 /** Postavke → Klaster → Mreža (`GET /api/cluster/network`) */
+/** Postavke → Klaster → Verzija spaasa: noviji tagovi izdanja, samo iz predmemorije */
+export interface SelfUpgradeOptions {
+	current: string;
+	/** SPAAS_CONTROLLER_IMAGE; null kad kontroler nije instaliran kroz install.sh */
+	image: string | null;
+	tags: string[];
+	checkedAt: string | null;
+	error: string | null;
+	refreshing: boolean;
+}
+
+/** zapis zadnje nadogradnje spaasa (self-upgrade.json) */
+export interface SelfUpgradeMarker {
+	id: string;
+	from: string;
+	to: string;
+	fromImage?: string;
+	toImage?: string;
+	status: 'pending' | 'done' | 'rolled-back' | 'failed';
+	startedAt?: string;
+	finishedAt?: string;
+	reason?: string;
+	backupDir?: string;
+	formatReverted?: boolean;
+	rollbackReady?: boolean;
+}
+
+export interface SelfUpgradeOverview {
+	current: string;
+	options: SelfUpgradeOptions;
+	marker: SelfUpgradeMarker | null;
+	head: string;
+}
+
+export interface SelfUpgradePlan {
+	from: string;
+	to: string;
+	fromImage: string | null;
+	toImage: string | null;
+	head: string;
+	steps: string[];
+	blockers: { code: string; message: string }[];
+}
+
 export interface NetworkStatus {
 	head: string;
 	network: string;
@@ -2190,6 +2234,14 @@ export const api = {
 	/** 202: kontroler se ponovno pokreće s novim remoteom */
 	changeGitRemote: (body: RemoteChangeRequest) =>
 		request<{ restart: boolean }>('POST', '/api/cluster/git-remote', body),
+	/** Postavke → Klaster → Verzija spaasa */
+	selfUpgrade: () => request<SelfUpgradeOverview>('GET', '/api/system/upgrade'),
+	selfUpgradePlan: (tag: string) =>
+		request<SelfUpgradePlan>('GET', `/api/system/upgrade/plan?tag=${encodeURIComponent(tag)}`),
+	startSelfUpgrade: (body: { tag: string; expectedHead: string }) =>
+		request<{ jobId: string }>('POST', '/api/system/upgrade', body),
+	/** 202: tagovi se dohvaćaju u pozadini; prečesto 429 */
+	refreshSelfUpgrade: () => request<{ refreshing: boolean }>('POST', '/api/system/upgrade/refresh'),
 	/** Postavke → Klaster → Mreža */
 	networkStatus: () => request<NetworkStatus>('GET', '/api/cluster/network'),
 	/** SSH provjera nodeova; ništa se ne mijenja */

@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Pomoćni kontejner nadogradnje samog spaasa: spaas-self-upgrade <dir> <id> <image>
+#
+# Pokreće ga kontroler (system/SelfUpgradeService) na edgeu, izvan sebe:
+#   docker run -d --rm --name spaas-self-upgrade --network edge -v /var/run/docker.sock:/var/run/docker.sock \
+#     -v <dir>:<dir> <spaas-node> spaas-self-upgrade <dir> <id> <image>
+# Kontroler je prije toga napravio backup (<dir>/_data/state/upgrade/<id>/spaas.db, keys/) i zapis
+# <dir>/_data/state/self-upgrade.json sa statusom pending.
+#
+# Koraci: stari .env i compose.yml u upgrade/<id>/; compose.yml iz novog imagea (/work/deploy/edge/spaas/compose.yml);
+# u .env se mijenja samo SPAAS_CONTROLLER_IMAGE (SPAAS_GUI_PORT, SPAAS_AGENT_PORT i ostalo ostaju); `up -d controller`;
+# spremnost (/q/health/ready) mora biti 3 puta zaredom UP unutar SPAAS_UPGRADE_TIMEOUT (300 s), i tada je status done.
+# Inače povratak: stop, stari .env i compose.yml, baza iz backupa (bez -wal/-shm; metrics.db se ne dira), zadnjih 50
+# redaka loga novog kontrolera u failed.log, status rolled-back s razlogom, `up -d` i ponovno čekanje spremnosti.
+#
+# Dira samo servis controller projekta spaas (i privremeni kontejner iz kojeg čita compose, po ID-u koji je sam
+# stvorio). Drugi istovremeni poziv izlazi s 3 (flock). Izlaz: 0 uspjeh, 1 povratak, 2 neispravan poziv ili zapis.
+set -uo pipefail
+
+if [ "$#" -ne 3 ]; then
+	echo "upotreba: spaas-self-upgrade <dir> <id> <image>" >&2
+	exit 2
+fi
+dir=$1
+id=$2
+image=$3
+
+case "$dir" in
+/*) ;;
+*)
+	echo "direktorij mora biti apsolutna putanja: $dir" >&2
+	exit 2
+	;;
+esac
+if ! [[ "$dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || [[ "$dir" == *..* ]]; then
+	echo "neispravan direktorij: $dir" >&2
+	exit 2
+fi
+if ! [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]]; then
+	echo "neispravan id: $id" >&2
+	exit 2
+fi
+if ! [[ "$image" =~ ^[a-z0-9][a-z0-9._/:-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+	echo "neispravan image: $image" >&2
+	exit 2
+fi
+
+state="$dir/_data/state"
+up="$state/upgrade/$id"
+marker="$state/self-upgrade.json"
+TIMEOUT=${SPAAS_UPGRADE_TIMEOUT:-300}
+INTERVAL=${SPAAS_UPGRADE_INTERVAL:-2}
+URL=${SPAAS_UPGRADE_HEALTH_URL:-http://spaas-controller-1:8080/q/health/ready}
+
+exec 9>"$dir/.self-upgrade.lock" || exit 2
+if ! flock -n 9; then
+	echo "nadogradnja spaasa već radi" >&2
+	exit 3
+fi
+
+if [ ! -d "$up" ] || [ ! -f "$up/spaas.db" ]; then
+	echo "nema backupa baze u $up" >&2
+	exit 2
+fi
+if [ "$(jq -r '.id // empty' "$marker" 2>/dev/null)" != "$id" ] ||
+	[ "$(jq -r '.status // empty' "$marker" 2>/dev/null)" != pending ]; then
+	echo "zapis $marker nije nadogradnja $id u tijeku" >&2
+	exit 2
+fi
+
+exec >>"$up/helper.log" 2>&1
+
+log() {
+	printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*"
+}
+
+# status (i razlog) u zapis; vlasnik i prava zapisa ostaju (kontroler radi kao 1001)
+mark() {
+	local status=$1 reason=${2:-} extra=${3:-.} tmp="$marker.tmp.$$"
+	if jq --arg s "$status" --arg r "$reason" --arg t "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		".status = \$s | .finishedAt = \$t | (if \$r != \"\" then .reason = \$r else . end) | $extra" \
+		"$marker" >"$tmp"; then
+		chown --reference="$marker" "$tmp" 2>/dev/null || true
+		chmod --reference="$marker" "$tmp" 2>/dev/null || true
+		mv -f "$tmp" "$marker"
+	else
+		rm -f "$tmp"
+		log "zapis statusa $status nije uspio"
+	fi
+}
+
+# KEY=vrijednost u .env: mijenja se samo taj redak, prava i vlasnik ostaju
+set_env() {
+	local f=$1 key=$2 val=$3 tmp="$1.tmp.$$"
+	{
+		grep -v "^$key=" "$f" || true
+		printf '%s=%s\n' "$key" "$val"
+	} >"$tmp" || return 1
+	chown --reference="$f" "$tmp" 2>/dev/null || true
+	chmod --reference="$f" "$tmp" || return 1
+	mv -f "$tmp" "$f"
+}
+
+compose() {
+	(cd "$dir" && docker compose -p spaas "$@")
+}
+
+# 3 uzastopna UP unutar TIMEOUT sekundi
+wait_ready() {
+	local ok=0 start=$SECONDS body
+	while [ $((SECONDS - start)) -lt "$TIMEOUT" ]; do
+		if body=$(wget -q -T 5 -O - "$URL" 2>/dev/null) && [[ "$body" == *'"UP"'* ]]; then
+			ok=$((ok + 1))
+			if [ "$ok" -ge 3 ]; then return 0; fi
+		else
+			ok=0
+		fi
+		sleep "$INTERVAL"
+	done
+	return 1
+}
+
+rollback() {
+	local reason=$1
+	log "povratak: $reason"
+	compose stop controller || log "stop controller nije uspio"
+	compose logs --no-color --tail 50 controller 2>&1 | tail -n 50 >"$up/failed.log" || true
+	cp -p "$up/env.old" "$dir/.env" || log "vraćanje .env nije uspjelo"
+	cp -p "$up/compose.yml.old" "$dir/compose.yml" || log "vraćanje compose.yml nije uspjelo"
+	# cp na postojeću datoteku zadržava vlasnika (1001); WAL nove baze ne smije ući u staru
+	if [ -f "$state/spaas.db" ]; then
+		cp "$up/spaas.db" "$state/spaas.db" || log "vraćanje baze nije uspjelo"
+	else
+		cp "$up/spaas.db" "$state/spaas.db" && chown --reference="$state" "$state/spaas.db" 2>/dev/null
+	fi
+	rm -f "$state/spaas.db-wal" "$state/spaas.db-shm"
+	mark rolled-back "$reason"
+	if compose up -d controller && wait_ready; then
+		log "stari kontroler radi"
+		mark rolled-back "$reason" '.rollbackReady = true'
+	else
+		log "stari kontroler nije spreman"
+		mark rolled-back "$reason" '.rollbackReady = false'
+	fi
+	exit 1
+}
+
+log "nadogradnja $id na $image"
+cp -p "$dir/.env" "$up/env.old" || { log "kopija .env nije uspjela"; mark failed "kopija .env nije uspjela"; exit 2; }
+cp -p "$dir/compose.yml" "$up/compose.yml.old" || {
+	log "kopija compose.yml nije uspjela"
+	mark failed "kopija compose.yml nije uspjela"
+	exit 2
+}
+old_image=$(sed -n 's/^SPAAS_CONTROLLER_IMAGE=//p' "$dir/.env" | tail -n 1)
+log "stari image: ${old_image:-?}"
+
+# compose iz novog imagea; dok ništa nije promijenjeno, neuspjeh samo završava (stari kontroler i dalje radi)
+cid=$(docker create --name "spaas-self-upgrade-cp-$id" "$image") || {
+	mark failed "compose iz imagea $image nije pročitan (docker create)"
+	exit 2
+}
+cid=$(printf '%s' "$cid" | tail -n 1)
+if ! docker cp "$cid:/work/deploy/edge/spaas/compose.yml" "$up/compose.yml.new"; then
+	docker rm "$cid" >/dev/null || true
+	mark failed "image $image nema /work/deploy/edge/spaas/compose.yml"
+	exit 2
+fi
+docker rm "$cid" >/dev/null || log "privremeni kontejner $cid nije obrisan"
+if [ ! -s "$up/compose.yml.new" ]; then
+	mark failed "compose.yml iz imagea $image je prazan"
+	exit 2
+fi
+
+if ! set_env "$dir/.env" SPAAS_CONTROLLER_IMAGE "$image"; then
+	cp -p "$up/env.old" "$dir/.env"
+	mark failed "zapis .env nije uspio"
+	exit 2
+fi
+if ! cp "$up/compose.yml.new" "$dir/compose.yml"; then
+	cp -p "$up/env.old" "$dir/.env"
+	cp -p "$up/compose.yml.old" "$dir/compose.yml"
+	mark failed "zapis compose.yml nije uspio"
+	exit 2
+fi
+
+if ! compose up -d controller; then
+	rollback "docker compose up novog kontrolera nije uspio"
+fi
+if wait_ready; then
+	log "novi kontroler je spreman"
+	mark done
+	exit 0
+fi
+rollback "novi kontroler nije spreman u $TIMEOUT s"

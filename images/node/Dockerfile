@@ -44,8 +44,9 @@ RUN { apk list -I docker-cli docker-cli-compose restic rsync sqlite zstd jq bash
 # spaas-metrics: kolektor metrika (servis metrics u deploy/node/compose.yml); treba bash, GNU coreutils/findutils
 # (df -B1, du -sb, find -printf, base64 -w0), gzip, awk (busybox) i docker compose, a u agent načinu još sha256sum,
 # jq i wget (busybox), sve već gore.
-COPY entrypoint.sh spaas-metrics /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/spaas-metrics
+# spaas-self-upgrade: pomoćni kontejner nadogradnje samog spaasa na edgeu (docker compose, flock, jq, wget, coreutils).
+COPY entrypoint.sh spaas-metrics spaas-self-upgrade /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/spaas-metrics /usr/local/bin/spaas-self-upgrade
 
 # Radi kao root: treba docker.sock i pisanje u /backups (vidi deploy/node/README.md). Kontejner spaas-metrics
 # ima vlastiti healthcheck (spaas-metrics health) u compose datoteci.

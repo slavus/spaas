@@ -902,9 +902,9 @@ public class BackupInstaller {
     }
 
     /** Build kontekst {@code images/node} iz resursa kontrolera. */
-    static Map<String, byte[]> nodeImageContext() {
+    public static Map<String, byte[]> nodeImageContext() {
         Map<String, byte[]> out = new java.util.LinkedHashMap<>();
-        for (String f : List.of("Dockerfile", "entrypoint.sh", "spaas-metrics")) {
+        for (String f : List.of("Dockerfile", "entrypoint.sh", "spaas-metrics", "spaas-self-upgrade")) {
             out.put(f, resource(NODE_IMAGE_RESOURCE + "/" + f));
         }
         return out;
