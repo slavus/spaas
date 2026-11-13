@@ -80,6 +80,8 @@ class SelfUpgradeServiceTest {
     String repoFormatLabel = "2";
     /** Izlaz {@code docker run} pomoćnog kontejnera. */
     int helperExit = 0;
+    /** Pri pokretanju pomoćnog kontejnera zapis postaje direktorij (zapis failed tada baca, npr. pun disk). */
+    boolean breakMarkerAtHelper = false;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -98,6 +100,7 @@ class SelfUpgradeServiceTest {
                     return new ExecResult(0, "", "");
                 })
                 .when(c -> c.startsWith("docker run -d --rm --name spaas-self-upgrade"), () -> {
+                    if (breakMarkerAtHelper) breakMarker();
                     atHelper.add("db=" + Files.exists(backupDir().resolve("spaas.db")));
                     atHelper.add("keys=" + Files.isDirectory(backupDir().resolve("keys")));
                     atHelper.add("marker=" + marker().map(SelfUpgradeMarker.Marker::status).orElse(null));
@@ -107,9 +110,25 @@ class SelfUpgradeServiceTest {
         Mockito.when(executors.forNode("edge")).thenReturn(edge);
     }
 
+    void breakMarker() {
+        try {
+            Path f = STATE.resolve(SelfUpgradeMarker.FILE);
+            Files.deleteIfExists(f);
+            Files.createDirectories(f.resolve("x"));
+        } catch (java.io.IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     @AfterEach
     void clean() throws Exception {
-        Files.deleteIfExists(STATE.resolve(SelfUpgradeMarker.FILE));
+        Path markerFile = STATE.resolve(SelfUpgradeMarker.FILE);
+        if (Files.isDirectory(markerFile)) {
+            try (Stream<Path> s = Files.walk(markerFile)) {
+                for (Path p : s.sorted(Comparator.reverseOrder()).toList()) Files.delete(p);
+            }
+        }
+        Files.deleteIfExists(markerFile);
         Path up = STATE.resolve("upgrade");
         if (Files.exists(up)) {
             try (Stream<Path> s = Files.walk(up)) {
@@ -374,5 +393,17 @@ class SelfUpgradeServiceTest {
             nodeOps.release("w9");
         }
         write().statusCode(org.hamcrest.Matchers.not(409));
+    }
+
+    /** N1: neočekivana greška nakon zamrzavanja (zapis failed baca) ne ostavlja kontroler zamrznut. */
+    @Test
+    void unexpectedFailureClearsFreeze() {
+        helperExit = 125;
+        breakMarkerAtHelper = true;
+        Job.Snapshot job = runUpgrade("0.9.1");
+        assertEquals("failed", job.status());
+        write().statusCode(org.hamcrest.Matchers.not(409));
+        String other = jobs.start("Novi posao", "admin", j -> {});
+        assertTrue(jobs.get(other).orElseThrow().await(Duration.ofSeconds(10)));
     }
 }

@@ -63,6 +63,8 @@ state="$dir/_data/state"
 up="$state/upgrade/$id"
 marker="$state/self-upgrade.json"
 TIMEOUT=${SPAAS_UPGRADE_TIMEOUT:-300}
+# koliko se nakon stop/kill čeka da kontroler stane
+STOP_WAIT=${SPAAS_UPGRADE_STOP_WAIT:-10}
 INTERVAL=${SPAAS_UPGRADE_INTERVAL:-2}
 URL=${SPAAS_UPGRADE_HEALTH_URL:-http://spaas-controller-1:8080/q/health/ready}
 # male datoteke stanja (isto kao SelfUpgradeService.STATE_FILES)
@@ -133,13 +135,26 @@ compose() {
 	(cd "$dir" && docker compose -p spaas "$@")
 }
 
-# kontejner kontrolera (compose projekt spaas, servis controller); s "running" samo ako radi
+# kontejner kontrolera (compose projekt spaas, servis controller); bez argumenta i zaustavljen (-a), s "running" samo
+# ako radi
 controller_cid() {
 	if [ "${1:-}" = running ]; then
 		docker ps -q "${LABELS[@]}" --filter status=running | head -n 1
 	else
-		docker ps -q "${LABELS[@]}" | head -n 1
+		docker ps -aq "${LABELS[@]}" | head -n 1
 	fi
+}
+
+# čeka do STOP_WAIT s da kontroler stane; ispisuje ID ako i dalje radi
+wait_stopped() {
+	local cid i=0
+	cid=$(controller_cid running)
+	while [ -n "$cid" ] && [ "$i" -lt "$STOP_WAIT" ]; do
+		sleep 1
+		i=$((i + 1))
+		cid=$(controller_cid running)
+	done
+	printf '%s' "$cid"
 }
 
 # 3 uzastopna UP (status cijele provjere, ne pojedine) unutar TIMEOUT sekundi
@@ -175,8 +190,7 @@ rollback() {
 	if [ -n "$cid" ]; then
 		log "kontroler $cid i dalje radi, kill"
 		docker kill "$cid" >/dev/null || log "kill $cid nije uspio"
-		sleep 1
-		cid=$(controller_cid running)
+		cid=$(wait_stopped)
 	fi
 	compose logs --no-color --tail 50 controller 2>&1 | tail -n 50 >"$up/failed.log" || true
 	if [ -n "$cid" ]; then
@@ -197,6 +211,12 @@ rollback() {
 	cp -p "$up/env.old" "$dir/.env" || reason="$reason; vraćanje .env nije uspjelo"
 	set_env "$dir/.env" SPAAS_CONTROLLER_IMAGE "$from" || reason="$reason; image u .env nije vraćen"
 	cp -p "$up/compose.yml.old" "$dir/compose.yml" || reason="$reason; vraćanje compose.yml nije uspjelo"
+	if [ -n "$cid" ]; then
+		# stari kontroler se ne pokreće na nevraćenoj (možda novijoj) bazi
+		mark rolled-back "$reason" '.rollbackReady = false'
+		log "kontroler $cid se nije zaustavio; ručni povratak"
+		exit 1
+	fi
 	mark rolled-back "$reason"
 	if compose up -d controller && wait_ready; then
 		log "stari kontroler radi"
@@ -210,6 +230,7 @@ rollback() {
 
 log "nadogradnja $id na $image ($image_id), s ${from:-?}"
 [ -n "$from" ] || refuse "zapis nema fromImage"
+[[ "$from" =~ ^[a-z0-9][a-z0-9._/:-]*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || refuse "neispravan fromImage u zapisu"
 
 # --- provjere prije ikakve izmjene (I2, M4) ---
 cur=$(env_image "$dir/.env")
@@ -224,6 +245,11 @@ if [ "$cur" = "$image" ] && [ -f "$up/env.old" ]; then
 	case "$running_image" in "$from" | "$image" | "") ;; *) refuse "kontroler radi s $running_image, a ne s $from" ;; esac
 	resume=1
 	log "nastavak prekinutog pokretanja"
+	# prekid između .env i compose.yml: compose novog imagea ide na mjesto
+	if [ -s "$up/compose.yml.new" ] && ! cmp -s "$up/compose.yml.new" "$dir/compose.yml"; then
+		cp "$up/compose.yml.new" "$dir/compose.yml" || refuse "zapis compose.yml pri nastavku nije uspio"
+		log "compose.yml iz novog imagea postavljen pri nastavku"
+	fi
 else
 	[ "$cur" = "$from" ] || refuse ".env ima SPAAS_CONTROLLER_IMAGE=${cur:-prazno}, a zapis $from; ništa nije promijenjeno"
 	[ "$running_image" = "$from" ] ||

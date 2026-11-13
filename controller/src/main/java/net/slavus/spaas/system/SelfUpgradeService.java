@@ -104,6 +104,8 @@ public class SelfUpgradeService {
     static final Duration MIN_REFRESH = Duration.ofMinutes(5);
     /** Zapis {@code pending} mlađi od ovoga znači da pomoćni kontejner još radi (2 × 300 s čekanja + rezerva). */
     static final Duration PENDING_ACTIVE = Duration.ofMinutes(15);
+    /** Najdulje zamrzavanje prije pokretanja pomoćnog kontejnera (backup baze i zapis traju sekunde). */
+    static final Duration PRE_HELPER_FREEZE = Duration.ofMinutes(10);
     private static final Pattern TAG = Pattern.compile("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}");
     private static final Pattern DIR = Pattern.compile("/[A-Za-z0-9._/-]+");
     private static final Pattern IMAGE_ID = Pattern.compile("sha256:[0-9a-f]{64}");
@@ -423,62 +425,70 @@ public class SelfUpgradeService {
             JobStep backup = job.step("Backup baze, ključeva i stanja");
             String id = newId();
             AtomicBoolean helperStarted = new AtomicBoolean();
-            restart.pending(WHAT + " na " + plan.to(), () -> !helperStarted.get() || pendingActive(id));
-            String other = otherWork(job);
-            if (other != null) {
-                restart.clear();
-                throw fail(job, backup, JOBS_RUNNING, "U međuvremenu je pokrenut " + other
-                        + "; nadogradnja je prekinuta prije ikakve promjene");
-            }
-            Path dir = stateDir.resolve(SelfUpgradeMarker.UPGRADE_DIR).resolve(id);
+            // do pokretanja pomoćnog kontejnera najviše PRE_HELPER_FREEZE, nakon njega dok je zapis pending (15 min)
+            Instant frozenAt = Instant.now();
+            restart.pending(WHAT + " na " + plan.to(), () -> helperStarted.get() ? pendingActive(id)
+                    : Instant.now().isBefore(frozenAt.plus(PRE_HELPER_FREEZE)));
             try {
-                backup(dir);
-            } catch (RuntimeException e) {
-                restart.clear();
-                throw fail(job, backup, null, "Backup nije uspio: " + e.getMessage());
-            }
-            backup.ok(SelfUpgradeMarker.UPGRADE_DIR + "/" + id);
-
-            // 5. zapis
-            JobStep record = job.step("Zapis nadogradnje");
-            SelfUpgradeMarker.Marker m = new SelfUpgradeMarker.Marker(id, plan.from(), plan.to(), plan.fromImage(),
-                    to, plan.head(), SelfUpgradeMarker.UPGRADE_DIR + "/" + id, SelfUpgradeMarker.PENDING,
-                    Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(), user, null, null, null, null, null);
-            try {
-                markers.write(m);
-                audit.record(user, WHAT, plan.from() + " → " + plan.to(), "image " + to + " (" + imageId
-                        + "), backup " + m.backupDir(), null);
-            } catch (RuntimeException e) {
-                restart.clear();
-                throw fail(job, record, null, "Zapis nije uspio: " + e.getMessage());
-            }
-            record.ok(SelfUpgradeMarker.FILE);
-
-            // 6. pomoćni kontejner, uz zadnju provjeru da ništa drugo ne radi
-            JobStep helper = job.step("Pomoćni kontejner " + HELPER + " na edgeu");
-            String why = null;
-            other = otherWork(job);
-            if (other != null) {
-                job.code(JOBS_RUNNING);
-                why = "u međuvremenu je pokrenut " + other;
-            } else {
-                try {
-                    r = ex.exec(helperCommand(id, to, imageId), SHORT);
-                    if (!r.ok()) why = "pomoćni kontejner nije pokrenut: " + output(r);
-                } catch (RuntimeException e) {
-                    why = "pomoćni kontejner nije pokrenut: " + e.getMessage();
+                String other = otherWork(job);
+                if (other != null) {
+                    restart.clear();
+                    throw fail(job, backup, JOBS_RUNNING, "U međuvremenu je pokrenut " + other
+                            + "; nadogradnja je prekinuta prije ikakve promjene");
                 }
+                Path dir = stateDir.resolve(SelfUpgradeMarker.UPGRADE_DIR).resolve(id);
+                try {
+                    backup(dir);
+                } catch (RuntimeException e) {
+                    restart.clear();
+                    throw fail(job, backup, null, "Backup nije uspio: " + e.getMessage());
+                }
+                backup.ok(SelfUpgradeMarker.UPGRADE_DIR + "/" + id);
+
+                // 5. zapis
+                JobStep record = job.step("Zapis nadogradnje");
+                SelfUpgradeMarker.Marker m = new SelfUpgradeMarker.Marker(id, plan.from(), plan.to(), plan.fromImage(),
+                        to, plan.head(), SelfUpgradeMarker.UPGRADE_DIR + "/" + id, SelfUpgradeMarker.PENDING,
+                        Instant.now().truncatedTo(ChronoUnit.SECONDS).toString(), user, null, null, null, null, null);
+                try {
+                    markers.write(m);
+                    audit.record(user, WHAT, plan.from() + " → " + plan.to(), "image " + to + " (" + imageId
+                            + "), backup " + m.backupDir(), null);
+                } catch (RuntimeException e) {
+                    restart.clear();
+                    throw fail(job, record, null, "Zapis nije uspio: " + e.getMessage());
+                }
+                record.ok(SelfUpgradeMarker.FILE);
+
+                // 6. pomoćni kontejner, uz zadnju provjeru da ništa drugo ne radi
+                JobStep helper = job.step("Pomoćni kontejner " + HELPER + " na edgeu");
+                String why = null;
+                other = otherWork(job);
+                if (other != null) {
+                    job.code(JOBS_RUNNING);
+                    why = "u međuvremenu je pokrenut " + other;
+                } else {
+                    try {
+                        r = ex.exec(helperCommand(id, to, imageId), SHORT);
+                        if (!r.ok()) why = "pomoćni kontejner nije pokrenut: " + output(r);
+                    } catch (RuntimeException e) {
+                        why = "pomoćni kontejner nije pokrenut: " + e.getMessage();
+                    }
+                }
+                if (why != null) {
+                    markers.write(m.withStatus(SelfUpgradeMarker.FAILED, why, Instant.now()
+                            .truncatedTo(ChronoUnit.SECONDS).toString()));
+                    restart.clear();
+                    throw fail(job, helper, null, why);
+                }
+                helperStarted.set(true);
+                helper.ok(r.stdout().strip());
+                job.step("Kontroler se ponovno pokreće").ok("GUI je nedostupan oko minutu; ako nova verzija ne postane "
+                        + "spremna u 300 s, vraća se " + plan.from());
+            } finally {
+                // neočekivana greška (npr. zapis failed na punom disku) ne smije ostaviti kontroler zamrznut
+                if (!helperStarted.get()) restart.clear();
             }
-            if (why != null) {
-                markers.write(m.withStatus(SelfUpgradeMarker.FAILED, why, Instant.now()
-                        .truncatedTo(ChronoUnit.SECONDS).toString()));
-                restart.clear();
-                throw fail(job, helper, null, why);
-            }
-            helperStarted.set(true);
-            helper.ok(r.stdout().strip());
-            job.step("Kontroler se ponovno pokreće").ok("GUI je nedostupan oko minutu; ako nova verzija ne postane "
-                    + "spremna u 300 s, vraća se " + plan.from());
         }
     }
 

@@ -161,6 +161,7 @@ class SelfUpgradeScriptTest {
         pb.environment().put("PATH", fake.resolve("bin") + ":" + System.getenv("PATH"));
         pb.environment().put("SPAAS_UPGRADE_TIMEOUT", "2");
         pb.environment().put("SPAAS_UPGRADE_INTERVAL", "0");
+        pb.environment().put("SPAAS_UPGRADE_STOP_WAIT", "1");
         Process p = pb.start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(p.waitFor(60, TimeUnit.SECONDS), "spaas-self-upgrade nije završio");
@@ -333,6 +334,10 @@ class SelfUpgradeScriptTest {
         assertEquals("rolled-back", m.path("status").asText());
         assertTrue(m.path("reason").asText().contains("baza nije vraćena"), m.toString());
         assertTrue(calls().contains("kill ctl-1"), calls().toString());
+        // N3: stari kontroler se ne pokreće na nevraćenoj bazi
+        assertFalse(m.path("rollbackReady").asBoolean(true), m.toString());
+        assertEquals(1, calls().stream().filter(c -> c.equals("compose -p spaas up -d controller")).count(),
+                calls().toString());
     }
 
     /** M2: tijelo DOWN odgovora sadrži "UP" pojedinih provjera; to nije spremnost. */
@@ -366,6 +371,29 @@ class SelfUpgradeScriptTest {
         Files.writeString(up.resolve("env.old"), ENV.replace(OLD, "ghcr.io/slavus/spaas-controller:0.8.0"));
         Out bad = run(OLD);
         assertEquals(2, bad.code(), bad.output() + log());
+        assertEquals("failed", marker().path("status").asText());
+    }
+
+    /** N2: prekid nakon .env, a prije compose.yml: nastavak ipak pokreće novi compose. */
+    @Test
+    void resumeCopiesNewCompose() throws Exception {
+        Files.writeString(up.resolve("env.old"), ENV);
+        Files.writeString(up.resolve("compose.yml.old"), OLD_COMPOSE);
+        Files.writeString(up.resolve("compose.yml.new"), NEW_COMPOSE);
+        Files.writeString(dir.resolve(".env"), ENV.replace(OLD, NEW));
+        Out r = run(NEW);
+        assertEquals(0, r.code(), r.output() + log());
+        assertEquals(NEW_COMPOSE, Files.readString(dir.resolve("compose.yml")));
+        assertEquals("done", marker().path("status").asText());
+    }
+
+    /** N5: fromImage iz zapisa prolazi istu provjeru kao image. */
+    @Test
+    void invalidFromImageRefused() throws Exception {
+        marker("pending", "ghcr.io/x:1 $(reboot)");
+        Out r = run(NEW);
+        assertEquals(2, r.code(), r.output() + log());
+        assertUntouched();
         assertEquals("failed", marker().path("status").asText());
     }
 
@@ -403,7 +431,7 @@ class SelfUpgradeScriptTest {
                         + "|cp cid-1234:/work/deploy/edge/spaas/compose\\.yml \\S+"
                         + "|rm cid-1234"
                         + "|image inspect --format \\{\\{\\.Id\\}\\} " + Pattern.quote(NEW)
-                        + "|ps -q " + labels + "( --filter status=running)?"
+                        + "|ps -a?q " + labels + "( --filter status=running)?"
                         + "|inspect --format \\{\\{\\.(Config\\.Image|Image)\\}\\} ctl-1"
                         + "|kill ctl-1"
                         + "|compose -p spaas (up -d|stop|logs --no-color --tail 50) controller");

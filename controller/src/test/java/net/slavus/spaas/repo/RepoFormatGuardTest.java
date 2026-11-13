@@ -177,6 +177,34 @@ class RepoFormatGuardTest {
         assertEquals(1, rbac[0]);
     }
 
+    /** Dok kontroler čeka restart (nadogradnja spaasa, novi remote), watcher dohvaća, ali ništa ne primjenjuje. */
+    @Test
+    void watcherPausesAppliesWhileRestartPending() throws Exception {
+        RecordingExecutor edge = edge();
+        ApplyState applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
+        RepoWatcher w = watcher(edge, applyState);
+        net.slavus.spaas.change.ControllerRestart restart = new net.slavus.spaas.change.ControllerRestart();
+        w.setRestart(restart);
+        w.sync();
+        assertNull(w.lastError());
+        edge.events().clear();
+
+        restart.pending("nadogradnja spaasa na 0.9.1", () -> true);
+        remote.push(Map.of("services/alfa/compose.yml", utf8(compose("nginx:2"))), "izmjena za vrijeme nadogradnje");
+        w.sync();
+        assertTrue(edge.events().isEmpty(), "na nodeu se ništa ne mijenja: " + edge.events());
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("nadogradnja spaasa"), w.lastError());
+        assertTrue(w.lastSyncAt().isPresent(), "dohvat je uspio");
+
+        // restart nije došao (pomoćni kontejner odustao): promjene se primjenjuju
+        restart.clear();
+        w.sync();
+        assertNull(w.lastError());
+        assertTrue(edge.writes().stream().anyMatch(ev -> ev.path().equals("/services/alfa/compose.yml")),
+                edge.events().toString());
+    }
+
     @Test
     void watcherMigratesOlderFormatAfterFetch() throws Exception {
         RecordingExecutor edge = edge();

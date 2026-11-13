@@ -161,6 +161,42 @@ public class RepoWatcher {
      */
     private volatile boolean newerFormat;
 
+    private volatile net.slavus.spaas.change.ControllerRestart restart;
+    private volatile jakarta.enterprise.inject.Instance<net.slavus.spaas.change.ClusterSettingsService> settings;
+    /** Zadnji krug nije primjenjivao jer kontroler čeka restart (promjene ostaju u radnoj kopiji). */
+    private volatile boolean restartPaused;
+
+    /**
+     * Dok kontroler čeka restart (nadogradnja spaasa, {@link net.slavus.spaas.change.ControllerRestart}; novi git remote,
+     * {@code ClusterSettingsService.restartPending()}), krug dohvaća, ali ništa ne primjenjuje: restart bi primjenu
+     * prekinuo usred SSH-a. Promjene čekaju u radnoj kopiji i primjenjuju se nakon restarta ili kad čekanje prestane.
+     */
+    @Inject
+    public void setRestart(net.slavus.spaas.change.ControllerRestart restart) {
+        this.restart = restart;
+    }
+
+    @Inject
+    void setSettings(jakarta.enterprise.inject.Instance<net.slavus.spaas.change.ClusterSettingsService> settings) {
+        this.settings = settings;
+    }
+
+    /** Razlog čekanja restarta ili null. */
+    private String restartReason() {
+        net.slavus.spaas.change.ControllerRestart r = restart;
+        if (r != null) {
+            var reason = r.reason();
+            if (reason.isPresent()) return reason.get();
+        }
+        var s = settings;
+        try {
+            if (s != null && s.isResolvable() && s.get().restartPending()) return "novi git remote";
+        } catch (RuntimeException e) {
+            return null;
+        }
+        return null;
+    }
+
     /** Repo starijeg formata migrira se nakon svakog uspješnog dohvata ({@link net.slavus.spaas.repo.RepoMigrator}). */
     @Inject
     public void setMigrator(net.slavus.spaas.repo.RepoMigrator migrator) {
@@ -390,8 +426,8 @@ public class RepoWatcher {
                 LOG.warn(lastError, e);
             }
         });
-        if (newerFormat) {
-            return; // noviji format repoa: servisi koji rade se ne diraju (RepoFormatGuard)
+        if (newerFormat || restartPaused) {
+            return; // noviji format repoa (RepoFormatGuard) ili restart na čekanju: servisi koji rade se ne diraju
         }
         WireguardService wg = wireguard;
         if (wg != null && wgDirty.getAndSet(false)) {
@@ -480,6 +516,7 @@ public class RepoWatcher {
 
     /** {@code applied} dobiva uspješno primijenjene servise. */
     private String doSync(List<String> applied) {
+        restartPaused = false;
         SyncResult r = git.fetchAndFastForward();
         if (r.diverged()) {
             return DIVERGED;
@@ -488,6 +525,11 @@ public class RepoWatcher {
         String format = checkFormat();
         if (format != null) {
             return format;
+        }
+        String pending = restartReason();
+        restartPaused = pending != null;
+        if (pending != null) {
+            return "Kontroler se ponovno pokreće (" + pending + "): promjene s remotea se primjenjuju nakon restarta";
         }
         // promjene s remotea (i one koje je dohvatio netko drugi: spremanje, drift) trajno postaju naše za primjenu;
         // nakon restarta se primjenjuje samo ono što je ovdje zabilježeno, nikad nepoznat drift
