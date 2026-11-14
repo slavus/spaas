@@ -244,15 +244,3 @@ entries:
     license: MIT
     source: https://github.com/BookStackApp/BookStack
     homepage: https://www.bookstackapp.com
-  # outline: draft iako CatalogTemplateE2EIT prolazi (2026-11-14). Licenca je BSL-1.1 (nije otvoren softver do
-  # Change Date, zatim Apache-2.0), a katalog prima samo potpuno otvoren softver: odluka korisnika.
-  - id: outline
-    version: 1.11.0
-    status: draft
-    path: templates/outline
-    sha256:
-      template.yml: 2f169bbe0575663daef9aa6c5dd0804ee2f35a920363eec5f8f4df0244ee9132
-      compose.yml: 19974e1828315f5b30d4d74fab98f8145212585450bad0fabc12246feb964785
-    license: BSL-1.1
-    source: https://github.com/outline/outline
-    homepage: https://www.getoutline.com

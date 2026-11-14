@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Popis (32): nextcloud, opencloud, gitea (postojeći nacrti) + forgejo, vaultwarden, uptime-kuma, memos, microbin, lldap, authelia, pocket-id, dex, woodpecker, crow-ci, wakapi, atuin, filebrowser, syncthing-relay (relay + discovery), paperless-ngx, bookstack, outline, vikunja, miniflux, readeck, immich, metabase, gatus, beszel, blocky, lemmy. (Ime id-a = ime direktorija, valjano ime servisa.)
+- Popis (31; outline izbačen zbog BSL-1.1, odluka korisnika): nextcloud, opencloud, gitea (postojeći nacrti) + forgejo, vaultwarden, uptime-kuma, memos, microbin, lldap, authelia, pocket-id, dex, woodpecker, crow-ci, wakapi, atuin, filebrowser, syncthing-relay (relay + discovery), paperless-ngx, bookstack, vikunja, miniflux, readeck, immich, metabase, gatus, beszel, blocky, lemmy. (Ime id-a = ime direktorija, valjano ime servisa.)
 - `catalog/templates/gitea/` je trenutno otvoren u korisnikovom editoru (`.template.yml.kate-swp`): ne mijenjati ga dok swap datoteka postoji; ako postoji kad val 1 dođe do gitee, preskočiti giteu i javiti.
 - Slike: točan tag (nikad `latest`), službeni image projekta; verzija u `index.yml` = verzija aplikacije.
 - Pravila composea i kataloga iz `docs/guide/templates.md` vrijede bez iznimke (bind mountovi pod `./_data`, bez objavljenih portova, `internal`/`edge` mreže, limiti, `spaas.backup` labela, bez host pristupa). Predložak koji treba host pristup (npr. Beszel agent) dijeli se: u katalog ide samo dio bez host pristupa, a ostatak se dokumentira kao ručni korak u `notes` — nikad iznimka u pravilima.
@@ -50,7 +50,7 @@
 ### Task 4: Val 3 — razvoj i alati: woodpecker, crow-ci, wakapi, atuin, filebrowser, syncthing-relay
 - [ ] Kao Task 2. Woodpecker/Crow: server + agent bez host pristupa (agent koristi Docker kroz `docker.sock` ⇒ to je host pristup: agent ide u `notes` kao ručni korak ili se predložak ograničava na server; odluka u izvještaju). Syncthing relay/discovery: portovi kroz L4 rute (opisati u `notes`).
 
-### Task 5: Val 4 — dokumenti i rad: paperless-ngx, bookstack, outline, vikunja, miniflux, readeck
+### Task 5: Val 4 — dokumenti i rad: paperless-ngx, bookstack, (outline uklonjen), vikunja, miniflux, readeck
 - [ ] Kao Task 2. Outline: S3 preko garagea na istom klasteru (notes: korak povezivanja), OIDC preko jednog od providera iz vala 2 u notes.
 
 ### Task 6: Val 5 — teže i infrastruktura: immich, metabase, gatus, beszel, blocky, lemmy
