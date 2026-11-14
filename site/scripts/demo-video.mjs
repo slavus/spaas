@@ -1,6 +1,6 @@
 // Kratki video za stranicu i README: na demo klasteru Northwind (dev/demo) servis api je u driftu; vraćamo ga na
 // stanje iz gita i gledamo posao do kraja. Vlastiti headless Playwright snima WebM, ffmpeg ga skraćuje i sažima:
-//   public/media/deploy.webm (VP9, bez zvuka, <= 20 s, < 1 MB) i public/media/deploy.gif (README, < 3 MB).
+//   public/media/deploy.webm (VP9) i deploy.mp4 (H.264), bez zvuka, <= 20 s, < 1 MB, te public/media/deploy.gif (README, < 3 MB).
 // Samo DEMO_URL http://127.0.0.1:18080 (assertDemoUrl). Mijenja stanje demo klastera (api više nije u driftu).
 import { mkdirSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -79,8 +79,11 @@ const dur = Math.min(20, endAt - startAt + 0.5).toFixed(2);
 const ss = Math.max(0, startAt - 0.3).toFixed(2);
 execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', ss, '-i', raw, '-t', dur, '-an', '-c:v', 'libvpx-vp9',
 	'-b:v', '0', '-crf', '40', '-row-mt', '1', '-deadline', 'good', join(OUT, 'deploy.webm')]);
+// MP4 (H.264) kao drugi <source> za preglednike bez WebM-a (Safari < 17)
+execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', ss, '-i', raw, '-t', dur, '-an', '-c:v', 'libx264',
+	'-preset', 'slow', '-crf', '30', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', join(OUT, 'deploy.mp4')]);
 execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-ss', ss, '-i', raw, '-t', dur, '-vf',
 	'fps=8,scale=800:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=48[p];[b][p]paletteuse=dither=none',
 	join(OUT, 'deploy.gif')]);
 rmSync(tmp, { recursive: true, force: true });
-console.log(`deploy.webm i deploy.gif: ${dur} s (${readdirSync(OUT).join(', ')})`);
+console.log(`deploy.webm, deploy.mp4 i deploy.gif: ${dur} s (${readdirSync(OUT).join(', ')})`);
