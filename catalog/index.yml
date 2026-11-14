@@ -86,7 +86,7 @@ entries:
     status: stable
     path: templates/forgejo
     sha256:
-      template.yml: 4d369ee8e3d8a6ca3e90a84f7568364bf8a329ba59aed937ff32b48612975486
+      template.yml: be0f8d13877e8b63b2229099505f5002b36c1a1d428d7e1319a270f5b9b6f47e
       compose.yml: 54b2096a348bf0f3545f834aef0014d3f59ef0f5eceb400b83c77a82f7dd1be7
     license: GPL-3.0-or-later
     source: https://codeberg.org/forgejo/forgejo
