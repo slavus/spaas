@@ -113,20 +113,21 @@ class TlsRequestsTest {
 
     @Test
     void requiresMountOfOwnCertsDir() {
-        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+        // pogrešan mount pod certs je ujedno i izloženost certs (nije točan vlastiti :ro mount)
+        assertEquals(List.of("TLS_MOUNT_MISSING", "TLS_CERTS_EXPOSED"), codes(
                 COMPOSE.replace("./_data/certs/ldap.example.com:/certs:ro", "./_data/certs/other:/certs:ro"),
                 spec("ldap.example.com", null), false));
-        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+        assertEquals(List.of("TLS_MOUNT_MISSING", "TLS_CERTS_EXPOSED"), codes(
                 COMPOSE.replace("spaas.tls.dir: /certs", "spaas.tls.dir: /etc/certs"),
                 spec("ldap.example.com", null), false));
         // kontejner ne smije pisati u direktorij certifikata (root ga puni): samo :ro
-        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+        assertEquals(List.of("TLS_MOUNT_MISSING", "TLS_CERTS_EXPOSED"), codes(
                 COMPOSE.replace("./_data/certs/ldap.example.com:/certs:ro", "./_data/certs/ldap.example.com:/certs"),
                 spec("ldap.example.com", null), false));
-        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+        assertEquals(List.of("TLS_MOUNT_MISSING", "TLS_CERTS_EXPOSED"), codes(
                 COMPOSE.replace("/certs:ro", "/certs:rw"), spec("ldap.example.com", null), false));
         assertEquals(List.of(), codes(COMPOSE.replace("/certs:ro", "/certs:ro,z"), spec("ldap.example.com", null), false));
-        assertEquals(List.of("TLS_DIR_INVALID"), codes(
+        assertEquals(List.of("TLS_DIR_INVALID", "TLS_CERTS_EXPOSED"), codes(
                 COMPOSE.replace("spaas.tls.dir: /certs", "spaas.tls.dir: certs"),
                 spec("ldap.example.com", null), false));
     }
@@ -157,5 +158,30 @@ class TlsRequestsTest {
         assertEquals(List.of(), net.slavus.spaas.templates.CatalogPolicy.tlsReloadProblems(compose(COMPOSE)));
         assertEquals(1, net.slavus.spaas.templates.CatalogPolicy.tlsReloadProblems(compose(
                 COMPOSE.replace("'[\"kill\", \"-HUP\", \"1\"]'", "'[\"kill\", \"$(id)\"]'"))).size());
+    }
+
+    /** Uz spaas.tls nijedan drugi mount (u bilo kojem kontejneru) ne smije dati pristup ./_data/certs ni cijelom _data. */
+    @Test
+    void otherMountsCannotExposeCertsDir() {
+        ServiceSpec s = spec("ldap.example.com", null);
+        String own = "      - ./_data/certs/ldap.example.com:/certs:ro\n";
+        for (String v : List.of("./_data/certs:/x", "./_data/certs/:/x:ro", "./_data/certs/ldap.example.com:/y",
+                "./_data/certs/ldap.example.com:/y:ro", "./_data/certs/.staging:/s", "./_data:/d", "./_data/:/d:ro",
+                "./_data/.:/d", "./_data/./certs:/c", "./_data/ldap/../certs:/c")) {
+            // isti kontejner
+            assertEquals(List.of("TLS_CERTS_EXPOSED"), codes(COMPOSE.replace(own, own + "      - " + v + "\n"), s, false), v);
+            // drugi kontejner istog servisa (bez TLS labela)
+            String other = COMPOSE.replace("networks:\n  internal: {}", "  side:\n    image: busybox:1.37\n"
+                    + "    volumes:\n      - " + v + "\n" + "networks:\n  internal: {}");
+            assertTrue(other.contains("side:"), other);
+            assertEquals(List.of("TLS_CERTS_EXPOSED"), codes(other, s, false), v);
+        }
+        // duga sintaksa prema _data uz TLS: odbija se
+        String longSyntax = COMPOSE.replace(own, own + "      - {type: bind, source: ./_data/certs, target: /x}\n");
+        assertEquals(List.of("TLS_CERTS_EXPOSED"), codes(longSyntax, s, false));
+        // ostali _data direktoriji su u redu; bez TLS labela _data smije cijeli
+        assertEquals(List.of(), codes(COMPOSE.replace(own, own + "      - ./_data/other:/o\n"), s, false));
+        String noTls = COMPOSE.replaceAll("(?m)^\\s+spaas\\.tls\\..*\\n", "").replace(own, "      - ./_data:/all\n");
+        assertEquals(List.of(), codes(noTls, s, false));
     }
 }

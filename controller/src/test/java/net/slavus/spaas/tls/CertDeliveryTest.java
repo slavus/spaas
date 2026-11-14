@@ -157,6 +157,18 @@ class CertDeliveryTest {
         assertEquals(Optional.of(hash), delivery.deliveredHash(node, svc, r));
 
         assertThrows(IllegalArgumentException.class, () -> delivery.deliver(node, svc, r, pair(g), Optional.empty()));
+
+        // lozinka pozivatelja ostaje netaknuta (ponovna uporaba istog polja daje istu lozinku)
+        char[] reused = "tajna-lozinka-123".toCharArray();
+        delivery.deliver(node, svc, r, pair(g), Optional.of(reused));
+        assertEquals("tajna-lozinka-123", new String(reused));
+        delivery.deliver(node, svc, r, pair(g), Optional.of(reused));
+        KeyStore.getInstance("PKCS12").load(new ByteArrayInputStream(Files.readAllBytes(dir.resolve("cert.p12"))), pw);
+        // prazna lozinka i lozinka od samih NUL znakova (npr. već obrisano polje) se odbijaju
+        assertThrows(IllegalArgumentException.class,
+                () -> delivery.deliver(node, svc, r, pair(g), Optional.of(new char[0])));
+        assertThrows(IllegalArgumentException.class,
+                () -> delivery.deliver(node, svc, r, pair(g), Optional.of(new char[8])));
     }
 
     /** Pročitani par kroz stabilne putanje: lanac i ključ jednog od dvaju izvora, nikad pomiješano. */
