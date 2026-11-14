@@ -1,0 +1,28 @@
+name: Crow CI
+description: CI/CD server for Forgejo, Gitea, GitHub and GitLab (server only, agents run elsewhere)
+expose:
+  container: crow
+  port: 8000
+backup:
+  mode: online
+secrets: [CROW_AGENT_SECRET:hex, CROW_GRPC_SECRET:hex, CROW_ADMIN_TOKEN:hex]
+env:
+  CROW_HOST: https://${domain}
+  CROW_AGENT_SECRET: ${secret:CROW_AGENT_SECRET}
+  CROW_GRPC_SECRET: ${secret:CROW_GRPC_SECRET}
+  CROW_ADMIN_TOKEN: ${secret:CROW_ADMIN_TOKEN}
+  CROW_OPEN: "false"
+  # the forge: change the URL and add the OAuth application (see notes)
+  CROW_FORGEJO: "true"
+  CROW_FORGEJO_URL: https://git.example.com
+credentials: [CROW_AGENT_SECRET, CROW_ADMIN_TOKEN]
+minMemoryMb: 64
+notes: >-
+  Crow needs a forge to sign in. In Forgejo create an OAuth2 application with the redirect URI
+  https://<domain>/authorize, then set CROW_FORGEJO_URL and add CROW_FORGEJO_CLIENT and CROW_FORGEJO_SECRET on the service's
+  .env tab (for another forge use its CROW_GITHUB_*, CROW_GITEA_* or CROW_GITLAB_* variables instead), and
+  CROW_ADMIN=<your forge login>. CROW_ADMIN_TOKEN is a full admin API token (Authorization: Bearer); remove it from
+  .env once you do not need it. This template is the server only. Agents run the pipelines and need the Docker socket,
+  so they are not part of the template: run codefloe.com/crowci/crow-agent (same version) on a machine of your choice
+  with CROW_AGENT_SECRET and CROW_SERVER=<domain>:9000 plus CROW_GRPC_SECURE=true, and add an L4 route in the service
+  settings: port 9000, TLS terminate, SNI <domain>, container crow, port 9000.

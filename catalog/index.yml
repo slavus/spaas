@@ -141,3 +141,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/woodpecker-ci/woodpecker
     homepage: https://woodpecker-ci.org
+  - id: crow-ci
+    version: 7.0.0
+    status: stable
+    path: templates/crow-ci
+    sha256:
+      template.yml: 591d593083eb5f607e06806ab6f6d4efd054a2e51e81406c78c8b0abf517dd89
+      compose.yml: 665aef70ba6f5a424298e735896d9c758ee74b1d2a8ce2e6aecb43afc7be9192
+    license: Apache-2.0
+    source: https://codefloe.com/crowci/crow
+    homepage: https://crowci.com
