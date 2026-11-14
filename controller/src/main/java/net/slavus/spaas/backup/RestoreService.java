@@ -718,6 +718,7 @@ public class RestoreService {
                 List<String> problems = new ArrayList<>(steps.problems(targetCompose));
                 if (config != null) {
                     problems.addAll(configProblems(config, state));
+                    problems.addAll(snapshotHookProblems(config.spec(), current, targetContainers));
                 }
                 if (!problems.isEmpty()) {
                     String msg = "Vraćanje odbijeno (ništa nije promijenjeno): " + String.join("; ", problems);
@@ -938,6 +939,38 @@ public class RestoreService {
                 current.hostPort(), s.backup(), admins, current.adoption(), current.l4());
         return new Config(svc, snap.composeBytes(), spec, snap.env(),
                 rollback != null ? rollback.message() : svc + ": vraćen backup od " + iso(p.ts()), false);
+    }
+
+    /**
+     * Backup hookovi iz app.yml snimke koje servis danas nema u gitu: izvode se kao root na nodeu (post odmah nakon
+     * vraćanja, pre i post kod idućih backupa nakon vraćanja {@code all}), a snimka je mogla nastati prije današnjih
+     * pravila ili biti izmijenjena u spremištu. Moraju proći pravila hookova kataloga
+     * ({@link net.slavus.spaas.templates.CatalogPolicy#hookProblem}); hook jednak onom u trenutnoj specifikaciji je
+     * admin već spremio.
+     */
+    static List<String> snapshotHookProblems(ServiceSpec snap, ServiceSpec current, List<String> containers) {
+        List<String> out = new ArrayList<>();
+        if (snap == null || snap.backup() == null) return out;
+        List<String> trusted = new ArrayList<>();
+        if (current != null && current.backup() != null) {
+            if (current.backup().pre() != null) trusted.addAll(current.backup().pre());
+            if (current.backup().post() != null) trusted.addAll(current.backup().post());
+        }
+        java.util.Map<String, List<String>> hooks = new java.util.LinkedHashMap<>();
+        hooks.put("pre", snap.backup().pre());
+        hooks.put("post", snap.backup().post());
+        hooks.forEach((which, list) -> {
+            if (list == null) return;
+            for (String h : list) {
+                if (trusted.contains(h)) continue;
+                String why = net.slavus.spaas.templates.CatalogPolicy.hookProblem(h, containers);
+                if (why != null) {
+                    out.add("backup." + which + " hook „" + h + "“ iz snimke nije u trenutnom app.yml i nije dopušten ("
+                            + net.slavus.spaas.templates.CatalogPolicy.HOOK_NOTE + "): " + why);
+                }
+            }
+        });
+        return out;
     }
 
     /** Ista pravila kao spremanje ({@link ChangeService}), prije ikakve promjene. */
