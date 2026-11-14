@@ -1,0 +1,18 @@
+# CatalogTemplateE2EIT: Blocky (bez domene, samo DNS kroz L4). Podatak je upit za <marker>.example.com u dnevniku
+# upita (CSV u /logs, files backup); dnevnik se zapisuje svakih 30 s, pa upis čeka 40 s. Brisanje: dnevnik na nodeu.
+timeoutSec: 300
+check:
+  exec: {container: blocky, command: [/app/blocky, healthcheck]}
+write:
+  exec:
+    node: true
+    command: [sh, -c, 'docker compose exec -T blocky /app/blocky query ${marker}.example.com && sleep 40']
+read:
+  exec:
+    node: true
+    command: [sh, -c, 'cat _data/logs/*']
+    contains: '${marker}.example.com'
+remove:
+  exec:
+    node: true
+    command: [sh, -c, 'rm -f _data/logs/*.log && docker compose restart blocky']

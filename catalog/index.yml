@@ -256,3 +256,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/TwiN/gatus
     homepage: https://gatus.io
+  - id: blocky
+    version: 0.35.0
+    status: stable
+    path: templates/blocky
+    sha256:
+      template.yml: 8632ba7328fdb8275ca634bfeec1acd1b18166dd9a69dd8ea2f3da1c7b3be082
+      compose.yml: 9a7a1ac69eab1e75879fdbe491c5c83bf4a23397625bebe947a1b00660f63014
+    license: Apache-2.0
+    source: https://github.com/0xERR0R/blocky
+    homepage: https://0xerr0r.github.io/blocky
