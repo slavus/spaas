@@ -18,3 +18,4 @@ remove:
   exec:
     node: true
     command: [sh, -c, 'rm -f _data/data/data.db* && docker compose restart gatus']
+upgrade: {container: gatus, from: v5.37.0}

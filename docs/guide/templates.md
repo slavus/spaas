@@ -174,5 +174,8 @@ same save as the `.env` tab, applied); each value is then `${credential:KEY}`. A
 `port`, `bindDn`, `bindPassword`, `userBase`, optional `groupBase`, `group`, `user`, `password`) makes the test
 connect spaas to the service as its external LDAP after `setup`: an L4 route 636 → `container:port` (TLS terminate,
 SNI = the service domain), Caddy's internal CA as `caCertPem`, the settings through `/api/ldap` with `group` mapped to
-`viewer`; `user` must then log in to spaas, before the backup and again after the restore. Results go to
-`controller/target/catalog-e2e.txt`.
+`viewer`; `user` must then log in to spaas, before the backup and again after the restore. An optional `upgrade` block
+(`container`, `from`) is used by the upgrade test: with `-Dspaas.it.upgrades=<id>,…` and
+`-Dit.test='CatalogTemplateE2EIT#templatesUpgrade'` the service is created with that container's image on the older
+tag `from`, a value is written, and the normal upgrade flow (with a backup first) moves it to the tag in the
+catalogue; the value must still be there. Results go to `controller/target/catalog-e2e.txt`.

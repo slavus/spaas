@@ -60,3 +60,4 @@ remove:
     path: '/api/ciphers/${var:CIPHER}'
     headers: {Authorization: 'Bearer ${var:TOKEN}'}
     status: 200
+upgrade: {container: vaultwarden, from: 1.37.3}
