@@ -131,3 +131,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/dexidp/dex
     homepage: https://dexidp.io
+  - id: woodpecker
+    version: 3.20.1
+    status: stable
+    path: templates/woodpecker
+    sha256:
+      template.yml: fa565b0d67d0bdd96ce7f8b357ea42edf904a613facf172e112e8ea77962672d
+      compose.yml: 703e01485eb404f320e9e22f6f081ba1e8d08f4ca0fdd8888cfe7919f47fb35c
+    license: Apache-2.0
+    source: https://github.com/woodpecker-ci/woodpecker
+    homepage: https://woodpecker-ci.org

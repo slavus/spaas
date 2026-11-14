@@ -84,7 +84,7 @@ class CatalogTemplateE2EIT {
 
     /**
      * {@code e2e/templates/<id>.probe.yml}. U tekstu koraka zamjenjuju se {@code ${marker}} (slučajan podatak ovog
-     * pokretanja), {@code ${name}}, {@code ${domain}} i {@code ${credential:KEY}} (početne vjerodajnice iz odgovora na
+     * pokretanja), {@code ${name}}, {@code ${domain}}, {@code ${now}} (unix sekunde početka) i {@code ${credential:KEY}} (početne vjerodajnice iz odgovora na
      * stvaranje) i {@code ${var:KEY}} (vrijednost koju je ranije uhvatio {@code capture} HTTP koraka).
      *
      * <pre>
@@ -117,7 +117,13 @@ class CatalogTemplateE2EIT {
     record Http(String method, String path, String user, String password, String body, Map<String, String> headers,
             Integer status, String contains, Map<String, String> capture) {}
 
-    record Exec(String container, String user, List<String> command, String contains, Map<String, String> capture) {}
+    /**
+     * {@code docker compose exec} u kontejneru servisa; s {@code node: true} naredba ide izravno na nodeu u direktoriju
+     * servisa (bez {@code container}/{@code user}), za slike bez ljuske (npr. brisanje baze i {@code docker compose
+     * restart}). Samo za probe, predlošci to ne mogu.
+     */
+    record Exec(String container, String user, List<String> command, String contains, Map<String, String> capture,
+            Boolean node) {}
 
     record Result(int status, String body) {}
 
@@ -213,6 +219,7 @@ class CatalogTemplateE2EIT {
             }
             vars.put("name", name);
             vars.put("domain", domain);
+            vars.put("now", Long.toString(java.time.Instant.now().getEpochSecond()));
             vars.put("marker", "spaas-it-" + HexFormat.of().formatHex(java.security.SecureRandom.getSeed(6)));
             assertTrue(created.path("applied").asBoolean(), created.toPrettyString());
             awaitJob(created.get("jobId").asText(), timeout.plusMinutes(5));
@@ -481,12 +488,14 @@ class CatalogTemplateE2EIT {
             return capture(ok, detail, h.capture(), r.headers() + "\n" + r.body(), vars);
         }
         Exec e = s.exec();
-        List<String> cmd = new ArrayList<>(List.of("docker", "exec", "-w", BASE_PATH + "/" + name, container(NODE),
-                "docker", "compose", "exec", "-T"));
-        if (e.user() != null) {
-            cmd.addAll(List.of("-u", e.user()));
+        List<String> cmd = new ArrayList<>(List.of("docker", "exec", "-w", BASE_PATH + "/" + name, container(NODE)));
+        if (!Boolean.TRUE.equals(e.node())) {
+            cmd.addAll(List.of("docker", "compose", "exec", "-T"));
+            if (e.user() != null) {
+                cmd.addAll(List.of("-u", e.user()));
+            }
+            cmd.add(e.container());
         }
-        cmd.add(e.container());
         e.command().forEach(a -> cmd.add(sub(a, vars)));
         Result r = exec(cmd, null);
         boolean ok = r.status() == 0 && (e.contains() == null || r.body().contains(sub(e.contains(), vars)));
