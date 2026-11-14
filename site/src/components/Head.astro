@@ -3,6 +3,7 @@
 // Vlastite stranice prosljeđuju sliku i JSON-LD kroz `Astro.locals.seo` (postavljaju ga prije StarlightPage).
 import SeoHead from './SeoHead.astro';
 import { DESCRIPTION, NAME, withBase } from '../data/site';
+import { breadcrumbList } from '../data/jsonld';
 
 const { head, entry } = Astro.locals.starlightRoute;
 const seo = Astro.locals.seo ?? {};
@@ -20,11 +21,13 @@ const pageTitle = entry.data.title;
 const title = seo.title ?? (pageTitle === NAME ? NAME : `${pageTitle} | ${NAME}`);
 const description = entry.data.description ?? DESCRIPTION;
 // Social kartica po odjeljku (scripts/social-cards.mjs); ostalo dobiva zadanu.
+const breadcrumb = breadcrumbList(entry.id, pageTitle);
+const jsonLd = [...(seo.jsonLd ?? []), ...(breadcrumb ? [breadcrumb] : [])];
 const sectionImage = entry.id.startsWith('docs') ? 'og/docs.png' : entry.id.startsWith('examples') ? 'og/examples.png' : undefined;
 ---
 
 {rest.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
-<SeoHead title={title} description={description} image={seo.image ?? sectionImage} jsonLd={seo.jsonLd} />
+<SeoHead title={title} description={description} image={seo.image ?? sectionImage} jsonLd={jsonLd} />
 <link rel="icon" href={withBase('favicon.ico')} sizes="32x32" />
 <link rel="icon" href={withBase('favicon.svg')} type="image/svg+xml" />
 <link rel="apple-touch-icon" href={withBase('apple-touch-icon.png')} />
