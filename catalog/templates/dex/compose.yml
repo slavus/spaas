@@ -1,0 +1,48 @@
+# Dex reads its configuration from /etc/dex/config.yaml (a compose config with inline content: the controller writes
+# only compose.yml, app.yml and .env to the node). The client secret is not in it: Dex expands $$OIDC_CLIENT_SECRET
+# from the environment ($$ is docker compose escaping). Add connectors (LDAP, GitHub, …) and clients here.
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    env_file: .env
+    restart: unless-stopped
+    command: [dex, serve, /etc/dex/config.yaml]
+    volumes: ["./_data/data:/var/dex"]
+    configs:
+      - source: dex_yaml
+        target: /etc/dex/config.yaml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /var/dex/dex.db
+      spaas.owner: "1001:1001"
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+configs:
+  dex_yaml:
+    content: |
+      issuer: https://${domain}
+      storage:
+        type: sqlite3
+        config:
+          file: /var/dex/dex.db
+      web:
+        http: 0.0.0.0:5556
+      logger:
+        level: info
+      oauth2:
+        skipApprovalScreen: false
+      # local users are added through the gRPC API; most setups use connectors instead
+      enablePasswordDB: true
+      connectors: []
+      staticClients:
+        # example client: replace redirectURIs with your application's callback
+        - id: app
+          name: Application
+          secret: $$OIDC_CLIENT_SECRET
+          redirectURIs: ['https://app.example.com/oauth2/callback']
+networks:
+  internal: {}
+  edge:
+    external: true

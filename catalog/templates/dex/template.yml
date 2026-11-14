@@ -1,0 +1,16 @@
+name: Dex
+description: OpenID Connect provider that signs users in through other identity sources
+expose:
+  container: dex
+  port: 5556
+backup:
+  mode: online
+secrets: [OIDC_CLIENT_SECRET]
+env:
+  OIDC_CLIENT_SECRET: ${secret:OIDC_CLIENT_SECRET}
+credentials: [OIDC_CLIENT_SECRET]
+minMemoryMb: 64
+notes: >-
+  The OpenID Connect issuer is https://<domain> (discovery at /.well-known/openid-configuration). Dex has no users of
+  its own out of the box: add connectors (for example LDAP, GitHub or another OIDC provider) in the dex_yaml config of
+  compose.yml. One client is set up: id app with OIDC_CLIENT_SECRET; change its redirectURIs there too.
