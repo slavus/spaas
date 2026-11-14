@@ -328,8 +328,9 @@ class TemplateStoreTest {
     }
 
     /** Najmanje major.minor: plutajući {@code 17} ili {@code latest} nisu dopušteni. */
+    /** Točna verzija, uz dopušten sufiks varijante ({@code -alpine}) ili kanala izdanja ({@code -stable[-slim]}). */
     static boolean pinned(String tag) {
-        return tag.matches("v?[0-9]+\\.[0-9]+(\\.[0-9]+)?(-alpine)?");
+        return tag.matches("v?[0-9]+\\.[0-9]+(\\.[0-9]+)?(-alpine|-stable(-slim)?)?");
     }
 
     @Test
@@ -337,7 +338,10 @@ class TemplateStoreTest {
         assertFalse(pinned("17"));
         assertFalse(pinned("latest"));
         assertFalse(pinned("17-alpine"));
+        assertFalse(pinned("stable"));
+        assertFalse(pinned("stable-slim"));
         assertTrue(pinned("17.11"));
+        assertTrue(pinned("2.0.2-stable-slim"));
         assertTrue(pinned("v2.5.0"));
         assertTrue(pinned("7.4.12-alpine"));
     }

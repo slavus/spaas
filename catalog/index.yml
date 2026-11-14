@@ -181,3 +181,14 @@ entries:
     license: MPL-2.0
     source: https://github.com/syncthing/syncthing
     homepage: https://syncthing.net
+  # filebrowser-quantum zamjenjuje File Browser (filebrowser/filebrowser), arhiviran 2026-09-01 bez daljnjih izdanja.
+  - id: filebrowser-quantum
+    version: 2.0.2
+    status: stable
+    path: templates/filebrowser-quantum
+    sha256:
+      template.yml: 4c3a66feccac2a304efc2ee7f610744005c77226cddd9e465eed8ab10a75acdb
+      compose.yml: c1ab0e0da508f654483942740dce1de7767579d39413b6e49b5c7220966bf99d
+    license: Apache-2.0
+    source: https://github.com/gtsteffaniak/filebrowser
+    homepage: https://filebrowserquantum.com
