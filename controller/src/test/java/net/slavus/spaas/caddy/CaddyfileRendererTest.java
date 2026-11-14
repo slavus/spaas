@@ -448,4 +448,53 @@ class CaddyfileRendererTest {
                 + "\t\t}\n"), out);
         assertTrue(out.contains("\t\treverse_proxy lokalni-web-1:3000\n"), out);
     }
+
+    // ---------------------------------------------------------------- certifikati bez rute (plan 12)
+
+    private String withCerts(ClusterConfig c, java.util.SortedSet<String> names) {
+        return str(CaddyfileRenderer.render(c, List.of(), List.of(), nodes, null, names));
+    }
+
+    @Test
+    void namesWithoutRouteAreManaged() {
+        // tls_automate_names (Caddy >= 2.11.6): certifikat bez rute, Caddy za ta imena ne odgovara
+        String out = withCerts(cluster(TlsMode.DNS, Network.WIREGUARD),
+                new java.util.TreeSet<>(List.of("mail.example.org", "ldap.apps.example.hr")));
+        String global = out.substring(0, out.indexOf("\n}\n") + 1);
+        assertTrue(global.contains("\ttls_automate_names ldap.apps.example.hr mail.example.org\n"), out);
+        assertFalse(global.contains("local_certs"), out);
+        assertFalse(out.contains("mail.example.org {"), out);
+        // interni CA: imena bez rute također iz internog CA-a
+        String internal = withCerts(cluster(TlsMode.INTERNAL, Network.WIREGUARD),
+                new java.util.TreeSet<>(List.of("mail.example.org")));
+        String g = internal.substring(0, internal.indexOf("\n}\n") + 1);
+        assertTrue(g.contains("\tlocal_certs\n") && g.contains("\ttls_automate_names mail.example.org\n"), internal);
+    }
+
+    @Test
+    void wildcardUsesDnsChallenge() {
+        String out = withCerts(cluster(TlsMode.DNS, Network.WIREGUARD),
+                new java.util.TreeSet<>(List.of("*.mail.example.org", "mail.example.org")));
+        assertTrue(out.contains("\ttls_automate_names mail.example.org\n"), out);
+        // wildcard traži DNS-01: vlastiti blok s DNS providerom koji ne poslužuje ništa
+        assertTrue(out.contains("*.mail.example.org {\n\ttls {\n\t\tdns cloudflare {env.DNS_API_TOKEN}\n\t}\n"
+                + "\thandle {\n\t\tabort\n\t}\n}\n"), out);
+        assertFalse(out.contains("tls_automate_names *.mail"), out);
+        // wildcard bazne domene već ima svoj blok: nema dvostruke stranice
+        String base = withCerts(cluster(TlsMode.DNS, Network.WIREGUARD),
+                new java.util.TreeSet<>(List.of("*.apps.example.hr")));
+        assertEquals(1, base.split("\\*\\.apps\\.example\\.hr \\{", -1).length - 1, base);
+        // neispravno ime (npr. push mimo kontrolera) ne ulazi u Caddyfile
+        String bad = withCerts(cluster(TlsMode.DNS, Network.WIREGUARD),
+                new java.util.TreeSet<>(List.of("a.example.org\n\tadmin :2019")));
+        assertFalse(bad.contains("tls_automate_names"), bad);
+    }
+
+    @Test
+    void noBlockWhenNoRequests() {
+        ClusterConfig c = cluster(TlsMode.INTERNAL, Network.WIREGUARD);
+        String plain = str(CaddyfileRenderer.render(c, List.of(), List.of(), nodes, null));
+        assertEquals(plain, withCerts(c, new java.util.TreeSet<>()));
+        assertFalse(plain.contains("tls_automate_names") || plain.contains("local_certs"), plain);
+    }
 }

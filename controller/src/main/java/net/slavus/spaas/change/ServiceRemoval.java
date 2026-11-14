@@ -472,7 +472,8 @@ public class ServiceRemoval {
         byte[] existing = without.existing();
         List<ServiceSpec> routable = without.routable();
         var routes = without.routes();
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing,
+                state::compose);
         Map<String, byte[]> writes = new java.util.LinkedHashMap<>();
         writes.put(RepoPaths.caddyfile(), caddyfile);
         // L4 portovi servisa se zatvaraju u istom commitu (l4Allow i skripta edgea)

@@ -339,7 +339,8 @@ public class ChangeService {
                     net.slavus.spaas.caddy.L4ListenerGuard.current(state, gitCaddyfile, applyState.domainOwners()),
                     net.slavus.spaas.caddy.L4ListenerGuard.of(state, routable, routes, existingCaddyfile, excluded),
                     Set.of(svc));
-            caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existingCaddyfile);
+            caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existingCaddyfile,
+                    name -> name.equals(svc) ? compose : state.compose(name));
         } catch (RuntimeException e) {
             net.slavus.spaas.caddy.EdgeCaddyState.restore(retried);
             throw e;

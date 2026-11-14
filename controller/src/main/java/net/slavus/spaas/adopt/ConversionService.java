@@ -1348,7 +1348,8 @@ public class ConversionService {
                 existing);
         var routes = ChangeChecks.renderableRoutes(state, routable, existing, applyState.domainOwners(),
                 new HashMap<>());
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing);
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), routable, routes, state.nodes(), existing,
+                name -> name.equals(spec.name()) && compose != null ? compose : state.compose(name));
         return new Rendered(caddyfile, routable, routes, state.caddyConfFiles());
     }
 
