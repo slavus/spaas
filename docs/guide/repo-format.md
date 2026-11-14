@@ -174,7 +174,7 @@ a newer format than the controller supports is read leniently). Fields marked *s
 | `backup.keep.monthly` | Monthly snapshots |
 | `backup.verify` | `weekly` or `off` (restore check) |
 | `backup.pre` | Shell commands before the backup, run as root in the service directory on the node |
-| `backup.post` | Shell commands after the backup, and again after a restore once the service is up |
+| `backup.post` | Shell commands after the backup, and again after a restore or a move once the service is up (must be idempotent) |
 | `admins` | Users who own the service |
 | `adoption` | Adopted service |
 | `adoption.state` | `unmanaged`, `converting` or `managed` |

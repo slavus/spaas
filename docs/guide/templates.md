@@ -76,7 +76,18 @@ that do this stay `draft`.
 `backup.pre` and `backup.post` are shell commands run *as root on the node* in the service directory before and
 after a backup (for example a maintenance mode). They end up in `app.yml` of the new service.
 A restore runs the `post` hooks again once the service is up, because the snapshot was taken after `pre` (a
-maintenance flag saved in the snapshot is switched off); `pre` hooks are not run on restore.
+maintenance flag saved in the snapshot is switched off); `pre` hooks are not run on restore. A move to another node
+runs the `post` hooks on the target node too, after the service starts there and before the HTTPS check.
+
+So `post` hooks must be **idempotent** and must work whatever was restored: they run after a restore of `all`, of
+only `files` or only `db`, after a restore into a copy, and after a move, also when the app is already out of
+maintenance mode. "Switch maintenance off" is fine; "rotate a key" or "send a mail" is not. A failed `post` hook
+after a restore marks the job as failed (the data is back and the service runs; run the hook by hand), after a move
+it is only a warning. The weekly restore check does not run hooks.
+
+When a restore uses the `app.yml` of the snapshot (`all` in place, or a copy), every hook in it that the service
+does not have in its current `app.yml` must follow the catalogue hook form below, otherwise the restore is refused
+before anything changes.
 
 For templates from a **catalogue** (not written by you) spaas only accepts hooks of exactly this form, words separated
 by single spaces and without any shell character (quotes, `; | & $ \` > < ( ) * ? ~ #` …):
