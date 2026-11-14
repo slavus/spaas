@@ -1210,7 +1210,7 @@ public class RestoreService {
     // ---- pomoćno ----
 
     /** Skripta u kontejneru spaas-node (alati i /backups), bash. */
-    static ExecResult inNode(NodeExecutor ex, String script, Duration timeout) {
+    public static ExecResult inNode(NodeExecutor ex, String script, Duration timeout) {
         return ex.exec("docker exec " + BackupInstaller.NODE_PROJECT + " bash -c " + quote(script), timeout);
     }
 

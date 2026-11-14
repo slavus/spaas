@@ -653,9 +653,9 @@ public final class BackupPlanner {
     /**
      * Hook kao shell u direktoriju servisa (unutar {@code spaas/node}). Zagrada koja ga zatvara je u novom retku:
      * komentar na kraju hooka ({@code ... # objašnjenje}) je inače proguta. Dijeli ga vraćanje
-     * ({@link RestoreService}), koje nakon pokretanja izvodi post hookove.
+     * ({@link RestoreService}) i premještanje ({@code change.MoveJob}), koji nakon pokretanja izvode post hookove.
      */
-    static String hookShell(String svcDir, String hook) {
+    public static String hookShell(String svcDir, String hook) {
         return "(cd " + quote(svcDir) + " && " + hook.trim() + "\n)";
     }
 
