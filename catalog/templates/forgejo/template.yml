@@ -18,7 +18,7 @@ env:
   FORGEJO__server__ROOT_URL: https://${domain}/
   # no published SSH port: clone and push over HTTPS
   FORGEJO__server__DISABLE_SSH: "true"
-minMemoryMb: 128
+minMemoryMb: 256
 firstRunWarning: true
 notes: >-
   The first account registered on the sign-up page becomes the administrator, so register it right away. Then set
