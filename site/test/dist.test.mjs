@@ -12,6 +12,7 @@ import {
 	checkNoExternalResources,
 	checkSitemapAndRobots,
 	checkThemeFlash,
+	jsonLd,
 	walk,
 } from '../scripts/check-dist.mjs';
 
@@ -50,6 +51,29 @@ describe('dist', () => {
 		const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o)}</script>`;
 		assert.equal(checkHomeJsonLd('<html></html>').length, 1);
 		assert.ok(checkHomeJsonLd(ld({ '@type': 'SoftwareApplication', name: 'spaas' })).length >= 4);
+	});
+
+	test('sectionPagesHaveBreadcrumbJsonLd', () => {
+		const crumbs = (rel) => {
+			const list = jsonLd(read(join(dist, rel))).find((d) => d['@type'] === 'BreadcrumbList');
+			return list?.itemListElement.map((i) => [i.position, i.name, i.item]);
+		};
+		const root = 'https://slavus.github.io/spaas/';
+		assert.deepEqual(crumbs('docs/guide/install/index.html'), [
+			[1, 'Home', root],
+			[2, 'Docs', `${root}docs/`],
+			[3, 'Installing spaas', `${root}docs/guide/install/`],
+		]);
+		assert.deepEqual(crumbs('examples/garage/index.html')?.slice(0, 2), [
+			[1, 'Home', root],
+			[2, 'Examples', `${root}examples/`],
+		]);
+		assert.equal(crumbs('reference/app-yml/index.html')?.[1]?.[1], 'Reference');
+		assert.deepEqual(crumbs('reference/index.html'), [
+			[1, 'Home', root],
+			[2, 'Reference', `${root}reference/`],
+		]);
+		assert.equal(crumbs('index.html'), undefined, 'naslovnica nema breadcrumb');
 	});
 
 	test('noExternalResources', () => {
