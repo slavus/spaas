@@ -22,8 +22,14 @@ env:
 credentials: [ADMIN_PASSWORD, OIDC_CLIENT_SECRET]
 minMemoryMb: 128
 notes: >-
-  Sign in to https://<domain> as admin with ADMIN_PASSWORD. Users are in _data/config/users.yml (file backend; add
-  users with password hashes from "authelia crypto hash generate"). The OpenID Connect issuer is https://<domain>
-  (discovery at /.well-known/openid-configuration). One client is set up: client_id app with OIDC_CLIENT_SECRET;
-  change its redirect_uris (and add clients) in the authelia_yml config of compose.yml. Without SMTP, one-time codes
-  (for example to register TOTP) are written to _data/config/notification.txt.
+  Sign in to https://<domain> as admin with ADMIN_PASSWORD. Users are in _data/config/users.yml (file backend). The
+  admin password is stored there as a sha512-crypt hash (500000 rounds); to switch it to argon2, run "authelia crypto
+  hash generate argon2" in the container (it asks for the password) and put the result in users.yml. ADMIN_PASSWORD
+  is only read on the first start, so changing users.yml does not change the credential shown in spaas. The OpenID
+  Connect issuer is https://<domain> (discovery at /.well-known/openid-configuration). One client is set up (Authelia
+  needs at least one): client_id app with OIDC_CLIENT_SECRET; change its redirect_uris (and add clients) in the
+  authelia_yml config of compose.yml. Its secret is stored as plain text ($plaintext$) and Authelia logs a warning
+  about it; replace it with a hash from "authelia crypto hash generate pbkdf2 --variant sha512" if you like. To
+  protect other apps with forward auth, add access_control rules (default_policy is one_factor for everything; use
+  two_factor for sensitive domains) and a session cookie domain that covers them. Without SMTP, one-time codes (for
+  example to register TOTP) are written to _data/config/notification.txt.
