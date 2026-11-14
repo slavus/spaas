@@ -1,0 +1,20 @@
+name: Vaultwarden
+description: Password manager server compatible with Bitwarden clients
+expose:
+  container: vaultwarden
+  port: 80
+backup:
+  mode: online
+secrets: [ADMIN_TOKEN]
+env:
+  DOMAIN: https://${domain}
+  # no open sign-up: the admin page (/admin) invites users
+  SIGNUPS_ALLOWED: "false"
+  INVITATIONS_ALLOWED: "true"
+  ADMIN_TOKEN: ${secret:ADMIN_TOKEN}
+credentials: [ADMIN_TOKEN]
+minMemoryMb: 64
+notes: >-
+  Open sign-up is off. Sign in to https://<domain>/admin with ADMIN_TOKEN and invite users by e-mail; without SMTP
+  settings the invited address can create its account on the normal sign-up page. Vaultwarden logs a warning that
+  ADMIN_TOKEN is plain text; replace it with an Argon2 hash (vaultwarden hash) if you like.
