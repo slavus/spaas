@@ -1,0 +1,29 @@
+# CatalogTemplateE2EIT: Miniflux (postgres). Admin iz predloška (CREATE_ADMIN), REST API s osnovnom prijavom;
+# podatak je kategorija s imenom = marker.
+timeoutSec: 300
+check:
+  http: {path: /healthcheck, status: 200, contains: OK}
+write:
+  http:
+    method: POST
+    path: /v1/categories
+    user: admin
+    password: '${credential:ADMIN_PASSWORD}'
+    headers: {Content-Type: application/json}
+    body: '{"title":"${marker}"}'
+    status: 201
+    capture: {CAT: '"id":\s*(\d+)'}
+read:
+  http:
+    path: /v1/categories
+    user: admin
+    password: '${credential:ADMIN_PASSWORD}'
+    status: 200
+    contains: '"title":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/v1/categories/${var:CAT}'
+    user: admin
+    password: '${credential:ADMIN_PASSWORD}'
+    status: 204
