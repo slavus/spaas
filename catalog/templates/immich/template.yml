@@ -27,5 +27,8 @@ notes: >-
   Compose tab: image ghcr.io/immich-app/immich-machine-learning:v3.3.5 (same version as the server), env_file .env,
   network internal, volume ./_data/model-cache:/cache, label spaas.backup none, a memory limit of at least 3G, and
   set its URL http://immich-machine-learning:3003 in the Machine Learning settings. Photos and videos are in
-  /data (backed up as files, together with the postgres database); large libraries make large backups. Uploads go
-  through Caddy, so very large videos depend on the edge's request limits.
+  /data (backed up as files, together with the postgres database); large libraries make large backups. The backup
+  runs online: the database dump and the files are taken at different moments, so an upload during the backup can
+  leave a database entry without its file or the other way round; after a restore check the library (Administration
+  → Jobs, missing assets). Thumbnails and encoded videos in /data (thumbs, encoded-video) can be regenerated and add
+  to the backup size. Uploads go through Caddy, so very large videos depend on the edge's request limits.

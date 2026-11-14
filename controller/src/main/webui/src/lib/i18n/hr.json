@@ -1201,7 +1201,9 @@
 			"REPO_FORMAT_OLDER": "Nova verzija podržava stariji format repoa od trenutnog i repo bi samo čitala.",
 			"SELF_IMAGE_UNKNOWN": "Kontroler nije instaliran kroz install.sh, pa se ne može nadograditi sam.",
 			"SELF_UPGRADE_RUNNING": "Nadogradnja spaasa je već u tijeku.",
-			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall."
+			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall servisa već radi; pričekaj kraj posla.",
+			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen."
 		}
 	},
 	"backup": {

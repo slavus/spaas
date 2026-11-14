@@ -69,19 +69,6 @@ public class PostInstallPending {
         }
     }
 
-    /** Servis čija ruta na {@code domain} čeka postInstall. */
-    public Optional<String> ownerOf(String domain) {
-        try (Connection c = ds.getConnection(); PreparedStatement ps = c.prepareStatement(
-                "SELECT service FROM post_install_pending WHERE domain = ?")) {
-            ps.setString(1, domain);
-            try (ResultSet rs = ps.executeQuery()) {
-                return rs.next() ? Optional.of(rs.getString(1)) : Optional.empty();
-            }
-        } catch (SQLException e) {
-            throw new IllegalStateException("Čitanje post_install_pending nije uspjelo", e);
-        }
-    }
-
     /** Pažnja servisa; greška baze se samo bilježi. */
     public List<Attention> issues(String service) {
         try {

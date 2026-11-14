@@ -1204,7 +1204,9 @@
 			"REPO_FORMAT_OLDER": "يدعم الإصدار الجديد تنسيق مستودع أقدم من الحالي وسيقرأ المستودع فقط.",
 			"SELF_IMAGE_UNKNOWN": "لم يُثبَّت المتحكم باستخدام install.sh، لذا لا يمكنه ترقية نفسه.",
 			"SELF_UPGRADE_RUNNING": "هناك ترقية لـ spaas قيد التنفيذ بالفعل.",
-			"POST_INSTALL_NOT_PENDING": "لا يوجد لدى الخدمة مسار ينتظر postInstall."
+			"POST_INSTALL_NOT_PENDING": "لا يوجد لدى الخدمة مسار ينتظر postInstall.",
+			"POST_INSTALL_RUNNING": "يعمل postInstall لهذه الخدمة بالفعل؛ انتظر انتهاء المهمة.",
+			"ROUTE_AFTER_POST_INSTALL": "لا يُفعَّل المسار إلا بعد نجاح postInstall؛ وحتى ذلك الحين لا تكون الخدمة مكشوفة."
 		}
 	},
 	"backup": {

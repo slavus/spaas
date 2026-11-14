@@ -1201,7 +1201,9 @@
 			"REPO_FORMAT_OLDER": "A nova versão suporta um formato de repositório mais antigo do que o atual e apenas leria o repositório.",
 			"SELF_IMAGE_UNKNOWN": "O controlador não foi instalado com install.sh, por isso não pode atualizar-se sozinho.",
 			"SELF_UPGRADE_RUNNING": "Já está em curso uma atualização do spaas.",
-			"POST_INSTALL_NOT_PENDING": "O serviço não tem nenhuma rota à espera do postInstall."
+			"POST_INSTALL_NOT_PENDING": "O serviço não tem nenhuma rota à espera do postInstall.",
+			"POST_INSTALL_RUNNING": "O postInstall já está em execução para este serviço; aguarde o fim da tarefa.",
+			"ROUTE_AFTER_POST_INSTALL": "A rota só é ativada depois de o postInstall ter êxito; até lá o serviço não está exposto."
 		}
 	},
 	"backup": {

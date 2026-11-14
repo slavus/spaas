@@ -21,4 +21,5 @@ notes: >-
   with docker compose: image henrygd/beszel-agent:0.21.1, network_mode host, volume
   /var/run/docker.sock:/var/run/docker.sock:ro, environment LISTEN=45876, HUB_URL=https://<domain>, TOKEN=<token>,
   KEY=<public key>. With HUB_URL the agent connects to the hub over HTTPS, so no port has to be opened towards the
-  agent. Data (PocketBase) is in /beszel_data.
+  agent; LISTEN still makes the agent listen on that host port (network_mode host), so block port 45876 in the
+  host's firewall (or bind it to localhost, e.g. LISTEN=127.0.0.1:45876). Data (PocketBase) is in /beszel_data.

@@ -41,6 +41,22 @@ public final class ChangeChecks {
                 + " domenom na njemu ne bi bio dostupan preko overlaya. Dovrši prebacivanje mreže ili pripremu noda.")));
     }
 
+    /**
+     * Domena servisa je rezervirana za drugi postojeći servis čija ruta čeka uspješan postInstall
+     * ({@code waiting}: domena malim slovima → servis): kršenje DOMAIN_DUPLICATE koje imenuje taj servis, ili null.
+     */
+    public static Violation waitingDomain(String svc, String domain, ClusterState state, Map<String, String> waiting) {
+        if (domain == null) {
+            return null;
+        }
+        String owner = waiting.get(domain.toLowerCase(java.util.Locale.ROOT));
+        if (owner == null || owner.equals(svc) || !state.services().containsKey(owner)) {
+            return null;
+        }
+        return new Violation("DOMAIN_DUPLICATE", null, "Domenu " + domain + " drži servis " + owner
+                + " (ruta čeka uspješan postInstall; ponovno ga pokreni ili obriši taj servis)");
+    }
+
     public static NodeConfig preCheck(String svc, ServiceSpec spec, ClusterState state) {
         return preCheck(svc, spec, state, state.services(), new DomainOwnership(Map.of(), Set.of(svc)));
     }

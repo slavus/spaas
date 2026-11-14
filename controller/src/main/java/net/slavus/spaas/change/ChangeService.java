@@ -261,6 +261,14 @@ public class ChangeService {
         byte[] compose = placed.compose();
         NodeConfig node = ChangeChecks.preCheck(svc, spec, state);
         ChangeChecks.requireSwarmMember(spec, state, node);
+        // nova domena ne smije biti ona koju drži servis čija ruta čeka postInstall (još nije u gitu)
+        if (spec.domain() != null && (existing == null || !spec.domain().equalsIgnoreCase(String.valueOf(
+                existing.domain())))) {
+            Violation w = ChangeChecks.waitingDomain(svc, spec.domain(), state, applyState.waitingDomains());
+            if (w != null) {
+                throw new ValidationException(List.of(w));
+            }
+        }
 
         // 3. env
         EnvFile oldEnv = state.envCipher(svc) == null

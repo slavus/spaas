@@ -271,7 +271,7 @@ entries:
     status: stable
     path: templates/beszel
     sha256:
-      template.yml: c2335ba958550d0dc350db0e29a1e046485e7589d769afe9488515044a21e285
+      template.yml: d87fc0bf0870951aec130809ad2cbfe0e8a2eacaa139e9fffa4c315f265be121
       compose.yml: 395e372e07470940a634c85d98a0633847f55109f8e70bd7c234e1411f174067
     license: MIT
     source: https://github.com/henrygd/beszel
@@ -281,7 +281,7 @@ entries:
     status: stable
     path: templates/immich
     sha256:
-      template.yml: 02f57c2251a08cc547a3dc0f3a58f25f56ec8a6bfcf6d807603e1ca1c46ce012
+      template.yml: 5c0beeea9de8bce7349e4a8bcf17e944738b06a616c5555a14c027641219782b
       compose.yml: 4523dcd8555aca7f73a47630a2160d955647225f094656c47bf81c56a691641e
     license: AGPL-3.0-only
     source: https://github.com/immich-app/immich
@@ -291,7 +291,7 @@ entries:
     status: stable
     path: templates/lemmy
     sha256:
-      template.yml: 324e41bc82e628fd881f575f31683a2f4d23ce4d2808befe0d9ed1182b11d529
+      template.yml: 3e25c1d94d506a0737e3c9bc4a1f07f4b1a72fbfa2320078f3a636a7846dbbdd
       compose.yml: 6e3ca6274f085ab2021290bb06ea239a23c13b9ef67a917104c31b5bcac3440b
     license: AGPL-3.0-only
     source: https://github.com/LemmyNet/lemmy

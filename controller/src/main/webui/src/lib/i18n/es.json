@@ -1201,7 +1201,9 @@
 			"REPO_FORMAT_OLDER": "La nueva versión admite un formato de repositorio más antiguo que el actual y solo leería el repositorio.",
 			"SELF_IMAGE_UNKNOWN": "El controlador no se instaló con install.sh, así que no puede actualizarse solo.",
 			"SELF_UPGRADE_RUNNING": "Ya hay una actualización de spaas en curso.",
-			"POST_INSTALL_NOT_PENDING": "El servicio no tiene ninguna ruta esperando a postInstall."
+			"POST_INSTALL_NOT_PENDING": "El servicio no tiene ninguna ruta esperando a postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall ya se está ejecutando para este servicio; espera a que termine el trabajo.",
+			"ROUTE_AFTER_POST_INSTALL": "La ruta se activa solo cuando postInstall termina con éxito; hasta entonces el servicio no está expuesto."
 		}
 	},
 	"backup": {

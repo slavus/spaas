@@ -1199,7 +1199,9 @@
 			"REPO_FORMAT_OLDER": "新版本支持的仓库格式比当前格式旧，只能读取仓库。",
 			"SELF_IMAGE_UNKNOWN": "控制器不是通过 install.sh 安装的，因此无法自行升级。",
 			"SELF_UPGRADE_RUNNING": "spaas 升级已在进行中。",
-			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。"
+			"POST_INSTALL_NOT_PENDING": "该服务没有等待 postInstall 的路由。",
+			"POST_INSTALL_RUNNING": "该服务的 postInstall 已在运行；请等待任务完成。",
+			"ROUTE_AFTER_POST_INSTALL": "只有在 postInstall 成功后才会启用路由；在此之前服务不会公开。"
 		}
 	},
 	"backup": {

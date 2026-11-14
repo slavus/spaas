@@ -1202,7 +1202,9 @@
 			"REPO_FORMAT_OLDER": "Новая версия поддерживает более старый формат репозитория, чем текущий, и могла бы только читать репозиторий.",
 			"SELF_IMAGE_UNKNOWN": "Контроллер установлен не через install.sh, поэтому не может обновить сам себя.",
 			"SELF_UPGRADE_RUNNING": "Обновление spaas уже выполняется.",
-			"POST_INSTALL_NOT_PENDING": "У сервиса нет маршрута, ожидающего postInstall."
+			"POST_INSTALL_NOT_PENDING": "У сервиса нет маршрута, ожидающего postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall для этого сервиса уже выполняется; дождитесь завершения задачи.",
+			"ROUTE_AFTER_POST_INSTALL": "Маршрут включается только после успешного postInstall; до этого сервис не опубликован."
 		}
 	},
 	"backup": {

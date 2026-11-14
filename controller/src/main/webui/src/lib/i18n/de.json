@@ -1200,7 +1200,9 @@
 			"REPO_FORMAT_OLDER": "Die neue Version unterstützt ein älteres Repo-Format als das aktuelle und würde das Repo nur lesen.",
 			"SELF_IMAGE_UNKNOWN": "Der Controller wurde nicht mit install.sh installiert und kann sich daher nicht selbst aktualisieren.",
 			"SELF_UPGRADE_RUNNING": "Eine spaas-Aktualisierung läuft bereits.",
-			"POST_INSTALL_NOT_PENDING": "Der Dienst hat keine Route, die auf postInstall wartet."
+			"POST_INSTALL_NOT_PENDING": "Der Dienst hat keine Route, die auf postInstall wartet.",
+			"POST_INSTALL_RUNNING": "postInstall läuft für diesen Dienst bereits; warte, bis der Auftrag fertig ist.",
+			"ROUTE_AFTER_POST_INSTALL": "Die Route wird erst nach erfolgreichem postInstall aktiviert; bis dahin ist der Dienst nicht erreichbar."
 		}
 	},
 	"backup": {
