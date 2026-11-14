@@ -204,7 +204,7 @@ entries:
     homepage: https://miniflux.app
   - id: vikunja
     version: 2.7.1
-    status: draft
+    status: stable
     path: templates/vikunja
     sha256:
       template.yml: c5f2b5262cc30392058100a4133b9b5f4519cc2d4854a632fe9f2bc592716b5e
