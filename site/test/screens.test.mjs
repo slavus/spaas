@@ -101,6 +101,14 @@ test('videoUnder1MB', () => {
 	const info = probe(webm);
 	assert.ok(Number(info.format.duration) <= 20, `deploy.webm traje ${info.format.duration} s`);
 	assert.ok(!info.streams.some((x) => x.codec_type === 'audio'), 'deploy.webm ima zvuk');
+	// MP4 (H.264) za preglednike bez WebM-a (Safari < 17)
+	const mp4 = join(site, 'public/media/deploy.mp4');
+	assert.ok(existsSync(mp4), 'nema public/media/deploy.mp4');
+	assert.ok(statSync(mp4).size < 1024 * 1024, `deploy.mp4 ${statSync(mp4).size} B >= 1 MB`);
+	const mp4Info = probe(mp4);
+	assert.deepEqual(mp4Info.streams.map((x) => x.codec_type), ['video'], 'deploy.mp4 smije imati samo video');
+	assert.equal(mp4Info.streams[0].codec_name, 'h264');
+	assert.ok(Number(mp4Info.format.duration) <= 20, `deploy.mp4 traje ${mp4Info.format.duration} s`);
 	const gif = join(site, 'public/media/deploy.gif');
 	assert.ok(existsSync(gif), 'nema public/media/deploy.gif (README)');
 	assert.ok(statSync(gif).size < 3 * 1024 * 1024, `deploy.gif ${statSync(gif).size} B >= 3 MB`);
