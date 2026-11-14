@@ -99,3 +99,11 @@ test('nodeRequirementsConsistent', () => {
 		assert.match(t, /need only a supported operating system \(the same list as the edge\) and sshd that lets root in/, g);
 	}
 });
+
+test('upgradeGuideWarnsAboutCommentOnlyBootstrapDiff', () => {
+	// komentari skripte pripreme su prevedeni (b041b55): prvo ponovno iscrtavanje daje diff samo u komentarima
+	const text = read('upgrade');
+	assert.match(text, /bootstrap\/<node>\.sh/);
+	assert.match(text, /only comments/i);
+	assert.match(text, /\*\*script pending\*\*/);
+});

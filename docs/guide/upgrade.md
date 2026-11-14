@@ -62,6 +62,14 @@ for 24 hours.
 
 The helper only touches the `controller` service of the compose project `spaas` and its own temporary container.
 
+### Node scripts after the upgrade
+
+The comments in the generated node script are in English since this version. Nodes are not touched by the upgrade:
+the drift check compares each node with the script stored in git. The first time a node's `bootstrap/<node>.sh` is
+rendered again (a profile, key or node setting changes), its diff shows many changed lines that are only comments,
+and the node shows **script pending** until the script runs on it again. That diff is expected; review the lines
+that are not comments as usual.
+
 ## Automatic rollback
 
 If the new version does not become ready, the helper:
