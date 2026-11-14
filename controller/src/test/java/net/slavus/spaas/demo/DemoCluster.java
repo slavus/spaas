@@ -124,6 +124,34 @@ public final class DemoCluster {
             }
         }
 
+        say("pragovi diska (dind nodeovi vide disk hosta) i uloge s engleskim imenima");
+        JsonNode mon = get("/api/monitoring");
+        Map<String, Map<String, Integer>> overrides = new LinkedHashMap<>();
+        for (String n : List.of("edge", "node-1", "node-2")) overrides.put(n, Map.of("disk", 98, "diskCritical", 99));
+        Map<String, Object> monReq = new LinkedHashMap<>();
+        monReq.put("config", mon.get("config"));
+        monReq.put("smtpPassword", null);
+        monReq.put("webhookUrl", null);
+        monReq.put("webhookSecret", null);
+        monReq.put("expectedHead", mon.get("head").asText());
+        monReq.put("overrides", overrides);
+        put("/api/monitoring", monReq);
+        JsonNode rbac = get("/api/rbac");
+        Map<String, String> english = Map.of("operator", "Operator", "owner", "Service owner", "dev", "Developer",
+                "viewer", "Viewer");
+        List<Map<String, Object>> roles = new ArrayList<>();
+        for (JsonNode r : rbac.get("roles")) {
+            if (r.get("locked").asBoolean()) continue;
+            List<String> perms = new ArrayList<>();
+            r.get("perms").forEach(x -> perms.add(x.asText()));
+            String id = r.get("id").asText();
+            roles.add(Map.of("id", id, "name", english.getOrDefault(id, r.get("name").asText()), "perms", perms));
+        }
+        List<String> all = new ArrayList<>();
+        rbac.get("perms").forEach(x -> all.add(x.get("id").asText()));
+        roles.add(Map.of("id", "cluster-admin", "name", "Cluster admin", "perms", all));
+        put("/api/rbac/roles", Map.of("roles", roles, "expectedHead", rbac.get("head").asText()));
+
         say("korisnici i uloge");
         Path creds = data.getParent().resolve("seed/credentials.txt");
         Files.createDirectories(creds.getParent());
@@ -131,7 +159,7 @@ public final class DemoCluster {
         String demoPassword = password();
         Map<String, List<Map<String, String>>> users = new LinkedHashMap<>();
         users.put("demo", List.of(Map.of("role", "admin", "scope", "cluster")));
-        users.put("ana", List.of(Map.of("role", "admin", "scope", "cluster")));
+        users.put("ana", List.of(Map.of("role", "cluster-admin", "scope", "cluster")));
         users.put("marko", List.of(Map.of("role", "dev", "scope", "service:web"),
                 Map.of("role", "dev", "scope", "service:api")));
         users.put("ops-bot", List.of(Map.of("role", "viewer", "scope", "cluster")));
