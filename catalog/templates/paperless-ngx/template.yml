@@ -34,4 +34,7 @@ notes: >-
   Sign in as admin with the password shown once (PAPERLESS_ADMIN_PASSWORD); the account is created on the first
   start only. Upload documents in the web interface or through the API. OCR uses English; set PAPERLESS_OCR_LANGUAGE
   (for example deu+eng) on the service's .env tab for other languages. Mail (consumption from a mailbox) is set up in
-  the web interface.
+  the web interface. Backups are taken online, so a document being consumed at that moment can leave the database and
+  the media files slightly out of step: after a restore run the sanity checker (document_sanity_checker) and rebuild
+  the search index (document_index reindex) in the webserver container. For a fully consistent copy use
+  document_exporter.
