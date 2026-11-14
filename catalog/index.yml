@@ -10,10 +10,10 @@ version: 1
 entries:
   - id: nextcloud
     version: 35.0.2
-    status: draft
+    status: stable
     path: templates/nextcloud
     sha256:
-      template.yml: 091e79af208f023258cf60fae54b18fedd975329614e01f059fa910555503cd9
+      template.yml: f0f063daa70b22def16ccd092f2a26b9e996dad7d5ffc8dd2f79ca2bbac6675b
       compose.yml: cd9ce3c190b3ec178eca3c46db2900c448f7542d015093301f73041f24e94392
     license: AGPL-3.0-or-later
     source: https://github.com/nextcloud/server
