@@ -176,8 +176,8 @@ entries:
     status: stable
     path: templates/syncthing-relay
     sha256:
-      template.yml: d828c567ab6ace62e8833280d0d9fab214f0c73b26beaa5d31a4fcb313e3a9bc
-      compose.yml: 271848b90851b1f212fe29266df7ad9d7b9ca2e51dd5a2c78d2dc0047e33bcca
+      template.yml: b7c74b08ba9051cc0f8e4f3c6f3c9126b54e96ca2d15c6a2c7ed9faf9b98e433
+      compose.yml: eea8d640abf8d9ae0e5a6487082f2267c68ac5ef8d1dde79ee696e4b1f9e9849
     license: MPL-2.0
     source: https://github.com/syncthing/syncthing
     homepage: https://syncthing.net

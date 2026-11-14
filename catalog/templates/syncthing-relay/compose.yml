@@ -12,18 +12,6 @@ services:
     deploy:
       resources:
         limits: {cpus: "1.0", memory: 128M}
-  discovery:
-    image: syncthing/discosrv:2.1.7
-    env_file: .env
-    restart: unless-stopped
-    volumes: ["./_data/discovery:/var/stdiscosrv"]
-    networks: [internal]
-    labels:
-      spaas.backup: files
-      spaas.owner: "1000:1000"
-    deploy:
-      resources:
-        limits: {cpus: "1.0", memory: 128M}
 networks:
   internal: {}
   edge:
