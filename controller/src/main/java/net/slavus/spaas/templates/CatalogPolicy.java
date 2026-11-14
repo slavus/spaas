@@ -42,6 +42,7 @@ public final class CatalogPolicy {
             hookProblems(t.backup().pre(), "pre", compose, out);
             hookProblems(t.backup().post(), "post", compose, out);
         }
+        out.addAll(tlsReloadProblems(compose));
         return out;
     }
 
@@ -79,6 +80,28 @@ public final class CatalogPolicy {
         if (!containers.contains(w[i])) return "kontejner " + w[i] + " nije u compose.yml predloška";
         if (i + 1 >= w.length) return "nedostaje naredba";
         return null;
+    }
+
+    /**
+     * Reload naredbe certifikata ({@code spaas.tls.reload}) u obliku hooka: {@code docker compose exec -T <kontejner>
+     * <argv>}, iste provjere kao backup hookovi.
+     */
+    public static List<String> tlsReloadProblems(ComposeFile compose) {
+        List<String> out = new ArrayList<>();
+        for (String c : compose.containers()) {
+            String raw = compose.labels(c).get(net.slavus.spaas.tls.TlsRequests.RELOAD);
+            if (raw == null) continue;
+            var r = net.slavus.spaas.tls.TlsRequests.parse(compose).stream().filter(t -> t.container().equals(c))
+                    .findFirst();
+            String why = r.isEmpty() || r.get().reload().isEmpty() ? "nije JSON lista riječi bez znakova ljuske"
+                    : hookProblem("docker compose exec -T " + c + " " + String.join(" ", r.get().reload()),
+                            compose.containers());
+            if (why != null) {
+                out.add(c + ": " + net.slavus.spaas.tls.TlsRequests.RELOAD + " nije dopušten u predlošku iz kataloga ("
+                        + HOOK_NOTE + "): " + why);
+            }
+        }
+        return out;
     }
 
     /** Hookovi predloška za pregled: {@code pre: <naredba>} i {@code post: <naredba>}. */
