@@ -84,7 +84,7 @@ class CatalogTemplateE2EIT {
     /**
      * {@code e2e/templates/<id>.probe.yml}. U tekstu koraka zamjenjuju se {@code ${marker}} (slučajan podatak ovog
      * pokretanja), {@code ${name}}, {@code ${domain}} i {@code ${credential:KEY}} (početne vjerodajnice iz odgovora na
-     * stvaranje).
+     * stvaranje) i {@code ${var:KEY}} (vrijednost koju je ranije uhvatio {@code capture} HTTP koraka).
      *
      * <pre>
      * timeoutSec: 900            # čekanje da aplikacija odgovori kroz HTTPS (zadano 600)
@@ -92,19 +92,25 @@ class CatalogTemplateE2EIT {
      * write: {http: {method: PUT, path: /x, user: admin, password: '${credential:P}', body: '${marker}', status: 201}}
      * read:  {exec: {container: db, user: postgres, command: [psql, -tAc, 'select 1'], contains: '${marker}'}}
      * remove: {...}              # briše upisani podatak (prije povratka backupa)
+     * setup: [{...}, ...]        # neobavezno: redom, jednom nakon prvog check (npr. prvi korisnik)
+     * login: {http: {method: POST, path: /api/login, body: '...', capture: {TOKEN: '"token":"([^"]+)"'}}}
+     *                            # neobavezno: prije svakog write, read i remove (token za ${var:TOKEN})
      * </pre>
      */
-    record Probe(Integer timeoutSec, Step check, Step write, Step read, Step remove) {}
+    record Probe(Integer timeoutSec, Step check, List<Step> setup, Step login, Step write, Step read, Step remove) {}
 
     /** Točno jedno od {@code http} (kroz Caddy, https://domena) ili {@code exec} (docker compose exec na nodeu). */
     record Step(Http http, Exec exec) {}
 
     record Http(String method, String path, String user, String password, String body, Map<String, String> headers,
-            Integer status, String contains) {}
+            Integer status, String contains, Map<String, String> capture) {}
 
-    record Exec(String container, String user, List<String> command, String contains) {}
+    record Exec(String container, String user, List<String> command, String contains, Map<String, String> capture) {}
 
     record Result(int status, String body) {}
+
+    /** Odgovor HTTPS poziva: status, zaglavlja (za {@code capture}) i tijelo. */
+    record HttpResult(int status, String headers, String body) {}
 
     static Probe probe(String id) throws IOException {
         Path f = PROBES.resolve(id + ".probe.yml");
@@ -113,6 +119,11 @@ class CatalogTemplateE2EIT {
         for (Step s : new Step[] {p.check(), p.write(), p.read(), p.remove()}) {
             assertNotNull(s, id + ": probe treba check, write, read i remove");
             assertTrue((s.http() == null) != (s.exec() == null), id + ": korak je http ili exec");
+        }
+        List<Step> optional = new ArrayList<>(p.setup() == null ? List.of() : p.setup());
+        optional.add(p.login());
+        for (Step s : optional) {
+            assertTrue(s == null || (s.http() == null) != (s.exec() == null), id + ": korak je http ili exec");
         }
         return p;
     }
@@ -196,17 +207,23 @@ class CatalogTemplateE2EIT {
 
             say(id, "HTTPS kroz Caddy");
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
+            if (probe.setup() != null) {
+                for (Step s : probe.setup()) {
+                    assertStep(id, "setup", null, s, vars, name, domain);
+                }
+            }
             say(id, "upis podatka");
-            awaitStep(id, "write", probe.write(), vars, name, domain, Duration.ofMinutes(2));
-            assertStep(id, "read", probe.read(), vars, name, domain);
+            awaitStep(id, "write", probe.login(), probe.write(), vars, name, domain, Duration.ofMinutes(2));
+            assertStep(id, "read", probe.login(), probe.read(), vars, name, domain);
 
             say(id, "backup");
             awaitJob(post("/api/services/" + name + "/backups/run", null).get("jobId").asText(), timeout);
             String ts = newestSnapshot(name);
 
             say(id, "brisanje podatka");
-            assertStep(id, "remove", probe.remove(), vars, name, domain);
-            assertFalse(run(probe.read(), vars, name, domain).ok(), id + ": podatak je i dalje tu nakon remove");
+            assertStep(id, "remove", probe.login(), probe.remove(), vars, name, domain);
+            assertFalse(run(probe.login(), probe.read(), vars, name, domain).ok(),
+                    id + ": podatak je i dalje tu nakon remove");
 
             say(id, "povratak backupa " + ts);
             Map<String, Object> restore = new LinkedHashMap<>();
@@ -216,7 +233,7 @@ class CatalogTemplateE2EIT {
             restore.put("confirmName", name);
             awaitJob(post("/api/services/" + name + "/restore", restore).get("jobId").asText(), timeout);
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
-            awaitStep(id, "read", probe.read(), vars, name, domain, Duration.ofMinutes(2));
+            awaitStep(id, "read", probe.login(), probe.read(), vars, name, domain, Duration.ofMinutes(2));
             passed = true;
         } finally {
             mem.stop();
@@ -302,18 +319,23 @@ class CatalogTemplateE2EIT {
 
     record Outcome(boolean ok, String detail) {}
 
-    private static void assertStep(String id, String what, Step s, Map<String, String> vars, String name,
-            String domain) throws Exception {
-        Outcome o = run(s, vars, name, domain);
+    private static void assertStep(String id, String what, Step login, Step s, Map<String, String> vars,
+            String name, String domain) throws Exception {
+        Outcome o = run(login, s, vars, name, domain);
         assertTrue(o.ok(), id + " " + what + ": " + o.detail());
     }
 
     private static void awaitStep(String id, String what, Step s, Map<String, String> vars, String name,
             String domain, Duration timeout) throws Exception {
+        awaitStep(id, what, null, s, vars, name, domain, timeout);
+    }
+
+    private static void awaitStep(String id, String what, Step login, Step s, Map<String, String> vars,
+            String name, String domain, Duration timeout) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         Outcome o;
         do {
-            o = run(s, vars, name, domain);
+            o = run(login, s, vars, name, domain);
             if (o.ok()) {
                 return;
             }
@@ -322,15 +344,31 @@ class CatalogTemplateE2EIT {
         fail(id + " " + what + " nije uspio u " + timeout.toSeconds() + " s: " + o.detail());
     }
 
+    /** Korak, a prije njega {@code login} (ako postoji); neuspjeh prijave je neuspjeh koraka. */
+    static Outcome run(Step login, Step s, Map<String, String> vars, String name, String domain) throws Exception {
+        if (login != null) {
+            Outcome o = run(login, vars, name, domain);
+            if (!o.ok()) {
+                return new Outcome(false, "login: " + o.detail());
+            }
+        }
+        return run(s, vars, name, domain);
+    }
+
     static Outcome run(Step s, Map<String, String> vars, String name, String domain) throws Exception {
         if (s.http() != null) {
             Http h = s.http();
-            Result r = https(domain, h.method() == null ? "GET" : h.method(), sub(h.path(), vars),
+            Map<String, String> headers = new LinkedHashMap<>();
+            if (h.headers() != null) {
+                h.headers().forEach((k, v) -> headers.put(k, sub(v, vars)));
+            }
+            HttpResult r = https(domain, h.method() == null ? "GET" : h.method(), sub(h.path(), vars),
                     h.user() == null ? null : sub(h.user(), vars) + ":" + sub(h.password(), vars),
-                    h.body() == null ? null : sub(h.body(), vars), h.headers() == null ? Map.of() : h.headers());
+                    h.body() == null ? null : sub(h.body(), vars), headers);
             int want = h.status() == null ? 200 : h.status();
             boolean ok = r.status() == want && (h.contains() == null || r.body().contains(sub(h.contains(), vars)));
-            return new Outcome(ok, "HTTP " + r.status() + " (očekivano " + want + "): " + abbrev(r.body()));
+            String detail = "HTTP " + r.status() + " (očekivano " + want + "): " + abbrev(r.body());
+            return capture(ok, detail, h.capture(), r.headers() + "\n" + r.body(), vars);
         }
         Exec e = s.exec();
         List<String> cmd = new ArrayList<>(List.of("docker", "exec", "-w", BASE_PATH + "/" + name, container(NODE),
@@ -342,7 +380,22 @@ class CatalogTemplateE2EIT {
         e.command().forEach(a -> cmd.add(sub(a, vars)));
         Result r = exec(cmd, null);
         boolean ok = r.status() == 0 && (e.contains() == null || r.body().contains(sub(e.contains(), vars)));
-        return new Outcome(ok, "izlaz " + r.status() + ": " + abbrev(r.body()));
+        return capture(ok, "izlaz " + r.status() + ": " + abbrev(r.body()), e.capture(), r.body(), vars);
+    }
+
+    /** Uspješan korak: svaki {@code capture} regex (prva grupa) iz {@code text} u {@code ${var:KEY}}. */
+    private static Outcome capture(boolean ok, String detail, Map<String, String> capture, String text,
+            Map<String, String> vars) {
+        if (ok && capture != null) {
+            for (Map.Entry<String, String> c : capture.entrySet()) {
+                Matcher m = Pattern.compile(c.getValue()).matcher(text);
+                if (!m.find()) {
+                    return new Outcome(false, "capture " + c.getKey() + " nije pronađen; " + detail);
+                }
+                vars.put("var:" + c.getKey(), m.group(1));
+            }
+        }
+        return new Outcome(ok, detail);
     }
 
     private static String sub(String s, Map<String, String> vars) {
@@ -362,16 +415,17 @@ class CatalogTemplateE2EIT {
     }
 
     /** HTTPS kroz Caddy demo klastera ({@code tls internal}, pa bez provjere certifikata); lozinka ide kroz stdin. */
-    static Result https(String domain, String method, String path, String userPass, String body,
+    static HttpResult https(String domain, String method, String path, String userPass, String body,
             Map<String, String> headers) throws Exception {
         Path out = Files.createTempFile("spaas-it-", ".body");
+        Path hdr = Files.createTempFile("spaas-it-", ".headers");
         try {
             StringBuilder cfg = new StringBuilder();
             if (userPass != null) {
                 cfg.append("user = \"").append(userPass.replace("\\", "\\\\").replace("\"", "\\\"")).append("\"\n");
             }
             List<String> cmd = new ArrayList<>(List.of("curl", "-sk", "--max-time", "60", "-K", "-", "-X", method,
-                    "--resolve", domain + ":" + HTTPS_PORT + ":127.0.0.1", "-o", out.toString(), "-w",
+                    "--resolve", domain + ":" + HTTPS_PORT + ":127.0.0.1", "-o", out.toString(), "-D", hdr.toString(), "-w",
                     "%{http_code}"));
             headers.forEach((k, v) -> cmd.addAll(List.of("-H", k + ": " + v)));
             Path in = null;
@@ -391,9 +445,10 @@ class CatalogTemplateE2EIT {
             } catch (NumberFormatException e) {
                 code = 0;
             }
-            return new Result(code, Files.readString(out));
+            return new HttpResult(code, Files.readString(hdr), Files.readString(out));
         } finally {
             Files.deleteIfExists(out);
+            Files.deleteIfExists(hdr);
         }
     }
 
