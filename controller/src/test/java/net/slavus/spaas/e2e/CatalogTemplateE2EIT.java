@@ -313,6 +313,12 @@ class CatalogTemplateE2EIT {
         vars.put("random", HexFormat.of().formatHex(java.security.SecureRandom.getSeed(16)));
         assertTrue(created.path("applied").asBoolean(), created.toPrettyString());
         awaitJob(created.get("jobId").asText(), timeout.plusMinutes(5));
+        if (req.get("domain") != null) {
+            // Predložak s postInstallom izlaže se tek kad postInstall uspije (unutar istog posla): nakon posla spec
+            // mora imati domenu, inače ruta nije uključena.
+            JsonNode spec = get("/api/services/" + name).path("spec");
+            assertEquals(domain, spec.path("domain").asText(null), "spec nakon posla: " + spec);
+        }
         if (probe.env() != null) {
             say(id, "dodatne varijable za probe: " + probe.env().keySet());
             addEnv(name, probe.env(), vars);
