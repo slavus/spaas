@@ -20,4 +20,7 @@ notes: >-
   domain (example.com becomes dc=example,dc=com); the admin bind DN is uid=admin,ou=people,<base DN>. LDAP (port
   3890) is not reachable from outside: to use it from other machines (for example as spaas's own LDAP), add an L4
   route in the service settings: port 636, TLS terminate, SNI <domain>, container lldap, port 3890. Then use
-  ldaps://<domain>:636.
+  ldaps://<domain>:636. This publishes LDAP to the internet, where anyone can try passwords (for uid=admin too) and,
+  once bound, read the directory: use a strong admin password, let applications (spaas included) bind as a
+  dedicated user in the lldap_strict_readonly group instead of admin, and restrict port 636 in the firewall to the
+  machines that need it if you can.
