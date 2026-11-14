@@ -143,6 +143,19 @@ The directory `catalog/` of this repository is the start of the public catalogue
 with its status (`stable` once `CatalogTemplateE2EIT` passes for it). Those templates are not built into the
 controller.
 
+### Templates in the catalogue
+
+The [catalogue page](https://slavus.github.io/spaas/catalog/) shows each template with its description, license,
+source, minimum memory and status; it is built from `catalog/index.yml` and the `template.yml` files. Only open
+source apps are included; open-core projects are left out, with Gitea as the one exception.
+
+- Stable: `atuin` (Atuin), `authelia` (Authelia), `beszel` (Beszel), `blocky` (Blocky), `bookstack` (BookStack), `crow-ci` (Crow CI), `dex` (Dex), `filebrowser-quantum` (FileBrowser Quantum), `forgejo` (Forgejo), `gatus` (Gatus), `immich` (Immich), `lemmy` (Lemmy), `lldap` (LLDAP), `memos` (Memos), `microbin` (MicroBin), `miniflux` (Miniflux), `nextcloud` (Nextcloud), `paperless-ngx` (Paperless-ngx), `pocket-id` (Pocket ID), `readeck` (Readeck), `syncthing-relay` (Syncthing relay), `uptime-kuma` (Uptime Kuma), `vaultwarden` (Vaultwarden), `vikunja` (Vikunja), `wakapi` (Wakapi), `woodpecker` (Woodpecker CI).
+- Draft: `gitea` (Gitea), `opencloud` (OpenCloud).
+
+To add a template to the catalogue: put `template.yml` and `compose.yml` in `catalog/templates/<id>/`, add an entry
+with its `sha256` to `index.yml` as `draft`, write `<id>.probe.yml` (below) and switch it to `stable` once
+`CatalogTemplateE2EIT` passes. Add the id to the list above as well.
+
 ### Testing a catalogue template
 
 `CatalogTemplateE2EIT` runs catalogue templates on the demo cluster (`dev/demo/up.sh` must be running). For each id it

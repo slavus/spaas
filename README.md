@@ -35,6 +35,13 @@ plain compose projects, so you can always operate by hand.
 
 <img src="site/src/assets/screens/topology.png" alt="The spaas overview: Caddy on the edge routes traffic over WireGuard to services on two nodes." width="100%">
 
+## Template catalogue
+
+The [template catalogue](https://slavus.github.io/spaas/catalog/) has ready-made templates for open source apps such
+as Nextcloud, Vaultwarden, Forgejo, Immich, Paperless-ngx and Uptime Kuma, each with its license, minimum memory and
+test status. A stable template has been installed, backed up and restored on a real node by an end-to-end test. The
+catalogue lives in [`catalog/`](catalog/index.yml); see [Service templates](docs/guide/templates.md#catalogues).
+
 ## Install
 
 On the edge server (Ubuntu 22.04/24.04, Debian 12, Rocky/Alma 9), as root:
