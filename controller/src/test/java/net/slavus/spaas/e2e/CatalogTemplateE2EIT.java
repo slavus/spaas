@@ -71,6 +71,7 @@ class CatalogTemplateE2EIT {
     static final String BASE_DOMAIN = "northwind.example";
     static final String NODE = "node-1";
     static final String BASE_PATH = "/services";
+    static final String EDGE_IP = "10.251.80.10";
 
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ObjectMapper STRICT_YAML = new ObjectMapper(new YAMLFactory())
@@ -95,9 +96,20 @@ class CatalogTemplateE2EIT {
      * setup: [{...}, ...]        # neobavezno: redom, jednom nakon prvog check (npr. prvi korisnik)
      * login: {http: {method: POST, path: /api/login, body: '...', capture: {TOKEN: '"token":"([^"]+)"'}}}
      *                            # neobavezno: prije svakog write, read i remove (token za ${var:TOKEN})
+     * ldap: {...}                # neobavezno: spaas se spaja na servis kao vanjski LDAP ({@link Ldap})
      * </pre>
      */
-    record Probe(Integer timeoutSec, Step check, List<Step> setup, Step login, Step write, Step read, Step remove) {}
+    record Probe(Integer timeoutSec, Step check, List<Step> setup, Step login, Step write, Step read, Step remove,
+            Ldap ldap) {}
+
+    /**
+     * Servis kao vanjski LDAP spaasa (Postavke → LDAP): nakon {@code setup} L4 ruta {@code 636 → container:port}
+     * ({@code tls terminate}, SNI = domena servisa), CA Caddyja ({@code tls internal}) u {@code caCertPem}, LDAP
+     * postavke kroz API, test veze i prijava LDAP korisnika {@code user} (član {@code group}, mapirane na ulogu
+     * {@code viewer}). Prijava se ponavlja nakon povratka backupa; na kraju se LDAP isključuje.
+     */
+    record Ldap(String container, Integer port, String bindDn, String bindPassword, String userBase,
+            String groupBase, String group, String user, String password) {}
 
     /** Točno jedno od {@code http} (kroz Caddy, https://domena) ili {@code exec} (docker compose exec na nodeu). */
     record Step(Http http, Exec exec) {}
@@ -213,6 +225,11 @@ class CatalogTemplateE2EIT {
                 }
             }
             say(id, "upis podatka");
+            if (probe.ldap() != null) {
+                say(id, "spaas se spaja na LDAP servisa");
+                ldapConnect(probe.ldap(), vars, name, domain);
+                ldapLogin(id, probe.ldap(), vars);
+            }
             awaitStep(id, "write", probe.login(), probe.write(), vars, name, domain, Duration.ofMinutes(2));
             assertStep(id, "read", probe.login(), probe.read(), vars, name, domain);
 
@@ -234,9 +251,16 @@ class CatalogTemplateE2EIT {
             awaitJob(post("/api/services/" + name + "/restore", restore).get("jobId").asText(), timeout);
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
             awaitStep(id, "read", probe.login(), probe.read(), vars, name, domain, Duration.ofMinutes(2));
+            if (probe.ldap() != null) {
+                say(id, "LDAP prijava nakon povratka");
+                ldapLogin(id, probe.ldap(), vars);
+            }
             passed = true;
         } finally {
             mem.stop();
+            if (probe.ldap() != null) {
+                ldapOff();
+            }
             say(id, "brisanje servisa");
             removeLeftover(name);
             result(id, entry.version(), passed, start, mem.peakMb());
@@ -313,6 +337,92 @@ class CatalogTemplateE2EIT {
         }
         assertFalse(ok.isEmpty(), name + ": nema uspjele snimke");
         return ok.stream().max(String::compareTo).orElseThrow();
+    }
+
+    // ---------------------------------------------------------------- LDAP
+
+    /** L4 ruta LDAPS na edgeu, ime domene u kontejneru kontrolera, CA Caddyja i LDAP postavke spaasa. */
+    private static void ldapConnect(Ldap l, Map<String, String> vars, String name, String domain) throws Exception {
+        Map<String, Object> l4 = new LinkedHashMap<>();
+        l4.put("port", 636);
+        l4.put("protocol", "tcp");
+        l4.put("container", l.container());
+        l4.put("containerPort", l.port());
+        l4.put("tls", "terminate");
+        l4.put("sni", domain);
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("l4", List.of(l4));
+        req.put("expectedHead", head());
+        JsonNode saved = ok("PUT", "/api/services/" + name + "/settings", req);
+        assertTrue(saved.path("applied").asBoolean(), saved.toPrettyString());
+        if (saved.hasNonNull("jobId")) {
+            awaitJob(saved.get("jobId").asText(), Duration.ofMinutes(5));
+        }
+        // demo nema DNS za *.northwind.example: kontroler (kontejner na edgeu) dobiva ime u /etc/hosts
+        Result hosts = exec(List.of("docker", "exec", container("edge"), "docker", "exec", "-u", "0",
+                "spaas-controller-1", "sh", "-c", "grep -q ' " + domain + "$' /etc/hosts || echo '" + EDGE_IP + " "
+                        + domain + "' >> /etc/hosts"), null);
+        assertEquals(0, hosts.status(), hosts.body());
+        Result ca = exec(List.of("docker", "exec", container("edge"), "docker", "exec", "caddy-caddy-1", "cat",
+                "/data/caddy/pki/authorities/local/root.crt"), null);
+        assertEquals(0, ca.status(), ca.body());
+
+        JsonNode current = get("/api/ldap");
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("enabled", true);
+        s.put("url", "ldaps://" + domain + ":636");
+        s.put("startTls", false);
+        s.put("bindDn", sub(l.bindDn(), vars));
+        s.put("userBase", sub(l.userBase(), vars));
+        if (l.groupBase() != null) {
+            // grupe pretragom (member=DN korisnika) umjesto memberOf korisnika
+            s.put("groupBase", sub(l.groupBase(), vars));
+            s.put("memberAttr", "member");
+        }
+        s.put("syncMinutes", 0);
+        s.put("caCertPem", ca.body().strip());
+        s.put("groups", List.of(Map.of("group", sub(l.group(), vars), "role", "viewer", "scope", "cluster")));
+        Map<String, Object> put = new LinkedHashMap<>();
+        put.put("settings", s);
+        put.put("bindPassword", sub(l.bindPassword(), vars));
+        put.put("expectedHead", current.path("head").asText());
+        ok("PUT", "/api/ldap", put);
+    }
+
+    /** Test veze (Caddy L4 može trebati koji trenutak) i prijava LDAP korisnika u spaas. */
+    private static void ldapLogin(String id, Ldap l, Map<String, String> vars) throws Exception {
+        await(id + ": LDAP test veze", Duration.ofMinutes(2), () -> {
+            try {
+                JsonNode lines = post("/api/ldap/test", Map.of()).path("lines");
+                say(id, "LDAP test: " + lines);
+                return lines.size() > 0 && java.util.stream.StreamSupport.stream(lines.spliterator(), false)
+                        .noneMatch(x -> x.asText().startsWith("greška"));
+            } catch (Exception e) {
+                return false;
+            }
+        });
+        HttpRequest r = HttpRequest.newBuilder(URI.create(API + "/api/auth/login")).timeout(Duration.ofMinutes(1))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(
+                        Map.of("username", sub(l.user(), vars), "password", sub(l.password(), vars)))))
+                .build();
+        HttpResponse<String> login = HTTP.send(r, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(204, login.statusCode(), id + ": prijava LDAP korisnika " + l.user() + ": " + login.body());
+    }
+
+    /** LDAP spaasa isključen (demo ostaje bez vanjskog LDAP-a). */
+    private static void ldapOff() {
+        try {
+            JsonNode current = get("/api/ldap");
+            Map<String, Object> s = JSON.convertValue(current.get("settings"), Map.class);
+            s.put("enabled", false);
+            Map<String, Object> put = new LinkedHashMap<>();
+            put.put("settings", s);
+            put.put("expectedHead", current.path("head").asText());
+            ok("PUT", "/api/ldap", put);
+        } catch (Exception e) {
+            System.out.println("== LDAP se nije isključio: " + e);
+        }
     }
 
     // ---------------------------------------------------------------- koraci

@@ -61,7 +61,7 @@ postInstall:                          # commands run once the service is healthy
 | Key | Meaning |
 |---|---|
 | `secrets` | Secrets generated when the service is created: `KEY` gives 32 characters `[A-Za-z0-9]`, `KEY:hex` gives 64 hex characters. Names are `[A-Z][A-Z0-9_]*`. Every declared secret must be used, and every used one declared |
-| `env` | Environment of the service. A secret appears only as `${secret:KEY}`; a literal secret is refused. `${name}` and `${domain}` are allowed |
+| `env` | Environment of the service. A secret appears only as `${secret:KEY}`; a literal secret is refused. `${name}`, `${domain}` and `${baseDn}` (the cluster's base domain as an LDAP DN: `apps.example.com` becomes `dc=apps,dc=example,dc=com`) are allowed |
 | `credentials` | Env keys whose generated value the wizard shows once (e.g. an admin password); other secrets are never shown |
 | `postInstall` | `docker compose exec [-u user] <container> <argv…>` after the service is healthy. `command` is an argv list, never shell text, and its first element must not be a shell. `${secret:KEY}`, `${domain}` and `${name}` are replaced |
 | `minMemoryMb` | Minimum RAM shown in the wizard ("at least N MB of RAM") |
@@ -164,5 +164,9 @@ What to check per template is in `controller/src/test/java/net/slavus/spaas/e2e/
 once after the first `check`, e.g. creating the first user) and `login` (run before every `write`, `read` and
 `remove`) cover apps that need an account or a token. A step can `capture` values (`{KEY: regex}`, first group, from
 the response headers and body or the command output) for later steps as `${var:KEY}`. `${marker}`, `${name}`,
-`${domain}` and `${credential:KEY}` (initial credentials from the create response) are replaced. Results go to
+`${domain}` and `${credential:KEY}` (initial credentials from the create response) are replaced. An optional `ldap` block
+(`container`, `port`, `bindDn`, `bindPassword`, `userBase`, optional `groupBase`, `group`, `user`, `password`) makes
+the test connect spaas to the service as its external LDAP after `setup`: an L4 route 636 → `container:port` (TLS
+terminate, SNI = the service domain), Caddy's internal CA as `caCertPem`, the settings through `/api/ldap` with `group`
+mapped to `viewer`; `user` must then log in to spaas, before the backup and again after the restore. Results go to
 `controller/target/catalog-e2e.txt`.
