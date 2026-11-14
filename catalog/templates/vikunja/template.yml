@@ -1,0 +1,19 @@
+name: Vikunja
+description: To-do lists, kanban boards and projects
+expose:
+  container: vikunja
+  port: 3456
+backup:
+  mode: online
+secrets: [VIKUNJA_SERVICE_SECRET]
+env:
+  VIKUNJA_SERVICE_PUBLICURL: https://${domain}/
+  VIKUNJA_SERVICE_SECRET: ${secret:VIKUNJA_SERVICE_SECRET}
+  VIKUNJA_DATABASE_TYPE: sqlite
+  VIKUNJA_DATABASE_PATH: /db/vikunja.db
+minMemoryMb: 64
+firstRunWarning: true
+notes: >-
+  Registration is open until you close it: create your account right away, then add
+  VIKUNJA_SERVICE_ENABLEREGISTRATION=false on the service's .env tab and save (spaas applies it and restarts the
+  container). Mail (reminders, password reset) needs the VIKUNJA_MAILER_* settings.
