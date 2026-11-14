@@ -9,7 +9,7 @@
 <p align="center">
   <a href="https://github.com/slavus/spaas/releases/latest"><img src="https://img.shields.io/github/v/release/slavus/spaas?color=ff5b1f&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-1b232d" alt="License: Apache-2.0"></a>
-  <a href="https://github.com/slavus/spaas/actions/workflows/release.yml"><img src="https://github.com/slavus/spaas/actions/workflows/release.yml/badge.svg" alt="Release build"></a>
+  <a href="https://github.com/slavus/spaas/actions/workflows/site.yml"><img src="https://github.com/slavus/spaas/actions/workflows/site.yml/badge.svg" alt="Site build"></a>
 </p>
 
 <p align="center">
