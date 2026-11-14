@@ -151,3 +151,13 @@ entries:
     license: Apache-2.0
     source: https://codefloe.com/crowci/crow
     homepage: https://crowci.com
+  - id: wakapi
+    version: 2.18.2
+    status: stable
+    path: templates/wakapi
+    sha256:
+      template.yml: 8674af2f694a9b90271c410c830cc6bce04b9be2a8c095fc8fdbaabfe9ce4e1a
+      compose.yml: 5bee1383f140b3f198457b5ae1c61f061f357ef1fa4b960e151aa6292e1a9fdb
+    license: MIT
+    source: https://github.com/muety/wakapi
+    homepage: https://wakapi.dev
