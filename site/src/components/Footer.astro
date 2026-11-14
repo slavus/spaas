@@ -1,7 +1,7 @@
 ---
 // Starlightovo podnožje (uređivanje, paginacija) + licenca, autor i verzija uputa.
 import Default from '@astrojs/starlight/components/Footer.astro';
-import { AUTHOR, AUTHOR_URL, LICENSE, REPO_URL } from '../data/site';
+import { AUTHOR, AUTHOR_URL, LICENSE, REPO_URL, withBase } from '../data/site';
 import { DOCS_VERSION } from '../data/version';
 ---
 
@@ -9,6 +9,7 @@ import { DOCS_VERSION } from '../data/version';
 <div class="site-footer">
 	<span><a href={`${REPO_URL}/blob/main/LICENSE`}>{LICENSE}</a></span>
 	<span>by <a href={AUTHOR_URL}>{AUTHOR}</a></span>
+	<span><a href={withBase('press/')}>Press kit</a></span>
 	<span>docs {DOCS_VERSION}</span>
 </div>
 

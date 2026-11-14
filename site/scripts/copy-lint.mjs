@@ -21,7 +21,12 @@ export const BANNED = [
 	"It's not just",
 ];
 
-const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/'/g, "['’]");
+// Razmak i crtica su zamjenjivi ili izostavljeni (game changer, gamechanger), apostrof je neobavezan (Its not just).
+const escape = (s) =>
+	s
+		.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		.replace(/[- ]/g, '[- ]?')
+		.replace(/'/g, "['’]?");
 // Početak riječi; nastavci (seamlessly, empowering, leveraged) se također hvataju.
 const BANNED_RE = new RegExp(`\\b(${BANNED.map(escape).join('|')})`, 'gi');
 // Piktogrami (emoji); ©, ® i ™ su dopušteni.
@@ -56,15 +61,32 @@ export function paragraphs(text) {
 	return out;
 }
 
+/** Zadnji redak (1-based) frontmattera na početku datoteke, ili 0. */
+function frontmatterEnd(text) {
+	const lines = text.split('\n');
+	if (lines[0]?.trim() !== '---') return 0;
+	const end = lines.findIndex((l, i) => i > 0 && l.trim() === '---');
+	return end < 0 ? 0 : end + 1;
+}
+
+// Vrijednosti HTML/JSX atributa (alt="…", title='…') ne ulaze u brojanje em-crtica.
+const ATTR_RE = /\s[\w:@.-]+=("[^"]*"|'[^']*')/g;
+
 /** Greške u tekstu: `{ rule, line, match }`. */
 export function lintText(text) {
 	const problems = [];
+	const fmEnd = frontmatterEnd(text);
 	for (const p of paragraphs(text)) {
 		p.text.split('\n').forEach((l, i) => {
 			for (const m of l.matchAll(BANNED_RE)) problems.push({ rule: 'banned-phrase', line: p.line + i, match: m[0] });
 			for (const m of l.matchAll(EMOJI_RE)) problems.push({ rule: 'emoji', line: p.line + i, match: m[0] });
 		});
-		const dashes = p.text.split('—').length - 1;
+		const prose = p.text
+			.split('\n')
+			.filter((_, i) => p.line + i > fmEnd)
+			.join('\n')
+			.replace(ATTR_RE, '');
+		const dashes = prose.split('—').length - 1;
 		if (dashes > 1) problems.push({ rule: 'em-dash', line: p.line, match: `${dashes} em-crtice u odlomku` });
 	}
 	return problems;

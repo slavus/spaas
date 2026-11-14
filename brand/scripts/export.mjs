@@ -16,7 +16,7 @@ const brand = join(dirname(fileURLToPath(import.meta.url)), '..');
 const fontsource = join(brand, '..', 'controller', 'src', 'main', 'webui', 'node_modules', '@fontsource');
 
 // Paleta (controller/src/main/webui/src/lib/styles/tokens.css)
-const C = { ink: '#1b232d', white: '#fbfcfd', mu: '#66717e', or: '#ff5b1f', scr: '#16202b', scrtx: '#d5dee7', scrmu: '#7d8fa3', bg: '#dde1e5' };
+const C = { ink: '#1b232d', white: '#fbfcfd', mu: '#66717e', or: '#ff5b1f', scr: '#16202b', scrtx: '#d5dee7', scrmu: '#7d8fa3', scr2: '#2c3b4c', bg: '#dde1e5' };
 
 // ---------- znak (mreža 64 × 64) ----------
 // Narančasti edge u sredini, tri noda spojena linijama (WireGuard zvijezda iz topologije).
@@ -105,8 +105,9 @@ function stacked(word, sub, node, edge, title) {
 }
 
 // Favicon na mreži 16 × 16: bez linija (na 16 px se rasplinu), samo kvadrati na cijelim pikselima.
+// Obrub od 1 px u --scr2 odvaja pločicu od tamnih kartica preglednika (#16202b).
 const favicon = svg(16, 16, 'spaas',
-  `<rect width="16" height="16" rx="3" fill="${C.ink}"/>` +
+  `<rect x=".5" y=".5" width="15" height="15" rx="2.5" fill="${C.ink}" stroke="${C.scr2}"/>` +
   `<rect x="1" y="1" width="4" height="4" rx="1" fill="${C.scrtx}"/>` +
   `<rect x="11" y="1" width="4" height="4" rx="1" fill="${C.scrtx}"/>` +
   `<rect x="6" y="12" width="4" height="3" rx="1" fill="${C.scrtx}"/>` +
