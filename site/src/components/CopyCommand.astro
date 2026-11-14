@@ -12,16 +12,16 @@ const parts = cmd.split(/(?<=[^/:]\/)/);
 <div class="term" data-copy-command>
 	<span class="prompt" aria-hidden="true">$</span>
 	<code class="cmd">{parts.map((p, i) => (i < parts.length - 1 ? <>{p}<wbr /></> : p))}</code>
+	<!-- gumb je u HTML-u od početka (nevidljiv dok ga skripta ne uključi), pa ne pomiče raspored (CLS) -->
+	<button type="button" class="copy" data-copy-button>Copy</button>
 </div>
 
 <script>
 	for (const box of document.querySelectorAll<HTMLElement>('[data-copy-command]')) {
 		const code = box.querySelector('code');
-		if (!code || !navigator.clipboard) continue;
-		const btn = document.createElement('button');
-		btn.type = 'button';
-		btn.className = 'copy';
-		btn.textContent = 'Copy';
+		const btn = box.querySelector<HTMLButtonElement>('[data-copy-button]');
+		if (!code || !btn || !navigator.clipboard) continue;
+		btn.classList.add('on');
 		btn.addEventListener('click', async () => {
 			try {
 				await navigator.clipboard.writeText(code.textContent ?? '');
@@ -31,7 +31,6 @@ const parts = cmd.split(/(?<=[^/:]\/)/);
 			}
 			setTimeout(() => (btn.textContent = 'Copy'), 1600);
 		});
-		box.append(btn);
 	}
 </script>
 
@@ -65,6 +64,7 @@ const parts = cmd.split(/(?<=[^/:]\/)/);
 	}
 	.term :global(.copy) {
 		flex: none;
+		visibility: hidden;
 		font: inherit;
 		font-size: 0.75rem;
 		color: var(--scrtx);
@@ -73,6 +73,9 @@ const parts = cmd.split(/(?<=[^/:]\/)/);
 		border-radius: 3px;
 		padding: 0.15rem 0.6rem;
 		cursor: pointer;
+	}
+	.term :global(.copy.on) {
+		visibility: visible;
 	}
 	.term :global(.copy:hover) {
 		border-color: var(--or);

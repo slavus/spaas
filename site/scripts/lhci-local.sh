@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lighthouse CI nad izgrađenim dist/ (astro preview) za stranice iz lighthouserc.json, mobile pa desktop.
-# Svaka kategorija mora biti ≥ 0.98. Chromium: CHROME_PATH, inače Chromium iz Playwrighta (npx playwright install chromium).
+# Tri runa po stranici; medijan svake kategorije mora biti ≥ 0.98. Chromium: CHROME_PATH, inače Chromium iz Playwrighta (npx playwright install chromium).
 # Pretpostavlja `npm run build`. Isto pokreće .github/workflows/site.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -22,7 +22,8 @@ for mode in mobile desktop; do
 	node -e '
 		const fs = require("fs"), d = ".lighthouseci/reports-" + process.argv[1];
 		const m = JSON.parse(fs.readFileSync(d + "/manifest.json", "utf8"));
-		for (const r of m) console.log(process.argv[1].padEnd(8), new URL(r.url).pathname.padEnd(34),
+		// tri runa po stranici; ispisuje se reprezentativni (medijan), isti koji ocjenjuje assert
+		for (const r of m.filter((r) => r.isRepresentativeRun)) console.log(process.argv[1].padEnd(8), new URL(r.url).pathname.padEnd(34),
 			Object.entries(r.summary).map(([k, v]) => k + "=" + v.toFixed(2)).join(" "));
 	' "$mode" || rc=1
 done

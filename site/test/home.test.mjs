@@ -94,6 +94,12 @@ describe('home', () => {
 		assert.match(rule, /overflow-x:\s*auto/);
 	});
 
+	test('copyButtonInStaticHtml', () => {
+		// gumb Copy dodan tek skriptom pomicao je hero i prednju ploču (CLS 0.18)
+		const term = html.match(/<div class="term\b[^"]*"[^>]*data-copy-command[^>]*>([\s\S]*?)<\/div>/)[1];
+		assert.match(term, /<button\b[^>]*data-copy-button[^>]*>Copy<\/button>/);
+	});
+
 	test('featureShotsOpenFullSize', () => {
 		const shots = [...html.matchAll(/<figure class="shot\b[^"]*"[^>]*>([\s\S]*?)<\/figure>/g)].map((m) => m[1]);
 		assert.ok(shots.length >= 7);
