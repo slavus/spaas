@@ -82,3 +82,15 @@ test('lhciCoversRequiredPages', () => {
 	const urls = lhrc.ci.collect.url.map((u) => new URL(u).pathname.replace(/^\/spaas/, ''));
 	for (const p of REQUIRED_PAGES) assert.ok(urls.includes(p), p);
 });
+
+test('lhciIsLockedDevDependency', () => {
+	// @lhci/cli iz package-lock.json (integritet, Dependabot), ne npx dohvat u vrijeme izvođenja
+	const pkg = JSON.parse(read('../package.json'));
+	assert.match(pkg.devDependencies?.['@lhci/cli'] ?? '', /^\d+\.\d+\.\d+$/);
+	const lock = JSON.parse(read('../package-lock.json'));
+	assert.equal(lock.packages['node_modules/@lhci/cli']?.version, pkg.devDependencies['@lhci/cli']);
+	assert.ok(lock.packages['node_modules/@lhci/cli'].integrity);
+	const sh = read('../scripts/lhci-local.sh');
+	assert.doesNotMatch(sh, /npx\s+--yes|@lhci\/cli@/);
+	assert.doesNotMatch(read('../../.github/workflows/site.yml'), /npx\s+--yes|@lhci\/cli@/);
+});
