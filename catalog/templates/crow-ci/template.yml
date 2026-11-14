@@ -5,24 +5,26 @@ expose:
   port: 8000
 backup:
   mode: online
-secrets: [CROW_AGENT_SECRET:hex, CROW_GRPC_SECRET:hex, CROW_ADMIN_TOKEN:hex]
+secrets: [CROW_AGENT_SECRET:hex, CROW_GRPC_SECRET:hex]
 env:
   CROW_HOST: https://${domain}
   CROW_AGENT_SECRET: ${secret:CROW_AGENT_SECRET}
   CROW_GRPC_SECRET: ${secret:CROW_GRPC_SECRET}
-  CROW_ADMIN_TOKEN: ${secret:CROW_ADMIN_TOKEN}
   CROW_OPEN: "false"
   # the forge: change the URL and add the OAuth application (see notes)
   CROW_FORGEJO: "true"
   CROW_FORGEJO_URL: https://git.example.com
-credentials: [CROW_AGENT_SECRET, CROW_ADMIN_TOKEN]
+credentials: [CROW_AGENT_SECRET]
 minMemoryMb: 64
 notes: >-
   Crow needs a forge to sign in. In Forgejo create an OAuth2 application with the redirect URI
   https://<domain>/authorize, then set CROW_FORGEJO_URL and add CROW_FORGEJO_CLIENT and CROW_FORGEJO_SECRET on the service's
   .env tab (for another forge use its CROW_GITHUB_*, CROW_GITEA_* or CROW_GITLAB_* variables instead), and
-  CROW_ADMIN=<your forge login>. CROW_ADMIN_TOKEN is a full admin API token (Authorization: Bearer); remove it from
-  .env once you do not need it. This template is the server only. Agents run the pipelines and need the Docker socket,
-  so they are not part of the template: run codefloe.com/crowci/crow-agent (same version) on a machine of your choice
-  with CROW_AGENT_SECRET and CROW_SERVER=<domain>:9000 plus CROW_GRPC_SECURE=true, and add an L4 route in the service
-  settings: port 9000, TLS terminate, SNI <domain>, container crow, port 9000.
+  CROW_ADMIN=<your forge login>. For automation without a forge login you can add CROW_ADMIN_TOKEN=<a long random
+  hex value> on the .env tab: it is a full admin API token (Authorization: Bearer) that never expires, so remove it
+  when you no longer need it. This template is the server only. Agents run the pipelines and need the Docker socket,
+  so they are not part of the template. Add an L4 route in the service settings: port 9000, TLS terminate, SNI
+  <domain>, container crow, port 9000 (Caddy terminates TLS and offers HTTP/2, which gRPC needs). Then run
+  codefloe.com/crowci/crow-agent:v7.0.0 (the server's version) on a machine of your choice with
+  CROW_SERVER=<domain>:9000, CROW_GRPC_SECURE=true, CROW_AGENT_SECRET, the Docker socket mounted and a volume on
+  /etc/crow, where the agent keeps its ID.

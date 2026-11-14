@@ -1,6 +1,7 @@
-# CatalogTemplateE2EIT: Crow CI server (sqlite). Admin API kroz CROW_ADMIN_TOKEN (vjerodajnica iz predloška):
-# globalna tajna (ime = marker) kao podatak za backup.
+# CatalogTemplateE2EIT: Crow CI server (sqlite). Admin API kroz CROW_ADMIN_TOKEN, koji predložak namjerno nema
+# (trajni admin token); dodaje ga probe. Globalna tajna (ime = marker) kao podatak za backup.
 timeoutSec: 300
+env: {CROW_ADMIN_TOKEN: '${random}'}
 check:
   http: {path: /healthz, status: 200, contains: '"database":"healthy"'}
 write:
