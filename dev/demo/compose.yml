@@ -1,0 +1,58 @@
+# Demo klaster "Northwind" za screenshotove stranice (dev/demo/README.md): tri privilegirana dind noda sa sshd-om i
+# WireGuardom (isti image kao MultiNodeE2EIT, controller/src/test/docker/node/Dockerfile.wg) na vlastitoj mreži.
+# Kontroler radi na edgeu kao kontejner (install.sh, JVM image iz Dockerfile.jvm); GUI je na hostu samo na
+# 127.0.0.1:18080. Sve nosi labelu net.slavus.spaas.demo=1; brisanje samo kroz dev/demo/down.sh.
+name: spaas-demo
+
+x-node: &node
+  build:
+    context: ../../controller/src/test/docker/node
+    dockerfile: Dockerfile.wg
+    labels:
+      net.slavus.spaas.demo: "1"
+  image: spaas-demo-node:local
+  privileged: true
+  environment:
+    AUTHORIZED_KEY: "${SPAAS_DEMO_AUTHORIZED_KEY:?pokreni dev/demo/up.sh}"
+  labels:
+    net.slavus.spaas.demo: "1"
+  healthcheck:
+    test: ["CMD-SHELL", "docker info >/dev/null 2>&1 && pgrep sshd >/dev/null"]
+    interval: 2s
+    timeout: 5s
+    retries: 120
+
+services:
+  edge:
+    <<: *node
+    hostname: edge
+    ports:
+      # GUI kontrolera (na edgeu objavljen preko compose.override.yml); nikad 80/443/2222/5173/8080 na hostu
+      - "127.0.0.1:${SPAAS_DEMO_GUI_PORT:-18080}:8080"
+      # Caddy (tls internal) za https://<servis>.northwind.example uz --resolve
+      - "127.0.0.1:${SPAAS_DEMO_HTTPS_PORT:-18443}:443"
+    networks:
+      demo:
+        ipv4_address: 10.251.80.10
+
+  node-1:
+    <<: *node
+    hostname: node-1
+    networks:
+      demo:
+        ipv4_address: 10.251.80.11
+
+  node-2:
+    <<: *node
+    hostname: node-2
+    networks:
+      demo:
+        ipv4_address: 10.251.80.12
+
+networks:
+  demo:
+    labels:
+      net.slavus.spaas.demo: "1"
+    ipam:
+      config:
+        - subnet: 10.251.80.0/24

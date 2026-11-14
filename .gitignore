@@ -41,3 +41,5 @@ controller/src/main/webui/build/
 
 # razvojno okruženje: ključevi, stanje kontrolera, git remote
 dev/stack/.data/
+dev/demo/.data/
+dev/demo/seed/credentials.txt
