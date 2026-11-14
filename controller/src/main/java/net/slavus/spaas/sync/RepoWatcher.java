@@ -741,7 +741,8 @@ public class RepoWatcher {
         var routes = ChangeChecks.renderableRoutes(state, valid, existing, ownership.recorded(), excludedRoutes);
         // L4 zapis gurnut mimo kontrolera koji se sudara s drugim (ili traži rezerviran port) se izostavlja
         Map<String, String> l4 = ChangeChecks.l4Excluded(state, valid, routes, existing);
-        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing);
+        byte[] caddyfile = CaddyfileRenderer.render(state.cluster(), valid, routes, state.nodes(), existing,
+                state::compose);
         List<String> drift = new ArrayList<>();
         if (edge != null && NodeConfig.FIREWALL_DENY.equals(edge.effectiveFirewallPolicy())) {
             // push mimo kontrolera ne mijenja l4Allow edgea; nakon primjene ga watcher ispravlja commitom (fixL4Allow)

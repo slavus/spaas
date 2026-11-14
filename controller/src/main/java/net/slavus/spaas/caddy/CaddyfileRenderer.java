@@ -52,6 +52,39 @@ public final class CaddyfileRenderer {
             List<ExternalRoute> routes,
             Map<String, NodeConfig> nodes,
             byte[] existing) {
+        return render(c, services, routes, nodes, existing, new java.util.TreeSet<>());
+    }
+
+    /**
+     * Kao {@link #render(ClusterConfig, List, List, Map, byte[], java.util.SortedSet)} s imenima certifikata iz labela
+     * {@code spaas.tls.name} servisa {@code services} ({@code compose}: compose.yml servisa po imenu).
+     */
+    public static byte[] render(
+            ClusterConfig c,
+            List<ServiceSpec> services,
+            List<ExternalRoute> routes,
+            Map<String, NodeConfig> nodes,
+            byte[] existing,
+            java.util.function.Function<String, byte[]> compose) {
+        return render(c, services, routes, nodes, existing,
+                net.slavus.spaas.tls.CaddyCertNames.required(c, services, compose));
+    }
+
+    /**
+     * {@code certNames}: imena za koja Caddy dohvaća certifikat iako ih ne poslužuje
+     * ({@link net.slavus.spaas.tls.CaddyCertNames}, isporuka aplikacijama). Globalna opcija
+     * {@code tls_automate_names} (Caddy >= 2.11.6, https://caddyserver.com/docs/caddyfile/options#tls_automate_names)
+     * upravlja certifikatom bez rute; ime s vlastitom stranicom zadržava njezine postavke. U internom načinu
+     * {@code local_certs} daje i tim imenima interni CA. Wildcard traži DNS-01 pa dobiva vlastiti blok s
+     * {@code tls { dns … }} koji ne poslužuje ništa ({@code abort}).
+     */
+    public static byte[] render(
+            ClusterConfig c,
+            List<ServiceSpec> services,
+            List<ExternalRoute> routes,
+            Map<String, NodeConfig> nodes,
+            byte[] existing,
+            java.util.SortedSet<String> certNames) {
         List<String> bad = clusterViolations(c);
         if (!bad.isEmpty()) {
             // cluster.yml gurnut mimo kontrolera: radije bez primjene nego s ubačenim direktivama
@@ -70,7 +103,32 @@ public final class CaddyfileRenderer {
                 services.stream().filter(ServiceSpec::isRouted).toList(), routes, nodes, new java.util.HashMap<>(),
                 L4Ports.blocked(existing));
         sb.append(layer4(listeners));
+        java.util.SortedSet<String> automate = new java.util.TreeSet<>();
+        java.util.SortedSet<String> wildcards = new java.util.TreeSet<>();
+        for (String n : certNames) {
+            if (n.startsWith("*.") && ComposeValidator.isValidDomain(n.substring(2))) {
+                if (!n.substring(2).equals(c.baseDomain())
+                        && (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL || c.dnsProvider() != null)) {
+                    wildcards.add(n);
+                }
+            } else if (ComposeValidator.isValidDomain(n)) {
+                automate.add(n);
+            }
+        }
+        if (!automate.isEmpty() || !wildcards.isEmpty()) {
+            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) sb.append("\tlocal_certs\n");
+        }
+        if (!automate.isEmpty()) sb.append("\ttls_automate_names ").append(String.join(" ", automate)).append('\n');
         sb.append("}\n\n");
+        for (String w : wildcards) {
+            sb.append(w).append(" {\n");
+            if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
+                sb.append("\ttls internal\n");
+            } else {
+                sb.append(DnsProviders.tlsBlock(c.dnsProvider(), "\t"));
+            }
+            sb.append("\thandle {\n\t\tabort\n\t}\n}\n\n");
+        }
         sb.append("*.").append(c.baseDomain()).append(" {\n");
         if (c.tlsMode() == ClusterConfig.TlsMode.INTERNAL) {
             sb.append("\ttls internal\n");

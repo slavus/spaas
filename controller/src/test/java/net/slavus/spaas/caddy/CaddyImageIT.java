@@ -89,8 +89,12 @@ class CaddyImageIT {
                             ExternalRoute.Via.DIRECT, null, false).withResolved("203.0.113.7"),
                     new ExternalRoute("web", "web.apps.example.hr", "https://192.168.1.9", true,
                             ExternalRoute.Via.DIRECT, null, null, null, true));
-            byte[] caddyfile = CaddyfileRenderer.render(c, List.of(ldap, git), routes, nodes, null);
+            // plan 12: imena bez rute (tls_automate_names, Caddy >= 2.11.6) i wildcard s DNS-01 (vlastiti blok)
+            byte[] caddyfile = CaddyfileRenderer.render(c, List.of(ldap, git), routes, nodes, null,
+                    new java.util.TreeSet<>(List.of("ldap.apps.example.hr", "mail.example.org",
+                            "*.ldapadmin.apps.example.hr")));
             String text = new String(caddyfile, StandardCharsets.UTF_8);
+            assertTrue(text.contains("\ttls_automate_names ldap.apps.example.hr mail.example.org\n"), text);
             assertTrue(text.contains("layer4 {") && text.contains("udp/:5353") && text.contains("\t\t\t\ttls\n"), text);
             assertEquals(List.of("389:389/tcp", "636:636/tcp", "2222:2222/tcp", "5353:5353/udp", "5432:5432/tcp",
                     "8443:8443/tcp").stream().sorted().toList(),
