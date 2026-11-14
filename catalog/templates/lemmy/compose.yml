@@ -1,0 +1,145 @@
+services:
+  proxy:
+    image: nginx:1.28.0-alpine
+    env_file: .env
+    restart: unless-stopped
+    configs:
+      - source: nginx_conf
+        target: /etc/nginx/nginx.conf
+    depends_on: [lemmy, lemmy-ui]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: none
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 64M}
+  lemmy:
+    image: dessalines/lemmy:0.19.20
+    env_file: .env
+    restart: unless-stopped
+    # Lemmy reads secrets only from its config file and LEMMY_DATABASE_URL: both are built here from the
+    # environment, so no secret is written to compose.yml ($$ escapes compose)
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        umask 077
+        cat > /tmp/config.hjson <<EOF
+        {
+          hostname: "${domain}"
+          bind: "0.0.0.0"
+          port: 8536
+          tls_enabled: true
+          setup: {
+            admin_username: "admin"
+            admin_password: "$${LEMMY_ADMIN_PASSWORD}"
+            site_name: "Lemmy"
+          }
+          pictrs: {
+            url: "http://pictrs:8080/"
+            api_key: "$${PICTRS_API_KEY}"
+          }
+        }
+        EOF
+        export LEMMY_CONFIG_LOCATION=/tmp/config.hjson
+        export LEMMY_DATABASE_URL="postgres://lemmy:$${DB_PASSWORD}@db:5432/lemmy"
+        exec lemmy_server
+    depends_on:
+      db:
+        condition: service_healthy
+      pictrs:
+        condition: service_started
+    networks: [internal]
+    labels:
+      spaas.backup: none
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+  lemmy-ui:
+    image: dessalines/lemmy-ui:0.19.20
+    env_file: .env
+    restart: unless-stopped
+    depends_on: [lemmy]
+    networks: [internal]
+    labels:
+      spaas.backup: none
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+  pictrs:
+    image: asonix/pictrs:0.5.23
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/pictrs:/mnt"]
+    networks: [internal]
+    labels:
+      spaas.backup: files
+      spaas.owner: "991:991"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+  db:
+    image: postgres:17.11
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/db:/var/lib/postgresql/data"]
+    networks: [internal]
+    labels:
+      spaas.backup: postgres
+      spaas.owner: "999:999"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+configs:
+  nginx_conf:
+    # the routing of the official Lemmy setup (lemmy-ansible nginx_internal.conf): ActivityPub and every non-GET
+    # request go to the backend, pages to lemmy-ui
+    content: |
+      worker_processes 1;
+      events {
+        worker_connections 1024;
+      }
+      http {
+        upstream lemmy {
+          server lemmy:8536;
+        }
+        upstream lemmy-ui {
+          server lemmy-ui:1234;
+        }
+        map "$$request_method:$$http_accept" $$proxpass {
+          default "http://lemmy-ui";
+          "~^(?:GET|HEAD):.*?application\/(?:activity|ld)\+json" "http://lemmy";
+          "~^(?!(GET|HEAD)).*:" "http://lemmy";
+        }
+        server {
+          listen 8536;
+          server_tokens off;
+          client_max_body_size 20M;
+          proxy_set_header Host $$host;
+          proxy_set_header X-Real-IP $$remote_addr;
+          proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto https;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $$http_upgrade;
+          proxy_set_header Connection "upgrade";
+          location / {
+            proxy_pass $$proxpass;
+            rewrite ^(.+)/+$$ $$1 permanent;
+          }
+          location = /.well-known/security.txt {
+            proxy_pass http://lemmy-ui;
+          }
+          location ~ ^/(api|pictrs|feeds|nodeinfo|.well-known|version|sitemap.xml) {
+            proxy_pass http://lemmy;
+          }
+        }
+      }
+networks:
+  internal: {}
+  edge:
+    external: true

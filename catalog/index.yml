@@ -298,3 +298,13 @@ entries:
     license: AGPL-3.0-only
     source: https://github.com/immich-app/immich
     homepage: https://immich.app
+  - id: lemmy
+    version: 0.19.20
+    status: stable
+    path: templates/lemmy
+    sha256:
+      template.yml: 324e41bc82e628fd881f575f31683a2f4d23ce4d2808befe0d9ed1182b11d529
+      compose.yml: ededeb13b75149874a14ec138530e11097bcc1431f1ff870da5684cd31d33cb4
+    license: AGPL-3.0-only
+    source: https://github.com/LemmyNet/lemmy
+    homepage: https://join-lemmy.org

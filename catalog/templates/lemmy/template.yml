@@ -1,0 +1,29 @@
+name: Lemmy
+description: Link aggregator and forum for the fediverse
+expose:
+  container: proxy
+  port: 8536
+backup:
+  mode: app-stop
+secrets: [DB_PASSWORD, LEMMY_ADMIN_PASSWORD, PICTRS_API_KEY]
+env:
+  POSTGRES_USER: lemmy
+  POSTGRES_DB: lemmy
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  DB_PASSWORD: ${secret:DB_PASSWORD}
+  LEMMY_ADMIN_PASSWORD: ${secret:LEMMY_ADMIN_PASSWORD}
+  PICTRS_API_KEY: ${secret:PICTRS_API_KEY}
+  PICTRS__SERVER__API_KEY: ${secret:PICTRS_API_KEY}
+  LEMMY_UI_LEMMY_INTERNAL_HOST: lemmy:8536
+  LEMMY_UI_LEMMY_EXTERNAL_HOST: ${domain}
+  LEMMY_UI_HTTPS: "true"
+credentials: [LEMMY_ADMIN_PASSWORD]
+minMemoryMb: 384
+firstRunWarning: false
+notes: >-
+  Sign in as admin with the password shown once (LEMMY_ADMIN_PASSWORD); the admin and the site are created from it on
+  the first start only, so change the password in the profile settings afterwards. Check the registration mode and
+  federation in Admin settings before you announce the instance; the domain is part of every
+  federated identity, so it must not change once the instance federates. Lemmy sends no mail without an email
+  section in its config (password resets, notifications). Images are kept by pict-rs in /mnt (files) and posts in
+  postgres; the backup stops the app containers for a short while.
