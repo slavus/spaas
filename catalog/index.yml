@@ -156,7 +156,7 @@ entries:
     status: stable
     path: templates/wakapi
     sha256:
-      template.yml: 8674af2f694a9b90271c410c830cc6bce04b9be2a8c095fc8fdbaabfe9ce4e1a
+      template.yml: cabd4972f00419eb4cf6820f22a55f39062ba859ed9961879b59ae0dd8e20fc0
       compose.yml: 5bee1383f140b3f198457b5ae1c61f061f357ef1fa4b960e151aa6292e1a9fdb
     license: MIT
     source: https://github.com/muety/wakapi

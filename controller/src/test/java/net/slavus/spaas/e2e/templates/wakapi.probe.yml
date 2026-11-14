@@ -1,9 +1,10 @@
 # CatalogTemplateE2EIT: Wakapi (sqlite). Registracija i prijava kroz web obrasce (kolačić wakapi_auth), API ključ sa
-# stranice postavki (setup); podatak je heartbeat s projektom = marker, čitan kroz dnevni sažetak. remove = "clear_data" u
-# postavkama (briše heartbeatove i sažetke).
+# stranice postavki (setup); podatak je heartbeat s projektom = marker, čitan kroz sažetak zadnjih 7 dana (ne ovisi o
+# ponoći u vremenskoj zoni servera). remove = "clear_data" u postavkama (briše heartbeatove i sažetke asinkrono, 202;
+# IT ponavlja read dok podatak ne nestane).
 timeoutSec: 300
 check:
-  http: {path: /api/health, status: 200}
+  http: {path: /api/health, status: 200, contains: 'db=1'}
 setup:
   - http:
       method: POST
@@ -40,7 +41,7 @@ write:
     status: 201
 read:
   http:
-    path: '/api/summary?interval=today&api_key=${var:APIKEY}'
+    path: '/api/summary?interval=last_7_days&api_key=${var:APIKEY}'
     status: 200
     contains: '"key":"${marker}"'
 remove:
