@@ -192,3 +192,33 @@ entries:
     license: Apache-2.0
     source: https://github.com/gtsteffaniak/filebrowser
     homepage: https://filebrowserquantum.com
+  - id: miniflux
+    version: 2.3.4
+    status: stable
+    path: templates/miniflux
+    sha256:
+      template.yml: 548994e0893c169f4a2cb3f3c522c9860b04df77e79b736e26aae93bd87943da
+      compose.yml: 8bd29ff3213040b5a44cd12c7cba54b30dd55a7d07c6a682a21ba01d47359f01
+    license: Apache-2.0
+    source: https://github.com/miniflux/v2
+    homepage: https://miniflux.app
+  - id: vikunja
+    version: 2.7.1
+    status: draft
+    path: templates/vikunja
+    sha256:
+      template.yml: c5f2b5262cc30392058100a4133b9b5f4519cc2d4854a632fe9f2bc592716b5e
+      compose.yml: e0ca7aa97501b582cfc018f3d1552a90ee08fdcfc7e9b18092494829d8419032
+    license: AGPL-3.0-or-later
+    source: https://github.com/go-vikunja/vikunja
+    homepage: https://vikunja.io
+  - id: readeck
+    version: 0.23.5
+    status: draft
+    path: templates/readeck
+    sha256:
+      template.yml: 536187e800df2fc31003c26ea2f9c04a028db335c87a377e96da215ac0d88e90
+      compose.yml: bd59bbceba2393b8c0c9210972668dc61bdb11f3315f61a0aeee87e5ead5c1fe
+    license: AGPL-3.0-only
+    source: https://codeberg.org/readeck/readeck
+    homepage: https://readeck.org
