@@ -108,9 +108,13 @@ class ServiceCreationTest {
     final List<String> backups = new ArrayList<>();
     final List<String> audits = new ArrayList<>();
 
+    PostInstallPending pending;
+
     @BeforeEach
     void setUp() throws Exception {
-        applyState = new ApplyState(net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db")));
+        javax.sql.DataSource ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
+        applyState = new ApplyState(ds);
+        pending = new PostInstallPending(ds);
         Path bare = tmp.resolve("remote.git");
         Git.init().setBare(true).setInitialBranch("main").setDirectory(bare.toFile()).call().close();
         remoteUrl = bare.toUri().toString();
@@ -163,7 +167,7 @@ class ServiceCreationTest {
                     }
                     backups.add(svc + "|" + job.user());
                     job.step("Backup").ok("snimka");
-                }, initialCredentials, 2, Duration.ZERO);
+                }, initialCredentials, 2, Duration.ZERO, new ServiceSettings(store, changes), pending);
     }
 
     /** prvi backup čeka dok test ne otvori vrata (zadano otvorena) */
@@ -329,9 +333,9 @@ class ServiceCreationTest {
         Job job = finished(r.jobId());
         assertEquals(Job.OK, job.status(), job.snapshot().toString());
         assertEquals(List.of("demo|ana"), backups);
-        assertEquals(List.of("HTTPS", "postInstall", "Backup"),
+        assertEquals(List.of("postInstall", "Ruta", "HTTPS", "Backup"),
                 job.snapshot().steps().stream().map(Job.StepView::name).toList());
-        // redoslijed: chown novih direktorija prije pulla, baza prije ostalih, HTTPS s edgea, pa postInstall
+        // redoslijed: chown novih direktorija prije pulla, baza prije ostalih; postInstall, ruta, pa HTTPS s edgea
         List<String> cmds = n2.commands();
         assertTrue(cmds.indexOf(cmds.stream().filter(c -> c.contains("chown 999:999")).findFirst().orElseThrow())
                 < cmds.indexOf(cmds.stream().filter(c -> c.endsWith(" pull")).findFirst().orElseThrow()), cmds.toString());
@@ -520,6 +524,79 @@ class ServiceCreationTest {
         ServiceCreation.Created c = creation().create(withHead(r, store.head(), false, false), "ana");
         assertTrue(c.credentials().isEmpty());
         assertTrue(remote().read("services/own/compose.yml").isPresent());
+    }
+
+    /** Caddyfile u remoteu sadrži rutu domene (ruta je javna tek kad je u Caddyfileu). */
+    private boolean routed(String domain) {
+        return remote().read(net.slavus.spaas.repo.RepoPaths.caddyfile())
+                .map(b -> new String(b, java.nio.charset.StandardCharsets.UTF_8).contains(domain)).orElse(false);
+    }
+
+    /** postInstall ne uspije: ruta ostaje isključena, posao je neuspio, pažnja kaže da servis nije izložen. */
+    @Test
+    void routeNotEnabledWhenPostInstallFails() {
+        List<Boolean> routedDuringPost = new ArrayList<>();
+        n2.when(c -> c.contains(" exec -T "), () -> {
+            routedDuringPost.add(routed("demo.test.local"));
+            return new ExecResult(1, "", "boom");
+        });
+        ServiceCreation c = creation();
+        ServiceCreation.Created r = c.create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        Job job = finished(r.jobId());
+
+        assertEquals(Job.FAILED, job.status(), job.snapshot().toString());
+        assertEquals(List.of(false), routedDuringPost);
+        assertFalse(routed("demo.test.local"));
+        assertNull(ClusterState.load(remote()).services().get("demo").domain());
+        List<Attention> a = pending.issues("demo");
+        assertEquals(1, a.size(), a.toString());
+        assertEquals(PostInstallPending.KIND, a.get(0).kind());
+        assertTrue(a.get(0).message().contains("demo.test.local"), a.get(0).message());
+        // prvi backup ipak ide: podaci su na nodeu
+        assertEquals(List.of("demo|ana"), backups);
+    }
+
+    /** postInstall uspije: tek tada ruta (domena u gitu i Caddyfileu), pa HTTPS i prvi backup. */
+    @Test
+    void routeEnabledAfterPostInstallSucceeds() {
+        List<Boolean> routedDuringPost = new ArrayList<>();
+        n2.when(c -> c.contains(" exec -T "), () -> {
+            routedDuringPost.add(routed("demo.test.local"));
+            return new ExecResult(0, "", "");
+        });
+        ServiceCreation.Created r = creation().create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        Job job = finished(r.jobId());
+
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertEquals(List.of(false), routedDuringPost);
+        assertTrue(routed("demo.test.local"));
+        ServiceSpec spec = ClusterState.load(remote()).services().get("demo");
+        assertEquals("demo.test.local", spec.domain());
+        assertEquals(new ServiceSpec.Expose("app", 3000), spec.expose());
+        assertEquals(List.of("postInstall", "Ruta", "HTTPS", "Backup"),
+                job.snapshot().steps().stream().map(Job.StepView::name).toList());
+        assertTrue(pending.issues("demo").isEmpty());
+    }
+
+    /** Ponovljeni postInstall nakon neuspjeha: uspjeh uključuje rutu i skida pažnju. */
+    @Test
+    void rerunPostInstallEnablesRoute() {
+        java.util.concurrent.atomic.AtomicBoolean fail = new java.util.concurrent.atomic.AtomicBoolean(true);
+        n2.when(c -> c.contains(" exec -T "), () -> fail.get() ? new ExecResult(1, "", "boom")
+                : new ExecResult(0, "", ""));
+        ServiceCreation c = creation();
+        ServiceCreation.Created r = c.create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        assertEquals(Job.FAILED, finished(r.jobId()).status());
+
+        fail.set(false);
+        Job job = finished(c.rerunPostInstall("demo", "ana"));
+        assertEquals(Job.OK, job.status(), job.snapshot().toString());
+        assertTrue(routed("demo.test.local"));
+        assertTrue(pending.issues("demo").isEmpty());
+        assertThrows(ValidationException.class, () -> c.rerunPostInstall("demo", "ana"));
     }
 
     /** Commits and pushes files through an independent clone. */

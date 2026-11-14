@@ -593,4 +593,9 @@ public class ChangeService {
         if (!reloaded.error().isEmpty()) notice[0] = reloaded.error();
         return null;
     }
+
+    /** Dešifrirani {@code .env} servisa iz trenutnog stanja repoa (npr. za redakciju izlaza naredbi). */
+    public net.slavus.spaas.secrets.EnvFile currentEnv(String svc) {
+        return ClusterState.load(git).env(svc, crypto, identity.get());
+    }
 }

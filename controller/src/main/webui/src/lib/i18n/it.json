@@ -1200,7 +1200,8 @@
 			"PORT_IN_USE": "Una porta che la nuova versione pubblica sull’edge è occupata; liberala o cambia la porta in /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "La nuova versione supporta un formato del repository più vecchio di quello attuale e leggerebbe soltanto il repository.",
 			"SELF_IMAGE_UNKNOWN": "Il controller non è stato installato con install.sh, quindi non può aggiornarsi da solo.",
-			"SELF_UPGRADE_RUNNING": "Un aggiornamento di spaas è già in corso."
+			"SELF_UPGRADE_RUNNING": "Un aggiornamento di spaas è già in corso.",
+			"POST_INSTALL_NOT_PENDING": "Il servizio non ha alcuna rotta in attesa di postInstall."
 		}
 	},
 	"backup": {
@@ -3023,5 +3024,9 @@
 		"caddyPreskocen": "Caddy non è stato avviato: su questo server è già attivo un altro server web. Rilevalo più tardi nell'interfaccia (Nodi → edge).",
 		"caddyNeuspio": "Caddy non si è avviato: {poruka}",
 		"podnozje": "modalità di configurazione · solo tramite il tunnel SSH"
+	},
+	"postInstall": {
+		"naslov": "Il servizio non è esposto",
+		"ponovi": "Riesegui postInstall"
 	}
 }

@@ -654,6 +654,20 @@ public class ServiceResource {
      * {@code VIEW_AS_READ_ONLY}; prečesto 429 {@value #REVEAL_RATE_LIMITED}. Svaki prikaz je u auditu (tko, servis,
      * ključ; nikad vrijednost), a odgovor se ne sprema u predmemoriju preglednika ni posrednika.
      */
+    /**
+     * Ponovno pokreće naredbe predloška nakon instalacije ({@code postInstall}) za servis čija HTTPS ruta čeka
+     * njihov uspjeh; uspjeh uključuje rutu. Vraća id posla; 422 POST_INSTALL_NOT_PENDING kad nijedna ruta servisa ne čeka postInstall.
+     */
+    @Requires(value = SVC_DEPLOY, scope = SERVICE)
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/post-install")
+    public Map<String, String> rerunPostInstall(@PathParam("name") String name,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", creation.rerunPostInstall(name, author));
+    }
+
     @Requires(value = Perm.SVC_SECRETS, scope = SERVICE)
     @POST
     @jakarta.ws.rs.Path("/services/{name}/env/reveal")
