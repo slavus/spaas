@@ -645,10 +645,18 @@ public final class BackupPlanner {
             }
             return hooks.stream()
                     .map(String::trim)
-                    .map(h -> new BackupStep("hook", which + " hook: " + h,
-                            "(cd " + quote(svcDir) + " && " + h + "\n)"))
+                    .map(h -> new BackupStep("hook", which + " hook: " + h, hookShell(svcDir, h)))
                     .toList();
         }
+    }
+
+    /**
+     * Hook kao shell u direktoriju servisa (unutar {@code spaas/node}). Zagrada koja ga zatvara je u novom retku:
+     * komentar na kraju hooka ({@code ... # objašnjenje}) je inače proguta. Dijeli ga vraćanje
+     * ({@link RestoreService}), koje nakon pokretanja izvodi post hookove.
+     */
+    static String hookShell(String svcDir, String hook) {
+        return "(cd " + quote(svcDir) + " && " + hook.trim() + "\n)";
     }
 
     /** Bind mount {@code ./_data/<dir>[/<subPath>]:<target>[:opcije]}. */

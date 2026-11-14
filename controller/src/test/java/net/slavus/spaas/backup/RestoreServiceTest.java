@@ -847,6 +847,63 @@ class RestoreServiceTest {
         assertTrue(commands().get(commands().size() - 1).contains("rm -rf -- " + WORK), commands().toString());
     }
 
+    /** Spec s backup hookovima kao predložak s načinom održavanja (npr. Nextcloud). */
+    static ServiceSpec specWithHooks() {
+        ServiceSpec s = spec();
+        return new ServiceSpec(s.name(), s.node(), null, s.domain(), s.expose(), null,
+                new ServiceSpec.Backup("app-stop", null, null, null,
+                        List.of("docker compose exec -T web maintenance-on"),
+                        List.of("docker compose exec -T web maintenance-off")), null);
+    }
+
+    @Test
+    void inplaceRestoreRunsPostHooksAfterStart() throws Exception {
+        // snimka je nastala s uključenim održavanjem (pre hook); post hook ga nakon vraćanja isključuje
+        remoteCommit(Map.of("services/alfa/app.yml", RepoYaml.write(specWithHooks())));
+        store.fetchAndFastForward();
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.OK, job.status(), job.log());
+        int up = indexOf(c -> c.equals(CMD + " up -d"));
+        int hook = indexOf(c -> c.contains("maintenance-off"));
+        assertTrue(up >= 0 && hook > up, commands().toString());
+        String script = commands().get(hook);
+        assertTrue(script.startsWith("docker exec spaas-node bash -c "), script);
+        assertTrue(script.contains("cd /services/alfa && docker compose exec -T web maintenance-off"), script);
+        assertFalse(any("maintenance-on"), "pre hook se pri vraćanju ne izvodi");
+    }
+
+    @Test
+    void copyRestoreRunsSnapshotPostHooksInCopyDirectory() {
+        edge.seed(WORK + "/config/app.yml", RepoYaml.write(specWithHooks()));
+
+        String id = service().start("alfa", TS, "all", "copy", "edge", null, "ana");
+        Job job = jobs.get(id).orElseThrow();
+        assertTrue(job.await(Duration.ofSeconds(30)), "posao nije završio");
+
+        assertEquals(Job.OK, job.snapshot().status(), job.snapshot().log());
+        int hook = indexOf(c -> c.contains("maintenance-off"));
+        assertTrue(hook >= 0, commands().toString());
+        assertTrue(commands().get(hook).contains("cd /services/alfa-restore && docker compose exec -T web"),
+                commands().get(hook));
+    }
+
+    @Test
+    void failedPostHookFailsRestoreAfterDataIsBack() throws Exception {
+        remoteCommit(Map.of("services/alfa/app.yml", RepoYaml.write(specWithHooks())));
+        store.fetchAndFastForward();
+        edge.when(c -> c.contains("maintenance-off"), () -> new ExecResult(1, "", "occ: greška"));
+
+        Job.Snapshot job = restore("files", "inplace");
+
+        assertEquals(Job.FAILED, job.status(), job.log());
+        assertTrue(job.log().contains("Post hook"), job.log());
+        assertTrue(job.log().contains("podaci su vraćeni"), job.log());
+        // servis je pokrenut i ostaje pokrenut: nema oporavka iz sigurnosne snimke
+        assertEquals(1, commands().stream().filter(c -> c.equals(CMD + " up -d")).count(), commands().toString());
+    }
+
     @Test
     void inplaceTakesSafetyBackupFirst() {
         Job.Snapshot job = restore("files", "inplace");

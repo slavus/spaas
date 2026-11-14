@@ -825,6 +825,7 @@ public class RestoreService {
                 if (layout != null) {
                     layout.done(job);
                 }
+                runPostHooks(ex, job, config != null ? config.spec() : current, targetDir);
                 job.log("Vraćanje gotovo: " + p.targetService() + " iz snimke " + iso(p.ts()));
             } catch (RuntimeException e) {
                 if (layout != null && committed[0]) {
@@ -1150,6 +1151,23 @@ public class RestoreService {
             }
         } catch (RuntimeException e) {
             job.log("Brisanje radnog direktorija " + work + " nije uspjelo: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Post hookovi servisa ({@code backup.post} specifikacije koja vrijedi nakon vraćanja) nakon pokretanja: snimka
+     * nastaje nakon pre hookova (npr. uključen način održavanja), pa vraćeni podaci nose to stanje dok ga post hook
+     * ne poništi. Pre hookovi se ne izvode. Neuspjeh ruši posao, ali ne vraća sigurnosnu snimku: podaci su vraćeni
+     * i servis radi.
+     */
+    private static void runPostHooks(NodeExecutor ex, Job job, ServiceSpec spec, String targetDir) {
+        List<String> post = spec == null || spec.backup() == null || spec.backup().post() == null ? List.of()
+                : spec.backup().post();
+        for (String h : post) {
+            JobStep s = job.step("Post hook: " + h.trim());
+            mustInNode(ex, job, s, BackupPlanner.hookShell(targetDir, h), TIMEOUT,
+                    "Post hook nije uspio (podaci su vraćeni i servis radi; izvedi ga ručno)");
+            s.ok("");
         }
     }
 
