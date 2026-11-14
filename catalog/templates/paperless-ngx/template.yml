@@ -1,0 +1,37 @@
+name: Paperless-ngx
+description: Scan, index and archive documents with OCR and full-text search
+expose:
+  container: webserver
+  port: 8000
+backup:
+  mode: online
+secrets: [DB_PASSWORD, PAPERLESS_SECRET_KEY, ADMIN_PASSWORD]
+env:
+  POSTGRES_USER: paperless
+  POSTGRES_DB: paperless
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  PAPERLESS_DBENGINE: postgresql
+  PAPERLESS_DBHOST: db
+  PAPERLESS_DBUSER: paperless
+  PAPERLESS_DBNAME: paperless
+  PAPERLESS_DBPASS: ${secret:DB_PASSWORD}
+  PAPERLESS_REDIS: redis://broker:6379
+  PAPERLESS_SECRET_KEY: ${secret:PAPERLESS_SECRET_KEY}
+  PAPERLESS_URL: https://${domain}
+  # Caddy is the only proxy in front: its X-Forwarded-For entry is the client address for the login rate limit
+  PAPERLESS_ALLAUTH_TRUSTED_PROXY_COUNT: "1"
+  PAPERLESS_ADMIN_USER: admin
+  PAPERLESS_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  # one worker each keeps memory low on a small server; raise for faster OCR of large batches
+  PAPERLESS_WEBSERVER_WORKERS: "1"
+  PAPERLESS_TASK_WORKERS: "1"
+  PAPERLESS_THREADS_PER_WORKER: "1"
+  PAPERLESS_OCR_LANGUAGE: eng
+credentials: [PAPERLESS_ADMIN_PASSWORD]
+minMemoryMb: 1024
+firstRunWarning: false
+notes: >-
+  Sign in as admin with the password shown once (PAPERLESS_ADMIN_PASSWORD); the account is created on the first
+  start only. Upload documents in the web interface or through the API. OCR uses English; set PAPERLESS_OCR_LANGUAGE
+  (for example deu+eng) on the service's .env tab for other languages. Mail (consumption from a mailbox) is set up in
+  the web interface.

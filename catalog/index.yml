@@ -222,3 +222,33 @@ entries:
     license: AGPL-3.0-only
     source: https://codeberg.org/readeck/readeck
     homepage: https://readeck.org
+  - id: paperless-ngx
+    version: 3.3.4
+    status: stable
+    path: templates/paperless-ngx
+    sha256:
+      template.yml: 4d088e0e4b7ceb56f2b378abf7d5ce41ab2f35822d99709b56cedf56c812ee08
+      compose.yml: 77d80c00cd12bafabc760b4526e1503173e41aecf3b089e931a5943f070133dc
+    license: GPL-3.0-only
+    source: https://github.com/paperless-ngx/paperless-ngx
+    homepage: https://docs.paperless-ngx.com
+  - id: bookstack
+    version: 26.09.2
+    status: draft
+    path: templates/bookstack
+    sha256:
+      template.yml: 66c1ff34c5d83c6fed523e9b24ab6e1bc6ff0930ae7c7456345cb38a59cb18c0
+      compose.yml: a62e145b6f8ae2e5b3537cec85c0305c38e8c15a907609260e0f68d33b7909be
+    license: MIT
+    source: https://github.com/BookStackApp/BookStack
+    homepage: https://www.bookstackapp.com
+  - id: outline
+    version: 1.11.0
+    status: draft
+    path: templates/outline
+    sha256:
+      template.yml: 9a235c2f39c3936f4ca9e72279ae3ad1e06c00f294e0c008a00e39041dec36b4
+      compose.yml: 19974e1828315f5b30d4d74fab98f8145212585450bad0fabc12246feb964785
+    license: BSL-1.1
+    source: https://github.com/outline/outline
+    homepage: https://www.getoutline.com

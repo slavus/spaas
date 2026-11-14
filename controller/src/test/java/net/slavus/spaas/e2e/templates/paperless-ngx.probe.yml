@@ -1,0 +1,48 @@
+# CatalogTemplateE2EIT: Paperless-ngx (postgres + datoteke u media). Admin iz predloška (PAPERLESS_ADMIN_*), token
+# kroz /api/token/. setup šalje tekstni dokument <marker>.txt (obrada je asinkrona); write čeka dok se dokument ne
+# pojavi u pretrazi i uzima njegov id. read preuzima izvornu datoteku (provjera datoteka u media, ne samo baze).
+# remove premješta dokument u smeće (preuzimanje tada vraća 404).
+timeoutSec: 600
+check:
+  http: {path: /accounts/login/, status: 200}
+setup:
+  - http:
+      method: POST
+      path: /api/token/
+      headers: {Content-Type: application/json}
+      body: '{"username":"admin","password":"${credential:PAPERLESS_ADMIN_PASSWORD}"}'
+      status: 200
+      capture: {TOKEN: '"token":\s*"([0-9a-f]+)"'}
+  - http:
+      method: POST
+      path: /api/documents/post_document/
+      headers: {Content-Type: 'multipart/form-data; boundary=spaasitboundary', Authorization: 'Token ${var:TOKEN}'}
+      body: "--spaasitboundary\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n${marker}\r\n--spaasitboundary\r\nContent-Disposition: form-data; name=\"document\"; filename=\"${marker}.txt\"\r\nContent-Type: text/plain\r\n\r\nspaas backup check ${marker}\r\n--spaasitboundary--\r\n"
+      status: 200
+login:
+  http:
+    method: POST
+    path: /api/token/
+    headers: {Content-Type: application/json}
+    body: '{"username":"admin","password":"${credential:PAPERLESS_ADMIN_PASSWORD}"}'
+    status: 200
+    capture: {TOKEN: '"token":\s*"([0-9a-f]+)"'}
+write:
+  http:
+    path: '/api/documents/?title__iexact=${marker}'
+    headers: {Authorization: 'Token ${var:TOKEN}'}
+    status: 200
+    contains: '"title":"${marker}"'
+    capture: {DOC: '"results":\s*\[\s*\{\s*"id":\s*(\d+)'}
+read:
+  http:
+    path: '/api/documents/${var:DOC}/download/?original=true'
+    headers: {Authorization: 'Token ${var:TOKEN}'}
+    status: 200
+    contains: 'spaas backup check ${marker}'
+remove:
+  http:
+    method: DELETE
+    path: '/api/documents/${var:DOC}/'
+    headers: {Authorization: 'Token ${var:TOKEN}'}
+    status: 204
