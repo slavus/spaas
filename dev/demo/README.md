@@ -31,6 +31,11 @@ Lozinke su u `dev/demo/seed/credentials.txt`. Datoteka se generira i ne commita 
   labeli i po compose projektu `spaas-demo`. Nikad ne radi `prune`.
 - Na hostu se otvaraju samo `127.0.0.1:18080` (GUI) i `127.0.0.1:18443` (Caddy). Portovi se mijenjaju varijablama
   `SPAAS_DEMO_GUI_PORT` i `SPAAS_DEMO_HTTPS_PORT`.
+- Bazni imageovi koje build povuče (npr. `caddy:2.11.9`, baze iz `Dockerfile.jvm`) i Docker build cache ostaju na
+  hostu bez labele i `down.sh` ih ne briše. To je namjerno: ne čistiti ih s `docker image prune` ni
+  `docker builder prune`, jer bi to obrisalo i tuđe imageove i cache (spaas-dev i drugi projekti).
+- Mreža demo klastera je fiksno `10.251.80.0/24`. Ako se preklapa s postojećom Docker mrežom, `compose up` pada;
+  provjera: `docker network inspect $(docker network ls -q) -f '{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
 - Imageove servisa (nginx, postgres, garage…) povlači Docker unutar nodeova. Nestaju s volumenima nodeova.
 
 ## Kako radi

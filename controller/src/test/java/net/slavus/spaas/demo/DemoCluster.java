@@ -148,6 +148,9 @@ public final class DemoCluster {
             put("/api/users/" + u.getKey() + "/assignments", u.getValue());
             lines.add(u.getKey() + " " + pw);
         }
+        Files.deleteIfExists(creds);
+        Files.createFile(creds, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
         Files.writeString(creds, String.join("\n", lines) + "\n");
 
         say("zaustavljen servis (docs) i drift (api)");

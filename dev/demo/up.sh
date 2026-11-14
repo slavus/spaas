@@ -35,7 +35,7 @@ START=$(date +%s)
 say() { printf '\n\033[1;33m== %s (%ss)\033[0m\n' "$*" "$(($(date +%s) - START))"; }
 die() { echo "up.sh: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null || die "nedostaje $1"; }
-need docker; need java; need ssh-keygen; need curl
+need docker; need java; need ssh-keygen; need curl; need jq
 
 compose() { SPAAS_DEMO_AUTHORIZED_KEY="$(cat "$KEYS/id_ed25519.pub")" docker compose -f "$HERE/compose.yml" "$@"; }
 on() { local n="$1"; shift; docker exec -i "spaas-demo-$n-1" "$@"; }
@@ -123,7 +123,21 @@ jrun net.slavus.spaas.demo.DemoCluster "$DATA" $SWARM
 
 # ---------------------------------------------------------------- povijest
 say "povijest (DemoHistorySeeder, kontroler zaustavljen)"
-sleep 20 # prva sinkronizacija backupa i metrika
+# prva sinkronizacija: čekaj dok kolektor ne vidi sva tri noda i postgres nema prvi pravi backup (najviše 3 min)
+JAR="$DATA/poll-cookies"
+DEMO_PW=$(sed -n 's/^demo //p' "$HERE/seed/credentials.txt")
+synced=""
+for i in $(seq 1 90); do
+  curl -sf -o /dev/null -c "$JAR" -H 'Content-Type: application/json' \
+    --data-binary "$(jq -nc --arg p "$DEMO_PW" '{username: "demo", password: $p}')" \
+    "http://127.0.0.1:$GUI_PORT/api/auth/login" || true
+  st=$(curl -sf -b "$JAR" "http://127.0.0.1:$GUI_PORT/api/metrics/nodes" | jq -r '[.nodes[].state] | join(",")' || true)
+  nb=$(curl -sf -b "$JAR" "http://127.0.0.1:$GUI_PORT/api/services/postgres/backups" | jq 'length' || echo 0)
+  if [ "$st" = "ok,ok,ok" ] && [ "${nb:-0}" -ge 1 ]; then synced=1; break; fi
+  sleep 2
+done
+rm -f "$JAR"
+[ -n "$synced" ] || die "prva sinkronizacija nije gotova (nodeovi: ${st:-?}, backupi: ${nb:-?})"
 on edge sh -c 'cd /opt/spaas && docker compose stop controller' >/dev/null 2>&1
 WORK="$DATA/seed-work"
 rm -rf "$WORK" && mkdir -p "$WORK"
