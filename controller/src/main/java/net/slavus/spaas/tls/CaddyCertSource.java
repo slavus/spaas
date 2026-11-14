@@ -23,13 +23,17 @@ import net.slavus.spaas.node.NodeExecutor;
  * slovima, a {@code *} postaje {@code wildcard_}. Među issuerima se bira važeći certifikat (list pokriva ime,
  * {@code notBefore ≤ sada < notAfter}, ključ pripada certifikatu): ACME ispred internal ({@code local}), pa
  * najkasniji {@code notAfter}. Internal se uzima samo kad je klaster na {@code tls internal}. Ključ se čita kroz
- * stdout ({@link NodeExecutor#read}), nikad kroz argv.
+ * stdout ({@link NodeExecutor#read}), nikad kroz argv. SSH korisnik edgea mora moći čitati storage (root); inače
+ * jasna greška. {@link #storageKey} preslikava samo znakove koji prolaze validaciju imena ({@code *} → {@code wildcard_}).
  */
 public class CaddyCertSource {
 
     /** Issuer Caddyjevog lokalnog CA ({@code tls internal}). */
     static final String INTERNAL_ISSUER = "local";
     static final Duration TIMEOUT = Duration.ofSeconds(30);
+    static final int NO_ACCESS = 3;
+    static final String ACCESS_HINT = "SSH korisnik edgea ne može čitati Caddyjev storage "
+            + "(ključevi su root 0600): isporuka certifikata traži root na edgeu";
     private static final Pattern STORAGE_KEY = Pattern.compile("[a-z0-9][a-z0-9._-]*");
     private static final Pattern ISSUER = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
@@ -63,8 +67,13 @@ public class CaddyCertSource {
     public Optional<CertPair> read(NodeExecutor edge, String name) {
         String key = storageKey(name);
         if (key == null) return Optional.empty();
-        ExecResult r = edge.exec("cd " + quote(certificatesDir) + " 2>/dev/null || exit 0; for i in *; do [ -f \"$i\"/"
+        String d = quote(certificatesDir);
+        ExecResult r = edge.exec("[ -e " + d + " ] || exit 0; cd " + d + " 2>/dev/null && [ -r . ] || exit "
+                + NO_ACCESS + "; for i in *; do [ -f \"$i\"/"
                 + quote(key + "/" + key + ".crt") + " ] && printf '%s\\n' \"$i\"; done; exit 0", TIMEOUT);
+        if (r.exitCode() == NO_ACCESS) {
+            throw new IllegalStateException(ACCESS_HINT);
+        }
         if (!r.ok()) {
             throw new IllegalStateException("Popis certifikata na edgeu nije uspio: " + r.stderr().strip());
         }
@@ -85,7 +94,12 @@ public class CaddyCertSource {
         found.sort(Comparator.comparing(Candidate::internal)
                 .thenComparing(c -> c.leaf().getNotAfter().toInstant(), Comparator.reverseOrder()));
         for (Candidate c : found) {
-            byte[] keyPem = edge.read(base(c.issuer(), key) + ".key").orElse(null);
+            byte[] keyPem;
+            try {
+                keyPem = edge.read(base(c.issuer(), key) + ".key").orElse(null);
+            } catch (IllegalStateException e) {
+                throw new IllegalStateException(ACCESS_HINT + " (" + e.getMessage() + ")");
+            }
             if (keyPem == null) continue;
             PrivateKey pk;
             try {

@@ -12,6 +12,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -35,6 +36,13 @@ final class Pem {
 
     private Pem() {}
 
+    /** Vlastita greška (poruka bez sadržaja ključa); sve ostale iznimke parsera se zamjenjuju općom porukom. */
+    private static final class KeyProblem extends IllegalArgumentException {
+        KeyProblem(String message) {
+            super(message);
+        }
+    }
+
     /** Svi certifikati redom (prvi je list); prazno kad ih nema ili su neispravni. */
     static List<X509Certificate> certificates(byte[] pem) {
         List<X509Certificate> out = new ArrayList<>();
@@ -55,14 +63,15 @@ final class Pem {
         while (m.find()) {
             String type = m.group(1);
             if (!type.endsWith("PRIVATE KEY")) continue;
+            byte[] der = null;
             try {
-                byte[] der = Base64.getMimeDecoder().decode(m.group(2));
+                der = Base64.getMimeDecoder().decode(m.group(2));
                 PrivateKeyInfo pki = switch (type) {
                     case "PRIVATE KEY" -> PrivateKeyInfo.getInstance(der);
                     case "EC PRIVATE KEY" -> {
                         ECPrivateKey ec = ECPrivateKey.getInstance(der);
                         if (ec.getParametersObject() == null) {
-                            throw new IllegalArgumentException("EC ključ bez parametara krivulje");
+                            throw new KeyProblem("EC ključ bez parametara krivulje");
                         }
                         yield new PrivateKeyInfo(new AlgorithmIdentifier(X9ObjectIdentifiers.id_ecPublicKey,
                                 ec.getParametersObject()), ec);
@@ -70,20 +79,22 @@ final class Pem {
                     case "RSA PRIVATE KEY" -> new PrivateKeyInfo(
                             new AlgorithmIdentifier(PKCSObjectIdentifiers.rsaEncryption, DERNull.INSTANCE),
                             org.bouncycastle.asn1.pkcs.RSAPrivateKey.getInstance(der));
-                    default -> throw new IllegalArgumentException("nepodržana vrsta ključa " + type);
+                    default -> throw new KeyProblem("nepodržana vrsta ključa " + type);
                 };
                 var oid = pki.getPrivateKeyAlgorithm().getAlgorithm();
                 String alg = oid.equals(X9ObjectIdentifiers.id_ecPublicKey) ? "EC"
                         : oid.equals(PKCSObjectIdentifiers.rsaEncryption) ? "RSA"
                         : "1.3.101.112".equals(oid.getId()) ? "Ed25519"
                         : null;
-                if (alg == null) throw new IllegalArgumentException("nepodržan algoritam ključa " + oid);
+                if (alg == null) throw new KeyProblem("nepodržan algoritam ključa " + oid);
                 return KeyFactory.getInstance(alg).generatePrivate(new PKCS8EncodedKeySpec(pki.getEncoded()));
-            } catch (IllegalArgumentException e) {
+            } catch (KeyProblem e) {
                 throw e;
             } catch (Exception e) {
                 // bez uzroka: iznimka parsera može nositi dijelove ključa
                 throw new IllegalArgumentException("neispravan privatni ključ (" + type + ")");
+            } finally {
+                if (der != null) Arrays.fill(der, (byte) 0);
             }
         }
         throw new IllegalArgumentException("nema privatnog ključa u PEM-u");

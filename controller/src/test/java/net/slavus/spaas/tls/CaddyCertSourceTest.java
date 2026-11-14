@@ -92,4 +92,24 @@ class CaddyCertSourceTest {
         assertEquals(Optional.empty(), source(true).read(none, "a b; rm -rf /"));
         assertTrue(none.commands().isEmpty());
     }
+
+    @Test
+    void unreadableStorageIsClearError() {
+        var ex = new RecordingExecutor().when("for i in *", new ExecResult(3, "", "nema prava"));
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> source(true).read(ex, "mail.example.com"));
+        assertTrue(e.getMessage().contains("root"), e.getMessage());
+    }
+
+    @Test
+    void keyNotInJsonNorParserErrors() throws Exception {
+        var g = TestCerts.generate(30, true, "mail.example.com");
+        CertPair p = CertPair.of(g.chainPem(), g.keyPem(), Instant.now(), LE);
+        String json = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules().writeValueAsString(p);
+        assertTrue(!json.contains("keyPem") && !json.contains("PRIVATE"), json);
+        // neispravan DER: poruka bez detalja parsera
+        byte[] bad = TestCerts.pem("PRIVATE KEY", new byte[] {0x30, 0x03, 0x02, 0x01, 0x07, 0x55, 0x66});
+        var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> Pem.privateKey(bad));
+        assertEquals("neispravan privatni ključ (PRIVATE KEY)", e.getMessage());
+    }
 }

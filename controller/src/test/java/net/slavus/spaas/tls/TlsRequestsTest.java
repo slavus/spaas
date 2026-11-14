@@ -119,6 +119,13 @@ class TlsRequestsTest {
         assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
                 COMPOSE.replace("spaas.tls.dir: /certs", "spaas.tls.dir: /etc/certs"),
                 spec("ldap.example.com", null), false));
+        // kontejner ne smije pisati u direktorij certifikata (root ga puni): samo :ro
+        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+                COMPOSE.replace("./_data/certs/ldap.example.com:/certs:ro", "./_data/certs/ldap.example.com:/certs"),
+                spec("ldap.example.com", null), false));
+        assertEquals(List.of("TLS_MOUNT_MISSING"), codes(
+                COMPOSE.replace("/certs:ro", "/certs:rw"), spec("ldap.example.com", null), false));
+        assertEquals(List.of(), codes(COMPOSE.replace("/certs:ro", "/certs:ro,z"), spec("ldap.example.com", null), false));
         assertEquals(List.of("TLS_DIR_INVALID"), codes(
                 COMPOSE.replace("spaas.tls.dir: /certs", "spaas.tls.dir: certs"),
                 spec("ldap.example.com", null), false));

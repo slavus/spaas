@@ -7,10 +7,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.PrivateKey;
+import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,72 +23,60 @@ import net.slavus.spaas.node.ExecResult;
 import net.slavus.spaas.node.NodeExecutor;
 
 /**
- * Isporuka certifikata na node servisa u {@code <servis>/_data/certs/<ime>/}. Formati: {@code pem}
- * ({@code fullchain.pem} 0644, {@code privkey.pem} 0600), {@code combined} ({@code combined.pem} 0600, ključ pa
- * lanac), {@code pkcs12} ({@code cert.p12} 0600, gradi ga kontroler s lozinkom iz tajne {@code TLS_P12_PASSWORD}).
+ * Isporuka certifikata na node servisa u {@code <servis>/_data/certs/<ime>/} (kontejner ga montira samo za čitanje,
+ * {@code :ro}, što provjerava {@link TlsRequests#check}). Formati: {@code pem} ({@code fullchain.pem} 0644,
+ * {@code privkey.pem} 0600), {@code combined} ({@code combined.pem} 0600, ključ pa lanac), {@code pkcs12}
+ * ({@code cert.p12} 0600, gradi ga kontroler s lozinkom iz tajne {@code TLS_P12_PASSWORD}; JDK zadano PBES2
+ * AES-256-CBC + HMAC-SHA256 — čitaju ga OpenSSL ≥ 1.1.1 i Java ≥ 8u301).
  *
- * <p>Sadržaj ide samo kroz stdin ({@link NodeExecutor#write}: {@code umask 077}, privremena datoteka pa {@code mv}),
- * nikad kroz argv ni poruke grešaka. Par se mijenja kao cjelina: sve datoteke (i oznaka isporuke
- * {@value #DELIVERED_FILE}) najprije se zapišu kao {@code *}{@value #NEW_SUFFIX} u istom direktoriju, zatim popis
- * imena u {@value #COMMIT_FILE}, a jedna odvojena ({@code setsid}) naredba ih premješta na mjesto i briše popis.
- * Prekid prije popisa ostavlja stari par; prekid usred premještanja dovršava sljedeći dodir s direktorijem
- * ({@link #deliver} ili {@link #deliveredHash}) jer je popis još tu. Oznaka se premješta zadnja, pa
- * {@link #deliveredHash} ne priznaje isporuku dok nije cijela.
+ * <p>Raspored (uzorak {@code ..data} iz Kubernetesa), direktorij je u vlasništvu korisnika SSH-a (root) i 0755:
+ * <pre>
+ *   .gen-&lt;sažetak&gt;-&lt;slučajno&gt;/  cijela generacija: datoteke formata + oznaka {@value #DELIVERED_FILE}
+ *   .live -&gt; .gen-…                relativni link; njegova zamjena (jedan rename) je trenutak isporuke
+ *   fullchain.pem -&gt; .live/fullchain.pem   stabilni linkovi, aplikacija čita ove putanje
+ * </pre>
+ * Generacija se priprema izvan montiranog direktorija ({@code _data/certs/.staging/<ime>}, 0700, isti datotečni
+ * sustav), sadržaj ide samo kroz stdin ({@link NodeExecutor#write}), vlasnik se postavlja s {@code chown -h} samo na
+ * datoteke u pripremi. U montiranom direktoriju se samo preimenuje ({@code mv -T}) i stvaraju linkovi
+ * ({@code ln -sfn} pa {@code mv -fT}), pa podmetnuti linkovi nikad nisu praćeni; isporuka odbija rad kad je
+ * direktorij certifikata ili pripreme link. Prekid u bilo kojem koraku ostavlja cijeli stari ili cijeli novi par.
+ * Nakon zamjene brišu se stare generacije i datoteke drugih formata.
  */
 public class CertDelivery {
 
-    static final String COMMIT_FILE = ".spaas-commit";
-    static final String NEW_SUFFIX = ".spaas-new";
-    /** {@code <sažetak izvora> <sažetak isporučenih datoteka>}. */
+    /** {@code <sažetak izvora> <sažetak datoteka generacije>}. */
     static final String DELIVERED_FILE = ".spaas-delivered";
+    static final String STAGING = ".staging";
     static final Duration TIMEOUT = Duration.ofSeconds(60);
     private static final Pattern OWNER = Pattern.compile("^\\d+(:\\d+)?$");
+    private static final List<String> ALL_FILES = List.of("fullchain.pem", "privkey.pem", "combined.pem", "cert.p12");
 
     /** Direktorij isporuke za zahtjev (prvo ime). */
     public static String certDir(Path serviceDir, TlsRequest r) {
-        return serviceDir + "/_data/" + TlsRequests.CERTS_DIR + "/" + TlsRequests.dirName(r.names().getFirst());
+        return certsRoot(serviceDir) + "/" + TlsRequests.dirName(r.names().getFirst());
     }
 
-    /** Isporučuje par i vraća sažetak izvora ({@link CertPair#sha256()}). */
-    public String deliver(NodeExecutor node, Path serviceDir, TlsRequest r, CertPair c, Optional<char[]> p12Password) {
-        String owner = r.owner();
-        if (owner != null && !OWNER.matcher(owner).matches()) {
-            throw new IllegalArgumentException("spaas.owner mora biti uid ili uid:gid");
-        }
-        Map<String, File> files = files(r, c, p12Password);
-        String dir = certDir(serviceDir, r);
-        run(node, "mkdir -p -m 755 -- " + quote(dir) + (owner == null ? "" : " && chown " + owner + " -- " + quote(dir)),
-                "direktorij certifikata");
-        commit(node, dir);
+    private static String certsRoot(Path serviceDir) {
+        return serviceDir + "/_data/" + TlsRequests.CERTS_DIR;
+    }
 
-        List<byte[]> contents = files.values().stream().map(File::content).toList();
-        String marker = c.sha256() + " " + Pem.sha256(contents.toArray(byte[][]::new)) + "\n";
-        files.put(DELIVERED_FILE, new File(marker.getBytes(StandardCharsets.US_ASCII), "600"));
-        List<String> staged = new ArrayList<>();
-        for (var e : files.entrySet()) {
-            String p = dir + "/" + e.getKey() + NEW_SUFFIX;
-            node.write(p, e.getValue().content(), e.getValue().mode());
-            staged.add(quote(p));
-        }
-        if (owner != null) {
-            run(node, "chown " + owner + " -- " + String.join(" ", staged), "chown certifikata");
-        }
-        node.write(dir + "/" + COMMIT_FILE, (String.join("\n", files.keySet()) + "\n").getBytes(StandardCharsets.UTF_8),
-                "600");
-        commit(node, dir);
+    /**
+     * Isporučuje par i vraća sažetak izvora ({@link CertPair#sha256()}). Lozinka PKCS12 se nakon uporabe briše
+     * (popunjava nulama).
+     */
+    public String deliver(NodeExecutor node, Path serviceDir, TlsRequest r, CertPair c, Optional<char[]> p12Password) {
+        Prepared p = prepare(node, serviceDir, r, c, p12Password);
+        run(node, String.join(" && ", p.commit().stream().map(s -> "( " + s + " )").toList()), "zamjena certifikata");
         return c.sha256();
     }
 
     /**
-     * Sažetak izvora zadnje cijele isporuke, samo ako datoteke na nodeu odgovaraju oznaci; prazno kad isporuke nema,
-     * nije dovršena ili je sadržaj promijenjen izvana. Nedovršeni commit najprije dovršava.
+     * Sažetak izvora isporuke koju aplikacija trenutno vidi, samo ako datoteke odgovaraju oznaci generacije; prazno
+     * kad isporuke nema ili je sadržaj promijenjen izvana.
      */
     public Optional<String> deliveredHash(NodeExecutor node, Path serviceDir, TlsRequest r) {
         String dir = certDir(serviceDir, r);
-        if (node.read(dir + "/" + COMMIT_FILE).isPresent()) {
-            commit(node, dir);
-        }
-        Optional<byte[]> marker = node.read(dir + "/" + DELIVERED_FILE);
+        Optional<byte[]> marker = node.read(dir + "/.live/" + DELIVERED_FILE);
         if (marker.isEmpty()) return Optional.empty();
         String[] m = new String(marker.get(), StandardCharsets.US_ASCII).strip().split(" ");
         if (m.length != 2) return Optional.empty();
@@ -95,10 +86,79 @@ public class CertDelivery {
             if (b.isEmpty()) return Optional.empty();
             contents.add(b.get());
         }
-        return Pem.sha256(contents.toArray(byte[][]::new)).equals(m[1]) ? Optional.of(m[0]) : Optional.empty();
+        String sha = Pem.sha256(contents.toArray(byte[][]::new));
+        contents.forEach(b -> Arrays.fill(b, (byte) 0));
+        return sha.equals(m[1]) ? Optional.of(m[0]) : Optional.empty();
     }
 
-    private record File(byte[] content, String mode) {}
+    /** Pripremljena generacija i koraci commita (svaki zaseban izraz ljuske, redom; testovi ih izvode jedan po jedan). */
+    record Prepared(String dir, String gen, List<String> commit) {}
+
+    /** Priprema generaciju izvan montiranog direktorija; montirani direktorij ostaje netaknut. */
+    Prepared prepare(NodeExecutor node, Path serviceDir, TlsRequest r, CertPair c, Optional<char[]> p12Password) {
+        String owner = r.owner();
+        if (owner != null && !OWNER.matcher(owner).matches()) {
+            throw new IllegalArgumentException("spaas.owner mora biti uid ili uid:gid");
+        }
+        Map<String, File> files = files(r, c, p12Password);
+        String root = certsRoot(serviceDir);
+        String name = TlsRequests.dirName(r.names().getFirst());
+        String dir = root + "/" + name;
+        String stagingRoot = root + "/" + STAGING;
+        String staging = stagingRoot + "/" + name;
+        String filesSha = Pem.sha256(files.values().stream().map(File::content).toArray(byte[][]::new));
+        byte[] rnd = new byte[3];
+        new SecureRandom().nextBytes(rnd);
+        String gen = ".gen-" + filesSha.substring(0, 16) + "-" + HexFormat.of().formatHex(rnd);
+        String sg = staging + "/" + gen;
+
+        StringBuilder pre = new StringBuilder("for p in");
+        for (String p : List.of(root, stagingRoot, staging, dir)) pre.append(' ').append(quote(p));
+        pre.append("; do if [ -L \"$p\" ]; then echo \"link umjesto direktorija: $p\" >&2; exit 1; fi; done")
+                .append(" && umask 022 && mkdir -p -- ").append(quote(dir)).append(' ').append(quote(stagingRoot))
+                // direktorij certifikata pripada korisniku SSH-a (root), ne vlasniku aplikacije
+                .append(" && chown -h \"$(id -u):$(id -g)\" -- ").append(quote(dir)).append(' ').append(quote(stagingRoot))
+                .append(" && chmod 755 -- ").append(quote(dir)).append(" && chmod 700 -- ").append(quote(stagingRoot))
+                .append(" && rm -rf -- ").append(quote(staging)).append(" && mkdir -m 700 -- ").append(quote(staging))
+                .append(" && mkdir -m 755 -- ").append(quote(sg));
+        run(node, pre.toString(), "priprema direktorija certifikata");
+
+        List<String> staged = new ArrayList<>();
+        try {
+            for (var e : files.entrySet()) {
+                node.write(sg + "/" + e.getKey(), e.getValue().content(), e.getValue().mode());
+                staged.add(quote(sg + "/" + e.getKey()));
+            }
+        } finally {
+            files.values().forEach(f -> {
+                if (f.owned()) Arrays.fill(f.content(), (byte) 0);
+            });
+        }
+        node.write(sg + "/" + DELIVERED_FILE, (c.sha256() + " " + filesSha + "\n").getBytes(StandardCharsets.US_ASCII),
+                "644");
+        if (owner != null) {
+            run(node, "chown -h " + owner + " -- " + String.join(" ", staged), "chown certifikata");
+        }
+
+        String cd = "cd " + quote(dir) + " && ";
+        List<String> steps = new ArrayList<>();
+        steps.add(cd + "rm -rf -- " + gen + " && mv -T -- " + quote(sg) + " " + gen);
+        steps.add(cd + "ln -sfn -- " + gen + " .live.tmp && mv -fT -- .live.tmp .live");
+        for (String f : files.keySet()) {
+            steps.add(cd + "if [ \"$(readlink -- " + f + ")\" != .live/" + f + " ]; then ln -sfn -- .live/" + f + " "
+                    + f + ".spaas-link && mv -fT -- " + f + ".spaas-link " + f + "; fi");
+        }
+        StringBuilder clean = new StringBuilder(cd + "rm -f --");
+        ALL_FILES.stream().filter(f -> !files.containsKey(f)).forEach(f -> clean.append(' ').append(f));
+        clean.append(" .live.tmp .spaas-commit ").append(DELIVERED_FILE)
+                .append(" && for g in .gen-* *.spaas-link *.spaas-new *.spaas-tmp; do [ \"$g\" = ").append(gen)
+                .append(" ] || rm -rf -- \"$g\"; done && rm -rf -- ").append(quote(staging));
+        steps.add(clean.toString());
+        return new Prepared(dir, gen, steps);
+    }
+
+    /** {@code owned}: međuspremnik koji je napravila isporuka (briše se nakon zapisa). */
+    private record File(byte[] content, String mode, boolean owned) {}
 
     private static List<String> names(TlsRequest.Format f) {
         return switch (f) {
@@ -112,18 +172,24 @@ public class CertDelivery {
         Map<String, File> out = new LinkedHashMap<>();
         switch (r.format()) {
             case PEM -> {
-                out.put("fullchain.pem", new File(c.chainPem(), "644"));
-                out.put("privkey.pem", new File(c.keyPem(), "600"));
+                out.put("fullchain.pem", new File(c.chainPem(), "644", false));
+                out.put("privkey.pem", new File(c.keyPem(), "600", false));
             }
             case COMBINED -> {
                 byte[] b = new byte[c.keyPem().length + c.chainPem().length];
                 System.arraycopy(c.keyPem(), 0, b, 0, c.keyPem().length);
                 System.arraycopy(c.chainPem(), 0, b, c.keyPem().length, c.chainPem().length);
-                out.put("combined.pem", new File(b, "600"));
+                out.put("combined.pem", new File(b, "600", true));
             }
-            case PKCS12 -> out.put("cert.p12", new File(pkcs12(r.names().getFirst(), c,
-                    p12Password.orElseThrow(() -> new IllegalArgumentException("pkcs12 traži lozinku TLS_P12_PASSWORD"))),
-                    "600"));
+            case PKCS12 -> {
+                char[] pw = p12Password.orElseThrow(
+                        () -> new IllegalArgumentException("pkcs12 traži lozinku TLS_P12_PASSWORD"));
+                try {
+                    out.put("cert.p12", new File(pkcs12(r.names().getFirst(), c, pw), "600", true));
+                } finally {
+                    Arrays.fill(pw, '\0');
+                }
+            }
         }
         return out;
     }
@@ -143,14 +209,6 @@ public class CertDelivery {
         } catch (Exception e) {
             throw new IllegalStateException("izrada PKCS12 nije uspjela: " + e.getClass().getSimpleName());
         }
-    }
-
-    /** Dovršava commit iz {@value #COMMIT_FILE} (idempotentno; bez popisa ne radi ništa). */
-    private static void commit(NodeExecutor node, String dir) {
-        // setsid: premještanje ne prekida gašenje SSH sesije
-        run(node, "cd " + quote(dir) + " && { [ ! -e " + COMMIT_FILE + " ] || setsid -w sh -c 'while IFS= read -r f; do"
-                + " [ ! -e \"$f" + NEW_SUFFIX + "\" ] || mv -f -- \"$f" + NEW_SUFFIX + "\" \"$f\" || exit 1; done < "
-                + COMMIT_FILE + " && rm -f -- " + COMMIT_FILE + "'; }", "zamjena certifikata");
     }
 
     private static void run(NodeExecutor node, String cmd, String what) {
