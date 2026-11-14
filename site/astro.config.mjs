@@ -23,6 +23,17 @@ export default defineConfig({
 				'./src/styles/tokens.css',
 				'./src/styles/site.css',
 			],
+			sidebar: [
+				{ label: 'Getting started', items: ['docs', 'docs/guide/install', 'docs/guide/repo-format'] },
+				{
+					label: 'Guides',
+					items: ['docs/guide/profiles', 'docs/guide/templates', 'docs/guide/network', 'docs/guide/agent', 'docs/guide/translations'],
+				},
+				{ label: 'Operations', items: ['docs/guide/upgrade', 'docs/guide/manual-operation', 'docs/guide/release'] },
+				// Task 6b dodaje stranice reference i primjera; do tada poveznice vode na buduće stranice.
+				{ label: 'Reference', items: [{ label: 'Reference', link: '/reference/' }] },
+				{ label: 'Examples', items: [{ label: 'Examples', link: '/examples/' }] },
+			],
 			components: {
 				Head: './src/components/Head.astro',
 				ThemeProvider: './src/components/ThemeProvider.astro',

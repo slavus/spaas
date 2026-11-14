@@ -6,8 +6,9 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "version:write": "node scripts/write-version.mjs",
-    "dev": "npm run version:write && astro dev",
-    "build": "npm run version:write && astro build && node scripts/check-dist.mjs",
+    "sync:guide": "node scripts/sync-guide.mjs",
+    "dev": "npm run version:write && npm run sync:guide && astro dev",
+    "build": "npm run version:write && npm run sync:guide && astro build && node scripts/check-dist.mjs",
     "preview": "astro preview",
     "test": "node --test \"test/**/*.test.mjs\"",
     "lint:copy": "node scripts/copy-lint.mjs"

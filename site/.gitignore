@@ -1,5 +1,5 @@
 dist/
 node_modules/
 .astro/
-src/content/docs/guide/
+src/content/docs/docs/guide/
 src/data/version.ts

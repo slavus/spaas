@@ -35,6 +35,7 @@ describe('dist', () => {
 		assert.ok(pages.length >= 2);
 		assert.deepEqual(overPages(checkMeta), []);
 		assert.deepEqual(checkMeta(GOOD_HEAD), []);
+		assert.deepEqual(checkMeta(GOOD_HEAD.replace('x'.repeat(60), `a <name>.yml ${'x'.repeat(60)}`)), [], '`>` u atributu');
 		const bad = GOOD_HEAD.replace('lang="en"', 'lang="hr"')
 			.replace('x'.repeat(60), 'short')
 			.replace('https://slavus.github.io/spaas/a/', 'https://example.com/')

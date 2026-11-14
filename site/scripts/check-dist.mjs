@@ -18,7 +18,8 @@ export function walk(dir) {
 
 /** Oznake `<tag ...>` s atributima (bez sadržaja). */
 export function tags(html, name) {
-	const re = new RegExp(`<${name}\\b([^>]*)>`, 'gi');
+	// Atributi u navodnicima smiju sadržavati `>` (Astro ga ne escapea, npr. `profiles/<name>.yml` u opisu).
+	const re = new RegExp(`<${name}\\b((?:[^>"']|"[^"]*"|'[^']*')*)>`, 'gi');
 	return [...html.matchAll(re)].map((m) => ({ index: m.index, attrs: parseAttrs(m[1]) }));
 }
 
@@ -167,6 +168,44 @@ export function checkThemeFlash(html) {
 	return errors;
 }
 
+/**
+ * Stranice iz glavne navigacije koje nastaju u kasnijim zadacima (6b: examples, reference; 7: compare).
+ * Svaki zadatak briše svoju stavku kad stranica postoji.
+ */
+export const PENDING_PAGES = ['/spaas/examples/', '/spaas/reference/', '/spaas/compare/'];
+
+/** internalLinksResolve: svaki `href` pod /spaas/ ili `#sidro` vodi na postojeću datoteku/stranicu i sidro. */
+export function checkInternalLinks(dist) {
+	const errors = [];
+	const idCache = new Map();
+	const ids = (file) => {
+		if (!idCache.has(file))
+			idCache.set(file, new Set([...readFileSync(file, 'utf8').matchAll(/\sid="([^"]+)"/g)].map((m) => decode(m[1]))));
+		return idCache.get(file);
+	};
+	for (const file of walk(dist).filter((f) => f.endsWith('.html'))) {
+		const rel = relative(dist, file);
+		for (const m of readFileSync(file, 'utf8').matchAll(/<a\b[^>]*\shref="([^"]*)"/g)) {
+			const href = decode(m[1]);
+			if (href === '#') continue;
+			const [path, hash] = href.split('#');
+			let target = file;
+			if (path) {
+				if (!path.startsWith(BASE) || PENDING_PAGES.includes(path)) continue;
+				const local = join(dist, decodeURIComponent(path.slice(BASE.length)));
+				target = path.endsWith('/') ? join(local, 'index.html') : local;
+				if (!existsSync(target)) {
+					errors.push(`${rel}: nema stranice ${path}`);
+					continue;
+				}
+			}
+			if (hash && target.endsWith('.html') && !ids(target).has(decodeURIComponent(hash)))
+				errors.push(`${rel}: nema sidra ${href}`);
+		}
+	}
+	return errors;
+}
+
 /** Sve provjere nad dist/; vraća popis grešaka s putanjom. */
 export function checkDist(dist) {
 	const errors = [];
@@ -187,6 +226,7 @@ export function checkDist(dist) {
 	for (const file of files.filter((f) => f.endsWith('.css')))
 		add(file, checkCssFile(readFileSync(file, 'utf8')));
 	errors.push(...checkSitemapAndRobots(dist));
+	errors.push(...checkInternalLinks(dist));
 	const manifest = join(dist, 'site.webmanifest');
 	if (existsSync(manifest)) {
 		const m = JSON.parse(readFileSync(manifest, 'utf8'));
