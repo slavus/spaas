@@ -1,0 +1,34 @@
+name: Immich
+description: Photo and video library with mobile backup, albums and sharing
+expose:
+  container: immich-server
+  port: 2283
+backup:
+  mode: online
+secrets: [DB_PASSWORD]
+env:
+  POSTGRES_USER: immich
+  POSTGRES_DB: immich
+  POSTGRES_PASSWORD: ${secret:DB_PASSWORD}
+  POSTGRES_INITDB_ARGS: --data-checksums
+  DB_HOSTNAME: database
+  DB_USERNAME: immich
+  DB_DATABASE_NAME: immich
+  DB_PASSWORD: ${secret:DB_PASSWORD}
+  REDIS_HOSTNAME: redis
+  IMMICH_TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+minMemoryMb: 2304
+firstRunWarning: true
+notes: >-
+  Open the domain right away: until the admin account exists the sign-up page is public and whoever fills it in
+  becomes the admin. The template has no machine learning container (smart search, face recognition, duplicate
+  detection), which needs 1.5 to 3 GB of RAM on its own. Without it switch machine learning off in Administration →
+  Settings → Machine Learning, otherwise those jobs fail. To add it, put a container immich-machine-learning on the
+  Compose tab: image ghcr.io/immich-app/immich-machine-learning:v3.3.5 (same version as the server), env_file .env,
+  network internal, volume ./_data/model-cache:/cache, label spaas.backup none, a memory limit of at least 3G, and
+  set its URL http://immich-machine-learning:3003 in the Machine Learning settings. Photos and videos are in
+  /data (backed up as files, together with the postgres database); large libraries make large backups. The backup
+  runs online: the database dump and the files are taken at different moments, so an upload during the backup can
+  leave a database entry without its file or the other way round; after a restore check the library (Administration
+  → Jobs, missing assets). Thumbnails and encoded videos in /data (thumbs, encoded-video) can be regenerated and add
+  to the backup size. Uploads go through Caddy, so very large videos depend on the edge's request limits.

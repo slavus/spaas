@@ -1199,7 +1199,11 @@
 			"PORT_IN_USE": "Ein Port, den die neue Version auf dem Edge veröffentlicht, ist belegt; gib ihn frei oder ändere den Port in /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "Die neue Version unterstützt ein älteres Repo-Format als das aktuelle und würde das Repo nur lesen.",
 			"SELF_IMAGE_UNKNOWN": "Der Controller wurde nicht mit install.sh installiert und kann sich daher nicht selbst aktualisieren.",
-			"SELF_UPGRADE_RUNNING": "Eine spaas-Aktualisierung läuft bereits."
+			"SELF_UPGRADE_RUNNING": "Eine spaas-Aktualisierung läuft bereits.",
+			"POST_INSTALL_NOT_PENDING": "Der Dienst hat keine Route, die auf postInstall wartet.",
+			"POST_INSTALL_RUNNING": "postInstall läuft für diesen Dienst bereits; warte, bis der Auftrag fertig ist.",
+			"ROUTE_AFTER_POST_INSTALL": "Die Route wird erst nach erfolgreichem postInstall aktiviert; bis dahin ist der Dienst nicht erreichbar.",
+			"POST_INSTALL_TEMPLATE_GONE": "Die Vorlage des Dienstes ist nicht mehr im Katalog, daher kann postInstall nicht erneut ausgeführt werden."
 		}
 	},
 	"backup": {
@@ -3019,5 +3023,9 @@
 		"caddyPreskocen": "Caddy wurde nicht gestartet: auf diesem Server läuft bereits ein anderer Webserver. Übernimm ihn später in der Oberfläche (Nodes → edge).",
 		"caddyNeuspio": "Caddy ist nicht gestartet: {poruka}",
 		"podnozje": "Einrichtungsmodus · nur über den SSH-Tunnel"
+	},
+	"postInstall": {
+		"naslov": "Dienst ist nicht erreichbar",
+		"ponovi": "postInstall erneut ausführen"
 	}
 }

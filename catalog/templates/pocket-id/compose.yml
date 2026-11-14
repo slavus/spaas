@@ -1,0 +1,17 @@
+services:
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v2.19.1
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/app/data"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /app/data/pocket-id.db
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true

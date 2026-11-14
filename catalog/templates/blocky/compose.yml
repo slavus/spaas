@@ -1,0 +1,51 @@
+services:
+  blocky:
+    image: spx01/blocky:v0.35.0
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/logs:/logs"]
+    configs:
+      - source: blocky_yml
+        target: /app/config.yml
+    networks: [internal]
+    labels:
+      spaas.backup: files
+      spaas.owner: "100:100"
+    healthcheck:
+      test: [CMD, /app/blocky, healthcheck]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+configs:
+  blocky_yml:
+    content: |
+      upstreams:
+        init:
+          strategy: fast
+        groups:
+          default:
+            - https://1.1.1.1/dns-query
+            - https://9.9.9.9/dns-query
+      blocking:
+        denylists:
+          ads:
+            - https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
+        clientGroupsBlock:
+          default: [ads]
+        loading:
+          strategy: fast
+      caching:
+        minTime: 5m
+        prefetching: true
+      queryLog:
+        type: csv
+        target: /logs
+        logRetentionDays: 7
+      ports:
+        dns: 53
+        http: 4000
+networks:
+  internal: {}

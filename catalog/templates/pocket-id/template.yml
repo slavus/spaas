@@ -1,0 +1,23 @@
+name: Pocket ID
+description: OpenID Connect provider with passkey sign-in
+expose:
+  container: pocket-id
+  port: 1411
+backup:
+  mode: online
+secrets: [ENCRYPTION_KEY]
+env:
+  APP_URL: https://${domain}
+  ENCRYPTION_KEY: ${secret:ENCRYPTION_KEY}
+  # Caddy on the edge passes the client address
+  TRUST_PROXY: "true"
+  ANALYTICS_DISABLED: "true"
+minMemoryMb: 64
+firstRunWarning: true
+notes: >-
+  Open https://<domain>/setup right away: the first visitor creates the admin account and its passkey. The OpenID
+  Connect issuer is https://<domain> (discovery at /.well-known/openid-configuration); add clients in the admin UI.
+  The REST API has no key by default. For automation add STATIC_API_KEY=<a long random value> on the service's .env
+  tab and save; requests then send it in the X-API-Key header. Whoever holds that key is admin: it bypasses
+  passkeys, never expires and keeps working after admin accounts are deleted, so remove it again when you no longer
+  need it.

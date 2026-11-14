@@ -1,0 +1,40 @@
+# CatalogTemplateE2EIT: Vikunja (sqlite + datoteke). Registracija je otvorena (firstRunWarning); setup registrira
+# korisnika, login daje JWT. Podatak je projekt s imenom = marker.
+timeoutSec: 300
+check:
+  http: {path: /api/v1/info, status: 200, contains: '"version"'}
+setup:
+  - http:
+      method: POST
+      path: /api/v1/register
+      headers: {Content-Type: application/json}
+      body: '{"username":"spaasit","email":"spaasit@example.org","password":"${marker}-Pw1"}'
+      status: 200
+login:
+  http:
+    method: POST
+    path: /api/v1/login
+    headers: {Content-Type: application/json}
+    body: '{"username":"spaasit","password":"${marker}-Pw1"}'
+    status: 200
+    capture: {TOKEN: '"token":\s*"([^"]+)"'}
+write:
+  http:
+    method: PUT
+    path: /api/v1/projects
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"title":"${marker}"}'
+    status: 201
+    capture: {PROJECT: '"id":\s*(\d+)'}
+read:
+  http:
+    path: '/api/v1/projects/${var:PROJECT}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+    contains: '"title":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/v1/projects/${var:PROJECT}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200

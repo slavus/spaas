@@ -1200,7 +1200,11 @@
 			"PORT_IN_USE": "Uma porta que a nova versão publica no edge está ocupada; liberte-a ou altere a porta em /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "A nova versão suporta um formato de repositório mais antigo do que o atual e apenas leria o repositório.",
 			"SELF_IMAGE_UNKNOWN": "O controlador não foi instalado com install.sh, por isso não pode atualizar-se sozinho.",
-			"SELF_UPGRADE_RUNNING": "Já está em curso uma atualização do spaas."
+			"SELF_UPGRADE_RUNNING": "Já está em curso uma atualização do spaas.",
+			"POST_INSTALL_NOT_PENDING": "O serviço não tem nenhuma rota à espera do postInstall.",
+			"POST_INSTALL_RUNNING": "O postInstall já está em execução para este serviço; aguarde o fim da tarefa.",
+			"ROUTE_AFTER_POST_INSTALL": "A rota só é ativada depois de o postInstall ter êxito; até lá o serviço não está exposto.",
+			"POST_INSTALL_TEMPLATE_GONE": "O modelo do serviço já não está no catálogo, por isso o postInstall não pode ser executado novamente."
 		}
 	},
 	"backup": {
@@ -3023,5 +3027,9 @@
 		"caddyPreskocen": "O Caddy não foi iniciado: outro servidor web já roda neste servidor. Assuma-o depois na interface (Nós → edge).",
 		"caddyNeuspio": "O Caddy não iniciou: {poruka}",
 		"podnozje": "modo de configuração · apenas pelo túnel SSH"
+	},
+	"postInstall": {
+		"naslov": "O serviço não está exposto",
+		"ponovi": "Executar postInstall novamente"
 	}
 }

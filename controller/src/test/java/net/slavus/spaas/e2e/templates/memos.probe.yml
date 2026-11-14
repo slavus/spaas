@@ -1,0 +1,40 @@
+# CatalogTemplateE2EIT: Memos (sqlite; prvi korisnik postaje administrator).
+timeoutSec: 300
+check:
+  http: {path: /healthz, status: 200}
+setup:
+  - http:
+      method: POST
+      path: /api/users
+      headers: {Content-Type: application/json}
+      body: '{"username":"spaasit","password":"${marker}-Pw1"}'
+      status: 200
+      contains: '"role":"ADMIN"'
+login:
+  http:
+    method: POST
+    path: /api/auth/signin
+    headers: {Content-Type: application/json}
+    body: '{"passwordCredentials":{"username":"spaasit","password":"${marker}-Pw1"}}'
+    status: 200
+    capture: {TOKEN: '"accessToken":\s*"([^"]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/memos
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"content":"${marker}","visibility":"PRIVATE"}'
+    status: 200
+    capture: {MEMO: '"name":\s*"(memos/[^"]+)"'}
+read:
+  http:
+    path: '/api/${var:MEMO}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+    contains: '${marker}'
+remove:
+  http:
+    method: DELETE
+    path: '/api/${var:MEMO}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200

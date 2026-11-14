@@ -284,6 +284,7 @@ public class ServiceRemoval {
                         "evidencija obrisanog servisa za održavanje i trajno brisanje backupa", () -> {
                             applyState.removePending(svc);
                             applyState.clearCommitOnly(svc);
+                            applyState.forgetPostInstall(svc);
                             deleted.record(new DeletedServices.Entry(svc, spec.node(),
                                     repository(removal.state().cluster(), svc), ts, keepUntil,
                                     now.get().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()));

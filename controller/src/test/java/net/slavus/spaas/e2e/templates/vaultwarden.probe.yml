@@ -1,0 +1,63 @@
+# CatalogTemplateE2EIT: Vaultwarden (sqlite). Bez otvorene registracije: admin pozove korisnika, korisnik se
+# registrira (bez SMTP-a token dolazi u odgovoru), pa se kao on sprema bilješka (cipher). Šifriranje radi klijent,
+# pa su ključ i hash ovdje samo nizovi.
+timeoutSec: 300
+check:
+  http: {path: /alive, status: 200}
+setup:
+  - http:
+      method: POST
+      path: /admin
+      headers: {Content-Type: application/x-www-form-urlencoded}
+      body: 'token=${credential:ADMIN_TOKEN}'
+      status: 200
+      capture: {ADMIN: '(?i)set-cookie: VW_ADMIN=([^;\s]+)'}
+  - http:
+      method: POST
+      path: /admin/invite
+      headers: {Content-Type: application/json, Cookie: 'VW_ADMIN=${var:ADMIN}'}
+      body: '{"email":"${marker}@example.com"}'
+      status: 200
+      capture: {USER: '"id":\s*"([0-9a-f-]{36})"'}
+  - http:
+      method: POST
+      path: /identity/accounts/register/send-verification-email
+      headers: {Content-Type: application/json, Accept: application/json}
+      body: '{"email":"${marker}@example.com","name":"spaasit"}'
+      status: 200
+      capture: {VERIFY: '"([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"'}
+  - http:
+      method: POST
+      path: /identity/accounts/register/finish
+      headers: {Content-Type: application/json}
+      body: '{"email":"${marker}@example.com","emailVerificationToken":"${var:VERIFY}","kdf":0,"kdfIterations":600000,"key":"2.c3BhYXM=|c3BhYXM=|c3BhYXM=","masterPasswordHash":"${marker}-hash"}'
+      status: 200
+login:
+  http:
+    method: POST
+    path: /identity/connect/token
+    headers: {Content-Type: application/x-www-form-urlencoded}
+    body: 'grant_type=password&username=${marker}%40example.com&password=${marker}-hash&scope=api+offline_access&client_id=web&deviceType=10&deviceIdentifier=6f1d5b3e-0c1a-4b7e-9a42-5a7c2e9d1f00&deviceName=spaas-it'
+    status: 200
+    capture: {TOKEN: '"access_token":\s*"([^"]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/ciphers
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"type":2,"encryptedFor":"${var:USER}","name":"${marker}","notes":null,"secureNote":{"type":0},"favorite":false}'
+    status: 200
+    capture: {CIPHER: '"id":\s*"([0-9a-f-]{36})"'}
+read:
+  http:
+    path: '/api/ciphers/${var:CIPHER}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+    contains: '${marker}'
+remove:
+  http:
+    method: DELETE
+    path: '/api/ciphers/${var:CIPHER}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+upgrade: {container: vaultwarden, from: 1.37.3}

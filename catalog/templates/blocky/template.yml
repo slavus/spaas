@@ -1,0 +1,16 @@
+name: Blocky
+description: DNS proxy with ad blocking, caching and DNS over HTTPS upstreams
+backup:
+  mode: online
+minMemoryMb: 64
+firstRunWarning: false
+notes: >-
+  Blocky answers DNS on port 53 inside the service; clients reach it through an L4 route that you add in the service
+  settings: port 53, protocol udp, no TLS, container blocky, port 53, and a second route with protocol tcp (large
+  answers fall back to TCP). Warning: a route on port 53 of the edge is reachable from the whole internet, and an open
+  resolver is soon abused for DNS amplification attacks. Add the routes only after the edge firewall allows port 53
+  just from your own networks (office IP, VPN range), or use Blocky only from inside your network. Behind the L4
+  route every query arrives from Caddy's address, so client groups and the query log (/logs, kept 7 days) cannot tell
+  clients apart. The template has no domain on purpose: Blocky's HTTP API (port 4000) has no authentication and can
+  switch blocking off. Upstreams (Cloudflare and Quad9 over HTTPS) and the block list are in the config on the
+  Compose tab (configs.blocky_yml).

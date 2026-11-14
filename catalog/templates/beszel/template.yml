@@ -1,0 +1,25 @@
+name: Beszel
+description: Lightweight server monitoring hub with history, Docker stats and alerts
+expose:
+  container: beszel
+  port: 8090
+backup:
+  mode: app-stop
+secrets: [USER_PASSWORD]
+env:
+  APP_URL: https://${domain}
+  USER_EMAIL: admin@${domain}
+  USER_PASSWORD: ${secret:USER_PASSWORD}
+credentials: [USER_PASSWORD]
+minMemoryMb: 64
+firstRunWarning: false
+notes: >-
+  This is the hub only. Sign in as admin@<domain> with the password shown once (USER_PASSWORD); the first user is
+  created from these values on the first start only, so change the password in the hub afterwards. The agent reads
+  host metrics and the Docker socket, so it is not part of this template (catalogue templates never get host access):
+  in the hub click Add system, copy KEY and TOKEN, and run the agent yourself on each host you want to watch, e.g.
+  with docker compose: image henrygd/beszel-agent:0.21.1, network_mode host, volume
+  /var/run/docker.sock:/var/run/docker.sock:ro, environment LISTEN=45876, HUB_URL=https://<domain>, TOKEN=<token>,
+  KEY=<public key>. With HUB_URL the agent connects to the hub over HTTPS, so no port has to be opened towards the
+  agent; LISTEN still makes the agent listen on that host port (network_mode host), so block port 45876 in the
+  host's firewall (or bind it to localhost, e.g. LISTEN=127.0.0.1:45876). Data (PocketBase) is in /beszel_data.

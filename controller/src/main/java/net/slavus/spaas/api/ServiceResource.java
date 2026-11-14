@@ -649,6 +649,21 @@ public class ServiceResource {
     static final RevealLimiter REVEALS = new RevealLimiter(20, java.time.Duration.ofMinutes(10));
 
     /**
+     * Ponovno pokreće naredbe predloška nakon instalacije ({@code postInstall}) za servis čija HTTPS ruta čeka
+     * njihov uspjeh; uspjeh uključuje rutu. Vraća id posla; 422 POST_INSTALL_NOT_PENDING kad nijedna ruta servisa ne čeka postInstall (ili je domena
+     * već postavljena), 422 POST_INSTALL_RUNNING dok postInstall servisa već radi.
+     */
+    @Requires(value = SVC_DEPLOY, scope = SERVICE)
+    @POST
+    @jakarta.ws.rs.Path("/services/{name}/post-install")
+    public Map<String, String> rerunPostInstall(@PathParam("name") String name,
+            @Context ContainerRequestContext ctx) {
+        ServiceName.validate(name);
+        String author = String.valueOf(ctx.getProperty(SessionFilter.USER_PROPERTY));
+        return Map.of("jobId", creation.rerunPostInstall(name, author));
+    }
+
+    /**
      * „Prikaži“ tajnu .env-a ({@code svc.secrets}): jedina iznimka od pravila da API ne vraća vrijednosti tajni.
      * Ključ koji nije tajna ili ne postoji daje 404 {@value #SECRET_NOT_FOUND}; u načinu „prikaži kao“ 403
      * {@code VIEW_AS_READ_ONLY}; prečesto 429 {@value #REVEAL_RATE_LIMITED}. Svaki prikaz je u auditu (tko, servis,

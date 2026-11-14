@@ -1,0 +1,16 @@
+name: Syncthing relay
+description: Private Syncthing relay server for devices that cannot connect directly
+expose:
+  container: relay
+  port: 22070
+backup:
+  mode: app-stop
+minMemoryMb: 64
+notes: >-
+  The domain shows the relay status (/status). Syncthing devices reach the relay over an L4 route, which you add in
+  the service settings: port 22067, no TLS (plain TCP), container relay, port 22067. The relay does not join the
+  public pool. Its device ID is in the relay log ("URI: relay://..."); in Syncthing add
+  relay://<domain>:22067/?id=<relay ID> to Listen Addresses. There is no discovery server in this template: behind
+  Caddy's L4 proxy a discovery server records Caddy's address instead of each device's, so devices that announce
+  dynamic addresses (the Syncthing default) would be found at the wrong place. Keep the default global discovery,
+  or give your devices fixed addresses.

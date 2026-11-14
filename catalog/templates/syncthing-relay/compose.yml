@@ -1,0 +1,18 @@
+services:
+  relay:
+    image: syncthing/relaysrv:2.1.7
+    command: [-pools=]
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/relay:/var/strelaysrv"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+      spaas.owner: "1000:1000"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 128M}
+networks:
+  internal: {}
+  edge:
+    external: true

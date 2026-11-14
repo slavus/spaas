@@ -1,0 +1,19 @@
+name: Atuin
+description: Sync server for encrypted Atuin shell history
+expose:
+  container: atuin
+  port: 8888
+backup:
+  mode: online
+env:
+  ATUIN_HOST: 0.0.0.0
+  ATUIN_PORT: "8888"
+  ATUIN_DB_URI: sqlite:///config/atuin.db
+  ATUIN_OPEN_REGISTRATION: "true"
+minMemoryMb: 64
+firstRunWarning: true
+notes: >-
+  Registration is open until you close it: on each machine set sync_address = "https://<domain>" in
+  ~/.config/atuin/config.toml, run atuin register once and atuin login on the other machines. Then set
+  ATUIN_OPEN_REGISTRATION=false on the service's .env tab and save (spaas applies it and restarts the container).
+  History is encrypted on the client; keep your key (atuin key), the server cannot recover it.

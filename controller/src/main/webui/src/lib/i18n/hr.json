@@ -1200,7 +1200,11 @@
 			"PORT_IN_USE": "Port koji nova verzija objavljuje na edgeu je zauzet; oslobodi ga ili promijeni port u /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "Nova verzija podržava stariji format repoa od trenutnog i repo bi samo čitala.",
 			"SELF_IMAGE_UNKNOWN": "Kontroler nije instaliran kroz install.sh, pa se ne može nadograditi sam.",
-			"SELF_UPGRADE_RUNNING": "Nadogradnja spaasa je već u tijeku."
+			"SELF_UPGRADE_RUNNING": "Nadogradnja spaasa je već u tijeku.",
+			"POST_INSTALL_NOT_PENDING": "Servis nema rutu koja čeka postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall servisa već radi; pričekaj kraj posla.",
+			"ROUTE_AFTER_POST_INSTALL": "Ruta se uključuje tek kad postInstall uspije; do tada servis nije izložen.",
+			"POST_INSTALL_TEMPLATE_GONE": "Predložak servisa više nije u katalogu, pa se postInstall ne može ponovno pokrenuti."
 		}
 	},
 	"backup": {
@@ -3023,5 +3027,9 @@
 		"caddyPreskocen": "Caddy nije pokrenut: na serveru već radi drugi web poslužitelj. Preuzmi ga poslije u sučelju (Nodeovi → edge).",
 		"caddyNeuspio": "Caddy nije pokrenut: {poruka}",
 		"podnozje": "način postavljanja · samo kroz SSH tunel"
+	},
+	"postInstall": {
+		"naslov": "Servis nije izložen",
+		"ponovi": "Ponovno pokreni postInstall"
 	}
 }

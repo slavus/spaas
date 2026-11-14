@@ -1,0 +1,44 @@
+name: BookStack
+description: Wiki and documentation organised as shelves, books and pages
+expose:
+  container: bookstack
+  port: 8080
+backup:
+  mode: online
+secrets: [DB_PASSWORD, DB_ROOT_PASSWORD, APP_KEY, ADMIN_PASSWORD]
+env:
+  MARIADB_DATABASE: bookstack
+  MARIADB_USER: bookstack
+  MARIADB_PASSWORD: ${secret:DB_PASSWORD}
+  MARIADB_ROOT_PASSWORD: ${secret:DB_ROOT_PASSWORD}
+  APP_URL: https://${domain}
+  APP_KEY: ${secret:APP_KEY}
+  # Caddy reaches the container from a private address: take the client address from X-Forwarded-For, so the
+  # login throttle counts each client, not Caddy
+  APP_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
+  DB_HOST: db:3306
+  DB_DATABASE: bookstack
+  DB_USERNAME: bookstack
+  DB_PASSWORD: ${secret:DB_PASSWORD}
+  BOOKSTACK_ADMIN_EMAIL: admin@${domain}
+  BOOKSTACK_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
+  # artisan tinker (postInstall) keeps its config here; HOME of the exec user is not writable
+  XDG_CONFIG_HOME: /tmp
+credentials: [BOOKSTACK_ADMIN_PASSWORD]
+minMemoryMb: 320
+firstRunWarning: false
+notes: >-
+  Sign in as admin@<domain> with the password shown once (BOOKSTACK_ADMIN_PASSWORD). It replaces the default
+  admin@admin.com account right after installation; change the e-mail address and password later in your profile.
+  Mail (invites, password reset) needs the MAIL_* settings.
+postInstall:
+  # replaces the well-known default login (admin@admin.com / password) with the generated one; the password is read
+  # from the container environment, not passed as an argument. Waits up to 5 minutes for the first-start database
+  # migrations and fails (exit 1) if neither account exists, so the default login never stays silently.
+  - container: bookstack
+    user: www-data
+    command:
+      - php
+      - /var/www/bookstack/artisan
+      - tinker
+      - --execute=$m = BookStack\Users\Models\User::class; $e = getenv('BOOKSTACK_ADMIN_EMAIL'); for ($i = 0; $i < 60; $i++) { try { if ($m::whereIn('email', ['admin@admin.com', $e])->exists()) { break; } } catch (\Throwable $x) { } sleep(5); } $u = $m::where('email', 'admin@admin.com')->first(); if ($u) { $u->email = $e; $u->password = Illuminate\Support\Facades\Hash::make(getenv('BOOKSTACK_ADMIN_PASSWORD')); $u->save(); } if (! $m::where('email', $e)->exists()) { exit(1); }

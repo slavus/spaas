@@ -1,0 +1,20 @@
+name: Gatus
+description: Status page and health checks for HTTP, TCP, DNS and push heartbeats
+expose:
+  container: gatus
+  port: 8080
+backup:
+  mode: online
+secrets: [GATUS_HEARTBEAT_TOKEN]
+env:
+  GATUS_HEARTBEAT_TOKEN: ${secret:GATUS_HEARTBEAT_TOKEN}
+credentials: [GATUS_HEARTBEAT_TOKEN]
+minMemoryMb: 64
+firstRunWarning: false
+notes: >-
+  The status page is public, as a status page usually is; it lists every endpoint you configure. To keep it private
+  add a security block (basic auth with a bcrypt hash, or OIDC) to the config, see the Gatus README. Endpoints are
+  defined in the config on the Compose tab (configs.gatus_yaml); the template only checks Gatus itself. Jobs without
+  an HTTP endpoint (cron, backups) report through the external endpoint jobs_heartbeat: POST
+  https://<domain>/api/v1/endpoints/jobs_heartbeat/external?success=true with the header "Authorization: Bearer
+  <GATUS_HEARTBEAT_TOKEN>" (shown once). Results are kept in /data/data.db.

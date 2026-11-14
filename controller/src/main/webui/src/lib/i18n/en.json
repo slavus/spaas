@@ -1199,7 +1199,11 @@
 			"PORT_IN_USE": "A port the new version publishes on the edge is in use; free it or change the port in /opt/spaas/.env.",
 			"REPO_FORMAT_OLDER": "The new version supports an older repository format than the current one and would only read the repository.",
 			"SELF_IMAGE_UNKNOWN": "The controller was not installed with install.sh, so it cannot upgrade itself.",
-			"SELF_UPGRADE_RUNNING": "A spaas upgrade is already in progress."
+			"SELF_UPGRADE_RUNNING": "A spaas upgrade is already in progress.",
+			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall is already running for this service; wait for the job to finish.",
+			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed.",
+			"POST_INSTALL_TEMPLATE_GONE": "The service's template is no longer in the catalogue, so postInstall cannot be re-run."
 		}
 	},
 	"backup": {
@@ -3019,5 +3023,9 @@
 		"caddyPreskocen": "Caddy was not started: another web server already runs on this server. Take it over later in the web interface (Nodes → edge).",
 		"caddyNeuspio": "Caddy did not start: {poruka}",
 		"podnozje": "setup mode · only through the SSH tunnel"
+	},
+	"postInstall": {
+		"naslov": "Service is not exposed",
+		"ponovi": "Re-run postInstall"
 	}
 }

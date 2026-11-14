@@ -10,11 +10,14 @@ version: 1
 entries:
   - id: nextcloud
     version: 35.0.2
-    status: draft
+    status: stable
     path: templates/nextcloud
     sha256:
-      template.yml: 091e79af208f023258cf60fae54b18fedd975329614e01f059fa910555503cd9
+      template.yml: f0f063daa70b22def16ccd092f2a26b9e996dad7d5ffc8dd2f79ca2bbac6675b
       compose.yml: cd9ce3c190b3ec178eca3c46db2900c448f7542d015093301f73041f24e94392
+    license: AGPL-3.0-or-later
+    source: https://github.com/nextcloud/server
+    homepage: https://nextcloud.com
   - id: gitea
     version: 28.3.0
     status: draft
@@ -22,10 +25,274 @@ entries:
     sha256:
       template.yml: c6a0765f6d0bd2363a3bfca89638aac018760f5add716e06953cbbaba75061e8
       compose.yml: 2e02b17bebcf492debc14f8c985bd7fc2c49fed12a0303c704e77febf2dc6549
+    license: MIT
+    source: https://github.com/go-gitea/gitea
+    homepage: https://about.gitea.com
+  # opencloud: draft. CatalogTemplateE2EIT prolazi do upisa: WebDAV PUT vraća 500 jer frontend sprema kroz javni
+  # URL (https://<domena>/data), a domena demo klastera se iz kontejnera ne razrješava. Uz pravi DNS treba raditi
+  # (nije provjereno na pravom nodeu).
   - id: opencloud
     version: 7.2.4
     status: draft
     path: templates/opencloud
     sha256:
-      template.yml: fd87ad12e0d990134f06c751069607d646fb1a367db0fd7721f77e33744eb195
+      template.yml: 00a64996205f0eb30c56ab6eba6883d7fdc323e6b2e87768d8f9b54f5b8898b8
       compose.yml: fa5ea5bc4406015a649478f06351812975b01e3e479cea3057b1aa4fff613cc3
+    license: Apache-2.0
+    source: https://github.com/opencloud-eu/opencloud
+    homepage: https://opencloud.eu
+  - id: microbin
+    version: 2.1.4
+    status: stable
+    path: templates/microbin
+    sha256:
+      template.yml: 73eba7b6d507b94630de89208f1dcf5c03ae3eebe03c9d76b982a2cac766db70
+      compose.yml: 93b58af58bb184f555b9f46744dbad21f882be5af80f7c5640eeb0ecce4c4519
+    license: BSD-3-Clause
+    source: https://github.com/szabodanika/microbin
+    homepage: https://microbin.eu
+  - id: memos
+    version: 26.10.0
+    status: stable
+    path: templates/memos
+    sha256:
+      template.yml: 1103a25042a6f6d7329f53591973eaf91323e5d669edccd698b6bf4d1f1ac8dc
+      compose.yml: e954f13714fbc76419dea96ce12a67b568df94f25bd12a9a06b0848f380dca00
+    license: MIT
+    source: https://github.com/usememos/memos
+    homepage: https://usememos.com
+  - id: uptime-kuma
+    version: 2.5.8
+    status: stable
+    path: templates/uptime-kuma
+    sha256:
+      template.yml: 6f8f6c8fef4d16ee592d59a19c5a286dedbc77f52d3b4537ea2bc5b66b979c63
+      compose.yml: ae117d43bc3680c1dab235f1e00140c18fde6940dfd734bf70d03bbd376d23bb
+    license: MIT
+    source: https://github.com/louislam/uptime-kuma
+    homepage: https://uptime.kuma.pet
+  - id: vaultwarden
+    version: 1.37.4
+    status: stable
+    path: templates/vaultwarden
+    sha256:
+      template.yml: 7d92ff7292b13ff4702b27298546feff2395fbcd387e348749e2c9d823671fb6
+      compose.yml: 36b16162db61b2836695847cb8a05bec23d5fc7af491e4e4f4173dd56d67d755
+    license: AGPL-3.0-only
+    source: https://github.com/dani-garcia/vaultwarden
+    homepage: https://github.com/dani-garcia/vaultwarden
+  - id: forgejo
+    version: 17.0.1
+    status: stable
+    path: templates/forgejo
+    sha256:
+      template.yml: be0f8d13877e8b63b2229099505f5002b36c1a1d428d7e1319a270f5b9b6f47e
+      compose.yml: 54b2096a348bf0f3545f834aef0014d3f59ef0f5eceb400b83c77a82f7dd1be7
+    license: GPL-3.0-or-later
+    source: https://codeberg.org/forgejo/forgejo
+    homepage: https://forgejo.org
+  - id: lldap
+    version: 0.6.3
+    status: stable
+    path: templates/lldap
+    sha256:
+      template.yml: 3be5cf651bde5dfa9070fef25b7b9bff76b580ced48579895a737dfa0ef907d1
+      compose.yml: d94689d18a482eeb4140bd039f8ba3b88d01c9e0cfc5c873f6ba4a79008adb7a
+    license: GPL-3.0-only
+    source: https://github.com/lldap/lldap
+    homepage: https://github.com/lldap/lldap
+  - id: authelia
+    version: 4.39.28
+    status: stable
+    path: templates/authelia
+    sha256:
+      template.yml: df486c0ecd73516f316a23633c237fdd8e41d3b7ca5039caa24324febac56faa
+      compose.yml: 2e9e4f3f8e04beb837843502c41090772d48165014460f83ae3e1d49c04b596e
+    license: Apache-2.0
+    source: https://github.com/authelia/authelia
+    homepage: https://www.authelia.com
+  - id: pocket-id
+    version: 2.19.1
+    status: stable
+    path: templates/pocket-id
+    sha256:
+      template.yml: 4e8c88dda65056c41cc3b7ce51ad43675d0c1890dc19a4fd553cd2e6efbc2e38
+      compose.yml: e59aac4c7fd59b34d6cd55f69c4e665e700ca8ad63f2bf955abac9ae6c3606e6
+    license: BSD-2-Clause
+    source: https://github.com/pocket-id/pocket-id
+    homepage: https://pocket-id.org
+  - id: dex
+    version: 2.46.1
+    status: stable
+    path: templates/dex
+    sha256:
+      template.yml: 0f75e50c90799dce2bf9016c95098dfd88d2cfc1e213c41960230b99f6af2c15
+      compose.yml: faba0f984907731ad1b913cae83a447510f5679fab3ff21ee6da7ddd98823334
+    license: Apache-2.0
+    source: https://github.com/dexidp/dex
+    homepage: https://dexidp.io
+  - id: woodpecker
+    version: 3.20.1
+    status: stable
+    path: templates/woodpecker
+    sha256:
+      template.yml: 7542c5fdff1e421357cc12d99dd76dec13d08c24f4eb71104077c807d96515fc
+      compose.yml: 703e01485eb404f320e9e22f6f081ba1e8d08f4ca0fdd8888cfe7919f47fb35c
+    license: Apache-2.0
+    source: https://github.com/woodpecker-ci/woodpecker
+    homepage: https://woodpecker-ci.org
+  - id: crow-ci
+    version: 7.0.0
+    status: stable
+    path: templates/crow-ci
+    sha256:
+      template.yml: 87ad546fe2dd40a733424144d1f70224e6e75dd5f90b950aad39d426820694ce
+      compose.yml: 665aef70ba6f5a424298e735896d9c758ee74b1d2a8ce2e6aecb43afc7be9192
+    license: Apache-2.0
+    source: https://codefloe.com/crowci/crow
+    homepage: https://crowci.com
+  - id: wakapi
+    version: 2.18.2
+    status: stable
+    path: templates/wakapi
+    sha256:
+      template.yml: cabd4972f00419eb4cf6820f22a55f39062ba859ed9961879b59ae0dd8e20fc0
+      compose.yml: 5bee1383f140b3f198457b5ae1c61f061f357ef1fa4b960e151aa6292e1a9fdb
+    license: MIT
+    source: https://github.com/muety/wakapi
+    homepage: https://wakapi.dev
+  - id: atuin
+    version: 18.24.4
+    status: stable
+    path: templates/atuin
+    sha256:
+      template.yml: a5908fa41b5340ef2dd0d7a4eeef31b7f40ec04b2ee6527806768d326b58864e
+      compose.yml: d578442df6e7a867676f9f2fc5943151fa6f3eb93bd98972476077e3e9698ed0
+    license: MIT
+    source: https://github.com/atuinsh/atuin
+    homepage: https://atuin.sh
+  - id: syncthing-relay
+    version: 2.1.7
+    status: stable
+    path: templates/syncthing-relay
+    sha256:
+      template.yml: b7c74b08ba9051cc0f8e4f3c6f3c9126b54e96ca2d15c6a2c7ed9faf9b98e433
+      compose.yml: eea8d640abf8d9ae0e5a6487082f2267c68ac5ef8d1dde79ee696e4b1f9e9849
+    license: MPL-2.0
+    source: https://github.com/syncthing/syncthing
+    homepage: https://syncthing.net
+  # filebrowser-quantum zamjenjuje File Browser (filebrowser/filebrowser), arhiviran 2026-09-01 bez daljnjih izdanja.
+  - id: filebrowser-quantum
+    version: 2.0.2
+    status: stable
+    path: templates/filebrowser-quantum
+    sha256:
+      template.yml: 4c3a66feccac2a304efc2ee7f610744005c77226cddd9e465eed8ab10a75acdb
+      compose.yml: c1ab0e0da508f654483942740dce1de7767579d39413b6e49b5c7220966bf99d
+    license: Apache-2.0
+    source: https://github.com/gtsteffaniak/filebrowser
+    homepage: https://filebrowserquantum.com
+  - id: miniflux
+    version: 2.3.4
+    status: stable
+    path: templates/miniflux
+    sha256:
+      template.yml: 548994e0893c169f4a2cb3f3c522c9860b04df77e79b736e26aae93bd87943da
+      compose.yml: 8bd29ff3213040b5a44cd12c7cba54b30dd55a7d07c6a682a21ba01d47359f01
+    license: Apache-2.0
+    source: https://github.com/miniflux/v2
+    homepage: https://miniflux.app
+  - id: vikunja
+    version: 2.7.1
+    status: stable
+    path: templates/vikunja
+    sha256:
+      template.yml: c5f2b5262cc30392058100a4133b9b5f4519cc2d4854a632fe9f2bc592716b5e
+      compose.yml: e0ca7aa97501b582cfc018f3d1552a90ee08fdcfc7e9b18092494829d8419032
+    license: AGPL-3.0-or-later
+    source: https://github.com/go-vikunja/vikunja
+    homepage: https://vikunja.io
+  - id: readeck
+    version: 0.23.5
+    status: stable
+    path: templates/readeck
+    sha256:
+      template.yml: 536187e800df2fc31003c26ea2f9c04a028db335c87a377e96da215ac0d88e90
+      compose.yml: bd59bbceba2393b8c0c9210972668dc61bdb11f3315f61a0aeee87e5ead5c1fe
+    license: AGPL-3.0-only
+    source: https://codeberg.org/readeck/readeck
+    homepage: https://readeck.org
+  - id: paperless-ngx
+    version: 3.3.4
+    status: stable
+    path: templates/paperless-ngx
+    sha256:
+      template.yml: ca9d35b224291627099a163b91f2284fe5695ec1851f6c78c930e4abd1c5a438
+      compose.yml: 77d80c00cd12bafabc760b4526e1503173e41aecf3b089e931a5943f070133dc
+    license: GPL-3.0-only
+    source: https://github.com/paperless-ngx/paperless-ngx
+    homepage: https://docs.paperless-ngx.com
+  # bookstack: BookStack nema službeni image; solidnerd/bookstack je jedan od dva koja upute projekta navode.
+  # linuxserver/bookstack u demo nodeu (Docker 27) ne pokreće php-fpm (Permission denied na php-fpm.conf).
+  # solidnerd/bookstack je community image jednog održavatelja, zakucan po tagu (ne po digestu, kao ostatak
+  # kataloga). Kad nodeovi budu na novijem Dockeru, provjeriti povratak na linuxserver/bookstack.
+  - id: bookstack
+    version: 26.09.2
+    status: stable
+    path: templates/bookstack
+    sha256:
+      template.yml: 6a4ef130849301184da1bacfe664aaf822f6f73a2ddc9c61f998951cbbad3b8c
+      compose.yml: 092d61e578f425c64689405e934364ea9a9ae440c4cdc19f3688dc3657acc7b2
+    license: MIT
+    source: https://github.com/BookStackApp/BookStack
+    homepage: https://www.bookstackapp.com
+  - id: gatus
+    version: 5.38.0
+    status: stable
+    path: templates/gatus
+    sha256:
+      template.yml: e0fdcb5d241e6178689b18548ee3fc4ee48c6ee453531c4925909637621a668e
+      compose.yml: 3c2ec1c04201495e02b823bf4c047d57778c874ca156ecfcde9683b5e5c142a0
+    license: Apache-2.0
+    source: https://github.com/TwiN/gatus
+    homepage: https://gatus.io
+  - id: blocky
+    version: 0.35.0
+    status: stable
+    path: templates/blocky
+    sha256:
+      template.yml: 8632ba7328fdb8275ca634bfeec1acd1b18166dd9a69dd8ea2f3da1c7b3be082
+      compose.yml: 4d8edd09004ac91f71b11459af1ea248025279b1f07bb2c2ff43a47cdcf46664
+    license: Apache-2.0
+    source: https://github.com/0xERR0R/blocky
+    homepage: https://0xerr0r.github.io/blocky
+  - id: beszel
+    version: 0.21.1
+    status: stable
+    path: templates/beszel
+    sha256:
+      template.yml: d87fc0bf0870951aec130809ad2cbfe0e8a2eacaa139e9fffa4c315f265be121
+      compose.yml: 395e372e07470940a634c85d98a0633847f55109f8e70bd7c234e1411f174067
+    license: MIT
+    source: https://github.com/henrygd/beszel
+    homepage: https://beszel.dev
+  - id: immich
+    version: 3.3.5
+    status: stable
+    path: templates/immich
+    sha256:
+      template.yml: 5c0beeea9de8bce7349e4a8bcf17e944738b06a616c5555a14c027641219782b
+      compose.yml: 4523dcd8555aca7f73a47630a2160d955647225f094656c47bf81c56a691641e
+    license: AGPL-3.0-only
+    source: https://github.com/immich-app/immich
+    homepage: https://immich.app
+  - id: lemmy
+    version: 0.19.20
+    status: stable
+    path: templates/lemmy
+    sha256:
+      template.yml: 6121ceb6b46bba562544bf01bea0021232585e9841ec20551a000194e4e3df48
+      compose.yml: 6e3ca6274f085ab2021290bb06ea239a23c13b9ef67a917104c31b5bcac3440b
+    license: AGPL-3.0-only
+    source: https://github.com/LemmyNet/lemmy
+    homepage: https://join-lemmy.org

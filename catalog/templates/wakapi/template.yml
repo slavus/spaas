@@ -1,0 +1,25 @@
+name: Wakapi
+description: Coding time statistics, compatible with WakaTime editor plugins
+expose:
+  container: wakapi
+  port: 3000
+backup:
+  mode: online
+secrets: [WAKAPI_PASSWORD_SALT, WAKAPI_COOKIE_KEY:hex]
+env:
+  WAKAPI_PUBLIC_URL: https://${domain}
+  WAKAPI_PASSWORD_SALT: ${secret:WAKAPI_PASSWORD_SALT}
+  WAKAPI_COOKIE_KEY: ${secret:WAKAPI_COOKIE_KEY}
+  WAKAPI_INSECURE_COOKIES: "false"
+  WAKAPI_DB_TYPE: sqlite3
+  WAKAPI_DB_NAME: /data/wakapi.db
+  # Caddy reaches the container from a private address (edge network or WireGuard): take the client address from
+  # X-Forwarded-For, so the sign-up and login rate limits count each client, not Caddy
+  WAKAPI_TRUST_REVERSE_PROXY_IPS: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
+minMemoryMb: 320
+firstRunWarning: true
+notes: >-
+  Sign-up is open until you close it: create your account right away, then add WAKAPI_ALLOW_SIGNUP=false on the
+  service's .env tab and save (spaas applies it and restarts the container). Point the WakaTime plugin of your editor
+  at https://<domain>/api with the API key from Settings. Mail (password reset, reports) needs the WAKAPI_MAIL_*
+  settings.

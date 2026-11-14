@@ -27,6 +27,7 @@
 	import CaddySnippet from '#lib/services/CaddySnippet.svelte';
 	import DiskTree from '#lib/services/DiskTree.svelte';
 	import ServiceMetrics from '#lib/services/ServiceMetrics.svelte';
+	import PostInstallPending from '#lib/services/PostInstallPending.svelte';
 	import UsageMeter from '#lib/services/UsageMeter.svelte';
 	import { containerUsage } from '#lib/services/metrics.ts';
 	import type { ServiceMetricsView } from '#lib/metrics.ts';
@@ -406,6 +407,7 @@
 				<Deny perm="svc.logs" />
 			{/if}
 		{:else if tab === 'pregled'}
+			<PostInstallPending service={name} attention={summary?.attention ?? []} />
 			<ServiceMetrics service={name} bind:view={svcMetrics} />
 			<div class="g2">
 				<dl class="dl2">

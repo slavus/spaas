@@ -1,0 +1,45 @@
+# CatalogTemplateE2EIT: Uptime Kuma (sqlite). Nema REST API-ja za monitore: socket.io klijent iz same aplikacije
+# (node u kontejneru; počinje na loginRequired, jer poslužitelj handlere registrira tek nakon awaita), redom setup (prvi korisnik), dodavanje push monitora s imenom ${marker}, popis, brisanje.
+timeoutSec: 300
+check:
+  http: {path: /api/entry-page, status: 200}
+setup:
+  - exec:
+      container: kuma
+      command:
+        - node
+        - -e
+        - "const io = require('socket.io-client'); const act = process.argv[1], m = process.argv[2], pw = m + '-Kuma!pw9'; const s = io('http://localhost:3001', {transports: ['websocket'], reconnection: false}); const done = (t) => { console.log(t); process.exit(0); }; const die = (t) => { console.log('ERR ' + JSON.stringify(t)); process.exit(1); }; setTimeout(() => die('timeout'), 30000); let list = null; s.on('monitorList', (l) => { list = l; }); s.on('connect_error', (e) => die(e.message)); s.on('loginRequired', () => { if (act === 'setup') { return s.emit('setup', 'spaasit', pw, (r) => r.ok ? done('setup ok') : die(r)); } s.emit('login', {username: 'spaasit', password: pw, token: ''}, (r) => { if (!r.ok) { return die(r); } if (act === 'write') { return s.emit('add', {type: 'push', name: m, pushToken: 'spaasit' + m.slice(-12), interval: 60, retryInterval: 60, maxretries: 0, notificationIDList: {}, accepted_statuscodes: ['200-299'], kafkaProducerBrokers: [], kafkaProducerSaslOptions: {}, conditions: [], rabbitmqNodes: []}, (a) => a.ok ? done('added ' + a.monitorID) : die(a)); } const wait = () => { if (list === null) { return setTimeout(wait, 200); } const ms = Object.values(list).filter((x) => x.name === m); if (act === 'read') { return ms.length ? done('found ' + m) : die('missing'); } if (!ms.length) { return die('missing'); } s.emit('deleteMonitor', ms[0].id, false, (d) => d.ok ? done('deleted') : die(d)); }; wait(); }); });"
+        - setup
+        - '${marker}'
+      contains: setup ok
+write:
+  exec:
+    container: kuma
+    command:
+      - node
+      - -e
+      - "const io = require('socket.io-client'); const act = process.argv[1], m = process.argv[2], pw = m + '-Kuma!pw9'; const s = io('http://localhost:3001', {transports: ['websocket'], reconnection: false}); const done = (t) => { console.log(t); process.exit(0); }; const die = (t) => { console.log('ERR ' + JSON.stringify(t)); process.exit(1); }; setTimeout(() => die('timeout'), 30000); let list = null; s.on('monitorList', (l) => { list = l; }); s.on('connect_error', (e) => die(e.message)); s.on('loginRequired', () => { if (act === 'setup') { return s.emit('setup', 'spaasit', pw, (r) => r.ok ? done('setup ok') : die(r)); } s.emit('login', {username: 'spaasit', password: pw, token: ''}, (r) => { if (!r.ok) { return die(r); } if (act === 'write') { return s.emit('add', {type: 'push', name: m, pushToken: 'spaasit' + m.slice(-12), interval: 60, retryInterval: 60, maxretries: 0, notificationIDList: {}, accepted_statuscodes: ['200-299'], kafkaProducerBrokers: [], kafkaProducerSaslOptions: {}, conditions: [], rabbitmqNodes: []}, (a) => a.ok ? done('added ' + a.monitorID) : die(a)); } const wait = () => { if (list === null) { return setTimeout(wait, 200); } const ms = Object.values(list).filter((x) => x.name === m); if (act === 'read') { return ms.length ? done('found ' + m) : die('missing'); } if (!ms.length) { return die('missing'); } s.emit('deleteMonitor', ms[0].id, false, (d) => d.ok ? done('deleted') : die(d)); }; wait(); }); });"
+      - write
+      - '${marker}'
+    contains: added
+read:
+  exec:
+    container: kuma
+    command:
+      - node
+      - -e
+      - "const io = require('socket.io-client'); const act = process.argv[1], m = process.argv[2], pw = m + '-Kuma!pw9'; const s = io('http://localhost:3001', {transports: ['websocket'], reconnection: false}); const done = (t) => { console.log(t); process.exit(0); }; const die = (t) => { console.log('ERR ' + JSON.stringify(t)); process.exit(1); }; setTimeout(() => die('timeout'), 30000); let list = null; s.on('monitorList', (l) => { list = l; }); s.on('connect_error', (e) => die(e.message)); s.on('loginRequired', () => { if (act === 'setup') { return s.emit('setup', 'spaasit', pw, (r) => r.ok ? done('setup ok') : die(r)); } s.emit('login', {username: 'spaasit', password: pw, token: ''}, (r) => { if (!r.ok) { return die(r); } if (act === 'write') { return s.emit('add', {type: 'push', name: m, pushToken: 'spaasit' + m.slice(-12), interval: 60, retryInterval: 60, maxretries: 0, notificationIDList: {}, accepted_statuscodes: ['200-299'], kafkaProducerBrokers: [], kafkaProducerSaslOptions: {}, conditions: [], rabbitmqNodes: []}, (a) => a.ok ? done('added ' + a.monitorID) : die(a)); } const wait = () => { if (list === null) { return setTimeout(wait, 200); } const ms = Object.values(list).filter((x) => x.name === m); if (act === 'read') { return ms.length ? done('found ' + m) : die('missing'); } if (!ms.length) { return die('missing'); } s.emit('deleteMonitor', ms[0].id, false, (d) => d.ok ? done('deleted') : die(d)); }; wait(); }); });"
+      - read
+      - '${marker}'
+    contains: 'found ${marker}'
+remove:
+  exec:
+    container: kuma
+    command:
+      - node
+      - -e
+      - "const io = require('socket.io-client'); const act = process.argv[1], m = process.argv[2], pw = m + '-Kuma!pw9'; const s = io('http://localhost:3001', {transports: ['websocket'], reconnection: false}); const done = (t) => { console.log(t); process.exit(0); }; const die = (t) => { console.log('ERR ' + JSON.stringify(t)); process.exit(1); }; setTimeout(() => die('timeout'), 30000); let list = null; s.on('monitorList', (l) => { list = l; }); s.on('connect_error', (e) => die(e.message)); s.on('loginRequired', () => { if (act === 'setup') { return s.emit('setup', 'spaasit', pw, (r) => r.ok ? done('setup ok') : die(r)); } s.emit('login', {username: 'spaasit', password: pw, token: ''}, (r) => { if (!r.ok) { return die(r); } if (act === 'write') { return s.emit('add', {type: 'push', name: m, pushToken: 'spaasit' + m.slice(-12), interval: 60, retryInterval: 60, maxretries: 0, notificationIDList: {}, accepted_statuscodes: ['200-299'], kafkaProducerBrokers: [], kafkaProducerSaslOptions: {}, conditions: [], rabbitmqNodes: []}, (a) => a.ok ? done('added ' + a.monitorID) : die(a)); } const wait = () => { if (list === null) { return setTimeout(wait, 200); } const ms = Object.values(list).filter((x) => x.name === m); if (act === 'read') { return ms.length ? done('found ' + m) : die('missing'); } if (!ms.length) { return die('missing'); } s.emit('deleteMonitor', ms[0].id, false, (d) => d.ok ? done('deleted') : die(d)); }; wait(); }); });"
+      - remove
+      - '${marker}'
+    contains: deleted

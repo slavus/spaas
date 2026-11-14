@@ -1,0 +1,26 @@
+name: LLDAP
+description: Lightweight LDAP directory for users and groups, with a web UI
+expose:
+  container: lldap
+  port: 17170
+backup:
+  mode: online
+secrets: [JWT_SECRET, KEY_SEED, ADMIN_PASSWORD]
+env:
+  LLDAP_JWT_SECRET: ${secret:JWT_SECRET}
+  LLDAP_KEY_SEED: ${secret:KEY_SEED}
+  # password of the built-in admin user; only read on the first start
+  LLDAP_LDAP_USER_PASS: ${secret:ADMIN_PASSWORD}
+  LLDAP_LDAP_BASE_DN: ${baseDn}
+  LLDAP_HTTP_URL: https://${domain}
+credentials: [LLDAP_LDAP_USER_PASS]
+minMemoryMb: 128
+notes: >-
+  Sign in to https://<domain> as admin with LLDAP_LDAP_USER_PASS. The base DN is derived from the cluster's base
+  domain (example.com becomes dc=example,dc=com); the admin bind DN is uid=admin,ou=people,<base DN>. LDAP (port
+  3890) is not reachable from outside: to use it from other machines (for example as spaas's own LDAP), add an L4
+  route in the service settings: port 636, TLS terminate, SNI <domain>, container lldap, port 3890. Then use
+  ldaps://<domain>:636. This publishes LDAP to the internet, where anyone can try passwords (for uid=admin too) and,
+  once bound, read the directory: use a strong admin password, let applications (spaas included) bind as a
+  dedicated user in the lldap_strict_readonly group instead of admin, and restrict port 636 in the firewall to the
+  machines that need it if you can.

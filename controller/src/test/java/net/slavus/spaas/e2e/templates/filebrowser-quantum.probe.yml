@@ -1,0 +1,31 @@
+# CatalogTemplateE2EIT: FileBrowser Quantum (sqlite + datoteke u _data/files). Prijava admina (lozinka iz predloška
+# u zaglavlju X-Password) vraća JWT; podatak je datoteka <marker>.txt u izvoru "files", upisana i čitana kroz API.
+timeoutSec: 300
+check:
+  http: {path: /health, status: 200}
+login:
+  http:
+    method: POST
+    path: /api/auth/login?username=admin
+    headers: {X-Password: '${credential:FILEBROWSER_ADMIN_PASSWORD}'}
+    status: 200
+    capture: {TOKEN: '(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)'}
+write:
+  http:
+    method: POST
+    path: '/api/resources?source=files&path=%2F${marker}.txt'
+    headers: {Authorization: 'Bearer ${var:TOKEN}', Content-Type: application/octet-stream}
+    body: '${marker}'
+    status: 200
+read:
+  http:
+    path: '/api/resources?source=files&path=%2F${marker}.txt&content=true'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+    contains: '"content":"${marker}'
+remove:
+  http:
+    method: DELETE
+    path: '/api/resources?source=files&path=%2F${marker}.txt'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200

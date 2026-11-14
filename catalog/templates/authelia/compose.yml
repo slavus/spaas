@@ -1,0 +1,84 @@
+# Authelia reads its configuration from /etc/authelia/configuration.yml (a compose config with inline content: the
+# controller writes only compose.yml, app.yml and .env to the node). Secrets are not in it: the template filter reads
+# them from the environment (AUTHELIA_* variables and {{ env "..." }}). first-run.sh creates, once, the OIDC signing key and the user file
+# with the admin account (password hashed from ADMIN_PASSWORD through stdin, never as a command argument; busybox
+# mkpasswd has sha512-crypt but not argon2).
+# Every $ that Authelia or the shell must see is written as $$ (docker compose interpolation).
+services:
+  authelia:
+    image: authelia/authelia:4.39.28
+    env_file: .env
+    restart: unless-stopped
+    entrypoint: [/bin/sh, /etc/authelia/first-run.sh]
+    volumes: ["./_data/config:/config"]
+    configs:
+      - source: authelia_yml
+        target: /etc/authelia/configuration.yml
+      - source: first_run_sh
+        target: /etc/authelia/first-run.sh
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /config/db.sqlite3
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+configs:
+  first_run_sh:
+    content: |
+      set -eu
+      if [ ! -f /config/oidc.key ]; then
+        mkdir -p /config/keys
+        authelia crypto pair rsa generate --bits 2048 --directory /config/keys >/dev/null
+        mv /config/keys/private.pem /config/oidc.key
+        rm -rf /config/keys
+      fi
+      if [ ! -f /config/users.yml ]; then
+        # sha512-crypt with 500000 rounds (busybox mkpasswd reads the rounds from the salt)
+        salt=$$(head -c 12 /dev/urandom | base64 | tr -d '+/=')
+        rounds='rounds=500000$$'
+        hash=$$(printf '%s' "$$ADMIN_PASSWORD" | mkpasswd -m sha512 -S "$$rounds$$salt" -P 0)
+        printf 'users:\n  admin:\n    displayname: Administrator\n    password: %s\n    email: admin@%s\n    groups: [admins]\n' \
+          "'$$hash'" "${domain}" > /config/users.yml
+      fi
+      exec /app/entrypoint.sh
+  authelia_yml:
+    content: |
+      server:
+        address: tcp://:9091
+      log:
+        level: info
+      totp:
+        issuer: ${domain}
+      authentication_backend:
+        file:
+          path: /config/users.yml
+      access_control:
+        default_policy: one_factor
+      session:
+        cookies:
+          - domain: ${domain}
+            authelia_url: https://${domain}
+      storage:
+        local:
+          path: /config/db.sqlite3
+      notifier:
+        filesystem:
+          filename: /config/notification.txt
+      identity_providers:
+        oidc:
+          jwks:
+            # the line starts with a template so that it is not read as a literal secret (key: ...)
+            - {{ "key" }}: {{ secret "/config/oidc.key" | mindent 10 "|" | msquote }}
+          clients:
+            # example client: replace redirect_uris with your application's callback
+            - client_id: app
+              client_name: Application
+              {{ "client_secret" }}: '$$plaintext$${{ env "OIDC_CLIENT_SECRET" }}'
+              redirect_uris: ['https://app.example.com/oauth2/callback']
+              scopes: [openid, profile, email, groups]
+              authorization_policy: one_factor
+networks:
+  internal: {}
+  edge:
+    external: true

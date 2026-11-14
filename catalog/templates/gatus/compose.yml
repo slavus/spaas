@@ -1,0 +1,42 @@
+services:
+  gatus:
+    image: twinproduction/gatus:v5.38.0
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/data"]
+    configs:
+      - source: gatus_yaml
+        target: /config/config.yaml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /data/data.db
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 128M}
+configs:
+  gatus_yaml:
+    # Gatus replaces $VAR in this file with the container environment ($$ escapes compose)
+    content: |
+      storage:
+        type: sqlite
+        path: /data/data.db
+      web:
+        port: 8080
+      ui:
+        title: Status
+      endpoints:
+        - name: gatus
+          group: self
+          url: http://localhost:8080/health
+          interval: 5m
+          conditions:
+            - "[STATUS] == 200"
+      external-endpoints:
+        - name: heartbeat
+          group: jobs
+          token: $${GATUS_HEARTBEAT_TOKEN}
+networks:
+  internal: {}
+  edge:
+    external: true

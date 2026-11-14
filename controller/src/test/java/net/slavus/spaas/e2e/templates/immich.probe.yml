@@ -1,0 +1,40 @@
+# CatalogTemplateE2EIT: Immich bez strojnog učenja (postgres s vectorchord + valkey + datoteke). Prvi admin kroz javni
+# /api/auth/admin-sign-up (zato firstRunWarning); podatak je album s imenom = marker.
+timeoutSec: 900
+check:
+  http: {path: /api/server/ping, status: 200, contains: pong}
+setup:
+  - http:
+      method: POST
+      path: /api/auth/admin-sign-up
+      headers: {Content-Type: application/json}
+      body: '{"email":"admin@${domain}","password":"${random}","name":"Admin"}'
+      status: 201
+login:
+  http:
+    method: POST
+    path: /api/auth/login
+    headers: {Content-Type: application/json}
+    body: '{"email":"admin@${domain}","password":"${random}"}'
+    status: 201
+    capture: {TOKEN: '"accessToken":"([^"]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/albums
+    headers: {Content-Type: application/json, Authorization: 'Bearer ${var:TOKEN}'}
+    body: '{"albumName":"${marker}"}'
+    status: 201
+    capture: {ALB: '"id":"([0-9a-f-]{36})"'}
+read:
+  http:
+    path: /api/albums
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 200
+    contains: '"albumName":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/albums/${var:ALB}'
+    headers: {Authorization: 'Bearer ${var:TOKEN}'}
+    status: 204

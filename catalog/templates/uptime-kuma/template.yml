@@ -1,0 +1,15 @@
+name: Uptime Kuma
+description: Uptime monitoring with status pages and alerts
+expose:
+  container: kuma
+  port: 3001
+backup:
+  mode: online
+env:
+  # SQLite in the data directory; skips the database step of the setup wizard
+  UPTIME_KUMA_DB_TYPE: sqlite
+minMemoryMb: 256
+firstRunWarning: true
+notes: >-
+  Open the domain right away and create the administrator account: until then anyone who reaches the page can
+  create it.

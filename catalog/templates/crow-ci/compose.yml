@@ -1,0 +1,18 @@
+services:
+  crow:
+    image: codefloe.com/crowci/crow-server:v7.0.0
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/var/lib/crow"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /var/lib/crow/crow.sqlite
+      spaas.owner: "1000:1000"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true

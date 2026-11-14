@@ -1,0 +1,39 @@
+# CatalogTemplateE2EIT: Authelia (sqlite + users.yml). check: OIDC discovery s issuerom https://<domena> (Host bez
+# porta demo Caddyja, kao na pravom nodeu; capture pada ako issuer ima port ili putanju). Podatak za backup je
+# korisnikova postavka (preferirana druga metoda prijave) u bazi: webauthn upisan, totp nakon remove.
+timeoutSec: 300
+check:
+  http:
+    path: /.well-known/openid-configuration
+    headers: {Host: '${domain}'}
+    status: 200
+    contains: '"https://${domain}"'
+    capture: {ISSUER: '"issuer":\s*"(https://[a-z0-9.-]+)"'}
+login:
+  http:
+    method: POST
+    path: /api/firstfactor
+    headers: {Host: '${domain}', Content-Type: application/json}
+    body: '{"username":"admin","password":"${credential:ADMIN_PASSWORD}","keepMeLoggedIn":false}'
+    status: 200
+    capture: {SESSION: '(?i)set-cookie: authelia_session=([^;\s]+)'}
+write:
+  http:
+    method: POST
+    path: /api/user/info/2fa_method
+    headers: {Host: '${domain}', Content-Type: application/json, Cookie: 'authelia_session=${var:SESSION}'}
+    body: '{"method":"webauthn"}'
+    status: 200
+read:
+  http:
+    path: /api/user/info
+    headers: {Host: '${domain}', Cookie: 'authelia_session=${var:SESSION}'}
+    status: 200
+    contains: '"method":"webauthn"'
+remove:
+  http:
+    method: POST
+    path: /api/user/info/2fa_method
+    headers: {Host: '${domain}', Content-Type: application/json, Cookie: 'authelia_session=${var:SESSION}'}
+    body: '{"method":"totp"}'
+    status: 200
