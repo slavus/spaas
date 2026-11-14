@@ -1,0 +1,37 @@
+# CatalogTemplateE2EIT: BookStack (mariadb + datoteke u uploads). setup u kontejneru provjerava da je postInstall
+# zamijenio zadani račun admin@admin.com (više ne postoji, admin@<domena> ima generiranu lozinku) i dodaje API token
+# adminu (token_id spaasit, tajna ${random}). Podatak je knjiga s imenom = marker; brisanje je premješta u koš
+# (API tada vraća 404).
+timeoutSec: 600
+check:
+  http: {path: /login, status: 200}
+setup:
+  - exec:
+      container: bookstack
+      user: www-data
+      command:
+        - php
+        - /var/www/bookstack/artisan
+        - tinker
+        - "--execute=$u = BookStack\\Users\\Models\\User::where('email', 'admin@admin.com')->count(); $a = BookStack\\Users\\Models\\User::where('email', 'admin@${domain}')->first(); echo 'default=' . $u . ' ok=' . (int) Illuminate\\Support\\Facades\\Hash::check(getenv('BOOKSTACK_ADMIN_PASSWORD'), $a->password) . PHP_EOL; $t = new BookStack\\Api\\ApiToken(); $t->name = 'spaasit'; $t->token_id = 'spaasit'; $t->secret = Illuminate\\Support\\Facades\\Hash::make('${random}'); $t->user_id = $a->id; $t->expires_at = '2100-01-01'; $t->save();"
+      contains: 'default=0 ok=1'
+write:
+  http:
+    method: POST
+    path: /api/books
+    headers: {Content-Type: application/json, Authorization: 'Token spaasit:${random}'}
+    body: '{"name":"${marker}"}'
+    status: 200
+    capture: {BOOK: '"id":\s*(\d+)'}
+read:
+  http:
+    path: '/api/books/${var:BOOK}'
+    headers: {Authorization: 'Token spaasit:${random}'}
+    status: 200
+    contains: '"name":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/books/${var:BOOK}'
+    headers: {Authorization: 'Token spaasit:${random}'}
+    status: 204
