@@ -1,0 +1,46 @@
+---
+title: Add a second node
+description: Add a fresh VPS to a spaas cluster. spaas installs Docker, hardens SSH, sets up the firewall and WireGuard, then runs services on it.
+---
+import Cost from '../../../components/Cost.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+The first node is getting full. You rent a second VPS and want it to run services, prepared the same way as the
+first, without a checklist.
+
+## Cost
+
+The edge and two nodes, the cluster from the front page:
+
+<Cost nodes={['edge', 'node-1', 'node-2']} />
+
+## Steps
+
+1. Rent a server with Ubuntu 22.04 or 24.04, Debian 12, Rocky Linux 9 or AlmaLinux 9. It needs only sshd that lets root
+   in, with a key or a password. Docker is not needed: spaas installs it.
+2. Nodes → **Add node** → **new server: spaas provisions it**. Enter the **Node name**, the **Address** and the
+   one-time root password, click **Check the key** and compare the **Host key fingerprint** with the server's:
+
+   ```sh
+   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+3. **Next**. Pick the profiles. `base` is always first; add `small` for a node with 16 GB of RAM or less and
+   `db` for one that runs databases. The right side shows the generated `bootstrap/<node>.sh`.
+
+   <Screen id="node-profiles" />
+
+4. **Next**, then **Provision node**. The job installs the cluster keys, updates the packages, installs Docker,
+   hardens sshd, sets up fail2ban, the firewall and WireGuard, then `spaas-node`. If a step fails,
+   **Resume provisioning** continues from that step.
+
+## What you get
+
+- `nodes/<node>.yml` and `bootstrap/<node>.sh` in git; the script can also be run by hand;
+- password login off, only the controller's key and the cluster's keys work, and the host key pinned in git;
+- the firewall policy `deny`: SSH and WireGuard open, everything else only over `wg0`;
+- the node on the overview with its front panel and charts, ready to take services.
+
+More in [Nodes](/spaas/docs/guide/nodes/) and [Node profiles](/spaas/docs/guide/profiles/).

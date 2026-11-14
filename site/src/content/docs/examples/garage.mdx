@@ -1,0 +1,94 @@
+---
+title: 'Garage: S3 storage for your own apps'
+description: Run Garage, a small S3-compatible object store, as a spaas service from the built-in template, for app uploads and backups.
+---
+import Cost from '../../../components/Cost.astro';
+import Screen from '../../../components/Screen.astro';
+
+## Goal
+
+Your apps need S3 for uploads, and you do not want a cloud bucket for it. Garage is a small S3 server. spaas ships a
+built-in template for it.
+
+## Cost
+
+Garage needs at least 256 MB of RAM, so it fits next to other services on a small node.
+
+<Cost nodes={['edge', 'node-1']} />
+
+## Steps
+
+1. Click **New service** and pick the **Garage** card.
+
+   <Screen id="new-service" />
+
+2. Give it a name, for example `garage`, and a domain. A name without a dot becomes `garage.<base domain>`.
+3. Choose the node and review. The wizard generates `GARAGE_RPC_SECRET`, `GARAGE_ADMIN_TOKEN` and `GARAGE_METRICS_TOKEN`
+   into the encrypted `.env` and shows the admin token once. Write it down.
+4. Confirm. spaas commits the service to git, starts it on the node and adds the Caddy route.
+5. A fresh Garage has no layout and accepts no data yet. On the node, in the service directory:
+
+   ```sh
+   docker compose exec garage /garage status            # note the node ID
+   docker compose exec garage /garage layout assign -z dc1 -c 1G <node ID>
+   docker compose exec garage /garage layout apply --version 1
+   ```
+
+   Then create keys and buckets with `garage key create` and `garage bucket create`.
+
+The template's compose file, as it lands in `services/garage/compose.yml` (`${domain}` is filled in on creation):
+
+```yaml title="compose.yml"
+services:
+  garage:
+    image: dxflrs/garage:v2.5.0
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - "./_data/meta:/var/lib/garage/meta"
+      - "./_data/data:/var/lib/garage/data"
+    configs:
+      - source: garage_toml
+        target: /etc/garage.toml
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+configs:
+  garage_toml:
+    content: |
+      metadata_dir = "/var/lib/garage/meta"
+      data_dir = "/var/lib/garage/data"
+      db_engine = "lmdb"
+      replication_factor = 1
+      rpc_bind_addr = "[::]:3901"
+      rpc_public_addr = "127.0.0.1:3901"
+
+      [s3_api]
+      s3_region = "garage"
+      api_bind_addr = "[::]:3900"
+      root_domain = ".${domain}"
+
+      [admin]
+      api_bind_addr = "[::]:3903"
+networks:
+  internal: {}
+  edge:
+    external: true
+```
+
+## What you get
+
+- an S3 endpoint at `https://garage.<base domain>`, with a certificate from Caddy;
+- data in `_data/meta` and `_data/data` on the node, backed up as files by the service's backup plan;
+- the secrets only in the encrypted `.env`, never in `compose.yml`.
+
+Keep in mind that Garage inside the cluster is not an offsite backup target: if the cluster is gone, so is Garage.
+See [Backup and restore](/spaas/docs/guide/backup-restore/#setting-an-offsite-target).

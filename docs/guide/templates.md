@@ -12,7 +12,7 @@ The New service wizard offers templates. Sources, in increasing priority:
 A service made from a template is an ordinary service: it shows up in the services list like any other and can be
 edited, backed up and upgraded the same way.
 
-![The services list with six services, their containers, node, domain, last backup and state.](screen:services)
+![The first step of the New service wizard. The built-in Garage template with its minimum RAM, and a card for your own compose.yml.](screen:new-service)
 
 A template is a directory `<id>/` (the id is the directory name, a valid service name) with two files:
 `template.yml` and `compose.yml`.

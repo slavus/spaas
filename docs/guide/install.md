@@ -6,7 +6,9 @@ projects:
 - the controller in `/opt/spaas` (outside the service base path, so spaas never manages itself);
 - Caddy in `<base path>/caddy` (default `/services/caddy`).
 
-Other nodes only need Docker and sshd; the controller prepares them over SSH (Nodes → Add node).
+Other nodes need only a supported operating system (the same list as the edge) and sshd that lets root in, with a key
+or a one-time password. The controller installs Docker and everything else over SSH (Nodes → Add node, see
+[Nodes](nodes.md)).
 
 Supported edge operating systems: Ubuntu 22.04 and 24.04, Debian 12, Rocky Linux 9 and AlmaLinux 9.
 

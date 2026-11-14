@@ -10,7 +10,7 @@ missing from the repository falls back to the built-in one.
 
 Profiles for a new node are chosen in the second step of the add node wizard (Nodes → **Add node**).
 
-![The first step of the add node wizard, with the name, address and SSH user of the new node.](screen:node-wizard)
+![The Profiles step of the add node wizard. The profiles to merge in order, extra packages and an own script on the left, the generated bootstrap script of node-3 on the right.](screen:node-profiles)
 
 ## Order
 
