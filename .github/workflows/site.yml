@@ -2,6 +2,7 @@
 # svaki push na main (samo kad se mijenja site/, upute, brand ili README) i PR; objava na GitHub Pages samo za tag v*
 # ili ručno pokretanje, i samo kad je repo varijabla SPAAS_PAGES_ENABLED=true (postupak: docs/guide/release.md).
 # Akcije su pinane commitom (verzija u komentaru); Dependabot (.github/dependabot.yml) predlaže nove.
+# @lhci/cli i playwright su devDependency (package-lock.json), bez npx dohvata u vrijeme izvođenja.
 # Lokalno isto: npm --prefix site ci && npm --prefix site test && npm --prefix site run build && site/scripts/lhci-local.sh
 name: site
 

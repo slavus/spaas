@@ -4,7 +4,9 @@
 # Pretpostavlja `npm run build`. Isto pokreće .github/workflows/site.yml.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-LHCI="@lhci/cli@0.15.1"
+# @lhci/cli je zakucana devDependency (package-lock.json); npm ci je instalira
+LHCI=node_modules/.bin/lhci
+[[ -x $LHCI ]] || { echo "nema $LHCI: prvo npm ci" >&2; exit 1; }
 if [[ -z "${CHROME_PATH:-}" ]]; then
 	CHROME_PATH="$(node -e "console.log(require('playwright').chromium.executablePath())")"
 	export CHROME_PATH
@@ -16,9 +18,9 @@ for mode in mobile desktop; do
 	echo "== Lighthouse: $mode"
 	extra=()
 	[[ $mode == desktop ]] && extra=(--collect.settings.preset=desktop)
-	npx --yes "$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" || rc=1
-	npx --yes "$LHCI" assert --config=lighthouserc.json || rc=1
-	npx --yes "$LHCI" upload --config=lighthouserc.json --upload.outputDir=".lighthouseci/reports-$mode" || rc=1
+	"$LHCI" collect --config=lighthouserc.json --collect.chromePath="$CHROME_PATH" "${extra[@]}" || rc=1
+	"$LHCI" assert --config=lighthouserc.json || rc=1
+	"$LHCI" upload --config=lighthouserc.json --upload.outputDir=".lighthouseci/reports-$mode" || rc=1
 	node -e '
 		const fs = require("fs"), d = ".lighthouseci/reports-" + process.argv[1];
 		const m = JSON.parse(fs.readFileSync(d + "/manifest.json", "utf8"));
