@@ -1,0 +1,18 @@
+services:
+  memos:
+    image: neosmemo/memos:26.10.0
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/var/opt/memos"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /var/opt/memos/memos_prod.db
+      spaas.owner: "10001:10001"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true

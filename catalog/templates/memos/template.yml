@@ -1,0 +1,14 @@
+name: Memos
+description: Notes and short posts in Markdown
+expose:
+  container: memos
+  port: 5230
+backup:
+  mode: online
+env:
+  MEMOS_INSTANCE_URL: https://${domain}
+minMemoryMb: 64
+firstRunWarning: true
+notes: >-
+  The first account created on the sign-up page becomes the administrator, so create it right away. Then turn off
+  user registration in Settings → System if others should not sign up.
