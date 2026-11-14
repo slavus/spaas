@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import appHtml from '../app.html?raw';
+import faviconSvg from '../../static/favicon.svg?raw';
 
-// vitest se pokreće iz korijena webui projekta
-const root = process.cwd();
-
-const appHtml = readFileSync(resolve(root, 'src/app.html'), 'utf8');
+/** Datoteke u static/ (ključevi: /static/<ime>); sadržaj se ne učitava. */
+const staticFiles = Object.keys(import.meta.glob('/static/*'));
 
 describe('favicon', () => {
 	it('app.html ne upućuje na svelte logo', () => {
@@ -16,9 +14,8 @@ describe('favicon', () => {
 		expect(appHtml).toMatch(/<link rel="apple-touch-icon" href="%sveltekit\.assets%\/apple-touch-icon\.png"/);
 	});
 	it('ikone postoje u static/ i nisu svelte logo', () => {
-		const svg = resolve(root, 'static/favicon.svg');
-		expect(existsSync(svg)).toBe(true);
-		expect(readFileSync(svg, 'utf8')).not.toMatch(/svelte/);
-		expect(existsSync(resolve(root, 'static/apple-touch-icon.png'))).toBe(true);
+		expect(staticFiles).toContain('/static/favicon.svg');
+		expect(faviconSvg).not.toMatch(/svelte/);
+		expect(staticFiles).toContain('/static/apple-touch-icon.png');
 	});
 });
