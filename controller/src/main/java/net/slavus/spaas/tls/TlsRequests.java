@@ -32,6 +32,9 @@ public final class TlsRequests {
     public static final String RELOAD = "spaas.tls.reload";
     static final String OWNER = "spaas.owner";
 
+    static final String NAME_FOREIGN = "TLS_NAME_FOREIGN";
+    static final String WILDCARD_NEEDS_DNS = "TLS_WILDCARD_NEEDS_DNS";
+
     /** Direktorij certifikata pod {@code _data} (isključen iz backupa). */
     public static final String CERTS_DIR = "certs";
 
@@ -85,7 +88,7 @@ public final class TlsRequests {
                 if (why != null) {
                     out.add(new Violation(why, k, switch (why) {
                         case "TLS_NAME_INVALID" -> "Ime certifikata nije ispravno ime hosta: " + n;
-                        case "TLS_WILDCARD_NEEDS_DNS" -> "Wildcard " + n
+                        case WILDCARD_NEEDS_DNS -> "Wildcard " + n
                                 + " traži DNS providera (DNS-01) u postavkama klastera";
                         default -> "Servis smije tražiti certifikat samo za svoju domenu, njezine poddomene i imena"
                                 + " svojih L4 ruta: " + n;
@@ -123,11 +126,11 @@ public final class TlsRequests {
         if (!ComposeValidator.isValidDomain(host)) return "TLS_NAME_INVALID";
         String d = domain == null ? null : domain.toLowerCase(Locale.ROOT);
         if (wildcard) {
-            if (!host.equals(d)) return "TLS_NAME_FOREIGN";
-            return dnsProvider ? null : "TLS_WILDCARD_NEEDS_DNS";
+            if (!host.equals(d)) return NAME_FOREIGN;
+            return dnsProvider ? null : WILDCARD_NEEDS_DNS;
         }
         if (d != null && (host.equals(d) || host.endsWith("." + d))) return null;
-        return l4Names.contains(host) ? null : "TLS_NAME_FOREIGN";
+        return l4Names.contains(host) ? null : NAME_FOREIGN;
     }
 
     private static boolean mounts(ComposeFile f, String k, String first, String dir) {
