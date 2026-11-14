@@ -1,0 +1,17 @@
+services:
+  lldap:
+    image: lldap/lldap:v0.6.3
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/data"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /data/users.db
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 256M}
+networks:
+  internal: {}
+  edge:
+    external: true

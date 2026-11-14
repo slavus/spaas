@@ -91,3 +91,13 @@ entries:
     license: GPL-3.0-or-later
     source: https://codeberg.org/forgejo/forgejo
     homepage: https://forgejo.org
+  - id: lldap
+    version: 0.6.3
+    status: stable
+    path: templates/lldap
+    sha256:
+      template.yml: f2ec241e1e21d1f160b239a6fb7254ab6a45aa883152e6aa1c2ce87032368c87
+      compose.yml: d94689d18a482eeb4140bd039f8ba3b88d01c9e0cfc5c873f6ba4a79008adb7a
+    license: GPL-3.0-only
+    source: https://github.com/lldap/lldap
+    homepage: https://github.com/lldap/lldap
