@@ -75,6 +75,8 @@ that do this stay `draft`.
 
 `backup.pre` and `backup.post` are shell commands run *as root on the node* in the service directory before and
 after a backup (for example a maintenance mode). They end up in `app.yml` of the new service.
+A restore runs the `post` hooks again once the service is up, because the snapshot was taken after `pre` (a
+maintenance flag saved in the snapshot is switched off); `pre` hooks are not run on restore.
 
 For templates from a **catalogue** (not written by you) spaas only accepts hooks of exactly this form, words separated
 by single spaces and without any shell character (quotes, `; | & $ \` > < ( ) * ? ~ #` …):
