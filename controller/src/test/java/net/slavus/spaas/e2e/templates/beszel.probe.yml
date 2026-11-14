@@ -1,0 +1,33 @@
+# CatalogTemplateE2EIT: Beszel hub (PocketBase, datoteke, app-stop). Prvi korisnik iz USER_EMAIL/USER_PASSWORD;
+# podatak je sustav (systems) s imenom = marker (agent ne postoji, sustav ostaje pending).
+timeoutSec: 300
+check:
+  http: {path: /api/health, status: 200, contains: healthy}
+login:
+  http:
+    method: POST
+    path: /api/collections/users/auth-with-password
+    headers: {Content-Type: application/json}
+    body: '{"identity":"admin@${domain}","password":"${credential:USER_PASSWORD}"}'
+    status: 200
+    capture: {TOKEN: '"token":"([^"]+)"', UID: '"emailVisibility":\w+,"id":"(\w+)"'}
+write:
+  http:
+    method: POST
+    path: /api/collections/systems/records
+    headers: {Content-Type: application/json, Authorization: '${var:TOKEN}'}
+    body: '{"name":"${marker}","host":"192.0.2.1","port":"45876","users":["${var:UID}"]}'
+    status: 200
+    capture: {SYS: '"host":"192.0.2.1","id":"(\w+)"'}
+read:
+  http:
+    path: /api/collections/systems/records
+    headers: {Authorization: '${var:TOKEN}'}
+    status: 200
+    contains: '"name":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/collections/systems/records/${var:SYS}'
+    headers: {Authorization: '${var:TOKEN}'}
+    status: 204

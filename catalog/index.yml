@@ -266,3 +266,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/0xERR0R/blocky
     homepage: https://0xerr0r.github.io/blocky
+  - id: beszel
+    version: 0.21.1
+    status: stable
+    path: templates/beszel
+    sha256:
+      template.yml: c2335ba958550d0dc350db0e29a1e046485e7589d769afe9488515044a21e285
+      compose.yml: 395e372e07470940a634c85d98a0633847f55109f8e70bd7c234e1411f174067
+    license: MIT
+    source: https://github.com/henrygd/beszel
+    homepage: https://beszel.dev
