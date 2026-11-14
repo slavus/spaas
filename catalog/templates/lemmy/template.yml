@@ -5,6 +5,8 @@ expose:
   port: 8536
 backup:
   mode: app-stop
+# Generirane tajne su alfanumeričke: entrypoint ih umeće u hjson i u URL baze bez escapiranja, pa ručno
+# postavljena vrijednost s ", \, $, @, : ili / pokvarila bi konfiguraciju.
 secrets: [DB_PASSWORD, LEMMY_ADMIN_PASSWORD, PICTRS_API_KEY]
 env:
   POSTGRES_USER: lemmy

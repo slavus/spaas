@@ -1200,7 +1200,9 @@
 			"REPO_FORMAT_OLDER": "The new version supports an older repository format than the current one and would only read the repository.",
 			"SELF_IMAGE_UNKNOWN": "The controller was not installed with install.sh, so it cannot upgrade itself.",
 			"SELF_UPGRADE_RUNNING": "A spaas upgrade is already in progress.",
-			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall."
+			"POST_INSTALL_NOT_PENDING": "The service has no route waiting for postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall is already running for this service; wait for the job to finish.",
+			"ROUTE_AFTER_POST_INSTALL": "The route is enabled only after postInstall succeeds; until then the service is not exposed."
 		}
 	},
 	"backup": {

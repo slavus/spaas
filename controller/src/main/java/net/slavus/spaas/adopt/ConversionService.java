@@ -287,6 +287,11 @@ public class ConversionService {
         services.put(svc, managedSpec);
         ChangeChecks.preCheck(svc, managedSpec, state, services,
                 new ChangeChecks.DomainOwnership(applyState.domainOwners(), Set.of(svc)));
+        net.slavus.spaas.compose.Violation waiting = ChangeChecks.waitingDomain(svc, dom, state,
+                applyState.waitingDomains());
+        if (waiting != null) {
+            throw new net.slavus.spaas.change.ValidationException(List.of(waiting));
+        }
         byte[] converting = withPorts(managed, exposedName, originalPorts);
         if (ComposeValidator.isRemoteSwarm(c, node) && dom != null && exposedName != null) {
             // Swarm: usklađeni servis je na overlayu (Caddy ide po imenu kontejnera); u usklađivanju ostaje wg objava

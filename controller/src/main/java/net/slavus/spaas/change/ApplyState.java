@@ -167,6 +167,22 @@ public class ApplyState {
         update("DELETE FROM commit_only WHERE service = ?", service);
     }
 
+    /**
+     * Domena (mala slova) → servis čija HTTPS ruta čeka uspješan postInstall ({@link PostInstallPending}); domena još
+     * nije u gitu, ali je rezervirana za taj servis.
+     */
+    public Map<String, String> waitingDomains() {
+        Map<String, String> out = new LinkedHashMap<>();
+        query("SELECT domain, service FROM post_install_pending",
+                rs -> out.put(rs.getString(1).toLowerCase(java.util.Locale.ROOT), rs.getString(2)));
+        return out;
+    }
+
+    /** Servis je obrisan: ruta koja je čekala postInstall više ne vrijedi. */
+    public void forgetPostInstall(String service) {
+        update("DELETE FROM post_install_pending WHERE service = ?", service);
+    }
+
     /** Domena (mala slova) → servis koji je zadnji uspješno primijenio rutu za nju. */
     public Map<String, String> domainOwners() {
         Map<String, String> out = new LinkedHashMap<>();

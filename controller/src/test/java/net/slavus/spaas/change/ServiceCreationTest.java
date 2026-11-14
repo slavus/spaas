@@ -109,10 +109,12 @@ class ServiceCreationTest {
     final List<String> audits = new ArrayList<>();
 
     PostInstallPending pending;
+    javax.sql.DataSource ds;
+    ChangeService lastChanges;
 
     @BeforeEach
     void setUp() throws Exception {
-        javax.sql.DataSource ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
+        ds = net.slavus.spaas.testsupport.TestDb.create(tmp.resolve("t.db"));
         applyState = new ApplyState(ds);
         pending = new PostInstallPending(ds);
         Path bare = tmp.resolve("remote.git");
@@ -153,6 +155,7 @@ class ServiceCreationTest {
         NodeExecutors executors = node -> node.equals("edge") ? edge : n2;
         ChangeService changes = new ChangeService(store, executors, audit, crypto, age::identity, deployer,
                 new CaddyApplier(), applyState);
+        lastChanges = changes;
         return new ServiceCreation(store, changes, new TemplateStore(store), executors, applyState, deployer, audit,
                 n -> memory.getOrDefault(n, new ServiceCreation.NodeMemory(null, null)), deleted::contains,
                 jobService, (job, svc) -> {
@@ -216,17 +219,17 @@ class ServiceCreationTest {
         assertTrue(n2.commands().stream().allMatch(c -> c.startsWith("test -e /backups/")
                 || c.startsWith("ls -A /services/demo/_data")), n2.commands().toString());
 
-        // compose za izabrani node: na ne-edge nodeu objava na wg IP-u umjesto mreže edge
-        assertTrue(p.compose().contains("10.10.0.2:18000:3000"), p.compose());
+        // predložak s postInstallom: commit je bez rute (ni objave na wg IP-u ni mreže edge)
+        assertFalse(p.compose().contains("10.10.0.2:18000:3000"), p.compose());
         assertFalse(p.compose().contains("external: true"), p.compose());
         // ključevi .env bez vrijednosti
         assertTrue(p.envKeys().contains(new ServiceCreation.EnvKey("DEMO_ADMIN_PASSWORD", true)), p.envKeys().toString());
         assertTrue(p.envKeys().contains(new ServiceCreation.EnvKey("DEMO_URL", false)));
-        assertTrue(p.caddyDiff().contains("+") && p.caddyDiff().contains("10.10.0.2:18000"), p.caddyDiff());
+        assertFalse(p.caddyDiff().contains("demo.test.local"), p.caddyDiff());
         assertFalse(p.backupSteps().isEmpty());
         assertTrue(p.backupSteps().stream().anyMatch(s -> s.startsWith("dump")), p.backupSteps().toString());
 
-        // redoslijed instalacije iz spec 7
+        // redoslijed instalacije: kao posao, ruta i HTTPS tek nakon postInstalla
         List<String> steps = p.installSteps();
         int commit = indexOf(steps, "commit");
         int chown = indexOf(steps, "chown 999:999");
@@ -237,11 +240,12 @@ class ServiceCreationTest {
         int https = indexOf(steps, "https://demo.test.local");
         int post = indexOf(steps, "exec -T -u git app sh -c");
         int backup = indexOf(steps, "prvi backup");
-        assertTrue(commit < chown && chown < pull && pull < db && db < rest && rest < caddy && caddy < https
-                && https < post && post < backup, steps.toString());
+        assertTrue(commit < chown && chown < pull && pull < db && db < rest && rest < post && post < caddy
+                && caddy < https && https < backup, steps.toString());
         // naredba nakon instalacije čita tajnu iz okoline kontejnera
         assertTrue(steps.get(post).contains("\"$DEMO_ADMIN_PASSWORD\""), steps.get(post));
         assertTrue(codes(p).contains("FIRST_RUN_INSTALLER"), codes(p).toString());
+        assertTrue(codes(p).contains("ROUTE_AFTER_POST_INSTALL"), codes(p).toString());
         assertTrue(p.warnings().stream().noneMatch(ServiceCreation.Warning::blocking), p.warnings().toString());
     }
 
@@ -597,6 +601,113 @@ class ServiceCreationTest {
         assertTrue(routed("demo.test.local"));
         assertTrue(pending.issues("demo").isEmpty());
         assertThrows(ValidationException.class, () -> c.rerunPostInstall("demo", "ana"));
+    }
+
+    /** Stvaranje bez zadržane rute briše stari red istog imena. */
+    @Test
+    void createWithoutHoldClearsStalePendingRow() {
+        pending.put("plain", "demo", "stari.test.local", new ServiceSpec.Expose("app", 3000));
+        creation().create(own("plain"), "ana");
+        assertTrue(pending.get("plain").isEmpty());
+    }
+
+    /** Domena postavljena u Postavkama: ponovni postInstall se odbija i red nestaje. */
+    @Test
+    void rerunRefusedWhenDomainAlreadySet() {
+        n2.when(c -> c.contains(" exec -T "), () -> new ExecResult(1, "", "boom"));
+        ServiceCreation c = creation();
+        ServiceCreation.Created r = c.create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        finished(r.jobId());
+        changes().save("demo", new ServiceSettings.Request("rucno.test.local", new ServiceSpec.Expose("app", 3000),
+                null, store.head()), "ana");
+
+        ValidationException e = assertThrows(ValidationException.class, () -> c.rerunPostInstall("demo", "ana"));
+        assertEquals("POST_INSTALL_NOT_PENDING", e.violations().get(0).code());
+        assertTrue(pending.get("demo").isEmpty());
+    }
+
+    /** Dva ponovna pokretanja istog servisa ne idu istodobno (postInstall često nije idempotentan). */
+    @Test
+    void concurrentRerunRefused() throws Exception {
+        java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean fail = new java.util.concurrent.atomic.AtomicBoolean(true);
+        n2.when(c -> c.contains(" exec -T "), () -> {
+            if (fail.get()) return new ExecResult(1, "", "boom");
+            try {
+                gate.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                throw new IllegalStateException(ie);
+            }
+            return new ExecResult(0, "", "");
+        });
+        ServiceCreation c = creation();
+        ServiceCreation.Created r = c.create(
+                withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false), "ana");
+        finished(r.jobId());
+        fail.set(false);
+        String first = c.rerunPostInstall("demo", "ana");
+        ValidationException e = assertThrows(ValidationException.class, () -> c.rerunPostInstall("demo", "ana"));
+        assertEquals("POST_INSTALL_RUNNING", e.violations().get(0).code());
+        gate.countDown();
+        assertEquals(Job.OK, finished(first).status());
+    }
+
+    /** Domena koja čeka postInstall rezervirana je i za Postavke drugog servisa; greška imenuje servis. */
+    @Test
+    void waitingDomainReservedForSettings() {
+        n2.when(c -> c.contains(" exec -T "), () -> new ExecResult(1, "", "boom"));
+        ServiceCreation c = creation();
+        finished(c.create(withHead(template("demo", "n2", "demo.test.local", true), store.head(), true, false),
+                "ana").jobId());
+        c.create(own("other"), "ana");
+
+        ValidationException e = assertThrows(ValidationException.class, () -> changes().save("other",
+                new ServiceSettings.Request("demo.test.local", new ServiceSpec.Expose("app", 3000), null,
+                        store.head()), "ana"));
+        assertEquals("DOMAIN_DUPLICATE", e.violations().get(0).code());
+        assertTrue(e.violations().get(0).message().contains("demo"), e.violations().get(0).message());
+    }
+
+    /** Pregled sa zadržanom rutom: Caddy diff bez rute, upozorenje i koraci redom posla. */
+    @Test
+    void previewWithHeldRouteShowsNoRouteAndWarns() {
+        ServiceCreation.Preview p = creation().preview(template("demo", "n2", "demo.test.local", true));
+        assertFalse(p.caddyDiff().contains("demo.test.local"), p.caddyDiff());
+        assertTrue(p.warnings().stream().anyMatch(w -> w.code().equals("ROUTE_AFTER_POST_INSTALL") && !w.blocking()),
+                p.warnings().toString());
+        List<String> steps = p.installSteps();
+        int post = indexOfContaining(steps, "postInstall");
+        int https = indexOfContaining(steps, "https://demo.test.local");
+        assertTrue(post >= 0 && https > post, steps.toString());
+    }
+
+    /** Neuspio zapis reda: stvaranje se odbija prije commita, servis ne ostaje tiho neizložen. */
+    @Test
+    void pendingWriteFailureRefusesCreate() throws Exception {
+        try (var conn = ds.getConnection(); var st = conn.createStatement()) {
+            st.execute("CREATE TRIGGER no_pending BEFORE INSERT ON post_install_pending BEGIN"
+                    + " SELECT RAISE(ABORT, 'zapis odbijen'); END");
+        }
+        String head = store.head();
+        assertThrows(RuntimeException.class, () -> creation().create(
+                withHead(template("demo", "n2", "demo.test.local", true), head, true, false), "ana"));
+        assertNull(ClusterState.load(remote()).services().get("demo"));
+    }
+
+    /** Vlastiti compose bez izlaganja, s primjenom. */
+    private ServiceCreation.Request own(String name) {
+        return new ServiceCreation.Request(null, TEMPLATE_COMPOSE, List.of(new EnvEntry("POSTGRES_PASSWORD", "x",
+                true)), name, "n2", null, null, false, "m", true, store.head());
+    }
+
+    private static int indexOfContaining(List<String> l, String s) {
+        for (int i = 0; i < l.size(); i++) if (l.get(i).contains(s)) return i;
+        return -1;
+    }
+
+    private ServiceSettings changes() {
+        return new ServiceSettings(store, lastChanges);
     }
 
     /** Commits and pushes files through an independent clone. */

@@ -1201,7 +1201,9 @@
 			"REPO_FORMAT_OLDER": "La nouvelle version prend en charge un format de dépôt plus ancien que l'actuel et ne ferait que lire le dépôt.",
 			"SELF_IMAGE_UNKNOWN": "Le contrôleur n'a pas été installé avec install.sh et ne peut donc pas se mettre à jour lui-même.",
 			"SELF_UPGRADE_RUNNING": "Une mise à jour de spaas est déjà en cours.",
-			"POST_INSTALL_NOT_PENDING": "Le service n'a aucune route en attente de postInstall."
+			"POST_INSTALL_NOT_PENDING": "Le service n'a aucune route en attente de postInstall.",
+			"POST_INSTALL_RUNNING": "postInstall est déjà en cours pour ce service ; attendez la fin de la tâche.",
+			"ROUTE_AFTER_POST_INSTALL": "La route n'est activée qu'après la réussite de postInstall ; d'ici là, le service n'est pas exposé."
 		}
 	},
 	"backup": {
