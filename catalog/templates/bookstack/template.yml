@@ -25,7 +25,7 @@ env:
   # artisan tinker (postInstall) keeps its config here; HOME of the exec user is not writable
   XDG_CONFIG_HOME: /tmp
 credentials: [BOOKSTACK_ADMIN_PASSWORD]
-minMemoryMb: 256
+minMemoryMb: 320
 firstRunWarning: false
 notes: >-
   Sign in as admin@<domain> with the password shown once (BOOKSTACK_ADMIN_PASSWORD). It replaces the default

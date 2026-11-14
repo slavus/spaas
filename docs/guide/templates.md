@@ -79,7 +79,7 @@ A restore runs the `post` hooks again once the service is up, because the snapsh
 maintenance flag saved in the snapshot is switched off); `pre` hooks are not run on restore. A move to another node
 runs the `post` hooks on the target node too, after the service starts there and before the HTTPS check.
 
-So `post` hooks must be **idempotent** and must work whatever was restored: they run after a restore of `all`, of
+So `post` hooks must be *idempotent* and must work whatever was restored: they run after a restore of `all`, of
 only `files` or only `db`, after a restore into a copy, and after a move, also when the app is already out of
 maintenance mode. "Switch maintenance off" is fine; "rotate a key" or "send a mail" is not. A failed `post` hook
 after a restore marks the job as failed (the data is back and the service runs; run the hook by hand), after a move

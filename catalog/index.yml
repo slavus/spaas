@@ -241,7 +241,7 @@ entries:
     status: stable
     path: templates/bookstack
     sha256:
-      template.yml: 60c7cf18ee98c45116d2145cef555e50a83b367f06c66d80de1f2e0a4c4a8fbc
+      template.yml: 6a4ef130849301184da1bacfe664aaf822f6f73a2ddc9c61f998951cbbad3b8c
       compose.yml: 092d61e578f425c64689405e934364ea9a9ae440c4cdc19f3688dc3657acc7b2
     license: MIT
     source: https://github.com/BookStackApp/BookStack
