@@ -435,6 +435,33 @@ class RepoWatcherTest {
         assertNull(behind.get(1));
     }
 
+    /** Push koji stalno pada (npr. deploy ključ samo za čitanje) ne blokira odgođeni posao ni primjene na čekanju. */
+    @Test
+    void failedPushOfAheadCommitsDoesNotBlockDeferredWork() throws Exception {
+        RepoWatcher w = settledWatcher();
+        List<String> behind = new java.util.ArrayList<>();
+        w.setRemoteBehind(behind::add);
+        int[] keyCalls = {0};
+        w.onUserKeysChanged(() -> keyCalls[0]++);
+        applyState.addDeferred(ApplyState.Deferred.USER_KEYS);
+        applyState.addPending(java.util.Set.of("alfa"), false);
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        Path objects = tmp.resolve("remote.git/objects");
+        setWritable(objects, false);
+        try {
+            w.sync();
+        } finally {
+            setWritable(objects, true);
+        }
+
+        assertNotNull(w.lastError());
+        assertTrue(w.lastError().contains("push nije uspio"), w.lastError());
+        assertNotNull(behind.get(0));
+        assertEquals(1, keyCalls[0], "odgođeni ključevi korisnika se usklađuju unatoč neuspjelom pushu");
+        assertFalse(applyState.pendingServices().contains("alfa"), "primjena na čekanju je izvršena");
+        assertTrue(edge.commands().stream().anyMatch(c -> c.contains("up -d")), edge.commands().toString());
+    }
+
     private static void setWritable(Path dir, boolean on) throws Exception {
         try (var s = Files.walk(dir)) {
             for (Path p : s.toList()) p.toFile().setWritable(on);
