@@ -128,8 +128,9 @@ in one entry is shown next to that entry. The controller refuses an entry whose 
 Using a catalogue template vendors `template.yml` and `compose.yml` into `templates/<id>/` of the cluster repository
 together with `.source.yml` (catalogue, URL, ref, commit, version, status and checksums), so a local edit is visible.
 
-The directory `catalog/` of this repository is the start of the public catalogue (nextcloud, gitea, opencloud, all
-`draft`); those templates are not built into the controller.
+The directory `catalog/` of this repository is the start of the public catalogue; `index.yml` lists each template
+with its status (`stable` once `CatalogTemplateE2EIT` passes for it). Those templates are not built into the
+controller.
 
 ### Testing a catalogue template
 
