@@ -30,6 +30,9 @@ import net.slavus.spaas.repo.ServiceName;
  *     status: draft      # stable | draft
  *     path: templates/nextcloud
  *     sha256: {template.yml: &lt;heks&gt;, compose.yml: &lt;heks&gt;}
+ *     license: AGPL-3.0-or-later                   # opcionalno: SPDX izraz licence aplikacije
+ *     source: https://github.com/nextcloud/server  # opcionalno: repo izvornog koda (https)
+ *     homepage: https://nextcloud.com              # opcionalno: početna stranica (https)
  * </pre>
  *
  * Index je strog. Greška na razini indexa (nepoznat ključ, verzija formata, previše unosa) odbija cijeli katalog;
@@ -49,6 +52,9 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
             Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$");
     private static final Pattern SHA256 = Pattern.compile("^[0-9a-f]{64}$");
     private static final int MAX_PATH = 200;
+    private static final Pattern LICENSE = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9.+ ()-]{0,99}$");
+    private static final Pattern HTTPS_URL = Pattern.compile("^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[^\\s]*)?$");
+    private static final int MAX_URL = 512;
 
     private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory())
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
@@ -56,14 +62,15 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
 
     /** Unos indexa; {@code problems} su greške samog unosa (prazno ako je unos ispravan). */
     public record Entry(String id, String version, String status, String path, Map<String, String> sha256,
-            List<String> problems) {
+            String license, String source, String homepage, List<String> problems) {
 
         public boolean draft() {
             return DRAFT.equals(status);
         }
     }
 
-    private record EntryDoc(String id, String version, String status, String path, Map<String, String> sha256) {}
+    private record EntryDoc(String id, String version, String status, String path, Map<String, String> sha256,
+            String license, String source, String homepage) {}
 
     /**
      * @throws IllegalArgumentException kad index kao cjelina nije ispravan (poruka na hrvatskom)
@@ -123,12 +130,12 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
         try {
             d = MAPPER.treeToValue(n, EntryDoc.class);
         } catch (UnrecognizedPropertyException e) {
-            return new Entry(fallbackId, null, null, null, Map.of(), List.of("nepoznat ključ " + e.getPropertyName()));
+            return new Entry(fallbackId, null, null, null, Map.of(), null, null, null, List.of("nepoznat ključ " + e.getPropertyName()));
         } catch (IOException | IllegalArgumentException e) {
-            return new Entry(fallbackId, null, null, null, Map.of(), List.of("neispravan unos: " + firstLine(e)));
+            return new Entry(fallbackId, null, null, null, Map.of(), null, null, null, List.of("neispravan unos: " + firstLine(e)));
         }
         if (d == null) {
-            return new Entry(fallbackId, null, null, null, Map.of(), List.of("prazan unos"));
+            return new Entry(fallbackId, null, null, null, Map.of(), null, null, null, List.of("prazan unos"));
         }
         List<String> problems = new ArrayList<>();
         String id = d.id() == null ? fallbackId : d.id();
@@ -159,7 +166,19 @@ public record CatalogIndex(String name, List<CatalogIndex.Entry> entries) {
                 }
             }
         }
-        return new Entry(id, d.version(), d.status(), d.path(), Map.copyOf(sha), List.copyOf(problems));
+        if (d.license() != null && !LICENSE.matcher(d.license()).matches()) {
+            problems.add("license mora biti SPDX izraz (npr. AGPL-3.0-or-later): " + d.license());
+        }
+        url("source", d.source(), problems);
+        url("homepage", d.homepage(), problems);
+        return new Entry(id, d.version(), d.status(), d.path(), Map.copyOf(sha), d.license(), d.source(),
+                d.homepage(), List.copyOf(problems));
+    }
+
+    private static void url(String key, String value, List<String> problems) {
+        if (value != null && (value.length() > MAX_URL || !HTTPS_URL.matcher(value).matches())) {
+            problems.add(key + " mora biti https URL: " + value);
+        }
     }
 
     private static String firstLine(Exception e) {

@@ -15,6 +15,9 @@ entries:
     sha256:
       template.yml: 091e79af208f023258cf60fae54b18fedd975329614e01f059fa910555503cd9
       compose.yml: cd9ce3c190b3ec178eca3c46db2900c448f7542d015093301f73041f24e94392
+    license: AGPL-3.0-or-later
+    source: https://github.com/nextcloud/server
+    homepage: https://nextcloud.com
   - id: gitea
     version: 28.3.0
     status: draft
@@ -22,6 +25,9 @@ entries:
     sha256:
       template.yml: c6a0765f6d0bd2363a3bfca89638aac018760f5add716e06953cbbaba75061e8
       compose.yml: 2e02b17bebcf492debc14f8c985bd7fc2c49fed12a0303c704e77febf2dc6549
+    license: MIT
+    source: https://github.com/go-gitea/gitea
+    homepage: https://about.gitea.com
   - id: opencloud
     version: 7.2.4
     status: draft
@@ -29,3 +35,6 @@ entries:
     sha256:
       template.yml: fd87ad12e0d990134f06c751069607d646fb1a367db0fd7721f77e33744eb195
       compose.yml: fa5ea5bc4406015a649478f06351812975b01e3e479cea3057b1aa4fff613cc3
+    license: Apache-2.0
+    source: https://github.com/opencloud-eu/opencloud
+    homepage: https://opencloud.eu
