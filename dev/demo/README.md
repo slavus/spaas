@@ -9,7 +9,7 @@ Pravi spaas klaster s izmišljenim podacima za screenshotove stranice (`site/`).
 - **node-2**: `garage` i `mail`.
 - Domene su `*.northwind.example`. `api` je u driftu (ručna izmjena composea na nodeu), a `postgres` ima dostupnu
   nadogradnju (tagovi registryja iz seedera).
-- Korisnici: `demo` i `ana` (admin), `marko` (dev na `web` i `api`), `ops-bot` (čitač). LDAP je isključen, a TOTP
+- Korisnici: `demo` i `ana` (admin; ana ima uključen TOTP, pa se kao ana u demu ne prijavljuje), `marko` (dev na `web` i `api`), `ops-bot` (čitač). LDAP je isključen, a TOTP
   isključen samo u ovom demu.
 - Povijest (`DemoHistorySeeder`): 30 dana metrika (dnevni ritam, vikend, vršak `api` prije 9 dana), 30 dnevnih
   backupa `postgres` (jedan neuspio, jedan provjeren vraćanjem) i dvije poslane obavijesti.

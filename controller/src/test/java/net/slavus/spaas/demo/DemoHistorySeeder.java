@@ -91,12 +91,13 @@ public final class DemoHistorySeeder {
 
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
-            System.err.println("upotreba: DemoHistorySeeder <state-dir> <backups-out> [seed]");
+            System.err.println("upotreba: DemoHistorySeeder <state-dir> <backups-out> [seed] [keys-dir]");
             System.exit(2);
         }
         long seed = args.length > 2 ? Long.parseLong(args[2]) : 2026;
         long t0 = System.nanoTime();
         seed(Path.of(args[0]), Path.of(args[1]), Instant.now().getEpochSecond(), seed);
+        if (args.length > 3) enableTotp(Path.of(args[0]), Path.of(args[3]), TOTP_USER);
         System.out.printf("povijest demo klastera upisana za %d s%n", (System.nanoTime() - t0) / 1_000_000_000);
     }
 
@@ -141,6 +142,26 @@ public final class DemoHistorySeeder {
         new TagCache(db).store(ImageRef.parse(POSTGRES_IMAGE).cacheKey(), new RegistryClient.TagList.Ok(List.of(
                 "16.2-alpine", "16.3-alpine", "16.4-alpine", "16.5-alpine", "16.6-alpine", "17.1-alpine",
                 "17.2-alpine", "latest", "alpine"), null), Instant.ofEpochSecond(now));
+    }
+
+    /** Demo korisnik s uključenim TOTP-om (zaslon korisnika i prava pokazuje MFA). */
+    public static final String TOTP_USER = "ana";
+
+    /**
+     * Uključuje TOTP korisniku {@code user} u {@code spaas.db} demo klastera (kontroler zaustavljen): nova tajna,
+     * zapečaćena ključem {@code <keysDir>/totp.key} (stvara ga ako ga nema). Već uključen TOTP ostaje kakav jest.
+     */
+    public static void enableTotp(Path stateDir, Path keysDir, String user) {
+        requireDemo(stateDir);
+        SQLiteDataSource db = new SQLiteDataSource();
+        db.setUrl("jdbc:sqlite:" + stateDir.resolve("spaas.db"));
+        db.setBusyTimeout(10_000);
+        net.slavus.spaas.auth.UserStore users = new net.slavus.spaas.auth.UserStore(db);
+        var local = users.find(user).orElseThrow(() -> new IllegalStateException("nema korisnika " + user));
+        if (local.totpEnabled()) return;
+        byte[] sealed = net.slavus.spaas.auth.DemoTotpKey.seal(keysDir,
+                net.slavus.spaas.auth.Totp.newSecret().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        users.enableTotp(user, sealed, 0);
     }
 
     // ---------------------------------------------------------------- metrike

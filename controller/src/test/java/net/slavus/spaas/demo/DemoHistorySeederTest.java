@@ -143,6 +143,30 @@ class DemoHistorySeederTest {
         assertFalse(Files.exists(empty.resolve("metrics.db")));
     }
 
+    /** Jedan demo korisnik ima uključen TOTP (zaslon korisnika pokazuje MFA); tajna je zapečaćena ključem kontrolera. */
+    @Test
+    void enablesTotpForOneDemoUser() throws Exception {
+        Path s = state("t", "northwind.example");
+        net.slavus.spaas.auth.UserStore users = new net.slavus.spaas.auth.UserStore(plain(s.resolve("spaas.db")));
+        users.create("ana", "Ana Kovač", "lozinka-12345".toCharArray());
+        users.create("marko", "Marko Horvat", "lozinka-12345".toCharArray());
+        Path keys = tmp.resolve("keys");
+
+        DemoHistorySeeder.enableTotp(s, keys, DemoHistorySeeder.TOTP_USER);
+
+        assertEquals("ana", DemoHistorySeeder.TOTP_USER);
+        assertTrue(users.find("ana").orElseThrow().totpEnabled());
+        assertFalse(users.find("marko").orElseThrow().totpEnabled());
+        assertTrue(Files.isRegularFile(keys.resolve("totp.key")));
+        // ponovno pokretanje ne mijenja već upisan TOTP
+        byte[] sealed = users.find("ana").orElseThrow().totpSecret();
+        DemoHistorySeeder.enableTotp(s, keys, "ana");
+        assertTrue(java.util.Arrays.equals(sealed, users.find("ana").orElseThrow().totpSecret()));
+
+        Path real = state("real-t", "acme.com");
+        assertThrows(IllegalStateException.class, () -> DemoHistorySeeder.enableTotp(real, keys, "ana"));
+    }
+
     /** Sažetak svih upisanih podataka (metrike, retci backupa i obavijesti, datoteke backupa). */
     private static String digest(Path s) throws Exception {
         MessageDigest md = MessageDigest.getInstance("SHA-256");
