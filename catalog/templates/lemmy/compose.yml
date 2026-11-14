@@ -24,6 +24,8 @@ services:
       - -c
       - |
         umask 077
+        export LEMMY_CONFIG_LOCATION=/tmp/config.hjson
+        export LEMMY_DATABASE_URL="postgres://lemmy:$${DB_PASSWORD}@db:5432/lemmy"
         cat > /tmp/config.hjson <<EOF
         {
           hostname: "${domain}"
@@ -41,8 +43,6 @@ services:
           }
         }
         EOF
-        export LEMMY_CONFIG_LOCATION=/tmp/config.hjson
-        export LEMMY_DATABASE_URL="postgres://lemmy:$${DB_PASSWORD}@db:5432/lemmy"
         exec lemmy_server
     depends_on:
       db:
