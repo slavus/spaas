@@ -278,3 +278,8 @@ export function stableOrder(prev: string[], sorted: NodeSummary[], freeze: boole
 	if (!prev.every((n) => byName.has(n))) return sorted;
 	return prev.map((n) => byName.get(n)!);
 }
+
+/** Natpis CPU polja na kućištu noda: s jezgrama kad ih probe zna, inače samo „CPU“ (ne „? cores“). */
+export function rackCpuLabel(cores: number | null | undefined): string {
+	return cores ? t('node.rackCpu', { n: cores }) : 'CPU';
+}
