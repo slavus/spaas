@@ -148,6 +148,9 @@ MAVEN_OPTS=-Xmx768m controller/mvnw -f controller/pom.xml test-compile failsafe:
 What to check per template is in `controller/src/test/java/net/slavus/spaas/e2e/templates/<id>.probe.yml`: `check`
 (the app answers), `write`, `read` and `remove` (the value that must survive backup and restore). Each step is either
 `http` (through Caddy: `method`, `path`, `user`, `password`, `body`, `headers`, `status`, `contains`) or `exec`
-(`docker compose exec` on the node: `container`, `user`, `command`, `contains`). `${marker}`, `${name}`, `${domain}`
-and `${credential:KEY}` (initial credentials from the create response) are replaced. Results go to
+(`docker compose exec` on the node: `container`, `user`, `command`, `contains`). Optional `setup` (a list of steps run
+once after the first `check`, e.g. creating the first user) and `login` (run before every `write`, `read` and
+`remove`) cover apps that need an account or a token. A step can `capture` values (`{KEY: regex}`, first group, from
+the response headers and body or the command output) for later steps as `${var:KEY}`. `${marker}`, `${name}`,
+`${domain}` and `${credential:KEY}` (initial credentials from the create response) are replaced. Results go to
 `controller/target/catalog-e2e.txt`.
