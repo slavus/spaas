@@ -252,7 +252,7 @@ public class JGitStore implements GitStore {
     @Override
     public synchronized void push() throws PushRejectedException {
         try {
-            Iterable<PushResult> results = transport(git.push())
+            Iterable<PushResult> results = transport(git.push()).setTimeout(GitRemoteCheck.TIMEOUT_S)
                     .setRemote(Constants.DEFAULT_REMOTE_NAME)
                     .setRefSpecs(new org.eclipse.jgit.transport.RefSpec(LOCAL_REF + ":" + LOCAL_REF))
                     .call();
@@ -298,6 +298,17 @@ public class JGitStore implements GitStore {
             return new SyncResult(oldHead, newHead, true, false, changed);
         } catch (GitAPIException e) {
             throw new IllegalStateException("Dohvat s remotea nije uspio: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    @Override
+    public synchronized boolean aheadOfRemote() {
+        try {
+            ObjectId remote = repo.resolve(REMOTE_REF);
+            ObjectId local = repo.resolve(Constants.HEAD);
+            return remote != null && local != null && !local.equals(remote) && isAncestor(remote, local);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

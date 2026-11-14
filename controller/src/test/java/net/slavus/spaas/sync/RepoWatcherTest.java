@@ -368,6 +368,85 @@ class RepoWatcherTest {
         assertNull(w.lastError());
     }
 
+    /** Lokalni commit ostao nepushan (prekinut push): krug ga šalje fast-forwardom i gasi pažnju. */
+    @Test
+    void localCommitsAheadOfRemoteArePushed() throws Exception {
+        RepoWatcher w = settledWatcher();
+        List<String> behind = new java.util.ArrayList<>();
+        w.setRemoteBehind(behind::add);
+        String local = store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "rbac: početne uloge", "spaas");
+
+        w.sync();
+
+        assertNull(w.lastError());
+        assertEquals(local, remoteMain());
+        assertEquals(java.util.Collections.singletonList((String) null), behind);
+    }
+
+    @Test
+    void aheadIsNotPushedWhileRestartPending() throws Exception {
+        RepoWatcher w = settledWatcher();
+        net.slavus.spaas.change.ControllerRestart restart = new net.slavus.spaas.change.ControllerRestart();
+        w.setRestart(restart);
+        String before = remoteMain();
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        restart.pending("nadogradnja spaasa", () -> true);
+
+        w.sync();
+
+        assertEquals(before, remoteMain());
+    }
+
+    @Test
+    void aheadIsNotPushedWhenRepoFormatNewer() throws Exception {
+        RepoWatcher w = settledWatcher();
+        remoteCommit(Map.of("cluster.yml", utf8(new String(store.read("cluster.yml").orElseThrow(),
+                StandardCharsets.UTF_8) + "formatVersion: 99\n")));
+        w.sync();
+        String before = remoteMain();
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+
+        w.sync();
+
+        assertEquals(before, remoteMain());
+        assertTrue(w.lastError().contains("formatu 99"), w.lastError());
+    }
+
+    @Test
+    void failedPushOfAheadCommitsRaisesAttention() throws Exception {
+        RepoWatcher w = settledWatcher();
+        List<String> behind = new java.util.ArrayList<>();
+        w.setRemoteBehind(behind::add);
+        store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
+        Path objects = tmp.resolve("remote.git/objects");
+        setWritable(objects, false);
+        try {
+            w.sync();
+        } finally {
+            setWritable(objects, true);
+        }
+        assertNotNull(w.lastError());
+        assertEquals(1, behind.size());
+        assertNotNull(behind.get(0));
+
+        w.sync();
+        assertNull(w.lastError());
+        assertEquals(store.head(), remoteMain());
+        assertNull(behind.get(1));
+    }
+
+    private static void setWritable(Path dir, boolean on) throws Exception {
+        try (var s = Files.walk(dir)) {
+            for (Path p : s.toList()) p.toFile().setWritable(on);
+        }
+    }
+
+    private String remoteMain() throws Exception {
+        try (Git g = Git.open(tmp.resolve("remote.git").toFile())) {
+            return g.getRepository().resolve("refs/heads/main").name();
+        }
+    }
+
     @Test
     void watcherDoesNothingWhenDiverged() throws Exception {
         store.commit(Map.of("lokalno", utf8("x")), java.util.Set.of(), "lokalni", "ana");
