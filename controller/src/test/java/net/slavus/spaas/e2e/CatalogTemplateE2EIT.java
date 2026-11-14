@@ -735,7 +735,9 @@ class CatalogTemplateE2EIT {
     // ---------------------------------------------------------------- API
 
     private static HttpResponse<String> call(String method, String path, Object body) throws Exception {
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(API + path)).timeout(Duration.ofMinutes(2));
+        // stvaranje s primjenom čeka dok svi kontejneri nisu zdravi (health check), što kod prvog pokretanja
+        // (migracije baze, npr. bookstack) traje dulje od 2 min
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(API + path)).timeout(Duration.ofMinutes(10));
         if (session != null) {
             b.header("Cookie", "spaas_session=" + session);
         }

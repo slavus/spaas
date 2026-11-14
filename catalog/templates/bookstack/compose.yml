@@ -1,0 +1,45 @@
+services:
+  bookstack:
+    image: solidnerd/bookstack:26.9.2
+    env_file: .env
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./_data/uploads/public:/var/www/bookstack/public/uploads
+      - ./_data/uploads/storage:/var/www/bookstack/storage/uploads
+    networks: [internal, edge]
+    labels:
+      spaas.backup: files
+      spaas.owner: "33:33"
+    # the image runs the database migrations before the web server starts; spaas waits for this check
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "-o", "/dev/null", "http://localhost:8080/login"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+  db:
+    image: mariadb:11.8.3
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/db:/var/lib/mysql"]
+    networks: [internal]
+    labels:
+      spaas.backup: mariadb
+      spaas.owner: "999:999"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+networks:
+  internal: {}
+  edge:
+    external: true
