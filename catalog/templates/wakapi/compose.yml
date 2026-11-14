@@ -1,0 +1,18 @@
+services:
+  wakapi:
+    image: ghcr.io/muety/wakapi:2.18.2
+    env_file: .env
+    restart: unless-stopped
+    volumes: ["./_data/data:/data"]
+    networks: [internal, edge]
+    labels:
+      spaas.backup: sqlite
+      spaas.backup.sqlite: /data/wakapi.db
+      spaas.owner: "65532:65532"
+    deploy:
+      resources:
+        limits: {cpus: "1.0", memory: 512M}
+networks:
+  internal: {}
+  edge:
+    external: true
