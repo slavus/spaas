@@ -59,7 +59,7 @@ class CatalogDraftsTest {
     }
 
     @Test
-    void indexListsDraftEntriesThatAreNotBuiltin() {
+    void indexListsDraftEntriesThatAreNotBuiltin() throws IOException {
         JsonNode idx = index();
         assertEquals("spaas-catalog", idx.get("name").asText());
         assertNotNull(idx.get("version"));
@@ -72,14 +72,15 @@ class CatalogDraftsTest {
             assertTrue(Files.isRegularFile(CATALOG.resolve(e.get("path").asText()).resolve("compose.yml")), e.toString());
             assertFalse(TemplateStore.BUILTIN.contains(e.get("id").asText()), "u katalogu, ne ugrađen");
         }
-        assertEquals(List.of("nextcloud", "gitea", "opencloud"), ids);
+        // svaki direktorij predloška ima unos u indexu, i obrnuto
+        assertEquals(templateDirs(), ids.stream().sorted().toList());
     }
 
     /** Sjeme kataloga prolazi istu provjeru indexa kao dohvaćeni katalog, uključujući sha256 svake datoteke. */
     @Test
     void seedIndexParsesStrictlyWithMatchingChecksums() throws IOException {
         CatalogIndex idx = CatalogIndex.parse(Files.readAllBytes(CATALOG.resolve("index.yml")), 200);
-        assertEquals(3, idx.entries().size());
+        assertEquals(templateDirs().size(), idx.entries().size());
         for (CatalogIndex.Entry e : idx.entries()) {
             assertEquals(List.of(), e.problems(), e.id());
             for (String f : CatalogIndex.FILES) {
@@ -233,6 +234,12 @@ class CatalogDraftsTest {
                     assertEquals("999:999", c.labels(name).get("spaas.owner"), t.id());
                 }
             }
+        }
+    }
+
+    private static List<String> templateDirs() throws IOException {
+        try (var dirs = Files.list(CATALOG.resolve("templates"))) {
+            return dirs.filter(Files::isDirectory).map(d -> d.getFileName().toString()).sorted().toList();
         }
     }
 }
