@@ -1,5 +1,5 @@
 name: OpenCloud
-description: Datoteke i suradnja (OpenCloud)
+description: File sync and sharing with spaces
 expose:
   container: opencloud
   port: 9200
@@ -11,10 +11,10 @@ env:
   OC_INSECURE: "false"
   PROXY_TLS: "false"
   PROXY_HTTP_ADDR: 0.0.0.0:9200
-  # opencloud init stvara admina s ovom lozinkom pri prvom startu, pa nema javnog instalatera
+  # opencloud init creates admin with this password on the first start, so there is no public installer
   IDM_ADMIN_PASSWORD: ${secret:ADMIN_PASSWORD}
 credentials: [IDM_ADMIN_PASSWORD]
-minMemoryMb: 1024
+minMemoryMb: 384
 notes: >-
-  Nacrt: konfiguracija nije isprobana na pravom nodeu. Prijava je admin s lozinkom iz IDM_ADMIN_PASSWORD (.env).
-  Admin se stvara pri prvom startu (opencloud init), a init ne prepisuje postojeću konfiguraciju.
+  Sign in as admin with the password shown once (IDM_ADMIN_PASSWORD). The admin is created on the first start
+  (opencloud init); init never overwrites an existing configuration in _data/config.
