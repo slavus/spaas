@@ -111,3 +111,13 @@ entries:
     license: Apache-2.0
     source: https://github.com/authelia/authelia
     homepage: https://www.authelia.com
+  - id: pocket-id
+    version: 2.19.1
+    status: stable
+    path: templates/pocket-id
+    sha256:
+      template.yml: 8aa45cf7aad6b4986f4d02c5307d26d9383cf0d33527c6395e6c6d200fe14394
+      compose.yml: e59aac4c7fd59b34d6cd55f69c4e665e700ca8ad63f2bf955abac9ae6c3606e6
+    license: BSD-2-Clause
+    source: https://github.com/pocket-id/pocket-id
+    homepage: https://pocket-id.org
