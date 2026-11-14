@@ -172,7 +172,7 @@ export function checkThemeFlash(html) {
  * Stranice iz glavne navigacije koje nastaju u kasnijim zadacima (6b: examples, reference; 7: compare).
  * Svaki zadatak briše svoju stavku kad stranica postoji.
  */
-export const PENDING_PAGES = ['/spaas/examples/', '/spaas/reference/'];
+export const PENDING_PAGES = [];
 
 /** internalLinksResolve: svaki `href` pod /spaas/ ili `#sidro` vodi na postojeću datoteku/stranicu i sidro. */
 export function checkInternalLinks(dist) {

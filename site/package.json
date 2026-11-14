@@ -9,13 +9,14 @@
   "scripts": {
     "version:write": "node scripts/write-version.mjs",
     "sync:guide": "node scripts/sync-guide.mjs",
-    "dev": "npm run version:write && npm run sync:guide && astro dev",
-    "build": "npm run version:write && npm run sync:guide && astro build && node scripts/check-dist.mjs",
+    "dev": "npm run version:write && npm run sync:guide && npm run gen:reference && astro dev",
+    "build": "npm run version:write && npm run sync:guide && npm run gen:reference && astro build && node scripts/check-dist.mjs",
     "preview": "astro preview",
     "test": "node --test \"test/**/*.test.mjs\"",
     "lint:copy": "node scripts/copy-lint.mjs",
     "brand:cards": "node scripts/social-cards.mjs",
-    "brand:press": "node scripts/press-kit.mjs"
+    "brand:press": "node scripts/press-kit.mjs",
+    "gen:reference": "node scripts/gen-reference.mjs"
   },
   "dependencies": {
     "@astrojs/sitemap": "3.7.4",

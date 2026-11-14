@@ -47,9 +47,8 @@ export default defineConfig({
 					],
 				},
 				{ label: 'Operations', items: ['docs/guide/upgrade', 'docs/guide/manual-operation', 'docs/guide/release'] },
-				// Task 6b dodaje stranice reference i primjera; do tada poveznice vode na buduće stranice.
-				{ label: 'Reference', items: [{ label: 'Reference', link: '/reference/' }] },
-				{ label: 'Examples', items: [{ label: 'Examples', link: '/examples/' }] },
+				{ label: 'Examples', items: [{ autogenerate: { directory: 'examples' } }] },
+				{ label: 'Reference', items: [{ autogenerate: { directory: 'reference' } }] },
 			],
 			components: {
 				Hero: './src/components/home/Hero.astro',

@@ -151,6 +151,37 @@ screens:
       - blur: true
     alt: The add node wizard set to an already prepared server, so spaas adopts an existing machine without changing it, with its name, address and SSH user.
 
+  - id: node-profiles
+    path: /nodes/add
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      # demo nema stvarni novi server: otisak ključa je izmišljen (mock), skripta pripreme je stvarna (/api/nodes/preview)
+      - mock:
+          url: /api/nodes/probe
+          json: { fingerprint: 'SHA256:Nw7demoNorthwindNode3HostKeyFingerprintOnly0' }
+      - waitFor: 'text=Node name'
+      - fill: ['#nw-name', 'node-3']
+      - fill: ['#nw-addr', '203.0.113.25']
+      - fill: ['#nw-pw', 'demo-only']
+      - click: 'text=Check the key'
+      - click: 'text=The fingerprint matches the one on the node'
+      - click: 'button:has-text("Next")'
+      - waitFor: '#nw-extra'
+      - fill: ['#nw-extra', 'htop']
+      - blur: true
+      - wait: 800
+    alt: The Profiles step of the add node wizard. The profiles to merge in order, extra packages and an own script on the left, the generated bootstrap script of node-3 on the right.
+
+  - id: new-service
+    path: /new
+    viewport: { w: 1440, h: 900 }
+    theme: light
+    actions:
+      - waitFor: 'text=Own compose.yml'
+      - blur: true
+    alt: The first step of the New service wizard. The built-in Garage template with its minimum RAM, and a card for your own compose.yml.
+
   - id: command-palette
     path: /
     viewport: { w: 1440, h: 900 }

@@ -15,7 +15,7 @@ const byId = new Map(manifest.map((s) => [s.id, s]));
 
 const REQUIRED = ['topology', 'services', 'service-detail', 'deploy-diff', 'routes', 'backups', 'restore', 'upgrades',
 	'users-rights', 'metrics-node', 'metrics-service', 'logs-live', 'alerts', 'cluster-settings', 'network-swarm',
-	'node-chassis', 'node-wizard', 'adopt-server', 'command-palette', 'setup-wizard', 'self-upgrade', 'login'];
+	'node-chassis', 'node-wizard', 'node-profiles', 'new-service', 'adopt-server', 'command-palette', 'setup-wizard', 'self-upgrade', 'login'];
 
 function walk(dir, ok) {
 	if (!existsSync(dir)) return [];

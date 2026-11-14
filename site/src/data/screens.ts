@@ -19,6 +19,8 @@ import networkSwarm from '../assets/screens/network-swarm.png';
 import nodeChassis from '../assets/screens/node-chassis.png';
 import nodeWizard from '../assets/screens/node-wizard.png';
 import adoptServer from '../assets/screens/adopt-server.png';
+import nodeProfiles from '../assets/screens/node-profiles.png';
+import newService from '../assets/screens/new-service.png';
 import commandPalette from '../assets/screens/command-palette.png';
 import setupWizard from '../assets/screens/setup-wizard.png';
 import selfUpgrade from '../assets/screens/self-upgrade.png';
@@ -43,6 +45,8 @@ export const screens: Record<string, { src: ImageMetadata; alt: string; width: n
 	'node-chassis': { src: nodeChassis, alt: "The front panel of node-1 drawn as a server chassis, with its addresses, status lights and CPU, RAM and disk gauges.", width: 1280, height: 206, theme: 'light' },
 	'node-wizard': { src: nodeWizard, alt: "The first step of the add node wizard, choosing between a new server that spaas provisions and an already prepared server, with the name, address and SSH user.", width: 1440, height: 900, theme: 'light' },
 	'adopt-server': { src: adoptServer, alt: "The add node wizard set to an already prepared server, so spaas adopts an existing machine without changing it, with its name, address and SSH user.", width: 1440, height: 900, theme: 'light' },
+	'node-profiles': { src: nodeProfiles, alt: "The Profiles step of the add node wizard. The profiles to merge in order, extra packages and an own script on the left, the generated bootstrap script of node-3 on the right.", width: 1440, height: 900, theme: 'light' },
+	'new-service': { src: newService, alt: "The first step of the New service wizard. The built-in Garage template with its minimum RAM, and a card for your own compose.yml.", width: 1440, height: 900, theme: 'light' },
 	'command-palette': { src: commandPalette, alt: "The command palette opened with Ctrl K over the overview page, filtered to services, nodes and pages that match \"pos\".", width: 1440, height: 900, theme: 'light' },
 	'setup-wizard': { src: setupWizard, alt: "The first step of the setup wizard after install.sh, asking for the base domain and the email for Let's Encrypt, with five steps listed at the top.", width: 1280, height: 800, theme: 'light' },
 	'self-upgrade': { src: selfUpgrade, alt: "The spaas version panel in cluster settings showing the current version, the controller image and a newer release found in the registry, ready to upgrade with a backup and automatic rollback.", width: 610, height: 304, theme: 'light' },
