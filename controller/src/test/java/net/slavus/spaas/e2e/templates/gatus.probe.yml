@@ -1,0 +1,20 @@
+# CatalogTemplateE2EIT: Gatus (sqlite). Podatak je rezultat vanjske točke jobs_heartbeat s porukom = marker
+# (API za push s tokenom iz predloška); brisanje: baza na nodeu i restart (Gatus nema API za brisanje rezultata).
+timeoutSec: 300
+check:
+  http: {path: /health, status: 200, contains: UP}
+write:
+  http:
+    method: POST
+    path: '/api/v1/endpoints/jobs_heartbeat/external?success=false&error=${marker}'
+    headers: {Authorization: 'Bearer ${credential:GATUS_HEARTBEAT_TOKEN}'}
+    status: 200
+read:
+  http:
+    path: /api/v1/endpoints/jobs_heartbeat/statuses
+    status: 200
+    contains: '${marker}'
+remove:
+  exec:
+    node: true
+    command: [sh, -c, 'rm -f _data/data/data.db* && docker compose restart gatus']

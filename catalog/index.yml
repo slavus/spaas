@@ -246,3 +246,13 @@ entries:
     license: MIT
     source: https://github.com/BookStackApp/BookStack
     homepage: https://www.bookstackapp.com
+  - id: gatus
+    version: 5.38.0
+    status: stable
+    path: templates/gatus
+    sha256:
+      template.yml: e0fdcb5d241e6178689b18548ee3fc4ee48c6ee453531c4925909637621a668e
+      compose.yml: 3c2ec1c04201495e02b823bf4c047d57778c874ca156ecfcde9683b5e5c142a0
+    license: Apache-2.0
+    source: https://github.com/TwiN/gatus
+    homepage: https://gatus.io
