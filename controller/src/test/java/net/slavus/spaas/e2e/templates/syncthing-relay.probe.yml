@@ -1,4 +1,4 @@
-# CatalogTemplateE2EIT: Syncthing relay + discovery (files). Domena pokazuje status relaya. Podatak za backup je
+# CatalogTemplateE2EIT: Syncthing relay (files). Domena pokazuje status relaya. Podatak za backup je
 # identitet relaya (cert.pem, iz njega je ID uređaja): remove briše ključeve i gasi relay, koji pri ponovnom
 # pokretanju stvara novi.
 timeoutSec: 300
