@@ -27,3 +27,4 @@ remove:
     user: admin
     password: '${credential:ADMIN_PASSWORD}'
     status: 204
+upgrade: {container: miniflux, from: 2.3.3}

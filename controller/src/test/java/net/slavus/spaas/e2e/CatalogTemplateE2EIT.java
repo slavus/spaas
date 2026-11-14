@@ -35,9 +35,13 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import net.slavus.spaas.compose.ComposeFile;
 import net.slavus.spaas.repo.JGitStore;
 import net.slavus.spaas.templates.CatalogIndex;
+import net.slavus.spaas.upgrade.ImageRef;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.DynamicTest;
+import org.junit.jupiter.api.TestFactory;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
@@ -104,7 +108,15 @@ class CatalogTemplateE2EIT {
      * {@code ${random}} je 32 hex znaka, isti za cijelo pokretanje.
      */
     record Probe(Integer timeoutSec, Step check, List<Step> setup, Step login, Step write, Step read, Step remove,
-            Ldap ldap, Map<String, String> env) {}
+            Ldap ldap, Map<String, String> env, Upgrade upgrade) {}
+
+    /**
+     * Nadogradnja N → N+1 ({@code -Dspaas.it.upgrades=<id>,…}, test {@code templatesUpgrade}): servis se stvara s
+     * imageom {@code container} na tagu {@code from} (prethodna verzija), upisuje podatak, pa ga postojeći tok
+     * nadogradnje ({@code POST /api/services/<ime>/upgrade}, s backupom prije) diže na tag iz kataloga; podatak mora
+     * ostati.
+     */
+    record Upgrade(String container, String from) {}
 
     /**
      * Servis kao vanjski LDAP spaasa (Postavke → LDAP): nakon {@code setup} L4 ruta {@code 636 → container:port}
@@ -214,38 +226,11 @@ class CatalogTemplateE2EIT {
         pushTemplate(entry);
         removeLeftover(name);
 
-        say(id, "stvaranje servisa na " + NODE);
-        JsonNode tpl = get("/api/templates/" + id);
-        Map<String, Object> req = new LinkedHashMap<>();
-        req.put("template", id);
-        req.put("name", name);
-        req.put("node", NODE);
-        req.put("domain", tpl.hasNonNull("expose") ? domain : null);
-        req.put("expose", tpl.hasNonNull("expose") ? JSON.convertValue(tpl.get("expose"), Map.class) : null);
-        req.put("allowDraft", true);
-        req.put("apply", true);
-        req.put("message", name + ": E2E predloška iz kataloga");
-        req.put("expectedHead", head());
         MemorySampler mem = new MemorySampler(name);
         mem.start();
         boolean passed = false;
         try {
-            JsonNode created = post("/api/services", req);
-            Map<String, String> vars = new LinkedHashMap<>();
-            for (JsonNode c : created.path("credentials")) {
-                vars.put("credential:" + c.get("key").asText(), c.get("value").asText());
-            }
-            vars.put("name", name);
-            vars.put("domain", domain);
-            vars.put("now", Long.toString(java.time.Instant.now().getEpochSecond()));
-            vars.put("marker", "spaas-it-" + HexFormat.of().formatHex(java.security.SecureRandom.getSeed(6)));
-            vars.put("random", HexFormat.of().formatHex(java.security.SecureRandom.getSeed(16)));
-            assertTrue(created.path("applied").asBoolean(), created.toPrettyString());
-            awaitJob(created.get("jobId").asText(), timeout.plusMinutes(5));
-            if (probe.env() != null) {
-                say(id, "dodatne varijable za probe: " + probe.env().keySet());
-                addEnv(name, probe.env(), vars);
-            }
+            Map<String, String> vars = create(id, name, domain, probe, timeout);
 
             say(id, "HTTPS kroz Caddy");
             awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
@@ -298,6 +283,127 @@ class CatalogTemplateE2EIT {
             say(id, "brisanje servisa");
             removeLeftover(name);
             result(id, entry.version(), passed, start, mem.peakMb());
+        }
+    }
+
+    /** Servis iz predloška {@code id} na {@link #NODE} (s primjenom) i varijable za probe ({@code credential:*}, …). */
+    private static Map<String, String> create(String id, String name, String domain, Probe probe, Duration timeout)
+            throws Exception {
+        say(id, "stvaranje servisa na " + NODE);
+        JsonNode tpl = get("/api/templates/" + id);
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("template", id);
+        req.put("name", name);
+        req.put("node", NODE);
+        req.put("domain", tpl.hasNonNull("expose") ? domain : null);
+        req.put("expose", tpl.hasNonNull("expose") ? JSON.convertValue(tpl.get("expose"), Map.class) : null);
+        req.put("allowDraft", true);
+        req.put("apply", true);
+        req.put("message", name + ": E2E predloška iz kataloga");
+        req.put("expectedHead", head());
+        JsonNode created = post("/api/services", req);
+        Map<String, String> vars = new LinkedHashMap<>();
+        for (JsonNode c : created.path("credentials")) {
+            vars.put("credential:" + c.get("key").asText(), c.get("value").asText());
+        }
+        vars.put("name", name);
+        vars.put("domain", domain);
+        vars.put("now", Long.toString(java.time.Instant.now().getEpochSecond()));
+        vars.put("marker", "spaas-it-" + HexFormat.of().formatHex(java.security.SecureRandom.getSeed(6)));
+        vars.put("random", HexFormat.of().formatHex(java.security.SecureRandom.getSeed(16)));
+        assertTrue(created.path("applied").asBoolean(), created.toPrettyString());
+        awaitJob(created.get("jobId").asText(), timeout.plusMinutes(5));
+        if (probe.env() != null) {
+            say(id, "dodatne varijable za probe: " + probe.env().keySet());
+            addEnv(name, probe.env(), vars);
+        }
+        return vars;
+    }
+
+    // ---------------------------------------------------------------- nadogradnja
+
+    static List<String> upgradeIds() {
+        String prop = System.getProperty("spaas.it.upgrades", "").strip();
+        return prop.isEmpty() ? List.of() : List.of(prop.split("\\s*,\\s*"));
+    }
+
+    /** Za svaki id iz {@code spaas.it.upgrades}: {@link Upgrade} iz probea (bez svojstva nema testova). */
+    @TestFactory
+    Stream<DynamicTest> templatesUpgrade() {
+        return upgradeIds().stream().map(id -> DynamicTest.dynamicTest(id, () -> templateUpgrades(id)));
+    }
+
+    void templateUpgrades(String id) throws Exception {
+        long start = System.nanoTime();
+        CatalogIndex.Entry entry = index().entries().stream().filter(e -> e.id().equals(id)).findFirst()
+                .orElseThrow(() -> new AssertionError(id + " nije u catalog/index.yml"));
+        assertEquals(List.of(), entry.problems(), id);
+        Probe probe = probe(id);
+        Upgrade u = probe.upgrade();
+        assertNotNull(u, id + ": probe nema upgrade");
+        assertTrue(u.container() != null && u.from() != null, id + ": upgrade treba container i from");
+        Path composePath = CATALOG.resolve(entry.path()).resolve("compose.yml");
+        byte[] compose = Files.readAllBytes(composePath);
+        String image = ComposeFile.parse(compose).image(u.container());
+        assertNotNull(image, id + ": nema kontejnera " + u.container());
+        String to = ImageRef.parse(image).tag();
+        String older = ImageRef.parse(image).withTag(u.from());
+        assertFalse(to.equals(u.from()), id + ": from je isti kao tag u katalogu");
+        String text = new String(compose, StandardCharsets.UTF_8);
+        String replaced = text.replace("image: " + image + "\n", "image: " + older + "\n");
+        assertFalse(text.equals(replaced), id + ": image " + image + " nije pronađen u compose.yml");
+        String name = id;
+        String domain = id + "." + BASE_DOMAIN;
+        Duration timeout = Duration.ofSeconds(probe.timeoutSec() == null ? 600 : probe.timeoutSec());
+
+        say(id, "predložak s " + older + " u repo klastera");
+        pushTemplate(entry, Map.of("compose.yml", replaced.getBytes(StandardCharsets.UTF_8)));
+        removeLeftover(name);
+        MemorySampler mem = new MemorySampler(name);
+        mem.start();
+        boolean passed = false;
+        try {
+            Map<String, String> vars = create(id, name, domain, probe, timeout);
+            awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
+            if (probe.setup() != null) {
+                for (Step s : probe.setup()) {
+                    assertStep(id, "setup", null, s, vars, name, domain);
+                }
+            }
+            say(id, "upis podatka na " + u.from());
+            awaitStep(id, "write", probe.login(), probe.write(), vars, name, domain, Duration.ofMinutes(2));
+            assertStep(id, "read", probe.login(), probe.read(), vars, name, domain);
+
+            say(id, "tagovi registryja (kao gumb Osvježi)");
+            HttpResponse<String> refresh = call("POST", "/api/services/" + name + "/upgrades/refresh", null);
+            assertTrue(refresh.statusCode() == 202 || refresh.statusCode() == 429, refresh.body());
+            await(id + ": popis tagova", Duration.ofMinutes(3), () -> {
+                try {
+                    return !get("/api/services/" + name + "/upgrades").path("refreshing").asBoolean();
+                } catch (Exception x) {
+                    return false;
+                }
+            });
+            say(id, "nadogradnja " + u.container() + " " + u.from() + " na " + to);
+            Map<String, Object> req = new LinkedHashMap<>();
+            req.put("container", u.container());
+            req.put("tag", to);
+            req.put("backupBefore", true);
+            req.put("expectedHead", head());
+            awaitJob(post("/api/services/" + name + "/upgrade", req).get("jobId").asText(), timeout.plusMinutes(5));
+            String now = ComposeFile.parse(get("/api/services/" + name).get("compose").asText()
+                    .getBytes(StandardCharsets.UTF_8)).image(u.container());
+            assertEquals(image, now, id + ": compose.yml u gitu nakon nadogradnje");
+
+            say(id, "podatak nakon nadogradnje");
+            awaitStep(id, "check", probe.check(), vars, name, domain, timeout);
+            awaitStep(id, "read", probe.login(), probe.read(), vars, name, domain, Duration.ofMinutes(2));
+            passed = true;
+        } finally {
+            mem.stop();
+            say(id, "brisanje servisa");
+            removeLeftover(name);
+            result(id + " nadogradnja " + u.from() + " ->", to, passed, start, mem.peakMb());
         }
     }
 
@@ -369,11 +475,16 @@ class CatalogTemplateE2EIT {
 
     /** Datoteke iz kataloga (sha256 kao u indexu) u {@code templates/<id>/} repoa klastera; webhook javlja commit. */
     private static void pushTemplate(CatalogIndex.Entry e) throws Exception {
+        pushTemplate(e, Map.of());
+    }
+
+    /** Kao {@link #pushTemplate(CatalogIndex.Entry)}, s datotekama iz {@code replace} umjesto kataloških. */
+    private static void pushTemplate(CatalogIndex.Entry e, Map<String, byte[]> replace) throws Exception {
         Map<String, byte[]> writes = new LinkedHashMap<>();
         for (String f : CatalogIndex.FILES) {
             byte[] b = Files.readAllBytes(CATALOG.resolve(e.path()).resolve(f));
             assertEquals(e.sha256().get(f), sha256(b), e.id() + "/" + f + ": sha256 iz index.yml");
-            writes.put("templates/" + e.id() + "/" + f, b);
+            writes.put("templates/" + e.id() + "/" + f, replace.getOrDefault(f, b));
         }
         JGitStore git = new JGitStore(DEMO_DATA.resolve("it-repo"), REPO, DEMO_DATA.resolve("keys/id_ed25519"));
         git.fetchAndFastForward();
