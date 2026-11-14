@@ -120,3 +120,13 @@ test('themeProviderFollowsOsInAuto', () => {
 	const src = readFileSync(at('site/src/components/ThemeProvider.astro'), 'utf8');
 	assert.match(src, /matchMedia\('\(prefers-color-scheme: light\)'\)[\s\S]*addEventListener\('change'/);
 });
+
+test('licenseSpellingUs', () => {
+	const files = ['site/src/data/press.ts', 'site/src/data/site.ts', 'site/src/pages/press.astro', 'README.md', 'brand/README.md'];
+	const posts = join(repo, 'marketing/posts');
+	if (existsSync(posts)) for (const f of readdirSync(posts)) files.push(`marketing/posts/${f}`);
+	for (const f of files) {
+		if (!existsSync(at(f)) || statSync(at(f)).isDirectory()) continue;
+		assert.doesNotMatch(readFileSync(at(f), 'utf8'), /\blicence\b/i, f);
+	}
+});

@@ -14,10 +14,14 @@ interface Node {
 	monthly: number;
 	source: string;
 	runs: string[];
+	/** ugovorni rok uz koji vrijedi cijena (npr. netcup VPS: 12 mjeseci) */
+	term?: string;
 }
 const pricing = parse(raw) as { checked: string; currency: string; nodes: Node[] };
 const eur = (n: number) => `€${n.toFixed(2)}`;
 const total = pricing.nodes.reduce((s, n) => s + n.monthly, 0);
+/** „netcup prices are for a 12-month term“ za svakog pružatelja čija cijena vrijedi uz ugovorni rok */
+const terms = [...new Map(pricing.nodes.filter((n) => n.term).map((n) => [n.provider, n.term!])).entries()];
 const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).entries()];
 ---
 
@@ -41,7 +45,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 		}
 	</ul>
 	<p class="sum">
-		<span>Three servers, one bill you can read</span>
+		<span>Three servers, a total you can read</span>
 		<b class="total">{eur(total)}</b>
 	</p>
 	<p class="note">
@@ -51,7 +55,7 @@ const sources = [...new Map(pricing.nodes.map((n) => [n.source, n.provider])).en
 				{i > 0 && ' and '}
 				<a href={url}>{name}</a>
 			</>
-		))}. They change; check before you buy.
+		))}.{terms.map(([provider, term]) => ` ${provider} prices are for a ${term}.`)} They change; check before you buy.
 	</p>
 </section>
 

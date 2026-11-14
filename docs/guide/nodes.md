@@ -1,7 +1,8 @@
 # Nodes
 
-A node is a Linux server that runs services. The edge is a node too; the others need only sshd at first, because
-spaas prepares them itself. Nodes talk to the edge over WireGuard (or a Swarm overlay, see [Network](network.md)), never
+A node is a Linux server that runs services. The edge is a node too; the others need only a supported operating system
+(the same list as the edge) and sshd that lets root in, with a key or a one-time password, because spaas prepares them
+itself. Nodes talk to the edge over WireGuard (or a Swarm overlay, see [Network](network.md)), never
 to each other over SSH.
 
 ## Adding a node

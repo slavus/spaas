@@ -4,11 +4,14 @@ interface Props {
 	cmd: string;
 }
 const { cmd } = Astro.props;
+// na uskom zaslonu redak se lomi samo iza „/“ putanje (<wbr>; ne unutar „https://“), nikad usred riječi;
+// ostatak se pomiče vodoravno
+const parts = cmd.split(/(?<=[^/:]\/)/);
 ---
 
 <div class="term" data-copy-command>
 	<span class="prompt" aria-hidden="true">$</span>
-	<code class="cmd">{cmd}</code>
+	<code class="cmd">{parts.map((p, i) => (i < parts.length - 1 ? <>{p}<wbr /></> : p))}</code>
 </div>
 
 <script>
@@ -56,7 +59,8 @@ const { cmd } = Astro.props;
 		padding: 0;
 		color: inherit;
 		font: inherit;
-		overflow-wrap: anywhere;
+		overflow-wrap: normal;
+		overflow-x: auto;
 		user-select: all;
 	}
 	.term :global(.copy) {
