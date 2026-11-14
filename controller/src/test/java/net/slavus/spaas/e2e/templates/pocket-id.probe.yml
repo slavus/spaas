@@ -1,0 +1,31 @@
+# CatalogTemplateE2EIT: Pocket ID (sqlite). check: OIDC discovery s issuerom https://<domena> (Host bez porta demo
+# Caddyja; capture pada ako issuer ima port ili putanju). Podatak za backup je korisnik stvoren kroz REST API sa
+# STATIC_API_KEY (prijava je samo passkeyem).
+timeoutSec: 300
+check:
+  http:
+    path: /.well-known/openid-configuration
+    headers: {Host: '${domain}'}
+    status: 200
+    contains: '"https://${domain}"'
+    capture: {ISSUER: '"issuer":\s*"(https://[a-z0-9.-]+)"'}
+write:
+  http:
+    method: POST
+    path: /api/users
+    headers: {Content-Type: application/json, X-API-Key: '${credential:STATIC_API_KEY}'}
+    body: '{"username":"${marker}","email":"${marker}@example.com","firstName":"Spaas","lastName":"IT","isAdmin":false}'
+    status: 201
+    capture: {USER: '"id":"([0-9a-f-]{36})"'}
+read:
+  http:
+    path: '/api/users/${var:USER}'
+    headers: {X-API-Key: '${credential:STATIC_API_KEY}'}
+    status: 200
+    contains: '"username":"${marker}"'
+remove:
+  http:
+    method: DELETE
+    path: '/api/users/${var:USER}'
+    headers: {X-API-Key: '${credential:STATIC_API_KEY}'}
+    status: 204
